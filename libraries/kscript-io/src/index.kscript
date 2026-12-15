@@ -1,0 +1,3 @@
+// The host checks each filename against the caller's read or write grant.
+export fn readText(name: string): string => hostRead(name)
+export fn writeText(name: string, text: string): bool => hostWrite(name, text)

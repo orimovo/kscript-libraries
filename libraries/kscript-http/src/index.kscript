@@ -1,0 +1,74 @@
+// A small HTTP/1.1 subset for loopback HTML pages. One GET per connection.
+fn token(text: string, extra: string): bool {
+    let allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" + extra
+    for char in text->chars() {
+        if not allowed->contains(char) { return false }
+    }
+    return text != ""
+}
+
+fn validHost(value: string): bool {
+    let parts = value->split(":")
+    if parts.length > 2 or not token(parts[0], ".-") { return false }
+    if parts.length == 1 { return true }
+    let port = parts[1]
+    if port.length == 0 or port.length > 5 { return false }
+    for digit in port->chars() {
+        if digit < "0" or digit > "9" { return false }
+    }
+    return port->toInt() <= 65535
+}
+
+fn validHeaders(lines: list): bool {
+    var hasHost = false
+    var hasLength = false
+    for i in 1..(lines.length - 2) {
+        let line = lines[i]
+        let key = line->before(":")
+        if not line->contains(":") or not token(key, "!#$%&'*+-.^_`|~") { return false }
+        let raw = line->after(":")
+        for char in raw->chars() {
+            if char != "\t" and (char < " " or char > "~") { return false }
+        }
+        let name = key->lower()
+        let value = raw->trim()
+        if name == "host" {
+            if hasHost or not validHost(value) { return false }
+            hasHost = true
+        }
+        if name == "transfer-encoding" { return false }
+        if name == "content-length" {
+            if hasLength or value != "0" { return false }
+            hasLength = true
+        }
+    }
+    return hasHost
+}
+
+export fn receive(): map {
+    let delimiter = "\r\n\r\n"
+    let head = hostReceive(delimiter)
+    let bad = {status: 400, path: ""}
+    let lines = head->split("\r\n")
+    if lines.length < 4 or not head->endsWith(delimiter) { return bad }
+    let parts = lines[0]->split(" ")
+    if parts.length != 3 or parts[2] != "HTTP/1.1" { return bad }
+    if not token(parts[0], "-") or not validHeaders(lines) { return bad }
+    let path = parts[1]
+    if not path->startsWith("/") or not token(path, "/-._~") { return bad }
+    if parts[0] != "GET" { return {status: 405, path: ""} }
+    return {status: 200, path: path}
+}
+
+// Fixed headers and close-delimited UTF-8 avoid treating character counts as bytes.
+export fn send(status: int, html: string = ""): bool {
+    var reason = "400 Bad Request"
+    if status == 200 { reason = "200 OK" }
+    if status == 404 { reason = "404 Not Found" }
+    if status == 405 { reason = "405 Method Not Allowed" }
+    let allow = status == 405 ? "Allow: GET\r\n" : ""
+    let body = status == 200 ? html : reason
+    let typeHeader = "Content-Type: text/html; charset=utf-8\r\n"
+    let policy = "Content-Security-Policy: default-src 'none'\r\n"
+    return hostSend("HTTP/1.1 {reason}\r\n{allow}{typeHeader}{policy}Connection: close\r\n\r\n{body}")
+}

@@ -1,0 +1,20 @@
+import "./hello-card.kscript" as helloCard
+
+export fn render(name: string): string {
+    let start = ```html
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Welcome</title>
+</head>
+<body>
+<main>
+```
+    let end = ```html
+</main>
+</body>
+</html>
+```
+    return start->trim() + "\n" + helloCard.render(name)->trim() + "\n" + end->trim()
+}

@@ -1,0 +1,19 @@
+import "kscript/io" as io
+import "kscript/http" as http
+import "./_components/home.kscript" as home
+
+fn serve(count: int) {
+    for i in 0..count {
+        let request = http.receive()
+        if request.status != 200 {
+            assert(http.send(request.status))
+        } else if request.path != "/" {
+            assert(http.send(404))
+        } else {
+            let name = io.readText("name.txt")
+            assert(http.send(200, home.render(name)))
+        }
+    }
+}
+
+serve(1)

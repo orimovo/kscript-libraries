@@ -1,0 +1,51 @@
+export fn escape(text: string): string {
+    let escaped = text->replace("&", "&amp;")->replace("<", "&lt;")->replace(">", "&gt;")
+    return escaped->replace('"', "&quot;")->replace("'", "&#39;")
+}
+
+// Only ordinary HTML text nodes accept slots. Keep markup literal and small
+// so that raw text, scripts, comments and dynamic attributes cannot enter it.
+fn validTag(tag: string): bool {
+    if tag == "!doctype html" { return true }
+    if tag->contains('{') or tag->contains('}') { return false }
+    let tags = "html head title meta body main header footer article section aside h1 h2 h3 h4 h5 h6 div p span strong em small code pre ol ul li br"->words()
+    if tag->startsWith("/") { return tag->slice(1) in tags }
+    let name = tag->before(" ")
+    if not (name in tags) { return false }
+    var attrs = tag->slice(name.length)
+    while attrs != "" {
+        if not (attrs->before('"') in [" class=", " id=", " lang=", " charset=", " role="]) { return false }
+        let value = attrs->after('"')
+        if not value->contains('"') { return false }
+        attrs = value->after('"')
+    }
+    return true
+}
+
+fn renderText(text: string, values: map): string {
+    let parts = text->split('{')
+    var result = parts[0]
+    assert(not result->contains('}'))
+    for i in 1..parts.length {
+        let item = parts[i]
+        let key = item->before('}')
+        let suffix = item->after('}')
+        assert(item->contains('}') and not suffix->contains('}'))
+        assert(key != "" and values->has(key))
+        result += escape(values[key]) + suffix
+    }
+    return result
+}
+
+// Pass a trusted template. Only its original text is scanned for slots.
+export fn render(template: string, values: map): string {
+    let parts = template->split("<")
+    var result = renderText(parts[0], values)
+    for i in 1..parts.length {
+        let item = parts[i]
+        let tag = item->before(">")
+        assert(item->contains(">") and validTag(tag))
+        result += "<{tag}>" + renderText(item->after(">"), values)
+    }
+    return result
+}

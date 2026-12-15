@@ -1,0 +1,67 @@
+{
+  "entry": "web.kscript",
+  "files": {
+    "_components/hello-card.kscript": {
+      "imports": {
+        "html": "kscript-html/src/index.kscript"
+      },
+      "manifest": {
+        "name": null,
+        "sha256": "b43d233ced8877ada2b4347f7679b7d8db6fc08fb79d38a95d9b3cc4f4f488bc",
+        "version": null
+      },
+      "sha256": "3f684ccfb14ae0bf166016ac7a30bc19c5972cf22d8b4785b41ac4f6203ac25d"
+    },
+    "_components/home.kscript": {
+      "imports": {
+        "helloCard": "_components/hello-card.kscript"
+      },
+      "manifest": {
+        "name": null,
+        "sha256": "b43d233ced8877ada2b4347f7679b7d8db6fc08fb79d38a95d9b3cc4f4f488bc",
+        "version": null
+      },
+      "sha256": "3f2306464d586ef07d6a1a5fdf1eef23afa1ace59f403fce7b65e30d0e3c3e2a"
+    },
+    "kscript-html/src/index.kscript": {
+      "imports": {},
+      "manifest": {
+        "name": "kscript/html",
+        "sha256": "750b37d70fdde219266ea10976518e2b5dc2ac8af10efe4be40edf1d9b2bc432",
+        "version": "0.1.0"
+      },
+      "sha256": "fdbe9ef9d56f0a7022710f79939f6fa02444c220403068fd4bd57d5799ddb10d"
+    },
+    "kscript-http/src/index.kscript": {
+      "imports": {},
+      "manifest": {
+        "name": "kscript/http",
+        "sha256": "b77be0574549462d7afd16a58ed3c571057854f5ba3bf69d4c723c8adeacd38a",
+        "version": "0.1.0"
+      },
+      "sha256": "08be3ace01a785b14d4e2335cdf0ba992e0934b2e45e1c520c3ee9e2bae38db9"
+    },
+    "kscript-io/src/index.kscript": {
+      "imports": {},
+      "manifest": {
+        "name": "kscript/io",
+        "sha256": "392626679500c2d962d345fce1bd260da1492755e2427e59c9b3e3d31db96513",
+        "version": "0.1.0"
+      },
+      "sha256": "dcc7f7df6518a2bb2eb853d1b62ca09441eeabf8c9c9324f03818c07dfa153a7"
+    },
+    "web.kscript": {
+      "imports": {
+        "home": "_components/home.kscript",
+        "http": "kscript-http/src/index.kscript",
+        "io": "kscript-io/src/index.kscript"
+      },
+      "manifest": {
+        "name": null,
+        "sha256": "b43d233ced8877ada2b4347f7679b7d8db6fc08fb79d38a95d9b3cc4f4f488bc",
+        "version": null
+      }
+    }
+  },
+  "schemaVersion": 1
+}
