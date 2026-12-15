@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: orimovo/kscript-lang
-          ref: 97637dad49fb63f312ba2dae63504fce3bd557cf
+          ref: f9a24cb407ac496b07309b2054e4c38ec2453778
           path: toolchain
           persist-credentials: false
       - name: Test candidate services against the compiler hosts
@@ -52,3 +52,4 @@ jobs:
           "$runner" -B tests/web.py "$cli"
           "$runner" -B tests/xml.py "$cli"
           "$runner" -B tests/providers.py "$cli"
+          "$runner" -B tests/latex.py "$cli"

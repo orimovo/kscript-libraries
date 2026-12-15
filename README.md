@@ -52,3 +52,7 @@ python3 -B tests/xml.py /absolute/path/to/kscript
 ## Plan development and deployment
 
 The [provider library](libraries/kscript-providers/README.md) builds structured argument lists for local runs and digest-pinned Docker jobs. It has no shell or Docker access. [The example](examples/providers/plans.kscript) keeps the planner out of production. [Tests](tests/providers.py) run both KScript backends, including the worker build, without contacting a registry or deploying a container.
+
+## LaTeX docblocks
+
+Import [kscript/latex](libraries/kscript-latex/README.md) as `latex` to validate the supported subset of TeX syntax in matching fenced blocks. The [example](examples/latex/main.kscript) returns the original text including backslashes. It does not run TeX or make a document safe for external processing. Use the KScript compiler at `f9a24cb` or later.

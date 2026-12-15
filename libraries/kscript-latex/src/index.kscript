@@ -1,0 +1,70 @@
+// A single stack catches groups that cross environment or math boundaries.
+// Names contain letters and an optional star, so they cannot collide with delimiters.
+fn wordEnd(chars: list, start: int): int {
+    let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    var pos = start
+    while chars[pos] != "" and letters->contains(chars[pos]) { pos += 1 }
+    return pos
+}
+
+export fn docblock(source: string): string {
+    assert(source.length <= 8192)
+    let chars = source->chars()->push("")
+    var stack = []
+    var comment = false
+    var pos = 0
+    while chars[pos] != "" {
+        let char = chars[pos]
+        pos += 1
+        assert(char >= " " or char in ["\n", "\r", "\t"])
+        if comment {
+            if char == "\n" or char == "\r" { comment = false }
+        } else if char == "%" {
+            comment = true
+        } else if char == '{' {
+            stack = stack->push('}')
+        } else if char == '}' {
+            assert(stack->last() == '}')
+            stack = stack->pop()
+        } else if char == "\\" {
+            let start = pos
+            pos = wordEnd(chars, start)
+            if pos == start {
+                // A control symbol consumes exactly one character, including %, {, } or \.
+                let symbol = chars[pos]
+                assert(symbol >= " " and symbol <= "~")
+                pos += 1
+                if symbol == "(" {
+                    stack = stack->push(")")
+                } else if symbol == "[" {
+                    stack = stack->push("]")
+                } else if symbol == ")" or symbol == "]" {
+                    assert(stack->last() == symbol)
+                    stack = stack->pop()
+                }
+            } else {
+                let command = chars->slice(start, pos)->join("")
+                if command == "begin" or command == "end" {
+                    while chars[pos] in [" ", "\t", "\r", "\n"] { pos += 1 }
+                    assert(chars[pos] == '{')
+                    let first = pos + 1
+                    pos = wordEnd(chars, first)
+                    assert(pos > first)
+                    if chars[pos] == "*" { pos += 1 }
+                    assert(chars[pos] == '}')
+                    let name = chars->slice(first, pos)->join("")
+                    pos += 1
+                    if command == "begin" {
+                        stack = stack->push(name)
+                    } else {
+                        assert(stack->last() == name)
+                        stack = stack->pop()
+                    }
+                }
+            }
+        }
+        assert(stack.length <= 64)
+    }
+    assert(stack.length == 0)
+    return source
+}

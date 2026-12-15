@@ -1,0 +1,25 @@
+{
+  "entry": "main.kscript",
+  "files": {
+    "kscript-latex/src/index.kscript": {
+      "imports": {},
+      "manifest": {
+        "name": "kscript/latex",
+        "sha256": "9ab316288b550e53c6ca20b4759906a500eb5d3ff3840d24edd87549b9aa7344",
+        "version": "0.1.0"
+      },
+      "sha256": "3c5fa92eb6bd0f566c01290babc7776e3ec415bbd31033b2fba4f5ab7f38a218"
+    },
+    "main.kscript": {
+      "imports": {
+        "latex": "kscript-latex/src/index.kscript"
+      },
+      "manifest": {
+        "name": null,
+        "sha256": "2b4b4ba7ce5c25ab4a67e351c161da9331feb7c7e5b4ebf572ab7328ca4ac1c5",
+        "version": null
+      }
+    }
+  },
+  "schemaVersion": 1
+}
