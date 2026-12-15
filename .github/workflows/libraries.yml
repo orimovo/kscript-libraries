@@ -84,7 +84,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: orimovo/kscript-lang
-          ref: 3337bdb213030077e6562c8953ed6d3229bf6393
+          ref: 31eaebbe1cf80c5a9a03347b6e5c27354ef8598e
           path: toolchain
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
