@@ -1,0 +1,74 @@
+// Providers describe a target project. Only a separate caller can act on a plan.
+fn checkPart(part: string) {
+    assert(part.length > 0 and part.length <= 63)
+    assert(not part->startsWith("-") and not part->endsWith("-"))
+    for char in part->chars() {
+        assert("abcdefghijklmnopqrstuvwxyz0123456789-"->contains(char))
+    }
+}
+
+fn checkEntry(entry: string) {
+    assert(entry.length <= 240 and entry->endsWith(".kscript"))
+    let stem = entry->before(".")
+    assert(stem + ".kscript" == entry)
+    for part in stem->split("/") {
+        checkPart(part)
+    }
+}
+
+// A fully qualified repository and immutable SHA-256 digest. No tags or credentials.
+fn checkImage(image: string) {
+    assert(image.length <= 327)
+    let parts = image->split("@sha256:")
+    assert(parts.length == 2 and parts[0].length <= 255 and parts[1].length == 64)
+    let path = parts[0]->split("/")
+    assert(path.length >= 2 and path[0]->contains("."))
+    for label in path[0]->split(".") {
+        checkPart(label)
+    }
+    for part in path->skip(1) {
+        checkPart(part)
+    }
+    for char in parts[1]->chars() {
+        assert("0123456789abcdef"->contains(char))
+    }
+}
+
+fn selection(required: list, omit: string[]?): list {
+    var labels = required
+    let extra = omit ?? []
+    assert(extra.length <= 32)
+    for label in extra {
+        checkPart(label)
+        labels = labels->push(label)
+    }
+    let args = ["kscript", "lib", "get"]
+    if labels.length == 0 { return args }
+    return args->push("--omit=" + labels->unique()->join(","))
+}
+
+export fn development(entry: string, omit: string[]? = null): map {
+    checkEntry(entry)
+    return {
+        provider: "local",
+        environment: "local",
+        select: selection([], omit),
+        argv: ["kscript", "run", entry, "--env", "local", "--locked"]
+    }
+}
+
+export fn deployment(entry: string, image: string, omit: string[]? = null): map {
+    checkEntry(entry)
+    checkImage(image)
+    return {
+        provider: "docker",
+        environment: "prod",
+        select: selection(["dev", "local", "ci"], omit),
+        build: ["kscript", "build", entry, "--out", "worker", "--env", "prod", "--locked"],
+        argv: [
+            "docker", "run", "--rm", "--pull=never", "--network=none", "--read-only",
+            "--user=65532:65532", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+            "--env", "KSCRIPT_ENV=prod", image
+        ]
+    }
+}

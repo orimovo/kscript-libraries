@@ -48,3 +48,7 @@ The [workflow](.github/workflows/libraries.yml) pins the language host, checks t
 python3 -B tests/web.py /absolute/path/to/kscript
 python3 -B tests/xml.py /absolute/path/to/kscript
 ```
+
+## Plan development and deployment
+
+The [provider library](libraries/kscript-providers/README.md) builds structured argument lists for local runs and digest-pinned Docker jobs. It has no shell or Docker access. [The example](examples/providers/plans.kscript) keeps the planner out of production. [Tests](tests/providers.py) run both KScript backends, including the worker build, without contacting a registry or deploying a container.

@@ -60,11 +60,19 @@ def exchange(command, cwd, cases, error=None):
                 with socket.create_connection(("127.0.0.1", int(match[1])), timeout=8) as client:
                     client.sendall(request)
                     client.shutdown(socket.SHUT_WR)
+                    if error:
+                        # A denied request must produce zero bytes. Windows can
+                        # reset the socket when a process exits with an error.
+                        try:
+                            first = client.recv(1)
+                        except ConnectionResetError:
+                            if os.name != "nt":
+                                raise
+                        else:
+                            assert not first, first
+                        continue
                     with client.makefile("rb") as response:
                         data = response.read()
-                if error:
-                    assert data == b"", data
-                    continue
                 head, separator, body = data.partition(b"\r\n\r\n")
                 lines = head.split(b"\r\n")
                 assert separator and lines[0].startswith(f"HTTP/1.1 {status} ".encode()), data

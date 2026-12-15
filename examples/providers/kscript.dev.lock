@@ -1,0 +1,26 @@
+{
+  "entry": "plans.kscript",
+  "environment": "dev",
+  "files": {
+    "kscript-providers/src/index.kscript": {
+      "imports": {},
+      "manifest": {
+        "name": "kscript/providers",
+        "sha256": "8fb013bc1f1bca57eee5d850b626ff0182069d57d789859f7373e2257adeee01",
+        "version": "0.1.0"
+      },
+      "sha256": "8cd1359a27ce24b6d6e050e7e017b1d23bb252915e4f05c3279a512d5344b0ef"
+    },
+    "plans.kscript": {
+      "imports": {
+        "providers": "kscript-providers/src/index.kscript"
+      },
+      "manifest": {
+        "name": null,
+        "sha256": "b1daa41ca78af48821df5bd345b489e1df2ce5212f917d5eb7d50c4eb9420dde",
+        "version": null
+      }
+    }
+  },
+  "schemaVersion": 1
+}

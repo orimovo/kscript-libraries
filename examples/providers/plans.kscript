@@ -1,0 +1,12 @@
+import "kscript/providers" as providers
+
+let local: map = providers.development("job.kscript")
+echo local.select
+echo local.argv
+
+// Replace the sample digest with the verified image containing the worker.
+let image = "registry.example.org/acme/worker@sha256:" + "0123456789abcdef"->repeat(4)
+let production: map = providers.deployment("job.kscript", image, omit: ["web"])
+echo production.select
+echo production.build
+echo production.argv

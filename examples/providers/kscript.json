@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1,
+  "dependencies": {
+    "kscript/providers": { "path": "kscript-providers", "labels": ["dev", "ci", "providers"] }
+  }
+}

@@ -51,3 +51,4 @@ jobs:
           fi
           "$runner" -B tests/web.py "$cli"
           "$runner" -B tests/xml.py "$cli"
+          "$runner" -B tests/providers.py "$cli"
