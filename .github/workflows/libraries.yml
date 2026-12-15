@@ -20,6 +20,7 @@ jobs:
           persist-credentials: false
       - run: test -z "$(git ls-files '*.vsix')"
       - run: python3 -B tests/builds.py
+      - run: python3 -B tests/catalog.py
       - id: list
         run: |
           packages=$(python3 -B tools/builds.py --list)
@@ -42,7 +43,34 @@ jobs:
         with:
           library: ${{ matrix.library }}
 
+  catalog:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      channel: ${{ steps.bundle.outputs.channel }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: library-ide
+          path: target/editor
+      - id: bundle
+        run: |
+          channel=$(python3 -B tools/catalog.py --editor target/editor/kscript-ide.vsix --output target/catalog)
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: library-catalog
+          path: target/catalog
+          if-no-files-found: error
+
   libraries:
+    needs: catalog
+    env:
+      KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
     strategy:
       fail-fast: false
       matrix:
@@ -56,18 +84,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: orimovo/kscript-lang
-          ref: 3385d985e7f7660d9064036e2cabcac136770f2a
+          ref: 3337bdb213030077e6562c8953ed6d3229bf6393
           path: toolchain
           persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: library-catalog
+          path: target/catalog
       - name: Test candidate services against the compiler hosts
         working-directory: toolchain
-        shell: bash
-        run: |
-          for name in kscript-lsp kscript-mcp kscript-debug kscript-http kscript-io kscript-net kscript-redis kscript-process; do
-            cp "../libraries/$name/src/index.kscript" "libraries/$name/src/index.kscript"
-            cp "../libraries/$name/kscript.json" "libraries/$name/kscript.json"
-          done
-          cargo test --locked --features host,mcp,lsp,debug --test debug --test mcp --test lsp --test process --test connect --test io
+        run: cargo test --locked --features host,mcp,lsp,debug --test debug --test mcp --test lsp --test process --test connect --test io
       - name: Build the pinned host
         working-directory: toolchain
         run: cargo build --locked --release --features host,debug,ide,mcp --bins
@@ -83,6 +109,9 @@ jobs:
             cli=$cli.exe
           fi
           "$runner" -B tests/web.py "$cli"
+          "$runner" -B tests/router.py "$cli"
+          "$runner" -B tests/i18n.py "$cli"
+          "$runner" -B tests/localized.py "$cli"
           "$runner" -B tests/graph.py "$cli"
           "$runner" -B tests/mask.py "$cli"
           "$runner" -B tests/xml.py "$cli"
@@ -104,12 +133,8 @@ jobs:
       - run: python3 -B tools/releases.py
 
   tag:
-    needs: [libraries, versions, discover, build]
-    if: >-
-      always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
-      && needs.libraries.result == 'success' && needs.versions.result == 'success'
-      && needs.discover.result == 'success'
-      && (needs.build.result == 'success' || needs.discover.outputs.packages == '[]')
+    needs: [libraries, versions]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -118,3 +143,41 @@ jobs:
         with:
           fetch-depth: 0
       - run: python3 -B tools/releases.py --publish
+
+  publish:
+    needs: [tag, catalog]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency: library-catalog-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: library-catalog
+          path: catalog
+      - name: Publish the tested catalogue for the current main commit
+        working-directory: catalog
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CHANNEL: ${{ needs.catalog.outputs.channel }}
+        run: |
+          set -euo pipefail
+          sha256sum --check --strict SHA256SUMS
+          case "$CHANNEL" in
+            stable) flags=(--latest) ;;
+            prerelease) flags=(--prerelease --latest=false) ;;
+            *) echo "Missing or invalid release channel" >&2; exit 1 ;;
+          esac
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "A newer main commit superseded this catalogue."
+            exit 0
+          fi
+          tag="catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA"
+          gh release create "$tag" --verify-tag "${flags[@]}" \
+            --title "KScript libraries $tag" \
+            --notes "Offline KScript libraries and VS Code extension from $GITHUB_SHA." \
+            kscript-libraries-v1.json kscript-ide.vsix SHA256SUMS

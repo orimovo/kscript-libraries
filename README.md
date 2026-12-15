@@ -13,6 +13,8 @@ The CLI supplies bounded transport and compiler data. Opening a project cannot s
 
 ## Run a server-rendered page
 
+Try the [multilingual HTTP app](examples/localized/README.md) for typed routes, translations, escaped HTML and tested error responses.
+
 Follow the [HTTP example and limits](libraries/kscript-http/README.md) with the developer CLI. The [application](libraries/web.kscript) imports [file I/O](libraries/kscript-io/README.md) and [HTTP](libraries/kscript-http/README.md). Its [components](libraries/_components/home.kscript) call the [HTML renderer](libraries/kscript-html/README.md) in KScript. The page needs no JavaScript, YAML or separate template engine.
 
 ````kscript

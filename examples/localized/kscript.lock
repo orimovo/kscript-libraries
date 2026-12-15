@@ -1,0 +1,66 @@
+{
+  "entry": "main.kscript",
+  "files": {
+    "_components/page.kscript": {
+      "imports": {
+        "html": "kscript-html/src/index.kscript"
+      },
+      "manifest": {
+        "name": null,
+        "sha256": "ea635c73e0b7a56bed64e7af3238e50545b1514900728917f39d621a896ada2d",
+        "version": null
+      },
+      "sha256": "b9f2128816e47b4e797086c8cda6b845bcea5e737fdfc314f5fa72a8d3f7ece9"
+    },
+    "kscript-html/src/index.kscript": {
+      "imports": {},
+      "manifest": {
+        "name": "kscript/html",
+        "sha256": "750b37d70fdde219266ea10976518e2b5dc2ac8af10efe4be40edf1d9b2bc432",
+        "version": "0.1.0"
+      },
+      "sha256": "fdbe9ef9d56f0a7022710f79939f6fa02444c220403068fd4bd57d5799ddb10d"
+    },
+    "kscript-http/src/index.kscript": {
+      "imports": {},
+      "manifest": {
+        "name": "kscript/http",
+        "sha256": "27180bde3eeea572272199a808fc3e98ff3b2eefa7d4cb72da1870ba43e973f6",
+        "version": "0.2.0"
+      },
+      "sha256": "33a3d5081edbda16e9cca1a675a9ce3a20c8b536da41824f0dab6eb7d793a27d"
+    },
+    "kscript-i18n/src/index.kscript": {
+      "imports": {},
+      "manifest": {
+        "name": "kscript/i18n",
+        "sha256": "2dd0e39cab0b56247315a4169d3f71a9138d5f968b361e83954f5bf95bcd4609",
+        "version": "0.1.0"
+      },
+      "sha256": "233adfd09692fa3098617f0ac327053f99e141a9d206016cd0c5b695f9628c6a"
+    },
+    "kscript-router/src/index.kscript": {
+      "imports": {},
+      "manifest": {
+        "name": "kscript/router",
+        "sha256": "dc6c1aed14615bf2c81978b7538d67b796d2b21871994e4d2aeebd92c5f1223f",
+        "version": "0.1.0"
+      },
+      "sha256": "a3c9e7e8afe4ca9f26946d9a614cfea689df5ed8563223647770255727b0e58a"
+    },
+    "main.kscript": {
+      "imports": {
+        "http": "kscript-http/src/index.kscript",
+        "i18n": "kscript-i18n/src/index.kscript",
+        "page": "_components/page.kscript",
+        "router": "kscript-router/src/index.kscript"
+      },
+      "manifest": {
+        "name": null,
+        "sha256": "ea635c73e0b7a56bed64e7af3238e50545b1514900728917f39d621a896ada2d",
+        "version": null
+      }
+    }
+  },
+  "schemaVersion": 1
+}

@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "dependencies": {
+    "kscript/html": { "path": "kscript-html" },
+    "kscript/http": { "path": "kscript-http" },
+    "kscript/i18n": { "path": "kscript-i18n" },
+    "kscript/router": { "path": "kscript-router" }
+  }
+}
