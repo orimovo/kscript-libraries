@@ -1,0 +1,129 @@
+export interface Route { method: string, path: string, name: string }
+export interface Router { entries: list }
+export interface Match { status: int, name: string, params: map, allow: string }
+
+fn identifier(value: string): bool {
+    let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_"
+    if value == "" or value.length > 64 or not letters->contains(value->slice(0, 1)) { return false }
+    for char in value->chars() {
+        if not (letters + "0123456789")->contains(char) { return false }
+    }
+    return true
+}
+
+// The caller supplies the path alone. Never normalize, decode or evaluate it.
+fn segments(path: string, pattern: bool): list? {
+    if path == "/" { return [] }
+    if path.length > 2048 or not path->startsWith("/") { return null }
+    let parts = path->slice(1)->split("/")
+    if parts.length > 32 { return null }
+    let literal = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"
+    var names = []
+    for part in parts {
+        if part in ["", ".", ".."] { return null }
+        if pattern and part->startsWith(":") {
+            let key = part->slice(1)
+            if not identifier(key) or key in names { return null }
+            names = names->push(key)
+        } else {
+            for char in part->chars() {
+                if not literal->contains(char) { return null }
+            }
+        }
+    }
+    return parts
+}
+
+export fn route(method: string, path: string, name: string): Route {
+    return {method: method, path: path, name: name}
+}
+
+fn checkRoute(item: any) {
+    assert(item->type() == "map")
+    for key in ["method", "path", "name"] { assert(item->get(key)->type() == "string") }
+    assert(item.method in ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
+    assert(identifier(item.name))
+}
+
+export fn group(prefix: string, routes: list): list {
+    assert(segments(prefix, true) != null and routes.length <= 256)
+    var result = []
+    for item in routes {
+        checkRoute(item)
+        assert(item.path->startsWith("/"))
+        let path = prefix == "/" ? item.path : (item.path == "/" ? prefix : prefix + item.path)
+        result = result->push(route(item.method, path, item.name))
+    }
+    return result
+}
+
+// One bit per segment gives lexicographic precedence to the first differing
+// literal. Replacing each capture with ":" detects equivalent patterns.
+export fn table(routes: list): Router {
+    assert(routes.length <= 256)
+    var entries = []
+    var seen = {}
+    for item in routes {
+        checkRoute(item)
+        let parts = segments(item.path, true)
+        assert(parts != null)
+        var rank = ""
+        var shape = item.method
+        for part in parts ?? [] {
+            let capture = part->startsWith(":")
+            rank += capture ? "0" : "1"
+            shape += "/" + (capture ? ":" : part)
+        }
+        assert(not seen->has(shape))
+        seen = seen->set(shape, true)
+        entries = entries->push({method: item.method, name: item.name, parts: parts, rank: rank})
+    }
+    return {entries: entries}
+}
+
+fn captures(pattern: list, parts: list): map? {
+    var params = {}
+    for i in 0..parts.length {
+        let part = pattern[i]
+        if part->startsWith(":") {
+            params = params->set(part->slice(1), parts[i])
+        } else if part != parts[i] {
+            return null
+        }
+    }
+    return params
+}
+
+fn failure(status: int, allow: string = ""): Match {
+    return {status: status, name: "", params: {}, allow: allow}
+}
+
+export fn match(router: Router, method: string, path: string): Match {
+    if method == "" or method.length > 32 { return failure(400) }
+    for char in method->chars() {
+        if not "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"->contains(char) { return failure(400) }
+    }
+    let parsed = segments(path, false)
+    if parsed == null { return failure(400) }
+    let parts = parsed ?? []
+    var best = ""
+    var methods = []
+    var result = failure(404)
+    for entry in router.entries {
+        if entry.parts.length != parts.length or entry.rank < best { continue }
+        let params = captures(entry.parts, parts)
+        if params == null { continue }
+        // A more specific path also supersedes methods on broader routes.
+        if entry.rank > best {
+            best = entry.rank
+            methods = []
+            result = failure(404)
+        }
+        methods = methods->push(entry.method)
+        if entry.method == method {
+            result = {status: 200, name: entry.name, params: params, allow: ""}
+        }
+    }
+    if result.status == 404 and methods.length > 0 { return failure(405, methods->join(", ")) }
+    return result
+}

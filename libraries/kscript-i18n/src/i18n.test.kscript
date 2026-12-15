@@ -1,0 +1,69 @@
+import "./index.kscript" as i18n
+
+fn testPageLanguage() {
+    let locales = ["en", "pt-BR", "fr"]
+    assert(i18n.pageLanguage("/", locales) == "en")
+    assert(i18n.pageLanguage("/pt-BR/download", locales) == "pt-BR")
+    assert(i18n.pageLanguage("/france", locales) == "en")
+    assert(i18n.localePath("/fr", "en", locales) == "/")
+    assert(i18n.localePath("/", "fr", locales) == "/fr")
+    assert(i18n.localePath("/fr/download#start", "pt", locales) == "/pt-BR/download#start")
+    assert(i18n.localePath("#start", "fr", locales) == "/fr#start")
+    assert(i18n.localePath("/fr/download/", "pt", locales) == "/pt-BR/download/")
+}
+
+fn testRedirect() {
+    let locales = ["en", "pt-BR", "fr"]
+    assert(i18n.languageRedirect("/fr", locales, cookie: "pt") == null)
+    assert(i18n.languageRedirect("/fr", locales, asked: "pt", cookie: "en") == "/pt-BR?lang=pt-BR")
+    assert(i18n.languageRedirect("/", locales, cookie: "pt") == "/pt-BR")
+}
+
+fn testTranslate() {
+    let messages = {en: {hello: 'Hello {name}'}, fr: {hello: 'Bonjour {name}'}}
+    assert(i18n.translate(messages, "hello", "fr", values: {name: "Ada"}) == "Bonjour Ada")
+    assert(i18n.translate(messages, "hello", "de", values: {name: "雪"}) == "Hello 雪")
+    assert(i18n.translate(messages, "unknown", "fr") == "unknown")
+}
+
+fn testPreferences() {
+    let locales = ["fr", "en-GB", "en-US", "zh-CN"]
+    assert(i18n.pageLanguage("/download", locales) == "fr")
+    assert(i18n.pageLanguage("/en-gb/download", locales) == "en-GB")
+    assert(i18n.localePath("/download", "en-us", locales) == "/en-US/download")
+    assert(i18n.localePath("/en-GB/download", "en-AU", locales) == "/en-GB/download")
+    assert(i18n.localePath("/download", "it", locales) == null)
+    assert(i18n.languageRedirect("/en-US/install", locales, asked: "FR") == "/install?lang=fr")
+    assert(i18n.languageRedirect("/download", locales, cookie: "zh-Hans") == "/zh-CN/download")
+    assert(i18n.languageRedirect("/fr/download", locales, cookie: "en") == null)
+    assert(i18n.languageRedirect("/download", locales, asked: "it", cookie: "en") == null)
+    assert(i18n.languageRedirect("/download", locales, asked: "fr") == null)
+    assert(i18n.languageRedirect("/download", locales) == null)
+}
+
+fn testUnsafeInput() {
+    let locales = ["en", "fr"]
+    for path in ["", "https://example.org", "relative", "//host", "/fr//host", "/fr/\\host",
+                 "/../out", "/fr/./out", "/%2fhost", "/fr/%5Chost", "/%0d%0a", "/#bad?", "/fr/en/download",
+                 "/fr?lang=en", "/\r\nLocation: /", "/" + "x"->repeat(2048)] {
+        assert(i18n.pageLanguage(path, locales) == null)
+        assert(i18n.localePath(path, "fr", locales) == null)
+        assert(i18n.languageRedirect(path, locales, asked: "en") == null)
+        assert(i18n.languageRedirect(path, locales, cookie: "fr") == null)
+    }
+    assert(i18n.languageRedirect("/#bad", locales, asked: "fr") == null)
+    assert(i18n.languageRedirect("/" + "x"->repeat(2047), locales, asked: "fr") == null)
+    for wish in ["", "fr-", "fr--ca", "fr-//attacker", "fr-x?next=//host", "fr\r\n", "fr&x=y"] {
+        assert(i18n.languageRedirect("/", locales, asked: wish, cookie: "fr") == null)
+        assert(i18n.languageRedirect("/", locales, cookie: wish) == null)
+    }
+}
+
+fn testLiteralValues() {
+    let messages = {en: {count: '{n} {name} {name} {missing}', title: "English"}, fr: {title: ""}}
+    let values = {name: '{n}', n: 3}
+    assert(i18n.translate(messages, "count", "fr", values: values) == '3 {n} {n} {missing}')
+    assert(i18n.translate(messages, "title", "fr") == "")
+    assert(i18n.translate(messages, "title", "de", fallback: "fr") == "")
+    assert(i18n.translate(messages, '{n}', "fr", values: values) == '{n}')
+}

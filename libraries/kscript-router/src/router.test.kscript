@@ -1,0 +1,100 @@
+import "./index.kscript" as router
+
+fn testRoot() {
+    let routes = router.table([router.route("GET", "/", "root")])
+    assert(router.match(routes, "GET", "/").name == "root")
+    assert(router.match(routes, "POST", "/").status == 405)
+    assert(router.match(routes, "GET", "/missing").status == 404)
+}
+
+fn testParametersAndGroups() {
+    let children = [
+        router.route("GET", "/", "list"),
+        router.route("GET", "/:item_id", "show")
+    ]
+    let scoped = router.group("/teams/:team/items", children)
+    let routes = router.table(router.group("/v1", scoped))
+    let result: router.Match = router.match(routes, "GET", "/v1/teams/alpha/items/007")
+    assert(result == {status: 200, name: "show", params: {team: "alpha", item_id: "007"}, allow: ""})
+    assert(router.match(routes, "GET", "/v1/teams/b/items").params == {team: "b"})
+    assert(router.match(routes, "GET", "/v1/teams/b/items/i/extra").status == 404)
+    assert(router.group("/", children) == children)
+    assert(children[0].path == "/")
+}
+
+fn testLiteralPrecedence() {
+    let general = router.route("GET", "/items/:id", "item")
+    let exact = router.route("GET", "/items/new", "create")
+    for rows in [[general, exact], [exact, general]] {
+        let routes = router.table(rows)
+        assert(router.match(routes, "GET", "/items/new").name == "create")
+        assert(router.match(routes, "GET", "/items/New").name == "item")
+        assert(router.match(routes, "GET", "/items/abc-1.2_~").params == {id: "abc-1.2_~"})
+    }
+    let overlap = router.table([
+        router.route("GET", "/:x/edit/info", "later"),
+        router.route("GET", "/books/:y/:z", "earlier")
+    ])
+    assert(router.match(overlap, "GET", "/books/edit/info").name == "earlier")
+    assert(router.match(overlap, "GET", "/tools/edit/info").name == "later")
+}
+
+fn testMethods() {
+    let broad = router.route("POST", "/items/:id", "update")
+    let get = router.route("GET", "/items/new", "create")
+    let head = router.route("HEAD", "/items/new", "preview")
+    for rows in [[broad, get, head], [get, broad, head]] {
+        let routes = router.table(rows)
+        let denied = router.match(routes, "POST", "/items/new")
+        assert(denied == {status: 405, name: "", params: {}, allow: "GET, HEAD"})
+        assert(router.match(routes, "HEAD", "/items/new").name == "preview")
+        assert(router.match(routes, "get", "/items/new").status == 405)
+        assert(router.match(routes, "DELETE", "/items/7").allow == "POST")
+        assert(router.match(routes, "PATCH", "/other").status == 404)
+    }
+    let same = router.table([
+        router.route("GET", "/:id", "read"),
+        router.route("PUT", "/:slug", "replace")
+    ])
+    assert(router.match(same, "PUT", "/hello").params == {slug: "hello"})
+    assert(router.match(same, "HEAD", "/hello").allow == "GET, PUT")
+    assert(router.match(router.table([]), "OPTIONS", "/").status == 404)
+}
+
+fn testInvalidRequests() {
+    let routes = router.table([router.route("GET", "/:id", "show")])
+    let bad = {status: 400, name: "", params: {}, allow: ""}
+    for path in ["", "a", "//", "/.", "/..", "/x/../y", "/x/", "//x", "/x//y", "/?key=a",
+                 "/x#y", "/x\\y", "/%2e%2e", "/a%2Fb", "/%00", "/%xx", "/a b", "/x\r\n",
+                 '/{assert(false)}', "/<h1>", "/雪", "/a"->repeat(33), "/" + "x"->repeat(2048)] {
+        assert(router.match(routes, "GET", path) == bad)
+    }
+    for method in ["", "GET\n", "G ET", "A"->repeat(33)] {
+        assert(router.match(routes, method, "/x") == bad)
+    }
+    assert(router.match(routes, "GET", "/" + "x"->repeat(2047)).status == 200)
+}
+
+fn testLimitsAndAllow() {
+    let methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+    var declarations = []
+    for method in methods {
+        let item: router.Route = router.route(method, "/:key", "handler")
+        declarations = declarations->push(item)
+    }
+    let routes = router.table(declarations)
+    for method in methods {
+        assert(router.match(routes, method, "/value").params == {key: "value"})
+    }
+    assert(router.match(routes, "TRACE", "/value").allow == methods->join(", "))
+
+    let path = "/a"->repeat(32)
+    let name = "x"->repeat(64)
+    var rows = [router.route("GET", path, name)]
+    for i in 1..256 {
+        rows = rows->push(router.route("GET", "/r/{i}", "read"))
+    }
+    let full = router.table(rows)
+    assert(router.match(full, "GET", path).name == name)
+    assert(router.match(full, "GET", "/r/255").name == "read")
+}

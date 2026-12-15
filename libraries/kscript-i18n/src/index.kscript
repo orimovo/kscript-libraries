@@ -1,0 +1,126 @@
+// A small language-tag subset. Only configured codes ever enter a URL.
+fn validTag(code: string): bool {
+    if code.length < 2 or code.length > 35 { return false }
+    let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let parts = code->split("-")
+    if not (parts[0].length in [2, 3]) { return false }
+    for char in parts[0]->chars() {
+        if not letters->contains(char) { return false }
+    }
+    for part in parts->skip(1) {
+        if part.length < 2 or part.length > 8 { return false }
+        for char in part->chars() {
+            if not (letters + "0123456789")->contains(char) { return false }
+        }
+    }
+    return true
+}
+
+fn checkLocales(locales: string[]) {
+    assert(locales.length > 0 and locales.length <= 128)
+    var seen = {}
+    for code in locales {
+        assert(validTag(code) and not seen->has(code->lower()))
+        seen = seen->set(code->lower(), true)
+    }
+}
+
+fn choose(wish: string, locales: string[], exact: bool): string? {
+    if not validTag(wish) { return null }
+    let wanted = wish->lower()
+    var related: string? = null
+    for code in locales {
+        let tag = code->lower()
+        if tag == wanted { return code }
+        if not exact and related == null and tag->before("-") == wanted->before("-") {
+            related = code
+        }
+    }
+    return related
+}
+
+// Reject ambiguous separators before removing any prefix. In particular,
+// stripping a locale from /fr//host must never produce a network-path URL.
+fn parse(path: string, locales: string[]): map? {
+    checkLocales(locales)
+    if path.length > 2048 or not path->startsWith("/") or path->contains("//") { return null }
+    for char in path->chars() {
+        if not "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/-._~"->contains(char) { return null }
+    }
+    let parts = path->split("/")
+    if "." in parts or ".." in parts { return null }
+    let prefix = choose(parts[1], locales, true)
+    if prefix == null { return {code: locales[0], plain: path, prefixed: false} }
+    // A second prefix would change the page when switching to the default.
+    if parts.length > 2 and choose(parts[2], locales, true) != null { return null }
+    let tail = path->slice(parts[1].length + 1)
+    return {code: prefix, plain: tail == "" ? "/" : tail, prefixed: true}
+}
+
+export fn pageLanguage(path: string, locales: string[]): string? {
+    return parse(path, locales)?.code
+}
+
+fn local(plain: string, code: string, fallback: string): string? {
+    if code == fallback { return plain }
+    let path = "/" + code + (plain == "/" ? "" : plain)
+    return path.length <= 2048 ? path : null
+}
+
+export fn localePath(path: string, code: string, locales: string[]): string? {
+    if path.length > 2048 { return null }
+    var anchor = ""
+    if path->contains("#") {
+        let id = path->after("#")
+        for char in id->chars() {
+            if not "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"->contains(char) { return null }
+        }
+        anchor = "#" + id
+    }
+    let plain = path->before("#")
+    let page = parse(plain == "" and anchor != "" ? "/" : plain, locales) ?? {}
+    let chosen = choose(code, locales, false) ?? ""
+    if page.length == 0 or chosen == "" { return null }
+    let target = local(page.plain, chosen, locales[0]) ?? ""
+    if target == "" or target.length + anchor.length > 2048 { return null }
+    return target + anchor
+}
+
+export fn languageRedirect(path: string, locales: string[], asked: string? = null, cookie: string? = null): string? {
+    let page = parse(path, locales) ?? {}
+    if page.length == 0 { return null }
+    if asked == null and page.prefixed { return null }
+    let chosen = choose(asked ?? cookie ?? "", locales, false) ?? ""
+    if chosen == "" { return null }
+    if chosen == page.code { return null }
+    let target = local(page.plain, chosen, locales[0]) ?? ""
+    if target == "" { return null }
+    return asked == null ? target : target + "?lang=" + chosen
+}
+
+fn message(messages: map, code: string, key: string): string? {
+    let table = messages->get(code, {})
+    assert(table->type() == "map")
+    let text = table->get(key)
+    assert(text == null or text->type() == "string")
+    return text
+}
+
+// Split only the original text. A replacement containing another placeholder
+// is data, regardless of key order.
+export fn translate(messages: map, key: string, locale: string, fallback: string = "en", values: map? = null): string {
+    let text = message(messages, locale, key) ?? message(messages, fallback, key)
+    if text == null { return key }
+    if values == null { return text }
+    let parts = text->split('{')
+    var result = parts[0]
+    for part in parts->skip(1) {
+        let name = part->before('}')
+        if name != "" and part->contains('}') and values->has(name) {
+            result += values[name]->toString() + part->after('}')
+        } else {
+            result += '{' + part
+        }
+    }
+    return result
+}

@@ -7,7 +7,9 @@ Optional source packages for [KScript](https://github.com/orimovo/kscript-lang).
 | [kscript/mcp](libraries/kscript-mcp/src/index.kscript) | JSON-RPC replies and read-only catalogue discovery |
 | [kscript/lsp](libraries/kscript-lsp/src/index.kscript) | Editor capabilities, diagnostic messages and completion replies |
 
-The developer CLI bundles a reviewed snapshot of these services. It supplies bounded transport and compiler data. Opening a project cannot replace the built-in services. To change a service, update its source here first, run the protocol tests with the candidate CLI and update the pinned copy in the toolchain.
+The KScript installer downloads the [latest stable library release](https://github.com/orimovo/kscript-libraries/releases/latest) for developer installations. It checks the catalogue and VSIX, then tests compatibility before replacing an installation. Run the installer again to update. Use `--libraries-tag catalog/NUMBER.ATTEMPT` to pin a published release. Air-gapped installations can use the native installer's prepackaged catalogue. The production profile omits both files.
+
+The CLI supplies bounded transport and compiler data. Opening a project cannot select replacement protocol handlers. CI tests changes against a pinned compiler and publishes a separate release after the platform and version checks. A catalogue containing a prerelease package stays off the stable channel.
 
 ## Run a server-rendered page
 
@@ -73,6 +75,8 @@ After the Linux, Windows and macOS checks pass on main, CI tags new package vers
 
 | Install with `kscript lib add` | Public API | Runtime access |
 | --- | --- | --- |
+| [kscript/router](libraries/kscript-router/README.md) | Typed routes, groups, path parameters and method selection | None |
+| [kscript/i18n](libraries/kscript-i18n/README.md) | Language selection, local paths and message translation | None |
 | [kscript/http](libraries/kscript-http/README.md) | `Request`, `Method`, `StatusCode`, `receive`, `respond` | An explicit listener |
 | [kscript/graph](libraries/kscript-graph/README.md) | `Graph`, `Route`, graph literals, traversal and weighted paths | None |
 | [kscript/mask](libraries/kscript-mask/README.md) | `Mask`, `Run`, mask literals, grid matching and captures | None |
@@ -109,6 +113,8 @@ The script runs with Bash from the package root. Write all deliverables under th
 python3 -B tools/builds.py --list
 python3 -B tools/builds.py ide --output target/editor
 python3 -B tests/builds.py
+python3 -B tools/catalog.py --editor target/editor/kscript-ide.vsix --output target/catalog
+python3 -B tests/catalog.py
 ```
 
 Use a new output path on each run. A compiler release opts into a named package build at an exact commit and verifies the expected files and digest. A new build script alone cannot add files to KScript distributions.

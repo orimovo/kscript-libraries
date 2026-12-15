@@ -1,0 +1,115 @@
+"""Check the release assets with disposable copies of the library tree."""
+from hashlib import sha256
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from zipfile import ZipFile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+CATALOG = "kscript-libraries-v1.json"
+EDITOR = "kscript-ide.vsix"
+
+
+class Catalog(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.libs = self.root / "libraries"
+        shutil.copytree(ROOT / "libraries", self.libs)
+        # Keep both channel tests independent of the checkout's current versions.
+        for path in self.libs.glob("kscript-*/kscript.json"):
+            data = json.loads(path.read_bytes())
+            path.write_text(json.dumps(data | {"version": "1.2.3+build-1"}))
+        (self.root / "tools").mkdir()
+        for tool in ("catalog.py", "releases.py"):
+            shutil.copyfile(ROOT / "tools" / tool, self.root / "tools" / tool)
+        self.manifest = self.libs / "kscript-io/kscript.json"
+        self.entry = self.libs / "kscript-io/src/index.kscript"
+        self.editor = self.root / EDITOR
+        self.output = self.root / "new output"
+        metadata = dict(publisher="orimovo", name="kscript-ide", version="1.2.3+build-1")
+        with ZipFile(self.editor, "w") as archive:
+            archive.writestr("extension/package.json", json.dumps(metadata))
+
+    def cli(self):
+        return subprocess.run([sys.executable, "-B", self.root / "tools/catalog.py",
+                               "--editor", self.editor, "--output", self.output],
+                              capture_output=True, text=True)
+
+    def bundle(self, channel):
+        result = self.cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), channel)
+        return {p.name: p.read_bytes() for p in self.output.iterdir()}
+
+    def reject(self):
+        self.assertNotEqual(self.cli().returncode, 0)
+        self.assertFalse(self.output.exists())
+
+    def test_exact_sources_checksums_and_repeatability(self):
+        self.entry.write_bytes('echo "🧭"\r\n'.encode("utf-8"))
+        assets = self.bundle("stable")
+        self.output = self.root / "second"
+        self.assertEqual(assets, self.bundle("stable"))
+        self.assertEqual(set(assets), {CATALOG, EDITOR, "SHA256SUMS"})
+        self.assertEqual(assets[EDITOR], self.editor.read_bytes())
+        expected = "".join(f"{sha256(assets[name]).hexdigest()}  {name}\n"
+                           for name in (CATALOG, EDITOR))
+        self.assertEqual(assets["SHA256SUMS"], expected.encode("ascii"))
+        names = ["kscript.json", "web.kscript", "kscript.lock",
+                 "_components/home.kscript", "_components/hello-card.kscript"]
+        for folder in self.libs.glob("kscript-*"):
+            names.extend([folder.name + "/kscript.json", folder.name + "/src/index.kscript"])
+        files = {name: (self.libs / name).read_bytes().decode("utf-8") for name in names}
+        self.assertEqual(json.loads(assets[CATALOG]), dict(
+            schemaVersion=1, ideSha256=sha256(assets[EDITOR]).hexdigest(), files=files))
+
+    def test_prerelease_of_any_library_prevents_latest(self):
+        data = json.loads(self.manifest.read_bytes())
+        self.manifest.write_text(json.dumps(data | {"version": "1.0.0-rc.1+build"}))
+        self.bundle("prerelease")
+
+    def test_invalid_package_or_mismatched_editor(self):
+        data = json.loads(self.manifest.read_bytes())
+        for bad in (dict(name="kscript/math"), dict(version="1.0"), dict(kind="app"),
+                    dict(exports={".": "../other.kscript"})):
+            with self.subTest(bad=bad):
+                self.manifest.write_text(json.dumps(data | bad))
+                self.reject()
+        self.manifest.write_text(json.dumps(data))
+        with ZipFile(self.editor, "w") as archive:
+            archive.writestr("extension/package.json", json.dumps(
+                dict(publisher="other", name="kscript-ide", version="0.1.0")))
+        self.reject()
+
+    def test_asset_limits_and_encoding(self):
+        self.entry.write_bytes(b"\xff")
+        self.reject()
+        self.entry.write_bytes(b"x" * (4 * 1024 * 1024))
+        self.reject()
+        self.entry.write_bytes(b"echo 1")
+        self.editor.write_bytes(self.editor.read_bytes().ljust(65537, b" "))
+        self.reject()
+
+    def test_no_links_or_missing_sources(self):
+        outside = self.entry.parent.rename(self.root / "outside")
+        self.reject()
+        self.entry.parent.symlink_to(outside, target_is_directory=True)
+        self.reject()
+
+    def test_existing_output_is_preserved(self):
+        self.output.mkdir()
+        previous = self.output / CATALOG
+        previous.write_bytes(b"previous")
+        self.assertNotEqual(self.cli().returncode, 0)
+        self.assertEqual(previous.read_bytes(), b"previous")
+
+
+if __name__ == "__main__":
+    unittest.main()

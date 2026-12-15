@@ -1,0 +1,18 @@
+name: Assemble the KScript library catalogue
+description: Build the developer assets from a reviewed revision for offline installation
+runs:
+  using: composite
+  steps:
+    - name: Build the editor and package the catalogue
+      shell: bash
+      run: |
+        set -euo pipefail
+        tools="$GITHUB_ACTION_PATH/../../../tools"
+        python3 -B "$tools/builds.py" ide --output "$RUNNER_TEMP/editor"
+        python3 -B "$tools/catalog.py" --editor "$RUNNER_TEMP/editor/kscript-ide.vsix" \
+          --output "$RUNNER_TEMP/catalog"
+    - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+      with:
+        name: library-catalog
+        path: ${{ runner.temp }}/catalog
+        if-no-files-found: error
