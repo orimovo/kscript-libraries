@@ -1,0 +1,53 @@
+name: KScript libraries
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  libraries:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: orimovo/kscript-lang
+          ref: 97637dad49fb63f312ba2dae63504fce3bd557cf
+          path: toolchain
+          persist-credentials: false
+      - name: Test candidate services against the compiler hosts
+        working-directory: toolchain
+        shell: bash
+        run: |
+          for name in kscript-lsp kscript-mcp; do
+            cp "../libraries/$name/src/index.kscript" "libraries/$name/src/index.kscript"
+            cp "../libraries/$name/kscript.json" "libraries/$name/kscript.json"
+          done
+          cargo test --locked --features mcp,lsp --test mcp --test lsp
+      - name: Build the pinned host
+        working-directory: toolchain
+        run: cargo build --locked --release --features host --bin kscript
+      - name: Test packages on VM and standalone executables
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          runner=python3
+          cli=toolchain/target/release/kscript
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            runner=python
+            cli=$cli.exe
+          fi
+          "$runner" -B tests/web.py "$cli"
+          "$runner" -B tests/xml.py "$cli"

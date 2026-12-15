@@ -27,3 +27,24 @@ export fn render(name: string): string {
 ````
 
 The template is trusted markup. The renderer accepts slots in text positions and escapes values once. A name containing `{name}` stays literal. An application imports components explicitly, which lets the compiler check their signatures and the resolver lock their dependencies.
+
+## XML data
+
+[kscript/xml](libraries/kscript-xml/README.md) reads and writes small XML documents as plain data. It has no filesystem or network permissions. The caller chooses how to obtain and store the text.
+
+```kscript
+import "kscript/xml" as xml
+
+let book = xml.read('<book id="7">Tea &amp; coffee</book>')
+assert(book.attributes.id == "7")
+echo xml.write(book)
+```
+
+## Verify a change
+
+The [workflow](.github/workflows/libraries.yml) pins the language host, checks the candidate MCP and LSP packages with real client transcripts, then runs the package tests on both the VM and standalone programs. The native tests require a Rust toolchain on the test machine. For the web tests use a KScript CLI with host support and allow a temporary loopback listener.
+
+```sh
+python3 -B tests/web.py /absolute/path/to/kscript
+python3 -B tests/xml.py /absolute/path/to/kscript
+```
