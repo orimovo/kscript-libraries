@@ -1,0 +1,107 @@
+import "./index.kscript" as graph
+
+fn testTowns() {
+    let roads = ```graph
+London -- Oxford (57)
+Oxford -- Bath (70)
+London -- Reading (40)
+Reading -- Bath (73)
+```
+    assert(roads.directed == false)
+    assert(roads.nodes == ["London", "Oxford", "Bath", "Reading"])
+    assert(roads.edges.length == 4)
+    assert(graph.neighbours(roads, of: "London") == ["Oxford", "Reading"])
+    assert(graph.edge(roads, "Bath", "Oxford") == {from: "Bath", to: "Oxford", weight: 70})
+    assert(graph.edge(roads, "London", "Bath") == null)
+}
+
+fn testArrows() {
+    let jobs = graph.docblock("install->test\rtest -> deploy // CI\r\nreview")
+    assert(jobs.directed == true and jobs.nodes[3] == "review")
+    assert(graph.neighbours(jobs, "test") == ["deploy"])
+    assert(graph.neighbours(jobs, "test", incoming: true) == ["install"])
+    assert(graph.edge(jobs, "test", "install") == null)
+}
+
+fn testRoutes() {
+    let roads = graph.fromEdges([
+        ["London", "Oxford", 57], ["Oxford", "Bath", 70],
+        ["London", "Reading", 40], ["Reading", "Bath", 73], ["Whitby"]
+    ])
+    let route = graph.path(roads, from: "London", to: "Bath") ?? {}
+    assert(route.nodes == ["London", "Reading", "Bath"])
+    assert(route.steps == 2 and route.cost == 113)
+    assert(graph.path(roads, "London", "Bath", avoid: ["Reading"])?.cost == 127)
+    assert(graph.path(roads, "London", "Whitby") == null)
+    assert(graph.path(roads, "London", "Bath", avoid: ["London"]) == null)
+    assert(graph.distances(roads, "London") == {London: 0, Reading: 40, Oxford: 57, Bath: 113})
+    let back = graph.path(roads, "Bath", "London") ?? {}
+    assert(back.edges[0] == {from: "Bath", to: "Reading", weight: 73})
+    assert(back.edges[1].to == "London")
+    let stay = graph.path(roads, "Bath", "Bath")
+    assert(stay == {cost: 0, steps: 0, nodes: ["Bath"], edges: []})
+}
+
+fn testZeroCostAndFewest() {
+    let net = graph.docblock("a -> c (8)\na -> b (0)\nb -> a (0)\nb -> c (2.5)")
+    let cheapest = graph.path(net, "a", "c") ?? {}
+    assert(cheapest.nodes == ["a", "b", "c"] and cheapest.cost == 2.5)
+    let direct = graph.path(net, "a", "c", fewest) ?? {}
+    assert(direct.steps == 1 and direct.cost == 1 and direct.edges[0].weight == 8)
+    assert(graph.path(net, "c", "a") == null)
+}
+
+fn testLargeDistanceDoesNotAddReturnEdge() {
+    let roads = graph.fromEdges([[1, 2, 9223372036854775807]])
+    assert(graph.distances(roads, 1)["2"] == 9223372036854775807)
+}
+
+fn testLabelsAndComments() {
+    let g = ```graph
+// ignore -- and -> here
+1--'1' ( 0 ) // weight
+'1' -- "Tea // 雪"
+"Tea // 雪"--'X--Y'
+'can\'t' -- '{assert(false)}'
+```
+    assert(g.nodes == [1, "1", "Tea // 雪", "X--Y", "can't", '{assert(false)}'])
+    assert(graph.walk(g, 1) == [1, "1", "Tea // 雪", "X--Y"])
+    assert(graph.path(g, 1, "X--Y")?.cost == 2)
+    assert(not graph.reachable(g, 1, "can't"))
+}
+
+fn testRepeatedEdgesAndLoops() {
+    let g = graph.fromEdges([[5, [7, 6, 2]], [7, 5, 4], [7, 7], [7, 8]])
+    assert(g.edges.length == 5)
+    assert(graph.neighbours(g, 5) == [7, 6, 2])
+    assert(graph.neighbours(g, 7) == [5, 7, 8])
+    assert(graph.edge(g, 5, 7)?.weight == 4)
+    assert(graph.walk(g, 5) == [5, 7, 6, 2, 8])
+    assert(graph.reachable(g, 8, 6))
+}
+
+fn testComponents() {
+    let net = graph.docblock("a -> b\nc -> d\nb -> a\nd -> c\nc -> b\ne -> e\nf")
+    assert(graph.components(net) == [["a", "b", "c", "d"], ["e"], ["f"]])
+    assert(graph.components(net, strong) == [["a", "b"], ["c", "d"], ["e"], ["f"]])
+    assert(graph.reachable(net, "d", "a"))
+    assert(not graph.reachable(net, "a", "c"))
+    assert(graph.reachable(net, "f", "f"))
+    let roads = graph.docblock("a--b\nc--d\na--e")
+    assert(graph.components(roads) == [["a", "b", "e"], ["c", "d"]])
+    assert(graph.components(roads, strong) == graph.components(roads))
+}
+
+fn testOrdering() {
+    let jobs = ```graph
+install -> test
+install -> lint
+lint -> deploy
+test -> deploy
+```
+    assert(graph.order(jobs) == ["install", "test", "lint", "deploy"])
+    assert(graph.topologicalOrder(graph.docblock("a->b\nb->a")) == null)
+    assert(graph.topologicalOrder(graph.docblock("a->a")) == null)
+    assert(graph.topologicalOrder(graph.fromEdges([], directed)) == [])
+    assert(graph.components(graph.docblock("")) == [])
+}

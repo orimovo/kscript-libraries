@@ -1,0 +1,10 @@
+import "kscript/providers" as providers
+import "kscript/docker" as docker
+
+export fn environment(name: string): docker.Environment {
+    assert(name in ["staging", "production"])
+    let image = "registry.example.org/team/worker@sha256:" + "a"->repeat(64)
+    let base = providers.setup("production")->run("site", "web.kscript", port: 8080, restart: "unless-stopped")
+    let selected = name == "staging" ? providers.setup("staging", parent: base)->run(port: 8081) : base
+    return docker.target(selected, image)
+}

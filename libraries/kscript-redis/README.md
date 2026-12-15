@@ -1,0 +1,39 @@
+# Use Redis string keys and counters
+
+Run `kscript lib add kscript/redis` in a KScript application with the matching developer CLI with host support. This package is self-contained. Save the following as `main.kscript` and use a disposable local Redis database for the example.
+
+```kscript
+import "kscript/redis" as redis
+
+assert(redis.ping())
+let key = "demo:greeting"
+assert(redis.set(key, "Hello, José!\r\n", ttlSeconds: 60))
+assert(redis.get(key) == "Hello, José!\r\n")
+assert(redis.delete(key))
+assert(redis.get(key) == null)
+```
+
+```sh
+kscript lock main.kscript
+kscript run main.kscript --connect 127.0.0.1:6379 --locked
+kscript build main.kscript --out ./demo --locked
+./demo --connect 127.0.0.1:6379
+```
+
+| Function | Result |
+| --- | --- |
+| `ping()` | Returns true on PONG. |
+| `get(key)` | Returns the stored string, including an empty string, or null for a missing key. |
+| `set(key, value, ttlSeconds: 0)` | Replaces the value and returns true. Zero or omitted TTL removes any previous expiry. A positive TTL sets expiry in seconds with the same SET command. |
+| `exists(key)` | Returns true if the key exists. |
+| `delete(key)` | Returns true if the key was removed. |
+| `expire(key, seconds)` | Sets a positive expiry and returns false for a missing key. |
+| `increment(key)` | Uses INCR and returns the new signed integer. A missing key becomes 1. |
+
+## Protocol and limits
+
+Keys and values are UTF-8 text. RESP2 bulk strings use byte lengths so embedded line breaks stay inside a single argument. Each operation opens a fresh TCP connection and sends one command followed by QUIT. The adapter reads through EOF and checks both replies, including the byte count of a returned value. Redis errors and malformed replies stop the script. Only a valid null bulk reply denotes a missing key. A failed or timed-out write may have succeeded on the server. Take care before repeating an increment.
+
+Only the entry script can call the reviewed adapter. Supply the [same explicit endpoint grant as TCP](../kscript-net/README.md#grant-one-destination) at runtime. The grant covers the entire endpoint, including raw TCP if the application also imports the network adapter. Use an isolated, trusted Redis endpoint. This client requires RESP2, QUIT and access to the default database without AUTH. It sends plaintext and has no TLS, cluster redirects, subscriptions or connection pooling.
+
+The request and reply each have a 1 MiB ceiling including framing and QUIT. A five-second deadline covers each exchange or the remaining request budget in a service handler. Missing grants, deadlines, invalid UTF-8 and oversized frames fail with the TCP adapter's error codes.

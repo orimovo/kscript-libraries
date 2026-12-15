@@ -112,3 +112,20 @@ python3 -B tests/builds.py
 ```
 
 Use a new output path on each run. A compiler release opts into a named package build at an exact commit and verifies the expected files and digest. A new build script alone cannot add files to KScript distributions.
+
+## Deploy an environment
+
+Use a developer installation in the project directory. Add the two packages and save the [environment definition](examples/deploy/environments.kscript) as `environments.kscript`.
+
+```sh
+kscript lib add kscript/providers
+kscript lib add kscript/docker
+kscript lock environments.kscript --env dev
+kscript deploy --env staging --plan
+```
+
+The [providers library](libraries/kscript-providers/README.md) builds immutable settings. The [Docker library](libraries/kscript-docker/README.md) registers `deploy`, validates a typed environment and builds Compose input. The project selects the environment by name. The example defines production and derives staging on a separate port.
+
+A plan has no effects. Review its JSON and replace the placeholder image with a trusted worker digest available to the Docker daemon. To execute, use `kscript deploy --env staging --exec /usr/bin/docker` with the actual absolute path to your trusted Docker CLI. This changes the named Compose project on the configured machine. Each required variable also needs an explicit `--pass-env NAME` grant. Values travel in the child environment. Command output and error streams stay private. The child has the operating system privileges of the caller. Treat permission to run Docker as highly privileged.
+
+The current provider targets preloaded Docker images and a local Compose installation. The earlier SSH deployment, registry publishing, uploads, automatic rollback, service supervision and scheduled backup features remain separate work. See [the provider roadmap](https://github.com/orimovo/kscript-lang/blob/main/docs/packages.md#environment-and-deployment-commands).

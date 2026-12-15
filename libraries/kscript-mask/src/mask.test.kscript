@@ -1,0 +1,170 @@
+import "./index.kscript" as mask
+
+fn testDrawnBlocks() {
+    let block = ```mask
+        ##
+        ##
+    ```
+    let roof = "###.\n###.\n...#"
+    let blocks = mask.find(roof, block)
+    assert(blocks.length == 2)
+    assert(blocks[0].kind == "Mask" and blocks[0].copies == 1)
+    assert(blocks[0].points->pluck("column") == [0, 1, 0, 1])
+    assert(blocks[0].points->pluck("row") == [0, 0, 1, 1])
+    assert(blocks[1].points[3] == {column: 2, row: 1, layer: 0, symbol: "#", value: "#"})
+    assert(mask.find(roof, block, rotated) == blocks)
+    let loose = mask.define("Block", block, {"#": ["#", "."]})
+    assert(mask.find(roof, loose).length == 6)
+    assert(mask.find(roof, block) == blocks)
+    assert(mask.find("#", block) == [])
+}
+
+fn testTree() {
+    let layout = ```mask
+          #.#
+          ...
+          #.#
+    ```
+    let tree = mask.define("Tree", layout, {".": mask.any()})
+    let orchard = "#.#.#\r\n.#...\r\n#.#.#\r\n"
+    let trees = mask.find(orchard, tree)
+    assert(trees.length == 2 and trees[0].kind == "Tree")
+    assert(trees == mask.find(orchard->grid(), tree))
+    assert(trees[0].points->pluck("column") == [0, 2, 0, 2])
+    assert(trees[0].points->pluck("symbol") == ["#", "#", "#", "#"])
+    assert(mask.find("#.#\n...\n#.#", layout).length == 1)
+    assert(mask.find(orchard, layout).length == 1)
+}
+
+fn testTurnsAndMultiplePatterns() {
+    let roof = "###.\n###.\n...#"
+    let block = mask.define("Block", "##\n##")
+    let ell = mask.define("Ell", "#.\n##", {".": mask.any()})
+    assert(mask.find(roof, ell).length == 2)
+    assert(mask.find(roof, ell, rotated).length == 8)
+    assert(mask.find(roof, [block, ell])->pluck("kind") == ["Block", "Block", "Ell", "Ell"])
+    let letters = mask.define("Letters", "abc\ndef")
+    assert(mask.find("da\neb\nfc", mask.rotate(letters)).length == 1)
+    assert(mask.rotate(mask.rotate(letters), -1) == letters)
+    assert(mask.rotate(letters, 4) == letters)
+    assert(mask.find("cba\nfed", letters, rotated) == [])
+    assert(mask.find("cba\nfed", mask.mirror(letters)).length == 1)
+    assert(mask.mirror(mask.mirror(letters)) == letters)
+}
+
+fn testLayers() {
+    let step = mask.define("Step", "#.\n\n##", {".": mask.any()})
+    let tower = "#..\n...\n\n##.\n.#."
+    let matches = mask.find(tower, step)
+    assert(matches.length == 1)
+    assert(matches[0].points->pluck("layer") == [0, 1, 1])
+    let cube = [[["#", "."], [".", "."]], [["#", "#"], [".", "#"]]]
+    assert(mask.find(cube, step) == matches)
+    assert(mask.find(cube, step, rotated).length == 2)
+    let ell = mask.define("Ell", "#.\n##", {".": mask.any()})
+    assert(mask.find(tower, ell) == [])
+    assert(mask.find(tower, ell, rotated).length == 2)
+
+    // An asymmetric shape spanning the full cube can occupy it 24 ways.
+    let shape = mask.define("Corner", "#..\n##.\n...\n\n.#.\n...\n...\n\n...\n...\n..#", {".": mask.any()})
+    let layer = "###\n###\n###"
+    let solid = [layer, layer, layer]->join("\n\n")
+    assert(mask.find(solid, shape, rotated).length == 24)
+}
+
+fn testRowValues() {
+    let pair = mask.define("QuietPair", "tfft", {t: "taken", f: "free"})
+    let row = ["free", "taken", "free", "free", "taken", "taken"]
+    let found = mask.find(row, pair)
+    assert(found.length == 1)
+    assert(found[0].points->pluck("column") == [1, 2, 3, 4])
+    assert(found[0].points->pluck("row") == [0, 0, 0, 0])
+    assert(mask.find(row, pair, rotated) == found)
+    assert(mask.find("ba", mask.define("Reverse", "ab"), rotated).length == 1)
+    let typed = mask.define("Values", "abc", {a: 42, b: false, c: 2.5})
+    assert(mask.find([42, false, 2.5], typed).length == 1)
+    assert(mask.find(["42", false, 2.5], typed) == [])
+}
+
+fn testCaptures() {
+    let letter = mask.capture("abcdefghijklmnopqrstuvwxyz"->chars())
+    let mirror = mask.define("Mirror", "xyyx", {x: letter, y: letter})
+    let matches = mask.find("ioxxoj", mirror)
+    assert(matches.length == 1 and matches[0].captures == {x: "o", y: "x"})
+    assert(matches[0].points->pluck("value") == ["o", "x", "x", "o"])
+    assert(mask.find("aaaa", mirror) == [])
+    assert(mask.find("1221", mirror) == [])
+    assert(mask.find("ab?a", mirror, blank: "?")[0].points->pluck("value") == ["a", "b", "b", "a"])
+    assert(mask.find("?bba", mirror, blank: "?")[0].points[0].value == "a")
+    let stripe = mask.define("Stripe", "cc.", {c: mask.capture(), ".": mask.any()})
+    let stripes = mask.find("rrbggb", stripe)
+    assert(stripes.length == 2)
+    assert(stripes[0].points->pluck("value") == ["r", "r"])
+    assert(stripes[1].points->pluck("value") == ["g", "g"])
+    assert(mask.find("..", stripe).length == 1)
+    assert(mask.find([false, false], stripe)[0].captures == {c: false})
+    assert(mask.find("??", stripe, blank: "?")[0].captures == {})
+    let padded = mask.define("Single", ".x.", {x: mask.capture(), ".": mask.any()})
+    assert(mask.find("a", padded, rotated).length == 1)
+    assert(mask.find("a", padded)[0].points[0].column == 0)
+}
+
+fn testLiteralDataAndBounds() {
+    let raw = ```mask
+        {assert(false)}\π
+    ```
+    let script = mask.find('😀{assert(false)}\π', raw)
+    assert(script.length == 1 and script[0].points[0].column == 1)
+    assert(script[0].points->last().value == "π")
+    assert(mask.find("🌲🌲🌲", mask.docblock("🌲🌲")).length == 2)
+    let longest = "a"->repeat(256)
+    let exact = mask.define("Row", " "->repeat(8192 - 256) + longest)
+    assert(mask.find(longest, exact)[0].points.length == 256)
+    assert(mask.find("a"->repeat(4096), mask.docblock("z")) == [])
+}
+
+fn testRepeatedTiles() {
+    let checker = mask.define("Checker", "#.\n.#")
+    let floor = "#.#.#\n.#.#.\n#.#.#"
+    let matches = mask.find(floor, checker, repeated)
+    assert(matches.length == 1 and matches[0].copies == 6)
+    assert(matches[0].points.length == 4)
+    assert(mask.find("#..", checker, repeated) == [])
+    assert(mask.find("#.#.#\n.#...\n#.#.#", checker, repeated) == [])
+    let gap = mask.define("Gap", "a.", {".": mask.any()})
+    assert(mask.find("axaya", gap, repeated)[0].copies == 3)
+    assert(mask.find("?xaya", gap, repeated, blank: "?")[0].points[0].value == "a")
+}
+
+fn testPartNumbers() {
+    let number = mask.run("PartNumber", "0123456789", symbol: "digit")
+    let schematic = "467..114\n...*....\n..35.633"
+    let parts = mask.find(schematic, number)
+    assert(parts.length == 4)
+    assert(parts[0].points->pluck("column") == [0, 1, 2])
+    assert(mask.find("a12", number)[0].points->pluck("symbol") == ["digit", "digit"])
+    assert(mask.find(["ab", "12", "34", "cd"], number)[0].points->pluck("value") == ["12", "34"])
+    assert(mask.find(["1a", "", "b2"], number) == [])
+    assert(mask.find("4.\n2.", number).length == 2)
+    let columns = mask.find("4.\n2.", number, rotated)
+    assert(columns.length == 3 and columns[2].points->pluck("value") == ["4", "2"])
+    assert(mask.find("4.\n..", number, rotated).length == 1)
+    assert(mask.find("12?4", number).length == 2)
+    assert(mask.find("12?4", number, blank: "?")[0].points.length == 4)
+}
+
+fn testInstructions() {
+    let colours = mask.run("Instructions", "roygbv")
+    let row = "rgbrgbrgbr"
+    let found = mask.find(row, colours, repeated)
+    assert(found.length == 1 and found[0].copies == 4)
+    assert(found[0].points->pluck("value") == ["r", "g", "b"])
+    let both = mask.find(row, colours, repeated, rotated)
+    assert(both.length == 2 and both[0] == found[0])
+    assert(both[1].points->pluck("value") == ["r", "b", "g"])
+    assert(both[1].points->pluck("column") == [9, 8, 7])
+    let incomplete = mask.find("o??v???y", colours, repeated, blank: "?")
+    assert(incomplete[0].points->pluck("value") == ["o", "?", "y", "v", "?"])
+    assert(mask.find("???", colours, repeated, blank: "?")[0].points.length == 1)
+    assert(mask.find("xyz", colours, repeated) == [])
+}

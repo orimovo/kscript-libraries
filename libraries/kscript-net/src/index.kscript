@@ -1,0 +1,8 @@
+// Each call opens a new connection to the host's --connect endpoint.
+export fn exchange(data: string, delimiter: string = ""): string => hostExchange(data, delimiter)
+
+export fn line(message: string): string {
+    assert(not message->contains("\r") and not message->contains("\n"))
+    let reply = exchange("{message}\r\n", "\n")->slice(0, -1)
+    return reply->endsWith("\r") ? reply->slice(0, -1) : reply
+}

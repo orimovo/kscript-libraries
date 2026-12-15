@@ -1,12 +1,25 @@
 import "kscript/providers" as providers
 
-let local: map = providers.development("job.kscript")
+let local: providers.Development = providers.development("job.kscript")
 echo local.select
 echo local.argv
 
 // Replace the sample digest with the verified image containing the worker.
 let image = "registry.example.org/acme/worker@sha256:" + "0123456789abcdef"->repeat(4)
-let production: map = providers.deployment("job.kscript", image, omit: ["web"])
+let production: providers.Deployment = providers.deployment("job.kscript", image, omit: ["web"])
 echo production.select
 echo production.build
 echo production.argv
+
+// Build a site and derive a second named environment without changing the first.
+let database = "registry.example.org/acme/database@sha256:" + "b"->repeat(64)
+let live: providers.Setup = providers.setup("production")
+    ->run("site", "web.kscript", port: 8080)
+    ->service("db", database)
+    ->env(require: ["DB_PASSWORD"])
+    ->config({app: {debug: false}})
+    ->check("/up")
+let stage = providers.setup("stage", parent: live)->run(port: 9090)
+assert(live.port == 8080 and stage.services.db.image == database)
+echo stage->missing([])
+echo stage->host("local")

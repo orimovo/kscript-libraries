@@ -2,16 +2,16 @@ import "kscript/io" as io
 import "kscript/http" as http
 import "./_components/home.kscript" as home
 
-fn handle(request: map): bool {
+fn handle(request: http.Request): bool {
     if request.status != 200 {
         return http.respond(request, request.status, contentType: "text/html")
     }
     if request.path == "/echo" {
-        if request.method != "POST" { return http.respond(request, 405, allow: "POST") }
+        if request.method != http.Method.POST { return http.respond(request, 405, allow: "POST") }
         return http.respond(request, 200, request.body)
     }
     if not (request.path in ["/", "/health"]) { return http.respond(request, 404, contentType: "text/html") }
-    if not (request.method in ["GET", "HEAD"]) { return http.respond(request, 405, contentType: "text/html") }
+    if not (request.method in [http.Method.GET, http.Method.HEAD]) { return http.respond(request, 405, contentType: "text/html") }
     if request.path == "/health" { return http.respond(request, 200, "ok") }
     let name = io.readText("name.txt")
     return http.respond(request, 200, home.render(name), "text/html")

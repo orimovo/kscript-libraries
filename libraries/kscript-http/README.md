@@ -38,12 +38,12 @@ Call `http.receive()` at the start of the entry script. Give data to other modul
 ```kscript
 import "kscript/http" as http
 
-let req = http.receive()
+let req: http.Request = http.receive()
 if req.status != 200 {
     assert(http.respond(req, req.status))
 } else if req.path != "/message" {
     assert(http.respond(req, 404))
-} else if req.method != "POST" {
+} else if req.method != http.Method.POST {
     assert(http.respond(req, 405, allow: "POST"))
 } else if req.body == "" {
     assert(http.respond(req, 422, "A message is required"))

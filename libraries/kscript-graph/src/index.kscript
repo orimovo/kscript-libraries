@@ -1,0 +1,359 @@
+export interface Graph { directed: bool, nodes: list, edges: list, outgoing: list, incoming: list }
+export interface Route { nodes: list, edges: list, steps: int, cost: int|float }
+
+// The two sentinels let the scanner look ahead for an operator or a comment.
+fn skip(chars: list, start: int): int {
+    var pos = start
+    while chars[pos] in [" ", "\t"] { pos += 1 }
+    if chars[pos] == "/" and chars[pos + 1] == "/" { return chars.length - 2 }
+    return pos
+}
+
+fn readNode(chars: list, start: int): map {
+    let quote = chars[start]
+    var pos = start
+    if quote in ["'", '"'] {
+        pos += 1
+        var text = ""
+        while chars[pos] != quote {
+            if chars[pos] == "\\" { pos += 1 }
+            assert(chars[pos] >= " " or chars[pos] == "\t")
+            text += chars[pos]
+            pos += 1
+            assert(text.length <= 256)
+        }
+        return {node: text, next: skip(chars, pos + 1)}
+    }
+    while chars[pos] > " " and not (chars[pos] in ["(", ")"]) {
+        if chars[pos] == "-" and chars[pos + 1] in ["-", ">"] { break }
+        if chars[pos] == "/" and chars[pos + 1] == "/" { break }
+        assert(not (chars[pos] in ["'", '"', "<", ">"]))
+        pos += 1
+    }
+    assert(pos > start and pos - start <= 256)
+    let word = chars->slice(start, pos)->join("")
+    let node = word->isNumeric() ? word->toNumber() : word
+    return {node: node, next: skip(chars, pos)}
+}
+
+export fn docblock(source: string): Graph {
+    assert(source.length <= 8192)
+    var rows = []
+    var operator = ""
+    for line in source->replace("\r\n", "\n")->replace("\r", "\n")->lines() {
+        let chars = line->chars()->push("", "")
+        let start = skip(chars, 0)
+        if chars[start] == "" { continue }
+        assert(rows.length < 1024)
+        let left = readNode(chars, start)
+        if chars[left.next] == "" {
+            rows = rows->push([left.node])
+            continue
+        }
+        let op = chars[left.next] + chars[left.next + 1]
+        assert(op in ["--", "->"] and (operator == "" or operator == op))
+        operator = op
+        let right = readNode(chars, skip(chars, left.next + 2))
+        var pos = right.next
+        if chars[pos] == "" {
+            rows = rows->push([left.node, right.node])
+        } else {
+            assert(chars[pos] == "(")
+            let first = pos + 1
+            while chars[pos] != "" and chars[pos] != ")" { pos += 1 }
+            assert(chars[pos] == ")" and chars[skip(chars, pos + 1)] == "")
+            let weight = chars->slice(first, pos)->join("")
+            assert(weight->isNumeric())
+            rows = rows->push([left.node, right.node, weight->toNumber()])
+        }
+    }
+    return fromEdges(rows, operator == "->")
+}
+
+fn checkNode(node: any) {
+    assert(node->type() in ["int", "string"])
+    if node->type() == "string" { assert(node.length > 0 and node.length <= 256) }
+}
+
+fn checkWeight(weight: any) {
+    assert(weight->type() in ["int", "float"] and weight >= 0)
+}
+
+// Each link stores the peer's slot and the position of the shared edge.
+// Replacing an edge preserves the order of both endpoints' links.
+fn link(index: list, slot: int, peer: int, edge: int): list {
+    return index->replaceAt(slot, index[slot]->push({peer: peer, edge: edge}))
+}
+
+export fn fromEdges(rows: list, directed: bool = false): Graph {
+    assert(rows.length <= 1024)
+    var nodes = []
+    var edges = []
+    var outgoing = []
+    var incoming = []
+    var positions = {}
+    var count = 0
+    for row in rows {
+        assert(row->type() == "list" and row.length in [1, 2, 3])
+        let from = row[0]
+        checkNode(from)
+        var a = nodes->indexOf(from)
+        if a < 0 {
+            assert(nodes.length < 512)
+            a = nodes.length
+            nodes = nodes->push(from)
+            outgoing = outgoing->push([])
+            incoming = incoming->push([])
+        }
+        if row.length == 1 { continue }
+        let weight = row.length == 3 ? row[2] : 1
+        checkWeight(weight)
+        let targets = row.length == 2 and row[1]->type() == "list" ? row[1] : [row[1]]
+        count += targets.length
+        assert(count <= 1024)
+        for to in targets {
+            checkNode(to)
+            var b = nodes->indexOf(to)
+            if b < 0 {
+                assert(nodes.length < 512)
+                b = nodes.length
+                nodes = nodes->push(to)
+                outgoing = outgoing->push([])
+                incoming = incoming->push([])
+            }
+            let key = directed or a <= b ? "{a}:{b}" : "{b}:{a}"
+            let edge = {from: from, to: to, weight: weight}
+            if positions->has(key) {
+                edges = edges->replaceAt(positions[key], edge)
+                continue
+            }
+            let index = edges.length
+            positions = positions->set(key, index)
+            edges = edges->push(edge)
+            outgoing = link(outgoing, a, b, index)
+            if directed {
+                incoming = link(incoming, b, a, index)
+            } else if a != b {
+                outgoing = link(outgoing, b, a, index)
+            }
+        }
+    }
+    return {directed: directed, nodes: nodes, edges: edges, outgoing: outgoing, incoming: directed ? incoming : outgoing}
+}
+
+fn checkShape(g: Graph) {
+    assert(g->get("directed")->type() == "bool")
+    for key in ["nodes", "edges", "incoming", "outgoing"] {
+        assert(g->get(key)->type() == "list")
+    }
+    assert(g.nodes.length <= 512 and g.edges.length <= 1024)
+    assert(g.incoming.length == g.nodes.length and g.outgoing.length == g.nodes.length)
+}
+
+fn slot(g: Graph, node: int|string): int {
+    checkShape(g)
+    let index = g.nodes->indexOf(node)
+    assert(index >= 0)
+    return index
+}
+
+export fn neighbours(g: Graph, of: int|string, incoming: bool = false): list {
+    let links = incoming ? g.incoming : g.outgoing
+    var result = []
+    for arc in links[slot(g, of)] { result = result->push(g.nodes[arc.peer]) }
+    return result
+}
+
+fn orient(g: Graph, from: int, arc: map): map {
+    return {from: g.nodes[from], to: g.nodes[arc.peer], weight: g.edges[arc.edge].weight}
+}
+
+export fn edge(g: Graph, from: int|string, to: int|string): map? {
+    let a = slot(g, from)
+    let b = slot(g, to)
+    for arc in g.outgoing[a] {
+        if arc.peer == b { return orient(g, a, arc) }
+    }
+    return null
+}
+
+// A queue with a moving head preserves discovery order. Component searches
+// share the assignment map so that each slot is queued at most once.
+fn flood(g: Graph, root: int, owners: map, mode: string): map {
+    var queue = [root]
+    var seen = owners->set("{root}", root)
+    var head = 0
+    while head < queue.length {
+        let at = queue[head]
+        head += 1
+        let links = mode == "reverse" ? g.incoming[at] : g.outgoing[at]
+        let buckets = mode == "weak" and g.directed ? [links, g.incoming[at]] : [links]
+        for bucket in buckets {
+            for arc in bucket {
+                let key = "{arc.peer}"
+                if not seen->has(key) {
+                    seen = seen->set(key, root)
+                    queue = queue->push(arc.peer)
+                }
+            }
+        }
+    }
+    return {slots: queue, owners: seen}
+}
+
+fn labels(g: Graph, slots: list): list {
+    var result = []
+    for index in slots { result = result->push(g.nodes[index]) }
+    return result
+}
+
+export fn walk(g: Graph, from: int|string): list {
+    return labels(g, flood(g, slot(g, from), {}, "forward").slots)
+}
+
+export fn reachable(g: Graph, from: int|string, to: int|string): bool {
+    let target = slot(g, to)
+    return target in flood(g, slot(g, from), {}, "forward").slots
+}
+
+// Kosaraju's first pass. A negative slot marks the point where DFS leaves
+// its corresponding node, so long chains need no recursive calls.
+fn finishOrder(g: Graph): list {
+    var seen = {}
+    var result = []
+    for root in 0..g.nodes.length {
+        var stack = [root]
+        while stack.length > 0 {
+            let at = stack->last()
+            stack = stack->pop()
+            if at < 0 {
+                result = result->push(-1 - at)
+            } else if not seen->has("{at}") {
+                seen = seen->set("{at}", true)
+                stack = stack->push(-1 - at)
+                for arc in g.outgoing[at] { stack = stack->push(arc.peer) }
+            }
+        }
+    }
+    return result->reverse()
+}
+
+export fn components(g: Graph, strong: bool = false): list {
+    checkShape(g)
+    let reverse = strong and g.directed
+    let roots = reverse ? finishOrder(g) : (0..g.nodes.length)
+    var owners = {}
+    for root in roots {
+        if not owners->has("{root}") {
+            owners = flood(g, root, owners, reverse ? "reverse" : "weak").owners
+        }
+    }
+    // Both groups and their members follow the order of the input nodes.
+    var groups = {}
+    var keys = []
+    for i in 0..g.nodes.length {
+        let key = owners["{i}"]->toString()
+        if not groups->has(key) { keys = keys->push(key) }
+        groups = groups->set(key, groups->get(key, [])->push(g.nodes[i]))
+    }
+    var result = []
+    for key in keys { result = result->push(groups[key]) }
+    return result
+}
+
+// Kahn's algorithm. Nodes become ready after their last prerequisite.
+export fn topologicalOrder(g: Graph): list? {
+    checkShape(g)
+    assert(g.directed)
+    var queue = []
+    var remaining = []
+    for i in 0..g.nodes.length {
+        let count = g.incoming[i].length
+        remaining = remaining->push(count)
+        if count == 0 { queue = queue->push(i) }
+    }
+    var head = 0
+    while head < queue.length {
+        for arc in g.outgoing[queue[head]] {
+            let count = remaining[arc.peer] - 1
+            remaining = remaining->replaceAt(arc.peer, count)
+            if count == 0 { queue = queue->push(arc.peer) }
+        }
+        head += 1
+    }
+    if head < g.nodes.length { return null }
+    return labels(g, queue)
+}
+
+export fn order(g: Graph): list {
+    let result = topologicalOrder(g)
+    assert(result != null)
+    return result
+}
+
+// Dijkstra keeps one tentative cost and predecessor per slot. Compare only
+// discovered, unsettled nodes. The first discovery wins ties.
+fn search(g: Graph, start: int, goal: int, fewest: bool, avoid: list): list {
+    assert(avoid.length <= 512)
+    for node in avoid { checkNode(node) }
+    var best = []
+    for node in g.nodes { best = best->push(null) }
+    if g.nodes[start] in avoid { return best }
+    best = best->replaceAt(start, {cost: 0})
+    var pending = [start]
+    while pending.length > 0 {
+        var at = pending[0]
+        for i in pending {
+            if best[i].cost < best[at].cost { at = i }
+        }
+        if at == goal { break }
+        pending = pending->remove(at)
+        for arc in g.outgoing[at] {
+            let next = arc.peer
+            if g.nodes[next] in avoid { continue }
+            let weight = fewest ? 1 : g.edges[arc.edge].weight
+            checkWeight(weight)
+            // Avoid overflowing on a return edge that cannot improve a route.
+            if best[next] != null and best[next].cost <= best[at].cost { continue }
+            let cost = best[at].cost + weight
+            if best[next] == null {
+                pending = pending->push(next)
+            } else if best[next].cost <= cost {
+                continue
+            }
+            best = best->replaceAt(next, {cost: cost, parent: at, arc: arc})
+        }
+    }
+    return best
+}
+
+export fn path(g: Graph, from: int|string, to: int|string, fewest: bool = false, avoid: list? = null): Route? {
+    let start = slot(g, from)
+    let goal = slot(g, to)
+    let best = search(g, start, goal, fewest: fewest, avoid: avoid ?? [])
+    if best[goal] == null { return null }
+    var nodes = [to]
+    var edges = []
+    var at = goal
+    while at != start {
+        let step = best[at]
+        at = step.parent
+        edges = edges->push(orient(g, at, step.arc))
+        nodes = nodes->push(g.nodes[at])
+    }
+    return {nodes: nodes->reverse(), edges: edges->reverse(), steps: edges.length, cost: best[goal].cost}
+}
+
+export fn distances(g: Graph, from: int|string): map {
+    let best = search(g, slot(g, from), -1, false, [])
+    var result = {}
+    for i in 0..best.length {
+        if best[i] != null {
+            let key = g.nodes[i]->toString()
+            // A string-keyed map cannot represent both integer 1 and text "1".
+            assert(not result->has(key))
+            result = result->set(key, best[i].cost)
+        }
+    }
+    return result
+}

@@ -1,6 +1,6 @@
 # Development and deployment plans
 
-[kscript/providers](src/index.kscript) returns argument lists for a local KScript job and a production Docker job. Planning is pure. It reads no files or environment variables, opens no sockets and launches no processes. There are no hooks, command overrides or implicit host grants.
+[kscript/providers](src/index.kscript) builds named environments and returns argument lists for host and Docker jobs. Planning is pure. It reads no files or environment variables, opens no sockets and launches no processes. There are no hooks, command overrides or implicit host grants.
 
 ## Try both plans offline
 
@@ -17,18 +17,53 @@ kscript build plans.kscript --out planner --env ci --locked
 ./planner
 ```
 
-Both runs print the same five lists. The image digest is illustrative. Docker and a target project are unnecessary to inspect the plans.
+Both runs print the same seven lists, including missing variable names and the staging site command. The image digests are illustrative. Docker and a target project are unnecessary to inspect the plans.
 
 The [example manifest](../../examples/providers/kscript.json) labels the dependency `dev`, `ci` and `providers`. Any one of these omissions excludes the package. CI can use `kscript lib get --omit=local` and still import it. The developer labels also prevent production imports even without an omission. Keep these labels in consuming applications. The compiler enforces the restriction from the application manifest. The package itself has no access to the caller's environment.
 
-## Use the plans
+## Build named environments
+
+Import the package directly to use the arrow methods. The qualified call `providers.run(plan, "site")` also works.
 
 ```kscript
 import "kscript/providers" as providers
 
-let dev: map = providers.development("jobs/report.kscript", omit: ["batch"])
+let database = "registry.example.org/acme/database@sha256:" + "b"->repeat(64)
+let live: providers.Setup = providers.setup("production")
+    ->run("site", "web.kscript", port: 8080, restart: "unless-stopped")
+    ->service("db", database)
+    ->env(require: ["DB_PASSWORD"])
+    ->config({app: {name: "Shop", debug: false}})
+    ->check("/up", every: 30, timeout: 5, tries: 3)
+let stage = providers.setup("stage", parent: live)
+    ->run(port: 9090)
+    ->config({app: {name: "Preview"}})
+echo stage->missing([])
+echo stage->host("local")
+```
+
+Each method returns a snapshot. Here `stage` keeps the database, variable names, health check, restart policy and `app.debug`. The production port and title stay unchanged. Names follow the same rules as directory names below. The caller selects a snapshot explicitly. The library never scans folders or reads a default environment.
+
+| Method | Behaviour |
+| --- | --- |
+| `setup(name, parent: ...)` | Start from a parent or a script named `main.kscript` with restart policy `no`. |
+| `run(kind, entry, port: ..., restart: ...)` | Change any subset. Switching kind clears health and resets the port and restart policy. A site defaults to 8080 and accepts 1–65535. Scripts and services use 0. Sites and services default to `on-failure`. Other policies are `no`, `always` and `unless-stopped`. |
+| `service(name, image)`, `without(names)` | Add or replace a pinned image by name, or remove a list of names. Up to 32 services. The application reserves `worker`. |
+| `env(require: names)`, `missing(available)` | Keep up to 64 distinct required names in order. Pass available names to get the missing ones. Names match `[A-Z_][A-Z0-9_]{0,127}` and exclude `KSCRIPT_ENV`. Supply names only, never values. |
+| `config(settings)` | Merge nested maps into `.settings`. Other values replace earlier values. Keep secrets out of settings and plans. |
+| `check(path, every: 30, timeout: 5, tries: 3)` | Record a site health check. Use `/` or slash-separated directory names starting with `/` up to 240 characters. Both times are 1–3600 seconds and attempts are 1–100. |
+| `host(profile)` | Return locked KScript arguments for `local`, `dev`, `ci` or `prod`. The target profile is independent of the setup name. Sites use a host-enabled CLI and listen on loopback. |
+
+A trusted runner must check missing names before starting, supply configuration and supervise services. On the host, a service runs its own long-lived entry script. The command starts the script once. Companion services must already be available. The setup records health and restart policies for a runtime to apply.
+
+## Use the local and Docker job plans
+
+```kscript
+import "kscript/providers" as providers
+
+let dev: providers.Development = providers.development("jobs/report.kscript", omit: ["batch"])
 let image = "registry.example.org/acme/report@sha256:" + "a"->repeat(64)
-let prod: map = providers.deployment("jobs/report.kscript", image)
+let prod: providers.Deployment = providers.deployment("jobs/report.kscript", image)
 ```
 
 | Field | Development | Deployment |
@@ -44,4 +79,4 @@ Keep the planner and each target profile in separate directories. Review the tar
 
 For deployment, build on a host matching the target. Packaging the worker as the image entry point, verifying its provenance and loading the pinned image are separate release steps. The planner checks the digest format only. It cannot prove which executable an image contains.
 
-Run `python3 -B tests/providers.py /path/to/kscript` from the repository root to check both backends, omissions, rejected inputs and the KScript commands in a temporary target project. The test never invokes Docker.
+Run `python3 -B tests/providers.py /path/to/kscript` from the repository root to check both backends, omissions, rejected inputs and the KScript commands in a temporary target project. With a host-enabled CLI the suite also sends a loopback request to the site. It never invokes Docker.

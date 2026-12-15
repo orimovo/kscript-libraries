@@ -1,3 +1,8 @@
+export type StatusCode with [int] { min: 100, max: 599 }
+export enum Method { GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS }
+// A rejected request can carry an unknown method or an empty token.
+export interface Request { status: StatusCode, method: string, path: string, query: string, headers: map, body: string }
+
 // One HTTP/1.1 request per connection. Keep framing and policy in this
 // reviewed adapter. The host supplies bounded UTF-8 stream operations.
 fn token(text: string, extra: string): bool {
@@ -43,11 +48,11 @@ fn validTarget(target: string): bool {
     return digits == 0
 }
 
-fn rejected(status: int, method: string = ""): map {
+fn rejected(status: StatusCode, method: string = ""): Request {
     return {status: status, method: method, path: "", query: "", headers: {}, body: ""}
 }
 
-export fn receive(): map {
+export fn receive(): Request {
     let head = hostReceive("\r\n\r\n")
     if head->countOf("\r\n") > 102 { return rejected(431) }
     let lines = head->split("\r\n")
@@ -80,8 +85,8 @@ export fn receive(): map {
     if not decimal(length) { return bad }
     if length.length > 6 or length->toInt() > 524288 { return rejected(413, method) }
     let size = length->toInt()
-    if size > 0 and method in ["GET", "HEAD"] { return bad }
-    if not (method in ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]) {
+    if size > 0 and method in [Method.GET, Method.HEAD] { return bad }
+    if not (method in [Method.GET, Method.HEAD, Method.POST, Method.PUT, Method.PATCH, Method.DELETE, Method.OPTIONS]) {
         return rejected(405, method)
     }
     let body = hostReceiveBytes(size)
@@ -113,7 +118,7 @@ fn reason(status: int): string {
     return ""
 }
 
-export fn respond(request: map, status: int, body: string = "", contentType: string = "text/plain", allow: string = "GET, HEAD"): bool {
+export fn respond(request: Request, status: int, body: string = "", contentType: string = "text/plain", allow: string = "GET, HEAD"): bool {
     let line = reason(status)
     assert(line != "")
     assert(contentType in ["text/plain", "text/html", "application/json", "application/xml"])
@@ -131,11 +136,11 @@ export fn respond(request: map, status: int, body: string = "", contentType: str
     let size = hostByteLength(text)
     let suffix = contentType->startsWith("text/") ? "; charset=utf-8" : ""
     fields += "Content-Type: {contentType}{suffix}\r\nContent-Length: {size}\r\n"
-    let payload = request.method == "HEAD" ? "" : text
+    let payload = request.method == Method.HEAD ? "" : text
     return hostSend("HTTP/1.1 {line}\r\n{fields}\r\n{payload}")
 }
 
 // Existing one-shot HTML pages can keep their original call.
 export fn send(status: int, html: string = ""): bool {
-    return respond({method: "GET"}, status, status == 200 ? html : "", "text/html", "GET")
+    return respond(rejected(200, Method.GET), status, status == 200 ? html : "", "text/html", "GET")
 }

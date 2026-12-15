@@ -1,0 +1,169 @@
+"""Run with python3 -B tests/docker.py /path/to/kscript. No Docker required."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+
+LIBRARIES = Path(__file__).resolve().parents[1] / "libraries"
+WORKER = "registry.example.org/acme/worker@sha256:" + "1" * 64
+CACHE = "registry.example.org/acme/cache@sha256:" + "a" * 64
+ARGS = ["docker", "compose", "-f", "compose.json"]
+ACTIONS = {
+    "config": ["config", "--quiet"], "up": ["up", "--detach", "--no-build"],
+    "ps": ["ps"], "logs": ["logs"], "stop": ["stop"], "down": ["down"],
+}
+BASE = {
+    "image": WORKER, "pull_policy": "never", "restart": "no",
+    "environment": {"KSCRIPT_ENV": "prod"},
+    "read_only": True, "user": "65532:65532", "cap_drop": ["ALL"],
+    "security_opt": ["no-new-privileges:true"],
+}
+SITE = {
+    **BASE, "restart": "on-failure", "depends_on": ["cache"],
+    "ports": ["127.0.0.1:8080:8080"],
+    "environment": {"KSCRIPT_ENV": "prod", "TOKEN": "${TOKEN:?required}"},
+    "healthcheck": {
+        "test": ["CMD", "curl", "-q", "--noproxy", "*", "--fail", "--silent",
+                 "http://127.0.0.1:8080/health"],
+        "interval": "30s", "timeout": "5s", "retries": 3,
+    },
+}
+EXPECTED = [
+    {"name": "production", "services": {
+        "worker": SITE, "cache": {"image": CACHE, "pull_policy": "never"},
+    }},
+    {"name": "job", "services": {"worker": BASE}},
+    {"name": "queue", "services": {"worker": {**BASE, "restart": "always"}}},
+    {"name": "boundary", "services": {"worker": {
+        **BASE, "restart": "unless-stopped", "ports": ["127.0.0.1:65535:65535"],
+    }}},
+]
+
+
+def check(kscript, root):
+    deps = {}
+    for name in ("docker", "providers"):
+        package = LIBRARIES / ("kscript-" + name)
+        shutil.copytree(package, root / package.name)
+        deps["kscript/" + name] = {"path": package.name, "labels": ["dev", "ci", "providers"]}
+    manifest = {"schemaVersion": 1, "dependencies": deps}
+    (root / "kscript.json").write_text(json.dumps(manifest), encoding="utf-8")
+    entry = root / "main.kscript"
+    env = dict(os.environ, KSCRIPT_HOME=str(root / "config"), KSCRIPT_ENV="ci", TOKEN="never-emit")
+
+    def probe(source):
+        entry.write_text(source + "\n", encoding="utf-8", newline="\n")
+
+    def cli(command, *args, error=None):
+        flags = [] if command == "lock" else ["--locked"]
+        proc = subprocess.run([kscript, command, entry.name, *args, "--env", "ci", *flags], cwd=root,
+                              capture_output=True, env=env, timeout=120)
+        assert (proc.returncode == 0) == (error is None), (proc, entry.read_text())
+        doc = json.loads(proc.stdout)
+        if error:
+            assert doc["diagnostics"][0]["code"] == error, (doc, entry.read_text())
+        else:
+            return doc["result"]
+
+    def native(name, expected=None):
+        exe = root / (name + ".exe" if os.name == "nt" else name)
+        cli("build", "--out", exe)
+        proc = subprocess.run([exe], cwd=root, env=env, capture_output=True, timeout=30)
+        if expected is None:
+            assert proc.returncode and b"KS_ASSERT" in proc.stderr, proc
+        else:
+            assert not proc.returncode and proc.stdout.decode() == expected + "\n", proc
+            assert [json.loads(line) for line in proc.stdout.splitlines()] == EXPECTED
+
+    readme = (root / "kscript-docker" / "README.md").read_text(encoding="utf-8")
+    example = readme.split("```kscript\n", 1)[1].split("\n```", 1)[0]
+    setup, output = example.split("echo docker.compose(plan, image)")
+    assert not output
+    checks = [f'assert(docker.argv("{key}") == {json.dumps(ARGS + args)})'
+              for key, args in ACTIONS.items()]
+    probe(example + """
+let target: docker.Environment = docker.target(plan, image)
+let deployment = docker.deploy("production", target)
+assert(deployment->keys() == ["args", "input", "program", "required"])
+assert(deployment.program == "docker" and deployment.required == ["TOKEN"])
+assert(deployment.args == ["compose", "--project-name", "production", "--file", "-", "up", "--detach", "--no-build", "--wait"])
+assert(deployment.input == docker.compose(plan, image))
+let job = providers.config(providers.setup("job"), {secret: "never-emit"})
+echo docker.compose(job, image)
+let queue = providers.run(providers.setup("queue"), "service", "jobs/job.kscript", restart: "always")
+echo docker.compose(queue, image)
+let high: docker.Setup = {
+    name: "boundary", entry: "web.kscript", kind: "site", port: 65535,
+    restart: "unless-stopped", services: {}, required: [], health: {}
+}
+echo docker.compose(high, image)
+""" + "\n".join(checks))
+    cli("lock")
+    graph = cli("tree", "--why", "kscript/docker")
+    assert graph["effectiveGrants"] == [] and graph["origin"] == "local", graph
+    cli("check")
+    vm = cli("run")["output"]
+    assert [json.loads(line) for line in vm.splitlines()] == EXPECTED, vm
+    native("valid", vm)
+
+    bad = [
+        'docker.compose(plan, "acme/job:latest")',
+        'docker.argv("up --privileged")',
+        'docker.deploy("other", docker.target(plan, image))',
+        'docker.deploy("production", {setup: plan, image: "acme/job:latest"})',
+        'docker.target(plan, "--help")',
+        """docker.compose(plan->set("name", '${HOME}'), image)""",
+        'docker.compose(plan, image + "x")',
+        'docker.compose(plan, image->replace("worker", "worker:latest"))',
+        'docker.compose(plan, image->replace("registry", "bad@registry"))',
+        'docker.compose(plan, image->replace("worker", "../worker"))',
+        'docker.compose(plan, image->replace("1", "G"))',
+    ]
+    for field, values in {
+        "name": ["--help", "a\nvolumes", "x" * 64],
+        "entry": ["../job.kscript", "job;id.kscript", "/job.kscript"],
+        "kind": ["daemon"], "restart": ["always; id", "on-failure:2"],
+        "port": [0, -1, 65536],
+        "required": [["KSCRIPT_ENV"], ["TOKEN", "TOKEN"], ["1VAR"], ["lower"], ["X:-y}"],
+                     ["A=B"], [42], ["A" * 129], [f"K{i}" for i in range(65)]],
+        "services": [{"worker": {"image": CACHE}}, {"db": {"image": "db:latest"}},
+                     {"db": {"image": CACHE, "command": "id"}}, {"db:bad": {"image": CACHE}}],
+        "health": [{"path": "/"}],
+    }.items():
+        for value in values:
+            bad.append(f'docker.compose(plan->set("{field}", {json.dumps(value)}), image)')
+    for field, value in [("path", "//host"), ("path", "/../x"), ("path", "/x;id"),
+                         ("path", "/x?q=1"), ("every", 3601), ("timeout", 0),
+                         ("tries", 101), ("tries", "3")]:
+        bad.append(f'docker.compose(plan->set("health", plan.health->set("{field}", '
+                   f'{json.dumps(value)})), image)')
+    bad.extend([
+        'docker.compose(site->set("kind", "script"), image)',
+        'docker.compose(plan->merge({kind: "service", port: 0}), image)',
+    ])
+    for index, call in enumerate(bad):
+        probe(setup + "echo " + call)
+        cli("run", error="KS_ASSERT")
+        if index < 2:
+            native("bad-" + str(index))
+
+    for call, error in [('docker.compose({}, image)', "KS_FIELD"), ('docker.argv(1)', "KS_TYPE"),
+                        ('docker.encode(plan)', "KS_PRIVATE"), ('hostProcess(["docker"])', "KS_CALL")]:
+        probe(setup + "echo " + call)
+        cli("check", error=error)
+    print(f"Compose JSON and {len(ACTIONS)} actions passed on locked VM and standalone. "
+          f"Rejected {len(bad)} invalid inputs on VM, two also on standalone. Docker was not run.")
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Run Python with assertions enabled")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("kscript", type=Path)
+    with tempfile.TemporaryDirectory() as tmp:
+        check(parser.parse_args().kscript.resolve(strict=True), Path(tmp).resolve())

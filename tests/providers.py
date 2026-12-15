@@ -4,7 +4,9 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import socket
 import subprocess
 import tempfile
 
@@ -24,7 +26,10 @@ DOCKER = [
     "--user=65532:65532", "--cap-drop=ALL", "--security-opt=no-new-privileges",
     "--env", "KSCRIPT_ENV=prod", IMAGE,
 ]
-EXPECTED = "\n".join("[" + ", ".join(args) + "]" for args in (SELECT, LOCAL, PRODUCTION, BUILD, DOCKER))
+SITE = ["kscript", "run", "web.kscript", "--serve", "--listen", "127.0.0.1:9090", "--env", "local", "--locked"]
+EXPECTED = "\n".join("[" + ", ".join(args) + "]" for args in (
+    SELECT, LOCAL, PRODUCTION, BUILD, DOCKER, ["DB_PASSWORD"], SITE,
+))
 
 
 def check(kscript, root):
@@ -92,7 +97,39 @@ def check(kscript, root):
     def probe(script):
         (planner / ENTRY).write_text(f'import "{NAME}" as providers\n' + script, encoding="utf-8")
 
-    probe(f"""
+    # On host builds, exercise the site's flag ordering and loopback-only listener.
+    if cli("context")["host"]:
+        from web import listening, send, verify
+
+        web = root / "site"
+        web.mkdir()
+        shutil.copytree(PACKAGE.parent / "kscript-http", web / "kscript-http")
+        manifest = {"schemaVersion": 1, "dependencies": {"kscript/http": {"path": "kscript-http"}}}
+        (web / "kscript.json").write_text(json.dumps(manifest), encoding="utf-8")
+        (web / "web.kscript").write_text(
+            'import "kscript/http" as http\nassert(http.respond(http.receive(), 200, "ready"))\n',
+            encoding="utf-8")
+        cli("lock", "web.kscript", "--env", "local", cwd=web)
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            port = free.getsockname()[1]
+        args = [item.replace(":9090", f":{port}") for item in SITE]
+        probe(f'echo providers.host(providers.run(providers.setup("local"), "site", "web.kscript", '
+              f'port: {port}), "local")')
+        assert cli("run", ENTRY, "--env", "local", "--locked")["output"] == "[" + ", ".join(args) + "]"
+        with listening([kscript, *args[1:]], web) as (_, address):
+            assert address == ("127.0.0.1", port)
+            verify(send(address, b"GET /up HTTP/1.1\r\nHost: localhost\r\n\r\n"), 200, b"ready")
+
+    # Run the package cases in both a locked application and its standalone build.
+    cases = (PACKAGE / "src" / "setup.test.kscript").read_text(encoding="utf-8")
+    names = re.findall(r"^fn (test[A-Z]\w*)\(\)", cases, re.MULTILINE)
+    assert names and cases.startswith('import "./index.kscript" as providers\n')
+    calls = "\n".join(name + "()" for name in names)
+    probe(cases.split("\n", 1)[1] + "\n" + calls + f"""
+let script = providers.run(providers.setup("job"), "script", "job.kscript")
+assert(providers.host(script, "local") == {json.dumps(LOCAL)})
+assert(providers.host(providers.run(script, "service"), "local") == {json.dumps(LOCAL)})
 let dev = providers.development("jobs/job-2.kscript", omit: ["web", "web"])
 assert(dev.environment == "local" and dev.provider == "local")
 assert(dev.select == ["kscript", "lib", "get", "--omit=web"])
@@ -109,7 +146,24 @@ echo "ok"
     assert cli("run", ENTRY, "--env", "dev", "--locked")["output"] == "ok"
     native("options", "ok")
 
+    job = 'providers.setup("shop")'
+    site = f'providers.run({job}, "site")'
     invalid = {
+        "setup": [
+            f'providers.host({job}->set("entry", "../escape.kscript"), "local")',
+            'providers.setup("bad name")', f'providers.host({job}, "stage")',
+            f'providers.run({job}, "invalid")', f'providers.run({job}, "service", port: 1)',
+            f'providers.run({job}, "site", port: 0)', f'providers.run({site}, port: 65536)',
+            f'providers.run({job}, restart: "never")', f'providers.check({job}, "/")',
+            f'providers.check({site}, "/up", every: 0)', f'providers.check({site}, "/up", timeout: 3601)',
+            f'providers.check({site}, "/up", tries: 101)', f'providers.check({site}, "/../admin")',
+            f'providers.check({site}, "//host")', f'providers.check({site}, "/up?token=value")',
+            f'providers.service({job}, "worker", "{IMAGE}")', f'providers.service({job}, "db", "db:tag")',
+            f'providers.service({job}, "-db", "{IMAGE}")', f'providers.without({job}, ["db;id"])',
+            f'providers.env({job}, ["TOKEN=value"])', f'providers.env({job}, ["KSCRIPT_ENV"])',
+            f'providers.env({job}, ["lower"])', f'providers.env({job}, ["1NUM"])',
+            f'providers.env({job}, {json.dumps(["KEY" + str(i) for i in range(65)])})',
+        ],
         "entry": [f"providers.development({json.dumps(path)})" for path in (
             "../job.kscript", "/job.kscript", "a//b.kscript", "job.kscript;id",
             "a\\b.kscript", "--env.kscript", "job.txt", ".kscript", "a" * 64 + ".kscript",
@@ -134,14 +188,16 @@ echo "ok"
         ('providers.development("job.kscript", omit: [42])', "KS_TYPE"),
         ('providers.development("job.kscript", before: "id")', "KS_LABEL"),
         (f'providers.deployment("job.kscript", "{IMAGE}", env: "dev")', "KS_LABEL"),
+        (f'providers.env({job}, set: {{TOKEN: "value"}})', "KS_LABEL"),
+        (f'providers.run({job}, before: "id")', "KS_LABEL"),
         ('providers.checkImage("x")', "KS_PRIVATE"),
         ('hostRead("job.kscript")', "KS_CALL"),
     ):
         probe("echo " + call)
         cli("check", ENTRY, "--env", "dev", "--locked", error=code)
-    print("Local and production plans passed on VM and standalone with no grants. "
+    print("Named, local and production plans passed on VM and standalone with no grants. "
           f"Checked labels, locked target commands and {sum(map(len, invalid.values()))} "
-          "invalid inputs (three also on standalone). Docker was not invoked.")
+          f"invalid inputs ({len(invalid)} also on standalone). Docker was not invoked.")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,146 @@
+// The provider setup can carry additional fields. Project only these into Compose.
+export interface Setup {
+    name: string, kind: string, entry: string, port: int, restart: string,
+    services: map, required: list, health: map
+}
+
+fn checkPart(part: string) {
+    assert(part.length > 0 and part.length <= 63)
+    assert(not part->startsWith("-") and not part->endsWith("-"))
+    for char in part->chars() {
+        assert("abcdefghijklmnopqrstuvwxyz0123456789-"->contains(char))
+    }
+}
+
+fn checkImage(image: string) {
+    assert(image.length <= 327)
+    let parts = image->split("@sha256:")
+    assert(parts.length == 2 and parts[0].length <= 255 and parts[1].length == 64)
+    let path = parts[0]->split("/")
+    assert(path.length >= 2 and path[0]->contains("."))
+    for label in path[0]->split(".") { checkPart(label) }
+    for part in path->skip(1) { checkPart(part) }
+    for char in parts[1]->chars() { assert("0123456789abcdef"->contains(char)) }
+}
+
+fn environment(required: list): map {
+    assert(required.length <= 64)
+    var result = {"KSCRIPT_ENV": "prod"}
+    for key in required {
+        assert(key->type() == "string" and key.length > 0 and key.length <= 128)
+        let first = "ABCDEFGHIJKLMNOPQRSTUVWXYZ_"
+        assert(first->contains(key->chars()[0]) and not result->has(key))
+        for char in key->chars() { assert((first + "0123456789")->contains(char)) }
+        // Compose resolves the value at use time. No value enters the generated file.
+        result = result->set(key, '${' + key + ':?required}')
+    }
+    return result
+}
+
+fn healthcheck(health: map, port: int): map {
+    assert(health->keys() == ["every", "path", "timeout", "tries"])
+    let path = health.path
+    assert(path->type() == "string" and path.length <= 240 and path->startsWith("/"))
+    if path != "/" {
+        for part in path->split("/")->skip(1) { checkPart(part) }
+    }
+    for key in ["every", "timeout", "tries"] {
+        let value = health[key]
+        assert(value->type() == "int" and value > 0 and value <= 3600)
+    }
+    assert(health.tries <= 100)
+    // Exec form, with no shell, curl config file or proxy.
+    let url = "http://127.0.0.1:{port}" + path
+    return {
+        test: ["CMD", "curl", "-q", "--noproxy", "*", "--fail", "--silent", url],
+        interval: health.every->toString() + "s",
+        timeout: health.timeout->toString() + "s",
+        retries: health.tries
+    }
+}
+
+// Encode the closed set of fields constructed below. No arbitrary setup map is emitted.
+fn encode(value: any): string {
+    let kind = value->type()
+    if kind == "bool" or kind == "int" { return value->toString() }
+    if kind == "string" {
+        let text = value->replace("\\", "\\\\")->replace('"', '\\"')
+        return '"' + text + '"'
+    }
+    var items = []
+    if kind == "list" {
+        for item in value { items = items->push(encode(item)) }
+        return '[' + items->join(",") + ']'
+    }
+    assert(kind == "map")
+    for key in value->keys() {
+        items = items->push(encode(key) + ":" + encode(value[key]))
+    }
+    return '{' + items->join(",") + '}'
+}
+
+export fn compose(setup: Setup, image: string): string {
+    checkPart(setup.name)
+    checkImage(image)
+    let stem = setup.entry->before(".")
+    assert(setup.entry.length <= 240 and stem + ".kscript" == setup.entry)
+    for part in stem->split("/") { checkPart(part) }
+    assert(setup.kind in ["script", "service", "site"])
+    assert(setup.restart in ["no", "on-failure", "always", "unless-stopped"])
+    var worker = {
+        image: image, pull_policy: "never", restart: setup.restart,
+        environment: environment(setup.required),
+        read_only: true, user: "65532:65532", cap_drop: ["ALL"],
+        security_opt: ["no-new-privileges:true"]
+    }
+    if setup.kind == "site" {
+        let port = setup.port
+        assert(port >= 1 and port <= 65535)
+        worker = worker->set("ports", ["127.0.0.1:{port}:{port}"])
+        if setup.health->count() > 0 {
+            worker = worker->set("healthcheck", healthcheck(setup.health, port))
+        }
+    } else {
+        assert(setup.port == 0 and setup.health->count() == 0)
+    }
+
+    let names = setup.services->keys()
+    assert(names.length <= 32)
+    var services = {}
+    for name in names {
+        checkPart(name)
+        assert(name != "worker")
+        let service = setup.services[name]
+        assert(service->type() == "map" and service->keys() == ["image"])
+        assert(service.image->type() == "string")
+        checkImage(service.image)
+        services = services->set(name, {image: service.image, pull_policy: "never"})
+    }
+    if names.length > 0 { worker = worker->set("depends_on", names) }
+    return encode({name: setup.name, services: services->set("worker", worker)})
+}
+
+export fn argv(action: string): list {
+    let args = ["docker", "compose", "-f", "compose.json"]
+    if action == "config" { return args->push("config", "--quiet") }
+    if action == "up" { return args->push("up", "--detach")->push("--no-build") }
+    assert(action in ["ps", "logs", "stop", "down"])
+    return args->push(action)
+}
+
+export interface Environment { setup: Setup, image: string }
+
+export fn target(setup: Setup, image: string): Environment {
+    checkImage(image)
+    return {setup: setup, image: image}
+}
+
+export fn deploy(name: string, target: Environment): map {
+    assert(name === target.setup.name)
+    return {
+        program: "docker",
+        args: ["compose", "--project-name", name, "--file", "-", "up", "--detach", "--no-build", "--wait"],
+        input: compose(target.setup, target.image),
+        required: target.setup.required
+    }
+}

@@ -1,0 +1,61 @@
+// RESP2 uses UTF-8 byte counts so CRLF inside a key or value stays data.
+fn bulk(value: string): string {
+    let size = hostByteLength(value)
+    return "$" + "{size}\r\n{value}\r\n"
+}
+
+fn request(args: string[]): string {
+    var data = "*{args.length}\r\n"
+    for arg in args { data += bulk(arg) }
+    let wire = hostExchange("{data}*1\r\n$4\r\nQUIT\r\n", "")
+    assert(wire->endsWith("\r\n+OK\r\n"))
+    return wire->slice(0, -7)
+}
+
+export fn ping(): bool {
+    assert(request(["PING"]) == "+PONG")
+    return true
+}
+
+// Compare the complete byte count instead of splitting the value into lines.
+export fn get(key: string): string? {
+    let reply = request(["GET", key])
+    if reply == "$-1" { return null }
+    assert(reply->contains("\r\n"))
+    let value = reply->after("\r\n")
+    let size = hostByteLength(value)
+    assert(reply->before("\r\n") == "$" + "{size}")
+    return value
+}
+
+export fn set(key: string, value: string, ttlSeconds: int = 0): bool {
+    assert(ttlSeconds >= 0)
+    if ttlSeconds == 0 {
+        assert(request(["SET", key, value]) == "+OK")
+    } else {
+        assert(request(["SET", key, value, "EX", "{ttlSeconds}"]) == "+OK")
+    }
+    return true
+}
+
+fn changed(args: string[]): bool {
+    let reply = request(args)
+    assert(reply == ":0" or reply == ":1")
+    return reply == ":1"
+}
+
+export fn exists(key: string): bool => changed(["EXISTS", key])
+export fn delete(key: string): bool => changed(["DEL", key])
+
+export fn expire(key: string, seconds: int): bool {
+    assert(seconds > 0)
+    return changed(["EXPIRE", key, "{seconds}"])
+}
+
+export fn increment(key: string): int {
+    let reply = request(["INCR", key])
+    assert(reply->startsWith(":") and reply.length <= 21)
+    let value = reply->slice(1)->toInt(0)
+    assert(reply == ":{value}")
+    return value
+}

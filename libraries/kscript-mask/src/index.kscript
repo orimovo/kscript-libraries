@@ -1,0 +1,429 @@
+export interface Mask { kind: string, layout: list, symbols: map }
+export interface Run { kind: string, alphabet: string, symbol: string }
+
+// Every grid is indexed [layer][row][column], even for a single row.
+fn checkCell(value: any) {
+    assert(value->type() in ["string", "int", "float", "bool"])
+    if value->type() == "string" { assert(value.length <= 256) }
+}
+
+fn checkGrid(layers: list, limit: int) {
+    assert(layers.length > 0)
+    var size = 0
+    for layer in layers {
+        assert(layer->type() == "list" and layer.length > 0 and layer.length == layers[0].length)
+        for row in layer {
+            assert(row->type() == "list" and row.length > 0 and row.length == layers[0][0].length)
+            size += row.length
+            assert(size <= limit)
+            for cell in row { checkCell(cell) }
+        }
+    }
+}
+
+fn readText(source: string, drawing: bool): list {
+    assert(source.length <= 8192)
+    let lines = source->replace("\r\n", "\n")->replace("\r", "\n")->lines()
+    var indent = 0
+    if drawing {
+        assert(not source->contains("\t"))
+        indent = source.length
+        for line in lines {
+            if line->isBlank() { continue }
+            let chars = line->chars()
+            var spaces = 0
+            while chars[spaces] == " " { spaces += 1 }
+            if spaces < indent { indent = spaces }
+        }
+    }
+    var layers = []
+    var rows = []
+    for line in lines {
+        if line == "" or drawing and line->isBlank() {
+            if rows.length > 0 {
+                layers = layers->push(rows)
+                rows = []
+            }
+        } else {
+            rows = rows->push(line->slice(indent)->chars())
+        }
+    }
+    if rows.length > 0 { layers = layers->push(rows) }
+    return layers
+}
+
+fn grid(input: string|list): list {
+    if input->type() == "string" { return readText(input, false) }
+    assert(input.length > 0)
+    if input[0]->type() != "list" { return [[input]] }
+    assert(input[0].length > 0)
+    if input[0][0]->type() != "list" { return [input] }
+    return input
+}
+
+export fn any(): map => {any: true}
+
+fn checkOptions(values: list) {
+    assert(values.length > 0 and values.length <= 256)
+    for value in values { checkCell(value) }
+}
+
+export fn capture(allowed: list? = null): map {
+    if allowed != null { checkOptions(allowed) }
+    return {capture: true, allowed: allowed}
+}
+
+fn checkKind(kind: string) { assert(not kind->isBlank() and kind.length <= 128) }
+
+fn checkDrawing(pattern: map) {
+    assert(pattern->keys() == ["kind", "layout", "symbols"])
+    checkKind(pattern.kind)
+    checkGrid(pattern.layout, 256)
+    let cells = pattern.layout->flatten()->flatten()
+    let symbols = pattern.symbols
+    assert(symbols->type() == "map" and symbols.length <= cells.length)
+    for key in symbols->keys() {
+        assert(key.length == 1 and key in cells)
+        let rule = symbols[key]
+        if rule->type() == "list" {
+            checkOptions(rule)
+        } else if rule->type() == "map" {
+            if rule != any() {
+                assert(rule->keys() == ["allowed", "capture"] and rule.capture == true)
+                if rule.allowed != null { checkOptions(rule.allowed) }
+            }
+        } else {
+            checkCell(rule)
+        }
+    }
+    var active = false
+    for symbol in cells {
+        assert(symbol->type() == "string" and symbol.length == 1)
+        if symbols->get(symbol) != any() { active = true }
+    }
+    assert(active)
+}
+
+export fn define(kind: string, layout: string|map, symbols: map? = null): Mask {
+    let text = layout->type() == "string"
+    if not text { checkDrawing(layout) }
+    let layers = text ? readText(layout, true) : layout.layout
+    let previous = text ? {} : layout.symbols
+    let pattern = {kind: kind, layout: layers, symbols: previous->merge(symbols ?? {})}
+    checkDrawing(pattern)
+    return pattern
+}
+
+export fn docblock(source: string): Mask => define("Mask", source)
+
+// Quarter turns about the depth and vertical axes generate all 24 cube rotations.
+fn turn(layers: list, vertical: bool): list {
+    var result = []
+    let depth = layers.length
+    let height = layers[0].length
+    let width = layers[0][0].length
+    for z in 0..(vertical ? width : depth) {
+        var rows = []
+        for y in 0..(vertical ? height : width) {
+            var row = []
+            for x in 0..(vertical ? depth : height) {
+                let cell = vertical ? layers[depth - 1 - x][y][z] : layers[z][height - 1 - x][y]
+                row = row->push(cell)
+            }
+            rows = rows->push(row)
+        }
+        result = result->push(rows)
+    }
+    return result
+}
+
+export fn rotate(pattern: Mask, turns: int = 1): Mask {
+    checkDrawing(pattern)
+    var layers = pattern.layout
+    for i in 0..(((turns % 4) + 4) % 4) { layers = turn(layers, false) }
+    return pattern->set("layout", layers)
+}
+
+export fn mirror(pattern: Mask): Mask {
+    checkDrawing(pattern)
+    var layers = []
+    for layer in pattern.layout {
+        var rows = []
+        for row in layer { rows = rows->push(row->reverse()) }
+        layers = layers->push(rows)
+    }
+    return pattern->set("layout", layers)
+}
+
+fn orientations(layout: list, volume: bool): list {
+    var variants = [layout]
+    var i = 0
+    while i < variants.length {
+        let layer = variants[i]
+        let flat = turn(layer, false)
+        if not (flat in variants) { variants = variants->push(flat) }
+        if volume {
+            let tilted = turn(layer, true)
+            if not (tilted in variants) { variants = variants->push(tilted) }
+        }
+        i += 1
+    }
+    return variants
+}
+
+// Only occupied cells bound a sliding window. Ignored margins may overhang.
+fn stencil(layers: list, symbols: map): map {
+    let depth = layers.length
+    let height = layers[0].length
+    let width = layers[0][0].length
+    var minX = width
+    var minY = height
+    var minZ = depth
+    var maxX = 0
+    var maxY = 0
+    var maxZ = 0
+    var cells = []
+    for z in 0..depth {
+        for y in 0..height {
+            for x in 0..width {
+                let symbol = layers[z][y][x]
+                let rule = symbols->get(symbol, symbol)
+                if rule == any() { continue }
+                if x < minX { minX = x }
+                if y < minY { minY = y }
+                if z < minZ { minZ = z }
+                if x > maxX { maxX = x }
+                if y > maxY { maxY = y }
+                if z > maxZ { maxZ = z }
+                cells = cells->push({x: x, y: y, z: z, symbol: symbol, rule: rule})
+            }
+        }
+    }
+    return {
+        cells: cells, width: width, height: height, depth: depth,
+        minX: minX, minY: minY, minZ: minZ, maxX: maxX, maxY: maxY, maxZ: maxZ
+    }
+}
+
+// Corresponding cells on all copies must agree. Null signals a conflict.
+fn stampedValue(data: list, shape: map, cell: map, blank: any): any {
+    var value = blank
+    var z = cell.z
+    while z < data.length {
+        var y = cell.y
+        while y < data[z].length {
+            var x = cell.x
+            while x < data[z][y].length {
+                let next = data[z][y][x]
+                if next != blank {
+                    if value != blank and value != next { return null }
+                    value = next
+                }
+                x += shape.width
+            }
+            y += shape.height
+        }
+        z += shape.depth
+    }
+    return value
+}
+
+fn matchAt(data: list, shape: map, x: int, y: int, z: int, repeated: bool, blank: any): map? {
+    var captures = {}
+    var points = []
+    for cell in shape.cells {
+        let column = x + cell.x
+        let row = y + cell.y
+        let layer = z + cell.z
+        let value = repeated ? stampedValue(data, shape, cell, blank) : data[layer][row][column]
+        if value == null { return null }
+        let rule = cell.rule
+        let symbol = cell.symbol
+        if value != blank {
+            if rule->type() == "map" {
+                if rule.allowed != null and not (value in rule.allowed) { return null }
+                if captures->has(symbol) {
+                    if captures[symbol] != value { return null }
+                } else {
+                    if value in captures->values() { return null }
+                    captures = captures->set(symbol, value)
+                }
+            } else if rule->type() == "list" {
+                if not (value in rule) { return null }
+            } else if rule != value {
+                return null
+            }
+        }
+        points = points->push({column: column, row: row, layer: layer, value: value, symbol: symbol})
+    }
+    // A later occurrence can supply an earlier blank capture.
+    if blank != null and captures.length > 0 {
+        for i in 0..points.length {
+            let point = points[i]
+            if point.value == blank and captures->has(point.symbol) {
+                points = points->replaceAt(i, point->set("value", captures[point.symbol]))
+            }
+        }
+    }
+    return {points: points, captures: captures}
+}
+
+fn stamps(size: int, span: int): int {
+    var count = 0
+    while count * span < size { count += 1 }
+    return count
+}
+
+fn findDrawing(data: list, pattern: map, rotated: bool, repeated: bool, blank: any): list {
+    checkDrawing(pattern)
+    let depth = data.length
+    let height = data[0].length
+    let width = data[0][0].length
+    assert(pattern.layout.length <= depth)
+    let variants = rotated ? orientations(pattern.layout, depth > 1) : [pattern.layout]
+    var matches = []
+    var seen = {}
+    for layout in variants {
+        let shape = stencil(layout, pattern.symbols)
+        if repeated {
+            if shape.width > width or shape.height > height or shape.depth > depth { continue }
+        } else if shape.maxX - shape.minX >= width or shape.maxY - shape.minY >= height or shape.maxZ - shape.minZ >= depth {
+            continue
+        }
+        var copies = 1
+        if repeated {
+            copies = stamps(width, shape.width) * stamps(height, shape.height) * stamps(depth, shape.depth)
+        }
+        for z in (repeated ? 0 : -shape.minZ)..(repeated ? 1 : depth - shape.maxZ) {
+            for y in (repeated ? 0 : -shape.minY)..(repeated ? 1 : height - shape.maxY) {
+                for x in (repeated ? 0 : -shape.minX)..(repeated ? 1 : width - shape.maxX) {
+                    let candidate = matchAt(data, shape, x, y, z, repeated: repeated, blank: blank)
+                    if candidate == null { continue }
+                    let found: map = candidate
+                    if variants.length > 1 {
+                        var key = ""
+                        for p in found.points { key += "{p.layer},{p.row},{p.column} " }
+                        if seen->has(key) { continue }
+                        seen = seen->set(key, true)
+                    }
+                    matches = matches->push(found->merge({kind: pattern.kind, copies: copies}))
+                }
+            }
+        }
+    }
+    return matches
+}
+
+// A run reads one or more complete cells from an explicit alphabet.
+export fn run(kind: string, alphabet: string, symbol: string = "cell"): Run {
+    checkKind(kind)
+    checkKind(symbol)
+    assert(alphabet.length > 0 and alphabet.length <= 256)
+    return {kind: kind, alphabet: alphabet, symbol: symbol}
+}
+
+fn accepts(value: any, alphabet: string, blank: any): bool {
+    if value == blank { return true }
+    let text = value->toString()
+    if text.length == 0 { return false }
+    for char in text->chars() {
+        if not alphabet->contains(char) { return false }
+    }
+    return true
+}
+
+fn runMatch(pattern: map, points: list, copies: int): map {
+    return {kind: pattern.kind, points: points, captures: {}, copies: copies}
+}
+
+// Try the shortest period first. Blanks stay unresolved until a copy supplies a value.
+fn period(row: list, pattern: map, backwards: bool, blank: any): map {
+    var points = []
+    for size in 1..=row.length {
+        points = []
+        for i in 0..size {
+            var value = blank
+            var j = i
+            while j < row.length {
+                if row[j] != blank {
+                    if value != blank and row[j] != value { break }
+                    value = row[j]
+                }
+                j += size
+            }
+            if j < row.length { break }
+            let x = backwards ? row.length - 1 - i : i
+            points = points->push({column: x, row: 0, layer: 0, symbol: pattern.symbol, value: value})
+        }
+        if points.length == size { break }
+    }
+    // The full row is always a period.
+    return runMatch(pattern, points, stamps(row.length, points.length))
+}
+
+fn findRuns(data: list, pattern: map, rotated: bool, repeated: bool, blank: any): list {
+    assert(pattern->keys() == ["alphabet", "kind", "symbol"])
+    run(pattern.kind, pattern.alphabet, pattern.symbol)
+    if repeated {
+        let row = data[0][0]
+        assert(data.length == 1 and data[0].length == 1 and row.length <= 256)
+        for value in row {
+            if not accepts(value, pattern.alphabet, blank) { return [] }
+        }
+        let first = period(row, pattern, false, blank)
+        if rotated and first.points.length < row.length {
+            return [first, period(row->reverse(), pattern, true, blank)]
+        }
+        return [first]
+    }
+    // Rows first, then columns. A singleton may be maximal on both axes.
+    var matches = []
+    var singles = {}
+    let height = data[0].length
+    let width = data[0][0].length
+    for vertical in (rotated and height > 1 ? [false, true] : [false]) {
+        for z in 0..data.length {
+            for line in 0..(vertical ? width : height) {
+                let size = vertical ? height : width
+                var points = []
+                for i in 0..=size {
+                    let x = vertical ? line : i
+                    let y = vertical ? i : line
+                    if i < size and accepts(data[z][y][x], pattern.alphabet, blank) {
+                        points = points->push({column: x, row: y, layer: z, symbol: pattern.symbol, value: data[z][y][x]})
+                    } else if points.length > 0 {
+                        if points.length == 1 {
+                            let p = points[0]
+                            let key = "{z},{p.row},{p.column}"
+                            if singles->has(key) {
+                                points = []
+                                continue
+                            }
+                            singles = singles->set(key, true)
+                        }
+                        matches = matches->push(runMatch(pattern, points, 1))
+                        points = []
+                    }
+                }
+            }
+        }
+    }
+    return matches
+}
+
+export fn find(input: string|list, pattern: map|list, rotated: bool = false, repeated: bool = false, blank: any = null): list {
+    let data = grid(input)
+    checkGrid(data, 4096)
+    if blank != null { checkCell(blank) }
+    let patterns = pattern->type() == "list" ? pattern : [pattern]
+    assert(patterns.length > 0 and patterns.length <= 32)
+    var results = []
+    for item in patterns {
+        assert(item->type() == "map")
+        let matches = item->has("alphabet")
+            ? findRuns(data, item, rotated: rotated, repeated: repeated, blank: blank)
+            : findDrawing(data, item, rotated: rotated, repeated: repeated, blank: blank)
+        results = results->push(matches)
+    }
+    return results->flatten()
+}

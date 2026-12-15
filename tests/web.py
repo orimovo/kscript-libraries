@@ -266,6 +266,9 @@ if req.path == "/invalid-type" {
         probe(render + f"('{invalid}', {{a: 'x'}})", error="KS_ASSERT")
     for script, code in [
         ('import "./_components/hello-card.kscript" as card\necho card.render(42)', "KS_TYPE"),
+        ('import "kscript/http" as http\necho http.Method.POTS', "KS_ENUM"),
+        ('import "kscript/http" as http\nlet code: http.StatusCode = 600', "KS_REFINEMENT"),
+        ('import "kscript/http" as http\nlet req: http.Request = {method: "GET"}', "KS_FIELD"),
         ('echo hostRead("name.txt")', "KS_CALL"),
         ('echo hostReceiveBytes(3)', "KS_CALL"),
         ('echo hostByteLength("hello")', "KS_CALL"),

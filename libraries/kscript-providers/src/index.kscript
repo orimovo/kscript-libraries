@@ -1,3 +1,8 @@
+export enum Provider { local, docker }
+export enum Profile { local, prod }
+export interface Development { provider: Provider, environment: Profile, select: list, argv: list }
+export interface Deployment { provider: Provider, environment: Profile, select: list, build: list, argv: list }
+
 // Providers describe a target project. Only a separate caller can act on a plan.
 fn checkPart(part: string) {
     assert(part.length > 0 and part.length <= 63)
@@ -47,22 +52,22 @@ fn selection(required: list, omit: string[]?): list {
     return args->push("--omit=" + labels->unique()->join(","))
 }
 
-export fn development(entry: string, omit: string[]? = null): map {
+export fn development(entry: string, omit: string[]? = null): Development {
     checkEntry(entry)
     return {
-        provider: "local",
-        environment: "local",
+        provider: Provider.local,
+        environment: Profile.local,
         select: selection([], omit),
         argv: ["kscript", "run", entry, "--env", "local", "--locked"]
     }
 }
 
-export fn deployment(entry: string, image: string, omit: string[]? = null): map {
+export fn deployment(entry: string, image: string, omit: string[]? = null): Deployment {
     checkEntry(entry)
     checkImage(image)
     return {
-        provider: "docker",
-        environment: "prod",
+        provider: Provider.docker,
+        environment: Profile.prod,
         select: selection(["dev", "local", "ci"], omit),
         build: ["kscript", "build", entry, "--out", "worker", "--env", "prod", "--locked"],
         argv: [
@@ -71,4 +76,138 @@ export fn deployment(entry: string, image: string, omit: string[]? = null): map 
             "--env", "KSCRIPT_ENV=prod", image
         ]
     }
+}
+
+// Named setups are immutable snapshots. Profile selection and execution are separate.
+export interface Setup {
+    name: string, kind: string, entry: string, port: int, restart: string,
+    services: map, required: list, settings: map, health: map
+}
+
+fn checkService(name: string) {
+    checkPart(name)
+    assert(name != "worker")
+}
+
+fn checkVariable(name: string) {
+    assert(name.length > 0 and name.length <= 128 and name != "KSCRIPT_ENV")
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ_"
+    let chars = name->chars()
+    assert(letters->contains(chars[0]))
+    for char in chars { assert((letters + "0123456789")->contains(char)) }
+}
+
+fn checkHealth(health: map) {
+    assert(health->keys() == ["every", "path", "timeout", "tries"])
+    let path = health.path
+    assert(path->type() == "string" and path.length <= 240 and path->startsWith("/"))
+    if path != "/" {
+        for part in path->split("/")->skip(1) { checkPart(part) }
+    }
+    for value in [health.every, health.timeout] {
+        assert(value->type() == "int" and value >= 1 and value <= 3600)
+    }
+    assert(health.tries->type() == "int" and health.tries >= 1 and health.tries <= 100)
+}
+
+fn checked(plan: Setup): Setup {
+    checkPart(plan.name)
+    checkEntry(plan.entry)
+    assert(plan.kind in ["script", "site", "service"])
+    assert(plan.restart in ["no", "on-failure", "always", "unless-stopped"])
+    if plan.kind == "site" {
+        assert(plan.port >= 1 and plan.port <= 65535)
+        if plan.health.length > 0 { checkHealth(plan.health) }
+    } else {
+        assert(plan.port == 0 and plan.health.length == 0)
+    }
+    assert(plan.services.length <= 32 and plan.required.length <= 64)
+    for name in plan.services->keys() {
+        checkService(name)
+        let spec = plan.services[name]
+        assert(spec->type() == "map" and spec->keys() == ["image"])
+        checkImage(spec.image)
+    }
+    for name in plan.required { checkVariable(name) }
+    return plan
+}
+
+export fn setup(name: string, parent: Setup? = null): Setup {
+    if parent != null { return checked(parent->set("name", name)) }
+    return checked({
+        name: name, kind: "script", entry: "main.kscript", port: 0, restart: "no",
+        services: {}, required: [], settings: {}, health: {}
+    })
+}
+
+// A change of process kind resets the port, restart policy and health check.
+export fn run(self: Setup, kind: string? = null, entry: string? = null, port: int? = null, restart: string? = null): Setup {
+    let process = kind ?? self.kind
+    let changed = process != self.kind
+    let defaultPort = changed ? (process == "site" ? 8080 : 0) : self.port
+    let policy = changed ? (process == "script" ? "no" : "on-failure") : self.restart
+    return checked(self->merge({
+        kind: process, entry: entry ?? self.entry, port: port ?? defaultPort,
+        restart: restart ?? policy, health: changed ? {} : self.health
+    }))
+}
+
+export fn service(self: Setup, name: string, image: string): Setup {
+    return checked(self->set("services", self.services->set(name, {image: image})))
+}
+
+export fn without(self: Setup, names: string[]): Setup {
+    var services = self.services
+    for name in names {
+        checkService(name)
+        services = services->remove(name)
+    }
+    return checked(self->set("services", services))
+}
+
+export fn env(self: Setup, require: string[]): Setup {
+    var required = self.required
+    for name in require { required = required->push(name) }
+    return checked(self->set("required", required->unique()))
+}
+
+export fn missing(self: Setup, available: string[]): list {
+    var absent = []
+    for name in checked(self).required {
+        if not (name in available) { absent = absent->push(name) }
+    }
+    return absent
+}
+
+fn overlay(base: map, changes: map): map {
+    var result = base
+    for key in changes->keys() {
+        let previous = base->get(key)
+        let value = changes[key]
+        if previous->type() == "map" and value->type() == "map" {
+            result = result->set(key, overlay(previous, value))
+        } else {
+            result = result->set(key, value)
+        }
+    }
+    return result
+}
+
+export fn config(self: Setup, settings: map): Setup {
+    return checked(self->set("settings", overlay(self.settings, settings)))
+}
+
+export fn check(self: Setup, path: string, every: int = 30, timeout: int = 5, tries: int = 3): Setup {
+    return checked(self->set("health", {path: path, every: every, timeout: timeout, tries: tries}))
+}
+
+// A setup name is independent of the target CLI's dependency profile.
+export fn host(self: Setup, profile: string): list {
+    let plan = checked(self)
+    assert(profile in ["local", "dev", "ci", "prod"])
+    var argv = ["kscript", "run", plan.entry]
+    if plan.kind == "site" {
+        argv = argv->push("--serve")->push("--listen")->push("127.0.0.1:" + plan.port->toString())
+    }
+    return argv->push("--env")->push(profile)->push("--locked")
 }

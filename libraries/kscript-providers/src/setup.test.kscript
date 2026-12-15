@@ -1,0 +1,44 @@
+import "./index.kscript" as providers
+
+fn testNamedSetups() {
+    let original = "registry.example.org/acme/db@sha256:" + "a"->repeat(64)
+    let next = "registry.example.org/acme/db@sha256:" + "b"->repeat(64)
+    let live: providers.Setup = providers.setup("production")
+        ->run("site", "web.kscript", restart: "always")
+        ->service("db", original)
+        ->service("cache", original)
+        ->env(require: ["DB_PASSWORD", "MAIL_KEY", "DB_PASSWORD"])
+        ->config({app: {debug: false, name: "Shop"}, cache: true})
+        ->check("/status/up", every: 60, timeout: 10, tries: 2)
+    let stage = providers.setup("shop-stage", parent: live)
+        ->service("db", next)
+        ->without(["cache"])
+        ->run(port: 8081)
+        ->config({app: {name: "Trial"}})
+
+    assert(stage.name == "shop-stage" and live.name == "production")
+    assert(stage.port == 8081 and live.port == 8080 and stage.restart == "always")
+    assert(stage.services == {db: {image: next}})
+    assert(live.services == {db: {image: original}, cache: {image: original}})
+    assert(stage.settings == {app: {debug: false, name: "Trial"}, cache: true})
+    assert(live.settings.app.name == "Shop")
+    assert(stage.required == ["DB_PASSWORD", "MAIL_KEY"])
+    assert(providers.missing(stage, ["MAIL_KEY"]) == ["DB_PASSWORD"])
+    assert(stage.health == {path: "/status/up", every: 60, timeout: 10, tries: 2})
+    assert(providers.host(stage, "ci") == [
+        "kscript", "run", "web.kscript", "--serve", "--listen", "127.0.0.1:8081", "--env", "ci", "--locked"
+    ])
+}
+
+fn testProcessKinds() {
+    let job = providers.setup("job")
+    assert(job.kind == "script" and job.entry == "main.kscript" and job.restart == "no")
+    assert(providers.host(job, "dev") == ["kscript", "run", "main.kscript", "--env", "dev", "--locked"])
+    let site = providers.check(providers.run(job, "site", port: 65535), "/")
+    assert(site.health == {path: "/", every: 30, timeout: 5, tries: 3})
+    let worker = providers.run(site, "service", "job.kscript")
+    assert(worker.health == {} and worker.port == 0 and worker.restart == "on-failure")
+    let supervised = providers.run(worker, restart: "unless-stopped")
+    assert(supervised.restart == "unless-stopped" and supervised.entry == "job.kscript")
+    assert(providers.host(supervised, "prod") == ["kscript", "run", "job.kscript", "--env", "prod", "--locked"])
+}
