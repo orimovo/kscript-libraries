@@ -23,21 +23,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: orimovo/kscript-lang
-          ref: f9a24cb407ac496b07309b2054e4c38ec2453778
+          ref: f6b91144da071abfe7f5aa69f2c7ff0c80bf02b5
           path: toolchain
           persist-credentials: false
       - name: Test candidate services against the compiler hosts
         working-directory: toolchain
         shell: bash
         run: |
-          for name in kscript-lsp kscript-mcp; do
+          for name in kscript-lsp kscript-mcp kscript-debug; do
             cp "../libraries/$name/src/index.kscript" "libraries/$name/src/index.kscript"
             cp "../libraries/$name/kscript.json" "libraries/$name/kscript.json"
           done
-          cargo test --locked --features mcp,lsp --test mcp --test lsp
+          cargo test --locked --features mcp,lsp,debug --test debug --test mcp --test lsp
       - name: Build the pinned host
         working-directory: toolchain
-        run: cargo build --locked --release --features host --bin kscript
+        run: cargo build --locked --release --features host,debug,ide,mcp --bins
       - name: Test packages on VM and standalone executables
         shell: bash
         env:
@@ -53,3 +53,6 @@ jobs:
           "$runner" -B tests/xml.py "$cli"
           "$runner" -B tests/providers.py "$cli"
           "$runner" -B tests/latex.py "$cli"
+          "$runner" -B tests/debug.py "$cli"
+          "$runner" -B tests/ide/check.py "$cli"
+          "$cli" test libraries
