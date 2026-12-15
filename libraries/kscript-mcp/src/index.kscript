@@ -1,0 +1,48 @@
+fn success(id: any, result: map): map {
+    return {jsonrpc: "2.0", id: id, result: result}
+}
+
+fn failure(id: any, code: int, message: string): map {
+    return {jsonrpc: "2.0", id: id, error: {code: code, message: message}}
+}
+
+// The host supplies decoded requests and a read-only snapshot of describe.
+export fn reply(request: any, parseError: bool, catalog: string, version: string): map? {
+    if parseError {
+        return failure(null, -32700, "Parse error")
+    }
+    // Notifications omit id. An explicit null id still receives a reply.
+    if request->type() != "map" or not request->has("id") {
+        return null
+    }
+
+    let id = request.id
+    let method = request->get("method")
+    if method === "initialize" {
+        // With one supported protocol version, always offer it to the client.
+        return success(id, {
+            protocolVersion: "2025-06-18",
+            capabilities: {resources: {}},
+            serverInfo: {name: "kscript", version: version}
+        })
+    }
+    if method === "ping" {
+        return success(id, {})
+    }
+
+    let uri = "kscript://language/calls"
+    let mimeType = "application/json"
+    if method === "resources/list" {
+        let resource = {uri: uri, name: "KScript call signatures", mimeType: mimeType}
+        return success(id, {resources: [resource]})
+    }
+    if method === "resources/read" {
+        let params = request->get("params")
+        if params->type() != "map" or params->get("uri") !== uri {
+            return failure(id, -32002, "Unknown resource")
+        }
+        let content = {uri: uri, mimeType: mimeType, text: catalog}
+        return success(id, {contents: [content]})
+    }
+    return failure(id, -32601, "Unknown method")
+}

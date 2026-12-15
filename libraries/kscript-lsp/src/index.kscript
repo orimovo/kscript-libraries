@@ -1,0 +1,40 @@
+// The editor host supplies checked diagnostics and completion spans in UTF-16.
+fn success(id: any, result: any): map {
+    return {jsonrpc: "2.0", id: id, result: result}
+}
+
+export fn reply(id: any, method: string, data: any): map {
+    if method == "initialize" {
+        return success(id, {
+            capabilities: {
+                positionEncoding: "utf-16",
+                textDocumentSync: {openClose: true, change: 2},
+                completionProvider: {triggerCharacters: [".", ">", "(", ","]}
+            },
+            serverInfo: {name: "kscript", version: data}
+        })
+    }
+    if method == "shutdown" {
+        return success(id, null)
+    }
+    if method == "textDocument/publishDiagnostics" {
+        var issues = []
+        if data.issue != null {
+            issues = [data.issue->set("severity", 1)->set("source", "kscript")]
+        }
+        var params = {uri: data.uri, diagnostics: issues}
+        if data.version != null {
+            params = params->set("version", data.version)
+        }
+        return {jsonrpc: "2.0", method: method, params: params}
+    }
+    if method == "textDocument/completion" {
+        var items = []
+        for text in data.items {
+            let edit = {range: data.range, newText: text}
+            items = items->push({label: text, textEdit: edit})
+        }
+        return success(id, {isIncomplete: data.incomplete, items: items})
+    }
+    return {jsonrpc: "2.0", id: id, error: data}
+}
