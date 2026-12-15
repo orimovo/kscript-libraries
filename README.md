@@ -62,3 +62,53 @@ Import [kscript/latex](libraries/kscript-latex/README.md) as `latex` to validate
 Install [kscript/ide](libraries/kscript-ide/README.md) with `kscript lib add kscript/ide` followed by `kscript ide install`. The prebuilt extension connects to the language server and [debugger](libraries/kscript-debug/README.md). F5 can stop at breakpoints and inspect locals in the VM. The debugger does not grant scripts access to host services.
 
 Add [kscript/test](libraries/kscript-test/README.md) to an application with `kscript lib add kscript/test`. Use `kscript test` for recursive discovery or `kscript test path/to/math.test.kscript` to run a single file. Each named case runs with fresh VM state.
+
+## Versioned packages
+
+After the Linux, Windows and macOS checks pass on main, CI tags new package versions together in one atomic push. For example, `http/v0.2.0` identifies the HTTP directory at its release commit. All files under each package directory are immutable for that version. Bump the package version when changing its directory. A version such as `0.3.0-beta.2` or `0.3.0-rc.1` remains a prerelease. A separate `kscript/vX.Y.Z` tag can identify the library snapshot tested with a compiler release.
+
+`kscript lib add kscript/http@latest` selects the stable version in the local CLI catalogue. Use an explicit version or range for a narrower requirement. The CLI fails if its snapshot has no match. No moving Git tag or network lookup changes an existing application.
+
+## Typed application libraries
+
+| Install with `kscript lib add` | Public API | Runtime access |
+| --- | --- | --- |
+| [kscript/http](libraries/kscript-http/README.md) | `Request`, `Method`, `StatusCode`, `receive`, `respond` | An explicit listener |
+| [kscript/graph](libraries/kscript-graph/README.md) | `Graph`, `Route`, graph literals, traversal and weighted paths | None |
+| [kscript/mask](libraries/kscript-mask/README.md) | `Mask`, `Run`, mask literals, grid matching and captures | None |
+| [kscript/process](libraries/kscript-process/README.md) | `run` returns a `Result` with exit code and UTF-8 streams | One trusted executable with `--exec` |
+| [kscript/net](libraries/kscript-net/README.md) | `line` and `exchange` for bounded text over TCP | One private or loopback IP and port with `--connect` |
+| [kscript/redis](libraries/kscript-redis/README.md) | `get`, `set`, expiry, counters, delete and ping over plaintext RESP2 | Same endpoint grant, trusted network only |
+| [kscript/providers](libraries/kscript-providers/README.md) | `Provider`, `Environment`, `Development` and `Deployment` plans | None |
+
+After `kscript lib add kscript/graph`, save this as `route.test.kscript` and run `kscript test`.
+
+````kscript
+import "kscript/graph" as graph
+
+fn testRoute() {
+    let roads: graph.Graph = ```graph
+A -- B (2)
+B -- C (3)
+A -- C (9)
+```
+    let route: graph.Route? = graph.path(roads, from: "A", to: "C")
+    assert(route?.cost == 5)
+}
+````
+
+The [library build](.github/actions/build-library/action.yml) generates the VS Code extension from reviewed sources, compares two independent outputs and uploads the verified archive. Keep generated VSIX files out of Git. The compiler release uses this same build action at its pinned library revision.
+
+## Custom CI builds
+
+Most packages ship their KScript source and need no build. For a package with an additional artifact, add `ci/build.sh` inside its package directory. The [IDE build](libraries/kscript-ide/ci/build.sh) is a working example. CI discovers these files without executing them. Each selected package gets a fresh Ubuntu job with read-only repository permissions. No package build runs in the tag job or on an end user's machine.
+
+The script runs with Bash from the package root. Write all deliverables under the fresh, absolute `KSCRIPT_OUTPUT_DIR`. The runner also sets `KSCRIPT_PACKAGE`, `KSCRIPT_VERSION`, `CI`, `PATH`, `HOME` and `TMPDIR`. It rejects failed builds, empty directories, hidden outputs and links before publishing the `library-<slug>` artifact. Review build scripts as executable code. A filtered environment does not sandbox a process. Use disposable builders without secrets.
+
+```sh
+python3 -B tools/builds.py --list
+python3 -B tools/builds.py ide --output target/editor
+python3 -B tests/builds.py
+```
+
+Use a new output path on each run. A compiler release opts into a named package build at an exact commit and verifies the expected files and digest. A new build script alone cannot add files to KScript distributions.

@@ -9,13 +9,38 @@ permissions:
   contents: read
 
 jobs:
-  editor:
+  discover:
     runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      packages: ${{ steps.list.outputs.packages }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/build-ide
+      - run: test -z "$(git ls-files '*.vsix')"
+      - run: python3 -B tests/builds.py
+      - id: list
+        run: |
+          packages=$(python3 -B tools/builds.py --list)
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: discover
+    if: needs.discover.outputs.packages != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        library: ${{ fromJSON(needs.discover.outputs.packages) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/build-library
+        with:
+          library: ${{ matrix.library }}
 
   libraries:
     strategy:

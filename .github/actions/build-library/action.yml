@@ -1,0 +1,21 @@
+name: Build a KScript library
+description: Run the selected library's CI build and upload its output
+inputs:
+  library:
+    description: Package slug without the kscript/ prefix
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Run package build
+      shell: bash
+      env:
+        PACKAGE_SLUG: ${{ inputs.library }}
+      run: |
+        python3 -B "$GITHUB_ACTION_PATH/../../../tools/builds.py" "$PACKAGE_SLUG" \
+          --output "$RUNNER_TEMP/kscript-library-$PACKAGE_SLUG"
+    - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+      with:
+        name: library-${{ inputs.library }}
+        path: ${{ runner.temp }}/kscript-library-${{ inputs.library }}
+        if-no-files-found: error
