@@ -7,17 +7,11 @@ export interface Request { status: StatusCode, method: string, path: string, que
 // reviewed adapter. The host supplies bounded UTF-8 stream operations.
 fn token(text: string, extra: string): bool {
     let allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" + extra
-    for char in text->chars() {
-        if not allowed->contains(char) { return false }
-    }
-    return text != ""
+    return text != "" and text->containsOnly(allowed)
 }
 
 fn decimal(value: string): bool {
-    for digit in value->chars() {
-        if digit < "0" or digit > "9" { return false }
-    }
-    return value != ""
+    return value != "" and value->containsOnly("0123456789")
 }
 
 fn validHost(value: string): bool {
@@ -36,6 +30,7 @@ fn validHost(value: string): bool {
 fn validTarget(target: string): bool {
     if not target->startsWith("/") or not token(target, "/-._~!$&'()*+,;=:@?%") { return false }
     // Leave percent escapes intact so the handler can choose how to decode.
+    if not target->contains("%") { return true }
     var digits = 0
     for char in target->chars() {
         if digits > 0 {
@@ -72,9 +67,7 @@ export fn receive(): Request {
         let key = line->before(":")
         if not line->contains(":") or not token(key, "!#$%&'*+-.^_`|~") { return bad }
         let raw = line->after(":")
-        for char in raw->chars() {
-            if char != "\t" and (char < " " or char > "~") { return bad }
-        }
+        if not raw->containsOnly("\t !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz\u007b|}~") { return bad }
         let name = key->lower()
         if headers->has(name) or name in ["transfer-encoding", "upgrade"] { return bad }
         headers = headers->set(name, raw->trim())

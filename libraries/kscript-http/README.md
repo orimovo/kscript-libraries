@@ -2,7 +2,7 @@
 
 The [starter](../web.kscript) serves a rendered page at `/`, an `ok` response at `/health` and a plain-text POST endpoint at `/echo`. Only the page handler reads `name.txt`. The [home component](../_components/home.kscript) and [hello card](../_components/hello-card.kscript) render its contents as [escaped text](../kscript-html/README.md).
 
-Use a matching KScript CLI with host support. From the repository root, run these commands in a POSIX shell.
+This 0.2.1-rc.1 package requires a host with `containsOnly` and the reviewed HTTP adapter digest. The 0.1.1 CLI uses the stable 0.2.0 adapter. From the repository root, run these commands in a POSIX shell.
 
 ```sh
 cd libraries
@@ -71,8 +71,8 @@ The [status list](src/index.kscript) includes 200, 201, 202, 204, common client 
 
 * Keep the listener on loopback when the proxy runs on the same machine. To bind a particular IPv4 interface on a private network, replace `--listen` with `--listen-public IPV4:PORT` and restrict ingress to the proxy. Wildcard, multicast and broadcast addresses are rejected. A listener grant provides no filesystem access.
 * Terminate TLS and enforce authentication, size, rate and connection limits at the proxy. Buffer the request there. Forward HTTP/1.1 with a single Host header and a Content-Length for bodies. Disable upstream retries for non-idempotent operations. The handler cannot assume the client received its reply.
-* Serve one connection at a time per process. For concurrency, run separate processes on distinct ports behind the proxy. Use a process supervisor to collect stderr and restart failed processes. A readiness probe can call `/health`. It checks the handler independently of filesystem access.
-* With `--serve`, the host reuses the compiled program and listener across idle periods. Each accepted connection gets fresh locals, output and instruction limits. Each invocation runs the entry script from the beginning, including any side effects before `receive()`. Per-request `echo` output is discarded. Runtime failures close only that socket and log the error code to stderr. Configuration and bind failures still stop startup.
+* The service uses one worker by default. Add `--workers 4` after `--serve` to share one listener across up to four workers. Valid counts are 1 to 32. Keep `--locked` last. A worker startup failure can reduce the pool size and is logged to stderr. Use a process supervisor to collect stderr and restart failed processes. A readiness probe can call `/health`. It checks the handler independently of filesystem access.
+* With `--serve`, the host reuses the compiled program and listener across idle periods. Each accepted connection gets fresh locals, output and instruction limits. Each invocation runs the entry script from the beginning, so call `receive()` before any file, process or network effects. Multiple workers reject those effects before a connection is accepted. Budget for simultaneous requests accessing the same granted files. Per-request `echo` output is discarded. Runtime failures close only that socket and log the error code to stderr. Configuration and bind failures still stop startup.
 * A five-second deadline starts on acceptance in service mode. The host checks network transfers, polls execution every 1,024 steps and checks between synchronous file operations. A blocking file operation or one expensive instruction can overrun the deadline. A stalled or disconnected client cannot renew the deadline with partial writes.
 * Request headers are limited to 64 KiB, 100 fields and 8,192 characters per line. Bodies are limited to 512 KiB. A response including headers must fit in 1 MiB. Reject duplicate fields, transfer encodings, Expect, protocol upgrades, non-UTF-8 bodies and nonempty GET or HEAD bodies. A transport failure such as an incomplete or oversized header frame may close the connection without a response. The package does not support keep-alive, streaming, TLS or HTTP/2.
 
