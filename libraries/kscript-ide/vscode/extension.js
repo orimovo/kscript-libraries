@@ -143,7 +143,7 @@ async function activate(context) {
     // CLI ranges are UTF-8 bytes. The editor and LSP use UTF-16 code units.
     const at = offset => doc.positionAt(bytes.toString('utf8', 0, offset ?? 0).length);
     issues.set(doc.uri, diagnostics.map(issue => {
-      if (issue.file && path.resolve(cwd(doc), issue.file) !== doc.uri.fsPath) {
+      if (issue.file && path.relative(path.toNamespacedPath(path.resolve(cwd(doc), issue.file)), path.toNamespacedPath(doc.uri.fsPath)) !== '') {
         return diagnostic({ ...issue, message: issue.file + ' — ' + (issue.message || issue.code) },
           new vscode.Range(0, 0, 0, 0));
       }

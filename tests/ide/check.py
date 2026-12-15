@@ -32,8 +32,7 @@ def package(root, env):
 
 
 def command(root, cli, env):
-    # Relative imports keep the protocol test runnable on compiler hosts that
-    # predate CLI library dispatch. The real installer tests the manifest itself.
+    # This exercises the KScript handler independently from registration.
     root.mkdir()
     manifest = json.loads((LIB / "kscript.json").read_text(encoding="utf-8"))
     assert manifest["commands"] == {"ide": "command"}
