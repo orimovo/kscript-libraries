@@ -48,7 +48,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15, windows-2022]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 12
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -56,18 +56,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: orimovo/kscript-lang
-          ref: f6b91144da071abfe7f5aa69f2c7ff0c80bf02b5
+          ref: 3385d985e7f7660d9064036e2cabcac136770f2a
           path: toolchain
           persist-credentials: false
       - name: Test candidate services against the compiler hosts
         working-directory: toolchain
         shell: bash
         run: |
-          for name in kscript-lsp kscript-mcp kscript-debug; do
+          for name in kscript-lsp kscript-mcp kscript-debug kscript-http kscript-io kscript-net kscript-redis kscript-process; do
             cp "../libraries/$name/src/index.kscript" "libraries/$name/src/index.kscript"
             cp "../libraries/$name/kscript.json" "libraries/$name/kscript.json"
           done
-          cargo test --locked --features mcp,lsp,debug --test debug --test mcp --test lsp
+          cargo test --locked --features host,mcp,lsp,debug --test debug --test mcp --test lsp --test process --test connect --test io
       - name: Build the pinned host
         working-directory: toolchain
         run: cargo build --locked --release --features host,debug,ide,mcp --bins
@@ -83,9 +83,38 @@ jobs:
             cli=$cli.exe
           fi
           "$runner" -B tests/web.py "$cli"
+          "$runner" -B tests/graph.py "$cli"
+          "$runner" -B tests/mask.py "$cli"
           "$runner" -B tests/xml.py "$cli"
           "$runner" -B tests/providers.py "$cli"
+          "$runner" -B tests/docker.py "$cli"
           "$runner" -B tests/latex.py "$cli"
           "$runner" -B tests/debug.py "$cli"
           "$runner" -B tests/ide/check.py "$cli"
           "$cli" test libraries
+
+  versions:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: python3 -B tests/releases.py
+      - run: python3 -B tools/releases.py
+
+  tag:
+    needs: [libraries, versions, discover, build]
+    if: >-
+      always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+      && needs.libraries.result == 'success' && needs.versions.result == 'success'
+      && needs.discover.result == 'success'
+      && (needs.build.result == 'success' || needs.discover.outputs.packages == '[]')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - run: python3 -B tools/releases.py --publish
