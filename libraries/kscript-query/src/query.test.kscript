@@ -1,0 +1,66 @@
+import "./index.kscript" as query
+
+fn testPairs() {
+    let pairs = [["k", "a+b c"], ["k", ""], ["", "x"], ["", ""]]
+    let wire = "k=a%2Bb%20c&k=&=x&="
+    let encoded: query.Encoded = query.encode(pairs)
+    assert(encoded.error == null and encoded.text == wire)
+    let decoded: query.Decoded = query.decode(wire)
+    assert(decoded.error == null and decoded.pairs == pairs)
+    assert(query.decode("").pairs == [])
+    assert(query.encode([]).text == "")
+}
+
+fn testUnicodeAndDelimiters() {
+    let pairs = [["é&猫", "🍵 +%="], ["x", "~*?#/"]]
+    let wire = "%C3%A9%26%E7%8C%AB=%F0%9F%8D%B5%20%2B%25%3D&x=~%2A%3F%23%2F"
+    assert(query.encode(pairs).text == wire)
+    assert(query.decode(wire).pairs == pairs)
+    assert(query.decode("%c3%a9=%25%32%36").pairs == [["é", "%26"]])
+    assert(query.decode("q=x=y+z").pairs == [["q", "x=y+z"]])
+    let literals = [["é", "x\r\n\u0000"], ["", '{assert(false)}']]
+    assert(query.decode(query.encode(literals).text).pairs == literals)
+}
+
+fn testForm() {
+    let pairs = [["a +", " +~*"]]
+    let wire = "a+%2B=+%2B%7E*"
+    assert(query.encode(pairs, form: true).text == wire)
+    assert(query.decode(wire, form: true).pairs == pairs)
+    assert(query.decode(wire).pairs == [["a++", "++~*"]])
+    assert(query.decode("q=%252B+", form: true).pairs == [["q", "%2B "]])
+}
+
+fn testMalformed() {
+    for raw in ["%", "%0", "%2X", "%g0", "a%%20", "%FF", "%C0%80", "%ED%A0%80", "%E0%80%80", "%F4%90%80%80", "%E2%82", "%80", "%C3x%A9", "%C3%20"] {
+        let result = query.decode("ok=1&q=" + raw)
+        assert(result.error == query.Error.escape and result.pairs == [])
+        assert(query.decode(raw + "=v").error == query.Error.escape)
+    }
+    for raw in ["key", "&a=1", "a=1&&b=2", "a=1&"] {
+        assert(query.decode(raw).error == query.Error.pair)
+    }
+    for raw in ["q=a b", "q=雪", "a=#x", "q=\r\n"] {
+        assert(query.decode(raw).error == query.Error.character)
+    }
+    for bad in [[], ["key"], ["a", "b", "c"]] {
+        let result = query.encode([["ok", "1"], bad])
+        assert(result.error == query.Error.pair and result.text == "")
+    }
+}
+
+fn testLimits() {
+    let wire = "=" + "x"->repeat(8191)
+    assert(query.encode(query.decode(wire).pairs).text == wire)
+    let escaped = "k=" + "%20"->repeat(2730)
+    assert(query.encode(query.decode(escaped).pairs).text == escaped)
+    assert(query.encode([["k", " "->repeat(2731)]]).error == query.Error.limit)
+    assert(query.decode(wire + "a").error == query.Error.limit)
+    assert(query.encode([["a", wire]]).error == query.Error.limit)
+    assert(query.encode([["", "🍵"->repeat(683)]]).error == query.Error.limit)
+    let many = "=&"->repeat(127) + "="
+    let pairs = query.decode(many).pairs
+    assert(pairs.length == 128 and query.encode(pairs).text == many)
+    assert(query.decode(many + "&=").error == query.Error.limit)
+    assert(query.encode(pairs->push(["", ""])).error == query.Error.limit)
+}

@@ -1,0 +1,128 @@
+import "./index.kscript" as calendar
+
+fn testLeapYears() {
+    assert(calendar.isLeapYear(4) and calendar.isLeapYear(2000))
+    assert(not calendar.isLeapYear(1900) and not calendar.isLeapYear(2100))
+    assert(not calendar.isLeapYear(0) and not calendar.isLeapYear(10000))
+    assert(calendar.daysInMonth(2000, 2) == 29)
+    assert(calendar.daysInMonth(1900, 2) == 28)
+    assert(calendar.daysInMonth(2024, 6) == 30)
+    assert(calendar.daysInMonth(2024, 7) == 31)
+    assert(calendar.daysInMonth(0, 1) == null)
+    assert(calendar.daysInMonth(2024, 0) == null)
+    assert(calendar.daysInMonth(2024, 13) == null)
+}
+
+fn testDate() {
+    let leap: calendar.Date? = calendar.parseDate("2000-02-29")
+    assert(leap == {year: 2000, month: 2, day: 29})
+    assert(calendar.formatDate(leap) == "2000-02-29")
+    assert(calendar.formatDate({year: 7, month: 3, day: 4}) == "0007-03-04")
+    assert(calendar.formatDate({year: 1900, month: 2, day: 29}) == null)
+    for text in ["", "0000-01-01", "10000-01-01", "1900-02-29", "2024-04-31", "2024-00-01",
+                 "2024-02-00", "2024-13-01", "2024-2-09", "2024/01/01", "2024-+1-01", "+024-01-01",
+                 "２０２４-01-01", "2024-02-29 ", "2024-02-29T00:00:00Z"] {
+        assert(calendar.parseDate(text) == null)
+    }
+}
+
+fn testTime() {
+    let clock: calendar.Time? = calendar.parseTime("03:02:01")
+    assert(clock == {hour: 3, minute: 2, second: 1})
+    assert(calendar.formatTime(clock) == "03:02:01")
+    assert(calendar.formatTime({hour: 24, minute: 0, second: 0}) == null)
+    for text in ["", "24:00:00", "00:60:00", "23:59:60", "1:00:00", "01:00", "01:00:00.1",
+                 "12-03-04", " 0:00:00", "00:00:0a", "00:+1:00", "00:00:00Z"] {
+        assert(calendar.parseTime(text) == null)
+    }
+}
+
+fn testOffsets() {
+    assert(calendar.parseOffset("Z") == 0)
+    assert(calendar.parseOffset("+00:00") == 0)
+    assert(calendar.parseOffset("+05:45") == 345)
+    assert(calendar.parseOffset("-00:30") == -30)
+    assert(calendar.formatOffset(-840) == "-14:00")
+    assert(calendar.formatOffset(840) == "+14:00")
+    assert(calendar.formatOffset(-1) == "-00:01")
+    assert(calendar.formatOffset(0) == "Z")
+    assert(calendar.formatOffset(841) == null)
+    assert(calendar.formatOffset(calendar.parseOffset("-00:00")) == null)
+    for text in ["", "z", "-00:00", "+14:01", "-14:01", "+15:00", "+00:60", "+1:00", "+0100",
+                 "01:00", "+01.00", "X01:00", "+0a:01", "-01: 0"] {
+        assert(calendar.parseOffset(text) == null)
+    }
+}
+
+fn testDateTime() {
+    let text = "2024-02-29T23:59:59-03:30"
+    let value: calendar.DateTime? = calendar.parseDateTime(text)
+    assert(calendar.formatDateTime(value) == text)
+    assert(calendar.formatDateTime(calendar.parseDateTime("0001-01-01T00:00:00+00:00")) == "0001-01-01T00:00:00Z")
+    for bad in ["2024-02-29 23:59:59Z", "2024-02-29t23:59:59z", "2024-02-29T23:59:59",
+                "2024-02-29T23:59:59.000Z", "2024-02-29T23:59:59Z ", "2023-02-29T23:59:59Z",
+                "2024-02-29T23:59:60Z", "2024-02-29T23:59:59+14:01"] {
+        assert(calendar.parseDateTime(bad) == null)
+    }
+    let invalid: calendar.DateTime = {
+        date: {year: 2001, month: 1, day: 1}, time: {hour: 0, minute: 0, second: 0}, offsetMinutes: 841
+    }
+    assert(calendar.formatDateTime(invalid) == null)
+    assert(calendar.toUtc(invalid) == null)
+}
+
+fn testDayArithmetic() {
+    let leap = calendar.parseDate("2024-02-29")
+    assert(calendar.formatDate(calendar.addDays(leap, -1)) == "2024-02-28")
+    assert(calendar.formatDate(calendar.addDays(leap, 1)) == "2024-03-01")
+    assert(calendar.dayOfWeek(leap) == 4)
+    assert(calendar.dayOfWeek(calendar.parseDate("1970-01-04")) == 7)
+    let first = calendar.parseDate("0001-01-01")
+    let last = calendar.parseDate("9999-12-31")
+    assert(calendar.dayOfWeek(first) == 1)
+    assert(calendar.daysBetween(first, last) == 3652058)
+    assert(calendar.daysBetween(last, first) == -3652058)
+    assert(calendar.addDays(first, 3652058) == last)
+    assert(calendar.addDays(last, -3652058) == first)
+    assert(calendar.addDays(first, -1) == null and calendar.addDays(last, 1) == null)
+    assert(calendar.addDays(last, 9223372036854775807) == null)
+    assert(calendar.addDays(null, 1) == null and calendar.daysBetween(first, null) == null)
+    assert(calendar.addDays({year: 2023, month: 2, day: 29}, 0) == null)
+}
+
+fn testCycleEnds() {
+    let first = calendar.parseDate("0001-01-01")
+    for text in ["0004-12-31", "0100-12-31", "0101-01-01", "0400-12-31", "0401-01-01",
+                 "1600-02-29", "1900-03-01", "2000-12-31", "2001-01-01"] {
+        let date = calendar.parseDate(text)
+        let days = calendar.daysBetween(first, date) ?? -1
+        assert(calendar.formatDate(calendar.addDays(first, days)) == text)
+    }
+    assert(calendar.formatDate(calendar.addDays(first, 146097)) == "0401-01-01")
+}
+
+fn testMonthArithmetic() {
+    let january = calendar.parseDate("2024-01-31")
+    assert(calendar.formatDate(calendar.addMonths(january, 1)) == "2024-02-29")
+    assert(calendar.formatDate(calendar.addMonths(january, 13)) == "2025-02-28")
+    assert(calendar.formatDate(calendar.addMonths(january, -2)) == "2023-11-30")
+    assert(calendar.addMonths(calendar.parseDate("0001-01-01"), -1) == null)
+    assert(calendar.addMonths(calendar.parseDate("9999-12-31"), 1) == null)
+    assert(calendar.addMonths(january, 9223372036854775807) == null)
+}
+
+fn testOffsetRollover() {
+    let east = calendar.parseDateTime("2024-03-01T00:15:37+05:45")
+    assert(calendar.formatDateTime(calendar.toUtc(east)) == "2024-02-29T18:30:37Z")
+    let west = calendar.parseDateTime("1999-12-31T23:30:00-00:30")
+    assert(calendar.formatDateTime(calendar.toUtc(west)) == "2000-01-01T00:00:00Z")
+    let start = calendar.parseDateTime("2025-01-01T00:00:01+14:00")
+    let shifted = calendar.atOffset(start, -840)
+    assert(calendar.formatDateTime(shifted) == "2024-12-30T20:00:01-14:00")
+    assert(calendar.atOffset(shifted, 840) == start)
+    assert(calendar.atOffset(start, -841) == null)
+    assert(calendar.atOffset(start, calendar.parseOffset("invalid")) == null)
+    assert(calendar.toUtc(calendar.parseDateTime("0001-01-01T00:00:00+00:01")) == null)
+    assert(calendar.toUtc(calendar.parseDateTime("9999-12-31T23:59:59-00:01")) == null)
+    assert(calendar.formatDateTime(calendar.toUtc(null)) == null)
+}

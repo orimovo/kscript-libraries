@@ -32,6 +32,18 @@ export fn render(name: string): string {
 
 The template is trusted markup. The renderer accepts slots in text positions and escapes values once. A name containing `{name}` stays literal. An application imports components explicitly, which lets the compiler check their signatures and the resolver lock their dependencies.
 
+## Dates and data exchange
+
+The [calendar app](examples/calendar/main.kscript) converts a timestamp with an offset to UTC and adds calendar days. The [codecs app](examples/codecs/main.kscript) reads CSV and builds a URL query with repeated keys. All three packages run in the VM and standalone executables without host grants.
+
+Use a developer CLI built from [5882b7c](https://github.com/orimovo/kscript-lang/commit/5882b7ccc25738f603a701413646535f6e9bffd0) or later with a catalogue containing these packages. Version 0.1.3 lacks the UTF-8 and floor division methods they use.
+
+```sh
+kscript lib add kscript/calendar@rc
+kscript lib add kscript/csv
+kscript lib add kscript/query@rc
+```
+
 ## XML data
 
 [kscript/xml](libraries/kscript-xml/README.md) reads and writes small XML documents as plain data. It has no filesystem or network permissions. The caller chooses how to obtain and store the text.
@@ -78,6 +90,9 @@ After the Linux, Windows and macOS checks pass on main, CI tags new package vers
 | Install with `kscript lib add` | Public API | Runtime access |
 | --- | --- | --- |
 | [kscript/router](libraries/kscript-router/README.md) | Typed routes, groups, path parameters and method selection | None |
+| [kscript/calendar](libraries/kscript-calendar/README.md) | Gregorian date arithmetic, ISO timestamps and UTC offsets | None |
+| [kscript/csv](libraries/kscript-csv/README.md) | CSV reading and writing with quoted fields | None |
+| [kscript/query](libraries/kscript-query/README.md) | UTF-8 query pairs and optional form encoding | None |
 | [kscript/i18n](libraries/kscript-i18n/README.md) | Language selection, local paths and message translation | None |
 | [kscript/http](libraries/kscript-http/README.md) | `Request`, `Method`, `StatusCode`, `receive`, `respond` | An explicit listener |
 | [kscript/graph](libraries/kscript-graph/README.md) | `Graph`, `Route`, graph literals, traversal and weighted paths | None |

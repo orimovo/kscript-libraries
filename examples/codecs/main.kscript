@@ -1,0 +1,15 @@
+import "kscript/csv" as csv
+import "kscript/query" as query
+
+// Repeated keys and empty values survive a trip through a two-column file.
+let raw = "tag=tea%2Ccoffee&tag=%E9%9B%AA&note="
+let input: query.Decoded = query.decode(raw)
+assert(input.error == null)
+let file: csv.Encoded = csv.encode(input.pairs)
+assert(file.error == null)
+assert(file.text == 'tag,"tea,coffee"' + "\r\ntag,雪\r\nnote,")
+let table: csv.Decoded = csv.decode(file.text)
+assert(table.error == null)
+let output: query.Encoded = query.encode(table.rows)
+assert(output.error == null and output.text == raw)
+echo output.text

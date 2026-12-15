@@ -1,0 +1,55 @@
+import "./index.kscript" as csv
+
+fn testEmpty() {
+    assert(csv.decode("").rows == [])
+    assert(csv.decode("\r\n").rows == [[""]])
+    assert(csv.decode(",\n,").rows == [["", ""], ["", ""]])
+    assert(csv.encode([[""]]).text == '""')
+    assert(csv.encode([]).text == "")
+}
+
+fn testEscaping() {
+    let rows = [["name", "comment", "id"], [" Zoë 🐝 ", "1,2\r\n3\n4\r5\t6", "007"], ['"', 'tea "☕"', ""]]
+    let wire = "name,comment,id\r\n Zoë 🐝 ,\"1,2\r\n3\n4\r5\t6\",007\r\n" + '"""","tea ""☕""",'
+    let output: csv.Encoded = csv.encode(rows)
+    assert(output.error == null and output.text == wire)
+    let result: csv.Decoded = csv.decode(wire)
+    assert(result.error == null and result.rows == rows)
+    let names = [[""], ['{assert(false)}'], [""]]
+    assert(csv.decode(csv.encode(names).text).rows == names)
+    assert(csv.decode("a,b\nc,d\r\n").rows == [["a", "b"], ["c", "d"]])
+}
+
+fn testMalformed() {
+    for bad in ['"', 'x"y', ' "x"', '"a" ', '"a"x', '"a""', '"a","b'] {
+        let result = csv.decode(bad)
+        assert(result.error == csv.Error.quote and result.rows == [])
+    }
+    assert(csv.decode("a\rb").error == csv.Error.lineBreak)
+    assert(csv.decode("a\r").error == csv.Error.lineBreak)
+    assert(csv.decode("ok\n\u0000").error == csv.Error.character)
+    assert(csv.encode([["\u007f"]]).error == csv.Error.character)
+    assert(csv.decode("a\nb,c").error == csv.Error.columns)
+    assert(csv.decode("a,b\nc").rows == [])
+    assert(csv.encode([[]]).error == csv.Error.columns)
+    let failure = csv.encode([["a"], ["b", "c"]])
+    assert(failure.error == csv.Error.columns and failure.text == "")
+}
+
+fn testLimits() {
+    let full = "雪"->repeat(8192)
+    assert(csv.encode(csv.decode(full).rows).text == full)
+    let quoted = '"'->repeat(8192)
+    assert(csv.encode(csv.decode(quoted).rows).text == quoted)
+    assert(csv.decode(full + "a").error == csv.Error.limit)
+    assert(csv.encode([[full, ""]]).error == csv.Error.limit)
+    assert(csv.encode([['"'->repeat(4096)]]).error == csv.Error.limit)
+    let records = csv.decode("x\n"->repeat(256)).rows
+    assert(records.length == 256 and csv.encode(records).error == null)
+    assert(csv.decode("x\n"->repeat(257)).error == csv.Error.limit)
+    assert(csv.encode(records->push(["x"])).error == csv.Error.limit)
+    let row = csv.decode(","->repeat(63)).rows[0]
+    assert(row.length == 64 and csv.encode([row]).error == null)
+    assert(csv.decode(","->repeat(64)).error == csv.Error.limit)
+    assert(csv.encode([row->push("")]).error == csv.Error.limit)
+}

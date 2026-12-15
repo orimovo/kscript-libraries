@@ -1,0 +1,89 @@
+export enum Error { pair, character, escape, limit }
+export interface Decoded { pairs: string[][], error: Error? }
+export interface Encoded { text: string, error: Error? }
+
+fn alphabet(): string => "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._"
+
+// Decode at most one UTF-8 scalar at a time. A partial sequence must
+// continue with another escape. Never re-interpret a decoded '%' or '+'.
+fn unescape(raw: string, form: bool): string? {
+    let input = form ? raw->replace("+", " ") : raw
+    if not input->contains("%") { return input }
+    let hex = "0123456789ABCDEF"
+    let parts = input->split("%")
+    var text = parts[0]
+    var pending = []
+    for i in 1..parts.length {
+        let part = parts[i]
+        if part.length < 2 { return null }
+        let hi = hex->indexOf(part[0]->upper())
+        let lo = hex->indexOf(part[1]->upper())
+        if hi < 0 or lo < 0 { return null }
+        pending = pending->push(hi * 16 + lo)
+        let char = pending->utf8Text()
+        if char == null {
+            if pending.length == 4 or part.length > 2 { return null }
+        } else {
+            text += (char ?? "") + part->slice(2)
+            pending = []
+        }
+    }
+    return pending.length == 0 ? text : null
+}
+
+export fn decode(text: string, form: bool = false): Decoded {
+    if text == "" { return {pairs: [], error: null} }
+    if text.length > 8192 or text->countOf("&") >= 128 { return {pairs: [], error: Error.limit} }
+    if not text->containsOnly(alphabet() + "~!$&'()*+,;=:@/?%") { return {pairs: [], error: Error.character} }
+    var pairs = []
+    // Split on the wire delimiters before inspecting any escaped bytes.
+    for pair in text->split("&") {
+        if not pair->contains("=") { return {pairs: [], error: Error.pair} }
+        let key = unescape(pair->before("="), form: form)
+        let value = unescape(pair->after("="), form: form)
+        if key == null or value == null { return {pairs: [], error: Error.escape} }
+        pairs = pairs->push([key, value])
+    }
+    return {pairs: pairs, error: null}
+}
+
+fn escape(text: string, budget: int, form: bool): string? {
+    if text.length > budget { return null }
+    let allowed = alphabet() + (form ? "*" : "~")
+    if text->containsOnly(allowed) { return text }
+    let hex = "0123456789ABCDEF"
+    var output = ""
+    for char in text->chars() {
+        if allowed->contains(char) {
+            output += char
+        } else if form and char == " " {
+            output += "+"
+        } else {
+            for byte in char->utf8Bytes() {
+                output += "%" + hex[byte->divFloor(16)] + hex[byte % 16]
+            }
+        }
+        if output.length > budget { return null }
+    }
+    return output
+}
+
+export fn encode(pairs: string[][], form: bool = false): Encoded {
+    let tooLarge: Encoded = {text: "", error: Error.limit}
+    if pairs.length > 128 { return tooLarge }
+    var parts = []
+    var size = 0
+    for pair in pairs {
+        if pair.length != 2 { return {text: "", error: Error.pair} }
+        // Reserve '=' and any leading '&' before escaping the data.
+        size += parts.length == 0 ? 1 : 2
+        let key = escape(pair[0], 8192 - size, form: form)
+        if key == null { return tooLarge }
+        size += (key ?? "").length
+        let value = escape(pair[1], 8192 - size, form: form)
+        if value == null { return tooLarge }
+        size += (value ?? "").length
+        parts = parts->push((key ?? "") + "=" + (value ?? ""))
+    }
+    return {text: parts->join("&"), error: null}
+}

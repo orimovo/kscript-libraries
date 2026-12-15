@@ -1,0 +1,10 @@
+import "kscript/calendar" as calendar
+
+let departure: calendar.DateTime? = calendar.parseDateTime("2024-03-01T00:15:00+05:30")
+let utc = calendar.toUtc(departure)
+assert(calendar.formatDateTime(utc) == "2024-02-29T18:45:00Z")
+echo calendar.formatDateTime(utc)
+
+let arrival: calendar.Date? = calendar.addDays(utc?.date, 2)
+assert(calendar.dayOfWeek(arrival) == 6)
+echo calendar.formatDate(arrival)

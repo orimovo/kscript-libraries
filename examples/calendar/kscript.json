@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1,
+  "dependencies": {
+    "kscript/calendar": { "path": "kscript-calendar" }
+  }
+}

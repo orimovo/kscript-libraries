@@ -1,0 +1,190 @@
+export interface Date { year: int, month: int, day: int }
+export interface Time { hour: int, minute: int, second: int }
+export interface DateTime { date: Date, time: Time, offsetMinutes: int }
+
+fn validYear(year: int): bool => year >= 1 and year <= 9999
+
+export fn isLeapYear(year: int): bool {
+    return validYear(year) and year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+}
+
+fn monthLength(year: int, month: int): int {
+    if month == 2 { return isLeapYear(year) ? 29 : 28 }
+    return month in [4, 6, 9, 11] ? 30 : 31
+}
+
+export fn daysInMonth(year: int, month: int): int? {
+    if not validYear(year) or month < 1 or month > 12 { return null }
+    return monthLength(year, month)
+}
+
+fn validDate(date: Date): bool {
+    let limit = daysInMonth(date.year, date.month) ?? 0
+    return date.day >= 1 and date.day <= limit
+}
+
+fn validTime(time: Time): bool {
+    return time.hour >= 0 and time.hour < 24 and time.minute >= 0 and time.minute < 60
+        and time.second >= 0 and time.second < 60
+}
+
+fn validOffset(minutes: int): bool => minutes >= -840 and minutes <= 840
+
+// Day zero is Monday 0001-01-01.
+fn dayIndex(date: Date): int {
+    let years = date.year - 1
+    let leapDays = years->divFloor(4) - years->divFloor(100) + years->divFloor(400)
+    let starts = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
+    let extra = date.month > 2 and isLeapYear(date.year) ? 1 : 0
+    return years * 365 + leapDays + starts[date.month - 1] + extra + date.day - 1
+}
+
+fn fromDayIndex(index: int): Date {
+    // Split into whole Gregorian cycles. A cycle's extra final leap day
+    // belongs to its fourth century or year, never to a fifth.
+    let cycles = index->divFloor(146097)
+    let withinCycle = index % 146097
+    let centuries = withinCycle == 146096 ? 3 : withinCycle->divFloor(36524)
+    let withinCentury = withinCycle - centuries * 36524
+    let groups = withinCentury->divFloor(1461)
+    let withinGroup = withinCentury % 1461
+    let years = withinGroup == 1460 ? 3 : withinGroup->divFloor(365)
+    let year = cycles * 400 + centuries * 100 + groups * 4 + years + 1
+    var day = withinGroup - years * 365 + 1
+    var month = 1
+    while day > monthLength(year, month) {
+        day -= monthLength(year, month)
+        month += 1
+    }
+    return {year: year, month: month, day: day}
+}
+
+export fn dayOfWeek(date: Date?): int? {
+    if date == null or not validDate(date) { return null }
+    return dayIndex(date) % 7 + 1
+}
+
+export fn daysBetween(start: Date?, end: Date?): int? {
+    if start == null or end == null or not validDate(start) or not validDate(end) { return null }
+    return dayIndex(end) - dayIndex(start)
+}
+
+export fn addDays(date: Date?, days: int): Date? {
+    if date == null or not validDate(date) { return null }
+    let index = dayIndex(date)
+    // Bound the delta before addition, even for the largest signed integer.
+    if days < -index or days > 3652058 - index { return null }
+    return fromDayIndex(index + days)
+}
+
+fn shiftMonth(date: Date, months: int): Date? {
+    let index = (date.year - 1) * 12 + date.month - 1
+    if months < -index or months >= 9999 * 12 - index { return null }
+    let target = index + months
+    let year = target->divFloor(12) + 1
+    let month = target % 12 + 1
+    let limit = monthLength(year, month)
+    return {year: year, month: month, day: date.day > limit ? limit : date.day}
+}
+
+export fn addMonths(date: Date?, months: int): Date? {
+    if date == null or not validDate(date) { return null }
+    return shiftMonth(date, months)
+}
+
+// Call only after checking exact widths. Reject signs, whitespace and non-ASCII digits.
+fn digits(text: string, start: int, end: int): int {
+    let part = text->slice(start, end)
+    return part->containsOnly("0123456789") ? part->toInt() : -1
+}
+
+export fn parseDate(text: string): Date? {
+    if text.length != 10 or text->slice(4, 5) != "-" or text->slice(7, 8) != "-" { return null }
+    let date: Date = {year: digits(text, 0, 4), month: digits(text, 5, 7), day: digits(text, 8, 10)}
+    return validDate(date) ? date : null
+}
+
+export fn parseTime(text: string): Time? {
+    if text.length != 8 or text->slice(2, 3) != ":" or text->slice(5, 6) != ":" { return null }
+    let time: Time = {hour: digits(text, 0, 2), minute: digits(text, 3, 5), second: digits(text, 6, 8)}
+    return validTime(time) ? time : null
+}
+
+export fn parseOffset(text: string): int? {
+    if text == "Z" { return 0 }
+    if text.length != 6 or text->slice(3, 4) != ":" or text == "-00:00" { return null }
+    let sign = text->first()
+    if sign != "+" and sign != "-" { return null }
+    let hours = digits(text, 1, 3)
+    let minutes = digits(text, 4, 6)
+    if hours < 0 or minutes < 0 or minutes >= 60 { return null }
+    let total = hours * 60 + minutes
+    if not validOffset(total) { return null }
+    return sign == "-" ? -total : total
+}
+
+export fn parseDateTime(text: string): DateTime? {
+    if not (text.length in [20, 25]) or text->slice(10, 11) != "T" { return null }
+    let date = parseDate(text->slice(0, 10))
+    let time = parseTime(text->slice(11, 19))
+    let offset = parseOffset(text->slice(19))
+    if date == null or time == null or offset == null { return null }
+    return {date: date, time: time, offsetMinutes: offset}
+}
+
+fn pad(value: int, width: int = 2): string => ("0000" + value->toString())->slice(-width)
+
+fn dateText(date: Date): string => "{pad(date.year, 4)}-{pad(date.month)}-{pad(date.day)}"
+fn timeText(time: Time): string => "{pad(time.hour)}:{pad(time.minute)}:{pad(time.second)}"
+
+export fn formatDate(date: Date?): string? {
+    if date == null or not validDate(date) { return null }
+    return dateText(date)
+}
+
+export fn formatTime(time: Time?): string? {
+    if time == null or not validTime(time) { return null }
+    return timeText(time)
+}
+
+fn offsetText(minutes: int): string {
+    if minutes == 0 { return "Z" }
+    let sign = minutes < 0 ? "-" : "+"
+    let amount = minutes->abs()
+    return "{sign}{pad(amount->divFloor(60))}:{pad(amount % 60)}"
+}
+
+export fn formatOffset(minutes: int?): string? {
+    if minutes == null or not validOffset(minutes) { return null }
+    return offsetText(minutes)
+}
+
+fn validDateTime(value: DateTime): bool {
+    return validDate(value.date) and validTime(value.time) and validOffset(value.offsetMinutes)
+}
+
+fn dateTimeText(value: DateTime): string {
+    return "{dateText(value.date)}T{timeText(value.time)}{offsetText(value.offsetMinutes)}"
+}
+
+export fn formatDateTime(value: DateTime?): string? {
+    if value == null or not validDateTime(value) { return null }
+    return dateTimeText(value)
+}
+
+fn shiftOffset(value: DateTime, offsetMinutes: int): DateTime? {
+    let local = value.time.hour * 60 + value.time.minute + offsetMinutes - value.offsetMinutes
+    let days = local->divFloor(1440)
+    let date = addDays(value.date, days)
+    if date == null { return null }
+    let minutes = local - days * 1440
+    let time: Time = {hour: minutes->divFloor(60), minute: minutes % 60, second: value.time.second}
+    return {date: date, time: time, offsetMinutes: offsetMinutes}
+}
+
+export fn atOffset(value: DateTime?, offsetMinutes: int?): DateTime? {
+    if value == null or offsetMinutes == null or not validDateTime(value) or not validOffset(offsetMinutes) { return null }
+    return shiftOffset(value, offsetMinutes)
+}
+
+export fn toUtc(value: DateTime?): DateTime? => atOffset(value, 0)

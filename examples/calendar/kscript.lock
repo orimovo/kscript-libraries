@@ -1,0 +1,25 @@
+{
+  "entry": "main.kscript",
+  "files": {
+    "kscript-calendar/src/index.kscript": {
+      "imports": {},
+      "manifest": {
+        "name": "kscript/calendar",
+        "sha256": "88e4630dc6c863913ffc3b7a5c06b69ce351701b0d4c581b7132c6ed7946b20d",
+        "version": "0.1.0-rc.1"
+      },
+      "sha256": "a25b9677523d62c1734e8091dccd301b86dfa0be2ddab3de0e2cd6251ce22865"
+    },
+    "main.kscript": {
+      "imports": {
+        "calendar": "kscript-calendar/src/index.kscript"
+      },
+      "manifest": {
+        "name": null,
+        "sha256": "04519a03cb6e1287e7564d648b357af8d4ee96d1417cde239889cc6734d27968",
+        "version": null
+      }
+    }
+  },
+  "schemaVersion": 1
+}

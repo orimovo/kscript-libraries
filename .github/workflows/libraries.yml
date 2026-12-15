@@ -84,7 +84,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: orimovo/kscript-lang
-          ref: f1acd64ca827a7f93fa0374b8c46e1f077f47a4f
+          ref: 5882b7ccc25738f603a701413646535f6e9bffd0
           path: toolchain
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -112,6 +112,8 @@ jobs:
           "$runner" -B tests/router.py "$cli"
           "$runner" -B tests/i18n.py "$cli"
           "$runner" -B tests/localized.py "$cli"
+          "$runner" -B examples/calendar/check.py "$cli"
+          "$runner" -B examples/codecs/check.py "$cli"
           "$runner" -B tests/graph.py "$cli"
           "$runner" -B tests/mask.py "$cli"
           "$runner" -B tests/xml.py "$cli"

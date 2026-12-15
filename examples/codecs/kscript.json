@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "dependencies": {
+    "kscript/csv": { "path": "kscript-csv" },
+    "kscript/query": { "path": "kscript-query" }
+  }
+}

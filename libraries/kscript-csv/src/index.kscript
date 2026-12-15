@@ -1,0 +1,92 @@
+export enum Error { quote, lineBreak, character, columns, limit }
+export interface Decoded { rows: string[][], error: Error? }
+export interface Encoded { text: string, error: Error? }
+
+fn valid(chars: list): bool {
+    for char in chars {
+        if char == "\u007f" or (char < " " and not (char in ["\t", "\r", "\n"])) { return false }
+    }
+    return true
+}
+
+fn invalid(error: Error): Decoded => {rows: [], error: error}
+
+export fn decode(text: string): Decoded {
+    if text.length > 8192 { return invalid(Error.limit) }
+    let input = text->chars()
+    if not valid(input) { return invalid(Error.character) }
+    // The empty sentinel cannot occur in chars(). A final comma starts one
+    // more field, while a final line break finishes the last record.
+    let chars = input->push("")
+    var pos = 0
+    var rows = []
+    while chars[pos] != "" {
+        if rows.length == 256 { return invalid(Error.limit) }
+        var row = []
+        while true {
+            if row.length == 64 { return invalid(Error.limit) }
+            var value = ""
+            if chars[pos] == '"' {
+                pos += 1
+                let start = pos
+                while true {
+                    if chars[pos] == "" { return invalid(Error.quote) }
+                    if chars[pos] == '"' {
+                        if chars[pos + 1] != '"' { break }
+                        pos += 1
+                    }
+                    pos += 1
+                }
+                value = chars->slice(start, pos)->join("")->replace('""', '"')
+                pos += 1
+                if not (chars[pos] in ["", ",", "\r", "\n"]) { return invalid(Error.quote) }
+            } else {
+                let start = pos
+                while not (chars[pos] in ["", ",", "\r", "\n"]) {
+                    if chars[pos] == '"' { return invalid(Error.quote) }
+                    pos += 1
+                }
+                value = chars->slice(start, pos)->join("")
+            }
+            row = row->push(value)
+            if chars[pos] != "," { break }
+            pos += 1
+        }
+        if rows.length > 0 and row.length != rows[0].length { return invalid(Error.columns) }
+        rows = rows->push(row)
+        if chars[pos] == "\r" {
+            pos += 1
+            if chars[pos] != "\n" { return invalid(Error.lineBreak) }
+        }
+        if chars[pos] == "\n" { pos += 1 }
+    }
+    return {rows: rows, error: null}
+}
+
+export fn encode(rows: string[][]): Encoded {
+    let tooLarge: Encoded = {text: "", error: Error.limit}
+    if rows.length > 256 { return tooLarge }
+    var lines = []
+    var size = 0
+    for row in rows {
+        if row.length > 64 { return tooLarge }
+        if row.length == 0 or row.length != rows[0].length { return {text: "", error: Error.columns} }
+        if lines.length > 0 { size += 2 }
+        var fields = []
+        for field in row {
+            if fields.length > 0 { size += 1 }
+            if size + field.length > 8192 { return tooLarge }
+            if not valid(field->chars()) { return {text: "", error: Error.character} }
+            // Quote a lone empty field so it survives even in the last row.
+            var value = field
+            if (row.length == 1 and field == "") or field->contains(",") or field->contains('"') or field->contains("\r") or field->contains("\n") {
+                value = '"' + field->replace('"', '""') + '"'
+            }
+            size += value.length
+            if size > 8192 { return tooLarge }
+            fields = fields->push(value)
+        }
+        lines = lines->push(fields->join(","))
+    }
+    return {text: lines->join("\r\n"), error: null}
+}

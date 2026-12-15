@@ -1,0 +1,35 @@
+{
+  "entry": "main.kscript",
+  "files": {
+    "kscript-csv/src/index.kscript": {
+      "imports": {},
+      "manifest": {
+        "name": "kscript/csv",
+        "sha256": "0ed397e7aa8d50acf15ea065f001f26513bd0bce3b1b6de61e396f5339c892e8",
+        "version": "0.1.0"
+      },
+      "sha256": "d1c6695ebf712f9a884187cf8b2f6ece1a6cf9f30be247772afd0ce3aa855dec"
+    },
+    "kscript-query/src/index.kscript": {
+      "imports": {},
+      "manifest": {
+        "name": "kscript/query",
+        "sha256": "90408d53390444cd94e705d3af67ad544a112b071ba33b2da9cc5f8fe45a2ff9",
+        "version": "0.1.0-rc.1"
+      },
+      "sha256": "a83b240fa97d40a8b0077545826bf0d3a745e3032dee6f7a42701de7812c02b7"
+    },
+    "main.kscript": {
+      "imports": {
+        "csv": "kscript-csv/src/index.kscript",
+        "query": "kscript-query/src/index.kscript"
+      },
+      "manifest": {
+        "name": null,
+        "sha256": "1e836a61ef8fdefd4a52165ce834fb6048e35370e7387fa0fc2d476b84cce8d3",
+        "version": null
+      }
+    }
+  },
+  "schemaVersion": 1
+}
