@@ -1,13 +1,14 @@
 {
   "name": "kscript-ide",
   "displayName": "KScript",
-  "description": "Diagnostics, completion, formatting and terminal runs for .kscript files.",
-  "version": "0.1.0",
+  "description": "KScript language tools, navigation, refactoring, tests and debugging.",
+  "version": "0.2.0",
   "publisher": "orimovo",
+  "icon": "icon.png",
   "engines": { "vscode": "^1.85.0" },
   "categories": ["Programming Languages", "Formatters"],
   "main": "./extension.js",
-  "activationEvents": ["onDebugResolve:kscript"],
+  "activationEvents": ["onDebugResolve:kscript", "workspaceContains:**/*.test.kscript"],
   "extensionKind": ["workspace"],
   "capabilities": {
     "untrustedWorkspaces": {
@@ -17,6 +18,13 @@
     "virtualWorkspaces": false
   },
   "contributes": {
+    "mcpServerDefinitionProviders": [{ "id": "kscript.docs", "label": "KScript Docs" }],
+    "viewsContainers": {
+      "activitybar": [{ "id": "kscript", "title": "KScript", "icon": "./icons/activity.svg" }]
+    },
+    "views": {
+      "kscript": [{ "id": "kscript.docsPane", "name": "Docs", "type": "webview", "contextualTitle": "KScript Docs" }]
+    },
     "breakpoints": [{ "language": "kscript" }],
     "debuggers": [{
       "type": "kscript",
@@ -45,6 +53,7 @@
       "id": "kscript",
       "aliases": ["KScript", "kscript"],
       "extensions": [".kscript"],
+      "icon": { "light": "./icons/kscript-light.svg", "dark": "./icons/kscript-dark.svg" },
       "configuration": "./language-configuration.json"
     }],
     "grammars": [{
@@ -59,11 +68,53 @@
           "type": "string",
           "scope": "machine",
           "default": "",
-          "markdownDescription": "Absolute path to the KScript developer executable. Leave empty to use `~/.kscript/bin/kscript` (`kscript.exe` on Windows). Reload the window after changing this setting."
+          "markdownDescription": "Absolute path to the KScript developer executable. Leave empty to use `~/.kscript/bin/kscript` (`kscript.exe` on Windows). The language server restarts after changing this setting."
+        },
+        "kscript.codeLens.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show Run, Debug and test actions above the active script."
         }
       }
     },
     "commands": [
+      { "command": "kscript.newScript", "category": "KScript", "title": "New Script…", "enablement": "isWorkspaceTrusted" },
+      { "command": "kscript.newProject", "category": "KScript", "title": "New Project…", "enablement": "isWorkspaceTrusted" },
+      { "command": "kscript.openDocs", "category": "KScript", "title": "Open Docs", "enablement": "isWorkspaceTrusted" },
+      { "command": "kscript.searchDocs", "category": "KScript", "title": "Search Docs", "icon": "$(search)", "enablement": "isWorkspaceTrusted" },
+      { "command": "kscript.pinDocs", "category": "KScript", "title": "Pin or Unpin Docs", "icon": "$(pin)", "enablement": "isWorkspaceTrusted" },
+      {
+        "command": "kscript.restartServer",
+        "category": "KScript",
+        "title": "Restart Language Server",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "kscript.showOutput",
+        "category": "KScript",
+        "title": "Show Language Server Output",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "kscript.debug",
+        "category": "KScript",
+        "title": "Debug Script",
+        "icon": "$(debug-alt)",
+        "enablement": "isWorkspaceTrusted && editorLangId == kscript && resourceScheme == file"
+      },
+      {
+        "command": "kscript.runTests",
+        "category": "KScript",
+        "title": "Run Tests",
+        "enablement": "isWorkspaceTrusted && workspaceFolderCount != 0"
+      },
+      {
+        "command": "kscript.runTestsInFile",
+        "category": "KScript",
+        "title": "Run Tests in This File",
+        "icon": "$(beaker)",
+        "enablement": "isWorkspaceTrusted && editorLangId == kscript && resourceScheme == file && resourceFilename =~ /\\.test\\.kscript$/"
+      },
       {
         "command": "kscript.run",
         "category": "KScript",
@@ -85,9 +136,16 @@
       "when": "editorTextFocus && editorLangId == kscript && resourceScheme == file && isWorkspaceTrusted"
     }],
     "menus": {
+      "file/newFile": [{ "command": "kscript.newScript", "when": "isWorkspaceTrusted", "group": "file" }],
+      "view/title": [
+        { "command": "kscript.searchDocs", "when": "view == kscript.docsPane", "group": "navigation@1" },
+        { "command": "kscript.pinDocs", "when": "view == kscript.docsPane", "group": "navigation@2" }
+      ],
       "editor/title": [
         { "command": "kscript.run", "when": "editorLangId == kscript && resourceScheme == file && isWorkspaceTrusted", "group": "navigation@1" },
-        { "command": "kscript.checkFile", "when": "editorLangId == kscript && resourceScheme == file && isWorkspaceTrusted", "group": "navigation@2" }
+        { "command": "kscript.debug", "when": "editorLangId == kscript && resourceScheme == file && isWorkspaceTrusted", "group": "navigation@2" },
+        { "command": "kscript.checkFile", "when": "editorLangId == kscript && resourceScheme == file && isWorkspaceTrusted", "group": "navigation@3" },
+        { "command": "kscript.runTestsInFile", "when": "editorLangId == kscript && resourceScheme == file && isWorkspaceTrusted && resourceFilename =~ /\\.test\\.kscript$/", "group": "navigation@4" }
       ]
     }
   }

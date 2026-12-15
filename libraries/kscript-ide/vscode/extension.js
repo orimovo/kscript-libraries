@@ -6,12 +6,13 @@ const os = require('node:os');
 const path = require('node:path');
 const execFile = require('node:util').promisify(require('node:child_process').execFile);
 const { client } = require('./lsp');
+const { registerDocs } = require('./docs');
+const { range, registerProviders } = require('./providers');
+const { isTest, registerTests } = require('./testing');
 
 const { workspace, window, languages, commands } = vscode;
 const selector = { language: 'kscript', scheme: 'file' };
-const position = p => new vscode.Position(p.line, p.character);
-const range = r => new vscode.Range(position(r.start), position(r.end));
-let server;
+let shutdown;
 
 function executable() {
   const configured = workspace.getConfiguration('kscript').get('server.path');
@@ -34,14 +35,15 @@ function cwd(doc) {
   return workspace.getWorkspaceFolder(doc.uri)?.uri.fsPath || path.dirname(doc.uri.fsPath);
 }
 
-async function invoke(action, file, doc) {
+async function invoke(action, file, doc, signal) {
   if (!workspace.isTrusted) throw new Error('KScript requires a trusted workspace.');
   try {
-    const result = await execFile(executable(), [action, file, '--env', 'dev'], {
-      cwd: cwd(doc), windowsHide: true, timeout: 15000, maxBuffer: 16 * 1024 * 1024,
+    const result = await execFile(executable(), [action, file, '--env', 'dev', '--json'], {
+      cwd: cwd(doc), signal, windowsHide: true, timeout: action === 'test' ? 120000 : 15000, maxBuffer: 16 * 1024 * 1024,
     });
     return JSON.parse(result.stdout).result;
   } catch (error) {
+    if (error.code === 1 && action === 'test') return JSON.parse(error.stdout).result;
     if (error.code === 3 || error.code === 2) return JSON.parse(error.stdout);
     throw error;
   }
@@ -90,7 +92,10 @@ async function run() {
 function registerDebugger(context) {
   const { debug } = vscode;
   const initial = context.extension.packageJSON.contributes.debuggers[0].initialConfigurations[0];
-  context.subscriptions.push(debug.registerDebugConfigurationProvider('kscript', {
+  context.subscriptions.push(commands.registerCommand('kscript.debug', async () => {
+    const doc = await activeFile();
+    if (doc) await debug.startDebugging(workspace.getWorkspaceFolder(doc.uri), { ...initial, program: doc.uri.fsPath });
+  }), debug.registerDebugConfigurationProvider('kscript', {
     resolveDebugConfiguration(_folder, config) {
       if (!workspace.isTrusted) return null;
       if (!config.request && !config.name) Object.assign(config, initial);
@@ -125,12 +130,65 @@ function registerDebugger(context) {
   }));
 }
 
+async function newScript() {
+  if (!workspace.isTrusted) return;
+  const uri = await window.showSaveDialog({
+    filters: { KScript: ['kscript'] }, saveLabel: 'Create KScript File',
+  });
+  if (!workspace.isTrusted || uri?.scheme !== 'file') return;
+  if (!uri.fsPath.endsWith('.kscript')) throw new Error('Choose a .kscript filename.');
+  await fs.writeFile(uri.fsPath, 'echo "Hello from KScript"\n', { flag: 'wx' });
+  await window.showTextDocument(uri);
+}
+
+async function newProject() {
+  if (!workspace.isTrusted) return;
+  const kind = await window.showQuickPick([
+    { label: 'Application', arg: '--app', entry: 'main.kscript' },
+    { label: 'Web application', arg: '--web', entry: 'web.kscript' },
+  ], { title: 'New KScript Project' });
+  if (!kind) return;
+  const [parent] = await window.showOpenDialog({
+    canSelectFiles: false, canSelectFolders: true, canSelectMany: false, openLabel: 'Choose Parent Folder',
+  }) || [];
+  if (parent?.scheme !== 'file') return;
+  const name = await window.showInputBox({
+    prompt: 'New project folder name',
+    validateInput: value => /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(value) ? undefined : 'Choose a simple folder name.',
+  });
+  if (!name || !workspace.isTrusted) return;
+  const folder = vscode.Uri.joinPath(parent, name);
+  try {
+    await execFile(executable(), ['new', kind.arg, folder.fsPath, '--env', 'dev', '--json'],
+      { cwd: parent.fsPath, windowsHide: true, timeout: 15000 });
+  } catch (error) {
+    if (!error.stdout) throw error;
+    const issue = JSON.parse(error.stdout).diagnostics[0];
+    throw new Error(issue.message || issue.code);
+  }
+  await window.showTextDocument(vscode.Uri.joinPath(folder, kind.entry));
+}
+
 async function activate(context) {
   if (!workspace.isTrusted) return;
   registerDebugger(context);
   const issues = languages.createDiagnosticCollection('kscript');
-  const documents = new Map();
-  const checked = new WeakMap();
+  let server;
+  let checked = new WeakMap();
+  let documents = new Map();
+  const registrations = [];
+  const output = window.createOutputChannel('KScript Language Server', { log: true });
+  const status = window.createStatusBarItem(vscode.StatusBarAlignment.Right);
+  status.command = 'kscript.showOutput';
+  status.name = 'KScript Language Server';
+  function visible() {
+    const doc = window.activeTextEditor?.document;
+    if (doc && languages.match(selector, doc)) status.show();
+    else status.hide();
+  }
+  visible();
+  registerTests(context, invoke, activeFile);
+  const docs = registerDocs(context, executable);
 
   async function check() {
     const doc = await activeFile();
@@ -152,7 +210,27 @@ async function activate(context) {
     if (!diagnostics.length) window.setStatusBarMessage('KScript check passed', 3000);
   }
 
-  context.subscriptions.push(issues,
+  const lenses = new vscode.EventEmitter();
+  context.subscriptions.push(issues, output, status, lenses,
+    window.onDidChangeActiveTextEditor(visible),
+    commands.registerCommand('kscript.newScript', newScript),
+    commands.registerCommand('kscript.newProject', newProject),
+    commands.registerCommand('kscript.showOutput', () => output.show(true)),
+    commands.registerCommand('kscript.restartServer', restart),
+    workspace.onDidChangeConfiguration(event => {
+      if (event.affectsConfiguration('kscript.server.path')) restart();
+      if (event.affectsConfiguration('kscript.codeLens.enabled')) lenses.fire();
+    }),
+    languages.registerCodeLensProvider(selector, {
+      onDidChangeCodeLenses: lenses.event,
+      provideCodeLenses(doc) {
+        if (!workspace.isTrusted || !workspace.getConfiguration('kscript', doc.uri).get('codeLens.enabled')) return [];
+        const span = new vscode.Range(0, 0, 0, 0);
+        const lens = (title, command) => new vscode.CodeLens(span, { title, command });
+        return isTest(doc) ? [lens('$(beaker) Run tests', 'kscript.runTestsInFile')]
+          : [lens('$(play) Run', 'kscript.run'), lens('$(debug-alt) Debug', 'kscript.debug')];
+      },
+    }),
     commands.registerCommand('kscript.run', run),
     commands.registerCommand('kscript.checkFile', check),
     languages.registerDocumentFormattingEditProvider(selector, { provideDocumentFormattingEdits: format }));
@@ -185,41 +263,72 @@ async function activate(context) {
     else close(doc);
   }
 
-  async function complete(doc, at, token) {
-    const uri = doc.uri.toString();
-    const version = doc.version;
-    if (!workspace.isTrusted || !documents.has(uri) || token.isCancellationRequested) return;
-    const reply = await server.request('textDocument/completion', {
-      textDocument: { uri }, position: { line: at.line, character: at.character },
-    });
-    if (doc.isClosed || doc.version !== version || token.isCancellationRequested) return;
-    return new vscode.CompletionList(reply.items.map(({ label, textEdit }) => {
-      const item = new vscode.CompletionItem(label);
-      item.range = range(textEdit.range);
-      item.insertText = textEdit.newText;
-      return item;
-    }), reply.isIncomplete);
+  function clear() {
+    docs.connect();
+    registrations.splice(0).forEach(item => item.dispose());
+    documents.clear();
+    documents = new Map();
+    checked = new WeakMap();
+    issues.clear();
   }
 
   function failed(error) {
-    documents.clear();
-    issues.clear();
-    window.showErrorMessage('KScript LSP failed. Check kscript.server.path and reload the window. ' + error.message);
+    server = undefined;
+    clear();
+    status.text = '$(warning) KScript';
+    status.tooltip = 'KScript language server unavailable. Click for details.';
+    output.error(error.message);
+    window.showErrorMessage('KScript LSP failed. Check kscript.server.path and run KScript: Restart Language Server. ' + error.message);
   }
-  try {
-    server = client(executable(), publish, failed);
-  } catch (error) {
-    failed(error);
-    return;
+
+  async function start() {
+    clear();
+    const previous = server;
+    server = undefined;
+    await previous?.stop();
+    if (!workspace.isTrusted || closing) return;
+    let stopped = false;
+    status.text = '$(sync~spin) KScript';
+    status.tooltip = 'Starting KScript language server';
+    try {
+      const file = executable();
+      output.info('Starting ' + file + ' lsp --env dev');
+      const connection = client(file, publish, error => {
+        if (server === connection) {
+          stopped = true;
+          failed(error);
+        }
+      });
+      server = connection;
+      const capabilities = await connection.start();
+      if (closing) return;
+      registerProviders(selector, capabilities, connection, documents, registrations, docs);
+      registrations.push(workspace.onDidOpenTextDocument(sync),
+        workspace.onDidChangeTextDocument(event => { if (event.contentChanges.length) sync(event.document); }),
+        workspace.onDidCloseTextDocument(close));
+      workspace.textDocuments.forEach(sync);
+      if (capabilities.experimental?.kscriptDocs) docs.connect(connection, documents);
+      output.info('Connected. ' + Object.keys(capabilities).join(', '));
+      status.text = '$(check) KScript';
+      status.tooltip = 'KScript language server ready. Click for details.';
+    } catch (error) {
+      if (server) await server.stop();
+      if (!closing && !stopped) failed(error);
+    }
   }
-  const capabilities = await server.start().catch(() => undefined);
-  if (!capabilities) return;
-  context.subscriptions.push(workspace.onDidOpenTextDocument(sync),
-    workspace.onDidChangeTextDocument(event => { if (event.contentChanges.length) sync(event.document); }),
-    workspace.onDidCloseTextDocument(close),
-    languages.registerCompletionItemProvider(selector, { provideCompletionItems: complete },
-      ...capabilities.completionProvider.triggerCharacters));
-  workspace.textDocuments.forEach(sync);
+
+  let closing = false;
+  let pending = Promise.resolve();
+  function restart() {
+    return pending = pending.then(start);
+  }
+  shutdown = async () => {
+    closing = true;
+    await pending;
+    clear();
+    await server?.stop();
+  };
+  await restart();
 }
 
-module.exports = { activate, deactivate: () => server?.stop() };
+module.exports = { activate, deactivate: () => shutdown?.() };

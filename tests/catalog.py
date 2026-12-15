@@ -27,7 +27,7 @@ class Catalog(unittest.TestCase):
             data = json.loads(path.read_bytes())
             path.write_text(json.dumps(data | {"version": "1.2.3+build-1"}))
         (self.root / "tools").mkdir()
-        for tool in ("catalog.py", "releases.py"):
+        for tool in ("catalog.py", "releases.py", "editor_update.py"):
             shutil.copyfile(ROOT / "tools" / tool, self.root / "tools" / tool)
         self.manifest = self.libs / "kscript-io/kscript.json"
         self.entry = self.libs / "kscript-io/src/index.kscript"
@@ -51,6 +51,21 @@ class Catalog(unittest.TestCase):
     def reject(self):
         self.assertNotEqual(self.cli().returncode, 0)
         self.assertFalse(self.output.exists())
+
+    def test_editor_refresh_leaves_unrelated_packages_and_web_lock_on_stable(self):
+        base = self.root / "stable"
+        shutil.copytree(self.libs, base)
+        self.entry.write_text("do not promote this source")
+        self.manifest.write_text(json.dumps(json.loads(self.manifest.read_bytes()) | {"version":"1.2.4-rc.1"}))
+        (self.libs / "kscript.lock").write_text("preview lock")
+        (self.libs / "kscript-lsp/src/index.kscript").write_text("new editor protocol")
+        command = [sys.executable, "-B", self.root / "tools/editor_update.py", base,
+                   "--editor", self.editor, "--output", self.output]
+        subprocess.run(command, check=True)
+        files = json.loads((self.output / CATALOG).read_bytes())["files"]
+        self.assertEqual(files["kscript-lsp/src/index.kscript"], "new editor protocol")
+        self.assertEqual(files["kscript-io/src/index.kscript"], (base / "kscript-io/src/index.kscript").read_bytes().decode())
+        self.assertEqual(files["kscript.lock"], (base / "kscript.lock").read_bytes().decode())
 
     def test_exact_sources_checksums_and_repeatability(self):
         self.entry.write_bytes('echo "🧭"\r\n'.encode("utf-8"))

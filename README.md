@@ -5,11 +5,16 @@ Optional source packages for [KScript](https://github.com/orimovo/kscript-lang).
 | Package | Responsibility |
 | --- | --- |
 | [kscript/mcp](libraries/kscript-mcp/src/index.kscript) | JSON-RPC replies and read-only catalogue discovery |
-| [kscript/lsp](libraries/kscript-lsp/src/index.kscript) | Editor capabilities, diagnostic messages and completion replies |
+| [kscript/lsp](libraries/kscript-lsp/src/index.kscript) | Language server capabilities, signatures, navigation, refactors, tokens and editor replies |
+| [kscript/ide](libraries/kscript-ide/README.md) | VS Code extension, debugger, tests, offline reference and commands |
+
+Use the developer CLI with the 0.2.0 editor packages for the full set of advertised editor capabilities. Open files supply workspace symbols. Older hosts retain completion and diagnostics.
 
 The KScript installer downloads the [latest stable library release](https://github.com/orimovo/kscript-libraries/releases/latest) for developer installations. It checks the catalogue and VSIX, then tests compatibility before replacing an installation. Run the installer again to update. Use `--libraries-tag catalog/NUMBER.ATTEMPT` to pin a published release. Air-gapped installations can use the native installer's prepackaged catalogue. The production profile omits both files.
 
 The CLI supplies bounded transport and compiler data. Opening a project cannot select replacement protocol handlers. CI tests changes against a pinned compiler and publishes a separate release after the platform and version checks. A catalogue containing a prerelease package stays off the stable channel.
+
+For the 0.2.0 editor maintenance release, the manual `stable_editor` workflow option rebuilds the stable 11.1 catalogue with just the new IDE and LSP packages. It checks the resulting channel and preserves the stable HTTP adapter and web lock. The normal push workflow continues to test and publish the complete preview catalogue. The maintenance job refuses to supersede a newer stable release.
 
 ## Run a server-rendered page
 

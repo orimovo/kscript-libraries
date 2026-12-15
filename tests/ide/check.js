@@ -5,8 +5,9 @@ const assert = require('node:assert/strict');
 const execFile = require('node:util').promisify(require('node:child_process').execFile);
 const fs = require('node:fs');
 const path = require('node:path');
-const { pathToFileURL } = require('node:url');
+const { pathToFileURL, fileURLToPath } = require('node:url');
 const [root, cli] = process.argv.slice(2);
+const rich = process.env.KSCRIPT_TEST_EDITOR === 'yes';
 const dir = path.join(root, 'extension');
 const manifest = require(path.join(dir, 'package.json'));
 assert.equal(manifest.capabilities.untrustedWorkspaces.supported, false);
@@ -16,8 +17,13 @@ assert.equal(manifest.contributes.keybindings[0].key, 'ctrl+f5');
 const file = path.join(root, 'file with spaces.kscript');
 const doc = {
   version: 1, languageId: 'kscript', text: 'let who: email = "Joan@Example.COM"\r\necho "🧭"; echo who.doman',
-  uri: { fsPath: file, toString: () => pathToFileURL(file).href },
-  getText() { return this.text; },
+  uri: { scheme: 'file', fsPath: file, toString: () => pathToFileURL(file).href },
+  getText(range) {
+    if (!range) return this.text;
+    const start = range.start;
+    assert.equal(start.line, range.end.line);
+    return this.text.split('\n')[start.line].slice(start.character, range.end.character);
+  },
   positionAt(n) {
     const lines = this.text.slice(0, n).split('\n');
     return new Position(lines.length - 1, lines.at(-1).length);
@@ -30,26 +36,105 @@ class Program { constructor(command, args, options) { Object.assign(this, { comm
 let configured = cli;
 const errors = [];
 const registered = {};
-const capture = key => (_type, provider) => { registered[key] = provider; };
+const disposable = { dispose() {} };
+const noop = () => disposable;
+const capture = key => (_type, provider) => {
+  registered[key] = provider;
+  return { dispose() { delete registered[key]; } };
+};
+const tests = new Map();
+const results = [];
+const token = { onCancellationRequested: noop };
+const controller = {
+  createRunProfile(_title, _kind, cb) { registered.test = cb; },
+  createTestItem(id, label, uri) { return { id, label, uri }; },
+  items: Object.assign(tests, {
+    add(item) { tests.set(item.id, item); },
+    replace(items) { tests.clear(); items.forEach(item => this.add(item)); },
+  }),
+  createTestRun() {
+    return {
+      token, started: noop, end: noop,
+      passed: item => results.push(['passed', item.label]),
+      errored: (_, error) => results.push(['errored', error.message]),
+      skipped: item => results.push(['skipped', item.label]),
+      failed: (_, errors) => results.push(['failed', errors.map(e => e.message)]),
+      appendOutput: line => results.push(['output', line]),
+    };
+  },
+};
+const status = { show: noop, hide: noop };
+const fileUri = file => ({ scheme: 'file', fsPath: file, toString: () => pathToFileURL(file).href });
+const suite = fileUri(path.join(root, 'sample.test.kscript'));
 const workspace = {
   isTrusted: false, textDocuments: [doc],
   getConfiguration: () => ({ get: () => configured }),
   getWorkspaceFolder: () => ({ uri: { fsPath: root } }),
-  onDidOpenTextDocument() {}, onDidCloseTextDocument() {},
-  onDidChangeTextDocument(cb) { registered.change = cb; },
+  asRelativePath: uri => path.basename(uri.fsPath),
+  findFiles: async () => [suite],
+  createFileSystemWatcher: () => ({ onDidCreate: noop, onDidDelete: noop }),
+  onWillRenameFiles(cb) { registered.files = cb; return disposable; },
+  onDidChangeWorkspaceFolders: noop, workspaceFolders: [{ uri: fileUri(root) }],
+  onDidChangeConfiguration: noop, onDidOpenTextDocument: noop, onDidCloseTextDocument: noop,
+  onDidChangeTextDocument(cb) { registered.change = cb; return disposable; },
 };
 const api = {
   workspace, Position, Range, DebugAdapterExecutable: Program, ProcessExecution: Program,
-  window: { activeTextEditor: { document: doc }, showErrorMessage: message => errors.push(message) },
+  window: {
+    activeTextEditor: { document: doc }, showErrorMessage: message => errors.push(message),
+    registerWebviewViewProvider: capture('view'), onDidChangeTextEditorSelection: noop,
+    createStatusBarItem: () => status, onDidChangeActiveTextEditor: noop,
+    createOutputChannel: () => ({ show: noop, info: noop, error: noop }),
+  },
+  lm: { registerMcpServerDefinitionProvider: capture('mcp') },
+  McpStdioServerDefinition: class { constructor(label, command, args) { Object.assign(this, { label, command, args }); } },
+  Uri: { parse: value => fileUri(fileURLToPath(value)), joinPath: (uri, name) => fileUri(path.join(uri.fsPath, name)) },
+  SymbolInformation: class { constructor(name, kind, container, location) { Object.assign(this, { name, kind, container, location }); } },
+  SemanticTokens: class { constructor(data) { this.data = data; } }, SemanticTokensLegend: class {},
+  CodeAction: class { constructor(title, kind) { Object.assign(this, { title, kind }); } },
+  CodeActionKind: { QuickFix: 'quickfix', RefactorRewrite: 'refactor.rewrite' },
+  DocumentLink: class { constructor(range, target) { Object.assign(this, { range, target }); } },
+  EventEmitter: class { event = noop; fire() {} },
+  TestMessage: class { constructor(message) { this.message = message; } },
+  TestRunRequest: class { constructor(include) { this.include = include; } },
+  TestRunProfileKind: { Run: 1 }, StatusBarAlignment: { Right: 2 },
+  tests: { createTestController: () => controller },
+  CompletionItemKind: { Property: 9, Field: 4 },
+  MarkdownString: class { appendText(value) { this.value = value; return this; } },
+  Hover: class { constructor(contents, range) { Object.assign(this, { contents, range }); } },
+  Location: class { constructor(uri, range) { Object.assign(this, { uri, range }); } },
+  DocumentSymbol: class { constructor(name, detail, kind, range, selectionRange) {
+    Object.assign(this, { name, detail, kind, range, selectionRange });
+  } },
+  CodeLens: class { constructor(range, command) { Object.assign(this, { range, command }); } },
+  SignatureHelp: class {},
+  SignatureInformation: class { constructor(label) { this.label = label; } },
+  ParameterInformation: class { constructor(label) { this.label = label; } },
+  DocumentHighlight: class { constructor(range, kind) { Object.assign(this, { range, kind }); } },
+  FoldingRange: class { constructor(start, end) { Object.assign(this, { start, end }); } },
+  InlayHint: class { constructor(position, label, kind) { Object.assign(this, { position, label, kind }); } },
+  WorkspaceEdit: class {
+    edits = [];
+    replace(uri, range, text) { this.edits.push({ uri, range, text }); }
+  },
   commands: { registerCommand: (name, cb) => { registered[name] = cb; } },
   debug: { registerDebugConfigurationProvider: capture('launch'), registerDebugAdapterDescriptorFactory: capture('adapter') },
   languages: {
     match: () => true, registerCompletionItemProvider: capture('completion'),
+    registerHoverProvider: capture('hover'), registerDefinitionProvider: capture('definition'),
+    registerTypeDefinitionProvider: capture('typeDefinition'), registerReferenceProvider: capture('references'),
+    registerSignatureHelpProvider: capture('signatures'), registerDocumentSymbolProvider: capture('symbols'),
+    registerDocumentHighlightProvider: capture('highlights'), registerFoldingRangeProvider: capture('folding'),
+    registerInlayHintsProvider: capture('hints'), registerRenameProvider: capture('rename'),
+    registerCodeLensProvider: (...args) => capture(registered.lenses ? 'refLenses' : 'lenses')(...args),
+    registerWorkspaceSymbolProvider(provider) { registered.workspace = provider; return disposable; },
+    registerDocumentLinkProvider: capture('links'), registerDocumentSemanticTokensProvider: capture('tokens'),
+    registerCodeActionsProvider: capture('actions'),
     registerDocumentFormattingEditProvider: capture('format'),
     createDiagnosticCollection: () => ({ set: (_uri, items) => { registered.issues = items; }, clear() {} }),
   },
   Diagnostic: class { constructor(range) { this.range = range; } }, DiagnosticSeverity: { Error: 0 },
-  CompletionItem: class { constructor(label) { this.label = label; } },
+  CompletionItem: class { constructor(label, kind) { Object.assign(this, { label, kind }); } },
   CompletionList: class { constructor(items) { this.items = items; } },
   TextEdit: { replace: (range, newText) => ({ range, newText }) },
   Task: class { constructor(_def, _scope, _name, _source, execution) { this.execution = execution; } },
@@ -69,6 +154,80 @@ fs.writeFileSync(path.join(dir, 'node_modules', 'vscode', 'index.js'), 'module.e
 global.testEditor = api;
 const extension = require(path.join(dir, 'extension.js'));
 
+async function languageFeatures(change) {
+  change('type Count with [int] { min: 0 }\n/// Doubles a count.\nfn double(value: Count): int {\n    return value * 2\n}\nlet count: Count = 3\nlet result = double(count)\necho result');
+  const at = new Position(6, 15);
+  const [target] = await registered.definition.provideDefinition(doc, at, token);
+  assert.deepEqual(target.range.start, new Position(2, 3));
+  const [type] = await registered.typeDefinition.provideTypeDefinition(doc, new Position(6, 22), token);
+  assert.deepEqual(type.range.start, new Position(0, 5));
+  const hover = await registered.hover.provideHover(doc, at, token);
+  assert.match(hover.contents.value, /Doubles a count/);
+  assert.equal((await registered.references.provideReferences(doc, at, { includeDeclaration: false }, token)).length, 1);
+  assert.equal((await registered.references.provideReferences(doc, at, { includeDeclaration: true }, token)).length, 2);
+  assert.equal((await registered.highlights.provideDocumentHighlights(doc, at, token)).length, 2);
+  const help = await registered.signatures.provideSignatureHelp(doc, new Position(6, 20), token);
+  assert.match(help.signatures[0].label, /double/);
+  assert.equal(help.signatures[0].parameters.length, 1);
+  const outline = await registered.symbols.provideDocumentSymbols(doc, token);
+  assert(outline.some(s => s.kind === 11 && s.name === 'double'));
+  assert((await registered.folding.provideFoldingRanges(doc, {}, token)).some(f => f.start === 2 && f.end === 4));
+  const hints = await registered.hints.provideInlayHints(doc, new Range(new Position(0, 0), new Position(7, 11)), token);
+  assert(hints.some(h => h.label === 'value:' && h.kind === 2));
+  const rename = await registered.rename.prepareRename(doc, at, token);
+  assert.equal(rename.placeholder, 'double');
+  const { edits } = await registered.rename.provideRenameEdits(doc, at, 'twice', token);
+  assert.deepEqual(edits.map(e => [e.range.start.line, e.text]), [[2, 'twice'], [6, 'twice']]);
+  await assert.rejects(registered.rename.provideRenameEdits(doc, at, 'bad name', token));
+  const semantic = await registered.tokens.provideDocumentSemanticTokens(doc, token);
+  assert(semantic.data.length > 0 && semantic.data.length % 5 === 0);
+  const [symbol] = await registered.workspace.provideWorkspaceSymbols('doubl', token);
+  assert.equal(symbol.name, 'double');
+  assert.equal(symbol.location.uri, doc.uri);
+  const lenses = await registered.refLenses.provideCodeLenses(doc, token);
+  assert(lenses.some(l => l.command.title === '1 reference' && l.command.command === 'editor.action.showReferences'));
+
+  const panel = { visible: true, webview: {}, onDidDispose: noop, onDidChangeVisibility: noop };
+  api.window.activeTextEditor.selection = { active: at };
+  registered.view.resolveWebviewView(panel);
+  assert.equal(panel.webview.options.enableScripts, false);
+  const sample = new api.CompletionItem('test');
+  sample.detail = 'test()';
+  sample.documentation = '<b>untrusted & text</b>';
+  registered.completion.resolveCompletionItem(sample);
+  assert.match(panel.webview.html, /&lt;b&gt;untrusted &amp; text&lt;\/b&gt;/);
+  registered['kscript.pinDocs']();
+  assert.equal(panel.description, 'Pinned');
+  change('import "./module.kscript" as m\necho m.value');
+  const [link] = await registered.links.provideDocumentLinks(doc, token);
+  assert.equal(link.target.fsPath, path.join(root, 'module.kscript'));
+  let result;
+  const renameFile = name => registered.files({
+    files: [{ oldUri: link.target, newUri: fileUri(path.join(root, name)) }],
+    waitUntil(reply) { result = reply; },
+  });
+  renameFile('../moved.kscript');
+  assert.equal(result, undefined);
+  renameFile('changed.kscript');
+  const [changePath] = (await result).edits;
+  assert.equal(changePath.text, './changed.kscript');
+  assert.equal(doc.getText(changePath.range), './module.kscript');
+  renameFile('stale.kscript');
+  change('import "../outside.kscript" as m\necho m.value');
+  assert.equal(await result, undefined);
+  assert.deepEqual(await registered.links.provideDocumentLinks(doc, token), []);
+  change('let n = 1\nn = 2');
+  const span = new Range(new Position(1, 0), new Position(1, 1));
+  const [fix] = await registered.actions.provideCodeActions(doc, span, { diagnostics: [] }, token);
+  assert.equal(fix.kind, 'quickfix');
+  assert.equal(fix.edit.edits[0].text, 'var');
+  change('var n = 1\necho n');
+  const [refactor] = await registered.actions.provideCodeActions(doc, new Range(new Position(0, 4), new Position(0, 5)), { diagnostics: [] }, token);
+  assert.equal(refactor.kind, 'refactor.rewrite');
+  assert.equal(refactor.edit.edits[0].text, 'let');
+  console.log('KScript 0.2.0 provider checks passed');
+}
+
 async function exercise() {
   const context = { extension: { packageJSON: manifest }, subscriptions: [] };
   await extension.activate(context);
@@ -76,9 +235,19 @@ async function exercise() {
   workspace.isTrusted = true;
   await extension.activate(context);
   assert.deepEqual(errors, []);
+  assert.match(status.text, /check/);
+  assert.deepEqual(registered.lenses.provideCodeLenses(doc).map(l => l.command.command), ['kscript.run', 'kscript.debug']);
+  await registered['kscript.restartServer']();
+  assert.deepEqual(errors, []);
   const complete = (character = 21) => registered.completion.provideCompletionItems(doc, new Position(1, character), {});
   const fix = (await complete()).items.find(item => item.label === 'domain');
   assert.equal(fix.insertText, 'domain');
+  if (rich) assert(registered.hover, 'A developer CLI with kscript/lsp 0.2.0 is required');
+  if (registered.hover) {
+    assert.equal(fix.kind, api.CompletionItemKind.Property);
+    assert.match(fix.detail, /domain/);
+    assert.match(fix.documentation, /email/);
+  }
   assert.deepEqual(fix.range, new Range(new Position(1, 20), new Position(1, 25)));
   assert.equal(registered.issues[0].code, 'KS_FIELD');
   assert.deepEqual(registered.issues[0].range, fix.range);
@@ -91,7 +260,15 @@ async function exercise() {
     doc.version++;
     registered.change({ document: doc, contentChanges: [{ text }] });
   }
+  const [mcp] = registered.mcp.provideMcpServerDefinitions();
+  assert.equal(mcp.command, cli);
+  assert.equal(mcp.cwd.fsPath, root);
+  assert.deepEqual(mcp.args, ['mcp', '--env', 'local']);
+  if (registered.hover) await languageFeatures(change);
+  const stale = complete(2);
   change('echo 1\n// who.do');
+  assert.equal(await stale, undefined);
+  assert.equal(await registered.completion.provideCompletionItems(doc, new Position(1, 9), { isCancellationRequested: true }), undefined);
   assert.deepEqual((await complete(9)).items, []);
   assert.deepEqual(registered.issues, []);
   change('echo 1;echo 2');
@@ -103,6 +280,35 @@ async function exercise() {
   await registered['kscript.run']();
   assert(registered.ran);
 
+  fs.writeFileSync(suite.fsPath, 'fn testPass() { assert(true) }\nfn testFail() { assert(false) }');
+  await registered['kscript.runTests']();
+  assert.deepEqual(results, [
+    ['output', 'PASS testPass\r\n'], ['output', 'FAIL testFail\r\n'],
+    ['failed', ['testFail — KS_ASSERT — Execution failed']],
+  ]);
+  results.length = 0;
+  await registered.test({ exclude: [...tests.values()] }, token);
+  assert.deepEqual(results, []);
+  fs.writeFileSync(suite.fsPath, 'assert(true)');
+  api.window.activeTextEditor = { document: { ...doc, uri: suite } };
+  await registered['kscript.runTestsInFile']();
+  assert.deepEqual(results.at(-1), ['passed', 'sample.test.kscript']);
+  api.window.activeTextEditor = { document: doc };
+  const starter = fileUri(path.join(root, 'starter.kscript'));
+  api.window.showSaveDialog = async () => starter;
+  api.window.showTextDocument = async uri => { registered.opened = uri; };
+  await registered['kscript.newScript']();
+  assert.equal(registered.opened, starter);
+  fs.writeFileSync(starter.fsPath, 'echo "kept"');
+  await assert.rejects(registered['kscript.newScript'](), { code: 'EEXIST' });
+  assert.equal(fs.readFileSync(starter.fsPath, 'utf8'), 'echo "kept"');
+  api.window.showQuickPick = async items => items[0];
+  api.window.showOpenDialog = async () => [fileUri(root)];
+  api.window.showInputBox = async () => 'NewApp';
+  await registered['kscript.newProject']();
+  assert.equal(registered.opened.fsPath, path.join(root, 'NewApp', 'main.kscript'));
+  assert(fs.existsSync(registered.opened.fsPath));
+  await assert.rejects(registered['kscript.newProject'](), /fresh application directory/);
   const { launch, adapter } = registered;
   const initial = launch.resolveDebugConfiguration(null, {});
   assert.deepEqual(initial, { type: 'kscript', request: 'launch', name: 'Debug KScript File', program: '${file}' });
@@ -118,7 +324,18 @@ async function exercise() {
   await assert.rejects(spawn(), /absolute path/);
   configured = path.join(root, 'missing');
   await assert.rejects(spawn(), /developer CLI/);
+  await registered['kscript.restartServer']();
+  assert.match(status.text, /warning/);
+  assert.equal(registered.completion, undefined);
+  configured = cli;
+  await registered['kscript.restartServer']();
+  assert.match(status.text, /check/);
   workspace.isTrusted = false;
+  assert.deepEqual(registered.mcp.provideMcpServerDefinitions(), []);
+  assert.equal(await complete(), undefined);
+  results.length = 0;
+  await registered['kscript.runTests']();
+  assert.deepEqual(results, []);
   await assert.rejects(spawn(), /trusted workspace/);
   assert.equal(launch.resolveDebugConfiguration(null, {}), null);
 }

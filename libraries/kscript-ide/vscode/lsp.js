@@ -1,4 +1,4 @@
-// A stdio client for the two operations supported by kscript/lsp.
+// A stdio client for the editor operations supported by kscript/lsp.
 // The protocol never asks VS Code to open files, run commands or apply edits.
 'use strict';
 
@@ -80,7 +80,18 @@ function client(executable, publish, onFailure) {
 
   return {
     async start() {
-      const info = await request('initialize', { processId: process.pid, rootUri: null, capabilities: {} });
+      const info = await request('initialize', {
+        processId: process.pid, rootUri: null,
+        initializationOptions: { codeLens: true },
+        capabilities: {
+          workspace: { fileOperations: { willRename: true } },
+          textDocument: {
+            documentSymbol: { hierarchicalDocumentSymbolSupport: true },
+            rename: { prepareSupport: true },
+            hover: { contentFormat: ['plaintext'] },
+          },
+        },
+      });
       send('initialized', {});
       return info.capabilities;
     },

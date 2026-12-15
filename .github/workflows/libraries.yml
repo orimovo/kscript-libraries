@@ -4,6 +4,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      stable_editor:
+        description: "Release stable editor tools on the reviewed catalogue 11.1 base"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -57,7 +62,20 @@ jobs:
         with:
           name: library-ide
           path: target/editor
+      # Keep unrelated release candidates off the stable installer channel.
+      # This maintenance release uses the prior stable web lock and adapter.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: inputs.stable_editor
+        with:
+          ref: 37afb1d4de1836e56f864014bfd7db6ff5f37f1a
+          path: target/base
+          persist-credentials: false
+      - name: Assemble the stable editor update
+        if: inputs.stable_editor
+        run: |
+          python3 -B tools/editor_update.py target/base/libraries --editor target/editor/kscript-ide.vsix --output target/catalog
       - id: bundle
+        if: ${{ !inputs.stable_editor }}
         run: |
           channel=$(python3 -B tools/catalog.py --editor target/editor/kscript-ide.vsix --output target/catalog)
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
@@ -136,7 +154,7 @@ jobs:
 
   tag:
     needs: [libraries, versions]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || inputs.stable_editor) && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -163,7 +181,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          CHANNEL: ${{ needs.catalog.outputs.channel }}
+          CHANNEL: ${{ inputs.stable_editor && 'stable' || needs.catalog.outputs.channel }}
         run: |
           set -euo pipefail
           sha256sum --check --strict SHA256SUMS
@@ -176,6 +194,10 @@ jobs:
           if [[ "$head" != "$GITHUB_SHA" ]]; then
             echo "A newer main commit superseded this catalogue."
             exit 0
+          fi
+          if [[ "${{ inputs.stable_editor }}" == true ]]; then
+            # Never replace a later stable catalogue with the maintenance base.
+            test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = catalog/11.1
           fi
           tag="catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
           gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA"

@@ -1,17 +1,157 @@
-// The editor host supplies checked diagnostics and completion spans in UTF-16.
+// The host supplies checked symbol information and UTF-16 spans.
 fn success(id: any, result: any): map {
     return {jsonrpc: "2.0", id: id, result: result}
 }
 
+fn capabilities(editor: bool, options: any): map {
+    let basic = {
+        positionEncoding: "utf-16",
+        textDocumentSync: {openClose: true, change: 2},
+        completionProvider: {triggerCharacters: [".", ">", "(", ","]}
+    }
+    if not editor {
+        return basic
+    }
+    let legend = {
+        tokenTypes: ["type", "interface", "enum", "function", "parameter", "variable", "property", "method", "keyword", "comment", "string", "number", "enumMember"],
+        tokenModifiers: ["declaration"]
+    }
+    var providers = basic->merge({
+        hoverProvider: true,
+        signatureHelpProvider: {triggerCharacters: ["(", ",", ":"], retriggerCharacters: [",", ":", " "]},
+        definitionProvider: true,
+        typeDefinitionProvider: true,
+        referencesProvider: true,
+        documentHighlightProvider: true,
+        documentSymbolProvider: true,
+        foldingRangeProvider: true,
+        renameProvider: {prepareProvider: true},
+        inlayHintProvider: true,
+        semanticTokensProvider: {legend: legend, full: true},
+        workspaceSymbolProvider: true,
+        workspace: {
+            fileOperations: {
+                willRename: {filters: [{scheme: "file", pattern: {glob: "**/*.kscript", matches: "file"}}]}
+            }
+        },
+        documentLinkProvider: {resolveProvider: false},
+        codeActionProvider: {codeActionKinds: ["quickfix", "refactor.rewrite"]},
+        documentFormattingProvider: options.format,
+        experimental: {kscriptFormatWithFences: options.format, kscriptDocs: true}
+    })
+    if options.codeLens {
+        providers = providers->set("codeLensProvider", {resolveProvider: false})
+    }
+    return providers
+}
+
+fn completions(data: map, rich: bool): map {
+    let kinds = {method: 2, function: 3, variable: 6, parameter: 6, type: 7, interface: 8, property: 10, enum: 13, enumMember: 20, constant: 21}
+    var items = []
+    for item in data.items {
+        let text = rich ? item.label : item
+        let edit = {range: data.range, newText: text}
+        let entry = rich ? item->remove("category")->set("kind", kinds->get(item.category, 1)) : {label: text}
+        items = items->push(entry->set("textEdit", edit))
+    }
+    return {isIncomplete: data.incomplete, items: items}
+}
+
+fn symbols(data: list): list {
+    let kinds = {function: 12, variable: 13, parameter: 13, constant: 14, type: 23, enum: 10, interface: 11, property: 7, enumMember: 22}
+    var items = []
+    for item in data {
+        var symbol = item->remove("category")->set("kind", kinds->get(item.category, 13))
+        if item->has("children") {
+            symbol = symbol->set("children", symbols(item.children))
+        }
+        items = items->push(symbol)
+    }
+    return items
+}
+
+fn editorResult(method: string, data: any): any {
+    if method == "textDocument/formatting" {
+        return data == null ? [] : [data]
+    }
+    if method == "kscript/runExample" or method == "kscript/convertExample" {
+        return {error: "The isolated language server only inspects source."}
+    }
+    if data == null {
+        return null
+    }
+    if method == "textDocument/hover" {
+        return {contents: {kind: "plaintext", value: data.text}, range: data.range}
+    }
+    if method == "workspace/willRenameFiles" {
+        return {changes: data}
+    }
+    if method == "textDocument/rename" {
+        return {changes: {}->set(data.uri, data.edits)}
+    }
+    if method == "textDocument/documentSymbol" or method == "workspace/symbol" {
+        return symbols(data)
+    }
+    if method == "textDocument/semanticTokens/full" {
+        return {data: data}
+    }
+    if method == "kscript/blocks" {
+        return {blocks: data}
+    }
+    if method == "kscript/manifestOptions" {
+        var types = {}
+        for name in data {
+            types = types->set(name, ["min", "max", "not"])
+        }
+        return {types: types, requiredPackages: {}}
+    }
+    var items = []
+    if method == "kscript/tests" {
+        for test in data {
+            items = items->push({name: test.name, fullName: test.name, group: false, range: test.range, children: []})
+        }
+        return {tests: items}
+    }
+    if method == "textDocument/documentHighlight" {
+        for occurrence in data {
+            items = items->push({range: occurrence.range, kind: occurrence.write ? 3 : 2})
+        }
+        return items
+    }
+    if method == "textDocument/inlayHint" {
+        for hint in data {
+            let parameter = hint.category == "parameter"
+            items = items->push({position: hint.position, label: hint.label, kind: parameter ? 2 : 1, paddingRight: parameter})
+        }
+        return items
+    }
+    if method == "textDocument/codeAction" {
+        for action in data.actions {
+            let edit = {range: action.range, newText: action.newText}
+            let title = "Declare {action.name} with {action.newText}"
+            items = items->push({kind: action.kind, title: title, edit: {changes: {}->set(data.uri, [edit])}})
+        }
+        return items
+    }
+    if method == "textDocument/codeLens" {
+        for lens in data.lenses {
+            let count = lens.references.length
+            let title = count == 1 ? "1 reference" : "{count} references"
+            let args = [data.uri, lens.range.start, lens.references]
+            items = items->push({range: lens.range, command: {title: title, command: "kscript.showReferences", arguments: args}})
+        }
+        return items
+    }
+    return data
+}
+
 export fn reply(id: any, method: string, data: any): map {
-    if method == "initialize" {
+    // Older hosts only supply diagnostics and the plain completion list.
+    if method == "initialize" or method == "initializeEditor" {
+        let editor = method == "initializeEditor"
         return success(id, {
-            capabilities: {
-                positionEncoding: "utf-16",
-                textDocumentSync: {openClose: true, change: 2},
-                completionProvider: {triggerCharacters: [".", ">", "(", ","]}
-            },
-            serverInfo: {name: "kscript", version: data}
+            capabilities: capabilities(editor: editor, options: data),
+            serverInfo: {name: "kscript", version: editor ? data.version : data}
         })
     }
     if method == "shutdown" {
@@ -28,13 +168,11 @@ export fn reply(id: any, method: string, data: any): map {
         }
         return {jsonrpc: "2.0", method: method, params: params}
     }
-    if method == "textDocument/completion" {
-        var items = []
-        for text in data.items {
-            let edit = {range: data.range, newText: text}
-            items = items->push({label: text, textEdit: edit})
-        }
-        return success(id, {isIncomplete: data.incomplete, items: items})
+    if method == "textDocument/completion" or method == "editorCompletion" {
+        return success(id, completions(data, method == "editorCompletion"))
+    }
+    if method->startsWith("textDocument/") or method->startsWith("kscript/") or method->startsWith("workspace/") {
+        return success(id, editorResult(method, data))
     }
     return {jsonrpc: "2.0", id: id, error: data}
 }

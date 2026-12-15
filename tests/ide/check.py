@@ -89,6 +89,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
     parser.add_argument("--code", type=Path, help="VS Code executable from a local test installation")
+    parser.add_argument("--editor", action="store_true", help="require the 0.2.0 language server and editor features")
     parser.add_argument("--debug", action="store_true", help="also exercise a debugger-enabled CLI")
     options = parser.parse_args()
     if options.debug and not options.code:
@@ -98,6 +99,7 @@ if __name__ == "__main__":
         directory = Path(folder).resolve()
         environment = dict(os.environ, KSCRIPT_HOME=str(directory / "config"))
         environment.pop("KSCRIPT_ENV", None)
+        environment["KSCRIPT_TEST_EDITOR"] = "yes" if options.editor else "no"
         archive = package(directory, environment)
         command(directory / "command", executable, environment)
         subprocess.run(["node", HERE / "check.js", directory, executable], check=True,

@@ -3,11 +3,12 @@ import argparse
 import json
 from pathlib import Path
 from xml.sax.saxutils import escape
-from zipfile import ZipFile, ZipInfo
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 
 ROOT = Path(__file__).resolve().parent
-FILES = ("package.json", "extension.js", "lsp.js",
+FILES = ("package.json", "extension.js", "lsp.js", "providers.js", "testing.js", "docs.js",
+         "icons/kscript-light.svg", "icons/kscript-dark.svg", "icons/activity.svg",
          "language-configuration.json", "syntaxes/kscript.tmLanguage.json")
 
 
@@ -25,6 +26,8 @@ def files():
   <Default Extension="js" ContentType="application/javascript"/>
   <Default Extension="md" ContentType="text/markdown"/>
   <Default Extension="txt" ContentType="text/plain"/>
+  <Default Extension="png" ContentType="image/png"/>
+  <Default Extension="svg" ContentType="image/svg+xml"/>
 </Types>
 """
     attr = {k: escape(v, {'"': '&quot;'}) for k, v in metadata.items() if isinstance(v, str)}
@@ -34,6 +37,7 @@ def files():
     <Identity Language="en-US" Id="{attr['name']}" Publisher="{attr['publisher']}" Version="{attr['version']}"/>
     <DisplayName>{attr['displayName']}</DisplayName>
     <Description xml:space="preserve">{attr['description']}</Description>
+    <Icon>extension/icon.png</Icon>
     <Categories>{', '.join(metadata['categories'])}</Categories>
     <Properties>
       <Property Id="Microsoft.VisualStudio.Code.Engine" Value="{metadata['engines']['vscode']}"/>
@@ -46,11 +50,13 @@ def files():
     <Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true"/>
     <Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true"/>
     <Asset Type="Microsoft.VisualStudio.Services.Content.License" Path="extension/LICENSE.txt" Addressable="true"/>
+    <Asset Type="Microsoft.VisualStudio.Services.Icons.Default" Path="extension/icon.png" Addressable="true"/>
   </Assets>
 </PackageManifest>
 """
     for name in FILES:
         yield "extension/" + name, (source / name).read_text(encoding="utf-8")
+    yield "extension/icon.png", (source / "icon.png").read_bytes()
     yield "extension/README.md", (ROOT / "README.md").read_text(encoding="utf-8")
     yield "extension/LICENSE.txt", (ROOT / "LICENSE").read_text(encoding="utf-8")
 
@@ -58,12 +64,12 @@ def files():
 def build(output):
     output.parent.mkdir(parents=True, exist_ok=True)
     with ZipFile(output, "w") as archive:
-        # Stored entries and fixed metadata keep bytes identical across OS and zlib versions.
+        # Fixed metadata and compression level give repeatable bytes on the pinned builder.
         for name, content in files():
             entry = ZipInfo(name)
             entry.create_system = 3
             entry.external_attr = 0o100644 << 16
-            archive.writestr(entry, content.encode("utf-8"))
+            archive.writestr(entry, content, compress_type=ZIP_DEFLATED, compresslevel=9)
 
 
 if __name__ == "__main__":

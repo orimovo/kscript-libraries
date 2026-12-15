@@ -1,23 +1,41 @@
 # KScript for VS Code
 
-Open a `.kscript` file in a trusted workspace using the KScript developer installation. The command `kscript ide install` installs the prebuilt VSIX. No npm setup or extension build is required. The editor uses `~/.kscript/bin/kscript` by default and `kscript.exe` on Windows. For a custom installation, set **KScript › Server: Path** (`kscript.server.path`) in your user settings to the absolute executable path and reload the window. Remote windows use the installation on their workspace host.
+Open a `.kscript` file in a trusted workspace with a KScript developer installation. Run `kscript ide install` to install the prebuilt VSIX. No npm setup or build step is required.
 
+The extension looks for `~/.kscript/bin/kscript` (`kscript.exe` on Windows). For a custom installation, set **KScript › Server: Path** (`kscript.server.path`) in your user settings to the absolute executable path. The server restarts when the setting changes. Remote windows use the installation on their workspace host.
+
+## Getting started
+
+- **KScript: New Script** creates a `.kscript` file with a runnable example. **New Project** uses the installed CLI to create an application or web starter in a new directory. Neither command overwrites an existing file or directory.
 - **Run Script** (Ctrl+F5) saves the active file and runs it as a terminal task. Runtime errors stay in the terminal.
-- **Start Debugging** (F5) launches the active file with `kscript debug --env dev`. Choose **KScript** if prompted. The generated launch configuration uses `${file}` and requires a developer CLI with debugger support.
-- **Check File** saves the active file and checks its dependency graph. Errors appear in Problems. For an error in a different file, the message includes its path.
+- **Debug Script** or **Start Debugging** (F5) launches the active file with `kscript debug --env dev`. Choose **KScript** if prompted. The generated launch configuration uses `${file}` and requires a developer CLI with debugger support.
+- **Check File** saves the active file and checks its dependency graph. Errors appear in Problems. A message about a different file includes its path.
 - **Format Document** formats the current buffer through the developer CLI. Review and save the result normally.
+- **Run Tests** discovers `*.test.kscript` files across the workspace. Use **Run Tests in This File** or select a file in the Testing view. The CLI executes a file at a time. The Testing output lists individual cases, output and failures. A dirty test file is saved before execution.
 
-The editor uses `kscript lsp --env dev` over local standard I/O. Completion and the first diagnostic track unsaved changes. The server works on up to 64 open files with messages up to 1 MiB. It isolates each buffer, so use **Check File** to resolve imports. Only trust reviewed workspaces. An explicit production environment or a library selection excluding the formatter can prevent developer operations.
+Set `kscript.codeLens.enabled` to `false` to hide Run, Debug, test and reference actions above the code.
+
+## Exploring code
+
+With a current developer CLI and `kscript/lsp` 0.2.0, the editor provides completion details, signature help, type and parameter hints, semantic highlighting, folding, the Outline, hover documentation and links to relative KScript imports. Use F12 to jump to a definition, **Go to Type Definition** for a type, Shift+F12 to find references and F2 to rename a symbol. The lightbulb offers eligible `let` and `var` fixes. Go to Symbol in Workspace searches open KScript buffers. Renaming a script within its directory updates direct relative imports in open buffers in that directory.
+
+Open **KScript** in the activity bar to follow the caret or highlighted completion. **Search Docs** finds built-in types, properties and methods offline. Selecting a result pins the entry. Use the pin button to resume following the caret. On VS Code versions with MCP providers, the extension also offers **KScript Docs** to agent clients. The CLI checks the project's tool selection before serving its read-only catalogue.
+
+The extension uses `kscript lsp --env dev` over local standard I/O. Click **KScript** in the status bar to see the connection log. Run **KScript: Restart Language Server** after replacing the executable. Older servers continue to provide completion and diagnostics.
+
+### Scope
+
+The language server works on up to 64 open files with messages up to 1 MiB. It analyses each unsaved buffer separately. References and symbol renames stay within a file. Use **Check File** to resolve imports. Only trust reviewed workspaces. An explicit production environment or a library selection excluding developer tools can prevent operations.
 
 ## Maintainers
 
-From the libraries checkout, use Python 3.10 or newer to create the same VSIX that the release bundles.
+From the libraries checkout, use Python 3.10 or newer to build and test the packaged VSIX.
 
 ```sh
-python3 -B libraries/kscript-ide/build.py --output /tmp/kscript-ide.vsix
-python3 -B tests/ide/check.py /absolute/path/to/kscript
+python3 -B tools/builds.py ide --output /tmp/kscript-ide-build
+python3 -B tests/ide/check.py /absolute/path/to/kscript --editor
 ```
 
-The checks use Node 18 or newer, a developer CLI with LSP and formatting, and a Rust toolchain for the standalone test. Add `--code /path/to/VSCode/code` to run the installed extension inside a disposable VS Code profile on Linux. A headless session needs Xvfb. Add `--debug` to exercise a live debug session with a debugger-enabled CLI.
+Use a fresh output directory. The pinned builder checks that two builds are byte-identical. The tests require Node 18 or newer, a developer CLI with LSP, testing and formatting, and a Rust toolchain for the standalone test. Add `--code /path/to/VSCode/code` for an installed-extension test in a disposable VS Code profile on Linux. A headless session needs Xvfb. Add `--debug` for a live debug session. Omit `--editor` when testing compatibility with an older server.
 
-The KScript command only returns an installation request. The CLI owns the verified archive and editor process. The VS Code integration adapts the original KScript extension's code-mode language configuration, editor commands and grammar for the current compiler. The original license is included.
+The KScript command returns an installation request. The CLI owns the verified archive and editor process. The VS Code integration adapts the [original KScript extension](https://github.com/orimovo/kscript/tree/master/editors/vscode) icons, code-mode language configuration, commands and grammar for the current compiler. The original license is included.

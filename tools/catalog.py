@@ -24,27 +24,27 @@ def read(path, limit):
     return path.read_bytes()
 
 
-def source(name):
-    path = LIBRARIES / name
-    if any((LIBRARIES / parent).is_symlink() for parent in Path(name).parents):
+def source(name, libraries):
+    path = libraries / name
+    if any((libraries / parent).is_symlink() for parent in Path(name).parents):
         raise ValueError(f"Symlink in library path: {name}")
     # Preserve line endings as well as Unicode. Locks hash the original bytes.
     return read(path, MAX_CATALOG).decode("utf-8")
 
 
-def build(editor, output):
-    files = {name: source(name) for name in WEB}
+def build(editor, output, libraries=LIBRARIES):
+    files = {name: source(name, libraries) for name in WEB}
     versions = {}
-    for folder in sorted(LIBRARIES.glob("kscript-*")):
+    for folder in sorted(libraries.glob("kscript-*")):
         slug = folder.name.removeprefix("kscript-")
         manifest = f"{folder.name}/kscript.json"
         entry = f"{folder.name}/src/index.kscript"
-        files[manifest] = source(manifest)
+        files[manifest] = source(manifest, libraries)
         data = json.loads(files[manifest])
         versions[slug] = package_version(slug, data)
         if data["schemaVersion"] != 1 or data["exports"] != {".": "src/index.kscript"}:
             raise ValueError(f"Unsupported manifest or entry point: {manifest}")
-        files[entry] = source(entry)
+        files[entry] = source(entry, libraries)
 
     vsix = read(editor, MAX_EDITOR)
     with ZipFile(BytesIO(vsix)) as archive:
