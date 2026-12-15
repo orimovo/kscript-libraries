@@ -1,6 +1,7 @@
 """Run with python3 -B tests/web.py /path/to/kscript. Uses loopback only."""
 
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import time
 
 
 SOURCE = Path(__file__).resolve().parents[1] / "libraries"
@@ -30,65 +32,141 @@ PAGE = """<!doctype html>
 GET = b"GET / HTTP/1.1\r\n"
 HOST = b"Host: localhost\r\n"
 OK = GET + HOST + b"\r\n"
+POST = b"POST /echo HTTP/1.1\r\n" + HOST
 CASES = [
     (OK, 200),
+    (GET.replace(b"/ ", b"/?page=1&q=a%20b ") + HOST + b"\r\n", 200),
     (GET + b"hOsT: 127.0.0.1:8000\r\nAccept: */*\r\nContent-Length: 0\r\n\r\n", 200),
     (b"GET /missing HTTP/1.1\r\n" + HOST + b"\r\n", 404),
     (b"POST / HTTP/1.1\r\n" + HOST + b"\r\n", 405),
+    (b"TRACE / HTTP/1.1\r\n" + HOST + b"\r\n", 405),
     (b"bad request\r\n\r\n", 400),
     (b"GET / HTTP/2\r\n" + HOST + b"\r\n", 400),
     (b"GET  / HTTP/1.1\r\n" + HOST + b"\r\n", 400),
+    (b"GET /?a=%0 HTTP/1.1\r\n" + HOST + b"\r\n", 400),
+    (b"GET /#bad HTTP/1.1\r\n" + HOST + b"\r\n", 400),
+    (b"GET /" + b"x" * 8192 + b" HTTP/1.1\r\n" + HOST + b"\r\n", 414),
     (GET + b"\r\n", 400),
     (GET + b"Host: \r\n\r\n", 400),
     (GET + b"Host: localhost:abc\r\n\r\n", 400),
+    (GET + b"Host: local..host\r\n\r\n", 400),
     (GET + HOST + b"HOST: localhost\r\n\r\n", 400),
     (GET + HOST + b"bad header: val\r\n\r\n", 400),
     (GET + HOST + b"X-Invalid: line\nbreak\r\n\r\n", 400),
     (GET + HOST + b"Content-Length: 7\r\n\r\n", 400),
     (GET + HOST + b"Transfer-Encoding: chunked\r\n\r\n", 400),
+    (POST + b"Content-Length: 3\r\nCONTENT-LENGTH: 3\r\n\r\nabc", 400),
+    (POST + b"Content-Length: +3\r\n\r\nabc", 400),
+    (POST + b"Content-Length: 3\r\ntransfer-Encoding: chunked\r\n\r\nabc", 400),
+    (POST + b"Content-Length: 4\r\n\r\nabc", 400),
+    (POST + b"Content-Length: 1\r\n\r\n\xff", 400),
+    (POST + b"Content-Length: 524289\r\n\r\n", 413),
+    (POST + b"Content-Length: 99999999999999999999\r\n\r\n", 413),
+    (POST + b"Expect: 100-continue\r\n\r\n", 417),
+    (POST + b"X: " + b"a" * 8192 + b"\r\n\r\n", 431),
+    (POST + b"X: v\r\n" * 100 + b"\r\n", 431),
 ]
 
 
-def exchange(command, cwd, cases, error=None):
-    """Wait for the actual listener, then verify the bytes up to EOF."""
+@contextmanager
+def listening(command, cwd):
     with subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as server:
         try:
             line = server.stderr.readline().strip()
             match = re.fullmatch(rb"LISTENING 127\.0\.0\.1:(\d+)", line)
             assert match, (line, server.communicate(timeout=8))
-            for request, status in cases:
-                with socket.create_connection(("127.0.0.1", int(match[1])), timeout=8) as client:
-                    client.sendall(request)
-                    client.shutdown(socket.SHUT_WR)
-                    if error:
-                        # A denied request must produce zero bytes. Windows can
-                        # reset the socket when a process exits with an error.
-                        try:
-                            first = client.recv(1)
-                        except ConnectionResetError:
-                            if os.name != "nt":
-                                raise
-                        else:
-                            assert not first, first
-                        continue
-                    with client.makefile("rb") as response:
-                        data = response.read()
-                head, separator, body = data.partition(b"\r\n\r\n")
-                lines = head.split(b"\r\n")
-                assert separator and lines[0].startswith(f"HTTP/1.1 {status} ".encode()), data
-                assert b"Connection: close" in lines, head
-                assert b"Content-Type: text/html; charset=utf-8" in lines, head
-                assert b"Content-Security-Policy: default-src 'none'" in lines, head
-                assert (b"Allow: GET" in lines) == (status == 405), head
-                assert body == (PAGE if status == 200 else lines[0][9:]), data
-            out, err = server.communicate(timeout=8)
-            if error:
-                assert server.returncode and error.encode() in out + err, (out, err)
-            else:
-                assert server.returncode == 0 and not err, (out, err)
+            yield server, ("127.0.0.1", int(match[1]))
         finally:
             if server.poll() is None:
                 server.kill()
+
+
+def send(address, request, denied=False):
+    with socket.create_connection(address, timeout=8) as client:
+        if isinstance(request, tuple):
+            for part in request:
+                client.sendall(part)
+                time.sleep(0.01)
+        else:
+            client.sendall(request)
+        client.shutdown(socket.SHUT_WR)
+        try:
+            with client.makefile("rb") as response:
+                return response.read()
+        except ConnectionResetError:
+            # Windows can reset the socket when a process exits with an error.
+            if os.name != "nt" or not denied:
+                raise
+            return b""
+
+
+def verify(data, status, expected=None, mime=b"text/plain; charset=utf-8", head_only=False, allow=None):
+    head, separator, body = data.partition(b"\r\n\r\n")
+    lines = head.split(b"\r\n")
+    assert separator and lines[0].startswith(f"HTTP/1.1 {status} ".encode()), data[:300]
+    assert b"Connection: close" in lines, head
+    assert b"Content-Security-Policy: default-src 'none'" in lines, head
+    assert b"X-Content-Type-Options: nosniff" in lines, head
+    assert [s[7:] for s in lines if s.startswith(b"Allow: ")] == ([allow] if allow else []), head
+    if status == 204:
+        assert b"Content-Length" not in head and not body, head
+        return
+    assert b"Content-Type: " + mime in lines, head
+    if expected is None:
+        expected = lines[0][9:]
+    assert f"Content-Length: {len(expected)}".encode() in lines, head
+    assert body == (b"" if head_only else expected), data[:300]
+
+
+def exchange(command, cwd, cases, error=None):
+    with listening(command, cwd) as (server, address):
+        for request, status in cases:
+            data = send(address, request, denied=bool(error))
+            if error:
+                assert not data, data
+            else:
+                verify(data, status, PAGE if status == 200 else None, b"text/html; charset=utf-8",
+                       allow=b"GET, HEAD" if status == 405 else None)
+        out, err = server.communicate(timeout=8)
+        if error:
+            assert server.returncode and error.encode() in out + err, (out, err)
+        else:
+            assert server.returncode == 0 and not err, (out, err)
+
+
+def persistent(command, cwd):
+    with listening(command, cwd) as (server, address):
+        verify(send(address, OK.replace(b"GET ", b"HEAD ")), 200, PAGE,
+               b"text/html; charset=utf-8", head_only=True)
+        verify(send(address, OK.replace(b"/ ", b"/echo ")), 405, allow=b"POST")
+        body = "Joë ☀\r\n\r\n<script>untrusted</script>".encode()
+        head = POST + f"Content-Length: {len(body)}\r\n\r\n".encode()
+        verify(send(address, head + body), 200, body)
+        # Split a multibyte code point, with initial payload next to the headers.
+        verify(send(address, (head + body[:3], body[3:])), 200, body)
+        limit = b"x" * 524288
+        verify(send(address, POST + b"Content-Length: 524288\r\n\r\n" + limit), 200, limit)
+        # A second request on the same connection is never dispatched.
+        verify(send(address, head + body + OK), 200, body)
+        for incomplete in [b"", GET, GET + b"Host: \xff\r\n\r\n"]:
+            assert not send(address, incomplete, denied=True)
+        for _ in range(10):
+            verify(send(address, OK.replace(b"/ ", b"/health ")), 200, b"ok")
+        assert server.poll() is None
+
+
+def api(command, cwd):
+    with listening(command, cwd) as (server, address):
+        target = b" /note?a=%20&b=2 HTTP/1.1\r\n" + HOST + b"X-Trace: demo\r\n"
+        payload = b"Content-Length: 4\r\n\r\ntrue"
+        verify(send(address, b"PUT" + target + payload), 201, b"true", b"application/json")
+        verify(send(address, b"PATCH" + target + payload), 202, b"demo a=%20&b=2 true")
+        verify(send(address, b"DELETE" + target + b"\r\n"), 204)
+        verify(send(address, b"OPTIONS" + target + b"\r\n"), 200, b"ready")
+        for route in [b"/invalid-type", b"/invalid-allow", b"/invalid-status"]:
+            assert not send(address, OK.replace(b"/ ", route + b" "), denied=True)
+        verify(send(address, b"OPTIONS" + target + b"\r\n"), 200, b"ready")
+        assert server.poll() is None
 
 
 def check(kscript, root):
@@ -125,6 +203,8 @@ def check(kscript, root):
     cli("build", "web.kscript", "--out", exe, "--locked")
     cli("run", "web.kscript", "--locked", error="KS_GRANT")
     cli("run", "web.kscript", "--listen", "0.0.0.0:0", "--locked", error="KS_GRANT")
+    cli("run", "web.kscript", "--serve", "--locked", error="KS_GRANT")
+    cli("run", "web.kscript", "--listen-public", "0.0.0.0:0", "--locked", error="KS_GRANT")
     listener = ["--listen", "127.0.0.1:0"]
     vm = [kscript, "run", "web.kscript"]
     for command, cwd, flags in ((vm, app, ["--locked"]), ([exe], root, [])):
@@ -135,11 +215,40 @@ def check(kscript, root):
             exchange(granted, cwd, [case])
         exchange(granted, cwd, [(GET, None)], error="KS_STREAM")
         exchange(granted, cwd, [(GET + b"Host: \xff\r\n\r\n", None)], error="KS_UTF8")
+        persistent([*server, "--read", data, "--serve", *flags], cwd)
 
     # The entry owns the request count. The imported graph must stay locked.
     entry = app / "web.kscript"
-    entry.write_bytes(entry.read_bytes().replace(b"serve(1)", b"serve(3)"))
-    exchange([*vm, *listener, "--read", data, "--locked"], app, [CASES[0], CASES[4], CASES[1]])
+    single = b"assert(handle(http.receive()))"
+    entry.write_bytes(entry.read_bytes().replace(single, b"for i in 0..3 { " + single + b" }"))
+    exchange([*vm, *listener, "--read", data, "--locked"], app, [CASES[0], (b"bad\r\n\r\n", 400), CASES[1]])
+
+    # A separate application consumes the public API without a file grant.
+    (app / "api.kscript").write_text(r'''import "kscript/http" as http
+let req = http.receive()
+if req.path == "/invalid-type" {
+    assert(http.respond(req, 200, "oops", "text/plain\r\nInjected: true"))
+} else if req.path == "/invalid-allow" {
+    assert(http.respond(req, 405, allow: "GET\r\nInjected: true"))
+} else if req.path == "/invalid-status" {
+    assert(http.respond(req, 999))
+} else if req.method == "PUT" {
+    assert(http.respond(req, 201, req.body, "application/json"))
+} else if req.method == "PATCH" {
+    let trace = req.headers->get("x-trace")
+    assert(http.respond(req, 202, "{trace} {req.query} {req.body}"))
+} else if req.method == "DELETE" {
+    assert(http.respond(req, 204))
+} else {
+    assert(req.method == "OPTIONS")
+    assert(http.respond(req, 200, "ready"))
+}
+''', encoding="utf-8")
+    cli("lock", "api.kscript")
+    api_exe = root / ("api.exe" if os.name == "nt" else "api")
+    cli("build", "api.kscript", "--out", api_exe, "--locked")
+    api([kscript, "run", "api.kscript", "--serve", *listener, "--locked"], app)
+    api([api_exe, "--serve", *listener], root)
 
     def probe(source, *args, error=None):
         (app / "probe.kscript").write_text(source, encoding="utf-8")
@@ -158,6 +267,8 @@ def check(kscript, root):
     for script, code in [
         ('import "./_components/hello-card.kscript" as card\necho card.render(42)', "KS_TYPE"),
         ('echo hostRead("name.txt")', "KS_CALL"),
+        ('echo hostReceiveBytes(3)', "KS_CALL"),
+        ('echo hostByteLength("hello")', "KS_CALL"),
     ]:
         (app / "probe.kscript").write_text(script, encoding="utf-8")
         cli("lock", "probe.kscript", error=code)
@@ -170,7 +281,7 @@ def check(kscript, root):
     assert (data / "copy.txt").read_bytes() == NAME.encode()
     probe(copy, "--read", data, "--write", data, error="KS_EXISTS")
     probe(io + 'echo io.readText("../app/web.kscript")', "--read", data, error="KS_GRANT")
-    print(f"Passed {len(CASES)} HTTP cases on both VM and standalone plus grants, locks and components")
+    print(f"Passed {len(CASES)} one-shot HTTP cases, persistent page and API tests on both backends, grants, locks and components")
 
 
 if __name__ == "__main__":

@@ -56,3 +56,9 @@ The [provider library](libraries/kscript-providers/README.md) builds structured 
 ## LaTeX docblocks
 
 Import [kscript/latex](libraries/kscript-latex/README.md) as `latex` to validate the supported subset of TeX syntax in matching fenced blocks. The [example](examples/latex/main.kscript) returns the original text including backslashes. It does not run TeX or make a document safe for external processing. Use the KScript compiler at `f9a24cb` or later.
+
+## Editor, debugger and tests
+
+Install [kscript/ide](libraries/kscript-ide/README.md) with `kscript lib add kscript/ide` followed by `kscript ide install`. The prebuilt extension connects to the language server and [debugger](libraries/kscript-debug/README.md). F5 can stop at breakpoints and inspect locals in the VM. The debugger does not grant scripts access to host services.
+
+Add [kscript/test](libraries/kscript-test/README.md) to an application with `kscript lib add kscript/test`. Use `kscript test` for recursive discovery or `kscript test path/to/math.test.kscript` to run a single file. Each named case runs with fresh VM state.

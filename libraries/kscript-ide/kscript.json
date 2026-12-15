@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "name": "kscript/ide",
+  "kind": "library",
+  "version": "0.1.0",
+  "exports": { ".": "src/index.kscript" },
+  "commands": { "ide": "command" },
+  "dependencies": {},
+  "capabilities": []
+}

@@ -1,0 +1,7 @@
+// The CLI owns the verified VSIX path and the editor process.
+export fn command(args: list): map {
+    if args == ["install"] {
+        return {action: "installEditor", editor: "vscode"}
+    }
+    return {error: "Use kscript ide install"}
+}

@@ -1,0 +1,11 @@
+// Keep assertions ordinary checked KScript calls. The runner owns case isolation.
+export fn expect(condition: bool) { assert(condition) }
+export fn equal(actual: any, expected: any) { assert(actual == expected) }
+export fn different(actual: any, expected: any) { assert(actual != expected) }
+export fn contains(actual: string, part: string) { assert(actual->contains(part)) }
+export fn startsWith(actual: string, prefix: string) { assert(actual->startsWith(prefix)) }
+export fn endsWith(actual: string, suffix: string) { assert(actual->endsWith(suffix)) }
+export fn near(actual: float, expected: float, tolerance: float) {
+    assert(tolerance >= 0.0)
+    assert(actual >= expected - tolerance and actual <= expected + tolerance)
+}

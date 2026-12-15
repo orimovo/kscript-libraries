@@ -1,0 +1,51 @@
+{
+  "name": "KScript",
+  "scopeName": "source.kscript",
+  "patterns": [
+    { "name": "comment.line.double-slash.kscript", "begin": "//", "end": "$" },
+    { "name": "comment.block.kscript", "begin": "/\\*", "end": "\\*/" },
+    {
+      "name": "string.quoted.triple.kscript",
+      "begin": "```([\\w.-]*)$",
+      "beginCaptures": { "1": { "name": "entity.name.tag.kscript" } },
+      "end": "```"
+    },
+    {
+      "name": "string.quoted.single.kscript", "begin": "'", "end": "'|$",
+      "patterns": [{ "include": "#escape" }]
+    },
+    {
+      "name": "string.quoted.double.kscript", "begin": "\"", "end": "\"|$",
+      "patterns": [
+        { "include": "#escape" },
+        {
+          "name": "meta.embedded.expression.kscript",
+          "begin": "\\{", "end": "\\}|$",
+          "patterns": [{ "include": "#nested" }, { "include": "$self" }]
+        }
+      ]
+    },
+    {
+      "match": "\\b(fn|type)\\s+([[:alpha:]_]\\w*)",
+      "captures": {
+        "1": { "name": "storage.type.kscript" },
+        "2": { "name": "entity.name.kscript" }
+      }
+    },
+    { "name": "storage.modifier.kscript", "match": "\\b(let|var|const|export)\\b" },
+    { "name": "keyword.control.kscript", "match": "\\b(import|as|with|return|if|else|while|for|in|break|continue|echo)\\b" },
+    { "name": "constant.language.kscript", "match": "\\b(true|false|null)\\b" },
+    { "name": "constant.other.handle.kscript", "match": "@\\w+" },
+    { "name": "constant.numeric.kscript", "match": "\\b(?:[A-Z]{3}\\d+(?:\\.\\d+)?|(?:\\d+(?:\\.\\d+)?(?:ms|s|m|h|d|w))+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b" },
+    { "name": "entity.name.function.kscript", "match": "\\b[[:alpha:]_]\\w*(?=\\s*\\()" },
+    { "name": "support.type.kscript", "match": "\\b(any|bool|int|float|string|list|map|money|duration|handle|email|uuid|filePath|ip|cidr|semver)\\b" },
+    { "name": "keyword.operator.kscript", "match": "->|\\?\\.|\\.\\.=?|[!+*/%=<>?&|-]+|\\b(and|or|not)\\b" }
+  ],
+  "repository": {
+    "escape": { "name": "constant.character.escape.kscript", "match": "\\\\." },
+    "nested": {
+      "begin": "\\{", "end": "\\}|$",
+      "patterns": [{ "include": "#nested" }, { "include": "$self" }]
+    }
+  }
+}

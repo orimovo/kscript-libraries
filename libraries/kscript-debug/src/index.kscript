@@ -1,0 +1,49 @@
+// The host owns VM state and file checks. Only bounded data crosses this API.
+fn response(command: string, data: any): map {
+    if command == "initialize" {
+        return {supportsConfigurationDoneRequest: true}
+    }
+    if command == "threads" {
+        return {threads: [{id: 1, name: "KScript VM"}]}
+    }
+    if command == "setBreakpoints" {
+        return {breakpoints: data}
+    }
+    if command == "stackTrace" {
+        return {stackFrames: data.frames, totalFrames: data.total}
+    }
+    if command == "scopes" {
+        return {scopes: [{name: "Locals", presentationHint: "locals", variablesReference: data, expensive: false}]}
+    }
+    if command == "variables" {
+        return {variables: data}
+    }
+    if command == "continue" {
+        return {allThreadsContinued: true}
+    }
+    return {}
+}
+
+fn eventBody(command: string, data: any): map {
+    if command == "stopped" {
+        return {reason: data, threadId: 1, allThreadsStopped: true}
+    }
+    if command == "exited" {
+        return {exitCode: data}
+    }
+    if command == "output" {
+        return {category: data.category, output: data.text}
+    }
+    return {}
+}
+
+export fn reply(seq: int, request: int?, command: string, data: any, failure: string?): map {
+    if request == null {
+        return {seq: seq, type: "event", event: command, body: eventBody(command, data)}
+    }
+    let message = {seq: seq, type: "response", request_seq: request, command: command, success: failure == null}
+    if failure != null {
+        return message->set("message", failure)
+    }
+    return message->set("body", response(command, data))
+}

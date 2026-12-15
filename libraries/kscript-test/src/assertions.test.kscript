@@ -1,0 +1,14 @@
+import "./index.kscript" as test
+
+fn testValues() {
+    test.expect(true)
+    test.equal({value: [1, 2]}, {value: [1, 2]})
+    test.different(false, true)
+    test.near(1.002, 1.0, 0.01)
+}
+
+fn testText() {
+    test.contains("Café", "fé")
+    test.startsWith("KScript", "KS")
+    test.endsWith("Hello 👋", "👋")
+}

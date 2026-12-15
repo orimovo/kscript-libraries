@@ -36,10 +36,10 @@
       "imports": {},
       "manifest": {
         "name": "kscript/http",
-        "sha256": "b77be0574549462d7afd16a58ed3c571057854f5ba3bf69d4c723c8adeacd38a",
-        "version": "0.1.0"
+        "sha256": "27180bde3eeea572272199a808fc3e98ff3b2eefa7d4cb72da1870ba43e973f6",
+        "version": "0.2.0"
       },
-      "sha256": "08be3ace01a785b14d4e2335cdf0ba992e0934b2e45e1c520c3ee9e2bae38db9"
+      "sha256": "984135ef2ccaf893f19e58eaa66ceb624e621ce99ed8dcd32b05e5fceebc6059"
     },
     "kscript-io/src/index.kscript": {
       "imports": {},

@@ -1,4 +1,5 @@
-// A small HTTP/1.1 subset for loopback HTML pages. One GET per connection.
+// One HTTP/1.1 request per connection. Keep framing and policy in this
+// reviewed adapter. The host supplies bounded UTF-8 stream operations.
 fn token(text: string, extra: string): bool {
     let allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" + extra
     for char in text->chars() {
@@ -7,68 +8,134 @@ fn token(text: string, extra: string): bool {
     return text != ""
 }
 
-fn validHost(value: string): bool {
-    let parts = value->split(":")
-    if parts.length > 2 or not token(parts[0], ".-") { return false }
-    if parts.length == 1 { return true }
-    let port = parts[1]
-    if port.length == 0 or port.length > 5 { return false }
-    for digit in port->chars() {
+fn decimal(value: string): bool {
+    for digit in value->chars() {
         if digit < "0" or digit > "9" { return false }
     }
-    return port->toInt() <= 65535
+    return value != ""
 }
 
-fn validHeaders(lines: list): bool {
-    var hasHost = false
-    var hasLength = false
-    for i in 1..(lines.length - 2) {
-        let line = lines[i]
-        let key = line->before(":")
-        if not line->contains(":") or not token(key, "!#$%&'*+-.^_`|~") { return false }
-        let raw = line->after(":")
-        for char in raw->chars() {
-            if char != "\t" and (char < " " or char > "~") { return false }
-        }
-        let name = key->lower()
-        let value = raw->trim()
-        if name == "host" {
-            if hasHost or not validHost(value) { return false }
-            hasHost = true
-        }
-        if name == "transfer-encoding" { return false }
-        if name == "content-length" {
-            if hasLength or value != "0" { return false }
-            hasLength = true
+fn validHost(value: string): bool {
+    if value.length > 259 { return false }
+    let parts = value->split(":")
+    if parts.length > 2 or parts[0].length > 253 { return false }
+    for label in parts[0]->split(".") {
+        if label.length > 63 or label->startsWith("-") or label->endsWith("-") { return false }
+        if not token(label, "-") { return false }
+    }
+    if parts.length == 1 { return true }
+    let port = parts[1]
+    return port.length <= 5 and decimal(port) and port->toInt() <= 65535
+}
+
+fn validTarget(target: string): bool {
+    if not target->startsWith("/") or not token(target, "/-._~!$&'()*+,;=:@?%") { return false }
+    // Leave percent escapes intact so the handler can choose how to decode.
+    var digits = 0
+    for char in target->chars() {
+        if digits > 0 {
+            if not "0123456789abcdefABCDEF"->contains(char) { return false }
+            digits -= 1
+        } else if char == "%" {
+            digits = 2
         }
     }
-    return hasHost
+    return digits == 0
+}
+
+fn rejected(status: int, method: string = ""): map {
+    return {status: status, method: method, path: "", query: "", headers: {}, body: ""}
 }
 
 export fn receive(): map {
-    let delimiter = "\r\n\r\n"
-    let head = hostReceive(delimiter)
-    let bad = {status: 400, path: ""}
+    let head = hostReceive("\r\n\r\n")
+    if head->countOf("\r\n") > 102 { return rejected(431) }
     let lines = head->split("\r\n")
-    if lines.length < 4 or not head->endsWith(delimiter) { return bad }
+    if lines.length < 4 { return rejected(400) }
+    if lines[0].length > 8192 { return rejected(414) }
     let parts = lines[0]->split(" ")
-    if parts.length != 3 or parts[2] != "HTTP/1.1" { return bad }
-    if not token(parts[0], "-") or not validHeaders(lines) { return bad }
-    let path = parts[1]
-    if not path->startsWith("/") or not token(path, "/-._~") { return bad }
-    if parts[0] != "GET" { return {status: 405, path: ""} }
-    return {status: 200, path: path}
+    if parts.length != 3 or parts[2] != "HTTP/1.1" { return rejected(400) }
+    let method = parts[0]
+    let target = parts[1]
+    let bad = rejected(400, method)
+    if not token(method, "-") or not validTarget(target) { return bad }
+
+    var headers = {}
+    for i in 1..(lines.length - 2) {
+        let line = lines[i]
+        if line.length > 8192 { return rejected(431, method) }
+        let key = line->before(":")
+        if not line->contains(":") or not token(key, "!#$%&'*+-.^_`|~") { return bad }
+        let raw = line->after(":")
+        for char in raw->chars() {
+            if char != "\t" and (char < " " or char > "~") { return bad }
+        }
+        let name = key->lower()
+        if headers->has(name) or name in ["transfer-encoding", "upgrade"] { return bad }
+        headers = headers->set(name, raw->trim())
+    }
+    if not validHost(headers->get("host", "")) { return bad }
+    if headers->has("expect") { return rejected(417, method) }
+    let length = headers->get("content-length", "0")
+    if not decimal(length) { return bad }
+    if length.length > 6 or length->toInt() > 524288 { return rejected(413, method) }
+    let size = length->toInt()
+    if size > 0 and method in ["GET", "HEAD"] { return bad }
+    if not (method in ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]) {
+        return rejected(405, method)
+    }
+    let body = hostReceiveBytes(size)
+    if body == null { return bad }
+    let path = target->before("?")
+    let query = target->contains("?") ? target->after("?") : ""
+    return {status: 200, method: method, path: path, query: query, headers: headers, body: body}
 }
 
-// Fixed headers and close-delimited UTF-8 avoid treating character counts as bytes.
+fn reason(status: int): string {
+    if status == 200 { return "200 OK" }
+    if status == 201 { return "201 Created" }
+    if status == 202 { return "202 Accepted" }
+    if status == 204 { return "204 No Content" }
+    if status == 400 { return "400 Bad Request" }
+    if status == 403 { return "403 Forbidden" }
+    if status == 404 { return "404 Not Found" }
+    if status == 405 { return "405 Method Not Allowed" }
+    if status == 409 { return "409 Conflict" }
+    if status == 413 { return "413 Content Too Large" }
+    if status == 414 { return "414 URI Too Long" }
+    if status == 415 { return "415 Unsupported Media Type" }
+    if status == 417 { return "417 Expectation Failed" }
+    if status == 422 { return "422 Unprocessable Content" }
+    if status == 429 { return "429 Too Many Requests" }
+    if status == 431 { return "431 Request Header Fields Too Large" }
+    if status == 500 { return "500 Internal Server Error" }
+    if status == 503 { return "503 Service Unavailable" }
+    return ""
+}
+
+export fn respond(request: map, status: int, body: string = "", contentType: string = "text/plain", allow: string = "GET, HEAD"): bool {
+    let line = reason(status)
+    assert(line != "")
+    assert(contentType in ["text/plain", "text/html", "application/json", "application/xml"])
+    var fields = "Connection: close\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'\r\n"
+    if status == 405 {
+        assert(allow.length <= 128)
+        for item in allow->split(", ") { assert(token(item, "-")) }
+        fields += "Allow: {allow}\r\n"
+    }
+    if status == 204 {
+        assert(body == "")
+        return hostSend("HTTP/1.1 {line}\r\n{fields}\r\n")
+    }
+    let text = status >= 400 and body == "" ? line : body
+    let size = hostByteLength(text)
+    let suffix = contentType->startsWith("text/") ? "; charset=utf-8" : ""
+    fields += "Content-Type: {contentType}{suffix}\r\nContent-Length: {size}\r\n"
+    let payload = request.method == "HEAD" ? "" : text
+    return hostSend("HTTP/1.1 {line}\r\n{fields}\r\n{payload}")
+}
+
+// Existing one-shot HTML pages can keep their original call.
 export fn send(status: int, html: string = ""): bool {
-    var reason = "400 Bad Request"
-    if status == 200 { reason = "200 OK" }
-    if status == 404 { reason = "404 Not Found" }
-    if status == 405 { reason = "405 Method Not Allowed" }
-    let allow = status == 405 ? "Allow: GET\r\n" : ""
-    let body = status == 200 ? html : reason
-    let typeHeader = "Content-Type: text/html; charset=utf-8\r\n"
-    let policy = "Content-Security-Policy: default-src 'none'\r\n"
-    return hostSend("HTTP/1.1 {reason}\r\n{allow}{typeHeader}{policy}Connection: close\r\n\r\n{body}")
+    return respond({method: "GET"}, status, status == 200 ? html : "", "text/html", "GET")
 }

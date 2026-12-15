@@ -1,38 +1,79 @@
-# Serve a KScript page over loopback
+# Run an HTTP application
 
-The [example](../web.kscript) reads `name.txt` only for `GET /`. It passes that name to the [home page](../_components/home.kscript) and [hello card](../_components/hello-card.kscript). The card renders the name as [escaped text](../kscript-html/README.md). All markup is ready when the browser receives the response.
+The [starter](../web.kscript) serves a rendered page at `/`, an `ok` response at `/health` and a plain-text POST endpoint at `/echo`. Only the page handler reads `name.txt`. The [home component](../_components/home.kscript) and [hello card](../_components/hello-card.kscript) render its contents as [escaped text](../kscript-html/README.md).
 
-Use a matching KScript CLI with host support. From the repository root, run the following in a POSIX shell.
+Use a matching KScript CLI with host support. From the repository root, run these commands in a POSIX shell.
 
 ```sh
 cd libraries
 data=$(mktemp -d)
 printf '%s' 'Jo & <friends>' > "$data/name.txt"
 kscript check web.kscript --locked
-kscript run web.kscript --read "$data" --listen 127.0.0.1:8080 --locked
+kscript run web.kscript --serve --listen 127.0.0.1:8080 --read "$data" --locked
 ```
 
-Run `curl -i http://127.0.0.1:8080/` in another terminal within five seconds. Look for `<h1>Hello, Jo &amp; &lt;friends&gt;!</h1>` in the response. To choose an available port, pass `--listen 127.0.0.1:0` and use the address printed to stderr.
+From another terminal, check all three routes.
 
-For a standalone executable, run the following from the same directory with the Rust compiler and native linker available.
+```sh
+curl -i http://127.0.0.1:8080/
+curl -I http://127.0.0.1:8080/health
+curl -i -H 'Content-Type: text/plain' --data-binary 'Joë' http://127.0.0.1:8080/echo
+```
+
+Look for `<h1>Hello, Jo &amp; &lt;friends&gt;!</h1>` in the page source. Use Ctrl+C to stop the service. To let the OS choose a port, pass `--listen 127.0.0.1:0` and read the address printed to stderr.
+
+To build a standalone executable, use the Rust compiler and native linker on the build machine. The executable takes the same runtime grants.
 
 ```sh
 kscript build web.kscript --out ./web --locked
-./web --read "$data" --listen 127.0.0.1:8080
+./web --serve --listen 127.0.0.1:8080 --read "$data"
 ```
 
-Use `web.exe` for the Windows output. To run the complete test with an automatic loopback client, invoke `python3 -B tests/web.py /path/to/kscript` from the repository root.
+Use `web.exe` as the Windows output name. Running the starter without `--serve` handles one request and exits. In that mode, the client must connect and finish sending its headers within five seconds.
 
-## Handle requests
+## Write a handler
 
-Change `serve(1)` to `serve(3)` in the example to handle three successive connections on the same listener. Each call to `http.receive()` waits for one request. Call `http.send(status, html)` once before receiving another request.
+Call `http.receive()` at the start of the entry script. Give data to other modules as arguments and send one reply from the entry. The following example needs only the listener grant.
 
-| Request | Result |
+```kscript
+import "kscript/http" as http
+
+let req = http.receive()
+if req.status != 200 {
+    assert(http.respond(req, req.status))
+} else if req.path != "/message" {
+    assert(http.respond(req, 404))
+} else if req.method != "POST" {
+    assert(http.respond(req, 405, allow: "POST"))
+} else if req.body == "" {
+    assert(http.respond(req, 422, "A message is required"))
+} else {
+    assert(http.respond(req, 201, req.body))
+}
+```
+
+`receive()` returns a map with these fields.
+
+| Field | Meaning |
 | --- | --- |
-| HTTP/1.1 GET with a supported path and Host header | `{status: 200, path: "/..."}`. The example maps unknown paths to 404. |
-| Unsupported method | 405 with `Allow: GET` |
-| Malformed request head, missing or duplicate Host, body framing | 400 |
+| `status` | 200 when the request parsed successfully. Return an error status directly before doing application work. |
+| `method` | GET, HEAD, POST, PUT, PATCH, DELETE or OPTIONS. The handler decides which methods each route accepts. |
+| `path` | Origin-form path starting with `/`. Percent escapes remain encoded. |
+| `query` | Raw text after the first question mark, or an empty string. |
+| `headers` | Lowercase names and trimmed string values. For example, `req.headers->get("content-type", "")`. |
+| `body` | UTF-8 text of the declared byte length. An absent Content-Length means an empty body. |
 
-This example accepts simple paths containing ASCII letters, digits, slashes, hyphens, dots, underscores and tildes. It supports a single hostname or IPv4 address with an optional port. Request bodies, query strings, persistent connections and TLS are outside the example. Each response ends when the connection closes. Supply only trusted rendered HTML to `send`. Error responses have fixed bodies.
+`http.respond(request, status, body, contentType, allow)` defaults to an empty body, `text/plain` and `GET, HEAD`. Use named arguments to skip defaults. Supported response types are `text/plain`, `text/html`, `application/json` and `application/xml`. Supply valid encoded data for that type. Escape untrusted values in HTML. Encoding a response as JSON or XML remains the application's responsibility.
 
-The host limits the header frame to 64 KiB. Accepting a connection and reading its headers share a five-second deadline. An incomplete frame, invalid UTF-8, timeout or missing grant stops the program. Use this for local development and testing.
+The [status list](src/index.kscript) includes 200, 201, 202, 204, common client errors and 500 and 503. An empty error body uses the status line text. A 405 response includes the validated `allow` list. A HEAD response includes the GET byte length and omits the body. Use an empty body for 204. Response headers prevent content sniffing, disable scripts and close the connection. Existing callers of `http.send(status, html)` can use that HTML shortcut for GET pages. Switch to `respond` for HEAD or other methods.
+
+## Deploy behind a reverse proxy
+
+* Keep the listener on loopback when the proxy runs on the same machine. To bind a particular IPv4 interface on a private network, replace `--listen` with `--listen-public IPV4:PORT` and restrict ingress to the proxy. Wildcard, multicast and broadcast addresses are rejected. A listener grant provides no filesystem access.
+* Terminate TLS and enforce authentication, size, rate and connection limits at the proxy. Buffer the request there. Forward HTTP/1.1 with a single Host header and a Content-Length for bodies. Disable upstream retries for non-idempotent operations. The handler cannot assume the client received its reply.
+* Serve one connection at a time per process. For concurrency, run separate processes on distinct ports behind the proxy. Use a process supervisor to collect stderr and restart failed processes. A readiness probe can call `/health`. It checks the handler independently of filesystem access.
+* With `--serve`, the host reuses the compiled program and listener across idle periods. Each accepted connection gets fresh locals, output and instruction limits. Each invocation runs the entry script from the beginning, including any side effects before `receive()`. Per-request `echo` output is discarded. Runtime failures close only that socket and log the error code to stderr. Configuration and bind failures still stop startup.
+* A five-second deadline starts on acceptance in service mode. The host checks network transfers, polls execution every 1,024 steps and checks between synchronous file operations. A blocking file operation or one expensive instruction can overrun the deadline. A stalled or disconnected client cannot renew the deadline with partial writes.
+* Request headers are limited to 64 KiB, 100 fields and 8,192 characters per line. Bodies are limited to 512 KiB. A response including headers must fit in 1 MiB. Reject duplicate fields, transfer encodings, Expect, protocol upgrades, non-UTF-8 bodies and nonempty GET or HEAD bodies. A transport failure such as an incomplete or oversized header frame may close the connection without a response. The package does not support keep-alive, streaming, TLS or HTTP/2.
+
+To upgrade to the 0.2 adapter, update the CLI and the reviewed package together, then regenerate the application's lock with `kscript lock web.kscript` and review the diff. A changed adapter cannot use the raw host calls. From the repository root, run `python3 -B tests/web.py /path/to/kscript` to exercise VM and standalone handlers on loopback.
