@@ -37,7 +37,6 @@ fn preview(guide: Guide): string {
 }
 
 let page = preview({url: "/docs/", title: "Read more", summary: "A & B"})
-assert(page->contains("<p>A &amp; B</p>"))
 echo page
 ~~~~
 
@@ -48,6 +47,6 @@ Only use audited templates and trusted rendered fragments. Never pass raw user d
 * Write attribute assignments as `name="value"` with double quotes. The parser rejects ambiguous markup such as a literal `>` inside a quoted value. Write `&gt;` instead.
 * Use relative or HTTPS URLs in `a` and `area` links or `img` sources. Protocol-relative URLs, credentials in HTTPS URLs and URLs longer than 8,192 characters are rejected. Use root-relative paths for `link` assets. A canonical URL can use HTTPS in `<link rel="canonical" href="{{@url}}">`.
 * For `input` and `textarea`, `minlength="{{@min}}"` and `maxlength="{{@max}}"` accept decimal strings from 0 through 2147483647. Apply the same rules on the server. Dynamic `value` attributes are available on `input`, `button` and `option`.
-* Keep scripts, styles, comments, frames, SVG and MathML literal. Slots in those contexts, including script sources, event handlers and style attributes, fail an assertion. Only escaped text slots are allowed inside titles and textareas.
+* Keep scripts, styles, comments, frames, SVG and MathML literal. Slots in those contexts, including script sources, event handlers and style attributes, raise `HtmlError`. Only escaped text slots are allowed inside titles and textareas.
 
 Both renderers accept up to 65,536 template characters, 1,024 tags and 256 slots. Each tag can contain up to 1,024 characters in `render` or 8,192 characters and 64 double-quoted values in `compose`. Limits apply before substitution. The VM also bounds the final string size.

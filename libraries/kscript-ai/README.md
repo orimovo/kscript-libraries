@@ -29,7 +29,7 @@ let turns = [
     ai.message(ai.Role.user, "What does a compiler do?")
 ]
 let reply = ai.fake(turns, "It translates your program.")
-assert(reply.ok)
+if not reply.ok => throw Chat "The chat request failed"
 echo reply.text
 ```
 

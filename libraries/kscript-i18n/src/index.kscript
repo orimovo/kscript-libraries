@@ -17,10 +17,10 @@ fn validTag(code: string): bool {
 }
 
 fn checkLocales(locales: string[]) {
-    assert(locales.length > 0 and locales.length <= 128)
+    if locales.length <= 0 or locales.length > 128 => throw LocaleError "Expected 1 to 128 locales"
     var seen = {}
     for code in locales {
-        assert(validTag(code) and not seen->has(code->lower()))
+        if not validTag(code) or seen->has(code->lower()) => throw LocaleError "Invalid or duplicate locale"
         seen = seen->set(code->lower(), true)
     }
 }
@@ -100,9 +100,9 @@ export fn languageRedirect(path: string, locales: string[], asked: string? = nul
 
 fn message(messages: map, code: string, key: string): string? {
     let table = messages->get(code, {})
-    assert(table->type() == "map")
+    if table->type() != "map" => throw LocaleError "Expected a translation table"
     let text = table->get(key)
-    assert(text == null or text->type() == "string")
+    if not (text == null or text->type() == "string") => throw LocaleError "Expected a string translation"
     return text
 }
 

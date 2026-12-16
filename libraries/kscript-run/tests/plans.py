@@ -9,6 +9,7 @@ import tempfile
 
 
 PACKAGE = Path(__file__).resolve().parents[1]
+PROVIDERS = PACKAGE.parents[1] / "providers"
 DATA = dict(mysql="MySql", mariadb="MariaDb", postgres="Postgres", valkey="Valkey",
             meilisearch="Meilisearch", rustfs="RustFS", mailpit="Mailpit")
 DATA["redis-provider"] = "Redis"
@@ -22,12 +23,13 @@ def example(package):
 def test(cli, root):
     deps = {}
     for slug in ["run", "docker", "service-plan", *DATA, *OTHERS]:
-        source = PACKAGE.parent / ("kscript-" + slug)
+        tree = PACKAGE.parent if slug in ("run", "service-plan") else PROVIDERS
+        source = tree / ("kscript-" + slug)
         shutil.copytree(source, root / source.name)
         deps["kscript/" + slug] = {"path": source.name}
     (root / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "dependencies": deps}), encoding="utf-8")
     env = dict(os.environ, KSCRIPT_HOME=str(root / "home"), KSCRIPT_ENV="ci", MYSQL_PASSWORD="never-print")
-    entry = root / "main.kscript"
+    entry = root / "plans.test.kscript"
 
     def invoke(command, *args, error=None):
         flags = [] if command == "lock" else ["--locked"]
@@ -42,6 +44,11 @@ def test(cli, root):
             return report["result"]
 
     good = example(PACKAGE) + '''
+assert(staging->missing([]) == ["MYSQL_PASSWORD"])
+assert(local.settings.database.connections.main.host == "127.0.0.1")
+assert(staging.settings.database.connections.main.host == "mysql")
+assert(launch.services.mailpit.ports == ["1025:1025", "8025:8025"])
+assert(environment.plan("staging", ready).required == ["MYSQL_PASSWORD"])
 assert(base.entry == "" and base.kind == "script" and base.port == 0 and base.runtime == "host")
 assert(local.port == 8080 and local.settings.mail.port == 1025 and staging.health.path == "/up")
 assert(staging.settings.database.connections.main.database == "staging")
@@ -110,7 +117,7 @@ assert(provided->without([key]).services == {{}})
 assert(defaults->run(in: setup.Docker).settings == environment.settings(target, local: false))
 '''
         else:
-            source += example(PACKAGE.parent / ("kscript-" + slug))
+            source += example(PROVIDERS / ("kscript-" + slug))
         source += '''
 let request = environment.deploy("staging", target)
 let ready = setup.block("staging", {})->deploy(to: request)
@@ -158,7 +165,7 @@ assert(setup.plan("staging", ready) == request)
     invoke("lock")
     for call in bad:
         entry.write_text(example(PACKAGE) + "\necho " + call + "\n", encoding="utf-8")
-        invoke("run", error="KS_ASSERT")
+        invoke("run", error="KS_THROW")
     entry.write_text(example(PACKAGE) + '\nhostProcess(["docker"])\n', encoding="utf-8")
     invoke("check", error="KS_CALL")
     print(f"kscript/run passed VM and standalone, 17 destinations, 8 settings pairs and sidecars, {len(bad)} invalid setups and denied effect")

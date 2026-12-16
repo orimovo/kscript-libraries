@@ -83,7 +83,7 @@ fn codeLine(line: string, highlight: bool): string {
 }
 
 export fn render(source: string): string {
-    assert(source.length <= 8192 and not source->contains("\u0000"))
+    if source.length > 8192 or source->contains("\u0000") => throw MarkdownError "Expected at most 8192 characters without NUL"
     let lines = source->replace("\r\n", "\n")->replace("\r", "\n")->split("\n")
     var output = ""
     var pos = 0

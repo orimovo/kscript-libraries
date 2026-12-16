@@ -10,19 +10,19 @@ fn identifier(name: string): bool {
 }
 
 fn quoted(name: string): string {
-    assert(identifier(name))
+    if not identifier(name) => throw ModelError "Invalid SQL identifier"
     return '"' + name + '"'
 }
 
 fn checked(item: Model): Model {
-    assert(identifier(item.table) and item.fields->has(item.key))
-    assert(item.fields->count() <= 64 and not (item.key in item.nullable))
+    if not identifier(item.table) or not item.fields->has(item.key) => throw ModelError "Invalid table or missing primary key"
+    if item.fields->count() > 64 or (item.key in item.nullable) => throw ModelError "Use at most 64 fields and a nonnullable key"
     for name in item.fields->keys() {
-        assert(identifier(name))
+        if not identifier(name) => throw ModelError "Invalid field name"
         let kind: Field = item.fields[name]
-        if name == item.key { assert(kind in [Field.integer, Field.text, Field.uuid, Field.slug]) }
+        if name == item.key { if not (kind in [Field.integer, Field.text, Field.uuid, Field.slug]) => throw ModelError "Invalid primary key type" }
     }
-    for name in item.nullable { assert(item.fields->has(name)) }
+    for name in item.nullable { if not item.fields->has(name) => throw ModelError "Unknown nullable field" }
     return item
 }
 
@@ -133,9 +133,8 @@ export fn find(self: Model, id: any): Lookup {
     return {ok: true, code: "", row: result.rows.length == 0 ? null : result.rows[0]}
 }
 
-export fn page(self: Model, limit: PageSize, offset: int = 0): Page {
+export fn page(self: Model, limit: PageSize, offset: PageOffset = 0): Page {
     let item = checked(self)
-    assert(offset >= 0)
     let tail = " ORDER BY " + quoted(item.key) + " LIMIT $1 OFFSET $2"
     return read(item, tail, [limit, offset])
 }

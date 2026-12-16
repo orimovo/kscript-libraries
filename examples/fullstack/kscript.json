@@ -10,6 +10,7 @@
     "kscript/json": { "path": "kscript-json" },
     "kscript/middleware": { "path": "kscript-middleware" },
     "kscript/orm": { "path": "kscript-orm", "service": true },
+    "kscript/policy": { "path": "kscript-policy" },
     "kscript/query": { "path": "kscript-query" },
     "kscript/queue": { "path": "kscript-queue", "service": true },
     "kscript/router": { "path": "kscript-router" },

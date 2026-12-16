@@ -4,8 +4,7 @@ import "kscript/web" as web
 
 // Applications decide how to authenticate and authorise a resource. A guard
 // only receives a verified decision. Never put a password or token in it.
-export fn guard(allowed: bool, failure: http.StatusCode = http.forbidden): Guard {
-    assert(failure in [http.badRequest, http.forbidden, http.notFound, http.conflict, http.unsupportedMediaType, http.unprocessableContent, http.tooManyRequests, http.serviceUnavailable])
+export fn guard(allowed: bool, failure: FailureStatus = http.forbidden): Guard {
     return {allowed: allowed, failure: failure}
 }
 
@@ -27,7 +26,7 @@ export fn use(self: Guard, policy: Guard): Guard {
 // later policy may re-enable the handler or reveal the captured parameters.
 export fn through(self: web.Context, guards: list): web.Context {
     if not self->isReady() { return self }
-    assert(guards.length <= 64)
+    if guards.length > 64 => throw Middleware "A route permits at most 64 guards"
     for item in guards {
         let rule: Guard = item
         if not rule.allowed {
@@ -39,7 +38,7 @@ export fn through(self: web.Context, guards: list): web.Context {
 }
 
 export fn group(routes: list, guards: list? = null): Group {
-    assert(routes.length > 0)
+    if routes.length == 0 => throw Middleware "A group requires at least one route"
     return {routes: routes, guards: guards ?? []}
 }
 
@@ -47,18 +46,18 @@ export fn group(routes: list, guards: list? = null): Group {
 // different policies may never claim the same handler, even across verbs.
 export fn pipeline(groups: list, global: list? = null): Pipeline {
     let before = global ?? []
-    assert(before.length <= 64)
+    if before.length > 64 => throw Middleware "A pipeline permits at most 64 global guards"
     var routes = []
     var policies = {}
-    assert(groups.length > 0 and groups.length <= 128)
+    if groups.length == 0 or groups.length > 128 => throw Middleware "Expected between 1 and 128 groups"
     for item in groups {
         let batch: Group = item
-        assert(batch.routes.length > 0 and batch.guards.length <= 64)
-        assert(routes.length + batch.routes.length <= 256)
+        if batch.routes.length == 0 or batch.guards.length > 64 => throw Middleware "A group requires routes and permits at most 64 guards"
+        if routes.length + batch.routes.length > 256 => throw Middleware "A pipeline permits at most 256 routes"
         var names = {}
         for entry in batch.routes {
             let route: router.Route = entry
-            assert(not policies->has(route.name))
+            if policies->has(route.name) => throw Middleware "Two groups cannot claim the same handler"
             names = names->set(route.name, true)
             routes = routes->push(route)
         }

@@ -3,7 +3,7 @@ import "./schema.kscript" as schema
 
 // This reverses the initial migration and deletes all notes.
 let plan = schema.plan()
-assert(sql.verify(plan).ok)
+if not sql.verify(plan).ok => throw Migration "Verify the notebook schema before rollback"
 let reverted = sql.rollback(plan)
-assert(reverted.ok and reverted.version == 0)
+if not reverted.ok or reverted.version != 0 => throw Migration "Notebook rollback did not restore version zero"
 echo reverted.version

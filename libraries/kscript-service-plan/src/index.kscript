@@ -1,21 +1,20 @@
 // Render one fixed service. Only the provider selects ports, commands and mounts.
-export interface Target { name: string, image: string, port: int }
+export interface Target { name: string, image: string, port: port }
 
 fn label(value: string) {
-    assert(value.length > 0 and value.length <= 63)
-    assert(value->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-"))
-    assert(not value->startsWith("-") and not value->endsWith("-"))
+    if value.length == 0 or value.length > 63 => throw Validation "Expected a label of 1 to 63 characters"
+    if not value->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-") => throw Validation "Labels accept lowercase letters, digits and hyphens"
+    if value->startsWith("-") or value->endsWith("-") => throw Validation "Labels cannot start or end with a hyphen"
 }
 
 export fn check(target: Target) {
     label(target.name)
-    assert(target.port >= 1 and target.port <= 65535)
-    assert(target.image.length <= 327)
+    if target.image.length > 327 => throw Validation "Image reference exceeds 327 characters"
     let parts = target.image->split("@sha256:")
-    assert(parts.length == 2 and parts[0].length <= 255 and parts[1].length == 64)
-    assert(parts[1]->containsOnly("0123456789abcdef"))
+    if not (parts.length == 2 and parts[0].length <= 255 and parts[1].length == 64) => throw Validation "Expected an image pinned by SHA-256"
+    if not parts[1]->containsOnly("0123456789abcdef") => throw Validation "Expected lowercase hexadecimal in the image digest"
     let path = parts[0]->split("/")
-    assert(path.length >= 2 and path[0]->contains("."))
+    if not (path.length >= 2 and path[0]->contains(".")) => throw Validation "Expected a registry and repository"
     for part in path[0]->split(".") { label(part) }
     for part in path->skip(1) { label(part) }
 }
@@ -23,24 +22,24 @@ export fn check(target: Target) {
 // Credential names are the only values forwarded into the Docker CLI's environment.
 // Keep the allowed names distinct from process, loader and Compose controls.
 export fn variable(key: string) {
-    assert(key.length >= 3 and key.length <= 128)
-    assert(key->containsOnly("ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789"))
-    assert("ABCDEFGHIJKLMNOPQRSTUVWXYZ"->contains(key[0]))
-    assert(key->endsWith("_PASSWORD") or key->endsWith("_KEY"))
-    assert(not key->startsWith("DOCKER_") and not key->startsWith("COMPOSE_"))
+    if key.length < 3 or key.length > 128 => throw Validation "Expected a credential name of 3 to 128 characters"
+    if not key->containsOnly("ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789") => throw Validation "Invalid credential variable name"
+    if not "ABCDEFGHIJKLMNOPQRSTUVWXYZ"->contains(key[0]) => throw Validation "Expected an uppercase initial letter"
+    if not (key->endsWith("_PASSWORD") or key->endsWith("_KEY")) => throw Validation "Expected a variable ending in _PASSWORD or _KEY"
+    if key->startsWith("DOCKER_") or key->startsWith("COMPOSE_") => throw Validation "Compose and Docker control variables are forbidden"
 }
 
 export fn database(database: string, user: string, passwordEnv: string) {
     let chars = "abcdefghijklmnopqrstuvwxyz0123456789_"
-    assert(database.length > 0 and database.length <= 63 and database->containsOnly(chars))
-    assert(user.length > 0 and user.length <= 32 and user->containsOnly(chars))
-    assert(user != "root")
+    if not (database.length > 0 and database.length <= 63 and database->containsOnly(chars)) => throw Validation "Invalid database name"
+    if not (user.length > 0 and user.length <= 32 and user->containsOnly(chars)) => throw Validation "Invalid database user"
+    if user == "root" => throw Validation "Root cannot be the application user"
     variable(passwordEnv)
 }
 
 fn text(value: string) {
-    assert(value.length > 0 and value.length <= 255)
-    assert(value->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./:-"))
+    if value.length == 0 or value.length > 255 => throw Validation "Expected a service value of 1 to 255 characters"
+    if not value->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./:-") => throw Validation "Invalid service value characters"
 }
 
 // All scalar inputs pass through the ASCII checks above or are fixed literals.
@@ -53,7 +52,7 @@ fn encode(value: any): string {
         for item in value { parts = parts->push(encode(item)) }
         return '[' + parts->join(",") + ']'
     }
-    assert(kind == "map")
+    if kind != "map" => throw Validation "Unsupported Compose value"
     for key in value->keys() { parts = parts->push(encode(key) + ":" + encode(value[key])) }
     return '{' + parts->join(",") + '}'
 }
@@ -67,7 +66,7 @@ fn probe(service: string, values: map): list {
     }
     if service == "redis" or service == "valkey" { return ["CMD", service + "-cli", "-e", "ping"] }
     if service == "mailpit" { return ["CMD", "/mailpit", "readyz"] }
-    assert(service == "rustfs" or service == "meilisearch")
+    if not (service == "rustfs" or service == "meilisearch") => throw Validation "Unknown service health probe"
     let port = service == "rustfs" ? 9000 : 7700
     return ["CMD", "curl", "-q", "--fail", "--silent", "http://127.0.0.1:{port}/health"]
 }
@@ -80,8 +79,8 @@ export fn compose(
     let port = target.port
     var ports = ["127.0.0.1:{port}:{internal}"]
     if extra != 0 or extraInternal != 0 {
-        assert(extra >= 1 and extra <= 65535 and extra != port)
-        assert(extraInternal >= 1 and extraInternal <= 65535 and extraInternal != internal)
+        if not (extra >= 1 and extra <= 65535 and extra != port) => throw Validation "Expected a distinct published port from 1 to 65535"
+        if not (extraInternal >= 1 and extraInternal <= 65535 and extraInternal != internal) => throw Validation "Expected a distinct container port from 1 to 65535"
         ports = ports->push("127.0.0.1:{extra}:{extraInternal}")
     }
     var spec = {
@@ -91,26 +90,26 @@ export fn compose(
     }
     var env = {}
     for key in values->keys() {
-        assert(key in [
+        if not (key in [
             "MYSQL_DATABASE", "MYSQL_USER", "MARIADB_DATABASE", "MARIADB_USER", "POSTGRES_DB", "POSTGRES_USER",
             "MEILI_HTTP_ADDR", "MEILI_NO_ANALYTICS", "MEILI_ENV", "MP_SMTP_BIND_ADDR", "MP_UI_BIND_ADDR",
             "MP_MAX_MESSAGES", "RUSTFS_VOLUMES", "RUSTFS_ADDRESS", "RUSTFS_CONSOLE_ADDRESS", "RUSTFS_CONSOLE_ENABLE"
-        ])
-        assert(values[key]->type() == "string")
+        ]) => throw Validation "Unsupported service variable"
+        if values[key]->type() != "string" => throw Validation "Expected a string service value"
         text(values[key])
         env = env->set(key, values[key])
     }
     var required = []
     for key in credentials->keys() {
-        assert(key in [
+        if not (key in [
             "MYSQL_PASSWORD", "MYSQL_ROOT_PASSWORD", "MARIADB_PASSWORD", "MARIADB_ROOT_PASSWORD",
             "POSTGRES_PASSWORD", "REDISCLI_AUTH", "VALKEYCLI_AUTH", "MEILI_MASTER_KEY",
             "RUSTFS_ACCESS_KEY", "RUSTFS_SECRET_KEY"
-        ])
+        ]) => throw Validation "Unsupported service credential"
         let source = credentials[key]
-        assert(source->type() == "string")
+        if source->type() != "string" => throw Validation "Expected a credential variable name"
         variable(source)
-        assert(not env->has(key) and not (source in required))
+        if env->has(key) or source in required => throw Validation "Duplicate credential mapping"
         env = env->set(key, '${' + source + ':?required}')
         required = required->push(source)
     }
@@ -118,7 +117,7 @@ export fn compose(
     if service == "redis" or service == "valkey" {
         var command = [service + "-server", "--appendonly", "yes"]
         if required.length > 0 {
-            assert(required.length == 1)
+            if required.length != 1 => throw Validation "Expected a single cache password"
             command = command->push("--requirepass", '${' + required[0] + ':?required}')
         }
         spec = spec->set("command", command)
@@ -127,7 +126,7 @@ export fn compose(
     let name = target.name
     var document = {name: name}
     if data != "" {
-        assert(data in ["/var/lib/mysql", "/var/lib/postgresql/data", "/data", "/meili_data"])
+        if not (data in ["/var/lib/mysql", "/var/lib/postgresql/data", "/data", "/meili_data"]) => throw Validation "Unsupported data directory"
         let volume = service + "-data"
         spec = spec->set("volumes", [volume + ":" + data])
         document = document->set("volumes", {}->set(volume, {}))

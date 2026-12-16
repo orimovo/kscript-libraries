@@ -12,3 +12,12 @@ fn testText() {
     test.startsWith("KScript", "KS")
     test.endsWith("Hello 👋", "👋")
 }
+
+fn testRejectsInvalidInput() {
+    try {
+        test.equal(1, 2)
+        assert(false)
+    } catch TestFailure as failure {
+        assert(failure.message == "Expected equal values")
+    }
+}

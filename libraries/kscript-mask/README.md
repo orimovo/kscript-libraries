@@ -12,13 +12,13 @@ let corners: mask.Mask = ```mask
 ```
 let tree = mask.define("Tree", corners, {".": mask.any()})
 let trees = mask.find("#.#.#\n.#...\n#.#.#", tree)
-assert(trees.length == 2)
-assert(trees[0].points->pluck("column") == [0, 2, 0, 2])
+echo trees.length // 2
+echo trees[0].points->pluck("column") // [0, 2, 0, 2]
 
 let mirror = mask.define("Mirror", "xyyx", {x: mask.capture(), y: mask.capture()})
 let match = mask.find("ioxxoj", mirror)[0]
-assert(match.captures == {x: "o", y: "x"})
-assert(match.points[0] == {column: 1, row: 0, layer: 0, symbol: "x", value: "o"})
+echo match.captures // {x: "o", y: "x"}
+echo match.points[0] // {column: 1, row: 0, layer: 0, symbol: "x", value: "o"}
 ````
 
 Copy this directory into your application as `kscript-mask`. Add `"kscript/mask": {"path": "kscript-mask"}` under `dependencies` in the application manifest. Run `kscript lock main.kscript`, review the lock and use `kscript run main.kscript --locked`.
@@ -57,7 +57,7 @@ Runs read each layer by row, then by column with `rotated`. With `repeated`, sup
 
 ## Limits and checks
 
-Use nonempty rectangular inputs and drawings. All layers must have equal dimensions. Each cell must be a string, integer, float or Boolean. Matching uses KScript equality. Empty or ragged layouts, tabs in drawings, unused symbol keys, all-ignored masks, extra drawing layers and invalid options fail validation. Structural checks run during execution and report `KS_ASSERT`. Invalid argument types can report `KS_TYPE`.
+Use nonempty rectangular inputs and drawings. All layers must have equal dimensions. Each cell must be a string, integer, float or Boolean. Matching uses KScript equality. Empty or ragged layouts, tabs in drawings, unused symbol keys, all-ignored masks, extra drawing layers and invalid options fail validation. Structural checks run during execution and report `MaskError`. Invalid argument types can report `KS_TYPE`.
 
 | Item | Maximum |
 | --- | --- |

@@ -21,7 +21,7 @@ Run `kscript lock main.kscript`, review the lock, then run `kscript serve --lock
 
 ## Guard a group and one route
 
-The [challenge example](../../examples/route-groups/main.kscript) uses `kscript/routes` 0.1.2 and `kscript/middleware` 0.1.0-rc.2. Both handlers under `/challenge/:id` require the version header. Only PUT requires a nonempty answer. The public `/ping` route sits outside the group.
+The [challenge example](../../examples/route-groups/main.kscript) uses `kscript/routes`, `kscript/policy` and `kscript/middleware`. Both handlers under `/challenge/:id` require the version header. Only PUT requires a nonempty answer. The public `/ping` route sits outside the group.
 
 ```kscript
 import "kscript/http" as http

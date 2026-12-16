@@ -1,0 +1,11 @@
+{
+  "Declare a test in a .test.kscript file": {
+    "prefix": "test",
+    "description": "Declare a test in a .test.kscript file",
+    "body": [
+      "fn test${1:Invoice}() {",
+      "\tassert(${2:GBP12.50 * 3 == GBP37.50})",
+      "}"
+    ]
+  }
+}

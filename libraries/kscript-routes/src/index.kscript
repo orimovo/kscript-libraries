@@ -25,7 +25,7 @@ export fn block(with: gate.Guard? = null, request: http.Request? = null): Scope 
 }
 
 fn join(prefix: string, path: string): string {
-    assert(path->startsWith("/") and not path->contains("?") and not path->contains("#"))
+    if not path->startsWith("/") or path->contains("?") or path->contains("#") => throw RouteContract "Expected an absolute route path without query or fragment"
     return prefix == "/" ? path : (path == "/" ? prefix : prefix + path)
 }
 
@@ -91,7 +91,7 @@ export fn options(self: Scope, path: string): Scope => select(self, http.Method.
 export fn matches(self: Scope): bool => self.selected and self.status == http.ok and self.request.status == http.ok
 
 export fn context(self: Scope): Context {
-    assert(matches(self))
+    if not matches(self) => throw RouteContract "Context requires a selected and permitted route"
     return {request: self.request, params: self.params}
 }
 

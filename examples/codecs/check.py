@@ -36,7 +36,8 @@ def check(kscript, root):
 
     def both(name, expected):
         cli("check")
-        assert cli("run")["output"] == expected
+        actual = cli("run")["output"]
+        assert actual == expected, (actual, expected)
         binary = root / (name + ".exe" if os.name == "nt" else name)
         cli("build", "--out", binary)
         run = subprocess.run([binary], cwd=root, env=env, capture_output=True, timeout=30)
@@ -44,7 +45,14 @@ def check(kscript, root):
 
     output = "tag=tea%2Ccoffee&tag=%E9%9B%AA&note="
     both("example", output)
+    # Run assertions under the test entry's own lock after verifying the shipped example.
+    entry = entry.rename(app / "example.test.kscript")
+    subprocess.run([kscript, "lock", entry.name], cwd=app, env=env, check=True,
+                   capture_output=True, timeout=120)
     entry.write_text(example + """
+let sample = "tag=tea%2Ccoffee&tag=%E9%9B%AA&note="
+assert(toCsv(sample) == 'tag,"tea,coffee"' + "\\r\\ntag,雪\\r\\nnote,")
+assert(toQuery(toCsv(sample)) == sample)
 assert(toCsv("tag=%FF") == null)
 assert(toCsv("tag=%00") == null)
 assert(toQuery(null) == null)
@@ -55,8 +63,9 @@ assert(toCsv("tag=tea+time") == "tag,tea+time")
 let formData = toCsv("tag=tea+time&tag=%2B", form: true)
 assert(formData == "tag,tea time\\r\\ntag,+")
 assert(toQuery(formData, form: true) == "tag=tea+time&tag=%2B")
+echo "passed"
 """, encoding="utf-8")
-    both("conversion", output)
+    both("conversion", "passed")
     total = 0
     for name in ("csv", "query"):
         package = app / ("kscript-" + name)
@@ -70,8 +79,8 @@ assert(toQuery(formData, form: true) == "tag=tea+time&tag=%2B")
         names = re.findall(r"^fn (test[A-Z]\w*)\(\)", body, re.MULTILINE)
         assert names
         total += len(names)
-        entry.write_text(example + body + "\n".join(f"{n}()" for n in names) + "\n", encoding="utf-8")
-        both(name, output)
+        entry.write_text(example + body + "\n".join(f"{n}()" for n in names) + '\necho "passed"\n', encoding="utf-8")
+        both(name, "passed")
 
     for script, error in [
         ('echo hostRead("secret")', "KS_CALL"),

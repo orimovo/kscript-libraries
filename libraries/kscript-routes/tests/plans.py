@@ -91,7 +91,7 @@ def run(kscript, root):
         package = PACKAGE.parent / ("kscript-" + slug)
         shutil.copytree(package, app / package.name)
         deps["kscript/" + slug] = {"path": package.name}
-    entry = app / "main.kscript"
+    entry = app / "main.test.kscript"
     os.environ.update(KSCRIPT_HOME=str(root / "config"), KSCRIPT_ENV="prod")
 
     def manifest():
@@ -119,11 +119,12 @@ def run(kscript, root):
 
     for fixture in ("readme", "site", "denied", "groups", "route-groups"):
         if fixture == "route-groups":
+            entry = app / "main.kscript"
             shutil.copytree(PACKAGE.parents[1] / "examples" / fixture, app, dirs_exist_ok=True)
             assert entry.read_text().strip() == readme.split("```kscript\n")[2].split("\n```")[0]
         else:
             if fixture != "readme":
-                shutil.copyfile(PACKAGE / "tests" / (fixture + ".kscript"), entry)
+                shutil.copyfile(PACKAGE.parents[1] / "tests/fixtures/routes" / (fixture + ".test.kscript"), entry)
             cli("lock")
         cli("check")
         graph = cli("tree", "--why", "kscript/routes")
@@ -133,7 +134,7 @@ def run(kscript, root):
         cli("build", "--out", exe)
         denied = subprocess.run([exe], cwd=root, capture_output=True, timeout=10)
         assert denied.returncode and b"KS_GRANT" in denied.stderr, denied
-        exercise([kscript, "serve", "--port", "0", "--locked"], app, fixture)
+        exercise([kscript, "serve", entry.name, "--port", "0", "--locked"], app, fixture)
         exercise([exe, "--serve", "--listen", "127.0.0.1:0"], root, fixture)
         print(f"Verified {fixture} on the locked VM and standalone", flush=True)
 
@@ -147,6 +148,7 @@ def run(kscript, root):
     for source, error in [
         ('routes Named() { get("/") { return "ok" } }', "KS_SIGNATURE"),
         ('policy Missing {}', "KS_MISSING"),
+        ('policy Invalid(failure: 200) { fn allowed(request: http.Request): bool => true }', "KS_REFINEMENT"),
         ('policy Invalid { fn allowed(request: string): bool => true }', "KS_SIGNATURE"),
         ('fn ok(): string => "ok"\nroutes { get("/", ok)->require(true) }', "KS_TYPE"),
         ('routes { get(path: 1) { return "ok" } }', "KS_TYPE"),
@@ -169,9 +171,15 @@ def run(kscript, root):
     cli("run", error="KS_BLOCK_METHOD")
     for source in [
         'policy Invalid(failure: http.ok) { fn allowed(request: http.Request): bool => true }',
-        'routes.block(with: {allowed: false, failure: 200}, request: req)',
-        'routes.group(routes.block(request: req), "/", {allowed: false, failure: 200})',
-        'routes.modifyUse(routes.get(routes.block(request: req), "/"), {allowed: false, failure: 200})',
+        'routes.block(with: {allowed: false, failure: req.status}, request: req)',
+        'routes.group(routes.block(request: req), "/", {allowed: false, failure: req.status})',
+        'routes.modifyUse(routes.get(routes.block(request: req), "/"), {allowed: false, failure: req.status})',
+    ]:
+        entry.write_text(imports + request + source, encoding="utf-8")
+        cli("lock")
+        cli("run", error="KS_REFINEMENT")
+    for source in [
+        'routes.context(routes.block(request: req))',
         'routes.group(routes.block(request: req), "relative")',
         'routes.get(routes.block(request: req), "/:id/:id")',
         'routes.get(routes.block(request: req), "relative")',
@@ -180,7 +188,7 @@ def run(kscript, root):
     ]:
         entry.write_text(imports + request + source, encoding="utf-8")
         cli("lock")
-        cli("run", error="KS_ASSERT")
+        cli("run", error="KS_THROW")
     with (app / "kscript-routes/src/index.kscript").open("a", encoding="utf-8") as package:
         package.write("\n// changed after locking\n")
     cli("check", error="KS_LOCK_DRIFT")

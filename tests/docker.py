@@ -48,12 +48,13 @@ EXPECTED = [
 def check(kscript, root):
     deps = {}
     for name in ("docker", "providers"):
-        package = LIBRARIES / ("kscript-" + name)
+        source = LIBRARIES.parent / "providers" if name == "docker" else LIBRARIES
+        package = source / ("kscript-" + name)
         shutil.copytree(package, root / package.name)
         deps["kscript/" + name] = {"path": package.name, "labels": ["dev", "ci", "providers"]}
     manifest = {"schemaVersion": 1, "dependencies": deps}
     (root / "kscript.json").write_text(json.dumps(manifest), encoding="utf-8")
-    entry = root / "main.kscript"
+    entry = root / "main.test.kscript"
     env = dict(os.environ, KSCRIPT_HOME=str(root / "config"), KSCRIPT_ENV="ci", TOKEN="never-emit")
 
     def probe(source):
@@ -75,7 +76,7 @@ def check(kscript, root):
         cli("build", "--out", exe)
         proc = subprocess.run([exe], cwd=root, env=env, capture_output=True, timeout=30)
         if expected is None:
-            assert proc.returncode and b"KS_ASSERT" in proc.stderr, proc
+            assert proc.returncode and b"KS_THROW" in proc.stderr, proc
         else:
             assert not proc.returncode and proc.stdout.decode() == expected + "\n", proc
             assert [json.loads(line) for line in proc.stdout.splitlines()] == EXPECTED
@@ -156,7 +157,7 @@ echo docker.compose(high, image)
     ])
     for index, call in enumerate(bad):
         probe(setup + "echo " + call)
-        cli("run", error="KS_ASSERT")
+        cli("run", error="KS_THROW")
         if index < 2:
             native("bad-" + str(index))
 

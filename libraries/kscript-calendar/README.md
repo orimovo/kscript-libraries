@@ -7,11 +7,11 @@ import "kscript/calendar" as calendar
 
 let issued: calendar.Date? = calendar.parseDate("2024-01-31")
 let due = calendar.addMonths(issued, 1)
-assert(calendar.formatDate(due) == "2024-02-29")
-assert(calendar.daysBetween(issued, due) == 29)
+echo calendar.formatDate(due) ?? throw Date "Invalid due date"
+echo calendar.daysBetween(issued, due)
 
 let local = calendar.parseDateTime("2024-03-01T00:15:00+05:30")
-assert(calendar.formatDateTime(calendar.toUtc(local)) == "2024-02-29T18:45:00Z")
+echo calendar.formatDateTime(calendar.toUtc(local)) ?? throw Date "Invalid local time"
 ```
 
 ## Supported input

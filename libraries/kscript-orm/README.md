@@ -7,17 +7,17 @@ import "kscript/orm" as orm
 
 let books = orm.model("books", {id: orm.Field.integer, title: orm.Field.text})
 let saved = books->create({id: 7, title: "First edition"})
-assert(saved.ok and saved.affected == 1)
+if not saved.ok or saved.affected != 1 => throw ExampleError "Unable to create book"
 let hit = books->find(7)
-assert(hit.ok and hit.row?.title == "First edition")
-assert(books->update(7, {title: "Second edition"}).affected == 1)
+if not hit.ok or hit.row?.title != "First edition" => throw ExampleError "Book lookup failed"
+if books->update(7, {title: "Second edition"}).affected != 1 => throw ExampleError "Unable to update book"
 let titles = books->page(20, offset: 0)
-assert(titles.ok)
-assert(books->delete(7).affected == 1)
+if not titles.ok => throw ExampleError "Book page unavailable"
+if books->delete(7).affected != 1 => throw ExampleError "Unable to delete book"
 ```
 
 Declare the actual unique key with `key: "book_id"` when it differs from `id`. Names use lowercase ASCII letters, digits and underscores, starting with a letter or underscore. Only declared fields are projected or writable. Use `nullable: ["price"]` to permit null values. Create requires every declared field. Update accepts only a nonempty subset and cannot change the key. Values are bound separately on both databases.
 
-Supported fields are `integer`, `text`, `real`, `boolean`, `email`, `uuid` and `slug`. Store the last three as text columns. The package expects native KScript values when writing and revalidates them when reading. Invalid native text fails the language type check. SQLite boolean columns must hold zero or one. Application-specific interfaces can check the complete result at the read boundary, as shown by [Book](../../tests/storage-types.kscript) and the [CRUD tests](../../tests/storage.kscript).
+Supported fields are `integer`, `text`, `real`, `boolean`, `email`, `uuid` and `slug`. Store the last three as text columns. The package expects native KScript values when writing and revalidates them when reading. Invalid native text fails the language type check. SQLite boolean columns must hold zero or one. Application-specific interfaces can check the complete result at the read boundary, as shown by [Book](../../tests/storage-types.kscript) and the [CRUD tests](../../tests/storage.test.kscript).
 
 Check `ok` and `code` first. An absent record gives a successful lookup with `row == null`. Mutations report `affected`. Pages contain up to 100 rows ordered by the key. An invalid field, type or attempted key change returns `invalid_field`. Keep ownership checks in the application. A model declaration grants no row-level authorization.

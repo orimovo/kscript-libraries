@@ -1,0 +1,41 @@
+import "kscript/service-plan" as plan
+
+export interface Environment {
+    name: string, image: string, port: int, database: string, user: string, passwordEnv: string
+}
+
+fn checked(target: Environment): Environment {
+    if target->keys() != ["database", "image", "name", "passwordEnv", "port", "user"] => throw Validation "Unexpected service provider fields"
+    plan.check(target)
+    plan.database(target.database, target.user, target.passwordEnv)
+    if target.passwordEnv == "MYSQL_ROOT_PASSWORD" => throw Validation "The application cannot use the root password variable"
+    return target
+}
+
+export fn block(
+    name: string, image: string, port: port = 3306, database: string? = null,
+    user: string = "app", passwordEnv: string = "MYSQL_PASSWORD"
+): Environment {
+    return checked({
+        name: name, image: image, port: port, database: database ?? name->replace("-", "_"),
+        user: user, passwordEnv: passwordEnv
+    })
+}
+
+export fn settings(target: Environment, local: bool = true): map {
+    let db = checked(target)
+    let connection = {
+        driver: "mysql", host: local ? "127.0.0.1" : "mysql", port: local ? db.port : 3306,
+        database: db.database, username: db.user, password: {env: db.passwordEnv}
+    }
+    return {database: {connections: {main: connection}}}
+}
+
+export fn deploy(name: string, target: Environment): map {
+    if not (name === target.name) => throw Validation "Deployment name does not match the environment"
+    let db = checked(target)
+    return plan.compose("mysql", db, 3306,
+        {MYSQL_DATABASE: db.database, MYSQL_USER: db.user},
+        {MYSQL_PASSWORD: db.passwordEnv, MYSQL_ROOT_PASSWORD: "MYSQL_ROOT_PASSWORD"},
+        data: "/var/lib/mysql")
+}

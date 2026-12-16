@@ -21,27 +21,27 @@ export interface Setup {
 export interface Plan { program: string, args: list, input: string, required: list }
 
 fn label(value: string) {
-    assert(value.length > 0 and value.length <= 63)
-    assert(value->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-"))
-    assert(not value->startsWith("-") and not value->endsWith("-"))
+    if value.length == 0 or value.length > 63 => throw Validation "Expected a label of 1 to 63 characters"
+    if not value->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-") => throw Validation "Labels accept lowercase letters, digits and hyphens"
+    if value->startsWith("-") or value->endsWith("-") => throw Validation "Labels cannot start or end with a hyphen"
 }
 
 fn variable(key: string) {
-    assert(key.length > 0 and key.length <= 128 and key != "KSCRIPT_ENV")
-    assert(key->containsOnly("ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789"))
-    assert("ABCDEFGHIJKLMNOPQRSTUVWXYZ_"->contains(key[0]))
+    if not (key.length > 0 and key.length <= 128 and key != "KSCRIPT_ENV") => throw Validation "Expected a nonreserved variable name of at most 128 characters"
+    if not key->containsOnly("ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789") => throw Validation "Invalid environment variable name"
+    if not "ABCDEFGHIJKLMNOPQRSTUVWXYZ_"->contains(key[0]) => throw Validation "Variable names must start with an uppercase letter or underscore"
 }
 
 fn provider(name: string) {
-    assert(name in [MySql, MariaDb, Postgres, Redis, Valkey, Mailpit, RustFS, Meilisearch])
+    if not (name in [MySql, MariaDb, Postgres, Redis, Valkey, Mailpit, RustFS, Meilisearch]) => throw Validation "Unknown provider"
 }
 
 fn checkImage(image: string) {
-    assert(image.length <= 327)
+    if image.length > 327 => throw Validation "Image reference exceeds 327 characters"
     let parts = image->split("@sha256:")
-    assert(parts.length == 2 and parts[0].length <= 255 and parts[1].length == 64)
+    if not (parts.length == 2 and parts[0].length <= 255 and parts[1].length == 64) => throw Validation "Expected an image pinned by SHA-256"
     let path = parts[0]->split("/")
-    assert(path.length >= 2 and path[0]->contains("."))
+    if not (path.length >= 2 and path[0]->contains(".")) => throw Validation "Expected a registry and repository"
     for part in path[0]->split(".") {
         label(part)
     }
@@ -49,21 +49,21 @@ fn checkImage(image: string) {
         label(part)
     }
     for char in parts[1]->chars() {
-        assert("0123456789abcdef"->contains(char))
+        if not "0123456789abcdef"->contains(char) => throw Validation "Expected lowercase hexadecimal in the image digest"
     }
 }
 
 fn checkHealth(health: map) {
-    assert(health->keys() == ["every", "path", "timeout", "tries"])
+    if health->keys() != ["every", "path", "timeout", "tries"] => throw Validation "Unexpected health check fields"
     let path = health.path
-    assert(path->type() == "string" and path.length <= 240 and path->startsWith("/"))
+    if not (path->type() == "string" and path.length <= 240 and path->startsWith("/")) => throw Validation "Expected an absolute health path of at most 240 characters"
     if path != "/" {
         for part in path->split("/")->skip(1) => label(part)
     }
     for value in [health.every, health.timeout] {
-        assert(value->type() == "int" and value >= 1 and value <= 3600)
+        if not (value->type() == "int" and value >= 1 and value <= 3600) => throw Validation "Health interval and timeout must be 1 to 3600 seconds"
     }
-    assert(health.tries->type() == "int" and health.tries >= 1 and health.tries <= 100)
+    if not (health.tries->type() == "int" and health.tries >= 1 and health.tries <= 100) => throw Validation "Health attempts must be between 1 and 100"
 }
 
 fn overlay(base: map, changes: map): map {
@@ -118,7 +118,7 @@ fn provision(name: string, image: string, database: string): map {
             ready: ["curl", "-q", "--fail", "--silent", "http://127.0.0.1:7700/health"]
         }
     }
-    assert(name == RustFS)
+    if name != RustFS => throw Validation "Unknown sidecar provider"
     return {
         image: image, ports: ["9000:9000", "9001:9001"], data: "/data",
         variables: {RUSTFS_VOLUMES: "/data", RUSTFS_ADDRESS: ":9000", RUSTFS_CONSOLE_ADDRESS: ":9001", RUSTFS_CONSOLE_ENABLE: "true"},
@@ -128,20 +128,20 @@ fn provision(name: string, image: string, database: string): map {
 }
 
 fn checkPorts(services: map, listen: int) {
-    assert(services.length <= 32)
+    if services.length > 32 => throw Validation "Expected at most 32 sidecars"
     var used = [listen]
     for name in services->keys() {
         let ports = services[name]->get("ports") ?? []
-        assert(ports.length <= 32)
+        if ports.length > 32 => throw Validation "Expected at most 32 ports per sidecar"
         for pair in ports {
             let ends = pair->split(":")
-            assert(ends.length == 2)
+            if ends.length != 2 => throw Validation "Expected host:container port mapping"
             for number in ends {
-                assert(number.length > 0 and number.length <= 5 and number->containsOnly("0123456789"))
-                assert(not number->startsWith("0") and number->toInt() <= 65535)
+                if not (number.length > 0 and number.length <= 5 and number->containsOnly("0123456789")) => throw Validation "Expected one to five decimal port digits"
+                if number->startsWith("0") or number->toInt() > 65535 => throw Validation "Expected a port from 1 to 65535 without leading zeroes"
             }
             let published = ends[0]->toInt()
-            assert(not (published in used))
+            if (published in used) => throw Validation "Port is already in use"
             used = used->push(published)
         }
     }
@@ -150,7 +150,7 @@ fn checkPorts(services: map, listen: int) {
 // Recompute defaults on inheritance, removal and runtime changes. Keep explicit
 // overrides separate so removing a provider cannot leave its credentials behind.
 fn resolved(self: Setup): Setup {
-    assert(self.runtime in [Host, Docker])
+    if not (self.runtime in [Host, Docker]) => throw Validation "Expected a host or Docker runtime"
     var settings = {}
     var services = self.services
     var required = self.requirements
@@ -197,7 +197,7 @@ fn resolved(self: Setup): Setup {
         }
     }
     let keys = required->unique()
-    assert(keys.length <= 64)
+    if keys.length > 64 => throw Validation "Expected at most 64 required variables"
     checkPorts(services, self.port)
     return self->merge({services: services, settings: overlay(settings, self.overrides), required: keys})
 }
@@ -223,17 +223,17 @@ export fn run(
     args: string[]? = null, reload: bool? = null
 ): Setup {
     let kind = as ?? self.kind
-    assert(kind in ["site", "service", "script"])
+    if not (kind in ["site", "service", "script"]) => throw Validation "Unknown process kind"
     let changed = kind != self.kind
     let listen = port ?? (changed ? (kind == "site" ? 8080 : 0) : self.port)
-    assert(kind == "site" ? (listen > 0 and listen <= 65535) : listen == 0)
+    if not (kind == "site" ? (listen > 0 and listen <= 65535) : listen == 0) => throw Validation "Only a site accepts a port between 1 and 65535"
     let policy = restart ?? (changed ? (kind == "script" ? "no" : "on-failure") : self.restart)
-    assert(policy in ["no", "on-failure", "always", "unless-stopped"])
+    if not (policy in ["no", "on-failure", "always", "unless-stopped"]) => throw Validation "Unknown restart policy"
     if name != null => label(name)
     if entry != null {
-        assert(entry?.length <= 240 and entry->endsWith(".kscript"))
+        if not (entry?.length <= 240 and entry->endsWith(".kscript")) => throw Validation "Expected a script path of at most 240 characters"
         let stem = entry->before(".")
-        assert(stem + ".kscript" == entry)
+        if stem + ".kscript" != entry => throw Validation "Expected a single .kscript extension"
         for part in stem->split("/") => label(part)
     }
     return resolved(self->merge({
@@ -266,8 +266,8 @@ export fn provide(self: Setup, providers: string[], images: map? = null): Setup 
     for item in providers => names = names->push(item)
     let pins = images ?? {}
     for key in pins->keys() {
-        assert(key in providers and not result.services->has(key))
-        assert(pins[key]->type() == "string")
+        if not (key in providers and not result.services->has(key)) => throw Validation "Image must belong to a selected provider without a custom sidecar"
+        if pins[key]->type() != "string" => throw Validation "Expected an image reference string"
         checkImage(pins[key])
     }
     return resolved(result->merge({providers: names->unique(), images: result.images->merge(pins)}))
@@ -282,11 +282,11 @@ export fn env(self: Setup, set: map? = null, require: string[]? = null, file: st
     }
     for key in values->keys() {
         variable(key)
-        assert(values[key]->type() == "string")
+        if values[key]->type() != "string" => throw Validation "Environment values must be strings"
     }
     if file != null {
-        assert(file?.length > 0 and file?.length <= 128 and file->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-_."))
-        assert(file != "." and not file->contains(".."))
+        if not (file?.length > 0 and file?.length <= 128 and file->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-_.")) => throw Validation "Expected a local environment filename of at most 128 characters"
+        if not (file != "." and not file->contains("..")) => throw Validation "Invalid environment filename"
     }
     return resolved(self->merge({
         variables: self.variables->merge(values), requirements: keys->unique(), envFile: file ?? self.envFile
@@ -308,9 +308,11 @@ export fn config(self: Setup, settings: map): Setup {
 }
 
 fn checkArgs(args: list) {
-    assert(args.length > 0 and args.length <= 128)
-    for arg in args => assert(arg->type() == "string" and arg.length <= 4096)
-    assert(args[0]->trim() != "" and not args[0]->startsWith("-"))
+    if args.length == 0 or args.length > 128 => throw Validation "Expected 1 to 128 command arguments"
+    for arg in args {
+        if not (arg->type() == "string" and arg.length <= 4096) => throw Validation "Expected a string argument of at most 4096 characters"
+    }
+    if not (args[0]->trim() != "" and not args[0]->startsWith("-")) => throw Validation "Expected a nonempty program name without a leading dash"
 }
 
 export fn service(
@@ -324,19 +326,19 @@ export fn service(
     let givenReady = ready ?? []
     let givenCommand = command ?? []
     label(name)
-    assert(name != "worker" and not self.images->has(name))
+    if not (name != "worker" and not self.images->has(name)) => throw Validation "Reserved or managed sidecar name"
     checkImage(image)
     // Keep image-only services compatible with existing deployment providers.
     var spec = {image: image}
     if givenPorts.length > 0 => spec = spec->set("ports", givenPorts)
-    assert(givenVariables.length <= 64 and givenRequired.length <= 64 and givenRequired == givenRequired->unique())
+    if not (givenVariables.length <= 64 and givenRequired.length <= 64 and givenRequired == givenRequired->unique()) => throw Validation "Expected up to 64 variables and 64 distinct requirements"
     for key in givenVariables->keys() {
         variable(key)
-        assert(givenVariables[key]->type() == "string" and givenVariables[key].length <= 4096)
+        if not (givenVariables[key]->type() == "string" and givenVariables[key].length <= 4096) => throw Validation "Expected a string variable of at most 4096 characters"
     }
     for key in givenRequired {
         variable(key)
-        assert(not givenVariables->has(key))
+        if givenVariables->has(key) => throw Validation "A required variable cannot also have a value"
     }
     if givenVariables.length > 0 => spec = spec->set("variables", givenVariables)
     if givenRequired.length > 0 => spec = spec->set("required", givenRequired)
@@ -349,16 +351,16 @@ export fn service(
         spec = spec->set("ready", givenReady)
     }
     if data != "" {
-        assert(data.length <= 240 and data->startsWith("/") and data != "/")
+        if not (data.length <= 240 and data->startsWith("/") and data != "/") => throw Validation "Expected an absolute data directory of at most 240 characters"
         for part in data->split("/")->skip(1) {
-            assert(part.length > 0 and part->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_."))
-            assert(part != "." and part != "..")
+            if not (part.length > 0 and part->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.")) => throw Validation "Invalid data directory component"
+            if not (part != "." and part != "..") => throw Validation "Relative directory components are forbidden"
         }
         spec = spec->set("data", data)
     }
     if memory != "" {
-        assert(memory.length >= 2 and memory.length <= 10 and memory->slice(-1) in ["k", "m", "g"])
-        assert(memory->slice(0, -1)->containsOnly("0123456789") and not memory->startsWith("0"))
+        if not (memory.length >= 2 and memory.length <= 10 and memory->slice(-1) in ["k", "m", "g"]) => throw Validation "Expected a memory limit ending in k, m or g"
+        if not (memory->slice(0, -1)->containsOnly("0123456789") and not memory->startsWith("0")) => throw Validation "Expected a positive memory quantity without leading zeroes"
         spec = spec->set("memory", memory)
     }
     if readOnly => spec = spec->set("readOnly", true)
@@ -368,20 +370,20 @@ export fn service(
 }
 
 export fn check(self: Setup, path: string, every: int = 30, timeout: int = 5, tries: int = 3): Setup {
-    assert(self.kind == "site")
+    if self.kind != "site" => throw Validation "Only sites support health checks"
     let health = {path: path, every: every, timeout: timeout, tries: tries}
     checkHealth(health)
     return self->set("health", health)
 }
 
 fn appendSteps(previous: list, extra: list): list {
-    assert(previous.length + extra.length <= 64)
+    if previous.length + extra.length > 64 => throw Validation "Expected at most 64 lifecycle steps"
     var result = previous
     for step in extra {
         if step->type() == "string" {
-            assert(step->trim() != "" and step.length <= 4096 and not step->trim()->startsWith("-"))
+            if not (step->trim() != "" and step.length <= 4096 and not step->trim()->startsWith("-")) => throw Validation "Invalid lifecycle command"
         } else {
-            assert(step->type() == "list")
+            if step->type() != "list" => throw Validation "Expected a command string or argument list"
             checkArgs(step)
         }
         result = result->push(step)
@@ -395,34 +397,36 @@ export fn steps(self: Setup, before: list? = null, after: list? = null): Setup {
 
 // The selected provider owns its protocol. Only the host can grant execution.
 fn checked(name: string, destination: Plan): map {
-    assert(destination->keys() == ["args", "input", "program", "required"])
-    assert(destination.program in ["docker", "kubectl", "flyctl", "ssh"])
-    assert(destination.args.length > 0 and destination.args.length <= 128)
-    for arg in destination.args => assert(arg->type() == "string")
-    assert(destination.required.length <= 64 and destination.required == destination.required->unique())
+    if destination->keys() != ["args", "input", "program", "required"] => throw Validation "Unexpected deployment plan fields"
+    if not (destination.program in ["docker", "kubectl", "flyctl", "ssh"]) => throw Validation "Unsupported deployment program"
+    if not (destination.args.length > 0 and destination.args.length <= 128) => throw Validation "Expected 1 to 128 deployment arguments"
+    for arg in destination.args {
+        if arg->type() != "string" => throw Validation "Deployment arguments must be strings"
+    }
+    if not (destination.required.length <= 64 and destination.required == destination.required->unique()) => throw Validation "Expected at most 64 distinct deployment requirements"
     for key in destination.required => variable(key)
     let args = destination.args
     if destination.program == "docker" {
-        assert(args.length >= 6 and args[0] == "compose" and args[1] == "--project-name")
-        assert(args[2] === name and args[3] == "--file" and args[4] == "-" and args[5] in ["up", "run"])
-        assert(destination.input.length > 0)
+        if not (args.length >= 6 and args[0] == "compose" and args[1] == "--project-name") => throw Validation "Expected a Compose command with a project name"
+        if not (args[2] === name and args[3] == "--file" and args[4] == "-" and args[5] in ["up", "run"]) => throw Validation "Compose command does not match the named deployment"
+        if destination.input.length <= 0 => throw Validation "Missing Compose document"
         for key in destination.required {
-            assert(not (key in ["PATH", "HOME", "USERPROFILE", "APPDATA", "SYSTEMROOT", "COMSPEC", "PATHEXT", "GCONV_PATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"]))
+            if (key in ["PATH", "HOME", "USERPROFILE", "APPDATA", "SYSTEMROOT", "COMSPEC", "PATHEXT", "GCONV_PATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"]) => throw Validation "Process control variables cannot be forwarded"
             for prefix in ["LD_", "DYLD_", "DOCKER_", "COMPOSE_", "XDG_", "GODEBUG", "CURL_"] {
-                assert(not key->startsWith(prefix))
+                if key->startsWith(prefix) => throw Validation "Reserved variable prefix"
             }
         }
     }
     if destination.program == "ssh" {
-        assert(destination.required == [] and args[0] == "-F" and args[1] == "/dev/null")
-        assert(args->last() in ["/usr/local/libexec/kscript-server", "/usr/local/libexec/kscript-systemd"])
-        assert(("IdentityFile=/etc/kscript/ssh/" + name + "/identity") in args)
+        if not (destination.required == [] and args[0] == "-F" and args[1] == "/dev/null") => throw Validation "Expected SSH without ambient configuration or forwarded variables"
+        if not (args->last() in ["/usr/local/libexec/kscript-server", "/usr/local/libexec/kscript-systemd"]) => throw Validation "Unknown remote deployment helper"
+        if not (("IdentityFile=/etc/kscript/ssh/" + name + "/identity") in args) => throw Validation "SSH identity must match the named deployment"
     }
     if destination.program == "flyctl" {
-        assert(args[0] == "deploy" and destination.required == ["FLY_API_TOKEN", "FLY_CONFIG_DIR"])
+        if not (args[0] == "deploy" and destination.required == ["FLY_API_TOKEN", "FLY_CONFIG_DIR"]) => throw Validation "Invalid Fly deployment command or environment"
     }
     if destination.program == "kubectl" {
-        assert(args[0] == "--context" and destination.required == ["KUBECONFIG"])
+        if not (args[0] == "--context" and destination.required == ["KUBECONFIG"]) => throw Validation "Invalid Kubernetes context or environment"
     }
     return destination
 }
@@ -433,6 +437,6 @@ export fn deploy(self: Setup, to: Plan): Setup {
 
 export fn plan(name: string, target: Setup): map {
     label(name)
-    assert(name === target.name and target.destination.length > 0)
+    if not (name === target.name and target.destination.length > 0) => throw Validation "Missing deployment or mismatched target name"
     return checked(name, target.destination)
 }

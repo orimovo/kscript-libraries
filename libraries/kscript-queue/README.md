@@ -11,9 +11,9 @@ let job: queue.Job? = queue.reserve(name, leaseSeconds: 60)
 if job != null {
     // This example treats checking the payload as the entire task.
     if job?.payload == "report-42" {
-        assert(queue.ack(job))
+        if not queue.ack(job) => throw ExampleError "Unable to acknowledge job"
     } else {
-        assert(queue.retry(job, delaySeconds: 30))
+        if not queue.retry(job, delaySeconds: 30) => throw ExampleError "Unable to schedule retry"
     }
 }
 ```
@@ -27,7 +27,7 @@ Design workers for at-least-once delivery. Commit the work before acknowledgemen
 
 ## Run a worker
 
-Use `kscript/queue` version `0.1.0-rc.3` with `kscript-services` version `0.1.0-rc.4` or newer. Run this entry as a separate locked application. Its handler puts a validated task in a second queue. Only the application selects the handler. Treat payloads as data and keep the lease out of logs and downstream messages.
+Use `kscript/queue` version `0.1.0-rc.4` with `kscript-services` version `0.1.0-rc.4` or newer. Run this entry as a separate locked application. Its handler puts a validated task in a second queue. Only the application selects the handler. Treat payloads as data and keep the lease out of logs and downstream messages.
 
 ```kscript
 import "kscript/queue" as queue
@@ -39,7 +39,7 @@ fn handle(id: int, payload: string): bool {
 
 fn deliver(job: queue.Job) {
     let ok = handle(job.id, job.payload)
-    assert(queue.finish(job, ok, retrySeconds: 30))
+    if not queue.finish(job, ok, retrySeconds: 30) => throw ExampleError "Job lease expired"
 }
 
 let worker = queue.worker("reports", leaseSeconds: 60, pollMilliseconds: 250, maxIdlePolls: 240)

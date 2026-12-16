@@ -1,0 +1,188 @@
+export type MemoryMiB with [int] { min: 16, max: 4096 }
+
+export interface Environment {
+    name: string, image: string, domains: string[], email: string, staging: bool,
+    service: string, upstream: string, appPort: port, memory: MemoryMiB, public: bool,
+    serve: map, networks: string[], useImageConfig: bool
+}
+
+fn label(text: string) {
+    if not (text.length > 0 and text.length <= 63) => throw Deployment "Labels must contain 1 to 63 characters"
+    if not text->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-") => throw Deployment "Use lowercase letters, numbers or hyphens in labels"
+    if text->startsWith("-") or text->endsWith("-") => throw Deployment "Labels cannot start or end with a hyphen"
+}
+
+fn external(text: string) {
+    if not (text.length > 0 and text.length <= 128) => throw Deployment "Resource names must contain 1 to 128 characters"
+    if not text->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-_.") => throw Deployment "Invalid character in resource name"
+    if not "abcdefghijklmnopqrstuvwxyz0123456789"->contains(text[0]) => throw Deployment "Resource names must start with a letter or digit"
+}
+
+fn checkImage(image: string) {
+    if image.length > 327 => throw Deployment "Image reference exceeds 327 characters"
+    let parts = image->split("@sha256:")
+    if parts.length != 2 or parts[0].length > 255 or parts[1].length != 64 => throw Deployment "Pin the image to a SHA-256 digest"
+    if not parts[1]->containsOnly("0123456789abcdef") => throw Deployment "Image digest must use lowercase hexadecimal digits"
+    let path = parts[0]->split("/")
+    if not (path.length >= 2 and path[0]->contains(".")) => throw Deployment "Include the registry host and repository in the image"
+    for part in path[0]->split(".") { label(part) }
+    for part in path->skip(1) { label(part) }
+}
+
+fn domain(host: string) {
+    if not (host.length <= 253 and host->contains(".")) => throw Deployment "Use a qualified hostname of at most 253 characters"
+    let parts = host->split(".")
+    for part in parts { label(part) }
+    if parts[parts.length - 1]->containsOnly("0123456789") => throw Deployment "Hostnames cannot end with a numeric label"
+}
+
+fn contact(address: string) {
+    let parts = address->split("@")
+    if not (address.length <= 254 and parts.length == 2) => throw Deployment "Provide a valid email address of at most 254 characters"
+    let user = parts[0]
+    if not (user.length > 0 and user.length <= 64) => throw Deployment "Email local part must contain 1 to 64 characters"
+    if not user->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._+-") => throw Deployment "Unsupported email character"
+    if user->startsWith(".") or user->endsWith(".") or user->contains("..") => throw Deployment "Invalid dot placement in email"
+    domain(parts[1])
+}
+
+fn address(path: string): string {
+    let start = path->startsWith("/") ? path->slice(1) : path
+    let part = start->endsWith("/") ? start->slice(0, -1) : start
+    label(part)
+    return part
+}
+
+fn folders(serve: map): map {
+    if serve.length > 32 => throw Deployment "At most 32 paths can be served"
+    var result = {}
+    for path in serve->keys() {
+        let part = address(path)
+        if result->has(part) or serve[path]->type() != "string" => throw Deployment "Use distinct paths with named volumes"
+        external(serve[path])
+        result = result->set(part, serve[path])
+    }
+    return result
+}
+
+fn checked(target: Environment): Environment {
+    if target->keys() != [
+        "appPort", "domains", "email", "image", "memory", "name", "networks", "public",
+        "serve", "service", "staging", "upstream", "useImageConfig"
+    ] => throw Deployment "Unexpected deployment fields"
+    label(target.name)
+    label(target.service)
+    label(target.upstream)
+    if target.service == target.upstream => throw Deployment "Service and upstream must be different"
+    checkImage(target.image)
+    if not (target.networks.length <= 16 and target.networks->unique() == target.networks) => throw Deployment "Supply at most 16 unique networks"
+    for network in target.networks { external(network) }
+    folders(target.serve)
+    if not (target.domains.length > 0 and target.domains.length <= 32) => throw Deployment "Supply 1 to 32 domains"
+    if target.domains->unique() != target.domains => throw Deployment "Domain names must be distinct"
+    for host in target.domains {
+        if host != "localhost" { domain(host) }
+    }
+    if target.email != "" { contact(target.email) }
+    if target.useImageConfig {
+        if not (target.email == "" and not target.staging) => throw Deployment "Local sites do not accept certificate settings"
+        if not (target.upstream == "app" and target.appPort == 8080) => throw Deployment "Image configuration cannot override the upstream"
+    }
+    for path in target.serve->keys() {
+        if target.serve[path] == target.name + "_caddy-data" => throw Deployment "Cannot serve Caddy data"
+        if target.serve[path] == target.name + "_caddy-config" => throw Deployment "Cannot serve Caddy configuration"
+    }
+    return target
+}
+
+export fn block(
+    name: string, image: string, domains: string[], email: string = "", staging: bool = false,
+    service: string = "caddy", upstream: string = "app", appPort: port = 8080,
+    memory: MemoryMiB = 128, public: bool = true, serve: map? = null, networks: string[]? = null,
+    useImageConfig: bool = false
+): Environment {
+    return checked({
+        name: name, image: image, domains: domains, email: email, staging: staging, service: service,
+        upstream: upstream, appPort: appPort, memory: memory, public: public, serve: serve ?? {},
+        networks: networks ?? [], useImageConfig: useImageConfig
+    })
+}
+
+export fn config(target: Environment): string {
+    let spec = checked(target)
+    if spec.useImageConfig => throw Deployment "The image supplies its own configuration"
+    var lines = []
+    if spec.email != "" { lines = lines->push("  email " + spec.email) }
+    if spec.staging {
+        lines = lines->push("  acme_ca https://acme-staging-v02.api.letsencrypt.org/directory")
+    }
+    if lines.length > 0 { lines = ['{', lines->join("\n"), '}', ""] }
+    lines = lines->push(spec.domains->join(", ") + ' {', "  encode zstd gzip")
+    for part in folders(spec.serve)->keys() {
+        lines = lines->push("  handle_path /" + part + '/* {', "    root * /srv/" + part)
+        lines = lines->push("    file_server browse", '  }')
+    }
+    lines = lines->push("  reverse_proxy " + spec.upstream + ":" + spec.appPort->toString(), '}')
+    return lines->join("\n") + "\n"
+}
+
+// Only serialize the validated fields and fixed strings assembled in this package.
+fn encode(value: any): string {
+    let kind = value->type()
+    if kind == "bool" or kind == "int" { return value->toString() }
+    if kind == "string" {
+        let text = value->replace("\\", "\\\\")->replace('"', '\\"')->replace("\n", "\\n")
+        return '"' + text + '"'
+    }
+    var items = []
+    if kind == "list" {
+        for item in value { items = items->push(encode(item)) }
+        return '[' + items->join(",") + ']'
+    }
+    if kind != "map" => throw Deployment "Unsupported configuration value"
+    for key in value->keys() {
+        items = items->push(encode(key) + ":" + encode(value[key]))
+    }
+    return '{' + items->join(",") + '}'
+}
+
+export fn deploy(name: string, target: Environment): map {
+    if not (name === target.name) => throw Deployment "Selected name does not match deployment target"
+    let spec = checked(target)
+    let file = "/etc/caddy/Caddyfile"
+    let root = "/srv/"
+    var volumes = {"caddy-data": {}, "caddy-config": {}}
+    var mounts = ["caddy-data:/data", "caddy-config:/config"]
+    var service = {
+        image: spec.image, pull_policy: "never", restart: "unless-stopped",
+        read_only: true, security_opt: ["no-new-privileges:true"], tmpfs: ["/tmp"],
+        mem_limit: spec.memory->toString() + "m",
+        healthcheck: {test: ["CMD", "caddy", "adapt", "--config", file, "--adapter", "caddyfile"],
+            interval: "15s", timeout: "5s", retries: 4}
+    }
+    if spec.public { service = service->set("ports", ["80:80", "443:443"]) }
+    let sites = folders(spec.serve)
+    for path in sites->keys() {
+        let volume = "assets-" + path
+        volumes = volumes->set(volume, {external: true, name: sites[path]})
+        mounts = mounts->push(volume + ":" + root + path + ":ro")
+    }
+    var networks = {default: {}}
+    for i in 0..spec.networks.length {
+        networks = networks->set("shared-" + i->toString(), {external: true, name: spec.networks[i]})
+    }
+    service = service->set("networks", networks->keys())
+    if mounts.length > 0 { service = service->set("volumes", mounts) }
+    var doc = {name: name, networks: networks, services: {}->set(spec.service, service)}
+    if volumes.length > 0 { doc = doc->set("volumes", volumes) }
+    if not spec.useImageConfig {
+        service = service->set("configs", [{source: "proxy", target: file}])
+        doc = doc->set("services", {}->set(spec.service, service))
+        doc = doc->set("configs", {proxy: {content: config(spec)->replace("$", "$$")}})
+    }
+    return {
+        program: "docker",
+        args: ["compose", "--project-name", name, "--file", "-", "up", "--detach", "--no-build", "--wait"],
+        input: encode(doc), required: []
+    }
+}

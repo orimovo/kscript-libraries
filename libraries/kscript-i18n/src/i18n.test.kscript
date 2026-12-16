@@ -67,3 +67,12 @@ fn testLiteralValues() {
     assert(i18n.translate(messages, "title", "de", fallback: "fr") == "")
     assert(i18n.translate(messages, '{n}', "fr", values: values) == '{n}')
 }
+
+fn testRejectsInvalidInput() {
+    try {
+        i18n.pageLanguage("/", ["en", "EN"])
+        assert(false)
+    } catch LocaleError as failure {
+        assert(failure.message == "Invalid or duplicate locale")
+    }
+}

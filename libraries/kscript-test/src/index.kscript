@@ -1,11 +1,11 @@
-// Keep assertions ordinary checked KScript calls. The runner owns case isolation.
-export fn expect(condition: bool) { assert(condition) }
-export fn equal(actual: any, expected: any) { assert(actual == expected) }
-export fn different(actual: any, expected: any) { assert(actual != expected) }
-export fn contains(actual: string, part: string) { assert(actual->contains(part)) }
-export fn startsWith(actual: string, prefix: string) { assert(actual->startsWith(prefix)) }
-export fn endsWith(actual: string, suffix: string) { assert(actual->endsWith(suffix)) }
+// Test helpers report a specific failure without relying on the test-only builtin.
+export fn expect(condition: bool) { if not condition => throw TestFailure "Expected true" }
+export fn equal(actual: any, expected: any) { if actual != expected => throw TestFailure "Expected equal values" }
+export fn different(actual: any, expected: any) { if actual == expected => throw TestFailure "Expected distinct values" }
+export fn contains(actual: string, part: string) { if not actual->contains(part) => throw TestFailure "Expected substring" }
+export fn startsWith(actual: string, prefix: string) { if not actual->startsWith(prefix) => throw TestFailure "Expected prefix" }
+export fn endsWith(actual: string, suffix: string) { if not actual->endsWith(suffix) => throw TestFailure "Expected suffix" }
 export fn near(actual: float, expected: float, tolerance: float) {
-    assert(tolerance >= 0.0)
-    assert(actual >= expected - tolerance and actual <= expected + tolerance)
+    if tolerance < 0.0 => throw TestFailure "Tolerance cannot be negative"
+    if actual < expected - tolerance or actual > expected + tolerance => throw TestFailure "Value outside tolerance"
 }

@@ -3,13 +3,13 @@ import "kscript/docker" as docker
 // Validate both images before either can be selected. One site definition
 // keeps the project, services, port and required names fixed during recovery.
 fn checked(plan: Rollout): Rollout {
-    assert(plan.site.kind == "site")
+    if plan.site.kind != "site" => throw Deployment "Only a site can be rolled out"
     let next = plan.candidate
     let prior = plan.previous
-    assert(next.image != prior.image and next.image->before("@") == prior.image->before("@"))
-    assert(next.marker != prior.marker)
+    if not (next.image != prior.image and next.image->before("@") == prior.image->before("@")) => throw Deployment "Use distinct images from the same repository"
+    if next.marker == prior.marker => throw Deployment "Release markers must be distinct"
     for marker in [next.marker, prior.marker] {
-        assert(marker->trim() != "" and marker.length <= 256)
+        if not (marker->trim() != "" and marker.length <= 256) => throw Deployment "Supply a nonblank marker of at most 256 characters"
     }
     docker.compose(plan.site, next.image)
     docker.target(plan.site, prior.image)
@@ -50,7 +50,7 @@ export fn confirms(self: Health, expected: Build): bool {
 // transport failure has a null status. A stale healthy replica also retries.
 export fn assess(self: Rollout, stage: Stage, response: Health, attempt: Attempt = 1): Action {
     let plan = checked(self)
-    assert(attempt <= plan.attempts)
+    if attempt > plan.attempts => throw Deployment "Attempt exceeds the rollout limit"
     let expected = stage == Stage.deploy ? plan.candidate : plan.previous
     if confirms(response, expected) {
         if stage == Stage.deploy { return Action.promoted }

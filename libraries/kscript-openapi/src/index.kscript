@@ -17,15 +17,15 @@ export fn table(operations: list): router.Router {
     var paths = {}
     for row in operations {
         let op: Operation = row
-        assert(op.status in [http.ok, http.created, http.accepted, http.noContent])
-        assert(op.summary.length <= 512 and not names->has(op.name))
+        if not (op.status in [http.ok, http.created, http.accepted, http.noContent]) => throw ApiContract "Unsupported operation response status"
+        if op.summary.length > 512 or names->has(op.name) => throw ApiContract "Operation summaries are limited to 512 characters and names must be unique"
         names = names->set(op.name, true)
         var shape = []
         for part in op.path->split("/") {
             shape = shape->push(part->startsWith(":") ? ":" : part)
         }
         let key = shape->join("/")
-        assert(paths->get(key, op.path) == op.path)
+        if paths->get(key, op.path) != op.path => throw ApiContract "Inconsistent path parameter names"
         paths = paths->set(key, op.path)
     }
     return routes
@@ -80,8 +80,8 @@ fn pathItem(path: string, methods: list): string {
 }
 
 export fn document(operations: list, title: string, version: string): string {
-    assert(title->trim() != "" and title.length <= 256)
-    assert(version->trim() != "" and version.length <= 64)
+    if title->trim() == "" or title.length > 256 => throw ApiContract "Expected a nonblank title of up to 256 characters"
+    if version->trim() == "" or version.length > 64 => throw ApiContract "Expected a nonblank version of up to 64 characters"
     table(operations)
     var paths = {}
     for op in operations {
@@ -101,13 +101,13 @@ export fn document(operations: list, title: string, version: string): string {
 export fn request(operations: list, name: string, params: map, body: string = ""): Request {
     let routes = table(operations)
     let index = operations->pluck("name")->indexOf(name)
-    assert(index >= 0)
+    if index < 0 => throw ApiContract "Unknown operation"
     let op: Operation = operations[index]
     var parts = []
     for part in op.path->split("/") {
         if part->startsWith(":") {
             let value = params->get(part->slice(1))
-            assert(value->type() == "string" and value.length <= 2048)
+            if value->type() != "string" or value.length > 2048 => throw ApiContract "Expected a path segment of up to 2048 characters"
             parts = parts->push(value)
         } else {
             parts = parts->push(part)
@@ -115,8 +115,8 @@ export fn request(operations: list, name: string, params: map, body: string = ""
     }
     let path = parts->join("/")
     let target = router.match(routes, op.method, path)
-    assert(target.name == name and target.params == params)
-    assert(body == "" or acceptsBody(op.method))
+    if target.name != name or target.params != params => throw ApiContract "Parameters do not select the requested operation"
+    if body != "" and not acceptsBody(op.method) => throw ApiContract "Request body is not valid for this operation"
     let headers = acceptsBody(op.method) ? [["Content-Type", "text/plain"]] : []
     return {method: op.method, path: path, body: body, headers: headers, status: op.status}
 }

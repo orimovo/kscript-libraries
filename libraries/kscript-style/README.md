@@ -7,8 +7,7 @@ import "kscript/style" as style
 
 let theme = {ink: "#164054", gap: style.rem(24)}
 let sheet = style.compile('.card { color: $ink; padding: $gap 8px; }', theme)
-assert(sheet.error == null)
-assert(sheet.css == '.card { color: #164054; padding: 1.5rem 8px; }')
+if sheet.error != null => throw Style "Could not compile the card styles"
 echo sheet.css
 ```
 

@@ -1,0 +1,279 @@
+// Produce namespaced manifests and separate argument vectors for a trusted kubectl.
+export enum Action { deploy, status, rollback }
+export type ServicePort with [int] { min: 1, max: 65535 }
+export type ReplicaCount with [int] { min: 1, max: 100 }
+export type HistoryLimit with [int] { min: 1, max: 100 }
+export type WaitSeconds with [int] { min: 1, max: 300 }
+export type ProbeSeconds with [int] { min: 1, max: 3600 }
+export type ProbeTries with [int] { min: 1, max: 100 }
+
+export interface Environment {
+    name: string, app: string, image: string, context: string, namespace: string,
+    replicas: ReplicaCount, port: ServicePort, host: string, ingressClass: string, tlsSecret: string,
+    pullSecret: string, secrets: string[], health: string, every: ProbeSeconds, timeout: ProbeSeconds,
+    tries: ProbeTries, memory: string, cpu: string, keep: HistoryLimit, wait: WaitSeconds, services: map, action: Action
+}
+
+fn label(text: string) {
+    if not (text.length >= 1 and text.length <= 63) => throw Deployment "Labels must contain 1 to 63 characters"
+    if not text->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-") => throw Deployment "Use lowercase letters, numbers or hyphens in labels"
+    if text->startsWith("-") or text->endsWith("-") => throw Deployment "Labels cannot start or end with a hyphen"
+}
+
+fn serviceName(text: string) {
+    label(text)
+    if not "abcdefghijklmnopqrstuvwxyz"->contains(text[0]) => throw Deployment "Service names must start with a letter"
+}
+
+fn domain(text: string) {
+    if not (text.length <= 253 and text->contains(".")) => throw Deployment "Use a qualified hostname of at most 253 characters"
+    for part in text->split(".") { label(part) }
+}
+
+fn checkImage(image: string) {
+    if image.length > 327 => throw Deployment "Image reference exceeds 327 characters"
+    let parts = image->split("@sha256:")
+    if parts.length != 2 or parts[0].length > 255 or parts[1].length != 64 => throw Deployment "Pin the image to a SHA-256 digest"
+    let repo = parts[0]->split("/")
+    if repo.length < 2 => throw Deployment "Include the registry host and repository in the image"
+    domain(repo[0])
+    for part in repo->skip(1) { label(part) }
+    if not parts[1]->containsOnly("0123456789abcdef") => throw Deployment "Image digest must use lowercase hexadecimal digits"
+}
+
+fn checkPath(path: string) {
+    if not (path.length <= 240 and path->startsWith("/")) => throw Deployment "Use an absolute health path of at most 240 characters"
+    if path == "/" { return }
+    for part in path->split("/")->skip(1) {
+        if not (part.length >= 1 and part.length <= 63) => throw Deployment "Path components must contain 1 to 63 characters"
+        if not part->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-_") => throw Deployment "Invalid path component character"
+    }
+}
+
+fn positive(text: string) {
+    if not (text.length >= 1 and text.length <= 7 and not text->startsWith("0")) => throw Deployment "Use 1 to 7 digits without leading zeros"
+    if not text->containsOnly("0123456789") => throw Deployment "Expected a positive integer"
+}
+
+fn memoryLimit(text: string): string {
+    if text == "" { return "" }
+    if text->slice(-1) in ["k", "m", "g"] {
+        positive(text->slice(0, -1))
+        return text->upper() + "i"
+    }
+    if not (text->slice(-2) in ["Ki", "Mi", "Gi"]) => throw Deployment "Use Ki, Mi or Gi memory units"
+    positive(text->slice(0, -2))
+    return text
+}
+
+fn checkService(name: string, service: map) {
+    serviceName(name)
+    for key in service->keys() {
+        if not (key in ["image", "port", "data", "memory"]) => throw Deployment "Unknown companion service field"
+    }
+    if not (service->has("image") and service->has("port")) => throw Deployment "Companion services require image and port"
+    if not (service.image->type() == "string" and service.port->type() == "int") => throw Deployment "Expected a text image and integer port"
+    checkImage(service.image)
+    if not (service.port >= 1 and service.port <= 65535) => throw Deployment "Service port must be between 1 and 65535"
+    if service->has("data") {
+        if not (service.data->type() == "string" and service.data->startsWith("/var/lib/")) => throw Deployment "Store service data under /var/lib/"
+        checkPath(service.data)
+    }
+    if service->has("memory") {
+        if service.memory->type() != "string" => throw Deployment "Service memory must be text"
+        memoryLimit(service.memory)
+    }
+}
+
+fn checked(target: Environment): Environment {
+    if target->keys() != [
+        "action", "app", "context", "cpu", "every", "health", "host", "image", "ingressClass",
+        "keep", "memory", "name", "namespace", "port", "pullSecret", "replicas", "secrets",
+        "services", "timeout", "tlsSecret", "tries", "wait"
+    ] => throw Deployment "Unexpected deployment fields"
+    label(target.name)
+    serviceName(target.app)
+    label(target.namespace)
+    let context = target.context
+    if not (context.length >= 1 and context.length <= 128 and not context->startsWith("-")) => throw Deployment "Specify a context of 1 to 128 characters without a leading dash"
+    if not context->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.@") => throw Deployment "Invalid context character"
+    checkImage(target.image)
+    if target.host != "" {
+        domain(target.host)
+        if target.ingressClass != "" { label(target.ingressClass) }
+        if target.tlsSecret != "" { label(target.tlsSecret) }
+    } else {
+        if not (target.ingressClass == "" and target.tlsSecret == "") => throw Deployment "Ingress and TLS require a host"
+    }
+    if target.pullSecret != "" { label(target.pullSecret) }
+    if not (target.secrets.length <= 64 and target.secrets->unique() == target.secrets) => throw Deployment "Supply at most 64 distinct secret names"
+    for key in target.secrets {
+        let start = "ABCDEFGHIJKLMNOPQRSTUVWXYZ_"
+        if not (key.length >= 1 and key.length <= 128 and key != "KSCRIPT_ENV") => throw Deployment "Secret name is reserved or outside the size limit"
+        if not (start->contains(key[0]) and key->containsOnly(start + "0123456789")) => throw Deployment "Invalid secret name"
+    }
+    if target.health != "" { checkPath(target.health) }
+    memoryLimit(target.memory)
+    let cpu = target.cpu
+    if cpu != "" { positive(cpu->endsWith("m") ? cpu->slice(0, -1) : cpu) }
+    if target.services.length > 32 => throw Deployment "At most 32 companion services are supported"
+    for name in target.services->keys() {
+        if not (name != target.app and target.services[name]->type() == "map") => throw Deployment "Specify a distinct companion name and a service map"
+        checkService(name, target.services[name])
+    }
+    return target
+}
+
+export fn block(
+    name: string, image: string, context: string, namespace: string = "default",
+    app: string? = null, replicas: ReplicaCount = 2, port: ServicePort = 8080,
+    host: string = "", ingressClass: string = "", tlsSecret: string = "",
+    pullSecret: string = "", secrets: string[]? = null, health: string = "",
+    every: ProbeSeconds = 30, timeout: ProbeSeconds = 5, tries: ProbeTries = 3, memory: string = "",
+    cpu: string = "", keep: HistoryLimit = 3, wait: WaitSeconds = 120, services: map? = null,
+    action: Action = Action.deploy
+): Environment {
+    return checked({
+        name: name, app: app ?? name, image: image, context: context, namespace: namespace,
+        replicas: replicas, port: port, host: host, ingressClass: ingressClass, tlsSecret: tlsSecret,
+        pullSecret: pullSecret, secrets: secrets ?? [], health: health, every: every, timeout: timeout,
+        tries: tries, memory: memory, cpu: cpu, keep: keep, wait: wait, services: services ?? {}, action: action
+    })
+}
+
+fn labels(name: string): map => {"app.kubernetes.io/name": name, "app.kubernetes.io/managed-by": "kscript"}
+
+fn resource(target: Environment, api: string, kind: string, name: string, spec: map): map {
+    return {
+        apiVersion: api, kind: kind, spec: spec,
+        metadata: {name: name, namespace: target.namespace, labels: labels(name)}
+    }
+}
+
+fn service(target: Environment, name: string, port: int, destination: int): map {
+    return resource(target, "v1", "Service", name, {
+        selector: labels(name), ports: [{name: "port-" + port->toString(), port: port, targetPort: destination}]
+    })
+}
+
+fn ingress(target: Environment): map {
+    let backend = {service: {name: target.app, port: {number: 80}}}
+    let http = {paths: [{path: "/", pathType: "Prefix", backend: backend}]}
+    var spec = {rules: [{host: target.host, http: http}]}
+    if target.ingressClass != "" { spec = spec->set("ingressClassName", target.ingressClass) }
+    if target.tlsSecret != "" {
+        spec = spec->set("tls", [{hosts: [target.host], secretName: target.tlsSecret}])
+    }
+    return resource(target, "networking.k8s.io/v1", "Ingress", target.app, spec)
+}
+
+fn container(name: string, image: string, port: int, memory: string, cpu: string): map {
+    var result = {
+        name: name, image: image, ports: [{containerPort: port}],
+        securityContext: {
+            readOnlyRootFilesystem: true, allowPrivilegeEscalation: false,
+            runAsNonRoot: true, capabilities: {drop: ["ALL"]}, seccompProfile: {type: "RuntimeDefault"}
+        }
+    }
+    var limits = {}
+    if memory != "" { limits = limits->set("memory", memoryLimit(memory)) }
+    if cpu != "" { limits = limits->set("cpu", cpu) }
+    if limits.length > 0 { result = result->set("resources", {limits: limits}) }
+    return result
+}
+
+fn deployment(target: Environment, name: string, worker: map, volumes: list, primary: bool): map {
+    var pod = {containers: [worker], volumes: volumes, automountServiceAccountToken: false}
+    if target.pullSecret != "" { pod = pod->set("imagePullSecrets", [{name: target.pullSecret}]) }
+    var strategy = {type: "Recreate"}
+    if primary {
+        strategy = {type: "RollingUpdate", rollingUpdate: {maxUnavailable: 0, maxSurge: 1}}
+    }
+    return resource(target, "apps/v1", "Deployment", name, {
+        replicas: primary ? target.replicas : 1, revisionHistoryLimit: target.keep,
+        progressDeadlineSeconds: target.wait, strategy: strategy,
+        selector: {matchLabels: labels(name)}, template: {metadata: {labels: labels(name)}, spec: pod}
+    })
+}
+
+fn application(target: Environment): map {
+    var env = [{name: "KSCRIPT_ENV", value: "prod"}]
+    for key in target.secrets {
+        let ref = {name: target.app + "-secrets", key: key}
+        env = env->push({name: key, valueFrom: {secretKeyRef: ref}})
+    }
+    let mounts = [{name: "kscript-data", mountPath: "/var/lib/kscript"}, {name: "tmp", mountPath: "/tmp"}]
+    let volumes = [{name: "kscript-data", emptyDir: {}}, {name: "tmp", emptyDir: {}}]
+    var app = container("app", target.image, target.port, target.memory, target.cpu)
+        ->set("env", env)->set("volumeMounts", mounts)
+    if target.health != "" {
+        let probe = {
+            httpGet: {path: target.health, port: target.port},
+            periodSeconds: target.every, timeoutSeconds: target.timeout, failureThreshold: target.tries
+        }
+        app = app->set("readinessProbe", probe)->set("livenessProbe", probe->set("initialDelaySeconds", 10))
+    }
+    return deployment(target, target.app, app, volumes, true)
+}
+
+export fn manifests(target: Environment): map {
+    let spec = checked(target)
+    var items = [application(spec), service(spec, spec.app, 80, spec.port)]
+    if spec.host != "" { items = items->push(ingress(spec)) }
+    for name in spec.services->keys() {
+        let extra = spec.services[name]
+        var worker = container(name, extra.image, extra.port, extra->get("memory") ?? "", "")
+        let ready = {tcpSocket: {port: extra.port}, periodSeconds: 5, failureThreshold: 10}
+        worker = worker->set("readinessProbe", ready)
+        var volumes = []
+        if extra->has("data") {
+            let claim = name + "-data"
+            items = items->push(resource(spec, "v1", "PersistentVolumeClaim", claim, {
+                accessModes: ["ReadWriteOnce"], resources: {requests: {storage: "1Gi"}}
+            }))
+            worker = worker->set("volumeMounts", [{name: "data", mountPath: extra.data}])
+            volumes = [{name: "data", persistentVolumeClaim: {claimName: claim}}]
+        }
+        items = items->push(deployment(spec, name, worker, volumes, false))
+            ->push(service(spec, name, extra.port, extra.port))
+    }
+    return {apiVersion: "v1", kind: "List", items: items}
+}
+
+// Encode only the bounded, validated tree above. No caller-supplied maps pass through.
+fn encode(value: any): string {
+    let kind = value->type()
+    if kind == "bool" or kind == "int" { return value->toString() }
+    if kind == "string" {
+        if not value->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.@:/") => throw Deployment "Invalid manifest value"
+        return '"' + value + '"'
+    }
+    var parts = []
+    if kind == "list" {
+        for item in value { parts = parts->push(encode(item)) }
+        return '[' + parts->join(",") + ']'
+    }
+    if kind != "map" => throw Deployment "Unsupported configuration value"
+    for key in value->keys() { parts = parts->push(encode(key) + ":" + encode(value[key])) }
+    return '{' + parts->join(",") + '}'
+}
+
+export fn deploy(name: string, target: Environment): map {
+    if not (name === target.name) => throw Deployment "Selected name does not match deployment target"
+    let options = ["--context", target.context, "--namespace", target.namespace]
+    var args = options
+    var input = ""
+    if target.action == "deploy" {
+        input = encode(manifests(target))
+        args = options->push("apply", "--filename")->push("-")
+    } else {
+        let spec = checked(target)
+        let resourceName = "deployment/" + spec.app
+        if spec.action == "status" {
+            args = options->push("rollout", "status")->push(resourceName, "--timeout=" + spec.wait->toString() + "s")
+        } else {
+            args = options->push("rollout", "undo")->push(resourceName)
+        }
+    }
+    return {program: "kubectl", args: args, input: input, required: ["KUBECONFIG"]}
+}

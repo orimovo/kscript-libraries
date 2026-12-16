@@ -3,7 +3,7 @@ import "kscript/http" as http
 import "kscript/web" as web
 
 export fn field(name: string, label: string, value: string = "", error: string = ""): Field {
-    assert(web.fieldName(name))
+    if not web.fieldName(name) => throw Component "Invalid field name"
     return {name: name, label: label, value: value, error: error}
 }
 
@@ -12,24 +12,24 @@ fn validToken(token: string): bool {
 }
 
 export fn form(action: string, token: string, fields: list, submit: string): string {
-    assert(web.fieldName(action))
+    if not web.fieldName(action) => throw Component "Invalid action name"
     return markup(action, token, fields, submit)
 }
 
 // Callers construct action keys from checked identifiers and decimal revisions.
 // Post to this document. Each input has a visible label.
 fn markup(action: string, token: string, fields: list, submit: string): string {
-    assert(validToken(token) and fields.length <= 126)
+    if not validToken(token) or fields.length > 126 => throw Component "Expected a valid form token and at most 126 fields"
     var body = '<form method="post" accept-charset="UTF-8">'
     body += '<input type="hidden" name="_action" value="' + action + '">'
     body += '<input type="hidden" name="_token" value="' + token + '">'
     var names = {}
     var size = submit.length
-    assert(size <= 65536)
+    if size > 65536 => throw Component "Submit label exceeds form size limit"
     for item in fields {
         let entry: Field = item
         size += entry.label.length + entry.value.length + entry.error.length
-        assert(size <= 65536 and web.fieldName(entry.name) and not names->has(entry.name))
+        if size > 65536 or not web.fieldName(entry.name) or names->has(entry.name) => throw Component "Oversized form or invalid or repeated field"
         names = names->set(entry.name, true)
         body += "<label>" + html.escape(entry.label)
         body += '<input type="text" name="' + entry.name + '" value="' + html.escape(entry.value) + '"'
@@ -98,21 +98,21 @@ fn checked(components: list): list {
     var count = 0
     for item in components {
         let instance: Component = item
-        assert(web.fieldName(instance.id) and not ids->has(instance.id))
+        if not web.fieldName(instance.id) or ids->has(instance.id) => throw Component "Invalid or repeated component ID"
         ids = ids->set(instance.id, true)
         var names = {}
         count += instance.actions.length
-        assert(instance.actions.length > 0 and count <= 128)
+        if instance.actions.length == 0 or count > 128 => throw Component "Each component requires an action and the page permits at most 128"
         for entry in instance.actions {
             let control: Action = entry
-            assert(web.fieldName(control.name) and not names->has(control.name))
+            if not web.fieldName(control.name) or names->has(control.name) => throw Component "Invalid or repeated action"
             names = names->set(control.name, true)
-            assert(control.bindings.length <= 126)
+            if control.bindings.length > 126 => throw Component "An action permits at most 126 bindings"
             var fields = {}
             for value in control.bindings {
                 let binding: Binding = value
                 let rule = binding.rule
-                assert(web.fieldName(rule.name) and not fields->has(rule.name) and rule.minLength <= rule.maxLength)
+                if not web.fieldName(rule.name) or fields->has(rule.name) or rule.minLength > rule.maxLength => throw Component "Invalid or repeated field binding"
                 fields = fields->set(rule.name, true)
             }
         }
@@ -123,12 +123,12 @@ fn checked(components: list): list {
 // A frame posts to its own document. The adjacent link works even when a
 // browser or embedding policy blocks frames. Only allow local route prefixes.
 export fn frame(id: string, title: string, base: string = "/live"): string {
-    assert(web.fieldName(id) and not title->isBlank() and title.length <= 256)
-    assert(base->startsWith("/") and base.length + id.length + 1 <= 2048)
+    if not web.fieldName(id) or title->isBlank() or title.length > 256 => throw Component "Invalid frame ID or title"
+    if not base->startsWith("/") or base.length + id.length + 1 > 2048 => throw Component "Expected an absolute frame path up to 2048 characters"
     let parts = base->slice(1)->split("/")
-    assert(parts.length <= 31)
+    if parts.length > 31 => throw Component "Frame path exceeds 31 segments"
     for part in parts {
-        assert(not (part in ["", ".", ".."]) and part->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"))
+        if part in ["", ".", ".."] or not part->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~") => throw Component "Invalid frame path segment"
     }
     let path = base + "/" + id
     let label = html.escape(title)
@@ -216,7 +216,7 @@ export fn scoped(instance: Component, token: string, revision: Revision): Snapsh
 }
 
 export fn unavailable(status: http.StatusCode = http.serviceUnavailable): Snapshot {
-    assert(status >= http.badRequest)
+    if status < http.badRequest => throw Component "Unavailable components require an error status"
     return {status: status, components: [], token: "", revision: null}
 }
 

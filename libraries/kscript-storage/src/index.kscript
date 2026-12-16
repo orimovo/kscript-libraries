@@ -23,13 +23,13 @@ export fn validKey(key: string): bool {
 }
 
 export fn disk(folder: string): Disk {
-    assert(segment(folder))
+    if not segment(folder) => throw StorageError "Invalid disk folder"
     return {folder: folder}
 }
 
 export fn path(self: Disk, key: string): string {
     // Structural values can also be constructed by the caller.
-    assert(segment(self.folder) and validKey(key))
+    if not segment(self.folder) or not validKey(key) => throw StorageError "Invalid disk folder or storage key"
     return self.folder + "/" + key
 }
 

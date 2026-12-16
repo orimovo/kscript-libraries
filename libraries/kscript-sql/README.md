@@ -42,12 +42,12 @@ import "kscript/sql" as sql
 let plan = [sql.migration(1, [
     "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT UNIQUE NOT NULL)"
 ], ["DROP TABLE books"])]
-assert(sql.migrate(plan).ok)
-assert(sql.verify(plan).ok)
+if not sql.migrate(plan).ok => throw ExampleError "Migration failed"
+if not sql.verify(plan).ok => throw ExampleError "Schema verification failed"
 let saved = sql.execute("INSERT INTO books (id, title) VALUES ($1, $2)", params: [1, "O'Brien"])
-assert(saved.ok and saved.affected == 1)
+if not saved.ok or saved.affected != 1 => throw ExampleError "Unable to save book"
 let rows = sql.query("SELECT title FROM books WHERE id=$1", params: [1])
-assert(rows.ok and rows.rows[0].title == "O'Brien")
+if not rows.ok or rows.rows[0].title != "O'Brien" => throw ExampleError "Book lookup failed"
 ```
 
 Use one statement per string. Bind consecutive `$1`, `$2` parameters. The provider supports integers, finite floats, booleans, text and null. KScript email, UUID, handle, IP and slug parameters become canonical text. SQLite returns booleans as integers. Use explicit casts for PostgreSQL parameters with no inferred type, and cast unsupported result types such as timestamps or numeric to text. Select distinct, nonempty column names. Each statement accepts at most 256 parameters and 64 KiB of SQL. A service frame fits 1 MiB and 8,192 fields, including headers. Limit and page larger queries.
@@ -59,7 +59,7 @@ let result = sql.transaction([
     sql.statement("UPDATE books SET title=$1 WHERE id=$2", params: ["Book one", 1]),
     sql.statement("INSERT INTO books (id, title) VALUES ($1, $2)", params: [2, "Book two"])
 ])
-assert(result.ok and result.affected == 2)
+if not result.ok or result.affected != 2 => throw ExampleError "Unexpected number of affected rows"
 ```
 
 A transaction accepts 1–128 writes. The service commits all writes or rolls them back together on error. An update that matches zero rows succeeds. Inspect `ok` and `code` before using results. Codes include `sql_bind`, `sql_constraint`, `sql_columns`, `sql_limit`, `sql_busy`, `sql_type`, `invalid_sql` and `sql_error`. A transport failure after a commit can leave its outcome unknown. Use a unique operation identifier before retrying writes.
@@ -68,4 +68,4 @@ Run migrations as a deployment step. Number the full plan consecutively from 1. 
 
 With a backup in place, `sql.rollback(plan)` reverses the final applied version and checks that the prior fingerprint is restored. Supply the reduced plan for another rollback. Schema checks cannot restore lost data. Each database has one history in `_kscript_migrations`.
 
-See the [locked VM and standalone tests](../../tests/storage.py) and [shared database cases](../../tests/storage.kscript). Set `KSCRIPT_TEST_POSTGRES` to a disposable local test database to include PostgreSQL.
+See the [locked VM and standalone tests](../../tests/storage.py) and [shared database cases](../../tests/storage.test.kscript). Set `KSCRIPT_TEST_POSTGRES` to a disposable local test database to include PostgreSQL.

@@ -49,12 +49,12 @@ def check(kscript, root):
         else:
             return doc["result"]
 
-    def native(name, expected=None):
+    def native(name, expected=None, entry="plans.test.kscript"):
         exe = root / (name + ".exe" if os.name == "nt" else name)
-        cli("build", ENTRY, "--out", exe, "--env", "ci", "--locked")
+        cli("build", entry, "--out", exe, "--env", "ci", "--locked")
         proc = subprocess.run([exe], cwd=root, capture_output=True, env=env, timeout=10)
         if expected is None:
-            assert proc.returncode and b"KS_ASSERT" in proc.stderr, proc
+            assert proc.returncode and b"KS_THROW" in proc.stderr, proc
         else:
             assert proc.returncode == 0 and proc.stdout.decode() == expected + "\n", proc
 
@@ -73,7 +73,7 @@ def check(kscript, root):
     assert cli("lib", "get", "--omit=local")["selected"] == [NAME]
     cli("check", ENTRY, "--env", "local", "--locked")
     assert cli("run", ENTRY, "--env", "local", "--locked")["output"] == EXPECTED
-    native("plan", EXPECTED)
+    native("plan", EXPECTED, ENTRY)
 
     # Exercise only the fixed KScript vectors above in a separate target project.
     # The test never dispatches generated text, a shell or a container runtime.
@@ -94,13 +94,15 @@ def check(kscript, root):
     proc = subprocess.run([worker], cwd=root, env=env, capture_output=True, timeout=10)
     assert proc.returncode == 0 and proc.stdout == b"done\n", proc
 
+    probe_file = "plans.test.kscript"
+
     def probe(script):
-        (planner / ENTRY).write_text(f'import "{NAME}" as providers\n' + script, encoding="utf-8")
+        (planner / probe_file).write_text(f'import "{NAME}" as providers\n' + script, encoding="utf-8")
 
     # The example above uses "environment". Lock the disposable probes once
     # with the package tests' own alias to exercise both spellings.
     probe("")
-    cli("lock", ENTRY, "--env", "dev")
+    cli("lock", probe_file, "--env", "dev")
 
     # On host builds, exercise the site's flag ordering and loopback-only listener.
     if cli("context")["host"]:
@@ -112,7 +114,7 @@ def check(kscript, root):
         manifest = {"schemaVersion": 1, "dependencies": {"kscript/http": {"path": "kscript-http"}}}
         (web / "kscript.json").write_text(json.dumps(manifest), encoding="utf-8")
         (web / "web.kscript").write_text(
-            'import "kscript/http" as http\nassert(http.respond(http.receive(), 200, "ready"))\n',
+            'import "kscript/http" as http\nif not http.respond(http.receive(), 200, "ready") => throw Response "Cannot send response"\n',
             encoding="utf-8")
         cli("lock", "web.kscript", "--env", "local", cwd=web)
         with socket.socket() as free:
@@ -121,7 +123,7 @@ def check(kscript, root):
         args = [item.replace(":9090", f":{port}") for item in SITE]
         probe(f'echo providers.host(providers.run(providers.setup("local"), "site", "web.kscript", '
               f'port: {port}), "local")')
-        assert cli("run", ENTRY, "--env", "local", "--locked")["output"] == "[" + ", ".join(args) + "]"
+        assert cli("run", probe_file, "--env", "local", "--locked")["output"] == "[" + ", ".join(args) + "]"
         with listening([kscript, *args[1:]], web) as (_, address):
             assert address == ("127.0.0.1", port)
             verify(send(address, b"GET /up HTTP/1.1\r\nHost: localhost\r\n\r\n"), 200, b"ready")
@@ -148,7 +150,7 @@ let more = providers.deployment("job.kscript", "{IMAGE}", omit: ["dev", "batch"]
 assert(more.select == ["kscript", "lib", "get", "--omit=dev,local,ci,batch"])
 echo "ok"
 """)
-    assert cli("run", ENTRY, "--env", "dev", "--locked")["output"] == "ok"
+    assert cli("run", probe_file, "--env", "dev", "--locked")["output"] == "ok"
     native("options", "ok")
 
     job = 'providers.setup("shop")'
@@ -191,7 +193,7 @@ echo "ok"
     for kind, calls in invalid.items():
         for index, call in enumerate(calls):
             probe("echo " + call)
-            cli("run", ENTRY, "--env", "local", "--locked", error="KS_ASSERT")
+            cli("run", probe_file, "--env", "local", "--locked", error="KS_THROW")
             if index == 0:
                 native("bad-" + kind)
 
@@ -211,7 +213,7 @@ echo "ok"
         ('hostRead("job.kscript")', "KS_CALL"),
     ):
         probe("echo " + call)
-        cli("check", ENTRY, "--env", "dev", "--locked", error=code)
+        cli("check", probe_file, "--env", "dev", "--locked", error=code)
     print("Named, local and production plans passed on VM and standalone with no grants. "
           f"Checked labels, locked target commands and {sum(map(len, invalid.values()))} "
           f"invalid inputs ({len(invalid)} also on standalone). Docker was not invoked.")

@@ -51,6 +51,20 @@ class Builds(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout), ["ide", "zeta"])
         self.assertFalse(list(self.root.rglob("ran")))
 
+    def test_provider_builds_and_ambiguous_names(self):
+        provider = self.package("demo", MARK_BUILD)
+        root = self.root / "providers"
+        root.mkdir()
+        provider = provider.rename(root / provider.name)
+        self.assertEqual(json.loads(self.cli("--list").stdout), ["demo"])
+        self.package("demo")
+        self.assertNotEqual(self.cli("--list").returncode, 0)
+        self.assert_rejected("demo")
+        self.assertFalse((provider / "ran").exists())
+        shutil.rmtree(self.root / "libraries")
+        self.assertEqual(self.cli("demo", "--output", self.output).returncode, 0)
+        self.assertTrue((self.output / "file").is_file())
+
     def test_build_only_selected_package(self):
         other = self.package("other", "touch ran")
         package = self.package("ide", """

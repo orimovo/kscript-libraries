@@ -145,22 +145,6 @@
       "}"
     ]
   },
-  "Declare a test in a .test.kscript file": {
-    "prefix": "test",
-    "description": "Declare a test in a .test.kscript file",
-    "body": [
-      "fn test${1:Invoice}() {",
-      "\tassert(${2:GBP12.50 * 3 == GBP37.50})",
-      "}"
-    ]
-  },
-  "Verify a condition": {
-    "prefix": "assert",
-    "description": "Verify a condition",
-    "body": [
-      "assert(${1:true})"
-    ]
-  },
   "Validate an email address": {
     "prefix": "email",
     "description": "Validate an email address",

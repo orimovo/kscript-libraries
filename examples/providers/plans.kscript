@@ -7,22 +7,21 @@ fn main() {
 
     // Replace the sample digest with the verified image containing the worker.
     let image = "registry.example.org/acme/worker@sha256:" + "0123456789abcdef"->repeat(4)
-    let production: environment.Deployment = environment.deployment("job.kscript", image, omit: ["web"])
-    echo production.select
-    echo production.build
-    echo production.argv
+    let worker: environment.Deployment = environment.deployment("job.kscript", image, omit: ["web"])
+    echo worker.select
+    echo worker.build
+    echo worker.argv
 
     // Derive a second named environment without changing the first.
     let database = "registry.example.org/acme/database@sha256:" + "b"->repeat(64)
-    let live: environment.Setup = environment(name: "production", kind: site) {
+    environment production(kind: site) {
         run(entry: "web.kscript")
         service(name: "db", image: database)
         env(require: ["DB_PASSWORD"])
         config(settings: {app: {debug: false}})
         check(path: "/up")
     }
-    let stage = environment { name: "stage", parent: live, port: 9090 }
-    assert(live.port == 8080 and stage.services.db.image == database)
+    environment stage(parent: production, port: 9090) {}
     echo stage->missing([])
     echo stage->host(environment.Profile.local)
 }

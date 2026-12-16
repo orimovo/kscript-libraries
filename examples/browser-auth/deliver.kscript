@@ -4,19 +4,21 @@ import "kscript/io" as io
 import "kscript/mail" as mail
 import "kscript/service" as service
 
+type RecoveryCode with [string] { min: 64, max: 64 }
+
 fn field(message: string, path: string): string {
     let reply = service.call(["http.jsonString", message, path])
-    assert(reply.ok and reply.values.length == 1)
+    if not reply.ok or reply.values.length != 1 => throw Message "Expected one recovery message field"
     return reply.values[0]
 }
 
 let message = io.readText("message.json")
-assert(field(message, "/kind") == "password-reset-v1")
+if field(message, "/kind") != "password-reset-v1" => throw Message "Unsupported recovery message"
 let recipient: email = field(message, "/address")
-let code = field(message, "/code")
-assert(code.length == 64 and code->containsOnly("0123456789abcdef"))
+let code: RecoveryCode = field(message, "/code")
+if not code->containsOnly("0123456789abcdef") => throw Message "Expected a hexadecimal recovery code"
 let sender: email = "accounts@example.test"
 let text = "Enter this one-time recovery code on the account page within 15 minutes of your request.\n\n{code}\n\nIf you did not request a password reset, ignore this message."
 let note = mail.compose(sender, recipient, "Reset your password", text)
 let delivery = note->send(io.readText("mail.key"), "https://api.sendgrid.com")
-assert(delivery.accepted)
+if not delivery.accepted => throw Delivery "Mail provider rejected the recovery message"

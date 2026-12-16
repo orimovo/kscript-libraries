@@ -1,0 +1,234 @@
+export enum Database { postgres, mysql, mariadb }
+
+export type Retention with [int] { min: 1, max: 1000 }
+export type IntervalSeconds with [int] { min: 60, max: 31536000 }
+
+export interface Environment {
+    name: string, image: string, kind: Database, database: string, service: string, user: string,
+    passwordEnv: string, network: string, folder: string, keep: Retention, scheduled: bool,
+    every: IntervalSeconds, beforeDeploy: bool, bucket: string, prefix: string, region: string,
+    endpoint: string, accessKeyEnv: string, secretKeyEnv: string
+}
+
+fn label(text: string) {
+    if not (text.length > 0 and text.length <= 63) => throw Deployment "Labels must contain 1 to 63 characters"
+    if not text->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-") => throw Deployment "Use lowercase letters, numbers or hyphens in labels"
+    if text->startsWith("-") or text->endsWith("-") => throw Deployment "Labels cannot start or end with a hyphen"
+}
+
+fn external(text: string) {
+    if not (text.length > 0 and text.length <= 128) => throw Deployment "Resource names must contain 1 to 128 characters"
+    if not text->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-_.") => throw Deployment "Invalid character in resource name"
+    if not "abcdefghijklmnopqrstuvwxyz0123456789"->contains(text[0]) => throw Deployment "Resource names must start with a letter or digit"
+}
+
+fn checkImage(image: string) {
+    if image.length > 327 => throw Deployment "Image reference exceeds 327 characters"
+    let parts = image->split("@sha256:")
+    if parts.length != 2 or parts[0].length > 255 or parts[1].length != 64 => throw Deployment "Pin the image to a SHA-256 digest"
+    if not parts[1]->containsOnly("0123456789abcdef") => throw Deployment "Image digest must use lowercase hexadecimal digits"
+    let path = parts[0]->split("/")
+    if not (path.length >= 2 and path[0]->contains(".")) => throw Deployment "Include the registry host and repository in the image"
+    for part in path[0]->split(".") { label(part) }
+    for part in path->skip(1) { label(part) }
+}
+
+fn variable(key: string, suffix: string) {
+    if not (key.length > suffix.length and key.length <= 128 and key->endsWith(suffix)) => throw Deployment "Invalid credential key suffix or length"
+    if not key->containsOnly("ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789") => throw Deployment "Invalid credential key character"
+    if not "ABCDEFGHIJKLMNOPQRSTUVWXYZ"->contains(key[0]) => throw Deployment "Credential keys must start with an uppercase letter"
+    if key->startsWith("DOCKER_") or key->startsWith("COMPOSE_") => throw Deployment "Reserved Docker credential key"
+}
+
+fn checked(target: Environment): Environment {
+    if target->keys() != [
+        "accessKeyEnv", "beforeDeploy", "bucket", "database", "endpoint", "every", "folder",
+        "image", "keep", "kind", "name", "network", "passwordEnv", "prefix", "region",
+        "scheduled", "secretKeyEnv", "service", "user"
+    ] => throw Deployment "Unexpected deployment fields"
+    label(target.name)
+    checkImage(target.image)
+    label(target.service)
+    if target.service == "backups" => throw Deployment "Database service cannot be named backups"
+    if target.network != "" { external(target.network) }
+    label(target.folder)
+    let chars = "abcdefghijklmnopqrstuvwxyz0123456789_"
+    if not (target.database.length > 0 and target.database.length <= 63) => throw Deployment "Database names must contain 1 to 63 characters"
+    if not target.database->containsOnly(chars) => throw Deployment "Invalid database name"
+    if not (target.user.length > 0 and target.user.length <= 32) => throw Deployment "Usernames must contain 1 to 32 characters"
+    if not (target.user->containsOnly(chars) and target.user != "root") => throw Deployment "Use a valid non-root database account"
+    variable(target.passwordEnv, "_PASSWORD")
+    if not (target.beforeDeploy or target.scheduled) => throw Deployment "Enable scheduled or pre-deploy backups"
+    if target.bucket == "" {
+        if not (target.prefix == "" and target.endpoint == "" and target.region == "us-east-1") => throw Deployment "Storage options require a bucket"
+        if not (target.accessKeyEnv == "" and target.secretKeyEnv == "") => throw Deployment "Storage credentials require a bucket"
+    } else {
+        label(target.bucket)
+        if target.bucket.length < 3 => throw Deployment "Bucket names must contain at least three characters"
+        label(target.region)
+        if target.prefix != "" {
+            if target.prefix.length > 240 => throw Deployment "Bucket prefix exceeds 240 characters"
+            for part in target.prefix->split("/") { label(part) }
+        }
+        if target.endpoint != "" {
+            if not (target.endpoint->startsWith("https://") and target.endpoint.length <= 261) => throw Deployment "Use an HTTPS endpoint of at most 261 characters"
+            let host = target.endpoint->slice(8)
+            if not host->contains(".") => throw Deployment "Specify a fully qualified endpoint host"
+            for part in host->split(".") { label(part) }
+        }
+        variable(target.accessKeyEnv, "_KEY")
+        variable(target.secretKeyEnv, "_KEY")
+        if target.accessKeyEnv == target.secretKeyEnv => throw Deployment "Use distinct access and secret keys"
+    }
+    return target
+}
+
+export fn block(
+    name: string, image: string, database: string, kind: Database = Database.postgres,
+    service: string? = null, user: string = "app", passwordEnv: string? = null,
+    network: string = "", folder: string = "backups", keep: Retention = 7,
+    scheduled: bool = true, every: IntervalSeconds = 86400, beforeDeploy: bool = true,
+    bucket: string = "", prefix: string = "", region: string = "us-east-1", endpoint: string = "",
+    accessKeyEnv: string = "", secretKeyEnv: string = ""
+): Environment {
+    let engine: string = kind
+    return checked({
+        name: name, image: image, database: database, kind: engine, service: service ?? engine,
+        user: user, passwordEnv: passwordEnv ?? (engine->upper() + "_PASSWORD"),
+        network: network, folder: folder, keep: keep, scheduled: scheduled, every: every,
+        beforeDeploy: beforeDeploy, bucket: bucket, prefix: prefix, region: region, endpoint: endpoint,
+        accessKeyEnv: accessKeyEnv, secretKeyEnv: secretKeyEnv
+    })
+}
+
+fn command(spec: Environment): list {
+    if spec.kind == "postgres" {
+        return ["pg_dump", "--clean", "--if-exists", "--no-owner", "--no-password",
+            "-h", spec.service, "-U", spec.user, "-d", spec.database]
+    }
+    let tool = spec.kind == "mariadb" ? "mariadb-dump" : "mysqldump"
+    return [tool, "--single-transaction", "--routines", "--triggers", "--no-tablespaces",
+        "-h", spec.service, "-u", spec.user, spec.database]
+}
+
+// Only the fixed script is shell input. The tool and database arguments remain an argv vector.
+// Publish atomically on the same volume and trim only this database's completed dumps.
+fn script(): string {
+    let body = ```sh
+umask 077
+folder="/backups/$FOLDER"
+mkdir -p "$folder"
+
+backup() (
+    tmp=$(mktemp -d "$folder/.work.XXXXXXXX") || exit 1
+    trap 'rm -f "$tmp/dump.sql" "$tmp/dump.gz"; rmdir "$tmp"' EXIT
+    trap 'exit 1' HUP INT TERM
+    stamp=$(date -u +%Y%m%d-%H%M%S) || exit 1
+    file="$folder/$stamp-$DB_NAME-$reason-${tmp##*.}.sql.gz"
+    "$@" > "$tmp/dump.sql" || exit 1
+    test -s "$tmp/dump.sql" || exit 1
+    gzip -c "$tmp/dump.sql" > "$tmp/dump.gz" || exit 1
+    gzip -t "$tmp/dump.gz" || exit 1
+    mv "$tmp/dump.gz" "$file" || exit 1
+
+    set -- "$folder"/[0-9]???????-??????-"$DB_NAME"-*.sql.gz
+    excess=$(($# - KEEP))
+    for old do
+        if [ "$excess" -gt 0 ] && [ "$old" != "$file" ]; then
+            rm -f "$old" || exit 1
+            excess=$((excess - 1))
+        fi
+    done
+    if [ -n "$DESTINATION" ]; then
+        rclone --config /dev/null copy "$folder" "$DESTINATION" --max-depth 1 \
+            --include "????????-??????-$DB_NAME-*.sql.gz" || exit 1
+    fi
+)
+
+reason=before-deploy
+if [ "$SCHEDULED" = no ]; then
+    backup "$@"
+    exit 0
+fi
+if [ "$BEFORE_DEPLOY" = no ]; then
+    touch /tmp/ready
+    sleep "$EVERY"
+    reason=scheduled
+fi
+while :; do
+    if backup "$@"; then
+        touch /tmp/ready
+    else
+        rm -f /tmp/ready
+        echo "Backup failed" >&2
+    fi
+    reason=scheduled
+    sleep "$EVERY"
+done
+```
+    return body->replace("$", "$$")
+}
+
+// Only serialize the validated fields and fixed strings assembled in this package.
+fn encode(value: any): string {
+    let kind = value->type()
+    if kind == "bool" or kind == "int" { return value->toString() }
+    if kind == "string" {
+        let text = value->replace("\\", "\\\\")->replace('"', '\\"')->replace("\n", "\\n")
+        return '"' + text + '"'
+    }
+    var items = []
+    if kind == "list" {
+        for item in value { items = items->push(encode(item)) }
+        return '[' + items->join(",") + ']'
+    }
+    if kind != "map" => throw Deployment "Unsupported configuration value"
+    for key in value->keys() {
+        items = items->push(encode(key) + ":" + encode(value[key]))
+    }
+    return '{' + items->join(",") + '}'
+}
+
+fn secret(key: string): string => '${' + key + ':?required}'
+
+export fn deploy(name: string, target: Environment): map {
+    if not (name === target.name) => throw Deployment "Selected name does not match deployment target"
+    let spec = checked(target)
+    var required = [spec.passwordEnv]
+    let key = spec.kind == "postgres" ? "PGPASSWORD" : "MYSQL_PWD"
+    var env = {
+        DB_NAME: spec.database, FOLDER: spec.folder, KEEP: spec.keep->toString(),
+        SCHEDULED: spec.scheduled ? "yes" : "no", EVERY: spec.every->toString(),
+        BEFORE_DEPLOY: spec.beforeDeploy ? "yes" : "no", DESTINATION: ""
+    }->set(key, secret(spec.passwordEnv))
+    if spec.bucket != "" {
+        required = required->push(spec.accessKeyEnv, spec.secretKeyEnv)
+        env = env->set("DESTINATION", "backup:" + spec.bucket + "/" + spec.prefix)
+        env = env->set("RCLONE_CONFIG_BACKUP_TYPE", "s3")
+        env = env->set("RCLONE_CONFIG_BACKUP_REGION", spec.region)
+        env = env->set("RCLONE_CONFIG_BACKUP_PROVIDER", spec.endpoint == "" ? "AWS" : "Other")
+        env = env->set("RCLONE_CONFIG_BACKUP_ACCESS_KEY_ID", secret(spec.accessKeyEnv))
+        env = env->set("RCLONE_CONFIG_BACKUP_SECRET_ACCESS_KEY", secret(spec.secretKeyEnv))
+        if spec.endpoint != "" { env = env->set("RCLONE_CONFIG_BACKUP_ENDPOINT", spec.endpoint) }
+    }
+    var service = {
+        image: spec.image, pull_policy: "never", environment: env, volumes: ["dumps:/backups"],
+        read_only: true, tmpfs: ["/tmp"], security_opt: ["no-new-privileges:true"], mem_limit: "256m",
+        entrypoint: ["/bin/sh", "-eu", "-c", script(), "backup"], command: command(spec)
+    }
+    let base = ["compose", "--project-name", name, "--file", "-"]
+    var args = base->push("run", "--rm")->push("--no-deps", "-T")->push("backups")
+    if spec.scheduled {
+        service = service->set("restart", "unless-stopped")
+        service = service->set("healthcheck", {
+            test: ["CMD", "test", "-f", "/tmp/ready"], interval: "5s", timeout: "3s",
+            start_period: "220s", retries: 1
+        })
+        args = base->push("up", "--detach")->push("--no-build", "--force-recreate")->push("--wait")
+    }
+    var doc = {name: name, volumes: {dumps: {}}, services: {backups: service}}
+    if spec.network != "" {
+        doc = doc->set("networks", {default: {external: true, name: spec.network}})
+    }
+    return {program: "docker", args: args, input: encode(doc), required: required}
+}

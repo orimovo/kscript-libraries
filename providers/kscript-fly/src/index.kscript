@@ -1,0 +1,131 @@
+// Single-command deployments for existing apps. Only validated data enters fly.toml.
+export enum Strategy { rolling, immediate, bluegreen, canary }
+export enum Action { deploy, rollback }
+export type WaitSeconds with [int] { min: 1, max: 300 }
+export type MachineCount with [int] { min: 1, max: 32 }
+export type IntervalSeconds with [int] { min: 1, max: 3600 }
+export type VolumeGiB with [int] { min: 1, max: 500 }
+export type CpuCount with [int] { oneOf: [1, 2, 4, 8] }
+export type SitePort with [int] { min: 0, max: 65535 }
+
+export interface Environment {
+    name: string, app: string, image: string, region: string, strategy: Strategy,
+    wait: WaitSeconds, memory: string, cpus: CpuCount, machines: MachineCount, port: SitePort, https: bool,
+    stopWhenIdle: bool, health: string, every: IntervalSeconds, timeout: int,
+    volume: string, volumeSize: VolumeGiB, action: Action
+}
+
+fn label(text: string) {
+    if not (text.length >= 1 and text.length <= 63) => throw Deployment "Labels must contain 1 to 63 characters"
+    if not text->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-") => throw Deployment "Use lowercase letters, numbers or hyphens in labels"
+    if text->startsWith("-") or text->endsWith("-") => throw Deployment "Labels cannot start or end with a hyphen"
+}
+
+fn checkImage(image: string) {
+    if image.length > 327 => throw Deployment "Image reference exceeds 327 characters"
+    let parts = image->split("@sha256:")
+    if parts.length != 2 or parts[0].length > 255 or parts[1].length != 64 => throw Deployment "Pin the image to a SHA-256 digest"
+    let repo = parts[0]->split("/")
+    if not (repo.length >= 2 and repo[0]->contains(".")) => throw Deployment "Include the registry host and repository in the image"
+    for part in repo[0]->split(".") { label(part) }
+    for part in repo->skip(1) { label(part) }
+    if not parts[1]->containsOnly("0123456789abcdef") => throw Deployment "Image digest must use lowercase hexadecimal digits"
+}
+
+fn checked(target: Environment): Environment {
+    if target->keys() != [
+        "action", "app", "cpus", "every", "health", "https", "image", "machines", "memory",
+        "name", "port", "region", "stopWhenIdle", "strategy", "timeout", "volume", "volumeSize", "wait"
+    ] => throw Deployment "Unexpected deployment fields"
+    label(target.name)
+    label(target.app)
+    checkImage(target.image)
+    if target.region != "" {
+        if not (target.region.length == 3 and target.region->containsOnly("abcdefghijklmnopqrstuvwxyz")) => throw Deployment "Region requires three lowercase letters"
+    }
+    let memory = target.memory
+    if not (memory.length >= 3 and memory.length <= 7 and not memory->startsWith("0")) => throw Deployment "Invalid memory size"
+    if not (memory->slice(-2) in ["mb", "gb"] and memory->slice(0, -2)->containsOnly("0123456789")) => throw Deployment "Specify memory in mb or gb"
+    if not (target.timeout >= 1 and target.timeout <= target.every) => throw Deployment "Timeout must be positive and cannot exceed the interval"
+    if target.port == 0 and (target.health != "" or target.stopWhenIdle) {
+        throw Deployment "A worker cannot use health checks or idle shutdown"
+    }
+    let path = target.health
+    if path != "" and path != "/" {
+        if not (path.length <= 240 and path->startsWith("/")) => throw Deployment "Use an absolute health path of at most 240 characters"
+        for part in path->split("/")->skip(1) {
+            if not (part.length >= 1 and part.length <= 63) => throw Deployment "Path components must contain 1 to 63 characters"
+            if not part->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-_") => throw Deployment "Invalid path component character"
+        }
+    }
+    if target.volume != "" {
+        if not (target.region != "" and target.volume.length <= 30) => throw Deployment "Volumes require a region and a name up to 30 characters"
+        if not target.volume->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789_") => throw Deployment "Invalid volume name"
+        if not (target.strategy in ["rolling", "immediate"]) => throw Deployment "Volume deployments require rolling or immediate updates"
+    }
+    return target
+}
+
+export fn block(
+    name: string, app: string, image: string, region: string = "",
+    strategy: Strategy = Strategy.rolling, wait: WaitSeconds = 120,
+    memory: string = "512mb", cpus: CpuCount = 1, machines: MachineCount = 1,
+    port: port? = 8080, https: bool = true, stopWhenIdle: bool = false,
+    health: string = "", every: IntervalSeconds = 30, timeout: int = 5,
+    volume: string = "", volumeSize: VolumeGiB = 1, action: Action = Action.deploy
+): Environment {
+    return checked({
+        name: name, app: app, image: image, region: region, strategy: strategy,
+        wait: wait, memory: memory, cpus: cpus, machines: machines, port: port ?? 0,
+        https: https, stopWhenIdle: stopWhenIdle, health: health, every: every,
+        timeout: timeout, volume: volume, volumeSize: volumeSize, action: action
+    })
+}
+
+export fn config(target: Environment): string {
+    let spec = checked(target)
+    var lines = ['app = "' + spec.app + '"']
+    if spec.region != "" { lines = lines->push('primary_region = "' + spec.region + '"') }
+    lines = lines->push("[env]", '  KSCRIPT_ENV = "prod"')
+    if spec.port > 0 {
+        let stop = spec.stopWhenIdle ? "stop" : "off"
+        let minimum = spec.stopWhenIdle ? 0 : spec.machines
+        lines = lines->push("[http_service]")
+            ->push("  internal_port = " + spec.port->toString())
+            ->push("  force_https = " + spec.https->toString())
+            ->push('  auto_stop_machines = "' + stop + '"')
+            ->push("  auto_start_machines = true")
+            ->push("  min_machines_running = " + minimum->toString())
+        if spec.health != "" {
+            lines = lines->push("  [[http_service.checks]]")
+                ->push('    grace_period = "10s"')
+                ->push('    interval = "' + spec.every->toString() + 's"')
+                ->push('    timeout = "' + spec.timeout->toString() + 's"')
+                ->push('    method = "GET"')
+                ->push('    path = "' + spec.health + '"')
+        }
+    }
+    if spec.volume != "" {
+        lines = lines->push("[[mounts]]")
+            ->push('  source = "' + spec.volume + '"')
+            ->push('  destination = "/var/lib/kscript"')
+            ->push("  initial_size = " + spec.volumeSize->toString())
+    }
+    return lines->push("[[vm]]")
+        ->push('  memory = "' + spec.memory + '"')
+        ->push('  cpu_kind = "shared"')
+        ->push("  cpus = " + spec.cpus->toString())->join("\n") + "\n"
+}
+
+export fn deploy(name: string, target: Environment): map {
+    if not (name === target.name) => throw Deployment "Selected name does not match deployment target"
+    let input = config(target)
+    var args = [
+        "deploy", "--app", target.app, "--config", "/dev/stdin", "--image", target.image,
+        "--strategy", target.strategy, "--wait-timeout", target.wait->toString() + "s",
+        "--no-public-ips", "--skip-release-command"
+    ]
+    if target.machines == 1 { args = args->push("--ha=false") }
+    if target.action == "rollback" { args = args->push("--rollback") }
+    return {program: "flyctl", args: args, input: input, required: ["FLY_API_TOKEN", "FLY_CONFIG_DIR"]}
+}

@@ -19,3 +19,12 @@ fn testDistinctTermsAndTitleBoost() {
         ->upsert({id: "b", title: "Blue sky", body: ""})
     assert(records->query("Blue BLUE sky").ids == ["b", "a"])
 }
+
+fn testRejectsInvalidInput() {
+    try {
+        search.index()->query("x"->repeat(513))
+        assert(false)
+    } catch SearchError as failure {
+        assert(failure.message == "Query exceeds 512 characters")
+    }
+}

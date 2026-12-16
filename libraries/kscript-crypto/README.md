@@ -6,9 +6,9 @@ Declare `kscript/service` and `kscript/crypto` in the application with `"service
 import "kscript/crypto" as crypto
 
 let token = crypto.randomToken()
-assert(token.length == 64)
+if token.length != 64 => throw Token "Expected a 256-bit token"
 let digest = crypto.sha256("abc")
-assert(digest == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+echo digest
 ```
 
 `hashPassword(password)` accepts 1 to 1024 UTF-8 bytes and returns an Argon2id PHC string with a fresh 16-byte salt. The profile uses version 19, 19 MiB, two iterations, one lane and a 32-byte output. See the [OWASP password storage guidance](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html). `verifyPassword(password, hash)` returns false for mismatches, malformed hashes and other profiles. Checking the profile before verification bounds the work requested by a hash.

@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from zipfile import ZipFile, ZipInfo
 
-from releases import package_version
+from releases import package_version, packages
 
 
 LIBRARIES = Path(__file__).resolve().parents[1] / "libraries"
@@ -56,16 +56,16 @@ def package_build(folder):
 def build(editor, output, libraries=LIBRARIES, builds=None, tag=None):
     files = {name: source(name, libraries) for name in WEB}
     versions = {}
-    for folder in sorted(libraries.glob("kscript-*")):
-        slug = folder.name.removeprefix("kscript-")
+    folders = packages(libraries)
+    for slug, folder in folders.items():
         manifest = f"{folder.name}/kscript.json"
         entry = f"{folder.name}/src/index.kscript"
-        files[manifest] = source(manifest, libraries)
+        files[manifest] = source(manifest, folder.parent)
         data = json.loads(files[manifest])
         versions[slug] = package_version(slug, data)
         if data["schemaVersion"] != 1 or data["exports"] != {".": "src/index.kscript"}:
             raise ValueError(f"Unsupported manifest or entry point: {manifest}")
-        files[entry] = source(entry, libraries)
+        files[entry] = source(entry, folder.parent)
         parts = data.get("parts", [])
         if not isinstance(parts, list) or not (int("parts" in data) <= len(parts) <= 32):
             raise ValueError(f"Invalid parts in {manifest}")
@@ -75,7 +75,7 @@ def build(editor, output, libraries=LIBRARIES, builds=None, tag=None):
             key = f"{folder.name}/{part}"
             if key in files:
                 raise ValueError(f"Duplicate contract in {manifest}")
-            files[key] = source(key, libraries)
+            files[key] = source(key, folder.parent)
 
     vsix = read(editor, MAX_EDITOR)
     with ZipFile(BytesIO(vsix)) as archive:
@@ -95,7 +95,7 @@ def build(editor, output, libraries=LIBRARIES, builds=None, tag=None):
             raise ValueError("Invalid catalogue release tag")
         catalog["artifacts"] = {}
         for slug, version in versions.items():
-            if slug == "ide" or not (libraries / f"kscript-{slug}/ci/build.sh").is_file():
+            if slug == "ide" or not (folders[slug] / "ci/build.sh").is_file():
                 continue
             name = f"library-{slug}.zip"
             data = package_build(builds / f"library-{slug}")

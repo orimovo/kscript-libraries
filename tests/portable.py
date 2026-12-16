@@ -23,7 +23,7 @@ def exercise(kscript, root):
         dependencies["kscript/" + slug] = {"path": folder}
     manifest = {"schemaVersion": 1, "dependencies": dependencies}
     (app / "kscript.json").write_text(json.dumps(manifest), encoding="utf-8")
-    entry = app / "main.kscript"
+    entry = app / "main.test.kscript"
     env = dict(os.environ, KSCRIPT_HOME=str(root / "home"), KSCRIPT_ENV="prod")
 
     def cli(command, *args, error=None):
@@ -51,7 +51,7 @@ def exercise(kscript, root):
         return run
 
     def load(name, packages):
-        shutil.copyfile(TESTS / (name + ".kscript"), entry)
+        shutil.copyfile(TESTS / (name + ".test.kscript"), entry)
         cli("lock")
         cli("check")
         for slug in packages:
@@ -88,8 +88,8 @@ def exercise(kscript, root):
                           if line.startswith("import "))
         for i, expression in enumerate(invalid):
             entry.write_text(imports + "echo " + expression + "\n", encoding="utf-8")
-            cli("run", error="KS_ASSERT")
-            build(f"{name}-invalid-{i}")(error="KS_ASSERT")
+            cli("run", error="KS_THROW")
+            build(f"{name}-invalid-{i}")(error="KS_THROW")
         for expression, code in rejected:
             entry.write_text(imports + "echo " + expression + "\n", encoding="utf-8")
             cli("check", error=code)

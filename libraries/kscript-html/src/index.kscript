@@ -25,13 +25,13 @@ fn validTag(tag: string): bool {
 fn renderText(text: string, values: map): string {
     let parts = text->split('{')
     var result = parts[0]
-    assert(not result->contains('}'))
+    if result->contains('}') => throw HtmlError "Unexpected closing brace"
     for i in 1..parts.length {
         let item = parts[i]
         let key = item->before('}')
         let suffix = item->after('}')
-        assert(item->contains('}') and not suffix->contains('}'))
-        assert(key != "" and values->has(key))
+        if not item->contains('}') or suffix->contains('}') => throw HtmlError "Unbalanced slot braces"
+        if key == "" or not values->has(key) => throw HtmlError "Missing template value"
         result += escape(values[key]) + suffix
     }
     return result
@@ -39,45 +39,45 @@ fn renderText(text: string, values: map): string {
 
 // Pass a trusted template. Only its original text is scanned for slots.
 export fn render(template: string, values: map): string {
-    assert(template.length <= 65536 and template->countOf("<") <= 1024 and template->countOf('{') <= 256)
+    if template.length > 65536 or template->countOf("<") > 1024 or template->countOf('{') > 256 => throw HtmlError "Template exceeds size, tag or slot limit"
     let parts = template->split("<")
     var result = renderText(parts[0], values)
     for i in 1..parts.length {
         let item = parts[i]
         let tag = item->before(">")
-        assert(item->contains(">") and tag.length <= 1024 and validTag(tag))
+        if not item->contains(">") or tag.length > 1024 or not validTag(tag) => throw HtmlError "Invalid literal tag"
         result += "<{tag}>" + renderText(item->after(">"), values)
     }
     return result
 }
 
 fn slotKey(key: string): string {
-    assert(key != "" and key->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"))
+    if key == "" or not key->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") => throw HtmlError "Invalid slot key"
     return key
 }
 
 fn attribute(tag: string, name: string, value: string): string {
     if name in ["href", "src"] {
         // An HTTPS URL alone does not make a script or frame safe.
-        assert((name == "href" and tag in ["a", "area", "link"]) or (name == "src" and tag == "img"))
-        assert(value.length <= 8192)
-        assert(value->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~:/?#[]@!$&()*+,;=%"))
-        assert(not value->startsWith("//"))
+        if not ((name == "href" and tag in ["a", "area", "link"]) or (name == "src" and tag == "img")) => throw HtmlError "Invalid URL attribute context"
+        if value.length > 8192 => throw HtmlError "URL exceeds 8192 characters"
+        if not value->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~:/?#[]@!$&()*+,;=%") => throw HtmlError "Invalid URL character"
+        if value->startsWith("//") => throw HtmlError "Protocol-relative URL"
         if value->startsWith("https://") {
             let authority = value->slice(8)->before("/")->before("?")->before("#")
-            assert(authority != "" and not authority->contains("@"))
+            if authority == "" or authority->contains("@") => throw HtmlError "Invalid URL authority"
         } else {
-            assert(not value->contains(":"))
+            if value->contains(":") => throw HtmlError "Unsupported URL scheme"
         }
     } else if name in ["minlength", "maxlength"] {
         // A form limit is an unsigned decimal count, never free-form text.
-        assert(tag in ["input", "textarea"])
-        assert(value != "" and value.length <= 10 and value->containsOnly("0123456789"))
-        assert(value->toInt() <= 2147483647)
+        if not (tag in ["input", "textarea"]) => throw HtmlError "Invalid length attribute context"
+        if value == "" or value.length > 10 or not value->containsOnly("0123456789") => throw HtmlError "Expected a decimal length"
+        if value->toInt() > 2147483647 => throw HtmlError "Length exceeds 2147483647"
     } else if name == "value" {
-        assert(tag in ["input", "button", "option"])
+        if not (tag in ["input", "button", "option"]) => throw HtmlError "Invalid form attribute context"
     } else {
-        assert(name in ["alt", "title", "id", "class", "lang", "role", "aria-label", "aria-current", "placeholder", "datetime"])
+        if not (name in ["alt", "title", "id", "class", "lang", "role", "aria-label", "aria-current", "placeholder", "datetime"]) => throw HtmlError "Unsupported attribute"
     }
     return escape(value)
 }
@@ -88,30 +88,30 @@ fn attribute(tag: string, name: string, value: string): string {
 fn opening(raw: string, name: string, values: map): string {
     if not raw->contains('{{') and not raw->contains('"') and not raw->contains("'") { return raw }
     let parts = raw->split('"')
-    assert(parts.length % 2 == 1 and parts.length <= 129)
+    if parts.length % 2 != 1 or parts.length > 129 => throw HtmlError "Expected balanced quotes and at most 64 attributes"
     var out = ""
     for i in 0..parts.length {
         let part = parts[i]
         if i % 2 == 0 {
-            assert(not part->contains("'") and not part->contains('{{') and not part->contains('}}'))
+            if part->contains("'") or part->contains('{{') or part->contains('}}') => throw HtmlError "Invalid attribute syntax"
             if i > 0 and part != "" {
-                assert(part == "/" or part[0]->isBlank())
+                if not (part == "/" or part[0]->isBlank()) => throw HtmlError "Expected space before attribute"
             }
             if i + 1 == parts.length {
-                assert(not part->contains("="))
+                if part->contains("=") => throw HtmlError "Missing quoted attribute"
             } else {
-                assert(part->endsWith("=") and part->countOf("=") == 1)
+                if not part->endsWith("=") or part->countOf("=") != 1 => throw HtmlError "Expected one attribute assignment"
             }
             out += part
         } else if part->contains('{{') or part->contains('}}') {
-            assert(part->startsWith('{{@') and part->endsWith('}}'))
+            if not part->startsWith('{{@') or not part->endsWith('}}') => throw HtmlError "Expected an attribute slot"
             let key = slotKey(part->slice(3, -2))
             let attr = parts[i - 1]->split()->last()->before("=")
-            assert(values->has(key))
+            if not values->has(key) => throw HtmlError "Missing attribute value"
             // External destinations on a link element are only allowed for
             // canonical metadata. Stylesheet assets stay on this origin.
             if name == "link" and attr == "href" and not raw->startsWith('link rel="canonical" ') {
-                assert(values[key]->startsWith("/") and not values[key]->contains(":"))
+                if not values[key]->startsWith("/") or values[key]->contains(":") => throw HtmlError "Expected a local path"
             }
             out += '"' + attribute(name, attr, values[key]) + '"'
         } else {
@@ -123,20 +123,20 @@ fn opening(raw: string, name: string, values: map): string {
 
 fn composeText(text: string, values: map, components: map, context: string): string {
     if not text->contains('{{') { return text }
-    assert(context in ["", "title", "textarea"])
+    if not (context in ["", "title", "textarea"]) => throw HtmlError "Invalid text slot context"
     let parts = text->split('{{')
     var result = parts[0]
     for i in 1..parts.length {
         let part = parts[i]
-        assert(part->contains('}}'))
+        if not part->contains('}}') => throw HtmlError "Unclosed slot"
         let slot = part->before('}}')
         let child = slot->startsWith(">")
         let key = slotKey(child ? slot->slice(1) : slot)
         if child {
-            assert(context == "" and components->has(key))
+            if context != "" or not components->has(key) => throw HtmlError "Missing component or invalid component context"
             result += components[key]
         } else {
-            assert(values->has(key))
+            if not values->has(key) => throw HtmlError "Missing text value"
             result += escape(values[key])
         }
         result += part->after('}}')
@@ -148,8 +148,8 @@ fn composeText(text: string, values: map, components: map, context: string): str
 // Keep executable, raw-text and foreign content literal. A rendered child
 // is an explicit trust boundary and never becomes parser input.
 export fn compose(template: string, values: map, components: map): string {
-    assert(template.length <= 65536 and template->countOf("<") <= 1024 and template->countOf('{{') <= 256)
-    assert(not template->contains("\u0000"))
+    if template.length > 65536 or template->countOf("<") > 1024 or template->countOf('{{') > 256 => throw HtmlError "Template exceeds size, tag or slot limit"
+    if template->contains("\u0000") => throw HtmlError "Template contains NUL"
     let parts = template->split("<")
     var result = composeText(parts[0], values, components, "")
     var context = ""
@@ -157,33 +157,33 @@ export fn compose(template: string, values: map, components: map): string {
     for i in 1..parts.length {
         let item = parts[i]
         let tag = item->before(">")
-        assert(item->contains(">") and not tag->isBlank() and tag.length <= 8192)
+        if not item->contains(">") or tag->isBlank() or tag.length > 8192 => throw HtmlError "Malformed or oversized tag"
         if tag->startsWith("!--") or tag->lower() == "!doctype html" {
-            assert(context == "" and not tag->contains('{{') and (tag->endsWith("--") or tag->lower() == "!doctype html"))
+            if not (context == "" and not tag->contains('{{') and (tag->endsWith("--") or tag->lower() == "!doctype html")) => throw HtmlError "Invalid declaration or comment"
             result += "<{tag}>"
         } else {
             let token = tag->split()->first()->lower()
             let name = token->endsWith("/") ? token->slice(0, -1) : token
             if name->startsWith("/") {
-                assert(tag->lower() == name and name->slice(1)->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-"))
+                if tag->lower() != name or not name->slice(1)->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-") => throw HtmlError "Invalid closing tag"
             } else {
-                assert(name != "" and name != "plaintext" and name->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-"))
+                if name == "" or name == "plaintext" or not name->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-") => throw HtmlError "Invalid tag name"
             }
             if context != "" {
-                assert(not tag->contains('{{'))
+                if tag->contains('{{') => throw HtmlError "Slots are forbidden in closing tags"
                 if tag->lower() == "/" + context {
                     context = ""
                 } else {
-                    assert(context in ["svg", "math"] and not (name in special))
+                    if not (context in ["svg", "math"]) or (name in special) => throw HtmlError "Invalid nested special element"
                 }
             } else if name in special {
-                assert(not tag->contains('{{'))
+                if tag->contains('{{') => throw HtmlError "Slots are forbidden in literal tags"
                 context = name
             }
             result += "<" + opening(tag, name, values) + ">"
         }
         result += composeText(item->after(">"), values, components, context)
     }
-    assert(context == "")
+    if context != "" => throw HtmlError "Unclosed special element"
     return result
 }

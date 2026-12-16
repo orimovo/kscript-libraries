@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 
-LIBRARIES = Path(__file__).resolve().parents[1] / "libraries"
+PROVIDER_ROOT = Path(__file__).resolve().parents[1] / "providers"
 PROVIDERS = """docker server systemd fly kubernetes backups caddy lets-encrypt nginx
 mailpit mariadb meilisearch mysql postgres redis-provider rustfs valkey""".split()
 PROGRAMS = {"server": "ssh", "systemd": "ssh", "fly": "flyctl", "kubernetes": "kubectl"}
@@ -16,14 +16,16 @@ SECRET = "fixture-value-never-print"
 
 
 def registration(slug):
-    doc = (LIBRARIES / f"kscript-{slug}" / "README.md").read_text(encoding="utf-8")
+    doc = (PROVIDER_ROOT / f"kscript-{slug}" / "README.md").read_text(encoding="utf-8")
     start = f'import "kscript/{slug}" as environment'
     block = doc.split(start, 1)[1].split("= environment {", 1)[1].split("\n```", 1)[0]
-    block = block.split("\nassert(", 1)[0].split("\nlet plan =", 1)[0]
+    block = block.split("\nlet ", 1)[0]
     return start + "\n" + "environment {" + block.replace('name: "staging"', f'name: "{slug}"') + "\n"
 
 
 def check(cli, root):
+    available = {path.name.removeprefix("kscript-") for path in PROVIDER_ROOT.glob("kscript-*")}
+    assert available == set(PROVIDERS), available.symmetric_difference(PROVIDERS)
     env = dict(os.environ, KSCRIPT_HOME=str(root / "home"), KSCRIPT_ENV="ci", NEVER_PASS=SECRET)
     receipt = root / "received.json"
 

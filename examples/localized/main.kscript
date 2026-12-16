@@ -27,5 +27,5 @@ fn handle(req: http.Request): bool {
 }
 
 fn main() {
-    assert(handle(http.receive()))
+    if not handle(http.receive()) => throw Response "Could not send the HTTP response"
 }

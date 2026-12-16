@@ -6,10 +6,10 @@ This pure KScript library reads and writes small XML data trees. It needs no hos
 import "kscript/xml" as xml
 
 let book = xml.read('<book id="7">Tea &amp; <b>coffee</b></book>')
-assert(book.attributes.id == "7")
-assert(book.children[0] == "Tea & ")
-assert(book.children[1].name == "b")
-assert(xml.read(xml.write(book)) == book)
+echo book.attributes.id // "7"
+echo book.children[0] // "Tea & "
+echo book.children[1].name // "b"
+echo xml.read(xml.write(book)) // book
 
 let item = {name: "item", attributes: {id: "8"}, children: ["A < B"]}
 echo xml.write(item)
@@ -23,6 +23,6 @@ echo xml.write(item)
 - Only `&amp;`, `&lt;`, `&gt;`, `&quot;` and `&apos;` are decoded, once. Writing escapes all five characters, orders attributes by key, uses double quotes and emits empty elements as `<name/>`.
 - The reader rejects declarations, DTDs, processing instructions, comments, CDATA, namespaces, numeric references and custom entities. It never resolves external resources.
 - Input and serialized output each have a limit of 8,192 Unicode characters. Escaping may exceed the output limit even when the input fits. Each element allows 32 attributes and 128 children. The root counts as level 1 of 16.
-- Malformed documents, unsupported syntax, invalid tree shapes and exceeded bounds fail an assertion (`KS_ASSERT`).
+- Malformed documents, unsupported syntax, invalid tree shapes and exceeded bounds raise `XmlError`.
 
 Run `python3 -B tests/xml.py /path/to/kscript` from the library repository to check a locked application in the VM and as a standalone executable.

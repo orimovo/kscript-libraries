@@ -12,10 +12,8 @@ let books = router.group("/books", [
 ])
 let routes: router.Router = router.table(books)
 let result: router.Match = router.match(routes, method: router.Method.GET, path: "/books/007")
-assert(result->matched() and result.name == "show")
-assert(result->parameter("id") == "007")
-assert(router.match(routes, router.Method.GET, "/books/new").name == "form")
-assert(router.match(routes, router.Method.DELETE, "/books/new").allow == "GET")
+if not result->matched() => throw Missing "Book route did not match"
+let id = result->parameter("id") ?? throw Missing "Book identifier required"
 ```
 
 Copy this directory into an application as `kscript-router` and add `"kscript/router": {"path": "kscript-router"}` under `dependencies` in its `kscript.json`. Save the example as `main.kscript`, run `kscript lock main.kscript`, review the lock and run `kscript run main.kscript --locked`.
@@ -24,7 +22,7 @@ Copy this directory into an application as `kscript-router` and add `"kscript/ro
 
 - `router.route(method, path, name)` creates a `Route`. The name identifies a handler in your application. No code runs during a match.
 - `router.group(prefix, routes)` returns a new list with a common path prefix. A child at `/` maps to the prefix itself. Groups can nest and prefixes may contain parameters.
-- `router.table(routes)` validates up to 256 declarations and returns a reusable `Router`. Pass it unchanged to `match`. Invalid declarations fail with `KS_ASSERT`, including equivalent patterns for the same method such as `/:x` and `/:y`.
+- `router.table(routes)` validates up to 256 declarations and returns a reusable `Router`. Pass it unchanged to `match`. Invalid declarations throw `RouteContract`, including equivalent patterns for the same method such as `/:x` and `/:y`.
 
 Declare GET, HEAD, POST, PUT, PATCH, DELETE and OPTIONS explicitly. Write a parameter as a whole segment starting with `:`. Each parameter captures exactly one segment and must have a unique name within its path. Parameter and handler names use ASCII letters, digits and underscores, start with a letter or underscore, and contain up to 64 characters.
 

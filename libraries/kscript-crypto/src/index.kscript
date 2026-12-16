@@ -2,7 +2,7 @@ import "kscript/service" as service
 
 fn request(fields: string[]): string {
     let reply = service.call(fields)
-    assert(reply.ok and reply.values.length == 1)
+    if not reply.ok or reply.values.length != 1 => throw CryptoService "Expected one cryptographic result"
     return reply.values[0]
 }
 
@@ -10,7 +10,7 @@ export fn hashPassword(password: string): string => request(["crypto.hashPasswor
 
 export fn verifyPassword(password: string, hash: string): bool {
     let result = request(["crypto.verifyPassword", password, hash])
-    assert(result in ["0", "1"])
+    if not (result in ["0", "1"]) => throw CryptoService "Invalid password verification result"
     return result == "1"
 }
 

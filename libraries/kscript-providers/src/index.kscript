@@ -5,17 +5,17 @@ export interface Deployment { provider: Provider, environment: Profile, select: 
 
 // Providers describe a target project. Only a separate caller can act on a plan.
 fn checkPart(part: string) {
-    assert(part.length > 0 and part.length <= 63)
-    assert(not part->startsWith("-") and not part->endsWith("-"))
+    if part.length == 0 or part.length > 63 => throw Validation "Expected a label of 1 to 63 characters"
+    if part->startsWith("-") or part->endsWith("-") => throw Validation "Labels cannot start or end with a hyphen"
     for char in part->chars() {
-        assert("abcdefghijklmnopqrstuvwxyz0123456789-"->contains(char))
+        if not "abcdefghijklmnopqrstuvwxyz0123456789-"->contains(char) => throw Validation "Labels accept lowercase letters, digits and hyphens"
     }
 }
 
 fn checkEntry(entry: string) {
-    assert(entry.length <= 240 and entry->endsWith(".kscript"))
+    if not (entry.length <= 240 and entry->endsWith(".kscript")) => throw Validation "Expected a script path of at most 240 characters"
     let stem = entry->before(".")
-    assert(stem + ".kscript" == entry)
+    if stem + ".kscript" != entry => throw Validation "Expected a single .kscript extension"
     for part in stem->split("/") {
         checkPart(part)
     }
@@ -23,11 +23,11 @@ fn checkEntry(entry: string) {
 
 // A fully qualified repository and immutable SHA-256 digest. No tags or credentials.
 fn checkImage(image: string) {
-    assert(image.length <= 327)
+    if image.length > 327 => throw Validation "Image reference exceeds 327 characters"
     let parts = image->split("@sha256:")
-    assert(parts.length == 2 and parts[0].length <= 255 and parts[1].length == 64)
+    if not (parts.length == 2 and parts[0].length <= 255 and parts[1].length == 64) => throw Validation "Expected an image pinned by SHA-256"
     let path = parts[0]->split("/")
-    assert(path.length >= 2 and path[0]->contains("."))
+    if not (path.length >= 2 and path[0]->contains(".")) => throw Validation "Expected a registry and repository"
     for label in path[0]->split(".") {
         checkPart(label)
     }
@@ -35,14 +35,14 @@ fn checkImage(image: string) {
         checkPart(part)
     }
     for char in parts[1]->chars() {
-        assert("0123456789abcdef"->contains(char))
+        if not "0123456789abcdef"->contains(char) => throw Validation "Expected lowercase hexadecimal in the image digest"
     }
 }
 
 fn selection(required: list, omit: string[]?): list {
     var labels = required
     let extra = omit ?? []
-    assert(extra.length <= 32)
+    if extra.length > 32 => throw Validation "Expected at most 32 additional labels"
     for label in extra {
         checkPart(label)
         labels = labels->push(label)
@@ -87,46 +87,48 @@ export interface Setup {
 
 fn checkService(name: string) {
     checkPart(name)
-    assert(name != "worker")
+    if name == "worker" => throw Validation "The worker service name is reserved"
 }
 
 fn checkVariable(name: string) {
-    assert(name.length > 0 and name.length <= 128 and name != "KSCRIPT_ENV")
+    if not (name.length > 0 and name.length <= 128 and name != "KSCRIPT_ENV") => throw Validation "Expected a nonreserved variable name of at most 128 characters"
     let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ_"
     let chars = name->chars()
-    assert(letters->contains(chars[0]))
-    for char in chars => assert((letters + "0123456789")->contains(char))
+    if not letters->contains(chars[0]) => throw Validation "Invalid initial variable character"
+    for char in chars {
+        if not (letters + "0123456789")->contains(char) => throw Validation "Invalid variable character"
+    }
 }
 
 fn checkHealth(health: map) {
-    assert(health->keys() == ["every", "path", "timeout", "tries"])
+    if health->keys() != ["every", "path", "timeout", "tries"] => throw Validation "Unexpected health check fields"
     let path = health.path
-    assert(path->type() == "string" and path.length <= 240 and path->startsWith("/"))
+    if not (path->type() == "string" and path.length <= 240 and path->startsWith("/")) => throw Validation "Expected an absolute health path of at most 240 characters"
     if path != "/" {
         for part in path->split("/")->skip(1) => checkPart(part)
     }
     for value in [health.every, health.timeout] {
-        assert(value->type() == "int" and value >= 1 and value <= 3600)
+        if not (value->type() == "int" and value >= 1 and value <= 3600) => throw Validation "Health interval and timeout must be 1 to 3600 seconds"
     }
-    assert(health.tries->type() == "int" and health.tries >= 1 and health.tries <= 100)
+    if not (health.tries->type() == "int" and health.tries >= 1 and health.tries <= 100) => throw Validation "Health attempts must be between 1 and 100"
 }
 
 fn checked(plan: Setup): Setup {
     checkPart(plan.name)
     checkEntry(plan.entry)
-    assert(plan.kind in ["script", "site", "service"])
-    assert(plan.restart in ["no", "on-failure", "always", "unless-stopped"])
+    if not (plan.kind in ["script", "site", "service"]) => throw Validation "Unknown process kind"
+    if not (plan.restart in ["no", "on-failure", "always", "unless-stopped"]) => throw Validation "Unknown restart policy"
     if plan.kind == "site" {
-        assert(plan.port >= 1 and plan.port <= 65535)
+        if plan.port < 1 or plan.port > 65535 => throw Validation "Expected a site port between 1 and 65535"
         if plan.health.length > 0 => checkHealth(plan.health)
     } else {
-        assert(plan.port == 0 and plan.health.length == 0)
+        if not (plan.port == 0 and plan.health.length == 0) => throw Validation "Only sites accept ports and health checks"
     }
-    assert(plan.services.length <= 32 and plan.required.length <= 64)
+    if not (plan.services.length <= 32 and plan.required.length <= 64) => throw Validation "Expected up to 32 services and 64 requirements"
     for name in plan.services->keys() {
         checkService(name)
         let spec = plan.services[name]
-        assert(spec->type() == "map" and spec->keys() == ["image"])
+        if not (spec->type() == "map" and spec->keys() == ["image"]) => throw Validation "Expected a service with only an image field"
         checkImage(spec.image)
     }
     for name in plan.required => checkVariable(name)
@@ -210,7 +212,7 @@ export fn block(
 ): Setup {
     var plan = run(setup(name, parent), kind, entry, port, restart)
     let images = services ?? {}
-    assert(images.length <= 32)
+    if images.length > 32 => throw Validation "Expected at most 32 service images"
     for key in images->keys() => plan = service(plan, key, images[key])
     if require != null => plan = env(plan, require)
     if settings != null => plan = config(plan, settings)
@@ -221,7 +223,7 @@ export fn block(
 // A setup name is independent of the target CLI's dependency profile.
 export fn host(self: Setup, profile: string): list {
     let plan = checked(self)
-    assert(profile in ["local", "dev", "ci", "prod"])
+    if not (profile in ["local", "dev", "ci", "prod"]) => throw Validation "Unknown host profile"
     var argv = ["kscript", "run", plan.entry]
     if plan.kind == "site" {
         argv = argv->push("--serve")->push("--listen")->push("127.0.0.1:" + plan.port->toString())

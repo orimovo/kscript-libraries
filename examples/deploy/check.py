@@ -28,7 +28,8 @@ def check(kscript, root):
             return doc["result"]
 
     for name in ("kscript-docker", "kscript-providers"):
-        shutil.copytree(LIBRARIES / name, app / "libraries" / name)
+        source = LIBRARIES.parent / "providers" if name == "kscript-docker" else LIBRARIES
+        shutil.copytree(source / name, app / "libraries" / name)
     for package in ("kscript/docker", "kscript/providers"):
         graph = cli("tree", "environments.kscript", "--why", package, "--locked")
         assert graph["origin"] == "local" and graph["effectiveGrants"] == [], graph

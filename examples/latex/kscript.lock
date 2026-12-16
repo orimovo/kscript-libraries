@@ -5,10 +5,10 @@
       "imports": {},
       "manifest": {
         "name": "kscript/latex",
-        "sha256": "9ab316288b550e53c6ca20b4759906a500eb5d3ff3840d24edd87549b9aa7344",
-        "version": "0.1.0"
+        "sha256": "74076f87f81da7a9457ebe06a93687884b655e78e8e82dd62be7509f351d6e0b",
+        "version": "0.1.1"
       },
-      "sha256": "3c5fa92eb6bd0f566c01290babc7776e3ec415bbd31033b2fba4f5ab7f38a218"
+      "sha256": "0db6f0a7082605d19bd5c02e1e79d8e28c4b99048e1aa8c96e4cdf13f3b61afe"
     },
     "main.kscript": {
       "imports": {

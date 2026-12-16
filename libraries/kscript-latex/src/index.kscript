@@ -8,7 +8,7 @@ fn wordEnd(chars: list, start: int): int {
 }
 
 export fn docblock(source: string): string {
-    assert(source.length <= 8192)
+    if source.length > 8192 => throw LatexError "Source exceeds 8192 characters"
     let chars = source->chars()->push("")
     var stack = []
     var comment = false
@@ -16,7 +16,7 @@ export fn docblock(source: string): string {
     while chars[pos] != "" {
         let char = chars[pos]
         pos += 1
-        assert(char >= " " or char in ["\n", "\r", "\t"])
+        if not (char >= " " or char in ["\n", "\r", "\t"]) => throw LatexError "Unexpected control character"
         if comment {
             if char == "\n" or char == "\r" { comment = false }
         } else if char == "%" {
@@ -24,7 +24,7 @@ export fn docblock(source: string): string {
         } else if char == '{' {
             stack = stack->push('}')
         } else if char == '}' {
-            assert(stack->last() == '}')
+            if stack->last() != '}' => throw LatexError "Unmatched closing brace"
             stack = stack->pop()
         } else if char == "\\" {
             let start = pos
@@ -32,39 +32,39 @@ export fn docblock(source: string): string {
             if pos == start {
                 // A control symbol consumes exactly one character, including %, {, } or \.
                 let symbol = chars[pos]
-                assert(symbol >= " " and symbol <= "~")
+                if symbol < " " or symbol > "~" => throw LatexError "Invalid escaped character"
                 pos += 1
                 if symbol == "(" {
                     stack = stack->push(")")
                 } else if symbol == "[" {
                     stack = stack->push("]")
                 } else if symbol == ")" or symbol == "]" {
-                    assert(stack->last() == symbol)
+                    if stack->last() != symbol => throw LatexError "Mismatched math delimiter"
                     stack = stack->pop()
                 }
             } else {
                 let command = chars->slice(start, pos)->join("")
                 if command == "begin" or command == "end" {
                     while chars[pos] in [" ", "\t", "\r", "\n"] { pos += 1 }
-                    assert(chars[pos] == '{')
+                    if chars[pos] != '{' => throw LatexError "Expected environment name in braces"
                     let first = pos + 1
                     pos = wordEnd(chars, first)
-                    assert(pos > first)
+                    if pos <= first => throw LatexError "Empty environment name"
                     if chars[pos] == "*" { pos += 1 }
-                    assert(chars[pos] == '}')
+                    if chars[pos] != '}' => throw LatexError "Unterminated environment name"
                     let name = chars->slice(first, pos)->join("")
                     pos += 1
                     if command == "begin" {
                         stack = stack->push(name)
                     } else {
-                        assert(stack->last() == name)
+                        if stack->last() != name => throw LatexError "Mismatched environment"
                         stack = stack->pop()
                     }
                 }
             }
         }
-        assert(stack.length <= 64)
+        if stack.length > 64 => throw LatexError "Nesting exceeds 64 levels"
     }
-    assert(stack.length == 0)
+    if stack.length != 0 => throw LatexError "Unclosed delimiter or environment"
     return source
 }

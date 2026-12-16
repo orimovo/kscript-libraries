@@ -13,3 +13,5 @@ fn testDiscount() {
 `kscript test` searches the current directory recursively. You can pass a directory or one file. Functions named `testX` without parameters run separately with fresh VM state. Top-level statements run before each case. A script with only top-level assertions counts as one case. The JSON report includes failures, and the process returns a nonzero status when any test fails or discovery finds no cases. There are no implicit host grants.
 
 See [assertions](src/index.kscript) and the [package tests](src/assertions.test.kscript). Test code uses the ordinary module and lock rules, with the test file's directory as its application root.
+
+The built-in `assert(condition)` is available only in `.test.kscript` files. The helpers above throw `TestFailure` with a description of the failed comparison.

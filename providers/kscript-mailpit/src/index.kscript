@@ -1,0 +1,42 @@
+import "kscript/service-plan" as plan
+
+export type MessageLimit with [int] { min: 1, max: 1000000 }
+export type Sender with [string] { max: 254 }
+export interface Environment {
+    name: string, image: string, port: int, inboxPort: port, keep: MessageLimit, from: Sender
+}
+
+fn checked(target: Environment): Environment {
+    if target->keys() != ["from", "image", "inboxPort", "keep", "name", "port"] => throw Validation "Unexpected mail provider fields"
+    plan.check(target)
+    if target.inboxPort == target.port => throw Validation "The inbox and SMTP ports must differ"
+    for byte in target.from->utf8Bytes() {
+        if not (byte >= 32 and byte != 127) => throw Validation "Sender contains a control character"
+    }
+    return target
+}
+
+export fn block(
+    name: string, image: string, port: port = 1025, inboxPort: port = 8025, keep: MessageLimit = 500, from: Sender = ""
+): Environment {
+    return checked({name: name, image: image, port: port, inboxPort: inboxPort, keep: keep, from: from})
+}
+
+export fn settings(target: Environment, local: bool = true): map {
+    let inbox = checked(target)
+    var mail = {
+        driver: "smtp", host: local ? "127.0.0.1" : "mailpit",
+        port: local ? inbox.port : 1025, encryption: "none"
+    }
+    if inbox.from != "" { mail = mail->set("from", inbox.from) }
+    return {mail: mail}
+}
+
+export fn deploy(name: string, target: Environment): map {
+    if not (name === target.name) => throw Validation "Deployment name does not match the environment"
+    let inbox = checked(target)
+    return plan.compose("mailpit", inbox, 1025,
+        {MP_SMTP_BIND_ADDR: "0.0.0.0:1025", MP_UI_BIND_ADDR: "0.0.0.0:8025",
+            MP_MAX_MESSAGES: inbox.keep->toString()}, {},
+        extra: inbox.inboxPort, extraInternal: 8025)
+}

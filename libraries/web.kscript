@@ -17,4 +17,4 @@ fn handle(request: http.Request): bool {
     return http.respond(request, http.ok, home.render(name), "text/html")
 }
 
-assert(handle(http.receive()))
+if not handle(http.receive()) => throw HttpWrite "Could not send response"

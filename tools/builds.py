@@ -6,16 +6,16 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from releases import package_version, SLUG
+from releases import package_version, packages, SLUG
 
 
 LIBRARIES = Path(__file__).resolve().parents[1] / "libraries"
 
 
-def package(slug):
-    if not SLUG.fullmatch(slug):
+def package(slug, folders):
+    if not SLUG.fullmatch(slug) or slug not in folders:
         raise ValueError("Invalid package slug")
-    root = LIBRARIES / f"kscript-{slug}"
+    root = folders[slug]
     manifest = root / "kscript.json"
     script = root / "ci" / "build.sh"
     if any(path.is_symlink() for path in (root, manifest, script.parent, script)):
@@ -28,17 +28,17 @@ def package(slug):
 
 def discover():
     slugs = []
-    for root in sorted(LIBRARIES.glob("kscript-*")):
+    folders = packages(LIBRARIES)
+    for slug, root in folders.items():
         script = root / "ci" / "build.sh"
         if script.exists() or script.is_symlink():
-            slug = root.name.removeprefix("kscript-")
-            package(slug)
+            package(slug, folders)
             slugs.append(slug)
     return slugs
 
 
 def build(slug, output):
-    root, version = package(slug)
+    root, version = package(slug, packages(LIBRARIES))
     if output.exists() or output.is_symlink():
         raise ValueError("Choose an unused output directory")
     output.parent.mkdir(parents=True, exist_ok=True)

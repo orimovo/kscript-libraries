@@ -90,9 +90,20 @@ exports.run = async () => {
     rename.renameFile(oldFile, vscode.Uri.joinPath(root, 'changed.kscript'));
     assert(await workspace.applyEdit(rename));
     await waitFor(() => doc.getText().includes('"./changed.kscript"'));
+    await replace("echo '🧭'; assert(true)");
+    const forbidden = await waitFor(() => problems().find(d => d.code === 'KS_TEST_ONLY'));
+    assert.equal(doc.getText(forbidden.range), 'assert(true)');
+    await replace('ass');
+    const ordinary = await call('executeCompletionItemProvider', new vscode.Position(0, 3));
+    assert(!ordinary.items.some(item => /^assert(\(\))?$/.test(item.label)));
     const testFile = vscode.Uri.joinPath(root, 'math.test.kscript');
     await workspace.fs.writeFile(testFile, Buffer.from('fn testMath() { assert(true) }'));
     await window.showTextDocument(testFile);
+    const checks = await waitFor(async () => {
+      const list = await commands.executeCommand('vscode.executeCompletionItemProvider', testFile, new vscode.Position(0, 19));
+      return list.items.find(item => item.label === 'assert');
+    });
+    assert.match(checks.detail, /assert\(condition: bool\)/);
     const tests = await commands.executeCommand('vscode.executeCodeLensProvider', testFile);
     assert(tests.some(l => l.command.command === 'kscript.runTestsInFile'));
     await commands.executeCommand('kscript.runTestsInFile');
@@ -121,7 +132,7 @@ exports.run = async () => {
     await waitFor(() => problems().find(d => /Missing required block method allowed/.test(d.message)));
     const policies = 'import "./policy.kscript" as policy\nexport policy SignedIn { fn allowed(verified: bool): bool => verified }';
     await workspace.fs.writeFile(vscode.Uri.joinPath(root, 'policies.kscript'), Buffer.from(policies));
-    await replace('import "./policy.kscript" as policy\nimport "./policies.kscript" as policies\nlet guard = policies.SignedIn()\nassert(guard->allowed(true))');
+    await replace('import "./policy.kscript" as policy\nimport "./policies.kscript" as policies\nlet guard = policies.SignedIn()\necho guard->allowed(true)');
     await commands.executeCommand('kscript.checkFile');
     assert.deepEqual(problems(), []);
     console.log('KScript live provider checks passed');

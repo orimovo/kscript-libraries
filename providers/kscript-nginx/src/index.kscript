@@ -1,0 +1,176 @@
+export type MemoryMiB with [int] { min: 16, max: 4096 }
+export type ListenPort with [int] { min: 1024, max: 65535 }
+
+export interface Environment {
+    name: string, image: string, port: ListenPort, service: string, upstream: string, appPort: port,
+    memory: MemoryMiB, public: bool, readOnly: bool, serve: map, networks: string[],
+    webroot: string, useImageConfig: bool
+}
+
+fn label(text: string) {
+    if not (text.length > 0 and text.length <= 63) => throw Deployment "Labels must contain 1 to 63 characters"
+    if not text->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-") => throw Deployment "Use lowercase letters, numbers or hyphens in labels"
+    if text->startsWith("-") or text->endsWith("-") => throw Deployment "Labels cannot start or end with a hyphen"
+}
+
+fn external(text: string) {
+    if not (text.length > 0 and text.length <= 128) => throw Deployment "Resource names must contain 1 to 128 characters"
+    if not text->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-_.") => throw Deployment "Invalid character in resource name"
+    if not "abcdefghijklmnopqrstuvwxyz0123456789"->contains(text[0]) => throw Deployment "Resource names must start with a letter or digit"
+}
+
+fn checkImage(image: string) {
+    if image.length > 327 => throw Deployment "Image reference exceeds 327 characters"
+    let parts = image->split("@sha256:")
+    if parts.length != 2 or parts[0].length > 255 or parts[1].length != 64 => throw Deployment "Pin the image to a SHA-256 digest"
+    if not parts[1]->containsOnly("0123456789abcdef") => throw Deployment "Image digest must use lowercase hexadecimal digits"
+    let path = parts[0]->split("/")
+    if not (path.length >= 2 and path[0]->contains(".")) => throw Deployment "Include the registry host and repository in the image"
+    for part in path[0]->split(".") { label(part) }
+    for part in path->skip(1) { label(part) }
+}
+
+fn address(path: string): string {
+    let start = path->startsWith("/") ? path->slice(1) : path
+    let part = start->endsWith("/") ? start->slice(0, -1) : start
+    label(part)
+    return part
+}
+
+fn folders(serve: map): map {
+    if serve.length > 32 => throw Deployment "At most 32 paths can be served"
+    var result = {}
+    for path in serve->keys() {
+        let part = address(path)
+        if result->has(part) or serve[path]->type() != "string" => throw Deployment "Use distinct paths with named volumes"
+        external(serve[path])
+        result = result->set(part, serve[path])
+    }
+    return result
+}
+
+fn checked(target: Environment): Environment {
+    if target->keys() != [
+        "appPort", "image", "memory", "name", "networks", "port", "public", "readOnly",
+        "serve", "service", "upstream", "useImageConfig", "webroot"
+    ] => throw Deployment "Unexpected deployment fields"
+    label(target.name)
+    label(target.service)
+    label(target.upstream)
+    if target.service == target.upstream => throw Deployment "Service and upstream must be different"
+    checkImage(target.image)
+    if not (target.networks.length <= 16 and target.networks->unique() == target.networks) => throw Deployment "Supply at most 16 unique networks"
+    for network in target.networks { external(network) }
+    folders(target.serve)
+    if target.webroot != "" { external(target.webroot) }
+    if target.useImageConfig {
+        if not (target.upstream == "app" and target.appPort == 8080 and target.webroot == "") => throw Deployment "Image configuration cannot override upstream or webroot"
+    }
+    return target
+}
+
+export fn block(
+    name: string, image: string, port: ListenPort = 8080, service: string = "nginx",
+    upstream: string = "app", appPort: port = 8080, memory: MemoryMiB = 128, public: bool = false,
+    readOnly: bool = true, serve: map? = null, networks: string[]? = null,
+    webroot: string = "", useImageConfig: bool = false
+): Environment {
+    return checked({
+        name: name, image: image, port: port, service: service, upstream: upstream, appPort: appPort,
+        memory: memory, public: public, readOnly: readOnly, serve: serve ?? {}, networks: networks ?? [],
+        webroot: webroot, useImageConfig: useImageConfig
+    })
+}
+
+export fn config(target: Environment): string {
+    let spec = checked(target)
+    if spec.useImageConfig => throw Deployment "The image supplies its own configuration"
+    var lines = [
+        'server {',
+        "  listen " + spec.port->toString() + ";",
+        "  server_name _;",
+        "  root /usr/share/nginx/html;",
+        "  server_tokens off;",
+        "  absolute_redirect off;",
+        "  disable_symlinks on;",
+        "  resolver 127.0.0.11 valid=10s ipv6=off;",
+        "  set $app http://" + spec.upstream + ":" + spec.appPort->toString() + ";"
+    ]
+    if spec.webroot != "" {
+        lines = lines->push('  location /.well-known/acme-challenge/ { root /webroot; }')
+    }
+    for part in folders(spec.serve)->keys() {
+        lines = lines->push("  location /" + part + '/ { autoindex on; }')
+    }
+    lines = lines->push('  location / {', '    proxy_pass $app;')
+    lines = lines->push('    proxy_http_version 1.1;', '    proxy_set_header Host $http_host;')
+    let client = spec.public ? "$remote_addr" : "$proxy_add_x_forwarded_for"
+    let proto = spec.public ? "$scheme" : "$http_x_forwarded_proto"
+    lines = lines->push("    proxy_set_header X-Forwarded-For " + client + ";")
+    lines = lines->push("    proxy_set_header X-Forwarded-Proto " + proto + ";")
+    return lines->push('  }', '}')->join("\n") + "\n"
+}
+
+// Only serialize the validated fields and fixed strings assembled in this package.
+fn encode(value: any): string {
+    let kind = value->type()
+    if kind == "bool" or kind == "int" { return value->toString() }
+    if kind == "string" {
+        let text = value->replace("\\", "\\\\")->replace('"', '\\"')->replace("\n", "\\n")
+        return '"' + text + '"'
+    }
+    var items = []
+    if kind == "list" {
+        for item in value { items = items->push(encode(item)) }
+        return '[' + items->join(",") + ']'
+    }
+    if kind != "map" => throw Deployment "Unsupported configuration value"
+    for key in value->keys() {
+        items = items->push(encode(key) + ":" + encode(value[key]))
+    }
+    return '{' + items->join(",") + '}'
+}
+
+export fn deploy(name: string, target: Environment): map {
+    if not (name === target.name) => throw Deployment "Selected name does not match deployment target"
+    let spec = checked(target)
+    let file = "/etc/nginx/conf.d/default.conf"
+    let root = "/usr/share/nginx/html/"
+    var volumes = {}
+    var mounts = []
+    var service = {
+        image: spec.image, pull_policy: "never", restart: "unless-stopped",
+        read_only: spec.readOnly, security_opt: ["no-new-privileges:true"], tmpfs: ["/tmp"],
+        cap_drop: ["ALL"], mem_limit: spec.memory->toString() + "m",
+        healthcheck: {test: ["CMD", "nginx", "-t", "-q"], interval: "15s", timeout: "5s", retries: 4}
+    }
+    if spec.public { service = service->set("ports", ["80:" + spec.port->toString()]) }
+    if spec.webroot != "" {
+        volumes = volumes->set("challenges", {external: true, name: spec.webroot})
+        mounts = mounts->push("challenges:/webroot:ro")
+    }
+    let sites = folders(spec.serve)
+    for path in sites->keys() {
+        let volume = "assets-" + path
+        volumes = volumes->set(volume, {external: true, name: sites[path]})
+        mounts = mounts->push(volume + ":" + root + path + ":ro")
+    }
+    var networks = {default: {}}
+    for i in 0..spec.networks.length {
+        networks = networks->set("shared-" + i->toString(), {external: true, name: spec.networks[i]})
+    }
+    service = service->set("networks", networks->keys())
+    if mounts.length > 0 { service = service->set("volumes", mounts) }
+    var doc = {name: name, networks: networks, services: {}->set(spec.service, service)}
+    if volumes.length > 0 { doc = doc->set("volumes", volumes) }
+    if not spec.useImageConfig {
+        service = service->set("configs", [{source: "proxy", target: file}])
+        doc = doc->set("services", {}->set(spec.service, service))
+        doc = doc->set("configs", {proxy: {content: config(spec)->replace("$", "$$")}})
+    }
+    return {
+        program: "docker",
+        args: ["compose", "--project-name", name, "--file", "-", "up", "--detach", "--no-build", "--wait"],
+        input: encode(doc), required: []
+    }
+}

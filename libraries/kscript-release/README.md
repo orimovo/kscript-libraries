@@ -1,6 +1,6 @@
 # Recover a Docker Compose site
 
-`kscript/release` pairs a candidate site image with the last known good image. The [Docker package](../kscript-docker/README.md) supplies `deploy`. This package adds `rollback` with the same environment selector, plan format and explicit execution grants. Neither command runs during installation.
+`kscript/release` pairs a candidate site image with the last known good image. The [Docker package](../../providers/kscript-docker/README.md) supplies `deploy`. This package adds `rollback` with the same environment selector, plan format and explicit execution grants. Neither command runs during installation.
 
 ## Prepare both plans
 
@@ -20,7 +20,7 @@ import "kscript/docker" as docker
 import "kscript/release" as release
 
 export fn rollout(name: string): release.Rollout {
-    assert(name == "stage")
+    if name != "stage" => throw Environment "Expected the staging environment"
     let repo = "registry.example.org/team/site@sha256:"
     let next: release.Build = {image: repo + "b"->repeat(64), marker: "build-2"}
     let last: release.Build = {image: repo + "a"->repeat(64), marker: "build-1"}

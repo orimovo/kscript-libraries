@@ -12,7 +12,7 @@ Place the reviewed package in `kscript-process/` beside this manifest and save t
 import "kscript/process" as process
 
 let result: process.Result = process.run(args: ["--version"])
-assert(result.code == 0)
+if result.code != 0 => throw Process "Version command failed"
 echo result.output
 ```
 

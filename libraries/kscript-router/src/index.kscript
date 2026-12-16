@@ -50,18 +50,20 @@ export fn route(method: string, path: string, name: string): Route {
 }
 
 fn checkRoute(item: any) {
-    assert(item->type() == "map")
-    for key in ["method", "path", "name"] { assert(item->get(key)->type() == "string") }
-    assert(item.method in [Method.GET, Method.HEAD, Method.POST, Method.PUT, Method.PATCH, Method.DELETE, Method.OPTIONS])
-    assert(identifier(item.name))
+    if item->type() != "map" => throw RouteContract "Expected a route record"
+    for key in ["method", "path", "name"] {
+        if item->get(key)->type() != "string" => throw RouteContract "Expected method, path and name strings"
+    }
+    if not (item.method in [Method.GET, Method.HEAD, Method.POST, Method.PUT, Method.PATCH, Method.DELETE, Method.OPTIONS]) => throw RouteContract "Unsupported route method"
+    if not identifier(item.name) => throw RouteContract "Expected a route identifier"
 }
 
 export fn group(prefix: string, routes: list): list {
-    assert(segments(prefix, true) != null and routes.length <= 256)
+    if segments(prefix, true) == null or routes.length > 256 => throw RouteContract "Expected a valid prefix and at most 256 routes"
     var result = []
     for item in routes {
         checkRoute(item)
-        assert(item.path->startsWith("/"))
+        if not item.path->startsWith("/") => throw RouteContract "Route paths require a leading slash"
         let path = prefix == "/" ? item.path : (item.path == "/" ? prefix : prefix + item.path)
         result = result->push(route(item.method, path, item.name))
     }
@@ -71,13 +73,13 @@ export fn group(prefix: string, routes: list): list {
 // One bit per segment gives lexicographic precedence to the first differing
 // literal. Replacing each capture with ":" detects equivalent patterns.
 export fn table(routes: list): Router {
-    assert(routes.length <= 256)
+    if routes.length > 256 => throw RouteContract "A table permits at most 256 routes"
     var entries = []
     var seen = {}
     for item in routes {
         checkRoute(item)
         let parts = segments(item.path, true)
-        assert(parts != null)
+        if parts == null => throw RouteContract "Invalid route pattern"
         var rank = ""
         var shape = item.method
         for part in parts ?? [] {
@@ -85,7 +87,7 @@ export fn table(routes: list): Router {
             rank += capture ? "0" : "1"
             shape += "/" + (capture ? ":" : part)
         }
-        assert(not seen->has(shape))
+        if seen->has(shape) => throw RouteContract "Equivalent routes cannot share a method"
         seen = seen->set(shape, true)
         entries = entries->push({method: item.method, name: item.name, parts: parts, rank: rank})
     }

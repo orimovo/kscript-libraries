@@ -14,7 +14,7 @@ The extension looks for `~/.kscript/bin/kscript` (`kscript.exe` on Windows). For
 - **Run Tests** discovers `*.test.kscript` files across the workspace. Use **Run Tests in This File** or select a file in the Testing view. The CLI executes a file at a time. The Testing output lists individual cases, output and failures. A dirty test file is saved before execution.
 
 - **Run Command** lists supported commands reported by the installed binary. **Run Project**, **Check Project**, **Serve Site** and **Format Project** use the selected workspace. Check the proposed edits before saving formatted files.
-- **Add Import** inserts a local module or selected library with an unused alias. Type `f` at the start of a statement for snippets or use **Insert Snippet**. HTML document blocks support closing tags.
+- **Add Import** inserts a local module or selected library with an unused alias. Type `f` at the start of a statement for snippets or use **Insert Snippet**. Only saved `.test.kscript` files offer the test declaration snippet and the compiler’s `assert()` completion. Ordinary code receives `KS_TEST_ONLY` with a suggestion to use a refined type or a descriptive error. HTML document blocks support closing tags.
 - **Make** in the sidebar lists the installed CLI's generators. Open the folder containing `kscript.json`, select a generator and enter a name such as `BlogPost`. The editor opens the generated file. **KScript: Make** also works from the command palette.
 - The code lens above a named test runs that case with `kscript test --filter`. Make, project discovery and filtered tests need a developer binary containing those commands. The 0.1.5 preview predates these additions.
 

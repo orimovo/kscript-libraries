@@ -26,11 +26,13 @@ fn main() {
         query: "", headers: {}, body: ""
     }
     let guest = auth.authenticate(request->header("Authorization"))
-    assert(account(request, guest).status == http.forbidden)
+    echo account(request, guest).status
 }
 ```
 
-Save this as `main.kscript`, run `kscript lock main.kscript` and then `kscript run main.kscript --locked`. The request has no credentials, so the guest check runs without a provider. The [notebook](../../examples/notebook/main.kscript) verifies bearer tokens with an identity store and uses separate guards for guests and signed-in users.
+Save this as `main.kscript`, run `kscript lock main.kscript` and then `kscript run main.kscript --locked`. The example prints 403. The request has no credentials, so the guest check runs without a provider. The [notebook](../../examples/notebook/main.kscript) verifies bearer tokens with an identity store and uses separate guards for guests and signed-in users.
+
+Use `gate.FailureStatus` for a guard failure. Its `oneOf` refinement allows 400, 403, 404, 409, 415, 422, 429 and 503. An invalid status is rejected even when constructing a `Guard` directly.
 
 ## Route blocks
 
@@ -46,4 +48,4 @@ For a resource check, apply `ctx->through([gate.owner(identity->owns(note.owner)
 
 The guards receive results. KScript evaluates arguments before entering the pipeline, so keep writes and expensive operations out of guard lists. The first rejection wins. `gate.throttle(admitted)` turns a rejected quota decision into HTTP 429. It does not store counters. The [identity provider](../../services/README.md#limit-password-attempts) maintains authentication attempt limits. For state-changing browser requests verify the session, origin and CSRF token before constructing an authenticated decision. After a controller, `ctx->finish(reply)` suppresses the payload of a rejected context or a server error.
 
-[Executable cases](../../tests/middleware.kscript) cover shared routes, custom guards, resource ownership and invalid policy tables. Run `python3 -B tests/middleware.py /path/to/kscript` to check the VM and standalone executable.
+[Executable cases](../../tests/middleware.test.kscript) cover shared routes, custom guards, resource ownership and invalid policy tables. Run `python3 -B tests/middleware.py /path/to/kscript` to check the VM and standalone executable.

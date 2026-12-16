@@ -264,12 +264,13 @@ def check(kscript, root):
 
     # The entry owns the request count. The imported graph must stay locked.
     entry = app / "web.kscript"
-    single = b"assert(handle(http.receive()))"
+    single = b'if not handle(http.receive()) => throw HttpWrite "Could not send response"'
+    assert single in entry.read_bytes()
     entry.write_bytes(entry.read_bytes().replace(single, b"for i in 0..3 { " + single + b" }"))
     exchange([*vm, *listener, "--read", data, "--locked"], app, [CASES[0], (b"bad\r\n\r\n", 400), CASES[1]])
 
     # A separate application consumes the public API without a file grant.
-    (app / "api.kscript").write_text(r'''import "kscript/http" as http
+    (app / "api.test.kscript").write_text(r'''import "kscript/http" as http
 let req = http.receive()
 if req.path == "/frames" {
     assert(http.respond(req, http.ok, "frame", "text/html", components: true))
@@ -286,11 +287,11 @@ if req.path == "/frames" {
 } else if req.path == "/cookie" {
     assert(http.respond(req, http.noContent, setCookie: req.body))
 } else if req.path == "/invalid-type" {
-    assert(http.respond(req, http.ok, "oops", "text/plain\r\nInjected: true"))
+    assert(http.respond(req, http.ok, "oops", req.query + "text/plain\r\nInjected: true"))
 } else if req.path == "/invalid-allow" {
     assert(http.respond(req, http.methodNotAllowed, allow: "GET\r\nInjected: true"))
 } else if req.path == "/invalid-status" {
-    assert(http.respond(req, 999))
+    assert(http.respond(req, req.status + 799))
 } else if req.method == "PUT" {
     assert(http.respond(req, http.created, req.body, "application/json"))
 } else if req.method == "PATCH" {
@@ -303,10 +304,10 @@ if req.path == "/frames" {
     assert(http.respond(req, http.ok, "ready"))
 }
 ''', encoding="utf-8")
-    cli("lock", "api.kscript")
+    cli("lock", "api.test.kscript")
     api_exe = root / ("api.exe" if os.name == "nt" else "api")
-    cli("build", "api.kscript", "--out", api_exe, "--locked")
-    api([kscript, "run", "api.kscript", "--serve", *listener, "--locked"], app)
+    cli("build", "api.test.kscript", "--out", api_exe, "--locked")
+    api([kscript, "run", "api.test.kscript", "--serve", *listener, "--locked"], app)
     api([api_exe, "--serve", *listener], root)
 
     # The single-route helper and the developer command share the same
@@ -328,9 +329,9 @@ if req.path == "/frames" {
             verify(send(address, b"GET /status HTTP/1.1\r\n\r\n"), 400)
 
     def probe(source, *args, error=None):
-        (app / "probe.kscript").write_text(source, encoding="utf-8")
-        cli("lock", "probe.kscript")
-        return cli("run", "probe.kscript", *args, "--locked", error=error)
+        (app / "probe.test.kscript").write_text(source, encoding="utf-8")
+        cli("lock", "probe.test.kscript")
+        return cli("run", "probe.test.kscript", *args, "--locked", error=error)
 
     render = 'import "kscript/html" as html\necho html.render'
     output = probe(render + "('<p>{a} {b} {a}</p>', {a: '{b}', b: '<b>'})")
@@ -340,7 +341,7 @@ if req.path == "/frames" {
         '<{a}>', '<script>{a}</script>', '<style>{a}</style>', '<!-- {a} -->',
         '{missing}', '{a + b}', '{a', 'a}', '{{a}}',
     ]:
-        probe(render + f"('{invalid}', {{a: 'x'}})", error="KS_ASSERT")
+        probe(render + f"('{invalid}', {{a: 'x'}})", error="KS_THROW")
     compose = 'import "kscript/html" as html\necho html.compose'
     limits = '<input minlength="{{@min}}" maxlength="{{@max}}">'
     output = probe(compose + f"('{limits}', {{min: '15', max: '128'}}, {{}})")
@@ -385,7 +386,7 @@ if req.path == "/frames" {
         ('<a href="{{v}}">', 'unsafe'), ('<a href="{{@v}}more">', 'unsafe'),
         ('{{>v}}', 'user text'), ('{{missing}}', ''), ('{{v', ''),
     ]:
-        probe(compose + f"('{template}', {{v: '{value}'}}, {{}})", error="KS_ASSERT")
+        probe(compose + f"('{template}', {{v: '{value}'}}, {{}})", error="KS_THROW")
     for invalid in [
         """('<script>{{>v}}</script>', {}, {v: 'text'})""",
         """('<title>{{>v}}</title>', {}, {v: '<b>'})""",
@@ -394,7 +395,7 @@ if req.path == "/frames" {
         """('<p>'->repeat(1025), {}, {})""",
         """('a'->repeat(65537), {}, {})""",
     ]:
-        probe(compose + invalid, error="KS_ASSERT")
+        probe(compose + invalid, error="KS_THROW")
     for script, code in [
         ('import "./_components/hello-card.kscript" as card\necho card.render(42)', "KS_TYPE"),
         ('import "kscript/http" as http\necho http.Method.POTS', "KS_ENUM"),
@@ -404,8 +405,8 @@ if req.path == "/frames" {
         ('echo hostReceiveBytes(3)', "KS_CALL"),
         ('echo hostByteLength("hello")', "KS_CALL"),
     ]:
-        (app / "probe.kscript").write_text(script, encoding="utf-8")
-        cli("lock", "probe.kscript", error=code)
+        (app / "probe.test.kscript").write_text(script, encoding="utf-8")
+        cli("lock", "probe.test.kscript", error=code)
 
     io = 'import "kscript/io" as io\n'
     copy = io + 'assert(io.writeText("copy.txt", io.readText("name.txt")))'

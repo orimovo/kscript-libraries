@@ -53,6 +53,18 @@ class Catalog(unittest.TestCase):
         self.assertNotEqual(self.cli().returncode, 0)
         self.assertFalse(self.output.exists())
 
+    def test_provider_layout_preserves_catalogue_and_rejects_collisions(self):
+        original = self.bundle("stable")
+        self.output = self.root / "relocated"
+        providers = self.root / "providers"
+        providers.mkdir()
+        package = self.libs / "kscript-io"
+        moved = package.rename(providers / package.name)
+        self.assertEqual(original, self.bundle("stable"))
+        self.output = self.root / "ambiguous"
+        shutil.copytree(moved, package)
+        self.reject()
+
     def test_build_download_and_extension(self):
         builds = self.root / "builds"
         chrome = builds / "library-chrome"

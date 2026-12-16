@@ -39,8 +39,6 @@ let live: environment.Setup = environment(name: "production", kind: site) {
 let stage = environment(name: "stage", parent: live, port: 9090) {
     config(settings: {app: {name: "Preview"}})
 }
-assert(live.port == 8080 and stage.port == 9090)
-assert(stage.settings.app.name == "Preview" and not stage.settings.app.debug)
 echo stage->missing([])
 echo stage->host(environment.Profile.local)
 ```
@@ -71,8 +69,6 @@ import "kscript/providers" as providers
 let dev: providers.Development = providers.development("jobs/report.kscript", omit: ["batch"])
 let image = "registry.example.org/acme/report@sha256:" + "a"->repeat(64)
 let prod: providers.Deployment = providers.deployment("jobs/report.kscript", image)
-assert(dev.provider == providers.Provider.local)
-assert(prod.provider == providers.Provider.docker)
 echo dev.argv
 echo prod.argv
 ```
@@ -84,7 +80,7 @@ echo prod.argv
 | `build` | Absent | Compile a locked production executable named `worker` |
 | `argv` | Run the locked script locally | Run the preloaded image once with a read-only root, no network, dropped capabilities and UID/GID 65532 |
 
-Supply a reviewed, project-relative `.kscript` path of at most 240 characters. Separate directories with `/`. Image references require a dotted registry, repository path and `@sha256:` followed by 64 lowercase hexadecimal digits. The registry and repository together may use up to 255 characters. Tags, ports and credentials are excluded. Directory names, filename stems, registry labels, repository segments and omission labels each accept 1–63 lowercase ASCII letters, digits and interior hyphens. Both functions accept up to 32 extra labels in the optional `omit` string list. Duplicates are removed in first-seen order. Invalid values fail an assertion.
+Supply a reviewed, project-relative `.kscript` path of at most 240 characters. Separate directories with `/`. Image references require a dotted registry, repository path and `@sha256:` followed by 64 lowercase hexadecimal digits. The registry and repository together may use up to 255 characters. Tags, ports and credentials are excluded. Directory names, filename stems, registry labels, repository segments and omission labels each accept 1–63 lowercase ASCII letters, digits and interior hyphens. Both functions accept up to 32 extra labels in the optional `omit` string list. Duplicates are removed in first-seen order. Invalid inputs raise a `Validation` error.
 
 Keep the planner and each target profile in separate directories. Review the target's `kscript.dev.lock` for development and `kscript.lock` for production. Selection updates the target's `kscript.libs.lock`. A trusted caller must review the arguments and choose trusted executables. Preserve argument boundaries and never send printed plans to a shell.
 

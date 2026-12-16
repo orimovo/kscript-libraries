@@ -5,12 +5,12 @@ Run `kscript lib add kscript/redis` in a KScript application with the matching d
 ```kscript
 import "kscript/redis" as redis
 
-assert(redis.ping())
+if not redis.ping() => throw ExampleError "Unexpected PING reply"
 let key = "demo:greeting"
-assert(redis.set(key, "Hello, José!\r\n", ttlSeconds: 60))
-assert(redis.get(key) == "Hello, José!\r\n")
-assert(redis.delete(key))
-assert(redis.get(key) == null)
+if not redis.set(key, "Hello, José!\r\n", ttlSeconds: 60) => throw ExampleError "Unable to store greeting"
+if redis.get(key) != "Hello, José!\r\n" => throw ExampleError "Unexpected greeting"
+if not redis.delete(key) => throw ExampleError "Unable to remove greeting"
+if redis.get(key) != null => throw ExampleError "Greeting still present"
 ```
 
 ```sh

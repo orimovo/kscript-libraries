@@ -10,11 +10,11 @@ export interface Results { ids: string[], total: int }
 export fn index(): Index => {documents: {}}
 
 export fn upsert(self: Index, document: Document): Index {
-    assert(not document.id->isBlank() and document.title.length <= 256 and document.body.length <= 4096)
-    assert(self.documents->count() < 256 or self.documents->has(document.id))
+    if document.id->isBlank() or document.title.length > 256 or document.body.length > 4096 => throw SearchError "Expected a nonblank ID, title up to 256 and body up to 4096 characters"
+    if not (self.documents->count() < 256 or self.documents->has(document.id)) => throw SearchError "Index capacity exceeded"
     let body = document.body->lower()->words()->unique()
     let title = document.title->lower()->words()->unique()
-    assert(body.length + title.length <= 256)
+    if body.length + title.length > 256 => throw SearchError "Document exceeds 256 terms"
     var weights = {}
     for term in body { weights = weights->set(term, 1) }
     for term in title { weights = weights->set(term, 2) }
@@ -24,9 +24,9 @@ export fn upsert(self: Index, document: Document): Index {
 export fn forget(self: Index, id: Id): Index => {documents: self.documents->remove(id)}
 
 export fn query(self: Index, text: string, limit: PageSize = 20, offset: Offset = 0): Results {
-    assert(text.length <= 512)
+    if text.length > 512 => throw SearchError "Query exceeds 512 characters"
     let terms = text->lower()->words()->unique()
-    assert(terms.length <= 16)
+    if terms.length > 16 => throw SearchError "Query exceeds 16 terms"
     if terms.length == 0 { return {ids: [], total: 0} }
     // All terms must match. Each title hit adds a point. Bucket by score
     // to retain the lexical ID tie-break without sorting all hits.

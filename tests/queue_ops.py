@@ -20,7 +20,7 @@ def exercise(cli, provider, work):
     manifest = work / "kscript.json"
     manifest.write_text('{"schemaVersion":1,"dependencies":{}}', encoding="utf-8")
     grants = ["--service", service]
-    source = work / "main.kscript"
+    source = work / "main.test.kscript"
     env = dict(os.environ, KSCRIPT_HOME=str(work / "home"), PATH="")
 
     def run(*args, error=None):
@@ -56,7 +56,7 @@ def exercise(cli, provider, work):
         run(cli, "check", source.name, "--locked", error=error)
 
     def worker(stage, standalone):
-        shutil.copyfile(Path(__file__).with_name(f"queue-{stage}.kscript"), source)
+        shutil.copyfile(Path(__file__).with_name(f"queue-{stage}.test.kscript"), source)
         run(cli, "lock", source.name)
         if standalone:
             binary = work / (stage + (".exe" if os.name == "nt" else ""))
@@ -70,7 +70,7 @@ def exercise(cli, provider, work):
         crash = worker("crash", standalone)
         config.write_text("{}", encoding="utf-8")
         run(*crash, *flags, error="KS_GRANT")
-        run(*crash, *grants, *flags, error="KS_ASSERT")
+        run(*crash, *grants, *flags, error="KS_THROW")
         assert not store.exists()
         config.write_text(json.dumps({"jobs": str(store)}), encoding="utf-8")
         with subprocess.Popen([*crash, *grants, *flags], cwd=work, env=env,

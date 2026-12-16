@@ -104,5 +104,5 @@ fn main() {
     let ctx = web.dispatch(routes, http.receive())
     let result = handle(ctx)
     let response = ctx->finish(result.response)
-    assert(http.respond(ctx.request, response.status, response.body, response.contentType, response.allow, setCookie: result.cookie))
+    if not http.respond(ctx.request, response.status, response.body, response.contentType, response.allow, setCookie: result.cookie) => throw Response "Could not send the HTTP response"
 }

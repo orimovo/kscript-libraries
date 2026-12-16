@@ -91,7 +91,7 @@ kscript lib add kscript/query@rc
 import "kscript/xml" as xml
 
 let book = xml.read('<book id="7">Tea &amp; coffee</book>')
-assert(book.attributes.id == "7")
+echo book.attributes.id
 echo xml.write(book)
 ```
 
@@ -174,6 +174,8 @@ After the Linux, Windows and macOS checks pass on main, CI tags new package vers
 | [kscript/redis](libraries/kscript-redis/README.md) | `get`, `set`, expiry, counters, delete and ping over plaintext RESP2 | Same endpoint grant, trusted network only |
 | [kscript/providers](libraries/kscript-providers/README.md) | `Provider`, `Environment`, `Development` and `Deployment` plans | None |
 
+Save examples that call `assert()` as `.test.kscript` files, including the [Chrome escaping check](libraries/kscript-chrome/README.md#publish-a-sample-from-kscript). In application code, use a refined type to constrain an argument or throw a named error when a request cannot proceed.
+
 After `kscript lib add kscript/graph`, save this as `route.test.kscript` and run `kscript test`.
 
 ````kscript
@@ -234,13 +236,15 @@ kscript deploy --env production --plan
 kscript deploy --lock
 ```
 
-The [providers library](libraries/kscript-providers/README.md) builds immutable settings. Staging inherits the production site with a different port. The [Docker library](libraries/kscript-docker/README.md) registers `deploy` and turns each target into a Compose plan. To use another provider, install its package and copy its import and **bare** `environment { ... }` block into `environments/staging.kscript`. Leave out the README assignment and assertions. Use one unique literal name per target across the root file and directory.
+Deployment providers such as [Fly](providers/kscript-fly/README.md) live under `providers/kscript-*`. Reusable libraries, including shared planning code, live under `libraries/kscript-*`. Both trees share the same package namespace and release catalogue. For example, install Fly with `kscript lib add kscript/fly` and import `kscript/fly`.
+
+The [providers library](libraries/kscript-providers/README.md) builds immutable settings. Staging inherits the production site with a different port. The [Docker provider](providers/kscript-docker/README.md) registers `deploy` and turns each target into a Compose plan. To use another provider, install its package and copy its import and **bare** `environment { ... }` block into `environments/staging.kscript`. Leave out the assignment and the calls after the block. Use one unique literal name per target across the root file and directory.
 
 | Task | Command providers |
 | --- | --- |
-| Run an application | [Docker Compose](libraries/kscript-docker/README.md), [Compose over SSH](libraries/kscript-server/README.md), [systemd over SSH](libraries/kscript-systemd/README.md), [Fly](libraries/kscript-fly/README.md), [Kubernetes](libraries/kscript-kubernetes/README.md) |
-| Manage traffic, certificates and backups | [Caddy](libraries/kscript-caddy/README.md), [Nginx](libraries/kscript-nginx/README.md), [Let's Encrypt](libraries/kscript-lets-encrypt/README.md), [database backups](libraries/kscript-backups/README.md) |
-| Provision data services | [PostgreSQL](libraries/kscript-postgres/README.md), [MySQL](libraries/kscript-mysql/README.md), [MariaDB](libraries/kscript-mariadb/README.md), [Redis](libraries/kscript-redis-provider/README.md), [Valkey](libraries/kscript-valkey/README.md), [Meilisearch](libraries/kscript-meilisearch/README.md), [RustFS](libraries/kscript-rustfs/README.md), [Mailpit](libraries/kscript-mailpit/README.md) |
+| Run an application | [Docker Compose](providers/kscript-docker/README.md), [Compose over SSH](providers/kscript-server/README.md), [systemd over SSH](providers/kscript-systemd/README.md), [Fly](providers/kscript-fly/README.md), [Kubernetes](providers/kscript-kubernetes/README.md) |
+| Manage traffic, certificates and backups | [Caddy](providers/kscript-caddy/README.md), [Nginx](providers/kscript-nginx/README.md), [Let's Encrypt](providers/kscript-lets-encrypt/README.md), [database backups](providers/kscript-backups/README.md) |
+| Provision data services | [PostgreSQL](providers/kscript-postgres/README.md), [MySQL](providers/kscript-mysql/README.md), [MariaDB](providers/kscript-mariadb/README.md), [Redis](providers/kscript-redis-provider/README.md), [Valkey](providers/kscript-valkey/README.md), [Meilisearch](providers/kscript-meilisearch/README.md), [RustFS](providers/kscript-rustfs/README.md), [Mailpit](providers/kscript-mailpit/README.md) |
 
 For data services install [kscript/service-plan](libraries/kscript-service-plan/README.md) first with its default dependency labels. Use `kscript/redis-provider` for provisioning and [kscript/redis](libraries/kscript-redis/README.md) to talk to a running server.
 

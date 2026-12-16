@@ -15,7 +15,7 @@ The [starter](../web.kscript) serves a rendered page at `/`, an `ok` response at
 
 Responses include `Cache-Control: no-store` to keep sensitive bodies out of HTTP caches. The public [method enum, status code and request interface](src/types.kscript) ship with the adapter.
 
-Version 0.2.1-rc.5 requires a host with `export const` support and the matching adapter digests. Use the [typed status constants](src/status.kscript) for response codes, such as `http.ok` and `http.forbidden`. From the repository root, run these commands in a POSIX shell.
+Use a host with matching adapter digests and support for `oneOf` refinements. Use the [typed status constants](src/status.kscript) for response codes, such as `http.ok` and `http.forbidden`. From the repository root, run these commands in a POSIX shell.
 
 ```sh
 cd libraries
@@ -53,15 +53,15 @@ import "kscript/http" as http
 
 let req: http.Request = http.receive()
 if req.status != http.ok {
-    assert(http.respond(req, req.status))
+    if not http.respond(req, req.status) => throw HttpWrite "Could not send response"
 } else if req.path != "/message" {
-    assert(http.respond(req, http.notFound))
+    if not http.respond(req, http.notFound) => throw HttpWrite "Could not send response"
 } else if not req->isMethod(http.Method.POST) {
-    assert(http.respond(req, http.methodNotAllowed, allow: http.Method.POST))
+    if not http.respond(req, http.methodNotAllowed, allow: http.Method.POST) => throw HttpWrite "Could not send response"
 } else if req.body == "" {
-    assert(http.respond(req, http.unprocessableContent, "A message is required"))
+    if not http.respond(req, http.unprocessableContent, "A message is required") => throw HttpWrite "Could not send response"
 } else {
-    assert(http.respond(req, http.created, req.body))
+    if not http.respond(req, http.created, req.body) => throw HttpWrite "Could not send response"
 }
 ```
 

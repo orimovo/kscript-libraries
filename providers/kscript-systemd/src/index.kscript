@@ -1,0 +1,135 @@
+// Only reviewed fields are sent to the fixed, operator-installed SSH receiver.
+export enum Action { deploy, rollback }
+export type SitePort with [int] { min: 0, max: 65535 }
+export type Retention with [int] { min: 1, max: 32 }
+export type WaitSeconds with [int] { min: 1, max: 90 }
+
+export interface Environment {
+    name: string, host: string, folder: string, user: string, port: port,
+    sitePort: SitePort, health: string, restart: string, secrets: string[],
+    keep: Retention, wait: WaitSeconds, action: Action, release: string, unit: string, runAs: string, memory: string
+}
+
+fn label(text: string) {
+    if not (text.length > 0 and text.length <= 63) => throw Deployment "Labels must contain 1 to 63 characters"
+    if text->startsWith("-") or text->endsWith("-") => throw Deployment "Labels cannot start or end with a hyphen"
+    if not text->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-") => throw Deployment "Use lowercase letters, numbers or hyphens in labels"
+}
+
+fn account(user: string) {
+    if not (user.length > 0 and user.length <= 32 and user != "root") => throw Deployment "Use a non-root account with 1 to 32 characters"
+    if not "abcdefghijklmnopqrstuvwxyz"->contains(user[0]) => throw Deployment "Account names must start with a lowercase letter"
+    if not user->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-_") => throw Deployment "Invalid account name"
+}
+
+fn path(text: string) {
+    if not (text->startsWith("/") and text.length <= 240) => throw Deployment "Use an absolute path of at most 240 characters"
+    for part in text->split("/")->skip(1) {
+        if not (part.length > 0 and part.length <= 63) => throw Deployment "Path components must contain 1 to 63 characters"
+        if not part->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-_") => throw Deployment "Invalid path component character"
+    }
+}
+
+fn checkRelease(release: string) {
+    if not (release.length in [12, 40, 64]) => throw Deployment "Expected a 12, 40 or 64 character release ID"
+    if not release->containsOnly("0123456789abcdef") => throw Deployment "Release ID must use lowercase hexadecimal digits"
+}
+
+fn checkMemory(memory: string) {
+    if memory == "" { return }
+    if not (memory.length >= 2 and memory.length <= 7 and not memory->startsWith("0")) => throw Deployment "Invalid memory size"
+    if not (memory->endsWith("M") or memory->endsWith("G")) => throw Deployment "Specify memory in M or G"
+    if not memory->slice(0, -1)->containsOnly("0123456789") => throw Deployment "Expected digits before memory unit"
+}
+
+fn checked(target: Environment): Environment {
+    if target->keys() != [
+        "action", "folder", "health", "host", "keep", "memory", "name",
+        "port", "release", "restart", "runAs", "secrets", "sitePort", "unit", "user", "wait"
+    ] => throw Deployment "Unexpected deployment fields"
+    label(target.name)
+    account(target.user)
+    if target.host.length > 253 => throw Deployment "Host exceeds 253 characters"
+    for part in target.host->split(".") { label(part) }
+    path(target.folder)
+    if target.health != "" {
+        if target.sitePort <= 0 => throw Deployment "A health check requires a site port"
+        if target.health != "/" { path(target.health) }
+    }
+    if not (target.restart in ["no", "on-failure", "always", "unless-stopped"]) => throw Deployment "Unsupported restart policy"
+    if not (target.secrets.length <= 64 and target.secrets->unique() == target.secrets) => throw Deployment "Supply at most 64 distinct secret names"
+    for key in target.secrets {
+        if not (key.length > 0 and key.length <= 128 and not (key in ["KSCRIPT_ENV", "HOME", "PATH"])) => throw Deployment "Secret name is reserved or outside the size limit"
+        let first = "ABCDEFGHIJKLMNOPQRSTUVWXYZ_"
+        if not first->contains(key[0]) => throw Deployment "Invalid initial character in secret name"
+        if not key->containsOnly(first + "0123456789") => throw Deployment "Invalid secret name character"
+    }
+    label(target.unit)
+    account(target.runAs)
+    if target.runAs == target.user => throw Deployment "Run the service under a separate account"
+    checkMemory(target.memory)
+    if target.action == "rollback" {
+        if not (target.release == "" and target.keep >= 2) => throw Deployment "Rollback requires a prior release and no replacement"
+    } else {
+        if target.action != "deploy" => throw Deployment "Unknown deployment action"
+        checkRelease(target.release)
+    }
+    return target
+}
+
+export fn block(
+    name: string, host: string, folder: string, release: string = "",
+    user: string = "ubuntu", port: port = 22, sitePort: port? = null,
+    health: string = "", restart: string = "on-failure", secrets: string[]? = null,
+    unit: string? = null, runAs: string = "kscript", memory: string = "",
+    keep: Retention = 3, wait: WaitSeconds = 60, action: Action = Action.deploy
+): Environment {
+    return checked({
+        name: name, host: host, folder: folder, user: user, port: port,
+        sitePort: sitePort ?? 0, health: health, restart: restart, secrets: secrets ?? [],
+        unit: unit ?? name, runAs: runAs, memory: memory,
+        keep: keep, wait: wait, action: action, release: release
+    })
+}
+
+// All strings have a closed ASCII alphabet. The receiver independently
+// checks these fields against its local, operator-owned policy.
+fn request(target: Environment): string {
+    var keys = []
+    for key in target.secrets { keys = keys->push('"' + key + '"') }
+    return [
+        '{"version":1,"name":"' + target.name + '"',
+        '"action":"' + target.action + '"',
+        '"release":"' + target.release + '"',
+        '"folder":"' + target.folder + '"',
+        '"unit":"' + target.unit + '"',
+        '"runAs":"' + target.runAs + '"',
+        '"memory":"' + target.memory + '"',
+        '"sitePort":' + target.sitePort->toString(),
+        '"health":"' + target.health + '"',
+        '"restart":"' + target.restart + '"',
+        '"secrets":[' + keys->join(",") + ']',
+        '"keep":' + target.keep->toString(),
+        '"wait":' + target.wait->toString() + '}'
+    ]->join(",")
+}
+
+export fn deploy(name: string, target: Environment): map {
+    if not (name === target.name) => throw Deployment "Selected name does not match deployment target"
+    let plan = checked(target)
+    let ssh = "/etc/kscript/ssh/" + name
+    return {
+        program: "ssh",
+        args: [
+            "-F", "/dev/null", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+            "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "PreferredAuthentications=publickey",
+            "-o", "IdentityFile=" + ssh + "/identity",
+            "-o", "StrictHostKeyChecking=yes", "-o", "GlobalKnownHostsFile=/dev/null",
+            "-o", "UserKnownHostsFile=" + ssh + "/known_hosts", "-o", "UpdateHostKeys=no",
+            "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes",
+            "-p", plan.port->toString(), "-l", plan.user, "--", plan.host,
+            "/usr/local/libexec/kscript-systemd"
+        ],
+        input: request(plan), required: []
+    }
+}

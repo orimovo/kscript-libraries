@@ -7,10 +7,10 @@ import "kscript/cache" as cache
 
 let now = 1000
 let notes = cache.memory()->put("notes:7", "First", now, 5s, ["notes", "user-7"])
-assert(notes->lookup("notes:7", 5999) == "First")
-assert(notes->lookup("notes:7", 6000) == null)
+echo notes->lookup("notes:7", 5999) // "First"
+echo notes->lookup("notes:7", 6000) // null
 let edited = notes->invalidate("user-7")
-assert(edited->lookup("notes:7", now) == null)
+echo edited->lookup("notes:7", now) // null
 ```
 
 Save as `main.kscript`, run `kscript lock main.kscript` and `kscript run main.kscript --locked`. No clock or host grants are required. Supply a trusted, nondecreasing millisecond time in the range 0–253402300799999. The example uses a fixed time for repeatability.

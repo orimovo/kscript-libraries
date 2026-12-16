@@ -58,7 +58,7 @@ export fn json(self: Context, encoded: string, status: http.StatusCode = http.ok
 }
 
 export fn error(self: Context, status: http.StatusCode = http.internalServerError): Response {
-    assert(status >= http.badRequest)
+    if status < http.badRequest => throw WebContract "Expected a client or server error status"
     return text(self, "", status)
 }
 
@@ -97,7 +97,7 @@ export fn fieldName(name: string): bool {
 }
 
 export fn rule(name: string, kind: Kind = Kind.text, required: bool = true, minLength: Length = 1, maxLength: Length = 8192): Rule {
-    assert(fieldName(name) and minLength <= maxLength)
+    if not fieldName(name) or minLength > maxLength => throw WebContract "Invalid field name or length bounds"
     return {name: name, kind: kind, required: required, minLength: minLength, maxLength: maxLength}
 }
 
@@ -171,14 +171,14 @@ export fn input(self: Context): Validation {
 // Only a complete, valid set of fields reaches application code. A failed
 // check exposes per-field errors without echoing submitted values or secrets.
 export fn check(fields: map, rules: list): Validation {
-    assert(rules.length <= 128)
+    if rules.length > 128 => throw WebContract "A form permits at most 128 field rules"
     var values = {}
     var errors = {}
     var names = {}
     for item in rules {
         let spec: Rule = item
         let key = spec.name
-        assert(fieldName(key) and spec.minLength <= spec.maxLength and not names->has(key))
+        if not fieldName(key) or spec.minLength > spec.maxLength or names->has(key) => throw WebContract "Invalid or repeated field rule"
         names = names->set(key, true)
         let raw = fields->get(key, "")
         if raw->type() != "string" {

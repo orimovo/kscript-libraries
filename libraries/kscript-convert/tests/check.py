@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory() as work:
         shutil.copytree(source, root / source.name)
         dependencies[f"kscript/{name}"] = {"path": source.name}
     (root / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "dependencies": dependencies}))
-    shutil.copy(package / "tests/convert.kscript", root / "main.kscript")
-    for command in ([cli, "lock", "main.kscript"], [cli, "run", "main.kscript", "--locked"],
-                    [cli, "build", "main.kscript", "--out", "convert", "--locked"], [root / "convert"]):
+    shutil.copy(package.parents[1] / "tests/fixtures/convert/convert.test.kscript", root / "main.test.kscript")
+    for command in ([cli, "lock", "main.test.kscript"], [cli, "run", "main.test.kscript", "--locked"],
+                    [cli, "build", "main.test.kscript", "--out", "convert", "--locked"], [root / "convert"]):
         subprocess.run(command, cwd=root, timeout=90, check=True)

@@ -168,3 +168,12 @@ fn testInstructions() {
     assert(mask.find("???", colours, repeated, blank: "?")[0].points.length == 1)
     assert(mask.find("xyz", colours, repeated) == [])
 }
+
+fn testRejectsInvalidInput() {
+    try {
+        mask.docblock("a\tb")
+        assert(false)
+    } catch MaskError as failure {
+        assert(failure.message == "Tabs are unsupported in drawings")
+    }
+}

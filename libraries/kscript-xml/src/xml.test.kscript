@@ -1,0 +1,10 @@
+import "./index.kscript" as xml
+
+fn testRejectsInvalidInput() {
+    try {
+        xml.read("<a></b>")
+        assert(false)
+    } catch XmlError as failure {
+        assert(failure.message == "Mismatched closing tag")
+    }
+}

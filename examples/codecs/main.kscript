@@ -19,9 +19,6 @@ fn toQuery(text: string?, form: bool = false): string? {
 
 fn main() {
     let raw = "tag=tea%2Ccoffee&tag=%E9%9B%AA&note="
-    let file = toCsv(raw)
-    assert(file == 'tag,"tea,coffee"' + "\r\ntag,雪\r\nnote,")
-    let restored = toQuery(file)
-    assert(restored == raw)
-    echo restored
+    let file = toCsv(raw) ?? throw Conversion "Could not convert query pairs to CSV"
+    echo toQuery(file) ?? throw Conversion "Could not encode CSV rows as a query"
 }

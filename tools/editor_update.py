@@ -12,6 +12,11 @@ def build(base, editor, output):
     with tempfile.TemporaryDirectory() as temp:
         stable = Path(temp) / "libraries"
         shutil.copytree(base, stable, symlinks=True)
+        providers = base.parent / "providers"
+        if providers.is_symlink():
+            raise ValueError("Linked provider tree")
+        if providers.is_dir():
+            shutil.copytree(providers, stable.parent / "providers", symlinks=True)
         for package in ("kscript-ide", "kscript-lsp"):
             shutil.rmtree(stable / package)
             shutil.copytree(current / package, stable / package, symlinks=True)

@@ -8,17 +8,17 @@ import "kscript/i18n" as i18n
 let locales = ["en", "fr", "pt-BR"]
 let messages = {en: {hello: 'Hello {name}'}, fr: {hello: 'Bonjour {name}'}}
 let code = i18n.pageLanguage("/fr/download", locales) ?? "en"
-assert(i18n.translate(messages, "hello", code, values: {name: "Ada"}) == "Bonjour Ada")
-assert(i18n.localePath("/fr/download#start", "en", locales) == "/download#start")
-assert(i18n.languageRedirect("/download", locales, cookie: "pt") == "/pt-BR/download")
-assert(i18n.languageRedirect("/fr", locales, asked: "pt") == "/pt-BR?lang=pt-BR")
+echo i18n.translate(messages, "hello", code, values: {name: "Ada"}) // "Bonjour Ada"
+echo i18n.localePath("/fr/download#start", "en", locales) // "/download#start"
+echo i18n.languageRedirect("/download", locales, cookie: "pt") // "/pt-BR/download"
+echo i18n.languageRedirect("/fr", locales, asked: "pt") // "/pt-BR?lang=pt-BR"
 ```
 
 To try the package locally, copy this directory into the application as `kscript-i18n`. Add `"kscript/i18n": {"path": "kscript-i18n"}` under `dependencies` in the application's `kscript.json`. Save the example as `main.kscript`, run `kscript lock main.kscript` and then `kscript run main.kscript --locked`.
 
 ## Page addresses
 
-The first locale is the default and has no prefix. Supply 1–128 distinct codes, ignoring case. Each code has two or three ASCII letters, optionally followed by hyphen-separated groups of 2–8 ASCII letters or digits. The maximum length is 35. Invalid configuration fails with `KS_ASSERT`.
+The first locale is the default and has no prefix. Supply 1–128 distinct codes, ignoring case. Each code has two or three ASCII letters, optionally followed by hyphen-separated groups of 2–8 ASCII letters or digits. The maximum length is 35. Invalid configuration fails with `LocaleError`.
 
 - `pageLanguage(path, locales)` matches the complete first segment against configured codes, ignoring case. Other paths use the default.
 - `localePath(path, code, locales)` replaces an existing prefix or adds one. The root becomes `/fr` in French. It accepts an optional fragment such as `#start` and treats a fragment alone as a link to the home page.
@@ -30,7 +30,7 @@ Use a path beginning with `/` and up to 2,048 characters. Segments and link frag
 
 ## Messages
 
-`translate(messages, key, locale, fallback: "en", values: null)` uses a flat map of string keys for each locale. It tries the exact locale, then the fallback code, then returns the key unchanged. An empty translation is valid. Invalid tables or non-string, non-null messages fail with `KS_ASSERT`.
+`translate(messages, key, locale, fallback: "en", values: null)` uses a flat map of string keys for each locale. It tries the exact locale, then the fallback code, then returns the key unchanged. An empty translation is valid. Invalid tables or non-string, non-null messages fail with `LocaleError`.
 
 Use single-quoted strings for literal `{name}` slots. Missing values leave slots intact. Substituted values are converted to text once and never scanned for further slots. Escape the result for its destination when rendering HTML.
 

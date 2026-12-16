@@ -14,5 +14,5 @@ let worker = queue.worker(books.planQueue, maxIdlePolls: 1)
 for turn in 0..100 {
     let job = worker->next()
     if job == null => break
-    assert(job->finish(plan(job)))
+    if not job->finish(plan(job)) => throw Queue "Could not acknowledge the reading plan job"
 }

@@ -25,7 +25,6 @@ snippet("type", "Refine a native type", 'type ${1:CompanyId} with [int] { min: $
 snippet("enum", "Declare named alternatives", 'enum ${1:Period} { ${2:monthly}, ${3:yearly} }')
 snippet("export", "Export a library function", 'export fn ${1:label}(${2:value}: string): string {\n\treturn ${2:value}\n}')
 snippet("test", "Declare a test in a .test.kscript file", 'fn test${1:Invoice}() {\n\tassert(${2:GBP12.50 * 3 == GBP37.50})\n}')
-snippet("assert", "Verify a condition", 'assert(${1:true})')
 snippet("email", "Validate an email address", 'let ${1:contact}: email = "${2:Joan@Example.COM}"')
 snippet("money", "Use a money literal", 'let ${1:price} = ${2:GBP12.50}')
 snippet("html", "Render a text component", 'html.render("<p>Welcome</p>", {})')

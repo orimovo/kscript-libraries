@@ -2,20 +2,20 @@ import "kscript/service" as service
 
 export fn enqueue(name: slug, payload: string, delaySeconds: DelaySeconds = 0, maxAttempts: Attempts = 3, key: string = ""): int {
     let reply = service.call(["queue.enqueue", "{name}", payload, "{delaySeconds}", "{maxAttempts}", key])
-    assert(reply.ok and reply.values.length == 1)
+    if not reply.ok or reply.values.length != 1 => throw QueueError "Expected an enqueue receipt"
     let id = reply.values[0]->toInt(0)
-    assert(id > 0)
+    if id <= 0 => throw QueueError "Invalid enqueued job ID"
     return id
 }
 
 fn reservation(reply: service.Reply): Job? {
     if not reply.ok and reply.code == "empty" { return null }
-    assert(reply.ok and reply.values.length == 5)
+    if not reply.ok or reply.values.length != 5 => throw QueueError "Invalid reservation response"
     let id = reply.values[0]->toInt(0)
     let attempts = reply.values[2]->toInt(0)
     let lease = reply.values[3]
     let expiresAt = reply.values[4]->toInt(0)
-    assert(id > 0 and attempts > 0 and lease.length == 64 and expiresAt > 0)
+    if id <= 0 or attempts <= 0 or lease.length != 64 or expiresAt <= 0 => throw QueueError "Invalid reservation fields"
     return {id: id, payload: reply.values[1], attempts: attempts, lease: lease, expiresAt: expiresAt}
 }
 
@@ -25,7 +25,7 @@ export fn reserve(name: slug, leaseSeconds: LeaseSeconds = 60): Job? {
 
 fn changed(fields: string[]): bool {
     let reply = service.call(fields)
-    assert(reply.ok and reply.values.length == 1 and reply.values[0] in ["0", "1"])
+    if not reply.ok or reply.values.length != 1 or not (reply.values[0] in ["0", "1"]) => throw QueueError "Expected a job change indicator"
     return reply.values[0] == "1"
 }
 
@@ -37,21 +37,21 @@ export fn retry(self: Job, delaySeconds: DelaySeconds = 0): bool {
 
 export fn failed(name: slug): int {
     let reply = service.call(["queue.failed", "{name}"])
-    assert(reply.ok and reply.values.length == 1)
+    if not reply.ok or reply.values.length != 1 => throw QueueError "Failed to fetch failure count"
     let count = reply.values[0]->toInt(-1)
-    assert(count >= 0)
+    if count < 0 => throw QueueError "Invalid failure count"
     return count
 }
 
 // List IDs separately so a page never contains 100 full-size payloads.
 export fn failedIds(name: slug, after: Cursor = 0, limit: PageSize = 20): int[] {
     let reply = service.call(["queue.failedIds", "{name}", "{after}", "{limit}"])
-    assert(reply.ok and reply.values.length <= limit)
+    if not reply.ok or reply.values.length > limit => throw QueueError "Invalid failure page"
     var ids = []
     var previous = after
     for field in reply.values {
         let id = field->toInt(0)
-        assert(id > previous)
+        if id <= previous => throw QueueError "Expected increasing job IDs"
         ids = ids->push(id)
         previous = id
     }
@@ -61,7 +61,7 @@ export fn failedIds(name: slug, after: Cursor = 0, limit: PageSize = 20): int[] 
 export fn inspectFailed(name: slug, id: JobId): Failure? {
     let reply = service.call(["queue.inspectFailed", "{name}", "{id}"])
     if not reply.ok and reply.code == "missing" { return null }
-    assert(reply.ok and reply.values.length == 2)
+    if not reply.ok or reply.values.length != 2 => throw QueueError "Invalid failed job response"
     return {id: id, payload: reply.values[0], attempts: reply.values[1]->toInt(0)}
 }
 
@@ -75,9 +75,9 @@ export fn forgetFailed(name: slug, id: JobId): bool {
 
 fn scheduledId(reply: service.Reply): int? {
     if not reply.ok and reply.code == "skipped" { return null }
-    assert(reply.ok and reply.values.length == 1)
+    if not reply.ok or reply.values.length != 1 => throw QueueError "Expected a schedule receipt"
     let id = reply.values[0]->toInt(0)
-    assert(id > 0)
+    if id <= 0 => throw QueueError "Invalid scheduled job ID"
     return id
 }
 
@@ -88,13 +88,13 @@ export fn schedule(name: slug, task: slug, payload: string, everySeconds: Interv
 
 fn generation(name: slug): Cursor {
     let reply = service.call(["queue.generation", "{name}"])
-    assert(reply.ok and reply.values.length == 1)
+    if not reply.ok or reply.values.length != 1 => throw QueueError "Expected a generation number"
     return reply.values[0]->toInt(-1)
 }
 
 fn wait(milliseconds: PollMilliseconds) {
     let reply = service.call(["queue.wait", "{milliseconds}"])
-    assert(reply.ok and reply.values.length == 0)
+    if not reply.ok or reply.values.length != 0 => throw QueueError "Queue wait failed"
 }
 
 export fn stop(name: slug): bool => changed(["queue.stop", "{name}"])

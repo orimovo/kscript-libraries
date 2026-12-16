@@ -7,7 +7,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 
 ROOT = Path(__file__).resolve().parent
-FILES = ("package.json", "snippets.json", "helpers.js", "make.js", "comments.js", "autoclose.js", "editing.js",
+FILES = ("package.json", "snippets.json", "tests.json", "helpers.js", "make.js", "comments.js", "autoclose.js", "editing.js",
          "kscript.schema.json", "walkthrough/install.md", "walkthrough/first-script.md", "walkthrough/explore.md",
          "walkthrough/mistakes.md", "walkthrough/run.md", "walkthrough/project.md", "commands.js", "commandPicker.js",
          "icons/docs-light.svg", "icons/docs-dark.svg", "extension.js", "lsp.js", "project.js", "providers.js", "testing.js", "docs.js",

@@ -37,7 +37,7 @@ def check(cli, root):
         "schemaVersion": 1,
         "devDependencies": {"kscript/debug": {"path": "debug"}},
     }), encoding="utf-8")
-    script = root / "probe.kscript"
+    script = root / "probe.test.kscript"
     script.write_text(PROBE, encoding="utf-8")
 
     def invoke(*args, error=None):

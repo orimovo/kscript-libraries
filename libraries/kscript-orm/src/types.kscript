@@ -4,3 +4,4 @@ export interface Mutation { ok: bool, code: string, affected: int }
 export interface Lookup { ok: bool, code: string, row: map? }
 export interface Page { ok: bool, code: string, rows: list }
 export type PageSize with [int] { min: 1, max: 100 }
+export type PageOffset with [int] { min: 0 }

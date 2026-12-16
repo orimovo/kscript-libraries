@@ -63,20 +63,20 @@ def project(root, name, cli):
     config = app / "kscript.json"
     config.write_text(json.dumps(manifest), encoding="utf-8")
     if name == "client":
-        shutil.copyfile(TESTS / "openapi-client.kscript", app / "main.kscript")
-        run(app, [cli, "lock", "main.kscript"], "KS_GRANT")
+        shutil.copyfile(TESTS / "openapi-client.test.kscript", app / "main.test.kscript")
+        run(app, [cli, "lock", "main.test.kscript"], "KS_GRANT")
         deps["kscript/client"]["service"] = True
         config.write_text(json.dumps(manifest), encoding="utf-8")
     return app
 
 
 def programs(app, cli, name, source):
-    (app / "main.kscript").write_text(source, encoding="utf-8")
-    run(app, [cli, "lock", "main.kscript"])
-    run(app, [cli, "check", "main.kscript", "--locked"])
+    (app / "main.test.kscript").write_text(source, encoding="utf-8")
+    run(app, [cli, "lock", "main.test.kscript"])
+    run(app, [cli, "check", "main.test.kscript", "--locked"])
     exe = app / (name + SUFFIX)
-    run(app, [cli, "build", "main.kscript", "--out", exe, "--locked"])
-    return [([cli, "run", "main.kscript"], ["--locked"]), ([exe], [])]
+    run(app, [cli, "build", "main.test.kscript", "--out", exe, "--locked"])
+    return [([cli, "run", "main.test.kscript"], ["--locked"]), ([exe], [])]
 
 
 def unique(pairs):
@@ -132,10 +132,10 @@ def exports(root, cli):
         outputs.append(json.loads(out)["result"]["output"] if flags else out.rstrip("\n"))
     assert outputs[0] == outputs[1]
     verify(outputs[0])
-    graph = run(app, [cli, "tree", "main.kscript", "--why", "kscript/openapi", "--locked"])
+    graph = run(app, [cli, "tree", "main.test.kscript", "--why", "kscript/openapi", "--locked"])
     assert json.loads(graph)["result"]["effectiveGrants"] == []
 
-    cases = [(expression, "KS_ASSERT") for expression in INVALID] + [
+    cases = [(expression, "KS_THROW") for expression in INVALID] + [
         ('api.operation(router.route("TRACE", "/", "home"))', "KS_ENUM"),
         ('api.table([router.get("/", "home")])', "KS_FIELD"),
     ]
@@ -144,12 +144,12 @@ def exports(root, cli):
             run(app, command + flags, code)
     for expression, code in [('api.operation("GET")', "KS_TYPE"), ('api.describe(routes[0])', "KS_PRIVATE"),
                              ('hostRead("secret")', "KS_CALL")]:
-        (app / "main.kscript").write_text(IMPORTS + "echo " + expression, encoding="utf-8")
-        run(app, [cli, "check", "main.kscript", "--locked"], code)
-    (app / "main.kscript").write_text(script, encoding="utf-8")
+        (app / "main.test.kscript").write_text(IMPORTS + "echo " + expression, encoding="utf-8")
+        run(app, [cli, "check", "main.test.kscript", "--locked"], code)
+    (app / "main.test.kscript").write_text(script, encoding="utf-8")
     with (app / PACKAGE.name / "src/index.kscript").open("a", encoding="utf-8") as output:
         output.write("\n// altered\n")
-    run(app, [cli, "run", "main.kscript", "--locked"], "KS_LOCK_DRIFT")
+    run(app, [cli, "run", "main.test.kscript", "--locked"], "KS_LOCK_DRIFT")
     print(f"OpenAPI exports and {len(cases)} rejected inputs passed on locked VM and standalone.", flush=True)
 
 
@@ -160,8 +160,8 @@ def round_trip(root, cli, provider):
     shutil.copy2(provider, service)
     config = root / "kscript-services.json"
     config.touch(mode=0o600)
-    src = (TESTS / "openapi-server.kscript").read_text(encoding="utf-8")
-    template = (TESTS / "openapi-client.kscript").read_text(encoding="utf-8")
+    src = (TESTS / "openapi-server.test.kscript").read_text(encoding="utf-8")
+    template = (TESTS / "openapi-client.test.kscript").read_text(encoding="utf-8")
     for index, (command, flags) in enumerate(programs(server, cli, "site", src)):
         with listening(command + ["--serve", "--listen", "127.0.0.1:0"] + flags, server) as (proc, address):
             port = str(address[1])

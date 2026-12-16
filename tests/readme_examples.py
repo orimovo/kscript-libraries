@@ -21,14 +21,14 @@ from webstack import SCHEMA
 
 
 ROOT = Path(__file__).resolve().parents[1]
-LIBRARIES = ROOT / "libraries"
+PACKAGES = {p.name: p for tree in ("libraries", "providers") for p in (ROOT / tree).glob("kscript-*")}
 # Make a disappeared fence or a new example that needs a fixture visible in CI.
 INVENTORY = {
     0: "debug ide lsp mcp service",
     1: "auth backups cache caddy calendar chrome client convert crypto csv desktop fly graph i18n io json kubernetes latex "
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs server service-plan systemd valkey "
-       "middleware net orm process query redis router search storage style test web xml",
+       "middleware net orm policy process query redis router search storage style test web xml",
     2: "ai docker html http mail openapi providers release routes sql",
     4: "live",
     5: "queue",
@@ -50,7 +50,8 @@ DELEGATED = set("ai auth client crypto desktop mail orm queue sql".split())
 def inventory():
     expected = {name: n for n, names in INVENTORY.items() for name in names.split()}
     found, totals = {}, Counter()
-    for package in sorted(LIBRARIES.glob("kscript-*/kscript.json")):
+    for folder in sorted(PACKAGES.values()):
+        package = folder / "kscript.json"
         slug = package.parent.name.removeprefix("kscript-")
         readme = package.parent / "README.md"
         text = readme.read_text(encoding="utf-8") if readme.exists() else ""
@@ -82,7 +83,7 @@ def project(app, sources):
         if name in deps:
             continue
         slug = name.split("/")[1]
-        path = ROOT / "examples/counter-model" if name == "example/counters" else LIBRARIES / ("kscript-" + slug)
+        path = ROOT / "examples/counter-model" if name == "example/counters" else PACKAGES["kscript-" + slug]
         spec = json.loads((path / "kscript.json").read_text(encoding="utf-8"))
         assert spec["name"] == name
         shutil.copytree(path, app / path.name)
@@ -152,8 +153,24 @@ def exercise(cli, service, root, case, code, first):
     source = context(case, code, first)
     if case == "release:2":
         (app / "environments.kscript").write_text(first, encoding="utf-8")
-    project(app, source + (first if case == "release:2" else ""))
-    entry = "math.test.kscript" if case == "test:1" else "main.kscript"
+    dependencies = first if case == "release:2" else ""
+    if case == "routes:2":
+        policy = ROOT / "examples/route-groups/policies.kscript"
+        dependencies = policy.read_text(encoding="utf-8")
+        shutil.copyfile(policy, app / policy.name)
+    if case == "policy:1":
+        (app / "policies.kscript").write_text(source, encoding="utf-8")
+        dependencies = source
+        source = 'import "./policies.kscript" as policies\necho policies.HasAnswer().name\n'
+    project(app, source + dependencies)
+    entry = "main.kscript"
+    if case in {"test:1", "chrome:1"}:
+        entry = "math.test.kscript" if case == "test:1" else "chrome.test.kscript"
+    elif case in {"auth:1", "html:1", "live:1", "live:2", "live:3", "live:4", "release:1"}:
+        # Compile the original excerpt as application code first. Only the
+        # generated probe is allowed to include test assertions.
+        (app / entry).write_text(code, encoding="utf-8")
+        entry = "probe.test.kscript"
     grants = []
     if case.startswith(("crypto:", "queue:", "sql:", "orm:")) or case == "live:1":
         db = app / "data.sqlite"
@@ -179,20 +196,22 @@ def exercise(cli, service, root, case, code, first):
         else:
             assert proc.returncode == 0, (case, proc)
 
+    if entry == "probe.test.kscript":
+        run("check", "main.kscript")
     setup = prepare(case)
     if setup:
-        (app / "setup.kscript").write_text(setup, encoding="utf-8")
-        run("lock", "setup.kscript")
-        run("run", "setup.kscript", *grants, "--locked")
+        (app / "setup.test.kscript").write_text(setup, encoding="utf-8")
+        run("lock", "setup.test.kscript")
+        run("run", "setup.test.kscript", *grants, "--locked")
     run("lock", entry)
     run("check", entry, "--locked")
     if case in NEEDS_HOST:
         run("run", entry, "--locked", denied=True)
         print(f"Checked {case} and verified grant denial ({NEEDS_HOST[case]})")
-    elif case == "test:1":
+    elif case in {"test:1", "chrome:1"}:
         run("test", entry)
     elif case.startswith(("http:", "web:", "routes:")):
-        with listening([cli, "serve", "--port", "0", "--locked"], app) as (_, address):
+        with listening([cli, "serve", entry, "--port", "0", "--locked"], app) as (_, address):
             if case == "routes:1":
                 verify(send(address, b"GET /status HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"ready")
                 request = b"POST /echo HTTP/1.1\r\n" + HOST

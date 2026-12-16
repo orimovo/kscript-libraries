@@ -1,0 +1,156 @@
+export type RenewalSeconds with [int] { min: 3600, max: 604800 }
+
+export interface Environment {
+    name: string, image: string, domains: string[], email: string, webroot: string, agreeTerms: bool,
+    staging: bool, scheduled: bool, every: RenewalSeconds
+}
+
+fn label(text: string) {
+    if not (text.length > 0 and text.length <= 63) => throw Deployment "Labels must contain 1 to 63 characters"
+    if not text->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-") => throw Deployment "Use lowercase letters, numbers or hyphens in labels"
+    if text->startsWith("-") or text->endsWith("-") => throw Deployment "Labels cannot start or end with a hyphen"
+}
+
+fn external(text: string) {
+    if not (text.length > 0 and text.length <= 128) => throw Deployment "Resource names must contain 1 to 128 characters"
+    if not text->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-_.") => throw Deployment "Invalid character in resource name"
+    if not "abcdefghijklmnopqrstuvwxyz0123456789"->contains(text[0]) => throw Deployment "Resource names must start with a letter or digit"
+}
+
+fn checkImage(image: string) {
+    if image.length > 327 => throw Deployment "Image reference exceeds 327 characters"
+    let parts = image->split("@sha256:")
+    if parts.length != 2 or parts[0].length > 255 or parts[1].length != 64 => throw Deployment "Pin the image to a SHA-256 digest"
+    if not parts[1]->containsOnly("0123456789abcdef") => throw Deployment "Image digest must use lowercase hexadecimal digits"
+    let path = parts[0]->split("/")
+    if not (path.length >= 2 and path[0]->contains(".")) => throw Deployment "Include the registry host and repository in the image"
+    for part in path[0]->split(".") { label(part) }
+    for part in path->skip(1) { label(part) }
+}
+
+fn domain(host: string) {
+    if not (host.length <= 253 and host->contains(".")) => throw Deployment "Use a qualified hostname of at most 253 characters"
+    let parts = host->split(".")
+    for part in parts { label(part) }
+    if parts[parts.length - 1]->containsOnly("0123456789") => throw Deployment "Hostnames cannot end with a numeric label"
+}
+
+fn contact(address: string) {
+    let parts = address->split("@")
+    if not (address.length <= 254 and parts.length == 2) => throw Deployment "Provide a valid email address of at most 254 characters"
+    let user = parts[0]
+    if not (user.length > 0 and user.length <= 64) => throw Deployment "Email local part must contain 1 to 64 characters"
+    if not user->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._+-") => throw Deployment "Unsupported email character"
+    if user->startsWith(".") or user->endsWith(".") or user->contains("..") => throw Deployment "Invalid dot placement in email"
+    domain(parts[1])
+}
+
+fn checked(target: Environment): Environment {
+    if target->keys() != [
+        "agreeTerms", "domains", "email", "every", "image", "name", "scheduled", "staging", "webroot"
+    ] => throw Deployment "Unexpected deployment fields"
+    label(target.name)
+    checkImage(target.image)
+    external(target.webroot)
+    if target.webroot == target.name + "_certificates" => throw Deployment "Webroot cannot use the certificate volume"
+    if target.webroot == target.name + "_staging-certificates" => throw Deployment "Webroot cannot use the staging certificate volume"
+    if not target.agreeTerms => throw Deployment "Certificate issuance requires acceptance of the terms"
+    if not (target.domains.length > 0 and target.domains.length <= 32) => throw Deployment "Supply 1 to 32 domains"
+    if target.domains->unique() != target.domains => throw Deployment "Domain names must be distinct"
+    for host in target.domains { domain(host) }
+    contact(target.email)
+    return target
+}
+
+export fn block(
+    name: string, image: string, domains: string[], email: string, webroot: string,
+    agreeTerms: bool, staging: bool = false, scheduled: bool = true, every: RenewalSeconds = 86400
+): Environment {
+    return checked({
+        name: name, image: image, domains: domains, email: email, webroot: webroot,
+        agreeTerms: agreeTerms, staging: staging, scheduled: scheduled, every: every
+    })
+}
+
+fn storage(spec: Environment): string => spec.staging ? "staging-certificates" : "certificates"
+
+export fn settings(target: Environment): map {
+    let spec = checked(target)
+    let folder = "/etc/letsencrypt/live/" + spec.domains[0] + "/"
+    return {
+        volume: spec.name + "_" + storage(spec), webroot: spec.webroot,
+        cert: folder + "fullchain.pem", key: folder + "privkey.pem"
+    }
+}
+
+// Only serialize the validated fields and fixed strings assembled in this package.
+fn encode(value: any): string {
+    let kind = value->type()
+    if kind == "bool" or kind == "int" { return value->toString() }
+    if kind == "string" {
+        let text = value->replace("\\", "\\\\")->replace('"', '\\"')->replace("\n", "\\n")
+        return '"' + text + '"'
+    }
+    var items = []
+    if kind == "list" {
+        for item in value { items = items->push(encode(item)) }
+        return '[' + items->join(",") + ']'
+    }
+    if kind != "map" => throw Deployment "Unsupported configuration value"
+    for key in value->keys() {
+        items = items->push(encode(key) + ":" + encode(value[key]))
+    }
+    return '{' + items->join(",") + '}'
+}
+
+// Arguments reach Certbot as separate words. Compose consumes one level of dollar escaping.
+fn scheduler(): string {
+    let script = ```sh
+while :; do
+    if certbot "$@"; then
+        touch /tmp/issued
+    else
+        rm -f /tmp/issued
+    fi
+    sleep "$EVERY"
+done
+```
+    return script->replace("$", "$$")
+}
+
+export fn deploy(name: string, target: Environment): map {
+    if not (name === target.name) => throw Deployment "Selected name does not match deployment target"
+    let spec = checked(target)
+    let volume = storage(spec)
+    let directory = spec.staging ? "acme-staging-v02" : "acme-v02"
+    let server = "https://" + directory + ".api.letsencrypt.org/directory"
+    var command = [
+        "certonly", "--non-interactive", "--agree-tos", "--no-directory-hooks",
+        "--keep-until-expiring", "--renew-with-new-domains", "--email", spec.email,
+        "--server", server, "--webroot", "--webroot-path", "/webroot", "--cert-name", spec.domains[0]
+    ]
+    for host in spec.domains { command = command->push("--domain", host) }
+    var service = {
+        image: spec.image, pull_policy: "never", security_opt: ["no-new-privileges:true"],
+        read_only: true, tmpfs: ["/tmp", "/var/lib/letsencrypt", "/var/log/letsencrypt"],
+        volumes: [volume + ":/etc/letsencrypt", "challenges:/webroot"],
+        entrypoint: ["certbot"], command: command
+    }
+    let base = ["compose", "--project-name", name, "--file", "-"]
+    var args = base->push("run", "--rm")->push("--no-deps", "-T")->push("certbot")
+    if spec.scheduled {
+        service = service->set("entrypoint", ["/bin/sh", "-eu", "-c", scheduler(), "renew"])
+        service = service->set("environment", {EVERY: spec.every->toString()})
+        service = service->set("restart", "unless-stopped")
+        service = service->set("healthcheck", {
+            test: ["CMD", "test", "-f", "/tmp/issued"], interval: "5s", timeout: "3s",
+            start_period: "220s", retries: 1
+        })
+        args = base->push("up", "--detach")->push("--no-build", "--wait")
+    }
+    let volumes = {challenges: {name: spec.webroot, external: true}}->set(volume, {})
+    return {
+        program: "docker", args: args, required: [],
+        input: encode({name: name, volumes: volumes, services: {certbot: service}})
+    }
+}

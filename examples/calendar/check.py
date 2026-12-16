@@ -33,7 +33,8 @@ def check(kscript, root):
 
     def parity(name, expected):
         cli("check")
-        assert cli("run")["output"] == expected
+        actual = cli("run")["output"]
+        assert actual == expected, (actual, expected)
         exe = root / (name + ".exe" if os.name == "nt" else name)
         cli("build", "--out", exe)
         proc = subprocess.run([exe], cwd=root, env=env, capture_output=True, timeout=30)
@@ -43,18 +44,26 @@ def check(kscript, root):
     assert graph["origin"] == "local" and graph["effectiveGrants"] == [], graph
     output = "2024-02-29T18:45:00Z\n2024-03-02"
     parity("example", output)
+    # Run assertions under the test entry's own lock after verifying the shipped example.
+    entry = entry.rename(app / "example.test.kscript")
+    subprocess.run([kscript, "lock", entry.name], cwd=app, env=env, check=True,
+                   capture_output=True, timeout=120)
     with entry.open("a", encoding="utf-8", newline="\n") as source:
         source.write("""
+let sample = itinerary("2024-03-01T00:15:00+05:30", transitDays: 2)
+assert(calendar.formatDateTime(sample?.departure) == "2024-02-29T18:45:00Z")
+assert(calendar.dayOfWeek(sample?.arrival) == 6)
 assert(itinerary("2023-02-29T12:00:00Z", 1) == null)
 assert(itinerary("2024-03-01T12:00:00Z", -1) == null)
 assert(itinerary("0001-01-01T00:00:00+00:01", 1) == null)
 assert(itinerary("9999-12-31T12:00:00Z", 1) == null)
 let overnight = itinerary("2024-02-29T23:30:00-02:00", transitDays: 0)
 assert(calendar.formatDate(overnight?.arrival) == "2024-03-01")
+echo "passed"
 """)
-    parity("itinerary", output)
+    parity("itinerary", "passed")
 
-    # Reuse the package cases through the public import, keeping the checked-in lock.
+    # Reuse the package cases through the public import, keeping the test lock.
     tests = (package / "src" / "calendar.test.kscript").read_text(encoding="utf-8")
     names = re.findall(r"^fn (test\w+)\(\)", tests, re.MULTILINE)
     assert names

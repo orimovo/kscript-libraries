@@ -58,7 +58,7 @@ def check(kscript, root):
     shutil.copytree(PACKAGE, app / PACKAGE.name)
     manifest = {"schemaVersion": 1, "dependencies": {"kscript/xml": {"path": PACKAGE.name}}}
     (app / "kscript.json").write_text(json.dumps(manifest), encoding="utf-8")
-    entry = app / "main.kscript"
+    entry = app / "main.test.kscript"
     os.environ.update(KSCRIPT_HOME=str(root / "config"), KSCRIPT_ENV="prod")
 
     def cli(command, *args, error=None):
@@ -76,7 +76,7 @@ def check(kscript, root):
         cli("build", "--out", exe, "--locked")
         p = subprocess.run([exe], cwd=root, capture_output=True, timeout=10)
         if error:
-            assert p.returncode and b"KS_ASSERT" in p.stderr, p
+            assert p.returncode and b"KS_THROW" in p.stderr, p
         else:
             assert p.returncode == 0 and p.stdout.decode() == EXPECTED + "\n", p
 
@@ -90,7 +90,7 @@ def check(kscript, root):
     for name, group in (("badread", bad_reads), ("badwrite", BAD_CALLS)):
         for index, call in enumerate(group):
             entry.write_text(IMPORT + "echo " + call, encoding="utf-8")
-            cli("run", "--locked", error="KS_ASSERT")
+            cli("run", "--locked", error="KS_THROW")
             if index == 0:
                 native(name, error=True)
 

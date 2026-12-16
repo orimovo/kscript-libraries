@@ -367,6 +367,12 @@ async function exercise() {
     doc.version++;
     registered.change({ document: doc, contentChanges: [{ text }] });
   }
+  const { statements } = require(path.join(dir, 'helpers'));
+  const testsAt = uri => statements({ ...doc, uri, text: 'tes' }, new Position(0, 3));
+  assert.deepEqual(testsAt(doc.uri), []);
+  assert.deepEqual(testsAt({ ...suite, scheme: 'untitled' }), []);
+  assert.deepEqual(testsAt(suite).map(item => item.label), ['test']);
+  assert.match(testsAt(suite)[0].insertText.value, /assert\(/);
   const [mcp] = registered.mcp.provideMcpServerDefinitions();
   assert.equal(mcp.command, cli);
   assert.equal(mcp.cwd.fsPath, root);

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "kscript/xml",
   "kind": "library",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "exports": { ".": "src/index.kscript" },
   "dependencies": {},
   "capabilities": []

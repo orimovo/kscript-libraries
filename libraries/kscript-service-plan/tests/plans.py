@@ -79,12 +79,12 @@ def check_document(slug, text, custom):
 
 
 def invalid(slug):
-    yield 'environment.deploy("other", target)'
-    yield 'environment { name: "--help", image: image }'
-    yield 'environment { name: "a", image: "db:latest" }'
-    yield 'environment { name: "a", image: image->replace("team", "../team") }'
-    yield 'environment { name: "a", image: image->replace("@sha256:", ":latest@sha256:") }'
-    yield 'environment { name: "a", image: image->replace("a", "G") }'
+    yield 'environment.deploy("other", target)', "KS_THROW"
+    yield 'environment { name: "--help", image: image }', "KS_THROW"
+    yield 'environment { name: "a", image: "db:latest" }', "KS_THROW"
+    yield 'environment { name: "a", image: image->replace("team", "../team") }', "KS_THROW"
+    yield 'environment { name: "a", image: image->replace("@sha256:", ":latest@sha256:") }', "KS_THROW"
+    yield 'environment { name: "a", image: image->replace("a", "G") }', "KS_THROW"
     fields = {"port": [0, 65536], "image": ["bad:tag"], "password": ["unrecognized"]}
     if slug in ("mysql", "mariadb", "postgres"):
         fields.update(database=["", "x;drop", "d" * 64], user=["--root", "root", "a" * 33])
@@ -103,18 +103,25 @@ def invalid(slug):
                                                  "DOCKER_KEY", "COMPOSE_KEY", "A" * 125 + "_KEY"])
     for field, values in fields.items():
         for value in values:
-            yield f'environment.deploy("staging", target->set("{field}", {json.dumps(value)}))'
+            code = "KS_THROW"
+            if field in ("port", "inboxPort", "console") and not 1 <= value <= 65535:
+                code = "KS_PORT"
+            if (field == "keep" or (field == "from" and len(value) > 254)
+                    or (field == "prefix" and len(value) > 128) or (field == "bucket" and len(value) < 3)):
+                code = "KS_REFINEMENT"
+            yield f'environment.deploy("staging", target->set("{field}", {json.dumps(value)}))', code
 
 
 def exercise(kscript, root, slug):
     app = root / slug
     deps = {}
     for name in {slug, "service-plan"}:
-        source = LIBRARIES / ("kscript-" + name)
+        tree = LIBRARIES if name == "service-plan" else LIBRARIES.parent / "providers"
+        source = tree / ("kscript-" + name)
         shutil.copytree(source, app / source.name)
         deps["kscript/" + name] = {"path": source.name, "labels": [] if name == "service-plan" else ["dev", "ci"]}
     (app / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "dependencies": deps}), encoding="utf-8")
-    entry = app / "main.kscript"
+    entry = app / "plans.test.kscript"
     package = app / ("kscript-" + slug)
     readme = (package / "README.md").read_text(encoding="utf-8")
     snippet = readme.split("```kscript\n", 1)[1].split("\n```", 1)[0]
@@ -139,7 +146,7 @@ def exercise(kscript, root, slug):
         cli("build", "--out", exe)
         proc = subprocess.run([exe], cwd=app, env=env, capture_output=True, timeout=30)
         if expected is None:
-            assert proc.returncode and b"KS_ASSERT" in proc.stderr, proc
+            assert proc.returncode and b"KS_THROW" in proc.stderr, proc
         else:
             assert not proc.returncode and proc.stdout.decode().rstrip("\r\n") == expected, proc
 
@@ -161,7 +168,7 @@ def exercise(kscript, root, slug):
                            'plan.compose("mysql", target, 3306, {}, {}, data: "/var/run/docker.sock")']
         for expression in invalid_helper:
             write(snippet + '\nlet target = {name: "test", image: image, port: 3306}\n' + expression)
-            cli("run", error="KS_ASSERT")
+            cli("run", error="KS_PORT" if "port: -1" in expression else "KS_THROW")
         return len(invalid_helper)
 
     write(snippet + '''
@@ -172,16 +179,16 @@ assert(result.args == ["compose", "--project-name", "staging", "--file", "-", "u
 echo result.input''')
     for custom in (False, True):
         if custom:
-            write((package / "tests/settings.kscript").read_text(encoding="utf-8"))
+            write((package / "tests/settings.test.kscript").read_text(encoding="utf-8"))
         cli("check")
         output = cli("run")["output"]
         assert "must-never-appear" not in output
         check_document(slug, output, custom)
         standalone("custom" if custom else "example", output)
     bad = list(invalid(slug))
-    for i, expression in enumerate(bad):
+    for i, (expression, expected) in enumerate(bad):
         write(snippet + "\nlet image = target.image\necho " + expression)
-        cli("run", error="KS_ASSERT")
+        cli("run", error=expected)
         if i == 0:
             standalone("mismatch")
     static = [('environment { name: "stage", image: image, port: 0 }', "KS_PORT"),

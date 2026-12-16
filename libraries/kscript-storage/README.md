@@ -9,7 +9,7 @@ import "kscript/io" as io
 let notes = storage.disk("notes")
 let text = io.readText(notes->path("first.txt"))
 let write = notes->create("reply.txt", "Copied " + text)
-assert(io.writeText(write.path, write.text))
+if not io.writeText(write.path, write.text) => throw ExampleError "Unable to create reply"
 ```
 
 Save as `main.kscript`. In a fresh project directory run the following shell commands.
@@ -26,7 +26,7 @@ The output is `Copied tea`. Repeating the write fails with `KS_EXISTS`. Omitting
 
 ## Scope and limits
 
-Choose the disk folder in trusted code. Use `validKey(key)` on external names before calling `path` or `create`. Both functions recheck the disk folder and key, including caller-built disk records. Invalid names fail with `KS_ASSERT`. Keep authorization separate from name validation.
+Choose the disk folder in trusted code. Use `validKey(key)` on external names before calling `path` or `create`. Both functions recheck the disk folder and key, including caller-built disk records. Invalid names fail with `StorageError`. Keep authorization separate from name validation.
 
 A disk folder is one segment. Keys allow 1–8 segments separated by forward slashes, up to 192 characters in total. Each segment is 1–64 ASCII letters, digits, dashes, dots or underscores. Leading and trailing dots, reserved device names, empty segments and traversal are rejected.
 

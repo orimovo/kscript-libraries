@@ -47,7 +47,7 @@ class Release(unittest.TestCase):
             def save(version):
                 (package / "kscript.json").write_text(json.dumps(
                     dict(name="kscript/math", kind="library", version=version)))
-                git("add", "libraries")
+                git("add", "-A")
                 git("commit", "-m", "change")
             def check():
                 return subprocess.run([sys.executable, "-B", SCRIPT], cwd=root,
@@ -56,6 +56,10 @@ class Release(unittest.TestCase):
             save("0.1.0")
             self.assertIn("math/v0.1.0", check().stdout)
             git("tag", "math/v0.1.0")
+            self.assertIn("[]", check().stdout)
+            (root / "providers").mkdir()
+            package = package.rename(root / "providers" / package.name)
+            save("0.1.0")
             self.assertIn("[]", check().stdout)
             (package / "helper.kscript").write_text("echo 1")
             save("0.1.0")

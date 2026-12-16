@@ -5,10 +5,10 @@ fn isHex256(value: string): bool {
 }
 
 fn readUser(reply: service.Reply): User {
-    assert(reply.ok and reply.values.length == 3)
+    if not reply.ok or reply.values.length != 3 => throw AuthService "Expected a user record"
     let id = reply.values[0]->toInt(0)
     let address: email = reply.values[1]
-    assert(id > 0 and isHex256(reply.values[2]))
+    if id <= 0 or not isHex256(reply.values[2]) => throw AuthService "Invalid user identity"
     return {id: id, address: address, subject: reply.values[2]}
 }
 
@@ -21,11 +21,11 @@ export fn register(address: email, password: string): User? {
 export fn login(address: email, password: string, ttlSeconds: SessionSeconds = defaultSessionSeconds): Session? {
     let reply = service.call(["auth.login", "{address}", password, "{ttlSeconds}"])
     if not reply.ok and reply.code == "credentials" { return null }
-    assert(reply.ok and reply.values.length == 3)
+    if not reply.ok or reply.values.length != 3 => throw AuthService "Expected a login session"
     let id = reply.values[0]->toInt(0)
     let token = reply.values[1]
     let expiresAt = reply.values[2]->toInt(0)
-    assert(id > 0 and isHex256(token) and expiresAt > 0)
+    if id <= 0 or not isHex256(token) or expiresAt <= 0 => throw AuthService "Invalid login session"
     return {userId: id, token: token, expiresAt: expiresAt}
 }
 
@@ -37,7 +37,7 @@ export fn user(token: string): User? {
 
 export fn logout(token: string): bool {
     let reply = service.call(["auth.logout", token])
-    assert(reply.ok and reply.values.length == 1 and reply.values[0] in ["0", "1"])
+    if not reply.ok or reply.values.length != 1 or not (reply.values[0] in ["0", "1"]) => throw AuthService "Invalid logout result"
     return reply.values[0] == "1"
 }
 
@@ -79,7 +79,7 @@ export fn signOut(authorization: string?): bool {
 
 // Only this name, scope and policy are accepted by http.respond.
 fn cookie(secret: string, seconds: int): string {
-    assert((secret == "" and seconds == 0) or (isHex256(secret) and seconds >= 1 and seconds <= 2592000))
+    if not ((secret == "" and seconds == 0) or (isHex256(secret) and seconds >= 1 and seconds <= 2592000)) => throw AuthService "Invalid session cookie"
     return "__Host-kscript={secret}; Path=/; Max-Age={seconds}; Secure; HttpOnly; SameSite=Strict"
 }
 
@@ -127,13 +127,13 @@ fn invalidBrowser(setCookie: string = ""): Browser {
 fn readBrowser(reply: service.Reply, clear: bool): Browser {
     if not reply.ok and reply.code == "credentials" { return invalidBrowser(clear ? cookie("", 0) : "") }
     let values = reply.values
-    assert(reply.ok and values.length in [1, 4] and isHex256(values[0]))
+    if not reply.ok or not (values.length in [1, 4]) or not isHex256(values[0]) => throw AuthService "Invalid browser session"
     if values.length == 1 {
         return {identity: {state: State.guest, user: null}, csrf: values[0], setCookie: ""}
     }
     let id = values[1]->toInt(0)
     let address: email = values[2]
-    assert(id > 0 and isHex256(values[3]))
+    if id <= 0 or not isHex256(values[3]) => throw AuthService "Invalid browser identity"
     let account: User = {id: id, address: address, subject: values[3]}
     return {identity: {state: State.authenticated, user: account}, csrf: values[0], setCookie: ""}
 }
@@ -144,7 +144,7 @@ export fn browser(request: BrowserRequest, origin: string): Browser {
     if secret == null { return invalidBrowser() }
     if secret != "" { return readBrowser(service.call(["auth.browser", secret]), true) }
     let reply = service.call(["auth.beginBrowser"])
-    assert(reply.ok and reply.values.length == 3 and isHex256(reply.values[2]))
+    if not reply.ok or reply.values.length != 3 or not isHex256(reply.values[2]) => throw AuthService "Invalid browser session handshake"
     let field = cookie(reply.values[0], reply.values[1]->toInt(0))
     return {identity: {state: State.guest, user: null}, csrf: reply.values[2], setCookie: field}
 }
@@ -157,7 +157,7 @@ fn post(request: BrowserRequest, origin: string, csrf: string, operation: string
     var fields = [operation, secret, csrf]
     for arg in args { fields = fields->push(arg) }
     let reply = service.call(fields)
-    assert(reply.ok or reply.code in ["credentials", "input"])
+    if not reply.ok and not (reply.code in ["credentials", "input"]) => throw AuthService "Browser operation failed"
     return reply
 }
 
@@ -169,13 +169,13 @@ export fn browserPost(request: BrowserRequest, origin: string, csrf: string): Id
 }
 
 fn accepted(reply: service.Reply): bool {
-    assert(reply.values.length == 0)
+    if reply.values.length != 0 => throw AuthService "Unexpected account operation payload"
     return reply.ok
 }
 
 fn issued(reply: service.Reply): string? {
     if not reply.ok { return null }
-    assert(reply.values.length == 2)
+    if reply.values.length != 2 => throw AuthService "Expected a session secret and its lifetime"
     return cookie(reply.values[0], reply.values[1]->toInt(0))
 }
 

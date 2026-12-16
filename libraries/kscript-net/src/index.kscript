@@ -2,7 +2,7 @@
 export fn exchange(data: string, delimiter: string = ""): string => hostExchange(data, delimiter)
 
 export fn line(message: string): string {
-    assert(not message->contains("\r") and not message->contains("\n"))
+    if message->contains("\r") or message->contains("\n") => throw NetworkLine "Expected one line without CR or LF"
     let reply = exchange("{message}\r\n", "\n")->slice(0, -1)
     return reply->endsWith("\r") ? reply->slice(0, -1) : reply
 }

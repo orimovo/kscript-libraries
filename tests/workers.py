@@ -121,7 +121,7 @@ def exercise(cli, provider, root):
         manifest = app / "kscript.json"
         spec = {"schemaVersion": 1, "dependencies": deps}
         manifest.write_text(json.dumps(spec), encoding="utf-8")
-        source = app / "main.kscript"
+        source = app / "main.test.kscript"
         source.write_text(IMPORT + code, encoding="utf-8")
         run([cli, "lock", source], error="KS_GRANT")
         deps["kscript/queue"]["service"] = True
@@ -153,7 +153,7 @@ def exercise(cli, provider, root):
         config.write_text("{}", encoding="utf-8")
         for name in ("worker", "scheduler", "stop"):
             run(command(name, granted=False), error="KS_GRANT")
-            run(command(name), error="KS_ASSERT")
+            run(command(name), error="KS_THROW")
         assert not store.exists()
         config.write_text(json.dumps({"jobs": str(store)}), encoding="utf-8")
 

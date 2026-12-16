@@ -105,3 +105,12 @@ test -> deploy
     assert(graph.topologicalOrder(graph.fromEdges([], directed)) == [])
     assert(graph.components(graph.docblock("")) == [])
 }
+
+fn testRejectsInvalidInput() {
+    try {
+        graph.docblock("a -> b\nb -- c")
+        assert(false)
+    } catch GraphError as failure {
+        assert(failure.message == "Expected consistent edge operators")
+    }
+}

@@ -29,7 +29,7 @@ let operations = [
 ]
 let routes: router.Router = api.table(operations)
 let save: api.Request = api.request(operations, "save", {id: "007"}, "Tea")
-assert(router.match(routes, save.method, save.path).name == "save")
+if router.match(routes, save.method, save.path).name != "save" => throw Contract "Unexpected save route"
 echo api.document(operations, "Notes", "1.0")
 ```
 
@@ -42,13 +42,13 @@ echo api.document(operations, "Notes", "1.0")
 
 ## Call a route
 
-`api.request(operations, name, params, body)` takes an exact map of string segments and an optional body. A missing operation, invalid parameter, unexpected body or value that would select a more specific route fails with `KS_ASSERT`. The application chooses the origin and grants network access separately. Use a trusted origin without a path or trailing slash.
+`api.request(operations, name, params, body)` takes an exact map of string segments and an optional body. A missing operation, invalid parameter, unexpected body or value that would select a more specific route throws `ApiContract`. The application chooses the origin and grants network access separately. Use a trusted origin without a path or trailing slash.
 
 With [kscript/client](../kscript-client/README.md) imported as `client`, pass the prepared request to the provider and verify its expected status.
 
 ```kscript
 let reply: client.Response = client.request(save.method, origin + save.path, save.body, save.headers)
-assert(reply.ok and reply.status == save.status)
+if not reply.ok or reply.status != save.status => throw Save "Unexpected save response"
 ```
 
-The [loopback client](../../tests/openapi-client.kscript) and [server](../../tests/openapi-server.kscript) share a [contract](../../tests/openapi-contract.kscript). Run `python3 -B tests/openapi.py /path/to/kscript /path/to/kscript-services` at the repository root to verify the example, exports, error cases, grants and both programs on the locked VM and standalone runtime.
+The [loopback client](../../tests/openapi-client.test.kscript) and [server](../../tests/openapi-server.test.kscript) share a [contract](../../tests/openapi-contract.kscript). Run `python3 -B tests/openapi.py /path/to/kscript /path/to/kscript-services` at the repository root to verify the example, exports, error cases, grants and both programs on the locked VM and standalone runtime.

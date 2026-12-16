@@ -6,7 +6,7 @@ The application authenticates the session, checks access to the resource and sup
 
 ## Handle a request
 
-The [full-page example](../../tests/webstack-site.kscript) checks the session with [route middleware](../kscript-middleware/README.md) before calling this handler. The [counter model](../../examples/counter-model/src/index.kscript) loads only that owner's counters and declares the actions the owner can use.
+The [full-page example](../../tests/webstack-site.test.kscript) checks the session with [route middleware](../kscript-middleware/README.md) before calling this handler. The [counter model](../../examples/counter-model/src/index.kscript) loads only that owner's counters and declares the actions the owner can use.
 
 ```kscript
 import "example/counters" as model
@@ -29,13 +29,13 @@ The model's `load` method returns a `live.Snapshot`. Use `live.snapshot(componen
 - `refresh` accepts fresh state without dispatching the POST again. A scoped success needs the same instance and a higher revision. A scoped write conflict also requests a reload so the app can show the latest state with status 409.
 - `reply` renders the current controls on success and a generic error otherwise. A pending write or reload cannot render a stale success. The [component example](examples/counters.kscript) wraps the controls in a document and shows field errors and conflict messages.
 
-The example applications delegate the service to `example/counters` and `kscript/sql` in their manifests. The model's single-cookie lookup serves disposable test sessions. Use your application's authenticated session in production. The [lifecycle tests](../../tests/live-lifecycle.kscript) exercise `kscript/live` without any host grants.
+The example applications delegate the service to `example/counters` and `kscript/sql` in their manifests. The model's single-cookie lookup serves disposable test sessions. Use your application's authenticated session in production. The [lifecycle tests](../../tests/live-lifecycle.test.kscript) exercise `kscript/live` without any host grants.
 
 ## Update one component
 
 The [counter example](examples/counters.kscript) embeds two independently editable counters on the same page. Typing a draft name on the right and clicking the left counter preserves the draft and the parent page. Each counter is a sandboxed same-origin HTML document. The browser replaces just that document after a click. Each frame adds a GET on initial load. Changes from other tabs appear on the next request.
 
-Use `kscript/http` 0.2.1-rc.5 or later. Give each instance a unique [field name](../kscript-web/README.md) and an accessible title. Compose the rendered frames into a trusted HTML template.
+Use `kscript/http` 0.2.1-rc.6 or later. Give each instance a unique [field name](../kscript-web/README.md) and an accessible title. Compose the rendered frames into a trusted HTML template.
 
 ~~~~kscript
 import "kscript/html" as html
@@ -131,6 +131,6 @@ export fn save(ctx: web.Context, token: string): web.Validation {
 
 ## Run the example
 
-The [integration example](../../tests/webstack-site.kscript) serves two counters per session at `/counters` and a separate title form at `/notes/7`. The [test harness](../../tests/webstack.py) creates two disposable sessions, gives each a separate cookie and CSRF token, and uses [SQL](../kscript-sql/README.md) for the counters.
+The [integration example](../../tests/webstack-site.test.kscript) serves two counters per session at `/counters` and a separate title form at `/notes/7`. The [test harness](../../tests/webstack.py) creates two disposable sessions, gives each a separate cookie and CSRF token, and uses [SQL](../kscript-sql/README.md) for the counters.
 
 Run `python3 -B tests/webstack.py /path/to/kscript /path/to/kscript-services` to exercise the locked VM and standalone build.

@@ -14,7 +14,7 @@ import tempfile
 
 
 LIBRARIES = Path(__file__).resolve().parents[1] / "libraries"
-SCRIPT = Path(__file__).with_suffix(".kscript").read_text(encoding="utf-8")
+SCRIPT = Path(__file__).with_suffix(".test.kscript").read_text(encoding="utf-8")
 INVALID = [
     ('auth.login("invalid", "x")', "KS_EMAIL"),
     ("auth.authenticate(42)", "KS_TYPE"),
@@ -48,7 +48,7 @@ def check(kscript, service, root):
         deps["kscript/" + name] = entry
     manifest = app / "kscript.json"
     manifest.write_text(json.dumps({"schemaVersion": 1, "dependencies": deps}), encoding="utf-8")
-    source = app / "main.kscript"
+    source = app / "main.test.kscript"
     source.write_text(SCRIPT, encoding="utf-8", newline="\n")
     env = dict(os.environ, KSCRIPT_ENV="prod", KSCRIPT_HOME=str(root / "config"))
 
@@ -170,9 +170,9 @@ echo "throttled"
     proc = run(executable, "--service", binary)
     assert proc.returncode == 0 and proc.stdout == b"invalid false false false\n", proc
     config.write_text('{"crypto":true}', encoding="utf-8")
-    cli("run", "--service", binary, error="KS_ASSERT")
+    cli("run", "--service", binary, error="KS_THROW")
     proc = run(executable, "--service", binary)
-    assert proc.returncode and proc.stderr.startswith(b"KS_ASSERT"), proc
+    assert proc.returncode and proc.stderr.startswith(b"KS_THROW"), proc
 
     # Configured auth never grants the separate general-purpose crypto API.
     config.write_text(json.dumps({"identity": paths["identity"]}), encoding="utf-8")

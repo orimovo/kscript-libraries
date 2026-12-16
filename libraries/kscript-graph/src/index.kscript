@@ -17,53 +17,53 @@ fn readNode(chars: list, start: int): map {
         var text = ""
         while chars[pos] != quote {
             if chars[pos] == "\\" { pos += 1 }
-            assert(chars[pos] >= " " or chars[pos] == "\t")
+            if not (chars[pos] >= " " or chars[pos] == "\t") => throw GraphError "Invalid control character in label"
             text += chars[pos]
             pos += 1
-            assert(text.length <= 256)
+            if text.length > 256 => throw GraphError "Label exceeds 256 characters"
         }
         return {node: text, next: skip(chars, pos + 1)}
     }
     while chars[pos] > " " and not (chars[pos] in ["(", ")"]) {
         if chars[pos] == "-" and chars[pos + 1] in ["-", ">"] { break }
         if chars[pos] == "/" and chars[pos + 1] == "/" { break }
-        assert(not (chars[pos] in ["'", '"', "<", ">"]))
+        if (chars[pos] in ["'", '"', "<", ">"]) => throw GraphError "Unexpected quote or angle bracket"
         pos += 1
     }
-    assert(pos > start and pos - start <= 256)
+    if pos <= start or pos - start > 256 => throw GraphError "Expected a label of 1 to 256 characters"
     let word = chars->slice(start, pos)->join("")
     let node = word->isNumeric() ? word->toNumber() : word
     return {node: node, next: skip(chars, pos)}
 }
 
 export fn docblock(source: string): Graph {
-    assert(source.length <= 8192)
+    if source.length > 8192 => throw GraphError "Source exceeds 8192 characters"
     var rows = []
     var operator = ""
     for line in source->replace("\r\n", "\n")->replace("\r", "\n")->lines() {
         let chars = line->chars()->push("", "")
         let start = skip(chars, 0)
         if chars[start] == "" { continue }
-        assert(rows.length < 1024)
+        if rows.length >= 1024 => throw GraphError "Graph exceeds 1024 rows"
         let left = readNode(chars, start)
         if chars[left.next] == "" {
             rows = rows->push([left.node])
             continue
         }
         let op = chars[left.next] + chars[left.next + 1]
-        assert(op in ["--", "->"] and (operator == "" or operator == op))
+        if not (op in ["--", "->"] and (operator == "" or operator == op)) => throw GraphError "Expected consistent edge operators"
         operator = op
         let right = readNode(chars, skip(chars, left.next + 2))
         var pos = right.next
         if chars[pos] == "" {
             rows = rows->push([left.node, right.node])
         } else {
-            assert(chars[pos] == "(")
+            if chars[pos] != "(" => throw GraphError "Expected weight in parentheses"
             let first = pos + 1
             while chars[pos] != "" and chars[pos] != ")" { pos += 1 }
-            assert(chars[pos] == ")" and chars[skip(chars, pos + 1)] == "")
+            if not (chars[pos] == ")" and chars[skip(chars, pos + 1)] == "") => throw GraphError "Unexpected text after edge weight"
             let weight = chars->slice(first, pos)->join("")
-            assert(weight->isNumeric())
+            if not weight->isNumeric() => throw GraphError "Invalid numeric weight"
             rows = rows->push([left.node, right.node, weight->toNumber()])
         }
     }
@@ -71,12 +71,12 @@ export fn docblock(source: string): Graph {
 }
 
 fn checkNode(node: any) {
-    assert(node->type() in ["int", "string"])
-    if node->type() == "string" { assert(node.length > 0 and node.length <= 256) }
+    if not (node->type() in ["int", "string"]) => throw GraphError "Expected an integer or string node"
+    if node->type() == "string" { if node.length <= 0 or node.length > 256 => throw GraphError "Expected a node name of 1 to 256 characters" }
 }
 
 fn checkWeight(weight: any) {
-    assert(weight->type() in ["int", "float"] and weight >= 0)
+    if not (weight->type() in ["int", "float"]) or weight < 0 => throw GraphError "Expected nonnegative numeric weight"
 }
 
 // Each link stores the peer's slot and the position of the shared edge.
@@ -86,7 +86,7 @@ fn link(index: list, slot: int, peer: int, edge: int): list {
 }
 
 export fn fromEdges(rows: list, directed: bool = false): Graph {
-    assert(rows.length <= 1024)
+    if rows.length > 1024 => throw GraphError "Graph exceeds 1024 rows"
     var nodes = []
     var edges = []
     var outgoing = []
@@ -94,12 +94,12 @@ export fn fromEdges(rows: list, directed: bool = false): Graph {
     var positions = {}
     var count = 0
     for row in rows {
-        assert(row->type() == "list" and row.length in [1, 2, 3])
+        if row->type() != "list" or not (row.length in [1, 2, 3]) => throw GraphError "Expected a node or edge with optional weight"
         let from = row[0]
         checkNode(from)
         var a = nodes->indexOf(from)
         if a < 0 {
-            assert(nodes.length < 512)
+            if nodes.length >= 512 => throw GraphError "Graph exceeds 512 nodes"
             a = nodes.length
             nodes = nodes->push(from)
             outgoing = outgoing->push([])
@@ -110,12 +110,12 @@ export fn fromEdges(rows: list, directed: bool = false): Graph {
         checkWeight(weight)
         let targets = row.length == 2 and row[1]->type() == "list" ? row[1] : [row[1]]
         count += targets.length
-        assert(count <= 1024)
+        if count > 1024 => throw GraphError "Graph exceeds 1024 edges"
         for to in targets {
             checkNode(to)
             var b = nodes->indexOf(to)
             if b < 0 {
-                assert(nodes.length < 512)
+                if nodes.length >= 512 => throw GraphError "Graph exceeds 512 nodes"
                 b = nodes.length
                 nodes = nodes->push(to)
                 outgoing = outgoing->push([])
@@ -142,18 +142,18 @@ export fn fromEdges(rows: list, directed: bool = false): Graph {
 }
 
 fn checkShape(g: Graph) {
-    assert(g->get("directed")->type() == "bool")
+    if g->get("directed")->type() != "bool" => throw GraphError "Expected a boolean directed flag"
     for key in ["nodes", "edges", "incoming", "outgoing"] {
-        assert(g->get(key)->type() == "list")
+        if g->get(key)->type() != "list" => throw GraphError "Missing graph list"
     }
-    assert(g.nodes.length <= 512 and g.edges.length <= 1024)
-    assert(g.incoming.length == g.nodes.length and g.outgoing.length == g.nodes.length)
+    if g.nodes.length > 512 or g.edges.length > 1024 => throw GraphError "Graph exceeds 512 nodes or 1024 edges"
+    if g.incoming.length != g.nodes.length or g.outgoing.length != g.nodes.length => throw GraphError "Adjacency size differs from node count"
 }
 
 fn slot(g: Graph, node: int|string): int {
     checkShape(g)
     let index = g.nodes->indexOf(node)
-    assert(index >= 0)
+    if index < 0 => throw GraphError "Unknown node"
     return index
 }
 
@@ -264,7 +264,7 @@ export fn components(g: Graph, strong: bool = false): list {
 // Kahn's algorithm. Nodes become ready after their last prerequisite.
 export fn topologicalOrder(g: Graph): list? {
     checkShape(g)
-    assert(g.directed)
+    if not g.directed => throw GraphError "Ordering requires a directed graph"
     var queue = []
     var remaining = []
     for i in 0..g.nodes.length {
@@ -287,14 +287,14 @@ export fn topologicalOrder(g: Graph): list? {
 
 export fn order(g: Graph): list {
     let result = topologicalOrder(g)
-    assert(result != null)
+    if result == null => throw GraphError "Graph contains a cycle"
     return result
 }
 
 // Dijkstra keeps one tentative cost and predecessor per slot. Compare only
 // discovered, unsettled nodes. The first discovery wins ties.
 fn search(g: Graph, start: int, goal: int, fewest: bool, avoid: list): list {
-    assert(avoid.length <= 512)
+    if avoid.length > 512 => throw GraphError "Avoid list exceeds 512 nodes"
     for node in avoid { checkNode(node) }
     var best = []
     for node in g.nodes { best = best->push(null) }
@@ -351,7 +351,7 @@ export fn distances(g: Graph, from: int|string): map {
         if best[i] != null {
             let key = g.nodes[i]->toString()
             // A string-keyed map cannot represent both integer 1 and text "1".
-            assert(not result->has(key))
+            if result->has(key) => throw GraphError "Duplicate graph key"
             result = result->set(key, best[i].cost)
         }
     }

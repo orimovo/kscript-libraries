@@ -35,7 +35,8 @@ def check(kscript, root):
     env = dict(os.environ, KSCRIPT_ENV="prod", KSCRIPT_HOME=str(root / "config"))
 
     def cli(command, *args, error=None):
-        proc = subprocess.run([kscript, command, entry.name, *args, "--locked"],
+        flags = [] if command == "lock" else ["--locked"]
+        proc = subprocess.run([kscript, command, entry.name, *args, *flags],
                               cwd=app, env=env, capture_output=True, timeout=120)
         assert (proc.returncode == 0) == (error is None), (command, proc)
         doc = json.loads(proc.stdout)
@@ -49,7 +50,7 @@ def check(kscript, root):
         cli("build", "--out", exe)
         proc = subprocess.run([exe], cwd=root, env=env, capture_output=True, timeout=10)
         if expected is None:
-            assert proc.returncode and b"KS_ASSERT" in proc.stderr, proc
+            assert proc.returncode and b"KS_THROW" in proc.stderr, proc
         else:
             assert proc.returncode == 0 and proc.stdout.decode() == expected + "\n", proc
 
@@ -63,6 +64,9 @@ def check(kscript, root):
     assert cli("run")["output"] == expected
     native("example", expected)
 
+    entry = app / "main.test.kscript"
+    probe("")
+    cli("lock")
     probe(r"""
 let full = "π"->repeat(8192)
 assert(latex.docblock(full) == full)
@@ -79,7 +83,7 @@ echo ```latex
         probe("echo ```latex\n" + source + "\n```")
         # A valid call can carry malformed LaTeX. Only execution runs the package.
         cli("check")
-        cli("run", error="KS_ASSERT")
+        cli("run", error="KS_THROW")
         if index == 0:
             native("unbalanced")
 

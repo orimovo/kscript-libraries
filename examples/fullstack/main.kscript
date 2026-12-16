@@ -3,34 +3,35 @@ import "kscript/http" as http
 import "kscript/i18n" as i18n
 import "kscript/middleware" as gate
 import "kscript/orm" as orm
+import "kscript/policy" as policy
+import "kscript/router" as router
 import "kscript/queue" as queue
 import "kscript/sql" as sql
 import "kscript/web" as web
 import "./books.kscript" as books
+import "./policies.kscript" as policies
 import "./page.kscript" as page
 
 // The public TLS endpoint is configuration. Never infer it from a request.
 export const origin: string = "https://books.example.test"
 enum Route { preview, shelf, register, login, logout, create, plan, item }
 
-fn routes(request: http.Request): gate.Pipeline {
-    let browserOnly: gate.Guard = gate.guard(not request.headers->has("authorization"))
-    return gate.pipeline([
-        gate.group([
-            web.route(http.Method.GET, "/", Route.preview),
-            web.route(http.Method.GET, "/fr", Route.preview)
-        ]),
-        gate.group([
-            web.route(http.Method.GET, "/shelf", Route.shelf),
-            web.route(http.Method.GET, "/fr/shelf", Route.shelf),
-            web.route(http.Method.GET, "/api/books/:id", Route.item),
-            web.route(http.Method.POST, "/register", Route.register),
-            web.route(http.Method.POST, "/login", Route.login),
-            web.route(http.Method.POST, "/logout", Route.logout),
-            web.route(http.Method.POST, "/books", Route.create),
-            web.route(http.Method.POST, "/plan", Route.plan)
-        ], [browserOnly])
+fn dispatch(request: http.Request): web.Context {
+    let routes = router.table([
+        router.get("/", Route.preview),
+        router.get("/fr", Route.preview),
+        router.get("/shelf", Route.shelf),
+        router.get("/fr/shelf", Route.shelf),
+        router.get("/api/books/:id", Route.item),
+        router.post("/register", Route.register),
+        router.post("/login", Route.login),
+        router.post("/logout", Route.logout),
+        router.post("/books", Route.create),
+        router.post("/plan", Route.plan)
     ])
+    let ctx = web.dispatch(routes, request)
+    if not ctx->isReady() or ctx.name == Route.preview => return ctx
+    return ctx->through([policies.BrowserOnly()->check(request)])
 }
 
 fn send(ctx: web.Context, response: web.Response, cookie: string = ""): bool {
@@ -93,8 +94,8 @@ fn write(ctx: web.Context): bool {
     let request = ctx.request
     let csrf: string = fields.csrf
     let identity = auth.browserPost(request, origin, csrf)
-    let policy = guest ? gate.guest(identity->isGuest()) : gate.signedIn(identity->isSignedIn())
-    let checked = ctx->through([policy])
+    let access = guest ? gate.guest(identity->isGuest()) : gate.signedIn(identity->isSignedIn())
+    let checked = ctx->through([access])
     if not checked->isReady() => return send(checked, checked->error(checked.status))
     if ctx.name == Route.register {
         if not auth.browserRegister(request, origin, csrf, fields.address, fields.password) {
@@ -117,10 +118,12 @@ fn write(ctx: web.Context): bool {
     return send(checked, checked->html(page.back(), http.created))
 }
 
+fn handle(ctx: web.Context): bool {
+    if not ctx->isReady() => return send(ctx, ctx->error(ctx.status))
+    return ctx->isMethod(http.Method.POST) ? write(ctx) : read(ctx)
+}
+
 fn main() {
-    let request = http.receive()
-    let ctx = routes(request)->dispatch(request)
-    if not ctx->isReady() => assert(send(ctx, ctx->error(ctx.status)))
-    else if ctx->isMethod(http.Method.POST) => assert(write(ctx))
-    else => assert(read(ctx))
+    let ctx = dispatch(http.receive())
+    if not handle(ctx) => throw Response "Could not send the reading list response"
 }

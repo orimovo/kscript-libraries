@@ -82,14 +82,14 @@ let ctx: web.Context = {request: request, status: http.ok, name: "save", params:
         '{id: "bad<id>", state: {}, actions: [save]}',
     ):
         (app / "bad.kscript").write_text(source + f'echo live.render([{declaration}], token)\n', encoding="utf-8")
-        run([kscript, "run", "bad.kscript"], app, "KS_ASSERT")
+        run([kscript, "run", "bad.kscript"], app, "KS_THROW")
         (app / "bad.kscript").write_text(source + f'echo live.dispatch(ctx, [{declaration}], token)\n', encoding="utf-8")
-        run([kscript, "run", "bad.kscript"], app, "KS_ASSERT")
+        run([kscript, "run", "bad.kscript"], app, "KS_THROW")
 
 
 def lifecycle(kscript, app):
     # No database, service or listener grant is needed for the lifecycle.
-    script = "live-lifecycle.kscript"
+    script = "live-lifecycle.test.kscript"
     shutil.copyfile(ROOT / "tests" / script, app / script)
     exe = app / ("lifecycle" + SUFFIX)
     run([kscript, "lock", script], app)
@@ -108,19 +108,19 @@ def programs(kscript, root, name, dependencies, port=None):
         manifest["dependencies"]["kscript/" + package] = {"path": folder}
     if name == "site":
         counter_model(app, manifest["dependencies"])
-    text = (ROOT / "tests" / f"webstack-{name}.kscript").read_text(encoding="utf-8")
-    (app / "main.kscript").write_text(text.replace("TEST_PORT", str(port)), encoding="utf-8")
+    text = (ROOT / "tests" / f"webstack-{name}.test.kscript").read_text(encoding="utf-8")
+    (app / "main.test.kscript").write_text(text.replace("TEST_PORT", str(port)), encoding="utf-8")
 
     def save():
         (app / "kscript.json").write_text(json.dumps(manifest), encoding="utf-8")
 
     save()
-    run([kscript, "lock", "main.kscript"], app, "KS_GRANT")
+    run([kscript, "lock", "main.test.kscript"], app, "KS_GRANT")
     delegated = "kscript/client" if name == "client" else "kscript/sql"
     manifest["dependencies"][delegated]["service"] = True
     save()
     if name == "site":
-        run([kscript, "lock", "main.kscript"], app, "KS_GRANT")
+        run([kscript, "lock", "main.test.kscript"], app, "KS_GRANT")
         manifest["dependencies"]["example/counters"]["service"] = True
         save()
         (app / "bad.kscript").write_text('import "kscript/web" as web\n'
@@ -128,14 +128,14 @@ def programs(kscript, root, name, dependencies, port=None):
         run([kscript, "lock", "bad.kscript"], app, "KS_ENUM")
         invalid_components(kscript, app)
         lifecycle(kscript, app)
-        (app / "schema.kscript").write_text(
+        (app / "schema.test.kscript").write_text(
             'import "kscript/sql" as sql\n'
             f'assert(sql.migrate([sql.migration(1, {json.dumps(SCHEMA)}, '
             '["DROP TABLE counters", "DROP TABLE sessions"])]).ok)\n', encoding="utf-8")
-        run([kscript, "lock", "schema.kscript"], app)
-        run([kscript, "build", "schema.kscript", "--out", root / ("schema" + SUFFIX), "--locked"], app)
-    run([kscript, "lock", "main.kscript"], app)
-    check = [kscript, "check", "main.kscript", "--locked"]
+        run([kscript, "lock", "schema.test.kscript"], app)
+        run([kscript, "build", "schema.test.kscript", "--out", root / ("schema" + SUFFIX), "--locked"], app)
+    run([kscript, "lock", "main.test.kscript"], app)
+    check = [kscript, "check", "main.test.kscript", "--locked"]
     run(check, app)
     part = app / ("kscript-web" if name == "site" else "kscript-client") / "src/types.kscript"
     original = part.read_bytes()
@@ -143,8 +143,8 @@ def programs(kscript, root, name, dependencies, port=None):
     run(check, app, "KS_LOCK_DRIFT")
     part.write_bytes(original)
     exe = root / ("app-" + name + SUFFIX)
-    run([kscript, "build", "main.kscript", "--out", exe, "--locked"], app)
-    for command, cwd, flags in [([kscript, "run", "main.kscript"], app, ["--locked"]), ([exe], root, [])]:
+    run([kscript, "build", "main.test.kscript", "--out", exe, "--locked"], app)
+    for command, cwd, flags in [([kscript, "run", "main.test.kscript"], app, ["--locked"]), ([exe], root, [])]:
         run([*command, *flags], cwd, "KS_GRANT")
         yield command, cwd, flags
 

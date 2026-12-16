@@ -6,9 +6,10 @@
 import "kscript/query" as query
 
 let data: query.Decoded = query.decode("tag=tea+time&tag=%E9%9B%AA&flag=", form: true)
-assert(data.error == null and data.pairs == [["tag", "tea time"], ["tag", "雪"], ["flag", ""]])
+if data.error != null => throw Query "Could not decode the form"
 let url: query.Encoded = query.encode(data.pairs)
-assert(url.error == null and url.text == "tag=tea%20time&tag=%E9%9B%AA&flag=")
+if url.error != null => throw Query "Could not encode the query pairs"
+echo url.text
 ```
 
 `decode(text: string, form: bool = false)` returns `pairs: string[][]` and `error: Error?`.

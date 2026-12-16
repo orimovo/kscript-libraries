@@ -13,12 +13,12 @@ Reading -- Bath (73)
 Whitby // isolated
 ```
 let route: graph.Route? = graph.path(roads, from: "London", to: "Bath")
-assert(route?.cost == 113)
-assert(route?.nodes == ["London", "Reading", "Bath"])
-assert(graph.path(roads, "London", "Whitby") == null)
+echo route?.cost // 113
+echo route?.nodes // ["London", "Reading", "Bath"]
+echo graph.path(roads, "London", "Whitby") // null
 
 let jobs = graph.fromEdges([["build", "test"], ["test", "deploy"]], directed)
-assert(graph.order(jobs) == ["build", "test", "deploy"])
+echo graph.order(jobs) // ["build", "test", "deploy"]
 ````
 
 ## Create a graph
@@ -46,7 +46,7 @@ Both constructors return a map with `.directed`, `.nodes` and `.edges`. Nodes ke
 | `graph.distances(g, from)` | Minimum costs for all reachable nodes, keyed by their text. A collision such as integer `1` and text `'1'` fails. |
 | `graph.components(g)` | Connected components in node order. The default ignores direction. Pass `strong` to require mutual reachability. |
 | `graph.topologicalOrder(g)` | For a directed graph, the dependency order or `null` if a cycle exists. Ready nodes are processed in queue order. |
-| `graph.order(g)` | The same ordering, with an assertion failure for a cycle. |
+| `graph.order(g)` | The same ordering, with a `GraphError` error for a cycle. |
 
 Shortest paths use Dijkstra's algorithm with a linear scan of pending nodes. Equal costs keep the first route found. Traversal, strongly connected components and dependency ordering use iterative algorithms.
 
@@ -54,7 +54,7 @@ Shortest paths use Dijkstra's algorithm with a linear scan of pending nodes. Equ
 
 The parser accepts up to 8,192 Unicode characters. Constructors accept up to 1,024 rows, 1,024 edge declarations after expanding neighbour lists, and 512 distinct nodes. A node is an integer or a nonempty string of up to 256 characters. The avoidance list holds up to 512 nodes. Named edge fields, arbitrary node records and negative weights are outside this subset.
 
-Malformed syntax, mixed arrows, unsupported weights, unknown query endpoints and ordering an undirected graph fail with `KS_ASSERT`. KScript's numeric range and overflow checks apply. Use `graph.topologicalOrder` when a cycle is an expected result.
+Malformed syntax, mixed arrows, unsupported weights, unknown query endpoints and ordering an undirected graph fail with `GraphError`. KScript's numeric range and overflow checks apply. Use `graph.topologicalOrder` when a cycle is an expected result.
 
 Run both checks from the repository root. The [unit tests](src/graph.test.kscript) need a CLI with testing enabled. The [locked application tests](../../tests/graph.py) compile standalone executables and require Rust and a native linker.
 

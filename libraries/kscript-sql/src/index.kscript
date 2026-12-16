@@ -17,7 +17,7 @@ fn decode(field: string): any {
     if field == "b0" or field == "b1" { return field == "b1" }
     if field->startsWith("i") { return field->slice(1)->toInt() }
     if field->startsWith("f") { return field->slice(1)->toNumber() }
-    assert(field->startsWith("t"))
+    if not field->startsWith("t") => throw SqlError "Expected a text field"
     return field->slice(1)
 }
 
@@ -42,12 +42,12 @@ export fn query(text: string, params: list? = null): Rows {
     let reply = service.call(fields)
     if not reply.ok { return {ok: false, code: reply.code, rows: []} }
     let width = reply.values[0]->toInt()
-    assert(width > 0 and width <= 128)
+    if width <= 0 or width > 128 => throw SqlError "Expected 1 to 128 columns"
     let columns = reply.values->slice(1, width + 1)
-    assert(columns.length == width)
+    if columns.length != width => throw SqlError "Column count mismatch"
     var rows = []
     for cells in reply.values->skip(width + 1)->chunk(width) {
-        assert(cells.length == width)
+        if cells.length != width => throw SqlError "Row width mismatch"
         var row = {}
         for i in 0..width { row = row->set(columns[i], decode(cells[i])) }
         rows = rows->push(row)

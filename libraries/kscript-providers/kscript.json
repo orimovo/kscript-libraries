@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "kscript/providers",
   "kind": "library",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "exports": { ".": "src/index.kscript" },
   "dependencies": {},
   "capabilities": []

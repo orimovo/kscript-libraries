@@ -105,5 +105,5 @@ fn main() {
     let identity = auth.authenticate(authorization)
     let ctx = routes(identity)->dispatch(request)
     let reply = ctx->finish(handle(ctx, identity, authorization))
-    assert(http.respond(request, reply.status, reply.body, reply.contentType, reply.allow))
+    if not http.respond(request, reply.status, reply.body, reply.contentType, reply.allow) => throw Response "Could not send the HTTP response"
 }

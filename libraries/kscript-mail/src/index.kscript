@@ -8,12 +8,12 @@ export interface Delivery { accepted: bool, status: http.StatusCode?, code: stri
 export interface Fake { sent: list, queued: list }
 
 export fn compose(from: email, to: email, subject: string, text: string, html: string = "", replyTo: email? = null): Message {
-    assert(subject.length <= 256 and subject->trim() != "")
+    if subject.length > 256 or subject->trim() == "" => throw MailError "Expected a nonblank subject up to 256 characters"
     for char in subject->chars() {
-        assert(char >= " " and not (char in ["\u007f", "\u0085", "\u2028", "\u2029"]))
+        if char < " " or (char in ["\u007f", "\u0085", "\u2028", "\u2029"]) => throw MailError "Subject contains a control character"
     }
-    assert(text.length + html.length <= 65536 and text->trim() != "")
-    assert(not text->contains("\u0000") and not html->contains("\u0000"))
+    if text.length + html.length > 65536 or text->trim() == "" => throw MailError "Expected plain text and at most 65536 body characters"
+    if text->contains("\u0000") or html->contains("\u0000") => throw MailError "Message contains NUL"
     return {from: from, to: to, subject: subject, text: text, html: html, replyTo: replyTo}
 }
 
@@ -43,18 +43,18 @@ export fn payload(self: Message): string {
     let reply = item.replyTo == null ? "" : "{item.replyTo}"
     let row = ["mail-v1", "{item.from}", "{item.to}", item.subject, item.text, item.html, reply]
     let data = csv.encode([row])
-    assert(data.error == null)
+    if data.error != null => throw MailError "Unable to encode mail payload"
     return data.text
 }
 
 export fn restore(data: string): Message {
     let decoded = csv.decode(data)
-    assert(decoded.error == null and decoded.rows.length == 1)
+    if decoded.error != null or decoded.rows.length != 1 => throw MailError "Expected one mail record"
     let row = decoded.rows[0]
-    assert(row.length == 7 and row[0] == "mail-v1")
+    if row.length != 7 or row[0] != "mail-v1" => throw MailError "Invalid mail record format"
     let reply: email? = row[6] == "" ? null : row[6]
     let item = compose(row[1], row[2], row[3], row[4], row[5], reply)
-    assert(payload(item) == data)
+    if payload(item) != data => throw MailError "Noncanonical mail payload"
     return item
 }
 
@@ -83,8 +83,8 @@ fn allowed(origin: string): bool {
 // Return only the submission result. A server can echo credentials or
 // message contents in its response, even when it rejects the request.
 export fn send(self: Message, apiKey: string, origin: string = "https://api.sendgrid.com"): Delivery {
-    assert(allowed(origin))
-    assert(apiKey != "" and apiKey.length <= 256 and apiKey->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_"))
+    if not allowed(origin) => throw MailError "Unapproved mail origin"
+    if apiKey == "" or apiKey.length > 256 or not apiKey->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_") => throw MailError "Invalid mail API key"
     let headers = [["Authorization", "Bearer " + apiKey], ["Content-Type", "application/json"]]
     let reply = client.post(origin + "/v3/mail/send", body(checked(self)), headers, maxBytes: 8192)
     let accepted = reply.status == http.accepted

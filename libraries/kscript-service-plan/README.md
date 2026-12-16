@@ -1,6 +1,6 @@
 # Shared Compose plans for data services
 
-Install `kscript/service-plan` alongside a [database](../kscript-postgres/README.md), [cache](../kscript-redis-provider/README.md), [search](../kscript-meilisearch/README.md), [object storage](../kscript-rustfs/README.md) or [development inbox](../kscript-mailpit/README.md) provider. The provider owns its `deploy` command. This shared library has no commands or host grants.
+Install `kscript/service-plan` alongside a [database](../../providers/kscript-postgres/README.md), [cache](../../providers/kscript-redis-provider/README.md), [search](../../providers/kscript-meilisearch/README.md), [object storage](../../providers/kscript-rustfs/README.md) or [development inbox](../../providers/kscript-mailpit/README.md) provider. The provider owns its `deploy` command. This shared library has no commands or host grants.
 
 ```kscript
 import "kscript/service-plan" as plan

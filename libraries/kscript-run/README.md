@@ -10,17 +10,12 @@ let base = environment.block("local", {})
 let site = base->run(as: site, entry: "web.kscript")
 let local = site->provide([environment.MySql, environment.Mailpit])->check("/up")
 let staging = environment.block("staging", local)->without([environment.Mailpit])->run(in: environment.Docker, port: 9090)
-assert(staging->missing([]) == ["MYSQL_PASSWORD"])
-assert(local.settings.database.connections.main.host == "127.0.0.1")
-assert(staging.settings.database.connections.main.host == "mysql")
 let image = "registry.example.org/team/shop@sha256:" + "a"->repeat(64)
 let pin = "registry.example.org/team/mailpit@sha256:" + "b"->repeat(64)
 let dev = site->provide([environment.Mailpit], images: {mailpit: pin})
 let launch = dev->steps(before: [["prepare", "two words"]], after: ["cleanup"])
-assert(launch.services.mailpit.ports == ["1025:1025", "8025:8025"])
 let destination = docker.deploy("staging", docker.target(staging, image))
 let ready = staging->deploy(to: destination)
-assert(environment.plan("staging", ready).required == ["MYSQL_PASSWORD"])
 ```
 
 A new setup selects the host and the application's entry script. Sites default to port 8080. Changing the process kind resets its port, restart policy and health check. Check intervals and timeouts use seconds. Use `env(set: ..., require: ..., file: ...)` for string values, required names and a project-local file name. Pass nonempty variable names to `missing` as the available set. Keep secret values out of declarations. Explicit `config` maps merge recursively over provider defaults.

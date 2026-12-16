@@ -11,6 +11,22 @@ PRE = rf"(?:{NUMBER}|[A-Za-z0-9-]*[A-Za-z-][A-Za-z0-9-]*)"
 SEMVER = re.compile(rf"{NUMBER}\.{NUMBER}\.{NUMBER}(?:-{PRE}(?:\.{PRE})*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?")
 
 
+def packages(libraries):
+    """Return both source trees in one deterministic package namespace."""
+    found = {}
+    for base in (libraries, libraries.parent / "providers"):
+        if base.is_symlink():
+            raise ValueError(f"Linked package tree: {base}")
+        for folder in base.glob("kscript-*"):
+            slug = folder.name.removeprefix("kscript-")
+            if folder.is_symlink() or not folder.is_dir() or not SLUG.fullmatch(slug):
+                raise ValueError(f"Invalid package folder: {folder}")
+            if slug in found:
+                raise ValueError(f"Duplicate package: {slug}")
+            found[slug] = folder
+    return dict(sorted(found.items()))
+
+
 def package_version(name, data):
     version = data["version"]
     if (not SLUG.fullmatch(name) or data["name"] != f"kscript/{name}"
@@ -26,18 +42,27 @@ def git(*args):
 def tags():
     existing = set(git("tag", "--list").splitlines())
     pending = []
-    manifests = git("ls-files", "libraries/kscript-*/kscript.json").splitlines()
+    manifests = git("ls-tree", "-r", "--name-only", "HEAD", "libraries", "providers").splitlines()
+    manifests = [path for path in manifests if re.fullmatch(r"(libraries|providers)/kscript-[^/]+/kscript[.]json", path)]
+    seen = set()
     if not manifests:
         raise ValueError("No packages found")
     for manifest in manifests:
         folder = Path(manifest).parent
         data = json.loads(git("show", "HEAD:" + manifest))
         name = folder.name.removeprefix("kscript-")
+        if name in seen:
+            raise ValueError(f"Duplicate package: {name}")
+        seen.add(name)
         version = package_version(name, data)
         tag = f"{name}/v{version}"
         if tag in existing:
             # Treat the full package directory as the unit of publication.
-            if git("rev-parse", f"refs/tags/{tag}:{folder.as_posix()}") != git("rev-parse", f"HEAD:{folder.as_posix()}"):
+            # Older tags may precede the provider split. Compare tree IDs,
+            # including all package-owned files, regardless of the parent.
+            previous = git("ls-tree", "--format=%(objectname)", f"refs/tags/{tag}",
+                           f"libraries/{folder.name}", f"providers/{folder.name}")
+            if previous != git("rev-parse", f"HEAD:{folder.as_posix()}"):
                 raise ValueError(f"{tag} already published with different files. Bump {manifest}")
         else:
             pending.append(tag)

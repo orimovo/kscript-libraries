@@ -30,7 +30,8 @@ class Health(BaseHTTPRequestHandler):
 
 
 def source(name):
-    return (TESTS / f"delivery-{name}.kscript").read_text(encoding="utf-8")
+    suffix = ".kscript" if name == "environments" else ".test.kscript"
+    return (TESTS / f"delivery-{name}{suffix}").read_text(encoding="utf-8")
 
 
 def check(kscript, provider, root, http, x11):
@@ -41,9 +42,10 @@ def check(kscript, provider, root, http, x11):
     packages = ["docker", "providers", "release", "http", "service", "client", "desktop"]
     files = {}
     for package in packages:
-        path = LIBRARIES / ("kscript-" + package)
+        folder = LIBRARIES.parent / "providers" if package == "docker" else LIBRARIES
+        path = folder / ("kscript-" + package)
         for file in [path / "kscript.json", *path.glob("src/*.kscript")]:
-            files[file.relative_to(LIBRARIES).as_posix()] = file.read_bytes().decode("utf-8")
+            files[file.relative_to(folder).as_posix()] = file.read_bytes().decode("utf-8")
     (root / "kscript-libraries-v1.json").write_text(
         json.dumps({"schemaVersion": 1, "files": files}), encoding="utf-8")
     env = dict(os.environ, KSCRIPT_ENV="ci", KSCRIPT_HOME=str(root / "home"),
@@ -76,13 +78,13 @@ def check(kscript, provider, root, http, x11):
         cli("lib", "get")
 
     def programs(profile):
-        cli("lock", "main.kscript", profile=profile)
-        cli("check", "main.kscript", "--locked", profile=profile)
+        cli("lock", "main.test.kscript", profile=profile)
+        cli("check", "main.test.kscript", "--locked", profile=profile)
         exe = app / ("main" + SUFFIX)
-        cli("build", "main.kscript", "--out", exe, "--env", profile, "--locked", profile=profile)
-        cli("run", "main.kscript", "--locked", error="KS_GRANT", profile=profile)
+        cli("build", "main.test.kscript", "--out", exe, "--env", profile, "--locked", profile=profile)
+        cli("run", "main.test.kscript", "--locked", error="KS_GRANT", profile=profile)
         run(exe, error="KS_GRANT", profile=profile)
-        return (lambda: cli("run", "main.kscript", "--service", service, "--locked", profile=profile)["output"],
+        return (lambda: cli("run", "main.test.kscript", "--service", service, "--locked", profile=profile)["output"],
                 lambda: run(exe, "--service", service, profile=profile))
 
     def drift(package, entry):
@@ -110,15 +112,15 @@ def check(kscript, provider, root, http, x11):
     cli("rollback", "--env", "stage", profile="prod", error="KS_TOOL_ENVIRONMENT")
     cli("check", entry.name, profile="prod", error="KS_IMPORT")
     for old, new, code in [
-            ('"a"->repeat(64)', '"b"->repeat(64)', "KS_ASSERT"),
-            ('"a"->repeat(64)', '"+"->repeat(64)', "KS_ASSERT"),
-            ('repo + "a"', '"registry.example.org/other/site@sha256:" + "a"', "KS_ASSERT"),
-            ('"build-1"', '"build-2"', "KS_ASSERT"),
-            ('"build-1"', '"  "', "KS_ASSERT"),
-            ('"site", "web.kscript"', '"script", "web.kscript"', "KS_ASSERT"),
+            ('"a"->repeat(64)', '"b"->repeat(64)', "KS_THROW"),
+            ('"a"->repeat(64)', '"+"->repeat(64)', "KS_THROW"),
+            ('repo + "a"', '"registry.example.org/other/site@sha256:" + "a"', "KS_THROW"),
+            ('"build-1"', '"build-2"', "KS_THROW"),
+            ('"build-1"', '"  "', "KS_THROW"),
+            ('"site", "web.kscript"', '"script", "web.kscript"', "KS_THROW"),
             ('attempts: 2', 'attempts: 11', "KS_REFINEMENT"),
-            ('setup(name)', 'setup("wrong")', "KS_ASSERT"),
-            ('setup(name)', 'setup("stage;id")', "KS_ASSERT")]:
+            ('setup(name)', 'setup("wrong")', "KS_THROW"),
+            ('setup(name)', 'setup("stage;id")', "KS_THROW")]:
         assert old in site
         entry.write_text(site.replace(old, new), encoding="utf-8")
         cli("rollback", "--env", "stage", "--plan", error=code)
@@ -143,8 +145,8 @@ def check(kscript, provider, root, http, x11):
     app.mkdir()
     install(packages[:6])
     (app / entry.name).write_text(site, encoding="utf-8")
-    (app / "main.kscript").write_text(source("probe"), encoding="utf-8")
-    cli("lock", "main.kscript", error="KS_GRANT")
+    (app / "main.test.kscript").write_text(source("probe"), encoding="utf-8")
+    cli("lock", "main.test.kscript", error="KS_GRANT")
     grant("client")
     configure(origins=[f"http://127.0.0.1:{http.server_port}"])
     for probe in programs("ci"):
@@ -167,7 +169,7 @@ def check(kscript, provider, root, http, x11):
     app = root / "desktop"
     app.mkdir()
     install(["service", "desktop"])
-    entry = app / "main.kscript"
+    entry = app / "main.test.kscript"
     marker = root / "injected"
     example = source("desktop").replace("touch FILE", "touch " + marker.as_posix())
     entry.write_text(example, encoding="utf-8")

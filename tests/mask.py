@@ -52,7 +52,7 @@ INVALID = [
 
 def check(kscript, root):
     package = shutil.copytree(PACKAGE, root / PACKAGE.name)
-    entry = root / "main.kscript"
+    entry = root / "main.test.kscript"
     manifest = {"schemaVersion": 1, "dependencies": {"kscript/mask": {"path": package.name}}}
     (root / "kscript.json").write_text(json.dumps(manifest), encoding="utf-8")
     env = dict(os.environ, KSCRIPT_ENV="prod", KSCRIPT_HOME=str(root / "config"))
@@ -76,7 +76,7 @@ def check(kscript, root):
         cli("build", "--out", exe)
         proc = subprocess.run([exe], cwd=root, env=env, capture_output=True, timeout=30)
         if output is None:
-            assert proc.returncode and b"KS_ASSERT" in proc.stderr, proc
+            assert proc.returncode and b"KS_THROW" in proc.stderr, proc
         else:
             assert proc.returncode == 0 and proc.stdout.decode() == output + "\n", proc
 
@@ -99,7 +99,7 @@ def check(kscript, root):
     for index, source in enumerate(INVALID):
         probe(source)
         cli("check")
-        cli("run", error="KS_ASSERT")
+        cli("run", error="KS_THROW")
         if index == 0:
             native("ragged")
 

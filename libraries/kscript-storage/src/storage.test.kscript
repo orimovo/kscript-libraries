@@ -9,3 +9,12 @@ fn testKeyBoundaries() {
         assert(not storage.validKey("folder/" + device + ".TXT"))
     }
 }
+
+fn testRejectsInvalidInput() {
+    try {
+        storage.disk("..")
+        assert(false)
+    } catch StorageError as failure {
+        assert(failure.message == "Invalid disk folder")
+    }
+}

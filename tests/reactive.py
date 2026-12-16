@@ -42,12 +42,12 @@ def programs(cli, root):
     run([cli, "lock", "main.kscript"], app, "KS_GRANT")
     deps["example/counters"]["service"] = True
     write()
-    probe = app / "probe.kscript"
+    probe = app / "probe.test.kscript"
     bad_prefixes = ["//evil.invalid", "https://evil.invalid", "/../path", "/live/", "/x%2Fy", "/live?x", "/x#y"]
     bad_frames = ['"bad.id", "title"', '"id", " "'] + [f'"id", "title", "{base}"' for base in bad_prefixes]
     for args in bad_frames:
         probe.write_text(f'import "kscript/live" as live\necho live.frame({args})\n', encoding="utf-8")
-        run([cli, "run", probe.name], app, "KS_ASSERT")
+        run([cli, "run", probe.name], app, "KS_THROW")
     probe.write_text('''import "kscript/live" as live
 let frame = live.frame("x", '"><script>bad</script>', "/ui/items")
 assert(frame->contains('title="&quot;&gt;&lt;script&gt;bad&lt;/script&gt;"'))

@@ -4,4 +4,5 @@ let schema = [sql.migration(1, [
     "CREATE TABLE books (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, title TEXT NOT NULL, pages INTEGER NOT NULL CHECK (pages BETWEEN 1 AND 10000), days INTEGER NOT NULL DEFAULT 0)",
     "CREATE INDEX shelf ON books (owner, id)"
 ], ["DROP TABLE books"])]
-assert(sql.migrate(schema).ok and sql.verify(schema).ok)
+if not sql.migrate(schema).ok => throw Migration "Could not migrate the reading list"
+if not sql.verify(schema).ok => throw Migration "Reading list schema verification failed"

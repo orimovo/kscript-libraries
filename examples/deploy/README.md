@@ -1,6 +1,6 @@
 # Preview staging and production
 
-[The environment definition](environments.kscript) uses a typed [providers block](../../libraries/kscript-providers/README.md) to derive staging from production. Both use a placeholder worker digest. Only the project name and the loopback port differ. The [Docker package](../../libraries/kscript-docker/README.md) turns each target into a Compose plan.
+[The environment definition](environments.kscript) uses a typed [providers block](../../libraries/kscript-providers/README.md) to derive staging from production. Both use a placeholder worker digest. Only the project name and the loopback port differ. The [Docker package](../../providers/kscript-docker/README.md) turns each target into a Compose plan.
 
 From the repository root, stage the two pinned packages under the paths in [kscript.json](kscript.json). Use a developer CLI with `KSCRIPT_ENV` unset.
 
@@ -8,7 +8,7 @@ From the repository root, stage the two pinned packages under the paths in [kscr
 app=$(mktemp -d)
 cp -R examples/deploy/. "$app/"
 mkdir "$app/libraries"
-cp -R libraries/kscript-docker libraries/kscript-providers "$app/libraries/"
+cp -R providers/kscript-docker libraries/kscript-providers "$app/libraries/"
 (
   cd "$app" &&
   kscript run --env dev --locked &&

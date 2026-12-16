@@ -1,0 +1,10 @@
+import "./index.kscript" as html
+
+fn testRejectsInvalidInput() {
+    try {
+        html.render('<p>{absent}</p>', {})
+        assert(false)
+    } catch HtmlError as failure {
+        assert(failure.message == "Missing template value")
+    }
+}

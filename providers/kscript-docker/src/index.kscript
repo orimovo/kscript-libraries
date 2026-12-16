@@ -1,0 +1,168 @@
+// The provider setup can carry additional fields. Project only these into Compose.
+export interface Setup {
+    name: string, kind: string, entry: string, port: int, restart: string,
+    services: map, required: list, health: map
+}
+
+fn checkPart(part: string) {
+    if not (part.length > 0 and part.length <= 63) => throw Deployment "Path components must contain 1 to 63 characters"
+    if part->startsWith("-") or part->endsWith("-") => throw Deployment "Components cannot start or end with hyphens"
+    if not part->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-") => throw Deployment "Invalid character in a name or path"
+}
+
+fn checkImage(image: string) {
+    if image.length > 327 => throw Deployment "Image reference exceeds 327 characters"
+    let parts = image->split("@sha256:")
+    if parts.length != 2 or parts[0].length > 255 or parts[1].length != 64 => throw Deployment "Pin the image to a SHA-256 digest"
+    let path = parts[0]->split("/")
+    if not (path.length >= 2 and path[0]->contains(".")) => throw Deployment "Include the registry host and repository in the image"
+    for label in path[0]->split(".") { checkPart(label) }
+    for part in path->skip(1) { checkPart(part) }
+    if not parts[1]->containsOnly("0123456789abcdef") => throw Deployment "Image digest must use lowercase hexadecimal digits"
+}
+
+fn environment(required: list): map {
+    if required.length > 64 => throw Deployment "At most 64 environment keys are supported"
+    var result = {"KSCRIPT_ENV": "prod"}
+    for key in required {
+        if not (key->type() == "string" and key.length > 0 and key.length <= 128) => throw Deployment "Environment keys require 1 to 128 characters"
+        let first = "ABCDEFGHIJKLMNOPQRSTUVWXYZ_"
+        if not (first->contains(key->chars()[0]) and not result->has(key)) => throw Deployment "Invalid initial character or duplicate environment key"
+        if not key->containsOnly(first + "0123456789") => throw Deployment "Invalid environment key character"
+        // The CLI receives these names too. Reject process and Compose controls.
+        if (key in ["PATH", "HOME", "USERPROFILE", "APPDATA", "SYSTEMROOT", "COMSPEC", "PATHEXT", "GCONV_PATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"]) => throw Deployment "Reserved environment key"
+        for prefix in ["LD_", "DYLD_", "DOCKER_", "COMPOSE_", "XDG_", "GODEBUG", "CURL_"] {
+            if key->startsWith(prefix) => throw Deployment "Reserved environment key prefix"
+        }
+        // Compose resolves the value at use time. No value enters the generated file.
+        result = result->set(key, '${' + key + ':?required}')
+    }
+    return result
+}
+
+fn healthcheck(health: map, port: int): map {
+    if health->keys() != ["every", "path", "timeout", "tries"] => throw Deployment "Expected path, every, timeout and tries for health checks"
+    let path = health.path
+    if not (path->type() == "string" and path.length <= 240 and path->startsWith("/")) => throw Deployment "Use an absolute health path of at most 240 characters"
+    if path != "/" {
+        for part in path->split("/")->skip(1) { checkPart(part) }
+    }
+    for key in ["every", "timeout", "tries"] {
+        let value = health[key]
+        if not (value->type() == "int" and value > 0 and value <= 3600) => throw Deployment "Health settings must be integers from 1 to 3600"
+    }
+    if health.tries > 100 => throw Deployment "Health checks allow at most 100 tries"
+    // Exec form, with no shell, curl config file or proxy.
+    let url = "http://127.0.0.1:{port}" + path
+    return {
+        test: ["CMD", "curl", "-q", "--noproxy", "*", "--fail", "--silent", url],
+        interval: health.every->toString() + "s",
+        timeout: health.timeout->toString() + "s",
+        retries: health.tries
+    }
+}
+
+// Encode the closed set of fields constructed below. No arbitrary setup map is emitted.
+fn encode(value: any): string {
+    let kind = value->type()
+    if kind == "bool" or kind == "int" { return value->toString() }
+    if kind == "string" {
+        let text = value->replace("\\", "\\\\")->replace('"', '\\"')
+        return '"' + text + '"'
+    }
+    var items = []
+    if kind == "list" {
+        for item in value { items = items->push(encode(item)) }
+        return '[' + items->join(",") + ']'
+    }
+    if kind != "map" => throw Deployment "Unsupported configuration value"
+    for key in value->keys() {
+        items = items->push(encode(key) + ":" + encode(value[key]))
+    }
+    return '{' + items->join(",") + '}'
+}
+
+export fn compose(setup: Setup, image: string): string {
+    checkPart(setup.name)
+    checkImage(image)
+    let stem = setup.entry->before(".")
+    if not (setup.entry.length <= 240 and stem + ".kscript" == setup.entry) => throw Deployment "Specify a KScript entry path of at most 240 characters"
+    for part in stem->split("/") { checkPart(part) }
+    if not (setup.kind in ["script", "service", "site"]) => throw Deployment "Unknown process kind"
+    if not (setup.restart in ["no", "on-failure", "always", "unless-stopped"]) => throw Deployment "Unsupported restart policy"
+    var worker = {
+        image: image, pull_policy: "never", restart: setup.restart,
+        environment: environment(setup.required),
+        read_only: true, user: "65532:65532", cap_drop: ["ALL"],
+        security_opt: ["no-new-privileges:true"]
+    }
+    if setup.kind == "site" {
+        let port = setup.port
+        if not (port >= 1 and port <= 65535) => throw Deployment "A site requires a valid port"
+        worker = worker->set("ports", ["127.0.0.1:{port}:{port}"])
+        if setup.health->count() > 0 {
+            worker = worker->set("healthcheck", healthcheck(setup.health, port))
+        }
+    } else {
+        if not (setup.port == 0 and setup.health->count() == 0) => throw Deployment "Only sites accept ports or health checks"
+    }
+
+    let names = setup.services->keys()
+    if names.length > 32 => throw Deployment "At most 32 companion services are supported"
+    var services = {}
+    for name in names {
+        checkPart(name)
+        if name == "worker" => throw Deployment "The worker service name is reserved"
+        let service = setup.services[name]
+        if not (service->type() == "map" and service->keys() == ["image"]) => throw Deployment "Companion services require only an image field"
+        if service.image->type() != "string" => throw Deployment "Companion service image must be text"
+        checkImage(service.image)
+        services = services->set(name, {image: service.image, pull_policy: "never"})
+    }
+    if names.length > 0 { worker = worker->set("depends_on", names) }
+    return encode({name: setup.name, services: services->set("worker", worker)})
+}
+
+export fn argv(action: string): list {
+    let args = ["docker", "compose", "-f", "compose.json"]
+    if action == "config" { return args->push("config", "--quiet") }
+    if action == "up" { return args->push("up", "--detach")->push("--no-build") }
+    if not (action in ["ps", "logs", "stop", "down"]) => throw Deployment "Unsupported Compose action"
+    return args->push(action)
+}
+
+export interface Environment { setup: Setup, image: string }
+
+export fn target(setup: Setup, image: string): Environment {
+    checkImage(image)
+    return {setup: setup, image: image}
+}
+
+// A short site declaration or a complete setup from a separate planner.
+export fn block(
+    name: string, image: string, setup: Setup? = null, port: port? = null,
+    restart: string? = null, require: string[]? = null, health: string? = null
+): Environment {
+    checkPart(name)
+    if setup != null {
+        if not (setup?.name === name) => throw Deployment "Setup belongs to a different target"
+        if not (port == null and restart == null and require == null and health == null) => throw Deployment "Do not combine setup with individual settings"
+        return target(setup, image)
+    }
+    var probe = {}
+    if health != null { probe = {path: health, every: 30, timeout: 5, tries: 3} }
+    return target({
+        name: name, kind: "site", entry: "web.kscript", port: port ?? 8080,
+        restart: restart ?? "on-failure", services: {}, required: require ?? [], health: probe
+    }, image)
+}
+
+export fn deploy(name: string, target: Environment): map {
+    if not (name === target.setup.name) => throw Deployment "Selected name does not match the setup"
+    return {
+        program: "docker",
+        args: ["compose", "--project-name", name, "--file", "-", "up", "--detach", "--no-build", "--wait"],
+        input: compose(target.setup, target.image),
+        required: target.setup.required
+    }
+}

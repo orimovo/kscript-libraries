@@ -26,7 +26,7 @@ def check(kscript, root):
     package = shutil.copytree(PACKAGE, app / PACKAGE.name)
     manifest = {"schemaVersion": 1, "dependencies": {"kscript/i18n": {"path": package.name}}}
     (app / "kscript.json").write_text(json.dumps(manifest), encoding="utf-8")
-    entry = app / "main.kscript"
+    entry = app / "main.test.kscript"
     env = dict(os.environ, KSCRIPT_HOME=str(root / "config"), KSCRIPT_ENV="prod")
 
     def probe(script):
@@ -62,7 +62,7 @@ def check(kscript, root):
     for call in INVALID:
         probe("echo " + call)
         cli("check")
-        cli("run", error="KS_ASSERT")
+        cli("run", error="KS_THROW")
     for call, error in (
         ('i18n.pageLanguage(1, ["en"])', "KS_TYPE"),
         ('i18n.validTag("fr")', "KS_PRIVATE"),

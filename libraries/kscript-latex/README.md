@@ -17,7 +17,7 @@ The fence label matches the import alias. The compiler resolves the call to `lat
 
 ## Syntax checks
 
-The scanner makes one pass over at most 8,192 Unicode characters. It returns its input unchanged or fails with `KS_ASSERT`.
+The scanner makes one pass over at most 8,192 Unicode characters. It returns its input unchanged or fails with `LatexError`.
 
 - Brace groups, `\(` and `\)`, `\[` and `\]`, and `\begin{name}` and `\end{name}` must close in nesting order. They share a limit of 64 open groups. Environment names take ASCII letters with an optional trailing `*`. Spaces, tabs and line breaks may precede the name's opening brace.
 - A backslash introduces an ASCII word or one printable ASCII symbol, including a space. For example, `\{` and `\}` are literal braces. In `\\{`, the first backslash consumes the second, so the brace starts a group. A trailing backslash fails.

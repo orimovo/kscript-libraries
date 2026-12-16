@@ -7,6 +7,7 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 const { projectFolder, generate, openGenerated } = require('./make');
 const snippets = Object.values(require('./snippets.json'));
+const testSnippets = Object.values(require('./tests.json'));
 const byPrefix = new Map(snippets.map(item => [item.prefix, item]));
 const identifier = /^[a-zA-Z_][a-zA-Z_0-9]*$/;
 const safeModule = /^(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+\.kscript$/;
@@ -52,7 +53,8 @@ function statements(doc, at) {
   if (/\/\*|`{3}/.test(code)) return [];
   const nested = code.split('{').length > code.split('}').length;
   const found = [];
-  for (const item of snippets) {
+  const test = doc.uri.scheme === 'file' && doc.uri.fsPath.endsWith('.test.kscript');
+  for (const item of test ? snippets.concat(testSnippets) : snippets) {
     if (!item.prefix.startsWith(word)) continue;
     if (nested && ['main', 'fn', 'export', 'import', 'lib', 'type', 'interface', 'enum', 'test'].includes(item.prefix)) continue;
     const suggestion = new vscode.CompletionItem(item.prefix, vscode.CompletionItemKind.Snippet);

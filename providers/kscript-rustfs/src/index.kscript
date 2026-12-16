@@ -1,0 +1,49 @@
+import "kscript/service-plan" as plan
+
+export type Bucket with [string] { min: 3, max: 63 }
+export interface Environment {
+    name: string, image: string, port: int, console: port, bucket: Bucket, keyEnv: string, secretEnv: string
+}
+
+fn checked(target: Environment): Environment {
+    if target->keys() != ["bucket", "console", "image", "keyEnv", "name", "port", "secretEnv"] => throw Validation "Unexpected storage provider fields"
+    plan.check(target)
+    plan.variable(target.keyEnv)
+    plan.variable(target.secretEnv)
+    if target.keyEnv == target.secretEnv => throw Validation "Access and secret keys must use separate variables"
+    if target.console == target.port => throw Validation "Console and storage ports must differ"
+    let bucket = target.bucket
+    if not bucket->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-") => throw Validation "Invalid bucket characters"
+    if bucket->startsWith("-") or bucket->endsWith("-") => throw Validation "A bucket cannot start or end with a hyphen"
+    return target
+}
+
+export fn block(
+    name: string, image: string, port: port = 9000, console: port = 9001, bucket: Bucket = "uploads",
+    keyEnv: string = "RUSTFS_ACCESS_KEY", secretEnv: string = "RUSTFS_SECRET_KEY"
+): Environment {
+    return checked({
+        name: name, image: image, port: port, console: console, bucket: bucket,
+        keyEnv: keyEnv, secretEnv: secretEnv
+    })
+}
+
+export fn settings(target: Environment, local: bool = true): map {
+    let store = checked(target)
+    let port = store.port
+    let endpoint = local ? "http://127.0.0.1:{port}" : "http://rustfs:9000"
+    return {storage: {s3: {
+        endpoint: endpoint, region: "us-east-1", bucket: store.bucket,
+        key: {env: store.keyEnv}, secret: {env: store.secretEnv}
+    }}}
+}
+
+export fn deploy(name: string, target: Environment): map {
+    if not (name === target.name) => throw Validation "Deployment name does not match the environment"
+    let store = checked(target)
+    return plan.compose("rustfs", store, 9000,
+        {RUSTFS_VOLUMES: "/data", RUSTFS_ADDRESS: ":9000", RUSTFS_CONSOLE_ADDRESS: ":9001",
+            RUSTFS_CONSOLE_ENABLE: "true"},
+        {RUSTFS_ACCESS_KEY: store.keyEnv, RUSTFS_SECRET_KEY: store.secretEnv},
+        data: "/data", extra: store.console, extraInternal: 9001)
+}

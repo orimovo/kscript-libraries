@@ -1,6 +1,6 @@
 # A private reading list
 
-Add a book, ask a worker to calculate the reading time and open the same book as JSON. The [web entry](main.kscript) uses typed middleware, account sessions and ownership checks. The [model](books.kscript) limits books to 1–10,000 pages. The [page](page.kscript) renders English and French HTML without browser scripts.
+Add a book, ask a worker to calculate the reading time and open the same book as JSON. The [web entry](main.kscript) uses typed middleware, account sessions and ownership checks. After a successful route match, the [browser policy](policies.kscript) rejects Authorization headers on all routes except the public previews. The [model](books.kscript) limits books to 1–10,000 pages. The [page](page.kscript) renders English and French HTML without browser scripts.
 
 Use a developer CLI built with host support, typed library blocks and native slug constants, plus the matching [service provider](../../services/README.md). From the library checkout, try the complete flow with disposable accounts on private loopback.
 
@@ -17,7 +17,7 @@ From the library checkout, copy the app and the packages listed in its [manifest
 ```bash
 app=$(mktemp -d)
 cp -R examples/fullstack/. "$app/"
-cp -R libraries/kscript-{auth,html,http,i18n,json,middleware,orm,query,queue,router,service,sql,web} "$app/"
+cp -R libraries/kscript-{auth,html,http,i18n,json,middleware,orm,policy,query,queue,router,service,sql,web} "$app/"
 cd "$app"
 kscript lock
 kscript check --locked

@@ -6,9 +6,10 @@
 import "kscript/csv" as csv
 
 let table: csv.Decoded = csv.decode("item,id\n\"tea, black\",007\n")
-assert(table.error == null and table.rows[1] == ["tea, black", "007"])
+if table.error != null => throw Csv "Could not decode the input table"
 let file: csv.Encoded = csv.encode(table.rows)
-assert(file.error == null and file.text == "item,id\r\n\"tea, black\",007")
+if file.error != null => throw Csv "Could not encode the output table"
+echo file.text
 ```
 
 `decode(text: string)` returns `rows: string[][]` and `error: Error?`.

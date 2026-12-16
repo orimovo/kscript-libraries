@@ -74,7 +74,7 @@ def check(kscript, root):
     package = shutil.copytree(PACKAGE, app / PACKAGE.name)
     manifest = {"schemaVersion": 1, "dependencies": {"kscript/graph": {"path": package.name}}}
     (app / "kscript.json").write_text(json.dumps(manifest), encoding="utf-8")
-    entry = app / "main.kscript"
+    entry = app / "main.test.kscript"
     env = dict(os.environ, KSCRIPT_HOME=str(root / "config"), KSCRIPT_ENV="prod")
 
     def probe(script):
@@ -96,7 +96,7 @@ def check(kscript, root):
         cli("build", "--out", exe)
         proc = subprocess.run([exe], cwd=root, env=env, capture_output=True, timeout=30)
         if invalid:
-            assert proc.returncode and b"KS_ASSERT" in proc.stderr, proc
+            assert proc.returncode and b"KS_THROW" in proc.stderr, proc
         else:
             assert proc.returncode == 0 and proc.stdout.decode() == EXPECTED + "\n", proc
 
@@ -113,7 +113,7 @@ def check(kscript, root):
         for index, call in enumerate(group):
             probe("echo " + call)
             cli("check")
-            cli("run", error="KS_ASSERT")
+            cli("run", error="KS_THROW")
             if index == 0:
                 native(name, invalid=True)
 

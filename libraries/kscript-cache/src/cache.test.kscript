@@ -19,3 +19,12 @@ fn testRememberDoesNotExtendLease() {
     assert(first == hit and hit->lookup("a", 11) == null)
     assert(hit->remember("a", "new", 11, 10m)->lookup("a", 12) == "new")
 }
+
+fn testRejectsInvalidInput() {
+    try {
+        cache.memory()->put("key", "v", 1, 0ms)
+        assert(false)
+    } catch CacheError as failure {
+        assert(failure.message == "Expiry must be positive and at most one year")
+    }
+}

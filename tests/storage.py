@@ -23,7 +23,7 @@ def check(cli, provider, work):
         shutil.copytree(ROOT / "libraries" / folder, work / folder)
         deps[f"kscript/{slug}"] = {"path": folder}
     app = work / "kscript.json"
-    entry = work / "storage.kscript"
+    entry = work / "storage.test.kscript"
     for name in (entry.name, "storage-types.kscript"):
         shutil.copyfile(ROOT / "tests" / name, work / name)
     service = Path(shutil.copy2(provider, work))
@@ -88,7 +88,7 @@ def check(cli, provider, work):
         'echo orm.delete({table: "books --", key: "id", fields: {id: orm.Field.integer}, nullable: []}, 7)',
     ):
         entry.write_text(imports + case + "\n", encoding="utf-8")
-        command("run", error="KS_ASSERT")
+        command("run", error="KS_THROW")
 
     entry.write_text(imports + 'echo hostService(["sql.query"])\n', encoding="utf-8")
     command("check", error="KS_CALL")

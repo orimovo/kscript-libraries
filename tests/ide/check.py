@@ -49,14 +49,18 @@ def package(root, env, cli):
         "schemaVersion": 1, "dependencies": {"kscript/html": {"path": "kscript-html"}}
     }), encoding="utf-8")
     snippets = json.loads((source / "snippets.json").read_text(encoding="utf-8"))
-    for item in snippets.values():
+    assert all("assert(" not in line for item in snippets.values() for line in item["body"])
+    tests = json.loads((source / "tests.json").read_text(encoding="utf-8"))
+    assert [item["prefix"] for item in tests.values()] == ["test"]
+    for item in [*snippets.values(), *tests.values()]:
+        probe = "probe.test.kscript" if item["prefix"] == "test" else "probe.kscript"
         code = re.sub(r"\$\{\d+:([^}]*)\}", r"\1", "\n".join(item["body"]))
         if item["prefix"] == "return":
             code = "fn identity(value: int): int { " + code + " }"
         if item["prefix"] == "html":
             code = 'import "kscript/html" as html\n' + code
-        (fixtures / "probe.kscript").write_text(code + "\n", encoding="utf-8")
-        subprocess.run([cli, "check", "probe.kscript"], cwd=fixtures, check=True,
+        (fixtures / probe).write_text(code + "\n", encoding="utf-8")
+        subprocess.run([cli, "check", probe], cwd=fixtures, check=True,
                        stdout=subprocess.PIPE, timeout=10, env=env)
     return vsix
 
@@ -69,7 +73,7 @@ def command(root, cli, env):
     assert manifest["capabilities"] == []
     shutil.copyfile(LIB / manifest["exports"]["."], root / "ide.kscript")
     (root / "kscript.json").write_text('{"schemaVersion":1,"dependencies":{}}', encoding="utf-8")
-    (root / "probe.kscript").write_text("""import "./ide.kscript" as ide
+    (root / "probe.test.kscript").write_text("""import "./ide.kscript" as ide
 let request = ide.command(["install"])
 assert(request.action == "installEditor")
 assert(request.editor == "vscode")
@@ -82,10 +86,10 @@ echo "ok"
     def run(*args):
         return subprocess.run(args, cwd=root, env=env, check=True, timeout=120, stdout=subprocess.PIPE)
 
-    run(cli, "lock", "probe.kscript", "--env", "dev")
-    assert run(cli, "probe.kscript", "--env", "dev", "--locked").stdout.strip() == b"ok"
+    run(cli, "lock", "probe.test.kscript", "--env", "dev")
+    assert run(cli, "probe.test.kscript", "--env", "dev", "--locked").stdout.strip() == b"ok"
     binary = root / ("test.exe" if os.name == "nt" else "test")
-    run(cli, "build", "probe.kscript", "--out", binary, "--env", "dev", "--locked")
+    run(cli, "build", "probe.test.kscript", "--out", binary, "--env", "dev", "--locked")
     assert run(binary).stdout.strip() == b"ok"
 
 

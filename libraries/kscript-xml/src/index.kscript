@@ -1,15 +1,15 @@
 // A bounded XML data tree. Only read and write are exported.
 fn checkText(text: string) {
-    assert(text.length <= 8192)
+    if text.length > 8192 => throw XmlError "Text exceeds 8192 characters"
     for char in text->chars() {
-        assert(char >= " " or char == "\t" or char == "\n")
-        assert(char != "\ufffe" and char != "\uffff")
+        if not (char >= " " or char == "\t" or char == "\n") => throw XmlError "Unexpected control character"
+        if char == "\ufffe" or char == "\uffff" => throw XmlError "Invalid XML character"
     }
 }
 
 fn nameAt(chars: list, start: int): string {
     let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_"
-    assert(chars[start] != "" and letters->contains(chars[start]))
+    if chars[start] == "" or not letters->contains(chars[start]) => throw XmlError "Expected a name"
     let allowed = letters + "0123456789.-"
     var end = start + 1
     while chars[end] != "" and allowed->contains(chars[end]) { end += 1 }
@@ -29,14 +29,14 @@ fn decode(raw: string): string {
     var value = parts[0]
     for i in 1..parts.length {
         let key = parts[i]->before(";")
-        assert(parts[i]->contains(";") and entities->has(key))
+        if not parts[i]->contains(";") or not entities->has(key) => throw XmlError "Invalid entity"
         value += entities[key] + parts[i]->after(";")
     }
     return value
 }
 
 fn readElement(chars: list, start: int, depth: int): map {
-    assert(depth <= 16 and chars[start] == "<")
+    if depth > 16 or chars[start] != "<" => throw XmlError "Expected an element within 16 levels"
     let name = nameAt(chars, start + 1)
     var pos = start + 1 + name.length
     var attrs = {}
@@ -46,18 +46,18 @@ fn readElement(chars: list, start: int, depth: int): map {
             pos = next
             break
         }
-        assert(next > pos and attrs->count() < 32)
+        if next <= pos or attrs->count() >= 32 => throw XmlError "Expected whitespace and at most 32 attributes"
         let key = nameAt(chars, next)
-        assert(key != "xmlns" and not attrs->has(key))
+        if key == "xmlns" or attrs->has(key) => throw XmlError "Duplicate or reserved attribute"
         pos = skipSpace(chars, next + key.length)
-        assert(chars[pos] == "=")
+        if chars[pos] != "=" => throw XmlError "Expected equals after attribute name"
         pos = skipSpace(chars, pos + 1)
         let quote = chars[pos]
-        assert(quote == '"' or quote == "'")
+        if not (quote == '"' or quote == "'") => throw XmlError "Expected quoted attribute value"
         pos += 1
         let begin = pos
         while chars[pos] != quote {
-            assert(chars[pos] != "" and chars[pos] != "<")
+            if chars[pos] == "" or chars[pos] == "<" => throw XmlError "Unterminated or malformed attribute"
             pos += 1
         }
         let raw = chars->slice(begin, pos)->join("")->replace("\t", " ")->replace("\n", " ")
@@ -70,7 +70,7 @@ fn readElement(chars: list, start: int, depth: int): map {
     pos += 1
     if not empty {
         while chars[pos] != "<" or chars[pos + 1] != "/" {
-            assert(children.length < 128)
+            if children.length >= 128 => throw XmlError "Element exceeds 128 children"
             if chars[pos] == "<" {
                 let child = readElement(chars, pos, depth + 1)
                 children = children->push(child.node)
@@ -78,34 +78,34 @@ fn readElement(chars: list, start: int, depth: int): map {
             } else {
                 let begin = pos
                 while chars[pos] != "<" {
-                    assert(chars[pos] != "")
+                    if chars[pos] == "" => throw XmlError "Unterminated text"
                     pos += 1
                 }
                 let raw = chars->slice(begin, pos)->join("")
-                assert(not raw->contains("]]>"))
+                if raw->contains("]]>") => throw XmlError "Invalid CDATA terminator"
                 children = children->push(decode(raw))
             }
         }
-        assert(nameAt(chars, pos + 2) == name)
+        if nameAt(chars, pos + 2) != name => throw XmlError "Mismatched closing tag"
         pos = skipSpace(chars, pos + 2 + name.length)
     }
-    assert(chars[pos] == ">")
+    if chars[pos] != ">" => throw XmlError "Expected closing angle bracket"
     return {node: {name: name, attributes: attrs, children: children}, next: pos + 1}
 }
 
 export fn read(source: string): map {
-    assert(source.length <= 8192)
+    if source.length > 8192 => throw XmlError "Source exceeds 8192 characters"
     let text = source->replace("\r\n", "\n")->replace("\r", "\n")
     checkText(text)
     // Empty string is the sentinel. No actual character can equal it.
     let chars = text->chars()->push("")
     let root = readElement(chars, skipSpace(chars, 0), 1)
-    assert(skipSpace(chars, root.next) == text.length)
+    if skipSpace(chars, root.next) != text.length => throw XmlError "Unexpected content after root"
     return root.node
 }
 
 fn checkName(name: string) {
-    assert(name.length <= 8192 and nameAt(name->chars()->push(""), 0) == name)
+    if name.length > 8192 or nameAt(name->chars()->push(""), 0) != name => throw XmlError "Invalid XML name"
 }
 
 fn escape(value: string): string {
@@ -115,42 +115,42 @@ fn escape(value: string): string {
 }
 
 fn writeElement(node: map, depth: int): string {
-    assert(depth <= 16 and node->count() == 3)
+    if depth > 16 or node->count() != 3 => throw XmlError "Invalid node shape or depth"
     let name = node->get("name")
     let attrs = node->get("attributes")
     let children = node->get("children")
-    assert(name->type() == "string" and attrs->type() == "map" and children->type() == "list")
-    assert(attrs->count() <= 32 and children.length <= 128)
+    if name->type() != "string" or attrs->type() != "map" or children->type() != "list" => throw XmlError "Invalid element fields"
+    if attrs->count() > 32 or children.length > 128 => throw XmlError "Exceeded attribute or child limit"
     checkName(name)
     var result = "<" + name
     for key in attrs->keys() {
         checkName(key)
         let value = attrs[key]
-        assert(key != "xmlns" and value->type() == "string")
-        assert(not value->contains("\t") and not value->contains("\n"))
+        if key == "xmlns" or value->type() != "string" => throw XmlError "Invalid attribute"
+        if value->contains("\t") or value->contains("\n") => throw XmlError "Attribute contains a tab or newline"
         result += " " + key + '="' + escape(value) + '"'
-        assert(result.length <= 8192)
+        if result.length > 8192 => throw XmlError "XML exceeds 8192 characters"
     }
     if children.length == 0 { return result + "/>" }
     result += ">"
     var lastText = false
     for child in children {
         if child->type() == "string" {
-            assert(child != "" and not lastText)
+            if child == "" or lastText => throw XmlError "Empty or adjacent text nodes"
             result += escape(child)
             lastText = true
         } else {
-            assert(child->type() == "map")
+            if child->type() != "map" => throw XmlError "Expected child element"
             result += writeElement(child, depth + 1)
             lastText = false
         }
-        assert(result.length <= 8192)
+        if result.length > 8192 => throw XmlError "XML exceeds 8192 characters"
     }
     return result + "</" + name + ">"
 }
 
 export fn write(node: map): string {
     let text = writeElement(node, 1)
-    assert(text.length <= 8192)
+    if text.length > 8192 => throw XmlError "XML exceeds 8192 characters"
     return text
 }

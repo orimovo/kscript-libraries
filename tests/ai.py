@@ -45,7 +45,7 @@ def verify(cli, service, root, server):
         folder = "kscript-" + name
         shutil.copytree(package_root / folder, app / folder)
         deps["kscript/" + name] = {"path": folder}
-    source = app / "main.kscript"
+    source = app / "main.test.kscript"
     manifest = app / "kscript.json"
 
     def run(*args, failure=None):

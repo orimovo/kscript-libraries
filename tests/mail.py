@@ -102,7 +102,7 @@ def exercise(root, cli, provider, server):
         return proc.stdout.decode("utf-8")
 
     manifest = app / "kscript.json"
-    entry = app / "main.kscript"
+    entry = app / "main.test.kscript"
     readme = (LIBS / "kscript-mail/README.md").read_text(encoding="utf-8")
     data = json.loads(readme.split("```json\n")[1].split("\n```")[0])
     deps = data["dependencies"]
@@ -129,7 +129,7 @@ def exercise(root, cli, provider, server):
         run(*cmd, *flags)
     for index, expression in enumerate(INVALID):
         for cmd, flags in programs(f"bad{index}", BASE + "echo " + expression):
-            run(*cmd, *flags, error="KS_ASSERT")
+            run(*cmd, *flags, error="KS_THROW")
     entry.write_text(BASE + r'echo mail.compose(from, "jo@example.test\r\nBcc: a@b.test", "Hi", "Tea")',
                      encoding="utf-8")
     run(cli, "check", entry.name, "--locked", error="KS_EMAIL")
@@ -140,7 +140,7 @@ def exercise(root, cli, provider, server):
         shutil.copytree(LIBS / dep["path"], app / dep["path"])
     deps["kscript/queue"]["service"] = True
     manifest.write_text(json.dumps(data), encoding="utf-8")
-    source = Path(__file__).with_name("mail-send.kscript").read_text(encoding="utf-8")
+    source = Path(__file__).with_name("mail-send.test.kscript").read_text(encoding="utf-8")
     for cmd, flags in programs("submit", source.replace("TEST_PORT", str(server.server_port))):
         run(*cmd, "--read", private, *flags, error="KS_GRANT")
         run(*cmd, "--service", service, *flags, error="KS_GRANT")

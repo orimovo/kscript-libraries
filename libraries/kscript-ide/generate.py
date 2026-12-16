@@ -31,7 +31,11 @@ def generate(cli, check=False):
             raise ValueError("Invalid snippet definition")
         snippets[title] = dict(prefix=prefix, description=title,
                                body=body.replace(r"\t", "\t").split(r"\n"))
-    emit("snippets.json", snippets)
+    # VS Code contributes static snippets to every KScript document.
+    # Keep test declarations in the context-aware provider instead.
+    tests = {k: v for k, v in snippets.items() if v["prefix"] == "test"}
+    emit("snippets.json", {k: v for k, v in snippets.items() if k not in tests})
+    emit("tests.json", tests)
     grammar = json.loads((ROOT / "grammar.json").read_text(encoding="utf-8"))
     names = sorted(set(request("describe")["types"]) - {"null"} | {"any"})
     for rule in grammar["patterns"]:

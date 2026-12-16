@@ -27,9 +27,9 @@ import "kscript/mail" as mail
 
 let note: mail.Message = mail.compose("hello@example.test", "jo@example.test", "Welcome", "Hi Jo")
 let outbox = mail.fake()->record(note, queued: true)
-assert(outbox->hasSent("jo@example.test"))
-assert(outbox.sent == [note] and outbox.queued == [note])
-assert(mail.restore(note->payload()) == note)
+echo outbox->hasSent("jo@example.test")
+echo outbox.sent == [note] and outbox.queued == [note]
+echo mail.restore(note->payload()) // note
 ```
 
 `compose` takes native ASCII `email` values for `from`, `to` and optional `replyTo`. Provide a nonblank single-line subject up to 256 characters and a nonblank plain-text body. Optional `html` adds a second body. Render and escape untrusted values in HTML before composing. Both bodies together may contain up to 65,536 characters and cannot contain NUL. Invalid records fail before recording, queuing or sending.
@@ -51,6 +51,6 @@ For disposable tests only, `http://127.0.0.1:PORT` with an explicit provider gra
 
 ## Queue a message
 
-Use [kscript/queue](../kscript-queue/README.md) to enqueue `note->payload()`. The versioned payload is one canonical [CSV row](../kscript-csv/README.md) with an 8,192-character encoded limit. It includes the addresses and message in plain text. Restrict access to the queue. The worker calls `mail.restore(job.payload)`, provides its own transport configuration and acknowledges only after acceptance. Plan for duplicate delivery after a crash. See the [worker example](../../tests/mail-send.kscript).
+Use [kscript/queue](../kscript-queue/README.md) to enqueue `note->payload()`. The versioned payload is one canonical [CSV row](../kscript-csv/README.md) with an 8,192-character encoded limit. It includes the addresses and message in plain text. Restrict access to the queue. The worker calls `mail.restore(job.payload)`, provides its own transport configuration and acknowledges only after acceptance. Plan for duplicate delivery after a crash. See the [worker example](../../tests/mail-send.test.kscript).
 
 This package covers single-recipient messages over HTTP. SMTP, CC, BCC, file attachments and mail template discovery remain outside this API.

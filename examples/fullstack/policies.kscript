@@ -1,0 +1,7 @@
+import "kscript/http" as http
+import "kscript/policy" as policy
+
+// Account routes use the browser session exclusively. Reject mixed credentials.
+export policy BrowserOnly {
+    fn allowed(request: http.Request): bool => not request.headers->has("authorization")
+}

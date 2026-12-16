@@ -37,8 +37,9 @@ export fn purge(self: Store, now: Time): Store {
 
 export fn put(self: Store, key: Key, value: string, now: Time, ttl: duration, tags: string[]? = null): Store {
     let labels = tags ?? []
-    assert(ttl.ms > 0 and ttl.ms <= 31536000000 and labels.length <= 16)
-    for tag in labels { assert(tag.length > 0 and tag.length <= 64) }
+    if ttl.ms <= 0 or ttl.ms > 31536000000 => throw CacheError "Expiry must be positive and at most one year"
+    if labels.length > 16 => throw CacheError "Use at most 16 tags"
+    for tag in labels { if tag.length <= 0 or tag.length > 64 => throw CacheError "Tags must contain 1 to 64 characters" }
     var entries = self.entries
     // At capacity, evict the soonest expiry (including already expired
     // values). Sorted keys break ties without depending on insertion order.

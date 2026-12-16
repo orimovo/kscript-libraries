@@ -63,3 +63,12 @@ fn testProcessKinds() {
     assert(supervised.restart == "unless-stopped" and supervised.entry == "job.kscript")
     assert(providers.host(supervised, "prod") == ["kscript", "run", "job.kscript", "--env", "prod", "--locked"])
 }
+
+fn testInvalidImageExplainsTheFailure() {
+    try {
+        providers.deployment("main.kscript", "db:latest")
+        assert(false)
+    } catch Validation as error {
+        assert(error.message == "Expected an image pinned by SHA-256")
+    }
+}

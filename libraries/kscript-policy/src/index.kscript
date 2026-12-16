@@ -1,11 +1,10 @@
 import "kscript/http" as http
 import "kscript/middleware" as gate
 
-export interface Policy { name: string, failure: http.StatusCode }
+export interface Policy { name: string, failure: gate.FailureStatus }
 
-export fn block(name: string, failure: http.StatusCode = http.forbidden): Policy {
-    let denied = gate.guard(false, failure)
-    return {name: name, failure: denied.failure}
+export fn block(name: string, failure: gate.FailureStatus = http.forbidden): Policy {
+    return {name: name, failure: failure}
 }
 
 export fn requiredAllowed(self: Policy, request: http.Request): bool => false
