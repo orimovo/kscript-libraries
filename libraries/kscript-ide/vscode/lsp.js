@@ -6,8 +6,20 @@ const { spawn } = require('node:child_process');
 
 const MAX_BYTES = 1024 * 1024;
 
-function client(executable, publish, onFailure) {
-  const child = spawn(executable, ['lsp', '--env', 'dev'], {
+function client(executable, publish, onFailure, folder) {
+  const args = folder ? ['--workspace', folder.uri.fsPath] : [];
+  // VS Code may escape or lowercase a Windows drive. Keep the server's
+  // exact URI on the wire so open overlays and disk snapshots coincide.
+  const toServer = new Map();
+  const toEditor = new Map();
+  function decode(key, value) {
+    if (key === 'changes' && value && typeof value === 'object') {
+      return Object.fromEntries(Object.entries(value).map(([uri, edits]) => [toEditor.get(uri) ?? uri, edits]));
+    }
+    if (key === 'arguments' && Array.isArray(value) && toEditor.has(value[0])) value[0] = toEditor.get(value[0]);
+    return key === 'uri' || key === 'target' ? toEditor.get(value) ?? value : value;
+  }
+  const child = spawn(executable, ['lsp', ...args, '--env', 'dev'], {
     windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
   });
   let buffer = Buffer.alloc(0);
@@ -53,7 +65,7 @@ function client(executable, publish, onFailure) {
         if (buffer.length < size) return;
         const body = buffer.toString('utf8', end + 4, size);
         buffer = buffer.subarray(size);
-        receive(JSON.parse(body));
+        receive(JSON.parse(body, toEditor.size ? decode : undefined));
       }
     } catch (error) {
       fail(error);
@@ -62,6 +74,15 @@ function client(executable, publish, onFailure) {
 
   function send(method, params, id) {
     if (closed) return false;
+    if (params?.textDocument && toServer.has(params.textDocument.uri)) {
+      params = { ...params, textDocument: { ...params.textDocument, uri: toServer.get(params.textDocument.uri) } };
+    } else if (method === 'workspace/willRenameFiles' && toServer.size) {
+      params = { files: params.files.map(({ oldUri, newUri }) => {
+        const old = toServer.get(oldUri) || oldUri;
+        // The provider accepts only same-directory moves of simple filenames.
+        return { oldUri: old, newUri: old.slice(0, old.lastIndexOf('/')) + newUri.slice(newUri.lastIndexOf('/')) };
+      }) };
+    }
     const body = JSON.stringify({ jsonrpc: '2.0', method, params, id });
     const bytes = Buffer.byteLength(body);
     if (bytes > MAX_BYTES) return false;
@@ -79,6 +100,10 @@ function client(executable, publish, onFailure) {
   }
 
   return {
+    mapUri(server, editor) {
+      toServer.set(editor, server);
+      toEditor.set(server, editor);
+    },
     async start() {
       const info = await request('initialize', {
         processId: process.pid, rootUri: null,

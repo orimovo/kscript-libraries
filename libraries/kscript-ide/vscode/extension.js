@@ -10,6 +10,7 @@ const { registerMake } = require('./make');
 const { registerCommands } = require('./commands');
 const { registerHelpers } = require('./helpers');
 const { client } = require('./lsp');
+const { selected, selectProject, projectFiles } = require('./project');
 const { registerDocs } = require('./docs');
 const { range, registerProviders } = require('./providers');
 const { isTest, registerTests } = require('./testing');
@@ -186,6 +187,7 @@ async function activate(context) {
   const refreshBlocks = registerEditing(context);
   const issues = languages.createDiagnosticCollection('kscript');
   let server;
+  let projectFolder;
   let checked = new WeakMap();
   let documents = new Map();
   const registrations = [];
@@ -228,6 +230,16 @@ async function activate(context) {
     commands.registerCommand('kscript.newProject', newProject),
     commands.registerCommand('kscript.showOutput', () => output.show(true)),
     commands.registerCommand('kscript.restartServer', restart),
+    commands.registerCommand('kscript.selectProject', () => selectProject(folder => {
+      projectFolder = folder;
+      return restart();
+    })),
+    workspace.onDidChangeWorkspaceFolders(() => {
+      if (projectFolder && !selected(projectFolder)) {
+        projectFolder = undefined;
+        return restart();
+      }
+    }),
     workspace.onDidChangeConfiguration(event => {
       if (event.affectsConfiguration('kscript.server.path')) restart();
       if (event.affectsConfiguration('kscript.codeLens.enabled')) lenses.fire();
@@ -309,17 +321,24 @@ async function activate(context) {
     status.tooltip = 'Starting KScript language server';
     try {
       const file = executable();
-      output.info('Starting ' + file + ' lsp --env dev');
+      if (!selected(projectFolder)) projectFolder = undefined;
+      const folder = projectFolder;
+      output.info('Starting ' + file + ' lsp --env dev' + (folder ? ' --workspace ' + folder.uri.fsPath : ''));
       const connection = client(file, publish, error => {
         if (server === connection) {
           stopped = true;
           failed(error);
         }
-      });
+      }, folder);
       server = connection;
       const capabilities = await connection.start();
-      if (closing) return;
-      registerProviders(selector, capabilities, connection, documents, registrations, docs);
+      const active = () => !closing && workspace.isTrusted && server === connection && folder === projectFolder;
+      const project = active() && folder && await projectFiles(folder, connection, active);
+      if (!active() || (folder && !project)) {
+        await connection.stop();
+        return;
+      }
+      registerProviders(selector, capabilities, connection, documents, registrations, docs, project);
       refreshBlocks();
       registrations.push(workspace.onDidOpenTextDocument(sync),
         workspace.onDidChangeTextDocument(event => { if (event.contentChanges.length) sync(event.document); }),
@@ -328,7 +347,8 @@ async function activate(context) {
       if (capabilities.experimental?.kscriptDocs) docs.connect(connection, documents, capabilities.semanticTokensProvider?.legend);
       output.info('Connected. ' + Object.keys(capabilities).join(', '));
       status.text = '$(check) KScript';
-      status.tooltip = 'KScript language server ready. Click for details.';
+      status.tooltip = project ? 'KScript indexed ' + project.size + ' files in ' + folder.uri.fsPath
+        : 'KScript language server ready. Click for details.';
     } catch (error) {
       if (server) await server.stop();
       if (!closing && !stopped) failed(error);

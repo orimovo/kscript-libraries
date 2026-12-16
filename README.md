@@ -8,7 +8,7 @@ Optional source packages for [KScript](https://github.com/orimovo/kscript-lang).
 | [kscript/lsp](libraries/kscript-lsp/src/index.kscript) | Language server capabilities, signatures, navigation, refactors, tokens and editor replies |
 | [kscript/ide](libraries/kscript-ide/README.md) | VS Code extension with generated snippets, Add Import, Make, offline docs, tests and debugger |
 
-Use the developer CLI with the 0.2.0 editor packages for the full set of advertised editor capabilities. Open files supply workspace symbols. Older hosts retain completion and diagnostics.
+The editor indexes open files by default. With preview extension 0.4.1 and a matching developer CLI, use **KScript: Select Project for Navigation** in a trusted workspace to include closed files in one folder for this session.
 
 The KScript installer downloads the [latest stable library release](https://github.com/orimovo/kscript-libraries/releases/latest) for developer installations. It checks the catalogue and VSIX, then tests compatibility before replacing an installation. Run the installer again to update. Use `--libraries-tag catalog/NUMBER.ATTEMPT` to pin a published release. Air-gapped installations can use the native installer's prepackaged catalogue. The production profile omits both files.
 
@@ -23,12 +23,12 @@ The [notebook walkthrough](examples/notebook/README.md) builds an API with a pri
 | Application need | Packages |
 | --- | --- |
 | Database transactions, migrations and typed models | [sql](libraries/kscript-sql/README.md), [orm](libraries/kscript-orm/README.md) |
-| Authentication, session revocation, random tokens and password hashing | [auth](libraries/kscript-auth/README.md), [crypto](libraries/kscript-crypto/README.md) |
+| Browser sessions, account recovery, random tokens and password hashing | [auth](libraries/kscript-auth/README.md), [crypto](libraries/kscript-crypto/README.md), [account forms and separate mail sender](examples/browser-auth/README.md) |
 | API contracts, route listings and JSON strings | [openapi](libraries/kscript-openapi/README.md), [json](libraries/kscript-json/README.md) |
 | Markdown and scoped styles | [markdown](libraries/kscript-markdown/README.md), [style](libraries/kscript-style/README.md) |
 | Ranked search, cache entries and disk storage | [search](libraries/kscript-search/README.md), [cache](libraries/kscript-cache/README.md), [storage](libraries/kscript-storage/README.md) |
 | Queued mail and chat model adapters | [mail](libraries/kscript-mail/README.md), [ai](libraries/kscript-ai/README.md) |
-| Durable jobs and retries | [queue](libraries/kscript-queue/README.md) |
+| Managed workers, interval schedules, retries and failed jobs | [queue](libraries/kscript-queue/README.md) |
 | Routing, forms, validation and server-rendered actions | [http](libraries/kscript-http/README.md), [web](libraries/kscript-web/README.md), [live](libraries/kscript-live/README.md) |
 | Outbound HTTP and HTTPS | [client](libraries/kscript-client/README.md) |
 | Deployment health checks and rollback | [release](libraries/kscript-release/README.md) |

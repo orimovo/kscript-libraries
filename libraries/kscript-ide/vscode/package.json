@@ -2,7 +2,7 @@
   "name": "kscript-ide",
   "displayName": "KScript",
   "description": "KScript language tools, navigation, refactoring, tests and debugging.",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "publisher": "orimovo",
   "icon": "icon.png",
   "galleryBanner": {
@@ -208,6 +208,12 @@
         "title": "Pin or Unpin Docs",
         "icon": "$(pin)",
         "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "kscript.selectProject",
+        "category": "KScript",
+        "title": "Select Project for Navigation",
+        "enablement": "isWorkspaceTrusted && workspaceFolderCount != 0"
       },
       {
         "command": "kscript.restartServer",

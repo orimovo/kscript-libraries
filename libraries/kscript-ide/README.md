@@ -22,7 +22,7 @@ Set `kscript.codeLens.enabled` to `false` to hide Run, Debug, test and reference
 
 ## Exploring code
 
-With a current developer CLI and `kscript/lsp` 0.2.0, the editor provides completion details, signature help, type and parameter hints, semantic highlighting, folding, the Outline, hover documentation and links to relative KScript imports. Use F12 to jump to a definition, **Go to Type Definition** for a type, Shift+F12 to find references and F2 to rename a symbol. The lightbulb offers eligible `let` and `var` fixes. Go to Symbol in Workspace searches open KScript buffers. Renaming a script within its directory updates direct relative imports in open buffers in that directory.
+With a current developer CLI and `kscript/lsp` 0.2.0, the editor provides completion details, signature help, type and parameter hints, semantic highlighting, folding, the Outline, hover documentation and links to relative KScript imports. Use F12 to jump to a definition, **Go to Type Definition** for a type, Shift+F12 to find references and F2 to rename a symbol. The lightbulb offers eligible `let` and `var` fixes. Go to Symbol in Workspace searches open KScript buffers by default. Renaming a script within its directory updates direct relative imports in open buffers in that directory.
 
 Open **KScript** in the activity bar to follow the caret or highlighted completion. **Search Docs** finds built-in types, properties and methods offline. Selecting a result pins the entry. Open the popup to inspect a worked example and follow links between entries. Use the pin button to resume following the caret. On VS Code versions with MCP providers, the extension also offers **KScript Docs** to agent clients. The CLI checks the project's tool selection before serving its read-only catalogue.
 
@@ -30,7 +30,17 @@ The extension uses `kscript lsp --env dev` over local standard I/O. Click **KScr
 
 ### Scope
 
-The language server works on up to 64 open files with messages up to 1 MiB. It analyses each unsaved buffer separately. References and symbol renames stay within a file. Use **Check File** to resolve imports. Only trust reviewed workspaces. An explicit production environment or a library selection excluding developer tools can prevent operations.
+The server handles up to 64 open files and 1 MiB per message. Only trust reviewed workspaces. An explicit production environment or a library selection excluding developer tools can prevent operations.
+
+### Navigate a project
+
+With a developer CLI supporting project navigation, run **KScript: Select Project for Navigation** and choose the trusted folder containing your entry scripts. This grants the language server read access for this session using `kscript lsp --workspace FOLDER --env dev`. Opening a document never grants access. Choose **Open files only** to stop indexing.
+
+F12 on an import opens its module. Go to Symbol in Workspace, definitions, direct references and rename now include closed sources in the checked graphs. Unsaved buffers take precedence. F2 previews edits after rechecking the affected graphs. If you rename a script in the same directory, the editor can update checked relative imports in closed files too. Review the edits and refresh affected development locks before committing. The server never runs scripts or writes files.
+
+The server considers the first 64 non-hidden top-level scripts in filename order in directories with up to 4,096 entries. Each entry must pass development selection, any existing development lock and compilation. The snapshot includes resolved imports and contract parts, up to 512 files and 4 MiB of source across graphs. Keep paths stationary. Linked paths, stale closed sources and conflicting declarations can block edits. F2 supports up to 1,024 occurrences within the message budget. Field and enum member renames, exported parameter labels and extension methods are excluded.
+
+Run **KScript: Restart Language Server** after saving changes to disk, moving files or changing dependencies. Use **Check File** to check the saved graph.
 
 ## Maintainers
 
@@ -41,13 +51,13 @@ python3 -B tools/builds.py ide --output /tmp/kscript-ide-build
 python3 -B tests/ide/check.py /absolute/path/to/kscript --editor
 ```
 
-Use a fresh output directory. The pinned builder checks that two builds are byte-identical. The developer archive is capped at 128 KiB. Regenerate syntax and snippets with `python3 -B libraries/kscript-ide/generate.py /absolute/path/to/kscript`. The CLI supplies the language catalogue and executes the package’s [snippet generator](syntax/generate.kscript). The tests require Node 18 or newer, a developer CLI with LSP, testing and formatting, and a Rust toolchain for the standalone test. Add `--code /path/to/VSCode/code` for an installed-extension test in a disposable VS Code profile on Linux. A headless session needs Xvfb. Add `--debug` for a live debug session. Omit `--editor` when testing compatibility with an older server.
+Use a fresh output directory. The pinned builder checks that two builds are byte-identical. The developer archive is capped at 128 KiB. Regenerate syntax and snippets with `python3 -B libraries/kscript-ide/generate.py /absolute/path/to/kscript`. The CLI supplies the language catalogue and executes the package’s [snippet generator](syntax/generate.kscript). The tests require Node 18 or newer, a developer CLI with LSP, testing and formatting, and a Rust toolchain for the standalone test. Add `--code /path/to/VSCode/code` for an installed-extension test in a disposable VS Code profile on Linux. A headless session needs Xvfb. Add `--debug` for a live debug session. The `--editor` suite requires a CLI with project navigation support. Omit it when testing compatibility with an older server.
 
 The KScript command returns an installation request. The CLI owns the verified archive and editor process. The VS Code integration adapts the [original KScript extension](https://github.com/orimovo/kscript/tree/master/editors/vscode) icons, code-mode language configuration, commands and grammar for the current compiler. The original license is included.
 
 ## FlowIDE desktop
 
-Install the KScript developer CLI. In FlowIDE 0.20.1, disable the bundled C# KScript extension (`orimovo.kscript`). Choose **Extensions → + → From a file**, import the 0.4.0 `kscript-ide.vsix` from the matching catalogue and reopen a trusted folder. The extension uses `~/.kscript/bin/kscript` by default. Set `kscript.server.path` to an absolute path for custom installs. Older 0.2.0 archives have a Check File and Format incompatibility with FlowIDE's extension host.
+Install the KScript developer CLI. In FlowIDE 0.20.1, disable the bundled C# KScript extension (`orimovo.kscript`). Choose **Extensions → + → From a file**, import the 0.4.1 `kscript-ide.vsix` from the matching catalogue and reopen a trusted folder. The extension uses `~/.kscript/bin/kscript` by default. Set `kscript.server.path` to an absolute path for custom installs. Older 0.2.0 archives have a Check File and Format incompatibility with FlowIDE's extension host.
 
 Use the integrated terminal to run `kscript new --app demo`. Open `demo/main.kscript` and try completion, Check File and Format Document. Run `kscript main.kscript` from the demo folder. The VS Code debugger instructions above apply to VS Code.
 

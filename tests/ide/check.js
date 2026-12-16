@@ -74,7 +74,7 @@ const workspace = {
   findFiles: async () => [suite],
   createFileSystemWatcher: () => ({ onDidCreate: noop, onDidDelete: noop }),
   onWillRenameFiles(cb) { registered.files = cb; return disposable; },
-  onDidChangeWorkspaceFolders: noop, workspaceFolders: [{ uri: fileUri(root) }],
+  onDidChangeWorkspaceFolders(cb) { registered.folders = cb; return disposable; }, workspaceFolders: [{ uri: fileUri(root) }],
   onDidChangeConfiguration: noop, onDidOpenTextDocument: noop, onDidCloseTextDocument: noop,
   onDidChangeTextDocument(cb) { registered.change = cb; return disposable; },
 };
@@ -232,6 +232,100 @@ async function languageFeatures(change) {
   console.log('KScript 0.2.0 provider checks passed');
 }
 
+async function projectNavigation(change) {
+  const initial = fs.readFileSync(file);
+  const select = registered['kscript.selectProject'];
+  const find = () => registered.workspace.provideWorkspaceSymbols('unitPrice', token);
+  const original = workspace.workspaceFolders;
+  const unrelated = path.join(root, 'not selected');
+  fs.mkdirSync(unrelated);
+  fs.writeFileSync(path.join(unrelated, 'outside.kscript'), 'export fn unitPriceOutside(): int => 1');
+  workspace.workspaceFolders = [{ uri: fileUri(unrelated) }, ...original];
+  const lib = path.join(root, 'lib', 'quotes.kscript');
+  const importer = path.join(root, 'quote.kscript');
+  fs.mkdirSync(path.dirname(lib));
+  const source = "import './lib/quotes.kscript' as costs\necho costs.unitPrice()";
+  const declaration = 'export fn unitPrice(): int => 25';
+  fs.writeFileSync(lib, declaration);
+  fs.writeFileSync(file, source);
+  fs.writeFileSync(importer, source.replaceAll('costs', 'cart'));
+  const at = new Position(2, 14);
+  change('// Unsaved\n' + source);
+  assert.deepEqual(await find(), []);
+  api.window.showQuickPick = items => { workspace.isTrusted = false; return items[1]; };
+  await select();
+  workspace.isTrusted = true;
+  assert.deepEqual(await find(), []);
+  api.window.showQuickPick = items => items[1];
+  await select();
+  assert.match(status.text, /check/, errors.join('\n'));
+  const symbols = await find();
+  assert.deepEqual(symbols.map(s => s.location.uri.fsPath), [lib]);
+  const [definition] = await registered.definition.provideDefinition(doc, at, token);
+  assert.equal(definition.uri.fsPath, lib);
+  assert.deepEqual(definition.range.start, new Position(0, 10));
+  const [link] = await registered.links.provideDocumentLinks(doc, token);
+  assert.equal(link.target.fsPath, lib);
+  const refs = await registered.references.provideReferences(doc, at, {includeDeclaration:true}, token);
+  assert.deepEqual(refs.map(r => r.uri.fsPath).sort(), [lib, file, importer].sort());
+  assert.equal((await registered.rename.prepareRename(doc, at, token)).placeholder, 'unitPrice');
+  const rename = () => registered.rename.provideRenameEdits(doc, at, 'totalPrice', token);
+  const edits = (await rename()).edits;
+  assert.deepEqual(edits.map(e => e.uri.fsPath).sort(), [lib, file, importer].sort());
+  assert(edits.every(e => e.text === 'totalPrice'));
+  assert.equal(edits.find(e => e.uri.fsPath === file).range.start.line, 2);
+  assert.equal(fs.readFileSync(lib, 'utf8'), declaration);
+  let fileChanges;
+  registered.files({
+    files: [{ oldUri: fileUri(lib), newUri: fileUri(path.join(root, 'lib', 'costs.kscript')) }],
+    waitUntil(reply) { fileChanges = reply; },
+  });
+  const imports = (await fileChanges).edits;
+  assert.deepEqual(imports.map(e => e.uri.fsPath).sort(), [file, importer].sort());
+  assert(imports.every(e => e.text === './lib/costs.kscript'));
+  const stale = rename();
+  change('// New overlay\n' + source);
+  assert.equal(await stale, undefined);
+  fs.writeFileSync(lib, declaration.replace('25', '26'));
+  await assert.rejects(rename());
+  fs.writeFileSync(lib, declaration);
+  const alias = path.join(unrelated, 'late-alias.kscript');
+  fs.linkSync(lib, alias);
+  assert.deepEqual(await find(), []);
+  assert.deepEqual(await registered.links.provideDocumentLinks(doc, token), []);
+  fs.unlinkSync(alias);
+  // Create a hard link after the server computed a valid multi-file edit.
+  // The editor must reject the entire preview, even for identical bytes.
+  const lstat = fs.promises.lstat;
+  try {
+    fs.promises.lstat = async (name, ...args) => {
+      if (name === importer && !fs.existsSync(alias)) fs.linkSync(importer, alias);
+      return lstat(name, ...args);
+    };
+    assert.equal(await rename(), undefined);
+    assert(fs.existsSync(alias));
+  } finally {
+    fs.promises.lstat = lstat;
+    if (fs.existsSync(alias)) fs.unlinkSync(alias);
+  }
+  assert.equal((await rename()).edits.length, 3);
+  if (process.platform !== 'win32') {
+    fs.renameSync(lib, lib + '.saved');
+    fs.symlinkSync(path.join(unrelated, 'outside.kscript'), lib);
+    assert.deepEqual(await find(), []);
+    assert.deepEqual(await registered.links.provideDocumentLinks(doc, token), []);
+    await assert.rejects(rename());
+    fs.unlinkSync(lib);
+    fs.renameSync(lib + '.saved', lib);
+  }
+  workspace.workspaceFolders = [{uri:fileUri(unrelated)}];
+  await registered.folders();
+  assert.deepEqual(await find(), []);
+  workspace.workspaceFolders = original;
+  fs.writeFileSync(file, initial);
+  console.log('KScript trusted project provider checks passed');
+}
+
 async function exercise() {
   const context = { extensionUri: fileUri(dir), extension: { packageJSON: manifest }, subscriptions: [] };
   await extension.activate(context);
@@ -269,6 +363,7 @@ async function exercise() {
   assert.equal(mcp.cwd.fsPath, root);
   assert.deepEqual(mcp.args, ['mcp', '--env', 'local']);
   if (registered.hover) await languageFeatures(change);
+  if (rich) await projectNavigation(change);
   change('fn main() {\n    f\n}');
   const suggestions = (await complete(5)).items;
   const loop = suggestions.find(item => item.label === 'for');

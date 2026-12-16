@@ -1,5 +1,5 @@
-// Convert replies for the current buffer to VS Code values. The server has
-// no access to other files or commands, even through edits or documentation.
+// The active buffer and explicitly selected project files can be navigated.
+// Only a requested rename can return edits outside the current document.
 'use strict';
 const vscode = require('vscode');
 const { statements, sourceIn } = require('./helpers');
@@ -61,11 +61,11 @@ function workspaceEdit(doc, reply) {
   return edit;
 }
 
-function registerProviders(selector, capabilities, server, documents, registrations, docs) {
+function registerProviders(selector, capabilities, server, documents, registrations, docs, project) {
   async function request(method, doc, token, at, extra = {}) {
     const uri = doc.uri.toString();
     const version = doc.version;
-    const current = () => workspace.isTrusted && !token.isCancellationRequested &&
+    const current = () => workspace.isTrusted && (!project || project.current()) && !token.isCancellationRequested &&
       !doc.isClosed && doc.version === version && documents.get(uri) === doc;
     if (!current()) return;
     const params = { textDocument: { uri }, ...extra };
@@ -79,9 +79,22 @@ function registerProviders(selector, capabilities, server, documents, registrati
   }
 
   async function locations(method, doc, at, token, extra) {
+    const version = doc.version;
     const result = await request(method, doc, token, at, extra);
-    if (result) return list(result).filter(l => l.uri === doc.uri.toString()).map(l =>
-      new vscode.Location(doc.uri, range(l.range)));
+    if (!result) return;
+    const matches = [];
+    const origin = doc.uri.toString();
+    const targets = new Map([[origin, doc.uri]]);
+    for (const item of list(result)) {
+      if (token.isCancellationRequested || !workspace.isTrusted) return;
+      if (!targets.has(item.uri) && project?.has(origin)) {
+        targets.set(item.uri, await project.target(item.uri));
+      }
+      const uri = targets.get(item.uri);
+      if (uri) matches.push(new vscode.Location(uri, range(item.range)));
+    }
+    if (!token.isCancellationRequested && workspace.isTrusted && (!project || project.current()) &&
+        !doc.isClosed && version === doc.version && documents.get(origin) === doc) return matches;
   }
 
   const c = capabilities;
@@ -197,6 +210,12 @@ function registerProviders(selector, capabilities, server, documents, registrati
       for (const link of links) {
         if (!workspace.isTrusted || token.isCancellationRequested) return [];
         if (!link.target) continue;
+        if (project) {
+          if (!project.has(doc.uri.toString())) return [];
+          const target = await project.target(link.target);
+          if (target) valid.push(new vscode.DocumentLink(range(link.range), target));
+          continue;
+        }
         const target = vscode.Uri.parse(link.target, true);
         const relative = path.relative(path.dirname(doc.uri.fsPath), target.fsPath);
         if (target.scheme !== 'file' || target.authority !== doc.uri.authority || target.query || target.fragment ||
@@ -210,34 +229,55 @@ function registerProviders(selector, capabilities, server, documents, registrati
     },
   }));
 
+  // A WorkspaceEdit is atomic. Reject the whole preview on a stale version,
+  // unknown document, changed snapshot, bad range or unexpected replacement.
+  function preview(token) {
+    const versions = new Map([...documents.values()].map(d => [d, d.version]));
+    const stale = () => !workspace.isTrusted || (project && !project.current()) || token?.isCancellationRequested ||
+      versions.size !== documents.size || [...documents.values()].some(d => d.isClosed || versions.get(d) !== d.version);
+    return async (reply, valid) => {
+      if (stale() || !reply?.changes || reply.documentChanges) return;
+      const edits = new vscode.WorkspaceEdit();
+      let count = 0;
+      for (const [key, changes] of Object.entries(reply.changes)) {
+        const doc = documents.get(key);
+        const file = project && await project.checked(key, !doc);
+        if (stale() || (project && !file) || (!doc && workspace.textDocuments.some(d => d.uri.toString() === key))) return;
+        const uri = doc?.uri || file?.uri;
+        if (!uri) return;
+        const lines = (doc ? doc.getText() : file.text).split(/\r\n?|\n/);
+        for (const change of changes) {
+          const span = range(change.range);
+          const { start, end } = span;
+          if (++count > 1024 || start.line !== end.line || start.character < 0 || start.character >= end.character ||
+              !lines[start.line] || end.character > lines[start.line].length) return;
+          const previous = lines[start.line].slice(start.character, end.character);
+          if (!valid(uri, previous, change.newText)) return;
+          edits.replace(uri, span, change.newText);
+        }
+      }
+      if (!stale()) return edits;
+    };
+  }
+
   if (c.workspace?.fileOperations?.willRename) registrations.push(workspace.onWillRenameFiles(event => {
-    if (!workspace.isTrusted) return;
+    if (!workspace.isTrusted || (project && !project.current())) return;
     const pairs = event.files.filter(({ oldUri, newUri }) =>
-      [oldUri, newUri].every(uri => uri.scheme === 'file' && /^[a-zA-Z0-9_-][a-zA-Z0-9._-]*\.kscript$/.test(path.basename(uri.fsPath))) &&
+      (!project || project.has(oldUri.toString())) &&
+      [oldUri, newUri].every(uri => uri.scheme === 'file' && !uri.authority && !uri.query && !uri.fragment &&
+        /^[a-zA-Z0-9_-][a-zA-Z0-9._-]*\.kscript$/.test(path.basename(uri.fsPath))) &&
       path.dirname(oldUri.fsPath) === path.dirname(newUri.fsPath));
     if (!pairs.length || pairs.length > 64) return;
     const files = pairs.map(({ oldUri, newUri }) => ({ oldUri: oldUri.toString(), newUri: newUri.toString() }));
-    const versions = new Map([...documents.values()].map(doc => [doc, doc.version]));
-    event.waitUntil(server.request('workspace/willRenameFiles', { files }).then(reply => {
-      if (!workspace.isTrusted || !reply?.changes || reply.documentChanges) return;
-      const edits = new vscode.WorkspaceEdit();
-      for (const [uri, changes] of Object.entries(reply.changes)) {
-        const doc = documents.get(uri);
-        if (!doc || doc.isClosed || doc.version !== versions.get(doc)) return;
-        for (const change of changes) {
-          const span = range(change.range);
-          const previous = doc.getText(span);
-          // This hook runs during a file operation. Only accept the exact
-          // relative path substitution requested by the user in this folder.
-          if (!pairs.some(({ oldUri, newUri }) =>
-            path.dirname(oldUri.fsPath) === path.dirname(doc.uri.fsPath) &&
-            previous === './' + path.basename(oldUri.fsPath) &&
-            change.newText === './' + path.basename(newUri.fsPath))) return;
-          edits.replace(doc.uri, span, change.newText);
-        }
-      }
-      return edits;
-    }));
+    const edits = preview();
+    event.waitUntil(server.request('workspace/willRenameFiles', { files }).then(reply =>
+      edits(reply, (source, oldPath, newPath) => pairs.some(({ oldUri, newUri }) => {
+        const dir = path.dirname(source.fsPath);
+        return (project || path.dirname(oldUri.fsPath) === dir) &&
+          (oldPath.startsWith('./') || oldPath.startsWith('../')) &&
+          path.resolve(dir, oldPath) === oldUri.fsPath &&
+          newPath === oldPath.slice(0, oldPath.lastIndexOf('/') + 1) + path.basename(newUri.fsPath);
+      }))));
   }));
 
   if (c.workspaceSymbolProvider) registrations.push(languages.registerWorkspaceSymbolProvider({
@@ -245,12 +285,20 @@ function registerProviders(selector, capabilities, server, documents, registrati
       if (!workspace.isTrusted || token.isCancellationRequested) return;
       const symbols = await server.request('workspace/symbol', { query });
       if (!workspace.isTrusted || token.isCancellationRequested) return;
-      return symbols?.flatMap(s => {
-        const doc = documents.get(s.location.uri);
-        if (!doc) return [];
-        const location = new vscode.Location(doc.uri, range(s.location.range));
-        return [new vscode.SymbolInformation(s.name, s.kind - 1, s.containerName || '', location)];
-      });
+      const matches = [];
+      const targets = new Map();
+      for (const s of symbols || []) {
+        if (!workspace.isTrusted || token.isCancellationRequested) return;
+        const key = s.location.uri;
+        if (!targets.has(key)) {
+          targets.set(key, project ? await project.target(key) : documents.get(key)?.uri);
+        }
+        const uri = targets.get(key);
+        if (!uri) continue;
+        const location = new vscode.Location(uri, range(s.location.range));
+        matches.push(new vscode.SymbolInformation(s.name, s.kind - 1, s.containerName || '', location));
+      }
+      if (workspace.isTrusted && !token.isCancellationRequested && (!project || project.current())) return matches;
     },
   }));
 
@@ -276,9 +324,18 @@ function registerProviders(selector, capabilities, server, documents, registrati
       if (reply) return reply.range ? { range: range(reply.range), placeholder: reply.placeholder } : range(reply);
     } : undefined,
     async provideRenameEdits(doc, at, name, token) {
+      const origin = doc.uri.toString();
+      const edits = preview(token);
       const reply = await request('rename', doc, token, at, { newName: name });
       if (!reply) return;
-      return workspaceEdit(doc, reply);
+      if (!project?.has(origin)) return workspaceEdit(doc, reply);
+      if (!Object.hasOwn(reply.changes || {}, origin)) return;
+      if (!/^[\p{L}\p{N}_]+$/u.test(name)) return;
+      let original;
+      return edits(reply, (_, previous, next) => {
+        original ??= previous;
+        return next === name && previous === original && /^[\p{L}\p{N}_]+$/u.test(previous);
+      });
     },
   }));
 }
