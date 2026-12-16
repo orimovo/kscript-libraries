@@ -1,0 +1,5 @@
+import "kscript/html" as html
+
+export fn codeBlock(source: string): string {
+    return '<pre><code class="language-kscript">' + html.escape(source) + '</code></pre>'
+}

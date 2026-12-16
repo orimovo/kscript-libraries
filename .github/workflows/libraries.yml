@@ -60,8 +60,8 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: library-ide
-          path: target/editor
+          pattern: library-*
+          path: target/builds
       # Keep unrelated release candidates off the stable installer channel.
       # This maintenance release uses the prior stable web lock and adapter.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -73,11 +73,11 @@ jobs:
       - name: Assemble the stable editor update
         if: inputs.stable_editor
         run: |
-          python3 -B tools/editor_update.py target/base/libraries --editor target/editor/kscript-ide.vsix --output target/catalog
+          python3 -B tools/editor_update.py target/base/libraries --editor target/builds/library-ide/kscript-ide.vsix --output target/catalog
       - id: bundle
         if: ${{ !inputs.stable_editor }}
         run: |
-          channel=$(python3 -B tools/catalog.py --editor target/editor/kscript-ide.vsix --output target/catalog)
+          channel=$(python3 -B tools/catalog.py --editor target/builds/library-ide/kscript-ide.vsix --builds target/builds --tag "catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" --output target/catalog)
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
@@ -377,8 +377,16 @@ jobs:
             test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = catalog/11.1
           fi
           tag="catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+          shopt -s nullglob
+          archives=(library-*.zip)
+          if (( ${#archives[@]} )); then
+            jq -e --arg tag "$tag" 'all(.artifacts[]; .tag == $tag)' kscript-libraries-v1.json || {
+              echo "Re-run all jobs to regenerate the catalogue for this attempt."
+              exit 1
+            }
+          fi
           gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA"
           gh release create "$tag" --verify-tag "${flags[@]}" \
             --title "KScript libraries $tag" \
             --notes "Libraries, extension and optional prebuilt tools from $GITHUB_SHA. $trust" \
-            kscript-libraries-v1.json kscript-ide.vsix SHA256SUMS kscript-services-* kscript-registry-*
+            kscript-libraries-v1.json kscript-ide.vsix SHA256SUMS kscript-services-* kscript-registry-* "${archives[@]}"

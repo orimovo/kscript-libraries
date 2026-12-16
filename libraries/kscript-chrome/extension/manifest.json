@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "KScript Highlighter",
+  "version": "0.1.0",
+  "minimum_chrome_version": "105",
+  "description": "Colour KScript files and diffs on GitHub and KScript examples on the web.",
+  "permissions": ["alarms", "storage"],
+  "host_permissions": ["https://raw.githubusercontent.com/*"],
+  "background": { "service_worker": "updates.js" },
+  "content_scripts": [{
+    "matches": ["https://*/*", "http://*/*"],
+    "js": ["lexer.js", "highlight.js"],
+    "css": ["highlight.css"]
+  }]
+}

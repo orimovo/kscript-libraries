@@ -1,0 +1,14 @@
+::highlight(kscript-0-keyword) { color: #cf222e }
+::highlight(kscript-0-string) { color: #0a3069 }
+::highlight(kscript-0-comment) { color: #59636e }
+::highlight(kscript-0-literal) { color: #0550ae }
+::highlight(kscript-0-call) { color: #6639ba }
+::highlight(kscript-0-type) { color: #953800 }
+::highlight(kscript-0-operator) { color: #116329 }
+::highlight(kscript-1-keyword) { color: #ff7b72 }
+::highlight(kscript-1-string) { color: #a5d6ff }
+::highlight(kscript-1-comment) { color: #9198a1 }
+::highlight(kscript-1-literal) { color: #79c0ff }
+::highlight(kscript-1-call) { color: #d2a8ff }
+::highlight(kscript-1-type) { color: #ffa657 }
+::highlight(kscript-1-operator) { color: #7ee787 }

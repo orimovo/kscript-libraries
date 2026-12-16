@@ -5,7 +5,7 @@ from io import BytesIO
 import json
 import re
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 
 from releases import package_version
 
@@ -33,7 +33,27 @@ def source(name, libraries):
     return read(path, MAX_CATALOG).decode("utf-8")
 
 
-def build(editor, output, libraries=LIBRARIES):
+def package_build(folder):
+    """Preserve a ready-made ZIP or bundle a package's build outputs."""
+    if not folder.is_dir() or folder.is_symlink():
+        raise ValueError(f"Missing build: {folder}")
+    paths = sorted(folder.rglob("*"))
+    if any(p.is_symlink() or p.name.startswith(".") or "\\" in p.name for p in paths):
+        raise ValueError("Unsafe build output")
+    files = [p for p in paths if not p.is_dir()]
+    limit = 64 * 1024 * 1024
+    if not files or len(files) > 1024 or sum(p.stat().st_size for p in files) > limit:
+        raise ValueError("Missing or oversized build")
+    if len(files) == 1 and files[0].suffix == ".zip":
+        return read(files[0], limit)
+    buf = BytesIO()
+    with ZipFile(buf, "w") as archive:
+        for path in files:
+            archive.writestr(ZipInfo(path.relative_to(folder).as_posix()), read(path, limit))
+    return buf.getvalue()
+
+
+def build(editor, output, libraries=LIBRARIES, builds=None, tag=None):
     files = {name: source(name, libraries) for name in WEB}
     versions = {}
     for folder in sorted(libraries.glob("kscript-*")):
@@ -69,12 +89,28 @@ def build(editor, output, libraries=LIBRARIES):
 
     digest = sha256(vsix).hexdigest()
     catalog = dict(schemaVersion=1, ideSha256=digest, files=files)
+    assets = {}
+    if builds is not None:
+        if not tag or not re.fullmatch(r"catalog/[1-9][0-9]*[.][1-9][0-9]*", tag):
+            raise ValueError("Invalid catalogue release tag")
+        catalog["artifacts"] = {}
+        for slug, version in versions.items():
+            if slug == "ide" or not (libraries / f"kscript-{slug}/ci/build.sh").is_file():
+                continue
+            name = f"library-{slug}.zip"
+            data = package_build(builds / f"library-{slug}")
+            assets[name] = data
+            catalog["artifacts"][slug] = dict(name=name, version=version, tag=tag,
+                                               size=len(data), sha256=sha256(data).hexdigest())
     payload = json.dumps(catalog, ensure_ascii=False, sort_keys=True,
                          separators=(",", ":")).encode("utf-8")
     if len(payload) >= MAX_CATALOG:
         raise ValueError("Catalogue must be smaller than 4 MiB")
     checksums = f"{sha256(payload).hexdigest()}  {CATALOG}\n{digest}  {EDITOR}\n"
     output.mkdir(parents=True)
+    for name, data in assets.items():
+        (output / name).write_bytes(data)
+        checksums += f"{sha256(data).hexdigest()}  {name}\n"
     (output / CATALOG).write_bytes(payload)
     (output / EDITOR).write_bytes(vsix)
     (output / "SHA256SUMS").write_bytes(checksums.encode("ascii"))
@@ -88,5 +124,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--editor", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--builds", type=Path)
+    parser.add_argument("--tag")
     args = parser.parse_args()
-    print(build(args.editor, args.output))
+    print(build(args.editor, args.output, builds=args.builds, tag=args.tag))

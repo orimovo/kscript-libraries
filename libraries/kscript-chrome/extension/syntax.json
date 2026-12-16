@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "keywords": ["fn", "type", "enum", "interface", "let", "var", "const", "export", "import", "as", "with", "return", "if", "else", "while", "for", "in", "break", "continue", "echo", "and", "or", "not"],
+  "types": ["any", "bool", "cidr", "duration", "email", "filePath", "float", "handle", "hex", "int", "ip", "list", "mac", "map", "money", "port", "semver", "slug", "string", "uuid"],
+  "literals": ["true", "false", "null"]
+}

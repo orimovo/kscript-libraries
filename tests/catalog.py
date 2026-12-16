@@ -1,5 +1,6 @@
 """Check the release assets with disposable copies of the library tree."""
 from hashlib import sha256
+from io import BytesIO
 import json
 from pathlib import Path
 import shutil
@@ -51,6 +52,45 @@ class Catalog(unittest.TestCase):
     def reject(self):
         self.assertNotEqual(self.cli().returncode, 0)
         self.assertFalse(self.output.exists())
+
+    def test_build_download_and_extension(self):
+        builds = self.root / "builds"
+        chrome = builds / "library-chrome"
+        chrome.mkdir(parents=True)
+        with ZipFile(chrome / "chrome.zip", "w") as archive:
+            archive.writestr("manifest.json", '{"manifest_version":3}')
+        extra = self.libs / "kscript-html/ci"
+        extra.mkdir(exist_ok=True)
+        (extra / "build.sh").touch()
+        html = builds / "library-html"
+        html.mkdir()
+        (html / "sample.txt").write_text("example")
+        args = [sys.executable, "-B", self.root / "tools/catalog.py", "--editor", self.editor,
+                "--builds", builds, "--tag", "catalog/42.1", "--output", self.output]
+        subprocess.run(args, check=True)
+        catalog = self.output / CATALOG
+        assets = json.loads(catalog.read_bytes())["artifacts"]
+        self.assertEqual(set(assets), {"chrome", "html"})
+        with ZipFile(BytesIO((self.output / "library-html.zip").read_bytes())) as archive:
+            self.assertEqual(archive.read("sample.txt"), b"example")
+        package = self.output / "library-chrome.zip"
+        destination = self.root / "extension"
+        install = [sys.executable, ROOT / "tools/kscript-library", "chrome", "extension",
+                   "--catalog", catalog, "--archive", package, "--output", destination]
+        subprocess.run(install, check=True)
+        self.assertTrue((destination / "manifest.json").is_file())
+        self.assertNotEqual(subprocess.run(install, capture_output=True).returncode, 0)
+        install[-1] = self.root / "invalid"
+        package.write_bytes(b"tampered")
+        self.assertNotEqual(subprocess.run(install, capture_output=True).returncode, 0)
+        self.assertFalse(install[-1].exists())
+        with ZipFile(package, "w") as archive:
+            archive.writestr("../escape.js", "bad")
+            archive.writestr("manifest.json", '{"manifest_version":3}')
+        assets["chrome"].update(size=package.stat().st_size, sha256=sha256(package.read_bytes()).hexdigest())
+        catalog.write_text(json.dumps({"artifacts": assets}))
+        self.assertNotEqual(subprocess.run(install, capture_output=True).returncode, 0)
+        self.assertFalse((self.root / "escape.js").exists())
 
     def test_editor_refresh_leaves_unrelated_packages_and_web_lock_on_stable(self):
         base = self.root / "stable"

@@ -8,6 +8,7 @@ Optional source packages for [KScript](https://github.com/orimovo/kscript-lang).
 | [kscript/convert](libraries/kscript-convert/README.md) | Read JSON, nested YAML maps and sequences and CSV from strings or text blocks |
 | [kscript/mcp](libraries/kscript-mcp/src/index.kscript) | JSON-RPC replies and read-only catalogue discovery |
 | [kscript/lsp](libraries/kscript-lsp/src/index.kscript) | Language server capabilities, signatures, navigation, refactors, tokens and editor replies |
+| [kscript/chrome](libraries/kscript-chrome/README.md) | Chrome syntax highlighting for GitHub and web examples |
 | [kscript/ide](libraries/kscript-ide/README.md) | VS Code extension with generated snippets, Add Import, Make, offline docs, tests and debugger |
 
 The editor indexes open files by default. With preview extension 0.4.2 and a matching developer CLI, use **KScript: Select Project for Navigation** in a trusted workspace to include closed files in one folder for this session.
@@ -190,7 +191,20 @@ A -- C (9)
 
 The [library build](.github/actions/build-library/action.yml) generates the VS Code extension from reviewed sources, compares two independent outputs and uploads the verified archive. Keep generated VSIX files out of Git. The compiler release uses this same build action at its pinned library revision.
 
+## Download a library build
+
+With Python 3 and a developer catalogue containing the requested build, run these commands from the repository root.
+
+```sh
+tools/kscript-library chrome extension
+tools/kscript-library chrome download
+```
+
+The first command prepares a new directory for [Chrome's Load unpacked](libraries/kscript-chrome/README.md). The second saves the ZIP. Use `--catalog PATH` for a trusted local copy of a specific release catalogue and `--archive PATH` for offline use. The digest check relies on the authenticity of the catalogue you select.
+
 ## Custom CI builds
+
+Normal catalogue releases attach each additional build as `library-<slug>.zip` with the release tag, size, version and SHA-256 in the catalogue. A single ZIP passes through unchanged. Other files are zipped together. The IDE retains its dedicated VSIX and stable editor maintenance releases exclude new builds.
 
 Most packages ship their KScript source and need no build. For a package with an additional artifact, add `ci/build.sh` inside its package directory. The [IDE build](libraries/kscript-ide/ci/build.sh) is a working example. CI discovers these files without executing them. Each selected package gets a fresh Ubuntu job with read-only repository permissions. No package build runs in the tag job or on an end user's machine.
 

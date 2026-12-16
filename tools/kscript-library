@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Retrieve an optional build pinned by the installed developer catalogue."""
+import argparse
+import hashlib
+import io
+import json
+from pathlib import Path
+import re
+import shutil
+from urllib.request import urlopen
+from zipfile import ZipFile, BadZipFile
+
+
+def download(slug, catalog, archive):
+    if catalog is None:
+        exe = shutil.which("kscript")
+        if not exe:
+            raise ValueError("Install KScript or specify a trusted --catalog")
+        catalog = Path(exe).resolve().with_name("kscript-libraries-v1.json")
+    data = json.loads(catalog.read_bytes())
+    asset = data.get("artifacts", {}).get(slug)
+    if not asset:
+        raise ValueError("Install a developer catalogue containing this build")
+    name = f"library-{slug}.zip"
+    size = asset["size"]
+    tag = asset["tag"]
+    if (not re.fullmatch("[a-z][a-z0-9-]*", slug) or asset["name"] != name
+            or not re.fullmatch(r"catalog/[1-9][0-9]*[.][1-9][0-9]*", tag)
+            or not 0 < size <= 65 * 1024 * 1024):
+        raise ValueError("Invalid library build record")
+    url = f"https://github.com/orimovo/kscript-libraries/releases/download/{tag}/{name}"
+    with (archive.open("rb") if archive else urlopen(url, timeout=30)) as source:
+        content = source.read(size + 1)
+    if len(content) != size or hashlib.sha256(content).hexdigest() != asset["sha256"]:
+        raise ValueError("Library build does not match the installed catalogue")
+    return content
+
+
+def extension(content, output):
+    # Only this flat, bounded layout can be installed. Never execute a build.
+    with ZipFile(io.BytesIO(content)) as package:
+        entries = package.infolist()
+        if (len(entries) > 32 or sum(e.file_size for e in entries) > 2**20
+                or len({e.filename.lower() for e in entries}) != len(entries)
+                or any(not re.fullmatch(r"[a-z][a-z0-9-]*[.](js|css|json)", e.filename) for e in entries)):
+            raise ValueError("Invalid extension layout")
+        files = {e.filename: package.read(e) for e in entries}
+    if json.loads(files["manifest.json"])["manifest_version"] != 3:
+        raise ValueError("Invalid Chrome manifest")
+    output.mkdir()
+    for name, body in files.items():
+        with (output / name).open("xb") as target:
+            target.write(body)
+    print(f"Open chrome://extensions, enable Developer mode and Load unpacked from {output.resolve()}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("slug")
+    parser.add_argument("action", choices=["download", "extension"])
+    parser.add_argument("--catalog", type=Path, help="trusted local release catalogue")
+    parser.add_argument("--archive", type=Path, help="use a local ZIP instead of downloading")
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    if args.action == "extension" and args.slug != "chrome":
+        parser.error("Only chrome supports extension")
+    try:
+        content = download(args.slug, args.catalog, args.archive)
+        if args.action == "extension":
+            extension(content, args.output or Path.home() / "kscript-chrome")
+        else:
+            with (args.output or Path(f"library-{args.slug}.zip")).open("xb") as target:
+                target.write(content)
+    except (OSError, ValueError, KeyError, TypeError, BadZipFile) as error:
+        parser.error(str(error))
+
+
+if __name__ == "__main__":
+    main()
