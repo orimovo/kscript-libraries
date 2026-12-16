@@ -93,8 +93,15 @@ def check(kscript, root):
     graph = cli("tree", "--why", "kscript/mask")
     assert graph["origin"] == "local" and graph["effectiveGrants"] == [], graph
     cli("check")
-    assert cli("run")["output"] == "passed"
-    native("positive", "passed")
+    # The README prints the matches before the test suite's success marker.
+    expected = """2
+[0, 2, 0, 2]
+{x: o, y: x}
+{column: 1, layer: 0, row: 0, symbol: x, value: o}
+passed"""
+    actual = cli("run")["output"]
+    assert actual == expected, (actual, expected)
+    native("positive", expected)
 
     for index, source in enumerate(INVALID):
         probe(source)
