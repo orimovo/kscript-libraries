@@ -6,7 +6,7 @@ fn worker(): string => "registry.example.org/team/worker@sha256:" + "a"->repeat(
 fn production(): providers.Setup {
     return providers {
         name: "production",
-        kind: providers.Process.site,
+        kind: site,
         entry: "web.kscript",
         port: 8080,
         restart: "unless-stopped"

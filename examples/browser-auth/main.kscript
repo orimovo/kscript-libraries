@@ -21,7 +21,7 @@ fn accepted(ctx: web.Context, ok: bool): AccountReply {
 }
 
 fn issued(ctx: web.Context, cookie: string?): AccountReply {
-    if cookie == null { return reply(ctx->forbidden()) }
+    if cookie == null => return reply(ctx->forbidden())
     return reply(ctx->html(continueLink), cookie)
 }
 
@@ -39,10 +39,10 @@ fn rules(action: Action): list {
     let proof = web.rule("csrf", maxLength: 64)
     let address = web.rule("address", web.Kind.email)
     let password = web.rule("password", minLength: auth.minimumPasswordLength, maxLength: maximumPasswordLength)
-    if action in [Action.login, Action.register] { return [proof, address, password] }
-    if action == Action.recover { return [proof, address] }
-    if action == Action.reset { return [proof, web.rule("code", maxLength: 64), password] }
-    if action == Action.password { return [proof, web.rule("current", maxLength: maximumPasswordLength), password] }
+    if action in [Action.login, Action.register] => return [proof, address, password]
+    if action == Action.recover => return [proof, address]
+    if action == Action.reset => return [proof, web.rule("code", maxLength: 64), password]
+    if action == Action.password => return [proof, web.rule("current", maxLength: maximumPasswordLength), password]
     return [proof]
 }
 
@@ -54,10 +54,10 @@ fn policy(action: Action, identity: auth.Identity): gate.Guard {
 }
 
 fn handle(ctx: web.Context): AccountReply {
-    if not ctx->isReady() { return reply(ctx->error(ctx.status)) }
-    if ctx.name == Action.home { return home(ctx) }
+    if not ctx->isReady() => return reply(ctx->error(ctx.status))
+    if ctx.name == Action.home => return home(ctx)
     let input = ctx->validate(rules(ctx.name))
-    if not input.ok { return reply(ctx->error(input.status)) }
+    if not input.ok => return reply(ctx->error(input.status))
 
     // Verify the submitted proof before dispatch. Account mutations also
     // recheck the live credential and proof in the provider.
@@ -66,9 +66,9 @@ fn handle(ctx: web.Context): AccountReply {
     let csrf: string = fields.csrf
     let identity = auth.browserPost(request, origin, csrf)
     let access = ctx->through([policy(ctx.name, identity)])
-    if not access->isReady() { return reply(access->error(access.status)) }
+    if not access->isReady() => return reply(access->error(access.status))
 
-    if access.name == Action.privatePage { return reply(access->text("Private page")) }
+    if access.name == Action.privatePage => return reply(access->text("Private page"))
     if access.name == Action.login {
         return issued(access, auth.browserLogin(request, origin, csrf, fields.address, fields.password))
     }
@@ -84,8 +84,8 @@ fn handle(ctx: web.Context): AccountReply {
     if access.name == Action.password {
         return issued(access, auth.changePassword(request, origin, csrf, fields.current, fields.password))
     }
-    if access.name == Action.rotate { return issued(access, auth.browserRotate(request, origin, csrf)) }
-    if access.name == Action.logout { return issued(access, auth.browserLogout(request, origin, csrf)) }
+    if access.name == Action.rotate => return issued(access, auth.browserRotate(request, origin, csrf))
+    if access.name == Action.logout => return issued(access, auth.browserLogout(request, origin, csrf))
     return reply(access->forbidden())
 }
 

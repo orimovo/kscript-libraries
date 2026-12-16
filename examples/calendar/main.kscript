@@ -3,11 +3,11 @@ import "kscript/calendar" as calendar
 interface Itinerary { departure: calendar.DateTime, arrival: calendar.Date }
 
 fn itinerary(timestamp: string, transitDays: int): Itinerary? {
-    if transitDays < 0 { return null }
+    if transitDays < 0 => return null
     // Count from the UTC date, which can differ from the local departure date.
     let departure = calendar.toUtc(calendar.parseDateTime(timestamp))
     let arrival = calendar.addDays(departure?.date, days: transitDays)
-    if departure == null or arrival == null { return null }
+    if departure == null or arrival == null => return null
     return {departure: departure, arrival: arrival}
 }
 

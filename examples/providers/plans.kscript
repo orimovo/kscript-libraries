@@ -14,7 +14,7 @@ fn main() {
 
     // Derive a second named environment without changing the first.
     let database = "registry.example.org/acme/database@sha256:" + "b"->repeat(64)
-    let live: environment.Setup = environment(name: "production", kind: environment.Process.site) {
+    let live: environment.Setup = environment(name: "production", kind: site) {
         run(entry: "web.kscript")
         service(name: "db", image: database)
         env(require: ["DB_PASSWORD"])

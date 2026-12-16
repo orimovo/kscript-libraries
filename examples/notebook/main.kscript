@@ -35,7 +35,7 @@ fn credentials(ctx: web.Context): web.Response {
         web.rule("address", web.Kind.email),
         web.rule("password", minLength: auth.minimumPasswordLength, maxLength: 256)
     ])
-    if not input.ok { return ctx->error(input.status) }
+    if not input.ok => return ctx->error(input.status)
     let address: email = input.values.address
     let password: string = input.values.password
     if ctx.name == Endpoint.register {
@@ -43,22 +43,22 @@ fn credentials(ctx: web.Context): web.Response {
         return ctx->accepted()
     }
     let session = auth.login(address, password)
-    if session == null { return ctx->forbidden() }
+    if session == null => return ctx->forbidden()
     return ctx->text(session?.token ?? "")
 }
 
 fn result(ctx: web.Context, saved: orm.Mutation): web.Response {
-    if saved.code == "sql_constraint" { return ctx->conflict() }
-    if not saved.ok { return ctx->serviceUnavailable() }
-    if saved.affected == 0 { return ctx->notFound() }
+    if saved.code == "sql_constraint" => return ctx->conflict()
+    if not saved.ok => return ctx->serviceUnavailable()
+    if saved.affected == 0 => return ctx->notFound()
     return ctx->noContent()
 }
 
 fn save(ctx: web.Context, owner: string, input: web.Validation): web.Response {
-    if not input.ok { return ctx->error(input.status) }
+    if not input.ok => return ctx->error(input.status)
     let note: notes.Note = {owner: owner, body: input.values.body}
     let model = notes.model()
-    if ctx.name == Endpoint.create { return result(ctx, model->create(note)) }
+    if ctx.name == Endpoint.create => return result(ctx, model->create(note))
     return result(ctx, model->update(owner, {body: note.body}))
 }
 
@@ -73,17 +73,17 @@ fn editor(ctx: web.Context, note: notes.Note, authorization: string): web.Respon
 }
 
 fn handle(ctx: web.Context, identity: auth.Identity, authorization: string?): web.Response {
-    if not ctx->isReady() { return ctx->error(ctx.status) }
-    if ctx.name == Endpoint.health { return ctx->json('{"ok":true}') }
-    if ctx.name in [Endpoint.register, Endpoint.login] { return credentials(ctx) }
+    if not ctx->isReady() => return ctx->error(ctx.status)
+    if ctx.name == Endpoint.health => return ctx->json('{"ok":true}')
+    if ctx.name in [Endpoint.register, Endpoint.login] => return credentials(ctx)
     if ctx.name == Endpoint.logout {
         return auth.signOut(authorization) ? ctx->noContent() : ctx->forbidden()
     }
 
     let owner = identity.user?.subject
-    if owner == null or authorization == null { return ctx->forbidden() }
+    if owner == null or authorization == null => return ctx->forbidden()
     if ctx.name == Endpoint.remove {
-        if ctx.request.body != "" { return ctx->badRequest() }
+        if ctx.request.body != "" => return ctx->badRequest()
         return result(ctx, notes.model()->delete(owner))
     }
     if ctx.name in [Endpoint.create, Endpoint.update] {
@@ -92,9 +92,9 @@ fn handle(ctx: web.Context, identity: auth.Identity, authorization: string?): we
 
     let record = notes.model()->find(owner)
     let access = ctx->through([gate.available(record.ok), gate.owner(identity->owns(record.row?.owner))])
-    if not access->isReady() { return access->error(access.status) }
+    if not access->isReady() => return access->error(access.status)
     let note: notes.Note = record.row ?? {}
-    if access.name == Endpoint.read { return access->text(note.body) }
+    if access.name == Endpoint.read => return access->text(note.body)
     return editor(access, note, authorization)
 }
 

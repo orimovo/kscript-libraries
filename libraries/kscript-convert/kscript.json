@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "name": "kscript/convert",
+  "kind": "library",
+  "version": "0.1.0",
+  "exports": { ".": "src/index.kscript" },
+  "dependencies": {"kscript/csv": {"shared": true}},
+  "capabilities": []
+}

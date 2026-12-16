@@ -1,0 +1,290 @@
+export enum Process { script, site, service }
+export const Host: string = "host"
+export const Docker: string = "docker"
+export const MySql: string = "mysql"
+export const MariaDb: string = "mariadb"
+export const Postgres: string = "postgres"
+export const Redis: string = "redis"
+export const Valkey: string = "valkey"
+export const Mailpit: string = "mailpit"
+export const RustFS: string = "rustfs"
+export const Meilisearch: string = "meilisearch"
+
+export interface Setup {
+    name: string, runtime: string, kind: string, entry: string, port: int,
+    serviceName: string, restart: string, args: list, reload: bool,
+    providers: list, variables: map, required: list, envFile: string,
+    settings: map, before: list, after: list, health: map, services: map,
+    destination: map, overrides: map, requirements: list
+}
+
+export interface Plan { program: string, args: list, input: string, required: list }
+
+fn label(value: string) {
+    assert(value.length > 0 and value.length <= 63)
+    assert(value->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-"))
+    assert(not value->startsWith("-") and not value->endsWith("-"))
+}
+
+fn variable(key: string) {
+    assert(key.length > 0 and key.length <= 128 and key != "KSCRIPT_ENV")
+    assert(key->containsOnly("ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789"))
+    assert("ABCDEFGHIJKLMNOPQRSTUVWXYZ_"->contains(key[0]))
+}
+
+fn provider(name: string) {
+    assert(name in [MySql, MariaDb, Postgres, Redis, Valkey, Mailpit, RustFS, Meilisearch])
+}
+
+fn checkImage(image: string) {
+    assert(image.length <= 327)
+    let parts = image->split("@sha256:")
+    assert(parts.length == 2 and parts[0].length <= 255 and parts[1].length == 64)
+    let path = parts[0]->split("/")
+    assert(path.length >= 2 and path[0]->contains("."))
+    for part in path[0]->split(".") {
+        label(part)
+    }
+    for part in path->skip(1) {
+        label(part)
+    }
+    for char in parts[1]->chars() {
+        assert("0123456789abcdef"->contains(char))
+    }
+}
+
+fn checkHealth(health: map) {
+    assert(health->keys() == ["every", "path", "timeout", "tries"])
+    let path = health.path
+    assert(path->type() == "string" and path.length <= 240 and path->startsWith("/"))
+    if path != "/" {
+        for part in path->split("/")->skip(1) => label(part)
+    }
+    for value in [health.every, health.timeout] {
+        assert(value->type() == "int" and value >= 1 and value <= 3600)
+    }
+    assert(health.tries->type() == "int" and health.tries >= 1 and health.tries <= 100)
+}
+
+fn overlay(base: map, changes: map): map {
+    var result = base
+    for key in changes->keys() {
+        let previous = base->get(key)
+        let value = changes[key]
+        if previous->type() == "map" and value->type() == "map" {
+            result = result->set(key, overlay(previous, value))
+        } else {
+            result = result->set(key, value)
+        }
+    }
+    return result
+}
+
+// Recompute defaults on inheritance, removal and runtime changes. Keep explicit
+// overrides separate so removing a provider cannot leave its credentials behind.
+fn resolved(self: Setup): Setup {
+    assert(self.runtime in [Host, Docker])
+    var settings = {}
+    var required = self.requirements
+    for name in self.providers {
+        provider(name)
+        let host = self.runtime == Host ? "127.0.0.1" : name
+        if name in [MySql, MariaDb, Postgres] {
+            let password = name == MySql ? "MYSQL_PASSWORD" : (name == MariaDb ? "MARIADB_PASSWORD" : "POSTGRES_PASSWORD")
+            let db = {
+                driver: name == Postgres ? "postgres" : "mysql", host: host,
+                port: name == Postgres ? 5432 : 3306, database: self.name->replace("-", "_"),
+                username: "app", password: {env: password}
+            }
+            settings = settings->set("database", {connections: {main: db}})
+            required = required->push(password)
+        }
+        if name in [Redis, Valkey] {
+            let password = name == Redis ? "REDIS_PASSWORD" : "VALKEY_PASSWORD"
+            let store = {host: host, port: 6379, password: {env: password}}
+            settings = settings->merge({
+                redis: {connections: {main: store}}, cache: {store: "redis"},
+                queue: {default: "redis"}, auth: {sessions: "redis"}
+            })
+            required = required->push(password)
+        }
+        if name == Mailpit {
+            settings = settings->set("mail", {driver: "smtp", host: host, port: 1025, encryption: "none"})
+        }
+        if name == Meilisearch {
+            settings = settings->set("search", {
+                driver: "meilisearch", url: "http://{host}:7700", key: {env: "MEILI_MASTER_KEY"}
+            })
+            required = required->push("MEILI_MASTER_KEY")
+        }
+        if name == RustFS {
+            settings = settings->set("storage", {s3: {
+                endpoint: "http://{host}:9000", region: "us-east-1", bucket: "uploads",
+                key: {env: "RUSTFS_ACCESS_KEY"}, secret: {env: "RUSTFS_SECRET_KEY"}
+            }})
+            required = required->push("RUSTFS_ACCESS_KEY", "RUSTFS_SECRET_KEY")
+        }
+    }
+    let keys = required->unique()
+    assert(keys.length <= 64)
+    return self->merge({settings: overlay(settings, self.overrides), required: keys})
+}
+
+export fn block(name: string, parent: map): Setup {
+    label(name)
+    if parent.length > 0 {
+        // A rendered deployment can contain the old project name and paths.
+        return resolved(parent->merge({name: name, destination: {}}))
+    }
+    return {
+        name: name, runtime: Host, kind: "script", entry: "", port: 0,
+        serviceName: "", restart: "no", args: [], reload: false,
+        providers: [], variables: {}, required: [], envFile: "", settings: {},
+        before: [], after: [], health: {}, services: {}, destination: {},
+        overrides: {}, requirements: []
+    }
+}
+
+export fn run(
+    self: Setup, in: string? = null, as: Process? = null, port: int? = null,
+    name: string? = null, restart: string? = null, entry: string? = null,
+    args: string[]? = null, reload: bool? = null
+): Setup {
+    let kind = as ?? self.kind
+    assert(kind in ["site", "service", "script"])
+    let changed = kind != self.kind
+    let listen = port ?? (changed ? (kind == "site" ? 8080 : 0) : self.port)
+    assert(kind == "site" ? (listen > 0 and listen <= 65535) : listen == 0)
+    let policy = restart ?? (changed ? (kind == "script" ? "no" : "on-failure") : self.restart)
+    assert(policy in ["no", "on-failure", "always", "unless-stopped"])
+    if name != null => label(name)
+    if entry != null {
+        assert(entry?.length <= 240 and entry->endsWith(".kscript"))
+        let stem = entry->before(".")
+        assert(stem + ".kscript" == entry)
+        for part in stem->split("/") => label(part)
+    }
+    return resolved(self->merge({
+        runtime: in ?? self.runtime, kind: kind, port: listen, restart: policy,
+        serviceName: name ?? self.serviceName, entry: entry ?? self.entry,
+        args: args ?? self.args, reload: reload ?? self.reload, health: changed ? {} : self.health
+    }))
+}
+
+export fn without(self: Setup, providers: string[]): Setup {
+    for item in providers => provider(item)
+    var kept = []
+    for item in self.providers {
+        if not (item in providers) => kept = kept->push(item)
+    }
+    return resolved(self->set("providers", kept))
+}
+
+export fn provide(self: Setup, providers: string[]): Setup {
+    var result = without(self, providers)
+    var names = result.providers
+    for item in providers => names = names->push(item)
+    return resolved(result->set("providers", names->unique()))
+}
+
+export fn env(self: Setup, set: map? = null, require: string[]? = null, file: string? = null): Setup {
+    var keys = self.requirements
+    let values = set ?? {}
+    for key in (require ?? []) {
+        variable(key)
+        keys = keys->push(key)
+    }
+    for key in values->keys() {
+        variable(key)
+        assert(values[key]->type() == "string")
+    }
+    if file != null {
+        assert(file?.length > 0 and file?.length <= 128 and file->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-_."))
+        assert(file != "." and not file->contains(".."))
+    }
+    return resolved(self->merge({
+        variables: self.variables->merge(values), requirements: keys->unique(), envFile: file ?? self.envFile
+    }))
+}
+
+export fn missing(self: Setup, available: string[]): list {
+    var absent = []
+    for key in self.required {
+        if not (key in available) and (self.variables->get(key) ?? "") == "" {
+            absent = absent->push(key)
+        }
+    }
+    return absent
+}
+
+export fn config(self: Setup, settings: map): Setup {
+    return resolved(self->set("overrides", overlay(self.overrides, settings)))
+}
+
+export fn service(self: Setup, name: string, image: string): Setup {
+    label(name)
+    assert(name != "worker")
+    checkImage(image)
+    let services = self.services->set(name, {image: image})
+    assert(services.length <= 32)
+    return self->set("services", services)
+}
+
+export fn check(self: Setup, path: string, every: int = 30, timeout: int = 5, tries: int = 3): Setup {
+    assert(self.kind == "site")
+    let health = {path: path, every: every, timeout: timeout, tries: tries}
+    checkHealth(health)
+    return self->set("health", health)
+}
+
+export fn steps(self: Setup, before: string[]? = null, after: string[]? = null): Setup {
+    var start = self.before
+    var stop = self.after
+    for item in (before ?? []) => start = start->push(item)
+    for item in (after ?? []) => stop = stop->push(item)
+    return self->merge({before: start, after: stop})
+}
+
+// The selected provider owns its protocol. Only the host can grant execution.
+fn checked(name: string, destination: Plan): map {
+    assert(destination->keys() == ["args", "input", "program", "required"])
+    assert(destination.program in ["docker", "kubectl", "flyctl", "ssh"])
+    assert(destination.args.length > 0 and destination.args.length <= 128)
+    for arg in destination.args => assert(arg->type() == "string")
+    assert(destination.required.length <= 64 and destination.required == destination.required->unique())
+    for key in destination.required => variable(key)
+    let args = destination.args
+    if destination.program == "docker" {
+        assert(args.length >= 6 and args[0] == "compose" and args[1] == "--project-name")
+        assert(args[2] === name and args[3] == "--file" and args[4] == "-" and args[5] in ["up", "run"])
+        assert(destination.input.length > 0)
+        for key in destination.required {
+            assert(not (key in ["PATH", "HOME", "USERPROFILE", "APPDATA", "SYSTEMROOT", "COMSPEC", "PATHEXT", "GCONV_PATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"]))
+            for prefix in ["LD_", "DYLD_", "DOCKER_", "COMPOSE_", "XDG_", "GODEBUG", "CURL_"] {
+                assert(not key->startsWith(prefix))
+            }
+        }
+    }
+    if destination.program == "ssh" {
+        assert(destination.required == [] and args[0] == "-F" and args[1] == "/dev/null")
+        assert(args->last() in ["/usr/local/libexec/kscript-server", "/usr/local/libexec/kscript-systemd"])
+        assert(("IdentityFile=/etc/kscript/ssh/" + name + "/identity") in args)
+    }
+    if destination.program == "flyctl" {
+        assert(args[0] == "deploy" and destination.required == ["FLY_API_TOKEN", "FLY_CONFIG_DIR"])
+    }
+    if destination.program == "kubectl" {
+        assert(args[0] == "--context" and destination.required == ["KUBECONFIG"])
+    }
+    return destination
+}
+
+export fn deploy(self: Setup, to: Plan): Setup {
+    return self->set("destination", checked(self.name, to))
+}
+
+export fn plan(name: string, target: Setup): map {
+    label(name)
+    assert(name === target.name and target.destination.length > 0)
+    return checked(name, target.destination)
+}

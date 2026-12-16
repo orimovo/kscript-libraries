@@ -9,7 +9,7 @@
       },
       "manifest": {
         "name": null,
-        "sha256": "e17649f388d08ab22644b2f5a97a1bb11a9ad29122ad4e073e8044e75c58a4a1",
+        "sha256": "4de6e19de7c8810bc79212e6559c769a7eeae905e3a9a08b6cc3b9e0eec67296",
         "version": null
       }
     },
@@ -26,10 +26,10 @@
       "imports": {},
       "manifest": {
         "name": "kscript/providers",
-        "sha256": "c54be56fac61cf04d13a785a2a8eb31984070bad3f823723a88788e053265eb6",
-        "version": "0.2.1"
+        "sha256": "d0bb37da5fdc2127e1e42e0517d9e276c87148266c96e070a4c5b275878e3ad6",
+        "version": "0.2.2"
       },
-      "sha256": "925dc9939ae3ed7f2d21087bbc3539dabdbd8d5f390ec54ef36c2b1f892acf49"
+      "sha256": "072d518b33bb5140c39d4e8fb05e24fac9aa95355bf125402ec132792af49b34"
     }
   },
   "schemaVersion": 1

@@ -5,7 +5,7 @@ import "./books.kscript" as books
 // Drain one batch. Redelivery after a crash leaves completed plans unchanged.
 fn plan(job: queue.Job): bool {
     let id = job.payload
-    if id == "" or id.length > 19 or not id->containsOnly("0123456789") { return false }
+    if id == "" or id.length > 19 or not id->containsOnly("0123456789") => return false
     let result = sql.execute("UPDATE books SET days = (pages + $1 - 1) / $1 WHERE id = $2 AND days = 0", [books.pagesPerDay, id])
     return result.ok
 }
@@ -13,6 +13,6 @@ fn plan(job: queue.Job): bool {
 let worker = queue.worker(books.planQueue, maxIdlePolls: 1)
 for turn in 0..100 {
     let job = worker->next()
-    if job == null { break }
+    if job == null => break
     assert(job->finish(plan(job)))
 }

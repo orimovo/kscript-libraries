@@ -22,9 +22,9 @@
       ],
       "path": "libraries/kscript-providers",
       "pin": {
-        "manifestSha256": "c54be56fac61cf04d13a785a2a8eb31984070bad3f823723a88788e053265eb6",
-        "sourceSha256": "925dc9939ae3ed7f2d21087bbc3539dabdbd8d5f390ec54ef36c2b1f892acf49",
-        "version": "0.2.1"
+        "manifestSha256": "d0bb37da5fdc2127e1e42e0517d9e276c87148266c96e070a4c5b275878e3ad6",
+        "sourceSha256": "072d518b33bb5140c39d4e8fb05e24fac9aa95355bf125402ec132792af49b34",
+        "version": "0.2.2"
       }
     }
   },

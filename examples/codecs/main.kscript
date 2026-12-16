@@ -4,15 +4,15 @@ import "kscript/query" as query
 // Keep pairs in order. A map would discard repeated keys.
 fn toCsv(raw: string, form: bool = false): string? {
     let input: query.Decoded = query.decode(raw, form: form)
-    if input.error != null { return null }
+    if input.error != null => return null
     let file: csv.Encoded = csv.encode(input.pairs)
     return file.error == null ? file.text : null
 }
 
 fn toQuery(text: string?, form: bool = false): string? {
-    if text == null { return null }
+    if text == null => return null
     let table: csv.Decoded = csv.decode(text)
-    if table.error != null { return null }
+    if table.error != null => return null
     let output: query.Encoded = query.encode(table.rows, form: form)
     return output.error == null ? output.text : null
 }

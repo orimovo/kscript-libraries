@@ -44,12 +44,12 @@ fn item(ctx: web.Context, identity: auth.Identity, id: int): web.Response {
         pages: orm.Field.integer, days: orm.Field.integer
     })
     let found = model->find(id)
-    if not found.ok { return ctx->serviceUnavailable() }
-    if found.row == null { return ctx->notFound() }
+    if not found.ok => return ctx->serviceUnavailable()
+    if found.row == null => return ctx->notFound()
     let book: books.Book = found.row ?? {}
     let owned = ctx->through([gate.owner(identity->owns(book.owner))])
-    if not owned->isReady() { return owned->error(owned.status) }
-    if ctx.name == Route.item { return owned->json(book->encode()) }
+    if not owned->isReady() => return owned->error(owned.status)
+    if ctx.name == Route.item => return owned->json(book->encode())
     let key = book.id->toString()
     let job = queue.enqueue(books.planQueue, key, key: key)
     return owned->html(page.back(), http.accepted)
@@ -57,7 +57,7 @@ fn item(ctx: web.Context, identity: auth.Identity, id: int): web.Response {
 
 fn read(ctx: web.Context): bool {
     let lang = i18n.pageLanguage(ctx.request.path, ["en", "fr"]) ?? "en"
-    if ctx.name == Route.preview { return send(ctx, ctx->html(page.preview(lang))) }
+    if ctx.name == Route.preview => return send(ctx, ctx->html(page.preview(lang)))
     let view = auth.browser(ctx.request, origin)
     let identity = view.identity
     if ctx.name == Route.shelf and identity->isGuest() {
@@ -65,14 +65,14 @@ fn read(ctx: web.Context): bool {
         return send(ctx, ctx->html(form), view.setCookie)
     }
     let signed = ctx->through([gate.signedIn(identity->isSignedIn())])
-    if not signed->isReady() { return send(signed, signed->error(signed.status), view.setCookie) }
+    if not signed->isReady() => return send(signed, signed->error(signed.status), view.setCookie)
     if ctx.name == Route.item {
         let id = signed->id()
-        if id == null { return send(signed, signed->notFound()) }
+        if id == null => return send(signed, signed->notFound())
         return send(signed, item(signed, identity, id))
     }
     let recent = sql.query("SELECT id, owner, title, pages, days FROM books WHERE owner = $1 ORDER BY id DESC LIMIT 10", [identity.user?.subject])
-    if not recent.ok { return send(signed, signed->serviceUnavailable()) }
+    if not recent.ok => return send(signed, signed->serviceUnavailable())
     return send(signed, signed->html(page.shelf(lang, view.csrf, recent.rows)))
 }
 
@@ -88,14 +88,14 @@ fn write(ctx: web.Context): bool {
         rules = rules->push(web.rule("id", web.Kind.positive))
     }
     let input = ctx->validate(rules)
-    if not input.ok { return send(ctx, ctx->error(input.status)) }
+    if not input.ok => return send(ctx, ctx->error(input.status))
     let fields = input.values
     let request = ctx.request
     let csrf: string = fields.csrf
     let identity = auth.browserPost(request, origin, csrf)
     let policy = guest ? gate.guest(identity->isGuest()) : gate.signedIn(identity->isSignedIn())
     let checked = ctx->through([policy])
-    if not checked->isReady() { return send(checked, checked->error(checked.status)) }
+    if not checked->isReady() => return send(checked, checked->error(checked.status))
     if ctx.name == Route.register {
         if not auth.browserRegister(request, origin, csrf, fields.address, fields.password) {
             return send(checked, checked->forbidden())
@@ -105,22 +105,22 @@ fn write(ctx: web.Context): bool {
     if ctx.name in [Route.login, Route.logout] {
         let cookie = guest ? auth.browserLogin(request, origin, csrf, fields.address, fields.password) :
             auth.browserLogout(request, origin, csrf)
-        if cookie == null { return send(checked, checked->forbidden()) }
+        if cookie == null => return send(checked, checked->forbidden())
         return send(checked, checked->html(page.back()), cookie)
     }
-    if ctx.name == Route.plan { return send(checked, item(checked, identity, fields.id)) }
-    if fields.pages > books.maxPages { return send(checked, checked->error(http.unprocessableContent)) }
+    if ctx.name == Route.plan => return send(checked, item(checked, identity, fields.id))
+    if fields.pages > books.maxPages => return send(checked, checked->error(http.unprocessableContent))
     let pages: books.Pages = fields.pages
     let saved = sql.execute("INSERT INTO books (owner, title, pages) VALUES ($1, $2, $3)",
         [identity.user?.subject, fields.title, pages])
-    if not saved.ok { return send(checked, checked->serviceUnavailable()) }
+    if not saved.ok => return send(checked, checked->serviceUnavailable())
     return send(checked, checked->html(page.back(), http.created))
 }
 
 fn main() {
     let request = http.receive()
     let ctx = routes(request)->dispatch(request)
-    if not ctx->isReady() { assert(send(ctx, ctx->error(ctx.status))) }
-    else if ctx->isMethod(http.Method.POST) { assert(write(ctx)) }
-    else { assert(read(ctx)) }
+    if not ctx->isReady() => assert(send(ctx, ctx->error(ctx.status)))
+    else if ctx->isMethod(http.Method.POST) => assert(write(ctx))
+    else => assert(read(ctx))
 }

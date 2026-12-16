@@ -4,6 +4,8 @@ Optional source packages for [KScript](https://github.com/orimovo/kscript-lang).
 
 | Package | Responsibility |
 | --- | --- |
+| [kscript/run](libraries/kscript-run/README.md) | Named environments, inherited settings and provider setup |
+| [kscript/convert](libraries/kscript-convert/README.md) | Read JSON, flat YAML settings and CSV from strings or text blocks |
 | [kscript/mcp](libraries/kscript-mcp/src/index.kscript) | JSON-RPC replies and read-only catalogue discovery |
 | [kscript/lsp](libraries/kscript-lsp/src/index.kscript) | Language server capabilities, signatures, navigation, refactors, tokens and editor replies |
 | [kscript/ide](libraries/kscript-ide/README.md) | VS Code extension with generated snippets, Add Import, Make, offline docs, tests and debugger |
@@ -101,6 +103,34 @@ python3 -B tests/web.py /absolute/path/to/kscript
 python3 -B tests/middleware.py /absolute/path/to/kscript
 python3 -B tests/xml.py /absolute/path/to/kscript
 ```
+
+## Run a named environment
+
+Use a development CLI with the matching catalogue and `KSCRIPT_ENV` unset. In a fresh directory, create `main.kscript` containing `echo "Local application"` and `checks.kscript` containing `echo "Test application"`. Save this definition as `environments.kscript`.
+
+```kscript
+import "kscript/run" as environment
+
+environment local(default) {
+    fn build(setup: Setup) => setup->run(as: script, entry: "main.kscript")->provide([Mailpit])
+}
+
+environment test(extends: local) {
+    fn build(setup: Setup) => setup->without([Mailpit])->run(entry: "checks.kscript")
+}
+```
+
+```sh
+kscript lib add kscript/run
+kscript run --list
+kscript run --plan
+kscript run --env test --plan
+kscript deploy --lock
+kscript
+kscript run --env test
+```
+
+The [run library](libraries/kscript-run/README.md) supplies the setup and provider defaults. The local plan includes Mailpit settings. The test plan removes them and switches entry points. Review the plans before locking. The final commands print `Local application` and `Test application`. These scripts require no running services. Refresh the shared command lock after reviewing changes to the definitions or their dependencies.
 
 ## Plan development and deployment
 

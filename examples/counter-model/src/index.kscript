@@ -15,9 +15,9 @@ fn guest(available: bool): Session {
 
 export fn session(request: http.Request): Session {
     let cookie = request.headers->get("cookie", "")
-    if cookie == "" { return guest(true) }
+    if cookie == "" => return guest(true)
     let result = sql.query("SELECT owner, csrf FROM sessions WHERE cookie = $1", [cookie])
-    if not result.ok or result.rows.length != 1 { return guest(result.ok) }
+    if not result.ok or result.rows.length != 1 => return guest(result.ok)
     let row = result.rows[0]
     return {available: true, signedIn: true, owner: row.owner, csrf: row.csrf, cookie: cookie}
 }
@@ -38,13 +38,13 @@ export fn load(self: Session, id: string? = null): live.Snapshot {
     let select = "SELECT id, label, count, editable, revision, csrf FROM counters" + owned()
     let params = [self.owner, self.cookie, self.csrf]
     let rows = id == null ? sql.query(select + " ORDER BY id", params) : sql.query(select + " AND id = $4", params->push(id))
-    if not rows.ok { return live.unavailable() }
-    if rows.rows.length == 0 { return live.unavailable(http.forbidden) }
+    if not rows.ok => return live.unavailable()
+    if rows.rows.length == 0 => return live.unavailable(http.forbidden)
     var instances = []
     for row in rows.rows {
         let state: Counter = {id: row.id, label: row.label, count: row.count, editable: row.editable, revision: row.revision}
         let component = counter(state)
-        if id != null { return live.scoped(component, row.csrf, state.revision) }
+        if id != null => return live.scoped(component, row.csrf, state.revision)
         instances = instances->push(component)
     }
     return live.snapshot(instances, self.csrf)

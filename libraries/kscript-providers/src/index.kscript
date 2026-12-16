@@ -48,7 +48,7 @@ fn selection(required: list, omit: string[]?): list {
         labels = labels->push(label)
     }
     let args = ["kscript", "lib", "get"]
-    if labels.length == 0 { return args }
+    if labels.length == 0 => return args
     return args->push("--omit=" + labels->unique()->join(","))
 }
 
@@ -95,7 +95,7 @@ fn checkVariable(name: string) {
     let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ_"
     let chars = name->chars()
     assert(letters->contains(chars[0]))
-    for char in chars { assert((letters + "0123456789")->contains(char)) }
+    for char in chars => assert((letters + "0123456789")->contains(char))
 }
 
 fn checkHealth(health: map) {
@@ -103,7 +103,7 @@ fn checkHealth(health: map) {
     let path = health.path
     assert(path->type() == "string" and path.length <= 240 and path->startsWith("/"))
     if path != "/" {
-        for part in path->split("/")->skip(1) { checkPart(part) }
+        for part in path->split("/")->skip(1) => checkPart(part)
     }
     for value in [health.every, health.timeout] {
         assert(value->type() == "int" and value >= 1 and value <= 3600)
@@ -118,7 +118,7 @@ fn checked(plan: Setup): Setup {
     assert(plan.restart in ["no", "on-failure", "always", "unless-stopped"])
     if plan.kind == "site" {
         assert(plan.port >= 1 and plan.port <= 65535)
-        if plan.health.length > 0 { checkHealth(plan.health) }
+        if plan.health.length > 0 => checkHealth(plan.health)
     } else {
         assert(plan.port == 0 and plan.health.length == 0)
     }
@@ -129,12 +129,12 @@ fn checked(plan: Setup): Setup {
         assert(spec->type() == "map" and spec->keys() == ["image"])
         checkImage(spec.image)
     }
-    for name in plan.required { checkVariable(name) }
+    for name in plan.required => checkVariable(name)
     return plan
 }
 
 export fn setup(name: string, parent: Setup? = null): Setup {
-    if parent != null { return checked(parent->set("name", name)) }
+    if parent != null => return checked(parent->set("name", name))
     return checked({
         name: name, kind: "script", entry: "main.kscript", port: 0, restart: "no",
         services: {}, required: [], settings: {}, health: {}
@@ -168,14 +168,14 @@ export fn without(self: Setup, names: string[]): Setup {
 
 export fn env(self: Setup, require: string[]): Setup {
     var required = self.required
-    for name in require { required = required->push(name) }
+    for name in require => required = required->push(name)
     return checked(self->set("required", required->unique()))
 }
 
 export fn missing(self: Setup, available: string[]): list {
     var absent = []
     for name in checked(self).required {
-        if not (name in available) { absent = absent->push(name) }
+        if not (name in available) => absent = absent->push(name)
     }
     return absent
 }
@@ -211,10 +211,10 @@ export fn block(
     var plan = run(setup(name, parent), kind, entry, port, restart)
     let images = services ?? {}
     assert(images.length <= 32)
-    for key in images->keys() { plan = service(plan, key, images[key]) }
-    if require != null { plan = env(plan, require) }
-    if settings != null { plan = config(plan, settings) }
-    if health != null { plan = check(plan, health) }
+    for key in images->keys() => plan = service(plan, key, images[key])
+    if require != null => plan = env(plan, require)
+    if settings != null => plan = config(plan, settings)
+    if health != null => plan = check(plan, health)
     return plan
 }
 

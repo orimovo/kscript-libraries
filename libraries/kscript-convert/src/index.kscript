@@ -1,0 +1,169 @@
+import "kscript/csv" as records
+
+export enum Format { json, yaml, csv }
+
+fn space(chars: list, offset: int): int {
+    var i = offset
+    while chars[i] in [" ", "\n", "\r", "\t"] => i += 1
+    return i
+}
+
+fn digits(chars: list, start: int): int {
+    var i = start
+    while chars[i] >= "0" and chars[i] <= "9" => i += 1
+    if i == start => throw Json "Expected a digit"
+    return i
+}
+
+fn numeric(chars: list, start: int): map {
+    var i = start
+    if chars[i] == "-" => i += 1
+    i = chars[i] == "0" ? i + 1 : digits(chars, i)
+    if chars[i] == "." => i = digits(chars, i + 1)
+    if chars[i] in ["e", "E"] {
+        i += 1
+        if chars[i] in ["-", "+"] => i += 1
+        i = digits(chars, i)
+    }
+    let token = chars->slice(start, i)->join("")
+    return {value: token->toNumber(null) ?? throw Json "Invalid number", next: i}
+}
+
+fn hex(chars: list, start: int): int {
+    var n = 0
+    for i in start..(start + 4) {
+        if chars[i] == "" => throw Json "Incomplete escape"
+        let digit = "0123456789abcdef"->indexOf(chars[i], ignoreCase)
+        if digit < 0 => throw Json "Invalid escape"
+        n = n * 16 + digit
+    }
+    return n
+}
+
+fn unicode(n: int): string {
+    if n < 128 => return [n]->utf8Text()
+    if n < 2048 => return [192 + n->divFloor(64), 128 + n % 64]->utf8Text()
+    let tail = [128 + n->divFloor(64) % 64, 128 + n % 64]
+    if n < 65536 => return ([224 + n->divFloor(4096)]->push(tail[0])->push(tail[1]))->utf8Text()
+    return ([240 + n->divFloor(262144), 128 + n->divFloor(4096) % 64]->push(tail[0])->push(tail[1]))->utf8Text()
+}
+
+fn quoted(chars: list, start: int): map {
+    var i = start + 1
+    var value = ""
+    while chars[i] != '"' {
+        if chars[i] < " " => throw Json "Invalid or incomplete string"
+        if chars[i] != "\\" {
+            value += chars[i]
+            i += 1
+            continue
+        }
+        i += 1
+        let escape = chars[i]
+        i += 1
+        if escape == "u" {
+            var code = hex(chars, i)
+            i += 4
+            if code >= 55296 and code < 56320 {
+                if chars[i] != "\\" or chars[i + 1] != "u" => throw Json "Missing low surrogate"
+                let low = hex(chars, i + 2)
+                if low < 56320 or low >= 57344 => throw Json "Invalid low surrogate"
+                code = 65536 + (code - 55296) * 1024 + low - 56320
+                i += 6
+            }
+            if code >= 56320 and code < 57344 => throw Json "Unexpected low surrogate"
+            value += unicode(code)
+        } else {
+            let escapes = {n: "\n", t: "\t", r: "\r", b: "\b", f: "\f", '"': '"', "/": "/", "\\": "\\"}
+            value += escapes->get(escape) ?? throw Json "Invalid string escape"
+        }
+    }
+    return {value: value, next: i + 1}
+}
+
+fn parse(chars: list, start: int, depth: int): map {
+    if depth > 32 => throw Json "Input exceeds nesting limit"
+    var i = space(chars, start)
+    let ch = chars[i]
+    if ch == '"' => return quoted(chars, i)
+    if ch == "-" or (ch >= "0" and ch <= "9") => return numeric(chars, i)
+    if ch in ["n", "t", "f"] {
+        let word = ch == "n" ? "null" : ch == "t" ? "true" : "false"
+        if i + word.length >= chars.length or chars->slice(i, i + word.length)->join("") != word => throw Json "Invalid literal"
+        return {value: ch == "n" ? null : ch == "t", next: i + word.length}
+    }
+    if ch != '{' and ch != "[" => throw Json "Expected JSON value"
+    let object = ch == '{'
+    let close = object ? '}' : "]"
+    var fields = {}
+    var items = []
+    i = space(chars, i + 1)
+    if chars[i] != close {
+        while true {
+            var key = ""
+            if object {
+                if chars[i] != '"' => throw Json "Expected key"
+                let name = quoted(chars, i)
+                key = name.value
+                if fields->has(key) => throw Json "Duplicate key"
+                i = space(chars, name.next)
+                if chars[i] != ":" => throw Json "Expected colon"
+                i += 1
+            }
+            let item = parse(chars, i, depth + 1)
+            if object { fields = fields->set(key, item.value) }
+            else { items = items->push(item.value) }
+            i = space(chars, item.next)
+            if chars[i] == close => break
+            if chars[i] != "," => throw Json "Expected comma"
+            i = space(chars, i + 1)
+        }
+    }
+    return {value: object ? fields : items, next: i + 1}
+}
+
+fn readJson(text: string): any {
+    let chars = text->chars()->push("")
+    let result = parse(chars, 0, 0)
+    if chars[space(chars, result.next)] != "" => throw Json "Trailing data"
+    return result.value
+}
+
+fn settings(text: string): map {
+    var result = {}
+    for line in text->lines() {
+        if line->isBlank() or line->trim()->startsWith("#") => continue
+        if line->startsWith(" ") or line->startsWith("\t") or not line->contains(":") => throw Yaml "Expected flat settings"
+        let key = line->before(":")->trim()
+        let value = line->after(":")->trim()
+        if key == "" or result->has(key) => throw Yaml "Invalid key"
+        if value->startsWith('"') or value in ["true", "false", "null"] or value->isNumeric() {
+            result = result->set(key, readJson(value) catch Json => throw Yaml "Invalid scalar")
+        } else {
+            result = result->set(key, value)
+        }
+    }
+    return result
+}
+
+export fn convert(self: string, from: Format, header: bool = true): any {
+    if self.length > 8192 => throw Limit "Text exceeds conversion limit"
+    if from == Format.json => return readJson(self)
+    if from == Format.yaml => return settings(self)
+    let decoded = records.decode(self)
+    if decoded.error != null => throw Csv "Invalid CSV"
+    let rows = decoded.rows
+    if not header or rows.length == 0 => return rows
+    let names = rows[0]
+    var result = []
+    for i in 1..rows.length {
+        if rows[i].length != names.length => throw Csv "Inconsistent columns"
+        var row = {}
+        for j in 0..names.length {
+            if names[j] == "" or row->has(names[j]) => throw Csv "Invalid column name"
+            row = row->set(names[j], rows[i][j])
+        }
+        result = result->push(row)
+    }
+    return result
+}

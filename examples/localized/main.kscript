@@ -6,19 +6,19 @@ import "./_components/page.kscript" as page
 enum Page { welcome }
 
 fn handle(req: http.Request): bool {
-    if req.status != http.ok { return http.respond(req, req.status) }
+    if req.status != http.ok => return http.respond(req, req.status)
 
     let locales: string[] = ["en", "fr"]
     let language = i18n.pageLanguage(req.path, locales)
     let path = i18n.localePath(req.path, "en", locales)
-    if language == null or path == null { return http.respond(req, http.badRequest) }
+    if language == null or path == null => return http.respond(req, http.badRequest)
 
     let routes: router.Router = router.table([
         router.get("/", Page.welcome),
         router.route(http.Method.HEAD, "/", Page.welcome)
     ])
     let result: router.Match = router.match(routes, req.method, path)
-    if not result->matched() { return http.respond(req, result.status, allow: result.allow) }
+    if not result->matched() => return http.respond(req, result.status, allow: result.allow)
 
     let messages = {en: {welcome: 'Hello, {name}!'}, fr: {welcome: 'Bienvenue, {name} !'}}
     let name = req->header("X-Name") ?? "Ada"

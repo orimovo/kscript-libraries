@@ -25,8 +25,8 @@ LIBRARIES = ROOT / "libraries"
 # Make a disappeared fence or a new example that needs a fixture visible in CI.
 INVENTORY = {
     0: "debug ide lsp mcp service",
-    1: "auth backups cache caddy calendar client crypto csv desktop fly graph i18n io json kubernetes latex "
-       "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider "
+    1: "auth backups cache caddy calendar client convert crypto csv desktop fly graph i18n io json kubernetes latex "
+       "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs server service-plan systemd valkey "
        "middleware net orm process query redis router search storage style test web xml",
     2: "ai docker html http mail openapi providers release routes sql",

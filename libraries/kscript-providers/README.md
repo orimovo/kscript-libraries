@@ -29,7 +29,7 @@ Choose the import alias to name the block. The header calls the exported `block`
 import "kscript/providers" as environment
 
 let database = "registry.example.org/acme/database@sha256:" + "b"->repeat(64)
-let live: environment.Setup = environment(name: "production", kind: environment.Process.site) {
+let live: environment.Setup = environment(name: "production", kind: site) {
     run(entry: "web.kscript", restart: "unless-stopped")
     service(name: "db", image: database)
     env(require: ["DB_PASSWORD"])
@@ -45,7 +45,7 @@ echo stage->missing([])
 echo stage->host(environment.Profile.local)
 ```
 
-Only `name` is required. `kind` accepts `"script"`, `"site"` or `"service"`, including enum values such as `environment.Process.site`. Omit `port` for scripts and services. Supply a pinned image for each service. Use `check(path: "/up", every: 60)` to override the default probe interval.
+Only `name` is required. `kind` accepts `"script"`, `"site"` or `"service"`, or contextual enum members such as `site`. Omit `port` for scripts and services. Supply a pinned image for each service. Use `check(path: "/up", every: 60)` to override the default probe interval.
 
 Each block or method returns a snapshot. Here `stage` keeps the database, variable names, health check, restart policy and `app.debug`. The production port and title stay unchanged. Names follow the same rules as directory names below. The caller selects a snapshot explicitly. For CLI discovery, pass a setup to the [Docker command provider](../../examples/deploy/README.md) in a bare top-level block. An assigned setup by itself does not register a target.
 
