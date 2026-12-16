@@ -4,7 +4,7 @@ The [starter](../web.kscript) serves a rendered page at `/`, an `ok` response at
 
 Responses include `Cache-Control: no-store` to keep sensitive bodies out of HTTP caches. The public [method enum, status code and request interface](src/types.kscript) ship with the adapter.
 
-Version 0.2.1-rc.3 requires a host with `export const` support and the matching adapter digests. Use the [typed status constants](src/status.kscript) for response codes, such as `http.ok` and `http.forbidden`. From the repository root, run these commands in a POSIX shell.
+Version 0.2.1-rc.4 requires a host with `export const` support and the matching adapter digests. Use the [typed status constants](src/status.kscript) for response codes, such as `http.ok` and `http.forbidden`. From the repository root, run these commands in a POSIX shell.
 
 ```sh
 cd libraries
@@ -83,3 +83,9 @@ To upgrade to the 0.2 adapter, update the CLI and the reviewed package together,
 ## Reading a status
 
 Use `request->header("Authorization")` to look up a field case-insensitively, and `request->isMethod(http.Method.POST)` for the verb. On a `http.StatusCode`, the methods `isInformational()`, `isSuccessful()`, `isRedirect()`, `isClientError()`, `isServerError()` and `isError()` classify a received code. These cover all five status classes. The [response writer](src/index.kscript) accepts only the codes it has a reason phrase for. The [constants](src/status.kscript) also include inbound category boundaries. Only an application entry may call this host adapter. Imported libraries can read its constants and types without acquiring host grants.
+
+## Browser responses
+
+Use `http.respond(request, http.ok, page, "text/html", components: true)` only on trusted component pages. The response permits same-origin frames and form submissions, rejects cross-origin framing and disables scripts. Default responses retain `default-src 'none'`.
+
+For browser authentication, pass the session helper's entire cookie value as `setCookie:`. The adapter accepts only the host-only `__Host-kscript` cookie, with a lowercase 64-character hexadecimal ID, path `/`, a lifetime of 1 to 2,592,000 seconds, `Secure`, `HttpOnly` and `SameSite=Strict`. Deletion requires an empty ID and zero lifetime. No caller-controlled header names or extra attributes are accepted. Serve the public endpoint over HTTPS.

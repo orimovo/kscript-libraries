@@ -76,3 +76,133 @@ export fn signOut(authorization: string?): bool {
     let token = bearer(authorization)
     return token != null and logout(token)
 }
+
+// Only this name, scope and policy are accepted by http.respond.
+fn cookie(secret: string, seconds: int): string {
+    assert((secret == "" and seconds == 0) or (isHex256(secret) and seconds >= 1 and seconds <= 2592000))
+    return "__Host-kscript={secret}; Path=/; Max-Age={seconds}; Secure; HttpOnly; SameSite=Strict"
+}
+
+// null means malformed, while an empty result means no session cookie.
+// Reject ambiguous names, duplicates and credentials from another channel.
+fn browserSecret(headers: map): string? {
+    if headers->has("authorization") { return null }
+    if not headers->has("cookie") { return "" }
+    let raw: string = headers.cookie
+    if raw.length > 8192 or raw->contains(",") { return null }
+    var secret = ""
+    for part in raw->split(";") {
+        let entry = part->trim()
+        let name = entry->before("=")
+        if not entry->contains("=") or name == "" or name->contains(" ") or name->contains("\t") { return null }
+        if name->lower() == "__host-kscript" {
+            let value = entry->after("=")
+            if name !== "__Host-kscript" or secret != "" or not isHex256(value) { return null }
+            secret = value
+        }
+    }
+    return secret
+}
+
+// Keep bearer-only applications independent of the listener package.
+enum BrowserMethod { GET, POST }
+
+fn sameOrigin(request: BrowserRequest, origin: string): bool {
+    const acceptedStatus = 200
+    let headers = request.headers
+    if request.status != acceptedStatus or not origin->startsWith("https://") { return false }
+    let host: string = headers->get("host", "")
+    if host == "" or "https://" + host->lower() !== origin { return false }
+    let site = headers->get("sec-fetch-site", "same-origin")
+    if request.method == BrowserMethod.POST {
+        return site === "same-origin" and headers->get("origin", "") === origin
+    }
+    return request.method == BrowserMethod.GET and site in ["none", "same-origin"] and headers->get("origin", origin) === origin
+}
+
+fn invalidBrowser(setCookie: string = ""): Browser {
+    return {identity: {state: State.invalid, user: null}, csrf: "", setCookie: setCookie}
+}
+
+fn readBrowser(reply: service.Reply, clear: bool): Browser {
+    if not reply.ok and reply.code == "credentials" { return invalidBrowser(clear ? cookie("", 0) : "") }
+    let values = reply.values
+    assert(reply.ok and values.length in [1, 4] and isHex256(values[0]))
+    if values.length == 1 {
+        return {identity: {state: State.guest, user: null}, csrf: values[0], setCookie: ""}
+    }
+    let id = values[1]->toInt(0)
+    let address: email = values[2]
+    assert(id > 0 and isHex256(values[3]))
+    let account: User = {id: id, address: address, subject: values[3]}
+    return {identity: {state: State.authenticated, user: account}, csrf: values[0], setCookie: ""}
+}
+
+export fn browser(request: BrowserRequest, origin: string): Browser {
+    if request.method != BrowserMethod.GET or not sameOrigin(request, origin) { return invalidBrowser() }
+    let secret = browserSecret(request.headers)
+    if secret == null { return invalidBrowser() }
+    if secret != "" { return readBrowser(service.call(["auth.browser", secret]), true) }
+    let reply = service.call(["auth.beginBrowser"])
+    assert(reply.ok and reply.values.length == 3 and isHex256(reply.values[2]))
+    let field = cookie(reply.values[0], reply.values[1]->toInt(0))
+    return {identity: {state: State.guest, user: null}, csrf: reply.values[2], setCookie: field}
+}
+
+fn post(request: BrowserRequest, origin: string, csrf: string, operation: string, args: string[]): service.Reply {
+    let denied: service.Reply = {ok: false, code: "credentials", values: []}
+    if request.method != BrowserMethod.POST or not sameOrigin(request, origin) or not isHex256(csrf) { return denied }
+    let secret = browserSecret(request.headers)
+    if secret == null or secret == "" { return denied }
+    var fields = [operation, secret, csrf]
+    for arg in args { fields = fields->push(arg) }
+    let reply = service.call(fields)
+    assert(reply.ok or reply.code in ["credentials", "input"])
+    return reply
+}
+
+// A validated application POST. Account mutations below also check the
+// credential and the CSRF proof inside the service for every operation.
+export fn browserPost(request: BrowserRequest, origin: string, csrf: string): Identity {
+    let reply = post(request, origin, csrf, "auth.browserPost", [])
+    return readBrowser(reply, false).identity
+}
+
+fn accepted(reply: service.Reply): bool {
+    assert(reply.values.length == 0)
+    return reply.ok
+}
+
+fn issued(reply: service.Reply): string? {
+    if not reply.ok { return null }
+    assert(reply.values.length == 2)
+    return cookie(reply.values[0], reply.values[1]->toInt(0))
+}
+
+export fn browserRegister(request: BrowserRequest, origin: string, csrf: string, address: email, password: string): bool {
+    return accepted(post(request, origin, csrf, "auth.browserRegister", ["{address}", password]))
+}
+
+export fn browserLogin(request: BrowserRequest, origin: string, csrf: string, address: email, password: string, ttlSeconds: SessionSeconds = defaultSessionSeconds): string? {
+    return issued(post(request, origin, csrf, "auth.browserLogin", ["{address}", password, "{ttlSeconds}"]))
+}
+
+export fn browserRotate(request: BrowserRequest, origin: string, csrf: string): string? {
+    return issued(post(request, origin, csrf, "auth.browserRotate", []))
+}
+
+export fn browserLogout(request: BrowserRequest, origin: string, csrf: string): string? {
+    return accepted(post(request, origin, csrf, "auth.browserLogout", [])) ? cookie("", 0) : null
+}
+
+export fn changePassword(request: BrowserRequest, origin: string, csrf: string, current: string, password: string): string? {
+    return accepted(post(request, origin, csrf, "auth.changePassword", [current, password])) ? cookie("", 0) : null
+}
+
+export fn requestRecovery(request: BrowserRequest, origin: string, csrf: string, address: email): bool {
+    return accepted(post(request, origin, csrf, "auth.requestRecovery", ["{address}"]))
+}
+
+export fn resetPassword(request: BrowserRequest, origin: string, csrf: string, code: string, password: string): string? {
+    return accepted(post(request, origin, csrf, "auth.resetPassword", [code, password])) ? cookie("", 0) : null
+}

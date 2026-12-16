@@ -22,6 +22,8 @@ type Reply = Result<Vec<String>, &'static str>;
 struct Config {
     database: Option<String>,
     identity: Option<String>,
+    #[serde(rename = "recoveryOutbox")]
+    recovery_outbox: Option<String>,
     jobs: Option<String>,
     crypto: bool,
     desktop: Option<desktop::Desktop>,
@@ -68,6 +70,9 @@ fn config(path: &Path) -> Result<Config, &'static str> {
 
 impl Services {
     fn open(c: Config) -> Result<Self, &'static str> {
+        if c.recovery_outbox.is_some() && c.identity.is_none() {
+            return Err("configuration");
+        }
         // Never share a session or worker database with application SQL.
         let mut paths = std::collections::HashSet::new();
         for file in [&c.identity, &c.jobs, &c.database].into_iter().flatten() {
@@ -79,7 +84,10 @@ impl Services {
             identity: c
                 .identity
                 .as_deref()
-                .map(identity::Identity::open)
+                .map(|path| {
+                    identity::Identity::open(path)?
+                        .with_recovery_outbox(c.recovery_outbox.as_deref())
+                })
                 .transpose()?,
             jobs: c.jobs.as_deref().map(jobs::Jobs::open).transpose()?,
             database: c

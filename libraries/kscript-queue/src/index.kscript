@@ -8,8 +8,7 @@ export fn enqueue(name: slug, payload: string, delaySeconds: DelaySeconds = 0, m
     return id
 }
 
-export fn reserve(name: slug, leaseSeconds: LeaseSeconds = 60): Job? {
-    let reply = service.call(["queue.reserve", "{name}", "{leaseSeconds}"])
+fn reservation(reply: service.Reply): Job? {
     if not reply.ok and reply.code == "empty" { return null }
     assert(reply.ok and reply.values.length == 5)
     let id = reply.values[0]->toInt(0)
@@ -18,6 +17,10 @@ export fn reserve(name: slug, leaseSeconds: LeaseSeconds = 60): Job? {
     let expiresAt = reply.values[4]->toInt(0)
     assert(id > 0 and attempts > 0 and lease.length == 64 and expiresAt > 0)
     return {id: id, payload: reply.values[1], attempts: attempts, lease: lease, expiresAt: expiresAt}
+}
+
+export fn reserve(name: slug, leaseSeconds: LeaseSeconds = 60): Job? {
+    return reservation(service.call(["queue.reserve", "{name}", "{leaseSeconds}"]))
 }
 
 fn changed(fields: string[]): bool {
@@ -70,12 +73,62 @@ export fn forgetFailed(name: slug, id: JobId): bool {
     return changed(["queue.forgetFailed", "{name}", "{id}"])
 }
 
-// Call from a periodic task. The provider serializes ticks on its own clock.
-export fn schedule(name: slug, task: slug, payload: string, everySeconds: IntervalSeconds, maxAttempts: Attempts = 3): int? {
-    let reply = service.call(["queue.schedule", "{name}", "{task}", payload, "{everySeconds}", "{maxAttempts}"])
+fn scheduledId(reply: service.Reply): int? {
     if not reply.ok and reply.code == "skipped" { return null }
     assert(reply.ok and reply.values.length == 1)
     let id = reply.values[0]->toInt(0)
     assert(id > 0)
     return id
+}
+
+// Call from a periodic task. The provider serializes ticks on its own clock.
+export fn schedule(name: slug, task: slug, payload: string, everySeconds: IntervalSeconds, maxAttempts: Attempts = 3): int? {
+    return scheduledId(service.call(["queue.schedule", "{name}", "{task}", payload, "{everySeconds}", "{maxAttempts}"]))
+}
+
+fn generation(name: slug): Cursor {
+    let reply = service.call(["queue.generation", "{name}"])
+    assert(reply.ok and reply.values.length == 1)
+    return reply.values[0]->toInt(-1)
+}
+
+fn wait(milliseconds: PollMilliseconds) {
+    let reply = service.call(["queue.wait", "{milliseconds}"])
+    assert(reply.ok and reply.values.length == 0)
+}
+
+export fn stop(name: slug): bool => changed(["queue.stop", "{name}"])
+export fn resume(name: slug): bool => changed(["queue.resume", "{name}"])
+
+export fn worker(name: slug, leaseSeconds: LeaseSeconds = 60, pollMilliseconds: PollMilliseconds = 250, maxIdlePolls: PollLimit = 240): Worker {
+    return {name: name, generation: generation(name), leaseSeconds: leaseSeconds, pollMilliseconds: pollMilliseconds, maxIdlePolls: maxIdlePolls}
+}
+
+// Drain ready work immediately. Back off only between unsuccessful probes.
+export fn next(self: Worker): Job? {
+    for poll in 0..self.maxIdlePolls {
+        if poll > 0 { wait(self.pollMilliseconds) }
+        let reply = service.call(["queue.poll", "{self.name}", "{self.leaseSeconds}", "{self.generation}"])
+        if not reply.ok and reply.code == "stopped" { return null }
+        if reply.ok or reply.code != "empty" { return reservation(reply) }
+    }
+    return null
+}
+
+export fn finish(self: Job, success: bool, retrySeconds: DelaySeconds = 30): bool {
+    if success { return ack(self) }
+    return retry(self, retrySeconds)
+}
+
+// Keep one generation for the whole run, including every idle interval.
+export fn runSchedule(name: slug, task: slug, payload: string, everySeconds: IntervalSeconds, maxAttempts: Attempts = 3, pollMilliseconds: PollMilliseconds = 1000, maxTicks: PollLimit = 3600): int {
+    let current = generation(name)
+    var added = 0
+    for tick in 0..maxTicks {
+        if tick > 0 { wait(pollMilliseconds) }
+        let reply = service.call(["queue.tick", "{name}", "{task}", payload, "{everySeconds}", "{maxAttempts}", "{current}"])
+        if not reply.ok and reply.code == "stopped" { break }
+        if scheduledId(reply) != null { added += 1 }
+    }
+    return added
 }

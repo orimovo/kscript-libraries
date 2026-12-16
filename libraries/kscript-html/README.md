@@ -23,7 +23,7 @@ The [home page](../_components/home.kscript) combines the card's rendered result
 
 ## Compose a document
 
-Use `html.compose(template, values, components)` for an author-controlled document with literal links, images, and nested components. A text slot `{{key}}` escapes one value. A double-quoted attribute such as `href="{{@link}}"` accepts a complete value. URLs can be relative or use HTTPS. The renderer rejects protocol-relative URLs, event attributes, and missing keys. A child slot `{{>body}}` inserts previously rendered HTML without escaping it again.
+Use `html.compose(template, values, components)` for an author-controlled document with literal links, images, and nested components. A text slot `{{key}}` escapes one value. A double-quoted attribute such as `href="{{@link}}"` accepts a complete value. For form fields, `minlength="{{@min}}"` and `maxlength="{{@max}}"` accept decimal strings from 0 through 2147483647. Apply the same rules on the server. URLs can be relative or use HTTPS. The renderer rejects protocol-relative URLs, event attributes, and missing keys. A child slot `{{>body}}` inserts previously rendered HTML without escaping it again.
 
 ~~~~kscript
 import "kscript/html" as html

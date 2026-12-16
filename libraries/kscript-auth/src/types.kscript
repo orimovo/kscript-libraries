@@ -5,3 +5,8 @@ export interface User { id: int, address: email, subject: string }
 export interface Session { userId: int, token: string, expiresAt: int }
 export enum State { guest, authenticated, invalid }
 export interface Identity { state: State, user: User? }
+
+// Structural subset of an accepted kscript/http request. The auth package
+// itself needs no listener grant or dependency on the HTTP adapter.
+export interface BrowserRequest { status: int, method: string, headers: map }
+export interface Browser { identity: Identity, csrf: string, setCookie: string }

@@ -39,12 +39,25 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | --- | --- |
 | `database` | [SQL](../libraries/kscript-sql/README.md) and [typed models](../libraries/kscript-orm/README.md) for a private SQLite file or local PostgreSQL role |
 | `identity` | [Accounts and sessions](../libraries/kscript-auth/README.md) in their own SQLite file |
+| `recoveryOutbox` | Optional private directory for [one-time password recovery messages](../examples/browser-auth/README.md). Requires `identity`. Grant access to the trusted sender only and keep the directory outside application file grants. |
 | `jobs` | [Persistent job queue](../libraries/kscript-queue/README.md) in its own SQLite file |
 | `origins` | Array of exact [HTTP client origins](../libraries/kscript-client/README.md) |
 | `crypto` | Set to true for [password hashing and random tokens](../libraries/kscript-crypto/README.md) |
 | `desktop` | Explicit local [Linux display](../libraries/kscript-desktop/README.md) for short, public dialogs |
 
 The service rejects unknown configuration fields, disabled operations and nonempty untagged SQLite databases. Protect PostgreSQL with a dedicated least-privilege role.
+
+## Check HTTPS behaviour
+
+The [client](src/client.rs) permits outbound connections to configured origins. Use HTTPS for external services. An origin includes the scheme, hostname and port, and applies to all paths there. The provider disables automatic redirects, retries and proxy discovery. A certificate failure ends the request. Do not retry with HTTP. The only permitted cleartext origins are explicitly allowed numeric loopback addresses.
+
+Run the [certificate checks](../tests/client_tls.rs) from the repository root with Python 3 and OpenSSL available to the test runner.
+
+```sh
+cargo test --locked --release --manifest-path services/Cargo.toml -- --ignored --exact client::tls::https_certificate_validation
+```
+
+The [loopback fixture](../tests/client_tls.py) uses temporary keys. The provider first refuses an unknown authority. Only the test client trusts the generated authority for the positive control and checks for wrong names, expired certificates and certificates that are not yet valid. The provider does not enforce revocation. Keep its bundled roots up to date. For public inbound HTTPS, terminate TLS at a trusted reverse proxy and keep the application listener private.
 
 ## Invoke the provider
 

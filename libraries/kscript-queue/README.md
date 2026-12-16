@@ -25,6 +25,51 @@ if job != null {
 
 Design workers for at-least-once delivery. Commit the work before acknowledgement and handle duplicate deliveries idempotently, including timeouts with an unknown outcome. Keep lease values private. The service stores their digests. Payloads and keys are stored as plain text. A service error stops execution.
 
+## Run a worker
+
+Use `kscript/queue` version `0.1.0-rc.3` with `kscript-services` version `0.1.0-rc.4` or newer. Run this entry as a separate locked application. Its handler puts a validated task in a second queue. Only the application selects the handler. Treat payloads as data and keep the lease out of logs and downstream messages.
+
+```kscript
+import "kscript/queue" as queue
+
+fn handle(id: int, payload: string): bool {
+    if payload != "generate-summary" { return false }
+    return queue.enqueue("outbox", "summary", key: "report-{id}") > 0
+}
+
+fn deliver(job: queue.Job) {
+    let ok = handle(job.id, job.payload)
+    assert(queue.finish(job, ok, retrySeconds: 30))
+}
+
+let worker = queue.worker("reports", leaseSeconds: 60, pollMilliseconds: 250, maxIdlePolls: 240)
+for turn in 0..100 {
+    let job = queue.next(worker)
+    if job != null { deliver(job) } else { break }
+}
+```
+
+`next` tries immediately, then sleeps between empty probes. It returns a job, or null after a stop or the configured number of probes. The example exits after 100 deliveries or roughly a minute idle. `finish` acknowledges success or retries failure with a default delay of 30 seconds. A false result means the lease was lost. Choose a lease long enough to cover the handler. A process crash or handler error leaves the claim to expire.
+
+Run a separate scheduler application against the same store to submit tasks without an external timer.
+
+```kscript
+import "kscript/queue" as queue
+
+let count = queue.runSchedule("reports", "summary", "generate-summary", everySeconds: 60, maxAttempts: 3, pollMilliseconds: 1000, maxTicks: 3600)
+echo "Queued {count} jobs"
+```
+
+The scheduler checks immediately, then waits between checks. It returns the number of submissions on stop or after `maxTicks`. It uses the [same durable interval and overlap rules](#schedule-a-non-overlapping-task) as `schedule`. For both applications, `pollMilliseconds` accepts 10 to 1000 and the probe or tick limit accepts 1 to 86400. The examples show the defaults. Bound each batch to fit the runtime step budget. Use a supervisor to restart completed batches with a delay and to monitor errors.
+
+### Stop and restart
+
+Call `queue.stop("reports")` from a trusted operator application. The stop persists across restarts and prevents further managed claims and scheduler submissions on that queue. A handler can finish its current job. Idle processes observe the stop on their next poll. Call `queue.resume("reports")` before starting fresh workers and schedulers. An old worker stays retired even after an immediate resume. Both calls return true only when they change the state.
+
+These controls coordinate managed runs. Producers, direct `reserve` and `schedule` calls and failure management remain available to trusted applications with access to the store. Keep the controls private and disable automatic restarts during maintenance.
+
+Run `python3 -B tests/workers.py /path/to/kscript /path/to/kscript-services` from the repository root for the [locked VM and standalone tests](../../tests/workers.py).
+
 ## Inspect and recover failures
 
 Use the matching `0.1.0-rc.2` or newer provider for failure management and interval scheduling. Enabling `jobs` gives a trusted application all operations on that store. Keep operator actions out of untrusted request handlers and use separate providers for unrelated applications.
@@ -58,6 +103,6 @@ if scheduled != null { echo "Queued {scheduled}" }
 
 Run this script periodically with an external timer. On the first call, the provider enqueues one job immediately. Later calls return null until the interval has elapsed **and** the previous job has been acknowledged or its failure explicitly discarded. Queued, leased, delayed and failed jobs all block another submission. Use a stable task slug of up to 128 bytes. Each queue and task pair has an independent, persistent record. An interval is 1 to 2592000 seconds. The next deadline uses the provider's clock and the interval at successful enqueue. A late call submits just one occurrence. Changing the interval takes effect at the next successful submission.
 
-Concurrent calls share one database transaction for the job and deadline. An expired lease can still cause redelivery of the **same** job. Make its work idempotent. This API provides interval checks. It does not start a scheduler daemon or parse cron expressions.
+Concurrent calls share one database transaction for the job and deadline. An expired lease can still cause redelivery of the **same** job. Make its work idempotent. The scheduler accepts intervals in seconds. Cron expressions are unsupported.
 
 See the [public types](src/types.kscript) and [concurrency tests](../../tests/identity_service.rs). From the repository root with a matching catalogue, run `python3 -B tests/queue_ops.py /path/to/kscript /path/to/kscript-services` to [kill and recover workers](../../tests/queue_ops.py) on the locked VM and standalone executable.

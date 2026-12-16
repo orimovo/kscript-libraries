@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "kscript/live",
   "kind": "library",
-  "version": "0.1.0-rc.2",
+  "version": "0.1.0-rc.3",
   "exports": { ".": "src/index.kscript" },
   "parts": ["src/types.kscript"],
   "dependencies": {

@@ -59,6 +59,10 @@ fn attribute(prefix: string, value: string): string {
         assert(value->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~:/?#[]@!$&()*+,;=%"))
         assert(not value->startsWith("//"))
         assert(value->startsWith("https://") or not value->contains(":"))
+    } else if name in ["minlength", "maxlength"] {
+        // A form limit is an unsigned decimal count, never free-form text.
+        assert(value != "" and value.length <= 10 and value->containsOnly("0123456789"))
+        assert(value->toInt() <= 2147483647)
     } else {
         assert(name in ["alt", "title", "id", "class", "lang", "role", "aria-label", "aria-current", "value", "placeholder", "datetime"])
     }

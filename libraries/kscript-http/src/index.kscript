@@ -1,8 +1,7 @@
 // One HTTP/1.1 request per connection. Keep framing and policy in this
 // reviewed adapter. The host supplies bounded UTF-8 stream operations.
-fn token(text: string, extra: string): bool {
-    let allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" + extra
-    return text != "" and text->containsOnly(allowed)
+fn token(text: string): bool {
+    return text != "" and text->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-")
 }
 
 fn decimal(value: string): bool {
@@ -11,11 +10,13 @@ fn decimal(value: string): bool {
 
 fn validHost(value: string): bool {
     if value.length > 259 { return false }
+    // A single ASCII label needs neither a port nor a label list.
+    if value.length <= 63 and value != "" and value->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") { return true }
     let parts = value->split(":")
     if parts.length > 2 or parts[0].length > 253 { return false }
     for label in parts[0]->split(".") {
         if label.length > 63 or label->startsWith("-") or label->endsWith("-") { return false }
-        if not token(label, "-") { return false }
+        if not token(label) { return false }
     }
     if parts.length == 1 { return true }
     let port = parts[1]
@@ -23,7 +24,7 @@ fn validHost(value: string): bool {
 }
 
 fn validTarget(target: string): bool {
-    if not target->startsWith("/") or not token(target, "/-._~!$&'()*+,;=:@?%") { return false }
+    if not target->startsWith("/") or not target->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/-._~!$&'()*+,;=:@?%") { return false }
     // Leave percent escapes intact so the handler can choose how to decode.
     if not target->contains("%") { return true }
     var digits = 0
@@ -52,35 +53,41 @@ export fn receive(): Request {
     if parts.length != 3 or parts[2] != "HTTP/1.1" { return rejected(badRequest) }
     let method = parts[0]
     let target = parts[1]
-    let bad = rejected(badRequest, method)
-    if not token(method, "-") or not validTarget(target) { return bad }
+    let supported = method == Method.GET or method == Method.HEAD or method == Method.POST or method == Method.PUT or method == Method.PATCH or method == Method.DELETE or method == Method.OPTIONS
+    if (not supported and not token(method)) or not validTarget(target) { return rejected(badRequest, method) }
 
     var headers = {}
     for i in 1..(lines.length - 2) {
         let line = lines[i]
         if line.length > 8192 { return rejected(requestHeaderFieldsTooLarge, method) }
         let key = line->before(":")
-        if not line->contains(":") or not token(key, "!#$%&'*+-.^_`|~") { return bad }
+        if key == line or key == "" or not key->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'*+-.^_`|~") { return rejected(badRequest, method) }
         let raw = line->after(":")
-        if not raw->containsOnly("\t !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz\u007b|}~") { return bad }
+        if not raw->containsOnly("\t !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz\u007b|}~") { return rejected(badRequest, method) }
         let name = key->lower()
-        if headers->has(name) or name in ["transfer-encoding", "upgrade"] { return bad }
+        if headers->has(name) or name == "transfer-encoding" or name == "upgrade" { return rejected(badRequest, method) }
         headers = headers->set(name, raw->trim())
     }
-    if not validHost(headers->get("host", "")) { return bad }
+    if not validHost(headers->get("host", "")) { return rejected(badRequest, method) }
     if headers->has("expect") { return rejected(expectationFailed, method) }
-    let length = headers->get("content-length", "0")
-    if not decimal(length) { return bad }
-    if length.length > 6 or length->toInt() > 524288 { return rejected(contentTooLarge, method) }
-    let size = length->toInt()
-    if size > 0 and method in [Method.GET, Method.HEAD] { return bad }
-    if not (method in [Method.GET, Method.HEAD, Method.POST, Method.PUT, Method.PATCH, Method.DELETE, Method.OPTIONS]) {
-        return rejected(methodNotAllowed, method)
+    var size = 0
+    let length = headers->get("content-length", null)
+    if length != null {
+        if not decimal(length) { return rejected(badRequest, method) }
+        if length.length > 6 { return rejected(contentTooLarge, method) }
+        size = length->toInt()
+        if size > 524288 { return rejected(contentTooLarge, method) }
+        if size > 0 and (method == Method.GET or method == Method.HEAD) { return rejected(badRequest, method) }
     }
+    if not supported { return rejected(methodNotAllowed, method) }
     let body = hostReceiveBytes(size)
-    if body == null { return bad }
-    let path = target->before("?")
-    let query = target->contains("?") ? target->after("?") : ""
+    if body == null { return rejected(badRequest, method) }
+    var path = target
+    var query = ""
+    if target->contains("?") {
+        path = target->before("?")
+        query = target->after("?")
+    }
     return {status: ok, method: method, path: path, query: query, headers: headers, body: body}
 }
 
@@ -106,14 +113,36 @@ fn reason(status: int): string {
     return ""
 }
 
-export fn respond(request: Request, status: int, body: string = "", contentType: string = "text/plain", allow: string = "GET, HEAD"): bool {
+// Only a canonical host-only session cookie may cross this boundary.
+// Never pass arbitrary header strings to the host.
+fn validSessionCookie(value: string): bool {
+    if value.length > 180 { return false }
+    let parts = value->split("; ")
+    if parts.length != 6 or parts[1] != "Path=/" or parts[3] != "Secure" or parts[4] != "HttpOnly" or parts[5] != "SameSite=Strict" { return false }
+    let id = parts[0]->after("=")
+    let age = parts[2]->after("=")
+    if parts[0] != "__Host-kscript=" + id or parts[2] != "Max-Age=" + age { return false }
+    if age == "0" { return id == "" }
+    if age.length > 7 or not decimal(age) or age->startsWith("0") or age->toInt() > 2592000 { return false }
+    return id.length == 64 and id->containsOnly("0123456789abcdef")
+}
+
+export fn respond(request: Request, status: int, body: string = "", contentType: string = "text/plain", allow: string = "GET, HEAD", setCookie: string = "", components: bool = false): bool {
     let line = reason(status)
     assert(line != "")
-    assert(contentType in ["text/plain", "text/html", "application/json", "application/xml"])
+    assert(contentType == "text/plain" or contentType == "text/html" or contentType == "application/json" or contentType == "application/xml")
     var fields = "Connection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'\r\n"
+    if components {
+        assert(contentType == "text/html")
+        fields = fields->replace("default-src 'none'", "default-src 'none'; frame-src 'self'; frame-ancestors 'self'; form-action 'self'; base-uri 'none'")
+    }
+    if setCookie != "" {
+        assert(validSessionCookie(setCookie))
+        fields += "Set-Cookie: {setCookie}\r\n"
+    }
     if status == methodNotAllowed {
         assert(allow.length <= 128)
-        for item in allow->split(", ") { assert(token(item, "-")) }
+        for item in allow->split(", ") { assert(token(item)) }
         fields += "Allow: {allow}\r\n"
     }
     if status == noContent {
@@ -123,9 +152,8 @@ export fn respond(request: Request, status: int, body: string = "", contentType:
     let text = status >= badRequest and body == "" ? line : body
     let size = hostByteLength(text)
     let suffix = contentType->startsWith("text/") ? "; charset=utf-8" : ""
-    fields += "Content-Type: {contentType}{suffix}\r\nContent-Length: {size}\r\n"
     let payload = request.method == Method.HEAD ? "" : text
-    return hostSend("HTTP/1.1 {line}\r\n{fields}\r\n{payload}")
+    return hostSend("HTTP/1.1 {line}\r\n{fields}Content-Type: {contentType}{suffix}\r\nContent-Length: {size}\r\n\r\n{payload}")
 }
 
 // Existing one-shot HTML pages can keep their original call.

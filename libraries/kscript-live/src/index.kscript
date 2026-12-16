@@ -16,7 +16,7 @@ export fn form(action: string, token: string, fields: list, submit: string): str
     return markup(action, token, fields, submit)
 }
 
-// Both callers construct action keys entirely from checked identifiers.
+// Callers construct action keys from checked identifiers and decimal revisions.
 // Post to this document. Each input has a visible label.
 fn markup(action: string, token: string, fields: list, submit: string): string {
     assert(validToken(token) and fields.length <= 126)
@@ -120,7 +120,23 @@ fn checked(components: list): list {
     return components
 }
 
-export fn render(components: list, token: string): string {
+// A frame posts to its own document. The adjacent link works even when a
+// browser or embedding policy blocks frames. Only allow local route prefixes.
+export fn frame(id: string, title: string, base: string = "/live"): string {
+    assert(web.fieldName(id) and not title->isBlank() and title.length <= 256)
+    assert(base->startsWith("/") and base.length + id.length + 1 <= 2048)
+    let parts = base->slice(1)->split("/")
+    assert(parts.length <= 31)
+    for part in parts {
+        assert(not (part in ["", ".", ".."]) and part->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"))
+    }
+    let path = base + "/" + id
+    let label = html.escape(title)
+    return '<iframe name="live-' + id + '" title="' + label + '" sandbox="allow-forms allow-same-origin" src="' + path + '"></iframe>' +
+        '<a href="' + path + '">Open ' + label + '</a>'
+}
+
+fn sections(components: list, token: string, suffix: string): string {
     var body = ""
     for instance in checked(components) {
         body += '<section id="live-' + instance.id + '">'
@@ -129,31 +145,62 @@ export fn render(components: list, token: string): string {
             for binding in control.bindings {
                 fields = fields->push(field(binding.rule.name, binding.label, binding.value, binding.error))
             }
-            body += markup(instance.id + "." + control.name, token, fields, control.submit)
+            body += markup(instance.id + "." + control.name + suffix, token, fields, control.submit)
         }
         body += "</section>"
     }
     return body
 }
 
+export fn render(components: list, token: string): string => sections(components, token, "")
+
+// The version belongs to this instance, so a sibling can remain untouched.
+export fn fragment(instance: Component, token: string, revision: Revision): string {
+    return sections([instance], token, ".{revision}")
+}
+
 fn rejected(input: web.Validation): Event {
     return {id: "", state: {}, action: "", input: input}
 }
 
-export fn dispatch(ctx: web.Context, components: list, token: string): Event {
+// Compare canonical decimal strings so hostile input cannot overflow.
+fn validRevision(value: string): bool {
+    if value == "" or value.length > 19 or not value->containsOnly("0123456789") { return false }
+    if value.length > 1 and value->startsWith("0") { return false }
+    return value.length < 19 or value <= "9223372036854775807"
+}
+
+fn deliver(ctx: web.Context, components: list, token: string, revision: Revision?): Event {
     let data = posted(ctx, token)
     if not data.ok { return rejected(data) }
     let key = data.values->get("_action", "")
     for instance in checked(components) {
         for control in instance.actions {
-            if key == instance.id + "." + control.name {
-                var rules = []
-                for binding in control.bindings { rules = rules->push(binding.rule) }
-                let input = web.check(data.values->remove("_action"), rules)
-                if not input.ok { return rejected(input) }
-                return {id: instance.id, state: instance.state, action: control.name, input: input}
+            let name = instance.id + "." + control.name
+            if revision != null {
+                if not key->startsWith(name + ".") { continue }
+                let seen = key->slice(name.length + 1)
+                if not validRevision(seen) { return rejected(web.invalid(http.forbidden, "action")) }
+                if seen != "{revision}" { return rejected(web.invalid(http.conflict, "stale")) }
+            } else if key != name {
+                continue
             }
+            var rules = []
+            for binding in control.bindings { rules = rules->push(binding.rule) }
+            let input = web.check(data.values->remove("_action"), rules)
+            if not input.ok { return rejected(input) }
+            return {id: instance.id, state: instance.state, action: control.name, input: input}
         }
     }
     return rejected(web.invalid(http.forbidden, "action"))
+}
+
+export fn dispatch(ctx: web.Context, components: list, token: string): Event {
+    return deliver(ctx, components, token, null)
+}
+
+// Select the authorized instance from the route, never from the submitted
+// action. The application must also check this revision in its atomic write.
+export fn update(ctx: web.Context, instance: Component, token: string, revision: Revision): Event {
+    return deliver(ctx, [instance], token, revision)
 }

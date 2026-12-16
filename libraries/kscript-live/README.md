@@ -1,10 +1,46 @@
 # Server-rendered components and forms
 
-Add `kscript/live` and `kscript/html` alongside [the web dependencies](../kscript-web/README.md). Map GET and POST for the same path. Each interaction submits an ordinary HTML form and renders a complete response without JavaScript.
+Add `kscript/live` and `kscript/html` alongside [the web dependencies](../kscript-web/README.md). Each interaction submits an ordinary HTML form. You can update one component or render the whole page. Both work with JavaScript disabled.
 
 The application authenticates the session, checks access to the resource and supplies a separate CSRF token from trusted session state. Generate it with `crypto.randomToken()` from `kscript/crypto` or another source of 32 random bytes encoded as 64 lowercase hexadecimal characters. Keep the expected token on the server. Never put login credentials in the form or trust a token supplied by the request as the expected value.
 
-## Two instances of a typed component
+## Update one component
+
+The [counter example](examples/counters.kscript) embeds two independently editable counters on the same page. Typing a draft name on the right and clicking the left counter preserves the draft and the parent page. Each counter is a sandboxed same-origin HTML document. The browser replaces just that document after a click. Each frame adds a GET on initial load. Changes from other tabs appear on the next request.
+
+Use `kscript/http` 0.2.1-rc.4 or later. Give each instance a unique [field name](../kscript-web/README.md) and an accessible title. Compose the rendered frames into a trusted HTML template.
+
+~~~~kscript
+import "kscript/html" as html
+import "kscript/live" as live
+
+export fn dashboard(): string {
+    let page = ```html
+<main>
+  <h1>Counters</h1>
+  {{>left}}
+  {{>right}}
+</main>
+```
+    let left = live.frame("left", "Tea counter")
+    let right = live.frame("right", "Coffee counter")
+    return html.compose(page, {}, {left: left, right: right})
+}
+~~~~
+
+Send both the parent and component documents with `http.respond(request, http.ok, body, "text/html", components: true)`. This allows same-origin frames and form submissions while blocking scripts. Use the actual status for error pages. A link beside each frame opens the same endpoint as a regular page for browsers that block embedded documents.
+
+Map GET and POST to `/live/:id`. To use a different local prefix, pass `base: "/some/path"` to `live.frame` and change the routes to match. Load the instance by authenticated session and route ID. Never choose it from submitted form data.
+
+1. On GET, render `live.fragment(instance, token, revision)` in the component document. Use a server-side CSRF token specific to this session and instance. Keep a nonnegative integer `live.Revision` for this instance.
+2. On POST, reload authorized state and call `live.update(ctx, instance, token, revision)`. It accepts only the declared actions and bindings for this instance. The hidden action key includes its revision, for example `left.increment.0`. Check `event.input.ok` before writing. A mismatched revision returns 409 with `_request` set to `stale`. Render the latest state with a message so the user can review and retry.
+3. Check the session, ID and revision again in the write and increment the revision atomically. If another request won the race, return 409. Reload the instance and render its new controls. Only the application owns persistence and authorization.
+
+Run `python3 -B tests/reactive.py /path/to/kscript /path/to/kscript-services` from the repository root. The test creates disposable SQLite sessions and checks both the locked VM and standalone build. The example's single-cookie lookup is a test fixture. Use your application's authenticated session in production. The library itself needs no service grant.
+
+For real clicks, append `--browser` with Node, Playwright and Chromium installed. The optional driver loads `playwright` from Node's module path. Set `CHROMIUM_EXECUTABLE_PATH` to select a local browser. The test disables JavaScript in the page and checks independent frame navigation, preservation of unsaved inputs, stale forms and the direct link.
+
+## Render a full page with two instances
 
 Use a typed function for each component. Give each instance a stable ID and the current state for this user. Declare only the actions the user can perform now.
 

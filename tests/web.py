@@ -170,7 +170,22 @@ def api(command, cwd):
         verify(send(address, b"PATCH" + target + payload), 202, b"demo a=%20&b=2 true")
         verify(send(address, b"DELETE" + target + b"\r\n"), 204)
         verify(send(address, b"OPTIONS" + target + b"\r\n"), 200, b"ready")
-        for route in [b"/invalid-type", b"/invalid-allow", b"/invalid-status"]:
+        frames = send(address, OK.replace(b"/ ", b"/frames "))
+        assert b"default-src 'none'; frame-src 'self'; frame-ancestors 'self'; form-action 'self'; base-uri 'none'\r\n" in frames
+        assert b"Set-Cookie:" not in frames
+        for token, age in ((b"a" * 64, b"2592000"), (b"", b"0")):
+            value = b"__Host-kscript=" + token + b"; Path=/; Max-Age=" + age + b"; Secure; HttpOnly; SameSite=Strict"
+            request = b"POST /cookie HTTP/1.1\r\n" + HOST + b"Content-Length: %d\r\n\r\n" % len(value)
+            response = send(address, request + value)
+            assert response.count(b"Set-Cookie: ") == 1 and b"Set-Cookie: " + value + b"\r\n" in response
+            assert b"frame-src" not in response
+            for bad in [value + b"\r\nX-Test: data", value + b"; Domain=other", value.replace(b"HttpOnly", b""),
+                        value.replace(b"Strict", b"None"), value.replace(b"__Host-", b""),
+                        value.replace(age + b"; Secure", b"2592001; Secure"),
+                        value.replace(age + b"; Secure", b"01; Secure")]:
+                head = b"POST /cookie HTTP/1.1\r\n" + HOST + b"Content-Length: %d\r\n\r\n" % len(bad)
+                assert not send(address, head + bad, denied=True)
+        for route in [b"/invalid-type", b"/invalid-allow", b"/invalid-status", b"/invalid-frames"]:
             assert not send(address, OK.replace(b"/ ", route + b" "), denied=True)
         verify(send(address, b"OPTIONS" + target + b"\r\n"), 200, b"ready")
         assert server.poll() is None
@@ -233,7 +248,13 @@ def check(kscript, root):
     # A separate application consumes the public API without a file grant.
     (app / "api.kscript").write_text(r'''import "kscript/http" as http
 let req = http.receive()
-if req.path == "/invalid-type" {
+if req.path == "/frames" {
+    assert(http.respond(req, http.ok, "frame", "text/html", components: true))
+} else if req.path == "/invalid-frames" {
+    assert(http.respond(req, http.ok, components: true))
+} else if req.path == "/cookie" {
+    assert(http.respond(req, http.noContent, setCookie: req.body))
+} else if req.path == "/invalid-type" {
     assert(http.respond(req, 200, "oops", "text/plain\r\nInjected: true"))
 } else if req.path == "/invalid-allow" {
     assert(http.respond(req, 405, allow: "GET\r\nInjected: true"))
@@ -272,6 +293,9 @@ if req.path == "/invalid-type" {
     ]:
         probe(render + f"('{invalid}', {{a: 'x'}})", error="KS_ASSERT")
     compose = 'import "kscript/html" as html\necho html.compose'
+    limits = '<input minlength="{{@min}}" maxlength="{{@max}}">'
+    output = probe(compose + f"('{limits}', {{min: '15', max: '128'}}, {{}})")
+    assert output["output"] == '<input minlength="15" maxlength="128">'
     template = '<a href="{{@link}}" title="{{@name}}">{{name}}</a>{{>body}}'
     output = probe(compose + f"('{template}', " +
                    """{link: "/docs/?p=1&x=2#id", name: '<&"{{>body}}'}, {body: "<br>"})""")
@@ -283,6 +307,9 @@ if req.path == "/invalid-type" {
         ('<a title="{{@v}}" href="{{v}}">', 'http://example.invalid'),
         ('<a title="{{@v}}" href="{{@v}}">', 'http://example.invalid'),
         ('<a title="{{@v}}" href="{{>v}}">', 'text'),
+        ('<input minlength="{{@v}}">', ''), ('<input minlength="{{@v}}">', '-1'),
+        ('<input maxlength="{{@v}}">', '2147483648'),
+        ('<input maxlength="{{@v}}">', '15" required="true'),
         ('<a onclick="{{@v}}">', 'alert(1)'),
         ('<a href="{{v}}">', 'unsafe'), ('<a href="{{@v}}more">', 'unsafe'),
         ('{{>v}}', 'user text'), ('{{missing}}', ''), ('{{v', ''),

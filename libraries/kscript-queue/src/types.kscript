@@ -5,5 +5,11 @@ export type JobId with [int] { min: 1 }
 export type Cursor with [int] { min: 0 }
 export type PageSize with [int] { min: 1, max: 100 }
 export type IntervalSeconds with [int] { min: 1, max: 2592000 }
+export type PollMilliseconds with [int] { min: 10, max: 1000 }
+export type PollLimit with [int] { min: 1, max: 86400 }
+export interface Worker {
+    name: slug, generation: Cursor, leaseSeconds: LeaseSeconds,
+    pollMilliseconds: PollMilliseconds, maxIdlePolls: PollLimit
+}
 export interface Job { id: int, payload: string, attempts: int, lease: string, expiresAt: int }
 export interface Failure { id: JobId, payload: string, attempts: Attempts }
