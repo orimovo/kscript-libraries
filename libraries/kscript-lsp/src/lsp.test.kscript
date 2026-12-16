@@ -14,7 +14,7 @@ fn testWarningSeverity() {
     let found = publish({uri: "file:///a", version: 2, issue: null, issues: [warning, warning]})
     assert(found.length == 2 and found[0].severity == 2 and found[1].code == "KS_NAMING")
     let mixed = publish({uri: "file:///a", version: 3, issue: {range: span(), code: "KS_NAME", message: "x"}, issues: [warning]})
-    assert(mixed->map(fn(d) => d.severity) == [1, 2])
+    assert(mixed.length == 2 and mixed[0].severity == 1 and mixed[1].severity == 2)
 }
 
 fn testCleared() {
