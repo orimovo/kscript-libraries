@@ -4,6 +4,7 @@
   "dependencies": {
     "kscript/http": { "path": "kscript-http" },
     "kscript/middleware": { "path": "kscript-middleware" },
+    "kscript/policy": { "path": "kscript-policy" },
     "kscript/query": { "path": "kscript-query" },
     "kscript/router": { "path": "kscript-router" },
     "kscript/routes": { "path": "kscript-routes", "listen": true },

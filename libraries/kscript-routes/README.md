@@ -1,6 +1,6 @@
 # Serve text routes
 
-Use a host CLI with scoped blocks and listener delegation. Add `kscript/routes`, `kscript/http`, `kscript/middleware`, `kscript/web`, `kscript/router` and `kscript/query` to the application. Set `"listen": true` on the **routes** dependency so it can call the reviewed [HTTP adapter](../kscript-http/README.md). Keep the application lock under version control.
+Use a host CLI with scoped blocks and listener delegation. Add `kscript/routes`, `kscript/policy`, `kscript/http`, `kscript/middleware`, `kscript/web`, `kscript/router` and `kscript/query` to the application. Set `"listen": true` on the **routes** dependency so it can call the reviewed [HTTP adapter](../kscript-http/README.md). Keep the application lock under version control.
 
 Save this as `main.kscript`. The [middleware guard](../kscript-middleware/README.md) requires a nonempty body for POST.
 
@@ -27,6 +27,7 @@ The [challenge example](../../examples/route-groups/main.kscript) uses `kscript/
 import "kscript/http" as http
 import "kscript/middleware" as gate
 import "kscript/routes" as routes
+import "./policies.kscript" as policies
 
 fn input(ctx: routes.Context): string => "Challenge " + ctx.params["id"]
 fn submit(ctx: routes.Context): string => ctx.params["id"] + ": " + ctx.request.body
@@ -35,22 +36,23 @@ let request = http.receive()
 let version = gate {
     use(gate.guard(request->header("X-API-Version") == "1", http.badRequest))
 }
-let hasAnswer = gate.guard(request.body != "", http.unprocessableContent)
 
 routes(request: request) {
     get("/ping") { return "pong" }
     group("/challenge/:id", version) {
         get("/input", input)
-        put("/answer", submit)->use(hasAnswer)
+        put("/answer", submit)->require(policies.HasAnswer())
     }
 }
 ```
+
+[policies.kscript](../../examples/route-groups/policies.kscript) declares the [policy](../kscript-policy/README.md) in a separate file. The routes library calls its `allowed(request)` method only after a method and path match and previous guards have passed. A denied request keeps the first failure status and skips the handler.
 
 From the libraries repository root, copy the locked example and its packages into a temporary directory.
 
 ```sh
 app=$(mktemp -d)
-cp -R examples/route-groups/. libraries/kscript-routes libraries/kscript-http libraries/kscript-middleware libraries/kscript-web libraries/kscript-router libraries/kscript-query "$app/"
+cp -R examples/route-groups/. libraries/kscript-routes libraries/kscript-policy libraries/kscript-http libraries/kscript-middleware libraries/kscript-web libraries/kscript-router libraries/kscript-query "$app/"
 (cd "$app" && kscript check --locked && kscript serve --port 8000 --locked)
 ```
 

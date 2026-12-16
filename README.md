@@ -159,6 +159,7 @@ After the Linux, Windows and macOS checks pass on main, CI tags new package vers
 
 | Install with `kscript lib add` | Public API | Runtime access |
 | --- | --- | --- |
+| [kscript/policy](libraries/kscript-policy/README.md) | Named, deferred request checks | No host permissions |
 | [kscript/routes](libraries/kscript-routes/README.md) | Lazy text handlers and typed guards | Explicit listener delegation and a runtime listener |
 | [kscript/router](libraries/kscript-router/README.md) | Typed routes, groups, path parameters and method selection | None |
 | [kscript/calendar](libraries/kscript-calendar/README.md) | Gregorian date arithmetic, ISO timestamps and UTC offsets | None |

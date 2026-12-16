@@ -30,6 +30,18 @@
       },
       "sha256": "3b7f8b615b9e8f9864081beb7fe6c0db5befe53631f7cb690d06ffd12fabfdf9"
     },
+    "kscript-policy/src/index.kscript": {
+      "imports": {
+        "gate": "kscript-middleware/src/index.kscript",
+        "http": "kscript-http/src/index.kscript"
+      },
+      "manifest": {
+        "name": "kscript/policy",
+        "sha256": "6fbc381538c4b0fa5e74590a6c7f9d311125b411d8bae6d44278004b0f605233",
+        "version": "0.1.0"
+      },
+      "sha256": "ab640b2f064cc5b882dd98ac8a45ec966833f628b5f12874f4a4a8cbb233494a"
+    },
     "kscript-query/src/index.kscript": {
       "imports": {},
       "manifest": {
@@ -52,15 +64,16 @@
       "imports": {
         "gate": "kscript-middleware/src/index.kscript",
         "http": "kscript-http/src/index.kscript",
+        "policies": "kscript-policy/src/index.kscript",
         "router": "kscript-router/src/index.kscript"
       },
       "manifest": {
         "listenDelegated": true,
         "name": "kscript/routes",
-        "sha256": "c44ab437bbb0296f80b64730a4602f65e126a9ea43cf9b24297246223c037028",
+        "sha256": "91b15c85d9bdb9bd73b26ebd5a58c613eaf75ba4d759f6467eef153de18af13b",
         "version": "0.1.2"
       },
-      "sha256": "c1c01cd5d5e521aa1abc8c3740ae9d3f5884fc657bc0ec9ceaabfff5b60ff996"
+      "sha256": "257b195fb46d773729415b165cb04113d4611608e1a09ca56a7604b9366dbe7d"
     },
     "kscript-web/src/index.kscript": {
       "imports": {
@@ -82,13 +95,26 @@
       "imports": {
         "gate": "kscript-middleware/src/index.kscript",
         "http": "kscript-http/src/index.kscript",
+        "policies": "policies.kscript",
         "routes": "kscript-routes/src/index.kscript"
       },
       "manifest": {
         "name": null,
-        "sha256": "6c6eab3f9ce5b3ed1887cab98e76981d0f6363f71c28200428a49648f78d62d1",
+        "sha256": "1d1c31827f15f56dcad70f441d3c3ac03d95dbf08530c481c90eb6a4f97b995e",
         "version": null
       }
+    },
+    "policies.kscript": {
+      "imports": {
+        "http": "kscript-http/src/index.kscript",
+        "policy": "kscript-policy/src/index.kscript"
+      },
+      "manifest": {
+        "name": null,
+        "sha256": "1d1c31827f15f56dcad70f441d3c3ac03d95dbf08530c481c90eb6a4f97b995e",
+        "version": null
+      },
+      "sha256": "e1c8b2e497c5f3a737a4262ab73f2a90a5882aac7fb41e55f9164f24ed8a3422"
     }
   },
   "schemaVersion": 1

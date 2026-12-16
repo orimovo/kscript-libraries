@@ -41,6 +41,11 @@ def exercise(command, cwd, fixture):
             check(b"PUT /challenge/7/answer", 422, headers=version)
             check(b"PUT /challenge/7/answer", 200, b"7: tea", headers=version, payload=b"tea")
         elif fixture == "groups":
+            check(b"GET /restricted", 200, b"ready")
+            check(b"HEAD /restricted", 403)
+            check(b"PUT /restricted", 403)
+            check(b"POST /restricted", 405, allow=b"GET, HEAD, PUT")
+            check(b"GET /never", 404)
             check(b"GET /challenge/007/input", 200, b"007")
             check(b"HEAD /challenge/007/input", 200, b"007")
             check(b"POST /challenge/007/input", 405, allow=b"GET, HEAD")
@@ -82,7 +87,7 @@ def exercise(command, cwd, fixture):
 def run(kscript, root):
     app = root / "app"
     deps = {}
-    for slug in ("routes", "http", "middleware", "router", "web", "query"):
+    for slug in ("routes", "http", "middleware", "policy", "router", "web", "query"):
         package = PACKAGE.parent / ("kscript-" + slug)
         shutil.copytree(package, app / package.name)
         deps["kscript/" + slug] = {"path": package.name}
@@ -132,8 +137,18 @@ def run(kscript, root):
         exercise([exe, "--serve", "--listen", "127.0.0.1:0"], root, fixture)
         print(f"Verified {fixture} on the locked VM and standalone", flush=True)
 
+    # A policy implementation is part of the locked application graph.
+    with (app / "policies.kscript").open("a", encoding="utf-8") as policies:
+        policies.write("\n// changed after locking\n")
+    cli("check", error="KS_LOCK_DRIFT")
+
     imports = 'import "kscript/routes" as routes\n'
+    imports += 'import "kscript/policy" as policy\nimport "kscript/http" as http\n'
     for source, error in [
+        ('routes Named() { get("/") { return "ok" } }', "KS_SIGNATURE"),
+        ('policy Missing {}', "KS_MISSING"),
+        ('policy Invalid { fn allowed(request: string): bool => true }', "KS_SIGNATURE"),
+        ('fn ok(): string => "ok"\nroutes { get("/", ok)->require(true) }', "KS_TYPE"),
         ('routes { get(path: 1) { return "ok" } }', "KS_TYPE"),
         ('routes(with: true) { get(path: "/") { return "ok" } }', "KS_TYPE"),
         ('routes { get(path: "/") { return 1 } }', "KS_TYPE"),
@@ -147,7 +162,13 @@ def run(kscript, root):
         entry.write_text(imports + source, encoding="utf-8")
         cli("lock", error=error)
     request = 'let req = {status: 200, method: "GET", path: "/", query: "", headers: {}, body: ""}\n'
+    # Matching the public fields cannot install a method or authorise a request.
+    entry.write_text(imports + request + 'let fake: policy.Policy = {name: "fake", failure: 403}\n'
+                     'routes.modifyRequire(routes.get(routes.block(request: req), "/"), fake)', encoding="utf-8")
+    cli("lock")
+    cli("run", error="KS_BLOCK_METHOD")
     for source in [
+        'policy Invalid(failure: http.ok) { fn allowed(request: http.Request): bool => true }',
         'routes.block(with: {allowed: false, failure: 200}, request: req)',
         'routes.group(routes.block(request: req), "/", {allowed: false, failure: 200})',
         'routes.modifyUse(routes.get(routes.block(request: req), "/"), {allowed: false, failure: 200})',

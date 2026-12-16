@@ -1,3 +1,5 @@
+import "kscript/http" as http
+import "kscript/policy" as policy
 import "kscript/routes" as routes
 import "kscript/middleware" as gate
 
@@ -10,8 +12,20 @@ fn unexpected(): string {
     return "unreachable"
 }
 
+policy Never {
+    fn allowed(request: http.Request): bool {
+        assert(false)
+        return true
+    }
+}
+policy ReadOnly {
+    fn allowed(request: http.Request): bool => request.method == http.Method.GET
+}
+
 let req = {status: 200, method: "GET", path: "/7", query: "", headers: {}, body: ""}
 let selected = routes.get(routes.block(request: req), "/:id")
+assert(ReadOnly->allowed(selected.request))
+assert(ReadOnly->check(selected.request) == gate.guard(true))
 assert(selected.params == {id: "7"})
 let denied = routes.modifyUse(selected, gate.owner(false))
 assert(denied.params.length == 0 and not routes.matches(denied))
@@ -21,6 +35,9 @@ let middleware = gate {
     use(gate.throttle(true))
 }
 routes(middleware) {
+    get("/restricted", ready)->require(ReadOnly)
+    put("/restricted", unexpected)->require(ReadOnly)->require(Never)
+    get("/never", unexpected)->use(gate.owner(false))->require(Never)
     group("/challenge/:id", gate.signedIn(true)) {
         get("/input", input)
         put("/answer", submit)->use(gate.owner(true))
@@ -32,7 +49,7 @@ routes(middleware) {
     }
     group("/locked", gate.throttle(false)) {
         group("/nested", gate.owner(false)) {
-            get("/", unexpected)->use(gate.signedIn(true))
+            get("/", unexpected)->require(Never)
         }
     }
     get("/locked/nested", unexpected)

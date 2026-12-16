@@ -34,7 +34,7 @@ Save this as `main.kscript`, run `kscript lock main.kscript` and then `kscript r
 
 ## Route blocks
 
-In the [challenge example](../kscript-routes/README.md#guard-a-group-and-one-route), `gate { use(...) }` combines decisions into one guard. Passing it to `group("/challenge/:id", version)` checks the API version for both GET and PUT. Chaining `->use(hasAnswer)` to PUT checks the body on that route alone. The version check validates the request format and provides no authentication.
+In the [challenge example](../kscript-routes/README.md#guard-a-group-and-one-route), `gate { use(...) }` combines decisions into one guard. Passing it to `group("/challenge/:id", version)` checks the API version for both GET and PUT. Chaining `->require(policies.HasAnswer())` to PUT checks the body on that route alone. Use `->use(guard)` for an existing decision or [a named policy](../kscript-policy/README.md) for a check that should run only after a match. The version check validates the request format and provides no authentication.
 
 Apply a guard to all routes with `routes(with: policy)`. Group guards follow from outermost to innermost, then route guards in declaration order. The first rejection wins and the handler never runs. Keep each decision free of side effects because arguments can be evaluated even for an unmatched route.
 

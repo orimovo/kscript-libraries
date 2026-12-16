@@ -1,3 +1,4 @@
+import "kscript/policy" as policies
 import "kscript/router" as router
 import "kscript/http" as http
 import "kscript/middleware" as gate
@@ -47,6 +48,12 @@ export fn modifyUse(self: Scope, guard: gate.Guard): Scope {
     let status = apply(self.status, guard)
     return {request: self.request, status: status, selected: true, allow: [],
             prefix: self.prefix, parents: self.parents, params: status == http.ok ? self.params : {}}
+}
+
+// A deferred policy sees only the selected request after earlier guards pass.
+export fn modifyRequire(self: Scope, rule: policies.Policy): Scope {
+    if not matches(self) { return self }
+    return modifyUse(self, rule->check(self.request))
 }
 
 fn select(self: Scope, method: http.Method, path: string): Scope {

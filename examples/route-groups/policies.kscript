@@ -1,0 +1,6 @@
+import "kscript/http" as http
+import "kscript/policy" as policy
+
+export policy HasAnswer(failure: http.unprocessableContent) {
+    fn allowed(request: http.Request): bool => request.body != ""
+}
