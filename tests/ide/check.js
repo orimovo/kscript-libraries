@@ -99,7 +99,8 @@ const api = {
   TestRunRequest: class { constructor(include) { this.include = include; } },
   TestRunProfileKind: { Run: 1 }, StatusBarAlignment: { Right: 2 },
   tests: { createTestController: () => controller },
-  CompletionItemKind: { Property: 9, Field: 4 },
+  CompletionItemKind: { Property: 9, Field: 4, Snippet: 14 },
+  SnippetString: class { constructor(value) { this.value = value; } },
   MarkdownString: class { appendText(value) { this.value = value; return this; } },
   Hover: class { constructor(contents, range) { Object.assign(this, { contents, range }); } },
   Location: class { constructor(uri, range) { Object.assign(this, { uri, range }); } },
@@ -196,6 +197,12 @@ async function languageFeatures(change) {
   api.window.activeTextEditor.selection = { active: at };
   registered.view.resolveWebviewView(panel);
   assert.equal(panel.webview.options.enableScripts, false);
+  const local = new api.CompletionItem('ok');
+  local.detail = 'let ok: int';
+  registered.completion.resolveCompletionItem(local);
+  assert.match(panel.webview.html, /Integer/);
+  assert.match(panel.webview.html, /let count: int = 1/);
+  assert.match(panel.webview.html, /Quick reference/);
   const sample = new api.CompletionItem('test');
   sample.detail = 'test()';
   sample.documentation = '<b>untrusted & text</b>';
@@ -270,6 +277,19 @@ async function exercise() {
   assert.equal(mcp.cwd.fsPath, root);
   assert.deepEqual(mcp.args, ['mcp', '--env', 'local']);
   if (registered.hover) await languageFeatures(change);
+  change('fn main() {\n    f\n}');
+  const suggestions = (await complete(5)).items;
+  const loop = suggestions.find(item => item.label === 'for');
+  assert(loop, JSON.stringify(suggestions));
+  assert.equal(loop.kind, 14);
+  assert.deepEqual(loop.range, new Range(new Position(1, 4), new Position(1, 5)));
+  assert.match(loop.insertText.value, /^for .* in /);
+  for (const text of ['// f', 'x.f', 'echo "f']) {
+    change('fn main() {\n' + text + '\n}');
+    assert(!(await complete(text.length)).items.some(item => item.kind === 14));
+  }
+  change('/*\n f\n*/');
+  assert(!(await complete(2)).items.some(item => item.kind === 14));
   const stale = complete(2);
   change('echo 1\n// who.do');
   assert.equal(await stale, undefined);
@@ -299,6 +319,19 @@ async function exercise() {
   await registered['kscript.runTestsInFile']();
   assert.deepEqual(results.at(-1), ['passed', 'sample.test.kscript']);
   api.window.activeTextEditor = { document: doc };
+  const modules = workspace.findFiles;
+  const simple = fileUri(path.join(root, 'pricing.kscript'));
+  workspace.findFiles = async () => [simple, doc.uri, suite, fileUri(path.join(root, '..', 'other.kscript'))];
+  api.window.showQuickPick = async items => { assert.deepEqual(items, [{label: './pricing.kscript'}]); return items[0]; };
+  api.window.showInputBox = async options => { assert(options.validateInput('bad-alias')); return 'pricing'; };
+  const inserted = [];
+  api.window.activeTextEditor.edit = action => action({ insert(at, text) { inserted.push([at, text]); } });
+  await registered['kscript.import']();
+  assert.deepEqual(inserted, [[new Position(0, 0), 'import "./pricing.kscript" as pricing\n']]);
+  api.window.showInputBox = async () => { doc.version++; return 'pricing'; };
+  await registered['kscript.import']();
+  assert.equal(inserted.length, 1);
+  workspace.findFiles = modules;
   const starter = fileUri(path.join(root, 'starter.kscript'));
   api.window.showSaveDialog = async () => starter;
   api.window.showTextDocument = async uri => { registered.opened = uri; };

@@ -1,0 +1,31 @@
+// Editor syntax comes from KScript. The packager only translates this stream
+// to the snippet format and TextMate grammar understood by desktop editors.
+fn snippet(prefix: string, title: string, body: string) {
+    echo prefix
+    echo title
+    echo body
+}
+
+snippet("main", "Program entry point", 'fn main() {\n\techo "${1:Hello from KScript}"\n}')
+snippet("fn", "Declare a typed function", 'fn ${1:double}(${2:value}: ${3:int}): ${3:int} {\n\treturn ${4:value * 2}\n}')
+snippet("for", "Iterate over a collection", 'for ${1:item} in ${2:[1, 2, 3]} {\n\techo ${1:item}\n}')
+snippet("fori", "Iterate over a range", 'for ${1:i} in ${2:0}..${3:10} {\n\techo ${1:i}\n}')
+snippet("while", "Repeat while a condition holds", 'while ${1:false} {\n\t${2:break}\n}')
+snippet("if", "Branch on a condition", 'if ${1:true} {\n\t${2:echo "yes"}\n}')
+snippet("else", "Provide a fallback branch", 'if ${1:true} {\n\t${2:echo "yes"}\n} else {\n\t${3:echo "no"}\n}')
+snippet("echo", "Print a value", 'echo ${1:"Hello from KScript"}')
+snippet("let", "Bind a typed value", 'let ${1:count}: ${2:int} = ${3:1}')
+snippet("var", "Declare a mutable variable", 'var ${1:count} = ${2:0}')
+snippet("const", "Define a constant", 'const ${1:limit} = ${2:100}')
+snippet("return", "Return a result", 'return ${1:value}')
+snippet("import", "Import a local module", 'import "${1:./pricing.kscript}" as ${2:pricing}')
+snippet("lib", "Import a declared dependency", 'import "${1:kscript/html}" as ${2:html}')
+snippet("interface", "Define a record", 'interface ${1:Point} {\n\t${2:x}: ${3:int}\n}')
+snippet("type", "Refine a native type", 'type ${1:CompanyId} with [int] { min: ${2:1} }')
+snippet("enum", "Declare named alternatives", 'enum ${1:Period} { ${2:monthly}, ${3:yearly} }')
+snippet("export", "Export a library function", 'export fn ${1:label}(${2:value}: string): string {\n\treturn ${2:value}\n}')
+snippet("test", "Declare a test in a .test.kscript file", 'fn test${1:Invoice}() {\n\tassert(${2:GBP12.50 * 3 == GBP37.50})\n}')
+snippet("assert", "Verify a condition", 'assert(${1:true})')
+snippet("email", "Validate an email address", 'let ${1:contact}: email = "${2:Joan@Example.COM}"')
+snippet("money", "Use a money literal", 'let ${1:price} = ${2:GBP12.50}')
+snippet("html", "Render a text component", 'html.render("<p>Welcome</p>", {})')

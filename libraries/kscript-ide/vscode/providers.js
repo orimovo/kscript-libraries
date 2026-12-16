@@ -2,6 +2,7 @@
 // no access to other files or commands, even through edits or documentation.
 'use strict';
 const vscode = require('vscode');
+const { statements } = require('./helpers');
 const path = require('node:path');
 const { languages, workspace } = vscode;
 const position = p => new vscode.Position(p.line, p.character);
@@ -88,7 +89,7 @@ function registerProviders(selector, capabilities, server, documents, registrati
     resolveCompletionItem: item => docs.suggest(item),
     async provideCompletionItems(doc, at, token) {
       const reply = await request('completion', doc, token, at);
-      if (reply) return new vscode.CompletionList(reply.items.map(completion), reply.isIncomplete);
+      if (reply) return new vscode.CompletionList([...statements(doc, at), ...reply.items.map(completion)], reply.isIncomplete);
     },
   }, ...(c.completionProvider.triggerCharacters || [])));
 

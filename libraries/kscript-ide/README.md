@@ -42,6 +42,16 @@ The KScript command returns an installation request. The CLI owns the verified a
 
 ## FlowIDE desktop
 
-Install the KScript developer CLI. In FlowIDE 0.20.1, disable the bundled C# KScript extension (`orimovo.kscript`). Choose **Extensions → + → From a file**, import the 0.2.1 `kscript-ide.vsix` from the matching catalogue and reopen a trusted folder. The extension uses `~/.kscript/bin/kscript` by default. Set `kscript.server.path` to an absolute path for custom installs. Older 0.2.0 archives have a Check File and Format incompatibility with FlowIDE's extension host.
+Install the KScript developer CLI. In FlowIDE 0.20.1, disable the bundled C# KScript extension (`orimovo.kscript`). Choose **Extensions → + → From a file**, import the 0.3.0 `kscript-ide.vsix` from the matching catalogue and reopen a trusted folder. The extension uses `~/.kscript/bin/kscript` by default. Set `kscript.server.path` to an absolute path for custom installs. Older 0.2.0 archives have a Check File and Format incompatibility with FlowIDE's extension host.
 
 Use the integrated terminal to run `kscript new --app demo`. Open `demo/main.kscript` and try completion, Check File and Format Document. Run `kscript main.kscript` from the demo folder. The VS Code debugger instructions above apply to VS Code.
+
+## Write and explore code
+
+Type `f` on a blank statement line inside a function and select **for** or **fori**. Tab moves between placeholders. Use **Insert Snippet** to browse declarations, tests and native types. **KScript: Add Import** offers local modules and selected source libraries. Choose an alias to insert an import at the start of the active file. Nothing is installed or saved automatically.
+
+**KScript: Make** asks the developer CLI which templates it provides. Choose a template and name to create and open the file. This command and automatic `fn main()` startup require a CLI newer than preview 0.1.5. **Open Docs** displays the symbol at the caret with a searchable offline reference. Expand a heading to inspect a snippet. Pin the pane to retain the current entry.
+
+### Regenerate editor syntax
+
+The IDE library owns [the native snippet generator](syntax/generate.kscript). From this directory run `python3 -B generate.py /path/to/kscript` with the pinned developer CLI. It executes the KScript generator and reads `kscript describe --json` for the grammar's native types. The checked-in snapshots keep the offline build independent of the compiler build. The editor tests regenerate both in memory and reject drift. No generator runs when opening a project.

@@ -1,0 +1,185 @@
+{
+  "Program entry point": {
+    "prefix": "main",
+    "description": "Program entry point",
+    "body": [
+      "fn main() {",
+      "\techo \"${1:Hello from KScript}\"",
+      "}"
+    ]
+  },
+  "Declare a typed function": {
+    "prefix": "fn",
+    "description": "Declare a typed function",
+    "body": [
+      "fn ${1:double}(${2:value}: ${3:int}): ${3:int} {",
+      "\treturn ${4:value * 2}",
+      "}"
+    ]
+  },
+  "Iterate over a collection": {
+    "prefix": "for",
+    "description": "Iterate over a collection",
+    "body": [
+      "for ${1:item} in ${2:[1, 2, 3]} {",
+      "\techo ${1:item}",
+      "}"
+    ]
+  },
+  "Iterate over a range": {
+    "prefix": "fori",
+    "description": "Iterate over a range",
+    "body": [
+      "for ${1:i} in ${2:0}..${3:10} {",
+      "\techo ${1:i}",
+      "}"
+    ]
+  },
+  "Repeat while a condition holds": {
+    "prefix": "while",
+    "description": "Repeat while a condition holds",
+    "body": [
+      "while ${1:false} {",
+      "\t${2:break}",
+      "}"
+    ]
+  },
+  "Branch on a condition": {
+    "prefix": "if",
+    "description": "Branch on a condition",
+    "body": [
+      "if ${1:true} {",
+      "\t${2:echo \"yes\"}",
+      "}"
+    ]
+  },
+  "Provide a fallback branch": {
+    "prefix": "else",
+    "description": "Provide a fallback branch",
+    "body": [
+      "if ${1:true} {",
+      "\t${2:echo \"yes\"}",
+      "} else {",
+      "\t${3:echo \"no\"}",
+      "}"
+    ]
+  },
+  "Print a value": {
+    "prefix": "echo",
+    "description": "Print a value",
+    "body": [
+      "echo ${1:\"Hello from KScript\"}"
+    ]
+  },
+  "Bind a typed value": {
+    "prefix": "let",
+    "description": "Bind a typed value",
+    "body": [
+      "let ${1:count}: ${2:int} = ${3:1}"
+    ]
+  },
+  "Declare a mutable variable": {
+    "prefix": "var",
+    "description": "Declare a mutable variable",
+    "body": [
+      "var ${1:count} = ${2:0}"
+    ]
+  },
+  "Define a constant": {
+    "prefix": "const",
+    "description": "Define a constant",
+    "body": [
+      "const ${1:limit} = ${2:100}"
+    ]
+  },
+  "Return a result": {
+    "prefix": "return",
+    "description": "Return a result",
+    "body": [
+      "return ${1:value}"
+    ]
+  },
+  "Import a local module": {
+    "prefix": "import",
+    "description": "Import a local module",
+    "body": [
+      "import \"${1:./pricing.kscript}\" as ${2:pricing}"
+    ]
+  },
+  "Import a declared dependency": {
+    "prefix": "lib",
+    "description": "Import a declared dependency",
+    "body": [
+      "import \"${1:kscript/html}\" as ${2:html}"
+    ]
+  },
+  "Define a record": {
+    "prefix": "interface",
+    "description": "Define a record",
+    "body": [
+      "interface ${1:Point} {",
+      "\t${2:x}: ${3:int}",
+      "}"
+    ]
+  },
+  "Refine a native type": {
+    "prefix": "type",
+    "description": "Refine a native type",
+    "body": [
+      "type ${1:CompanyId} with [int] { min: ${2:1} }"
+    ]
+  },
+  "Declare named alternatives": {
+    "prefix": "enum",
+    "description": "Declare named alternatives",
+    "body": [
+      "enum ${1:Period} { ${2:monthly}, ${3:yearly} }"
+    ]
+  },
+  "Export a library function": {
+    "prefix": "export",
+    "description": "Export a library function",
+    "body": [
+      "export fn ${1:label}(${2:value}: string): string {",
+      "\treturn ${2:value}",
+      "}"
+    ]
+  },
+  "Declare a test in a .test.kscript file": {
+    "prefix": "test",
+    "description": "Declare a test in a .test.kscript file",
+    "body": [
+      "fn test${1:Invoice}() {",
+      "\tassert(${2:GBP12.50 * 3 == GBP37.50})",
+      "}"
+    ]
+  },
+  "Verify a condition": {
+    "prefix": "assert",
+    "description": "Verify a condition",
+    "body": [
+      "assert(${1:true})"
+    ]
+  },
+  "Validate an email address": {
+    "prefix": "email",
+    "description": "Validate an email address",
+    "body": [
+      "let ${1:contact}: email = \"${2:Joan@Example.COM}\""
+    ]
+  },
+  "Use a money literal": {
+    "prefix": "money",
+    "description": "Use a money literal",
+    "body": [
+      "let ${1:price} = ${2:GBP12.50}"
+    ]
+  },
+  "Render a text component": {
+    "prefix": "html",
+    "description": "Render a text component",
+    "body": [
+      "html.render(\"<p>Welcome</p>\", {})"
+    ]
+  }
+}

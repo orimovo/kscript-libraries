@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -14,7 +15,9 @@ HERE = Path(__file__).resolve().parent
 LIB = HERE.parents[1] / "libraries" / "kscript-ide"
 
 
-def package(root, env):
+def package(root, env, cli):
+    subprocess.run([sys.executable, "-B", LIB / "generate.py", cli, "--check"],
+                   check=True, env=env, timeout=45)
     vsix = root / "kscript-ide.vsix"
     second = root / "second.vsix"
     for path in (vsix, second):
@@ -28,6 +31,33 @@ def package(root, env):
     source = root / "extension"
     for path in source.rglob("*.json"):
         json.loads(path.read_text(encoding="utf-8"))
+    metadata = json.loads((source / "package.json").read_text(encoding="utf-8"))
+    icon = (source / metadata["icon"]).read_bytes()
+    assert icon[:8] == bytes.fromhex("89504e470d0a1a0a")
+    assert int.from_bytes(icon[16:20], "big") >= 128
+    assert icon == (LIB / "vscode/icon.png").read_bytes()
+    for item in metadata["contributes"]["snippets"] + metadata["contributes"]["grammars"]:
+        assert (source / item["path"]).is_file()
+    for name in metadata["contributes"]["languages"][0]["icon"].values():
+        assert (source / name).is_file()
+    assert (source / metadata["contributes"]["viewsContainers"]["activitybar"][0]["icon"]).is_file()
+    fixtures = root / "snippet-project"
+    fixtures.mkdir()
+    (fixtures / "pricing.kscript").write_text("export fn rate(): int => 4", encoding="utf-8")
+    shutil.copytree(LIB.parent / "kscript-html", fixtures / "kscript-html")
+    (fixtures / "kscript.json").write_text(json.dumps({
+        "schemaVersion": 1, "dependencies": {"kscript/html": {"path": "kscript-html"}}
+    }), encoding="utf-8")
+    snippets = json.loads((source / "snippets.json").read_text(encoding="utf-8"))
+    for item in snippets.values():
+        code = re.sub(r"\$\{\d+:([^}]*)\}", r"\1", "\n".join(item["body"]))
+        if item["prefix"] == "return":
+            code = "fn identity(value: int): int { " + code + " }"
+        if item["prefix"] == "html":
+            code = 'import "kscript/html" as html\n' + code
+        (fixtures / "probe.kscript").write_text(code + "\n", encoding="utf-8")
+        subprocess.run([cli, "check", "probe.kscript"], cwd=fixtures, check=True,
+                       stdout=subprocess.PIPE, timeout=10, env=env)
     return vsix
 
 
@@ -100,7 +130,7 @@ if __name__ == "__main__":
         environment = dict(os.environ, KSCRIPT_HOME=str(directory / "config"))
         environment.pop("KSCRIPT_ENV", None)
         environment["KSCRIPT_TEST_EDITOR"] = "yes" if options.editor else "no"
-        archive = package(directory, environment)
+        archive = package(directory, environment, executable)
         command(directory / "command", executable, environment)
         subprocess.run(["node", HERE / "check.js", directory, executable], check=True,
                        timeout=45, env=environment)

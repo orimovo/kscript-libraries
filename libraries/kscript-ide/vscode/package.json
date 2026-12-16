@@ -2,9 +2,13 @@
   "name": "kscript-ide",
   "displayName": "KScript",
   "description": "KScript language tools, navigation, refactoring, tests and debugging.",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "publisher": "orimovo",
   "icon": "icon.png",
+  "galleryBanner": { "color": "#5634c8", "theme": "dark" },
+  "homepage": "https://github.com/orimovo/kscript-lang#readme",
+  "repository": { "type": "git", "url": "https://github.com/orimovo/kscript-libraries.git", "directory": "libraries/kscript-ide" },
+  "license": "Apache-2.0",
   "engines": { "vscode": "^1.85.0" },
   "categories": ["Programming Languages", "Formatters"],
   "main": "./extension.js",
@@ -56,6 +60,7 @@
       "icon": { "light": "./icons/kscript-light.svg", "dark": "./icons/kscript-dark.svg" },
       "configuration": "./language-configuration.json"
     }],
+    "snippets": [{ "language": "kscript", "path": "./snippets.json" }],
     "grammars": [{
       "language": "kscript",
       "scopeName": "source.kscript",
@@ -78,6 +83,8 @@
       }
     },
     "commands": [
+      { "command": "kscript.import", "category": "KScript", "title": "Add Import…", "icon": "$(add)", "enablement": "isWorkspaceTrusted && editorLangId == kscript" },
+      { "command": "kscript.make", "category": "KScript", "title": "Make…", "icon": "$(new-file)", "enablement": "isWorkspaceTrusted && workspaceFolderCount != 0" },
       { "command": "kscript.newScript", "category": "KScript", "title": "New Script…", "enablement": "isWorkspaceTrusted" },
       { "command": "kscript.newProject", "category": "KScript", "title": "New Project…", "enablement": "isWorkspaceTrusted" },
       { "command": "kscript.openDocs", "category": "KScript", "title": "Open Docs", "enablement": "isWorkspaceTrusted" },
@@ -140,6 +147,10 @@
       "view/title": [
         { "command": "kscript.searchDocs", "when": "view == kscript.docsPane", "group": "navigation@1" },
         { "command": "kscript.pinDocs", "when": "view == kscript.docsPane", "group": "navigation@2" }
+      ],
+      "editor/context": [
+        { "command": "kscript.import", "when": "editorLangId == kscript && isWorkspaceTrusted", "group": "kscript@1" },
+        { "command": "kscript.make", "when": "editorLangId == kscript && isWorkspaceTrusted", "group": "kscript@2" }
       ],
       "editor/title": [
         { "command": "kscript.run", "when": "editorLangId == kscript && resourceScheme == file && isWorkspaceTrusted", "group": "navigation@1" },

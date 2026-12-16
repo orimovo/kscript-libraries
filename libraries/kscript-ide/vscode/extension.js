@@ -5,6 +5,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { execFile: runFile } = require('node:child_process');
+const { registerHelpers, example } = require('./helpers');
 const { client } = require('./lsp');
 const { registerDocs } = require('./docs');
 const { range, registerProviders } = require('./providers');
@@ -148,7 +149,7 @@ async function newScript() {
   });
   if (!workspace.isTrusted || uri?.scheme !== 'file') return;
   if (!uri.fsPath.endsWith('.kscript')) throw new Error('Choose a .kscript filename.');
-  await fs.writeFile(uri.fsPath, 'echo "Hello from KScript"\n', { flag: 'wx' });
+  await fs.writeFile(uri.fsPath, example('echo') + '\n', { flag: 'wx' });
   await window.showTextDocument(uri);
 }
 
@@ -157,6 +158,8 @@ async function newProject() {
   const kind = await window.showQuickPick([
     { label: 'Application', arg: '--app', entry: 'main.kscript' },
     { label: 'Web application', arg: '--web', entry: 'web.kscript' },
+    { label: 'HTTP API', arg: '--api', entry: 'main.kscript' },
+    { label: 'Full-stack application', arg: '--fullstack', entry: 'main.kscript' },
   ], { title: 'New KScript Project' });
   if (!kind) return;
   const [parent] = await window.showOpenDialog({
@@ -183,6 +186,18 @@ async function newProject() {
 async function activate(context) {
   if (!workspace.isTrusted) return;
   registerDebugger(context);
+  registerHelpers(context, async (args, cwd) => {
+    try {
+      const { stdout } = await execFile(executable(), [...args, '--env', 'dev', '--json'],
+        { cwd, windowsHide: true, timeout: 15000 });
+      return JSON.parse(stdout).result;
+    } catch (error) {
+      if (!error.stdout) throw error;
+      const issue = JSON.parse(error.stdout).diagnostics[0];
+      throw new Error(issue.code === 'KS_USAGE' && args[0] === 'make'
+        ? 'Install a developer CLI with kscript make support.' : issue.message || issue.code);
+    }
+  });
   const issues = languages.createDiagnosticCollection('kscript');
   let server;
   let checked = new WeakMap();
