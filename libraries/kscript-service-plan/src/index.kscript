@@ -1,0 +1,141 @@
+// Render one fixed service. Only the provider selects ports, commands and mounts.
+export interface Target { name: string, image: string, port: int }
+
+fn label(value: string) {
+    assert(value.length > 0 and value.length <= 63)
+    assert(value->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-"))
+    assert(not value->startsWith("-") and not value->endsWith("-"))
+}
+
+export fn check(target: Target) {
+    label(target.name)
+    assert(target.port >= 1 and target.port <= 65535)
+    assert(target.image.length <= 327)
+    let parts = target.image->split("@sha256:")
+    assert(parts.length == 2 and parts[0].length <= 255 and parts[1].length == 64)
+    assert(parts[1]->containsOnly("0123456789abcdef"))
+    let path = parts[0]->split("/")
+    assert(path.length >= 2 and path[0]->contains("."))
+    for part in path[0]->split(".") { label(part) }
+    for part in path->skip(1) { label(part) }
+}
+
+// Credential names are the only values forwarded into the Docker CLI's environment.
+// Keep the allowed names distinct from process, loader and Compose controls.
+export fn variable(key: string) {
+    assert(key.length >= 3 and key.length <= 128)
+    assert(key->containsOnly("ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789"))
+    assert("ABCDEFGHIJKLMNOPQRSTUVWXYZ"->contains(key[0]))
+    assert(key->endsWith("_PASSWORD") or key->endsWith("_KEY"))
+    assert(not key->startsWith("DOCKER_") and not key->startsWith("COMPOSE_"))
+}
+
+export fn database(database: string, user: string, passwordEnv: string) {
+    let chars = "abcdefghijklmnopqrstuvwxyz0123456789_"
+    assert(database.length > 0 and database.length <= 63 and database->containsOnly(chars))
+    assert(user.length > 0 and user.length <= 32 and user->containsOnly(chars))
+    assert(user != "root")
+    variable(passwordEnv)
+}
+
+fn text(value: string) {
+    assert(value.length > 0 and value.length <= 255)
+    assert(value->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./:-"))
+}
+
+// All scalar inputs pass through the ASCII checks above or are fixed literals.
+fn encode(value: any): string {
+    let kind = value->type()
+    if kind == "int" { return value->toString() }
+    if kind == "string" { return '"' + value + '"' }
+    var parts = []
+    if kind == "list" {
+        for item in value { parts = parts->push(encode(item)) }
+        return '[' + parts->join(",") + ']'
+    }
+    assert(kind == "map")
+    for key in value->keys() { parts = parts->push(encode(key) + ":" + encode(value[key])) }
+    return '{' + parts->join(",") + '}'
+}
+
+// The health command is always an exec array. No caller-supplied process or shell fragment.
+fn probe(service: string, values: map): list {
+    if service == "mysql" { return ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"] }
+    if service == "mariadb" { return ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"] }
+    if service == "postgres" {
+        return ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", values.POSTGRES_USER, "-d", values.POSTGRES_DB]
+    }
+    if service == "redis" or service == "valkey" { return ["CMD", service + "-cli", "-e", "ping"] }
+    if service == "mailpit" { return ["CMD", "/mailpit", "readyz"] }
+    assert(service == "rustfs" or service == "meilisearch")
+    let port = service == "rustfs" ? 9000 : 7700
+    return ["CMD", "curl", "-q", "--fail", "--silent", "http://127.0.0.1:{port}/health"]
+}
+
+export fn compose(
+    service: string, target: Target, internal: port, values: map, credentials: map,
+    data: string = "", extra: int = 0, extraInternal: int = 0
+): map {
+    check(target)
+    let port = target.port
+    var ports = ["127.0.0.1:{port}:{internal}"]
+    if extra != 0 or extraInternal != 0 {
+        assert(extra >= 1 and extra <= 65535 and extra != port)
+        assert(extraInternal >= 1 and extraInternal <= 65535 and extraInternal != internal)
+        ports = ports->push("127.0.0.1:{extra}:{extraInternal}")
+    }
+    var spec = {
+        image: target.image, pull_policy: "never", restart: "unless-stopped",
+        security_opt: ["no-new-privileges:true"], ports: ports,
+        healthcheck: {test: probe(service, values), interval: "5s", timeout: "3s", retries: 24}
+    }
+    var env = {}
+    for key in values->keys() {
+        assert(key in [
+            "MYSQL_DATABASE", "MYSQL_USER", "MARIADB_DATABASE", "MARIADB_USER", "POSTGRES_DB", "POSTGRES_USER",
+            "MEILI_HTTP_ADDR", "MEILI_NO_ANALYTICS", "MEILI_ENV", "MP_SMTP_BIND_ADDR", "MP_UI_BIND_ADDR",
+            "MP_MAX_MESSAGES", "RUSTFS_VOLUMES", "RUSTFS_ADDRESS", "RUSTFS_CONSOLE_ADDRESS", "RUSTFS_CONSOLE_ENABLE"
+        ])
+        assert(values[key]->type() == "string")
+        text(values[key])
+        env = env->set(key, values[key])
+    }
+    var required = []
+    for key in credentials->keys() {
+        assert(key in [
+            "MYSQL_PASSWORD", "MYSQL_ROOT_PASSWORD", "MARIADB_PASSWORD", "MARIADB_ROOT_PASSWORD",
+            "POSTGRES_PASSWORD", "REDISCLI_AUTH", "VALKEYCLI_AUTH", "MEILI_MASTER_KEY",
+            "RUSTFS_ACCESS_KEY", "RUSTFS_SECRET_KEY"
+        ])
+        let source = credentials[key]
+        assert(source->type() == "string")
+        variable(source)
+        assert(not env->has(key) and not (source in required))
+        env = env->set(key, '${' + source + ':?required}')
+        required = required->push(source)
+    }
+    if env.length > 0 { spec = spec->set("environment", env) }
+    if service == "redis" or service == "valkey" {
+        var command = [service + "-server", "--appendonly", "yes"]
+        if required.length > 0 {
+            assert(required.length == 1)
+            command = command->push("--requirepass", '${' + required[0] + ':?required}')
+        }
+        spec = spec->set("command", command)
+    }
+    if service == "mailpit" { spec = spec->set("mem_limit", "64m") }
+    let name = target.name
+    var document = {name: name}
+    if data != "" {
+        assert(data in ["/var/lib/mysql", "/var/lib/postgresql/data", "/data", "/meili_data"])
+        let volume = service + "-data"
+        spec = spec->set("volumes", [volume + ":" + data])
+        document = document->set("volumes", {}->set(volume, {}))
+    }
+    return {
+        program: "docker",
+        args: ["compose", "--project-name", name, "--file", "-", "up", "--detach", "--no-build", "--wait"],
+        input: encode(document->set("services", {}->set(service, spec))),
+        required: required
+    }
+}

@@ -93,6 +93,10 @@ assert(deployment->keys() == ["args", "input", "program", "required"])
 assert(deployment.program == "docker" and deployment.required == ["TOKEN"])
 assert(deployment.args == ["compose", "--project-name", "production", "--file", "-", "up", "--detach", "--no-build", "--wait"])
 assert(deployment.input == docker.compose(plan, image))
+assert(docker.deploy("production", docker { name: "production", image: image, setup: plan }) == deployment)
+let simple = docker { name: "site", image: image, health: "/health", require: ["TOKEN"] }
+assert(simple.setup.port == 8080 and simple.setup.restart == "on-failure")
+assert(docker.deploy("site", simple).required == ["TOKEN"])
 let job = providers.config(providers.setup("job"), {secret: "never-emit"})
 echo docker.compose(job, image)
 let queue = providers.run(providers.setup("queue"), "service", "jobs/job.kscript", restart: "always")
@@ -112,6 +116,9 @@ echo docker.compose(high, image)
     native("valid", vm)
 
     bad = [
+        'docker { name: "other", image: image, setup: plan }',
+        'docker { name: "production", image: image, setup: plan, port: 8090 }',
+        'docker { name: "production", image: "acme/job:latest" }',
         'docker.compose(plan, "acme/job:latest")',
         'docker.argv("up --privileged")',
         'docker.deploy("other", docker.target(plan, image))',

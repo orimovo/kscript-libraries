@@ -1,0 +1,16 @@
+import "kscript/mariadb" as environment
+
+let image = "registry.example.org/team/mariadb@sha256:" + "1"->repeat(64)
+let target: environment.Environment = environment {
+    name: "shop-stage", image: image, port: 15432, user: "reader", passwordEnv: "DB_PASSWORD"
+}
+let local = environment.settings(target).database.connections.main
+assert(local == {
+    driver: "mysql", host: "127.0.0.1", port: 15432, username: "reader",
+    database: "shop_stage", password: {env: "DB_PASSWORD"}
+})
+let remote = environment.settings(target, local: false).database.connections.main
+assert(remote == local->merge({host: "mariadb", port: 3306}))
+let plan = environment.deploy("shop-stage", target)
+assert(plan.required == ["DB_PASSWORD", "MARIADB_ROOT_PASSWORD"])
+echo plan.input

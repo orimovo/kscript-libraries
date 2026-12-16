@@ -1,0 +1,18 @@
+let local = environment {
+    name: "local", image: target.image
+}
+assert(environment.config(local)->contains("  set $app http://app:8080;"))
+echo environment.deploy("local", local).input
+
+let front = environment {
+    name: "front", image: target.image, service: "shop-front", appPort: 9000, upstream: "shop-web",
+    port: 8888, public: true, memory: 256, webroot: "shop-challenges",
+    serve: {"/downloads/": "shop_files", docs: "documentation"}, networks: ["shop_default"]
+}
+assert(environment.config(front)->contains("  set $app http://shop-web:9000;"))
+echo environment.deploy("front", front).input
+
+let custom = environment {
+    name: "custom", image: target.image, readOnly: false, useImageConfig: true
+}
+echo environment.deploy("custom", custom).input

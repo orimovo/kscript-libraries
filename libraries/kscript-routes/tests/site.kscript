@@ -1,0 +1,21 @@
+import "kscript/routes" as routes
+
+fn unexpected(): string {
+    assert(false)
+    return "unreachable"
+}
+
+let marker = "café"
+routes {
+    get(path: "/unrelated") { return unexpected() }
+    get(path: "/notes") { return marker }
+    get(path: "/notes") { return unexpected() }
+    post(path: "/notes") { return "post" }
+    put(path: "/notes") { return "put" }
+    patch(path: "/notes") { return "patch" }
+    delete(path: "/notes") { return "delete" }
+    options(path: "/other") { return "options" }
+    head(path: "/special") { return "special" }
+    get(path: "/special") { return "ordinary" }
+    get(path: "/encoded%2Fpath") { return "literal" }
+}

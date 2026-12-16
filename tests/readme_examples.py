@@ -25,9 +25,11 @@ LIBRARIES = ROOT / "libraries"
 # Make a disappeared fence or a new example that needs a fixture visible in CI.
 INVENTORY = {
     0: "debug ide lsp mcp service",
-    1: "auth cache calendar client crypto csv desktop docker graph i18n io json latex markdown mask "
+    1: "auth backups cache caddy calendar client crypto csv desktop fly graph i18n io json kubernetes latex "
+       "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider routes "
+       "rustfs server service-plan systemd valkey "
        "middleware net orm process query redis router search storage style test web xml",
-    2: "ai html http mail openapi providers release sql",
+    2: "ai docker html http mail openapi providers release sql",
     4: "live",
     5: "queue",
 }
@@ -85,6 +87,8 @@ def project(app, sources):
         assert spec["name"] == name
         shutil.copytree(path, app / path.name)
         deps[name] = {"path": path.name}
+        if slug == "routes":
+            deps[name]["listen"] = True
         if slug in DELEGATED or name == "example/counters":
             deps[name]["service"] = True
         pending.extend(spec["dependencies"])
@@ -187,7 +191,7 @@ def exercise(cli, service, root, case, code, first):
         print(f"Checked {case} and verified grant denial ({NEEDS_HOST[case]})")
     elif case == "test:1":
         run("test", entry)
-    elif case.startswith(("http:", "web:")):
+    elif case.startswith(("http:", "web:", "routes:")):
         with listening([cli, "serve", "--port", "0", "--locked"], app) as (_, address):
             if case == "http:2":
                 request = b"POST /message HTTP/1.1\r\n" + HOST + b"Content-Length: 3\r\n\r\ntea"

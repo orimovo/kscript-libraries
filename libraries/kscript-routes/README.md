@@ -1,0 +1,28 @@
+# Serve text routes
+
+Use a host CLI with scoped blocks and listener delegation. Add `kscript/routes`, `kscript/http`, `kscript/middleware`, `kscript/web`, `kscript/router` and `kscript/query` to the application. Set `"listen": true` on the **routes** dependency so it can call the reviewed [HTTP adapter](../kscript-http/README.md). Keep the application lock under version control.
+
+Save this as `main.kscript`. The [middleware guard](../kscript-middleware/README.md) requires a nonempty body for POST.
+
+```kscript
+import "kscript/http" as http
+import "kscript/middleware" as gate
+import "kscript/routes" as routes
+
+let request = http.receive()
+let middleware = gate.guard(request.method != http.Method.POST or request.body != "", http.unprocessableContent)
+routes(with: middleware, request: request) {
+    get(path: "/status") { return "ready" }
+    post(path: "/echo") { return request.body }
+}
+```
+
+Run `kscript lock main.kscript`, review the lock, then run `kscript serve --locked`. Visit [the status route](http://127.0.0.1:8000/status) for `ready`. Try `curl -d tea http://127.0.0.1:8000/echo` to echo the text. An empty POST returns 422 without entering the handler.
+
+* A plain `routes { … }` block receives one request and is public. Omit `request:` when you have not called `http.receive()`. To check the current request or use its fields in handlers, receive it once and pass it as shown.
+* `with:` takes one `middleware.Guard`. Omission or `null` means public access. Evaluate the decision on the server. For protected routes pass an explicit rejection when credentials are missing or invalid. The guard runs before any matched handler. Malformed requests, unknown paths and method mismatches retain their HTTP errors.
+* `get`, `head`, `post`, `put`, `patch`, `delete` and `options` take an exact path beginning with `/`. The query string is separate. Paths are case-sensitive and percent escapes stay encoded. See [kscript/router](../kscript-router/README.md) for named path parameters.
+* The first matching method and path wins. GET also handles HEAD, with the same byte length and no response body. Put a dedicated `head` before `get` to override it. A known path with a different method returns 405 and an `Allow` header. Unknown paths return 404.
+* Return a string on every handler path. Only the selected, permitted handler runs. Keep route arguments free of side effects, and put application work inside the handler. The block sends one plain-text reply and returns the send result.
+
+For a standalone build, run `kscript build main.kscript --out ./site --locked` and `./site --serve --listen 127.0.0.1:8000`. The application still needs a runtime listener. Run `python3 -B libraries/kscript-routes/tests/plans.py /path/to/kscript` from the repository root to test both backends on private loopback.

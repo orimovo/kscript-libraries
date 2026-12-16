@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "name": "kscript/mariadb",
+  "kind": "library",
+  "version": "0.1.0",
+  "exports": { ".": "src/index.kscript" },
+  "commands": {"deploy": {"file": "environments.kscript", "export": "environment", "option": "--env", "handler": "deploy"}},
+  "dependencies": {"kscript/service-plan": {"shared": true}},
+  "capabilities": []
+}

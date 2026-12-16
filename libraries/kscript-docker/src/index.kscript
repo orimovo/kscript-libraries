@@ -135,6 +135,25 @@ export fn target(setup: Setup, image: string): Environment {
     return {setup: setup, image: image}
 }
 
+// A short site declaration or a complete setup from a separate planner.
+export fn block(
+    name: string, image: string, setup: Setup? = null, port: port? = null,
+    restart: string? = null, require: string[]? = null, health: string? = null
+): Environment {
+    checkPart(name)
+    if setup != null {
+        assert(setup?.name === name)
+        assert(port == null and restart == null and require == null and health == null)
+        return target(setup, image)
+    }
+    var probe = {}
+    if health != null { probe = {path: health, every: 30, timeout: 5, tries: 3} }
+    return target({
+        name: name, kind: "site", entry: "web.kscript", port: port ?? 8080,
+        restart: restart ?? "on-failure", services: {}, required: require ?? [], health: probe
+    }, image)
+}
+
 export fn deploy(name: string, target: Environment): map {
     assert(name === target.setup.name)
     return {

@@ -1,0 +1,133 @@
+// Only reviewed fields are sent to the fixed, operator-installed SSH receiver.
+export enum Action { deploy, rollback }
+export interface Environment {
+    name: string, host: string, folder: string, user: string, port: port,
+    sitePort: int, health: string, restart: string, secrets: string[],
+    keep: int, wait: int, action: string, release: string, unit: string, runAs: string, memory: string
+}
+
+fn label(text: string) {
+    assert(text.length > 0 and text.length <= 63)
+    assert(not text->startsWith("-") and not text->endsWith("-"))
+    assert(text->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-"))
+}
+
+fn account(user: string) {
+    assert(user.length > 0 and user.length <= 32 and user != "root")
+    assert("abcdefghijklmnopqrstuvwxyz"->contains(user[0]))
+    assert(user->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-_"))
+}
+
+fn path(text: string) {
+    assert(text->startsWith("/") and text.length <= 240)
+    for part in text->split("/")->skip(1) {
+        assert(part.length > 0 and part.length <= 63)
+        assert(part->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-_"))
+    }
+}
+
+fn checkRelease(release: string) {
+    assert(release.length in [12, 40, 64])
+    assert(release->containsOnly("0123456789abcdef"))
+}
+
+fn checkMemory(memory: string) {
+    if memory == "" { return }
+    assert(memory.length >= 2 and memory.length <= 7 and not memory->startsWith("0"))
+    assert(memory->endsWith("M") or memory->endsWith("G"))
+    assert(memory->slice(0, -1)->containsOnly("0123456789"))
+}
+
+fn checked(target: Environment): Environment {
+    assert(target->keys() == [
+        "action", "folder", "health", "host", "keep", "memory", "name",
+        "port", "release", "restart", "runAs", "secrets", "sitePort", "unit", "user", "wait"
+    ])
+    label(target.name)
+    account(target.user)
+    assert(target.host.length <= 253)
+    for part in target.host->split(".") { label(part) }
+    path(target.folder)
+    assert(target.sitePort >= 0 and target.sitePort <= 65535)
+    if target.health != "" {
+        assert(target.sitePort > 0)
+        if target.health != "/" { path(target.health) }
+    }
+    assert(target.keep >= 1 and target.keep <= 32 and target.wait >= 1 and target.wait <= 90)
+    assert(target.restart in ["no", "on-failure", "always", "unless-stopped"])
+    assert(target.secrets.length <= 64 and target.secrets->unique() == target.secrets)
+    for key in target.secrets {
+        assert(key.length > 0 and key.length <= 128 and not (key in ["KSCRIPT_ENV", "HOME", "PATH"]))
+        let first = "ABCDEFGHIJKLMNOPQRSTUVWXYZ_"
+        assert(first->contains(key[0]))
+        assert(key->containsOnly(first + "0123456789"))
+    }
+    label(target.unit)
+    account(target.runAs)
+    assert(target.runAs != target.user)
+    checkMemory(target.memory)
+    if target.action == "rollback" {
+        assert(target.release == "" and target.keep >= 2)
+    } else {
+        assert(target.action == "deploy")
+        checkRelease(target.release)
+    }
+    return target
+}
+
+export fn block(
+    name: string, host: string, folder: string, release: string = "",
+    user: string = "ubuntu", port: port = 22, sitePort: port? = null,
+    health: string = "", restart: string = "on-failure", secrets: string[]? = null,
+    unit: string? = null, runAs: string = "kscript", memory: string = "",
+    keep: int = 3, wait: int = 60, action: Action = Action.deploy
+): Environment {
+    return checked({
+        name: name, host: host, folder: folder, user: user, port: port,
+        sitePort: sitePort ?? 0, health: health, restart: restart, secrets: secrets ?? [],
+        unit: unit ?? name, runAs: runAs, memory: memory,
+        keep: keep, wait: wait, action: action, release: release
+    })
+}
+
+// All strings have a closed ASCII alphabet. The receiver independently
+// checks these fields against its local, operator-owned policy.
+fn request(target: Environment): string {
+    var keys = []
+    for key in target.secrets { keys = keys->push('"' + key + '"') }
+    return [
+        '{"version":1,"name":"' + target.name + '"',
+        '"action":"' + target.action + '"',
+        '"release":"' + target.release + '"',
+        '"folder":"' + target.folder + '"',
+        '"unit":"' + target.unit + '"',
+        '"runAs":"' + target.runAs + '"',
+        '"memory":"' + target.memory + '"',
+        '"sitePort":' + target.sitePort->toString(),
+        '"health":"' + target.health + '"',
+        '"restart":"' + target.restart + '"',
+        '"secrets":[' + keys->join(",") + ']',
+        '"keep":' + target.keep->toString(),
+        '"wait":' + target.wait->toString() + '}'
+    ]->join(",")
+}
+
+export fn deploy(name: string, target: Environment): map {
+    assert(name === target.name)
+    let plan = checked(target)
+    let ssh = "/etc/kscript/ssh/" + name
+    return {
+        program: "ssh",
+        args: [
+            "-F", "/dev/null", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+            "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "PreferredAuthentications=publickey",
+            "-o", "IdentityFile=" + ssh + "/identity",
+            "-o", "StrictHostKeyChecking=yes", "-o", "GlobalKnownHostsFile=/dev/null",
+            "-o", "UserKnownHostsFile=" + ssh + "/known_hosts", "-o", "UpdateHostKeys=no",
+            "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes",
+            "-p", plan.port->toString(), "-l", plan.user, "--", plan.host,
+            "/usr/local/libexec/kscript-systemd"
+        ],
+        input: request(plan), required: []
+    }
+}

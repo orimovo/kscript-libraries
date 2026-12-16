@@ -1,0 +1,41 @@
+import "kscript/service-plan" as plan
+
+export interface Environment {
+    name: string, image: string, port: int, passwordEnv: string,
+    cache: bool, queue: bool, sessions: bool
+}
+
+fn checked(target: Environment): Environment {
+    assert(target->keys() == ["cache", "image", "name", "passwordEnv", "port", "queue", "sessions"])
+    plan.check(target)
+    if target.passwordEnv != "" { plan.variable(target.passwordEnv) }
+    return target
+}
+
+export fn block(
+    name: string, image: string, port: port = 6379, passwordEnv: string = "VALKEY_PASSWORD",
+    cache: bool = true, queue: bool = true, sessions: bool = true
+): Environment {
+    return checked({
+        name: name, image: image, port: port, passwordEnv: passwordEnv,
+        cache: cache, queue: queue, sessions: sessions
+    })
+}
+
+export fn settings(target: Environment, local: bool = true): map {
+    let store = checked(target)
+    var connection = {host: local ? "127.0.0.1" : "valkey", port: local ? store.port : 6379}
+    if store.passwordEnv != "" { connection = connection->set("password", {env: store.passwordEnv}) }
+    var result = {redis: {connections: {main: connection}}}
+    if store.cache { result = result->set("cache", {store: "redis"}) }
+    if store.queue { result = result->set("queue", {default: "redis"}) }
+    if store.sessions { result = result->set("auth", {sessions: "redis"}) }
+    return result
+}
+
+export fn deploy(name: string, target: Environment): map {
+    assert(name === target.name)
+    let store = checked(target)
+    let auth = store.passwordEnv == "" ? {} : {VALKEYCLI_AUTH: store.passwordEnv}
+    return plan.compose("valkey", store, 6379, {}, auth, data: "/data")
+}

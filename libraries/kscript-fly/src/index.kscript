@@ -1,0 +1,130 @@
+// Single-command deployments for existing apps. Only validated data enters fly.toml.
+export enum Strategy { rolling, immediate, bluegreen, canary }
+export enum Action { deploy, rollback }
+export interface Environment {
+    name: string, app: string, image: string, region: string, strategy: string,
+    wait: int, memory: string, cpus: int, machines: int, port: int, https: bool,
+    stopWhenIdle: bool, health: string, every: int, timeout: int,
+    volume: string, volumeSize: int, action: string
+}
+
+fn label(text: string) {
+    assert(text.length >= 1 and text.length <= 63)
+    assert(text->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-"))
+    assert(not text->startsWith("-") and not text->endsWith("-"))
+}
+
+fn checkImage(image: string) {
+    assert(image.length <= 327)
+    let parts = image->split("@sha256:")
+    assert(parts.length == 2 and parts[0].length <= 255 and parts[1].length == 64)
+    let repo = parts[0]->split("/")
+    assert(repo.length >= 2 and repo[0]->contains("."))
+    for part in repo[0]->split(".") { label(part) }
+    for part in repo->skip(1) { label(part) }
+    assert(parts[1]->containsOnly("0123456789abcdef"))
+}
+
+fn checked(target: Environment): Environment {
+    assert(target->keys() == [
+        "action", "app", "cpus", "every", "health", "https", "image", "machines", "memory",
+        "name", "port", "region", "stopWhenIdle", "strategy", "timeout", "volume", "volumeSize", "wait"
+    ])
+    label(target.name)
+    label(target.app)
+    checkImage(target.image)
+    if target.region != "" {
+        assert(target.region.length == 3 and target.region->containsOnly("abcdefghijklmnopqrstuvwxyz"))
+    }
+    assert(target.strategy in ["rolling", "immediate", "bluegreen", "canary"])
+    assert(target.action in ["deploy", "rollback"])
+    assert(target.wait >= 1 and target.wait <= 300)
+    assert(target.cpus in [1, 2, 4, 8])
+    assert(target.machines >= 1 and target.machines <= 32)
+    let memory = target.memory
+    assert(memory.length >= 3 and memory.length <= 7 and not memory->startsWith("0"))
+    assert(memory->slice(-2) in ["mb", "gb"] and memory->slice(0, -2)->containsOnly("0123456789"))
+    assert(target.port >= 0 and target.port <= 65535)
+    assert(target.every >= 1 and target.every <= 3600)
+    assert(target.timeout >= 1 and target.timeout <= target.every)
+    if target.port == 0 { assert(target.health == "" and not target.stopWhenIdle) }
+    let path = target.health
+    if path != "" and path != "/" {
+        assert(path.length <= 240 and path->startsWith("/"))
+        for part in path->split("/")->skip(1) {
+            assert(part.length >= 1 and part.length <= 63)
+            assert(part->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-_"))
+        }
+    }
+    assert(target.volumeSize >= 1 and target.volumeSize <= 500)
+    if target.volume != "" {
+        assert(target.region != "" and target.volume.length <= 30)
+        assert(target.volume->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789_"))
+        assert(target.strategy in ["rolling", "immediate"])
+    }
+    return target
+}
+
+export fn block(
+    name: string, app: string, image: string, region: string = "",
+    strategy: Strategy = Strategy.rolling, wait: int = 120,
+    memory: string = "512mb", cpus: int = 1, machines: int = 1,
+    port: port? = 8080, https: bool = true, stopWhenIdle: bool = false,
+    health: string = "", every: int = 30, timeout: int = 5,
+    volume: string = "", volumeSize: int = 1, action: Action = Action.deploy
+): Environment {
+    return checked({
+        name: name, app: app, image: image, region: region, strategy: strategy,
+        wait: wait, memory: memory, cpus: cpus, machines: machines, port: port ?? 0,
+        https: https, stopWhenIdle: stopWhenIdle, health: health, every: every,
+        timeout: timeout, volume: volume, volumeSize: volumeSize, action: action
+    })
+}
+
+export fn config(target: Environment): string {
+    let spec = checked(target)
+    var lines = ['app = "' + spec.app + '"']
+    if spec.region != "" { lines = lines->push('primary_region = "' + spec.region + '"') }
+    lines = lines->push("[env]", '  KSCRIPT_ENV = "prod"')
+    if spec.port > 0 {
+        let stop = spec.stopWhenIdle ? "stop" : "off"
+        let minimum = spec.stopWhenIdle ? 0 : spec.machines
+        lines = lines->push("[http_service]")
+            ->push("  internal_port = " + spec.port->toString())
+            ->push("  force_https = " + spec.https->toString())
+            ->push('  auto_stop_machines = "' + stop + '"')
+            ->push("  auto_start_machines = true")
+            ->push("  min_machines_running = " + minimum->toString())
+        if spec.health != "" {
+            lines = lines->push("  [[http_service.checks]]")
+                ->push('    grace_period = "10s"')
+                ->push('    interval = "' + spec.every->toString() + 's"')
+                ->push('    timeout = "' + spec.timeout->toString() + 's"')
+                ->push('    method = "GET"')
+                ->push('    path = "' + spec.health + '"')
+        }
+    }
+    if spec.volume != "" {
+        lines = lines->push("[[mounts]]")
+            ->push('  source = "' + spec.volume + '"')
+            ->push('  destination = "/var/lib/kscript"')
+            ->push("  initial_size = " + spec.volumeSize->toString())
+    }
+    return lines->push("[[vm]]")
+        ->push('  memory = "' + spec.memory + '"')
+        ->push('  cpu_kind = "shared"')
+        ->push("  cpus = " + spec.cpus->toString())->join("\n") + "\n"
+}
+
+export fn deploy(name: string, target: Environment): map {
+    assert(name === target.name)
+    let input = config(target)
+    var args = [
+        "deploy", "--app", target.app, "--config", "/dev/stdin", "--image", target.image,
+        "--strategy", target.strategy, "--wait-timeout", target.wait->toString() + "s",
+        "--no-public-ips", "--skip-release-command"
+    ]
+    if target.machines == 1 { args = args->push("--ha=false") }
+    if target.action == "rollback" { args = args->push("--rollback") }
+    return {program: "flyctl", args: args, input: input, required: ["FLY_API_TOKEN", "FLY_CONFIG_DIR"]}
+}

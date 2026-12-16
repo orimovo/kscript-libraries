@@ -22,6 +22,22 @@ Keep setup names unique across deployments, as Compose uses the name to identify
 
 ## Prepare a command
 
+To register a site, import the package as `environment` in `environments/staging.kscript`. Use a top-level block with a literal name. Omit the assignment and the final assertion in the project file. Replace this sample digest with the digest of your prebuilt image.
+
+```kscript
+import "kscript/docker" as environment
+
+let site = environment {
+    name: "staging",
+    image: "registry.example.org/team/site@sha256:" + "a"->repeat(64),
+    port: 8080,
+    health: "/health"
+}
+assert(environment.deploy("staging", site).program == "docker")
+```
+
+Run `kscript deploy --list` and `kscript deploy --env staging --plan` to inspect the registration and the Compose document. For services, dependencies or inherited settings, supply `setup:` with the same name instead of the site options `port`, `restart`, `require` and `health`.
+
 Use `docker.target(plan, image)` to construct a `docker.Environment`. Calling `docker.deploy("production", target)` with that value checks the setup name and returns four fields for a trusted caller. The `program` is `docker`, `args` selects the project and requests `up --detach --no-build --wait`, `input` supplies the Compose document on standard input and `required` lists the environment variable names. Use this action for long-running workloads. A one-shot process may exit before Compose finishes waiting.
 
 For file-based use, save the string from `docker.compose` as `compose.json` in a dedicated, trusted project directory.

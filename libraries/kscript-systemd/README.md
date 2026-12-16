@@ -1,0 +1,61 @@
+# Systemd over SSH
+
+[kscript/systemd](src/index.kscript) plans activation of an approved, staged KScript worker on Linux. The example only builds and checks a plan. Replace the host and release before use.
+
+```kscript
+import "kscript/systemd" as environment
+
+let target = environment {
+    name: "staging", host: "stage.example.org", folder: "/srv/shop",
+    release: "0123456789ab", unit: "shop", memory: "256M",
+    sitePort: 8080, health: "/health", secrets: ["APP_KEY"]
+}
+let plan = environment.deploy("staging", target)
+assert(plan.program == "ssh" and plan.required == [])
+```
+
+Use `kscript lib add kscript/systemd` with a developer installation. For a CLI with environment discovery, put the import and the bare `environment { ... }` block in `environments/staging.kscript`. Leave out `let target =` and the last two lines. Check `kscript deploy --list`, lock the reviewed inputs with `kscript deploy --lock`, then review `kscript deploy --env staging --plan`. The selected name must match the block. Planning requires no permissions and never contacts the target.
+
+## SSH and remote policy
+
+The only executable in the plan is OpenSSH (`ssh`). The plan passes a fixed receiver path and supplies a bounded JSON request on stdin. It forwards no environment values, SSH agent or ports. The default SSH login is `ubuntu` on `port: 22`. Set `user` and `port` for a dedicated, unprivileged login. Use a lowercase DNS name or IPv4 address for `host`. SSH config files are disabled. On the caller, prepare the identity file `/etc/kscript/ssh/staging/identity` and a separately verified `/etc/kscript/ssh/staging/known_hosts` for this host and port. Use the matching environment directory for other names. The key must work in batch mode. Never embed a private key, host key text or credential in a block.
+
+On Linux, review [the receiver](remote/receiver.py) from the same package revision and install it explicitly as a root-owned executable at `/usr/local/libexec/kscript-systemd` with Python 3.11+ at `/usr/bin/python3`. The library catalogue includes the planner only. Restrict the deployment key to this exact receiver as a forced command with forwarding and PTY disabled. Give the login a dedicated writable folder with trusted parents and no symlinks or group or other write access. Keep these paths stationary.
+
+Configure one application per receiver using a root-owned, read-only `/etc/kscript/systemd.json`. Keep the file and its parent directory root-owned without group or other write permission. The policy must match all request settings. Only the action and release vary between deployments. For each release, provide a 12, 40 or 64 digit lowercase hexadecimal identifier and the expected SHA-256 digest of its executable. Replace both placeholders before use.
+
+```json
+{
+  "version": 1,
+  "name": "staging",
+  "folder": "/srv/shop",
+  "unit": "shop",
+  "runAs": "kscript",
+  "memory": "256M",
+  "sitePort": 8080,
+  "health": "/health",
+  "restart": "on-failure",
+  "secrets": [
+    "APP_KEY"
+  ],
+  "keep": 3,
+  "wait": 60,
+  "approved": {
+    "0123456789ab": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  }
+}
+```
+
+Prepare `/srv/shop/releases/<release>/worker` as a trusted, executable, standalone binary with its runtime dependencies. Keep releases immutable and inaccessible for writes by the service account. The receiver checks the digest of the candidate and any recovery worker before switching the `current` symlink. Provide the service account (`runAs`, default `kscript`) with access to traverse the folder and write only its `data/` directory. Use a folder outside locations hidden by `ProtectHome`.
+
+Review the output of `/usr/local/libexec/kscript-systemd --print-unit` on the server. Install and enable it as `shop.service` for this example. `unit` defaults to the environment name. The generated service uses `KSCRIPT_ENV=prod`, `ProtectSystem=strict`, `PrivateTmp` and `NoNewPrivileges`. A site listens only on `127.0.0.1`. Optional `memory` sets `MemoryMax` in M or G. `restart` defaults to `on-failure` and accepts `no`, `always` or `unless-stopped` (mapped to `always`). Review and reinstall the unit after policy changes.
+
+Grant the deployment account only noninteractive `/usr/bin/sudo` access to `/usr/bin/systemctl restart shop.service` and `/usr/bin/systemctl stop shop.service` for the chosen unit. Health checks use unprivileged `systemctl is-active` and optionally `/usr/bin/curl` on the remote host.
+
+## Recovery and limits
+
+`sitePort` is the optional worker port, independent of the SSH port. Set `health` to an absolute HTTP path for a site check. Omit it to check only that the service runs. `wait` is the health budget in seconds (1–90, default 60). `keep` retains 1–32 successful identifiers in `.releases.history`, newest first (default 3). The administrator manages release directories separately. Keep every retained identifier approved and available. Set `action: "rollback"` and omit `release` to activate the second entry with the same policy. This requires at least two entries.
+
+The receiver serializes changes and attempts to restore the previous release if activation or health checks fail. On a first failure it attempts to stop the service. Inspect remote state after a timeout or failed recovery. `secrets` lists up to 64 approved variable names, generated once as random hex values in a private `.secret` file. Keep that list stable across releases. The receiver rejects unexpected names in the existing file. Values stay on the server.
+
+Build and stage the release separately. This adapter assumes a prepared host, account and unit. It leaves package installation, source transfers and runtime installation to the operator. No local shell, arbitrary remote scripts or upload hooks run. Only grant the trusted absolute SSH executable after reviewing the project, lock, plan, receiver and policy. Test from the repository root with `python3 -B libraries/kscript-systemd/tests/check.py /path/to/kscript --native`. The VM and standalone checks run offline. Linux receiver tests use disposable files and mocked processes.

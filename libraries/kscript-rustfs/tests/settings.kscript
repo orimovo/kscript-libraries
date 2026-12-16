@@ -1,0 +1,14 @@
+import "kscript/rustfs" as environment
+
+let image = "registry.example.org/team/rustfs@sha256:" + "1"->repeat(64)
+let target: environment.Environment = environment {
+    name: "shop-stage", image: image, port: 15432, console: 19001, keyEnv: "STORAGE_KEY", secretEnv: "PRIVATE_KEY"
+}
+assert(environment.settings(target).storage.s3 == {
+    endpoint: "http://127.0.0.1:15432", region: "us-east-1", bucket: "uploads",
+    key: {env: "STORAGE_KEY"}, secret: {env: "PRIVATE_KEY"}
+})
+assert(environment.settings(target, local: false).storage.s3.endpoint == "http://rustfs:9000")
+let plan = environment.deploy("shop-stage", target)
+assert(plan.required == ["STORAGE_KEY", "PRIVATE_KEY"])
+echo plan.input

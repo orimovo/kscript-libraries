@@ -1,0 +1,145 @@
+"""Check locked route blocks with a developer CLI and standalone binaries on private loopback."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+PACKAGE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PACKAGE.parents[1] / "tests"))
+from web import HOST, listening, send, verify
+
+
+def exercise(command, cwd, fixture):
+    with listening(command, cwd) as (server, address):
+        def check(line, status, expected=None, *, allow=None, payload=b"", headers=b""):
+            if payload:
+                headers += b"Content-Length: %d\r\n" % len(payload)
+            raw = send(address, line + b" HTTP/1.1\r\n" + HOST + headers + b"\r\n" + payload)
+            verify(raw, status, expected, allow=allow, head_only=line.startswith(b"HEAD "))
+
+        if fixture == "readme":
+            check(b"GET /status", 200, b"ready")
+            body = "Tea & café {request.body}".encode()
+            check(b"POST /echo", 200, body, payload=body)
+            check(b"POST /echo", 422)
+            check(b"HEAD /echo", 405, allow=b"POST")
+            check(b"POST /missing", 404)
+            check(b"POST /echo", 400, payload=b"\xff")
+            check(b"POST /echo", 413, headers=b"Content-Length: 524289\r\n")
+        elif fixture == "denied":
+            check(b"GET /private", 403)
+            check(b"HEAD /private", 403)
+            check(b"PUT /private", 403, payload=b"secret")
+            check(b"GET /busy", 429)
+            check(b"POST /private", 405, allow=b"GET, HEAD, PUT")
+            check(b"GET /other", 404)
+            check(b"GET /private", 400, headers=HOST)
+        else:
+            for method in (b"GET", b"HEAD"):
+                check(method + b" /notes?q=1", 200, "café".encode())
+            for method in (b"POST", b"PUT", b"PATCH", b"DELETE"):
+                check(method + b" /notes", 200, method.lower())
+            check(b"OPTIONS /other", 200, b"options")
+            check(b"GET /special", 200, b"ordinary")
+            check(b"HEAD /special", 200, b"special")
+            check(b"POST /special", 405, allow=b"HEAD, GET")
+            check(b"OPTIONS /notes", 405, allow=b"GET, HEAD, POST, PUT, PATCH, DELETE")
+            check(b"GET /Notes", 404)
+            check(b"GET /encoded%2Fpath", 200, b"literal")
+            check(b"GET /encoded/path", 404)
+            check(b"GET /notes?bad=%xz", 400)
+            check(b"GET /notes", 400, headers=HOST)
+            check(b"TRACE /notes", 405, allow=b"GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
+            assert not send(address, b"GET /notes HTTP/1.1\r\n", denied=True)
+            check(b"GET /notes", 200, "café".encode())
+        assert server.poll() is None
+
+
+def run(kscript, root):
+    app = root / "app"
+    deps = {}
+    for slug in ("routes", "http", "middleware", "router", "web", "query"):
+        package = PACKAGE.parent / ("kscript-" + slug)
+        shutil.copytree(package, app / package.name)
+        deps["kscript/" + slug] = {"path": package.name}
+    entry = app / "main.kscript"
+    os.environ.update(KSCRIPT_HOME=str(root / "config"), KSCRIPT_ENV="prod")
+
+    def manifest():
+        data = {"schemaVersion": 1, "dependencies": deps}
+        (app / "kscript.json").write_text(json.dumps(data), encoding="utf-8")
+
+    def cli(action, *args, error=None):
+        flags = [] if action == "lock" else ["--locked"]
+        result = subprocess.run([kscript, action, entry.name, *args, *flags], cwd=app,
+                                capture_output=True, timeout=120)
+        assert (result.returncode == 0) == (error is None), result
+        doc = json.loads(result.stdout)
+        if error:
+            assert doc["diagnostics"][0]["code"] == error, doc
+        else:
+            return doc["result"]
+
+    readme = (PACKAGE / "README.md").read_text(encoding="utf-8")
+    example = readme.split("```kscript\n", 1)[1].split("\n```", 1)[0]
+    entry.write_text(example, encoding="utf-8")
+    manifest()
+    cli("lock", error="KS_GRANT")
+    deps["kscript/routes"]["listen"] = True
+    manifest()
+
+    for fixture in ("readme", "site", "denied"):
+        if fixture != "readme":
+            shutil.copyfile(PACKAGE / "tests" / (fixture + ".kscript"), entry)
+        cli("lock")
+        cli("check")
+        graph = cli("tree", "--why", "kscript/routes")
+        assert graph["listenDelegated"] and not graph["effectiveGrants"], graph
+        cli("run", error="KS_GRANT")
+        exe = root / (fixture + ".exe" if os.name == "nt" else fixture)
+        cli("build", "--out", exe)
+        denied = subprocess.run([exe], cwd=root, capture_output=True, timeout=10)
+        assert denied.returncode and b"KS_GRANT" in denied.stderr, denied
+        exercise([kscript, "serve", "--port", "0", "--locked"], app, fixture)
+        exercise([exe, "--serve", "--listen", "127.0.0.1:0"], root, fixture)
+        print(f"Verified {fixture} on the locked VM and standalone", flush=True)
+
+    imports = 'import "kscript/routes" as routes\n'
+    for source, error in [
+        ('routes { get(path: 1) { return "ok" } }', "KS_TYPE"),
+        ('routes(with: true) { get(path: "/") { return "ok" } }', "KS_TYPE"),
+        ('routes { get(path: "/") { return 1 } }', "KS_TYPE"),
+        ('routes { post(path: "/") }', "KS_SIGNATURE"),
+        ('routes { unknown(path: "/") { return "ok" } }', "KS_CALL"),
+        ('echo hostReceive("x")', "KS_CALL"),
+    ]:
+        entry.write_text(imports + source, encoding="utf-8")
+        cli("lock", error=error)
+    request = 'let req = {status: 200, method: "GET", path: "/", query: "", headers: {}, body: ""}\n'
+    for source in [
+        'routes.block(with: {allowed: false, failure: 200}, request: req)',
+        'routes.get(routes.block(request: req), "relative")',
+        'routes.get(routes.block(request: req), "/?query")',
+        'routes.get(routes.block(request: req), "/#fragment")',
+    ]:
+        entry.write_text(imports + request + source, encoding="utf-8")
+        cli("lock")
+        cli("run", error="KS_ASSERT")
+    with (app / "kscript-routes/src/index.kscript").open("a", encoding="utf-8") as package:
+        package.write("\n// changed after locking\n")
+    cli("check", error="KS_LOCK_DRIFT")
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Enable assertions")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("kscript", type=Path)
+    with tempfile.TemporaryDirectory() as tmp:
+        run(parser.parse_args().kscript.resolve(strict=True), Path(tmp).resolve())

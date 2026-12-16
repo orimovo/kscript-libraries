@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "name": "kscript/routes",
+  "kind": "library",
+  "version": "0.1.0",
+  "exports": { ".": "src/index.kscript" },
+  "dependencies": {
+    "kscript/http": {"shared": true},
+    "kscript/middleware": {"shared": true}
+  },
+  "capabilities": []
+}

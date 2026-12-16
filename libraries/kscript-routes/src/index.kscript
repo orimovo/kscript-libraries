@@ -1,0 +1,61 @@
+import "kscript/http" as http
+import "kscript/middleware" as gate
+
+// A rejected match still owns the path and method. Never fall through to
+// another handler or confuse a guard's 404 with an unmatched route.
+export interface Scope { request: http.Request, status: http.StatusCode, selected: bool, allow: string[] }
+
+export fn block(with: gate.Guard? = null, request: http.Request? = null): Scope {
+    let incoming: http.Request = request ?? http.receive()
+    var status = incoming.status
+    if status == http.ok and with != null {
+        // Validate structural guards too. Only a supported rejection code
+        // may cross the HTTP boundary, even for a hand-written guard.
+        let supplied: gate.Guard = with
+        let policy = gate.guard(supplied.allowed, supplied.failure)
+        if not policy.allowed { status = policy.failure }
+    }
+    return {request: incoming, status: status, selected: false, allow: []}
+}
+
+fn select(self: Scope, method: http.Method, path: string): Scope {
+    if self.selected or self.request.status != http.ok { return self }
+    assert(path->startsWith("/") and not path->contains("?") and not path->contains("#"))
+    if self.request.path !== path { return self }
+    let get = method == http.Method.GET
+    if self.request.method === method or (get and self.request.method === http.Method.HEAD) {
+        return {request: self.request, status: self.status, selected: true, allow: []}
+    }
+    // Only a path hit needs to record allowed methods for a possible 405.
+    var allow = self.allow
+    if not (method in allow) { allow = allow->push(method) }
+    if get and not (http.Method.HEAD in allow) { allow = allow->push(http.Method.HEAD) }
+    return {request: self.request, status: self.status, selected: false, allow: allow}
+}
+
+export fn get(self: Scope, path: string): Scope => select(self, http.Method.GET, path)
+export fn head(self: Scope, path: string): Scope => select(self, http.Method.HEAD, path)
+export fn post(self: Scope, path: string): Scope => select(self, http.Method.POST, path)
+export fn put(self: Scope, path: string): Scope => select(self, http.Method.PUT, path)
+export fn patch(self: Scope, path: string): Scope => select(self, http.Method.PATCH, path)
+export fn delete(self: Scope, path: string): Scope => select(self, http.Method.DELETE, path)
+export fn options(self: Scope, path: string): Scope => select(self, http.Method.OPTIONS, path)
+
+export fn matches(self: Scope): bool => self.selected and self.status == http.ok and self.request.status == http.ok
+
+export fn handle(self: Scope, value: string): bool {
+    if not matches(self) { return finish(self) }
+    return http.respond(self.request, http.ok, value)
+}
+
+export fn finish(self: Scope): bool {
+    let request = self.request
+    // The HTTP adapter rejects unsupported verbs before exposing a path.
+    if request.status == http.methodNotAllowed {
+        return http.respond(request, request.status, allow: "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
+    }
+    if request.status != http.ok { return http.respond(request, request.status) }
+    if self.selected { return http.respond(request, self.status) }
+    if self.allow.length > 0 { return http.respond(request, http.methodNotAllowed, allow: self.allow->join(", ")) }
+    return http.respond(request, http.notFound)
+}

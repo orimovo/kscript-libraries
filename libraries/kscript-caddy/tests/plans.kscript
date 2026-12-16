@@ -1,0 +1,18 @@
+let local = environment {
+    name: "local", image: target.image, domains: ["localhost"], public: false
+}
+assert(environment.config(local) == 'localhost {' + "\n  encode zstd gzip\n  reverse_proxy app:8080\n" + '}' + "\n")
+echo environment.deploy("local", local).input
+
+let front = environment {
+    name: "front", image: target.image, service: "shop-front", appPort: 9000, upstream: "shop-web",
+    domains: ["example.org", "www.example.org"], email: "ops+shop@example.org", memory: 256,
+    serve: {"/downloads/": "shop_files", docs: "documentation"}, networks: ["shop_default"]
+}
+assert(environment.config(front)->contains("  reverse_proxy shop-web:9000"))
+echo environment.deploy("front", front).input
+
+let custom = environment {
+    name: "custom", image: target.image, domains: ["example.org"], useImageConfig: true
+}
+echo environment.deploy("custom", custom).input

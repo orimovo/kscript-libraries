@@ -1,0 +1,15 @@
+import "kscript/mailpit" as environment
+
+let image = "registry.example.org/team/mailpit@sha256:" + "1"->repeat(64)
+let target: environment.Environment = environment {
+    name: "shop-stage", image: image, port: 15432, inboxPort: 18025, from: "Shop <demo@example.org>"
+}
+let local = environment.settings(target).mail
+assert(local == {
+    host: "127.0.0.1", port: 15432, driver: "smtp", encryption: "none", from: "Shop <demo@example.org>"
+})
+assert(environment.settings(target, local: false).mail == local->merge({host: "mailpit", port: 1025}))
+assert(target.keep == 500)
+let plan = environment.deploy("shop-stage", target)
+assert(plan.required == [] and not plan.input->contains("demo@example.org"))
+echo plan.input

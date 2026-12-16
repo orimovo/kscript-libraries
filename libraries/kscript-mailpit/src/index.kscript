@@ -1,0 +1,40 @@
+import "kscript/service-plan" as plan
+
+export interface Environment {
+    name: string, image: string, port: int, inboxPort: int, keep: int, from: string
+}
+
+fn checked(target: Environment): Environment {
+    assert(target->keys() == ["from", "image", "inboxPort", "keep", "name", "port"])
+    plan.check(target)
+    assert(target.inboxPort >= 1 and target.inboxPort <= 65535 and target.inboxPort != target.port)
+    assert(target.keep > 0 and target.keep <= 1000000)
+    assert(target.from.length <= 254)
+    for byte in target.from->utf8Bytes() { assert(byte >= 32 and byte != 127) }
+    return target
+}
+
+export fn block(
+    name: string, image: string, port: port = 1025, inboxPort: port = 8025, keep: int = 500, from: string = ""
+): Environment {
+    return checked({name: name, image: image, port: port, inboxPort: inboxPort, keep: keep, from: from})
+}
+
+export fn settings(target: Environment, local: bool = true): map {
+    let inbox = checked(target)
+    var mail = {
+        driver: "smtp", host: local ? "127.0.0.1" : "mailpit",
+        port: local ? inbox.port : 1025, encryption: "none"
+    }
+    if inbox.from != "" { mail = mail->set("from", inbox.from) }
+    return {mail: mail}
+}
+
+export fn deploy(name: string, target: Environment): map {
+    assert(name === target.name)
+    let inbox = checked(target)
+    return plan.compose("mailpit", inbox, 1025,
+        {MP_SMTP_BIND_ADDR: "0.0.0.0:1025", MP_UI_BIND_ADDR: "0.0.0.0:8025",
+            MP_MAX_MESSAGES: inbox.keep->toString()}, {},
+        extra: inbox.inboxPort, extraInternal: 8025)
+}

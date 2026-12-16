@@ -1,0 +1,14 @@
+let paths = environment.settings(target)
+assert(paths.cert == "/etc/letsencrypt/live/site.example.org/fullchain.pem")
+assert(paths.key == "/etc/letsencrypt/live/site.example.org/privkey.pem")
+assert(paths.volume == "staging_staging-certificates" and paths.webroot == "site-challenges")
+
+let job = environment {
+    name: "shop", image: target.image, email: "ops+shop@example.org", webroot: "shop-challenges",
+    domains: ["example.org", "www.example.org"], agreeTerms: true, scheduled: false
+}
+assert(environment.settings(job).volume == "shop_certificates")
+let issue = environment.deploy("shop", job)
+assert(issue.args == ["compose", "--project-name", "shop", "--file", "-", "run", "--rm", "--no-deps", "-T", "certbot"])
+assert(issue.required == [])
+echo issue.input

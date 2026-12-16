@@ -1,0 +1,12 @@
+import "kscript/meilisearch" as environment
+
+let image = "registry.example.org/team/meilisearch@sha256:" + "1"->repeat(64)
+let target: environment.Environment = environment {
+    name: "shop-stage", image: image, port: 15432, keyEnv: "SEARCH_KEY"
+}
+let search = environment.settings(target).search
+assert(search == {driver: "meilisearch", url: "http://127.0.0.1:15432", key: {env: "SEARCH_KEY"}})
+assert(environment.settings(target, local: false).search.url == "http://meilisearch:7700")
+let plan = environment.deploy("shop-stage", target)
+assert(plan.required == ["SEARCH_KEY"])
+echo plan.input

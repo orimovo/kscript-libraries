@@ -1,0 +1,26 @@
+let mysql = environment {
+    name: "mysql", image: target.image, kind: environment.Database.mysql, database: "orders",
+    keep: 3, every: 21600, network: "shop_default", folder: "daily", service: "shop-db",
+    user: "backup", passwordEnv: "SHOP_PASSWORD", bucket: "shop-backups", prefix: "shop/nightly",
+    endpoint: "https://storage.example.org", region: "auto", accessKeyEnv: "BACKUP_ACCESS_KEY",
+    secretKeyEnv: "BACKUP_SECRET_KEY"
+}
+let save = environment.deploy("mysql", mysql)
+assert(save.required == ["SHOP_PASSWORD", "BACKUP_ACCESS_KEY", "BACKUP_SECRET_KEY"])
+assert(save.args == ["compose", "--project-name", "mysql", "--file", "-", "up", "--detach", "--no-build", "--force-recreate", "--wait"])
+echo save.input
+
+let maria = environment {
+    name: "maria", image: target.image, kind: environment.Database.mariadb, database: "shop",
+    beforeDeploy: false
+}
+let later = environment.deploy("maria", maria)
+assert(later.required == ["MARIADB_PASSWORD"])
+echo later.input
+
+let aws = environment {
+    name: "aws", image: target.image, database: "shop", bucket: "shop-backups",
+    accessKeyEnv: "BACKUP_ACCESS_KEY", secretKeyEnv: "BACKUP_SECRET_KEY",
+    scheduled: false
+}
+echo environment.deploy("aws", aws).input

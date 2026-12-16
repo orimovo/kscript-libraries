@@ -1,0 +1,176 @@
+export interface Environment {
+    name: string, image: string, port: int, service: string, upstream: string, appPort: int,
+    memory: int, public: bool, readOnly: bool, serve: map, networks: string[],
+    webroot: string, useImageConfig: bool
+}
+
+fn label(text: string) {
+    assert(text.length > 0 and text.length <= 63)
+    assert(text->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-"))
+    assert(not text->startsWith("-") and not text->endsWith("-"))
+}
+
+fn external(text: string) {
+    assert(text.length > 0 and text.length <= 128)
+    assert(text->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-_."))
+    assert("abcdefghijklmnopqrstuvwxyz0123456789"->contains(text[0]))
+}
+
+fn checkImage(image: string) {
+    assert(image.length <= 327)
+    let parts = image->split("@sha256:")
+    assert(parts.length == 2 and parts[0].length <= 255 and parts[1].length == 64)
+    assert(parts[1]->containsOnly("0123456789abcdef"))
+    let path = parts[0]->split("/")
+    assert(path.length >= 2 and path[0]->contains("."))
+    for part in path[0]->split(".") { label(part) }
+    for part in path->skip(1) { label(part) }
+}
+
+fn address(path: string): string {
+    let start = path->startsWith("/") ? path->slice(1) : path
+    let part = start->endsWith("/") ? start->slice(0, -1) : start
+    label(part)
+    return part
+}
+
+fn folders(serve: map): map {
+    assert(serve.length <= 32)
+    var result = {}
+    for path in serve->keys() {
+        let part = address(path)
+        assert(not result->has(part) and serve[path]->type() == "string")
+        external(serve[path])
+        result = result->set(part, serve[path])
+    }
+    return result
+}
+
+fn checked(target: Environment): Environment {
+    assert(target->keys() == [
+        "appPort", "image", "memory", "name", "networks", "port", "public", "readOnly",
+        "serve", "service", "upstream", "useImageConfig", "webroot"
+    ])
+    label(target.name)
+    label(target.service)
+    label(target.upstream)
+    assert(target.service != target.upstream)
+    checkImage(target.image)
+    assert(target.appPort >= 1 and target.appPort <= 65535)
+    assert(target.memory >= 16 and target.memory <= 4096)
+    assert(target.networks.length <= 16 and target.networks->unique() == target.networks)
+    for network in target.networks { external(network) }
+    folders(target.serve)
+    assert(target.port >= 1024 and target.port <= 65535)
+    if target.webroot != "" { external(target.webroot) }
+    if target.useImageConfig {
+        assert(target.upstream == "app" and target.appPort == 8080 and target.webroot == "")
+    }
+    return target
+}
+
+export fn block(
+    name: string, image: string, port: port = 8080, service: string = "nginx",
+    upstream: string = "app", appPort: port = 8080, memory: int = 128, public: bool = false,
+    readOnly: bool = true, serve: map? = null, networks: string[]? = null,
+    webroot: string = "", useImageConfig: bool = false
+): Environment {
+    return checked({
+        name: name, image: image, port: port, service: service, upstream: upstream, appPort: appPort,
+        memory: memory, public: public, readOnly: readOnly, serve: serve ?? {}, networks: networks ?? [],
+        webroot: webroot, useImageConfig: useImageConfig
+    })
+}
+
+export fn config(target: Environment): string {
+    let spec = checked(target)
+    assert(not spec.useImageConfig)
+    var lines = [
+        'server {',
+        "  listen " + spec.port->toString() + ";",
+        "  server_name _;",
+        "  root /usr/share/nginx/html;",
+        "  server_tokens off;",
+        "  absolute_redirect off;",
+        "  disable_symlinks on;",
+        "  resolver 127.0.0.11 valid=10s ipv6=off;",
+        "  set $app http://" + spec.upstream + ":" + spec.appPort->toString() + ";"
+    ]
+    if spec.webroot != "" {
+        lines = lines->push('  location /.well-known/acme-challenge/ { root /webroot; }')
+    }
+    for part in folders(spec.serve)->keys() {
+        lines = lines->push("  location /" + part + '/ { autoindex on; }')
+    }
+    lines = lines->push('  location / {', '    proxy_pass $app;')
+    lines = lines->push('    proxy_http_version 1.1;', '    proxy_set_header Host $http_host;')
+    let client = spec.public ? "$remote_addr" : "$proxy_add_x_forwarded_for"
+    let proto = spec.public ? "$scheme" : "$http_x_forwarded_proto"
+    lines = lines->push("    proxy_set_header X-Forwarded-For " + client + ";")
+    lines = lines->push("    proxy_set_header X-Forwarded-Proto " + proto + ";")
+    return lines->push('  }', '}')->join("\n") + "\n"
+}
+
+// Only serialize the validated fields and fixed strings assembled in this package.
+fn encode(value: any): string {
+    let kind = value->type()
+    if kind == "bool" or kind == "int" { return value->toString() }
+    if kind == "string" {
+        let text = value->replace("\\", "\\\\")->replace('"', '\\"')->replace("\n", "\\n")
+        return '"' + text + '"'
+    }
+    var items = []
+    if kind == "list" {
+        for item in value { items = items->push(encode(item)) }
+        return '[' + items->join(",") + ']'
+    }
+    assert(kind == "map")
+    for key in value->keys() {
+        items = items->push(encode(key) + ":" + encode(value[key]))
+    }
+    return '{' + items->join(",") + '}'
+}
+
+export fn deploy(name: string, target: Environment): map {
+    assert(name === target.name)
+    let spec = checked(target)
+    let file = "/etc/nginx/conf.d/default.conf"
+    let root = "/usr/share/nginx/html/"
+    var volumes = {}
+    var mounts = []
+    var service = {
+        image: spec.image, pull_policy: "never", restart: "unless-stopped",
+        read_only: spec.readOnly, security_opt: ["no-new-privileges:true"], tmpfs: ["/tmp"],
+        cap_drop: ["ALL"], mem_limit: spec.memory->toString() + "m",
+        healthcheck: {test: ["CMD", "nginx", "-t", "-q"], interval: "15s", timeout: "5s", retries: 4}
+    }
+    if spec.public { service = service->set("ports", ["80:" + spec.port->toString()]) }
+    if spec.webroot != "" {
+        volumes = volumes->set("challenges", {external: true, name: spec.webroot})
+        mounts = mounts->push("challenges:/webroot:ro")
+    }
+    let sites = folders(spec.serve)
+    for path in sites->keys() {
+        let volume = "assets-" + path
+        volumes = volumes->set(volume, {external: true, name: sites[path]})
+        mounts = mounts->push(volume + ":" + root + path + ":ro")
+    }
+    var networks = {default: {}}
+    for i in 0..spec.networks.length {
+        networks = networks->set("shared-" + i->toString(), {external: true, name: spec.networks[i]})
+    }
+    service = service->set("networks", networks->keys())
+    if mounts.length > 0 { service = service->set("volumes", mounts) }
+    var doc = {name: name, networks: networks, services: {}->set(spec.service, service)}
+    if volumes.length > 0 { doc = doc->set("volumes", volumes) }
+    if not spec.useImageConfig {
+        service = service->set("configs", [{source: "proxy", target: file}])
+        doc = doc->set("services", {}->set(spec.service, service))
+        doc = doc->set("configs", {proxy: {content: config(spec)->replace("$", "$$")}})
+    }
+    return {
+        program: "docker",
+        args: ["compose", "--project-name", name, "--file", "-", "up", "--detach", "--no-build", "--wait"],
+        input: encode(doc), required: []
+    }
+}

@@ -1,0 +1,12 @@
+import "kscript/http" as http
+import "kscript/middleware" as gate
+import "kscript/routes" as routes
+
+let req = http.receive()
+let middleware = req.path == "/busy" ? gate.throttle(false) : gate.signedIn(false)
+routes(with: middleware, request: req) {
+    get(path: "/busy") { assert(false); return "busy" }
+    get(path: "/private") { assert(false); return "private" }
+    get(path: "/private") { return "fallback" }
+    put(path: "/private") { assert(false); return req.body }
+}
