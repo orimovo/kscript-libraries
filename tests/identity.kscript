@@ -2,9 +2,17 @@ import "kscript/auth" as auth
 import "kscript/crypto" as crypto
 import "kscript/queue" as queue
 
+fn rejected(header: string, owner: string): bool {
+    let identity = auth.authenticate(header)
+    return identity.state == auth.State.invalid and identity.user == null and
+        not auth.isSignedIn(identity) and not auth.isGuest(identity) and
+        not auth.owns(identity, owner) and not auth.signOut(header)
+}
+
 // Synthetic credentials only. Neither secrets nor token values go to output.
 let password = "fixture passphrase only"
 let address: email = "Jo@EXAMPLE.test"
+assert(auth.minimumPasswordLength == 15 and auth.defaultSessionSeconds == 3600)
 let created: auth.User? = auth.register(address, password)
 assert(created?.address == address)
 assert(auth.register("jo@example.test", password) == null)
@@ -14,8 +22,42 @@ assert(session != null and session?.userId == created?.id)
 let token = session?.token ?? ""
 assert(token.length == 64 and auth.user(token)?.id == created?.id)
 assert(auth.user(crypto.randomToken()) == null)
-assert(auth.logout(token) and not auth.logout(token))
-assert(auth.user(token) == null)
+
+let owner = created?.subject ?? ""
+let other = auth.register("alex@example.test", password)
+assert(other != null and other?.subject != owner)
+let absent: map = {}
+let guest: auth.Identity = auth.authenticate(absent->get("authorization", null))
+assert(guest.state == auth.State.guest and guest.user == null)
+assert(guest->isGuest() and not guest->isSignedIn() and not guest->owns(owner))
+assert(not auth.signOut(null))
+
+let headers = {authorization: "Bearer {token}"}
+let header: string? = headers->get("authorization", null)
+let identity: auth.Identity = auth.authenticate(header)
+assert(identity.state == auth.State.authenticated and identity.user?.address == address)
+assert(auth.isSignedIn(identity) and not auth.isGuest(identity))
+assert(auth.owns(identity, owner) and not auth.owns(identity, other?.subject ?? ""))
+assert(not identity->owns(null) and not identity->owns("") and not identity->owns(token))
+assert(not "{identity}"->contains(token))
+assert(auth.authenticate("bEaReR {token}")->isSignedIn())
+assert(not auth.isSignedIn({state: auth.State.authenticated, user: null}))
+assert(not auth.isGuest({state: auth.State.guest, user: created}))
+let bad: auth.Identity = {state: auth.State.authenticated, user: {id: 1, address: address, subject: ""}}
+assert(not bad->isSignedIn() and not bad->owns(""))
+
+for invalid in ["", token, "Basic {token}", "Bearer", "Bearer ", "Bearer  {token}",
+                "Bearer\t{token}", "Bearer {token} ", "Bearer {token}\n", " Bearer {token}",
+                "Bearer {token}, Bearer {token}", "Bearer " + token->slice(1), "Bearer z" + token->slice(1),
+                "Bearer " + crypto.randomToken()] {
+    assert(rejected(invalid, owner))
+}
+let second = auth.login(address, password)
+let independent = second?.token ?? ""
+assert(independent != token and auth.signOut(header))
+assert(auth.user(token) == null and rejected("Bearer {token}", owner))
+assert(auth.authenticate("Bearer {independent}")->owns(owner))
+assert(auth.logout(independent) and not auth.logout(independent))
 
 let hash = crypto.hashPassword(password)
 assert(crypto.verifyPassword(password, hash))

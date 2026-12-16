@@ -3,8 +3,8 @@ import "./index.kscript" as router
 fn testRoot() {
     let routes = router.table([router.route("GET", "/", "root")])
     assert(router.match(routes, "GET", "/").name == "root")
-    assert(router.match(routes, "POST", "/").status == 405)
-    assert(router.match(routes, "GET", "/missing").status == 404)
+    assert(router.match(routes, "POST", "/").status == router.methodNotAllowed)
+    assert(router.match(routes, "GET", "/missing").status == router.notFound)
 }
 
 fn testParametersAndGroups() {
@@ -15,9 +15,9 @@ fn testParametersAndGroups() {
     let scoped = router.group("/teams/:team/items", children)
     let routes = router.table(router.group("/v1", scoped))
     let result: router.Match = router.match(routes, "GET", "/v1/teams/alpha/items/007")
-    assert(result == {status: 200, name: "show", params: {team: "alpha", item_id: "007"}, allow: ""})
+    assert(result == {status: router.ok, name: "show", params: {team: "alpha", item_id: "007"}, allow: ""})
     assert(router.match(routes, "GET", "/v1/teams/b/items").params == {team: "b"})
-    assert(router.match(routes, "GET", "/v1/teams/b/items/i/extra").status == 404)
+    assert(router.match(routes, "GET", "/v1/teams/b/items/i/extra").status == router.notFound)
     assert(router.group("/", children) == children)
     assert(children[0].path == "/")
 }
@@ -46,11 +46,11 @@ fn testMethods() {
     for rows in [[broad, get, head], [get, broad, head]] {
         let routes = router.table(rows)
         let denied = router.match(routes, "POST", "/items/new")
-        assert(denied == {status: 405, name: "", params: {}, allow: "GET, HEAD"})
+        assert(denied == {status: router.methodNotAllowed, name: "", params: {}, allow: "GET, HEAD"})
         assert(router.match(routes, "HEAD", "/items/new").name == "preview")
-        assert(router.match(routes, "get", "/items/new").status == 405)
+        assert(router.match(routes, "get", "/items/new").status == router.methodNotAllowed)
         assert(router.match(routes, "DELETE", "/items/7").allow == "POST")
-        assert(router.match(routes, "PATCH", "/other").status == 404)
+        assert(router.match(routes, "PATCH", "/other").status == router.notFound)
     }
     let same = router.table([
         router.route("GET", "/:id", "read"),
@@ -58,12 +58,12 @@ fn testMethods() {
     ])
     assert(router.match(same, "PUT", "/hello").params == {slug: "hello"})
     assert(router.match(same, "HEAD", "/hello").allow == "GET, PUT")
-    assert(router.match(router.table([]), "OPTIONS", "/").status == 404)
+    assert(router.match(router.table([]), "OPTIONS", "/").status == router.notFound)
 }
 
 fn testInvalidRequests() {
     let routes = router.table([router.route("GET", "/:id", "show")])
-    let bad = {status: 400, name: "", params: {}, allow: ""}
+    let bad = {status: router.badRequest, name: "", params: {}, allow: ""}
     for path in ["", "a", "//", "/.", "/..", "/x/../y", "/x/", "//x", "/x//y", "/?key=a",
                  "/x#y", "/x\\y", "/%2e%2e", "/a%2Fb", "/%00", "/%xx", "/a b", "/x\r\n",
                  '/{assert(false)}', "/<h1>", "/雪", "/a"->repeat(33), "/" + "x"->repeat(2048)] {
@@ -72,7 +72,7 @@ fn testInvalidRequests() {
     for method in ["", "GET\n", "G ET", "A"->repeat(33)] {
         assert(router.match(routes, method, "/x") == bad)
     }
-    assert(router.match(routes, "GET", "/" + "x"->repeat(2047)).status == 200)
+    assert(router.match(routes, "GET", "/" + "x"->repeat(2047)).status == router.ok)
 }
 
 fn testLimitsAndAllow() {
@@ -97,4 +97,13 @@ fn testLimitsAndAllow() {
     let full = router.table(rows)
     assert(router.match(full, "GET", path).name == name)
     assert(router.match(full, "GET", "/r/255").name == "read")
+}
+
+fn testNamedRoutes() {
+    let routes = router.table([router.get("/post/:slug", "show"), router.post("/post", "save")])
+    let item = router.match(routes, router.Method.GET, "/post/demo")
+    assert(item->matched() and item->parameter("slug") == "demo")
+    assert(item->parameter("missing") == null)
+    let wrong = router.match(routes, router.Method.DELETE, "/post")
+    assert(not wrong->matched() and wrong.status == router.methodNotAllowed)
 }

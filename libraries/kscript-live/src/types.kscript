@@ -1,1 +1,5 @@
 export interface Field { name: string, label: string, value: string, error: string }
+export interface Binding { rule: web.Rule, label: string, value: string, error: string }
+export interface Action { name: string, submit: string, bindings: list }
+export interface Component { id: string, state: map, actions: list }
+export interface Event { id: string, state: map, action: string, input: web.Validation }

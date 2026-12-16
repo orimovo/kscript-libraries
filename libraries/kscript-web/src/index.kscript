@@ -13,51 +13,63 @@ fn rejected(request: http.Request, status: http.StatusCode, allow: string = ""):
 // Preserve malformed request errors and never dispatch them to an application
 // route. An explicit HEAD wins, otherwise HEAD can use the matched GET route.
 export fn dispatch(routes: router.Router, request: http.Request): Context {
-    if request.status == 405 { return rejected(request, 405, "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS") }
-    if request.status != 200 { return rejected(request, request.status) }
+    if request.status == http.methodNotAllowed { return rejected(request, http.methodNotAllowed, "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS") }
+    if request.status != http.ok { return rejected(request, request.status) }
     var matched = router.match(routes, request.method, request.path)
-    if matched.status == 405 {
+    if matched.status == http.methodNotAllowed {
         let methods = matched.allow->split(", ")
         if request.method == http.Method.HEAD and http.Method.GET in methods {
             matched = router.match(routes, http.Method.GET, request.path)
         } else {
             let head = http.Method.GET in methods and not (http.Method.HEAD in methods)
-            return rejected(request, 405, matched.allow + (head ? ", HEAD" : ""))
+            return rejected(request, http.methodNotAllowed, matched.allow + (head ? ", HEAD" : ""))
         }
     }
-    if matched.status != 200 { return rejected(request, matched.status) }
-    return {request: request, status: 200, name: matched.name, params: matched.params, allow: ""}
+    if matched.status != http.ok { return rejected(request, matched.status) }
+    return {request: request, status: http.ok, name: matched.name, params: matched.params, allow: ""}
 }
 
 export fn authorize(self: Context, permitted: bool): Context {
-    return self.status == 200 and not permitted ? rejected(self.request, 403) : self
+    return self.status == http.ok and not permitted ? rejected(self.request, http.forbidden) : self
 }
 
 // Fail closed if a caller tries to return a successful page for a failed
 // dispatch. The application owns http.respond and the listener grant.
 fn response(ctx: Context, body: string, contentType: string, status: http.StatusCode): Response {
-    if ctx.status != 200 {
+    if ctx.status != http.ok {
         return {status: ctx.status, body: "", contentType: "text/plain", allow: ctx.allow}
     }
     return {status: status, body: body, contentType: contentType, allow: ctx.allow}
 }
 
-export fn text(self: Context, body: string, status: http.StatusCode = 200): Response {
+export fn text(self: Context, body: string, status: http.StatusCode = http.ok): Response {
     return response(self, body, "text/plain", status)
 }
 
-export fn html(self: Context, markup: string, status: http.StatusCode = 200): Response {
+export fn html(self: Context, markup: string, status: http.StatusCode = http.ok): Response {
     return response(self, markup, "text/html", status)
 }
 
-export fn json(self: Context, encoded: string, status: http.StatusCode = 200): Response {
+export fn json(self: Context, encoded: string, status: http.StatusCode = http.ok): Response {
     return response(self, encoded, "application/json", status)
 }
 
-export fn error(self: Context, status: http.StatusCode = 500): Response {
-    assert(status >= 400)
+export fn error(self: Context, status: http.StatusCode = http.internalServerError): Response {
+    assert(status >= http.badRequest)
     return text(self, "", status)
 }
+
+// All convenience responses go through response(), preserving failed routes
+// and their Allow header even when handlers choose a success response.
+export fn isReady(self: Context): bool => self.status == http.ok
+export fn isMethod(self: Context, method: http.Method): bool => self.request.method == method
+export fn accepted(self: Context): Response => text(self, "", http.accepted)
+export fn noContent(self: Context): Response => text(self, "", http.noContent)
+export fn badRequest(self: Context): Response => error(self, http.badRequest)
+export fn forbidden(self: Context): Response => error(self, http.forbidden)
+export fn notFound(self: Context): Response => error(self, http.notFound)
+export fn conflict(self: Context): Response => error(self, http.conflict)
+export fn serviceUnavailable(self: Context): Response => error(self, http.serviceUnavailable)
 
 // Decimal conversion in KScript checks overflow. Bound the digits first so
 // out-of-range request input becomes a validation error, never a VM fault.
@@ -81,7 +93,7 @@ export fn fieldName(name: string): bool {
     return name != "" and name.length <= 64 and letters->contains(name[0]) and name->containsOnly(letters + "0123456789_")
 }
 
-export fn rule(name: string, kind: Kind = "text", required: bool = true, minLength: Length = 1, maxLength: Length = 8192): Rule {
+export fn rule(name: string, kind: Kind = Kind.text, required: bool = true, minLength: Length = 1, maxLength: Length = 8192): Rule {
     assert(fieldName(name) and minLength <= maxLength)
     return {name: name, kind: kind, required: required, minLength: minLength, maxLength: maxLength}
 }
@@ -130,27 +142,27 @@ export fn invalid(status: http.StatusCode, reason: string): Validation {
 
 // Decode each source independently. Never merge URL parameters into POST data.
 export fn input(self: Context): Validation {
-    if self.status != 200 { return invalid(self.status, "route") }
+    if self.status != http.ok { return invalid(self.status, "route") }
     let request = self.request
     let read = request.method in [http.Method.GET, http.Method.HEAD]
     if not read {
         let mime = request.headers->get("content-type", "")->lower()
         let media = mime->before(";")->trim()
         let charset = mime->contains(";") ? mime->after(";")->trim() : "charset=utf-8"
-        if media != "application/x-www-form-urlencoded" or charset != "charset=utf-8" { return invalid(415, "media") }
+        if media != "application/x-www-form-urlencoded" or charset != "charset=utf-8" { return invalid(http.unsupportedMediaType, "media") }
     }
     let decoded = codec.decode(read ? request.query : request.body, form: true)
-    if decoded.error == codec.Error.limit { return invalid(413, "limit") }
-    if decoded.error != null { return invalid(400, "encoding") }
+    if decoded.error == codec.Error.limit { return invalid(http.contentTooLarge, "limit") }
+    if decoded.error != null { return invalid(http.badRequest, "encoding") }
     var fields = {}
     for pair in decoded.pairs {
         let key = pair[0]
-        if fields->has(key) { return invalid(400, "duplicate") }
-        if not fieldName(key) and not (key in ["_action", "_token"]) { return invalid(400, "name") }
-        if pair[1]->contains("\u0000") { return invalid(400, "encoding") }
+        if fields->has(key) { return invalid(http.badRequest, "duplicate") }
+        if not fieldName(key) and not (key in ["_action", "_token"]) { return invalid(http.badRequest, "name") }
+        if pair[1]->contains("\u0000") { return invalid(http.badRequest, "encoding") }
         fields = fields->set(key, pair[1])
     }
-    return {ok: true, status: 200, values: fields, errors: {}}
+    return {ok: true, status: http.ok, values: fields, errors: {}}
 }
 
 // Only a complete, valid set of fields reaches application code. A failed
@@ -182,10 +194,10 @@ export fn check(fields: map, rules: list): Validation {
         }
     }
     for key in fields->keys() {
-        if not names->has(key) { return invalid(422, "unknown") }
+        if not names->has(key) { return invalid(http.unprocessableContent, "unknown") }
     }
-    if errors.length > 0 { return {ok: false, status: 422, values: {}, errors: errors} }
-    return {ok: true, status: 200, values: values, errors: {}}
+    if errors.length > 0 { return {ok: false, status: http.unprocessableContent, values: {}, errors: errors} }
+    return {ok: true, status: http.ok, values: values, errors: {}}
 }
 
 export fn validate(self: Context, rules: list): Validation {

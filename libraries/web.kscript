@@ -3,18 +3,18 @@ import "kscript/http" as http
 import "./_components/home.kscript" as home
 
 fn handle(request: http.Request): bool {
-    if request.status != 200 {
+    if request.status != http.ok {
         return http.respond(request, request.status, contentType: "text/html")
     }
     if request.path == "/echo" {
-        if request.method != http.Method.POST { return http.respond(request, 405, allow: "POST") }
-        return http.respond(request, 200, request.body)
+        if request.method != http.Method.POST { return http.respond(request, http.methodNotAllowed, allow: http.Method.POST) }
+        return http.respond(request, http.ok, request.body)
     }
-    if not (request.path in ["/", "/health"]) { return http.respond(request, 404, contentType: "text/html") }
-    if not (request.method in [http.Method.GET, http.Method.HEAD]) { return http.respond(request, 405, contentType: "text/html") }
-    if request.path == "/health" { return http.respond(request, 200, "ok") }
+    if not (request.path in ["/", "/health"]) { return http.respond(request, http.notFound, contentType: "text/html") }
+    if not (request.method in [http.Method.GET, http.Method.HEAD]) { return http.respond(request, http.methodNotAllowed, contentType: "text/html") }
+    if request.path == "/health" { return http.respond(request, http.ok, "ok") }
     let name = io.readText("name.txt")
-    return http.respond(request, 200, home.render(name), "text/html")
+    return http.respond(request, http.ok, home.render(name), "text/html")
 }
 
 assert(handle(http.receive()))

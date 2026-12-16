@@ -10,7 +10,7 @@ import sys
 import tempfile
 from urllib.parse import urlencode
 
-from web import listening
+from web import listening, send, verify
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,7 +36,7 @@ def exercise(cli, provider, work):
     config.chmod(0o600)
     manifest = work / "kscript.json"
     manifest.write_text('{"schemaVersion":1,"dependencies":{}}', encoding="utf-8")
-    for lib in "service@rc auth@rc sql@rc orm@rc http@rc query@rc router web@rc".split():
+    for lib in "service@rc auth@rc sql@rc orm@rc http@rc query@rc router@rc web@rc".split():
         run("lib", "add", "kscript/" + lib)
     spec = json.loads(manifest.read_text(encoding="utf-8"))
     for name in ["auth", "sql", "orm"]:
@@ -82,6 +82,12 @@ def exercise(cli, provider, work):
         with listening(command, work) as (_, address):
             assert json.loads(request("/health", 200)) == {"ok": True}
             request("/note", 403)
+            # Neither an empty credential nor a duplicate field is a guest.
+            for headers, status in [
+                (b"Authorization: \r\n", 403),
+                (b"Authorization: Bearer bad\r\nauthorization: Bearer bad\r\n", 400),
+            ]:
+                verify(send(address, b"POST /login HTTP/1.1\r\nHost: localhost\r\n" + headers + b"\r\n"), status)
             if i:
                 assert request("/note", 200, token=previous) == saved
                 request("/logout", 204, {}, previous)
@@ -92,6 +98,9 @@ def exercise(cli, provider, work):
                 request("/login", 403, dict(fields, password="An incorrect passphrase"))
                 token = request("/login", 200, fields)
                 assert token
+                request("/login", 403, fields, token)
+                request("/register", 403, fields, "bad")
+                request("/note", 403, token="bad")
                 request("/note", 404, token=token)
                 if account == "one":
                     request("/note", 204, {"body": saved}, token)
@@ -100,6 +109,7 @@ def exercise(cli, provider, work):
                 else:
                     request("/logout", 204, {}, token)
                     request("/note", 403, token=token)
+                    request("/login", 403, fields, token)
 
     # Keep app data while replacing only the identity store. Reusing a
     # database-local integer ID must never transfer ownership of a note.

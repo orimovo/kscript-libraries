@@ -6,16 +6,16 @@ Match an HTTP method and path to a handler name and named parameters in pure KSc
 import "kscript/router" as router
 
 let books = router.group("/books", [
-    router.route("GET", "/:id", "show"),
-    router.route("GET", "/new", "form"),
-    router.route("POST", "/", "create")
+    router.get("/:id", "show"),
+    router.get("/new", "form"),
+    router.post("/", "create")
 ])
 let routes: router.Router = router.table(books)
-let result: router.Match = router.match(routes, method: "GET", path: "/books/007")
-assert(result.status == 200 and result.name == "show")
-assert(result.params.id == "007")
-assert(router.match(routes, "GET", "/books/new").name == "form")
-assert(router.match(routes, "DELETE", "/books/new").allow == "GET")
+let result: router.Match = router.match(routes, method: router.Method.GET, path: "/books/007")
+assert(result->matched() and result.name == "show")
+assert(result->parameter("id") == "007")
+assert(router.match(routes, router.Method.GET, "/books/new").name == "form")
+assert(router.match(routes, router.Method.DELETE, "/books/new").allow == "GET")
 ```
 
 Copy this directory into an application as `kscript-router` and add `"kscript/router": {"path": "kscript-router"}` under `dependencies` in its `kscript.json`. Save the example as `main.kscript`, run `kscript lock main.kscript`, review the lock and run `kscript run main.kscript --locked`.
@@ -51,3 +51,7 @@ Run these checks from the repository root with a test-enabled CLI, Rust and a na
 kscript test libraries/kscript-router
 python3 -B tests/router.py /path/to/kscript
 ```
+
+## Route helpers
+
+Use `router.get(path, name)` and `router.post(path, name)` for common routes. A match exposes `matched()` and `parameter(name)`, which returns null for a missing parameter. The standalone package exposes `router.Method` and the four results `router.ok`, `router.badRequest`, `router.notFound` and `router.methodNotAllowed` without requiring a server adapter.

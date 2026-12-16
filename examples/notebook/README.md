@@ -1,6 +1,8 @@
 # A private note per account
 
-The [server](main.kscript) demonstrates form validation, routing, registration, login, bearer sessions, parameterized upserts, a typed model and logout. The [migration](migrate.kscript) creates the schema. The client never chooses the owner. The service resolves the authenticated subject on each request.
+The [server](main.kscript) demonstrates form validation, routing, registration, login, bearer sessions, parameterized upserts, a typed model and logout. The [migration](migrate.kscript) creates the schema. The client never chooses the owner. The service resolves the authenticated subject on each request. Only guests may register or log in. A malformed, revoked or expired bearer credential grants neither guest nor account access.
+
+The [auth package](../../libraries/kscript-auth/README.md) checks the header and returns a typed identity. The server uses `identity->isGuest()` and `identity->isSignedIn()` before it touches a record. Route declarations use `http.Method`, validation uses `web.Kind` and `auth.minimumPasswordLength`, and responses use [HTTP status constants](../../libraries/kscript-http/src/status.kscript).
 
 Use a developer CLI with the matching preview catalogue and configure an [optional provider](../../services/README.md) with separate `database` and `identity` files. The production server runs from a standalone build. Copy the two scripts to an empty application directory and create `kscript.json` there with `{"schemaVersion":1,"dependencies":{}}`. Install the shared packages first.
 
@@ -11,7 +13,7 @@ kscript lib add kscript/sql@rc
 kscript lib add kscript/orm@rc
 kscript lib add kscript/http@rc
 kscript lib add kscript/query@rc
-kscript lib add kscript/router
+kscript lib add kscript/router@rc
 kscript lib add kscript/web@rc
 ```
 

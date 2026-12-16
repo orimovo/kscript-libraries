@@ -1,7 +1,7 @@
 """Run with python3 -B tests/webstack.py /path/to/kscript /path/to/kscript-services."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -10,6 +10,7 @@ from pathlib import Path
 import secrets
 import shutil
 import socket
+import sqlite3
 import ssl
 import subprocess
 import tempfile
@@ -34,6 +35,31 @@ def run(command, cwd, error=None):
         assert result.returncode == 0, result
 
 
+def invalid_components(kscript, app):
+    source = '''import "kscript/http" as http
+import "kscript/live" as live
+import "kscript/web" as web
+let token = "a"->repeat(64)
+let label = live.bind(web.rule("label"), "Name")
+let save = live.action("save", "Save", [label])
+let left = live.component("left", {}, [save])
+let request: http.Request = {status: http.ok, method: http.Method.POST, path: "/", query: "", headers: {"content-type": "application/x-www-form-urlencoded"}, body: "_action=left.save&_token={token}&label=test"}
+let ctx: web.Context = {request: request, status: http.ok, name: "save", params: {}, allow: ""}
+'''
+    for declaration in (
+        'left, left',
+        'live.component("left", {}, [save, save])',
+        'live.component("left", {}, [live.action("save", "Save", [label, label])])',
+        'live.component("left.right", {}, [save])',
+        'live.component("left", {}, [live.action("bad.name", "Save")])',
+        '{id: "bad<id>", state: {}, actions: [save]}',
+    ):
+        (app / "bad.kscript").write_text(source + f'echo live.render([{declaration}], token)\n', encoding="utf-8")
+        run([kscript, "run", "bad.kscript"], app, "KS_ASSERT")
+        (app / "bad.kscript").write_text(source + f'echo live.dispatch(ctx, [{declaration}], token)\n', encoding="utf-8")
+        run([kscript, "run", "bad.kscript"], app, "KS_ASSERT")
+
+
 def programs(kscript, root, name, dependencies, port=None):
     app = root / name
     app.mkdir()
@@ -49,14 +75,24 @@ def programs(kscript, root, name, dependencies, port=None):
         (app / "kscript.json").write_text(json.dumps(manifest), encoding="utf-8")
 
     save()
-    if name == "client":
-        run([kscript, "lock", "main.kscript"], app, "KS_GRANT")
-        manifest["dependencies"]["kscript/client"]["service"] = True
-        save()
-    else:
+    run([kscript, "lock", "main.kscript"], app, "KS_GRANT")
+    delegated = "kscript/client" if name == "client" else "kscript/sql"
+    manifest["dependencies"][delegated]["service"] = True
+    save()
+    if name == "site":
         (app / "bad.kscript").write_text('import "kscript/web" as web\n'
                                           'echo web.route("TRACE", "/", "root")', encoding="utf-8")
         run([kscript, "lock", "bad.kscript"], app, "KS_ENUM")
+        invalid_components(kscript, app)
+        (app / "schema.kscript").write_text(
+            'import "kscript/sql" as sql\n'
+            'assert(sql.migrate([sql.migration(1, [\n'
+            '    "CREATE TABLE sessions (cookie TEXT PRIMARY KEY, owner INTEGER, csrf TEXT)",\n'
+            '    "CREATE TABLE counters (owner INTEGER, id TEXT, label TEXT, count INTEGER, '
+            'editable INTEGER, PRIMARY KEY (owner, id))"\n'
+            '], ["DROP TABLE counters", "DROP TABLE sessions"])]).ok)\n', encoding="utf-8")
+        run([kscript, "lock", "schema.kscript"], app)
+        run([kscript, "build", "schema.kscript", "--out", root / ("schema" + SUFFIX), "--locked"], app)
     run([kscript, "lock", "main.kscript"], app)
     check = [kscript, "check", "main.kscript", "--locked"]
     run(check, app)
@@ -82,14 +118,84 @@ def page(title, token, error=""):
             '<button type="submit">Save &amp; return</button></form>').encode()
 
 
-def site(kscript, root):
+def counter_sessions(root, service, name):
+    database = root / f"{name}.sqlite"
+    config = root / "kscript-services.json"
+    config.touch(mode=0o600)
+    config.write_text(json.dumps({"database": str(database)}), encoding="utf-8")
+    run([root / ("schema" + SUFFIX), "--service", service], root)
+    sessions = [("session=" + secrets.token_hex(32), secrets.token_hex(32)) for _ in range(2)]
+    with closing(sqlite3.connect(database)) as db, db:
+        for owner, (cookie, csrf) in enumerate(sessions, start=1):
+            db.execute("INSERT INTO sessions VALUES (?, ?, ?)", (cookie, owner, csrf))
+            db.executemany("INSERT INTO counters VALUES (?, ?, ?, ?, ?)",
+                           [(owner, "left", "Tea", 0, 1), (owner, "right", "Coffee", 5, 0)])
+    return sessions
+
+
+def counters(check, sessions):
+    (cookie, token), (other_cookie, other_token) = sessions
+    headers = f"Cookie: {cookie}\r\n"
+    other_headers = f"Cookie: {other_cookie}\r\n"
+
+    def expected(left, right, label="Tea", csrf=token):
+        safe = escape(label).replace("&#x27;", "&#39;")
+
+        def form(action, button, fields=""):
+            return ('<form method="post" accept-charset="UTF-8">'
+                    f'<input type="hidden" name="_action" value="{action}">'
+                    f'<input type="hidden" name="_token" value="{csrf}">'
+                    f'{fields}<button type="submit">{button}</button></form>')
+
+        edit = f'<label>Name<input type="text" name="label" value="{safe}"></label>'
+        return ('<section id="live-left">' + form("left.increment", f"{safe} — Count is {left}")
+                + form("left.rename", "Rename", edit) + '</section><section id="live-right">'
+                + form("right.increment", f"Coffee — Count is {right}") + "</section>").encode()
+
+    check("GET /counters", 403)
+    check("GET /counters", 200, expected(0, 5), HTML, headers=headers)
+    first = f"_action=left.increment&_token={token}"
+    second = first.replace("left", "right")
+    rename = first.replace("increment", "rename")
+    path = "POST /counters"
+    check("PUT /counters", 403, body=first, headers=headers)
+    check(path, 403, body=first, headers=other_headers)
+    check(path, 403, body=first, headers=headers + "Sec-Fetch-Site: cross-site\r\n")
+    check(path, 415, body=first, headers=headers, mime="text/plain")
+    for bad in ("", "left", "third.increment", "left.reset", "right.rename", "left..increment", "save"):
+        check(path, 403, body=first.replace("left.increment", bad), headers=headers)
+    for bad, status in [("_action=left.increment", 403), (first.replace(token, "invalid"), 403),
+                        (first + "&%5Faction=right.increment", 400), (first + "&_token=bad", 400),
+                        (rename + "&label=%FF", 400), (rename + "&label=%00", 400),
+                        (rename + "&label=foo&label=bar", 400), (rename + "&label=+", 422),
+                        (rename + "&label=" + "x" * 65, 422), (first + "&count=999", 422),
+                        (first + "&label=wrong", 422), (first + "&owner=2", 422)]:
+        check(path, status, body=bad, headers=headers)
+    check("GET /counters", 200, expected(0, 5), HTML, headers=headers)
+    check(path, 200, expected(1, 5), HTML, body=first, headers=headers)
+    check(path, 200, expected(2, 5), HTML, body=first, headers=headers)
+    check(path, 200, expected(2, 6), HTML, body=second, headers=headers)
+    label = """雪 "><script>bad()</script> & ' {count}"""
+    check(path, 200, expected(2, 6, label), HTML, body=rename + "&" + urlencode({"label": label}), headers=headers)
+    check("GET /counters", 200, expected(2, 6, label), HTML, headers=headers)
+    check("GET /counters", 200, expected(0, 5, csrf=other_token), HTML, headers=other_headers)
+    check(path, 200, expected(0, 6, csrf=other_token), HTML,
+          body=second.replace(token, other_token), headers=other_headers)
+    check("GET /counters", 200, expected(2, 6, label), HTML, headers=headers)
+
+
+def site(kscript, provider, root):
     cases = 0
-    for command, cwd, flags in programs(kscript, root, "site", "io http router query html web live"):
+    service = root / ("kscript-services" + SUFFIX)
+    shutil.copy2(provider, service)
+    for command, cwd, flags in programs(kscript, root, "site", "io http router query html web live sql service"):
         data = root / ("session-vm" if flags else "session-native")
         data.mkdir()
+        sessions = counter_sessions(root, service, data.name)
         token = secrets.token_hex(32)
         (data / "csrf").write_text(token, encoding="ascii")
-        grants = ["--read", data, "--write", data, "--serve", "--workers", "2", "--listen", "127.0.0.1:0"]
+        grants = ["--service", service, "--read", data, "--write", data,
+                  "--serve", "--workers", "2", "--listen", "127.0.0.1:0"]
         with listening([*command, *grants, *flags], cwd) as (server, address):
             def check(target, status, *expected, body=None, mime=FORM, headers="", **kwargs):
                 nonlocal cases
@@ -99,6 +205,7 @@ def site(kscript, root):
                 request = f"{target} HTTP/1.1\r\nHost: localhost\r\n{headers}\r\n{body or ''}"
                 verify(send(address, request.encode()), status, *expected, **kwargs)
 
+            counters(check, sessions)
             check("GET /notes/7", 200, page("New note", token), HTML)
             check("HEAD /notes/7", 200, page("New note", token), HTML, head_only=True)
             check("PUT /notes/7", 405, allow=b"GET, POST, HEAD")
@@ -278,5 +385,6 @@ if __name__ == "__main__":
         root = Path(tmp).resolve()
         os.environ.update(KSCRIPT_HOME=str(root / "config"), KSCRIPT_ENV="prod")
         cli = args.kscript.resolve(strict=True)
-        site(cli, root)
-        client(cli, args.provider.resolve(strict=True), root)
+        provider = args.provider.resolve(strict=True)
+        site(cli, provider, root)
+        client(cli, provider, root)

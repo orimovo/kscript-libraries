@@ -8,9 +8,9 @@ import "kscript/router" as router
 import "kscript/web" as web
 
 fn handle(ctx: web.Context): web.Response {
-    if ctx.status != 200 { return ctx->error() }
+    if not ctx->isReady() { return ctx->error() }
     let id = ctx->id()
-    if id == null { return ctx->error(404) }
+    if id == null { return ctx->notFound() }
     let data = ctx->validate([web.rule("page", web.Kind.positive, required: false)])
     if not data.ok { return ctx->error(data.status) }
     let page = data.values->get("page", 1)
@@ -32,3 +32,7 @@ Save as `main.kscript`, run `kscript lock main.kscript` and start with `kscript 
 * `web.rule` takes a name, kind, `required`, `minLength` and `maxLength`. Names begin with an ASCII letter and contain up to 64 letters, digits or underscores. Length counts Unicode scalars. Optional blank values are omitted. `web.Kind` supports text, integer, positive, email, slug and boolean. Booleans accept `true`, `false`, `1` and `0`. Email and slug values retain their native types. Unknown fields and invalid values produce 422 with an empty values map and errors by field or `_request`.
 
 See [the sample handler](../../tests/webstack-site.kscript) for typed fields, server-rendered [live forms](../kscript-live/README.md) and error responses.
+
+## Request and response helpers
+
+Use `ctx->isReady()` before handling a route and `ctx->isMethod(http.Method.POST)` to check the method. Return `ctx->accepted()`, `ctx->noContent()`, `ctx->badRequest()`, `ctx->forbidden()`, `ctx->notFound()`, `ctx->conflict()` or `ctx->serviceUnavailable()` for common empty responses. A rejected context preserves its original status and Allow header. See the [account guard example](../../examples/notebook/main.kscript).

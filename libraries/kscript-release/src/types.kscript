@@ -2,6 +2,7 @@ export type Attempt with [int] { min: 1, max: 10 }
 export interface Build { image: string, marker: string }
 export interface Rollout { site: docker.Setup, candidate: Build, previous: Build, attempts: Attempt }
 export interface Command { program: string, args: string[], input: string, required: string[] }
+export const healthyStatus: int = 200
 export interface Health { status: int?, body: string }
 export enum Stage { deploy, rollback }
 export enum Action { retry, promoted, rollback, restored, failed }

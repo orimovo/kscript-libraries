@@ -18,7 +18,7 @@ For the 0.2.0 editor maintenance release, the manual `stable_editor` workflow op
 
 ## Application packages in preview
 
-The [notebook walkthrough](examples/notebook/README.md) builds an API with a private note per account. The preview needs a matching KScript compiler that supports `parts`, shared dependencies and explicit service grants. Existing stable releases have a different catalogue. Choose an [optional prebuilt provider](services/README.md) for applications that need native services. Review the [signature and rollback checks](registry/README.md) before distributing packages.
+The [notebook walkthrough](examples/notebook/README.md) builds an API with a private note per account. The preview needs a matching KScript compiler that supports `export const`, `parts`, shared dependencies and explicit service grants. Existing stable releases have a different catalogue. Choose an [optional prebuilt provider](services/README.md) for applications that need native services. Review the [signature and rollback checks](registry/README.md) before distributing packages.
 
 | Application need | Packages |
 | --- | --- |

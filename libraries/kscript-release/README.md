@@ -68,3 +68,7 @@ A trusted runner owns the delay and one-based attempt counter for each stage. Th
 | `failed` | Stop and escalate the failed recovery. |
 
 The library makes no network calls and never applies a recovery action on its own. Run `python3 -B tests/delivery.py /path/to/kscript /path/to/kscript-services` from the repository root with Rust on PATH. This exercises the granted command with a disposable executable and probes a loopback HTTP server on the locked VM and standalone build.
+
+## Verifying a rollout
+
+A `release.Health` value supports `health->confirms(build)`. It requires `release.healthyStatus` and the exact expected marker. A missing status, another successful status or the wrong build does not promote a rollout.

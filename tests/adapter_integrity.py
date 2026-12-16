@@ -25,14 +25,14 @@ def verify(cli, catalogue):
         data = json.loads(catalogue.read_bytes())
         check(data, True)
         for adapter in ["service", "http"]:
-            for part in ["types", "index"]:
+            for part in (["types", "index", "status"] if adapter == "http" else ["types", "index"]):
                 key = f"kscript-{adapter}/src/{part}.kscript"
                 original = data["files"].pop(key)
                 check(data, False)
                 data["files"][key] = original + "\n"
                 check(data, False)
                 data["files"][key] = original
-        print("Verified the preview catalogue and rejected eight missing or altered adapter files")
+        print("Verified the preview catalogue and rejected ten missing or altered adapter files")
 
 
 if __name__ == "__main__":

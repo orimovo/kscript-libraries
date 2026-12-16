@@ -1,0 +1,22 @@
+export const ok: StatusCode = 200
+export const created: StatusCode = 201
+export const accepted: StatusCode = 202
+export const noContent: StatusCode = 204
+// Additional classification boundaries for received responses.
+export const multipleChoices: StatusCode = 300
+export const found: StatusCode = 302
+export const badRequest: StatusCode = 400
+export const forbidden: StatusCode = 403
+export const notFound: StatusCode = 404
+export const methodNotAllowed: StatusCode = 405
+export const conflict: StatusCode = 409
+export const contentTooLarge: StatusCode = 413
+export const uriTooLong: StatusCode = 414
+export const unsupportedMediaType: StatusCode = 415
+export const expectationFailed: StatusCode = 417
+export const unprocessableContent: StatusCode = 422
+export const tooManyRequests: StatusCode = 429
+export const requestHeaderFieldsTooLarge: StatusCode = 431
+export const internalServerError: StatusCode = 500
+export const serviceUnavailable: StatusCode = 503
+export const maxStatus: StatusCode = 599

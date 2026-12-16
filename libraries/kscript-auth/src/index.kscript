@@ -1,10 +1,14 @@
 import "kscript/service" as service
 
+fn isHex256(value: string): bool {
+    return value.length == 64 and value->containsOnly("0123456789abcdef")
+}
+
 fn readUser(reply: service.Reply): User {
     assert(reply.ok and reply.values.length == 3)
     let id = reply.values[0]->toInt(0)
     let address: email = reply.values[1]
-    assert(id > 0 and reply.values[2].length == 64)
+    assert(id > 0 and isHex256(reply.values[2]))
     return {id: id, address: address, subject: reply.values[2]}
 }
 
@@ -14,14 +18,14 @@ export fn register(address: email, password: string): User? {
     return readUser(reply)
 }
 
-export fn login(address: email, password: string, ttlSeconds: SessionSeconds = 3600): Session? {
+export fn login(address: email, password: string, ttlSeconds: SessionSeconds = defaultSessionSeconds): Session? {
     let reply = service.call(["auth.login", "{address}", password, "{ttlSeconds}"])
     if not reply.ok and reply.code == "credentials" { return null }
     assert(reply.ok and reply.values.length == 3)
     let id = reply.values[0]->toInt(0)
     let token = reply.values[1]
     let expiresAt = reply.values[2]->toInt(0)
-    assert(id > 0 and token.length == 64 and expiresAt > 0)
+    assert(id > 0 and isHex256(token) and expiresAt > 0)
     return {userId: id, token: token, expiresAt: expiresAt}
 }
 
@@ -35,4 +39,40 @@ export fn logout(token: string): bool {
     let reply = service.call(["auth.logout", token])
     assert(reply.ok and reply.values.length == 1 and reply.values[0] in ["0", "1"])
     return reply.values[0] == "1"
+}
+
+fn bearer(authorization: string): string? {
+    if authorization.length != 71 or authorization->slice(0, 7)->lower() !== "bearer " { return null }
+    let token = authorization->slice(7)
+    return isHex256(token) ? token : null
+}
+
+// Only an absent header qualifies for guest access. Never retain credentials
+// in the request identity or turn provider failures into anonymous access.
+export fn authenticate(authorization: string?): Identity {
+    if authorization == null { return {state: State.guest, user: null} }
+    let token = bearer(authorization)
+    if token == null { return {state: State.invalid, user: null} }
+    let account = user(token)
+    if account == null { return {state: State.invalid, user: null} }
+    return {state: State.authenticated, user: account}
+}
+
+export fn isSignedIn(self: Identity): bool {
+    return self.state == State.authenticated and (self.user?.id ?? 0) > 0 and
+        isHex256(self.user?.subject ?? "")
+}
+
+export fn isGuest(self: Identity): bool {
+    return self.state == State.guest and self.user == null
+}
+
+export fn owns(self: Identity, ownerSubject: string?): bool {
+    return isSignedIn(self) and self.user?.subject === ownerSubject
+}
+
+export fn signOut(authorization: string?): bool {
+    if authorization == null { return false }
+    let token = bearer(authorization)
+    return token != null and logout(token)
 }

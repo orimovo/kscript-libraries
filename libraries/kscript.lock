@@ -37,12 +37,13 @@
       "manifest": {
         "name": "kscript/http",
         "parts": {
+          "status.kscript": "b0ef6eb15e4f3985aae0c9290ca699a1b04cf46b109a04e76f291a2251722420",
           "types.kscript": "1feaeadb87f30c5bf549cb4cf233ce9806339175afb7cee5e8eda60635e561bf"
         },
-        "sha256": "bde5b753667c84a380fdf91d6e737ce7ea96964390d9f81d60c1821e2323bd6c",
-        "version": "0.2.1-rc.2"
+        "sha256": "3591b7ceecb41421561b8feb964d4c2d9dd5bfce8d03cea3a3b3b34330926696",
+        "version": "0.2.1-rc.3"
       },
-      "sha256": "804729d6e5d9cdc47ea4f326abb93b132c616a9e0f8ffe12320467ac8fc160a9"
+      "sha256": "98b424b800f07805c5b737f61021a4ca015579252f39b7f5e40eeec21a7f10a4"
     },
     "kscript-io/src/index.kscript": {
       "imports": {},

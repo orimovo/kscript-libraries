@@ -39,3 +39,9 @@ python3 -B tests/ide/check.py /absolute/path/to/kscript --editor
 Use a fresh output directory. The pinned builder checks that two builds are byte-identical. The tests require Node 18 or newer, a developer CLI with LSP, testing and formatting, and a Rust toolchain for the standalone test. Add `--code /path/to/VSCode/code` for an installed-extension test in a disposable VS Code profile on Linux. A headless session needs Xvfb. Add `--debug` for a live debug session. Omit `--editor` when testing compatibility with an older server.
 
 The KScript command returns an installation request. The CLI owns the verified archive and editor process. The VS Code integration adapts the [original KScript extension](https://github.com/orimovo/kscript/tree/master/editors/vscode) icons, code-mode language configuration, commands and grammar for the current compiler. The original license is included.
+
+## FlowIDE desktop
+
+Install the KScript developer CLI. In FlowIDE 0.20.1, disable the bundled C# KScript extension (`orimovo.kscript`). Choose **Extensions → + → From a file**, import the 0.2.1 `kscript-ide.vsix` from the matching catalogue and reopen a trusted folder. The extension uses `~/.kscript/bin/kscript` by default. Set `kscript.server.path` to an absolute path for custom installs. Older 0.2.0 archives have a Check File and Format incompatibility with FlowIDE's extension host.
+
+Use the integrated terminal to run `kscript new --app demo`. Open `demo/main.kscript` and try completion, Check File and Format Document. Run `kscript main.kscript` from the demo folder. The VS Code debugger instructions above apply to VS Code.

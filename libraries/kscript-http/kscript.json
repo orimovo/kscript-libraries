@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "name": "kscript/http",
   "kind": "library",
-  "version": "0.2.1-rc.2",
+  "version": "0.2.1-rc.3",
   "exports": { ".": "src/index.kscript" },
-  "parts": ["src/types.kscript"],
+  "parts": ["src/types.kscript", "src/status.kscript"],
   "dependencies": {},
   "capabilities": []
 }

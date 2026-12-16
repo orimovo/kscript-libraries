@@ -2,9 +2,11 @@
 
 import argparse
 from contextlib import closing
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -15,6 +17,10 @@ LIBRARIES = Path(__file__).resolve().parents[1] / "libraries"
 SCRIPT = Path(__file__).with_suffix(".kscript").read_text(encoding="utf-8")
 INVALID = [
     ('auth.login("invalid", "x")', "KS_EMAIL"),
+    ("auth.authenticate(42)", "KS_TYPE"),
+    ("auth.isSignedIn({})", "KS_FIELD"),
+    ("auth.owns(auth.authenticate(null), 1)", "KS_TYPE"),
+    ('auth.bearer("ignored")', "KS_PRIVATE"),
     ('queue.reserve("BAD NAME")', "KS_SLUG"),
     ('auth.login("j@x.test", "foo", 0)', "KS_REFINEMENT"),
     ('queue.enqueue("q", "x", maxAttempts: 0)', "KS_REFINEMENT"),
@@ -49,6 +55,8 @@ def check(kscript, service, root):
     def run(*args):
         p = subprocess.run(args, cwd=app, capture_output=True, env=env, timeout=120)
         assert b"fixture passphrase" not in p.stdout + p.stderr
+        if args[0] != kscript or args[1] == "run":
+            assert not re.search(rb"[a-f0-9]{64}|\$argon2id\$", p.stdout + p.stderr)
         return p
 
     def cli(command, *args, error=None):
@@ -69,9 +77,9 @@ def check(kscript, service, root):
 
     def inspect(paths):
         with closing(sqlite3.connect(paths["identity"])) as db:
-            rows = db.execute("SELECT address,password_hash FROM users").fetchall()
-            assert len(rows) == 1 and rows[0][0] == "Jo@example.test"
-            assert rows[0][1].startswith("$argon2id$v=19$m=19456,t=2,p=1$")
+            rows = db.execute("SELECT address,password_hash FROM users ORDER BY id").fetchall()
+            assert [row[0] for row in rows] == ["Jo@example.test", "alex@example.test"]
+            assert all(row[1].startswith("$argon2id$v=19$m=19456,t=2,p=1$") for row in rows)
             assert db.execute("SELECT count(*) FROM sessions").fetchone() == (0,)
         with closing(sqlite3.connect(paths["jobs"])) as db:
             assert db.execute("SELECT count(*) FROM jobs").fetchone() == (0,)
@@ -92,6 +100,30 @@ def check(kscript, service, root):
     proc = run(executable, "--service", binary)
     assert proc.returncode == 0 and proc.stdout == b"identity passed\n", proc
     inspect(paths)
+
+    # Expiry and provider denial must never grant guest access. Use a digest
+    # for a synthetic session in the disposable database instead of sleeping.
+    with closing(sqlite3.connect(paths["identity"])) as db:
+        db.execute("INSERT INTO sessions(digest,user_id,expires_at) SELECT ?,min(id),0 FROM users",
+                   (hashlib.sha256(b"e" * 64).hexdigest(),))
+        db.commit()
+    source.write_text('import "kscript/auth" as auth\n'
+                      'let malformed = auth.authenticate("Bearer " + "x"->repeat(64))\n'
+                      'assert(malformed.state == auth.State.invalid)\n'
+                      'let header = "Bearer " + "e"->repeat(64)\n'
+                      'let who = auth.authenticate(header)\n'
+                      'echo "{who.state} {who->isGuest()} {who->isSignedIn()} {auth.signOut(header)}"\n',
+                      encoding="utf-8")
+    cli("lock")
+    assert cli("run", "--service", binary)["output"] == "invalid false false false"
+    executable = app / ("expiry.exe" if os.name == "nt" else "expiry")
+    cli("build", "--out", executable)
+    proc = run(executable, "--service", binary)
+    assert proc.returncode == 0 and proc.stdout == b"invalid false false false\n", proc
+    config.write_text('{"crypto":true}', encoding="utf-8")
+    cli("run", "--service", binary, error="KS_ASSERT")
+    proc = run(executable, "--service", binary)
+    assert proc.returncode and proc.stderr.startswith(b"KS_ASSERT"), proc
 
     # Configured auth never grants the separate general-purpose crypto API.
     config.write_text(json.dumps({"identity": paths["identity"]}), encoding="utf-8")

@@ -44,21 +44,21 @@ fn rejected(status: StatusCode, method: string = ""): Request {
 
 export fn receive(): Request {
     let head = hostReceive("\r\n\r\n")
-    if head->countOf("\r\n") > 102 { return rejected(431) }
+    if head->countOf("\r\n") > 102 { return rejected(requestHeaderFieldsTooLarge) }
     let lines = head->split("\r\n")
-    if lines.length < 4 { return rejected(400) }
-    if lines[0].length > 8192 { return rejected(414) }
+    if lines.length < 4 { return rejected(badRequest) }
+    if lines[0].length > 8192 { return rejected(uriTooLong) }
     let parts = lines[0]->split(" ")
-    if parts.length != 3 or parts[2] != "HTTP/1.1" { return rejected(400) }
+    if parts.length != 3 or parts[2] != "HTTP/1.1" { return rejected(badRequest) }
     let method = parts[0]
     let target = parts[1]
-    let bad = rejected(400, method)
+    let bad = rejected(badRequest, method)
     if not token(method, "-") or not validTarget(target) { return bad }
 
     var headers = {}
     for i in 1..(lines.length - 2) {
         let line = lines[i]
-        if line.length > 8192 { return rejected(431, method) }
+        if line.length > 8192 { return rejected(requestHeaderFieldsTooLarge, method) }
         let key = line->before(":")
         if not line->contains(":") or not token(key, "!#$%&'*+-.^_`|~") { return bad }
         let raw = line->after(":")
@@ -68,41 +68,41 @@ export fn receive(): Request {
         headers = headers->set(name, raw->trim())
     }
     if not validHost(headers->get("host", "")) { return bad }
-    if headers->has("expect") { return rejected(417, method) }
+    if headers->has("expect") { return rejected(expectationFailed, method) }
     let length = headers->get("content-length", "0")
     if not decimal(length) { return bad }
-    if length.length > 6 or length->toInt() > 524288 { return rejected(413, method) }
+    if length.length > 6 or length->toInt() > 524288 { return rejected(contentTooLarge, method) }
     let size = length->toInt()
     if size > 0 and method in [Method.GET, Method.HEAD] { return bad }
     if not (method in [Method.GET, Method.HEAD, Method.POST, Method.PUT, Method.PATCH, Method.DELETE, Method.OPTIONS]) {
-        return rejected(405, method)
+        return rejected(methodNotAllowed, method)
     }
     let body = hostReceiveBytes(size)
     if body == null { return bad }
     let path = target->before("?")
     let query = target->contains("?") ? target->after("?") : ""
-    return {status: 200, method: method, path: path, query: query, headers: headers, body: body}
+    return {status: ok, method: method, path: path, query: query, headers: headers, body: body}
 }
 
 fn reason(status: int): string {
-    if status == 200 { return "200 OK" }
-    if status == 201 { return "201 Created" }
-    if status == 202 { return "202 Accepted" }
-    if status == 204 { return "204 No Content" }
-    if status == 400 { return "400 Bad Request" }
-    if status == 403 { return "403 Forbidden" }
-    if status == 404 { return "404 Not Found" }
-    if status == 405 { return "405 Method Not Allowed" }
-    if status == 409 { return "409 Conflict" }
-    if status == 413 { return "413 Content Too Large" }
-    if status == 414 { return "414 URI Too Long" }
-    if status == 415 { return "415 Unsupported Media Type" }
-    if status == 417 { return "417 Expectation Failed" }
-    if status == 422 { return "422 Unprocessable Content" }
-    if status == 429 { return "429 Too Many Requests" }
-    if status == 431 { return "431 Request Header Fields Too Large" }
-    if status == 500 { return "500 Internal Server Error" }
-    if status == 503 { return "503 Service Unavailable" }
+    if status == ok { return "200 OK" }
+    if status == created { return "201 Created" }
+    if status == accepted { return "202 Accepted" }
+    if status == noContent { return "204 No Content" }
+    if status == badRequest { return "400 Bad Request" }
+    if status == forbidden { return "403 Forbidden" }
+    if status == notFound { return "404 Not Found" }
+    if status == methodNotAllowed { return "405 Method Not Allowed" }
+    if status == conflict { return "409 Conflict" }
+    if status == contentTooLarge { return "413 Content Too Large" }
+    if status == uriTooLong { return "414 URI Too Long" }
+    if status == unsupportedMediaType { return "415 Unsupported Media Type" }
+    if status == expectationFailed { return "417 Expectation Failed" }
+    if status == unprocessableContent { return "422 Unprocessable Content" }
+    if status == tooManyRequests { return "429 Too Many Requests" }
+    if status == requestHeaderFieldsTooLarge { return "431 Request Header Fields Too Large" }
+    if status == internalServerError { return "500 Internal Server Error" }
+    if status == serviceUnavailable { return "503 Service Unavailable" }
     return ""
 }
 
@@ -111,16 +111,16 @@ export fn respond(request: Request, status: int, body: string = "", contentType:
     assert(line != "")
     assert(contentType in ["text/plain", "text/html", "application/json", "application/xml"])
     var fields = "Connection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'\r\n"
-    if status == 405 {
+    if status == methodNotAllowed {
         assert(allow.length <= 128)
         for item in allow->split(", ") { assert(token(item, "-")) }
         fields += "Allow: {allow}\r\n"
     }
-    if status == 204 {
+    if status == noContent {
         assert(body == "")
         return hostSend("HTTP/1.1 {line}\r\n{fields}\r\n")
     }
-    let text = status >= 400 and body == "" ? line : body
+    let text = status >= badRequest and body == "" ? line : body
     let size = hostByteLength(text)
     let suffix = contentType->startsWith("text/") ? "; charset=utf-8" : ""
     fields += "Content-Type: {contentType}{suffix}\r\nContent-Length: {size}\r\n"
@@ -130,5 +130,16 @@ export fn respond(request: Request, status: int, body: string = "", contentType:
 
 // Existing one-shot HTML pages can keep their original call.
 export fn send(status: int, html: string = ""): bool {
-    return respond(rejected(200, Method.GET), status, status == 200 ? html : "", "text/html", "GET")
+    return respond(rejected(ok, Method.GET), status, status == ok ? html : "", "text/html", "GET")
 }
+
+// StatusCode already enforces the inclusive range from 100 through 599.
+export fn isInformational(self: StatusCode): bool => self < ok
+export fn isSuccessful(self: StatusCode): bool => self >= ok and self < multipleChoices
+export fn isRedirect(self: StatusCode): bool => self >= multipleChoices and self < badRequest
+export fn isClientError(self: StatusCode): bool => self >= badRequest and self < internalServerError
+export fn isServerError(self: StatusCode): bool => self >= internalServerError
+export fn isError(self: StatusCode): bool => self >= badRequest
+
+export fn isMethod(self: Request, method: Method): bool => self.method == method
+export fn header(self: Request, name: string): string? => self.headers->get(name->lower(), null)

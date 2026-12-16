@@ -152,7 +152,12 @@ const api = {
 fs.mkdirSync(path.join(dir, 'node_modules', 'vscode'), { recursive: true });
 fs.writeFileSync(path.join(dir, 'node_modules', 'vscode', 'index.js'), 'module.exports = global.testEditor;');
 global.testEditor = api;
+// Desktop FlowIDE wraps execFile without Node's promisify.custom symbol.
+const child = require('node:child_process');
+const originalExecFile = child.execFile;
+child.execFile = (...args) => originalExecFile(...args);
 const extension = require(path.join(dir, 'extension.js'));
+child.execFile = originalExecFile;
 
 async function languageFeatures(change) {
   change('type Count with [int] { min: 0 }\n/// Doubles a count.\nfn double(value: Count): int {\n    return value * 2\n}\nlet count: Count = 3\nlet result = double(count)\necho result');

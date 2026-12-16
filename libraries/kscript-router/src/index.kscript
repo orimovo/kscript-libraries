@@ -2,6 +2,17 @@ export interface Route { method: string, path: string, name: string }
 export interface Router { entries: list }
 export interface Match { status: int, name: string, params: map, allow: string }
 
+export enum Method { GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS }
+export const ok: int = 200
+export const badRequest: int = 400
+export const notFound: int = 404
+export const methodNotAllowed: int = 405
+
+export fn get(path: string, name: string): Route => route(Method.GET, path, name)
+export fn post(path: string, name: string): Route => route(Method.POST, path, name)
+export fn matched(self: Match): bool => self.status == ok
+export fn parameter(self: Match, name: string): string? => self.params->get(name, null)
+
 fn identifier(value: string): bool {
     let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_"
     if value == "" or value.length > 64 or not letters->contains(value->slice(0, 1)) { return false }
@@ -41,7 +52,7 @@ export fn route(method: string, path: string, name: string): Route {
 fn checkRoute(item: any) {
     assert(item->type() == "map")
     for key in ["method", "path", "name"] { assert(item->get(key)->type() == "string") }
-    assert(item.method in ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
+    assert(item.method in [Method.GET, Method.HEAD, Method.POST, Method.PUT, Method.PATCH, Method.DELETE, Method.OPTIONS])
     assert(identifier(item.name))
 }
 
@@ -99,16 +110,16 @@ fn failure(status: int, allow: string = ""): Match {
 }
 
 export fn match(router: Router, method: string, path: string): Match {
-    if method == "" or method.length > 32 { return failure(400) }
+    if method == "" or method.length > 32 { return failure(badRequest) }
     for char in method->chars() {
-        if not "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"->contains(char) { return failure(400) }
+        if not "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"->contains(char) { return failure(badRequest) }
     }
     let parsed = segments(path, false)
-    if parsed == null { return failure(400) }
+    if parsed == null { return failure(badRequest) }
     let parts = parsed ?? []
     var best = ""
     var methods = []
-    var result = failure(404)
+    var result = failure(notFound)
     for entry in router.entries {
         if entry.parts.length != parts.length or entry.rank < best { continue }
         let params = captures(entry.parts, parts)
@@ -117,13 +128,13 @@ export fn match(router: Router, method: string, path: string): Match {
         if entry.rank > best {
             best = entry.rank
             methods = []
-            result = failure(404)
+            result = failure(notFound)
         }
         methods = methods->push(entry.method)
         if entry.method == method {
-            result = {status: 200, name: entry.name, params: params, allow: ""}
+            result = {status: ok, name: entry.name, params: params, allow: ""}
         }
     }
-    if result.status == 404 and methods.length > 0 { return failure(405, methods->join(", ")) }
+    if result.status == notFound and methods.length > 0 { return failure(methodNotAllowed, methods->join(", ")) }
     return result
 }

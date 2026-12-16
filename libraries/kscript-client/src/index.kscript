@@ -24,8 +24,8 @@ export fn request(method: http.Method, url: string, body: string = "", headers: 
     if values.length < 2 or values.length % 2 != 0 or values.length > 130 { return failure("protocol") }
     if values[0].length != 3 or not values[0]->containsOnly("0123456789") { return failure("protocol") }
     let status = values[0]->toInt(0)
-    if status < 200 or status > 599 { return failure("protocol") }
-    let success = status >= 200 and status < 300
+    if status < http.ok or status > http.maxStatus { return failure("protocol") }
+    let success = status >= http.ok and status < http.multipleChoices
     let pairs = values->skip(2)->chunk(2)
     return {ok: success, code: success ? "" : "http", status: status, headers: pairs, body: values[1]}
 }
@@ -41,3 +41,18 @@ export fn header(self: Response, name: string): string? {
     }
     return null
 }
+
+export fn post(url: string, body: string = "", headers: string[][]? = null, timeout: duration = 3.5s, maxBytes: int = 524288): Response {
+    return request(http.Method.POST, url, body, headers, timeout, maxBytes)
+}
+
+export fn head(url: string, headers: string[][]? = null, timeout: duration = 3.5s, maxBytes: int = 524288): Response {
+    return request(http.Method.HEAD, url, headers: headers, timeout: timeout, maxBytes: maxBytes)
+}
+
+// Never classify a failed transfer as an HTTP response.
+export fn hasStatus(self: Response, status: http.StatusCode): bool => self.status == status
+export fn isRedirect(self: Response): bool => self.status != null and self.status >= http.multipleChoices and self.status < http.badRequest
+export fn isClientError(self: Response): bool => self.status != null and self.status >= http.badRequest and self.status < http.internalServerError
+export fn isServerError(self: Response): bool => self.status != null and self.status >= http.internalServerError
+export fn hasResponse(self: Response): bool => self.status != null

@@ -4,7 +4,7 @@ const vscode = require('vscode');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const execFile = require('node:util').promisify(require('node:child_process').execFile);
+const { execFile: runFile } = require('node:child_process');
 const { client } = require('./lsp');
 const { registerDocs } = require('./docs');
 const { range, registerProviders } = require('./providers');
@@ -13,6 +13,17 @@ const { isTest, registerTests } = require('./testing');
 const { workspace, window, languages, commands } = vscode;
 const selector = { language: 'kscript', scheme: 'file' };
 let shutdown;
+
+// Some editor hosts wrap execFile and lose its custom promisifier. Capture
+// both streams explicitly, including diagnostics on nonzero exits.
+function execFile(file, args, options) {
+  return new Promise((resolve, reject) => {
+    runFile(file, args, options, (error, stdout, stderr) => {
+      if (error) reject(Object.assign(error, { stdout, stderr }));
+      else resolve({ stdout, stderr });
+    });
+  });
+}
 
 function executable() {
   const configured = workspace.getConfiguration('kscript').get('server.path');

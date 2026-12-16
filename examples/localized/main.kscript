@@ -4,24 +4,24 @@ import "kscript/router" as router
 import "./_components/page.kscript" as page
 
 fn handle(req: http.Request): bool {
-    if req.status != 200 { return http.respond(req, req.status) }
+    if req.status != http.ok { return http.respond(req, req.status) }
 
     let locales = ["en", "fr"]
     let language = i18n.pageLanguage(req.path, locales)
     let path = i18n.localePath(req.path, "en", locales)
-    if language == null or path == null { return http.respond(req, 400) }
+    if language == null or path == null { return http.respond(req, http.badRequest) }
 
     let routes: router.Router = router.table([
-        router.route("GET", "/", "welcome"),
-        router.route("HEAD", "/", "welcome")
+        router.route(http.Method.GET, "/", "welcome"),
+        router.route(http.Method.HEAD, "/", "welcome")
     ])
     let result: router.Match = router.match(routes, req.method, path)
-    if result.status != 200 { return http.respond(req, result.status, allow: result.allow) }
+    if result.status != http.ok { return http.respond(req, result.status, allow: result.allow) }
 
     let messages = {en: {welcome: 'Hello, {name}!'}, fr: {welcome: 'Bienvenue, {name} !'}}
     let name = req.headers->get("x-name", "Ada")
     let greeting = i18n.translate(messages, result.name, language, values: {name: name})
-    return http.respond(req, 200, page.render(language, greeting), "text/html")
+    return http.respond(req, http.ok, page.render(language, greeting), "text/html")
 }
 
 assert(handle(http.receive()))

@@ -1,3 +1,4 @@
+import "kscript/http" as http
 import "./environments.kscript" as environments
 import "kscript/client" as client
 import "kscript/release" as release
@@ -12,9 +13,9 @@ let rollback = release.Stage.rollback
 assert(release.rejected(deploy) == release.Action.rollback)
 assert(release.rejected(rollback) == release.Action.failed)
 assert(release.assess(plan, deploy, {status: null, body: ""}) == release.Action.retry)
-assert(release.assess(plan, deploy, {status: 200, body: "build-2\n"}, 2) == release.Action.rollback)
-assert(release.assess(plan, rollback, {status: 200, body: "build-2"}, 2) == release.Action.failed)
-assert(release.assess(plan, rollback, {status: 503, body: "build-1"}, 2) == release.Action.failed)
+assert(release.assess(plan, deploy, {status: http.ok, body: "build-2\n"}, 2) == release.Action.rollback)
+assert(release.assess(plan, rollback, {status: http.ok, body: "build-2"}, 2) == release.Action.failed)
+assert(release.assess(plan, rollback, {status: http.serviceUnavailable, body: "build-1"}, 2) == release.Action.failed)
 let result = client.get(endpoint, timeout: 1s, maxBytes: 1024)
 echo release.assess(plan, deploy, result, attempt: 2)
 echo release.assess(plan, rollback, result, attempt: 2)

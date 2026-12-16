@@ -1,4 +1,5 @@
 import "kscript/html" as html
+import "kscript/http" as http
 import "kscript/web" as web
 
 export fn field(name: string, label: string, value: string = "", error: string = ""): Field {
@@ -10,10 +11,15 @@ fn validToken(token: string): bool {
     return token.length == 64 and token->containsOnly("0123456789abcdef")
 }
 
-// Use fixed attributes and post to this document. No untrusted URL, event
-// handler or template can enter the markup. Each input has a visible label.
 export fn form(action: string, token: string, fields: list, submit: string): string {
-    assert(web.fieldName(action) and validToken(token) and fields.length <= 126)
+    assert(web.fieldName(action))
+    return markup(action, token, fields, submit)
+}
+
+// Both callers construct action keys entirely from checked identifiers.
+// Post to this document. Each input has a visible label.
+fn markup(action: string, token: string, fields: list, submit: string): string {
+    assert(validToken(token) and fields.length <= 126)
     var body = '<form method="post" accept-charset="UTF-8">'
     body += '<input type="hidden" name="_action" value="' + action + '">'
     body += '<input type="hidden" name="_token" value="' + token + '">'
@@ -48,16 +54,106 @@ fn accepts(token: string, supplied: string): bool {
     return matches == 64
 }
 
-export fn submit(ctx: web.Context, action: string, token: string, rules: list): web.Validation {
-    if ctx.status != 200 { return web.invalid(ctx.status, "route") }
-    if ctx.request.method != "POST" or not web.fieldName(action) { return web.invalid(403, "action") }
+fn posted(ctx: web.Context, token: string): web.Validation {
+    if ctx.status != http.ok { return web.invalid(ctx.status, "route") }
+    if ctx.request.method != http.Method.POST { return web.invalid(http.forbidden, "action") }
     let site = ctx.request.headers->get("sec-fetch-site", "")
-    if not (site in ["", "same-origin", "none"]) { return web.invalid(403, "origin") }
+    if not (site in ["", "same-origin", "none"]) { return web.invalid(http.forbidden, "origin") }
     let data = web.input(ctx)
     if not data.ok { return data }
     let fields = data.values
-    if fields->get("_action", "") != action or not accepts(token, fields->get("_token", "")) {
-        return web.invalid(403, "action")
+    if not accepts(token, fields->get("_token", "")) {
+        return web.invalid(http.forbidden, "action")
     }
-    return web.check(fields->remove("_action")->remove("_token"), rules)
+    return {ok: true, status: http.ok, values: fields->remove("_token"), errors: {}}
+}
+
+export fn submit(ctx: web.Context, action: string, token: string, rules: list): web.Validation {
+    let data = posted(ctx, token)
+    if not data.ok { return data }
+    if not web.fieldName(action) or data.values->get("_action", "") != action {
+        return web.invalid(http.forbidden, "action")
+    }
+    return web.check(data.values->remove("_action"), rules)
+}
+
+// A binding supplies both the visible input and its validation rule. State
+// stays on the server. Only these inputs may arrive with the action.
+export fn bind(rule: web.Rule, label: string, value: string = "", error: string = ""): Binding {
+    return {rule: rule, label: label, value: value, error: error}
+}
+
+export fn action(name: string, submit: string, bindings: list? = null): Action {
+    return {name: name, submit: submit, bindings: bindings ?? []}
+}
+
+export fn component(id: string, state: map, actions: list): Component {
+    return {id: id, state: state, actions: actions}
+}
+
+// Check the full declaration before dispatch, even on a match. Structural
+// records can bypass the factories. A dot cannot be part of either name.
+fn checked(components: list): list {
+    var ids = {}
+    var count = 0
+    for item in components {
+        let instance: Component = item
+        assert(web.fieldName(instance.id) and not ids->has(instance.id))
+        ids = ids->set(instance.id, true)
+        var names = {}
+        count += instance.actions.length
+        assert(instance.actions.length > 0 and count <= 128)
+        for entry in instance.actions {
+            let control: Action = entry
+            assert(web.fieldName(control.name) and not names->has(control.name))
+            names = names->set(control.name, true)
+            assert(control.bindings.length <= 126)
+            var fields = {}
+            for value in control.bindings {
+                let binding: Binding = value
+                let rule = binding.rule
+                assert(web.fieldName(rule.name) and not fields->has(rule.name) and rule.minLength <= rule.maxLength)
+                fields = fields->set(rule.name, true)
+            }
+        }
+    }
+    return components
+}
+
+export fn render(components: list, token: string): string {
+    var body = ""
+    for instance in checked(components) {
+        body += '<section id="live-' + instance.id + '">'
+        for control in instance.actions {
+            var fields = []
+            for binding in control.bindings {
+                fields = fields->push(field(binding.rule.name, binding.label, binding.value, binding.error))
+            }
+            body += markup(instance.id + "." + control.name, token, fields, control.submit)
+        }
+        body += "</section>"
+    }
+    return body
+}
+
+fn rejected(input: web.Validation): Event {
+    return {id: "", state: {}, action: "", input: input}
+}
+
+export fn dispatch(ctx: web.Context, components: list, token: string): Event {
+    let data = posted(ctx, token)
+    if not data.ok { return rejected(data) }
+    let key = data.values->get("_action", "")
+    for instance in checked(components) {
+        for control in instance.actions {
+            if key == instance.id + "." + control.name {
+                var rules = []
+                for binding in control.bindings { rules = rules->push(binding.rule) }
+                let input = web.check(data.values->remove("_action"), rules)
+                if not input.ok { return rejected(input) }
+                return {id: instance.id, state: instance.state, action: control.name, input: input}
+            }
+        }
+    }
+    return rejected(web.invalid(http.forbidden, "action"))
 }

@@ -36,3 +36,7 @@ An origin grants the whole host, scheme and port. Configure trusted HTTPS origin
 One 1–4,000 ms deadline covers DNS through the last body chunk. The enclosing KScript request can expire earlier. Request and response bodies each have a 512 KiB ceiling. The response limit can be lowered with `maxBytes`. URLs use ASCII and at most 8,192 bytes. Both directions allow 64 headers, 8 KiB per name/value pair and 32 KiB total. The client rejects duplicate request headers and reserves framing, connection, encoding negotiation, host and proxy headers. GET and HEAD must have empty request bodies.
 
 The [loopback tests](../../tests/webstack.py) cover both KScript backends, origin checks, grants, chunked bodies, timeouts and TLS refusal.
+
+## Working with responses
+
+Use `client.post(url, body, headers)` or `client.head(url)` with the same timeout, origin and byte limits as `client.request`. A transport failure returns false from `reply->hasResponse()` and all HTTP classification methods. Use `reply->hasStatus(http.notFound)` for a specific code, `reply->isRedirect()`, `reply->isClientError()` or `reply->isServerError()` for a category, and `reply.ok` for success.

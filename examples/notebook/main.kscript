@@ -5,59 +5,64 @@ import "kscript/router" as router
 import "kscript/sql" as sql
 import "kscript/web" as web
 
+enum Endpoint { health, register, login, logout, read, save }
+
 fn credentials(ctx: web.Context): web.Response {
     let input = ctx->validate([
         web.rule("address", web.Kind.email),
-        web.rule("password", minLength: 15, maxLength: 256)
+        web.rule("password", minLength: auth.minimumPasswordLength, maxLength: 256)
     ])
     if not input.ok { return ctx->error(input.status) }
     let address: email = input.values.address
     let password: string = input.values.password
-    if ctx.name == "register" {
+    if ctx.name == Endpoint.register {
         let created = auth.register(address, password)
-        return ctx->text("", 202)
+        return ctx->accepted()
     }
     let session: auth.Session? = auth.login(address, password)
-    if session == null { return ctx->error(403) }
+    if session == null { return ctx->forbidden() }
     return ctx->text(session?.token ?? "")
 }
 
 fn handle(ctx: web.Context): web.Response {
-    if ctx.status != 200 { return ctx->error() }
-    if ctx.name == "health" { return ctx->json('{"ok":true}') }
-    if ctx.name in ["register", "login"] { return credentials(ctx) }
-    let header: string = ctx.request.headers->get("authorization", "")
-    if not header->startsWith("Bearer ") { return ctx->error(403) }
-    let token = header->slice(7)
-    let owner = auth.user(token)?.subject ?? ""
-    if owner == "" { return ctx->error(403) }
-    if ctx.name == "logout" {
-        if not auth.logout(token) { return ctx->error(403) }
-        return ctx->text("", 204)
+    if not ctx->isReady() { return ctx->error() }
+    if ctx.name == Endpoint.health { return ctx->json('{"ok":true}') }
+    let authorization: string? = ctx.request->header("Authorization")
+    let identity: auth.Identity = auth.authenticate(authorization)
+    if ctx.name in [Endpoint.register, Endpoint.login] {
+        if not identity->isGuest() { return ctx->forbidden() }
+        return credentials(ctx)
     }
-    if ctx.name == "save" {
+    if not identity->isSignedIn() { return ctx->forbidden() }
+    let owner = identity.user?.subject ?? ""
+    if owner == "" { return ctx->forbidden() }
+    if ctx.name == Endpoint.logout {
+        if not auth.signOut(authorization) { return ctx->forbidden() }
+        return ctx->noContent()
+    }
+    if ctx.name == Endpoint.save {
         let input = ctx->validate([web.rule("body", maxLength: 4096)])
         if not input.ok { return ctx->error(input.status) }
         let text: string = input.values.body
         let saved = sql.execute("INSERT INTO notes (owner, body) VALUES ($1,$2) ON CONFLICT (owner) DO UPDATE SET body=excluded.body", [owner, text])
-        if not saved.ok { return ctx->error(503) }
-        return ctx->text("", 204)
+        if not saved.ok { return ctx->serviceUnavailable() }
+        return ctx->noContent()
     }
     let notes = orm.model("notes", {owner: orm.Field.text, body: orm.Field.text}, "owner")
     let record: orm.Lookup = notes->find(owner)
-    if not record.ok { return ctx->error(503) }
-    if record.row == null { return ctx->error(404) }
+    if not record.ok { return ctx->serviceUnavailable() }
+    if record.row == null { return ctx->notFound() }
     let row = record.row ?? {}
     return ctx->text(row.body)
 }
 
 let routes = router.table([
-    web.route(http.Method.GET, "/health", "health"),
-    web.route(http.Method.POST, "/register", "register"),
-    web.route(http.Method.POST, "/login", "login"),
-    web.route(http.Method.POST, "/logout", "logout"),
-    web.route(http.Method.GET, "/note", "read"),
-    web.route(http.Method.POST, "/note", "save")
+    web.route(http.Method.GET, "/health", Endpoint.health),
+    web.route(http.Method.POST, "/register", Endpoint.register),
+    web.route(http.Method.POST, "/login", Endpoint.login),
+    web.route(http.Method.POST, "/logout", Endpoint.logout),
+    web.route(http.Method.GET, "/note", Endpoint.read),
+    web.route(http.Method.POST, "/note", Endpoint.save)
 ])
 let context = web.dispatch(routes, http.receive())
 let response = handle(context)

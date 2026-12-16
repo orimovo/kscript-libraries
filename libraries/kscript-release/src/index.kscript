@@ -42,13 +42,17 @@ export fn rejected(stage: Stage): Action {
     return Action.failed
 }
 
+export fn confirms(self: Health, expected: Build): bool {
+    return self.status == healthyStatus and self.body === expected.marker
+}
+
 // Only a response identifying the expected build can prove a switch. A
 // transport failure has a null status. A stale healthy replica also retries.
 export fn assess(self: Rollout, stage: Stage, response: Health, attempt: Attempt = 1): Action {
     let plan = checked(self)
     assert(attempt <= plan.attempts)
     let expected = stage == Stage.deploy ? plan.candidate : plan.previous
-    if response.status == 200 and response.body === expected.marker {
+    if confirms(response, expected) {
         if stage == Stage.deploy { return Action.promoted }
         return Action.restored
     }

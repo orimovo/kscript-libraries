@@ -4,7 +4,7 @@ The [starter](../web.kscript) serves a rendered page at `/`, an `ok` response at
 
 Responses include `Cache-Control: no-store` to keep sensitive bodies out of HTTP caches. The public [method enum, status code and request interface](src/types.kscript) ship with the adapter.
 
-This 0.2.1-rc.2 package requires a host with `containsOnly` and the reviewed HTTP adapter digest. The 0.1.1 CLI uses the stable 0.2.0 adapter. From the repository root, run these commands in a POSIX shell.
+Version 0.2.1-rc.3 requires a host with `export const` support and the matching adapter digests. Use the [typed status constants](src/status.kscript) for response codes, such as `http.ok` and `http.forbidden`. From the repository root, run these commands in a POSIX shell.
 
 ```sh
 cd libraries
@@ -41,16 +41,16 @@ Call `http.receive()` at the start of the entry script. Give data to other modul
 import "kscript/http" as http
 
 let req: http.Request = http.receive()
-if req.status != 200 {
+if req.status != http.ok {
     assert(http.respond(req, req.status))
 } else if req.path != "/message" {
-    assert(http.respond(req, 404))
+    assert(http.respond(req, http.notFound))
 } else if req.method != http.Method.POST {
-    assert(http.respond(req, 405, allow: "POST"))
+    assert(http.respond(req, http.methodNotAllowed, allow: http.Method.POST))
 } else if req.body == "" {
-    assert(http.respond(req, 422, "A message is required"))
+    assert(http.respond(req, http.unprocessableContent, "A message is required"))
 } else {
-    assert(http.respond(req, 201, req.body))
+    assert(http.respond(req, http.created, req.body))
 }
 ```
 
@@ -79,3 +79,7 @@ The [status list](src/index.kscript) includes 200, 201, 202, 204, common client 
 * Request headers are limited to 64 KiB, 100 fields and 8,192 characters per line. Bodies are limited to 512 KiB. A response including headers must fit in 1 MiB. Reject duplicate fields, transfer encodings, Expect, protocol upgrades, non-UTF-8 bodies and nonempty GET or HEAD bodies. A transport failure such as an incomplete or oversized header frame may close the connection without a response. The package does not support keep-alive, streaming, TLS or HTTP/2.
 
 To upgrade to the 0.2 adapter, update the CLI and the reviewed package together, then regenerate the application's lock with `kscript lock web.kscript` and review the diff. A changed adapter cannot use the raw host calls. From the repository root, run `python3 -B tests/web.py /path/to/kscript` to exercise VM and standalone handlers on loopback.
+
+## Reading a status
+
+Use `request->header("Authorization")` to look up a field case-insensitively, and `request->isMethod(http.Method.POST)` for the verb. On a `http.StatusCode`, the methods `isInformational()`, `isSuccessful()`, `isRedirect()`, `isClientError()`, `isServerError()` and `isError()` classify a received code. These cover all five status classes. The [response writer](src/index.kscript) accepts only the codes it has a reason phrase for. The [constants](src/status.kscript) also include inbound category boundaries. Only an application entry may call this host adapter. Imported libraries can read its constants and types without acquiring host grants.
