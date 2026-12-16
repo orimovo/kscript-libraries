@@ -7,9 +7,11 @@ import os
 from pathlib import Path
 import re
 import secrets
+import select
 import subprocess
 import sys
 import tempfile
+import time
 
 
 POLICY = Path("/etc/kscript/server.json")
@@ -31,6 +33,27 @@ def unique(items):
 def parse(raw):
     require(0 < len(raw) <= 16384)
     return json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+
+
+def read_request(stream, timeout=10):
+    deadline = time.monotonic() + timeout
+    data = bytearray()
+    while len(data) <= 16384:
+        remaining = deadline - time.monotonic()
+        require(remaining > 0 and select.select([stream], [], [], remaining)[0])
+        chunk = os.read(stream.fileno(), 16385 - len(data))
+        if not chunk:
+            return parse(data)
+        data.extend(chunk)
+    raise ValueError("Oversized request")
+
+
+def state_lines(path):
+    require(path.is_file() and not path.is_symlink())
+    with path.open("rb") as stream:
+        data = stream.read(16385)
+    require(len(data) <= 16384)
+    return data.decode("utf-8").splitlines()
 
 
 def read_policy():
@@ -81,7 +104,7 @@ def ensure_secrets(path, names):
     values = {}
     if path.exists():
         require(path.is_file() and path.stat().st_mode & 0o077 == 0)
-        for line in path.read_text().splitlines():
+        for line in state_lines(path):
             name, value = line.split("=", 1)
             require(name in names and name not in values and re.fullmatch("[0-9a-f]{64}", value))
             values[name] = value
@@ -140,7 +163,7 @@ def receive(policy, request):
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         history = folder / HISTORY
         require(not history.is_symlink())
-        items = history.read_text().splitlines() if history.exists() else []
+        items = state_lines(history) if history.exists() else []
         require(len(items) == len(set(items)) <= 32 and all(item in allowed for item in items))
         if action == "rollback":
             require(len(items) >= 2 and policy["keep"] >= 2)
@@ -168,6 +191,6 @@ if __name__ == "__main__":
     try:
         config = read_policy()
         require(len(sys.argv) == 1)
-        receive(config, parse(sys.stdin.buffer.read(16385)))
+        receive(config, read_request(sys.stdin.buffer))
     except (OSError, TypeError, ValueError, KeyError, subprocess.SubprocessError, RecursionError):
         sys.exit("Deployment refused or failed. Check the remote state.")

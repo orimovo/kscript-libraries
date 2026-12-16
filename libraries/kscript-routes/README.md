@@ -19,6 +19,20 @@ routes(with: middleware, request: request) {
 
 Run `kscript lock main.kscript`, review the lock, then run `kscript serve --locked`. Visit [the status route](http://127.0.0.1:8000/status) for `ready`. Try `curl -d tea http://127.0.0.1:8000/echo` to echo the text. An empty POST returns 422 without entering the handler.
 
+## A public endpoint
+
+For a public route, replace the entire file with this example and refresh the lock. The library receives the request and sends the response.
+
+```kscript
+import "kscript/routes" as routes
+
+routes {
+    get(path: "/ping") { return "pong" }
+}
+```
+
+## Matching and responses
+
 * A plain `routes { … }` block receives one request and is public. Omit `request:` when you have not called `http.receive()`. To check the current request or use its fields in handlers, receive it once and pass it as shown.
 * `with:` takes one `middleware.Guard`. Omission or `null` means public access. Evaluate the decision on the server. For protected routes pass an explicit rejection when credentials are missing or invalid. The guard runs before any matched handler. Malformed requests, unknown paths and method mismatches retain their HTTP errors.
 * `get`, `head`, `post`, `put`, `patch`, `delete` and `options` take an exact path beginning with `/`. The query string is separate. Paths are case-sensitive and percent escapes stay encoded. See [kscript/router](../kscript-router/README.md) for named path parameters.

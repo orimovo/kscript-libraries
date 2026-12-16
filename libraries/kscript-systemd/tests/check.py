@@ -142,6 +142,17 @@ def recovery(folder, request):
     rollback = dict(request, action="rollback", release="")
     refused(receiver.parse, b'{"action":1,"action":2}')
     refused(receiver.parse, b" " * 16384 + b"0")
+    read, write = os.pipe()
+    with os.fdopen(read, "rb") as stream, os.fdopen(write, "wb", buffering=0) as sender:
+        sender.write(b"{")
+        refused(receiver.read_request, stream, 0.05)
+        sender.write(b"{}")
+        sender.close()
+        assert receiver.read_request(stream) == {}
+    oversized = folder / "oversized"
+    oversized.write_bytes(b"x" * 16385)
+    refused(receiver.state_lines, oversized)
+    oversized.unlink()
     with patch.object(receiver, "Path", side_effect=lambda p: folder if p == "/srv/shop" else Path(p)), \
             patch.object(receiver.subprocess, "run") as run:
         def deploy(**changes):

@@ -4,7 +4,7 @@
 
 ## Try both plans offline
 
-From the libraries repository root, copy the [example](../../examples/providers/plans.kscript) and package under one project root. Use a development shell with `KSCRIPT_ENV` unset. The example uses the [typed block syntax](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#typed-blocks-from-libraries) from the matching compiler on main and providers 0.2.0.
+From the libraries repository root, copy the [example](../../examples/providers/plans.kscript) and package under one project root. Use a development shell with `KSCRIPT_ENV` unset. The example uses the [typed block syntax](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#typed-blocks-from-libraries) from the matching compiler on main and the accompanying providers package.
 
 ```sh
 project=$(mktemp -d)
@@ -23,27 +23,21 @@ The [example manifest](../../examples/providers/kscript.json) labels the depende
 
 ## Build named environments
 
-Choose the import alias to name the block. Each field is a named argument to the exported `block` function. The compiler checks literal process kinds, site ports and required variable lists. The library validates paths, image digests and combinations of fields when you run the plan.
+Choose the import alias to name the block. The header calls the exported `block` function. Each child takes the previous setup and returns the next one. Use `run`, `service`, `without`, `env`, `config` or `check` inside this block. The compiler checks literal process kinds, site ports and required variable lists. The library validates paths, image digests and combinations of fields when you run the plan.
 
 ```kscript
 import "kscript/providers" as environment
 
 let database = "registry.example.org/acme/database@sha256:" + "b"->repeat(64)
-let live: environment.Setup = environment {
-    name: "production",
-    kind: environment.Process.site,
-    entry: "web.kscript",
-    restart: "unless-stopped",
-    services: {db: database},
-    require: ["DB_PASSWORD"],
-    settings: {app: {name: "Shop", debug: false}},
-    health: "/up"
+let live: environment.Setup = environment(name: "production", kind: environment.Process.site) {
+    run(entry: "web.kscript", restart: "unless-stopped")
+    service(name: "db", image: database)
+    env(require: ["DB_PASSWORD"])
+    config(settings: {app: {name: "Shop", debug: false}})
+    check(path: "/up")
 }
-let stage = environment {
-    name: "stage",
-    parent: live,
-    port: 9090,
-    settings: {app: {name: "Preview"}}
+let stage = environment(name: "stage", parent: live, port: 9090) {
+    config(settings: {app: {name: "Preview"}})
 }
 assert(live.port == 8080 and stage.port == 9090)
 assert(stage.settings.app.name == "Preview" and not stage.settings.app.debug)
@@ -51,9 +45,9 @@ echo stage->missing([])
 echo stage->host(environment.Profile.local)
 ```
 
-Only `name` is required. `kind` accepts `"script"`, `"site"` or `"service"`, including enum values such as `environment.Process.site`. Omit `port` for scripts and services. Map each service name to its pinned image. Pass a health path to use the default timings or call `->check()` with custom values.
+Only `name` is required. `kind` accepts `"script"`, `"site"` or `"service"`, including enum values such as `environment.Process.site`. Omit `port` for scripts and services. Supply a pinned image for each service. Use `check(path: "/up", every: 60)` to override the default probe interval.
 
-Each block or method returns a snapshot. Here `stage` keeps the database, variable names, health check, restart policy and `app.debug`. The production port and title stay unchanged. Names follow the same rules as directory names below. The caller selects a snapshot explicitly. The library never scans folders or reads a default environment.
+Each block or method returns a snapshot. Here `stage` keeps the database, variable names, health check, restart policy and `app.debug`. The production port and title stay unchanged. Names follow the same rules as directory names below. The caller selects a snapshot explicitly. For CLI discovery, pass a setup to the [Docker command provider](../../examples/deploy/README.md) in a bare top-level block. An assigned setup by itself does not register a target.
 
 The call `environment.block(name: "stage", parent: live, port: 9090, settings: {app: {name: "Preview"}})` builds the same staging plan. Existing builders such as `environment.setup("stage", parent: live)->run(port: 9090)` still work.
 

@@ -33,7 +33,11 @@ def check(kscript, root):
         graph = cli("tree", "environments.kscript", "--why", package, "--locked")
         assert graph["origin"] == "local" and graph["effectiveGrants"] == [], graph
 
-    # The project entry tests both plans. Only the CLI command prints the plan.
+    # A normal run constructs both targets. Discovery selects one for planning.
+    targets = cli("deploy", "--list")["targets"]
+    assert [(t["name"], t["provider"]) for t in targets] == [
+        ("production", "kscript/docker"), ("staging", "kscript/docker")]
+    cli("deploy", "--plan", error="KS_COMMAND_AMBIGUOUS")
     cli("check", "--locked")
     assert cli("run", "--locked")["output"] == ""
     exe = root / ("planner.exe" if os.name == "nt" else "planner")
@@ -54,7 +58,7 @@ def check(kscript, root):
         assert worker["pull_policy"] == "never" and worker["restart"] == "unless-stopped", worker
 
     cli("deploy", "--env", "../stage", "--plan", error="KS_COMMAND_USAGE")
-    cli("deploy", "--env", "preview", "--plan", error="KS_ASSERT")
+    cli("deploy", "--env", "preview", "--plan", error="KS_COMMAND_TARGET")
     cli("deploy", "--env", "staging", "--plan", profile="prod", error="KS_TOOL_ENVIRONMENT")
     cli("run", "--locked", profile="prod", error="KS_IMPORT")
     with (app / "libraries/kscript-providers/src/index.kscript").open("a", encoding="utf-8") as src:

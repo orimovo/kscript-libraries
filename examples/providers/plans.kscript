@@ -14,14 +14,12 @@ fn main() {
 
     // Derive a second named environment without changing the first.
     let database = "registry.example.org/acme/database@sha256:" + "b"->repeat(64)
-    let live: environment.Setup = environment {
-        name: "production",
-        kind: environment.Process.site,
-        entry: "web.kscript",
-        services: {db: database},
-        require: ["DB_PASSWORD"],
-        settings: {app: {debug: false}},
-        health: "/up"
+    let live: environment.Setup = environment(name: "production", kind: environment.Process.site) {
+        run(entry: "web.kscript")
+        service(name: "db", image: database)
+        env(require: ["DB_PASSWORD"])
+        config(settings: {app: {debug: false}})
+        check(path: "/up")
     }
     let stage = environment { name: "stage", parent: live, port: 9090 }
     assert(live.port == 8080 and stage.services.db.image == database)

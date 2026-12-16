@@ -40,7 +40,7 @@ The [notebook walkthrough](examples/notebook/README.md) builds an API with a pri
 | Ranked search, cache entries and disk storage | [search](libraries/kscript-search/README.md), [cache](libraries/kscript-cache/README.md), [storage](libraries/kscript-storage/README.md) |
 | Queued mail and chat model adapters | [mail](libraries/kscript-mail/README.md), [ai](libraries/kscript-ai/README.md) |
 | Managed workers, interval schedules, retries and failed jobs | [queue](libraries/kscript-queue/README.md) |
-| Routing, forms, validation and server-rendered actions | [http](libraries/kscript-http/README.md), [web](libraries/kscript-web/README.md), [middleware and guards](libraries/kscript-middleware/README.md), [live](libraries/kscript-live/README.md) |
+| Routing, forms, validation and server-rendered actions | [text routes](libraries/kscript-routes/README.md), [http](libraries/kscript-http/README.md), [web](libraries/kscript-web/README.md), [middleware and guards](libraries/kscript-middleware/README.md), [live](libraries/kscript-live/README.md) |
 | Outbound HTTP and HTTPS | [client](libraries/kscript-client/README.md) |
 | Deployment health checks and rollback | [release](libraries/kscript-release/README.md) |
 | Linux dialogs | [desktop](libraries/kscript-desktop/README.md) |
@@ -126,6 +126,7 @@ After the Linux, Windows and macOS checks pass on main, CI tags new package vers
 
 | Install with `kscript lib add` | Public API | Runtime access |
 | --- | --- | --- |
+| [kscript/routes](libraries/kscript-routes/README.md) | Lazy text handlers and typed guards | Explicit listener delegation and a runtime listener |
 | [kscript/router](libraries/kscript-router/README.md) | Typed routes, groups, path parameters and method selection | None |
 | [kscript/calendar](libraries/kscript-calendar/README.md) | Gregorian date arithmetic, ISO timestamps and UTC offsets | None |
 | [kscript/csv](libraries/kscript-csv/README.md) | CSV reading and writing with quoted fields | None |
@@ -175,17 +176,27 @@ Use a new output path on each run. A compiler release opts into a named package 
 
 ## Deploy an environment
 
-Use a developer installation in the project directory. Add the two packages and save the [environment definition](examples/deploy/environments.kscript) as `environments.kscript`.
+Use a development CLI with block discovery and a matching catalogue. Save the [two-target example](examples/deploy/environments.kscript) as `environments.kscript` at the project root. Run these commands there to inspect both Compose plans offline.
 
 ```sh
 kscript lib add kscript/providers
 kscript lib add kscript/docker
-kscript lock environments.kscript --env dev
+kscript deploy --list
 kscript deploy --env staging --plan
+kscript deploy --env production --plan
+kscript deploy --lock
 ```
 
-The [providers library](libraries/kscript-providers/README.md) builds immutable settings. The [Docker library](libraries/kscript-docker/README.md) registers `deploy`, validates a typed environment and builds Compose input. The project selects the environment by name. The example defines production and derives staging on a separate port.
+The [providers library](libraries/kscript-providers/README.md) builds immutable settings. Staging inherits the production site with a different port. The [Docker library](libraries/kscript-docker/README.md) registers `deploy` and turns each target into a Compose plan. To use another provider, install its package and copy its import and **bare** `environment { ... }` block into `environments/staging.kscript`. Leave out the README assignment and assertions. Use one unique literal name per target across the root file and directory.
 
-A plan has no effects. Review its JSON and replace the placeholder image with a trusted worker digest available to the Docker daemon. To execute, use `kscript deploy --env staging --exec /usr/bin/docker` with the actual absolute path to your trusted Docker CLI. This changes the named Compose project on the configured machine. Each required variable also needs an explicit `--pass-env NAME` grant. Values travel in the child environment. Command output and error streams stay private. The child has the operating system privileges of the caller. Treat permission to run Docker as highly privileged.
+| Task | Command providers |
+| --- | --- |
+| Run an application | [Docker Compose](libraries/kscript-docker/README.md), [Compose over SSH](libraries/kscript-server/README.md), [systemd over SSH](libraries/kscript-systemd/README.md), [Fly](libraries/kscript-fly/README.md), [Kubernetes](libraries/kscript-kubernetes/README.md) |
+| Manage traffic, certificates and backups | [Caddy](libraries/kscript-caddy/README.md), [Nginx](libraries/kscript-nginx/README.md), [Let's Encrypt](libraries/kscript-lets-encrypt/README.md), [database backups](libraries/kscript-backups/README.md) |
+| Provision data services | [PostgreSQL](libraries/kscript-postgres/README.md), [MySQL](libraries/kscript-mysql/README.md), [MariaDB](libraries/kscript-mariadb/README.md), [Redis](libraries/kscript-redis-provider/README.md), [Valkey](libraries/kscript-valkey/README.md), [Meilisearch](libraries/kscript-meilisearch/README.md), [RustFS](libraries/kscript-rustfs/README.md), [Mailpit](libraries/kscript-mailpit/README.md) |
 
-The current provider targets preloaded Docker images and a local Compose installation. The earlier SSH deployment, registry publishing, uploads, automatic rollback, service supervision and scheduled backup features remain separate work. See [the provider roadmap](https://github.com/orimovo/kscript-lang/blob/main/docs/packages.md#environment-and-deployment-commands).
+For data services install [kscript/service-plan](libraries/kscript-service-plan/README.md) first with its default dependency labels. Use `kscript/redis-provider` for provisioning and [kscript/redis](libraries/kscript-redis/README.md) to talk to a running server.
+
+Review the program, arguments, input and required variable names for each plan. Replace placeholders before deployment. Lock reviewed inputs with `kscript deploy --lock` and review `kscript.command-deploy.lock` after each change. Execution needs an absolute trusted executable path via `--exec` and explicit `--pass-env NAME` grants for the required variables. The child runs with the caller's operating system privileges. See the individual guides for prerequisites and recovery limits.
+
+The [dispatch test](tests/provider_dispatch.py) checks all 17 providers together on Linux using disposable executables. Live deployments, image publishing and cross-provider recovery are outside that test.

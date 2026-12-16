@@ -26,10 +26,10 @@ LIBRARIES = ROOT / "libraries"
 INVENTORY = {
     0: "debug ide lsp mcp service",
     1: "auth backups cache caddy calendar client crypto csv desktop fly graph i18n io json kubernetes latex "
-       "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider routes "
+       "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider "
        "rustfs server service-plan systemd valkey "
        "middleware net orm process query redis router search storage style test web xml",
-    2: "ai docker html http mail openapi providers release sql",
+    2: "ai docker html http mail openapi providers release routes sql",
     4: "live",
     5: "queue",
 }
@@ -193,7 +193,15 @@ def exercise(cli, service, root, case, code, first):
         run("test", entry)
     elif case.startswith(("http:", "web:", "routes:")):
         with listening([cli, "serve", "--port", "0", "--locked"], app) as (_, address):
-            if case == "http:2":
+            if case == "routes:1":
+                verify(send(address, b"GET /status HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"ready")
+                request = b"POST /echo HTTP/1.1\r\n" + HOST
+                verify(send(address, request + b"Content-Length: 3\r\n\r\ntea"), 200, b"tea")
+                verify(send(address, request + b"\r\n"), 422)
+            elif case == "routes:2":
+                verify(send(address, b"GET /ping HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"pong")
+                verify(send(address, b"POST /ping HTTP/1.1\r\n" + HOST + b"\r\n"), 405, allow=b"GET, HEAD")
+            elif case == "http:2":
                 request = b"POST /message HTTP/1.1\r\n" + HOST + b"Content-Length: 3\r\n\r\ntea"
                 verify(send(address, request), 201, b"tea")
                 verify(send(address, b"POST /message HTTP/1.1\r\n" + HOST + b"\r\n"), 422, b"A message is required")

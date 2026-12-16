@@ -137,7 +137,8 @@ echo docker.compose(high, image)
         "kind": ["daemon"], "restart": ["always; id", "on-failure:2"],
         "port": [0, -1, 65536],
         "required": [["KSCRIPT_ENV"], ["TOKEN", "TOKEN"], ["1VAR"], ["lower"], ["X:-y}"],
-                     ["A=B"], [42], ["A" * 129], [f"K{i}" for i in range(65)]],
+                     ["PATH"], ["HOME"], ["LD_PRELOAD"], ["DYLD_INSERT_LIBRARIES"],
+                     ["DOCKER_HOST"], ["COMPOSE_FILE"], ["A=B"], [42], ["A" * 129], [f"K{i}" for i in range(65)]],
         "services": [{"worker": {"image": CACHE}}, {"db": {"image": "db:latest"}},
                      {"db": {"image": CACHE, "command": "id"}}, {"db:bad": {"image": CACHE}}],
         "health": [{"path": "/"}],
@@ -150,7 +151,7 @@ echo docker.compose(high, image)
         bad.append(f'docker.compose(plan->set("health", plan.health->set("{field}", '
                    f'{json.dumps(value)})), image)')
     bad.extend([
-        'docker.compose(site->set("kind", "script"), image)',
+        'docker.compose(plan->merge({kind: "script", health: {}}), image)',
         'docker.compose(plan->merge({kind: "service", port: 0}), image)',
     ])
     for index, call in enumerate(bad):

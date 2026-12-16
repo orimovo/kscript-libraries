@@ -31,6 +31,11 @@ fn environment(required: list): map {
         let first = "ABCDEFGHIJKLMNOPQRSTUVWXYZ_"
         assert(first->contains(key->chars()[0]) and not result->has(key))
         for char in key->chars() { assert((first + "0123456789")->contains(char)) }
+        // The CLI receives these names too. Reject process and Compose controls.
+        assert(not (key in ["PATH", "HOME", "USERPROFILE", "APPDATA", "SYSTEMROOT", "COMSPEC", "PATHEXT", "GCONV_PATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"]))
+        for prefix in ["LD_", "DYLD_", "DOCKER_", "COMPOSE_", "XDG_", "GODEBUG", "CURL_"] {
+            assert(not key->startsWith(prefix))
+        }
         // Compose resolves the value at use time. No value enters the generated file.
         result = result->set(key, '${' + key + ':?required}')
     }

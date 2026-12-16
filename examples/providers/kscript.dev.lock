@@ -6,8 +6,8 @@
       "imports": {},
       "manifest": {
         "name": "kscript/providers",
-        "sha256": "7e1807f0463e647e1ff810ae1a5887bcb97f3413afc1d21db876eebb2135c847",
-        "version": "0.2.0"
+        "sha256": "c54be56fac61cf04d13a785a2a8eb31984070bad3f823723a88788e053265eb6",
+        "version": "0.2.1"
       },
       "sha256": "925dc9939ae3ed7f2d21087bbc3539dabdbd8d5f390ec54ef36c2b1f892acf49"
     },
