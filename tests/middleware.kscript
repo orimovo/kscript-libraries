@@ -18,6 +18,14 @@ fn request(path: string, method: http.Method = http.Method.GET): http.Request {
     return {status: http.ok, method: method, path: path, query: "", headers: {}, body: ""}
 }
 
+let guards = gate {
+    use(gate.available(true))
+    use(gate.throttle(false))
+    use(gate.signedIn(true))
+    use(gate.owner(false))
+}
+assert(guards == gate.throttle(false))
+
 let signed = routes(true)
 let anonymous = routes(false)
 let details = request("/private/7")

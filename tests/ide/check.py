@@ -103,6 +103,8 @@ def editor(root, cli, code, vsix, env, debug):
     common = ["--user-data-dir", data, "--extensions-dir", extensions]
     env = dict(env, KSCRIPT_TEST_CLI=str(cli), KSCRIPT_TEST_DEBUG="yes" if debug else "no")
     launcher = code.parent / "bin" / ("code.cmd" if os.name == "nt" else "code")
+    if sys.platform == "darwin":
+        launcher = code.parent.parent / "Resources/app/bin/code"
     subprocess.run([launcher, *common, "--install-extension", vsix], check=True, timeout=60, env=env)
     installed, = extensions.glob("orimovo.kscript-ide-*")
     # VS Code's integration runner uses in-memory trust storage. Only opt the

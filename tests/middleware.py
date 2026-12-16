@@ -35,6 +35,7 @@ with tempfile.TemporaryDirectory() as work:
     original = source.read_text(encoding="utf-8")
     for invalid in (
         'guard(false, http.ok)',
+        'use(gate.block(), {allowed: false, failure: http.ok})',
         'pipeline([gate.group([web.route(http.Method.GET, "/", "home")])], [' + ','.join(['gate.guard(true)'] * 65) + '])',
         'pipeline([gate.group([' + ','.join(['web.route(http.Method.GET, "/", "home")'] * 257) + '])])',
         'pipeline([gate.group([web.route(http.Method.GET, "/x", "same")]), '
@@ -42,4 +43,10 @@ with tempfile.TemporaryDirectory() as work:
     ):
         source.write_text(original + f"\nlet invalid = gate.{invalid}\n", encoding="utf-8")
         run(cli, "run", source, "--locked", failure=b"KS_ASSERT")
+    for invalid, expected in (
+        ("use(true)", b"KS_TYPE"),
+        ("signedIn(true)", b"KS_SIGNATURE"),
+    ):
+        source.write_text(original + "\nlet bad = gate { " + invalid + " }\n", encoding="utf-8")
+        run(cli, "check", source, "--locked", failure=expected)
     print("Verified public, guest, signed-in, ownership, rate and error middleware")

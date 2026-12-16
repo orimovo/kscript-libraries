@@ -1,0 +1,20 @@
+import "kscript/http" as http
+import "kscript/middleware" as gate
+import "kscript/routes" as routes
+
+fn input(ctx: routes.Context): string => "Challenge " + ctx.params["id"]
+fn submit(ctx: routes.Context): string => ctx.params["id"] + ": " + ctx.request.body
+
+let request = http.receive()
+let version = gate {
+    use(gate.guard(request->header("X-API-Version") == "1", http.badRequest))
+}
+let hasAnswer = gate.guard(request.body != "", http.unprocessableContent)
+
+routes(request: request) {
+    get("/ping") { return "pong" }
+    group("/challenge/:id", version) {
+        get("/input", input)
+        put("/answer", submit)->use(hasAnswer)
+    }
+}

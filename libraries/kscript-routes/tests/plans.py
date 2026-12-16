@@ -32,6 +32,24 @@ def exercise(command, cwd, fixture):
             check(b"POST /missing", 404)
             check(b"POST /echo", 400, payload=b"\xff")
             check(b"POST /echo", 413, headers=b"Content-Length: 524289\r\n")
+        elif fixture == "route-groups":
+            version = b"X-API-Version: 1\r\n"
+            check(b"GET /ping", 200, b"pong")
+            check(b"GET /challenge/7/input", 400)
+            check(b"PUT /challenge/7/answer", 400)
+            check(b"GET /challenge/7/input", 200, b"Challenge 7", headers=version)
+            check(b"PUT /challenge/7/answer", 422, headers=version)
+            check(b"PUT /challenge/7/answer", 200, b"7: tea", headers=version, payload=b"tea")
+        elif fixture == "groups":
+            check(b"GET /challenge/007/input", 200, b"007")
+            check(b"HEAD /challenge/007/input", 200, b"007")
+            check(b"POST /challenge/007/input", 405, allow=b"GET, HEAD")
+            check(b"PUT /challenge/7/answer", 200, b"7:ok", payload=b"ok")
+            check(b"GET /challenge/7/items/a", 200, b"7/a")
+            check(b"GET /challenge/7/items/a/secret", 404)
+            check(b"GET /challenge/7/status", 200, b"ready")
+            check(b"GET /locked/nested", 429)
+            check(b"GET /status", 200, b"ready")
         elif fixture == "denied":
             check(b"GET /private", 403)
             check(b"HEAD /private", 403)
@@ -94,10 +112,14 @@ def run(kscript, root):
     deps["kscript/routes"]["listen"] = True
     manifest()
 
-    for fixture in ("readme", "site", "denied"):
-        if fixture != "readme":
-            shutil.copyfile(PACKAGE / "tests" / (fixture + ".kscript"), entry)
-        cli("lock")
+    for fixture in ("readme", "site", "denied", "groups", "route-groups"):
+        if fixture == "route-groups":
+            shutil.copytree(PACKAGE.parents[1] / "examples" / fixture, app, dirs_exist_ok=True)
+            assert entry.read_text().strip() == readme.split("```kscript\n")[2].split("\n```")[0]
+        else:
+            if fixture != "readme":
+                shutil.copyfile(PACKAGE / "tests" / (fixture + ".kscript"), entry)
+            cli("lock")
         cli("check")
         graph = cli("tree", "--why", "kscript/routes")
         assert graph["listenDelegated"] and not graph["effectiveGrants"], graph
@@ -117,6 +139,9 @@ def run(kscript, root):
         ('routes { get(path: "/") { return 1 } }', "KS_TYPE"),
         ('routes { post(path: "/") }', "KS_SIGNATURE"),
         ('routes { unknown(path: "/") { return "ok" } }', "KS_CALL"),
+        ('routes { group("/", true) { get("/") { return "ok" } } }', "KS_TYPE"),
+        ('fn ok(): string => "ok"\nroutes { get("/", ok)->use(true) }', "KS_TYPE"),
+        ('fn ok(ctx: int): string => "ok"\nroutes { get("/", ok) }', "KS_TYPE"),
         ('echo hostReceive("x")', "KS_CALL"),
     ]:
         entry.write_text(imports + source, encoding="utf-8")
@@ -124,6 +149,10 @@ def run(kscript, root):
     request = 'let req = {status: 200, method: "GET", path: "/", query: "", headers: {}, body: ""}\n'
     for source in [
         'routes.block(with: {allowed: false, failure: 200}, request: req)',
+        'routes.group(routes.block(request: req), "/", {allowed: false, failure: 200})',
+        'routes.modifyUse(routes.get(routes.block(request: req), "/"), {allowed: false, failure: 200})',
+        'routes.group(routes.block(request: req), "relative")',
+        'routes.get(routes.block(request: req), "/:id/:id")',
         'routes.get(routes.block(request: req), "relative")',
         'routes.get(routes.block(request: req), "/?query")',
         'routes.get(routes.block(request: req), "/#fragment")',

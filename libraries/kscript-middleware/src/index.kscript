@@ -15,6 +15,14 @@ export fn owner(permitted: bool): Guard => guard(permitted, http.notFound)
 export fn available(healthy: bool): Guard => guard(healthy, http.serviceUnavailable)
 export fn throttle(admitted: bool): Guard => guard(admitted, http.tooManyRequests)
 
+// Compose decisions in order. A later guard cannot replace a denial.
+export fn block(): Guard => guard(true)
+
+export fn use(self: Guard, policy: Guard): Guard {
+    if not self.allowed { return guard(false, self.failure) }
+    return guard(policy.allowed, policy.failure)
+}
+
 // Successive middleware can reject an accepted route. Once rejected, no
 // later policy may re-enable the handler or reveal the captured parameters.
 export fn through(self: web.Context, guards: list): web.Context {

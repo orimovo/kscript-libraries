@@ -243,6 +243,9 @@ async function projectNavigation(change) {
   workspace.workspaceFolders = [{ uri: fileUri(unrelated) }, ...original];
   const lib = path.join(root, 'lib', 'quotes.kscript');
   const importer = path.join(root, 'quote.kscript');
+  const { schema, router, imports: blockImports, blocks } = require('./blocks');
+  fs.writeFileSync(path.join(root, 'schema.kscript'), schema);
+  fs.writeFileSync(path.join(root, 'router.kscript'), router);
   fs.mkdirSync(path.dirname(lib));
   const source = "import './lib/quotes.kscript' as costs\necho costs.unitPrice()";
   const declaration = 'export fn unitPrice(): int => 25';
@@ -318,6 +321,10 @@ async function projectNavigation(change) {
     fs.unlinkSync(lib);
     fs.renameSync(lib + '.saved', lib);
   }
+  fs.writeFileSync(file, blockImports);
+  change(blockImports);
+  await select();
+  await blocks(doc, change, at => registered.completion.provideCompletionItems(doc, at, token));
   workspace.workspaceFolders = [{uri:fileUri(unrelated)}];
   await registered.folders();
   assert.deepEqual(await find(), []);

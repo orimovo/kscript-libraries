@@ -57,7 +57,7 @@ The KScript command returns an installation request. The CLI owns the verified a
 
 ## FlowIDE desktop
 
-Install the KScript developer CLI. In FlowIDE 0.20.1, disable the bundled C# KScript extension (`orimovo.kscript`). Choose **Extensions → + → From a file**, import the 0.4.2 `kscript-ide.vsix` from the matching catalogue and reopen a trusted folder. The extension uses `~/.kscript/bin/kscript` by default. Set `kscript.server.path` to an absolute path for custom installs. Older 0.2.0 archives have a Check File and Format incompatibility with FlowIDE's extension host.
+Install the KScript developer CLI. In FlowIDE 0.20.1, disable the bundled C# KScript extension (`orimovo.kscript`). Choose **Extensions → + → From a file**, import the 0.5.0 `kscript-ide.vsix` from the matching catalogue and reopen a trusted folder. The extension uses `~/.kscript/bin/kscript` by default. Set `kscript.server.path` to an absolute path for custom installs. Older 0.2.0 archives have a Check File and Format incompatibility with FlowIDE's extension host.
 
 Use the integrated terminal to run `kscript make app demo`. Open `demo/main.kscript` and try completion, Check File and Format Document. Run `kscript main.kscript` from the demo folder. The VS Code debugger instructions above apply to VS Code.
 
@@ -66,6 +66,12 @@ Use the integrated terminal to run `kscript make app demo`. Open `demo/main.kscr
 Type `f` on a blank statement line inside a function and select **for** or **fori**. Tab moves between placeholders. Use **Insert Snippet** to browse declarations, tests and native types. **KScript: Add Import** offers local modules and selected source libraries. Choose an alias to insert an import at the start of the active file. Nothing is installed or saved automatically.
 
 **KScript: Make** asks the developer CLI which templates it provides. Choose a template and name to create and open the file. This command and automatic `fn main()` startup require a CLI newer than preview 0.1.5. **Open Docs** displays the symbol at the caret with a searchable offline reference. Expand a heading to inspect a snippet. Pin the pane to retain the current entry.
+
+### Edit library blocks
+
+Save your direct imports and run **KScript: Select Project for Navigation** in a trusted workspace. Choose the project folder so the developer CLI can resolve the imported signatures. Repeat after changing imports. With a CLI supporting library blocks, request completion in a named header such as `model User(`, after a field name and colon, or after `fn ` inside the model. Accept a method to start editing its body.
+
+Inside a route group, complete a child call or type `->` after a route with a named handler to see modifiers. Accepting a call puts the cursor inside its parentheses. The library supplies the available names, including when imported under a different alias.
 
 ### Regenerate editor syntax
 

@@ -97,6 +97,20 @@ exports.run = async () => {
     assert(tests.some(l => l.command.command === 'kscript.runTestsInFile'));
     await commands.executeCommand('kscript.runTestsInFile');
     editor = await window.showTextDocument(doc);
+    const { schema, router, imports, blocks } = require('./blocks');
+    await workspace.fs.writeFile(vscode.Uri.joinPath(root, 'schema.kscript'), Buffer.from(schema));
+    await workspace.fs.writeFile(vscode.Uri.joinPath(root, 'router.kscript'), Buffer.from(router));
+    await replace(imports);
+    assert(await doc.save());
+    // Select the single disposable workspace using the extension's normal picker.
+    const selection = commands.executeCommand('kscript.selectProject');
+    await new Promise(resolve => setTimeout(resolve, 300));
+    await commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem');
+    await selection;
+    await blocks(doc, replace, pos => call('executeCompletionItemProvider', pos), async (snippet, range) => {
+      assert(await editor.insertSnippet(snippet, range));
+      return doc.offsetAt(editor.selection.active);
+    });
     console.log('KScript 0.2.0 live provider checks passed');
   }
   await replace('echo "🧭";echo "ok"');

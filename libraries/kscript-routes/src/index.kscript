@@ -1,36 +1,76 @@
+import "kscript/router" as router
 import "kscript/http" as http
 import "kscript/middleware" as gate
 
 // A rejected match still owns the path and method. Never fall through to
 // another handler or confuse a guard's 404 with an unmatched route.
-export interface Scope { request: http.Request, status: http.StatusCode, selected: bool, allow: string[] }
+export interface Context { request: http.Request, params: map }
+export interface Scope {
+    request: http.Request, status: http.StatusCode, selected: bool, allow: string[],
+    prefix: string, parents: list, params: map
+}
+
+fn apply(status: http.StatusCode, policy: gate.Guard?): http.StatusCode {
+    if status != http.ok or policy == null { return status }
+    let supplied: gate.Guard = policy
+    let checked = gate.guard(supplied.allowed, supplied.failure)
+    return checked.allowed ? status : checked.failure
+}
 
 export fn block(with: gate.Guard? = null, request: http.Request? = null): Scope {
     let incoming: http.Request = request ?? http.receive()
-    var status = incoming.status
-    if status == http.ok and with != null {
-        // Validate structural guards too. Only a supported rejection code
-        // may cross the HTTP boundary, even for a hand-written guard.
-        let supplied: gate.Guard = with
-        let policy = gate.guard(supplied.allowed, supplied.failure)
-        if not policy.allowed { status = policy.failure }
-    }
-    return {request: incoming, status: status, selected: false, allow: []}
+    return {request: incoming, status: apply(incoming.status, with), selected: false, allow: [],
+            prefix: "/", parents: [], params: {}}
+}
+
+fn join(prefix: string, path: string): string {
+    assert(path->startsWith("/") and not path->contains("?") and not path->contains("#"))
+    return prefix == "/" ? path : (path == "/" ? prefix : prefix + path)
+}
+
+export fn group(self: Scope, prefix: string, guard: gate.Guard? = null): Scope {
+    if self.selected { return self }
+    let parent = {prefix: self.prefix, status: self.status}
+    return {request: self.request, status: apply(self.status, guard), selected: false, allow: self.allow,
+            prefix: join(self.prefix, prefix), parents: self.parents->push(parent), params: {}}
+}
+
+export fn leaveGroup(self: Scope): Scope {
+    if self.selected { return self }
+    let parent = self.parents[self.parents.length - 1]
+    return {request: self.request, status: parent.status, selected: false, allow: self.allow,
+            prefix: parent.prefix, parents: self.parents->pop(), params: {}}
+}
+
+export fn modifyUse(self: Scope, guard: gate.Guard): Scope {
+    if not self.selected { return self }
+    let status = apply(self.status, guard)
+    return {request: self.request, status: status, selected: true, allow: [],
+            prefix: self.prefix, parents: self.parents, params: status == http.ok ? self.params : {}}
 }
 
 fn select(self: Scope, method: http.Method, path: string): Scope {
     if self.selected or self.request.status != http.ok { return self }
-    assert(path->startsWith("/") and not path->contains("?") and not path->contains("#"))
-    if self.request.path !== path { return self }
+    let pattern = join(self.prefix, path)
+    var params = {}
+    if pattern->contains("/:") {
+        // Check the path separately so HEAD and Allow follow declaration order.
+        let table = router.table([router.route(method, pattern, "handler")])
+        let hit = router.match(table, method, self.request.path)
+        if hit.status != router.ok { return self }
+        if self.status == http.ok { params = hit.params }
+    } else if self.request.path !== pattern { return self }
     let get = method == http.Method.GET
     if self.request.method === method or (get and self.request.method === http.Method.HEAD) {
-        return {request: self.request, status: self.status, selected: true, allow: []}
+        return {request: self.request, status: self.status, selected: true, allow: [],
+                prefix: self.prefix, parents: self.parents, params: params}
     }
     // Only a path hit needs to record allowed methods for a possible 405.
     var allow = self.allow
     if not (method in allow) { allow = allow->push(method) }
     if get and not (http.Method.HEAD in allow) { allow = allow->push(http.Method.HEAD) }
-    return {request: self.request, status: self.status, selected: false, allow: allow}
+    return {request: self.request, status: self.status, selected: false, allow: allow,
+            prefix: self.prefix, parents: self.parents, params: {}}
 }
 
 export fn get(self: Scope, path: string): Scope => select(self, http.Method.GET, path)
@@ -42,6 +82,11 @@ export fn delete(self: Scope, path: string): Scope => select(self, http.Method.D
 export fn options(self: Scope, path: string): Scope => select(self, http.Method.OPTIONS, path)
 
 export fn matches(self: Scope): bool => self.selected and self.status == http.ok and self.request.status == http.ok
+
+export fn context(self: Scope): Context {
+    assert(matches(self))
+    return {request: self.request, params: self.params}
+}
 
 export fn handle(self: Scope, value: string): bool {
     if not matches(self) { return finish(self) }

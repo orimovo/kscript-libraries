@@ -16,7 +16,7 @@ class Builds(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.root = Path(folder.name)
+        self.root = Path(folder.name).resolve()
         self.output = self.root / "build output"
         (self.root / "tools").mkdir()
         for name in ("builds.py", "releases.py"):
@@ -56,7 +56,7 @@ class Builds(unittest.TestCase):
         package = self.package("ide", """
             set -eu
             [[ $KSCRIPT_OUTPUT_DIR = /* && -d $KSCRIPT_OUTPUT_DIR ]]
-            [[ -z $(ls -A "$KSCRIPT_OUTPUT_DIR") && ! -v GITHUB_TOKEN ]]
+            [[ -z $(ls -A "$KSCRIPT_OUTPUT_DIR") && -z ${GITHUB_TOKEN+x} ]]
             echo "$PWD $KSCRIPT_PACKAGE $KSCRIPT_VERSION" > "$KSCRIPT_OUTPUT_DIR/info"
         """)
         result = self.cli("ide", "--output", self.output)

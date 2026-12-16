@@ -1,0 +1,12 @@
+{
+  "app": { "main": "main.kscript" },
+  "schemaVersion": 1,
+  "dependencies": {
+    "kscript/http": { "path": "kscript-http" },
+    "kscript/middleware": { "path": "kscript-middleware" },
+    "kscript/query": { "path": "kscript-query" },
+    "kscript/router": { "path": "kscript-router" },
+    "kscript/routes": { "path": "kscript-routes", "listen": true },
+    "kscript/web": { "path": "kscript-web" }
+  }
+}

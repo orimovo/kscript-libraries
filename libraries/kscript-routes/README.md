@@ -19,23 +19,53 @@ routes(with: middleware, request: request) {
 
 Run `kscript lock main.kscript`, review the lock, then run `kscript serve --locked`. Visit [the status route](http://127.0.0.1:8000/status) for `ready`. Try `curl -d tea http://127.0.0.1:8000/echo` to echo the text. An empty POST returns 422 without entering the handler.
 
-## A public endpoint
+## Guard a group and one route
 
-For a public route, replace the entire file with this example and refresh the lock. The library receives the request and sends the response.
+The [challenge example](../../examples/route-groups/main.kscript) uses `kscript/routes` 0.1.2 and `kscript/middleware` 0.1.0-rc.2. Both handlers under `/challenge/:id` require the version header. Only PUT requires a nonempty answer. The public `/ping` route sits outside the group.
 
 ```kscript
+import "kscript/http" as http
+import "kscript/middleware" as gate
 import "kscript/routes" as routes
 
-routes {
-    get(path: "/ping") { return "pong" }
+fn input(ctx: routes.Context): string => "Challenge " + ctx.params["id"]
+fn submit(ctx: routes.Context): string => ctx.params["id"] + ": " + ctx.request.body
+
+let request = http.receive()
+let version = gate {
+    use(gate.guard(request->header("X-API-Version") == "1", http.badRequest))
 }
+let hasAnswer = gate.guard(request.body != "", http.unprocessableContent)
+
+routes(request: request) {
+    get("/ping") { return "pong" }
+    group("/challenge/:id", version) {
+        get("/input", input)
+        put("/answer", submit)->use(hasAnswer)
+    }
+}
+```
+
+From the libraries repository root, copy the locked example and its packages into a temporary directory.
+
+```sh
+app=$(mktemp -d)
+cp -R examples/route-groups/. libraries/kscript-routes libraries/kscript-http libraries/kscript-middleware libraries/kscript-web libraries/kscript-router libraries/kscript-query "$app/"
+(cd "$app" && kscript check --locked && kscript serve --port 8000 --locked)
+```
+
+In another terminal, try the two handlers. The first returns `Challenge 7` and the second echoes `7: tea` without saving it. Omit the header on either request for 400. Keep the header and remove `-d tea` for 422 on PUT.
+
+```sh
+curl -i -H 'X-API-Version: 1' http://127.0.0.1:8000/challenge/7/input
+curl -i -H 'X-API-Version: 1' -X PUT -d tea http://127.0.0.1:8000/challenge/7/answer
 ```
 
 ## Matching and responses
 
 * A plain `routes { … }` block receives one request and is public. Omit `request:` when you have not called `http.receive()`. To check the current request or use its fields in handlers, receive it once and pass it as shown.
 * `with:` takes one `middleware.Guard`. Omission or `null` means public access. Evaluate the decision on the server. For protected routes pass an explicit rejection when credentials are missing or invalid. The guard runs before any matched handler. Malformed requests, unknown paths and method mismatches retain their HTTP errors.
-* `get`, `head`, `post`, `put`, `patch`, `delete` and `options` take an exact path beginning with `/`. The query string is separate. Paths are case-sensitive and percent escapes stay encoded. See [kscript/router](../kscript-router/README.md) for named path parameters.
+* `get`, `head`, `post`, `put`, `patch`, `delete` and `options` take a path beginning with `/`. Nested groups combine prefixes. A named handler can read captured segments from `ctx.params` and the request from `ctx.request`. The query string is separate. Paths are case-sensitive and percent escapes stay encoded. See [kscript/router](../kscript-router/README.md) for named path parameters.
 * The first matching method and path wins. GET also handles HEAD, with the same byte length and no response body. Put a dedicated `head` before `get` to override it. A known path with a different method returns 405 and an `Allow` header. Unknown paths return 404.
 * Return a string on every handler path. Only the selected, permitted handler runs. Keep route arguments free of side effects, and put application work inside the handler. The block sends one plain-text reply and returns the send result.
 

@@ -32,7 +32,15 @@ fn main() {
 
 Save this as `main.kscript`, run `kscript lock main.kscript` and then `kscript run main.kscript --locked`. The request has no credentials, so the guest check runs without a provider. The [notebook](../../examples/notebook/main.kscript) verifies bearer tokens with an identity store and uses separate guards for guests and signed-in users.
 
-A group without guards is public. Keep routes sharing a handler in the same group. A request must pass global guards and then its matched group. A missing group policy fails closed. HEAD inherits the matched GET policy. Dispatch preserves routing errors such as a disallowed method. The library accepts up to 128 groups, 256 total routes and 64 decisions at each stage.
+## Route blocks
+
+In the [challenge example](../kscript-routes/README.md#guard-a-group-and-one-route), `gate { use(...) }` combines decisions into one guard. Passing it to `group("/challenge/:id", version)` checks the API version for both GET and PUT. Chaining `->use(hasAnswer)` to PUT checks the body on that route alone. The version check validates the request format and provides no authentication.
+
+Apply a guard to all routes with `routes(with: policy)`. Group guards follow from outermost to innermost, then route guards in declaration order. The first rejection wins and the handler never runs. Keep each decision free of side effects because arguments can be evaluated even for an unmatched route.
+
+## Dispatch with a pipeline
+
+A group without guards inherits only the global guards. Keep routes sharing a handler in the same group. A request must pass global guards and then its matched group. A missing group policy fails closed. HEAD inherits the matched GET policy. Dispatch preserves routing errors such as a disallowed method. The library accepts up to 128 groups, 256 total routes and 64 decisions at each stage.
 
 For a resource check, apply `ctx->through([gate.owner(identity->owns(note.owner))])` after loading the record. This hides a foreign record behind a 404. Check the owner in the database write as well. Use `gate.guest(identity->isGuest())` for anonymous access. An invalid credential is ineligible for both policies. Keep boolean decisions server-side and separate from request data. Use `gate.guard(permitted)` for a custom policy or the typed result from `kscript make middleware Access`.
 

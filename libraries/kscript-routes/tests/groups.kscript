@@ -1,0 +1,40 @@
+import "kscript/routes" as routes
+import "kscript/middleware" as gate
+
+fn input(ctx: routes.Context): string => ctx.params["id"]
+fn submit(ctx: routes.Context): string => ctx.params["id"] + ":" + ctx.request.body
+fn detail(ctx: routes.Context): string => ctx.params["id"] + "/" + ctx.params["part"]
+fn ready(): string => "ready"
+fn unexpected(): string {
+    assert(false)
+    return "unreachable"
+}
+
+let req = {status: 200, method: "GET", path: "/7", query: "", headers: {}, body: ""}
+let selected = routes.get(routes.block(request: req), "/:id")
+assert(selected.params == {id: "7"})
+let denied = routes.modifyUse(selected, gate.owner(false))
+assert(denied.params.length == 0 and not routes.matches(denied))
+
+let middleware = gate {
+    use(gate.available(true))
+    use(gate.throttle(true))
+}
+routes(middleware) {
+    group("/challenge/:id", gate.signedIn(true)) {
+        get("/input", input)
+        put("/answer", submit)->use(gate.owner(true))
+        group("/items/:part") {
+            get("/", detail)
+            get("/secret", unexpected)->use(gate.owner(false))->use(gate.available(false))
+        }
+        get("/status", ready)
+    }
+    group("/locked", gate.throttle(false)) {
+        group("/nested", gate.owner(false)) {
+            get("/", unexpected)->use(gate.signedIn(true))
+        }
+    }
+    get("/locked/nested", unexpected)
+    get("/status", ready)
+}
