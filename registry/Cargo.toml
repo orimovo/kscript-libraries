@@ -1,0 +1,22 @@
+[package]
+name = "kscript-registry"
+version = "0.1.0-rc.1"
+edition = "2024"
+rust-version = "1.91"
+publish = false
+
+[dependencies]
+ed25519-dalek = "2.2"
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+zeroize = "1"
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
+overflow-checks = true
+
+[lints.rust]
+unsafe_code = "forbid"

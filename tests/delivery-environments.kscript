@@ -1,0 +1,14 @@
+import "kscript/providers" as providers
+import "kscript/docker" as docker
+import "kscript/release" as release
+
+export fn rollout(name: string): release.Rollout {
+    assert(name == "stage")
+    let repo = "registry.example.org/team/site@sha256:"
+    let next: release.Build = {image: repo + "b"->repeat(64), marker: "build-2"}
+    let last: release.Build = {image: repo + "a"->repeat(64), marker: "build-1"}
+    let site = providers.setup(name)->run("site", "web.kscript", port: 8081)->env(["APP_KEY"])
+    return release.rollout(site, next, last, attempts: 2)
+}
+
+export fn environment(name: string): docker.Environment => release.target(rollout(name))

@@ -1,0 +1,34 @@
+# Typed request handling
+
+Declare `kscript/web`, `kscript/http`, `kscript/router` and `kscript/query` as application dependencies. Each can point at its local package directory, for example `"kscript/web": {"path": "kscript-web"}`. The entry point owns the listener. The web library only processes values.
+
+```kscript
+import "kscript/http" as http
+import "kscript/router" as router
+import "kscript/web" as web
+
+fn handle(ctx: web.Context): web.Response {
+    if ctx.status != 200 { return ctx->error() }
+    let id = ctx->id()
+    if id == null { return ctx->error(404) }
+    let data = ctx->validate([web.rule("page", web.Kind.positive, required: false)])
+    if not data.ok { return ctx->error(data.status) }
+    let page = data.values->get("page", 1)
+    return ctx->text("Note {id}, page {page}")
+}
+
+let routes = router.table([web.route(http.Method.GET, "/notes/:id", "note")])
+let ctx = web.dispatch(routes, http.receive())
+let reply = handle(ctx)
+assert(http.respond(ctx.request, reply.status, reply.body, reply.contentType, reply.allow))
+```
+
+Save as `main.kscript`, run `kscript lock main.kscript` and start with `kscript run main.kscript --serve --listen 127.0.0.1:8080 --locked`. Try `/notes/7?page=2`.
+
+* `web.dispatch` selects the most specific path, uses an explicit HEAD or falls back to GET, and preserves malformed request errors, 404 and 405 with Allow. Route names and captured parameters are available in `ctx.name` and `ctx.params`. `ctx->id("id")` accepts canonical positive signed 64-bit integers and returns null on bad input.
+* `ctx->authorize(permitted: permitted)` returns a new context with a 403 on denial. Check the returned status before accessing data or performing a write. A failed context suppresses successful response bodies.
+* Use `ctx->text`, `ctx->html` for trusted rendered markup, `ctx->json` for already encoded JSON, or `ctx->error`. Use the [HTTP adapter's supported status codes](../kscript-http/src/index.kscript).
+* `ctx->validate(rules)` reads GET and HEAD query fields or a form body with media type `application/x-www-form-urlencoded` and optional UTF-8 charset. Each source is separate. The [query decoder](../kscript-query/README.md) caps input at 128 pairs and 8,192 encoded characters. Malformed encoding, NULs and duplicate names fail with 400, excessive input with 413 and unsupported media with 415.
+* `web.rule` takes a name, kind, `required`, `minLength` and `maxLength`. Names begin with an ASCII letter and contain up to 64 letters, digits or underscores. Length counts Unicode scalars. Optional blank values are omitted. `web.Kind` supports text, integer, positive, email, slug and boolean. Booleans accept `true`, `false`, `1` and `0`. Email and slug values retain their native types. Unknown fields and invalid values produce 422 with an empty values map and errors by field or `_request`.
+
+See [the sample handler](../../tests/webstack-site.kscript) for typed fields, server-rendered [live forms](../kscript-live/README.md) and error responses.

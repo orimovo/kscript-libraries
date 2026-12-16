@@ -1,0 +1,43 @@
+import "kscript/http" as http
+import "kscript/service" as service
+
+fn failure(code: string): Response {
+    return {ok: false, code: code, status: null, headers: [], body: ""}
+}
+
+export fn request(method: http.Method, url: string, body: string = "", headers: string[][]? = null, timeout: duration = 3.5s, maxBytes: int = 524288): Response {
+    let supplied = headers ?? []
+    if supplied.length > 64 or service.byteLength(url) > 8192 or service.byteLength(body) > 524288 { return failure("limit") }
+    if timeout.ms < 1 or timeout.ms > 4000 or maxBytes < 1 or maxBytes > 524288 { return failure("input") }
+    var fields = ["http.request", method, url, "{timeout.ms}", "{maxBytes}", body]
+    var total = 0
+    for pair in supplied {
+        if pair.length != 2 { return failure("input") }
+        let length = service.byteLength(pair[0]) + service.byteLength(pair[1])
+        total += length
+        if length > 8192 or total > 32768 { return failure("limit") }
+        fields = fields->push(pair[0], pair[1])
+    }
+    let reply = service.call(fields)
+    if not reply.ok { return failure(reply.code) }
+    let values = reply.values
+    if values.length < 2 or values.length % 2 != 0 or values.length > 130 { return failure("protocol") }
+    if values[0].length != 3 or not values[0]->containsOnly("0123456789") { return failure("protocol") }
+    let status = values[0]->toInt(0)
+    if status < 200 or status > 599 { return failure("protocol") }
+    let success = status >= 200 and status < 300
+    let pairs = values->skip(2)->chunk(2)
+    return {ok: success, code: success ? "" : "http", status: status, headers: pairs, body: values[1]}
+}
+
+export fn get(url: string, timeout: duration = 3.5s, maxBytes: int = 524288): Response {
+    return request(http.Method.GET, url, timeout: timeout, maxBytes: maxBytes)
+}
+
+export fn header(self: Response, name: string): string? {
+    let key = name->lower()
+    for pair in self.headers {
+        if pair[0] == key { return pair[1] }
+    }
+    return null
+}

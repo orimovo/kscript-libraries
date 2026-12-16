@@ -1,0 +1,38 @@
+import "kscript/service" as service
+
+fn readUser(reply: service.Reply): User {
+    assert(reply.ok and reply.values.length == 3)
+    let id = reply.values[0]->toInt(0)
+    let address: email = reply.values[1]
+    assert(id > 0 and reply.values[2].length == 64)
+    return {id: id, address: address, subject: reply.values[2]}
+}
+
+export fn register(address: email, password: string): User? {
+    let reply = service.call(["auth.register", "{address}", password])
+    if not reply.ok and reply.code in ["duplicate", "input"] { return null }
+    return readUser(reply)
+}
+
+export fn login(address: email, password: string, ttlSeconds: SessionSeconds = 3600): Session? {
+    let reply = service.call(["auth.login", "{address}", password, "{ttlSeconds}"])
+    if not reply.ok and reply.code == "credentials" { return null }
+    assert(reply.ok and reply.values.length == 3)
+    let id = reply.values[0]->toInt(0)
+    let token = reply.values[1]
+    let expiresAt = reply.values[2]->toInt(0)
+    assert(id > 0 and token.length == 64 and expiresAt > 0)
+    return {userId: id, token: token, expiresAt: expiresAt}
+}
+
+export fn user(token: string): User? {
+    let reply = service.call(["auth.user", token])
+    if not reply.ok and reply.code == "missing" { return null }
+    return readUser(reply)
+}
+
+export fn logout(token: string): bool {
+    let reply = service.call(["auth.logout", token])
+    assert(reply.ok and reply.values.length == 1 and reply.values[0] in ["0", "1"])
+    return reply.values[0] == "1"
+}

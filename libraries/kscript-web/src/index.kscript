@@ -1,0 +1,195 @@
+import "kscript/http" as http
+import "kscript/router" as router
+import "kscript/query" as codec
+
+export fn route(method: http.Method, path: string, name: string): router.Route {
+    return router.route(method, path, name)
+}
+
+fn rejected(request: http.Request, status: http.StatusCode, allow: string = ""): Context {
+    return {request: request, status: status, name: "", params: {}, allow: allow}
+}
+
+// Preserve malformed request errors and never dispatch them to an application
+// route. An explicit HEAD wins, otherwise HEAD can use the matched GET route.
+export fn dispatch(routes: router.Router, request: http.Request): Context {
+    if request.status == 405 { return rejected(request, 405, "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS") }
+    if request.status != 200 { return rejected(request, request.status) }
+    var matched = router.match(routes, request.method, request.path)
+    if matched.status == 405 {
+        let methods = matched.allow->split(", ")
+        if request.method == http.Method.HEAD and http.Method.GET in methods {
+            matched = router.match(routes, http.Method.GET, request.path)
+        } else {
+            let head = http.Method.GET in methods and not (http.Method.HEAD in methods)
+            return rejected(request, 405, matched.allow + (head ? ", HEAD" : ""))
+        }
+    }
+    if matched.status != 200 { return rejected(request, matched.status) }
+    return {request: request, status: 200, name: matched.name, params: matched.params, allow: ""}
+}
+
+export fn authorize(self: Context, permitted: bool): Context {
+    return self.status == 200 and not permitted ? rejected(self.request, 403) : self
+}
+
+// Fail closed if a caller tries to return a successful page for a failed
+// dispatch. The application owns http.respond and the listener grant.
+fn response(ctx: Context, body: string, contentType: string, status: http.StatusCode): Response {
+    if ctx.status != 200 {
+        return {status: ctx.status, body: "", contentType: "text/plain", allow: ctx.allow}
+    }
+    return {status: status, body: body, contentType: contentType, allow: ctx.allow}
+}
+
+export fn text(self: Context, body: string, status: http.StatusCode = 200): Response {
+    return response(self, body, "text/plain", status)
+}
+
+export fn html(self: Context, markup: string, status: http.StatusCode = 200): Response {
+    return response(self, markup, "text/html", status)
+}
+
+export fn json(self: Context, encoded: string, status: http.StatusCode = 200): Response {
+    return response(self, encoded, "application/json", status)
+}
+
+export fn error(self: Context, status: http.StatusCode = 500): Response {
+    assert(status >= 400)
+    return text(self, "", status)
+}
+
+// Decimal conversion in KScript checks overflow. Bound the digits first so
+// out-of-range request input becomes a validation error, never a VM fault.
+fn integer(raw: string): int? {
+    let negative = raw->startsWith("-")
+    let digits = negative ? raw->slice(1) : raw
+    if digits == "" or digits.length > 19 or not digits->containsOnly("0123456789") { return null }
+    if digits->startsWith("0") and raw != "0" { return null }
+    let max = negative ? "9223372036854775808" : "9223372036854775807"
+    if digits.length == 19 and digits > max { return null }
+    return raw->toInt()
+}
+
+export fn id(self: Context, name: string = "id"): int? {
+    let value = integer(self.params->get(name, ""))
+    return (value ?? 0) > 0 ? value : null
+}
+
+export fn fieldName(name: string): bool {
+    let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    return name != "" and name.length <= 64 and letters->contains(name[0]) and name->containsOnly(letters + "0123456789_")
+}
+
+export fn rule(name: string, kind: Kind = "text", required: bool = true, minLength: Length = 1, maxLength: Length = 8192): Rule {
+    assert(fieldName(name) and minLength <= maxLength)
+    return {name: name, kind: kind, required: required, minLength: minLength, maxLength: maxLength}
+}
+
+// Check the ASCII native email grammar before converting external input.
+// The native type then owns domain normalization and field access.
+fn address(raw: string): email? {
+    if raw.length > 254 or not raw->contains("@") { return null }
+    let local = raw->before("@")
+    let domain = raw->after("@")
+    let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let words = letters + "0123456789"
+    if local == "" or local.length > 64 or local->startsWith(".") or local->endsWith(".") or local->contains("..") { return null }
+    if not local->containsOnly(words + "!#$%&'*+-/=?^_`\u007b|}~.") { return null }
+    if not domain->contains(".") { return null }
+    for label in domain->split(".") {
+        if label == "" or label.length > 63 or label->lower()->startsWith("xn--") { return null }
+        if label->startsWith("-") or label->endsWith("-") or not label->containsOnly(words + "-") { return null }
+    }
+    let top = domain->after(".", true)
+    if top.length < 2 or not top->containsOnly(letters) { return null }
+    return raw
+}
+
+fn convert(raw: string, kind: Kind): any {
+    if kind == Kind.text { return raw }
+    if kind == Kind.email { return address(raw) }
+    if kind == Kind.integer { return integer(raw) }
+    if kind == Kind.positive {
+        let value = integer(raw)
+        return (value ?? 0) > 0 ? value : null
+    }
+    if kind == Kind.boolean {
+        if raw in ["1", "true"] { return true }
+        if raw in ["0", "false"] { return false }
+        return null
+    }
+    if not raw->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-") or raw->startsWith("-") or raw->endsWith("-") or raw->contains("--") { return null }
+    let value: slug = raw
+    return value
+}
+
+export fn invalid(status: http.StatusCode, reason: string): Validation {
+    return {ok: false, status: status, values: {}, errors: {_request: reason}}
+}
+
+// Decode each source independently. Never merge URL parameters into POST data.
+export fn input(self: Context): Validation {
+    if self.status != 200 { return invalid(self.status, "route") }
+    let request = self.request
+    let read = request.method in [http.Method.GET, http.Method.HEAD]
+    if not read {
+        let mime = request.headers->get("content-type", "")->lower()
+        let media = mime->before(";")->trim()
+        let charset = mime->contains(";") ? mime->after(";")->trim() : "charset=utf-8"
+        if media != "application/x-www-form-urlencoded" or charset != "charset=utf-8" { return invalid(415, "media") }
+    }
+    let decoded = codec.decode(read ? request.query : request.body, form: true)
+    if decoded.error == codec.Error.limit { return invalid(413, "limit") }
+    if decoded.error != null { return invalid(400, "encoding") }
+    var fields = {}
+    for pair in decoded.pairs {
+        let key = pair[0]
+        if fields->has(key) { return invalid(400, "duplicate") }
+        if not fieldName(key) and not (key in ["_action", "_token"]) { return invalid(400, "name") }
+        if pair[1]->contains("\u0000") { return invalid(400, "encoding") }
+        fields = fields->set(key, pair[1])
+    }
+    return {ok: true, status: 200, values: fields, errors: {}}
+}
+
+// Only a complete, valid set of fields reaches application code. A failed
+// check exposes per-field errors without echoing submitted values or secrets.
+export fn check(fields: map, rules: list): Validation {
+    assert(rules.length <= 128)
+    var values = {}
+    var errors = {}
+    var names = {}
+    for item in rules {
+        let spec: Rule = item
+        let key = spec.name
+        assert(fieldName(key) and spec.minLength <= spec.maxLength and not names->has(key))
+        names = names->set(key, true)
+        let raw = fields->get(key, "")
+        if raw->type() != "string" {
+            errors = errors->set(key, "type")
+        } else if raw->isBlank() {
+            if spec.required { errors = errors->set(key, "required") }
+        } else if raw.length < spec.minLength or raw.length > spec.maxLength {
+            errors = errors->set(key, "length")
+        } else {
+            let value = convert(raw, spec.kind)
+            if value == null {
+                errors = errors->set(key, spec.kind)
+            } else {
+                values = values->set(key, value)
+            }
+        }
+    }
+    for key in fields->keys() {
+        if not names->has(key) { return invalid(422, "unknown") }
+    }
+    if errors.length > 0 { return {ok: false, status: 422, values: {}, errors: errors} }
+    return {ok: true, status: 200, values: values, errors: {}}
+}
+
+export fn validate(self: Context, rules: list): Validation {
+    let data = input(self)
+    if not data.ok { return data }
+    return check(data.values, rules)
+}

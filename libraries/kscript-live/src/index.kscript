@@ -1,0 +1,63 @@
+import "kscript/html" as html
+import "kscript/web" as web
+
+export fn field(name: string, label: string, value: string = "", error: string = ""): Field {
+    assert(web.fieldName(name))
+    return {name: name, label: label, value: value, error: error}
+}
+
+fn validToken(token: string): bool {
+    return token.length == 64 and token->containsOnly("0123456789abcdef")
+}
+
+// Use fixed attributes and post to this document. No untrusted URL, event
+// handler or template can enter the markup. Each input has a visible label.
+export fn form(action: string, token: string, fields: list, submit: string): string {
+    assert(web.fieldName(action) and validToken(token) and fields.length <= 126)
+    var body = '<form method="post" accept-charset="UTF-8">'
+    body += '<input type="hidden" name="_action" value="' + action + '">'
+    body += '<input type="hidden" name="_token" value="' + token + '">'
+    var names = {}
+    var size = submit.length
+    assert(size <= 65536)
+    for item in fields {
+        let entry: Field = item
+        size += entry.label.length + entry.value.length + entry.error.length
+        assert(size <= 65536 and web.fieldName(entry.name) and not names->has(entry.name))
+        names = names->set(entry.name, true)
+        body += "<label>" + html.escape(entry.label)
+        body += '<input type="text" name="' + entry.name + '" value="' + html.escape(entry.value) + '"'
+        if entry.error != "" {
+            body += ' aria-invalid="true"><span role="alert">' + html.escape(entry.error) + "</span>"
+        } else {
+            body += ">"
+        }
+        body += "</label>"
+    }
+    return body + '<button type="submit">' + html.escape(submit) + "</button></form>"
+}
+
+// Compare the full token. The caller supplies a per-session CSRF token from
+// trusted state. Never use an authentication credential as the form token.
+fn accepts(token: string, supplied: string): bool {
+    if not validToken(token) or not validToken(supplied) { return false }
+    var matches = 0
+    for i in 0..64 {
+        if token[i] == supplied[i] { matches += 1 }
+    }
+    return matches == 64
+}
+
+export fn submit(ctx: web.Context, action: string, token: string, rules: list): web.Validation {
+    if ctx.status != 200 { return web.invalid(ctx.status, "route") }
+    if ctx.request.method != "POST" or not web.fieldName(action) { return web.invalid(403, "action") }
+    let site = ctx.request.headers->get("sec-fetch-site", "")
+    if not (site in ["", "same-origin", "none"]) { return web.invalid(403, "origin") }
+    let data = web.input(ctx)
+    if not data.ok { return data }
+    let fields = data.values
+    if fields->get("_action", "") != action or not accepts(token, fields->get("_token", "")) {
+        return web.invalid(403, "action")
+    }
+    return web.check(fields->remove("_action")->remove("_token"), rules)
+}

@@ -1,0 +1,6 @@
+export enum Field { integer, text, real, boolean, email, uuid, slug }
+export interface Model { table: string, key: string, fields: map, nullable: string[] }
+export interface Mutation { ok: bool, code: string, affected: int }
+export interface Lookup { ok: bool, code: string, row: map? }
+export interface Page { ok: bool, code: string, rows: list }
+export type PageSize with [int] { min: 1, max: 100 }

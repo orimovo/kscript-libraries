@@ -1,0 +1,8 @@
+import "kscript/sql" as sql
+
+let notes = sql.migration(1, [
+    "CREATE TABLE notes (owner TEXT PRIMARY KEY, body TEXT NOT NULL)"
+], ["DROP TABLE notes"])
+let schema = sql.migrate([notes])
+assert(schema.ok)
+echo schema.version

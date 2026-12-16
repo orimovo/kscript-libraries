@@ -1,0 +1,142 @@
+use super::Result;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, Read},
+    path::Path,
+};
+
+const CATALOGUE: &str = "kscript-libraries-v1.json";
+const EDITOR: &str = "kscript-ide.vsix";
+const NATIVE: [&str; 2] = ["kscript-services-", "kscript-registry-"];
+const PLATFORMS: [&str; 6] = [
+    "linux-x64",
+    "linux-arm64",
+    "macos-x64",
+    "macos-arm64",
+    "windows-x64.exe",
+    "windows-arm64.exe",
+];
+
+fn open(path: &Path, limit: u64) -> Result<(io::Take<fs::File>, u64)> {
+    let metadata =
+        fs::symlink_metadata(path).map_err(|err| format!("{}: {err}", path.display()))?;
+    if !metadata.is_file() || !(1..=limit).contains(&metadata.len()) {
+        return Err(format!("invalid file or size: {}", path.display()).into());
+    }
+    Ok((fs::File::open(path)?.take(limit + 1), metadata.len()))
+}
+
+pub fn read(path: &Path, limit: u64) -> Result<Vec<u8>> {
+    let (mut file, len) = open(path, limit)?;
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != len {
+        return Err(format!("file changed: {}", path.display()).into());
+    }
+    Ok(bytes)
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+fn core(dir: &Path) -> Result<BTreeMap<String, String>> {
+    let editor = sha256(&read(&dir.join(EDITOR), 65536)?);
+    let bytes = read(&dir.join(CATALOGUE), 4 * 1024 * 1024)?;
+    let catalogue: serde_json::Value = serde_json::from_slice(&bytes)?;
+    if catalogue["schemaVersion"] != 1
+        || catalogue["files"]
+            .as_object()
+            .is_none_or(|files| files.is_empty())
+        || catalogue["ideSha256"] != editor
+    {
+        return Err("invalid catalogue or mismatched VSIX".into());
+    }
+    Ok(BTreeMap::from([
+        (CATALOGUE.into(), sha256(&bytes)),
+        (EDITOR.into(), editor),
+    ]))
+}
+
+fn platform_asset(name: &str) -> bool {
+    NATIVE.iter().any(|prefix| {
+        name.strip_prefix(prefix)
+            .is_some_and(|suffix| PLATFORMS.contains(&suffix))
+    })
+}
+
+fn native_digest(dir: &Path, name: &str) -> Result<String> {
+    if !platform_asset(name) {
+        return Err(format!("unsupported platform asset: {name}").into());
+    }
+    let (mut file, len) = open(&dir.join(name), 64 * 1024 * 1024)?;
+    let mut hash = Sha256::new();
+    if io::copy(&mut file, &mut hash)? != len {
+        return Err(format!("file changed: {name}").into());
+    }
+    Ok(hex::encode(hash.finalize()))
+}
+
+fn validate(files: &BTreeMap<String, String>) -> Result<()> {
+    for (name, hash) in files {
+        if (!matches!(name.as_str(), CATALOGUE | EDITOR) && !platform_asset(name))
+            || hash.len() != 64
+            || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err("invalid registry asset".into());
+        }
+    }
+    for prefix in NATIVE {
+        let count = files.keys().filter(|name| name.starts_with(prefix)).count();
+        if count != 0 && count != PLATFORMS.len() {
+            return Err(format!("incomplete {prefix} platform set").into());
+        }
+    }
+    Ok(())
+}
+
+pub fn collect(dir: &Path) -> Result<BTreeMap<String, String>> {
+    let mut files = core(dir)?;
+    for entry in fs::read_dir(dir)? {
+        let name = entry?
+            .file_name()
+            .into_string()
+            .map_err(|_| "invalid file name")?;
+        if NATIVE.iter().any(|prefix| name.starts_with(prefix))
+            && name != super::INDEX
+            && name != super::SIGNATURE
+        {
+            files.insert(name.clone(), native_digest(dir, &name)?);
+        }
+    }
+    validate(&files)?;
+    Ok(files)
+}
+
+pub fn verify(
+    dir: &Path,
+    expected: &BTreeMap<String, String>,
+    selection: Option<&str>,
+) -> Result<Vec<String>> {
+    validate(expected)?;
+    let checked = match selection {
+        None => collect(dir)?,
+        Some("catalogue") => core(dir)?,
+        Some(name) => {
+            let mut files = core(dir)?;
+            files.insert(name.into(), native_digest(dir, name)?);
+            files
+        }
+    };
+    for (name, hash) in &checked {
+        if expected.get(name) != Some(hash) {
+            return Err(format!("missing or mismatched signed digest for {name}").into());
+        }
+    }
+    if selection.is_none() && checked.len() != expected.len() {
+        return Err("missing signed files".into());
+    }
+    Ok(checked.into_keys().collect())
+}

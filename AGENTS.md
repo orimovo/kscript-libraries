@@ -5,3 +5,7 @@ Keep packages independent. Each directory in `libraries/kscript-*` has its own `
 Check library changes with the KScript VM, application locks and standalone examples. Add negative cases for malformed input and undeclared effects. A package must never run install hooks, fetch code, assume ambient host permissions or interpolate untrusted data as code. Update documentation and review distribution pins when changing shipped packages. Keep KScript components usable without client scripts.
 
 For a custom CI artifact, add a package-owned `ci/build.sh`. Keep build steps out of package install and command dispatch. Run `python3 -B tests/builds.py` and build the affected package into a fresh directory with `python3 -B tools/builds.py SLUG --output DIR`. Bump the manifest version before editing an already tagged package. Check existing tags with `python3 -B tools/releases.py` after committing. Only the gated release job publishes package tags.
+
+## Security review
+
+Assign a separate security reviewer when changing provider permissions, application authentication, database ownership, deployment, package trust or release workflows. Trace denied operations through the package, host and provider. Add a regression test for each corrected issue and record unverified platform or external-service behavior. Keep fixtures disposable, use private loopback or Unix sockets and exclude real secrets. Never run a candidate artifact with the release signing key.

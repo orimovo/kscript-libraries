@@ -1,0 +1,25 @@
+import "kscript/service" as service
+
+fn show(op: string, title: string, message: string, seconds: Seconds): Answer {
+    if service.byteLength(title) > 128 or service.byteLength(message) > 2048 { return Answer.invalid }
+    let reply = service.call([op, title, message, "{seconds}"])
+    if not reply.ok {
+        if reply.code == "denied" { return Answer.denied }
+        if reply.code in ["input", "limit"] { return Answer.invalid }
+        if reply.code == "timeout" { return Answer.timeout }
+        return Answer.unavailable
+    }
+    if reply.values.length != 1 { return Answer.protocol }
+    if reply.values[0] == "accepted" { return Answer.accepted }
+    if reply.values[0] == "cancelled" { return Answer.cancelled }
+    if reply.values[0] == "timeout" { return Answer.timeout }
+    return Answer.protocol
+}
+
+export fn alert(title: string, message: string, seconds: Seconds = 4): Answer {
+    return show("desktop.alert", title, message, seconds)
+}
+
+export fn confirm(title: string, message: string, seconds: Seconds = 4): Answer {
+    return show("desktop.confirm", title, message, seconds)
+}

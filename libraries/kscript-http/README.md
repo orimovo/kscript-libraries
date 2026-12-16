@@ -2,7 +2,9 @@
 
 The [starter](../web.kscript) serves a rendered page at `/`, an `ok` response at `/health` and a plain-text POST endpoint at `/echo`. Only the page handler reads `name.txt`. The [home component](../_components/home.kscript) and [hello card](../_components/hello-card.kscript) render its contents as [escaped text](../kscript-html/README.md).
 
-This 0.2.1-rc.1 package requires a host with `containsOnly` and the reviewed HTTP adapter digest. The 0.1.1 CLI uses the stable 0.2.0 adapter. From the repository root, run these commands in a POSIX shell.
+Responses include `Cache-Control: no-store` to keep sensitive bodies out of HTTP caches. The public [method enum, status code and request interface](src/types.kscript) ship with the adapter.
+
+This 0.2.1-rc.2 package requires a host with `containsOnly` and the reviewed HTTP adapter digest. The 0.1.1 CLI uses the stable 0.2.0 adapter. From the repository root, run these commands in a POSIX shell.
 
 ```sh
 cd libraries

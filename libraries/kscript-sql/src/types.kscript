@@ -1,0 +1,7 @@
+export type Version with [int] { min: 1, max: 256 }
+export interface Statement { text: string, params: list }
+export interface Migration { version: Version, up: string[], down: string[] }
+
+export interface Rows { ok: bool, code: string, rows: list }
+export interface Mutation { ok: bool, code: string, affected: int }
+export interface Schema { ok: bool, code: string, version: int }

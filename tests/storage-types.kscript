@@ -1,0 +1,3 @@
+export interface Book {
+    id: int, title: string, price: float?, published: bool, owner: email, ref: uuid, label: slug
+}

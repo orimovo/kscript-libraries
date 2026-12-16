@@ -1,0 +1,104 @@
+import "kscript/service" as service
+
+// The type tag and the value share a single length-delimited field. Query
+// text never contains an encoded parameter, even for NULL or native text.
+fn encode(value: any): string {
+    let kind = value->type()
+    if kind == "null" { return "n" }
+    if kind == "bool" { return value ? "b1" : "b0" }
+    if kind == "int" { return "i{value}" }
+    if kind == "float" { return "f{value}" }
+    if kind in ["string", "email", "uuid", "handle", "ip", "slug"] { return "t{value}" }
+    return ""
+}
+
+fn decode(field: string): any {
+    if field == "n" { return null }
+    if field == "b0" or field == "b1" { return field == "b1" }
+    if field->startsWith("i") { return field->slice(1)->toInt() }
+    if field->startsWith("f") { return field->slice(1)->toNumber() }
+    assert(field->startsWith("t"))
+    return field->slice(1)
+}
+
+export fn statement(text: string, params: list? = null): Statement {
+    return {text: text, params: params ?? []}
+}
+
+fn append(fields: list, item: Statement): list {
+    if item.params.length > 256 or fields.length + item.params.length + 2 > 8192 { return [] }
+    var result = fields->push(item.text, item.params.length->toString())
+    for value in item.params {
+        let encoded = encode(value)
+        if encoded == "" { return [] }
+        result = result->push(encoded)
+    }
+    return result
+}
+
+export fn query(text: string, params: list? = null): Rows {
+    let fields = append(["sql.query"], statement(text, params: params))
+    if fields.length == 0 { return {ok: false, code: "sql_bind", rows: []} }
+    let reply = service.call(fields)
+    if not reply.ok { return {ok: false, code: reply.code, rows: []} }
+    let width = reply.values[0]->toInt()
+    assert(width > 0 and width <= 128)
+    let columns = reply.values->slice(1, width + 1)
+    assert(columns.length == width)
+    var rows = []
+    for cells in reply.values->skip(width + 1)->chunk(width) {
+        assert(cells.length == width)
+        var row = {}
+        for i in 0..width { row = row->set(columns[i], decode(cells[i])) }
+        rows = rows->push(row)
+    }
+    return {ok: true, code: "", rows: rows}
+}
+
+fn write(operation: string, statements: list): Mutation {
+    if statements.length == 0 or statements.length > 128 {
+        return {ok: false, code: "invalid_sql", affected: 0}
+    }
+    var fields = [operation]
+    for item in statements {
+        fields = append(fields, item)
+        if fields.length == 0 { return {ok: false, code: "sql_bind", affected: 0} }
+    }
+    let reply = service.call(fields)
+    if not reply.ok { return {ok: false, code: reply.code, affected: 0} }
+    return {ok: true, code: "", affected: reply.values[0]->toInt()}
+}
+
+export fn execute(text: string, params: list? = null): Mutation {
+    return write("sql.execute", [statement(text, params: params)])
+}
+
+// All writes go to one connection in one request. No transaction can be
+// abandoned between requests or committed by a different worker.
+export fn transaction(statements: list): Mutation => write("sql.transaction", statements)
+
+export fn migration(version: Version, up: string[], down: string[]): Migration {
+    return {version: version, up: up, down: down}
+}
+
+fn schema(operation: string, migrations: list): Schema {
+    var fields = [operation]
+    for item in migrations {
+        let step: Migration = item
+        let count = fields.length + 3 + step.up.length + step.down.length
+        if step.up.length > 64 or step.down.length > 64 or count > 8192 {
+            return {ok: false, code: "sql_limit", version: 0}
+        }
+        fields = fields->push(step.version->toString(), step.up.length->toString())
+        for text in step.up { fields = fields->push(text) }
+        fields = fields->push(step.down.length->toString())
+        for text in step.down { fields = fields->push(text) }
+    }
+    let reply = service.call(fields)
+    if not reply.ok { return {ok: false, code: reply.code, version: 0} }
+    return {ok: true, code: "", version: reply.values[0]->toInt()}
+}
+
+export fn migrate(migrations: list): Schema => schema("sql.migrate", migrations)
+export fn verify(migrations: list): Schema => schema("sql.verify", migrations)
+export fn rollback(migrations: list): Schema => schema("sql.rollback", migrations)

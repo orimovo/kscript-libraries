@@ -85,8 +85,54 @@ jobs:
           path: target/catalog
           if-no-files-found: error
 
+  companions:
+    needs: discover
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, platform: linux-x64 }
+          - { os: ubuntu-24.04-arm, platform: linux-arm64 }
+          - { os: macos-15-intel, platform: macos-x64 }
+          - { os: macos-15, platform: macos-arm64 }
+          - { os: windows-2022, platform: windows-x64 }
+          - { os: windows-11-arm, platform: windows-arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      RUSTUP_TOOLCHAIN: 1.91.1
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/native
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.91.1 --profile minimal
+      - name: Compile and test the optional tools
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          ext=""
+          if [[ "$RUNNER_OS" == Windows ]]; then ext=.exe; fi
+          mkdir target-artifacts
+          for tool in services registry; do
+            manifest="$tool/Cargo.toml"
+            cargo build --locked --release --manifest-path "$manifest"
+            cargo test --locked --release --manifest-path "$manifest"
+            cp "target/native/release/kscript-$tool$ext" "target-artifacts/kscript-$tool-$PLATFORM$ext"
+          done
+          if [[ "$PLATFORM" == linux-x64 ]]; then
+            python3 -B tests/registry.py target/native/release/kscript-registry
+          fi
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: native-${{ matrix.platform }}
+          path: target-artifacts
+          if-no-files-found: error
+
   libraries:
-    needs: catalog
+    needs: [catalog, companions]
     env:
       KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
     strategy:
@@ -102,7 +148,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: orimovo/kscript-lang
-          ref: 5882b7ccc25738f603a701413646535f6e9bffd0
+          ref: e977790b77b78ef5f7e78a38c22bb82006c7413c
           path: toolchain
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -114,7 +160,7 @@ jobs:
         run: cargo test --locked --features host,mcp,lsp,debug --test debug --test mcp --test lsp --test process --test connect --test io
       - name: Build the pinned host
         working-directory: toolchain
-        run: cargo build --locked --release --features host,debug,ide,mcp --bins
+        run: cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
       - name: Test packages on VM and standalone executables
         shell: bash
         env:
@@ -141,6 +187,38 @@ jobs:
           "$runner" -B tests/debug.py "$cli"
           "$runner" -B tests/ide/check.py "$cli"
           "$cli" test libraries
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: runner.os == 'Linux'
+        with:
+          name: native-linux-x64
+          path: target/native
+      - name: Test the packaged service and an application with a private PostgreSQL socket
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cli=toolchain/target/release/kscript
+          service=target/native/kscript-services-linux-x64
+          chmod 700 "$service"
+          if [[ "${{ inputs.stable_editor }}" == true ]]; then
+            python3 -B tools/catalog.py --editor target/catalog/kscript-ide.vsix --output target/test-catalog
+            export KSCRIPT_CATALOG="$PWD/target/test-catalog/kscript-libraries-v1.json"
+          fi
+          python3 -B tests/adapter_integrity.py "$cli" "$KSCRIPT_CATALOG"
+          pgbin="$(pg_config --bindir)"
+          export PATH="$pgbin:$PATH"
+          pgdir="$(mktemp -d)"
+          initdb --auth-local=trust --auth-host=reject -D "$pgdir/data"
+          pg_ctl -D "$pgdir/data" -o "-k $pgdir -h ''" -l "$pgdir/log" -w start
+          trap 'pg_ctl -D "$pgdir/data" -m fast -w stop' EXIT
+          createdb -h "$pgdir" kscript_test
+          socket=$(python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1],safe=""))' "$pgdir")
+          KSCRIPT_TEST_POSTGRES="postgresql://$(id -un)@$socket/kscript_test?sslmode=disable" \
+            python3 -B tests/storage.py "$cli" "$service"
+          python3 -B tests/identity.py "$cli" "$service"
+          python3 -B tests/webstack.py "$cli" "$service"
+          python3 -B tests/application.py "$cli" "$service"
+          python3 -B tests/delivery.py "$cli" "$service"
 
   versions:
     runs-on: ubuntu-24.04
@@ -168,6 +246,10 @@ jobs:
     needs: [tag, catalog]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    env:
+      CHANNEL: ${{ inputs.stable_editor && 'stable' || needs.catalog.outputs.channel }}
+      KSCRIPT_REGISTRY_PUBLIC_KEY: ${{ vars.KSCRIPT_REGISTRY_PUBLIC_KEY }}
+    environment: registry-release
     concurrency: library-catalog-release
     permissions:
       contents: write
@@ -176,12 +258,57 @@ jobs:
         with:
           name: library-catalog
           path: catalog
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: native-*
+          path: catalog
+          merge-multiple: true
+      - name: Collect the six verified platform pairs
+        working-directory: catalog
+        run: |
+          set -euo pipefail
+          sha256sum --check --strict SHA256SUMS
+          for tool in services registry; do
+            for platform in linux-{x64,arm64} macos-{x64,arm64} windows-{x64,arm64}.exe; do
+              sha256sum "kscript-$tool-$platform" >> SHA256SUMS
+            done
+          done
+      - name: Check release eligibility and fetch the independently pinned signer
+        if: vars.KSCRIPT_REGISTRY_PUBLIC_KEY != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNER_TAG: ${{ vars.KSCRIPT_REGISTRY_SIGNER_TAG }}
+          SIGNER_SHA: ${{ vars.KSCRIPT_REGISTRY_SIGNER_SHA256 }}
+        run: |
+          set -euo pipefail
+          [[ "$CHANNEL" == stable || "$CHANNEL" == prerelease ]]
+          [[ "$SIGNER_TAG" =~ ^catalog/[0-9]+[.][0-9]+$ ]]
+          [[ "$SIGNER_SHA" =~ ^[a-f0-9]{64}$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          if [[ "${{ inputs.stable_editor }}" == true ]]; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = catalog/11.1
+          fi
+          gh release download "$SIGNER_TAG" --repo "$GITHUB_REPOSITORY" --pattern kscript-registry-linux-x64 --output "$RUNNER_TEMP/signer"
+          printf '%s  %s\n' "$SIGNER_SHA" "$RUNNER_TEMP/signer" | sha256sum --check --strict
+          chmod 700 "$RUNNER_TEMP/signer"
+      - name: Sign when a publisher pin is configured
+        if: vars.KSCRIPT_REGISTRY_PUBLIC_KEY != ''
+        working-directory: catalog
+        env:
+          KSCRIPT_REGISTRY_SIGNING_KEY: ${{ secrets.KSCRIPT_REGISTRY_SIGNING_KEY }}
+        run: |
+          "$RUNNER_TEMP/signer" sign . "$CHANNEL" "catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" "$KSCRIPT_REGISTRY_PUBLIC_KEY"
+      - name: Verify the complete signed index
+        if: vars.KSCRIPT_REGISTRY_PUBLIC_KEY != ''
+        working-directory: catalog
+        run: |
+          "$RUNNER_TEMP/signer" verify . "$CHANNEL" "catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" "$KSCRIPT_REGISTRY_PUBLIC_KEY" "$RUNNER_TEMP/registry-state"
+          sha256sum kscript-registry-v1.json kscript-registry-v1.sig >> SHA256SUMS
       - name: Publish the tested catalogue for the current main commit
         working-directory: catalog
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          CHANNEL: ${{ inputs.stable_editor && 'stable' || needs.catalog.outputs.channel }}
         run: |
           set -euo pipefail
           sha256sum --check --strict SHA256SUMS
@@ -201,7 +328,11 @@ jobs:
           fi
           tag="catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
           gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA"
+          trust="Unsigned catalogue. Verify the published checksums."
+          if [[ -n "$KSCRIPT_REGISTRY_PUBLIC_KEY" ]]; then
+            trust="Includes an Ed25519 signature. Verify with your independently pinned publisher key."
+          fi
           gh release create "$tag" --verify-tag "${flags[@]}" \
             --title "KScript libraries $tag" \
-            --notes "Offline KScript libraries and VS Code extension from $GITHUB_SHA." \
-            kscript-libraries-v1.json kscript-ide.vsix SHA256SUMS
+            --notes "Libraries, extension and optional prebuilt tools from $GITHUB_SHA. $trust" \
+            kscript-libraries-v1.json kscript-ide.vsix SHA256SUMS kscript-services-* kscript-registry-*

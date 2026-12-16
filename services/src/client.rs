@@ -1,0 +1,359 @@
+//! Per-worker, origin-scoped HTTP transport. All callers, including raw
+//! service messages, go through the same checks before opening a connection.
+use reqwest::{
+    Method, Url,
+    header::{HeaderMap, HeaderName, HeaderValue},
+};
+use std::{collections::BTreeSet, net::IpAddr, time::Duration};
+use tokio::runtime::{Builder, Runtime};
+
+const MAX_BODY: usize = 512 * 1024;
+const MAX_HEADERS: usize = 64;
+const MAX_FIELD: usize = 8192;
+const MAX_HEADER_BYTES: usize = 32 * 1024;
+type Result<T> = std::result::Result<T, &'static str>;
+
+pub struct Client {
+    origins: BTreeSet<String>,
+    transport: Option<(Runtime, reqwest::Client)>,
+}
+
+impl Client {
+    pub fn open(origins: &[String]) -> Result<Self> {
+        if origins.len() > 128 {
+            return Err("invalid_origin");
+        }
+        let mut allowed = BTreeSet::new();
+        for origin in origins {
+            let url = address(origin).map_err(|_| "invalid_origin")?;
+            // Check the raw input too. URL parsing can normalize '/a/..' to '/'.
+            let authority = origin.split_once("://").ok_or("invalid_origin")?.1;
+            if authority
+                .strip_suffix('/')
+                .unwrap_or(authority)
+                .contains(['/', '?'])
+            {
+                return Err("invalid_origin");
+            }
+            allowed.insert(url.origin().ascii_serialization());
+        }
+        Ok(Self {
+            origins: allowed,
+            transport: None,
+        })
+    }
+
+    pub fn call(&mut self, fields: &[String]) -> Result<Vec<String>> {
+        let [op, method, raw, timeout, limit, body, headers @ ..] = fields else {
+            return Err("input");
+        };
+        if op != "http.request"
+            || !matches!(
+                method.as_str(),
+                "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS"
+            )
+            || (!body.is_empty() && matches!(method.as_str(), "GET" | "HEAD"))
+        {
+            return Err("input");
+        }
+        if body.len() > MAX_BODY || raw.len() > MAX_FIELD {
+            return Err("limit");
+        }
+        let url = address(raw)?;
+        if !self.origins.contains(&url.origin().ascii_serialization()) {
+            return Err("denied");
+        }
+        let duration = Duration::from_millis(number(timeout, 4000)? as u64);
+        let limit = number(limit, MAX_BODY)?;
+        let method = Method::from_bytes(method.as_bytes()).map_err(|_| "input")?;
+        let headers = request_headers(headers)?;
+
+        // Workers that never make an HTTP request pay no TLS or runtime setup.
+        if self.transport.is_none() {
+            let runtime = Builder::new_current_thread()
+                .enable_all()
+                .max_blocking_threads(2)
+                .build()
+                .map_err(|_| "unavailable")?;
+            let client = reqwest::Client::builder()
+                .http1_only()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
+                .pool_max_idle_per_host(1)
+                .pool_idle_timeout(Duration::from_secs(30))
+                .build()
+                .map_err(|_| "unavailable")?;
+            self.transport = Some((runtime, client));
+        }
+        let (runtime, client) = self.transport.as_ref().ok_or("unavailable")?;
+        let request = client
+            .request(method, url)
+            .headers(headers)
+            .body(body.clone());
+        runtime.block_on(async {
+            // One timer covers DNS, connect, TLS, upload and every response
+            // chunk. Reading another byte never resets the budget.
+            tokio::time::timeout(duration, exchange(request, limit))
+                .await
+                .map_err(|_| "timeout")?
+        })
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        if let Some((runtime, _)) = self.transport.take() {
+            // An OS resolver call may outlive its deadline.
+            runtime.shutdown_background();
+        }
+    }
+}
+
+fn number(text: &str, max: usize) -> Result<usize> {
+    let n = text.parse::<usize>().map_err(|_| "input")?;
+    if !(1..=max).contains(&n) || text != n.to_string() {
+        return Err("input");
+    }
+    Ok(n)
+}
+
+// Accept only explicit ASCII URLs. Reject ambiguous authority spellings
+// (userinfo, shorthand IPv4, escaped hosts) before checking the origin.
+fn address(raw: &str) -> Result<Url> {
+    if !raw.bytes().all(|b| b.is_ascii_graphic()) || raw.contains(['#', '\\']) {
+        return Err("input");
+    }
+    for part in raw.split('%').skip(1) {
+        if part.len() < 2 || !part.as_bytes()[..2].iter().all(u8::is_ascii_hexdigit) {
+            return Err("input");
+        }
+    }
+    let (scheme, rest) = raw.split_once("://").ok_or("input")?;
+    if !matches!(scheme, "http" | "https") {
+        return Err("input");
+    }
+    let authority = rest.split(['/', '?']).next().ok_or("input")?;
+    let url = Url::parse(raw).map_err(|_| "input")?;
+    let host = url.host_str().ok_or("input")?;
+    let port = url.port_or_known_default().ok_or("input")?;
+    if port == 0
+        || !(authority.eq_ignore_ascii_case(host)
+            || authority.eq_ignore_ascii_case(&format!("{host}:{port}")))
+    {
+        return Err("input");
+    }
+    let ip = host.trim_matches(['[', ']']).parse::<IpAddr>();
+    if ip.is_err()
+        && (host.len() > 253
+            || host.split('.').any(|label| {
+                label.is_empty()
+                    || label.len() > 63
+                    || label.starts_with('-')
+                    || label.ends_with('-')
+                    || !label
+                        .bytes()
+                        .all(|b| b == b'-' || b.is_ascii_alphanumeric())
+            }))
+    {
+        return Err("input");
+    }
+    if scheme == "http" && !ip.is_ok_and(|ip| ip.is_loopback()) {
+        return Err("denied");
+    }
+    Ok(url)
+}
+
+fn request_headers(fields: &[String]) -> Result<HeaderMap> {
+    if !fields.len().is_multiple_of(2) {
+        return Err("input");
+    }
+    if fields.len() > 2 * MAX_HEADERS {
+        return Err("limit");
+    }
+    let mut headers = HeaderMap::new();
+    let mut total = 0;
+    for pair in fields.chunks_exact(2) {
+        let len = pair[0].len() + pair[1].len();
+        total += len;
+        if len > MAX_FIELD || total > MAX_HEADER_BYTES {
+            return Err("limit");
+        }
+        let name = HeaderName::from_bytes(pair[0].as_bytes()).map_err(|_| "input")?;
+        let value = HeaderValue::from_str(&pair[1]).map_err(|_| "input")?;
+        if headers.contains_key(&name)
+            || !pair[1].is_ascii()
+            || name.as_str().starts_with("proxy-")
+            || matches!(
+                name.as_str(),
+                "host"
+                    | "connection"
+                    | "content-length"
+                    | "transfer-encoding"
+                    | "trailer"
+                    | "te"
+                    | "upgrade"
+                    | "keep-alive"
+                    | "expect"
+                    | "accept-encoding"
+            )
+        {
+            return Err("input");
+        }
+        headers.insert(name, value);
+    }
+    Ok(headers)
+}
+
+async fn exchange(request: reqwest::RequestBuilder, limit: usize) -> Result<Vec<String>> {
+    let mut response = request.send().await.map_err(|_| "network")?;
+    let status = response.status().as_u16();
+    if !(200..=599).contains(&status) {
+        return Err("protocol");
+    }
+    if response.content_length().is_some_and(|n| n > limit as u64)
+        || response.headers().len() > MAX_HEADERS
+    {
+        return Err("limit");
+    }
+    let mut values = vec![status.to_string(), String::new()];
+    let mut total = 0;
+    for (name, value) in response.headers() {
+        let len = name.as_str().len() + value.len();
+        total += len;
+        if len > MAX_FIELD || total > MAX_HEADER_BYTES {
+            return Err("limit");
+        }
+        let value = value.to_str().map_err(|_| "protocol")?;
+        if name == "content-encoding" && !value.eq_ignore_ascii_case("identity") {
+            return Err("encoding");
+        }
+        values.push(name.to_string());
+        values.push(value.to_owned());
+    }
+    let mut data = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "network")? {
+        if chunk.len() > limit - data.len() {
+            return Err("limit");
+        }
+        data.extend_from_slice(&chunk);
+    }
+    values[1] = String::from_utf8(data).map_err(|_| "encoding")?;
+    Ok(values)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fields(values: &[&str]) -> Vec<String> {
+        values.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn validate_origins_without_dns() {
+        let mut client = Client::open(&fields(&[
+            "https://Example.org:443/",
+            "http://127.0.0.1:8080",
+            "http://[::1]",
+        ]))
+        .unwrap();
+        assert!(client.origins.contains("https://example.org"));
+        for origin in [
+            "http://example.org",
+            "http://localhost",
+            "http://192.0.2.1",
+            "http://127.1",
+            "http://2130706433",
+            "http://[::]",
+            "https://example.org:0",
+            "https://example.org:",
+            "https://user@example.org",
+            "https://@example.org",
+            "https://example.org/query",
+            "https://example.org/?",
+            "https://example.org/#",
+            "https://example.org/./",
+            "https://example.org//",
+            "https://*.org",
+            "https://exa\nmple.org",
+            "https://a..b",
+            "https://%65xample.org",
+        ] {
+            assert!(
+                matches!(Client::open(&fields(&[origin])), Err("invalid_origin")),
+                "{origin:?}"
+            );
+        }
+        for url in [
+            "https://example.org:444/path",
+            "https://example.org.bad.invalid",
+            "https://other.example.org",
+            "http://127.0.0.1:8081",
+            "http://example.org",
+        ] {
+            let args = fields(&["http.request", "GET", url, "1", "1", ""]);
+            assert_eq!(client.call(&args), Err("denied"));
+        }
+        assert!(client.transport.is_none());
+    }
+
+    #[test]
+    fn raw_protocol_does_not_bypass_policy() {
+        let origin = "https://example.org";
+        let mut client = Client::open(&fields(&[origin])).unwrap();
+        let base = fields(&["http.request", "GET", origin, "3500", "524288", ""]);
+        for n in 0..base.len() {
+            assert_eq!(client.call(&base[..n]), Err("input"));
+        }
+        for (slot, invalid) in [
+            (0, "http.other"),
+            (1, "CONNECT"),
+            (1, "get"),
+            (2, "data:text/plain,demo"),
+            (2, "https://example.org/%"),
+            (2, "https://example.org/%FG"),
+            (2, "https://example.org#hidden"),
+            (2, "https://example.org\\attacker"),
+            (2, "https://a:b@example.org"),
+            (2, "https://example.org/path with spaces"),
+            (3, "0"),
+            (3, "+1"),
+            (3, "4001"),
+            (4, "0"),
+            (4, "524289"),
+            (5, "on-get"),
+        ] {
+            let mut args = base.clone();
+            args[slot] = invalid.into();
+            assert_eq!(client.call(&args), Err("input"), "{invalid:?}");
+        }
+        for name in [
+            "Host",
+            "Content-Length",
+            "Connection",
+            "Transfer-Encoding",
+            "Proxy-Authorization",
+            "Accept-Encoding",
+            "Te",
+            "Expect",
+            "bad name",
+        ] {
+            let mut args = base.clone();
+            args.extend(fields(&[name, "x"]));
+            assert_eq!(client.call(&args), Err("input"));
+        }
+        for bad in [
+            fields(&["X"]),
+            fields(&["X", "a", "x", "b"]),
+            fields(&["X", "a\r\nInjected: 1"]),
+        ] {
+            assert_eq!(client.call(&[base.clone(), bad].concat()), Err("input"));
+        }
+        let mut large = base;
+        large[1] = "POST".into();
+        large[5] = "é".repeat(MAX_BODY / 2 + 1);
+        assert_eq!(client.call(&large), Err("limit"));
+        assert!(client.transport.is_none());
+    }
+}

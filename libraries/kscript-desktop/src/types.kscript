@@ -1,0 +1,2 @@
+export type Seconds with [int] { min: 1, max: 4 }
+export enum Answer { accepted, cancelled, timeout, denied, invalid, unavailable, protocol }

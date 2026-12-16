@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "name": "kscript/release",
+  "kind": "library",
+  "version": "0.1.0-rc.1",
+  "exports": { ".": "src/index.kscript" },
+  "parts": ["src/types.kscript"],
+  "commands": {
+    "rollback": {"file": "environments.kscript", "export": "rollout", "option": "--env", "handler": "rollback"}
+  },
+  "dependencies": { "kscript/docker": { "shared": true } },
+  "capabilities": []
+}

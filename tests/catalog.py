@@ -81,9 +81,19 @@ class Catalog(unittest.TestCase):
                  "_components/home.kscript", "_components/hello-card.kscript"]
         for folder in self.libs.glob("kscript-*"):
             names.extend([folder.name + "/kscript.json", folder.name + "/src/index.kscript"])
+            manifest = json.loads((folder / "kscript.json").read_bytes())
+            names.extend(folder.name + "/" + name for name in manifest.get("parts", []))
         files = {name: (self.libs / name).read_bytes().decode("utf-8") for name in names}
         self.assertEqual(json.loads(assets[CATALOG]), dict(
             schemaVersion=1, ideSha256=sha256(assets[EDITOR]).hexdigest(), files=files))
+
+    def test_contracts_are_explicit_relative_and_distinct(self):
+        data = json.loads(self.manifest.read_bytes())
+        for parts in ([], ["src/index.kscript"], ["src/../other.kscript"], ["src/missing.kscript"],
+                      ["src/types.kscript"] * 2, ["./src/types.kscript"], ["../types.kscript"]):
+            with self.subTest(parts=parts):
+                self.manifest.write_text(json.dumps(data | {"parts": parts}))
+                self.reject()
 
     def test_prerelease_of_any_library_prevents_latest(self):
         data = json.loads(self.manifest.read_bytes())

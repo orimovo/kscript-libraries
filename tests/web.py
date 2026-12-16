@@ -111,6 +111,7 @@ def verify(data, status, expected=None, mime=b"text/plain; charset=utf-8", head_
     lines = head.split(b"\r\n")
     assert separator and lines[0].startswith(f"HTTP/1.1 {status} ".encode()), data[:300]
     assert b"Connection: close" in lines, head
+    assert b"Cache-Control: no-store" in lines, head
     assert b"Content-Security-Policy: default-src 'none'" in lines, head
     assert b"X-Content-Type-Options: nosniff" in lines, head
     assert [s[7:] for s in lines if s.startswith(b"Allow: ")] == ([allow] if allow else []), head

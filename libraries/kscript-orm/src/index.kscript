@@ -1,0 +1,141 @@
+import "kscript/sql" as sql
+
+// SQL identifiers are drawn from the declared model. Validate even a model
+// supplied as a structural record instead of through the factory.
+fn identifier(name: string): bool {
+    let start = "abcdefghijklmnopqrstuvwxyz_"
+    return name.length > 0 and name.length <= 63 and start->contains(name[0]) and
+        name->containsOnly(start + "0123456789") and
+        not name->startsWith("_kscript_") and not name->startsWith("sqlite_")
+}
+
+fn quoted(name: string): string {
+    assert(identifier(name))
+    return '"' + name + '"'
+}
+
+fn checked(item: Model): Model {
+    assert(identifier(item.table) and item.fields->has(item.key))
+    assert(item.fields->count() <= 64 and not (item.key in item.nullable))
+    for name in item.fields->keys() {
+        assert(identifier(name))
+        let kind: Field = item.fields[name]
+        if name == item.key { assert(kind in [Field.integer, Field.text, Field.uuid, Field.slug]) }
+    }
+    for name in item.nullable { assert(item.fields->has(name)) }
+    return item
+}
+
+export fn model(table: string, fields: map, key: string = "id", nullable: string[]? = null): Model {
+    return checked({table: table, key: key, fields: fields, nullable: nullable ?? []})
+}
+
+fn valid(item: Model, name: string, value: any): bool {
+    if not item.fields->has(name) { return false }
+    let kind = value->type()
+    if kind == "null" { return name in item.nullable }
+    let field = item.fields[name]
+    if field == Field.integer { return kind == "int" }
+    if field == Field.real { return kind == "float" }
+    if field == Field.boolean { return kind == "bool" }
+    if field == Field.text { return kind == "string" }
+    return kind == field
+}
+
+fn invalid(): Mutation => {ok: false, code: "invalid_field", affected: 0}
+
+// The caller owns the primary key. All fields must be supplied, including
+// nullable ones. Unknown fields and attempts to edit the key are rejected.
+export fn create(self: Model, values: map): Mutation {
+    let item = checked(self)
+    if values->keys() != item.fields->keys() { return invalid() }
+    var columns = []
+    var slots = []
+    for name in values->keys() {
+        if not valid(item, name, values[name]) { return invalid() }
+        columns = columns->push(quoted(name))
+        slots = slots->push("$" + columns.length->toString())
+    }
+    let text = "INSERT INTO " + quoted(item.table) + " (" + columns->join(", ") + ") VALUES (" + slots->join(", ") + ")"
+    return sql.execute(text, params: values->values())
+}
+
+fn predicate(item: Model, index: int): string {
+    return " WHERE " + quoted(item.key) + " = $" + index->toString()
+}
+
+export fn update(self: Model, id: any, changes: map): Mutation {
+    let item = checked(self)
+    if not valid(item, item.key, id) or changes->has(item.key) or changes->isEmpty() { return invalid() }
+    var updates = []
+    for name in changes->keys() {
+        if not valid(item, name, changes[name]) { return invalid() }
+        updates = updates->push(quoted(name) + " = $" + (updates.length + 1)->toString())
+    }
+    let text = "UPDATE " + quoted(item.table) + " SET " + updates->join(", ") + predicate(item, updates.length + 1)
+    return sql.execute(text, params: changes->values()->push(id))
+}
+
+export fn delete(self: Model, id: any): Mutation {
+    let item = checked(self)
+    if not valid(item, item.key, id) { return invalid() }
+    return sql.execute("DELETE FROM " + quoted(item.table) + predicate(item, 1), params: [id])
+}
+
+fn projection(item: Model): string {
+    var columns = []
+    for name in item.fields->keys() { columns = columns->push(quoted(name)) }
+    return "SELECT " + columns->join(", ") + " FROM " + quoted(item.table)
+}
+
+// Revalidate native strings at the database boundary. SQLite exposes
+// booleans as integers, while PostgreSQL gives a native bool.
+fn hydrate(field: Field, value: any): any {
+    if value == null { return null }
+    if field == Field.boolean and value->type() == "int" and value in [0, 1] { return value == 1 }
+    if field == Field.email {
+        let address: email = value
+        return address
+    }
+    if field == Field.uuid {
+        let identifier: uuid = value
+        return identifier
+    }
+    if field == Field.slug {
+        let label: slug = value
+        return label
+    }
+    return value
+}
+
+fn read(item: Model, tail: string, params: list): Page {
+    let result = sql.query(projection(item) + tail, params: params)
+    if not result.ok { return {ok: false, code: result.code, rows: []} }
+    var rows = []
+    for row in result.rows {
+        var record = {}
+        for name in item.fields->keys() {
+            let value = hydrate(item.fields[name], row[name])
+            if not valid(item, name, value) { return {ok: false, code: "schema_mismatch", rows: []} }
+            record = record->set(name, value)
+        }
+        rows = rows->push(record)
+    }
+    return {ok: true, code: "", rows: rows}
+}
+
+export fn find(self: Model, id: any): Lookup {
+    let item = checked(self)
+    if not valid(item, item.key, id) { return {ok: false, code: "invalid_field", row: null} }
+    let result = read(item, predicate(item, 1) + " LIMIT 2", [id])
+    if not result.ok { return {ok: false, code: result.code, row: null} }
+    if result.rows.length > 1 { return {ok: false, code: "schema_mismatch", row: null} }
+    return {ok: true, code: "", row: result.rows.length == 0 ? null : result.rows[0]}
+}
+
+export fn page(self: Model, limit: PageSize, offset: int = 0): Page {
+    let item = checked(self)
+    assert(offset >= 0)
+    let tail = " ORDER BY " + quoted(item.key) + " LIMIT $1 OFFSET $2"
+    return read(item, tail, [limit, offset])
+}

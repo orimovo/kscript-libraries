@@ -1,0 +1,7 @@
+import "kscript/desktop" as desktop
+
+let message = "--file=/etc/passwd\n<&>雪 ' \" \\ $(touch FILE) ;"
+assert(desktop.confirm("-xrm", message, seconds: 1) == desktop.Answer.timeout)
+assert(desktop.alert("Hello", "x\r") == desktop.Answer.invalid)
+assert(desktop.alert("Hello", "雪"->repeat(683)) == desktop.Answer.invalid)
+echo "desktop passed"

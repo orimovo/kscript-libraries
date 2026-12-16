@@ -1,0 +1,228 @@
+use super::{
+    BIND, CACHE_SIZE, Driver, ERROR, INVALID, LIMIT, MAX_PARAMS, MAX_SQL, Request, Result, Rows,
+    UNAVAILABLE, Value,
+};
+use rusqlite::{
+    CachedStatement, Connection, ErrorCode, OpenFlags, TransactionBehavior,
+    hooks::{AuthAction, AuthContext, Authorization},
+    limits::Limit::*,
+    types::ValueRef,
+};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::{Duration, Instant};
+
+pub(super) struct Sqlite {
+    db: Connection,
+    internal: Arc<AtomicBool>,
+}
+
+fn error(e: rusqlite::Error) -> &'static str {
+    match e.sqlite_error_code() {
+        Some(ErrorCode::ConstraintViolation) => "sql_constraint",
+        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => "sql_busy",
+        Some(ErrorCode::TooBig | ErrorCode::OperationInterrupted) => LIMIT,
+        Some(ErrorCode::AuthorizationForStatementDenied) => INVALID,
+        _ => ERROR,
+    }
+}
+
+// No extension loading, attachment, file functions, virtual tables, PRAGMAs,
+// triggers, temporary objects or application-controlled transaction boundaries.
+fn authorize(ctx: AuthContext<'_>, internal: bool) -> Authorization {
+    use AuthAction::*;
+    let allowed = match ctx.action {
+        Select
+        | Read { .. }
+        | Insert { .. }
+        | Update { .. }
+        | Delete { .. }
+        | CreateIndex { .. }
+        | CreateTable { .. }
+        | DropIndex { .. }
+        | DropTable { .. }
+        | AlterTable { .. }
+        | Reindex { .. } => true,
+        Transaction { .. } => internal,
+        Function { function_name } => matches!(
+            function_name.to_ascii_lowercase().as_str(),
+            "abs" | "avg" | "coalesce" | "count" | "date" | "datetime" | "glob" | "ifnull"
+            | "length" | "like" | "lower" | "max" | "min" | "nullif" | "replace" | "round"
+            | "strftime" | "substr" | "sum" | "trim" | "upper"
+            // SQLite's ALTER TABLE implementation.
+            | "sqlite_rename_column" | "sqlite_rename_table" | "sqlite_rename_test"
+            | "sqlite_rename_quotefix" | "sqlite_drop_column"
+        ),
+        _ => false,
+    };
+    if allowed {
+        Authorization::Allow
+    } else {
+        Authorization::Deny
+    }
+}
+
+impl Sqlite {
+    pub(super) fn open(path: &str) -> Result<Self> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        if let Err(e) = options.open(path)
+            && e.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            return Err(UNAVAILABLE);
+        }
+        let meta = std::fs::symlink_metadata(path).map_err(|_| UNAVAILABLE)?;
+        if !meta.is_file() {
+            return Err(UNAVAILABLE);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.mode() & 0o077 != 0 || meta.nlink() != 1 {
+                return Err(UNAVAILABLE);
+            }
+        }
+        let mut db = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(|_| UNAVAILABLE)?;
+        db.busy_timeout(Duration::from_secs(3)).map_err(error)?;
+        db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;")
+            .map_err(error)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(error)?;
+        const ID: i32 = 0x4b53514c; // KSQL
+        match tx
+            .query_row("PRAGMA application_id", [], |row| row.get::<_, i32>(0))
+            .map_err(error)?
+        {
+            0 => {
+                let empty: bool = tx
+                    .query_row("SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| {
+                        r.get(0)
+                    })
+                    .map_err(error)?;
+                if !empty {
+                    return Err("invalid_database");
+                }
+                tx.pragma_update(None, "application_id", ID)
+                    .map_err(error)?;
+            }
+            ID => (),
+            _ => return Err("invalid_database"),
+        }
+        tx.commit().map_err(error)?;
+        for (limit, max) in [
+            (SQLITE_LIMIT_ATTACHED, 0),
+            (SQLITE_LIMIT_LENGTH, 1 << 20),
+            (SQLITE_LIMIT_SQL_LENGTH, MAX_SQL as i32),
+            (SQLITE_LIMIT_COLUMN, 128),
+            (SQLITE_LIMIT_VARIABLE_NUMBER, MAX_PARAMS as i32),
+            (SQLITE_LIMIT_EXPR_DEPTH, 128),
+        ] {
+            db.set_limit(limit, max).map_err(error)?;
+        }
+        db.set_prepared_statement_cache_capacity(CACHE_SIZE);
+        let internal = Arc::new(AtomicBool::new(false));
+        let guard = internal.clone();
+        db.authorizer(Some(move |ctx: AuthContext<'_>| {
+            authorize(ctx, guard.load(Ordering::Relaxed))
+        }));
+        Ok(Self { db, internal })
+    }
+
+    pub(super) fn run(&mut self, request: Request<'_>) -> Result<Vec<String>> {
+        let start = Instant::now();
+        self.db.progress_handler(
+            10000,
+            Some(move || start.elapsed() > Duration::from_secs(5)),
+        );
+        self.internal.store(false, Ordering::Relaxed);
+        if !request.atomic() {
+            return request.apply(&mut &self.db);
+        }
+        self.internal.store(true, Ordering::Relaxed);
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(error)?;
+        self.internal.store(false, Ordering::Relaxed);
+        let result = request.apply(&mut &*tx);
+        self.internal.store(true, Ordering::Relaxed);
+        // A failed statement or commit rolls back on drop.
+        let reply = result?;
+        tx.commit().map_err(error)?;
+        Ok(reply)
+    }
+}
+
+fn prepare<'a>(db: &'a Connection, text: &str, args: &[Value<'_>]) -> Result<CachedStatement<'a>> {
+    let mut stmt = db.prepare_cached(text).map_err(error)?;
+    if stmt.parameter_count() != args.len() {
+        return Err(BIND);
+    }
+    // SQLite numbers names in encounter order. Use the $N name itself so
+    // SELECT $2, $1 always agrees with PostgreSQL, including repeated names.
+    for (i, arg) in args.iter().enumerate() {
+        let name = format!("${}", i + 1);
+        let slot = stmt.parameter_index(&name).map_err(error)?.ok_or(BIND)?;
+        match arg {
+            Value::Null => stmt.raw_bind_parameter(slot, rusqlite::types::Null),
+            Value::Bool(v) => stmt.raw_bind_parameter(slot, v),
+            Value::Int(v) => stmt.raw_bind_parameter(slot, v),
+            Value::Text(v) => stmt.raw_bind_parameter(slot, v),
+            Value::Float(v) => stmt.raw_bind_parameter(slot, v),
+        }
+        .map_err(error)?;
+    }
+    Ok(stmt)
+}
+
+impl Driver for &Connection {
+    fn execute(&mut self, text: &str, args: &[Value<'_>]) -> Result<u64> {
+        let mut stmt = prepare(self, text, args)?;
+        if stmt.column_count() != 0 {
+            return Err(INVALID);
+        }
+        stmt.raw_execute().map(|n| n as u64).map_err(error)
+    }
+
+    fn query(&mut self, text: &str, args: &[Value<'_>]) -> Result<Rows> {
+        let mut stmt = prepare(self, text, args)?;
+        if !stmt.readonly() {
+            return Err(INVALID);
+        }
+        let mut out = Rows::new(stmt.column_names().into_iter())?;
+        let columns = stmt.column_count();
+        let mut stream = stmt.raw_query();
+        while let Some(row) = stream.next().map_err(error)? {
+            for i in 0..columns {
+                out.push(match row.get_ref(i).map_err(error)? {
+                    ValueRef::Null => "n".into(),
+                    ValueRef::Integer(n) => format!("i{n}"),
+                    ValueRef::Real(n) if n.is_finite() => format!("f{n:?}"),
+                    ValueRef::Text(s) => format!("t{}", std::str::from_utf8(s).map_err(|_| ERROR)?),
+                    _ => return Err("sql_type"),
+                })?;
+            }
+        }
+        Ok(out)
+    }
+
+    fn schema(&mut self) -> Result<Rows> {
+        self.query(
+            "SELECT type, name, sql FROM sqlite_schema
+            WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY type, name",
+            &[],
+        )
+    }
+}

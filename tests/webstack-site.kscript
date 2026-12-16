@@ -1,0 +1,75 @@
+import "kscript/http" as http
+import "kscript/io" as io
+import "kscript/html" as html
+import "kscript/live" as live
+import "kscript/router" as router
+import "kscript/web" as web
+
+fn page(title: string, token: string, error: string = ""): string {
+    let field = live.field("title", "Title <&>", title, error)
+    let heading = html.render('<h1>{title}</h1>', {title: title})
+    return heading + live.form("save", token, [field], "Save & return")
+}
+
+fn edit(ctx: web.Context): web.Response {
+    if ctx->id() != 7 { return ctx->error(404) }
+    // This test has one session. Production applications bind the server-side
+    // token and the edit permission to the authenticated session and resource.
+    let token = io.readText("csrf")
+    if ctx.request.method != http.Method.POST { return ctx->html(page("New note", token)) }
+    let data = live.submit(ctx, "save", token, [web.rule("title", minLength: 2, maxLength: 64)])
+    if not data.ok {
+        if data.status == 422 {
+            let error = data.errors->get("title", "unexpected")
+            return ctx->html(page("", token, error), 422)
+        }
+        return ctx->error(data.status)
+    }
+    assert(io.writeText("title", data.values.title))
+    return ctx->html(page(data.values.title, token))
+}
+
+fn search(ctx: web.Context): web.Response {
+    let data = ctx->validate([
+        web.rule("topic", web.Kind.slug),
+        web.rule("owner", web.Kind.email),
+        web.rule("offset", web.Kind.integer),
+        web.rule("limit", web.Kind.positive),
+        web.rule("draft", web.Kind.boolean, required: false)
+    ])
+    if not data.ok {
+        assert(data.values.length == 0)
+        return ctx->error(data.status)
+    }
+    let owner: email = data.values.owner
+    let topic: slug = data.values.topic
+    let offset: int = data.values.offset
+    let limit: int = data.values.limit
+    let draft: bool = data.values->get("draft", true)
+    return ctx->text("{topic} {owner.domain} {offset} {limit} {draft}")
+}
+
+fn handle(ctx: web.Context): web.Response {
+    if ctx.name == "edit" { return edit(ctx) }
+    if ctx.name == "search" { return search(ctx) }
+    if ctx.name == "saved" { return ctx->text(io.readText("title")) }
+    if ctx.name == "private" {
+        let permitted = false
+        return ctx->authorize(permitted)->text("private data")
+    }
+    if ctx.name == "health" { return ctx->json('{"ok":true}') }
+    return ctx->error()
+}
+
+let routes = router.table([
+    web.route(http.Method.GET, "/notes/:id", "edit"),
+    web.route(http.Method.POST, "/notes/:id", "edit"),
+    web.route(http.Method.GET, "/search", "search"),
+    web.route(http.Method.GET, "/saved", "saved"),
+    web.route(http.Method.GET, "/private", "private"),
+    web.route(http.Method.GET, "/health", "health"),
+    web.route(http.Method.GET, "/fail", "fail")
+])
+let context = web.dispatch(routes, http.receive())
+let reply = handle(context)
+assert(http.respond(context.request, reply.status, reply.body, reply.contentType, reply.allow))

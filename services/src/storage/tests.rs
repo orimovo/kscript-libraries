@@ -1,0 +1,291 @@
+use super::{BIND, INVALID, Storage};
+use std::path::PathBuf;
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("ksql-{name}-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        Self(dir)
+    }
+    fn path(&self) -> String {
+        self.0.join("fixture.db").to_str().unwrap().to_string()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+fn call(db: &mut Storage, fields: &[&str]) -> super::Result<Vec<String>> {
+    db.call(&fields.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+}
+
+const UP: &str = "CREATE TABLE ksql_books (id INTEGER PRIMARY KEY, title TEXT NOT NULL UNIQUE, price DOUBLE PRECISION, ref BIGINT)";
+const DOWN: &str = "DROP TABLE ksql_books";
+const FIRST: &[&str] = &["sql.migrate", "1", "1", UP, "1", DOWN];
+
+fn exercise(url: &str) {
+    let mut db = Storage::open(url).unwrap();
+    let first = FIRST;
+    let mut plan = vec![
+        "sql.verify",
+        "1",
+        "1",
+        UP,
+        "1",
+        DOWN,
+        "2",
+        "1",
+        "CREATE INDEX ksql_price ON ksql_books(price)",
+        "1",
+        "DROP INDEX ksql_price",
+    ];
+    assert_eq!(call(&mut db, &plan).unwrap_err(), "stale_schema");
+    assert_eq!(call(&mut db, first).unwrap(), ["1"]);
+    assert_eq!(call(&mut db, first).unwrap(), ["1"]);
+    assert_eq!(call(&mut db, &plan).unwrap_err(), "stale_schema");
+    let mut changed = first.to_vec();
+    changed[5] = "DROP TABLE IF EXISTS ksql_books";
+    assert_eq!(call(&mut db, &changed).unwrap_err(), "stale_schema");
+    plan[0] = "sql.migrate";
+    assert_eq!(call(&mut db, &plan).unwrap(), ["2"]);
+    assert_eq!(call(&mut db, first).unwrap_err(), "stale_schema");
+    plan[0] = "sql.verify";
+    assert_eq!(call(&mut db, &plan).unwrap(), ["2"]);
+
+    if url.starts_with("postgres") {
+        let mut external = postgres::Client::connect(url, postgres::NoTls).unwrap();
+        external.batch_execute("DROP INDEX ksql_price").unwrap();
+        assert_eq!(call(&mut db, &plan).unwrap_err(), "stale_schema");
+        external
+            .batch_execute("CREATE INDEX ksql_price ON ksql_books(price)")
+            .unwrap();
+        assert_eq!(call(&mut db, &plan).unwrap(), ["2"]);
+    }
+
+    let put = "INSERT INTO ksql_books(title, id, price, ref) VALUES ($2, $1, $3, $4)";
+    let data = "t'雪\n\t'); DROP TABLE ksql_books; --";
+    let query = "SELECT title, price, ref FROM ksql_books WHERE id=$1";
+    assert_eq!(
+        call(
+            &mut db,
+            &["sql.execute", put, "4", "i42", data, "f2.5", "n"]
+        )
+        .unwrap(),
+        ["1"]
+    );
+    assert_eq!(
+        call(&mut db, &["sql.query", query, "1", "i42"]).unwrap(),
+        ["3", "title", "price", "ref", data, "f2.5", "n"]
+    );
+    assert_eq!(
+        call(&mut db, &["sql.execute", put, "1", "i2"]).unwrap_err(),
+        BIND
+    );
+    assert_eq!(
+        call(
+            &mut db,
+            &["sql.query", "SELECT id, id FROM ksql_books", "0"]
+        )
+        .unwrap_err(),
+        "sql_columns"
+    );
+
+    let update = "UPDATE ksql_books SET title=$1 WHERE id=$2";
+    assert_eq!(
+        call(
+            &mut db,
+            &[
+                "sql.transaction",
+                update,
+                "2",
+                "tchanged",
+                "i42",
+                put,
+                "4",
+                "i42",
+                "tduplicate",
+                "n",
+                "n"
+            ]
+        )
+        .unwrap_err(),
+        "sql_constraint"
+    );
+    assert_eq!(
+        call(&mut db, &["sql.query", query, "1", "i42"]).unwrap()[4],
+        data
+    );
+    assert_eq!(
+        call(
+            &mut db,
+            &[
+                "sql.transaction",
+                update,
+                "2",
+                "tchanged",
+                "i42",
+                put,
+                "4",
+                "i1",
+                "tnew",
+                "n",
+                "i9223372036854775807"
+            ]
+        )
+        .unwrap(),
+        ["2"]
+    );
+    drop(db);
+    let mut db = Storage::open(url).unwrap();
+    assert_eq!(
+        call(&mut db, &["sql.query", query, "1", "i1"]).unwrap()[4..],
+        ["tnew", "n", "i9223372036854775807"]
+    );
+    assert_eq!(
+        call(
+            &mut db,
+            &[
+                "sql.execute",
+                "DELETE FROM ksql_books WHERE id=$1",
+                "1",
+                "i1"
+            ]
+        )
+        .unwrap(),
+        ["1"]
+    );
+
+    // A failed later statement rolls back the initial DDL and leaves history intact.
+    let mut broken = plan.clone();
+    broken[0] = "sql.migrate";
+    broken.extend([
+        "3",
+        "2",
+        "CREATE TABLE ksql_broken (id INTEGER)",
+        "DROP TABLE ksql_nonexistent",
+        "1",
+        "DROP TABLE ksql_broken",
+    ]);
+    assert!(call(&mut db, &broken).is_err());
+    assert_eq!(call(&mut db, &plan).unwrap(), ["2"]);
+    plan[0] = "sql.rollback";
+    assert_eq!(call(&mut db, &plan).unwrap(), ["1"]);
+    let mut undo = first.to_vec();
+    undo[0] = "sql.rollback";
+    assert_eq!(call(&mut db, &undo).unwrap(), ["0"]);
+}
+
+#[test]
+fn sqlite_migrations_binds_and_rollback() {
+    let scratch = Scratch::new("sqlite");
+    exercise(&scratch.path());
+}
+
+#[test]
+#[ignore = "requires KSCRIPT_TEST_POSTGRES pointing at a disposable empty PostgreSQL database"]
+fn postgres_migrations_binds_and_rollback() {
+    exercise(&std::env::var("KSCRIPT_TEST_POSTGRES").unwrap());
+}
+
+#[test]
+fn malformed_or_unsafe_requests_are_rejected() {
+    let scratch = Scratch::new("invalid");
+    let mut db = Storage::open(&scratch.path()).unwrap();
+    for request in [
+        &[][..],
+        &["sql.query", "SELECT 1", "0", "unused"],
+        &["sql.execute", "COMMIT", "0"],
+        &["sql.transaction", "INSERT INTO t VALUES(1); COMMIT", "0"],
+        &["sql.transaction"],
+        &["sql.query", "SELECT * FROM _KSCRIPT_MIGRATIONS", "0"],
+        &["sql.query", "ATTACH DATABASE '/tmp/no' AS other", "0"],
+        &["sql.query", "PRAGMA application_id=1", "0"],
+        &["sql.execute", "VACUUM INTO 'other.db'", "0"],
+        &["sql.migrate", "2", "1", UP, "1", DOWN],
+        &["sql.migrate", "1", "1", UP, "1", "COMMIT"],
+        &[
+            "sql.migrate",
+            "1",
+            "1",
+            "CREATE VIRTUAL TABLE blocked USING fts5(a)",
+            "1",
+            DOWN,
+        ],
+        &["sql.query", "SELECT load_extension('forbidden')", "0"],
+        &["sql.query", "SELECT randomblob(999999999)", "0"],
+        &["sql.query", "SELECT $1", "1", "fNaN"],
+        &["sql.query", "SELECT $1", "1", "b2"],
+        &["sql.query", "SELECT $1", "1", "i9223372036854775808"],
+        &["sql.query", "SELECT ?", "1", "tinput"],
+    ] {
+        assert!(call(&mut db, request).is_err(), "{request:?}");
+    }
+    assert_eq!(
+        call(&mut db, &["sql.query", "SELECT 1 AS one", "0"]).unwrap(),
+        ["1", "one", "i1"]
+    );
+    assert!(matches!(
+        Storage::open("relative.db"),
+        Err("invalid_database")
+    ));
+    assert!(matches!(
+        Storage::open("postgresql://user@192.0.2.1/db"),
+        Err("invalid_database")
+    ));
+    assert!(matches!(
+        Storage::open("postgresql://user@127.0.0.1/db?hostaddr=192.0.2.1"),
+        Err("invalid_database")
+    ));
+}
+
+#[test]
+fn schema_drift_and_database_ownership() {
+    let scratch = Scratch::new("drift");
+    let path = scratch.path();
+    let mut db = Storage::open(&path).unwrap();
+    call(&mut db, FIRST).unwrap();
+    let external = rusqlite::Connection::open(&path).unwrap();
+    external
+        .execute_batch("ALTER TABLE ksql_books ADD COLUMN new_field TEXT")
+        .unwrap();
+    assert_eq!(call(&mut db, FIRST).unwrap_err(), "stale_schema");
+    drop(db);
+    external
+        .pragma_update(None, "application_id", i32::from_be_bytes(*b"KSID"))
+        .unwrap();
+    assert!(matches!(Storage::open(&path), Err("invalid_database")));
+    assert_eq!(
+        call(
+            &mut Storage::open(&scratch.0.join("new.db").to_string_lossy()).unwrap(),
+            &["sql.query", "COMMIT", "0"]
+        )
+        .unwrap_err(),
+        INVALID
+    );
+}
+
+#[test]
+fn do_not_adopt_existing_databases() {
+    let scratch = Scratch::new("foreign");
+    let path = scratch.path();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    db.execute_batch("CREATE TABLE sentinel(v INTEGER); INSERT INTO sentinel VALUES (7)")
+        .unwrap();
+    assert!(matches!(Storage::open(&path), Err("invalid_database")));
+    for (sql, expected) in [("PRAGMA application_id", 0), ("SELECT v FROM sentinel", 7)] {
+        assert_eq!(
+            db.query_row(sql, [], |r| r.get::<_, i32>(0)).unwrap(),
+            expected
+        );
+    }
+}

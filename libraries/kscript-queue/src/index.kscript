@@ -1,0 +1,41 @@
+import "kscript/service" as service
+
+export fn enqueue(name: slug, payload: string, delaySeconds: DelaySeconds = 0, maxAttempts: Attempts = 3, key: string = ""): int {
+    let reply = service.call(["queue.enqueue", "{name}", payload, "{delaySeconds}", "{maxAttempts}", key])
+    assert(reply.ok and reply.values.length == 1)
+    let id = reply.values[0]->toInt(0)
+    assert(id > 0)
+    return id
+}
+
+export fn reserve(name: slug, leaseSeconds: LeaseSeconds = 60): Job? {
+    let reply = service.call(["queue.reserve", "{name}", "{leaseSeconds}"])
+    if not reply.ok and reply.code == "empty" { return null }
+    assert(reply.ok and reply.values.length == 5)
+    let id = reply.values[0]->toInt(0)
+    let attempts = reply.values[2]->toInt(0)
+    let lease = reply.values[3]
+    let expiresAt = reply.values[4]->toInt(0)
+    assert(id > 0 and attempts > 0 and lease.length == 64 and expiresAt > 0)
+    return {id: id, payload: reply.values[1], attempts: attempts, lease: lease, expiresAt: expiresAt}
+}
+
+fn changed(fields: string[]): bool {
+    let reply = service.call(fields)
+    assert(reply.ok and reply.values.length == 1 and reply.values[0] in ["0", "1"])
+    return reply.values[0] == "1"
+}
+
+export fn ack(self: Job): bool => changed(["queue.ack", "{self.id}", self.lease])
+
+export fn retry(self: Job, delaySeconds: DelaySeconds = 0): bool {
+    return changed(["queue.retry", "{self.id}", self.lease, "{delaySeconds}"])
+}
+
+export fn failed(name: slug): int {
+    let reply = service.call(["queue.failed", "{name}"])
+    assert(reply.ok and reply.values.length == 1)
+    let count = reply.values[0]->toInt(-1)
+    assert(count >= 0)
+    return count
+}

@@ -16,6 +16,22 @@ The CLI supplies bounded transport and compiler data. Opening a project cannot s
 
 For the 0.2.0 editor maintenance release, the manual `stable_editor` workflow option rebuilds the stable 11.1 catalogue with just the new IDE and LSP packages. It checks the resulting channel and preserves the stable HTTP adapter and web lock. The normal push workflow continues to test and publish the complete preview catalogue. The maintenance job refuses to supersede a newer stable release.
 
+## Application packages in preview
+
+The [notebook walkthrough](examples/notebook/README.md) builds an API with a private note per account. The preview needs a matching KScript compiler that supports `parts`, shared dependencies and explicit service grants. Existing stable releases have a different catalogue. Choose an [optional prebuilt provider](services/README.md) for applications that need native services. Review the [signature and rollback checks](registry/README.md) before distributing packages.
+
+| Application need | Packages |
+| --- | --- |
+| Database transactions, migrations and typed models | [sql](libraries/kscript-sql/README.md), [orm](libraries/kscript-orm/README.md) |
+| Authentication, session revocation, random tokens and password hashing | [auth](libraries/kscript-auth/README.md), [crypto](libraries/kscript-crypto/README.md) |
+| Durable jobs and retries | [queue](libraries/kscript-queue/README.md) |
+| Routing, forms, validation and server-rendered actions | [http](libraries/kscript-http/README.md), [web](libraries/kscript-web/README.md), [live](libraries/kscript-live/README.md) |
+| Outbound HTTP and HTTPS | [client](libraries/kscript-client/README.md) |
+| Deployment health checks and rollback | [release](libraries/kscript-release/README.md) |
+| Linux dialogs | [desktop](libraries/kscript-desktop/README.md) |
+
+A package can keep its public contract in [src/types.kscript](libraries/kscript-web/src/types.kscript) and implementations in [src/index.kscript](libraries/kscript-web/src/index.kscript). The manifest lists declaration files under `parts`. Consumers import one namespace. The installer, pins and locks cover both files.
+
 ## Run a server-rendered page
 
 Try the [multilingual HTTP app](examples/localized/README.md) for typed routes, translations, escaped HTML and tested error responses.

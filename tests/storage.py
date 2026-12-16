@@ -1,0 +1,110 @@
+"""Run with the host-enabled kscript and kscript-services binaries.
+
+Set KSCRIPT_TEST_POSTGRES to a dedicated, disposable local PostgreSQL database
+for the same suite there. The tests apply and undo schema migrations.
+"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def check(cli, provider, work):
+    deps = {}
+    for slug in ("service", "sql", "orm"):
+        folder = f"kscript-{slug}"
+        shutil.copytree(ROOT / "libraries" / folder, work / folder)
+        deps[f"kscript/{slug}"] = {"path": folder}
+    app = work / "kscript.json"
+    entry = work / "storage.kscript"
+    for name in (entry.name, "storage-types.kscript"):
+        shutil.copyfile(ROOT / "tests" / name, work / name)
+    service = Path(shutil.copy2(provider, work))
+    config = work / "kscript-services.json"
+    config.touch(mode=0o600)
+    standalone = work / ("app.exe" if os.name == "nt" else "app")
+    env = dict(os.environ, KSCRIPT_ENV="prod", KSCRIPT_HOME=str(work / "home"))
+    postgres = env.pop("KSCRIPT_TEST_POSTGRES", None)
+    grant = ["--service", service]
+
+    def invoke(*args):
+        return subprocess.run(args, cwd=work, env=env, capture_output=True,
+                              text=True, timeout=120)
+
+    def command(action, *extra, error=None):
+        lock = [] if action == "lock" else ["--locked"]
+        proc = invoke(cli, action, entry.name, *extra, *lock)
+        assert (proc.returncode == 0) == (error is None), proc
+        response = json.loads(proc.stdout)
+        if error:
+            assert response["diagnostics"][0]["code"] == error, proc
+        else:
+            return response["result"]
+
+    def save_manifest():
+        app.write_text(json.dumps({"schemaVersion": 1, "dependencies": deps}), encoding="utf-8")
+
+    save_manifest()
+    command("lock", error="KS_GRANT")
+    deps["kscript/sql"]["service"] = True
+    save_manifest()
+    command("lock", error="KS_GRANT")
+    deps["kscript/orm"]["service"] = True
+    save_manifest()
+    command("lock")
+    command("check")
+    chain = command("tree", "--why", "kscript/service")
+    assert [step["package"] for step in chain["chain"]] == ["kscript/sql", "kscript/service"]
+    command("run", error="KS_GRANT")
+    command("build", "--out", standalone)
+    denied = invoke(standalone)
+    assert denied.returncode and "KS_GRANT" in denied.stderr, denied
+
+    databases = {"SQLite": str(work / "storage.db")}
+    if postgres:
+        databases["PostgreSQL"] = postgres
+    for name, database in databases.items():
+        config.write_text(json.dumps({"database": database}), encoding="utf-8")
+        assert command("run", *grant)["output"] == "storage passed"
+        native = invoke(standalone, *grant)
+        assert native.returncode == 0 and native.stdout == "storage passed\n", native
+        print(f"{name} storage passed on locked VM and standalone")
+
+    config.write_text("{}", encoding="utf-8")
+    imports = 'import "kscript/sql" as sql\nimport "kscript/orm" as orm\n'
+    entry.write_text(imports + 'echo sql.query("SELECT 1").code\n', encoding="utf-8")
+    command("lock")
+    assert command("run", *grant)["output"] == "denied"
+    for case in (
+        'echo orm.model("books; DROP TABLE books", {id: orm.Field.integer})',
+        'echo orm.model("books", {id: orm.Field.integer, "x,admin": orm.Field.text})',
+        'echo orm.delete({table: "books --", key: "id", fields: {id: orm.Field.integer}, nullable: []}, 7)',
+    ):
+        entry.write_text(imports + case + "\n", encoding="utf-8")
+        command("run", error="KS_ASSERT")
+
+    entry.write_text(imports + 'echo hostService(["sql.query"])\n', encoding="utf-8")
+    command("check", error="KS_CALL")
+    entry.write_text(imports + 'echo sql.query("SELECT 1").code\n', encoding="utf-8")
+    with (work / "kscript-sql" / "src" / "types.kscript").open("a", encoding="utf-8") as types:
+        types.write("\n// edited after locking\n")
+    command("run", *grant, error="KS_LOCK_DRIFT")
+    print("Storage permission, malformed model and contract lock checks passed")
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Run Python with assertions enabled")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("kscript", type=Path)
+    parser.add_argument("provider", type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        check(args.kscript.resolve(strict=True), args.provider.resolve(strict=True), Path(tmp).resolve())

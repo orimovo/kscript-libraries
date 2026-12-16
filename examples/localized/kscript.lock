@@ -25,10 +25,13 @@
       "imports": {},
       "manifest": {
         "name": "kscript/http",
-        "sha256": "896900429b9f595b615afb58b90ecdde8b850c4183a348602427c332e3d39b60",
-        "version": "0.2.1-rc.1"
+        "parts": {
+          "types.kscript": "1feaeadb87f30c5bf549cb4cf233ce9806339175afb7cee5e8eda60635e561bf"
+        },
+        "sha256": "bde5b753667c84a380fdf91d6e737ce7ea96964390d9f81d60c1821e2323bd6c",
+        "version": "0.2.1-rc.2"
       },
-      "sha256": "12c80d5500346b0618fa1d90c97fa38d7535b2f22a3120e63a4876d1576b10a4"
+      "sha256": "804729d6e5d9cdc47ea4f326abb93b132c616a9e0f8ffe12320467ac8fc160a9"
     },
     "kscript-i18n/src/index.kscript": {
       "imports": {},

@@ -1,0 +1,57 @@
+import "kscript/docker" as docker
+
+// Validate both images before either can be selected. One site definition
+// keeps the project, services, port and required names fixed during recovery.
+fn checked(plan: Rollout): Rollout {
+    assert(plan.site.kind == "site")
+    let next = plan.candidate
+    let prior = plan.previous
+    assert(next.image != prior.image and next.image->before("@") == prior.image->before("@"))
+    assert(next.marker != prior.marker)
+    for marker in [next.marker, prior.marker] {
+        assert(marker->trim() != "" and marker.length <= 256)
+    }
+    docker.compose(plan.site, next.image)
+    docker.target(plan.site, prior.image)
+    return plan
+}
+
+export fn rollout(site: docker.Setup, candidate: Build, previous: Build, attempts: Attempt = 3): Rollout {
+    return checked({site: site, candidate: candidate, previous: previous, attempts: attempts})
+}
+
+export fn target(self: Rollout): docker.Environment {
+    let plan = checked(self)
+    return docker.target(plan.site, plan.candidate.image)
+}
+
+// The project command host supplies the selected environment as data.
+export fn rollback(name: string, plan: Rollout): Command {
+    let valid = checked(plan)
+    return docker.deploy(name, docker.target(valid.site, valid.previous.image))
+}
+
+export fn endpoint(self: Rollout): string {
+    let site = checked(self).site
+    let path = site.health->get("path", "/health")
+    return "http://127.0.0.1:" + site.port->toString() + path
+}
+
+export fn rejected(stage: Stage): Action {
+    if stage == Stage.deploy { return Action.rollback }
+    return Action.failed
+}
+
+// Only a response identifying the expected build can prove a switch. A
+// transport failure has a null status. A stale healthy replica also retries.
+export fn assess(self: Rollout, stage: Stage, response: Health, attempt: Attempt = 1): Action {
+    let plan = checked(self)
+    assert(attempt <= plan.attempts)
+    let expected = stage == Stage.deploy ? plan.candidate : plan.previous
+    if response.status == 200 and response.body === expected.marker {
+        if stage == Stage.deploy { return Action.promoted }
+        return Action.restored
+    }
+    if attempt < plan.attempts { return Action.retry }
+    return rejected(stage)
+}

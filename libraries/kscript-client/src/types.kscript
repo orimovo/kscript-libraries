@@ -1,0 +1,2 @@
+// A null status means no complete response. Repeated fields stay separate.
+export interface Response { ok: bool, code: string, status: http.StatusCode?, headers: string[][], body: string }

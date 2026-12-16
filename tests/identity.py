@@ -1,0 +1,132 @@
+"""Exercise locked auth, crypto and queue packages on the VM and standalone."""
+
+import argparse
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import tempfile
+
+
+LIBRARIES = Path(__file__).resolve().parents[1] / "libraries"
+SCRIPT = Path(__file__).with_suffix(".kscript").read_text(encoding="utf-8")
+INVALID = [
+    ('auth.login("invalid", "x")', "KS_EMAIL"),
+    ('queue.reserve("BAD NAME")', "KS_SLUG"),
+    ('auth.login("j@x.test", "foo", 0)', "KS_REFINEMENT"),
+    ('queue.enqueue("q", "x", maxAttempts: 0)', "KS_REFINEMENT"),
+    ('queue.reserve("work", 86401)', "KS_REFINEMENT"),
+    ('queue.ack({id: 1})', "KS_FIELD"),
+    ('hostService(["auth.user", "x"])', "KS_CALL"),
+    ("auth.readUser({})", "KS_PRIVATE"),
+]
+
+
+def check(kscript, service, root):
+    app = root / "app"
+    app.mkdir()
+    provider = root / "provider"
+    provider.mkdir(mode=0o700)
+    binary = Path(shutil.copy2(service, provider / service.name))
+    config = provider / "kscript-services.json"
+    deps = {}
+    for name in ("service", "auth", "crypto", "queue"):
+        package = "kscript-" + name
+        shutil.copytree(LIBRARIES / package, app / package)
+        entry = {"path": package}
+        if name != "service":
+            entry["service"] = True
+        deps["kscript/" + name] = entry
+    manifest = app / "kscript.json"
+    manifest.write_text(json.dumps({"schemaVersion": 1, "dependencies": deps}), encoding="utf-8")
+    source = app / "main.kscript"
+    source.write_text(SCRIPT, encoding="utf-8", newline="\n")
+    env = dict(os.environ, KSCRIPT_ENV="prod", KSCRIPT_HOME=str(root / "config"))
+
+    def run(*args):
+        p = subprocess.run(args, cwd=app, capture_output=True, env=env, timeout=120)
+        assert b"fixture passphrase" not in p.stdout + p.stderr
+        return p
+
+    def cli(command, *args, error=None):
+        flags = [] if command == "lock" else ["--locked"]
+        proc = run(kscript, command, source.name, *args, *flags)
+        assert (proc.returncode == 0) == (error is None), proc
+        doc = json.loads(proc.stdout)
+        if error:
+            assert doc["diagnostics"][0]["code"] == error, doc
+        else:
+            return doc["result"]
+
+    def configure(backend):
+        paths = {name: str(provider / f"{backend}-{name}.db") for name in ("jobs", "identity")}
+        config.write_text(json.dumps(dict(paths, crypto=True)), encoding="utf-8")
+        config.chmod(0o600)
+        return paths
+
+    def inspect(paths):
+        with closing(sqlite3.connect(paths["identity"])) as db:
+            rows = db.execute("SELECT address,password_hash FROM users").fetchall()
+            assert len(rows) == 1 and rows[0][0] == "Jo@example.test"
+            assert rows[0][1].startswith("$argon2id$v=19$m=19456,t=2,p=1$")
+            assert db.execute("SELECT count(*) FROM sessions").fetchone() == (0,)
+        with closing(sqlite3.connect(paths["jobs"])) as db:
+            assert db.execute("SELECT count(*) FROM jobs").fetchone() == (0,)
+
+    cli("lock")
+    cli("check")
+    executable = app / ("main.exe" if os.name == "nt" else "main")
+    cli("build", "--out", executable)
+    for flags in ([], ["--exec", binary], ["--service", "relative"]):
+        cli("run", *flags, error="KS_GRANT")
+        proc = run(executable, *flags)
+        assert proc.returncode and proc.stderr.startswith(b"KS_GRANT"), proc
+    assert not list(provider.glob("*.db"))
+    paths = configure("vm")
+    assert cli("run", "--service", binary)["output"] == "identity passed"
+    inspect(paths)
+    paths = configure("native")
+    proc = run(executable, "--service", binary)
+    assert proc.returncode == 0 and proc.stdout == b"identity passed\n", proc
+    inspect(paths)
+
+    # Configured auth never grants the separate general-purpose crypto API.
+    config.write_text(json.dumps({"identity": paths["identity"]}), encoding="utf-8")
+    source.write_text('import "kscript/service" as service\n'
+                      'let reply = service.call(["crypto.randomToken"])\n'
+                      'assert(not reply.ok and reply.code == "denied" and reply.values.length == 0)\n'
+                      'echo "denied"\n', encoding="utf-8")
+    cli("lock")
+    assert cli("run", "--service", binary)["output"] == "denied"
+    source.write_text(SCRIPT, encoding="utf-8", newline="\n")
+    cli("lock")
+
+    imports = SCRIPT.split("\n\n", 1)[0] + "\n"
+    for expression, code in INVALID:
+        source.write_text(imports + "echo " + expression + "\n", encoding="utf-8")
+        cli("check", error=code)
+    source.write_text(SCRIPT, encoding="utf-8", newline="\n")
+    types = app / "kscript-auth" / "src" / "types.kscript"
+    original = types.read_bytes()
+    types.write_bytes(original + b"\n// edited after lock\n")
+    cli("check", error="KS_LOCK_DRIFT")
+    types.write_bytes(original)
+    del deps["kscript/auth"]["service"]
+    manifest.write_text(json.dumps({"schemaVersion": 1, "dependencies": deps}), encoding="utf-8")
+    cli("lock", error="KS_GRANT")
+    print(f"Auth, crypto and queue passed on locked VM and standalone. "
+          f"Rejected {len(INVALID)} invalid calls, undeclared grants and changed type declarations.")
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Run Python with assertions enabled")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("kscript", type=Path)
+    parser.add_argument("service", type=Path)
+    options = parser.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        check(options.kscript.resolve(strict=True), options.service.resolve(strict=True), Path(tmp).resolve())

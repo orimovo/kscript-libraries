@@ -1,0 +1,68 @@
+import "kscript/sql" as sql
+import "kscript/orm" as orm
+import "./storage-types.kscript" as records
+
+let create = "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT UNIQUE NOT NULL, price DOUBLE PRECISION, published BOOLEAN NOT NULL, owner TEXT NOT NULL, ref TEXT NOT NULL, label TEXT NOT NULL)"
+let first = sql.migration(1, [create], ["DROP TABLE books"])
+let index = sql.migration(2, ["CREATE INDEX books_label ON books(label)"], ["DROP INDEX books_label"])
+let plan = [first, index]
+assert(sql.verify(plan).code == "stale_schema")
+assert(sql.migrate([first]).version == 1)
+assert(sql.verify(plan).code == "stale_schema")
+assert(sql.migrate(plan).version == 2)
+assert(sql.migrate(plan).version == 2)
+assert(sql.verify(plan).ok and sql.verify([first]).code == "stale_schema")
+let edited = sql.migration(1, [create], ["DROP TABLE IF EXISTS books"])
+assert(sql.migrate([edited, index]).code == "stale_schema")
+
+let books: orm.Model = orm.model("books", {
+    id: orm.Field.integer, title: orm.Field.text, price: orm.Field.real,
+    published: orm.Field.boolean, owner: orm.Field.email, ref: orm.Field.uuid, label: orm.Field.slug
+}, nullable: ["price"])
+let title = "雪\n'); DROP TABLE books; --"
+let book: records.Book = {
+    id: 7, title: title, price: null, published: true,
+    owner: "Reader@EXAMPLE.test", ref: "3F2A8C1E9B7D4C2A8E1F0A9B8C7D6E5F", label: "new-book"
+}
+let created: orm.Mutation = books->create(book)
+assert(created.ok and created.affected == 1)
+assert(books->create(book).code == "sql_constraint")
+assert(books->update(7, {id: 9}).code == "invalid_field")
+assert(books->update(7, {admin: true}).code == "invalid_field")
+assert(books->update(7, {published: 1}).code == "invalid_field")
+assert(books->update(7, {title: null}).code == "invalid_field")
+assert(books->find("7").code == "invalid_field")
+let found: orm.Lookup = books->find(7)
+assert(found.ok and found.row == book)
+let loaded: records.Book = found.row ?? {}
+assert(loaded.owner.domain == "example.test" and loaded.ref.version == 4)
+assert(books->page(10).rows == [book] and books->page(10, offset: 1).rows == [])
+assert(books->update(7, {published: false, price: 2.5}).affected == 1)
+let after: records.Book = books->find(7).row ?? {}
+assert(after.price == 2.5 and not after.published and after.title == title)
+
+let result: sql.Rows = sql.query("SELECT id, title FROM books WHERE title=$2 AND id=$1", params: [7, title])
+assert(result.ok and result.rows == [{id: 7, title: title}])
+assert(sql.query("SELECT id FROM books WHERE id=$1").code == "sql_bind")
+assert(sql.query("SELECT id FROM books WHERE id=$1", params: [{}]).code == "sql_bind")
+assert(sql.query("SELECT id, id FROM books").code == "sql_columns")
+assert(sql.execute("BEGIN").code == "invalid_sql")
+assert(sql.query("SELECT 1; COMMIT").code == "invalid_sql")
+
+let change = sql.statement("UPDATE books SET title=$1 WHERE id=$2", params: ["Changed", 7])
+let fail = sql.statement("UPDATE books SET title=NULL WHERE id=$1", params: [7])
+let failed = sql.transaction([change, fail])
+assert(not failed.ok and failed.code == "sql_constraint" and failed.affected == 0)
+assert(books->find(7).row == after)
+let restore = sql.statement("UPDATE books SET price=NULL WHERE id=$1", params: [7])
+assert(sql.transaction([change, restore]).affected == 2)
+let committed: records.Book = books->find(7).row ?? {}
+assert(committed.title == "Changed" and committed.price == null)
+assert(books->delete(7).affected == 1)
+assert(books->delete(7).affected == 0)
+let missing = books->find(7)
+assert(missing.ok and missing.row == null)
+assert(sql.rollback(plan).version == 1)
+assert(sql.verify([first]).ok and sql.verify(plan).code == "stale_schema")
+assert(sql.rollback([first]).ok)
+echo "storage passed"

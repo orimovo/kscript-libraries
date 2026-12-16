@@ -3,6 +3,7 @@ import argparse
 from hashlib import sha256
 from io import BytesIO
 import json
+import re
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -45,6 +46,16 @@ def build(editor, output, libraries=LIBRARIES):
         if data["schemaVersion"] != 1 or data["exports"] != {".": "src/index.kscript"}:
             raise ValueError(f"Unsupported manifest or entry point: {manifest}")
         files[entry] = source(entry, libraries)
+        parts = data.get("parts", [])
+        if not isinstance(parts, list) or not (int("parts" in data) <= len(parts) <= 32):
+            raise ValueError(f"Invalid parts in {manifest}")
+        for part in parts:
+            if not isinstance(part, str) or not re.fullmatch(r"src/[a-z0-9]+(?:-+[a-z0-9]+)*[.]kscript", part):
+                raise ValueError(f"Invalid contract path in {manifest}")
+            key = f"{folder.name}/{part}"
+            if key in files:
+                raise ValueError(f"Duplicate contract in {manifest}")
+            files[key] = source(key, libraries)
 
     vsix = read(editor, MAX_EDITOR)
     with ZipFile(BytesIO(vsix)) as archive:

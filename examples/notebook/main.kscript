@@ -1,0 +1,64 @@
+import "kscript/auth" as auth
+import "kscript/http" as http
+import "kscript/orm" as orm
+import "kscript/router" as router
+import "kscript/sql" as sql
+import "kscript/web" as web
+
+fn credentials(ctx: web.Context): web.Response {
+    let input = ctx->validate([
+        web.rule("address", web.Kind.email),
+        web.rule("password", minLength: 15, maxLength: 256)
+    ])
+    if not input.ok { return ctx->error(input.status) }
+    let address: email = input.values.address
+    let password: string = input.values.password
+    if ctx.name == "register" {
+        let created = auth.register(address, password)
+        return ctx->text("", 202)
+    }
+    let session: auth.Session? = auth.login(address, password)
+    if session == null { return ctx->error(403) }
+    return ctx->text(session?.token ?? "")
+}
+
+fn handle(ctx: web.Context): web.Response {
+    if ctx.status != 200 { return ctx->error() }
+    if ctx.name == "health" { return ctx->json('{"ok":true}') }
+    if ctx.name in ["register", "login"] { return credentials(ctx) }
+    let header: string = ctx.request.headers->get("authorization", "")
+    if not header->startsWith("Bearer ") { return ctx->error(403) }
+    let token = header->slice(7)
+    let owner = auth.user(token)?.subject ?? ""
+    if owner == "" { return ctx->error(403) }
+    if ctx.name == "logout" {
+        if not auth.logout(token) { return ctx->error(403) }
+        return ctx->text("", 204)
+    }
+    if ctx.name == "save" {
+        let input = ctx->validate([web.rule("body", maxLength: 4096)])
+        if not input.ok { return ctx->error(input.status) }
+        let text: string = input.values.body
+        let saved = sql.execute("INSERT INTO notes (owner, body) VALUES ($1,$2) ON CONFLICT (owner) DO UPDATE SET body=excluded.body", [owner, text])
+        if not saved.ok { return ctx->error(503) }
+        return ctx->text("", 204)
+    }
+    let notes = orm.model("notes", {owner: orm.Field.text, body: orm.Field.text}, "owner")
+    let record: orm.Lookup = notes->find(owner)
+    if not record.ok { return ctx->error(503) }
+    if record.row == null { return ctx->error(404) }
+    let row = record.row ?? {}
+    return ctx->text(row.body)
+}
+
+let routes = router.table([
+    web.route(http.Method.GET, "/health", "health"),
+    web.route(http.Method.POST, "/register", "register"),
+    web.route(http.Method.POST, "/login", "login"),
+    web.route(http.Method.POST, "/logout", "logout"),
+    web.route(http.Method.GET, "/note", "read"),
+    web.route(http.Method.POST, "/note", "save")
+])
+let context = web.dispatch(routes, http.receive())
+let response = handle(context)
+assert(http.respond(context.request, response.status, response.body, response.contentType, response.allow))

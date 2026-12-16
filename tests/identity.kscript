@@ -1,0 +1,41 @@
+import "kscript/auth" as auth
+import "kscript/crypto" as crypto
+import "kscript/queue" as queue
+
+// Synthetic credentials only. Neither secrets nor token values go to output.
+let password = "fixture passphrase only"
+let address: email = "Jo@EXAMPLE.test"
+let created: auth.User? = auth.register(address, password)
+assert(created?.address == address)
+assert(auth.register("jo@example.test", password) == null)
+assert(auth.login(address, "wrong") == null)
+let session: auth.Session? = auth.login(address, password)
+assert(session != null and session?.userId == created?.id)
+let token = session?.token ?? ""
+assert(token.length == 64 and auth.user(token)?.id == created?.id)
+assert(auth.user(crypto.randomToken()) == null)
+assert(auth.logout(token) and not auth.logout(token))
+assert(auth.user(token) == null)
+
+let hash = crypto.hashPassword(password)
+assert(crypto.verifyPassword(password, hash))
+assert(not crypto.verifyPassword("incorrect", hash))
+assert(not crypto.verifyPassword(password, "malformed"))
+assert(crypto.sha256("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+
+let name: slug = "send-email"
+let payload = "hello\n雪"
+let id = queue.enqueue(name, payload, key: "message-1")
+assert(queue.enqueue(name, payload, key: "message-1") == id)
+let job: queue.Job? = queue.reserve(name)
+assert(job?.id == id and job?.payload == payload and job?.attempts == 1)
+assert(queue.reserve(name) == null)
+if job != null {
+    assert(queue.retry(job))
+    let next: queue.Job? = queue.reserve(name)
+    assert(next?.attempts == 2 and next?.lease != job?.lease)
+    assert(not queue.ack(job) and not queue.retry(job))
+    if next != null { assert(queue.ack(next)) }
+}
+assert(queue.reserve(name) == null and queue.failed(name) == 0)
+echo "identity passed"

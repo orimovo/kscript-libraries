@@ -1,0 +1,4 @@
+export type StatusCode with [int] { min: 100, max: 599 }
+export enum Method { GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS }
+// A rejected request can carry an unknown method or an empty token.
+export interface Request { status: StatusCode, method: string, path: string, query: string, headers: map, body: string }

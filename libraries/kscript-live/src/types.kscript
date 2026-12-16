@@ -1,0 +1,1 @@
+export interface Field { name: string, label: string, value: string, error: string }
