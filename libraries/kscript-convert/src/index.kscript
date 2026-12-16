@@ -129,21 +129,79 @@ fn readJson(text: string): any {
     return result.value
 }
 
-fn settings(text: string): map {
-    var result = {}
-    for line in text->lines() {
-        if line->isBlank() or line->trim()->startsWith("#") => continue
-        if line->startsWith(" ") or line->startsWith("\t") or not line->contains(":") => throw Yaml "Expected flat settings"
-        let key = line->before(":")->trim()
-        let value = line->after(":")->trim()
-        if key == "" or result->has(key) => throw Yaml "Invalid key"
-        if value->startsWith('"') or value in ["true", "false", "null"] or value->isNumeric() {
-            result = result->set(key, readJson(value) catch Json => throw Yaml "Invalid scalar")
-        } else {
-            result = result->set(key, value)
-        }
+fn sequenceItem(text: string): bool {
+    return text == "-" or text->startsWith("- ")
+}
+
+fn yamlScalar(text: string): any {
+    if text->startsWith('"') or text in ["true", "false", "null"] or text->isNumeric() {
+        return readJson(text) catch Json => throw Yaml "Invalid scalar"
     }
-    return result
+    if text->contains(": ") or text->endsWith(":") => throw Yaml "Quote text containing a mapping separator"
+    return text
+}
+
+fn yamlBlock(rows: list, start: int, depth: int): map {
+    if depth > 32 => throw Yaml "Input exceeds nesting limit"
+    let indent = rows[start].indent
+    let sequence = sequenceItem(rows[start].text)
+    var fields = {}
+    var items = []
+    var i = start
+    while i < rows.length and rows[i].indent == indent {
+        let text = rows[i].text
+        if sequenceItem(text) != sequence => throw Yaml "Cannot mix mapping and sequence entries"
+        var key = ""
+        var raw = ""
+        if sequence {
+            raw = text->after("-")->trim()
+        } else {
+            if not text->contains(":") => throw Yaml "Expected a mapping entry"
+            key = text->before(":")->trim()
+            if key == "" or fields->has(key) => throw Yaml "Invalid or duplicate key"
+            raw = text->after(":")->trim()
+        }
+        i += 1
+        var value: any = null
+        if i < rows.length and rows[i].indent > indent {
+            if raw != "" => throw Yaml "Unexpected indentation after scalar"
+            let child = yamlBlock(rows, i, depth + 1)
+            value = child.value
+            i = child.next
+        } else {
+            if sequence and raw == "" => throw Yaml "Missing sequence item"
+            value = yamlScalar(raw)
+        }
+        if sequence { items = items->push(value) }
+        else { fields = fields->set(key, value) }
+    }
+    return {value: sequence ? items : fields, next: i}
+}
+
+fn settings(text: string): any {
+    var rows = []
+    for line in text->lines() {
+        var body = line->trim()
+        if body == "" or body->startsWith("#") => continue
+        var indent = line->indexOf(body)
+        if not line->startsWith(" "->repeat(indent)) => throw Yaml "Indent with spaces"
+        // Expand compact entries such as "- name: web" at the key's column.
+        let first = rows.length
+        while body->startsWith("- ") {
+            if rows.length - first >= 32 => throw Yaml "Input exceeds nesting limit"
+            let rest = body->after("-")->trim()
+            if rest->startsWith('"') or not (sequenceItem(rest) or rest->contains(": ") or rest->endsWith(":")) => break
+            rows = rows->push({indent: indent, text: "-"})
+            indent += body.length - rest.length
+            body = rest
+        }
+        rows = rows->push({indent: indent, text: body})
+    }
+    if rows.length == 0 => return {}
+    if rows[0].indent != 0 => throw Yaml "Unexpected initial indentation"
+    let result = yamlBlock(rows, 0, 1)
+    if result.next != rows.length => throw Yaml "Inconsistent indentation"
+    return result.value
 }
 
 export fn convert(self: string, from: Format, header: bool = true): any {
@@ -155,12 +213,12 @@ export fn convert(self: string, from: Format, header: bool = true): any {
     let rows = decoded.rows
     if not header or rows.length == 0 => return rows
     let names = rows[0]
+    if "" in names or names->unique().length != names.length => throw Csv "Invalid column name"
     var result = []
     for i in 1..rows.length {
         if rows[i].length != names.length => throw Csv "Inconsistent columns"
         var row = {}
         for j in 0..names.length {
-            if names[j] == "" or row->has(names[j]) => throw Csv "Invalid column name"
             row = row->set(names[j], rows[i][j])
         }
         result = result->push(row)

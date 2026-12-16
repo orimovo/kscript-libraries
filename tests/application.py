@@ -31,7 +31,7 @@ def exercise(cli, provider, root):
             assert result.returncode == 0, (args, result.stdout, result.stderr)
         return result
 
-    run("new", "--app", work, cwd=root)
+    run("make", "app", work, cwd=root)
     run("check", "main.kscript", "--locked")
     run("test")
     for script in (ROOT / "examples/notebook").glob("*.kscript"):

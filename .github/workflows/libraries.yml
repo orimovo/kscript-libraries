@@ -150,7 +150,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: orimovo/kscript-lang
-          ref: 65a9dbc5a49b7a1e7eeddea351835109185fe72b
+          ref: 1521eb154e19567c209a0c6e9abcf8da41f04885
           path: toolchain
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -210,6 +210,7 @@ jobs:
           fi
           python3 -B tests/provider_dispatch.py "$cli"
           python3 -B libraries/kscript-run/tests/plans.py "$cli"
+          python3 -B libraries/kscript-convert/tests/check.py "$cli"
           for package in server systemd; do
             python3 -B "libraries/kscript-$package/tests/check.py" "$cli" --native
           done

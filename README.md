@@ -4,13 +4,13 @@ Optional source packages for [KScript](https://github.com/orimovo/kscript-lang).
 
 | Package | Responsibility |
 | --- | --- |
-| [kscript/run](libraries/kscript-run/README.md) | Named environments, inherited settings and provider setup |
-| [kscript/convert](libraries/kscript-convert/README.md) | Read JSON, flat YAML settings and CSV from strings or text blocks |
+| [kscript/run](libraries/kscript-run/README.md) | Named environments, startup steps, reloads and managed services |
+| [kscript/convert](libraries/kscript-convert/README.md) | Read JSON, nested YAML maps and sequences and CSV from strings or text blocks |
 | [kscript/mcp](libraries/kscript-mcp/src/index.kscript) | JSON-RPC replies and read-only catalogue discovery |
 | [kscript/lsp](libraries/kscript-lsp/src/index.kscript) | Language server capabilities, signatures, navigation, refactors, tokens and editor replies |
 | [kscript/ide](libraries/kscript-ide/README.md) | VS Code extension with generated snippets, Add Import, Make, offline docs, tests and debugger |
 
-The editor indexes open files by default. With preview extension 0.4.1 and a matching developer CLI, use **KScript: Select Project for Navigation** in a trusted workspace to include closed files in one folder for this session.
+The editor indexes open files by default. With preview extension 0.4.2 and a matching developer CLI, use **KScript: Select Project for Navigation** in a trusted workspace to include closed files in one folder for this session.
 
 The KScript installer downloads the [latest stable library release](https://github.com/orimovo/kscript-libraries/releases/latest) for developer installations. It checks the catalogue and VSIX, then tests compatibility before replacing an installation. Run the installer again to update. Use `--libraries-tag catalog/NUMBER.ATTEMPT` to pin a published release. Air-gapped installations can use the native installer's prepackaged catalogue. The production profile omits both files.
 
@@ -131,6 +131,8 @@ kscript run --env test
 ```
 
 The [run library](libraries/kscript-run/README.md) supplies the setup and provider defaults. The local plan includes Mailpit settings. The test plan removes them and switches entry points. Review the plans before locking. The final commands print `Local application` and `Test application`. These scripts require no running services. Refresh the shared command lock after reviewing changes to the definitions or their dependencies.
+
+Use `kscript make app demo --api` for a site or `kscript make lib acme/pricing pricing` for a reusable library. A site can opt into `run(as: site, reload: true)` to pick up valid edits on the next request. The [service and step guide](libraries/kscript-run/README.md#local-services-and-steps) covers pinned images, required variables and executable grants.
 
 ## Plan development and deployment
 

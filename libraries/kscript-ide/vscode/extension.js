@@ -138,7 +138,7 @@ function registerDebugger(context) {
 async function newProject() {
   if (!workspace.isTrusted) return;
   const kind = await window.showQuickPick([
-    { label: 'Application', arg: '--app', entry: 'main.kscript' },
+    { label: 'Application', arg: null, entry: 'main.kscript' },
     { label: 'Web application', arg: '--web', entry: 'web.kscript' },
     { label: 'HTTP API', arg: '--api', entry: 'main.kscript' },
     { label: 'Full-stack application', arg: '--fullstack', entry: 'main.kscript' },
@@ -155,7 +155,7 @@ async function newProject() {
   if (!name || !workspace.isTrusted) return;
   const folder = vscode.Uri.joinPath(parent, name);
   try {
-    await execFile(executable(), ['new', kind.arg, folder.fsPath, '--env', 'dev', '--json'],
+    await execFile(executable(), ['make', 'app', folder.fsPath, ...(kind.arg ? [kind.arg] : []), '--env', 'dev', '--json'],
       { cwd: parent.fsPath, windowsHide: true, timeout: 15000 });
   } catch (error) {
     if (!error.stdout) throw error;

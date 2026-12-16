@@ -1,0 +1,38 @@
+import "kscript/convert" as formats
+
+let doc = "app:\r\n  names:\r\n    # ignored\r\n    - one\r\n    - two\r\n  flags:\n    ready: false\n    other: null\nempty:\nsize: 12"
+assert(doc->convert(from: yaml) == {app: {names: ["one", "two"], flags: {ready: false, other: null}}, empty: "", size: 12})
+let records = "- name: web\n  url: https://example.test\n- name: jobs\n  args:\n    - \"a: b\"\n    - -2"->convert(from: yaml)
+assert(records[0].url == "https://example.test")
+assert(records[1].args == ["a: b", -2])
+assert("- - 1\n  - 2\n-\n  - 3"->convert(from: yaml) == [[1, 2], [3]])
+assert("# empty"->convert(from: yaml) == {})
+for bad in [
+    "  key: 1",
+    "key:\n\tbad: 1",
+    "a:\n  b: null\n  b: 2",
+    "- a: 1\n  a: 2",
+    "a: 1\n  b: 2",
+    "a:\n    b: 1\n  c: 2",
+    "a:\n  - one\n  two: 2",
+    "- one\n-",
+    "key:\n  invalid",
+    "a:\n  - \"oops",
+    "a: b: c"
+] {
+    let input: string = bad
+    let failure = input->convert(from: yaml) catch Yaml => err.type
+    assert(failure == "Yaml")
+}
+let deep = "- "->repeat(32) + "true"
+assert(deep->convert(from: yaml).length == 1)
+let overflow = ("- " + deep)->convert(from: yaml) catch Yaml => err.type
+assert(overflow == "Yaml")
+let compact = "- "->repeat(4096)->convert(from: yaml) catch Yaml => err.type
+assert(compact == "Yaml")
+let limit = "a"->repeat(8193)->convert(from: yaml) catch Limit => err.type
+assert(limit == "Limit")
+assert('{"items":[true,2]}'->convert(from: json).items == [true, 2])
+assert("label,count\na,1"->convert(from: csv)[0].label == "a")
+let duplicate = "a,a"->convert(from: csv) catch Csv => err.type
+assert(duplicate == "Csv")

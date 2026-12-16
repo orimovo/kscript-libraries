@@ -61,7 +61,24 @@ assert(job.serviceName == "sync" and job.reload and job.args == ["one"])
 let changed = job->provide([environment.Mailpit, environment.MySql, environment.MySql])
 assert(changed.providers == ["mailpit", "mysql"])
 let sidecar = job->service(name: "db", image: image)
-assert(sidecar.services.db.image == image and job.services == {})
+assert(sidecar.services.db == {image: image} and job.services == {})
+let custom = site->service("db", image, ports: ["13306:3306"], variables: {MODE: "debug"},
+    command: ["server", "two words"], ready: ["probe", "--quiet"], data: "/db/data",
+    memory: "128m", readOnly: true, required: ["DB_KEY"])
+assert(custom.services.db == {
+    image: image, ports: ["13306:3306"], variables: {MODE: "debug"}, command: ["server", "two words"],
+    ready: ["probe", "--quiet"], data: "/db/data", memory: "128m", readOnly: true, required: ["DB_KEY"]
+})
+let managed = custom->provide([environment.MySql], images: {mysql: image})
+let inherited = environment.block("test-app", managed)
+assert(inherited.services.mysql.variables.MYSQL_DATABASE == "test_app")
+assert(managed.services.mysql.variables.MYSQL_DATABASE == "local")
+assert(managed.services.mysql.required == ["MYSQL_PASSWORD", "MYSQL_ROOT_PASSWORD"])
+assert(managed.required == ["MYSQL_PASSWORD"])
+assert(inherited->without([environment.MySql]).services == custom.services)
+assert(inherited->provide([environment.MySql]).services == custom.services)
+let mixed = first->steps(before: [["tool", "two words"], "last"], after: [["stop"]])
+assert(mixed.before == ["first", ["tool", "two words"], "last"] and mixed.after == [["stop"]])
 assert(environment.plan("staging", ready) == destination)
 echo "checked"
 '''
@@ -82,7 +99,14 @@ echo "checked"
 let image = "registry.example.org/team/db@sha256:" + "a"->repeat(64)
 let target = environment.block("staging", image)
 let defaults = setup.block("staging", {{}})->provide([setup.{DATA[slug]}])
-assert(defaults.settings == environment.settings(target))
+assert(defaults.settings == environment.settings(target) and defaults.services == {{}})
+let key = setup.{DATA[slug]}
+let provided = defaults->provide([key], images: {{}}->set(key, image))
+let spec = provided.services[key]
+assert(spec.image == image and spec.ready.length > 0 and spec.ports.length > 0)
+assert(spec.ports[0] == target.port->toString() + ":" + target.port->toString())
+assert((spec->get("required") ?? []) == environment.deploy("staging", target).required)
+assert(provided->without([key]).services == {{}})
 assert(defaults->run(in: setup.Docker).settings == environment.settings(target, local: false))
 '''
         else:
@@ -101,6 +125,27 @@ assert(setup.plan("staging", ready) == request)
         'base->run(port: 8080)', 'site->run(port: 65536)', 'site->run(entry: "../main.kscript")',
         'base->provide(["unknown"])', 'base->without(["unknown"])', 'base->env(require: ["INVALID-KEY"])',
         'base->env(set: {KSCRIPT_ENV: "prod"})', 'base->env(file: "../other")',
+        'base->provide([environment.Redis], images: {mysql: image})',
+        'base->provide([environment.Redis], images: {redis: "db:latest"})',
+        'base->provide([environment.Redis, environment.Valkey], images: {redis: image, valkey: image})',
+        'base->provide([environment.Redis], images: {redis: image})->service("redis", image)',
+        'base->service("redis", image)->provide([environment.Redis], images: {redis: image})',
+        'site->service("db", image, ports: ["8080:80"])',
+        'site->service("db", image, ports: ["0.0.0.0:90:80"])',
+        'site->service("db", image, ports: ["0:80"])',
+        'site->service("db", image, ports: ["1:65536"])',
+        'site->service("db", image, ports: ["90:80", "90:81"])',
+        'site->service("db", image, data: "/data/../etc")',
+        'site->service("db", image, data: "/data:/etc")',
+        'site->service("db", image, data: "relative")',
+        'site->service("db", image, memory: "1m --privileged")',
+        'site->service("db", image, variables: {MODE: 1})',
+        'site->service("db", image, variables: {MODE: "x"}, required: ["MODE"])',
+        'site->service("db", image, required: ["--env"])',
+        'site->service("db", image, command: [""])',
+        'site->service("db", image, ready: ["--privileged"])',
+        'base->steps(before: [" "])', 'base->steps(after: [[]])',
+        'base->steps(before: [["tool", 1]])', 'base->steps(after: [1])',
         'base->check("/up")', 'site->check("/../")', 'site->service("worker", image)',
         'site->service("db", "db:latest")', 'environment.plan("local", ready)',
         'environment.plan("staging", staging)', 'environment.plan("child", environment.block("child", ready))',
@@ -116,7 +161,7 @@ assert(setup.plan("staging", ready) == request)
         invoke("run", error="KS_ASSERT")
     entry.write_text(example(PACKAGE) + '\nhostProcess(["docker"])\n', encoding="utf-8")
     invoke("check", error="KS_CALL")
-    print(f"kscript/run passed VM and standalone, 17 destinations, 8 settings pairs, {len(bad)} invalid setups and denied effect")
+    print(f"kscript/run passed VM and standalone, 17 destinations, 8 settings pairs and sidecars, {len(bad)} invalid setups and denied effect")
 
 
 if __name__ == "__main__":

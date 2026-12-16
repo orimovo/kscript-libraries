@@ -1,0 +1,22 @@
+"""Run nested text fixtures against local package sources, offline."""
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+package = Path(__file__).resolve().parents[1]
+cli = Path(sys.argv[1]).resolve()
+with tempfile.TemporaryDirectory() as work:
+    root = Path(work)
+    dependencies = {}
+    for name in ("csv", "convert"):
+        source = package.parent / f"kscript-{name}"
+        shutil.copytree(source, root / source.name)
+        dependencies[f"kscript/{name}"] = {"path": source.name}
+    (root / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "dependencies": dependencies}))
+    shutil.copy(package / "tests/convert.kscript", root / "main.kscript")
+    for command in ([cli, "lock", "main.kscript"], [cli, "run", "main.kscript", "--locked"],
+                    [cli, "build", "main.kscript", "--out", "convert", "--locked"], [root / "convert"]):
+        subprocess.run(command, cwd=root, timeout=90, check=True)

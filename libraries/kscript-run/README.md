@@ -14,6 +14,10 @@ assert(staging->missing([]) == ["MYSQL_PASSWORD"])
 assert(local.settings.database.connections.main.host == "127.0.0.1")
 assert(staging.settings.database.connections.main.host == "mysql")
 let image = "registry.example.org/team/shop@sha256:" + "a"->repeat(64)
+let pin = "registry.example.org/team/mailpit@sha256:" + "b"->repeat(64)
+let dev = site->provide([environment.Mailpit], images: {mailpit: pin})
+let launch = dev->steps(before: [["prepare", "two words"]], after: ["cleanup"])
+assert(launch.services.mailpit.ports == ["1025:1025", "8025:8025"])
 let destination = docker.deploy("staging", docker.target(staging, image))
 let ready = staging->deploy(to: destination)
 assert(environment.plan("staging", ready).required == ["MYSQL_PASSWORD"])
@@ -21,7 +25,34 @@ assert(environment.plan("staging", ready).required == ["MYSQL_PASSWORD"])
 
 A new setup selects the host and the application's entry script. Sites default to port 8080. Changing the process kind resets its port, restart policy and health check. Check intervals and timeouts use seconds. Use `env(set: ..., require: ..., file: ...)` for string values, required names and a project-local file name. Pass nonempty variable names to `missing` as the available set. Keep secret values out of declarations. Explicit `config` maps merge recursively over provider defaults.
 
-`provide` supplies connection settings and required variable names for MySql, MariaDb, Postgres, Redis, Valkey, Mailpit, Meilisearch and RustFS. Settings use loopback for Host and service names for Docker. The last provider for a connection wins. Use `without` to remove providers and their requirements. Use `service(name: ..., image: ...)` to supply a pinned sidecar image. Connection defaults assume an existing service. Provision it separately with its provider for volumes, credentials and readiness checks. Steps are ordered string lists for inspection only.
+`provide` supplies connection settings and required variable names for MySql, MariaDb, Postgres, Redis, Valkey, Mailpit, Meilisearch and RustFS. Settings use loopback for Host and service names for Docker. The last provider for a connection wins. Without an image, the application connects to an existing service.
+
+## Local services and steps
+
+Pass digest-pinned images keyed by provider name to `provide` for managed sidecars. A child inherits those pins and recomputes its database name. Repeating `provide` for a provider without its pin returns it to external management. Use `without` to remove the provider, its generated service and its requirements. Published ports bind to loopback. A host port can only be assigned once.
+
+Choose reviewed images with a default command that configures the service from its environment and includes the indicated readiness executable. The example digests are placeholders.
+
+| Provider | Loopback ports | Required environment names | Readiness |
+| --- | --- | --- | --- |
+| MySql | 3306 | MYSQL_PASSWORD, MYSQL_ROOT_PASSWORD | mysqladmin ping |
+| MariaDb | 3306 | MARIADB_PASSWORD, MARIADB_ROOT_PASSWORD | healthcheck.sh |
+| Postgres | 5432 | POSTGRES_PASSWORD | pg_isready |
+| Redis | 6379 | REDIS_PASSWORD | redis-ready |
+| Valkey | 6379 | VALKEY_PASSWORD | valkey-ready |
+| Mailpit | 1025, 8025 | none | /mailpit readyz |
+| Meilisearch | 7700 | MEILI_MASTER_KEY | curl /health |
+| RustFS | 9000, 9001 | RUSTFS_ACCESS_KEY, RUSTFS_SECRET_KEY | curl /health |
+
+Redis and Valkey require images that enforce authentication using the named password and provide a readiness executable that checks an authenticated ping. Stock images may ignore those variables. Verify both requirements before granting Docker access. Database root passwords belong only to the sidecar. The application's `missing` check covers its own required names.
+
+For a custom sidecar, use `service(name: "db", image: pin, ports: ["15432:5432"], command: ["server"], ready: ["probe"], data: "/data", memory: "128m", readOnly: true, variables: {MODE: "dev"}, required: ["DB_PASSWORD"])`. The data path is a persistent named volume's absolute mount point inside the container. Supply nonsecret literal values via `variables` and credential names via `required`. Keep credentials out of commands and readiness probes.
+
+Use `steps` to append ordered commands before launch and after shutdown. Use argument lists to preserve spaces. No shell expands commands. Review `kscript run --plan` before granting each trusted executable with `--step-exec ABSOLUTE_PATH`, Docker with `--docker ABSOLUTE_PATH` and each required host variable with `--pass-env KEY`. The local launch plan does not change deployment. The Docker deployment provider accepts image-only custom sidecars.
+
+Use `run(as: site, reload: true)` for a single-worker development site. Valid application edits take effect on the next request without restarting services. Invalid changes leave the previous program running. Explicit script runs skip the lifecycle. A managed launch starts services, checks readiness and runs startup steps. On application exit or graceful site shutdown, the host runs shutdown steps and stops containers in reverse order. Persistent data volumes remain. See the [managed site example](https://github.com/orimovo/kscript-lang/tree/main/examples/run/managed).
+
+## Deployment
 
 Use a reviewed provider's `deploy` result as the destination. The handler checks the plan shape and program conventions. It cannot authenticate hand-written plans or check all arguments and input. Review the selected provider and project before granting execution. A child must bind its own destination because a rendered plan may contain its parent's deployment paths. Only the destination's four fields reach the deployment host. The example uses a placeholder image and assumes the database is reachable on the Docker network.
 

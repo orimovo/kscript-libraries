@@ -6,7 +6,7 @@ The extension looks for `~/.kscript/bin/kscript` (`kscript.exe` on Windows). For
 
 ## Getting started
 
-- **KScript: New Script** creates a `.kscript` file with a runnable example. **New Project** uses the installed CLI to create an CLI, API, full-stack or web application in a new directory. Neither command overwrites an existing file or directory.
+- **KScript: New Script** creates a `.kscript` file with a runnable example. **New Project** runs `kscript make app` with the chosen CLI, API, full-stack or web profile in a new directory. Neither command overwrites an existing file or directory.
 - **Run Script** (Ctrl+F5) saves the active file and runs it as a terminal task. Runtime errors stay in the terminal.
 - **Debug Script** or **Start Debugging** (F5) launches the active file with `kscript debug --env dev`. Choose **KScript** if prompted. The generated launch configuration uses `${file}` and requires a developer CLI with debugger support.
 - **Check File** saves the active file and checks its dependency graph. Errors appear in Problems. A message about a different file includes its path.
@@ -57,9 +57,9 @@ The KScript command returns an installation request. The CLI owns the verified a
 
 ## FlowIDE desktop
 
-Install the KScript developer CLI. In FlowIDE 0.20.1, disable the bundled C# KScript extension (`orimovo.kscript`). Choose **Extensions → + → From a file**, import the 0.4.1 `kscript-ide.vsix` from the matching catalogue and reopen a trusted folder. The extension uses `~/.kscript/bin/kscript` by default. Set `kscript.server.path` to an absolute path for custom installs. Older 0.2.0 archives have a Check File and Format incompatibility with FlowIDE's extension host.
+Install the KScript developer CLI. In FlowIDE 0.20.1, disable the bundled C# KScript extension (`orimovo.kscript`). Choose **Extensions → + → From a file**, import the 0.4.2 `kscript-ide.vsix` from the matching catalogue and reopen a trusted folder. The extension uses `~/.kscript/bin/kscript` by default. Set `kscript.server.path` to an absolute path for custom installs. Older 0.2.0 archives have a Check File and Format incompatibility with FlowIDE's extension host.
 
-Use the integrated terminal to run `kscript new --app demo`. Open `demo/main.kscript` and try completion, Check File and Format Document. Run `kscript main.kscript` from the demo folder. The VS Code debugger instructions above apply to VS Code.
+Use the integrated terminal to run `kscript make app demo`. Open `demo/main.kscript` and try completion, Check File and Format Document. Run `kscript main.kscript` from the demo folder. The VS Code debugger instructions above apply to VS Code.
 
 ## Write and explore code
 

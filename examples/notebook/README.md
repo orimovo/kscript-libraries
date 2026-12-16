@@ -9,7 +9,7 @@ The [`Note` model](note.kscript) declares the owner key and the editable body fi
 Use a developer CLI with the matching preview catalogue and configure an [optional provider](../../services/README.md) with separate `database` and `identity` files outside the project. Add `"crypto": true` to the provider configuration for the form token. From the library checkout, generate a fresh app, run its starter tests, then replace the greeting with the notebook and install its dependencies.
 
 ```sh
-kscript new --app my-notebook
+kscript make app my-notebook
 cd my-notebook
 kscript check main.kscript --locked
 kscript test
