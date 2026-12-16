@@ -119,8 +119,16 @@ class Catalog(unittest.TestCase):
         self.entry.write_bytes(b"x" * (4 * 1024 * 1024))
         self.reject()
         self.entry.write_bytes(b"echo 1")
-        self.editor.write_bytes(self.editor.read_bytes().ljust(65537, b" "))
+        # Keep a valid ZIP central directory. Padding the archive externally
+        # could make ZIP parsing fail independently of the asset byte limit.
+        with ZipFile(self.editor, "a") as archive:
+            archive.writestr("extension/icon.png", bytes(128 * 1024))
         self.reject()
+
+    def test_full_editor_fits_the_developer_budget(self):
+        with ZipFile(self.editor, "a") as archive:
+            archive.writestr("extension/icon.png", bytes(85 * 1024))
+        self.bundle("stable")
 
     def test_no_links_or_missing_sources(self):
         outside = self.entry.parent.rename(self.root / "outside")
