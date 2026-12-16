@@ -49,3 +49,50 @@ export fn render(template: string, values: map): string {
     }
     return result
 }
+
+// Slots are part of an author-owned document. Never parse supplied values as
+// template source. An attribute slot occupies the entire double-quoted value.
+fn attribute(prefix: string, value: string): string {
+    let name = prefix->words()->last()->before("=")
+    assert(prefix->endsWith(' ' + name + '="'))
+    if name in ["href", "src"] {
+        assert(value->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~:/?#[]@!$&()*+,;=%"))
+        assert(not value->startsWith("//"))
+        assert(value->startsWith("https://") or not value->contains(":"))
+    } else {
+        assert(name in ["alt", "title", "id", "class", "lang", "role", "aria-label", "aria-current", "value", "placeholder", "datetime"])
+    }
+    return escape(value)
+}
+
+export fn compose(template: string, values: map, components: map): string {
+    let parts = template->split('{{')
+    var result = parts[0]
+    var prefix = parts[0]
+    for i in 1..parts.length {
+        let part = parts[i]
+        assert(part->contains('}}'))
+        let slot = part->before('}}')
+        let tail = part->after('}}')
+        let attr = slot->startsWith("@")
+        let child = slot->startsWith(">")
+        let key = (attr or child) ? slot->slice(1) : slot
+        assert(key != "" and key->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"))
+        if attr {
+            assert(tail->startsWith('"') and values->has(key))
+            result += attribute(prefix, values[key])
+        } else {
+            assert(not prefix->split(">")->last()->contains("<"))
+            if child {
+                assert(components->has(key))
+                result += components[key]
+            } else {
+                assert(values->has(key))
+                result += escape(values[key])
+            }
+        }
+        result += tail
+        prefix = tail
+    }
+    return result
+}

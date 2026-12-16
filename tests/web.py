@@ -271,6 +271,20 @@ if req.path == "/invalid-type" {
         '{missing}', '{a + b}', '{a', 'a}', '{{a}}',
     ]:
         probe(render + f"('{invalid}', {{a: 'x'}})", error="KS_ASSERT")
+    compose = 'import "kscript/html" as html\necho html.compose'
+    template = '<a href="{{@link}}" title="{{@name}}">{{name}}</a>{{>body}}'
+    output = probe(compose + f"('{template}', " +
+                   """{link: "/docs/?p=1&x=2#id", name: '<&"{{>body}}'}, {body: "<br>"})""")
+    name = "&lt;&amp;&quot;{{&gt;body}}"
+    assert output["output"] == f'<a href="/docs/?p=1&amp;x=2#id" title="{name}">{name}</a><br>', output
+    for template, value in [
+        ('<a href="{{@v}}">', 'javascript:alert(1)'),
+        ('<img src="{{@v}}">', '//elsewhere'),
+        ('<a onclick="{{@v}}">', 'alert(1)'),
+        ('<a href="{{v}}">', 'unsafe'), ('<a href="{{@v}}more">', 'unsafe'),
+        ('{{>v}}', 'user text'), ('{{missing}}', ''), ('{{v', ''),
+    ]:
+        probe(compose + f"('{template}', {{v: '{value}'}}, {{}})", error="KS_ASSERT")
     for script, code in [
         ('import "./_components/hello-card.kscript" as card\necho card.render(42)', "KS_TYPE"),
         ('import "kscript/http" as http\necho http.Method.POTS', "KS_ENUM"),
