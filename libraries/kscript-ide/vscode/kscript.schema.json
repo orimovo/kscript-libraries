@@ -1,0 +1,74 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "KScript project",
+  "type": "object",
+  "required": [
+    "schemaVersion"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "app": {
+      "type": "object",
+      "required": [
+        "main"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "main": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+[.]kscript$",
+          "description": "The project entry file alongside kscript.json."
+        }
+      }
+    },
+    "kind": {
+      "enum": [
+        "application",
+        "library"
+      ]
+    },
+    "name": {
+      "type": "string"
+    },
+    "version": {
+      "type": "string"
+    },
+    "dependencies": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "exports": {
+      "type": "object"
+    },
+    "commands": {
+      "type": "object"
+    },
+    "capabilities": {
+      "type": "array"
+    },
+    "parts": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

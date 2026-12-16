@@ -69,7 +69,7 @@ const suite = fileUri(path.join(root, 'sample.test.kscript'));
 const workspace = {
   isTrusted: false, textDocuments: [doc],
   getConfiguration: () => ({ get: () => configured }),
-  getWorkspaceFolder: () => ({ uri: { fsPath: root } }),
+  getWorkspaceFolder: () => ({ uri: fileUri(root) }),
   asRelativePath: uri => path.basename(uri.fsPath),
   findFiles: async () => [suite],
   createFileSystemWatcher: () => ({ onDidCreate: noop, onDidDelete: noop }),
@@ -82,13 +82,13 @@ const api = {
   workspace, Position, Range, DebugAdapterExecutable: Program, ProcessExecution: Program,
   window: {
     activeTextEditor: { document: doc }, showErrorMessage: message => errors.push(message),
-    registerWebviewViewProvider: capture('view'), onDidChangeTextEditorSelection: noop,
+    registerWebviewViewProvider: (id, provider) => capture(id === 'kscript.makePane' ? 'makePane' : 'view')(id, provider), onDidChangeTextEditorSelection: cb => { registered.selection = cb; return disposable; },
     createStatusBarItem: () => status, onDidChangeActiveTextEditor: noop,
     createOutputChannel: () => ({ show: noop, info: noop, error: noop }),
   },
   lm: { registerMcpServerDefinitionProvider: capture('mcp') },
   McpStdioServerDefinition: class { constructor(label, command, args) { Object.assign(this, { label, command, args }); } },
-  Uri: { parse: value => fileUri(fileURLToPath(value)), joinPath: (uri, name) => fileUri(path.join(uri.fsPath, name)) },
+  Uri: { file: fileUri, parse: value => fileUri(fileURLToPath(value)), joinPath: (uri, name) => fileUri(path.join(uri.fsPath, name)) },
   SymbolInformation: class { constructor(name, kind, container, location) { Object.assign(this, { name, kind, container, location }); } },
   SemanticTokens: class { constructor(data) { this.data = data; } }, SemanticTokensLegend: class {},
   CodeAction: class { constructor(title, kind) { Object.assign(this, { title, kind }); } },
@@ -101,7 +101,7 @@ const api = {
   tests: { createTestController: () => controller },
   CompletionItemKind: { Property: 9, Field: 4, Snippet: 14 },
   SnippetString: class { constructor(value) { this.value = value; } },
-  MarkdownString: class { appendText(value) { this.value = value; return this; } },
+  MarkdownString: class { constructor(value=''){this.value=value;} appendText(value) { this.value = value; return this; } },
   Hover: class { constructor(contents, range) { Object.assign(this, { contents, range }); } },
   Location: class { constructor(uri, range) { Object.assign(this, { uri, range }); } },
   DocumentSymbol: class { constructor(name, detail, kind, range, selectionRange) {
@@ -121,7 +121,7 @@ const api = {
   commands: { registerCommand: (name, cb) => { registered[name] = cb; } },
   debug: { registerDebugConfigurationProvider: capture('launch'), registerDebugAdapterDescriptorFactory: capture('adapter') },
   languages: {
-    match: () => true, registerCompletionItemProvider: capture('completion'),
+    match: () => true, registerCompletionItemProvider: capture('completion'), registerInlineCompletionItemProvider: capture('inline'),
     registerHoverProvider: capture('hover'), registerDefinitionProvider: capture('definition'),
     registerTypeDefinitionProvider: capture('typeDefinition'), registerReferenceProvider: capture('references'),
     registerSignatureHelpProvider: capture('signatures'), registerDocumentSymbolProvider: capture('symbols'),
@@ -193,26 +193,18 @@ async function languageFeatures(change) {
   const lenses = await registered.refLenses.provideCodeLenses(doc, token);
   assert(lenses.some(l => l.command.title === '1 reference' && l.command.command === 'editor.action.showReferences'));
 
-  const panel = { visible: true, webview: {}, onDidDispose: noop, onDidChangeVisibility: noop };
-  api.window.activeTextEditor.selection = { active: at };
-  registered.view.resolveWebviewView(panel);
-  assert.equal(panel.webview.options.enableScripts, false);
-  const local = new api.CompletionItem('ok');
-  local.detail = 'let ok: int';
-  registered.completion.resolveCompletionItem(local);
-  assert.match(panel.webview.html, /Integer/);
-  assert.match(panel.webview.html, /let count: int = 1/);
-  assert.match(panel.webview.html, /Quick reference/);
-  const sample = new api.CompletionItem('test');
-  sample.detail = 'test()';
-  sample.documentation = '<b>untrusted & text</b>';
-  registered.completion.resolveCompletionItem(sample);
-  assert.match(panel.webview.html, /&lt;b&gt;untrusted &amp; text&lt;\/b&gt;/);
-  registered['kscript.pinDocs']();
-  assert.equal(panel.description, 'Pinned');
+  await require('./idepages')({ api, registered, doc, at, change, token });
   change('import "./module.kscript" as m\necho m.value');
   const [link] = await registered.links.provideDocumentLinks(doc, token);
   assert.equal(link.target.fsPath, path.join(root, 'module.kscript'));
+  fs.mkdirSync(link.target.fsPath);
+  assert.deepEqual(await registered.links.provideDocumentLinks(doc, token), []);
+  fs.rmdirSync(link.target.fsPath);
+  if (process.platform !== 'win32') {
+    fs.symlinkSync(doc.uri.fsPath, link.target.fsPath);
+    assert.deepEqual(await registered.links.provideDocumentLinks(doc, token), []);
+    fs.unlinkSync(link.target.fsPath);
+  }
   let result;
   const renameFile = name => registered.files({
     files: [{ oldUri: link.target, newUri: fileUri(path.join(root, name)) }],
@@ -241,7 +233,7 @@ async function languageFeatures(change) {
 }
 
 async function exercise() {
-  const context = { extension: { packageJSON: manifest }, subscriptions: [] };
+  const context = { extensionUri: fileUri(dir), extension: { packageJSON: manifest }, subscriptions: [] };
   await extension.activate(context);
   assert.deepEqual(registered, {});
   workspace.isTrusted = true;
@@ -314,6 +306,10 @@ async function exercise() {
   results.length = 0;
   await registered.test({ exclude: [...tests.values()] }, token);
   assert.deepEqual(results, []);
+  api.window.activeTextEditor = { document: { ...doc, uri: suite } };
+  await registered['kscript.runTest'](suite, 'testPass');
+  assert.deepEqual(results, [['output', 'PASS testPass\r\n'], ['passed', 'sample.test.kscript']]);
+  results.length = 0;
   fs.writeFileSync(suite.fsPath, 'assert(true)');
   api.window.activeTextEditor = { document: { ...doc, uri: suite } };
   await registered['kscript.runTestsInFile']();
@@ -321,6 +317,7 @@ async function exercise() {
   api.window.activeTextEditor = { document: doc };
   const modules = workspace.findFiles;
   const simple = fileUri(path.join(root, 'pricing.kscript'));
+  fs.writeFileSync(simple.fsPath, 'export fn price(): int => 1');
   workspace.findFiles = async () => [simple, doc.uri, suite, fileUri(path.join(root, '..', 'other.kscript'))];
   api.window.showQuickPick = async items => { assert.deepEqual(items, [{label: './pricing.kscript'}]); return items[0]; };
   api.window.showInputBox = async options => { assert(options.validateInput('bad-alias')); return 'pricing'; };
@@ -331,6 +328,11 @@ async function exercise() {
   api.window.showInputBox = async () => { doc.version++; return 'pricing'; };
   await registered['kscript.import']();
   assert.equal(inserted.length, 1);
+  workspace.findFiles = async () => { workspace.isTrusted = false; return []; };
+  const before = errors.length;
+  await registered['kscript.import']();
+  assert.equal(errors.length, before);
+  workspace.isTrusted = true;
   workspace.findFiles = modules;
   const starter = fileUri(path.join(root, 'starter.kscript'));
   api.window.showSaveDialog = async () => starter;
@@ -347,6 +349,50 @@ async function exercise() {
   assert.equal(registered.opened.fsPath, path.join(root, 'NewApp', 'main.kscript'));
   assert(fs.existsSync(registered.opened.fsPath));
   await assert.rejects(registered['kscript.newProject'](), /fresh application directory/);
+  for (const {command} of manifest.contributes.commands) assert.equal(typeof registered[command], 'function', command);
+  const editing = require(path.join(dir, 'editing.js'));
+  const {closingTagFor} = require(path.join(dir, 'autoclose.js'));
+  assert(editing.inHtml('let card = ```html\n<div>'));
+  assert(!editing.inHtml('let card = ```html\n<div>\n```\n<div>'));
+  assert(!editing.inHtml('let card = ```latex\n<div>'));
+  assert.equal(closingTagFor('<div>', ''), 'div');
+  assert.equal(closingTagFor('<input>', ''), null);
+  assert.equal(closingTagFor('<div>', '</div>'), null);
+  const symbol = line => ({range: {start: {line}}});
+  assert.deepEqual(editing.dividerLines([symbol(9),symbol(2),symbol(9)]), [9]);
+  const messages = [];
+  let receive;
+  const panel = {
+    onDidDispose: noop,
+    webview: { cspSource: 'https://webview.invalid', onDidReceiveMessage(cb) { receive = cb; },
+      postMessage(message) { messages.push(message); } },
+  };
+  await registered.makePane.resolveWebviewView(panel);
+  assert.match(panel.webview.html, /Content-Security-Policy/);
+  await receive({type:'ready'});
+  assert.equal(messages.at(-1).types.length, 37);
+  const make = name => receive({type:'make', kind:'model', name});
+  const opened = registered.opened;
+  fs.writeFileSync(path.join(root, 'kscript.json'), '{"schemaVersion":1,"dependencies":{}}');
+  workspace.getWorkspaceFolder = () => ({uri: fileUri(path.join(root, 'extension'))});
+  await make('Parent');
+  assert.equal(messages.at(-1).ok, false);
+  assert.match(messages.at(-1).message, /project folder/);
+  api.window.showQuickPick = async items => items.find(item => item.label === 'model');
+  await registered['kscript.make']();
+  assert.match(errors.pop(), /project folder/);
+  workspace.getWorkspaceFolder = () => ({uri: fileUri(root)});
+  await make('../Escape');
+  assert.equal(messages.at(-1).ok, false);
+  await receive({type:'openFile', file:'../other.kscript'});
+  assert.equal(registered.opened, opened);
+  await make('BlogPost');
+  assert.equal(messages.at(-1).ok, true, JSON.stringify(messages.at(-1)));
+  assert.equal(registered.opened.fsPath, path.join(root, messages.at(-1).files[0]));
+  assert(fs.existsSync(registered.opened.fsPath));
+  await registered['kscript.make']();
+  assert.match(registered.opened.fsPath, /new-app\.kscript$/);
+  fs.unlinkSync(path.join(root, 'kscript.json'));
   const { launch, adapter } = registered;
   const initial = launch.resolveDebugConfiguration(null, {});
   assert.deepEqual(initial, { type: 'kscript', request: 'launch', name: 'Debug KScript File', program: '${file}' });

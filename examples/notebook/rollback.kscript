@@ -1,0 +1,9 @@
+import "kscript/sql" as sql
+import "./schema.kscript" as schema
+
+// This reverses the initial migration and deletes all notes.
+let plan = schema.plan()
+assert(sql.verify(plan).ok)
+let reverted = sql.rollback(plan)
+assert(reverted.ok and reverted.version == 0)
+echo reverted.version

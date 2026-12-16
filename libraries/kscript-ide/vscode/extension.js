@@ -5,7 +5,10 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { execFile: runFile } = require('node:child_process');
-const { registerHelpers, example } = require('./helpers');
+const { registerEditing } = require('./editing');
+const { registerMake } = require('./make');
+const { registerCommands } = require('./commands');
+const { registerHelpers } = require('./helpers');
 const { client } = require('./lsp');
 const { registerDocs } = require('./docs');
 const { range, registerProviders } = require('./providers');
@@ -47,10 +50,10 @@ function cwd(doc) {
   return workspace.getWorkspaceFolder(doc.uri)?.uri.fsPath || path.dirname(doc.uri.fsPath);
 }
 
-async function invoke(action, file, doc, signal) {
+async function invoke(action, file, doc, signal, filter) {
   if (!workspace.isTrusted) throw new Error('KScript requires a trusted workspace.');
   try {
-    const result = await execFile(executable(), [action, file, '--env', 'dev', '--json'], {
+    const result = await execFile(executable(), [action, file, ...(filter ? ['--filter', filter] : []), '--env', 'dev', '--json'], {
       cwd: cwd(doc), signal, windowsHide: true, timeout: action === 'test' ? 120000 : 15000, maxBuffer: 16 * 1024 * 1024,
     });
     return JSON.parse(result.stdout).result;
@@ -88,17 +91,6 @@ async function activeFile() {
   if (!workspace.isTrusted || !doc || !languages.match(selector, doc) || !doc.uri.fsPath.endsWith('.kscript')) return;
   if (doc.isDirty && !(await doc.save())) return;
   if (!doc.isClosed && !doc.isDirty && workspace.isTrusted) return doc;
-}
-
-async function run() {
-  const doc = await activeFile();
-  if (!doc) return;
-  const file = doc.uri.fsPath;
-  const execution = new vscode.ProcessExecution(executable(), [file, '--env', 'dev'], { cwd: cwd(doc) });
-  const scope = workspace.getWorkspaceFolder(doc.uri) || vscode.TaskScope.Global;
-  const task = new vscode.Task({ type: 'kscript', file }, scope, 'Run Script', 'kscript', execution, []);
-  task.presentationOptions = { reveal: vscode.TaskRevealKind.Always, clear: true };
-  await vscode.tasks.executeTask(task);
 }
 
 function registerDebugger(context) {
@@ -142,17 +134,6 @@ function registerDebugger(context) {
   }));
 }
 
-async function newScript() {
-  if (!workspace.isTrusted) return;
-  const uri = await window.showSaveDialog({
-    filters: { KScript: ['kscript'] }, saveLabel: 'Create KScript File',
-  });
-  if (!workspace.isTrusted || uri?.scheme !== 'file') return;
-  if (!uri.fsPath.endsWith('.kscript')) throw new Error('Choose a .kscript filename.');
-  await fs.writeFile(uri.fsPath, example('echo') + '\n', { flag: 'wx' });
-  await window.showTextDocument(uri);
-}
-
 async function newProject() {
   if (!workspace.isTrusted) return;
   const kind = await window.showQuickPick([
@@ -186,7 +167,9 @@ async function newProject() {
 async function activate(context) {
   if (!workspace.isTrusted) return;
   registerDebugger(context);
-  registerHelpers(context, async (args, cwd) => {
+  registerCommands(vscode, context, { executable, execFile, activeFile, format });
+  async function projectCommand(args, cwd) {
+    if (!workspace.isTrusted) throw new Error('KScript requires a trusted workspace.');
     try {
       const { stdout } = await execFile(executable(), [...args, '--env', 'dev', '--json'],
         { cwd, windowsHide: true, timeout: 15000 });
@@ -197,7 +180,10 @@ async function activate(context) {
       throw new Error(issue.code === 'KS_USAGE' && args[0] === 'make'
         ? 'Install a developer CLI with kscript make support.' : issue.message || issue.code);
     }
-  });
+  }
+  registerHelpers(context, projectCommand);
+  registerMake(context, projectCommand);
+  const refreshBlocks = registerEditing(context);
   const issues = languages.createDiagnosticCollection('kscript');
   let server;
   let checked = new WeakMap();
@@ -239,7 +225,6 @@ async function activate(context) {
   const lenses = new vscode.EventEmitter();
   context.subscriptions.push(issues, output, status, lenses,
     window.onDidChangeActiveTextEditor(visible),
-    commands.registerCommand('kscript.newScript', newScript),
     commands.registerCommand('kscript.newProject', newProject),
     commands.registerCommand('kscript.showOutput', () => output.show(true)),
     commands.registerCommand('kscript.restartServer', restart),
@@ -253,11 +238,17 @@ async function activate(context) {
         if (!workspace.isTrusted || !workspace.getConfiguration('kscript', doc.uri).get('codeLens.enabled')) return [];
         const span = new vscode.Range(0, 0, 0, 0);
         const lens = (title, command) => new vscode.CodeLens(span, { title, command });
-        return isTest(doc) ? [lens('$(beaker) Run tests', 'kscript.runTestsInFile')]
-          : [lens('$(play) Run', 'kscript.run'), lens('$(debug-alt) Debug', 'kscript.debug')];
+        if (!isTest(doc)) return [lens('$(play) Run', 'kscript.run'), lens('$(debug-alt) Debug', 'kscript.debug')];
+        const cases = [lens('$(beaker) Run tests', 'kscript.runTestsInFile')];
+        for (const match of doc.getText().matchAll(/^[ \t]*fn\s+(test[A-Z_]\w*)\s*\(\s*\)/gm)) {
+          const at = doc.positionAt(match.index);
+          cases.push(new vscode.CodeLens(new vscode.Range(at, at), {
+            title: '$(beaker) Run Test', command: 'kscript.runTest', arguments: [doc.uri, match[1]],
+          }));
+        }
+        return cases;
       },
     }),
-    commands.registerCommand('kscript.run', run),
     commands.registerCommand('kscript.checkFile', check),
     languages.registerDocumentFormattingEditProvider(selector, { provideDocumentFormattingEdits: format }));
 
@@ -329,11 +320,12 @@ async function activate(context) {
       const capabilities = await connection.start();
       if (closing) return;
       registerProviders(selector, capabilities, connection, documents, registrations, docs);
+      refreshBlocks();
       registrations.push(workspace.onDidOpenTextDocument(sync),
         workspace.onDidChangeTextDocument(event => { if (event.contentChanges.length) sync(event.document); }),
         workspace.onDidCloseTextDocument(close));
       workspace.textDocuments.forEach(sync);
-      if (capabilities.experimental?.kscriptDocs) docs.connect(connection, documents);
+      if (capabilities.experimental?.kscriptDocs) docs.connect(connection, documents, capabilities.semanticTokensProvider?.legend);
       output.info('Connected. ' + Object.keys(capabilities).join(', '));
       status.text = '$(check) KScript';
       status.tooltip = 'KScript language server ready. Click for details.';

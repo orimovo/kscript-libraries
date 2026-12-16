@@ -1,0 +1,16 @@
+import "kscript/queue" as queue
+
+let scheduled = queue.schedule("reports", "daily", "invoice-42", everySeconds: 1, maxAttempts: 2)
+let urgent = queue.enqueue("mail", "urgent", maxAttempts: 1, key: "mail-42")
+let report = queue.reserve("reports", leaseSeconds: 1)
+let message = queue.reserve("mail", leaseSeconds: 1)
+assert(scheduled != null and report?.id == scheduled and report?.attempts == 1)
+assert(message?.id == urgent and message?.attempts == 1)
+
+// Model an idempotent downstream write. The harness kills this process
+// after this commit, before either lease can be acknowledged.
+let sent = queue.enqueue("outbox", report?.payload ?? "", key: "invoice-42")
+while queue.failed("outbox") == 0 {
+    assert(sent > 0)
+}
+assert(false)

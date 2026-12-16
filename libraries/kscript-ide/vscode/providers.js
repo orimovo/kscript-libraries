@@ -2,7 +2,7 @@
 // no access to other files or commands, even through edits or documentation.
 'use strict';
 const vscode = require('vscode');
-const { statements } = require('./helpers');
+const { statements, sourceIn } = require('./helpers');
 const path = require('node:path');
 const { languages, workspace } = vscode;
 const position = p => new vscode.Position(p.line, p.character);
@@ -89,12 +89,18 @@ function registerProviders(selector, capabilities, server, documents, registrati
     resolveCompletionItem: item => docs.suggest(item),
     async provideCompletionItems(doc, at, token) {
       const reply = await request('completion', doc, token, at);
-      if (reply) return new vscode.CompletionList([...statements(doc, at), ...reply.items.map(completion)], reply.isIncomplete);
+      if (reply) {
+        const items = [...statements(doc, at), ...reply.items.map(completion)];
+        docs.remember(items);
+        return new vscode.CompletionList(items, reply.isIncomplete);
+      }
     },
   }, ...(c.completionProvider.triggerCharacters || [])));
 
   if (c.hoverProvider) registrations.push(languages.registerHoverProvider(selector, {
     async provideHover(doc, at, token) {
+      const page = await docs.provideHover(doc, at);
+      if (page && !token.isCancellationRequested) return page;
       const reply = await request('hover', doc, token, at);
       if (reply) return new vscode.Hover(new vscode.MarkdownString().appendText(text(reply.contents)),
         reply.range && range(reply.range));
@@ -102,7 +108,10 @@ function registerProviders(selector, capabilities, server, documents, registrati
   }));
 
   if (c.definitionProvider) registrations.push(languages.registerDefinitionProvider(selector, {
-    provideDefinition: (doc, at, token) => locations('definition', doc, at, token),
+    async provideDefinition(doc, at, token) {
+      const matches = await locations('definition', doc, at, token);
+      return matches?.length || token.isCancellationRequested ? matches : docs.provideDefinition(doc, at, token);
+    },
   }));
   if (c.typeDefinitionProvider) registrations.push(languages.registerTypeDefinitionProvider(selector, {
     provideTypeDefinition: (doc, at, token) => locations('typeDefinition', doc, at, token),
@@ -182,14 +191,22 @@ function registerProviders(selector, capabilities, server, documents, registrati
   if (c.documentLinkProvider) registrations.push(languages.registerDocumentLinkProvider(selector, {
     async provideDocumentLinks(doc, token) {
       const links = await request('documentLink', doc, token);
-      return links?.flatMap(link => {
-        if (!link.target) return [];
+      const root = workspace.getWorkspaceFolder(doc.uri);
+      if (!root || !links) return [];
+      const valid = [];
+      for (const link of links) {
+        if (!workspace.isTrusted || token.isCancellationRequested) return [];
+        if (!link.target) continue;
         const target = vscode.Uri.parse(link.target, true);
         const relative = path.relative(path.dirname(doc.uri.fsPath), target.fsPath);
         if (target.scheme !== 'file' || target.authority !== doc.uri.authority || target.query || target.fragment ||
-            path.isAbsolute(relative) || relative.startsWith('..') || !relative.endsWith('.kscript')) return [];
-        return [new vscode.DocumentLink(range(link.range), target)];
-      });
+            path.isAbsolute(relative) || relative.startsWith('..') || !relative.endsWith('.kscript')) continue;
+        // Preserve a link to a future module when its path is still missing.
+        if (await sourceIn(root, target.fsPath).catch(error => error.code === 'ENOENT')) {
+          valid.push(new vscode.DocumentLink(range(link.range), target));
+        }
+      }
+      return valid;
     },
   }));
 

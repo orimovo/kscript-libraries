@@ -43,7 +43,7 @@ fn sha256(bytes: &[u8]) -> String {
 }
 
 fn core(dir: &Path) -> Result<BTreeMap<String, String>> {
-    let editor = sha256(&read(&dir.join(EDITOR), 65536)?);
+    let editor = sha256(&read(&dir.join(EDITOR), 131072)?);
     let bytes = read(&dir.join(CATALOGUE), 4 * 1024 * 1024)?;
     let catalogue: serde_json::Value = serde_json::from_slice(&bytes)?;
     if catalogue["schemaVersion"] != 1

@@ -1,0 +1,49 @@
+import "kscript/queue" as queue
+
+// Both leases have expired. A new tick must not overlap the original job.
+assert(queue.schedule("reports", "daily", "new", everySeconds: 1) == null)
+let report = queue.reserve("reports")
+assert(report?.attempts == 2 and report?.payload == "invoice-42")
+assert(queue.reserve("reports") == null and queue.failed("reports") == 0)
+assert(queue.schedule("reports", "daily", "new", everySeconds: 1) == null)
+if report != null {
+    let id = report?.id ?? 0
+    assert(queue.inspectFailed("reports", id) == null)
+    assert(not queue.retryFailed("reports", id) and not queue.forgetFailed("reports", id))
+    let sent = queue.enqueue("outbox", report?.payload ?? "", key: "invoice-42")
+    let delivery = queue.reserve("outbox")
+    assert(delivery?.id == sent and delivery?.payload == report?.payload)
+    if delivery != null { assert(queue.ack(delivery)) }
+    assert(queue.reserve("outbox") == null)
+    assert(queue.ack(report))
+}
+let next = queue.schedule("reports", "daily", "new", everySeconds: 3600)
+let fresh = queue.reserve("reports")
+assert(next != null and next != report?.id and fresh?.id == next)
+if fresh != null { assert(queue.ack(fresh)) }
+assert(queue.schedule("reports", "daily", "new", everySeconds: 3600) == null)
+
+// A final expired lease and a worker-declared failure are both retained.
+let name: slug = "mail"
+let urgent = queue.enqueue(name, "urgent", maxAttempts: 1, key: "mail-42")
+assert(queue.reserve(name) == null and queue.failed(name) == 1)
+let other = queue.enqueue(name, "old", maxAttempts: 1)
+let attempt = queue.reserve(name)
+assert(attempt?.id == other)
+if attempt != null { assert(queue.retry(attempt, delaySeconds: 60)) }
+assert(queue.failedIds(name) == [urgent, other])
+assert(queue.failedIds(name, limit: 1) == [urgent])
+assert(queue.failedIds(name, after: urgent) == [other])
+assert(queue.failedIds(name, after: other) == [])
+assert(queue.inspectFailed("reports", urgent) == null)
+assert(not queue.retryFailed("reports", urgent) and not queue.forgetFailed("reports", urgent))
+let failed: queue.Failure? = queue.inspectFailed(name, urgent)
+assert(failed?.id == urgent and failed?.payload == "urgent" and failed?.attempts == 1)
+assert(queue.retryFailed(name, urgent) and not queue.retryFailed(name, urgent))
+assert(not queue.forgetFailed(name, urgent) and queue.inspectFailed(name, urgent) == null)
+assert(queue.forgetFailed(name, other) and not queue.forgetFailed(name, other))
+let retry = queue.reserve(name)
+assert(retry?.id == urgent and retry?.attempts == 1 and retry?.payload == "urgent")
+if retry != null { assert(queue.ack(retry)) }
+assert(queue.failed(name) == 0 and queue.reserve(name) == null)
+echo "recovered"

@@ -39,3 +39,43 @@ export fn failed(name: slug): int {
     assert(count >= 0)
     return count
 }
+
+// List IDs separately so a page never contains 100 full-size payloads.
+export fn failedIds(name: slug, after: Cursor = 0, limit: PageSize = 20): int[] {
+    let reply = service.call(["queue.failedIds", "{name}", "{after}", "{limit}"])
+    assert(reply.ok and reply.values.length <= limit)
+    var ids = []
+    var previous = after
+    for field in reply.values {
+        let id = field->toInt(0)
+        assert(id > previous)
+        ids = ids->push(id)
+        previous = id
+    }
+    return ids
+}
+
+export fn inspectFailed(name: slug, id: JobId): Failure? {
+    let reply = service.call(["queue.inspectFailed", "{name}", "{id}"])
+    if not reply.ok and reply.code == "missing" { return null }
+    assert(reply.ok and reply.values.length == 2)
+    return {id: id, payload: reply.values[0], attempts: reply.values[1]->toInt(0)}
+}
+
+export fn retryFailed(name: slug, id: JobId): bool {
+    return changed(["queue.retryFailed", "{name}", "{id}"])
+}
+
+export fn forgetFailed(name: slug, id: JobId): bool {
+    return changed(["queue.forgetFailed", "{name}", "{id}"])
+}
+
+// Call from a periodic task. The provider serializes ticks on its own clock.
+export fn schedule(name: slug, task: slug, payload: string, everySeconds: IntervalSeconds, maxAttempts: Attempts = 3): int? {
+    let reply = service.call(["queue.schedule", "{name}", "{task}", payload, "{everySeconds}", "{maxAttempts}"])
+    if not reply.ok and reply.code == "skipped" { return null }
+    assert(reply.ok and reply.values.length == 1)
+    let id = reply.values[0]->toInt(0)
+    assert(id > 0)
+    return id
+}

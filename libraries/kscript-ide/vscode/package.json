@@ -2,18 +2,35 @@
   "name": "kscript-ide",
   "displayName": "KScript",
   "description": "KScript language tools, navigation, refactoring, tests and debugging.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publisher": "orimovo",
   "icon": "icon.png",
-  "galleryBanner": { "color": "#5634c8", "theme": "dark" },
+  "galleryBanner": {
+    "color": "#5634c8",
+    "theme": "dark"
+  },
   "homepage": "https://github.com/orimovo/kscript-lang#readme",
-  "repository": { "type": "git", "url": "https://github.com/orimovo/kscript-libraries.git", "directory": "libraries/kscript-ide" },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/orimovo/kscript-libraries.git",
+    "directory": "libraries/kscript-ide"
+  },
   "license": "Apache-2.0",
-  "engines": { "vscode": "^1.85.0" },
-  "categories": ["Programming Languages", "Formatters"],
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Formatters"
+  ],
   "main": "./extension.js",
-  "activationEvents": ["onDebugResolve:kscript", "workspaceContains:**/*.test.kscript"],
-  "extensionKind": ["workspace"],
+  "activationEvents": [
+    "onDebugResolve:kscript",
+    "workspaceContains:**/*.test.kscript"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": false,
@@ -22,50 +39,103 @@
     "virtualWorkspaces": false
   },
   "contributes": {
-    "mcpServerDefinitionProviders": [{ "id": "kscript.docs", "label": "KScript Docs" }],
+    "mcpServerDefinitionProviders": [
+      {
+        "id": "kscript.docs",
+        "label": "KScript Docs"
+      }
+    ],
     "viewsContainers": {
-      "activitybar": [{ "id": "kscript", "title": "KScript", "icon": "./icons/activity.svg" }]
+      "activitybar": [
+        {
+          "id": "kscript",
+          "title": "KScript",
+          "icon": "./icons/activity.svg"
+        }
+      ]
     },
     "views": {
-      "kscript": [{ "id": "kscript.docsPane", "name": "Docs", "type": "webview", "contextualTitle": "KScript Docs" }]
+      "kscript": [
+        {
+          "type": "webview",
+          "id": "kscript.docsPane",
+          "name": "Docs",
+          "contextualTitle": "KScript Docs"
+        },
+        {
+          "type": "webview",
+          "id": "kscript.makePane",
+          "name": "Make",
+          "contextualTitle": "KScript Make"
+        }
+      ]
     },
-    "breakpoints": [{ "language": "kscript" }],
-    "debuggers": [{
-      "type": "kscript",
-      "label": "KScript",
-      "languages": ["kscript"],
-      "configurationAttributes": {
-        "launch": {
-          "required": ["program"],
-          "properties": {
-            "program": {
-              "type": "string",
-              "description": "Absolute path of the active .kscript file.",
-              "default": "${file}"
+    "breakpoints": [
+      {
+        "language": "kscript"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "kscript",
+        "label": "KScript",
+        "languages": [
+          "kscript"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "required": [
+              "program"
+            ],
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "Absolute path of the active .kscript file.",
+                "default": "${file}"
+              }
             }
           }
-        }
-      },
-      "initialConfigurations": [{
-        "type": "kscript",
-        "request": "launch",
-        "name": "Debug KScript File",
-        "program": "${file}"
-      }]
-    }],
-    "languages": [{
-      "id": "kscript",
-      "aliases": ["KScript", "kscript"],
-      "extensions": [".kscript"],
-      "icon": { "light": "./icons/kscript-light.svg", "dark": "./icons/kscript-dark.svg" },
-      "configuration": "./language-configuration.json"
-    }],
-    "snippets": [{ "language": "kscript", "path": "./snippets.json" }],
-    "grammars": [{
-      "language": "kscript",
-      "scopeName": "source.kscript",
-      "path": "./syntaxes/kscript.tmLanguage.json"
-    }],
+        },
+        "initialConfigurations": [
+          {
+            "type": "kscript",
+            "request": "launch",
+            "name": "Debug KScript File",
+            "program": "${file}"
+          }
+        ]
+      }
+    ],
+    "languages": [
+      {
+        "id": "kscript",
+        "aliases": [
+          "KScript",
+          "kscript"
+        ],
+        "extensions": [
+          ".kscript"
+        ],
+        "icon": {
+          "light": "./icons/kscript-light.svg",
+          "dark": "./icons/kscript-dark.svg"
+        },
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "kscript",
+        "path": "./snippets.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "kscript",
+        "scopeName": "source.kscript",
+        "path": "./syntaxes/kscript.tmLanguage.json"
+      }
+    ],
     "configuration": {
       "title": "KScript",
       "properties": {
@@ -79,17 +149,66 @@
           "type": "boolean",
           "default": true,
           "description": "Show Run, Debug and test actions above the active script."
+        },
+        "kscript.autoCloseTags": {
+          "type": "boolean",
+          "default": true,
+          "description": "Close tags as you type inside HTML document blocks."
+        },
+        "kscript.blocks.dividers": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Draw a thin line between the top-level blocks of a script (top-level document symbols), like cells in a notebook."
         }
       }
     },
     "commands": [
-      { "command": "kscript.import", "category": "KScript", "title": "Add Import…", "icon": "$(add)", "enablement": "isWorkspaceTrusted && editorLangId == kscript" },
-      { "command": "kscript.make", "category": "KScript", "title": "Make…", "icon": "$(new-file)", "enablement": "isWorkspaceTrusted && workspaceFolderCount != 0" },
-      { "command": "kscript.newScript", "category": "KScript", "title": "New Script…", "enablement": "isWorkspaceTrusted" },
-      { "command": "kscript.newProject", "category": "KScript", "title": "New Project…", "enablement": "isWorkspaceTrusted" },
-      { "command": "kscript.openDocs", "category": "KScript", "title": "Open Docs", "enablement": "isWorkspaceTrusted" },
-      { "command": "kscript.searchDocs", "category": "KScript", "title": "Search Docs", "icon": "$(search)", "enablement": "isWorkspaceTrusted" },
-      { "command": "kscript.pinDocs", "category": "KScript", "title": "Pin or Unpin Docs", "icon": "$(pin)", "enablement": "isWorkspaceTrusted" },
+      {
+        "command": "kscript.import",
+        "category": "KScript",
+        "title": "Add Import…",
+        "icon": "$(add)",
+        "enablement": "isWorkspaceTrusted && editorLangId == kscript"
+      },
+      {
+        "command": "kscript.make",
+        "category": "KScript",
+        "title": "Make…",
+        "icon": "$(new-file)",
+        "enablement": "isWorkspaceTrusted && workspaceFolderCount != 0"
+      },
+      {
+        "command": "kscript.newScript",
+        "category": "KScript",
+        "title": "New Script",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "kscript.newProject",
+        "category": "KScript",
+        "title": "New Project…",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "kscript.openDocs",
+        "category": "KScript",
+        "title": "Open Docs",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "kscript.searchDocs",
+        "category": "KScript",
+        "title": "Search Docs",
+        "icon": "$(search)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "kscript.pinDocs",
+        "category": "KScript",
+        "title": "Pin or Unpin Docs",
+        "icon": "$(pin)",
+        "enablement": "isWorkspaceTrusted"
+      },
       {
         "command": "kscript.restartServer",
         "category": "KScript",
@@ -127,37 +246,306 @@
         "category": "KScript",
         "title": "Run Script",
         "icon": "$(play)",
-        "enablement": "isWorkspaceTrusted && editorLangId == kscript && resourceScheme == file"
+        "enablement": "isWorkspaceTrusted && editorLangId == kscript && (resourceScheme == file || resourceScheme == untitled)"
       },
       {
         "command": "kscript.checkFile",
         "category": "KScript",
-        "title": "Check File",
+        "title": "Check This File",
         "icon": "$(check)",
         "enablement": "isWorkspaceTrusted && editorLangId == kscript && resourceScheme == file"
+      },
+      {
+        "command": "kscript.onEnter",
+        "enablement": "isWorkspaceTrusted",
+        "title": "Enter (ends an empty /// comment)",
+        "category": "KScript"
+      },
+      {
+        "command": "kscript.showSetup",
+        "enablement": "isWorkspaceTrusted",
+        "title": "Open Install Guide",
+        "category": "KScript"
+      },
+      {
+        "command": "kscript.runCommand",
+        "enablement": "isWorkspaceTrusted && workspaceFolderCount != 0",
+        "title": "Run Command…",
+        "category": "KScript",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "kscript.runProject",
+        "enablement": "isWorkspaceTrusted && workspaceFolderCount != 0",
+        "title": "Run Project (main.kscript)",
+        "category": "KScript"
+      },
+      {
+        "command": "kscript.runTest",
+        "enablement": "isWorkspaceTrusted",
+        "title": "Run Test",
+        "category": "KScript"
+      },
+      {
+        "command": "kscript.serve",
+        "enablement": "isWorkspaceTrusted && workspaceFolderCount != 0",
+        "title": "Serve Site",
+        "category": "KScript"
+      },
+      {
+        "command": "kscript.check",
+        "enablement": "isWorkspaceTrusted && workspaceFolderCount != 0",
+        "title": "Check Project",
+        "category": "KScript"
+      },
+      {
+        "command": "kscript.formatProject",
+        "enablement": "isWorkspaceTrusted && workspaceFolderCount != 0",
+        "title": "Format Project",
+        "category": "KScript"
+      },
+      {
+        "command": "kscript.showReferences",
+        "enablement": "isWorkspaceTrusted",
+        "title": "Show Uses",
+        "category": "KScript"
+      },
+      {
+        "command": "kscript.docs.search",
+        "enablement": "isWorkspaceTrusted",
+        "title": "Search Docs",
+        "category": "KScript",
+        "icon": "$(search)"
+      },
+      {
+        "command": "kscript.docs.open",
+        "enablement": "isWorkspaceTrusted",
+        "title": "Open Docs Page",
+        "category": "KScript"
+      },
+      {
+        "command": "kscript.docs.popup",
+        "enablement": "isWorkspaceTrusted",
+        "title": "Show Docs Popup",
+        "category": "KScript"
+      },
+      {
+        "command": "kscript.make.refresh",
+        "enablement": "isWorkspaceTrusted",
+        "title": "Refresh What Make Can Make",
+        "category": "KScript",
+        "icon": "$(refresh)"
       }
     ],
-    "keybindings": [{
-      "command": "kscript.run",
-      "key": "ctrl+f5",
-      "when": "editorTextFocus && editorLangId == kscript && resourceScheme == file && isWorkspaceTrusted"
-    }],
+    "keybindings": [
+      {
+        "command": "kscript.run",
+        "key": "ctrl+f5",
+        "when": "editorTextFocus && !inDebugMode && isWorkspaceTrusted && editorLangId == kscript && (resourceScheme == file || resourceScheme == untitled)"
+      },
+      {
+        "key": "enter",
+        "command": "kscript.onEnter",
+        "when": "editorTextFocus && editorLangId == kscript && !editorReadonly && !editorHasMultipleSelections && !suggestWidgetVisible && !inlineSuggestionVisible && !inSnippetMode && vim.mode != 'Normal' && vim.mode != 'Visual' && vim.mode != 'VisualLine' && vim.mode != 'VisualBlock' && isWorkspaceTrusted"
+      }
+    ],
     "menus": {
-      "file/newFile": [{ "command": "kscript.newScript", "when": "isWorkspaceTrusted", "group": "file" }],
+      "file/newFile": [
+        {
+          "command": "kscript.newScript",
+          "when": "isWorkspaceTrusted",
+          "group": "file"
+        }
+      ],
       "view/title": [
-        { "command": "kscript.searchDocs", "when": "view == kscript.docsPane", "group": "navigation@1" },
-        { "command": "kscript.pinDocs", "when": "view == kscript.docsPane", "group": "navigation@2" }
+        {
+          "command": "kscript.runCommand",
+          "when": "view == kscript.makePane",
+          "group": "navigation@1"
+        },
+        {
+          "command": "kscript.make.refresh",
+          "when": "view == kscript.makePane",
+          "group": "navigation"
+        }
       ],
       "editor/context": [
-        { "command": "kscript.import", "when": "editorLangId == kscript && isWorkspaceTrusted", "group": "kscript@1" },
-        { "command": "kscript.make", "when": "editorLangId == kscript && isWorkspaceTrusted", "group": "kscript@2" }
+        {
+          "command": "kscript.import",
+          "when": "editorLangId == kscript && isWorkspaceTrusted",
+          "group": "kscript@1"
+        },
+        {
+          "command": "kscript.make",
+          "when": "editorLangId == kscript && isWorkspaceTrusted",
+          "group": "kscript@2"
+        },
+        {
+          "command": "kscript.checkFile",
+          "group": "1_modification",
+          "when": "resourceScheme == file && editorLangId == kscript && isWorkspaceTrusted"
+        }
       ],
-      "editor/title": [
-        { "command": "kscript.run", "when": "editorLangId == kscript && resourceScheme == file && isWorkspaceTrusted", "group": "navigation@1" },
-        { "command": "kscript.debug", "when": "editorLangId == kscript && resourceScheme == file && isWorkspaceTrusted", "group": "navigation@2" },
-        { "command": "kscript.checkFile", "when": "editorLangId == kscript && resourceScheme == file && isWorkspaceTrusted", "group": "navigation@3" },
-        { "command": "kscript.runTestsInFile", "when": "editorLangId == kscript && resourceScheme == file && isWorkspaceTrusted && resourceFilename =~ /\\.test\\.kscript$/", "group": "navigation@4" }
+      "editor/title/run": [
+        {
+          "command": "kscript.run",
+          "when": "isWorkspaceTrusted && editorLangId == kscript && (resourceScheme == file || resourceScheme == untitled) && !(resourceFilename =~ /\\.test\\.kscript$/)",
+          "group": "navigation@0"
+        },
+        {
+          "command": "kscript.debug",
+          "when": "isWorkspaceTrusted && editorLangId == kscript && resourceScheme == file && !(resourceFilename =~ /\\.test\\.kscript$/)",
+          "group": "navigation@1"
+        },
+        {
+          "command": "kscript.runTestsInFile",
+          "when": "isWorkspaceTrusted && editorLangId == kscript && resourceScheme == file && resourceFilename =~ /\\.test\\.kscript$/",
+          "group": "navigation@2"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "kscript.docs.open",
+          "when": "false"
+        },
+        {
+          "command": "kscript.docs.popup",
+          "when": "false"
+        },
+        {
+          "command": "kscript.onEnter",
+          "when": "false"
+        },
+        {
+          "command": "kscript.runTest",
+          "when": "false"
+        },
+        {
+          "command": "kscript.showReferences",
+          "when": "false"
+        },
+        {
+          "command": "kscript.searchDocs",
+          "when": "false"
+        }
       ]
-    }
+    },
+    "walkthroughs": [
+      {
+        "id": "gettingStarted",
+        "title": "Get Started with KScript",
+        "description": "Write your first script, run it, and see how the editor helps.",
+        "steps": [
+          {
+            "id": "install",
+            "title": "Install KScript",
+            "description": "The editor uses the kscript command for errors, suggestions and running scripts.\n[Open the Install Guide](command:kscript.showSetup)",
+            "media": {
+              "markdown": "walkthrough/install.md"
+            },
+            "completionEvents": [
+              "onCommand:kscript.showSetup",
+              "onCommand:kscript.run"
+            ]
+          },
+          {
+            "id": "newScript",
+            "title": "Write your first script",
+            "description": "Open a short script that is ready to run.\n[New Script](command:kscript.newScript)",
+            "media": {
+              "markdown": "walkthrough/first-script.md"
+            },
+            "completionEvents": [
+              "onCommand:kscript.newScript"
+            ]
+          },
+          {
+            "id": "run",
+            "title": "Run it",
+            "description": "Run the script you have open and see what it prints.\n[Run Script](command:kscript.run)",
+            "media": {
+              "markdown": "walkthrough/run.md"
+            },
+            "completionEvents": [
+              "onCommand:kscript.run"
+            ]
+          },
+          {
+            "id": "mistakes",
+            "title": "Fix a mistake",
+            "description": "Mistakes are underlined as you type, and most come with a fix you can pick.",
+            "media": {
+              "markdown": "walkthrough/mistakes.md"
+            }
+          },
+          {
+            "id": "explore",
+            "title": "Find out what you can write",
+            "description": "Suggestions and hovers show what is there. The docs have the rest.\n[Open Docs](command:kscript.openDocs)",
+            "media": {
+              "markdown": "walkthrough/explore.md"
+            },
+            "completionEvents": [
+              "onCommand:kscript.openDocs"
+            ]
+          },
+          {
+            "id": "project",
+            "title": "Start a project",
+            "description": "Keep scripts, tests and settings together in one folder.\n[New Project…](command:kscript.newProject)",
+            "media": {
+              "markdown": "walkthrough/project.md"
+            },
+            "completionEvents": [
+              "onCommand:kscript.newProject"
+            ]
+          }
+        ]
+      }
+    ],
+    "configurationDefaults": {
+      "[kscript]": {
+        "editor.quickSuggestions": {
+          "other": "on",
+          "comments": "off",
+          "strings": "off"
+        },
+        "editor.suggest.showWords": false
+      }
+    },
+    "colors": [
+      {
+        "id": "kscript.blockDivider",
+        "description": "The line drawn between the top-level blocks of a KScript script.",
+        "defaults": {
+          "dark": "#ffffff26",
+          "light": "#0000001f",
+          "highContrast": "contrastBorder",
+          "highContrastLight": "contrastBorder"
+        }
+      }
+    ],
+    "taskDefinitions": [
+      {
+        "type": "kscript",
+        "required": [
+          "command"
+        ],
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          }
+        }
+      }
+    ],
+    "jsonValidation": [
+      {
+        "fileMatch": "**/kscript.json",
+        "url": "./kscript.schema.json"
+      }
+    ]
   }
 }

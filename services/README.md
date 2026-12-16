@@ -11,7 +11,8 @@ Create `kscript-services.json` alongside that executable. Use a private director
 ```json
 {
   "database": "/srv/notebook/data/notes.sqlite",
-  "identity": "/srv/notebook/data/accounts.sqlite"
+  "identity": "/srv/notebook/data/accounts.sqlite",
+  "crypto": true
 }
 ```
 

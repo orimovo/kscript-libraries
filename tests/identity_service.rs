@@ -180,8 +180,29 @@ fn reject_untrusted_fields_before_mutation() {
         ["queue.enqueue", "work", "data", "-1", "1", ""],
         ["queue.enqueue", "work", "data", "0", "101", ""],
         ["queue.enqueue", "work", "data", "0", "1", &"x".repeat(257)],
+        ["queue.schedule", "work", "invalid task", "data", "5", "3"],
+        [
+            "queue.schedule",
+            "work",
+            "daily",
+            &"é".repeat(32769),
+            "5",
+            "3",
+        ],
+        ["queue.schedule", "work", "daily", "data", "0", "1"],
+        ["queue.schedule", "work", "daily", "data", "2592001", "1"],
+        ["queue.schedule", "work", "daily", "data", "1", "101"],
     ] {
         assert_eq!(jobs.call(&args(&fields)), Err("input"));
+    }
+    for fields in [
+        &["queue.failedIds", "work", "0", "101"][..],
+        &["queue.failedIds", "work", "-1", "10"],
+        &["queue.inspectFailed", "work", "0"],
+        &["queue.retryFailed", "work", "01"],
+        &["queue.forgetFailed", "bad--name", "1"],
+    ] {
+        assert_eq!(jobs.call(&args(fields)), Err("input"));
     }
     assert_eq!(
         jobs.call(&args(&["queue.reserve", "work", "0"])),
@@ -306,24 +327,80 @@ fn delayed_jobs_and_expired_final_leases() {
 
 #[test]
 fn concurrent_claims_return_one_owner() {
-    use std::sync::{Arc, Barrier};
     let temp = Temp::new();
     let path = temp.path("jobs.db");
     let mut jobs = Jobs::open(&path).unwrap();
     jobs.call(&args(&["queue.enqueue", "work", "payload", "0", "3", ""]))
         .unwrap();
+    let results = race(&path, &["queue.reserve", "work", "30"]);
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+    assert_eq!(results.iter().filter(|r| **r == Err("empty")).count(), 3);
+}
+
+fn race(path: &str, fields: &[&str]) -> Vec<Result<Vec<String>, &'static str>> {
+    use std::sync::{Arc, Barrier};
     let gate = Arc::new(Barrier::new(4));
     let threads: Vec<_> = (0..4)
         .map(|_| {
             let gate = gate.clone();
-            let mut worker = Jobs::open(&path).unwrap();
+            let mut worker = Jobs::open(path).unwrap();
+            let request = args(fields);
             thread::spawn(move || {
                 gate.wait();
-                worker.call(&args(&["queue.reserve", "work", "30"]))
+                worker.call(&request)
             })
         })
         .collect();
-    let results: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+    threads.into_iter().map(|t| t.join().unwrap()).collect()
+}
+
+#[test]
+fn scheduled_jobs_do_not_overlap_and_retries_cannot_steal_a_lease() {
+    let temp = Temp::new();
+    let path = temp.path("schedule.db");
+    let mut jobs = Jobs::open(&path).unwrap();
+    let tick = ["queue.schedule", "mail", "daily", "payload", "3600", "1"];
+    let results = race(&path, &tick);
     assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
-    assert_eq!(results.iter().filter(|r| **r == Err("empty")).count(), 3);
+    assert_eq!(results.iter().filter(|r| **r == Err("skipped")).count(), 3);
+    let claim = args(&["queue.reserve", "mail", "60"]);
+    let first = jobs.call(&claim).unwrap();
+    let id = &first[0];
+    let retry = ["queue.retryFailed", "mail", id];
+    let inspect = args(&["queue.inspectFailed", "mail", id]);
+    let stale = args(&["queue.ack", id, &first[3]]);
+    // Move only the schedule deadline. Even when due, the task must wait
+    // through an active lease, terminal failure and operator requeue.
+    let db = Connection::open(&path).unwrap();
+    db.execute("UPDATE schedules SET next_at=0", []).unwrap();
+    assert_eq!(jobs.call(&args(&tick)), Err("skipped"));
+    assert_eq!(jobs.call(&args(&retry)).unwrap(), ["0"]);
+    assert_eq!(jobs.call(&inspect), Err("missing"));
+    db.execute("UPDATE jobs SET available_at=0", []).unwrap();
+    assert_eq!(jobs.call(&inspect).unwrap(), ["payload", "1"]);
+    assert_eq!(jobs.call(&args(&tick)), Err("skipped"));
+    let results: Vec<_> = race(&path, &retry)
+        .into_iter()
+        .map(Result::unwrap)
+        .collect();
+    assert_eq!(results.iter().filter(|r| r[0] == "1").count(), 1);
+    assert_eq!(results.iter().filter(|r| r[0] == "0").count(), 3);
+    assert_eq!(jobs.call(&args(&tick)), Err("skipped"));
+    let second = jobs.call(&claim).unwrap();
+    assert_eq!(second[0], *id);
+    assert_ne!(second[3], first[3]);
+    assert_eq!(jobs.call(&stale).unwrap(), ["0"]);
+    assert_eq!(
+        jobs.call(&args(&["queue.ack", id, &second[3]])).unwrap(),
+        ["1"]
+    );
+    let next = jobs.call(&args(&tick)).unwrap();
+    assert_ne!(next[0], *id);
+    let fresh = jobs.call(&claim).unwrap();
+    jobs.call(&args(&["queue.ack", &fresh[0], &fresh[3]]))
+        .unwrap();
+    drop(jobs);
+    let mut jobs = Jobs::open(&path).unwrap();
+    assert_eq!(jobs.call(&args(&tick)), Err("skipped"));
+    assert_eq!(jobs.call(&claim), Err("empty"));
 }

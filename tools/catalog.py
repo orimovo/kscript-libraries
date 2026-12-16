@@ -16,7 +16,7 @@ WEB = ("kscript.json", "kscript.lock", "web.kscript",
 CATALOG = "kscript-libraries-v1.json"
 EDITOR = "kscript-ide.vsix"
 MAX_CATALOG = 4 * 1024 * 1024
-MAX_EDITOR = 65536
+MAX_EDITOR = 131072
 
 
 def read(path, limit):

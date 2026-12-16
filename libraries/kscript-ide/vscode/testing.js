@@ -27,12 +27,12 @@ function registerTests(context, invoke, activeFile) {
   }
   controller.resolveHandler = controller.refreshHandler = async () => { await discover(); };
 
-  async function runFile(run, item, signal) {
+  async function runFile(run, item, signal, filter) {
     const doc = workspace.textDocuments.find(d => d.uri.toString() === item.id);
     if (doc?.isDirty && (!(await doc.save()) || doc.isDirty)) throw new Error('Save the test file first.');
     if (signal.aborted) return run.skipped(item);
-    const report = await invoke('test', item.uri.fsPath, item, signal);
-    if (!report.cases) throw new Error(report.diagnostics?.[0]?.code || 'Invalid test report.');
+    const report = await invoke('test', item.uri.fsPath, item, signal, filter);
+    if (!report.cases?.length) throw new Error(report.diagnostics?.[0]?.code || 'Invalid test report.');
     const errors = [];
     for (const result of report.cases) {
       const line = (result.passed ? 'PASS ' : 'FAIL ') + result.name + '\n' + (result.output || '');
@@ -46,7 +46,7 @@ function registerTests(context, invoke, activeFile) {
     else run.passed(item);
   }
 
-  async function runTests(request, token) {
+  async function runTests(request, token, filter) {
     if (!workspace.isTrusted || token?.isCancellationRequested) return;
     const items = request.include || await discover();
     if (!items.length) return window.showInformationMessage('No KScript test files found.');
@@ -63,7 +63,7 @@ function registerTests(context, invoke, activeFile) {
         }
         run.started(item);
         try {
-          await runFile(run, item, abort.signal);
+          await runFile(run, item, abort.signal, filter);
         } catch (error) {
           if (abort.signal.aborted) run.skipped(item);
           else run.errored(item, new vscode.TestMessage(error.message));
@@ -80,6 +80,12 @@ function registerTests(context, invoke, activeFile) {
     watcher.onDidCreate(() => controller.refreshHandler()),
     watcher.onDidDelete(uri => controller.items.delete(uri.toString())),
     controller.createRunProfile('Run KScript Tests', vscode.TestRunProfileKind.Run, runTests, true),
+    commands.registerCommand('kscript.runTest', async (uri, name) => {
+      const doc = await activeFile();
+      if (doc && isTest(doc) && uri?.toString() === doc.uri.toString() && /^test[A-Z_]\w*$/.test(name)) {
+        await runTests(new vscode.TestRunRequest([add(doc.uri)]), undefined, name);
+      }
+    }),
     commands.registerCommand('kscript.runTests', () => runTests(new vscode.TestRunRequest())),
     commands.registerCommand('kscript.runTestsInFile', async () => {
       const doc = await activeFile();

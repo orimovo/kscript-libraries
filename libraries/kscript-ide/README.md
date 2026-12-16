@@ -6,12 +6,17 @@ The extension looks for `~/.kscript/bin/kscript` (`kscript.exe` on Windows). For
 
 ## Getting started
 
-- **KScript: New Script** creates a `.kscript` file with a runnable example. **New Project** uses the installed CLI to create an application or web starter in a new directory. Neither command overwrites an existing file or directory.
+- **KScript: New Script** creates a `.kscript` file with a runnable example. **New Project** uses the installed CLI to create an CLI, API, full-stack or web application in a new directory. Neither command overwrites an existing file or directory.
 - **Run Script** (Ctrl+F5) saves the active file and runs it as a terminal task. Runtime errors stay in the terminal.
 - **Debug Script** or **Start Debugging** (F5) launches the active file with `kscript debug --env dev`. Choose **KScript** if prompted. The generated launch configuration uses `${file}` and requires a developer CLI with debugger support.
 - **Check File** saves the active file and checks its dependency graph. Errors appear in Problems. A message about a different file includes its path.
 - **Format Document** formats the current buffer through the developer CLI. Review and save the result normally.
 - **Run Tests** discovers `*.test.kscript` files across the workspace. Use **Run Tests in This File** or select a file in the Testing view. The CLI executes a file at a time. The Testing output lists individual cases, output and failures. A dirty test file is saved before execution.
+
+- **Run Command** lists supported commands reported by the installed binary. **Run Project**, **Check Project**, **Serve Site** and **Format Project** use the selected workspace. Check the proposed edits before saving formatted files.
+- **Add Import** inserts a local module or selected library with an unused alias. Type `f` at the start of a statement for snippets or use **Insert Snippet**. HTML document blocks support closing tags.
+- **Make** in the sidebar lists the installed CLI's generators. Open the folder containing `kscript.json`, select a generator and enter a name such as `BlogPost`. The editor opens the generated file. **KScript: Make** also works from the command palette.
+- The code lens above a named test runs that case with `kscript test --filter`. Make, project discovery and filtered tests need a developer binary containing those commands. The 0.1.5 preview predates these additions.
 
 Set `kscript.codeLens.enabled` to `false` to hide Run, Debug, test and reference actions above the code.
 
@@ -19,7 +24,7 @@ Set `kscript.codeLens.enabled` to `false` to hide Run, Debug, test and reference
 
 With a current developer CLI and `kscript/lsp` 0.2.0, the editor provides completion details, signature help, type and parameter hints, semantic highlighting, folding, the Outline, hover documentation and links to relative KScript imports. Use F12 to jump to a definition, **Go to Type Definition** for a type, Shift+F12 to find references and F2 to rename a symbol. The lightbulb offers eligible `let` and `var` fixes. Go to Symbol in Workspace searches open KScript buffers. Renaming a script within its directory updates direct relative imports in open buffers in that directory.
 
-Open **KScript** in the activity bar to follow the caret or highlighted completion. **Search Docs** finds built-in types, properties and methods offline. Selecting a result pins the entry. Use the pin button to resume following the caret. On VS Code versions with MCP providers, the extension also offers **KScript Docs** to agent clients. The CLI checks the project's tool selection before serving its read-only catalogue.
+Open **KScript** in the activity bar to follow the caret or highlighted completion. **Search Docs** finds built-in types, properties and methods offline. Selecting a result pins the entry. Open the popup to inspect a worked example and follow links between entries. Use the pin button to resume following the caret. On VS Code versions with MCP providers, the extension also offers **KScript Docs** to agent clients. The CLI checks the project's tool selection before serving its read-only catalogue.
 
 The extension uses `kscript lsp --env dev` over local standard I/O. Click **KScript** in the status bar to see the connection log. Run **KScript: Restart Language Server** after replacing the executable. Older servers continue to provide completion and diagnostics.
 
@@ -36,13 +41,13 @@ python3 -B tools/builds.py ide --output /tmp/kscript-ide-build
 python3 -B tests/ide/check.py /absolute/path/to/kscript --editor
 ```
 
-Use a fresh output directory. The pinned builder checks that two builds are byte-identical. The tests require Node 18 or newer, a developer CLI with LSP, testing and formatting, and a Rust toolchain for the standalone test. Add `--code /path/to/VSCode/code` for an installed-extension test in a disposable VS Code profile on Linux. A headless session needs Xvfb. Add `--debug` for a live debug session. Omit `--editor` when testing compatibility with an older server.
+Use a fresh output directory. The pinned builder checks that two builds are byte-identical. The developer archive is capped at 128 KiB. Regenerate syntax and snippets with `python3 -B libraries/kscript-ide/generate.py /absolute/path/to/kscript`. The CLI supplies the language catalogue and executes the package’s [snippet generator](syntax/generate.kscript). The tests require Node 18 or newer, a developer CLI with LSP, testing and formatting, and a Rust toolchain for the standalone test. Add `--code /path/to/VSCode/code` for an installed-extension test in a disposable VS Code profile on Linux. A headless session needs Xvfb. Add `--debug` for a live debug session. Omit `--editor` when testing compatibility with an older server.
 
 The KScript command returns an installation request. The CLI owns the verified archive and editor process. The VS Code integration adapts the [original KScript extension](https://github.com/orimovo/kscript/tree/master/editors/vscode) icons, code-mode language configuration, commands and grammar for the current compiler. The original license is included.
 
 ## FlowIDE desktop
 
-Install the KScript developer CLI. In FlowIDE 0.20.1, disable the bundled C# KScript extension (`orimovo.kscript`). Choose **Extensions → + → From a file**, import the 0.3.0 `kscript-ide.vsix` from the matching catalogue and reopen a trusted folder. The extension uses `~/.kscript/bin/kscript` by default. Set `kscript.server.path` to an absolute path for custom installs. Older 0.2.0 archives have a Check File and Format incompatibility with FlowIDE's extension host.
+Install the KScript developer CLI. In FlowIDE 0.20.1, disable the bundled C# KScript extension (`orimovo.kscript`). Choose **Extensions → + → From a file**, import the 0.4.0 `kscript-ide.vsix` from the matching catalogue and reopen a trusted folder. The extension uses `~/.kscript/bin/kscript` by default. Set `kscript.server.path` to an absolute path for custom installs. Older 0.2.0 archives have a Check File and Format incompatibility with FlowIDE's extension host.
 
 Use the integrated terminal to run `kscript new --app demo`. Open `demo/main.kscript` and try completion, Check File and Format Document. Run `kscript main.kscript` from the demo folder. The VS Code debugger instructions above apply to VS Code.
 

@@ -24,7 +24,7 @@ def package(root, env, cli):
         subprocess.run([sys.executable, "-B", LIB / "build.py", "--output", path],
                        check=True, env=env, timeout=30)
     assert vsix.read_bytes() == second.read_bytes()
-    assert vsix.stat().st_size < 65536
+    assert vsix.stat().st_size < 131072
     with zipfile.ZipFile(vsix) as archive:
         assert archive.testzip() is None
         archive.extractall(root)
@@ -134,6 +134,8 @@ if __name__ == "__main__":
         command(directory / "command", executable, environment)
         subprocess.run(["node", HERE / "check.js", directory, executable], check=True,
                        timeout=45, env=environment)
+        subprocess.run(["node", HERE / "idecommands.js", directory, executable], check=True,
+                       timeout=60, env=environment)
         if options.code:
             editor(directory, executable, options.code.resolve(), archive, environment, options.debug)
     print("KScript IDE checks passed")

@@ -1,4 +1,9 @@
 export type DelaySeconds with [int] { min: 0, max: 2592000 }
 export type LeaseSeconds with [int] { min: 1, max: 86400 }
 export type Attempts with [int] { min: 1, max: 100 }
+export type JobId with [int] { min: 1 }
+export type Cursor with [int] { min: 0 }
+export type PageSize with [int] { min: 1, max: 100 }
+export type IntervalSeconds with [int] { min: 1, max: 2592000 }
 export interface Job { id: int, payload: string, attempts: int, lease: string, expiresAt: int }
+export interface Failure { id: JobId, payload: string, attempts: Attempts }

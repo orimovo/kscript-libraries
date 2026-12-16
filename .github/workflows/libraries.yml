@@ -148,7 +148,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: orimovo/kscript-lang
-          ref: 4807525498d708a33e7ab7ed605a508b015ce40a
+          ref: 348f2f2ae7250b1c2a2f85e38d7df9793e566c39
           path: toolchain
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -216,6 +216,7 @@ jobs:
           KSCRIPT_TEST_POSTGRES="postgresql://$(id -un)@$socket/kscript_test?sslmode=disable" \
             python3 -B tests/storage.py "$cli" "$service"
           python3 -B tests/identity.py "$cli" "$service"
+          python3 -B tests/queue_ops.py "$cli" "$service"
           python3 -B tests/webstack.py "$cli" "$service"
           python3 -B tests/application.py "$cli" "$service"
           python3 -B tests/delivery.py "$cli" "$service"

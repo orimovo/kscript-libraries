@@ -4,11 +4,30 @@
 const vscode = require('vscode');
 const { window, workspace } = vscode;
 const path = require('node:path');
+const fs = require('node:fs/promises');
+const { projectFolder, generate, openGenerated } = require('./make');
 const snippets = Object.values(require('./snippets.json'));
 const byPrefix = new Map(snippets.map(item => [item.prefix, item]));
 const identifier = /^[a-zA-Z_][a-zA-Z_0-9]*$/;
 const safeModule = /^(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+\.kscript$/;
 const defaults = body => body.join('\n').replace(/\$\{\d+:([^}]*)\}/g, '$1');
+
+// Project edits and links must stay in the selected folder, even when a
+// search provider follows links. A nested package owns its own formatting.
+async function sourceIn(folder, file, hasManifest) {
+  let dir = folder.uri.fsPath;
+  if (path.resolve(file) !== file) return false;
+  const relative = path.relative(dir, file);
+  if (path.isAbsolute(relative) || !relative.endsWith('.kscript')) return false;
+  const parts = relative.split(path.sep);
+  if (parts[0] === '..') return false;
+  for (const name of parts.slice(0, -1)) {
+    dir = path.join(dir, name);
+    if (!(await fs.lstat(dir)).isDirectory()) return false;
+    if (hasManifest && await hasManifest(dir)) return false;
+  }
+  return (await fs.lstat(file)).isFile();
+}
 
 function example(prefix) {
   const item = byPrefix.get(prefix);
@@ -62,9 +81,10 @@ function registerHelpers(context, invoke) {
     for (const file of files) {
       if (file.scheme !== 'file' || file.fsPath === doc.uri.fsPath || file.fsPath.endsWith('.test.kscript')) continue;
       const rel = path.relative(path.dirname(doc.uri.fsPath), file.fsPath).split(path.sep).join('/');
-      if (safeModule.test(rel) && !used.has(rel)) targets.push('./' + rel);
+      if (safeModule.test(rel) && !used.has(rel) && await sourceIn(folder, file.fsPath).catch(() => false)) targets.push('./' + rel);
     }
     const root = folder.uri.fsPath;
+    if (!current(doc, version)) return;
     const list = await invoke(['lib', 'list'], root);
     for (const item of list.libraries) {
       if (item.status === 'selected' && item.path && /^[\w-]+\/[\w-]+$/.test(item.package)) targets.push(item.package);
@@ -86,20 +106,16 @@ function registerHelpers(context, invoke) {
   // Port of the original Make picker. Query the selected executable rather
   // than keeping a second registry of generators in the extension.
   async function make() {
-    if (!workspace.isTrusted) return;
-    const doc = window.activeTextEditor?.document;
-    const folder = (doc && workspace.getWorkspaceFolder(doc.uri)) || workspace.workspaceFolders?.[0];
-    if (folder?.uri.scheme !== 'file') return window.showInformationMessage('Open a local project folder first.');
-    const root = folder.uri.fsPath;
+    const root = projectFolder();
+    if (!root) return window.showInformationMessage('Open a local project folder first.');
     const { templates } = await invoke(['make', '--list'], root);
     const chosen = await window.showQuickPick(templates.map(t => ({ label: t.type, description: t.description })), { title: 'KScript Make' });
     if (!chosen || !workspace.isTrusted) return;
     const name = await window.showInputBox({ prompt: 'Name for ' + chosen.label, validateInput: value =>
       /^[A-Za-z][A-Za-z0-9]*$/.test(value) ? undefined : 'Use a name such as BlogPost.' });
     if (!name || !workspace.isTrusted) return;
-    const result = await invoke(['make', chosen.label, name], root);
-    const file = result.files?.[0];
-    if (workspace.isTrusted && safeModule.test(file)) await window.showTextDocument(vscode.Uri.joinPath(folder.uri, file));
+    const files = await generate(invoke, root, chosen.label, name);
+    await openGenerated(root, files[0]);
   }
   for (const [name, action] of [['kscript.import', addImport], ['kscript.make', make]]) {
     context.subscriptions.push(vscode.commands.registerCommand(name, async () => {
@@ -108,4 +124,4 @@ function registerHelpers(context, invoke) {
   }
 }
 
-module.exports = { registerHelpers, statements, example, snippets };
+module.exports = { registerHelpers, statements, example, snippets, sourceIn };

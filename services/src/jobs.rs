@@ -1,11 +1,16 @@
 //! One row per outstanding job. While leased, available_at is the deadline.
 //! The final expired attempt remains visible as a failure even after a crash.
 use crate::identity::{bound, database, digest, token};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 type Reply = Result<Vec<String>, &'static str>;
 
 pub struct Jobs(Connection);
+
+// A final attempt still being processed belongs exclusively to its worker.
+// Every operator operation checks the same condition in the statement itself.
+const FAILED: &str = "name=?1 AND attempts>=max_attempts
+                     AND (lease_hash IS NULL OR available_at<=unixepoch('subsec'))";
 
 fn queue(name: &str) -> Result<&str, &'static str> {
     if name.len() > 128
@@ -56,6 +61,13 @@ impl Jobs {
             [op, name, ttl] if op == "queue.reserve" => {
                 self.reserve(queue(name)?, bound(ttl, 1, 86_400)?)
             }
+            [op, name, task, data, interval, max] if op == "queue.schedule" => self.schedule(
+                queue(name)?,
+                queue(task)?,
+                data,
+                bound(interval, 1, 2_592_000)?,
+                bound(max, 1, 100)?,
+            ),
             [op, id, lease] if op == "queue.ack" => {
                 let count = self.0.execute(
                     "DELETE FROM jobs WHERE id=?1 AND lease_hash=?2 AND available_at>unixepoch('subsec')",
@@ -83,16 +95,97 @@ impl Jobs {
                 let count: i64 = self
                     .0
                     .query_row(
-                        "SELECT count(*) FROM jobs WHERE name=?1 AND attempts>=max_attempts
-                     AND (lease_hash IS NULL OR available_at<=unixepoch('subsec'))",
+                        &format!("SELECT count(*) FROM jobs WHERE {FAILED}"),
                         [queue(name)?],
                         |row| row.get(0),
                     )
                     .map_err(|_| "storage")?;
                 Ok(vec![count.to_string()])
             }
+            [op, name, after, limit] if op == "queue.failedIds" => {
+                let mut query = self
+                    .0
+                    .prepare_cached(&format!(
+                        "SELECT id FROM jobs WHERE {FAILED} AND id>?2 ORDER BY id LIMIT ?3"
+                    ))
+                    .map_err(|_| "storage")?;
+                query
+                    .query_map(
+                        params![
+                            queue(name)?,
+                            bound(after, 0, i64::MAX)?,
+                            bound(limit, 1, 100)?
+                        ],
+                        |row| Ok(row.get::<_, i64>(0)?.to_string()),
+                    )
+                    .map_err(|_| "storage")?
+                    .collect::<Result<_, _>>()
+                    .map_err(|_| "storage")
+            }
+            [op, name, id] if op == "queue.inspectFailed" => self
+                .0
+                .query_row(
+                    &format!("SELECT payload, attempts FROM jobs WHERE {FAILED} AND id=?2"),
+                    params![queue(name)?, bound(id, 1, i64::MAX)?],
+                    |row| Ok(vec![row.get(0)?, row.get::<_, i64>(1)?.to_string()]),
+                )
+                .optional()
+                .map_err(|_| "storage")?
+                .ok_or("missing"),
+            [op, name, id] if op == "queue.retryFailed" || op == "queue.forgetFailed" => {
+                let action = if op == "queue.retryFailed" {
+                    "UPDATE jobs SET attempts=0,lease_hash=NULL,available_at=unixepoch('subsec')"
+                } else {
+                    "DELETE FROM jobs"
+                };
+                let count = self
+                    .0
+                    .execute(
+                        &format!("{action} WHERE {FAILED} AND id=?2"),
+                        params![queue(name)?, bound(id, 1, i64::MAX)?],
+                    )
+                    .map_err(|_| "storage")?;
+                Ok(vec![count.to_string()])
+            }
             _ => Err("operation"),
         }
+    }
+
+    fn schedule(&mut self, name: &str, task: &str, data: &str, interval: i64, max: i64) -> Reply {
+        if data.len() > 65_536 {
+            return Err("input");
+        }
+        // The cursor survives acknowledgement and service restarts. Do not
+        // reuse producer deduplication keys, which are released on ack.
+        let tx = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| "storage")?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS schedules (
+                name TEXT NOT NULL, task TEXT NOT NULL,
+                job_id INTEGER NOT NULL, next_at REAL NOT NULL,
+                PRIMARY KEY (name, task)
+            ) STRICT",
+        )
+        .map_err(|_| "storage")?;
+        let id: Option<i64> = tx.query_row(
+            "INSERT INTO jobs(name,payload,available_at,max_attempts)
+             SELECT ?1,?3,unixepoch('subsec'),?4 WHERE NOT EXISTS (
+                 SELECT 1 FROM schedules WHERE name=?1 AND task=?2
+                 AND (next_at>unixepoch('subsec') OR EXISTS (SELECT 1 FROM jobs WHERE id=schedules.job_id))
+             ) RETURNING id",
+            params![name, task, data, max],
+            |row| row.get(0),
+        ).optional().map_err(|_| "storage")?;
+        let Some(id) = id else { return Err("skipped") };
+        tx.execute(
+            "INSERT INTO schedules(name,task,job_id,next_at) VALUES (?1,?2,?3,unixepoch('subsec')+?4)
+             ON CONFLICT(name,task) DO UPDATE SET job_id=excluded.job_id,next_at=excluded.next_at",
+            params![name, task, id, interval],
+        ).map_err(|_| "storage")?;
+        tx.commit().map_err(|_| "storage")?;
+        Ok(vec![id.to_string()])
     }
 
     fn enqueue(&mut self, name: &str, data: &str, delay: i64, max: i64, key: &str) -> Reply {

@@ -1,11 +1,13 @@
 import "kscript/auth" as auth
+import "kscript/crypto" as crypto
 import "kscript/http" as http
+import "kscript/live" as live
 import "kscript/orm" as orm
 import "kscript/router" as router
-import "kscript/sql" as sql
 import "kscript/web" as web
 
-enum Endpoint { health, register, login, logout, read, save }
+enum Endpoint { health, register, login, logout, read, create, update, remove, editor }
+interface Note { owner: string, body: string }
 
 fn credentials(ctx: web.Context): web.Response {
     let input = ctx->validate([
@@ -24,6 +26,49 @@ fn credentials(ctx: web.Context): web.Response {
     return ctx->text(session?.token ?? "")
 }
 
+fn result(ctx: web.Context, saved: orm.Mutation): web.Response {
+    if saved.code == "sql_constraint" { return ctx->conflict() }
+    if not saved.ok { return ctx->serviceUnavailable() }
+    if saved.affected == 0 { return ctx->notFound() }
+    return ctx->noContent()
+}
+
+fn notes(ctx: web.Context, identity: auth.Identity, authorization: string): web.Response {
+    // Neither the path nor submitted fields can select the record key.
+    let owner = identity.user?.subject ?? ""
+    if not identity->owns(owner) { return ctx->forbidden() }
+    let model = orm.model("notes", {owner: orm.Field.text, body: orm.Field.text}, "owner")
+    if ctx.name == Endpoint.remove {
+        if ctx.request.body != "" { return ctx->badRequest() }
+        return result(ctx, model->delete(owner))
+    }
+    let rules = [web.rule("body", maxLength: 4096)]
+    if ctx.name in [Endpoint.create, Endpoint.update] {
+        let input = ctx->validate(rules)
+        if not input.ok { return ctx->error(input.status) }
+        let note: Note = {owner: owner, body: input.values.body}
+        if ctx.name == Endpoint.create { return result(ctx, model->create(note)) }
+        return result(ctx, model->update(owner, {body: note.body}))
+    }
+    let record = model->find(owner)
+    if not record.ok { return ctx->serviceUnavailable() }
+    if record.row == null { return ctx->notFound() }
+    let note: Note = record.row ?? {}
+    if not identity->owns(note.owner) { return ctx->forbidden() }
+    if ctx.name == Endpoint.read { return ctx->text(note.body) }
+
+    // Derive a separate form token from the authenticated random session.
+    // Never send the bearer token or its database digest in the markup.
+    let csrf = crypto.sha256("notebook.edit.v1\n" + authorization->lower())
+    if ctx->isMethod(http.Method.POST) {
+        let input = live.submit(ctx, "edit", csrf, rules)
+        if not input.ok { return ctx->error(input.status) }
+        return result(ctx, model->update(owner, {body: input.values.body}))
+    }
+    let field = live.field("body", "Private note", note.body)
+    return ctx->html(live.form("edit", csrf, [field], "Save"))
+}
+
 fn handle(ctx: web.Context): web.Response {
     if not ctx->isReady() { return ctx->error() }
     if ctx.name == Endpoint.health { return ctx->json('{"ok":true}') }
@@ -33,27 +78,12 @@ fn handle(ctx: web.Context): web.Response {
         if not identity->isGuest() { return ctx->forbidden() }
         return credentials(ctx)
     }
-    if not identity->isSignedIn() { return ctx->forbidden() }
-    let owner = identity.user?.subject ?? ""
-    if owner == "" { return ctx->forbidden() }
+    if not identity->isSignedIn() or authorization == null { return ctx->forbidden() }
     if ctx.name == Endpoint.logout {
         if not auth.signOut(authorization) { return ctx->forbidden() }
         return ctx->noContent()
     }
-    if ctx.name == Endpoint.save {
-        let input = ctx->validate([web.rule("body", maxLength: 4096)])
-        if not input.ok { return ctx->error(input.status) }
-        let text: string = input.values.body
-        let saved = sql.execute("INSERT INTO notes (owner, body) VALUES ($1,$2) ON CONFLICT (owner) DO UPDATE SET body=excluded.body", [owner, text])
-        if not saved.ok { return ctx->serviceUnavailable() }
-        return ctx->noContent()
-    }
-    let notes = orm.model("notes", {owner: orm.Field.text, body: orm.Field.text}, "owner")
-    let record: orm.Lookup = notes->find(owner)
-    if not record.ok { return ctx->serviceUnavailable() }
-    if record.row == null { return ctx->notFound() }
-    let row = record.row ?? {}
-    return ctx->text(row.body)
+    return notes(ctx, identity, authorization)
 }
 
 let routes = router.table([
@@ -62,7 +92,11 @@ let routes = router.table([
     web.route(http.Method.POST, "/login", Endpoint.login),
     web.route(http.Method.POST, "/logout", Endpoint.logout),
     web.route(http.Method.GET, "/note", Endpoint.read),
-    web.route(http.Method.POST, "/note", Endpoint.save)
+    web.route(http.Method.POST, "/note", Endpoint.create),
+    web.route(http.Method.PUT, "/note", Endpoint.update),
+    web.route(http.Method.DELETE, "/note", Endpoint.remove),
+    web.route(http.Method.GET, "/editor", Endpoint.editor),
+    web.route(http.Method.POST, "/editor", Endpoint.editor)
 ])
 let context = web.dispatch(routes, http.receive())
 let response = handle(context)
