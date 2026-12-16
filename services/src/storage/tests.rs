@@ -5,7 +5,12 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("ksql-{name}-{}", std::process::id()));
+        // macOS can return /var/folders via a symlink. Use the physical
+        // test root and keep SQLite's no-follow rule for all databases.
+        let dir = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("ksql-{name}-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         Self(dir)
     }
