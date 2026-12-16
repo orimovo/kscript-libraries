@@ -78,11 +78,14 @@ export fn compose(template: string, values: map, components: map): string {
         let child = slot->startsWith(">")
         let key = (attr or child) ? slot->slice(1) : slot
         assert(key != "" and key->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"))
+        // Keep the complete literal opening tag across successive attribute
+        // slots. Never infer context from substituted values.
+        let tag = prefix->split(">")->last()
         if attr {
-            assert(tail->startsWith('"') and values->has(key))
+            assert(tag->contains("<") and tail->startsWith('"') and values->has(key))
             result += attribute(prefix, values[key])
         } else {
-            assert(not prefix->split(">")->last()->contains("<"))
+            assert(not tag->contains("<"))
             if child {
                 assert(components->has(key))
                 result += components[key]
@@ -92,7 +95,7 @@ export fn compose(template: string, values: map, components: map): string {
             }
         }
         result += tail
-        prefix = tail
+        prefix = attr ? tag + tail : tail
     }
     return result
 }

@@ -27,10 +27,10 @@
       "imports": {},
       "manifest": {
         "name": "kscript/html",
-        "sha256": "46f6c4c7d3e46003298822d8b1176e986f9bed122ebe8342b43bc7063935dcb7",
-        "version": "0.2.0"
+        "sha256": "b98a3564a5e2aafbfd1bdebf8e578ddbf74dd8c91e45f27d3f8f3e1e0659b4f9",
+        "version": "0.2.1"
       },
-      "sha256": "1602cab7e1ab10ae4760a34fcca516cc1dac8790f774d25523f470d45d547fce"
+      "sha256": "7b35dc7685ed3dfd406063ec6e55e98af69f15377e24429ce61d068fd537143f"
     },
     "kscript-http/src/index.kscript": {
       "imports": {},

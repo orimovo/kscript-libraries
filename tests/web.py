@@ -280,6 +280,9 @@ if req.path == "/invalid-type" {
     for template, value in [
         ('<a href="{{@v}}">', 'javascript:alert(1)'),
         ('<img src="{{@v}}">', '//elsewhere'),
+        ('<a title="{{@v}}" href="{{v}}">', 'http://example.invalid'),
+        ('<a title="{{@v}}" href="{{@v}}">', 'http://example.invalid'),
+        ('<a title="{{@v}}" href="{{>v}}">', 'text'),
         ('<a onclick="{{@v}}">', 'alert(1)'),
         ('<a href="{{v}}">', 'unsafe'), ('<a href="{{@v}}more">', 'unsafe'),
         ('{{>v}}', 'user text'), ('{{missing}}', ''), ('{{v', ''),
