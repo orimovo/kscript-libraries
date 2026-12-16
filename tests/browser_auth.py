@@ -40,8 +40,10 @@ def digest(text):
     return hashlib.sha256(text.encode("ascii")).hexdigest()
 
 
-def programs(cli, work, name, source, libraries, delegated):
+def programs(cli, work, name, source, libraries, delegated, modules=()):
     work.mkdir()
+    for module in modules:
+        shutil.copy(EXAMPLE / module, work)
     deps = {}
     for lib in libraries.split():
         package = "kscript-" + lib
@@ -132,12 +134,14 @@ def exercise(cli, provider, root, receiver):
     deliver = sender(cli, provider, root, receiver)
     work = root / "accounts"
     source = (EXAMPLE / "main.kscript").read_text(encoding="utf-8")
-    commands = programs(cli, work, "accounts", source, "auth service web query router http html", "auth")
+    commands = programs(cli, work, "accounts", source, "auth service web query router http html middleware",
+                        "auth", modules=["forms.kscript"])
     private = root / "provider"
     outbox = root / "outbox"
     outbox.mkdir(mode=0o700)
     database = root / "accounts.sqlite"
-    config = {"identity": str(database), "recoveryOutbox": str(outbox)}
+    config = {"identity": str(database), "recoveryOutbox": str(outbox),
+              "authThrottle": {"maxAttempts": 2, "windowSeconds": 600}}
     service = configure(provider, private, config)
     grants = ["--service", service, "--listen", "127.0.0.1:0", "--serve", "--workers", "2"]
 
@@ -165,6 +169,9 @@ def exercise(cli, provider, root, receiver):
         allowed = expected if isinstance(expected, tuple) else (expected,)
         assert reply.status in allowed, (path, expected, reply.status)
         assert reply.getheader("Cache-Control") == "no-store"
+        assert reply.getheader("X-Frame-Options") == "DENY"
+        if reply.getheader("Content-Type").startswith("text/html"):
+            assert "form-action 'self'" in reply.getheader("Content-Security-Policy")
         assert not any(value in text for value in [PASSWORD, CHANGED, RESET])
         cookies = reply.headers.get_all("Set-Cookie", [])
         assert len(cookies) <= 1
@@ -188,7 +195,9 @@ def exercise(cli, provider, root, receiver):
             assert "<h1>Sign in</h1>" in body and 'minlength="15" maxlength="1024"' in body
         else:
             assert not header and "<h1>Signed in</h1>" in body
-        csrf, = set(re.findall(r'name="csrf" value="([a-f0-9]{64})"', body))
+        proofs = re.findall(r'name="csrf" value="([a-f0-9]{64})"', body)
+        assert len(proofs) == body.count('<form method="post"') == 4
+        csrf, = set(proofs)
         assert token(cookie) not in body and digest(token(cookie)) not in body
         return cookie, csrf
 
@@ -230,6 +239,10 @@ def exercise(cli, provider, root, receiver):
             guest = form()
             other = form()
             assert guest != other
+            sessions = db("SELECT count(*) FROM browsers")
+            request("/private", expected=405)
+            request("/missing", expected=404)
+            assert db("SELECT count(*) FROM browsers") == sessions
             assert not request(cookie="theme=light; " + guest[0])[1]
             request(cookie=guest[0], expected=403, Authorization="Bearer bad")
             for invalid in ("", NAME, NAME + "=", NAME + "=bad", guest[0] + "; " + other[0],
@@ -243,16 +256,26 @@ def exercise(cli, provider, root, receiver):
             request("/register", guest[0], user, 422)
             request("/register", guest[0], dict(user, csrf=other[1]), 403)
             post("/private", guest, 403)
+            post("/password", guest, 403, current=PASSWORD, password=CHANGED)
+            post("/login", guest, 422, **dict(user, owner="other"))
             post("/rotate", guest, 403)
             post("/logout", guest, 403)
+            before = db("SELECT count(*) FROM auth_attempts")
             first = post("/register", guest, 202, **user)
             assert post("/register", guest, 202, **dict(user, password=CHANGED)) == first
+            assert post("/register", other, 202, **user) == first
+            # Failed CSRF and cross-origin attempts must never use the budget.
+            post("/login", (guest[0], other[1]), 403, **user)
+            request("/login", guest[0], dict(user, csrf=guest[1]), 403, Origin="https://elsewhere.test")
+            assert db("SELECT count(*) FROM auth_attempts") == [(before[0][0] + 2,)]
             post("/login", guest, 403, **dict(user, password=CHANGED))
             signed = login(guest, user)
             post("/register", signed, 403, **user)
             post("/login", signed, 403, **user)
             post("/recover", signed, 403, address=user["address"])
             assert post("/private", signed)[0] == "Private page"
+            request("/private", signed[0], [("csrf", signed[1])] * 2, 400)
+            post("/private", signed, 422, address=user["address"])
             for path in ("/private", "/rotate", "/logout"):
                 post(path, (signed[0], other[1]), 403)
                 request(path, signed[0], {"csrf": signed[1]}, 403, Origin="https://elsewhere.test")
@@ -292,6 +315,17 @@ def exercise(cli, provider, root, receiver):
             post("/reset", recover, 403, code=code, password=RESET)
             post("/login", form(), 403, **user)
             changed = login(form(), dict(user, password=CHANGED))
+            # Share the password budget across guests and signed-in password
+            # changes. Keep active sessions and recovery usable under throttle.
+            unknown = dict(user, address=f"nobody{index}@example.test")
+            rejected = post("/login", recover, 403, **unknown)
+            assert post("/login", form(), 403, **unknown) == rejected
+            assert post("/login", recover, 403, **unknown) == rejected
+            assert post("/login", recover, 403, **dict(user, address=user["address"].lower())) == rejected
+            post("/password", changed, 403, current=PASSWORD, password=RESET)
+            assert post("/login", form(), 403, **dict(user, password=CHANGED)) == rejected
+            post("/password", changed, 403, current=CHANGED, password=RESET)
+            assert post("/private", changed)[0] == "Private page"
             post("/recover", recover, 202, address=user["address"])
             expired = fetch_message()
             db("UPDATE password_resets SET expires_at=0")
@@ -344,4 +378,4 @@ if __name__ == "__main__":
         finally:
             receiver.shutdown()
             thread.join()
-    print("Locked VM and standalone browser sign-up, CSRF, session rotation, expiry, revocation and recovery passed")
+    print("Locked VM and standalone browser sign-up, throttle, CSRF, rotation, expiry, revocation and recovery passed")

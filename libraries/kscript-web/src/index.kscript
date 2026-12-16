@@ -36,8 +36,11 @@ export fn authorize(self: Context, permitted: bool): Context {
 // Fail closed if a caller tries to return a successful page for a failed
 // dispatch. The application owns http.respond and the listener grant.
 fn response(ctx: Context, body: string, contentType: string, status: http.StatusCode): Response {
-    if ctx.status != http.ok {
-        return {status: ctx.status, body: "", contentType: "text/plain", allow: ctx.allow}
+    // Discard diagnostics here as well as at the HTTP boundary. Middleware
+    // inspecting the reply must see the same safe error as the client.
+    if ctx.status != http.ok or status >= http.internalServerError {
+        let failure = ctx.status == http.ok ? status : ctx.status
+        return {status: failure, body: "", contentType: "text/plain", allow: ctx.allow}
     }
     return {status: status, body: body, contentType: contentType, allow: ctx.allow}
 }

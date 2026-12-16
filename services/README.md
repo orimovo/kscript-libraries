@@ -39,6 +39,7 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | --- | --- |
 | `database` | [SQL](../libraries/kscript-sql/README.md) and [typed models](../libraries/kscript-orm/README.md) for a private SQLite file or local PostgreSQL role |
 | `identity` | [Accounts and sessions](../libraries/kscript-auth/README.md) in their own SQLite file |
+| `authThrottle` | Optional [password attempt limits](#limit-password-attempts) shared by all workers using the same `identity` database |
 | `recoveryOutbox` | Optional private directory for [one-time password recovery messages](../examples/browser-auth/README.md). Requires `identity`. Grant access to the trusted sender only and keep the directory outside application file grants. |
 | `jobs` | [Persistent job queue](../libraries/kscript-queue/README.md) in its own SQLite file |
 | `origins` | Array of exact [HTTP client origins](../libraries/kscript-client/README.md) |
@@ -46,6 +47,27 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `desktop` | Explicit local [Linux display](../libraries/kscript-desktop/README.md) for short, public dialogs |
 
 The service rejects unknown configuration fields, disabled operations and nonempty untagged SQLite databases. Protect PostgreSQL with a dedicated least-privilege role.
+
+## Limit password attempts
+
+Starting with `kscript-services` 0.1.0-rc.5, the identity provider allows five attempts per address in a rolling 60-second window by default. Existing identity databases gain the attempt table on open. This migration preserves accounts, sessions and recovery codes. Upgrade every worker using the database together and give them the same settings.
+
+To override the defaults, supply both integers in the private provider configuration. The example shows the defaults.
+
+```json
+{
+  "identity": "/srv/notebook/data/accounts.sqlite",
+  "authThrottle": { "maxAttempts": 5, "windowSeconds": 60 }
+}
+```
+
+`maxAttempts` accepts 1 through 100 and `windowSeconds` accepts 1 through 3600. The provider rejects out-of-range values, unknown options and a throttle without an identity store.
+
+- Browser and bearer logins and current-password checks share one allowance per address, ignoring ASCII case. Unknown addresses have the same limits. Each worker reserves an attempt before password hashing. Failed and interrupted attempts expire individually. Further rejections do not extend the wait.
+- A rejected login gives the usual invalid-credentials result, even with the right password. Existing sessions and [password recovery](../libraries/kscript-auth/README.md#recovery-delivery) remain usable. Successful login clears verification attempts up to that login. Changing or resetting the password clears the address's verification history and revokes its sessions.
+- Registration has a separate allowance with the same settings. Throttled registrations create no account and have the same result as duplicates. The browser helper returns true for either case. The bearer registration helper returns null.
+
+The database holds up to 16,384 reservations, keyed by a digest of the operation and folded address. Protect these digests as sensitive data. Each new attempt removes up to 128 expired rows. At capacity, new checks and registrations fail closed until space becomes available. Public services should also limit traffic by client and in aggregate at the trusted proxy. The provider cannot identify the originating client. An attacker can spend another person's allowance, and a flood of distinct addresses can fill the shared limit.
 
 ## Check HTTPS behaviour
 

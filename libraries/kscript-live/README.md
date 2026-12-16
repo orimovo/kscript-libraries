@@ -4,11 +4,38 @@ Add `kscript/live` and `kscript/html` alongside [the web dependencies](../kscrip
 
 The application authenticates the session, checks access to the resource and supplies a separate CSRF token from trusted session state. Generate it with `crypto.randomToken()` from `kscript/crypto` or another source of 32 random bytes encoded as 64 lowercase hexadecimal characters. Keep the expected token on the server. Never put login credentials in the form or trust a token supplied by the request as the expected value.
 
+## Handle a request
+
+The [full-page example](../../tests/webstack-site.kscript) checks the session with [route middleware](../kscript-middleware/README.md) before calling this handler. The [counter model](../../examples/counter-model/src/index.kscript) loads only that owner's counters and declares the actions the owner can use.
+
+```kscript
+import "example/counters" as model
+import "kscript/live" as live
+import "kscript/web" as web
+
+fn counters(ctx: web.Context, session: model.Session): web.Response {
+    if not ctx->isReady() { return ctx->error(ctx.status) }
+    var page: live.Page = live.open(ctx, session->load())
+    if page.change != null { page = page->saved(session->save(page.change)) }
+    if page.reload { page = page->refresh(session->load()) }
+    return page->reply(ctx)
+}
+```
+
+The model's `load` method returns a `live.Snapshot`. Use `live.snapshot(components, token)` for a page or `live.scoped(instance, token, revision)` for a single component. Return `live.unavailable()` on a storage error or `live.unavailable(http.forbidden)` if access has been revoked.
+
+- `live.open` leaves `page.change` empty on GET, HEAD and rejected requests. Only a valid POST produces a `live.Change`. It contains the server's ID, state, action, CSRF token and optional revision alongside validated field values.
+- Save atomically with the session, resource, permissions and any revision checked in the write. Return a `live.Write` with `ok` and `affected`. A failed write returns 503. Zero matching rows produce a conflict. A single changed row requires a reload.
+- `refresh` accepts fresh state without dispatching the POST again. A scoped success needs the same instance and a higher revision. A scoped write conflict also requests a reload so the app can show the latest state with status 409.
+- `reply` renders the current controls on success and a generic error otherwise. A pending write or reload cannot render a stale success. The [component example](examples/counters.kscript) wraps the controls in a document and shows field errors and conflict messages.
+
+The example applications delegate the service to `example/counters` and `kscript/sql` in their manifests. The model's single-cookie lookup serves disposable test sessions. Use your application's authenticated session in production. The [lifecycle tests](../../tests/live-lifecycle.kscript) exercise `kscript/live` without any host grants.
+
 ## Update one component
 
 The [counter example](examples/counters.kscript) embeds two independently editable counters on the same page. Typing a draft name on the right and clicking the left counter preserves the draft and the parent page. Each counter is a sandboxed same-origin HTML document. The browser replaces just that document after a click. Each frame adds a GET on initial load. Changes from other tabs appear on the next request.
 
-Use `kscript/http` 0.2.1-rc.4 or later. Give each instance a unique [field name](../kscript-web/README.md) and an accessible title. Compose the rendered frames into a trusted HTML template.
+Use `kscript/http` 0.2.1-rc.5 or later. Give each instance a unique [field name](../kscript-web/README.md) and an accessible title. Compose the rendered frames into a trusted HTML template.
 
 ~~~~kscript
 import "kscript/html" as html
@@ -32,17 +59,19 @@ Send both the parent and component documents with `http.respond(request, http.ok
 
 Map GET and POST to `/live/:id`. To use a different local prefix, pass `base: "/some/path"` to `live.frame` and change the routes to match. Load the instance by authenticated session and route ID. Never choose it from submitted form data.
 
+For direct control over dispatch and rendering, use the lower-level functions.
+
 1. On GET, render `live.fragment(instance, token, revision)` in the component document. Use a server-side CSRF token specific to this session and instance. Keep a nonnegative integer `live.Revision` for this instance.
 2. On POST, reload authorized state and call `live.update(ctx, instance, token, revision)`. It accepts only the declared actions and bindings for this instance. The hidden action key includes its revision, for example `left.increment.0`. Check `event.input.ok` before writing. A mismatched revision returns 409 with `_request` set to `stale`. Render the latest state with a message so the user can review and retry.
 3. Check the session, ID and revision again in the write and increment the revision atomically. If another request won the race, return 409. Reload the instance and render its new controls. Only the application owns persistence and authorization.
 
-Run `python3 -B tests/reactive.py /path/to/kscript /path/to/kscript-services` from the repository root. The test creates disposable SQLite sessions and checks both the locked VM and standalone build. The example's single-cookie lookup is a test fixture. Use your application's authenticated session in production. The library itself needs no service grant.
+Run `python3 -B tests/reactive.py /path/to/kscript /path/to/kscript-services` from the repository root. The test creates disposable SQLite sessions and checks both the locked VM and standalone build.
 
 For real clicks, append `--browser` with Node, Playwright and Chromium installed. The optional driver loads `playwright` from Node's module path. Set `CHROMIUM_EXECUTABLE_PATH` to select a local browser. The test disables JavaScript in the page and checks independent frame navigation, preservation of unsaved inputs, stale forms and the direct link.
 
 ## Render a full page with two instances
 
-Use a typed function for each component. Give each instance a stable ID and the current state for this user. Declare only the actions the user can perform now.
+This independent example separates rendering from event handling. Give each instance a stable ID and the current state for this user. Declare only the actions the user can perform now.
 
 ```kscript
 import "kscript/live" as live
@@ -80,6 +109,8 @@ For an editable label, pass `[live.bind(web.rule("label", maxLength: 64), "Name"
 
 ## Standalone forms
 
+Put these two helpers in their own module. On GET, call `render` with the current title and session token. On POST, pass the request context and the expected token to `save`. The caller owns the database write.
+
 ```kscript
 import "kscript/live" as live
 import "kscript/web" as web
@@ -100,6 +131,6 @@ export fn save(ctx: web.Context, token: string): web.Validation {
 
 ## Run the example
 
-The [integration example](../../tests/webstack-site.kscript) serves two counters per session at `/counters` and a separate title form at `/notes/7`. The [test harness](../../tests/webstack.py) creates two disposable sessions, gives each a separate cookie and CSRF token, and uses [SQL](../kscript-sql/README.md) for the counters. The simple cookie lookup is a test fixture. Use your application's session handling in production. Only the example needs the database and service grant.
+The [integration example](../../tests/webstack-site.kscript) serves two counters per session at `/counters` and a separate title form at `/notes/7`. The [test harness](../../tests/webstack.py) creates two disposable sessions, gives each a separate cookie and CSRF token, and uses [SQL](../kscript-sql/README.md) for the counters.
 
 Run `python3 -B tests/webstack.py /path/to/kscript /path/to/kscript-services` to exercise the locked VM and standalone build.

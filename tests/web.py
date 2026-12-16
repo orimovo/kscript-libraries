@@ -106,14 +106,28 @@ def send(address, request, denied=False):
             return b""
 
 
-def verify(data, status, expected=None, mime=b"text/plain; charset=utf-8", head_only=False, allow=None):
+def verify(data, status, expected=None, mime=b"text/plain; charset=utf-8", head_only=False, allow=None,
+           components=False):
     head, separator, body = data.partition(b"\r\n\r\n")
     lines = head.split(b"\r\n")
     assert separator and lines[0].startswith(f"HTTP/1.1 {status} ".encode()), data[:300]
     assert b"Connection: close" in lines, head
     assert b"Cache-Control: no-store" in lines, head
-    assert b"Content-Security-Policy: default-src 'none'" in lines, head
+    policy = b"default-src 'none'"
+    if components:
+        policy += b"; frame-src 'self'; frame-ancestors 'self'; form-action 'self'; base-uri 'none'"
+    elif mime.startswith(b"text/html"):
+        policy += b"; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
+    assert b"Content-Security-Policy: " + policy in lines, head
     assert b"X-Content-Type-Options: nosniff" in lines, head
+    assert b"X-Frame-Options: " + (b"SAMEORIGIN" if components else b"DENY") in lines, head
+    assert b"Referrer-Policy: no-referrer" in lines, head
+    assert b"Cross-Origin-Resource-Policy: same-origin" in lines, head
+    assert b"Cross-Origin-Opener-Policy: same-origin" in lines, head
+    assert b"Permissions-Policy: camera=(), microphone=(), geolocation=()" in lines, head
+    names = [line.partition(b":")[0].lower() for line in lines[1:]]
+    assert len(names) == len(set(names)), head
+    assert not {b"strict-transport-security", b"server", b"x-powered-by", b"access-control-allow-origin"}.intersection(names)
     assert [s[7:] for s in lines if s.startswith(b"Allow: ")] == ([allow] if allow else []), head
     if status == 204:
         assert b"Content-Length" not in head and not body, head
@@ -171,8 +185,17 @@ def api(command, cwd):
         verify(send(address, b"DELETE" + target + b"\r\n"), 204)
         verify(send(address, b"OPTIONS" + target + b"\r\n"), 200, b"ready")
         frames = send(address, OK.replace(b"/ ", b"/frames "))
-        assert b"default-src 'none'; frame-src 'self'; frame-ancestors 'self'; form-action 'self'; base-uri 'none'\r\n" in frames
+        verify(frames, 200, b"frame", b"text/html; charset=utf-8", components=True)
         assert b"Set-Cookie:" not in frames
+        # Neither an explicit body nor a session change should escape a 5xx.
+        for route, status in [(b"/failure", 500), (b"/unavailable", 503)]:
+            for method in (b"GET", b"HEAD"):
+                request = method + b" " + route + b"?private=value HTTP/1.1\r\n" + HOST
+                response = send(address, request + b"Authorization: Bearer fixture-secret\r\n\r\n")
+                verify(response, status, head_only=method == b"HEAD")
+                assert all(s not in response for s in (b"fixture-secret", b"private=value", b"Set-Cookie:", b"/app/main"))
+        verify(send(address, OK.replace(b"/ ", b"/invalid-form ")), 422, b"<p>Enter a name</p>",
+               b"text/html; charset=utf-8")
         for token, age in ((b"a" * 64, b"2592000"), (b"", b"0")):
             value = b"__Host-kscript=" + token + b"; Path=/; Max-Age=" + age + b"; Secure; HttpOnly; SameSite=Strict"
             request = b"POST /cookie HTTP/1.1\r\n" + HOST + b"Content-Length: %d\r\n\r\n" % len(value)
@@ -250,26 +273,34 @@ def check(kscript, root):
 let req = http.receive()
 if req.path == "/frames" {
     assert(http.respond(req, http.ok, "frame", "text/html", components: true))
+} else if req.path == "/failure" {
+    let secret = req.headers->get("authorization")
+    let cookie = "__Host-kscript=" + "a"->repeat(64) + "; Path=/; Max-Age=60; Secure; HttpOnly; SameSite=Strict"
+    assert(http.respond(req, http.internalServerError, "<pre>/app/main {secret} {req.query}</pre>", "text/html", setCookie: cookie, components: true))
+} else if req.path == "/unavailable" {
+    assert(http.respond(req, http.serviceUnavailable, req.query, "application/json"))
+} else if req.path == "/invalid-form" {
+    assert(http.respond(req, http.unprocessableContent, "<p>Enter a name</p>", "text/html"))
 } else if req.path == "/invalid-frames" {
     assert(http.respond(req, http.ok, components: true))
 } else if req.path == "/cookie" {
     assert(http.respond(req, http.noContent, setCookie: req.body))
 } else if req.path == "/invalid-type" {
-    assert(http.respond(req, 200, "oops", "text/plain\r\nInjected: true"))
+    assert(http.respond(req, http.ok, "oops", "text/plain\r\nInjected: true"))
 } else if req.path == "/invalid-allow" {
-    assert(http.respond(req, 405, allow: "GET\r\nInjected: true"))
+    assert(http.respond(req, http.methodNotAllowed, allow: "GET\r\nInjected: true"))
 } else if req.path == "/invalid-status" {
     assert(http.respond(req, 999))
 } else if req.method == "PUT" {
-    assert(http.respond(req, 201, req.body, "application/json"))
+    assert(http.respond(req, http.created, req.body, "application/json"))
 } else if req.method == "PATCH" {
     let trace = req.headers->get("x-trace")
-    assert(http.respond(req, 202, "{trace} {req.query} {req.body}"))
+    assert(http.respond(req, http.accepted, "{trace} {req.query} {req.body}"))
 } else if req.method == "DELETE" {
-    assert(http.respond(req, 204))
+    assert(http.respond(req, http.noContent))
 } else {
     assert(req.method == "OPTIONS")
-    assert(http.respond(req, 200, "ready"))
+    assert(http.respond(req, http.ok, "ready"))
 }
 ''', encoding="utf-8")
     cli("lock", "api.kscript")
@@ -277,6 +308,24 @@ if req.path == "/frames" {
     cli("build", "api.kscript", "--out", api_exe, "--locked")
     api([kscript, "run", "api.kscript", "--serve", *listener, "--locked"], app)
     api([api_exe, "--serve", *listener], root)
+
+    # The single-route helper and the developer command share the same
+    # transport and checked response path as a full HTTP application.
+    (app / "text.kscript").write_text(
+        'import "kscript/http" as http\nhttp.serveText("/status", "ready")\n', encoding="utf-8")
+    cli("lock", "text.kscript")
+    text_exe = root / ("text.exe" if os.name == "nt" else "text")
+    cli("build", "text.kscript", "--out", text_exe, "--locked")
+    for command, cwd in (([kscript, "serve", "text.kscript", "--port", "0", "--locked"], app),
+                         ([text_exe, "--serve", *listener], root)):
+        with listening(command, cwd) as (_, address):
+            def get(line):
+                return send(address, line + b" HTTP/1.1\r\n" + HOST + b"\r\n")
+            verify(get(b"GET /status?check=1"), 200, b"ready")
+            verify(get(b"HEAD /status"), 200, b"ready", head_only=True)
+            verify(get(b"GET /other"), 404)
+            verify(get(b"POST /status"), 405, allow=b"GET, HEAD")
+            verify(send(address, b"GET /status HTTP/1.1\r\n\r\n"), 400)
 
     def probe(source, *args, error=None):
         (app / "probe.kscript").write_text(source, encoding="utf-8")
@@ -310,11 +359,42 @@ if req.path == "/frames" {
         ('<input minlength="{{@v}}">', ''), ('<input minlength="{{@v}}">', '-1'),
         ('<input maxlength="{{@v}}">', '2147483648'),
         ('<input maxlength="{{@v}}">', '15" required="true'),
+        ('<param value="{{@v}}">', 'unsafe'),
+        ('<embed maxlength="{{@v}}">', '64'),
         ('<a onclick="{{@v}}">', 'alert(1)'),
+        ('<a onclick="if (x > 0) {{v}}">', 'unsafe'),
+        ('<a title="literal > {{v}}">', 'unsafe'),
+        ('<a title="{{@v}}" onclick="{{@v}}">', 'unsafe'),
+        ('<a title="{{@v}}"href="{{@v}}">', 'unsafe'),
+        ('<a title="{{@v}}" style="{{@v}}">', 'unsafe'),
+        ('<a href="{{@v}}">', 'https://'),
+        ('<a href="{{@v}}">', 'https://name@other.invalid'),
+        ('<script src="{{@v}}"></script>', 'https://other.invalid/code.js'),
+        ('<link rel="stylesheet" href="{{@v}}">', 'https://other.invalid/style.css'),
+        ('<base href="{{@v}}">', 'https://elsewhere.invalid'),
+        ('<iframe src="{{@v}}"></iframe>', '/page'),
+        ('<iframe srcdoc="{{@v}}"></iframe>', 'text'),
+        ('<ScRiPt type="module">{{v}}</sCrIpT>', 'text'),
+        ('<script/>{{v}}</script>', 'text'),
+        ('<script/x>{{v}}</script>', 'text'),
+        ('<style>body { color: {{v}} }</style>', 'red'),
+        ('<svg><text>{{v}}</text></svg>', 'text'),
+        ('<math>{{v}}</math>', 'text'),
+        ('<!-- {{v}} -->', 'text'),
+        ('<div {{v}}>text</div>', 'text'),
         ('<a href="{{v}}">', 'unsafe'), ('<a href="{{@v}}more">', 'unsafe'),
         ('{{>v}}', 'user text'), ('{{missing}}', ''), ('{{v', ''),
     ]:
         probe(compose + f"('{template}', {{v: '{value}'}}, {{}})", error="KS_ASSERT")
+    for invalid in [
+        """('<script>{{>v}}</script>', {}, {v: 'text'})""",
+        """('<title>{{>v}}</title>', {}, {v: '<b>'})""",
+        """('<a title="{{>v}}">', {}, {v: 'text'})""",
+        """('{{v}}'->repeat(257), {v: 'text'}, {})""",
+        """('<p>'->repeat(1025), {}, {})""",
+        """('a'->repeat(65537), {}, {})""",
+    ]:
+        probe(compose + invalid, error="KS_ASSERT")
     for script, code in [
         ('import "./_components/hello-card.kscript" as card\necho card.render(42)', "KS_TYPE"),
         ('import "kscript/http" as http\necho http.Method.POTS', "KS_ENUM"),

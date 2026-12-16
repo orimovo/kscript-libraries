@@ -4,7 +4,7 @@
 
 ## Try both plans offline
 
-From the libraries repository root, copy the [example](../../examples/providers/plans.kscript) and package under one project root. Use a development shell with `KSCRIPT_ENV` unset. A standalone build needs rustc and a native linker.
+From the libraries repository root, copy the [example](../../examples/providers/plans.kscript) and package under one project root. Use a development shell with `KSCRIPT_ENV` unset. The example uses the [typed block syntax](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#typed-blocks-from-libraries) from the matching compiler on main and providers 0.2.0.
 
 ```sh
 project=$(mktemp -d)
@@ -23,26 +23,39 @@ The [example manifest](../../examples/providers/kscript.json) labels the depende
 
 ## Build named environments
 
-Import the package directly to use the arrow methods. The qualified call `providers.run(plan, "site")` also works.
+Choose the import alias to name the block. Each field is a named argument to the exported `block` function. The compiler checks literal process kinds, site ports and required variable lists. The library validates paths, image digests and combinations of fields when you run the plan.
 
 ```kscript
-import "kscript/providers" as providers
+import "kscript/providers" as environment
 
 let database = "registry.example.org/acme/database@sha256:" + "b"->repeat(64)
-let live: providers.Setup = providers.setup("production")
-    ->run("site", "web.kscript", port: 8080, restart: "unless-stopped")
-    ->service("db", database)
-    ->env(require: ["DB_PASSWORD"])
-    ->config({app: {name: "Shop", debug: false}})
-    ->check("/up", every: 30, timeout: 5, tries: 3)
-let stage = providers.setup("stage", parent: live)
-    ->run(port: 9090)
-    ->config({app: {name: "Preview"}})
+let live: environment.Setup = environment {
+    name: "production",
+    kind: environment.Process.site,
+    entry: "web.kscript",
+    restart: "unless-stopped",
+    services: {db: database},
+    require: ["DB_PASSWORD"],
+    settings: {app: {name: "Shop", debug: false}},
+    health: "/up"
+}
+let stage = environment {
+    name: "stage",
+    parent: live,
+    port: 9090,
+    settings: {app: {name: "Preview"}}
+}
+assert(live.port == 8080 and stage.port == 9090)
+assert(stage.settings.app.name == "Preview" and not stage.settings.app.debug)
 echo stage->missing([])
-echo stage->host("local")
+echo stage->host(environment.Profile.local)
 ```
 
-Each method returns a snapshot. Here `stage` keeps the database, variable names, health check, restart policy and `app.debug`. The production port and title stay unchanged. Names follow the same rules as directory names below. The caller selects a snapshot explicitly. The library never scans folders or reads a default environment.
+Only `name` is required. `kind` accepts `"script"`, `"site"` or `"service"`, including enum values such as `environment.Process.site`. Omit `port` for scripts and services. Map each service name to its pinned image. Pass a health path to use the default timings or call `->check()` with custom values.
+
+Each block or method returns a snapshot. Here `stage` keeps the database, variable names, health check, restart policy and `app.debug`. The production port and title stay unchanged. Names follow the same rules as directory names below. The caller selects a snapshot explicitly. The library never scans folders or reads a default environment.
+
+The call `environment.block(name: "stage", parent: live, port: 9090, settings: {app: {name: "Preview"}})` builds the same staging plan. Existing builders such as `environment.setup("stage", parent: live)->run(port: 9090)` still work.
 
 | Method | Behaviour |
 | --- | --- |
@@ -64,6 +77,10 @@ import "kscript/providers" as providers
 let dev: providers.Development = providers.development("jobs/report.kscript", omit: ["batch"])
 let image = "registry.example.org/acme/report@sha256:" + "a"->repeat(64)
 let prod: providers.Deployment = providers.deployment("jobs/report.kscript", image)
+assert(dev.provider == providers.Provider.local)
+assert(prod.provider == providers.Provider.docker)
+echo dev.argv
+echo prod.argv
 ```
 
 | Field | Development | Deployment |

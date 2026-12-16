@@ -1,10 +1,30 @@
 import "kscript/providers" as providers
 import "kscript/docker" as docker
 
+enum Target { staging, production }
+
 export fn environment(name: string): docker.Environment {
-    assert(name in ["staging", "production"])
+    assert(name in [Target.staging, Target.production])
     let image = "registry.example.org/team/worker@sha256:" + "a"->repeat(64)
-    let base = providers.setup("production")->run("site", "web.kscript", port: 8080, restart: "unless-stopped")
-    let selected = name == "staging" ? providers.setup("staging", parent: base)->run(port: 8081) : base
-    return docker.target(selected, image)
+    let production: providers.Setup = providers {
+        name: Target.production,
+        kind: providers.Process.site,
+        entry: "web.kscript",
+        port: 8080,
+        restart: "unless-stopped"
+    }
+    if name == Target.staging {
+        let staging = providers { name: Target.staging, parent: production, port: 8081 }
+        return docker.target(staging, image)
+    }
+    return docker.target(production, image)
+}
+
+// The command calls environment directly. A normal run checks both targets.
+fn main() {
+    let staging = environment(Target.staging)
+    let production = environment(Target.production)
+    assert(staging.image == production.image)
+    assert(docker.deploy(Target.staging, staging).input->contains("127.0.0.1:8081:8081"))
+    assert(docker.deploy(Target.production, production).input->contains("127.0.0.1:8080:8080"))
 }

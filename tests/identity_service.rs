@@ -1,5 +1,5 @@
 //! Run with cargo test --locked --manifest-path services/Cargo.toml identity
-use super::{Identity, crypto, digest, token};
+use super::{AuthThrottle, Identity, MAX_PENDING_ATTEMPTS, crypto, digest, token};
 use crate::jobs::Jobs;
 use rusqlite::Connection;
 use std::{fs, path::PathBuf, thread, time::Duration};
@@ -33,6 +33,108 @@ fn args(fields: &[&str]) -> Vec<String> {
 
 const PASSWORD: &str = "fixture passphrase only";
 const EMAIL: &str = "Jo@example.test";
+
+#[test]
+fn default_throttle_survives_restart_and_preserves_existing_sessions() {
+    let temp = Temp::new();
+    let path = temp.path("identity.db");
+    let mut auth = Identity::open(&path, Default::default()).unwrap();
+    let user = auth
+        .call(&args(&["auth.register", EMAIL, PASSWORD]))
+        .unwrap();
+    let login = args(&["auth.login", EMAIL, PASSWORD, "60"]);
+    let session = auth.call(&login).unwrap();
+    for _ in 0..5 {
+        for address in ["jo@EXAMPLE.test", "unknown@example.test"] {
+            assert_eq!(
+                auth.call(&args(&["auth.login", address, "incorrect", "60"])),
+                Err("credentials")
+            );
+        }
+    }
+    drop(auth);
+    let mut auth = Identity::open(&path, Default::default()).unwrap();
+    assert_eq!(auth.call(&login), Err("credentials"));
+    assert_eq!(
+        auth.call(&args(&[
+            "auth.login",
+            "Unknown@example.test",
+            PASSWORD,
+            "60"
+        ])),
+        Err("credentials")
+    );
+    assert_eq!(auth.call(&args(&["auth.user", &session[1]])).unwrap(), user);
+    let db = Connection::open(&path).unwrap();
+    let attempts: i64 = db
+        .query_row(
+            "SELECT count(*) FROM auth_attempts WHERE expires_at > unixepoch() + 30",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(attempts, 11); // One registration and two sets of five failures.
+    db.execute("UPDATE auth_attempts SET expires_at=0", [])
+        .unwrap();
+    assert!(auth.call(&login).is_ok());
+}
+
+#[test]
+fn concurrent_workers_share_the_last_slot_and_fail_closed_at_capacity() {
+    use std::sync::{Arc, Barrier};
+    let temp = Temp::new();
+    let path = temp.path("identity.db");
+    let open = || {
+        Identity::open(
+            &path,
+            AuthThrottle {
+                max_attempts: 1,
+                window_seconds: 60,
+            },
+        )
+        .unwrap()
+    };
+    let mut auth = open();
+    let gate = Arc::new(Barrier::new(4));
+    let workers: Vec<_> = (0..4)
+        .map(|_| {
+            let gate = gate.clone();
+            let mut worker = open();
+            thread::spawn(move || {
+                gate.wait();
+                worker.reserve_attempt("same-key", None).unwrap()
+            })
+        })
+        .collect();
+    let admitted = workers
+        .into_iter()
+        .filter_map(|t| t.join().unwrap())
+        .count();
+    assert_eq!(admitted, 1);
+
+    auth.db
+        .execute(
+            "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x+1<?1)
+         INSERT INTO auth_attempts(digest,expires_at)
+         SELECT 'other-'||x, unixepoch()+60 FROM n",
+            [MAX_PENDING_ATTEMPTS],
+        )
+        .unwrap();
+    assert_eq!(auth.reserve_attempt("new-key", None).unwrap(), None);
+    auth.db
+        .execute(
+            "UPDATE auth_attempts SET expires_at=0 WHERE digest!='same-key'",
+            [],
+        )
+        .unwrap();
+    assert!(auth.reserve_attempt("new-key", None).unwrap().is_some());
+    assert_eq!(auth.reserve_attempt("same-key", None).unwrap(), None);
+    let rows: i64 = auth
+        .db
+        .query_row("SELECT count(*) FROM auth_attempts", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, MAX_PENDING_ATTEMPTS - 2 * 128 + 1);
+}
 
 #[test]
 fn argon2id_interop_and_profile_limits() {
@@ -77,7 +179,7 @@ fn argon2id_interop_and_profile_limits() {
 fn registration_login_revocation_and_expiry() {
     let temp = Temp::new();
     let path = temp.path("auth.db");
-    let mut auth = Identity::open(&path).unwrap();
+    let mut auth = Identity::open(&path, Default::default()).unwrap();
     assert_eq!(auth.call(&args(&["crypto.randomToken"])), Err("operation"));
     let create = args(&["auth.register", EMAIL, PASSWORD]);
     let login = args(&["auth.login", EMAIL, PASSWORD, "60"]);
@@ -118,7 +220,7 @@ fn registration_login_revocation_and_expiry() {
         )
         .unwrap();
     assert_eq!(count, 2);
-    let mut auth = Identity::open(&path).unwrap();
+    let mut auth = Identity::open(&path, Default::default()).unwrap();
     let read = |token: &str| args(&["auth.user", token]);
     let logout = args(&["auth.logout", &first[1]]);
     assert_eq!(auth.call(&read(&first[1])).unwrap(), user);
@@ -139,7 +241,7 @@ fn registration_login_revocation_and_expiry() {
 #[test]
 fn reject_untrusted_fields_before_mutation() {
     let temp = Temp::new();
-    let mut auth = Identity::open(&temp.path("id.db")).unwrap();
+    let mut auth = Identity::open(&temp.path("id.db"), Default::default()).unwrap();
     for invalid in [
         "",
         "missing",
@@ -218,12 +320,12 @@ fn reject_untrusted_fields_before_mutation() {
 fn private_databases_cannot_alias() {
     let temp = Temp::new();
     let path = temp.path("identity.db");
-    assert!(Identity::open("relative").is_err());
-    drop(Identity::open(&path).unwrap());
+    assert!(Identity::open("relative", Default::default()).is_err());
+    drop(Identity::open(&path, Default::default()).unwrap());
     assert!(Jobs::open(&path).is_err());
     let jobs = temp.path("jobs.db");
     drop(Jobs::open(&jobs).unwrap());
-    assert!(Identity::open(&jobs).is_err());
+    assert!(Identity::open(&jobs, Default::default()).is_err());
     #[cfg(unix)]
     {
         use std::os::unix::fs::{PermissionsExt, symlink};
@@ -233,9 +335,9 @@ fn private_databases_cannot_alias() {
         );
         let link = temp.path("link.db");
         symlink(&path, &link).unwrap();
-        assert!(Identity::open(&link).is_err());
+        assert!(Identity::open(&link, Default::default()).is_err());
         fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(Identity::open(&path).is_err());
+        assert!(Identity::open(&path, Default::default()).is_err());
         fs::hard_link(&jobs, temp.path("alias.db")).unwrap();
         assert!(Jobs::open(&jobs).is_err());
     }

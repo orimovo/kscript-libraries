@@ -1,28 +1,16 @@
 import "kscript/html" as html
 import "kscript/http" as http
 import "kscript/live" as live
-import "kscript/router" as router
-import "kscript/sql" as sql
+import "kscript/middleware" as gate
+import "example/counters" as model
 import "kscript/web" as web
 
-interface Counter { id: string, label: string, count: int, revision: live.Revision }
-enum Change { increment, rename }
-
-fn counter(state: Counter, error: string = ""): live.Component {
-    let label = live.bind(web.rule("label", maxLength: 64), "Name", state.label, error)
-    return live.component(state.id, state, [
-        live.action(Change.increment, "{state.label} — Count is {state.count}"),
-        live.action(Change.rename, "Rename", [label])
-    ])
-}
-
-fn dashboard(ctx: web.Context, cookie: string): web.Response {
-    let rows = sql.query("SELECT id FROM counters WHERE cookie = $1 ORDER BY id", [cookie])
-    if not rows.ok { return ctx->serviceUnavailable() }
-    if rows.rows.length == 0 { return ctx->forbidden() }
+fn dashboard(ctx: web.Context, session: model.Session): web.Response {
+    let view = session->load()
+    if view.status != http.ok { return ctx->error(view.status) }
     var frames = ""
-    for row in rows.rows {
-        frames += live.frame(row.id, "{row.id} counter")
+    for item in view.components {
+        frames += live.frame(item.id, "{item.id} counter")
     }
     let page = ```html
 <!doctype html>
@@ -38,7 +26,12 @@ fn dashboard(ctx: web.Context, cookie: string): web.Response {
     return ctx->html(html.compose(page, {}, {counters: frames}))
 }
 
-fn document(ctx: web.Context, row: map, status: http.StatusCode): web.Response {
+fn document(ctx: web.Context, result: live.Page): web.Response {
+    let status = result.status
+    let fieldError = result.errors->has("label")
+    if not (status in [http.ok, http.conflict] or fieldError) { return result->reply(ctx) }
+    let view = result.snapshot
+    let row: model.Counter = view.components[0].state
     let page = ```html
 <!doctype html>
 <html lang="en">
@@ -50,59 +43,34 @@ fn document(ctx: web.Context, row: map, status: http.StatusCode): web.Response {
     if status == http.conflict {
         notice = html.render('<p role="alert">{message}</p>', {message: "This counter changed. Review it and try again."})
     }
-    let error = status == http.unprocessableContent ? "Enter a name from 1 to 64 characters." : ""
-    let controls = live.fragment(counter(row, error), row.csrf, row.revision)
+    let error = fieldError ? "Enter a name from 1 to 64 characters." : ""
+    let controls = live.fragment(model.counter(row, error), view.token, row.revision)
     return ctx->html(html.compose(page, {title: row.label}, {notice: notice, controls: controls}), status)
 }
 
-// The version check and mutation are one statement, including the session
-// and instance. Another worker may have updated the row after dispatch.
-fn save(cookie: string, event: live.Event): sql.Mutation {
-    let state: Counter = event.state
-    let action: Change = event.action
-    if action == Change.rename {
-        let label: string = event.input.values.label
-        return sql.execute("UPDATE counters SET label = $1, revision = revision + 1 WHERE cookie = $2 AND id = $3 AND revision = $4", [label, cookie, state.id, state.revision])
-    }
-    return sql.execute("UPDATE counters SET count = count + 1, revision = revision + 1 WHERE cookie = $1 AND id = $2 AND revision = $3", [cookie, state.id, state.revision])
+fn counter(ctx: web.Context, session: model.Session): web.Response {
+    let id: string = ctx.params.id
+    var page = live.open(ctx, session->load(id))
+    if page.change != null { page = page->saved(session->save(page.change)) }
+    if page.reload { page = page->refresh(session->load(id)) }
+    return document(ctx, page)
 }
 
-fn handle(ctx: web.Context): web.Response {
-    if not ctx->isReady() { return ctx->error() }
-    // This disposable fixture issues one cookie and a separate random CSRF
-    // token per instance. In an application use its authenticated session.
-    let cookie = ctx.request.headers->get("cookie", "")
-    if cookie == "" { return ctx->forbidden() }
-    if ctx.name == "dashboard" { return dashboard(ctx, cookie) }
-
-    let select = "SELECT id, label, count, revision, csrf FROM counters WHERE cookie = $1 AND id = $2"
-    let params = [cookie, ctx.params.id]
-    let before = sql.query(select, params)
-    if not before.ok { return ctx->serviceUnavailable() }
-    if before.rows.length != 1 { return ctx->forbidden() }
-    let row = before.rows[0]
-    if not ctx->isMethod(http.Method.POST) { return document(ctx, row, http.ok) }
-
-    let event = live.update(ctx, counter(row), row.csrf, row.revision)
-    if not event.input.ok {
-        if event.input.status == http.conflict or event.input.errors->has("label") {
-            return document(ctx, row, event.input.status)
-        }
-        return ctx->error(event.input.status)
-    }
-    let saved = save(cookie, event)
-    if not saved.ok { return ctx->serviceUnavailable() }
-    let current = sql.query(select, params)
-    if not current.ok { return ctx->serviceUnavailable() }
-    if current.rows.length != 1 { return ctx->forbidden() }
-    return document(ctx, current.rows[0], saved.affected == 1 ? http.ok : http.conflict)
+fn handle(ctx: web.Context, session: model.Session): web.Response {
+    if not ctx->isReady() { return ctx->error(ctx.status) }
+    if ctx.name == "dashboard" { return dashboard(ctx, session) }
+    return counter(ctx, session)
 }
 
-let routes = router.table([
-    web.route(http.Method.GET, "/", "dashboard"),
-    web.route(http.Method.GET, "/live/:id", "counter"),
-    web.route(http.Method.POST, "/live/:id", "counter")
+let request = http.receive()
+let session = model.session(request)
+let routes = gate.pipeline([
+    gate.group([
+        web.route(http.Method.GET, "/", "dashboard"),
+        web.route(http.Method.GET, "/live/:id", "counter"),
+        web.route(http.Method.POST, "/live/:id", "counter")
+    ], [gate.available(session.available), gate.signedIn(session.signedIn)])
 ])
-let context = web.dispatch(routes, http.receive())
-let response = handle(context)
-assert(http.respond(context.request, response.status, response.body, response.contentType, response.allow, components: response.contentType == "text/html"))
+let context = routes->dispatch(request)
+let response = context->finish(handle(context, session))
+assert(http.respond(request, response.status, response.body, response.contentType, response.allow, components: response.contentType == "text/html"))

@@ -43,7 +43,7 @@ def exercise(cli, provider, root):
     config.write_text(json.dumps(dict(paths, crypto=True)), encoding="utf-8")
     config.chmod(0o600)
     manifest = work / "kscript.json"
-    for lib in "service@rc auth@rc crypto@rc sql@rc orm@rc http@rc query@rc router@rc web@rc html live@rc".split():
+    for lib in "service@rc auth@rc crypto@rc sql@rc orm@rc http@rc query@rc router@rc web@rc middleware@rc html live@rc".split():
         run("lib", "add", "kscript/" + lib)
     spec = json.loads(manifest.read_text(encoding="utf-8"))
     for name in ["auth", "sql", "orm", "crypto"]:
@@ -131,6 +131,10 @@ def exercise(cli, provider, root):
         assert editor(second) != csrf
         edit = {"_action": "edit", "_token": csrf, "body": "updated"}
         for denied in [None, "bad"]:
+            for path in ("/note", "/editor"):
+                assert not request(path, 403, token=denied, method="HEAD")
+                assert request(path, 403, token=denied) == "403 Forbidden"
+            request("/logout", 403, {}, denied)
             request("/note", 403, {"body": "create"}, denied)
             request("/note", 403, {"body": "change"}, denied, "PUT")
             request("/note", 403, token=denied, method="DELETE")
@@ -140,7 +144,9 @@ def exercise(cli, provider, root):
         request("/editor", 403, dict(edit, _action="delete"), token)
         request("/editor", 403, edit, second)
         request("/editor", 403, edit, token, site="cross-site")
+        request("/editor", 400, [*edit.items(), ("_token", csrf)], token)
         request("/editor", 422, dict(edit, owner="other"), token)
+        request("/note", 400, [("body", "one"), ("body", "two")], token, "PUT")
         request("/note", 422, {"body": "ignored", "owner": "other"}, token, "PUT")
         request("/note", 400, {"owner": "other"}, token, "DELETE")
         assert request("/note", 200, token=token) == saved
@@ -159,6 +165,8 @@ def exercise(cli, provider, root):
         with listening(command, work) as (_, address):
             assert json.loads(request("/health", 200)) == {"ok": True}
             request("/note", 403)
+            request("/note", 405, method="PATCH")
+            request("/missing", 404)
             # Neither an empty credential nor a duplicate field is a guest.
             for headers, status in [
                 (b"Authorization: \r\n", 403),
@@ -176,6 +184,7 @@ def exercise(cli, provider, root):
                 token = request("/login", 200, fields)
                 assert token
                 request("/login", 403, fields, token)
+                request("/register", 403, fields, token)
                 request("/register", 403, fields, "bad")
                 request("/note", 403, token="bad")
                 request("/note", 404, token=token)

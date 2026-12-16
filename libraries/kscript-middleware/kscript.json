@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "name": "kscript/middleware",
+  "kind": "library",
+  "version": "0.1.0-rc.1",
+  "exports": { ".": "src/index.kscript" },
+  "parts": ["src/types.kscript"],
+  "dependencies": {
+    "kscript/http": {"shared": true},
+    "kscript/router": {"shared": true},
+    "kscript/web": {"shared": true}
+  },
+  "capabilities": []
+}

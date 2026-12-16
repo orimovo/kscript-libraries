@@ -97,6 +97,11 @@ def check(kscript, root):
     def probe(script):
         (planner / ENTRY).write_text(f'import "{NAME}" as providers\n' + script, encoding="utf-8")
 
+    # The example above uses "environment". Lock the disposable probes once
+    # with the package tests' own alias to exercise both spellings.
+    probe("")
+    cli("lock", ENTRY, "--env", "dev")
+
     # On host builds, exercise the site's flag ordering and loopback-only listener.
     if cli("context")["host"]:
         from web import listening, send, verify
@@ -149,6 +154,12 @@ echo "ok"
     job = 'providers.setup("shop")'
     site = f'providers.run({job}, "site")'
     invalid = {
+        "block": [
+            'providers { name: "bad name" }', 'providers { name: "job", health: "/up" }',
+            'providers { name: "job", entry: "../job.kscript" }',
+            'providers { name: "web", services: {db: "db:tag"} }',
+            'providers { name: "web", require: ["TOKEN=value"] }',
+        ],
         "setup": [
             f'providers.host({job}->set("entry", "../escape.kscript"), "local")',
             'providers.setup("bad name")', f'providers.host({job}, "stage")',
@@ -185,6 +196,12 @@ echo "ok"
                 native("bad-" + kind)
 
     for call, code in (
+        ('providers { kind: "site" }', "KS_MISSING"),
+        ('providers { name: "site", kind: "unknown" }', "KS_ENUM"),
+        ('providers { name: "site", port: 65536 }', "KS_PORT"),
+        ('providers { name: "site", require: [42] }', "KS_TYPE"),
+        ('providers { name: "site", before: "id" }', "KS_LABEL"),
+        ('providers { name: "site", name: "other" }', "KS_DUPLICATE"),
         ('providers.development("job.kscript", omit: [42])', "KS_TYPE"),
         ('providers.development("job.kscript", before: "id")', "KS_LABEL"),
         (f'providers.deployment("job.kscript", "{IMAGE}", env: "dev")', "KS_LABEL"),

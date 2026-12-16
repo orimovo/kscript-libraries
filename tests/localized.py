@@ -51,7 +51,8 @@ def check(kscript, root):
     for command, cwd, flags in ((vm, app, ["--locked"]), ([exe], root, [])):
         denied = subprocess.run([*command, *flags], cwd=cwd, capture_output=True, timeout=10)
         assert denied.returncode and b"KS_GRANT" in denied.stdout + denied.stderr, denied
-        exercise([*command, "--serve", "--listen", "127.0.0.1:0", *flags], cwd)
+    exercise([kscript, "serve", "--port", "0", "--locked"], app)
+    exercise([exe, "--serve", "--listen", "127.0.0.1:0"], root)
     print("Localized pages, escaping, routing errors and listener grants passed on locked VM and standalone")
 
 

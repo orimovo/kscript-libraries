@@ -14,9 +14,27 @@ type Reply = Result<Vec<String>, &'static str>;
 
 pub struct Identity {
     db: Connection,
+    throttle: AuthThrottle,
     outbox: Option<PathBuf>,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AuthThrottle {
+    max_attempts: i64,
+    window_seconds: i64,
+}
+
+impl Default for AuthThrottle {
+    fn default() -> Self {
+        Self {
+            max_attempts: 5,
+            window_seconds: 60,
+        }
+    }
+}
+
+const MAX_PENDING_ATTEMPTS: i64 = 16_384;
 const GUEST_SECONDS: i64 = 900;
 const RECOVERY_SECONDS: i64 = 900;
 const RECOVERY_COOLDOWN: i64 = 60;
@@ -42,11 +60,11 @@ fn proof(secret: &str, submitted: &str) -> Result<(), &'static str> {
     }
 }
 
-fn new_password(password: &str) -> Result<String, &'static str> {
+fn validate_new_password(password: &str) -> Result<(), &'static str> {
     if password.len() > 1024 || password.chars().count() < 15 {
         return Err("input");
     }
-    hash_password(password)
+    Ok(())
 }
 
 // Private databases carry distinct application IDs. Never initialise one over
@@ -212,8 +230,22 @@ fn address(text: &str) -> Result<String, &'static str> {
     Ok(format!("{local}@{domain}"))
 }
 
+// Match users.address COLLATE NOCASE. Never persist submitted addresses for
+// misses, and keep registration independent from password verification.
+fn attempt_key(scope: &str, email: &str) -> String {
+    digest(&format!(
+        "kscript.auth.{scope}.v1\0{}",
+        email.to_ascii_lowercase()
+    ))
+}
+
 impl Identity {
-    pub fn open(path: &str) -> Result<Self, &'static str> {
+    pub fn open(path: &str, throttle: AuthThrottle) -> Result<Self, &'static str> {
+        if !(1..=100).contains(&throttle.max_attempts)
+            || !(1..=3600).contains(&throttle.window_seconds)
+        {
+            return Err("configuration");
+        }
         let db = database(
             path,
             i32::from_be_bytes(*b"KSID"),
@@ -250,10 +282,65 @@ impl Identity {
                 expires_at INTEGER NOT NULL
             ) STRICT;
             CREATE INDEX IF NOT EXISTS reset_expiry ON password_resets(expires_at);
+            CREATE TABLE IF NOT EXISTS auth_attempts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                digest TEXT NOT NULL,
+                expires_at REAL NOT NULL
+            ) STRICT;
+            CREATE INDEX IF NOT EXISTS attempt_expiry ON auth_attempts(expires_at);
+            CREATE INDEX IF NOT EXISTS attempt_key ON auth_attempts(digest, expires_at);
         ",
         )
         .map_err(|_| "storage")?;
-        Ok(Self { db, outbox: None })
+        Ok(Self {
+            db,
+            throttle,
+            outbox: None,
+        })
+    }
+
+    // Reserve before Argon2 so separate provider processes cannot race past
+    // the limit. A failed or interrupted attempt ages out on its own. Never
+    // evict an active record to make space for another submitted address.
+    fn reserve_attempt(
+        &mut self,
+        key: &str,
+        guest: Option<&str>,
+    ) -> Result<Option<i64>, &'static str> {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| "storage")?;
+        if let Some(secret) = guest {
+            require_guest(&tx, secret)?;
+        }
+        tx.execute(
+            "DELETE FROM auth_attempts WHERE id IN (
+                SELECT id FROM auth_attempts WHERE expires_at<=unixepoch('subsec')
+                ORDER BY expires_at LIMIT 128)",
+            [],
+        )
+        .map_err(|_| "storage")?;
+        let id = tx
+            .query_row(
+                "INSERT INTO auth_attempts(digest,expires_at)
+             SELECT ?1,unixepoch('subsec')+?2
+             WHERE (SELECT count(*) FROM auth_attempts) < ?3
+             AND (SELECT count(*) FROM auth_attempts
+                  WHERE digest=?1 AND expires_at>unixepoch('subsec')) < ?4
+             RETURNING id",
+                params![
+                    key,
+                    self.throttle.window_seconds,
+                    MAX_PENDING_ATTEMPTS,
+                    self.throttle.max_attempts
+                ],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| "storage")?;
+        tx.commit().map_err(|_| "storage")?;
+        Ok(id)
     }
 
     pub fn with_recovery_outbox(mut self, path: Option<&str>) -> Result<Self, &'static str> {
@@ -327,7 +414,10 @@ impl Identity {
 
     fn register(&mut self, email: &str, password: &str, guest: Option<&str>) -> Reply {
         let address = address(email)?;
-        let hash = new_password(password)?;
+        validate_new_password(password)?;
+        self.reserve_attempt(&attempt_key("register", &address), guest)?
+            .ok_or("duplicate")?;
+        let hash = hash_password(password)?;
         // An identity store may be replaced independently of application data.
         // Never recycle the public owner key, even when rowids start over.
         let subject = token()?;
@@ -356,11 +446,14 @@ impl Identity {
         if password.is_empty() || password.len() > 1024 {
             return Err("credentials");
         }
+        let address = address(email).map_err(|_| "credentials")?;
+        let key = attempt_key("verify", &address);
+        let attempt = self.reserve_attempt(&key, guest)?.ok_or("credentials")?;
         let user: Option<(i64, String)> = self
             .db
             .query_row(
                 "SELECT id,password_hash FROM users WHERE address=?1",
-                [address(email).map_err(|_| "credentials")?],
+                [address],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
@@ -391,6 +484,13 @@ impl Identity {
         if !current {
             return Err("credentials");
         }
+        // AUTOINCREMENT keeps later guesses distinct even if another worker
+        // already cleared all earlier records during password verification.
+        tx.execute(
+            "DELETE FROM auth_attempts WHERE digest=?1 AND id<=?2",
+            params![key, attempt],
+        )
+        .map_err(|_| "storage")?;
         if let Some(secret) = guest {
             consume_guest(&tx, secret)?;
             tx.execute(
@@ -513,21 +613,27 @@ impl Identity {
     }
 
     fn change_password(&mut self, secret: &str, current: &str, password: &str) -> Reply {
-        let (user, hash): (i64, String) = self
+        if current.is_empty() || current.len() > 1024 {
+            return Err("credentials");
+        }
+        let (user, hash, address): (i64, String, String) = self
             .db
             .query_row(
-                "SELECT u.id,u.password_hash FROM users u JOIN browsers b ON b.user_id=u.id
+                "SELECT u.id,u.password_hash,u.address FROM users u JOIN browsers b ON b.user_id=u.id
              WHERE b.digest=?1 AND b.expires_at>unixepoch('subsec')",
                 [digest(secret)],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()
             .map_err(|_| "storage")?
             .ok_or("credentials")?;
+        validate_new_password(password)?;
+        self.reserve_attempt(&attempt_key("verify", &address), None)?
+            .ok_or("credentials")?;
         if !verify_password(current, &hash) {
             return Err("credentials");
         }
-        let next = new_password(password)?;
+        let next = hash_password(password)?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -563,7 +669,8 @@ impl Identity {
         // the same write lock as consumption and session invalidation.
         require_guest(&self.db, secret)?;
         reset_user(&self.db, &key)?;
-        let next = new_password(password)?;
+        validate_new_password(password)?;
+        let next = hash_password(password)?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -699,9 +806,16 @@ fn replace_password(
     user: i64,
     hash: &str,
 ) -> Result<Option<String>, &'static str> {
+    let address: String = tx
+        .query_row(
+            "UPDATE users SET password_hash=?1 WHERE id=?2 RETURNING address",
+            params![hash, user],
+            |row| row.get(0),
+        )
+        .map_err(|_| "storage")?;
     tx.execute(
-        "UPDATE users SET password_hash=?1 WHERE id=?2",
-        params![hash, user],
+        "DELETE FROM auth_attempts WHERE digest=?1",
+        [attempt_key("verify", &address)],
     )
     .map_err(|_| "storage")?;
     tx.execute("DELETE FROM sessions WHERE user_id=?1", [user])

@@ -1,6 +1,20 @@
 import "kscript/markdown" as markdown
 import "kscript/style" as style
 import "kscript/search" as search
+import "kscript/html" as html
+
+let name = '"><img src=x> & {{>child}}'
+let safe = '&quot;&gt;&lt;img src=x&gt; &amp; {{&gt;child}}'
+let fragment = html.render('<strong>{name}</strong>', {name: name})
+assert(fragment == "<strong>{safe}</strong>")
+let link = '<a href="{{@url}}" title="{{@name}}">{{name}}</a>{{>child}}'
+let card = html.compose(link, {name: name, url: "https://example.test/docs/?a=b&c=d"}, {child: fragment})
+assert(card == '<a href="https://example.test/docs/?a=b&amp;c=d" title="' + safe + '">' + safe + '</a>' + fragment)
+let literal = '<script src="/assets/app.js" defer></script><svg><path d="M0 0"/></svg>'
+assert(html.compose(literal + '<title>{{name}}</title>', {name: name}, {}) == literal + "<title>{safe}</title>")
+let asset = '<link rel="stylesheet" href="{{@src}}"><img src="{{@src}}" alt="{{@alt}}">'
+assert(html.compose(asset, {src: "/assets/a", alt: name}, {}) == '<link rel="stylesheet" href="/assets/a"><img src="/assets/a" alt="' + safe + '">')
+assert(html.compose('{{a}}'->repeat(256), {a: "x"}, {}) == "x"->repeat(256))
 
 let note = ```markdown
 # Notes & tasks

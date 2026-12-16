@@ -92,14 +92,63 @@ def check(kscript, service, root):
         cli("run", *flags, error="KS_GRANT")
         proc = run(executable, *flags)
         assert proc.returncode and proc.stderr.startswith(b"KS_GRANT"), proc
+    throttle = {"maxAttempts": 2, "windowSeconds": 120}
+    invalid = [None, [2, 120], {}, dict(throttle, maxAttempts=0), dict(throttle, maxAttempts=101),
+               dict(throttle, windowSeconds=0), dict(throttle, windowSeconds=3601),
+               dict(throttle, maxAttempts="2"), dict(throttle, enabled=False)]
+    invalid_settings = [{"identity": str(provider / "invalid.db"), "authThrottle": value}
+                        for value in invalid]
+    for settings in [{"authThrottle": throttle}, *invalid_settings]:
+        config.write_text(json.dumps(settings), encoding="utf-8")
+        config.chmod(0o600)
+        proc = subprocess.run([binary], input=b"", capture_output=True, timeout=10)
+        assert proc.returncode and b"(configuration)" in proc.stderr and not proc.stdout
     assert not list(provider.glob("*.db"))
-    paths = configure("vm")
+    vm_paths = configure("vm")
     assert cli("run", "--service", binary)["output"] == "identity passed"
-    inspect(paths)
+    inspect(vm_paths)
     paths = configure("native")
     proc = run(executable, "--service", binary)
     assert proc.returncode == 0 and proc.stdout == b"identity passed\n", proc
     inspect(paths)
+
+    # Reopen a pre-throttle database. A valid bearer survives migration.
+    # An account can reach its limit without locking a second account out.
+    source.write_text('''import "kscript/auth" as auth
+let password = "fixture passphrase only"
+let old = "f"->repeat(64)
+assert(auth.user(old)?.address == "Jo@example.test")
+assert(auth.login("JO@example.test", "wrong") == null)
+assert(auth.login("jo@example.test", "wrong") == null)
+assert(auth.login("Jo@example.test", password) == null)
+assert(auth.user(old)?.address == "Jo@example.test" and auth.logout(old))
+let other = auth.login("alex@example.test", password)
+assert(other != null and auth.logout(other?.token ?? ""))
+echo "throttled"
+''', encoding="utf-8")
+    cli("lock")
+    limited = app / ("limited.exe" if os.name == "nt" else "limited")
+    cli("build", "--out", limited)
+    for backend, store in (("vm", vm_paths), ("native", paths)):
+        with closing(sqlite3.connect(store["identity"])) as db:
+            db.execute("DROP TABLE auth_attempts")
+            db.execute("INSERT INTO sessions(digest,user_id,expires_at) SELECT ?, min(id), "
+                       "CAST(strftime('%s','now') AS INTEGER)+600 FROM users",
+                       (hashlib.sha256(b"f" * 64).hexdigest(),))
+            db.commit()
+        config.write_text(json.dumps({"identity": store["identity"], "authThrottle": throttle}),
+                          encoding="utf-8")
+        if backend == "vm":
+            assert cli("run", "--service", binary)["output"] == "throttled"
+        else:
+            proc = run(limited, "--service", binary)
+            assert proc.returncode == 0 and proc.stdout == b"throttled\n", proc
+        inspect(store)
+        with closing(sqlite3.connect(store["identity"])) as db:
+            records = db.execute("SELECT digest FROM auth_attempts WHERE expires_at > "
+                                 "CAST(strftime('%s','now') AS INTEGER)+90").fetchall()
+            assert len(records) == 2 and records[0] == records[1]
+            assert re.fullmatch(r"[a-f0-9]{64}", records[0][0])
 
     # Expiry and provider denial must never grant guest access. Use a digest
     # for a synthetic session in the disposable database instead of sleeping.
@@ -149,7 +198,7 @@ def check(kscript, service, root):
     del deps["kscript/auth"]["service"]
     manifest.write_text(json.dumps({"schemaVersion": 1, "dependencies": deps}), encoding="utf-8")
     cli("lock", error="KS_GRANT")
-    print(f"Auth, crypto and queue passed on locked VM and standalone. "
+    print(f"Auth, throttling, migration, crypto and queue passed on locked VM and standalone. "
           f"Rejected {len(INVALID)} invalid calls, undeclared grants and changed type declarations.")
 
 

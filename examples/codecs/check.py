@@ -44,6 +44,19 @@ def check(kscript, root):
 
     output = "tag=tea%2Ccoffee&tag=%E9%9B%AA&note="
     both("example", output)
+    entry.write_text(example + """
+assert(toCsv("tag=%FF") == null)
+assert(toCsv("tag=%00") == null)
+assert(toQuery(null) == null)
+assert(toQuery('tag,"open') == null)
+assert(toQuery("one,column,extra") == null)
+assert(toQuery(toCsv("")) == "")
+assert(toCsv("tag=tea+time") == "tag,tea+time")
+let formData = toCsv("tag=tea+time&tag=%2B", form: true)
+assert(formData == "tag,tea time\\r\\ntag,+")
+assert(toQuery(formData, form: true) == "tag=tea+time&tag=%2B")
+""", encoding="utf-8")
+    both("conversion", output)
     total = 0
     for name in ("csv", "query"):
         package = app / ("kscript-" + name)

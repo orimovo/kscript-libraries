@@ -1,5 +1,26 @@
 import "./index.kscript" as providers
 
+fn testEnvironmentBlocks() {
+    let image = "registry.example.org/acme/db@sha256:" + "b"->repeat(64)
+    let live = providers {
+        name: "production", kind: providers.Process.site, entry: "web.kscript",
+        services: {db: image}, require: ["DB_PASSWORD"], restart: "always",
+        settings: {app: {debug: false, name: "Shop"}}, health: "/up"
+    }
+    let stage = providers {
+        name: "stage", parent: live, port: 9090, require: ["DB_PASSWORD", "MAIL_KEY"],
+        settings: {app: {name: "Preview"}}
+    }
+    assert(stage.services.db.image == image and stage.restart == "always")
+    assert(stage.settings.app == {debug: false, name: "Preview"})
+    assert(stage.required == ["DB_PASSWORD", "MAIL_KEY"] and stage.health.path == "/up")
+    assert(live.port == 8080 and live.settings.app.name == "Shop")
+    assert(stage == providers.block("stage", parent: live, port: 9090,
+        require: ["MAIL_KEY"], settings: {app: {name: "Preview"}}))
+    let job = providers { name: "worker", parent: stage, kind: "service" }
+    assert(job.port == 0 and job.health == {} and job.restart == "on-failure")
+}
+
 fn testNamedSetups() {
     let original = "registry.example.org/acme/db@sha256:" + "a"->repeat(64)
     let next = "registry.example.org/acme/db@sha256:" + "b"->repeat(64)

@@ -1,0 +1,74 @@
+import "kscript/http" as http
+import "kscript/router" as router
+import "kscript/web" as web
+
+// Applications decide how to authenticate and authorise a resource. A guard
+// only receives a verified decision. Never put a password or token in it.
+export fn guard(allowed: bool, failure: http.StatusCode = http.forbidden): Guard {
+    assert(failure in [http.badRequest, http.forbidden, http.notFound, http.conflict, http.unsupportedMediaType, http.unprocessableContent, http.tooManyRequests, http.serviceUnavailable])
+    return {allowed: allowed, failure: failure}
+}
+
+export fn signedIn(verified: bool): Guard => guard(verified)
+export fn guest(anonymous: bool): Guard => guard(anonymous)
+export fn owner(permitted: bool): Guard => guard(permitted, http.notFound)
+export fn available(healthy: bool): Guard => guard(healthy, http.serviceUnavailable)
+export fn throttle(admitted: bool): Guard => guard(admitted, http.tooManyRequests)
+
+// Successive middleware can reject an accepted route. Once rejected, no
+// later policy may re-enable the handler or reveal the captured parameters.
+export fn through(self: web.Context, guards: list): web.Context {
+    if not self->isReady() { return self }
+    assert(guards.length <= 64)
+    for item in guards {
+        let rule: Guard = item
+        if not rule.allowed {
+            let failure = guard(false, rule.failure).failure
+            return {request: self.request, status: failure, name: "", params: {}, allow: ""}
+        }
+    }
+    return self
+}
+
+export fn group(routes: list, guards: list? = null): Group {
+    assert(routes.length > 0)
+    return {routes: routes, guards: guards ?? []}
+}
+
+// Use the route name as a policy key only inside a group. Two groups with
+// different policies may never claim the same handler, even across verbs.
+export fn pipeline(groups: list, global: list? = null): Pipeline {
+    let before = global ?? []
+    assert(before.length <= 64)
+    var routes = []
+    var policies = {}
+    assert(groups.length > 0 and groups.length <= 128)
+    for item in groups {
+        let batch: Group = item
+        assert(batch.routes.length > 0 and batch.guards.length <= 64)
+        assert(routes.length + batch.routes.length <= 256)
+        var names = {}
+        for entry in batch.routes {
+            let route: router.Route = entry
+            assert(not policies->has(route.name))
+            names = names->set(route.name, true)
+            routes = routes->push(route)
+        }
+        for name in names->keys() { policies = policies->set(name, batch.guards) }
+    }
+    return {routes: router.table(routes), guards: policies, global: before}
+}
+
+export fn dispatch(self: Pipeline, request: http.Request): web.Context {
+    let ctx = through(web.dispatch(self.routes, request), self.global)
+    if not ctx->isReady() { return ctx }
+    if not self.guards->has(ctx.name) { return ctx->authorize(false) }
+    return through(ctx, self.guards[ctx.name])
+}
+
+// Also protect a rejected context if a handler accidentally returns a reply
+// constructed from a different request.
+export fn finish(self: web.Context, reply: web.Response): web.Response {
+    if not self->isReady() { return self->error(self.status) }
+    return reply.status >= http.internalServerError ? self->error(reply.status) : reply
+}

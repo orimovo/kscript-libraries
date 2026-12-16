@@ -1,10 +1,21 @@
 import "kscript/calendar" as calendar
 
-let departure: calendar.DateTime? = calendar.parseDateTime("2024-03-01T00:15:00+05:30")
-let utc = calendar.toUtc(departure)
-assert(calendar.formatDateTime(utc) == "2024-02-29T18:45:00Z")
-echo calendar.formatDateTime(utc)
+interface Itinerary { departure: calendar.DateTime, arrival: calendar.Date }
 
-let arrival: calendar.Date? = calendar.addDays(utc?.date, 2)
-assert(calendar.dayOfWeek(arrival) == 6)
-echo calendar.formatDate(arrival)
+fn itinerary(timestamp: string, transitDays: int): Itinerary? {
+    if transitDays < 0 { return null }
+    // Count from the UTC date, which can differ from the local departure date.
+    let departure = calendar.toUtc(calendar.parseDateTime(timestamp))
+    let arrival = calendar.addDays(departure?.date, days: transitDays)
+    if departure == null or arrival == null { return null }
+    return {departure: departure, arrival: arrival}
+}
+
+fn main() {
+    let trip = itinerary("2024-03-01T00:15:00+05:30", transitDays: 2)
+    let departure = calendar.formatDateTime(trip?.departure)
+    assert(departure == "2024-02-29T18:45:00Z")
+    assert(calendar.dayOfWeek(trip?.arrival) == 6)
+    echo departure
+    echo calendar.formatDate(trip?.arrival)
+}

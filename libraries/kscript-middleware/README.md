@@ -1,0 +1,41 @@
+# Route middleware and guards
+
+`kscript/middleware` applies an ordered list of access decisions before a controller runs. Route dispatch returns a typed `web.Context`. A failed guard clears the route name and parameters. Always return on failure **before** fetching private data or changing state. The middleware package cannot open a session, database or socket.
+
+Declare `kscript/middleware`, `kscript/http`, `kscript/router`, `kscript/query` and `kscript/web` in the application. The example also uses [kscript/auth](../kscript-auth/README.md) and `kscript/service`. Set `"service": true` on the auth dependency. The application checks the identity before calling `account`.
+
+```kscript
+import "kscript/auth" as auth
+import "kscript/http" as http
+import "kscript/middleware" as gate
+import "kscript/router" as router
+import "kscript/web" as web
+
+fn account(request: http.Request, identity: auth.Identity): web.Response {
+    let access = gate.signedIn(identity->isSignedIn())
+    let protected = gate.group([router.get("/account", "account")], [access])
+    let routes: gate.Pipeline = gate.pipeline([protected])
+    let ctx = routes->dispatch(request)
+    if not ctx->isReady() { return ctx->error(ctx.status) }
+    return ctx->text("Signed in")
+}
+
+fn main() {
+    let request: http.Request = {
+        status: http.ok, method: http.Method.GET, path: "/account",
+        query: "", headers: {}, body: ""
+    }
+    let guest = auth.authenticate(request->header("Authorization"))
+    assert(account(request, guest).status == http.forbidden)
+}
+```
+
+Save this as `main.kscript`, run `kscript lock main.kscript` and then `kscript run main.kscript --locked`. The request has no credentials, so the guest check runs without a provider. The [notebook](../../examples/notebook/main.kscript) verifies bearer tokens with an identity store and uses separate guards for guests and signed-in users.
+
+A group without guards is public. Keep routes sharing a handler in the same group. A request must pass global guards and then its matched group. A missing group policy fails closed. HEAD inherits the matched GET policy. Dispatch preserves routing errors such as a disallowed method. The library accepts up to 128 groups, 256 total routes and 64 decisions at each stage.
+
+For a resource check, apply `ctx->through([gate.owner(identity->owns(note.owner))])` after loading the record. This hides a foreign record behind a 404. Check the owner in the database write as well. Use `gate.guest(identity->isGuest())` for anonymous access. An invalid credential is ineligible for both policies. Keep boolean decisions server-side and separate from request data. Use `gate.guard(permitted)` for a custom policy or the typed result from `kscript make middleware Access`.
+
+The guards receive results. KScript evaluates arguments before entering the pipeline, so keep writes and expensive operations out of guard lists. The first rejection wins. `gate.throttle(admitted)` turns a rejected quota decision into HTTP 429. It does not store counters. The [identity provider](../../services/README.md#limit-password-attempts) maintains authentication attempt limits. For state-changing browser requests verify the session, origin and CSRF token before constructing an authenticated decision. After a controller, `ctx->finish(reply)` suppresses the payload of a rejected context or a server error.
+
+[Executable cases](../../tests/middleware.kscript) cover shared routes, custom guards, resource ownership and invalid policy tables. Run `python3 -B tests/middleware.py /path/to/kscript` to check the VM and standalone executable.

@@ -27,6 +27,33 @@ FORM = "application/x-www-form-urlencoded"
 SUFFIX = ".exe" if os.name == "nt" else ""
 
 
+SCHEMA = [
+    "CREATE TABLE sessions (cookie TEXT PRIMARY KEY, owner INTEGER NOT NULL, csrf TEXT NOT NULL)",
+    "CREATE TABLE counters (owner INTEGER NOT NULL, id TEXT NOT NULL, label TEXT NOT NULL, "
+    "count INTEGER NOT NULL, editable INTEGER NOT NULL, revision INTEGER NOT NULL, "
+    "csrf TEXT NOT NULL, PRIMARY KEY (owner, id))",
+]
+
+
+def counter_model(app, dependencies):
+    shutil.copytree(ROOT / "examples/counter-model", app / "counter-model")
+    dependencies["example/counters"] = {"path": "counter-model"}
+
+
+def seed(db, count, editable):
+    sessions = []
+    for owner in range(1, count + 1):
+        cookie = "session=" + secrets.token_hex(32)
+        token = secrets.token_hex(32)
+        tokens = {key: secrets.token_hex(32) for key in ("left", "right")}
+        db.execute("INSERT INTO sessions VALUES (?, ?, ?)", (cookie, owner, token))
+        for key, label, value in [("left", "Tea", 0), ("right", "Coffee", 5)]:
+            db.execute("INSERT INTO counters VALUES (?,?,?,?,?,0,?)",
+                       (owner, key, label, value, key in editable, tokens[key]))
+        sessions.append((cookie, token, tokens))
+    return sessions
+
+
 def run(command, cwd, error=None):
     result = subprocess.run(command, cwd=cwd, capture_output=True, timeout=120)
     if error:
@@ -60,6 +87,17 @@ let ctx: web.Context = {request: request, status: http.ok, name: "save", params:
         run([kscript, "run", "bad.kscript"], app, "KS_ASSERT")
 
 
+def lifecycle(kscript, app):
+    # No database, service or listener grant is needed for the lifecycle.
+    script = "live-lifecycle.kscript"
+    shutil.copyfile(ROOT / "tests" / script, app / script)
+    exe = app / ("lifecycle" + SUFFIX)
+    run([kscript, "lock", script], app)
+    run([kscript, "run", script, "--locked"], app)
+    run([kscript, "build", script, "--out", exe, "--locked"], app)
+    run([exe], app)
+
+
 def programs(kscript, root, name, dependencies, port=None):
     app = root / name
     app.mkdir()
@@ -68,6 +106,8 @@ def programs(kscript, root, name, dependencies, port=None):
         folder = "kscript-" + package
         shutil.copytree(ROOT / "libraries" / folder, app / folder)
         manifest["dependencies"]["kscript/" + package] = {"path": folder}
+    if name == "site":
+        counter_model(app, manifest["dependencies"])
     text = (ROOT / "tests" / f"webstack-{name}.kscript").read_text(encoding="utf-8")
     (app / "main.kscript").write_text(text.replace("TEST_PORT", str(port)), encoding="utf-8")
 
@@ -80,17 +120,18 @@ def programs(kscript, root, name, dependencies, port=None):
     manifest["dependencies"][delegated]["service"] = True
     save()
     if name == "site":
+        run([kscript, "lock", "main.kscript"], app, "KS_GRANT")
+        manifest["dependencies"]["example/counters"]["service"] = True
+        save()
         (app / "bad.kscript").write_text('import "kscript/web" as web\n'
                                           'echo web.route("TRACE", "/", "root")', encoding="utf-8")
         run([kscript, "lock", "bad.kscript"], app, "KS_ENUM")
         invalid_components(kscript, app)
+        lifecycle(kscript, app)
         (app / "schema.kscript").write_text(
             'import "kscript/sql" as sql\n'
-            'assert(sql.migrate([sql.migration(1, [\n'
-            '    "CREATE TABLE sessions (cookie TEXT PRIMARY KEY, owner INTEGER, csrf TEXT)",\n'
-            '    "CREATE TABLE counters (owner INTEGER, id TEXT, label TEXT, count INTEGER, '
-            'editable INTEGER, PRIMARY KEY (owner, id))"\n'
-            '], ["DROP TABLE counters", "DROP TABLE sessions"])]).ok)\n', encoding="utf-8")
+            f'assert(sql.migrate([sql.migration(1, {json.dumps(SCHEMA)}, '
+            '["DROP TABLE counters", "DROP TABLE sessions"])]).ok)\n', encoding="utf-8")
         run([kscript, "lock", "schema.kscript"], app)
         run([kscript, "build", "schema.kscript", "--out", root / ("schema" + SUFFIX), "--locked"], app)
     run([kscript, "lock", "main.kscript"], app)
@@ -124,13 +165,8 @@ def counter_sessions(root, service, name):
     config.touch(mode=0o600)
     config.write_text(json.dumps({"database": str(database)}), encoding="utf-8")
     run([root / ("schema" + SUFFIX), "--service", service], root)
-    sessions = [("session=" + secrets.token_hex(32), secrets.token_hex(32)) for _ in range(2)]
     with closing(sqlite3.connect(database)) as db, db:
-        for owner, (cookie, csrf) in enumerate(sessions, start=1):
-            db.execute("INSERT INTO sessions VALUES (?, ?, ?)", (cookie, owner, csrf))
-            db.executemany("INSERT INTO counters VALUES (?, ?, ?, ?, ?)",
-                           [(owner, "left", "Tea", 0, 1), (owner, "right", "Coffee", 5, 0)])
-    return sessions
+        return [(cookie, csrf) for cookie, csrf, _ in seed(db, 2, {"left"})]
 
 
 def counters(check, sessions):
@@ -153,12 +189,17 @@ def counters(check, sessions):
                 + form("right.increment", f"Coffee — Count is {right}") + "</section>").encode()
 
     check("GET /counters", 403)
+    check("HEAD /counters", 403, head_only=True)
+    check("HEAD /counters", 200, expected(0, 5), HTML, headers=headers, head_only=True)
+    check("GET /counters", 403, headers=headers.rstrip() + "; " + other_cookie + "\r\n")
+    check("DELETE /counters", 405, allow=b"GET, POST, PUT, HEAD")
     check("GET /counters", 200, expected(0, 5), HTML, headers=headers)
     first = f"_action=left.increment&_token={token}"
     second = first.replace("left", "right")
     rename = first.replace("increment", "rename")
     path = "POST /counters"
     check("PUT /counters", 403, body=first, headers=headers)
+    check(path, 403, body=first)
     check(path, 403, body=first, headers=other_headers)
     check(path, 403, body=first, headers=headers + "Sec-Fetch-Site: cross-site\r\n")
     check(path, 415, body=first, headers=headers, mime="text/plain")
@@ -184,11 +225,35 @@ def counters(check, sessions):
     check("GET /counters", 200, expected(2, 6, label), HTML, headers=headers)
 
 
+def counter_failures(check, database, credentials):
+    cookie, token = credentials
+    headers = f"Cookie: {cookie}\r\n"
+    action = f"_action=left.increment&_token={token}"
+    with closing(sqlite3.connect(database, isolation_level=None)) as db:
+        # A database constraint rejects a valid submission at write time.
+        db.execute("CREATE UNIQUE INDEX distinct_labels ON counters(owner, label)")
+        check("POST /counters", 503, body=action.replace("increment", "rename") + "&label=Coffee", headers=headers)
+        assert db.execute("SELECT count, revision FROM counters WHERE owner=1 AND id='left'").fetchone() == (2, 3)
+        # The atomic overflow predicate prevents SQLite from converting to a float.
+        db.execute("UPDATE counters SET count=9223372036854775807 WHERE owner=1 AND id='left'")
+        check("POST /counters", 409, body=action, headers=headers)
+        assert db.execute("SELECT count, revision FROM counters WHERE owner=1 AND id='left'").fetchone() == (2**63 - 1, 3)
+        # Denied sessions stop before a broken store. A verified session sees
+        # the storage failure, while public routes remain available.
+        db.execute("DROP TABLE counters")
+        check("GET /counters", 403, headers="Cookie: session=unknown\r\n")
+        check("GET /counters", 503, headers=headers)
+        check("POST /counters", 503, body=action, headers=headers)
+        db.execute("DROP TABLE sessions")
+        check("GET /counters", 503, headers=headers)
+        check("GET /health", 200, b'{"ok":true}', b"application/json", headers=headers)
+
+
 def site(kscript, provider, root):
     cases = 0
     service = root / ("kscript-services" + SUFFIX)
     shutil.copy2(provider, service)
-    for command, cwd, flags in programs(kscript, root, "site", "io http router query html web live sql service"):
+    for command, cwd, flags in programs(kscript, root, "site", "io http router query html web middleware live sql service"):
         data = root / ("session-vm" if flags else "session-native")
         data.mkdir()
         sessions = counter_sessions(root, service, data.name)
@@ -206,6 +271,7 @@ def site(kscript, provider, root):
                 verify(send(address, request.encode()), status, *expected, **kwargs)
 
             counters(check, sessions)
+            counter_failures(check, root / f"{data.name}.sqlite", sessions[0])
             check("GET /notes/7", 200, page("New note", token), HTML)
             check("HEAD /notes/7", 200, page("New note", token), HTML, head_only=True)
             check("PUT /notes/7", 405, allow=b"GET, POST, HEAD")

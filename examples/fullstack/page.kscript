@@ -1,0 +1,100 @@
+import "example/book-card" as card
+import "kscript/html" as html
+import "kscript/i18n" as i18n
+import "./books.kscript" as books
+
+fn message(key: string, lang: string, values: map? = null): string {
+    let messages = {
+        en: {title: "Reading list", open: "Open my shelf", email: "Email", password: "Password",
+             login: "Sign in", register: "Register", logout: "Sign out", book: "Book title",
+             pages: "Pages", add: "Add book", plan: 'Plan at {pace} pages per day',
+             pending: '{pages} pages', ready: '{pages} pages · {days} days of reading'},
+        fr: {title: "Liste de lecture", open: "Ouvrir ma bibliothèque", email: "Adresse e-mail",
+             password: "Mot de passe", login: "Connexion", register: "Créer un compte", logout: "Déconnexion",
+             book: "Titre du livre", pages: "Pages", add: "Ajouter le livre", plan: 'Prévoir {pace} pages par jour',
+             pending: '{pages} pages', ready: '{pages} pages · {days} jours de lecture'}
+    }
+    return i18n.translate(messages, key, lang, values: values)
+}
+
+fn document(lang: string, content: string): string {
+    let page = ```html
+<!doctype html>
+<html lang="{{@lang}}">
+<head><meta charset="utf-8"><title>{{title}}</title></head>
+<body><main>
+<nav><a href="/">English</a> · <a href="/fr">Français</a></nav>
+<h1>{{title}}</h1>
+{{>content}}
+</main></body>
+</html>
+```
+    return html.compose(page, {lang: lang, title: message("title", lang)}, {content: content})
+}
+
+fn entry(title: string, pages: books.Pages, days: int, lang: string): string {
+    let key = days == 0 ? "pending" : "ready"
+    let detail = message(key, lang, {pages: pages, days: days})
+    return card {title: title, description: detail}
+}
+
+export fn preview(lang: string): string {
+    let link = html.compose('<a href="{{@path}}">{{open}}</a>', {
+        path: lang == "fr" ? "/fr/shelf" : "/shelf", open: message("open", lang)
+    }, {})
+    return document(lang, entry("Terre des hommes", 192, 10, lang) + link)
+}
+
+fn proof(csrf: string): string {
+    return html.compose('<input type="hidden" name="csrf" value="{{@csrf}}">', {csrf: csrf}, {})
+}
+
+export fn account(lang: string, csrf: string, minimum: int): string {
+    let form = ```html
+<form method="post" action="/login">
+  {{>proof}}
+  <label>{{email}} <input type="email" name="address" autocomplete="username" required></label>
+  <label>{{password}} <input type="password" name="password" minlength="{{@minimum}}" required></label>
+  <button type="submit">{{login}}</button>
+  <button type="submit" formaction="/register">{{register}}</button>
+</form>
+```
+    return document(lang, html.compose(form, {
+        email: message("email", lang), password: message("password", lang), minimum: minimum->toString(),
+        login: message("login", lang), register: message("register", lang)
+    }, {proof: proof(csrf)}))
+}
+
+export fn shelf(lang: string, csrf: string, items: list): string {
+    let controls = ```html
+<form method="post" action="/books">
+  {{>proof}}
+  <label>{{book}} <input name="title" maxlength="128" required></label>
+  <label>{{pages}} <input type="number" name="pages" min="1" max="10000" required></label>
+  <button type="submit">{{add}}</button>
+</form>
+<form method="post" action="/logout">{{>proof}}<button type="submit">{{logout}}</button></form>
+```
+    let actions = ```html
+<a href="{{@url}}">JSON</a>
+<form method="post" action="/plan">
+  {{>proof}}
+  <button type="submit" name="id" value="{{@id}}">{{plan}}</button>
+</form>
+```
+    let token = {proof: proof(csrf)}
+    var content = html.compose(controls, {
+        book: message("book", lang), pages: message("pages", lang),
+        add: message("add", lang), logout: message("logout", lang)
+    }, token)
+    for item in items {
+        let book: books.Book = item
+        content += entry(book.title, book.pages, book.days, lang)
+        content += html.compose(actions, {
+            url: "/api/books/{book.id}", id: book.id->toString(), plan: message("plan", lang, {pace: books.pagesPerDay})
+        }, token)
+    }
+    return document(lang, content)
+}
+
+export fn back(): string => '<a href="/shelf">Continue</a> · <a href="/fr/shelf">Continuer</a>'

@@ -1,0 +1,12 @@
+import "kscript/json" as json
+
+export type Pages with [int] { min: 1, max: 10000 }
+export const maxPages: Pages = 10000
+export const pagesPerDay: int = 20
+export const planQueue: slug = "reading-plan"
+export interface Book { id: int, owner: string, title: string, pages: Pages, days: int }
+
+export fn encode(self: Book): string {
+    return '{"id":' + self.id->toString() + ',"title":' + json.quote(self.title) +
+        ',"pages":' + self.pages->toString() + ',"days":' + self.days->toString() + '}'
+}

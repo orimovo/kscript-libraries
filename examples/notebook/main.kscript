@@ -2,12 +2,33 @@ import "kscript/auth" as auth
 import "kscript/crypto" as crypto
 import "kscript/http" as http
 import "kscript/live" as live
+import "kscript/middleware" as gate
 import "kscript/orm" as orm
 import "kscript/router" as router
 import "kscript/web" as web
+import "./note.kscript" as notes
 
 enum Endpoint { health, register, login, logout, read, create, update, remove, editor }
-interface Note { owner: string, body: string }
+export const healthPath = "/health"
+
+fn routes(identity: auth.Identity): gate.Pipeline {
+    return gate.pipeline([
+        gate.group([router.get(healthPath, Endpoint.health)]),
+        gate.group([
+            router.post("/register", Endpoint.register),
+            router.post("/login", Endpoint.login)
+        ], [gate.guest(identity->isGuest())]),
+        gate.group([
+            router.post("/logout", Endpoint.logout),
+            router.get("/note", Endpoint.read),
+            router.post("/note", Endpoint.create),
+            web.route(http.Method.PUT, "/note", Endpoint.update),
+            web.route(http.Method.DELETE, "/note", Endpoint.remove),
+            router.get("/editor", Endpoint.editor),
+            router.post("/editor", Endpoint.editor)
+        ], [gate.signedIn(identity->isSignedIn())])
+    ])
+}
 
 fn credentials(ctx: web.Context): web.Response {
     let input = ctx->validate([
@@ -21,7 +42,7 @@ fn credentials(ctx: web.Context): web.Response {
         let created = auth.register(address, password)
         return ctx->accepted()
     }
-    let session: auth.Session? = auth.login(address, password)
+    let session = auth.login(address, password)
     if session == null { return ctx->forbidden() }
     return ctx->text(session?.token ?? "")
 }
@@ -33,71 +54,56 @@ fn result(ctx: web.Context, saved: orm.Mutation): web.Response {
     return ctx->noContent()
 }
 
-fn notes(ctx: web.Context, identity: auth.Identity, authorization: string): web.Response {
-    // Neither the path nor submitted fields can select the record key.
-    let owner = identity.user?.subject ?? ""
-    if not identity->owns(owner) { return ctx->forbidden() }
-    let model = orm.model("notes", {owner: orm.Field.text, body: orm.Field.text}, "owner")
-    if ctx.name == Endpoint.remove {
-        if ctx.request.body != "" { return ctx->badRequest() }
-        return result(ctx, model->delete(owner))
-    }
-    let rules = [web.rule("body", maxLength: 4096)]
-    if ctx.name in [Endpoint.create, Endpoint.update] {
-        let input = ctx->validate(rules)
-        if not input.ok { return ctx->error(input.status) }
-        let note: Note = {owner: owner, body: input.values.body}
-        if ctx.name == Endpoint.create { return result(ctx, model->create(note)) }
-        return result(ctx, model->update(owner, {body: note.body}))
-    }
-    let record = model->find(owner)
-    if not record.ok { return ctx->serviceUnavailable() }
-    if record.row == null { return ctx->notFound() }
-    let note: Note = record.row ?? {}
-    if not identity->owns(note.owner) { return ctx->forbidden() }
-    if ctx.name == Endpoint.read { return ctx->text(note.body) }
+fn save(ctx: web.Context, owner: string, input: web.Validation): web.Response {
+    if not input.ok { return ctx->error(input.status) }
+    let note: notes.Note = {owner: owner, body: input.values.body}
+    let model = notes.model()
+    if ctx.name == Endpoint.create { return result(ctx, model->create(note)) }
+    return result(ctx, model->update(owner, {body: note.body}))
+}
 
-    // Derive a separate form token from the authenticated random session.
-    // Never send the bearer token or its database digest in the markup.
+fn editor(ctx: web.Context, note: notes.Note, authorization: string): web.Response {
+    // Bind the form to this session without exposing the bearer or its stored digest.
     let csrf = crypto.sha256("notebook.edit.v1\n" + authorization->lower())
     if ctx->isMethod(http.Method.POST) {
-        let input = live.submit(ctx, "edit", csrf, rules)
-        if not input.ok { return ctx->error(input.status) }
-        return result(ctx, model->update(owner, {body: input.values.body}))
+        return save(ctx, note.owner, live.submit(ctx, "edit", csrf, notes.fields()))
     }
     let field = live.field("body", "Private note", note.body)
     return ctx->html(live.form("edit", csrf, [field], "Save"))
 }
 
-fn handle(ctx: web.Context): web.Response {
-    if not ctx->isReady() { return ctx->error() }
+fn handle(ctx: web.Context, identity: auth.Identity, authorization: string?): web.Response {
+    if not ctx->isReady() { return ctx->error(ctx.status) }
     if ctx.name == Endpoint.health { return ctx->json('{"ok":true}') }
-    let authorization: string? = ctx.request->header("Authorization")
-    let identity: auth.Identity = auth.authenticate(authorization)
-    if ctx.name in [Endpoint.register, Endpoint.login] {
-        if not identity->isGuest() { return ctx->forbidden() }
-        return credentials(ctx)
-    }
-    if not identity->isSignedIn() or authorization == null { return ctx->forbidden() }
+    if ctx.name in [Endpoint.register, Endpoint.login] { return credentials(ctx) }
     if ctx.name == Endpoint.logout {
-        if not auth.signOut(authorization) { return ctx->forbidden() }
-        return ctx->noContent()
+        return auth.signOut(authorization) ? ctx->noContent() : ctx->forbidden()
     }
-    return notes(ctx, identity, authorization)
+
+    let owner = identity.user?.subject
+    if owner == null or authorization == null { return ctx->forbidden() }
+    if ctx.name == Endpoint.remove {
+        if ctx.request.body != "" { return ctx->badRequest() }
+        return result(ctx, notes.model()->delete(owner))
+    }
+    if ctx.name in [Endpoint.create, Endpoint.update] {
+        return save(ctx, owner, ctx->validate(notes.fields()))
+    }
+
+    let record = notes.model()->find(owner)
+    let access = ctx->through([gate.available(record.ok), gate.owner(identity->owns(record.row?.owner))])
+    if not access->isReady() { return access->error(access.status) }
+    let note: notes.Note = record.row ?? {}
+    if access.name == Endpoint.read { return access->text(note.body) }
+    return editor(access, note, authorization)
 }
 
-let routes = router.table([
-    web.route(http.Method.GET, "/health", Endpoint.health),
-    web.route(http.Method.POST, "/register", Endpoint.register),
-    web.route(http.Method.POST, "/login", Endpoint.login),
-    web.route(http.Method.POST, "/logout", Endpoint.logout),
-    web.route(http.Method.GET, "/note", Endpoint.read),
-    web.route(http.Method.POST, "/note", Endpoint.create),
-    web.route(http.Method.PUT, "/note", Endpoint.update),
-    web.route(http.Method.DELETE, "/note", Endpoint.remove),
-    web.route(http.Method.GET, "/editor", Endpoint.editor),
-    web.route(http.Method.POST, "/editor", Endpoint.editor)
-])
-let context = web.dispatch(routes, http.receive())
-let response = handle(context)
-assert(http.respond(context.request, response.status, response.body, response.contentType, response.allow))
+fn main() {
+    let request = http.receive()
+    // The health check must work without opening an identity store.
+    let authorization = request.status == http.ok and request.path != healthPath ? request->header("Authorization") : null
+    let identity = auth.authenticate(authorization)
+    let ctx = routes(identity)->dispatch(request)
+    let reply = ctx->finish(handle(ctx, identity, authorization))
+    assert(http.respond(request, reply.status, reply.body, reply.contentType, reply.allow))
+}

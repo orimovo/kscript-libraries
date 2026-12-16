@@ -1,0 +1,32 @@
+{
+  "app": { "main": "environments.kscript" },
+  "dependencies": {
+    "kscript/docker": {
+      "labels": [
+        "dev",
+        "local",
+        "ci"
+      ],
+      "path": "libraries/kscript-docker",
+      "pin": {
+        "manifestSha256": "572f3573e17964bd5fc01d80688703a932f5ab1fe933c66c33b1f7681176b573",
+        "sourceSha256": "a85aa685a326fe6b36479aa2628427d16c9ba91a94c77022779626df98fce782",
+        "version": "0.1.0"
+      }
+    },
+    "kscript/providers": {
+      "labels": [
+        "dev",
+        "ci",
+        "providers"
+      ],
+      "path": "libraries/kscript-providers",
+      "pin": {
+        "manifestSha256": "7e1807f0463e647e1ff810ae1a5887bcb97f3413afc1d21db876eebb2135c847",
+        "sourceSha256": "925dc9939ae3ed7f2d21087bbc3539dabdbd8d5f390ec54ef36c2b1f892acf49",
+        "version": "0.2.0"
+      }
+    }
+  },
+  "schemaVersion": 1
+}

@@ -95,6 +95,11 @@ def exercise(kscript, root):
             cli("check", error=code)
 
     validate("content", ("markdown", "html", "style", "search"), [
+        """html.compose('<script>{{v}}</script>', {v: 'text'}, {})""",
+        """html.compose('<a onclick="if (x > y) {{v}}">', {v: 'text'}, {})""",
+        """html.compose('<a href="{{@v}}">', {v: 'javascript:alert(1)'}, {})""",
+        """html.compose('<p>{{v}}</p>'->repeat(257), {v: 'text'}, {})""",
+        """html.render('{v}'->repeat(257), {v: 'text'})""",
         'markdown.render("x"->repeat(8193))',
         r'markdown.render("a\u0000b")',
         'search.index()->query("a b c d e f g h i j k l m n o p q")',

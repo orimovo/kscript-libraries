@@ -1,6 +1,8 @@
 # Browser accounts and one-time password recovery
 
-[main.kscript](main.kscript) renders HTML forms without client scripts. The [auth package](../../libraries/kscript-auth/README.md#browser-sessions) verifies guest and signed-in sessions, checks CSRF and handles account changes. [deliver.kscript](deliver.kscript) is a separate trusted mail sender.
+[main.kscript](main.kscript) serves the [HTML forms](forms.kscript) without client scripts. The renderer receives only the sign-in state, CSRF proof and password limits. [deliver.kscript](deliver.kscript) runs as a separate trusted mail sender.
+
+The controller validates each form against its action's field list. On POST, [`auth.browserPost`](../../libraries/kscript-auth/README.md#browser-sessions) checks the origin, cookie and submitted CSRF proof. The [middleware](../../libraries/kscript-middleware/README.md) then admits guests to registration, login and recovery, and signed-in users to private actions. An invalid session satisfies neither guard. The provider rechecks the credential and proof on account changes, so a revoked session cannot rely on an earlier decision.
 
 ## Run the isolated test
 
@@ -10,11 +12,11 @@ Use a matching host-enabled KScript CLI and [service provider](../../services/RE
 python3 -B tests/browser_auth.py /path/to/kscript /path/to/kscript-services
 ```
 
-The test locks both applications and exercises the VM and standalone builds on private loopback. It simulates the proxy's HTTPS Host and Origin headers, manages the secure cookie explicitly and uses a local mail receiver. It checks cross-session and cross-origin denials, expiry, credential rotation, password changes, code replacement and concurrent redemption. No live mailbox, TLS endpoint or external mail API is needed.
+The test locks both applications and exercises the VM and standalone builds on private loopback. It simulates the proxy's HTTPS Host and Origin headers, manages the secure cookie explicitly and uses a local mail receiver. It checks guest and account access, cross-session and cross-origin denials, password attempt limits, expiry, credential rotation, password changes, code replacement and concurrent redemption. No live mailbox, TLS endpoint or external mail API is needed.
 
 ## Serve the account page
 
-Create an app with [main.kscript](main.kscript) and the matching `kscript/auth`, `kscript/service`, `kscript/html`, `kscript/http`, `kscript/query`, `kscript/router` and `kscript/web` packages. Add `"service": true` to the auth dependency. Replace the fixed `origin()` value with the site's public HTTPS origin. Set up a TLS proxy that forwards the exact Host, Origin and fetch metadata headers and passes Set-Cookie unchanged. Keep the HTTP listener private.
+Copy [main.kscript](main.kscript) and [forms.kscript](forms.kscript) into the same app directory. Install the matching `kscript/auth`, `kscript/service`, `kscript/html`, `kscript/http`, `kscript/query`, `kscript/router`, `kscript/web` and `kscript/middleware` packages. Add `"service": true` to the auth dependency. Replace the fixed `origin` value with the site's public HTTPS origin. Set up a TLS proxy that forwards the exact Host, Origin and fetch metadata headers and passes Set-Cookie unchanged. Keep the HTTP listener private.
 
 Place the following settings in the trusted web provider's private `kscript-services.json`. Use absolute locations outside the app's grants. Create the outbox first. Its parent path must stay under trusted control. The provider checks the final directory and rejects symlinks. On Unix use mode 0700 for the directory and 0600 for configuration and messages. On Windows restrict access with ACLs to the service account and administrators. The filesystem must support hard links for exclusive, complete publication.
 
@@ -31,7 +33,9 @@ kscript build main.kscript --out accounts --locked
 ./accounts --service /srv/accounts/web/kscript-services --listen 127.0.0.1:8080 --serve --workers 2
 ```
 
-Open the HTTPS site at `/`. Sign-up and recovery requests return the same accepted response for new and existing addresses. Sign in to view the protected page, rotate the cookie or change the password. For a forgotten password, request the code and paste it into the reset form. Password changes require a fresh login. Add your own email ownership verification, access policies, per-client rate limits and monitoring before accepting public registrations. Keep credentials, form bodies, cookies and delivery messages out of logs.
+Open the HTTPS site at `/`. Sign-up and recovery requests return the same accepted response for new and existing addresses. Sign in to view the protected page, rotate the cookie or change the password. For a forgotten password, request the code and paste it into the reset form. Password changes require a fresh login.
+
+The provider [limits password attempts by address](../../services/README.md#limit-password-attempts) across workers. Add your own email ownership verification, access policies, per-client rate limits and monitoring before accepting public registrations. Keep credentials, form bodies, cookies and delivery messages out of logs.
 
 ## Separate delivery worker
 

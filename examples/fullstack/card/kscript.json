@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "name": "example/book-card",
+  "kind": "library",
+  "version": "1.0.0",
+  "exports": { ".": "src/index.kscript" },
+  "dependencies": { "kscript/html": { "shared": true } },
+  "capabilities": []
+}

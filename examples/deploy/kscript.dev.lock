@@ -1,0 +1,36 @@
+{
+  "entry": "environments.kscript",
+  "environment": "dev",
+  "files": {
+    "environments.kscript": {
+      "imports": {
+        "docker": "libraries/kscript-docker/src/index.kscript",
+        "providers": "libraries/kscript-providers/src/index.kscript"
+      },
+      "manifest": {
+        "name": null,
+        "sha256": "7344c317204b1a8417c0aad815cf03ce70bc2bb6839a17dee3d7125cbb6da01f",
+        "version": null
+      }
+    },
+    "libraries/kscript-docker/src/index.kscript": {
+      "imports": {},
+      "manifest": {
+        "name": "kscript/docker",
+        "sha256": "572f3573e17964bd5fc01d80688703a932f5ab1fe933c66c33b1f7681176b573",
+        "version": "0.1.0"
+      },
+      "sha256": "a85aa685a326fe6b36479aa2628427d16c9ba91a94c77022779626df98fce782"
+    },
+    "libraries/kscript-providers/src/index.kscript": {
+      "imports": {},
+      "manifest": {
+        "name": "kscript/providers",
+        "sha256": "7e1807f0463e647e1ff810ae1a5887bcb97f3413afc1d21db876eebb2135c847",
+        "version": "0.2.0"
+      },
+      "sha256": "925dc9939ae3ed7f2d21087bbc3539dabdbd8d5f390ec54ef36c2b1f892acf49"
+    }
+  },
+  "schemaVersion": 1
+}

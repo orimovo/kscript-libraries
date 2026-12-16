@@ -1,0 +1,7 @@
+import "kscript/html" as html
+
+export fn block(title: string, description: string): string {
+    return html.render('<p><strong>{title}</strong> · {description}</p>', {
+        title: title, description: description
+    })
+}

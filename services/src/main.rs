@@ -22,12 +22,32 @@ type Reply = Result<Vec<String>, &'static str>;
 struct Config {
     database: Option<String>,
     identity: Option<String>,
+    #[serde(rename = "authThrottle", deserialize_with = "auth_throttle")]
+    auth_throttle: Option<identity::AuthThrottle>,
     #[serde(rename = "recoveryOutbox")]
     recovery_outbox: Option<String>,
     jobs: Option<String>,
     crypto: bool,
     desktop: Option<desktop::Desktop>,
     origins: Vec<String>,
+}
+
+// An omitted policy uses the defaults. Reject null and positional arrays
+// that Serde would otherwise accept for an optional two-field struct.
+fn auth_throttle<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<identity::AuthThrottle>, D::Error> {
+    struct Policy;
+    impl<'de> serde::de::Visitor<'de> for Policy {
+        type Value = identity::AuthThrottle;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an authThrottle object")
+        }
+        fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+            Self::Value::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+        }
+    }
+    input.deserialize_map(Policy).map(Some)
 }
 
 struct Services {
@@ -70,7 +90,7 @@ fn config(path: &Path) -> Result<Config, &'static str> {
 
 impl Services {
     fn open(c: Config) -> Result<Self, &'static str> {
-        if c.recovery_outbox.is_some() && c.identity.is_none() {
+        if (c.recovery_outbox.is_some() || c.auth_throttle.is_some()) && c.identity.is_none() {
             return Err("configuration");
         }
         // Never share a session or worker database with application SQL.
@@ -85,7 +105,7 @@ impl Services {
                 .identity
                 .as_deref()
                 .map(|path| {
-                    identity::Identity::open(path)?
+                    identity::Identity::open(path, c.auth_throttle.unwrap_or_default())?
                         .with_recovery_outbox(c.recovery_outbox.as_deref())
                 })
                 .transpose()?,

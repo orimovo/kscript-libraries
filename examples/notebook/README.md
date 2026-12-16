@@ -1,8 +1,10 @@
 # A private note per account
 
-The [server](main.kscript) demonstrates registration, login, bearer sessions, a typed `Note` model, an escaped edit form and logout. The [migration](migrate.kscript) creates and verifies the schema. The client never chooses the owner. Every read, update and deletion uses the authenticated subject as its key. Only guests may register or log in. A malformed, revoked or expired bearer credential grants neither guest nor account access.
+The [server](main.kscript) demonstrates registration, login, bearer sessions, a private note, an escaped edit form and logout. The [migration](migrate.kscript) creates and verifies the schema.
 
-The [auth package](../../libraries/kscript-auth/README.md) checks the header and returns a typed identity. The server uses `identity->isGuest()` and `identity->isSignedIn()` before it touches a record. Route declarations use `http.Method`, validation uses `web.Kind` and `auth.minimumPasswordLength`, and responses use [HTTP status constants](../../libraries/kscript-http/src/status.kscript).
+The [auth package](../../libraries/kscript-auth/README.md) checks the header and returns a typed identity. The [middleware pipeline](../../libraries/kscript-middleware/README.md) groups routes by access. Health is public, registration and login require a guest, and the note, editor and logout require a signed-in account. A malformed, revoked or expired bearer credential grants neither guest nor account access.
+
+The [`Note` model](note.kscript) declares the owner key and the editable body field. The [ORM](../../libraries/kscript-orm/README.md) binds values as query parameters. The controller takes the key from the authenticated subject and checks the stored owner before displaying a note or opening its editor. API and form writes share the same field rules and save function. The client cannot choose an owner.
 
 Use a developer CLI with the matching preview catalogue and configure an [optional provider](../../services/README.md) with separate `database` and `identity` files outside the project. Add `"crypto": true` to the provider configuration for the form token. From the library checkout, generate a fresh app, run its starter tests, then replace the greeting with the notebook and install its dependencies.
 
@@ -21,6 +23,7 @@ kscript lib add kscript/http@rc
 kscript lib add kscript/query@rc
 kscript lib add kscript/router@rc
 kscript lib add kscript/web@rc
+kscript lib add kscript/middleware@rc
 kscript lib add kscript/html
 kscript lib add kscript/live@rc
 ```
@@ -54,6 +57,6 @@ Each lock operation selects one application entry. Verify and record each lock i
 
 Supply `Authorization: Bearer <token>` on **every** private request, including both requests to `/editor`. A client must attach this header itself. The example does not authenticate cookies. The [live form](../../libraries/kscript-live/README.md) uses a session-specific CSRF token derived with SHA-256 from a fixed form label and the verified random credential. The form token can be reused while the session remains valid. Neither the credential nor its stored digest appears in the page. Successful note writes return 204.
 
-Serve behind TLS, rate-limit sign-in and registration, redact credentials from logs, and verify email ownership before enabling public registration. The example omits account recovery, independent authorization policies and production monitoring. Coordinate backups and restores of both stores. Account subjects are random so starting a new identity store cannot reclaim notes by reusing a row number.
+The provider applies [password attempt limits by address](../../services/README.md#limit-password-attempts). Serve behind TLS, apply per-client limits, redact credentials from logs, and verify email ownership before enabling public registration. The example omits account recovery, independent authorization policies and production monitoring. Coordinate backups and restores of both stores. Account subjects are random so starting a new identity store cannot reclaim notes by reusing a row number.
 
 Run `python3 -B tests/application.py /path/to/kscript /path/to/kscript-services` from the library checkout. The [integration test](../../tests/application.py) checks installation, grants, pins, migrations, rollback, CRUD, rejected writes, escaping, CSRF and account-store replacement on the VM and standalone executable.

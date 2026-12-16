@@ -131,14 +131,24 @@ export fn respond(request: Request, status: int, body: string = "", contentType:
     let line = reason(status)
     assert(line != "")
     assert(contentType == "text/plain" or contentType == "text/html" or contentType == "application/json" or contentType == "application/xml")
-    var fields = "Connection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'\r\n"
+    // Neither application diagnostics nor session changes belong on a failed
+    // server response. A HEAD reply describes the same public representation.
+    let failed = status >= internalServerError
+    let mime = failed ? "text/plain" : contentType
+    var fields = "Connection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Resource-Policy: same-origin\r\nCross-Origin-Opener-Policy: same-origin\r\nPermissions-Policy: camera=(), microphone=(), geolocation=()\r\n"
     if components {
         assert(contentType == "text/html")
-        fields = fields->replace("default-src 'none'", "default-src 'none'; frame-src 'self'; frame-ancestors 'self'; form-action 'self'; base-uri 'none'")
+    }
+    if mime != "text/html" {
+        fields += "X-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'none'\r\n"
+    } else if components {
+        fields += "X-Frame-Options: SAMEORIGIN\r\nContent-Security-Policy: default-src 'none'; frame-src 'self'; frame-ancestors 'self'; form-action 'self'; base-uri 'none'\r\n"
+    } else {
+        fields += "X-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'\r\n"
     }
     if setCookie != "" {
         assert(validSessionCookie(setCookie))
-        fields += "Set-Cookie: {setCookie}\r\n"
+        if not failed { fields += "Set-Cookie: {setCookie}\r\n" }
     }
     if status == methodNotAllowed {
         assert(allow.length <= 128)
@@ -149,11 +159,11 @@ export fn respond(request: Request, status: int, body: string = "", contentType:
         assert(body == "")
         return hostSend("HTTP/1.1 {line}\r\n{fields}\r\n")
     }
-    let text = status >= badRequest and body == "" ? line : body
+    let text = failed or (status >= badRequest and body == "") ? line : body
     let size = hostByteLength(text)
-    let suffix = contentType->startsWith("text/") ? "; charset=utf-8" : ""
+    let suffix = mime->startsWith("text/") ? "; charset=utf-8" : ""
     let payload = request.method == Method.HEAD ? "" : text
-    return hostSend("HTTP/1.1 {line}\r\n{fields}Content-Type: {contentType}{suffix}\r\nContent-Length: {size}\r\n\r\n{payload}")
+    return hostSend("HTTP/1.1 {line}\r\n{fields}Content-Type: {mime}{suffix}\r\nContent-Length: {size}\r\n\r\n{payload}")
 }
 
 // Existing one-shot HTML pages can keep their original call.
@@ -171,3 +181,16 @@ export fn isError(self: StatusCode): bool => self >= badRequest
 
 export fn isMethod(self: Request, method: Method): bool => self.method == method
 export fn header(self: Request, name: string): string? => self.headers->get(name->lower(), null)
+
+// A single plain-text route has the same parser, HEAD semantics, error
+// handling and response protections as applications with a route table.
+export fn serveText(path: string, body: string) {
+    assert(validTarget(path) and not path->contains("?"))
+    let request = receive()
+    var status = request.status
+    if status == ok {
+        if request.path !== path { status = notFound }
+        else if not (request.method in [Method.GET, Method.HEAD]) { status = methodNotAllowed }
+    }
+    assert(respond(request, status, status == ok ? body : ""))
+}

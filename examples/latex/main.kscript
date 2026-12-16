@@ -1,6 +1,7 @@
 import "kscript/latex" as latex
 
-let document: string = ```latex
+fn main() {
+    let document: string = ```latex
 \documentclass{article}
 \begin{document}
 \section*{First squares}
@@ -10,4 +11,9 @@ The squares of \(1, 2, 3\) form the set \(\{1, 4, 9\}\).
 \]
 \end{document}
 ```
-echo document
+    // The fence checks LaTeX structure. Check the stated total in KScript.
+    let squares: int[] = [1, 4, 9]
+    let equation = '  \sum_{k=1}^{3} k^2 = ' + squares->sum()->toString()
+    assert(document->lines()->contains(equation))
+    echo document
+}

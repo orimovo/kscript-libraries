@@ -18,6 +18,17 @@ For the 0.2.0 editor maintenance release, the manual `stable_editor` workflow op
 
 ## Application packages in preview
 
+Try the [reading list](examples/fullstack/README.md) for a complete request from sign-in through a guarded route, a typed model and a queued background job. It serves English and French pages, exposes private JSON and shows how to replace a component package. The public preview runs on loopback HTTP with `kscript serve`. Browser accounts use a fixed HTTPS origin and secure cookies.
+
+Run the application and the executable library examples with a matching developer CLI and the optional service provider. The checks create disposable accounts and data.
+
+```sh
+python3 -B tests/fullstack.py /path/to/kscript /path/to/kscript-services
+python3 -B tests/readme_examples.py /path/to/kscript /path/to/kscript-services
+```
+
+Each fenced KScript example gets a locked compiler check. For examples that need an external service, a display or an executable, the runner verifies that the operation is denied without the corresponding grant. It parses JSON and checks shell syntax without running shell commands.
+
 The [notebook walkthrough](examples/notebook/README.md) builds an API with a private note per account. The preview needs a matching KScript compiler that supports `export const`, `parts`, shared dependencies and explicit service grants. Existing stable releases have a different catalogue. Choose an [optional prebuilt provider](services/README.md) for applications that need native services. Review the [signature and rollback checks](registry/README.md) before distributing packages.
 
 | Application need | Packages |
@@ -29,7 +40,7 @@ The [notebook walkthrough](examples/notebook/README.md) builds an API with a pri
 | Ranked search, cache entries and disk storage | [search](libraries/kscript-search/README.md), [cache](libraries/kscript-cache/README.md), [storage](libraries/kscript-storage/README.md) |
 | Queued mail and chat model adapters | [mail](libraries/kscript-mail/README.md), [ai](libraries/kscript-ai/README.md) |
 | Managed workers, interval schedules, retries and failed jobs | [queue](libraries/kscript-queue/README.md) |
-| Routing, forms, validation and server-rendered actions | [http](libraries/kscript-http/README.md), [web](libraries/kscript-web/README.md), [live](libraries/kscript-live/README.md) |
+| Routing, forms, validation and server-rendered actions | [http](libraries/kscript-http/README.md), [web](libraries/kscript-web/README.md), [middleware and guards](libraries/kscript-middleware/README.md), [live](libraries/kscript-live/README.md) |
 | Outbound HTTP and HTTPS | [client](libraries/kscript-client/README.md) |
 | Deployment health checks and rollback | [release](libraries/kscript-release/README.md) |
 | Linux dialogs | [desktop](libraries/kscript-desktop/README.md) |
@@ -87,6 +98,7 @@ The [workflow](.github/workflows/libraries.yml) pins the language host, checks t
 
 ```sh
 python3 -B tests/web.py /absolute/path/to/kscript
+python3 -B tests/middleware.py /absolute/path/to/kscript
 python3 -B tests/xml.py /absolute/path/to/kscript
 ```
 

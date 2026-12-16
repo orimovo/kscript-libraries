@@ -150,7 +150,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: orimovo/kscript-lang
-          ref: 1df30d81d864feeba03a7b52de5df07744ae4362
+          ref: f3aecfed1430bcbdfd0f4565315ad4319ac99d00
           path: toolchain
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -175,11 +175,13 @@ jobs:
             cli=$cli.exe
           fi
           "$runner" -B tests/web.py "$cli"
+          "$runner" -B tests/middleware.py "$cli"
           "$runner" -B tests/router.py "$cli"
           "$runner" -B tests/i18n.py "$cli"
           "$runner" -B tests/localized.py "$cli"
           "$runner" -B examples/calendar/check.py "$cli"
           "$runner" -B examples/codecs/check.py "$cli"
+          "$runner" -B examples/deploy/check.py "$cli"
           "$runner" -B tests/graph.py "$cli"
           "$runner" -B tests/mask.py "$cli"
           "$runner" -B tests/xml.py "$cli"
@@ -228,6 +230,8 @@ jobs:
           python3 -B tests/webstack.py "$cli" "$service"
           python3 -B tests/reactive.py "$cli" "$service"
           python3 -B tests/application.py "$cli" "$service"
+          python3 -B tests/fullstack.py "$cli" "$service"
+          python3 -B tests/readme_examples.py "$cli" "$service"
           python3 -B tests/delivery.py "$cli" "$service"
 
   versions:
@@ -258,6 +262,7 @@ jobs:
     timeout-minutes: 5
     env:
       CHANNEL: ${{ inputs.stable_editor && 'stable' || needs.catalog.outputs.channel }}
+      STABLE_EDITOR: ${{ inputs.stable_editor }}
       KSCRIPT_REGISTRY_PUBLIC_KEY: ${{ vars.KSCRIPT_REGISTRY_PUBLIC_KEY }}
     environment: registry-release
     concurrency: library-catalog-release
@@ -283,45 +288,71 @@ jobs:
               sha256sum "kscript-$tool-$platform" >> SHA256SUMS
             done
           done
-      - name: Check release eligibility and fetch the independently pinned signer
-        if: vars.KSCRIPT_REGISTRY_PUBLIC_KEY != ''
+      - id: signer
+        name: Check release eligibility and fetch the independently pinned signer
         env:
           GH_TOKEN: ${{ github.token }}
           SIGNER_TAG: ${{ vars.KSCRIPT_REGISTRY_SIGNER_TAG }}
           SIGNER_SHA: ${{ vars.KSCRIPT_REGISTRY_SIGNER_SHA256 }}
+          HAS_SIGNING_KEY: ${{ secrets.KSCRIPT_REGISTRY_SIGNING_KEY != '' }}
         run: |
           set -euo pipefail
           [[ "$CHANNEL" == stable || "$CHANNEL" == prerelease ]]
-          [[ "$SIGNER_TAG" =~ ^catalog/[0-9]+[.][0-9]+$ ]]
-          [[ "$SIGNER_SHA" =~ ^[a-f0-9]{64}$ ]]
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
-          if [[ "${{ inputs.stable_editor }}" == true ]]; then
+          if [[ "$STABLE_EDITOR" == true ]]; then
+            test "$CHANNEL" = stable
             test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = catalog/11.1
+          fi
+          # Never downgrade a partially configured publisher to an unsigned release.
+          if [[ "$CHANNEL" == prerelease && -z "$KSCRIPT_REGISTRY_PUBLIC_KEY$SIGNER_TAG$SIGNER_SHA" && "$HAS_SIGNING_KEY" == false ]]; then
+            echo "mode=unsigned-preview" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ ! "$KSCRIPT_REGISTRY_PUBLIC_KEY" =~ ^[a-fA-F0-9]{64}$ || "$HAS_SIGNING_KEY" != true ||
+                ! "$SIGNER_TAG" =~ ^catalog/[1-9][0-9]*[.][1-9][0-9]*$ || ! "$SIGNER_SHA" =~ ^[a-f0-9]{64}$ ]]; then
+            echo "Release requires a publisher public key, signing key, signer tag and SHA-256 pin." >&2
+            exit 1
           fi
           gh release download "$SIGNER_TAG" --repo "$GITHUB_REPOSITORY" --pattern kscript-registry-linux-x64 --output "$RUNNER_TEMP/signer"
           printf '%s  %s\n' "$SIGNER_SHA" "$RUNNER_TEMP/signer" | sha256sum --check --strict
           chmod 700 "$RUNNER_TEMP/signer"
-      - name: Sign when a publisher pin is configured
-        if: vars.KSCRIPT_REGISTRY_PUBLIC_KEY != ''
+          echo "mode=signed" >> "$GITHUB_OUTPUT"
+      - id: sign
+        name: Sign with the approved signer
+        if: steps.signer.outputs.mode == 'signed'
         working-directory: catalog
         env:
           KSCRIPT_REGISTRY_SIGNING_KEY: ${{ secrets.KSCRIPT_REGISTRY_SIGNING_KEY }}
         run: |
           "$RUNNER_TEMP/signer" sign . "$CHANNEL" "catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" "$KSCRIPT_REGISTRY_PUBLIC_KEY"
-      - name: Verify the complete signed index
-        if: vars.KSCRIPT_REGISTRY_PUBLIC_KEY != ''
+      - id: verify
+        name: Verify the complete signed index
+        if: steps.signer.outputs.mode == 'signed'
         working-directory: catalog
         run: |
+          set -euo pipefail
           "$RUNNER_TEMP/signer" verify . "$CHANNEL" "catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" "$KSCRIPT_REGISTRY_PUBLIC_KEY" "$RUNNER_TEMP/registry-state"
           sha256sum kscript-registry-v1.json kscript-registry-v1.sig >> SHA256SUMS
-      - name: Publish the tested catalogue for the current main commit
+      - id: release
+        name: Publish the tested catalogue for the current main commit
         working-directory: catalog
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          MODE: ${{ steps.signer.outputs.mode }}
+          VERIFIED: ${{ steps.verify.outcome }}
         run: |
           set -euo pipefail
           sha256sum --check --strict SHA256SUMS
+          case "$CHANNEL:$MODE:$VERIFIED" in
+            stable:signed:success|prerelease:signed:success)
+              [[ -s kscript-registry-v1.json && -s kscript-registry-v1.sig ]]
+              trust="Includes an Ed25519 signature. Verify with your independently pinned publisher key." ;;
+            prerelease:unsigned-preview:skipped)
+              [[ ! -e kscript-registry-v1.json && ! -e kscript-registry-v1.sig ]]
+              trust="Unsigned preview. Verify the published checksums." ;;
+            *) echo "Catalogue has no approved verification result" >&2; exit 1 ;;
+          esac
           case "$CHANNEL" in
             stable) flags=(--latest) ;;
             prerelease) flags=(--prerelease --latest=false) ;;
@@ -332,16 +363,12 @@ jobs:
             echo "A newer main commit superseded this catalogue."
             exit 0
           fi
-          if [[ "${{ inputs.stable_editor }}" == true ]]; then
+          if [[ "$STABLE_EDITOR" == true ]]; then
             # Never replace a later stable catalogue with the maintenance base.
             test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = catalog/11.1
           fi
           tag="catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
           gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA"
-          trust="Unsigned catalogue. Verify the published checksums."
-          if [[ -n "$KSCRIPT_REGISTRY_PUBLIC_KEY" ]]; then
-            trust="Includes an Ed25519 signature. Verify with your independently pinned publisher key."
-          fi
           gh release create "$tag" --verify-tag "${flags[@]}" \
             --title "KScript libraries $tag" \
             --notes "Libraries, extension and optional prebuilt tools from $GITHUB_SHA. $trust" \

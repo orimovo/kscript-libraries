@@ -1,5 +1,5 @@
 //! Exercise the raw provider trust boundary independently of the HTTP forms.
-use super::{Identity, digest, private_directory, publish, token};
+use super::{AuthThrottle, Identity, digest, private_directory, publish, token};
 use std::{fs, path::PathBuf};
 
 struct Private(PathBuf);
@@ -21,7 +21,11 @@ impl Private {
     }
 
     fn auth(&self) -> Identity {
-        Identity::open(self.0.join("id.sqlite").to_str().unwrap()).unwrap()
+        Identity::open(
+            self.0.join("id.sqlite").to_str().unwrap(),
+            Default::default(),
+        )
+        .unwrap()
     }
 }
 
@@ -37,6 +41,55 @@ fn args(fields: &[&str]) -> Vec<String> {
 
 const ADDRESS: &str = "Jo@example.test";
 const PASSWORD: &str = "fixture passphrase only";
+
+#[test]
+fn browser_and_bearer_login_share_attempts_but_stale_guests_do_not_count() {
+    let dir = Private::new();
+    let open = || {
+        Identity::open(
+            dir.0.join("id.sqlite").to_str().unwrap(),
+            AuthThrottle {
+                max_attempts: 2,
+                window_seconds: 60,
+            },
+        )
+        .unwrap()
+    };
+    let mut browser = open();
+    let mut bearer = open();
+    let guest = browser.call(&args(&["auth.beginBrowser"])).unwrap();
+    let (secret, csrf) = (&guest[0], &guest[2]);
+    bearer
+        .call(&args(&["auth.register", ADDRESS, PASSWORD]))
+        .unwrap();
+    let login =
+        |password: &str| args(&["auth.browserLogin", secret, csrf, ADDRESS, password, "60"]);
+    let bearer_login = args(&["auth.login", "JO@EXAMPLE.test", PASSWORD, "60"]);
+    browser.call(&login(PASSWORD)).unwrap();
+    for _ in 0..2 {
+        assert_eq!(browser.call(&login("incorrect")), Err("credentials"));
+    }
+    assert!(bearer.call(&bearer_login).is_ok());
+    let guest = browser.call(&args(&["auth.beginBrowser"])).unwrap();
+    let login = |password: &str| {
+        args(&[
+            "auth.browserLogin",
+            &guest[0],
+            &guest[2],
+            ADDRESS,
+            password,
+            "60",
+        ])
+    };
+    assert_eq!(browser.call(&login("incorrect")), Err("credentials"));
+    assert_eq!(
+        bearer.call(&args(&["auth.login", ADDRESS, "incorrect", "60"])),
+        Err("credentials")
+    );
+    assert_eq!(browser.call(&login(PASSWORD)), Err("credentials"));
+    assert_eq!(bearer.call(&bearer_login), Err("credentials"));
+    assert!(browser.call(&args(&["auth.browser", &guest[0]])).is_ok());
+}
 
 #[test]
 fn browser_proofs_and_bearer_credentials_are_separate() {

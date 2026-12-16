@@ -1,11 +1,10 @@
 import "kscript/html" as html
 
 export fn render(language: string, greeting: string): string {
-    let start = language == "fr" ? '<html lang="fr">' : '<html lang="en">'
     let content = ```html
-<head><meta charset="utf-8"><title>KScript</title></head>
-<body><main><h1>{greeting}</h1></main></body>
+<!doctype html><html lang="{{@language}}"><head><meta charset="utf-8"><title>KScript</title></head>
+<body><main><h1>{{greeting}}</h1></main></body>
 </html>
 ```
-    return "<!doctype html>" + start + html.render(content, {greeting: greeting})->trim()
+    return html.compose(content, {language: language, greeting: greeting}, {})
 }

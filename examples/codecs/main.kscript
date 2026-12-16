@@ -1,15 +1,27 @@
 import "kscript/csv" as csv
 import "kscript/query" as query
 
-// Repeated keys and empty values survive a trip through a two-column file.
-let raw = "tag=tea%2Ccoffee&tag=%E9%9B%AA&note="
-let input: query.Decoded = query.decode(raw)
-assert(input.error == null)
-let file: csv.Encoded = csv.encode(input.pairs)
-assert(file.error == null)
-assert(file.text == 'tag,"tea,coffee"' + "\r\ntag,雪\r\nnote,")
-let table: csv.Decoded = csv.decode(file.text)
-assert(table.error == null)
-let output: query.Encoded = query.encode(table.rows)
-assert(output.error == null and output.text == raw)
-echo output.text
+// Keep pairs in order. A map would discard repeated keys.
+fn toCsv(raw: string, form: bool = false): string? {
+    let input: query.Decoded = query.decode(raw, form: form)
+    if input.error != null { return null }
+    let file: csv.Encoded = csv.encode(input.pairs)
+    return file.error == null ? file.text : null
+}
+
+fn toQuery(text: string?, form: bool = false): string? {
+    if text == null { return null }
+    let table: csv.Decoded = csv.decode(text)
+    if table.error != null { return null }
+    let output: query.Encoded = query.encode(table.rows, form: form)
+    return output.error == null ? output.text : null
+}
+
+fn main() {
+    let raw = "tag=tea%2Ccoffee&tag=%E9%9B%AA&note="
+    let file = toCsv(raw)
+    assert(file == 'tag,"tea,coffee"' + "\r\ntag,雪\r\nnote,")
+    let restored = toQuery(file)
+    assert(restored == raw)
+    echo restored
+}

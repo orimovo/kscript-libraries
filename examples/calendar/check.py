@@ -41,7 +41,18 @@ def check(kscript, root):
 
     graph = cli("tree", "--why", "kscript/calendar")
     assert graph["origin"] == "local" and graph["effectiveGrants"] == [], graph
-    parity("example", "2024-02-29T18:45:00Z\n2024-03-02")
+    output = "2024-02-29T18:45:00Z\n2024-03-02"
+    parity("example", output)
+    with entry.open("a", encoding="utf-8", newline="\n") as source:
+        source.write("""
+assert(itinerary("2023-02-29T12:00:00Z", 1) == null)
+assert(itinerary("2024-03-01T12:00:00Z", -1) == null)
+assert(itinerary("0001-01-01T00:00:00+00:01", 1) == null)
+assert(itinerary("9999-12-31T12:00:00Z", 1) == null)
+let overnight = itinerary("2024-02-29T23:30:00-02:00", transitDays: 0)
+assert(calendar.formatDate(overnight?.arrival) == "2024-03-01")
+""")
+    parity("itinerary", output)
 
     # Reuse the package cases through the public import, keeping the checked-in lock.
     tests = (package / "src" / "calendar.test.kscript").read_text(encoding="utf-8")

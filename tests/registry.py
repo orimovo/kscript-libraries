@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from zipfile import ZipFile
 
@@ -25,7 +26,7 @@ ASSETS = [f"kscript-{tool}-{system}-{cpu}" + (".exe" if system == "windows" else
           for cpu in ("x64", "arm64")]
 
 
-class Registry(unittest.TestCase):
+class RegistryFixture(unittest.TestCase):
     def command(self, *args, seed=None, error=None):
         env = os.environ.copy()
         env.pop(KEY, None)
@@ -57,6 +58,8 @@ class Registry(unittest.TestCase):
                          files={"kscript-demo/src/index.kscript": "echo 1"})
         (self.source / CATALOGUE).write_bytes(json.dumps(catalogue).encode())
 
+
+class Registry(RegistryFixture):
     def sign(self, tag="catalog/10.2", channel="stable", source=None):
         folder = shutil.copytree(source or self.source, self.root / secrets.token_hex(6))
         self.command("sign", folder, channel, tag, self.pin, seed=self.seed)
@@ -217,6 +220,107 @@ class Registry(unittest.TestCase):
         (folder / CATALOGUE).symlink_to(self.source / CATALOGUE)
         self.verify(folder, error="invalid file")
         self.assertFalse(self.state.exists())
+
+
+@unittest.skipUnless(sys.platform == "linux", "The publication job runs on Linux")
+class Publication(RegistryFixture):
+    """Run the workflow's Bash steps offline, with a disposable signer and no GitHub credentials."""
+
+    def setUp(self):
+        super().setUp()
+        self.workflow = (ROOT / ".github/workflows/libraries.yml").read_text().split("\n  publish:\n")[1]
+        self.output = self.root / "output"
+        self.env = dict(PATH=os.defpath, GITHUB_REPOSITORY="test/repo", GITHUB_SHA="fixture",
+                        GITHUB_RUN_NUMBER="10", GITHUB_RUN_ATTEMPT="2", GITHUB_OUTPUT=str(self.output),
+                        RUNNER_TEMP=str(self.root), TEST_SIGNER=str(CLI), CHANNEL="stable",
+                        STABLE_EDITOR="false", KSCRIPT_REGISTRY_PUBLIC_KEY=self.pin,
+                        HAS_SIGNING_KEY="true", SIGNER_TAG="catalog/9.1",
+                        SIGNER_SHA=sha256(CLI.read_bytes()).hexdigest())
+        for name in ASSETS:
+            (self.source / name).write_text(name)
+        (self.source / "SHA256SUMS").write_text("".join(
+            f"{sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in self.source.iterdir()))
+
+    def step(self, name, *, fail=False, **values):
+        step = self.workflow.split(f"      - id: {name}\n")[1].split("\n      - ")[0]
+        script = textwrap.dedent(step.split("        run: |\n")[1])
+        stub = """
+            gh() {
+              case "$1:$2" in
+                api:*/git/ref/heads/main) echo "$GITHUB_SHA" ;;
+                api:*/releases/latest) echo catalog/11.1 ;;
+                release:download) cp "$TEST_SIGNER" "$RUNNER_TEMP/signer" ;;
+                api:*/git/refs) echo mock-tag ;;
+                release:create) echo "$*" ;;
+                *) exit 2 ;;
+              esac
+            }
+        """
+        self.output.write_text("")
+        result = subprocess.run(["bash", "-ec", stub + script], cwd=self.source,
+                                env=self.env | values, capture_output=True, text=True, timeout=15)
+        self.assertNotIn(self.seed, result.stdout + result.stderr)
+        if fail:
+            self.assertNotEqual(result.returncode, 0, result)
+            self.assertNotIn("mock-tag", result.stdout)
+            self.assertEqual(self.output.read_text(), "")
+        else:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def test_signer_configuration_cannot_silently_downgrade(self):
+        for channel in ("stable", "prerelease"):
+            for setting, value in (("KSCRIPT_REGISTRY_PUBLIC_KEY", ""), ("HAS_SIGNING_KEY", "false"),
+                                   ("SIGNER_TAG", ""), ("SIGNER_TAG", "catalog/0.1"),
+                                   ("SIGNER_SHA", ""), ("SIGNER_SHA", "0" * 64)):
+                with self.subTest(channel=channel, setting=setting, value=value):
+                    self.step("signer", fail=True, CHANNEL=channel, **{setting: value})
+
+    def test_stable_requires_verification_even_for_editor_updates(self):
+        self.env.update(KSCRIPT_REGISTRY_PUBLIC_KEY="", HAS_SIGNING_KEY="false", SIGNER_TAG="", SIGNER_SHA="")
+        for editor in ("true", "false"):
+            self.step("signer", fail=True, STABLE_EDITOR=editor)
+        self.step("release", fail=True, MODE="unsigned-preview", VERIFIED="skipped")
+        self.step("release", fail=True, MODE="signed", VERIFIED="skipped")
+        self.step("release", fail=True, MODE="signed", VERIFIED="success")
+
+    def test_mismatch_and_tampering_stop_publication(self):
+        self.step("signer")
+        self.step("sign", fail=True, KSCRIPT_REGISTRY_SIGNING_KEY=secrets.token_hex(32))
+        self.assertFalse((self.source / INDEX).exists())
+        self.step("sign", KSCRIPT_REGISTRY_SIGNING_KEY=self.seed)
+        (self.source / SIGNATURE).write_bytes(bytes(64))
+        self.step("verify", fail=True)
+        self.step("release", fail=True, MODE="signed", VERIFIED="failure")
+
+    def signed_release(self):
+        self.step("signer")
+        self.assertEqual(self.output.read_text(), "mode=signed\n")
+        self.step("sign", KSCRIPT_REGISTRY_SIGNING_KEY=self.seed)
+        self.step("verify")
+        result = self.step("release", MODE="signed", VERIFIED="success")
+        self.assertIn("Ed25519 signature", result)
+        for name in (INDEX, SIGNATURE):
+            self.assertIn(name + ": OK", result)
+        return result
+
+    def test_verified_stable_is_latest(self):
+        self.assertIn("--verify-tag --latest ", self.signed_release())
+
+    def test_verified_preview_stays_off_latest(self):
+        self.env["CHANNEL"] = "prerelease"
+        self.assertIn("--prerelease --latest=false", self.signed_release())
+
+    def test_unsigned_preview_is_explicit_and_rejects_stray_signature(self):
+        self.env.update(CHANNEL="prerelease", KSCRIPT_REGISTRY_PUBLIC_KEY="", HAS_SIGNING_KEY="false",
+                        SIGNER_TAG="", SIGNER_SHA="")
+        self.step("signer")
+        self.assertEqual(self.output.read_text(), "mode=unsigned-preview\n")
+        result = self.step("release", MODE="unsigned-preview", VERIFIED="skipped")
+        self.assertIn("Unsigned preview", result)
+        self.assertIn("--prerelease --latest=false", result)
+        (self.source / SIGNATURE).write_bytes(b"stale")
+        self.step("release", fail=True, MODE="unsigned-preview", VERIFIED="skipped")
 
 
 if __name__ == "__main__":

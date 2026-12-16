@@ -1,17 +1,28 @@
 # Run an HTTP application
 
+For one plain-text route, add `kscript/http@rc` from the matching preview catalogue and save the following as `main.kscript`.
+
+```kscript
+import "kscript/http" as http
+http.serveText("/status", "ready")
+```
+
+Run `kscript lock main.kscript` and then `kscript serve --locked`. Visit [the local endpoint](http://127.0.0.1:8000/status). GET returns the text, HEAD returns its headers, unknown paths return 404 and rejected methods return 405. The default listener uses plain HTTP on loopback without a certificate or file grant. Use a trusted TLS proxy to protect public traffic.
+
+## Serve an application
+
 The [starter](../web.kscript) serves a rendered page at `/`, an `ok` response at `/health` and a plain-text POST endpoint at `/echo`. Only the page handler reads `name.txt`. The [home component](../_components/home.kscript) and [hello card](../_components/hello-card.kscript) render its contents as [escaped text](../kscript-html/README.md).
 
 Responses include `Cache-Control: no-store` to keep sensitive bodies out of HTTP caches. The public [method enum, status code and request interface](src/types.kscript) ship with the adapter.
 
-Version 0.2.1-rc.4 requires a host with `export const` support and the matching adapter digests. Use the [typed status constants](src/status.kscript) for response codes, such as `http.ok` and `http.forbidden`. From the repository root, run these commands in a POSIX shell.
+Version 0.2.1-rc.5 requires a host with `export const` support and the matching adapter digests. Use the [typed status constants](src/status.kscript) for response codes, such as `http.ok` and `http.forbidden`. From the repository root, run these commands in a POSIX shell.
 
 ```sh
 cd libraries
 data=$(mktemp -d)
 printf '%s' 'Jo & <friends>' > "$data/name.txt"
 kscript check web.kscript --locked
-kscript run web.kscript --serve --listen 127.0.0.1:8080 --read "$data" --locked
+kscript serve web.kscript --port 8080 --read "$data" --locked
 ```
 
 From another terminal, check all three routes.
@@ -22,7 +33,7 @@ curl -I http://127.0.0.1:8080/health
 curl -i -H 'Content-Type: text/plain' --data-binary 'Joë' http://127.0.0.1:8080/echo
 ```
 
-Look for `<h1>Hello, Jo &amp; &lt;friends&gt;!</h1>` in the page source. Use Ctrl+C to stop the service. To let the OS choose a port, pass `--listen 127.0.0.1:0` and read the address printed to stderr.
+Look for `<h1>Hello, Jo &amp; &lt;friends&gt;!</h1>` in the page source. Use Ctrl+C to stop the service. To let the OS choose a port, pass `--port 0` and read the address printed to stderr.
 
 To build a standalone executable, use the Rust compiler and native linker on the build machine. The executable takes the same runtime grants.
 
@@ -45,7 +56,7 @@ if req.status != http.ok {
     assert(http.respond(req, req.status))
 } else if req.path != "/message" {
     assert(http.respond(req, http.notFound))
-} else if req.method != http.Method.POST {
+} else if not req->isMethod(http.Method.POST) {
     assert(http.respond(req, http.methodNotAllowed, allow: http.Method.POST))
 } else if req.body == "" {
     assert(http.respond(req, http.unprocessableContent, "A message is required"))
@@ -54,7 +65,9 @@ if req.status != http.ok {
 }
 ```
 
-`receive()` returns a map with these fields.
+Save this handler as `main.kscript`, refresh the lock and run `kscript serve --locked`. A POST to `/message` with body `tea` returns 201 and `tea`. An empty POST returns 422.
+
+`receive()` returns an `http.Request` with these fields.
 
 | Field | Meaning |
 | --- | --- |
@@ -62,16 +75,18 @@ if req.status != http.ok {
 | `method` | GET, HEAD, POST, PUT, PATCH, DELETE or OPTIONS. The handler decides which methods each route accepts. |
 | `path` | Origin-form path starting with `/`. Percent escapes remain encoded. |
 | `query` | Raw text after the first question mark, or an empty string. |
-| `headers` | Lowercase names and trimmed string values. For example, `req.headers->get("content-type", "")`. |
+| `headers` | Lowercase names and trimmed string values. Read a header with `req->header("Content-Type") ?? ""`. |
 | `body` | UTF-8 text of the declared byte length. An absent Content-Length means an empty body. |
 
 `http.respond(request, status, body, contentType, allow)` defaults to an empty body, `text/plain` and `GET, HEAD`. Use named arguments to skip defaults. Supported response types are `text/plain`, `text/html`, `application/json` and `application/xml`. Supply valid encoded data for that type. Escape untrusted values in HTML. Encoding a response as JSON or XML remains the application's responsibility.
 
-The [status list](src/index.kscript) includes 200, 201, 202, 204, common client errors and 500 and 503. An empty error body uses the status line text. A 405 response includes the validated `allow` list. A HEAD response includes the GET byte length and omits the body. Use an empty body for 204. Response headers prevent content sniffing, disable scripts and close the connection. Existing callers of `http.send(status, html)` can use that HTML shortcut for GET pages. Switch to `respond` for HEAD or other methods.
+The [status list](src/index.kscript) includes 200, 201, 202, 204, common client errors and 500 and 503. An empty error body uses the status line text. A 405 response includes the validated `allow` list. A HEAD response includes the GET byte length and omits the body. Use an empty body for 204. Existing callers of `http.send(status, html)` can use that HTML shortcut for GET pages. Switch to `respond` for HEAD or other methods.
+
+The adapter always sends 500 and 503 as fixed plain-text status messages. It discards supplied bodies and session cookies on these responses. A handler can still supply a public 4xx response, such as a form with escaped validation messages. Keep stack traces, private paths, request headers and account details out of those messages.
 
 ## Deploy behind a reverse proxy
 
-* Keep the listener on loopback when the proxy runs on the same machine. To bind a particular IPv4 interface on a private network, replace `--listen` with `--listen-public IPV4:PORT` and restrict ingress to the proxy. Wildcard, multicast and broadcast addresses are rejected. A listener grant provides no filesystem access.
+* Keep the listener on loopback when the proxy runs on the same machine. To bind a particular IPv4 interface on a private network, replace `--port` or `--listen` with `--listen-public IPV4:PORT` and restrict ingress to the proxy. Wildcard, multicast and broadcast addresses are rejected. A listener grant provides no filesystem access.
 * Terminate TLS and enforce authentication, size, rate and connection limits at the proxy. Buffer the request there. Forward HTTP/1.1 with a single Host header and a Content-Length for bodies. Disable upstream retries for non-idempotent operations. The handler cannot assume the client received its reply.
 * The service uses one worker by default. Add `--workers 4` after `--serve` to share one listener across up to four workers. Valid counts are 1 to 32. Keep `--locked` last. A worker startup failure can reduce the pool size and is logged to stderr. Use a process supervisor to collect stderr and restart failed processes. A readiness probe can call `/health`. It checks the handler independently of filesystem access.
 * With `--serve`, the host reuses the compiled program and listener across idle periods. Each accepted connection gets fresh locals, output and instruction limits. Each invocation runs the entry script from the beginning, so call `receive()` before any file, process or network effects. Multiple workers reject those effects before a connection is accepted. Budget for simultaneous requests accessing the same granted files. Per-request `echo` output is discarded. Runtime failures close only that socket and log the error code to stderr. Configuration and bind failures still stop startup.
@@ -86,6 +101,8 @@ Use `request->header("Authorization")` to look up a field case-insensitively, an
 
 ## Browser responses
 
-Use `http.respond(request, http.ok, page, "text/html", components: true)` only on trusted component pages. The response permits same-origin frames and form submissions, rejects cross-origin framing and disables scripts. Default responses retain `default-src 'none'`.
+All responses disable MIME sniffing, referrer disclosure, camera, microphone and geolocation access. They set same-origin resource and opener policies. The default framing policy is `DENY`. HTML pages disable scripts, forbid changes to the base URL and allow forms to submit only to the same origin. On trusted component pages, `http.respond(request, http.ok, page, "text/html", components: true)` also permits same-origin frames and sets `X-Frame-Options` to `SAMEORIGIN`.
+
+This HTTP listener sends no Strict-Transport-Security header. Configure HSTS at the public HTTPS endpoint when appropriate.
 
 For browser authentication, pass the session helper's entire cookie value as `setCookie:`. The adapter accepts only the host-only `__Host-kscript` cookie, with a lowercase 64-character hexadecimal ID, path `/`, a lifetime of 1 to 2,592,000 seconds, `Secure`, `HttpOnly` and `SameSite=Strict`. Deletion requires an empty ID and zero lifetime. No caller-controlled header names or extra attributes are accepted. Serve the public endpoint over HTTPS.

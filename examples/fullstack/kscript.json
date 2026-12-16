@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "app": { "main": "main.kscript" },
+  "dependencies": {
+    "example/book-card": { "path": "card" },
+    "kscript/auth": { "path": "kscript-auth", "service": true },
+    "kscript/html": { "path": "kscript-html" },
+    "kscript/http": { "path": "kscript-http" },
+    "kscript/i18n": { "path": "kscript-i18n" },
+    "kscript/json": { "path": "kscript-json" },
+    "kscript/middleware": { "path": "kscript-middleware" },
+    "kscript/orm": { "path": "kscript-orm", "service": true },
+    "kscript/query": { "path": "kscript-query" },
+    "kscript/queue": { "path": "kscript-queue", "service": true },
+    "kscript/router": { "path": "kscript-router" },
+    "kscript/service": { "path": "kscript-service" },
+    "kscript/sql": { "path": "kscript-sql", "service": true },
+    "kscript/web": { "path": "kscript-web" }
+  }
+}

@@ -1,0 +1,42 @@
+import "kscript/http" as http
+import "kscript/middleware" as gate
+import "kscript/web" as web
+
+enum Route { welcome, change, private }
+
+fn routes(signedIn: bool, admitted: bool = true): gate.Pipeline {
+    return gate.pipeline([
+        gate.group([web.route(http.Method.GET, "/", Route.welcome)], [gate.guest(not signedIn)]),
+        gate.group([
+            web.route(http.Method.POST, "/private/:id", Route.change),
+            web.route(http.Method.GET, "/private/:id", Route.private)
+        ], [gate.signedIn(signedIn)])
+    ], global: [gate.throttle(admitted)])
+}
+
+fn request(path: string, method: http.Method = http.Method.GET): http.Request {
+    return {status: http.ok, method: method, path: path, query: "", headers: {}, body: ""}
+}
+
+let signed = routes(true)
+let anonymous = routes(false)
+let details = request("/private/7")
+let ctx = signed->dispatch(details)
+assert(ctx->isReady() and ctx->id() == 7)
+assert(ctx->through([gate.owner(false)]).status == http.notFound)
+assert(signed->dispatch(request("/")).status == http.forbidden)
+assert(anonymous->dispatch(request("/"))->isReady())
+let denied = anonymous->dispatch(details)
+assert(denied.status == http.forbidden and denied.params.length == 0 and denied.name == "")
+assert(denied->through([gate.guard(true)]) == denied)
+assert(denied->finish(ctx->text("private")).body == "")
+assert(ctx->finish(ctx->text("hello")).body == "hello")
+assert(anonymous->dispatch(request("/private/7", http.Method.HEAD)).status == http.forbidden)
+assert(anonymous->dispatch(request("/private/7", http.Method.POST)).status == http.forbidden)
+assert(signed->dispatch(request("/private/7", http.Method.DELETE)).status == http.methodNotAllowed)
+assert(routes(false, false)->dispatch(details).status == http.tooManyRequests)
+assert(routes(false, false)->dispatch(request("/missing")).status == http.notFound)
+assert(ctx->through([gate.available(false), gate.owner(false)]).status == http.serviceUnavailable)
+let missing: gate.Pipeline = {routes: signed.routes, guards: {}, global: []}
+assert(missing->dispatch(details).status == http.forbidden)
+echo "middleware passed"

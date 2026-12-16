@@ -6,18 +6,18 @@
       "imports": {},
       "manifest": {
         "name": "kscript/providers",
-        "sha256": "8fb013bc1f1bca57eee5d850b626ff0182069d57d789859f7373e2257adeee01",
-        "version": "0.1.0"
+        "sha256": "7e1807f0463e647e1ff810ae1a5887bcb97f3413afc1d21db876eebb2135c847",
+        "version": "0.2.0"
       },
-      "sha256": "f140e5c8dd386ee8f0fa69b3ad17da3d3e90364ca93cd937f1141bd19c5542dd"
+      "sha256": "925dc9939ae3ed7f2d21087bbc3539dabdbd8d5f390ec54ef36c2b1f892acf49"
     },
     "plans.kscript": {
       "imports": {
-        "providers": "kscript-providers/src/index.kscript"
+        "environment": "kscript-providers/src/index.kscript"
       },
       "manifest": {
         "name": null,
-        "sha256": "b1daa41ca78af48821df5bd345b489e1df2ce5212f917d5eb7d50c4eb9420dde",
+        "sha256": "9a19a6e8a413a3744c1eab64884534ae74c3031a74963bea85d083da91d0ea30",
         "version": null
       }
     }

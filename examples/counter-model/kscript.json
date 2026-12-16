@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "name": "example/counters",
+  "kind": "library",
+  "version": "0.1.0",
+  "exports": { ".": "src/index.kscript" },
+  "dependencies": {
+    "kscript/http": {"shared": true},
+    "kscript/live": {"shared": true},
+    "kscript/sql": {"shared": true},
+    "kscript/web": {"shared": true}
+  },
+  "capabilities": []
+}

@@ -8,7 +8,6 @@ import http.client
 import json
 import os
 from pathlib import Path
-import secrets
 import shutil
 import sqlite3
 import subprocess
@@ -16,7 +15,7 @@ import tempfile
 from urllib.parse import urlencode
 
 from web import listening
-from webstack import FORM, ROOT, SUFFIX, run
+from webstack import FORM, ROOT, SCHEMA, SUFFIX, counter_model, run, seed
 
 
 POLICY = "default-src 'none'; frame-src 'self'; frame-ancestors 'self'; form-action 'self'; base-uri 'none'"
@@ -26,10 +25,11 @@ def programs(cli, root):
     app = root / "app"
     app.mkdir()
     deps = {}
-    for name in "html http web live router query sql service".split():
+    for name in "html http web middleware live router query sql service".split():
         package = "kscript-" + name
         shutil.copytree(ROOT / "libraries" / package, app / package)
         deps["kscript/" + name] = {"path": package}
+    counter_model(app, deps)
     shutil.copyfile(app / "kscript-live/examples/counters.kscript", app / "main.kscript")
     manifest = app / "kscript.json"
     def write():
@@ -38,6 +38,9 @@ def programs(cli, root):
     write()
     run([cli, "lock", "main.kscript"], app, "KS_GRANT")
     deps["kscript/sql"]["service"] = True
+    write()
+    run([cli, "lock", "main.kscript"], app, "KS_GRANT")
+    deps["example/counters"]["service"] = True
     write()
     probe = app / "probe.kscript"
     bad_prefixes = ["//evil.invalid", "https://evil.invalid", "/../path", "/live/", "/x%2Fy", "/live?x", "/x#y"]
@@ -72,21 +75,15 @@ def configure(provider, root):
     config.write_text(json.dumps({"database": str(db)}), encoding="utf-8")
     # Let the provider initialize its private database before seeding the fixture.
     subprocess.run([service], input=b"", timeout=8, check=True)
-    sessions = []
     with closing(sqlite3.connect(db)) as conn, conn:
-        conn.execute("CREATE TABLE counters(cookie TEXT, id TEXT, label TEXT, count INTEGER, "
-                     "revision INTEGER, csrf TEXT, PRIMARY KEY(cookie, id))")
-        for _ in range(3):
-            cookie = "session=" + secrets.token_hex(32)
-            tokens = {key: secrets.token_hex(32) for key in ["left", "right"]}
-            sessions.append((cookie, tokens))
-            for key, label, count in [("left", "Tea", 0), ("right", "Coffee", 5)]:
-                conn.execute("INSERT INTO counters VALUES(?,?,?,?,0,?)", (cookie, key, label, count, tokens[key]))
+        for statement in SCHEMA:
+            conn.execute(statement)
+        sessions = seed(conn, 3, {"left", "right"})
     return service, sessions
 
 
-def exercise(address, sessions):
-    (cookie, tokens), (other, _) = sessions[:2]
+def exercise(address, sessions, database):
+    (cookie, token, tokens), (other, _, _) = sessions[:2]
     left, right = "/live/left", "/live/right"
 
     def request(path, body=None, status=200, session=cookie, site="same-origin", media=FORM):
@@ -98,6 +95,7 @@ def exercise(address, sessions):
             assert reply.status in (status if isinstance(status, tuple) else (status,)), (path, reply.status, status)
             assert reply.getheader("Cache-Control") == "no-store"
             assert not session or session not in page
+            assert token not in page
             assert "<script" not in page and "<style" not in page
             if reply.status in [200, 409] or reply.getheader("Content-Type") == "text/html; charset=utf-8":
                 assert reply.getheader("Content-Security-Policy") == POLICY
@@ -130,6 +128,9 @@ def exercise(address, sessions):
 
     first = form("left.increment.0")
     request(left, first, 403, other)
+    request(left, first, 403, session="")
+    request(left, first, 403, session=cookie + "; " + other)
+    request(left, first.replace(tokens["left"], token), 403)
     request(left, first, 403, site="cross-site")
     request(left, first, 415, media="text/plain")
     request(left, form("left.increment.0", "right"), 403)
@@ -160,6 +161,22 @@ def exercise(address, sessions):
     assert "Tea — Count is 0" in request(left, session=other)[1]
     assert "Coffee — Count is 5" in request(right, session=other)[1]
     request(left, first, 403, session=other)
+
+    with closing(sqlite3.connect(database, isolation_level=None)) as db:
+        db.execute("CREATE UNIQUE INDEX distinct_labels ON counters(owner, label)")
+        request(left, form("left.rename.2", label="Coffee"), 503)
+        db.execute("UPDATE counters SET editable=0 WHERE owner=1 AND id='left'")
+        request(left, form("left.rename.2", label="changed"), 403)
+        assert "Rename" not in request(left)[1]
+        assert db.execute("SELECT label, revision FROM counters WHERE owner=1 AND id='left'").fetchone() == (label, 2)
+        db.execute("UPDATE counters SET revision=9223372036854775807 WHERE owner=1 AND id='right'")
+        maximum = "right.increment.9223372036854775807"
+        _, conflict = request(right, form(maximum, "right"), 409)
+        assert maximum in conflict and "Coffee — Count is 6" in conflict
+        db.execute("DELETE FROM sessions WHERE owner=1")
+        request(left, form("left.increment.2"), 403)
+        request("/", status=403)
+        assert "Tea — Count is 0" in request(left, session=other)[1]
 
 
 def chromium(address, cookie):
@@ -218,7 +235,7 @@ def main(cli, provider, root, browser):
         grants = ["--serve", "--workers", "2", "--listen", "127.0.0.1:0", "--service", service]
         with listening([*command, *grants, *flags], cwd) as (server, address):
             try:
-                exercise(address, sessions)
+                exercise(address, sessions, service.parent / "state.sqlite")
                 if browser:
                     chromium(address, sessions[2][0])
             except Exception:

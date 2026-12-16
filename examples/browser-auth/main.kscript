@@ -1,140 +1,108 @@
 import "kscript/auth" as auth
 import "kscript/http" as http
-import "kscript/html" as html
+import "kscript/middleware" as gate
 import "kscript/router" as router
 import "kscript/web" as web
+import "./forms.kscript" as forms
 
 // Use the fixed external HTTPS origin. Preserve Host and Origin at the proxy.
-fn origin(): string => "https://accounts.example.test"
+export const origin = "https://accounts.example.test"
+export const maximumPasswordLength = 1024
+export const continueLink = '<a href="/">Continue</a>'
 enum Action { home, register, login, recover, reset, rotate, logout, password, privatePage }
+interface AccountReply { response: web.Response, cookie: string }
 
-fn guestForms(): string {
-    return ```html
-<h1>Sign in</h1>
-<form method="post" action="/login">
-  {{>proof}}
-  <label>Email <input type="email" name="address" autocomplete="username" required></label>
-  <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
-  <button type="submit">Sign in</button>
-</form>
-<h2>Create an account</h2>
-<form method="post" action="/register">
-  {{>proof}}
-  <label>Email <input type="email" name="address" autocomplete="username" required></label>
-  {{>password}}
-  <button type="submit">Register</button>
-</form>
-<h2>Forgot your password?</h2>
-<form method="post" action="/recover">
-  {{>proof}}
-  <label>Email <input type="email" name="address" autocomplete="username" required></label>
-  <button type="submit">Send recovery code</button>
-</form>
-<form method="post" action="/reset">
-  {{>proof}}
-  <label>Recovery code <input name="code" autocomplete="one-time-code" required></label>
-  {{>password}}
-  <button type="submit">Reset password</button>
-</form>
-```
+fn reply(response: web.Response, cookie: string = ""): AccountReply {
+    return {response: response, cookie: cookie}
 }
 
-fn accountForms(): string {
-    return ```html
-<h1>Signed in</h1>
-<form method="post" action="/private">{{>proof}}<button type="submit">View private page</button></form>
-<form method="post" action="/rotate">{{>proof}}<button type="submit">Rotate session</button></form>
-<h2>Change password</h2>
-<form method="post" action="/password">
-  {{>proof}}
-  <label>Current password <input type="password" name="current" autocomplete="current-password" required></label>
-  {{>password}}
-  <button type="submit">Change password</button>
-</form>
-<form method="post" action="/logout">{{>proof}}<button type="submit">Sign out</button></form>
-```
+fn accepted(ctx: web.Context, ok: bool): AccountReply {
+    return reply(ok ? ctx->html(continueLink, http.accepted) : ctx->forbidden())
 }
 
-fn home(request: http.Request): bool {
-    let view = auth.browser(request, origin())
-    if not view.identity->isGuest() and not view.identity->isSignedIn() {
-        return http.respond(request, http.forbidden, setCookie: view.setCookie)
+fn issued(ctx: web.Context, cookie: string?): AccountReply {
+    if cookie == null { return reply(ctx->forbidden()) }
+    return reply(ctx->html(continueLink), cookie)
+}
+
+fn home(ctx: web.Context): AccountReply {
+    let view = auth.browser(ctx.request, origin)
+    let signedIn = view.identity->isSignedIn()
+    if not signedIn and not view.identity->isGuest() {
+        return reply(ctx->forbidden(), view.setCookie)
     }
-    let page = ```html
-<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><title>Your account</title></head>
-<body><main>{{>forms}}</main></body>
-</html>
-```
-    let newPassword = ```html
-<label>New password <input type="password" name="password" autocomplete="new-password" minlength="{{@minimum}}" maxlength="{{@maximum}}" required></label>
-{{>help}}
-```
-    let minimum = auth.minimumPasswordLength->toString()
-    let help = html.render('<p>Use at least {minimum} characters.</p>', {minimum: minimum})
-    let password = html.compose(newPassword, {minimum: minimum, maximum: "1024"}, {help: help})
-    let proof = html.compose('<input type="hidden" name="csrf" value="{{@csrf}}">', {csrf: view.csrf}, {})
-    let content = view.identity->isSignedIn() ? accountForms() : guestForms()
-    let forms = html.compose(content, {}, {proof: proof, password: password})
-    let body = html.compose(page, {}, {forms: forms})
-    return http.respond(request, http.ok, body, "text/html", setCookie: view.setCookie, components: true)
+    let body = forms.render(signedIn, view.csrf, auth.minimumPasswordLength, maximumPasswordLength)
+    return reply(ctx->html(body), view.setCookie)
 }
 
-fn handle(ctx: web.Context): bool {
+fn rules(action: Action): list {
+    let proof = web.rule("csrf", maxLength: 64)
+    let address = web.rule("address", web.Kind.email)
+    let password = web.rule("password", minLength: auth.minimumPasswordLength, maxLength: maximumPasswordLength)
+    if action in [Action.login, Action.register] { return [proof, address, password] }
+    if action == Action.recover { return [proof, address] }
+    if action == Action.reset { return [proof, web.rule("code", maxLength: 64), password] }
+    if action == Action.password { return [proof, web.rule("current", maxLength: maximumPasswordLength), password] }
+    return [proof]
+}
+
+fn policy(action: Action, identity: auth.Identity): gate.Guard {
+    if action in [Action.register, Action.login, Action.recover, Action.reset] {
+        return gate.guest(identity->isGuest())
+    }
+    return gate.signedIn(identity->isSignedIn())
+}
+
+fn handle(ctx: web.Context): AccountReply {
+    if not ctx->isReady() { return reply(ctx->error(ctx.status)) }
+    if ctx.name == Action.home { return home(ctx) }
+    let input = ctx->validate(rules(ctx.name))
+    if not input.ok { return reply(ctx->error(input.status)) }
+
+    // Verify the submitted proof before dispatch. Account mutations also
+    // recheck the live credential and proof in the provider.
     let request = ctx.request
-    if not ctx->isReady() { return http.respond(request, ctx.status, allow: ctx.allow) }
-    if ctx.name == Action.home { return home(request) }
-    var rules = [web.rule("csrf", maxLength: 64)]
-    if ctx.name in [Action.login, Action.register, Action.recover] {
-        rules = rules->push(web.rule("address", web.Kind.email))
-    }
-    if ctx.name in [Action.login, Action.register, Action.password, Action.reset] {
-        rules = rules->push(web.rule("password", minLength: auth.minimumPasswordLength, maxLength: 1024))
-    }
-    if ctx.name == Action.password { rules = rules->push(web.rule("current", maxLength: 1024)) }
-    if ctx.name == Action.reset { rules = rules->push(web.rule("code", maxLength: 64)) }
-    let input = ctx->validate(rules)
-    if not input.ok { return http.respond(request, input.status) }
     let fields = input.values
     let csrf: string = fields.csrf
-    var status = http.ok
-    var cookie: string? = null
-    if ctx.name == Action.login {
-        cookie = auth.browserLogin(request, origin(), csrf, fields.address, fields.password)
-    } else if ctx.name == Action.password {
-        cookie = auth.changePassword(request, origin(), csrf, fields.current, fields.password)
-    } else if ctx.name == Action.rotate {
-        cookie = auth.browserRotate(request, origin(), csrf)
-    } else if ctx.name == Action.logout {
-        cookie = auth.browserLogout(request, origin(), csrf)
-    } else if ctx.name == Action.reset {
-        cookie = auth.resetPassword(request, origin(), csrf, fields.code, fields.password)
-    } else if ctx.name == Action.privatePage {
-        let identity = auth.browserPost(request, origin(), csrf)
-        if identity->isSignedIn() { return http.respond(request, http.ok, "Private page") }
-    } else {
-        status = http.accepted
-        if ctx.name == Action.register and auth.browserRegister(request, origin(), csrf, fields.address, fields.password) {
-            cookie = ""
-        }
-        if ctx.name == Action.recover and auth.requestRecovery(request, origin(), csrf, fields.address) {
-            cookie = ""
-        }
+    let identity = auth.browserPost(request, origin, csrf)
+    let access = ctx->through([policy(ctx.name, identity)])
+    if not access->isReady() { return reply(access->error(access.status)) }
+
+    if access.name == Action.privatePage { return reply(access->text("Private page")) }
+    if access.name == Action.login {
+        return issued(access, auth.browserLogin(request, origin, csrf, fields.address, fields.password))
     }
-    if cookie == null { return http.respond(request, http.forbidden) }
-    return http.respond(request, status, '<a href="/">Continue</a>', "text/html", setCookie: cookie, components: true)
+    if access.name == Action.register {
+        return accepted(access, auth.browserRegister(request, origin, csrf, fields.address, fields.password))
+    }
+    if access.name == Action.recover {
+        return accepted(access, auth.requestRecovery(request, origin, csrf, fields.address))
+    }
+    if access.name == Action.reset {
+        return issued(access, auth.resetPassword(request, origin, csrf, fields.code, fields.password))
+    }
+    if access.name == Action.password {
+        return issued(access, auth.changePassword(request, origin, csrf, fields.current, fields.password))
+    }
+    if access.name == Action.rotate { return issued(access, auth.browserRotate(request, origin, csrf)) }
+    if access.name == Action.logout { return issued(access, auth.browserLogout(request, origin, csrf)) }
+    return reply(access->forbidden())
 }
 
-let routes = router.table([
-    web.route(http.Method.GET, "/", Action.home),
-    web.route(http.Method.POST, "/register", Action.register),
-    web.route(http.Method.POST, "/login", Action.login),
-    web.route(http.Method.POST, "/recover", Action.recover),
-    web.route(http.Method.POST, "/reset", Action.reset),
-    web.route(http.Method.POST, "/rotate", Action.rotate),
-    web.route(http.Method.POST, "/logout", Action.logout),
-    web.route(http.Method.POST, "/password", Action.password),
-    web.route(http.Method.POST, "/private", Action.privatePage)
-])
-assert(handle(web.dispatch(routes, http.receive())))
+fn main() {
+    let routes = router.table([
+        router.get("/", Action.home),
+        router.post("/register", Action.register),
+        router.post("/login", Action.login),
+        router.post("/recover", Action.recover),
+        router.post("/reset", Action.reset),
+        router.post("/rotate", Action.rotate),
+        router.post("/logout", Action.logout),
+        router.post("/password", Action.password),
+        router.post("/private", Action.privatePage)
+    ])
+    let ctx = web.dispatch(routes, http.receive())
+    let result = handle(ctx)
+    let response = ctx->finish(result.response)
+    assert(http.respond(ctx.request, response.status, response.body, response.contentType, response.allow, setCookie: result.cookie))
+}

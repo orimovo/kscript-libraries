@@ -4,3 +4,15 @@ export interface Action { name: string, submit: string, bindings: list }
 export interface Component { id: string, state: map, actions: list }
 export interface Event { id: string, state: map, action: string, input: web.Validation }
 export type Revision with [int] { min: 0 }
+
+// A snapshot comes from the application. A revision scopes it to one instance.
+export interface Snapshot { status: http.StatusCode, components: list, token: string, revision: Revision? }
+export interface Change { id: string, state: map, action: string, values: map, token: string, revision: Revision? }
+export interface Write { ok: bool, affected: int }
+export interface Page {
+    snapshot: Snapshot,
+    status: http.StatusCode,
+    errors: map,
+    change: Change?,
+    reload: bool
+}

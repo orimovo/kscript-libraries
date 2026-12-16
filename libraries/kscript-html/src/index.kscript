@@ -39,67 +39,151 @@ fn renderText(text: string, values: map): string {
 
 // Pass a trusted template. Only its original text is scanned for slots.
 export fn render(template: string, values: map): string {
+    assert(template.length <= 65536 and template->countOf("<") <= 1024 and template->countOf('{') <= 256)
     let parts = template->split("<")
     var result = renderText(parts[0], values)
     for i in 1..parts.length {
         let item = parts[i]
         let tag = item->before(">")
-        assert(item->contains(">") and validTag(tag))
+        assert(item->contains(">") and tag.length <= 1024 and validTag(tag))
         result += "<{tag}>" + renderText(item->after(">"), values)
     }
     return result
 }
 
-// Slots are part of an author-owned document. Never parse supplied values as
-// template source. An attribute slot occupies the entire double-quoted value.
-fn attribute(prefix: string, value: string): string {
-    let name = prefix->words()->last()->before("=")
-    assert(prefix->endsWith(' ' + name + '="'))
+fn slotKey(key: string): string {
+    assert(key != "" and key->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"))
+    return key
+}
+
+fn attribute(tag: string, name: string, value: string): string {
     if name in ["href", "src"] {
+        // An HTTPS URL alone does not make a script or frame safe.
+        assert((name == "href" and tag in ["a", "area", "link"]) or (name == "src" and tag == "img"))
+        assert(value.length <= 8192)
         assert(value->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~:/?#[]@!$&()*+,;=%"))
         assert(not value->startsWith("//"))
-        assert(value->startsWith("https://") or not value->contains(":"))
+        if value->startsWith("https://") {
+            let authority = value->slice(8)->before("/")->before("?")->before("#")
+            assert(authority != "" and not authority->contains("@"))
+        } else {
+            assert(not value->contains(":"))
+        }
     } else if name in ["minlength", "maxlength"] {
         // A form limit is an unsigned decimal count, never free-form text.
+        assert(tag in ["input", "textarea"])
         assert(value != "" and value.length <= 10 and value->containsOnly("0123456789"))
         assert(value->toInt() <= 2147483647)
+    } else if name == "value" {
+        assert(tag in ["input", "button", "option"])
     } else {
-        assert(name in ["alt", "title", "id", "class", "lang", "role", "aria-label", "aria-current", "value", "placeholder", "datetime"])
+        assert(name in ["alt", "title", "id", "class", "lang", "role", "aria-label", "aria-current", "placeholder", "datetime"])
     }
     return escape(value)
 }
 
-export fn compose(template: string, values: map, components: map): string {
-    let parts = template->split('{{')
+// Parse the original tag before substituting anything. Each quoted value
+// follows its own name= and must be a literal or a single attribute slot.
+// Reject ambiguous quote boundaries, including a '>' inside a quoted value.
+fn opening(raw: string, name: string, values: map): string {
+    if not raw->contains('{{') and not raw->contains('"') and not raw->contains("'") { return raw }
+    let parts = raw->split('"')
+    assert(parts.length % 2 == 1 and parts.length <= 129)
+    var out = ""
+    for i in 0..parts.length {
+        let part = parts[i]
+        if i % 2 == 0 {
+            assert(not part->contains("'") and not part->contains('{{') and not part->contains('}}'))
+            if i > 0 and part != "" {
+                assert(part == "/" or part[0]->isBlank())
+            }
+            if i + 1 == parts.length {
+                assert(not part->contains("="))
+            } else {
+                assert(part->endsWith("=") and part->countOf("=") == 1)
+            }
+            out += part
+        } else if part->contains('{{') or part->contains('}}') {
+            assert(part->startsWith('{{@') and part->endsWith('}}'))
+            let key = slotKey(part->slice(3, -2))
+            let attr = parts[i - 1]->split()->last()->before("=")
+            assert(values->has(key))
+            // External destinations on a link element are only allowed for
+            // canonical metadata. Stylesheet assets stay on this origin.
+            if name == "link" and attr == "href" and not raw->startsWith('link rel="canonical" ') {
+                assert(values[key]->startsWith("/") and not values[key]->contains(":"))
+            }
+            out += '"' + attribute(name, attr, values[key]) + '"'
+        } else {
+            out += '"' + part + '"'
+        }
+    }
+    return out
+}
+
+fn composeText(text: string, values: map, components: map, context: string): string {
+    if not text->contains('{{') { return text }
+    assert(context in ["", "title", "textarea"])
+    let parts = text->split('{{')
     var result = parts[0]
-    var prefix = parts[0]
     for i in 1..parts.length {
         let part = parts[i]
         assert(part->contains('}}'))
         let slot = part->before('}}')
-        let tail = part->after('}}')
-        let attr = slot->startsWith("@")
         let child = slot->startsWith(">")
-        let key = (attr or child) ? slot->slice(1) : slot
-        assert(key != "" and key->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"))
-        // Keep the complete literal opening tag across successive attribute
-        // slots. Never infer context from substituted values.
-        let tag = prefix->split(">")->last()
-        if attr {
-            assert(tag->contains("<") and tail->startsWith('"') and values->has(key))
-            result += attribute(prefix, values[key])
+        let key = slotKey(child ? slot->slice(1) : slot)
+        if child {
+            assert(context == "" and components->has(key))
+            result += components[key]
         } else {
-            assert(not tag->contains("<"))
-            if child {
-                assert(components->has(key))
-                result += components[key]
-            } else {
-                assert(values->has(key))
-                result += escape(values[key])
-            }
+            assert(values->has(key))
+            result += escape(values[key])
         }
-        result += tail
-        prefix = attr ? tag + tail : tail
+        result += part->after('}}')
     }
+    return result
+}
+
+// The template is trusted, but a slot must be in a supported HTML context.
+// Keep executable, raw-text and foreign content literal. A rendered child
+// is an explicit trust boundary and never becomes parser input.
+export fn compose(template: string, values: map, components: map): string {
+    assert(template.length <= 65536 and template->countOf("<") <= 1024 and template->countOf('{{') <= 256)
+    assert(not template->contains("\u0000"))
+    let parts = template->split("<")
+    var result = composeText(parts[0], values, components, "")
+    var context = ""
+    let special = ["script", "style", "iframe", "xmp", "noembed", "noframes", "noscript", "svg", "math", "title", "textarea"]
+    for i in 1..parts.length {
+        let item = parts[i]
+        let tag = item->before(">")
+        assert(item->contains(">") and not tag->isBlank() and tag.length <= 8192)
+        if tag->startsWith("!--") or tag->lower() == "!doctype html" {
+            assert(context == "" and not tag->contains('{{') and (tag->endsWith("--") or tag->lower() == "!doctype html"))
+            result += "<{tag}>"
+        } else {
+            let token = tag->split()->first()->lower()
+            let name = token->endsWith("/") ? token->slice(0, -1) : token
+            if name->startsWith("/") {
+                assert(tag->lower() == name and name->slice(1)->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-"))
+            } else {
+                assert(name != "" and name != "plaintext" and name->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-"))
+            }
+            if context != "" {
+                assert(not tag->contains('{{'))
+                if tag->lower() == "/" + context {
+                    context = ""
+                } else {
+                    assert(context in ["svg", "math"] and not (name in special))
+                }
+            } else if name in special {
+                assert(not tag->contains('{{'))
+                context = name
+            }
+            result += "<" + opening(tag, name, values) + ">"
+        }
+        result += composeText(item->after(">"), values, components, context)
+    }
+    assert(context == "")
     return result
 }

@@ -79,6 +79,7 @@ export fn deployment(entry: string, image: string, omit: string[]? = null): Depl
 }
 
 // Named setups are immutable snapshots. Profile selection and execution are separate.
+export enum Process { script, site, service }
 export interface Setup {
     name: string, kind: string, entry: string, port: int, restart: string,
     services: map, required: list, settings: map, health: map
@@ -199,6 +200,22 @@ export fn config(self: Setup, settings: map): Setup {
 
 export fn check(self: Setup, path: string, every: int = 30, timeout: int = 5, tries: int = 3): Setup {
     return checked(self->set("health", {path: path, every: every, timeout: timeout, tries: tries}))
+}
+
+// Build a named environment using the same validation and inheritance as the methods.
+export fn block(
+    name: string, parent: Setup? = null, kind: Process? = null, entry: string? = null,
+    port: port? = null, restart: string? = null, services: map? = null,
+    require: string[]? = null, settings: map? = null, health: string? = null
+): Setup {
+    var plan = run(setup(name, parent), kind, entry, port, restart)
+    let images = services ?? {}
+    assert(images.length <= 32)
+    for key in images->keys() { plan = service(plan, key, images[key]) }
+    if require != null { plan = env(plan, require) }
+    if settings != null { plan = config(plan, settings) }
+    if health != null { plan = check(plan, health) }
+    return plan
 }
 
 // A setup name is independent of the target CLI's dependency profile.

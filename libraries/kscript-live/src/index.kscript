@@ -204,3 +204,86 @@ export fn dispatch(ctx: web.Context, components: list, token: string): Event {
 export fn update(ctx: web.Context, instance: Component, token: string, revision: Revision): Event {
     return deliver(ctx, [instance], token, revision)
 }
+
+// The application supplies authorized components and performs any writes.
+// Keep the lifecycle independent of storage and host permissions.
+export fn snapshot(components: list, token: string): Snapshot {
+    return {status: http.ok, components: components, token: token, revision: null}
+}
+
+export fn scoped(instance: Component, token: string, revision: Revision): Snapshot {
+    return {status: http.ok, components: [instance], token: token, revision: revision}
+}
+
+export fn unavailable(status: http.StatusCode = http.serviceUnavailable): Snapshot {
+    assert(status >= http.badRequest)
+    return {status: status, components: [], token: "", revision: null}
+}
+
+fn failed(status: http.StatusCode): Page {
+    return {snapshot: unavailable(status), status: status, errors: {}, change: null, reload: false}
+}
+
+fn ready(view: Snapshot, status: http.StatusCode, errors: map): Page {
+    return {snapshot: view, status: status, errors: errors, change: null, reload: false}
+}
+
+fn checkedStatus(view: Snapshot): http.StatusCode {
+    if view.status >= http.badRequest { return view.status }
+    if view.status != http.ok or not validToken(view.token) { return http.serviceUnavailable }
+    if view.revision != null and view.components.length != 1 { return http.serviceUnavailable }
+    return http.ok
+}
+
+// Only a validated submission exposes a change. Keep the authorized instance
+// for a stale form or field error so a component document can offer a retry.
+export fn open(ctx: web.Context, view: Snapshot): Page {
+    if not ctx->isReady() { return failed(ctx.status) }
+    let loaded = checkedStatus(view)
+    if loaded != http.ok { return failed(loaded) }
+    if ctx.request.method in [http.Method.GET, http.Method.HEAD] { return ready(view, http.ok, {}) }
+    let event = deliver(ctx, view.components, view.token, view.revision)
+    if event.input.ok {
+        let change: Change = {
+            id: event.id, state: event.state, action: event.action,
+            values: event.input.values, token: view.token, revision: view.revision
+        }
+        return {snapshot: view, status: http.ok, errors: {}, change: change, reload: false}
+    }
+    let status = event.input.status
+    if view.revision != null and status in [http.conflict, http.unprocessableContent] {
+        return ready(view, status, event.input.errors)
+    }
+    return failed(status)
+}
+
+// A scoped conflict needs a fresh revision before the user can retry. Never
+// redispatch the POST during a refresh or render pre-write data as a success.
+export fn saved(self: Page, write: Write): Page {
+    if self.change == null { return failed(http.internalServerError) }
+    if not write.ok or not (write.affected in [0, 1]) { return failed(http.serviceUnavailable) }
+    if write.affected != 1 and self.snapshot.revision == null { return failed(http.conflict) }
+    let status = write.affected == 1 ? http.ok : http.conflict
+    return {snapshot: self.snapshot, status: status, errors: {}, change: null, reload: true}
+}
+
+export fn refresh(self: Page, view: Snapshot): Page {
+    if not self.reload { return failed(http.internalServerError) }
+    let loaded = checkedStatus(view)
+    if loaded != http.ok { return failed(loaded) }
+    let previous = self.snapshot
+    if (previous.revision == null) != (view.revision == null) { return failed(http.serviceUnavailable) }
+    if view.revision != null {
+        if previous.components[0].id != view.components[0].id { return failed(http.serviceUnavailable) }
+        if self.status == http.ok and view.revision <= previous.revision { return failed(http.serviceUnavailable) }
+    }
+    return ready(view, self.status, {})
+}
+
+export fn reply(self: Page, ctx: web.Context): web.Response {
+    if self.change != null or self.reload { return ctx->error() }
+    if self.status != http.ok { return ctx->error(self.status) }
+    let view = self.snapshot
+    let suffix = view.revision == null ? "" : ".{view.revision}"
+    return ctx->html(sections(view.components, view.token, suffix))
+}

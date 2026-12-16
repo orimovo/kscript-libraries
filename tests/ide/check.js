@@ -465,7 +465,10 @@ async function exercise() {
   await registered.makePane.resolveWebviewView(panel);
   assert.match(panel.webview.html, /Content-Security-Policy/);
   await receive({type:'ready'});
-  assert.equal(messages.at(-1).types.length, 37);
+  const {stdout} = await execFile(cli, ['make', '--list', '--json'], {cwd: root});
+  const generators = messages.at(-1).types.map(t => t.type);
+  assert.deepEqual(generators.sort(), JSON.parse(stdout).result.templates.map(t => t.type).sort());
+  assert(generators.includes('guard') && generators.includes('middleware'));
   const make = name => receive({type:'make', kind:'model', name});
   const opened = registered.opened;
   fs.writeFileSync(path.join(root, 'kscript.json'), '{"schemaVersion":1,"dependencies":{}}');
