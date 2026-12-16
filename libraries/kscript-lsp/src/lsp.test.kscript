@@ -1,0 +1,22 @@
+import "./index.kscript" as lsp
+
+fn span(): map => {start: {line: 0, character: 0}, end: {line: 0, character: 1}}
+
+fn publish(data: map): list => lsp.reply(null, "textDocument/publishDiagnostics", data).params.diagnostics
+
+fn testErrorSeverity() {
+    let found = publish({uri: "file:///a", version: 1, issue: {range: span(), code: "KS_NAME", message: "x"}})
+    assert(found.length == 1 and found[0].severity == 1 and found[0].source == "kscript")
+}
+
+fn testWarningSeverity() {
+    let warning = {range: span(), code: "KS_NAMING", message: "x", severity: "warning"}
+    let found = publish({uri: "file:///a", version: 2, issue: null, issues: [warning, warning]})
+    assert(found.length == 2 and found[0].severity == 2 and found[1].code == "KS_NAMING")
+    let mixed = publish({uri: "file:///a", version: 3, issue: {range: span(), code: "KS_NAME", message: "x"}, issues: [warning]})
+    assert(mixed.length == 2 and mixed[0].severity == 1 and mixed[1].severity == 2)
+}
+
+fn testCleared() {
+    assert(publish({uri: "file:///a", version: null, issue: null}) == [])
+}

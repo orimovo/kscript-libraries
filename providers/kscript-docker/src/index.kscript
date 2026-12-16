@@ -100,11 +100,11 @@ export fn compose(setup: Setup, image: string): string {
         let port = setup.port
         if not (port >= 1 and port <= 65535) => throw Deployment "A site requires a valid port"
         worker = worker->set("ports", ["127.0.0.1:{port}:{port}"])
-        if setup.health->count() > 0 {
+        if setup.health->keys().length > 0 {
             worker = worker->set("healthcheck", healthcheck(setup.health, port))
         }
     } else {
-        if not (setup.port == 0 and setup.health->count() == 0) => throw Deployment "Only sites accept ports or health checks"
+        if not (setup.port == 0 and setup.health->keys().length == 0) => throw Deployment "Only sites accept ports or health checks"
     }
 
     let names = setup.services->keys()

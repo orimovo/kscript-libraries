@@ -46,7 +46,7 @@ fn readElement(chars: list, start: int, depth: int): map {
             pos = next
             break
         }
-        if next <= pos or attrs->count() >= 32 => throw XmlError "Expected whitespace and at most 32 attributes"
+        if next <= pos or attrs->keys().length >= 32 => throw XmlError "Expected whitespace and at most 32 attributes"
         let key = nameAt(chars, next)
         if key == "xmlns" or attrs->has(key) => throw XmlError "Duplicate or reserved attribute"
         pos = skipSpace(chars, next + key.length)
@@ -115,12 +115,12 @@ fn escape(value: string): string {
 }
 
 fn writeElement(node: map, depth: int): string {
-    if depth > 16 or node->count() != 3 => throw XmlError "Invalid node shape or depth"
+    if depth > 16 or node->keys().length != 3 => throw XmlError "Invalid node shape or depth"
     let name = node->get("name")
     let attrs = node->get("attributes")
     let children = node->get("children")
     if name->type() != "string" or attrs->type() != "map" or children->type() != "list" => throw XmlError "Invalid element fields"
-    if attrs->count() > 32 or children.length > 128 => throw XmlError "Exceeded attribute or child limit"
+    if attrs->keys().length > 32 or children.length > 128 => throw XmlError "Exceeded attribute or child limit"
     checkName(name)
     var result = "<" + name
     for key in attrs->keys() {

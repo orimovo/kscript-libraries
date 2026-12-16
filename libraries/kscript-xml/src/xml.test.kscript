@@ -8,3 +8,9 @@ fn testRejectsInvalidInput() {
         assert(failure.message == "Mismatched closing tag")
     }
 }
+
+fn testLengthAttribute() {
+    let node = xml.read('<a length="9" b="2"/>')
+    assert(node.attributes->keys() == ["b", "length"])
+    assert(xml.write(node) == xml.write(xml.read(xml.write(node))))
+}

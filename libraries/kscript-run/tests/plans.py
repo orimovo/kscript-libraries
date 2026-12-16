@@ -10,9 +10,9 @@ import tempfile
 
 PACKAGE = Path(__file__).resolve().parents[1]
 PROVIDERS = PACKAGE.parents[1] / "providers"
-DATA = dict(mysql="MySql", mariadb="MariaDb", postgres="Postgres", valkey="Valkey",
-            meilisearch="Meilisearch", rustfs="RustFS", mailpit="Mailpit")
-DATA["redis-provider"] = "Redis"
+DATA = dict(mysql="mySql", mariadb="mariaDb", postgres="postgres", valkey="valkey",
+            meilisearch="meilisearch", rustfs="rustFs", mailpit="mailpit")
+DATA["redis-provider"] = "redis"
 OTHERS = ("server", "systemd", "fly", "kubernetes", "caddy", "nginx", "lets-encrypt", "backups")
 
 
@@ -53,7 +53,7 @@ assert(base.entry == "" and base.kind == "script" and base.port == 0 and base.ru
 assert(local.port == 8080 and local.settings.mail.port == 1025 and staging.health.path == "/up")
 assert(staging.settings.database.connections.main.database == "staging")
 assert(staging.providers == ["mysql"] and not staging.settings->has("mail"))
-assert(staging->without([environment.MySql]).required == [])
+assert(staging->without([environment.mySql]).required == [])
 let explicit = local->env(set: {MODE: "debug"}, require: ["MODE", "TOKEN", "TOKEN"], file: ".env.local")
 let child = environment.block("child", explicit)->env(set: {MODE: "child"}, require: ["TOKEN"])
 assert(child.variables.MODE == "child" and explicit.variables.MODE == "debug" and child.envFile == ".env.local")
@@ -65,7 +65,7 @@ assert(second.before == ["first", "second"] and second.after == ["stop"])
 let job = second->run(as: environment.Process.service, name: "sync", args: ["one"], reload: true)
 assert(job.health == {} and job.port == 0 and job.restart == "on-failure")
 assert(job.serviceName == "sync" and job.reload and job.args == ["one"])
-let changed = job->provide([environment.Mailpit, environment.MySql, environment.MySql])
+let changed = job->provide([environment.mailpit, environment.mySql, environment.mySql])
 assert(changed.providers == ["mailpit", "mysql"])
 let sidecar = job->service(name: "db", image: image)
 assert(sidecar.services.db == {image: image} and job.services == {})
@@ -76,14 +76,14 @@ assert(custom.services.db == {
     image: image, ports: ["13306:3306"], variables: {MODE: "debug"}, command: ["server", "two words"],
     ready: ["probe", "--quiet"], data: "/db/data", memory: "128m", readOnly: true, required: ["DB_KEY"]
 })
-let managed = custom->provide([environment.MySql], images: {mysql: image})
+let managed = custom->provide([environment.mySql], images: {mysql: image})
 let inherited = environment.block("test-app", managed)
 assert(inherited.services.mysql.variables.MYSQL_DATABASE == "test_app")
 assert(managed.services.mysql.variables.MYSQL_DATABASE == "local")
 assert(managed.services.mysql.required == ["MYSQL_PASSWORD", "MYSQL_ROOT_PASSWORD"])
 assert(managed.required == ["MYSQL_PASSWORD"])
-assert(inherited->without([environment.MySql]).services == custom.services)
-assert(inherited->provide([environment.MySql]).services == custom.services)
+assert(inherited->without([environment.mySql]).services == custom.services)
+assert(inherited->provide([environment.mySql]).services == custom.services)
 let mixed = first->steps(before: [["tool", "two words"], "last"], after: [["stop"]])
 assert(mixed.before == ["first", ["tool", "two words"], "last"] and mixed.after == [["stop"]])
 assert(environment.plan("staging", ready) == destination)
@@ -114,7 +114,7 @@ assert(spec.image == image and spec.ready.length > 0 and spec.ports.length > 0)
 assert(spec.ports[0] == target.port->toString() + ":" + target.port->toString())
 assert((spec->get("required") ?? []) == environment.deploy("staging", target).required)
 assert(provided->without([key]).services == {{}})
-assert(defaults->run(in: setup.Docker).settings == environment.settings(target, local: false))
+assert(defaults->run(in: setup.docker).settings == environment.settings(target, local: false))
 '''
         else:
             source += example(PROVIDERS / ("kscript-" + slug))
@@ -132,11 +132,11 @@ assert(setup.plan("staging", ready) == request)
         'base->run(port: 8080)', 'site->run(port: 65536)', 'site->run(entry: "../main.kscript")',
         'base->provide(["unknown"])', 'base->without(["unknown"])', 'base->env(require: ["INVALID-KEY"])',
         'base->env(set: {KSCRIPT_ENV: "prod"})', 'base->env(file: "../other")',
-        'base->provide([environment.Redis], images: {mysql: image})',
-        'base->provide([environment.Redis], images: {redis: "db:latest"})',
-        'base->provide([environment.Redis, environment.Valkey], images: {redis: image, valkey: image})',
-        'base->provide([environment.Redis], images: {redis: image})->service("redis", image)',
-        'base->service("redis", image)->provide([environment.Redis], images: {redis: image})',
+        'base->provide([environment.redis], images: {mysql: image})',
+        'base->provide([environment.redis], images: {redis: "db:latest"})',
+        'base->provide([environment.redis, environment.valkey], images: {redis: image, valkey: image})',
+        'base->provide([environment.redis], images: {redis: image})->service("redis", image)',
+        'base->service("redis", image)->provide([environment.redis], images: {redis: image})',
         'site->service("db", image, ports: ["8080:80"])',
         'site->service("db", image, ports: ["0.0.0.0:90:80"])',
         'site->service("db", image, ports: ["0:80"])',

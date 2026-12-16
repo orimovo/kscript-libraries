@@ -13,3 +13,8 @@ fn testVariableValidation() {
         assert(result.css == "" and result.error == style.Error.variable)
     }
 }
+
+fn testRem() {
+    assert(style.rem(0) == "0rem" and style.rem(16) == "1rem" and style.rem(24) == "1.5rem")
+    assert(style.rem(65535) == "4095.9375rem")
+}

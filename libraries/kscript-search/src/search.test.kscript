@@ -28,3 +28,11 @@ fn testRejectsInvalidInput() {
         assert(failure.message == "Query exceeds 512 characters")
     }
 }
+
+fn testLengthIdentifier() {
+    var records = search.index()
+    for id in ["length", "a", "b"] {
+        records = records->upsert({id: id, title: "Novel", body: "Body"})
+    }
+    assert(records->query("novel").total == 3)
+}

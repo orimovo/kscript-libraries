@@ -11,7 +11,7 @@ export fn index(): Index => {documents: {}}
 
 export fn upsert(self: Index, document: Document): Index {
     if document.id->isBlank() or document.title.length > 256 or document.body.length > 4096 => throw SearchError "Expected a nonblank ID, title up to 256 and body up to 4096 characters"
-    if not (self.documents->count() < 256 or self.documents->has(document.id)) => throw SearchError "Index capacity exceeded"
+    if not (self.documents->keys().length < 256 or self.documents->has(document.id)) => throw SearchError "Index capacity exceeded"
     let body = document.body->lower()->words()->unique()
     let title = document.title->lower()->words()->unique()
     if body.length + title.length > 256 => throw SearchError "Document exceeds 256 terms"
