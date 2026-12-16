@@ -6,7 +6,7 @@ Optional source packages for [KScript](https://github.com/orimovo/kscript-lang).
 | --- | --- |
 | [kscript/mcp](libraries/kscript-mcp/src/index.kscript) | JSON-RPC replies and read-only catalogue discovery |
 | [kscript/lsp](libraries/kscript-lsp/src/index.kscript) | Language server capabilities, signatures, navigation, refactors, tokens and editor replies |
-| [kscript/ide](libraries/kscript-ide/README.md) | VS Code extension, debugger, tests, offline reference and commands |
+| [kscript/ide](libraries/kscript-ide/README.md) | VS Code extension with generated snippets, Add Import, Make, offline docs, tests and debugger |
 
 Use the developer CLI with the 0.2.0 editor packages for the full set of advertised editor capabilities. Open files supply workspace symbols. Older hosts retain completion and diagnostics.
 
@@ -24,6 +24,10 @@ The [notebook walkthrough](examples/notebook/README.md) builds an API with a pri
 | --- | --- |
 | Database transactions, migrations and typed models | [sql](libraries/kscript-sql/README.md), [orm](libraries/kscript-orm/README.md) |
 | Authentication, session revocation, random tokens and password hashing | [auth](libraries/kscript-auth/README.md), [crypto](libraries/kscript-crypto/README.md) |
+| API contracts, route listings and JSON strings | [openapi](libraries/kscript-openapi/README.md), [json](libraries/kscript-json/README.md) |
+| Markdown and scoped styles | [markdown](libraries/kscript-markdown/README.md), [style](libraries/kscript-style/README.md) |
+| Ranked search, cache entries and disk storage | [search](libraries/kscript-search/README.md), [cache](libraries/kscript-cache/README.md), [storage](libraries/kscript-storage/README.md) |
+| Queued mail and chat model adapters | [mail](libraries/kscript-mail/README.md), [ai](libraries/kscript-ai/README.md) |
 | Durable jobs and retries | [queue](libraries/kscript-queue/README.md) |
 | Routing, forms, validation and server-rendered actions | [http](libraries/kscript-http/README.md), [web](libraries/kscript-web/README.md), [live](libraries/kscript-live/README.md) |
 | Outbound HTTP and HTTPS | [client](libraries/kscript-client/README.md) |

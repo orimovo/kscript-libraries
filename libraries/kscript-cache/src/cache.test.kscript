@@ -1,0 +1,21 @@
+import "./index.kscript" as cache
+
+fn testCapacityAndExpiryTies() {
+    var store = cache.memory(256)
+    for i in 0..256 {
+        store = store->put("key-{i}", "v", 0, 10s, ["all"])
+    }
+    let replaced = store->put("key-1", "replacement", 0, 5s, ["other"])
+    assert(replaced->lookup("key-0", 1) == "v")
+    assert(replaced->invalidate("all")->lookup("key-1", 1) == "replacement")
+    assert(replaced->put("extra", "v", 0, 1s)->lookup("key-1", 1) == null)
+    assert(store->put("extra", "v", 0, 1s)->lookup("key-0", 1) == null)
+    assert(store->purge(10000) == cache.memory(256))
+}
+
+fn testRememberDoesNotExtendLease() {
+    let first = cache.memory()->remember("a", "", 1, 10ms, ["one"])
+    let hit = first->remember("a", "new", 10, 10m, ["other"])
+    assert(first == hit and hit->lookup("a", 11) == null)
+    assert(hit->remember("a", "new", 11, 10m)->lookup("a", 12) == "new")
+}

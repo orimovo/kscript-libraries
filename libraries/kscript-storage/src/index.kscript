@@ -1,0 +1,38 @@
+// A disk is a namespace inside an explicitly granted directory. The
+// application entry alone can pass paths to the reviewed kscript/io adapter.
+export interface Disk { folder: string }
+export interface Write { path: string, text: string }
+
+fn segment(name: string): bool {
+    if name == "" or name.length > 64 or name->startsWith(".") or name->endsWith(".") { return false }
+    if not name->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") { return false }
+    let base = name->before(".")->upper()
+    if base in ["AUX", "CON", "NUL", "PRN"] { return false }
+    if base.length == 4 and base->slice(0, 3) in ["COM", "LPT"] {
+        return not base[3]->containsOnly("0123456789")
+    }
+    return true
+}
+
+export fn validKey(key: string): bool {
+    if key.length > 192 or key->countOf("/") >= 8 { return false }
+    for part in key->split("/") {
+        if not segment(part) { return false }
+    }
+    return key != ""
+}
+
+export fn disk(folder: string): Disk {
+    assert(segment(folder))
+    return {folder: folder}
+}
+
+export fn path(self: Disk, key: string): string {
+    // Structural values can also be constructed by the caller.
+    assert(segment(self.folder) and validKey(key))
+    return self.folder + "/" + key
+}
+
+export fn create(self: Disk, key: string, text: string): Write {
+    return {path: path(self, key), text: text}
+}

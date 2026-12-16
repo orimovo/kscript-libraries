@@ -1,0 +1,15 @@
+import "./index.kscript" as style
+
+fn testLayoutTokens() {
+    let size = style.rem(1)
+    assert(size == "0.0625rem")
+    let compiled = style.compile('nav a:focus { margin: -1vh 0 $space 10%; }', {space: size})
+    assert(compiled.css == 'nav a:focus { margin: -1vh 0 0.0625rem 10%; }')
+}
+
+fn testVariableValidation() {
+    for item in [null, true, {}, [], 12, "unsafe;", "x!important", "x/y", "x<", "x()"] {
+        let result = style.compile('a { background: $fill; }', {fill: item})
+        assert(result.css == "" and result.error == style.Error.variable)
+    }
+}

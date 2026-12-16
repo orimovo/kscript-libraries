@@ -1,0 +1,11 @@
+import "./index.kscript" as storage
+
+fn testKeyBoundaries() {
+    let prefix = "a"->repeat(63) + "/" + "b"->repeat(63) + "/"
+    assert(storage.validKey(prefix + "c"->repeat(64)))
+    assert(not storage.validKey("a" + prefix + "c"->repeat(64)))
+    assert(storage.validKey("note.v1.txt") and storage.validKey("data-1/COM10.txt"))
+    for device in ["aux", "PRN", "CoN", "conOUT$", "Nul", "Lpt5", "com0"] {
+        assert(not storage.validKey("folder/" + device + ".TXT"))
+    }
+}

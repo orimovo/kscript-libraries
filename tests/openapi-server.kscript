@@ -1,0 +1,24 @@
+import "./contract.kscript" as contract
+import "kscript/http" as http
+import "kscript/openapi" as api
+import "kscript/router" as router
+
+let req = http.receive()
+let routes = api.table(contract.routes())
+let match = router.match(routes, req.method, req.path)
+if req.status != http.ok {
+    assert(http.respond(req, req.status))
+} else if req.method == http.Method.GET and req.path == "/openapi.json" {
+    assert(http.respond(req, http.ok, contract.document(), "application/json"))
+} else if match.status != http.ok {
+    assert(http.respond(req, match.status, allow: match.allow))
+} else if match.name == "save" {
+    assert(req->header("Content-Type") == "text/plain")
+    assert(http.respond(req, http.created, req.body))
+} else if match.name == "remove" {
+    assert(http.respond(req, http.noContent))
+} else if match.name in ["show", "preview"] {
+    assert(http.respond(req, http.ok, "{match.params.team}:{match.params.id}"))
+} else {
+    assert(http.respond(req, http.ok, match.name))
+}

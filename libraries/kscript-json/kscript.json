@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "name": "kscript/json",
+  "kind": "library",
+  "version": "0.1.0-rc.1",
+  "exports": { ".": "src/index.kscript" },
+  "dependencies": {},
+  "capabilities": []
+}

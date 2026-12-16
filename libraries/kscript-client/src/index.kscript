@@ -56,3 +56,11 @@ export fn isRedirect(self: Response): bool => self.status != null and self.statu
 export fn isClientError(self: Response): bool => self.status != null and self.status >= http.badRequest and self.status < http.internalServerError
 export fn isServerError(self: Response): bool => self.status != null and self.status >= http.internalServerError
 export fn hasResponse(self: Response): bool => self.status != null
+
+// Read an exact string by JSON Pointer from a successful, bounded response.
+export fn jsonString(self: Response, pointer: string): string? {
+    if not self.ok or service.byteLength(pointer) > 8192 or service.byteLength(self.body) > 524288 { return null }
+    let data = service.call(["http.jsonString", self.body, pointer])
+    if not data.ok or data.values.length != 1 { return null }
+    return data.values[0]
+}

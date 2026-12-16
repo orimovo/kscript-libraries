@@ -1,0 +1,36 @@
+import "kscript/io" as io
+import "kscript/mail" as mail
+import "kscript/queue" as queue
+
+let key = io.readText("mail.key")
+let origin = "http://127.0.0.1:TEST_PORT"
+let from: email = "billing@Example.test"
+let to: email = "reader@example.test"
+let message = mail.compose(from, to, 'Receipt "雪" \ {assert(false)}', "Tea,\r\nCoffee\t2",
+    html: '<p title="Tea">雪</p>', replyTo: "help@example.test")
+
+// Queue the composed message. The worker obtains its own key.
+let data = message->payload()
+assert(not data->contains(key))
+let id = queue.enqueue("outbox", data, key: "receipt")
+let job = queue.reserve("outbox")
+assert(job != null)
+if job != null {
+    assert(job?.id == id)
+    let restored = mail.restore(job?.payload ?? "")
+    assert(restored == message)
+    let result: mail.Delivery = restored->send(key, origin)
+    assert(result == {accepted: true, status: 202, code: ""})
+    assert(queue.ack(job))
+}
+assert(queue.reserve("outbox") == null)
+
+// Check that a provider's echoed credentials cannot become application output.
+for status in [400, 200, 302] {
+    let plain = mail.compose(from, to, "Status {status}", "Body")
+    let reply = plain->send(key, origin)
+    assert(reply == {accepted: false, status: status, code: "http"})
+}
+let denied = message->send(key, "http://127.0.0.1:1")
+assert(denied == {accepted: false, status: null, code: "denied"})
+echo "checked"

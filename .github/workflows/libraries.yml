@@ -216,6 +216,10 @@ jobs:
           KSCRIPT_TEST_POSTGRES="postgresql://$(id -un)@$socket/kscript_test?sslmode=disable" \
             python3 -B tests/storage.py "$cli" "$service"
           python3 -B tests/identity.py "$cli" "$service"
+          python3 -B tests/portable.py "$cli"
+          python3 -B tests/openapi.py "$cli" "$service"
+          python3 -B tests/mail.py "$cli" "$service"
+          python3 -B tests/ai.py "$cli" "$service"
           python3 -B tests/queue_ops.py "$cli" "$service"
           python3 -B tests/webstack.py "$cli" "$service"
           python3 -B tests/application.py "$cli" "$service"

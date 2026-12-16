@@ -1,0 +1,47 @@
+import "kscript/client" as client
+import "kscript/json" as json
+
+export fn message(role: Role, text: string): Message => {role: role, content: text}
+
+fn failure(code: string): Reply => {ok: false, code: code, text: ""}
+
+// Check the whole conversation before encoding, including messages built
+// directly as records. Never execute model text or interpolate it as code.
+fn valid(messages: list): bool {
+    if messages.length == 0 or messages.length > maxMessages { return false }
+    var total = 0
+    for item in messages {
+        let turn: Message = item
+        total += turn.content.length
+        if total > maxCharacters or turn.content->trim() == "" { return false }
+    }
+    return true
+}
+
+export fn fake(messages: list, answer: string): Reply {
+    if not valid(messages) { return failure("input") }
+    if answer == "" { return failure("protocol") }
+    return {ok: true, text: answer, code: ""}
+}
+
+export fn chat(endpoint: string, model: string, messages: list, adapter: Adapter = Adapter.completions, token: string = "", limit: OutputLimit = defaultLimit): Reply {
+    if model.length > 128 or model->trim() == "" or not valid(messages) { return failure("input") }
+    var headers = [["Content-Type", "application/json"], ["Accept", "application/json"]]
+    if token != "" {
+        if token.length > 4096 or not token->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~+/=") { return failure("input") }
+        headers = headers->push(["Authorization", "Bearer " + token])
+    }
+    var turns = []
+    for item in messages {
+        let turn: Message = item
+        turns = turns->push('{"role":' + json.quote(turn.role) + ',"content":' + json.quote(turn.content) + '}')
+    }
+    let budget = adapter == Adapter.ollama ? '"options":{"num_predict":' + limit->toString() + '}' : '"max_tokens":' + limit->toString()
+    let body = '{"model":' + json.quote(model) + ',"stream":false,' + budget + ',"messages":[' + turns->join(",") + ']}'
+    let reply = client.post(endpoint, body, headers)
+    if not reply.ok { return failure(reply.code) }
+    let path = adapter == Adapter.ollama ? "/message/content" : "/choices/0/message/content"
+    let answer = reply->jsonString(path) ?? ""
+    if answer == "" { return failure("protocol") }
+    return {ok: true, text: answer, code: ""}
+}

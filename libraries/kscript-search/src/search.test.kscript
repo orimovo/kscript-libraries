@@ -1,0 +1,21 @@
+import "./index.kscript" as search
+
+fn testFullIndex() {
+    var records = search.index()
+    for i in 0..256 {
+        records = records->upsert({id: "book-{i}", title: "Novel", body: "Part {i}"})
+    }
+    let page = records->query("novel", limit: 100, offset: 200)
+    assert(page.ids.length == 56 and page.total == 256)
+    assert(records->query("part 201").ids == ["book-201"])
+    let changed = records->upsert({id: "book-201", title: "Revised", body: "First"})
+    assert(changed->query("part 201").total == 0)
+    assert(changed->query("novel").total == 255)
+}
+
+fn testDistinctTermsAndTitleBoost() {
+    let records = search.index()
+        ->upsert({id: "a", title: "Sky", body: "blue blue blue"})
+        ->upsert({id: "b", title: "Blue sky", body: ""})
+    assert(records->query("Blue BLUE sky").ids == ["b", "a"])
+}

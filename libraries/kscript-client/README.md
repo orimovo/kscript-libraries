@@ -40,3 +40,5 @@ The [loopback tests](../../tests/webstack.py) cover both KScript backends, origi
 ## Working with responses
 
 Use `client.post(url, body, headers)` or `client.head(url)` with the same timeout, origin and byte limits as `client.request`. A transport failure returns false from `reply->hasResponse()` and all HTTP classification methods. Use `reply->hasStatus(http.notFound)` for a specific code, `reply->isRedirect()`, `reply->isClientError()` or `reply->isServerError()` for a category, and `reply.ok` for success.
+
+Use `reply->jsonString("/items/0/name")` to extract a string by JSON Pointer. A missing field, non-string value, invalid payload, failed request or older provider returns null. The optional 0.1.0-rc.3 provider decodes the bounded UTF-8 body locally. This method never makes another request.

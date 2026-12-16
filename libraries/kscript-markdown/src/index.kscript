@@ -1,0 +1,125 @@
+import "kscript/html" as html
+
+// Only a literal site path, a fragment or an HTTPS URL with a simple host
+// can become an href. Never feed substituted text back through the parser.
+fn destination(url: string): bool {
+    if url.length < 2 or url.length > 1024 { return false }
+    let names = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-"
+    if not url->containsOnly(names + "_~:/?#=&+") { return false }
+    if url->startsWith("#") { return true }
+    if url->startsWith("/") { return not url->startsWith("//") }
+    if not url->startsWith("https://") { return false }
+    let host = url->slice(8)->before("/")->before("?")->before("#")
+    return host != "" and host->containsOnly(names) and not host->startsWith(".") and not host->contains("..")
+}
+
+fn emphasis(raw: string, strong: bool): string {
+    if not raw->contains("*") { return html.escape(raw) }
+    let marker = strong ? "**" : "*"
+    let tag = strong ? "strong" : "em"
+    let parts = raw->split(marker)
+    var output = strong ? emphasis(parts[0], false) : html.escape(parts[0])
+    var pos = 1
+    while pos + 1 < parts.length {
+        let body = strong ? emphasis(parts[pos], false) : html.escape(parts[pos])
+        let rest = strong ? emphasis(parts[pos + 1], false) : html.escape(parts[pos + 1])
+        output += "<{tag}>" + body + "</{tag}>" + rest
+        pos += 2
+    }
+    if pos < parts.length { output += marker + html.escape(parts[pos]) }
+    return output
+}
+
+fn prose(raw: string): string {
+    return emphasis(raw, raw->contains("**"))
+}
+
+fn links(raw: string): string {
+    if not raw->contains("](") { return prose(raw) }
+    let parts = raw->split("[")
+    var output = prose(parts[0])
+    for pos in 1..parts.length {
+        let part = parts[pos]
+        let label = part->before("](")
+        let rest = part->after("](")
+        let url = rest->before(")")
+        if label != "" and part->contains("](") and rest->contains(")") and destination(url) {
+            output += '<a href="' + html.escape(url) + '">' + html.escape(label) + "</a>" + prose(rest->after(")"))
+        } else {
+            output += "[" + prose(part)
+        }
+    }
+    return output
+}
+
+fn inline(raw: string): string {
+    if not raw->contains("`") { return links(raw) }
+    let parts = raw->split("`")
+    var output = links(parts[0])
+    var pos = 1
+    while pos + 1 < parts.length {
+        output += "<code>" + html.escape(parts[pos]) + "</code>" + links(parts[pos + 1])
+        pos += 2
+    }
+    if pos < parts.length { output += "`" + links(parts[pos]) }
+    return output
+}
+
+fn codeLine(line: string, highlight: bool): string {
+    if not highlight { return html.escape(line) }
+    let keywords = ["export", "import", "fn", "let", "var", "if", "else", "for", "in", "while", "return", "echo"]
+    let words = line->split(" ")
+    var output = ""
+    for pos in 0..words.length {
+        if pos != 0 { output += " " }
+        let word = words[pos]
+        if word in keywords {
+            output += '<span class="keyword">' + word + "</span>"
+        } else {
+            output += html.escape(word)
+        }
+    }
+    return output
+}
+
+export fn render(source: string): string {
+    assert(source.length <= 8192 and not source->contains("\u0000"))
+    let lines = source->replace("\r\n", "\n")->replace("\r", "\n")->split("\n")
+    var output = ""
+    var pos = 0
+    while pos < lines.length {
+        let line = lines[pos]
+        pos += 1
+        if line->isBlank() { continue }
+        if line->startsWith("```") {
+            let highlight = line->slice(3)->trim() == "kscript"
+            output += highlight ? '<pre><code class="language-kscript">' : "<pre><code>"
+            while pos < lines.length and lines[pos] != "```" {
+                output += codeLine(lines[pos], highlight: highlight) + "\n"
+                pos += 1
+            }
+            output += "</code></pre>"
+            pos += 1
+        } else if line->startsWith("- ") {
+            output += "<ul><li>" + inline(line->slice(2)) + "</li>"
+            while pos < lines.length and lines[pos]->startsWith("- ") {
+                output += "<li>" + inline(lines[pos]->slice(2)) + "</li>"
+                pos += 1
+            }
+            output += "</ul>"
+        } else if line->startsWith("> ") {
+            output += "<blockquote>" + inline(line->slice(2)) + "</blockquote>"
+        } else {
+            let hashes = line->before(" ")
+            if hashes.length in [1, 2, 3, 4, 5, 6] and hashes->containsOnly("#") and line->contains(" ") {
+                let level = hashes.length
+                output += "<h{level}>" + inline(line->after(" ")) + "</h{level}>"
+            } else {
+                output += "<p>" + inline(line) + "</p>"
+            }
+        }
+    }
+    return output
+}
+
+export fn docblock(source: string): string => render(source)

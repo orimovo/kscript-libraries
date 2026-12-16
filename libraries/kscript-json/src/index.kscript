@@ -1,0 +1,15 @@
+// Replace backslashes first so the escapes inserted later remain intact.
+// Scan for the fixed set of controls instead of materializing the whole
+// input as a character list or repeatedly appending to a growing string.
+export fn quote(value: string): string {
+    var result = value->replace("\\", "\\\\")->replace('"', '\\"')
+    let hex = "0123456789abcdef"
+    for byte in 0..32 {
+        let char = [byte]->utf8Text() ?? ""
+        if result->contains(char) {
+            let escaped = "\\u00" + hex[byte->divFloor(16)] + hex[byte % 16]
+            result = result->replace(char, escaped)
+        }
+    }
+    return '"' + result + '"'
+}

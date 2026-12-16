@@ -1,0 +1,28 @@
+import "./contract.kscript" as contract
+import "kscript/client" as client
+import "kscript/http" as http
+import "kscript/openapi" as api
+
+fn send(origin: string, req: api.Request): client.Response {
+    let response = client.request(req.method, origin + req.path, req.body, req.headers)
+    assert(response.ok and response.status == req.status)
+    return response
+}
+
+let origin = "http://127.0.0.1:TEST_PORT"
+let spec = client.get(origin + "/openapi.json")
+assert(spec.ok and spec->header("content-type") == "application/json")
+assert(spec.body == contract.document())
+
+let routes = contract.routes()
+let keys = {team: "alpha", id: "007"}
+assert(send(origin, api.request(routes, "home", {})).body == "home")
+assert(send(origin, api.request(routes, "form", {team: "alpha"})).body == "form")
+let note = api.request(routes, "show", keys)
+assert(send(origin, note).body == "alpha:007")
+let text = '雪 {assert(false)} "' + "\r\n"
+assert(send(origin, api.request(routes, "save", keys, text)).body == text)
+assert(send(origin, api.request(routes, "preview", keys)).body == "")
+assert(send(origin, api.request(routes, "remove", keys)).body == "")
+let rejected = client.request(http.Method.PATCH, origin + note.path)
+assert(rejected.status == http.methodNotAllowed and rejected->header("allow") == "GET, POST, HEAD, DELETE")

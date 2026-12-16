@@ -1,0 +1,15 @@
+import "./index.kscript" as json
+
+fn testStrings() {
+    assert(json.quote("") == '""')
+    assert(json.quote('雪 {assert(false)}') == '"雪 {assert(false)}"')
+    assert(json.quote('"') == '"\\""' and json.quote("\\") == '"\\\\"')
+    assert(json.quote("\\n\n\t") == '"\\\\n\\u000a\\u0009"')
+    assert(json.quote("\u0000\r\u001f") == '"\\u0000\\u000d\\u001f"')
+}
+
+fn testLargeText() {
+    let text = "雪"->repeat(100000)
+    assert(json.quote(text + "\n") == '"' + text + '\\u000a"')
+    assert(json.quote("\u0000"->repeat(8192)) == '"' + "\\u0000"->repeat(8192) + '"')
+}

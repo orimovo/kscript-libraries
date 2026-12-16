@@ -1,0 +1,20 @@
+import "kscript/http" as http
+import "kscript/openapi" as api
+import "kscript/router" as router
+
+export fn routes(): list {
+    let path = "/teams/:team/notes/:id"
+    let controls = (0..32)->utf8Text() ?? ""
+    return [
+        api.operation(router.get(path, "show"), 'Read "雪" \ {assert(false)}' + controls),
+        api.operation(router.get("/", "home")),
+        api.operation(router.post(path, "save"), "Save", http.created),
+        api.operation(router.route(http.Method.HEAD, path, "preview")),
+        api.operation(router.route(http.Method.DELETE, path, "remove"), status: http.noContent),
+        api.operation(router.get("/teams/:team/notes/new", "form"))
+    ]
+}
+
+export fn document(): string {
+    return api.document(routes(), 'Notes "},"paths":{}' + "\n雪", "1\\2\t3")
+}

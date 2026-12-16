@@ -1,0 +1,122 @@
+import "kscript/http" as http
+import "kscript/json" as json
+import "kscript/router" as router
+
+export interface Operation { method: http.Method, path: string, name: string, summary: string, status: http.StatusCode }
+export interface Request { method: http.Method, path: string, body: string, headers: string[][], status: http.StatusCode }
+
+export fn operation(route: router.Route, summary: string = "", status: http.StatusCode = http.ok): Operation {
+    return {method: route.method, path: route.path, name: route.name, summary: summary, status: status}
+}
+
+// Validate structural records as well as those made by operation(). OpenAPI
+// requires a unique operationId and one variable spelling per path template.
+export fn table(operations: list): router.Router {
+    let routes = router.table(operations)
+    var names = {}
+    var paths = {}
+    for row in operations {
+        let op: Operation = row
+        assert(op.status in [http.ok, http.created, http.accepted, http.noContent])
+        assert(op.summary.length <= 512 and not names->has(op.name))
+        names = names->set(op.name, true)
+        var shape = []
+        for part in op.path->split("/") {
+            shape = shape->push(part->startsWith(":") ? ":" : part)
+        }
+        let key = shape->join("/")
+        assert(paths->get(key, op.path) == op.path)
+        paths = paths->set(key, op.path)
+    }
+    return routes
+}
+
+export fn listing(operations: list): string {
+    table(operations)
+    var lines = []
+    for op in operations {
+        lines = lines->push("{op.method} {op.path} {op.name}")
+    }
+    return lines->join("\n")
+}
+
+export fn routesJson(operations: list): string {
+    table(operations)
+    var rows = []
+    for op in operations {
+        let route = '{"method":' + json.quote(op.method) + ',"path":' + json.quote(op.path) + ',"name":' + json.quote(op.name)
+        rows = rows->push(route + ',"summary":' + json.quote(op.summary) + ',"status":' + op.status->toString() + '}')
+    }
+    return "[" + rows->join(",") + "]"
+}
+
+fn acceptsBody(method: http.Method): bool => method in [http.Method.POST, http.Method.PUT, http.Method.PATCH]
+
+fn describe(op: Operation): string {
+    let content = ',"content":{"text/plain":{"schema":{"type":"string"}}}'
+    var response = '{"description":"Success"'
+    if op.method != http.Method.HEAD and op.status != http.noContent { response += content }
+    var result = json.quote(op.method->lower()) + ':{"operationId":' + json.quote(op.name)
+    if op.summary != "" { result += ',"summary":' + json.quote(op.summary) }
+    if acceptsBody(op.method) { result += ',"requestBody":{"required":false' + content + '}' }
+    return result + ',"responses":{"' + op.status->toString() + '":' + response + '}}}'
+}
+
+fn pathItem(path: string, methods: list): string {
+    var parts = []
+    var parameters = []
+    for part in path->split("/") {
+        if part->startsWith(":") {
+            let name = part->slice(1)
+            parts = parts->push('{' + name + '}')
+            parameters = parameters->push('{"name":' + json.quote(name) + ',"in":"path","required":true,"schema":{"type":"string"}}')
+        } else {
+            parts = parts->push(part)
+        }
+    }
+    var result = json.quote(parts->join("/")) + ':{'
+    if parameters.length > 0 { result += '"parameters":[' + parameters->join(",") + '],' }
+    return result + methods->join(",") + '}'
+}
+
+export fn document(operations: list, title: string, version: string): string {
+    assert(title->trim() != "" and title.length <= 256)
+    assert(version->trim() != "" and version.length <= 64)
+    table(operations)
+    var paths = {}
+    for op in operations {
+        let methods = paths->get(op.path, [])
+        paths = paths->set(op.path, methods->push(describe(op)))
+    }
+    var items = []
+    for path in paths->keys() {
+        items = items->push(pathItem(path, paths[path]))
+    }
+    let info = '{"title":' + json.quote(title) + ',"version":' + json.quote(version) + '}'
+    return '{"openapi":"3.0.3","info":' + info + ',"paths":{' + items->join(",") + '}}'
+}
+
+// A client must address the same operation with exactly the supplied
+// parameters, even when a literal route could shadow a parameter value.
+export fn request(operations: list, name: string, params: map, body: string = ""): Request {
+    let routes = table(operations)
+    let index = operations->pluck("name")->indexOf(name)
+    assert(index >= 0)
+    let op: Operation = operations[index]
+    var parts = []
+    for part in op.path->split("/") {
+        if part->startsWith(":") {
+            let value = params->get(part->slice(1))
+            assert(value->type() == "string" and value.length <= 2048)
+            parts = parts->push(value)
+        } else {
+            parts = parts->push(part)
+        }
+    }
+    let path = parts->join("/")
+    let target = router.match(routes, op.method, path)
+    assert(target.name == name and target.params == params)
+    assert(body == "" or acceptsBody(op.method))
+    let headers = acceptsBody(op.method) ? [["Content-Type", "text/plain"]] : []
+    return {method: op.method, path: path, body: body, headers: headers, status: op.status}
+}

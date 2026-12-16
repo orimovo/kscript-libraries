@@ -1,0 +1,8 @@
+import "kscript/storage" as storage
+import "kscript/io" as io
+
+let notes = storage.disk("notes")
+let text = io.readText(notes->path("inbox/first.txt"))
+let write = notes->create("outbox/reply.txt", "Copied " + text)
+assert(io.writeText(write.path, write.text))
+echo "copied"

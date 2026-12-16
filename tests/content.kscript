@@ -1,0 +1,67 @@
+import "kscript/markdown" as markdown
+import "kscript/style" as style
+import "kscript/search" as search
+
+let note = ```markdown
+# Notes & tasks
+- *Call* Sam
+- Send **agenda**
+> Bring `draft.txt`
+```
+assert(note == "<h1>Notes &amp; tasks</h1><ul><li><em>Call</em> Sam</li><li>Send <strong>agenda</strong></li></ul><blockquote>Bring <code>draft.txt</code></blockquote>")
+assert(markdown.render("") == "")
+assert(markdown.render("**&amp;**") == "<p><strong>&amp;amp;</strong></p>")
+assert(markdown.render("**A** & *B*") == "<p><strong>A</strong> &amp; <em>B</em></p>")
+assert(markdown.render("`<a>`") == "<p><code>&lt;a&gt;</code></p>")
+assert(markdown.render("###### 区\r\n\r\nplain &amp;\r**open") == "<h6>区</h6><p>plain &amp;amp;</p><p>**open</p>")
+assert(markdown.render("[<x>](/help?a=1&b=2)") == '<p><a href="/help?a=1&amp;b=2">&lt;x&gt;</a></p>')
+assert(markdown.render("[go](https://example.org)") == '<p><a href="https://example.org">go</a></p>')
+assert(markdown.render("[go](#intro)") == '<p><a href="#intro">go</a></p>')
+assert(markdown.render("`[no](/path)`") == "<p><code>[no](/path)</code></p>")
+for url in ["//evil", "/\\evil", "javascript:alert", "data:text/html", "https://", "https:///x", "https://user@evil", "https://x/a\" onclick=alert", "javascript&colon;x", "\t//x"] {
+    let text = markdown.render("[go](" + url + ")")
+    assert(not text->contains("<a ") and not text->contains("href="))
+}
+assert(markdown.render('<img src=x onerror="x">') == "<p>&lt;img src=x onerror=&quot;x&quot;&gt;</p>")
+assert(markdown.render("```kscript\nlet html = '</code><script>'\n```") == '<pre><code class="language-kscript"><span class="keyword">let</span> html = &#39;&lt;/code&gt;&lt;script&gt;&#39;' + "\n</code></pre>")
+assert(markdown.render("```z\" onload=x\n</pre>") == "<pre><code>&lt;/pre&gt;\n</code></pre>")
+assert(markdown.render("a"->repeat(8192)).length == 8199)
+
+let values = {ink: "#123abc", gap: style.rem(24)}
+let sheet = style.compile('.card, #main a:hover { color: $ink; padding: $gap 8px; } p { margin: -2% 0 }', values)
+assert(sheet.error == null)
+assert(sheet.css == '.card, #main a:hover { color: #123abc; padding: 1.5rem 8px; }' + "\n" + 'p { margin: -2% 0; }')
+assert(style.rem(0) == "0rem" and style.rem(16) == "1rem")
+assert(style.compile("").css == "")
+for payload in ["red;background:black", "url(//evil)", "</style><script>", "red/*", "red\nbody", "red\\3b", "$ink", "#badzz", "1.0.0rem", "2 px"] {
+    let bad = style.compile('a { color: $ink }', {ink: payload})
+    assert(bad.css == "" and bad.error == style.Error.variable)
+}
+for rule in ['a { x: $missing }', 'a { x: }', 'a { x: $a() }', 'a { x: url(https://example.org) }', 'a { x: red', 'a }', 'a {}', 'a { -moz-binding: x }', 'a { x: red; ; }', 'a { x: red } <script>', 'a[onclick] { x: y }', '@import "file"', 'a { x: #abc } }'] {
+    let bad = style.compile('b { color: red } ' + rule)
+    assert(bad.css == "" and bad.error != null)
+}
+assert(style.compile('a { x: $value }', {value: 12}).error == style.Error.variable)
+assert(style.compile("a"->repeat(8193)).error == style.Error.limit)
+assert(style.compile('p { x: red }'->repeat(65)).error == style.Error.limit)
+assert(style.compile('p { ' + "x: red;"->repeat(32) + ' }').error == null)
+assert(style.compile('p { ' + "x: red;"->repeat(32) + 'x: red }').error == style.Error.limit)
+assert(style.compile('p { x: 2.px }').error == style.Error.value)
+
+let empty = search.index()
+let titles = empty->upsert({id: "c", title: "Lemon tea", body: "Early order"})
+    ->upsert({id: "b", title: "Drink", body: "Green tea with lemon"})
+    ->upsert({id: "d", title: "Lemon", body: "Green tea"})
+    ->upsert({id: "a", title: "Cold", body: "Lemon tea"})
+    ->upsert({id: "e", title: "Different", body: "Tea only"})
+assert(empty->query("tea").total == 0)
+assert(titles->query("LEMON, tea tea!") == {ids: ["c", "d", "a", "b"], total: 4})
+assert(titles->query("tea lemon", limit: 2, offset: 1) == {ids: ["d", "a"], total: 4})
+assert(titles->query("tea lemon", offset: 4) == {ids: [], total: 4})
+assert(titles->query("   ").total == 0 and titles->query("te").total == 0)
+assert(titles->query("tea' OR 1=1 --").total == 0 and titles->query("*").total == 0)
+let current = titles->upsert({id: "c", title: "Café", body: "<script>foo</script>"})->forget("a")
+assert(current->query("tea lemon").ids == ["d", "b"])
+assert(current->query("café").ids == ["c"] and current->query("foo").ids == ["c"])
+assert(current->forget("unknown") == current and titles->query("tea").total == 5)
+echo "content"

@@ -1,0 +1,35 @@
+import "kscript/cache" as cache
+import "kscript/storage" as storage
+
+let empty = cache.memory(3)
+let first = empty->put("feed:1", "first", 100, 1s, ["posts", "one", "posts"])
+let next = first->put("feed:2", "", 100, 2s, ["posts"])->put("feed", "public", 100, 3s)
+assert(empty->lookup("feed:1", 100) == null and first->lookup("feed:2", 101) == null)
+assert(next->lookup("feed:1", 1099) == "first" and next->lookup("feed:1", 1100) == null)
+assert(next->lookup("feed:2", 1100) == "" and next->lookup("feed:2", 2100) == null)
+assert(next->remember("feed:2", "override", 1100, 1h, ["other"]) == next)
+let updated = next->remember("feed:1", "new", 1100, 1m, ["private"])
+assert(updated->lookup("feed:1", 1100) == "new")
+assert(updated->invalidate("one") == updated)
+let invalidated = updated->invalidate("posts")
+assert(invalidated->lookup("feed:2", 1100) == null)
+assert(invalidated->lookup("feed:1", 1100) == "new")
+assert(invalidated->lookup("feed", 1100) == "public")
+assert(next->invalidate("posts")->forget("feed") == empty)
+assert(next->purge(2100) == empty->put("feed", "public", 100, 3s))
+assert(next->purge(3100) == empty)
+let full = next->put("feed:3", "third", 400, 1s)
+assert(full->lookup("feed:1", 400) == null and full->lookup("feed:2", 400) == "")
+assert(full->lookup("feed:3", 400) == "third")
+assert(full->forget("missing") == full)
+let scoped = cache.memory()->put("feed", "private", 100, 1h)
+assert(scoped->lookup("feed", 101) != full->lookup("feed", 101))
+
+let files = storage.disk("notes")
+assert(files->path("2026/my_note-1.txt") == "notes/2026/my_note-1.txt")
+assert(files->create("a.txt", "<script>") == {path: "notes/a.txt", text: "<script>"})
+for key in ["", ".", "./a", ".env", "..", "../other", "a/../../b", "a//b", "a/", "/tmp/file", "C:/file", "\\server", "a\\b", "x:y", "x.", "x ", "x\n", "a\u0000b", "bad%2Fkey", "a/Nul.txt", "aux", "cOn", "lpt0.xls", "com1", "com¹", "a"->repeat(65), "a/"->repeat(8) + "b"] {
+    assert(not storage.validKey(key))
+}
+assert(storage.validKey("a/"->repeat(7) + "b") and storage.validKey("a"->repeat(64)))
+echo "appdata"

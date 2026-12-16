@@ -1,0 +1,62 @@
+// A compact, caller-owned index. Build each document's word table once.
+// Query time depends on the document count and number of terms, not body size.
+export type Id with [string] { min: 1, max: 128 }
+export type PageSize with [int] { min: 1, max: 100 }
+export type Offset with [int] { min: 0, max: 256 }
+export interface Index { documents: map }
+export interface Document { id: Id, title: string, body: string }
+export interface Results { ids: string[], total: int }
+
+export fn index(): Index => {documents: {}}
+
+export fn upsert(self: Index, document: Document): Index {
+    assert(not document.id->isBlank() and document.title.length <= 256 and document.body.length <= 4096)
+    assert(self.documents->count() < 256 or self.documents->has(document.id))
+    let body = document.body->lower()->words()->unique()
+    let title = document.title->lower()->words()->unique()
+    assert(body.length + title.length <= 256)
+    var weights = {}
+    for term in body { weights = weights->set(term, 1) }
+    for term in title { weights = weights->set(term, 2) }
+    return {documents: self.documents->set(document.id, weights)}
+}
+
+export fn forget(self: Index, id: Id): Index => {documents: self.documents->remove(id)}
+
+export fn query(self: Index, text: string, limit: PageSize = 20, offset: Offset = 0): Results {
+    assert(text.length <= 512)
+    let terms = text->lower()->words()->unique()
+    assert(terms.length <= 16)
+    if terms.length == 0 { return {ids: [], total: 0} }
+    // All terms must match. Each title hit adds a point. Bucket by score
+    // to retain the lexical ID tie-break without sorting all hits.
+    var buckets = {}
+    var total = 0
+    for id in self.documents->keys() {
+        let weights = self.documents[id]
+        var score = 0
+        for term in terms {
+            if not weights->has(term) {
+                score = 0
+                break
+            }
+            score += weights[term]
+        }
+        if score > 0 {
+            let key = score->toString()
+            buckets = buckets->set(key, buckets->get(key, [])->push(id))
+            total += 1
+        }
+    }
+    var ids = []
+    var skip = offset
+    var score = 2 * terms.length
+    while score >= terms.length and ids.length < limit {
+        for id in buckets->get(score->toString(), []) {
+            if skip > 0 { skip -= 1 } else { ids = ids->push(id) }
+            if ids.length == limit { break }
+        }
+        score -= 1
+    }
+    return {ids: ids, total: total}
+}

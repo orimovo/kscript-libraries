@@ -44,6 +44,29 @@ impl Client {
     }
 
     pub fn call(&mut self, fields: &[String]) -> Result<Vec<String>> {
+        if let [op, body, pointer] = fields
+            && op == "http.jsonString"
+        {
+            if body.len() > MAX_BODY || pointer.len() > MAX_FIELD {
+                return Err("limit");
+            }
+            if (!pointer.is_empty() && !pointer.starts_with('/'))
+                || pointer
+                    .split('~')
+                    .skip(1)
+                    .any(|s| !s.starts_with(['0', '1']))
+            {
+                return Err("input");
+            }
+            // No transport, URL, logging or dynamic evaluation. Only return
+            // an exact JSON string. Reject arrays, objects and scalar coercions.
+            let data: serde_json::Value = serde_json::from_str(body).map_err(|_| "protocol")?;
+            let value = data
+                .pointer(pointer)
+                .and_then(serde_json::Value::as_str)
+                .ok_or("field")?;
+            return Ok(vec![value.to_owned()]);
+        }
         let [op, method, raw, timeout, limit, body, headers @ ..] = fields else {
             return Err("input");
         };
@@ -248,6 +271,26 @@ mod tests {
 
     fn fields(values: &[&str]) -> Vec<String> {
         values.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn json_strings_are_bounded_and_do_not_start_a_transport() {
+        let mut client = Client::open(&["https://example.org".into()]).unwrap();
+        let body = r#"{"x/y":[{"~key":"hello\n\u2665"},123]}"#;
+        let mut read =
+            |data: &str, path: &str| client.call(&fields(&["http.jsonString", data, path]));
+        assert_eq!(
+            read(body, "/x~1y/0/~0key"),
+            Ok(vec!["hello\n♥".to_string()])
+        );
+        assert_eq!(read(body, "/x~1y/1"), Err("field"));
+        assert_eq!(read(body, "/missing"), Err("field"));
+        assert_eq!(read("{}", "key"), Err("input"));
+        assert_eq!(read("{}", "/~"), Err("input"));
+        assert_eq!(read("[", ""), Err("protocol"));
+        assert_eq!(read(&"[".repeat(256), ""), Err("protocol"));
+        assert_eq!(read(&" ".repeat(MAX_BODY + 1), ""), Err("limit"));
+        assert!(client.transport.is_none());
     }
 
     #[test]

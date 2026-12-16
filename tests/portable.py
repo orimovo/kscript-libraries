@@ -1,0 +1,171 @@
+"""Run locked content and application data cases with local package sources."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+
+TESTS = Path(__file__).resolve().parent
+LIBRARIES = TESTS.parent / "libraries"
+PACKAGES = ("markdown", "html", "style", "search", "storage", "cache", "io")
+
+
+def exercise(kscript, root):
+    app = root / "app"
+    dependencies = {}
+    for slug in PACKAGES:
+        folder = "kscript-" + slug
+        shutil.copytree(LIBRARIES / folder, app / folder)
+        dependencies["kscript/" + slug] = {"path": folder}
+    manifest = {"schemaVersion": 1, "dependencies": dependencies}
+    (app / "kscript.json").write_text(json.dumps(manifest), encoding="utf-8")
+    entry = app / "main.kscript"
+    env = dict(os.environ, KSCRIPT_HOME=str(root / "home"), KSCRIPT_ENV="prod")
+
+    def cli(command, *args, error=None):
+        flags = [] if command == "lock" else ["--locked"]
+        proc = subprocess.run([kscript, command, entry.name, *args, *flags], cwd=app,
+                              env=env, capture_output=True, timeout=120)
+        assert (proc.returncode == 0) == (error is None), (proc, entry.read_text())
+        doc = json.loads(proc.stdout)
+        if error:
+            assert doc["diagnostics"][0]["code"] == error, (entry.read_text(), doc)
+        else:
+            return doc["result"]
+
+    def build(name):
+        exe = root / (name + ".exe" if os.name == "nt" else name)
+        cli("build", "--out", exe)
+
+        def run(*args, error=None):
+            proc = subprocess.run([exe, *args], cwd=root, env=env, capture_output=True, timeout=30)
+            if error:
+                assert proc.returncode and not proc.stdout and proc.stderr.split()[0] == error.encode(), proc
+            else:
+                assert not proc.returncode and not proc.stderr, proc
+                return proc.stdout.decode("utf-8").rstrip("\r\n")
+        return run
+
+    def load(name, packages):
+        shutil.copyfile(TESTS / (name + ".kscript"), entry)
+        cli("lock")
+        cli("check")
+        for slug in packages:
+            tree = cli("tree", "--why", "kscript/" + slug)
+            assert tree["origin"] == "local" and tree["effectiveGrants"] == [], tree
+
+    # Run the snippets directly so the documented API stays executable.
+    for slug in ("markdown", "style", "search", "cache", "storage"):
+        readme = (app / ("kscript-" + slug) / "README.md").read_text(encoding="utf-8")
+        snippet = readme.split("```kscript\n", 1)[1].split("\n```", 1)[0]
+        entry.write_text(snippet + "\n", encoding="utf-8")
+        cli("lock")
+        cli("check")
+        example = build("example-" + slug)
+        if slug == "storage":
+            for runtime in ("vm", "standalone"):
+                folder = root / "example" / runtime / "notes"
+                folder.mkdir(parents=True)
+                (folder / "first.txt").write_text("tea", encoding="utf-8")
+                args = ["--read", folder.parent, "--write", folder.parent]
+                if runtime == "vm":
+                    cli("run", *args)
+                else:
+                    example(*args)
+                assert (folder / "reply.txt").read_text(encoding="utf-8") == "Copied tea"
+        else:
+            assert cli("run")["output"] == example()
+
+    def validate(name, packages, invalid, rejected):
+        load(name, packages)
+        assert cli("run")["output"] == name
+        assert build(name)() == name
+        imports = "".join(line + "\n" for line in entry.read_text(encoding="utf-8").splitlines()
+                          if line.startswith("import "))
+        for i, expression in enumerate(invalid):
+            entry.write_text(imports + "echo " + expression + "\n", encoding="utf-8")
+            cli("run", error="KS_ASSERT")
+            build(f"{name}-invalid-{i}")(error="KS_ASSERT")
+        for expression, code in rejected:
+            entry.write_text(imports + "echo " + expression + "\n", encoding="utf-8")
+            cli("check", error=code)
+
+    validate("content", ("markdown", "html", "style", "search"), [
+        'markdown.render("x"->repeat(8193))',
+        r'markdown.render("a\u0000b")',
+        'search.index()->query("a b c d e f g h i j k l m n o p q")',
+        'search.index()->upsert({id: " ", title: "a", body: "b"})',
+        'search.index()->upsert({id: "x", title: "a", body: "b"->repeat(4097)})',
+    ], [
+        ('style.rem(-1)', "KS_REFINEMENT"),
+        ('style.token("red")', "KS_PRIVATE"),
+        ('search.index()->query("hello", limit: 0)', "KS_REFINEMENT"),
+        ('search.index()->query("hello", offset: 257)', "KS_REFINEMENT"),
+        ('markdown.destination("javascript:hello")', "KS_PRIVATE"),
+        ('hostRead("secret")', "KS_CALL"),
+    ])
+    validate("appdata", ("cache", "storage"), [
+        'cache.memory()->put("key", "x", 0, 0s)',
+        'cache.memory()->put("key", "x", 0, 1s, [""])',
+        'cache.memory()->put("key", "x", 0, 1s, ["x"->repeat(65)])',
+        'storage.disk("..")',
+        'storage.disk("notes")->create("../outside", "write")',
+        'storage.path({folder: "../outside"}, "file")',
+    ], [
+        ('cache.memory(0)', "KS_REFINEMENT"),
+        ('cache.memory()->lookup("", 1)', "KS_REFINEMENT"),
+        ('cache.memory()->lookup("x", -1)', "KS_REFINEMENT"),
+        ('storage.segment("secret")', "KS_PRIVATE"),
+        ('hostWrite("secret", "value")', "KS_CALL"),
+    ])
+
+    load("appdata-disk", ("storage",))
+    native = build("disk")
+    for backend, run in (("vm", lambda *args, error=None: cli("run", *args, error=error)),
+                         ("native", native)):
+        src = root / backend / "in"
+        dest = root / backend / "out"
+        first = src / "notes/inbox/first.txt"
+        reply = dest / "notes/outbox/reply.txt"
+        first.parent.mkdir(parents=True)
+        reply.parent.mkdir(parents=True)
+        first.write_text("tea ☕", encoding="utf-8")
+        run(error="KS_GRANT")
+        run("--write", dest, error="KS_GRANT")
+        run("--read", src, error="KS_GRANT")
+        args = ["--read", src, "--write", dest]
+        if os.name != "nt":
+            outside = root / backend / "outside"
+            outside.mkdir()
+            linked = dest / "notes/outbox"
+            linked.rmdir()
+            linked.symlink_to(outside, target_is_directory=True)
+            run(*args, error="KS_GRANT")
+            assert not (outside / "reply.txt").exists()
+            linked.unlink()
+            linked.mkdir()
+            original = first.rename(outside / "secret.txt")
+            first.symlink_to(original)
+            run(*args, error="KS_GRANT")
+            first.unlink()
+            original.rename(first)
+        assert not reply.exists()
+        result = run(*args)
+        assert (result["output"] if backend == "vm" else result) == "copied"
+        first.write_text("replacement", encoding="utf-8")
+        run(*args, error="KS_EXISTS")
+        assert reply.read_text(encoding="utf-8") == "Copied tea ☕"
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Run Python with assertions enabled")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("kscript", type=Path)
+    with tempfile.TemporaryDirectory() as directory:
+        exercise(parser.parse_args().kscript.resolve(strict=True), Path(directory).resolve())
+    print("Locked VM and standalone passed Markdown, Style, Search, Cache and disk Storage cases")

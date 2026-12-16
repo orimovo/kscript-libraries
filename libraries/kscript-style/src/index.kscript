@@ -1,0 +1,95 @@
+// Compile a bounded stylesheet grammar. Neither rules nor values are
+// evaluated as KScript. Fail the whole sheet if any declaration is invalid.
+export enum Error { limit, rule, selector, property, variable, value }
+export interface Sheet { css: string, error: Error? }
+export type Pixels with [int] { min: 0, max: 65535 }
+
+export fn rem(pixels: Pixels): string => (pixels / 16)->toString() + "rem"
+
+fn fail(reason: Error): Sheet => {css: "", error: reason}
+
+fn identifier(text: string): bool {
+    let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    return text.length > 0 and text.length <= 64 and letters->contains(text[0]) and text->containsOnly(letters + "0123456789-_")
+}
+
+fn selector(text: string): bool {
+    if text.length > 256 or text->countOf(",") >= 8 { return false }
+    for raw in text->split(",") {
+        let words = raw->split()
+        if words.length == 0 or words.length > 8 { return false }
+        for word in words {
+            let name = word->before(":")
+            if word->contains(":") and not (word->after(":") in ["hover", "focus", "active", "disabled"]) { return false }
+            if not identifier(name->startsWith(".") or name->startsWith("#") ? name->slice(1) : name) { return false }
+        }
+    }
+    return true
+}
+
+fn token(text: string): bool {
+    if text.length > 64 { return false }
+    if text->startsWith("#") {
+        return text.length in [4, 5, 7, 9] and text->slice(1)->containsOnly("0123456789abcdefABCDEF")
+    }
+    if identifier(text) { return true }
+    var number = text
+    for unit in ["rem", "em", "px", "%", "vh", "vw", "fr", "ms", "s"] {
+        if text->endsWith(unit) {
+            number = text->before(unit, true)
+            break
+        }
+    }
+    if number->startsWith("-") { number = number->slice(1) }
+    return number.length <= 16 and not number->endsWith(".") and number->containsOnly("0123456789.") and number->isNumeric()
+}
+
+fn value(raw: string, variables: map): string? {
+    let words = raw->split()
+    if words.length == 0 or words.length > 4 { return null }
+    var values = []
+    for word in words {
+        var text = word
+        if word->startsWith("$") {
+            let name = word->slice(1)
+            if not identifier(name) or not variables->has(name) { return null }
+            text = variables[name]
+        }
+        if not token(text) { return null }
+        values = values->push(text)
+    }
+    return values->join(" ")
+}
+
+export fn compile(source: string, variables: map? = null): Sheet {
+    let bindings = variables ?? {}
+    if source.length > 8192 or bindings->count() > 64 or source->countOf('}') > 64 { return fail(Error.limit) }
+    for key in bindings->keys() {
+        if not identifier(key) or bindings[key]->type() != "string" or not token(bindings[key]) {
+            return fail(Error.variable)
+        }
+    }
+    let rules = source->split('}')
+    if not rules->last()->isBlank() { return fail(Error.rule) }
+    var output = []
+    for rule in rules->pop() {
+        if rule->countOf('{') != 1 { return fail(Error.rule) }
+        let target = rule->before('{')->trim()
+        if not selector(target) { return fail(Error.selector) }
+        let body = rule->after('{')->trim()
+        if body == "" { return fail(Error.rule) }
+        var declarations = []
+        let items = body->endsWith(";") ? body->slice(0, -1) : body
+        if items->countOf(";") >= 32 { return fail(Error.limit) }
+        for item in items->split(";") {
+            if item->countOf(":") != 1 { return fail(Error.rule) }
+            let name = item->before(":")->trim()
+            if not identifier(name) { return fail(Error.property) }
+            let compiled = value(item->after(":"), bindings)
+            if compiled == null { return fail(Error.value) }
+            declarations = declarations->push(name + ": " + (compiled ?? "") + ";")
+        }
+        output = output->push(target + ' { ' + declarations->join(" ") + ' }')
+    }
+    return {css: output->join("\n"), error: null}
+}

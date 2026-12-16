@@ -1,0 +1,93 @@
+import "kscript/client" as client
+import "kscript/csv" as csv
+import "kscript/http" as http
+import "kscript/json" as json
+
+export interface Message { from: email, to: email, subject: string, text: string, html: string, replyTo: email? }
+export interface Delivery { accepted: bool, status: http.StatusCode?, code: string }
+export interface Fake { sent: list, queued: list }
+
+export fn compose(from: email, to: email, subject: string, text: string, html: string = "", replyTo: email? = null): Message {
+    assert(subject.length <= 256 and subject->trim() != "")
+    for char in subject->chars() {
+        assert(char >= " " and not (char in ["\u007f", "\u0085", "\u2028", "\u2029"]))
+    }
+    assert(text.length + html.length <= 65536 and text->trim() != "")
+    assert(not text->contains("\u0000") and not html->contains("\u0000"))
+    return {from: from, to: to, subject: subject, text: text, html: html, replyTo: replyTo}
+}
+
+// Recheck structural records and discard extra fields at each boundary.
+fn checked(item: Message): Message {
+    return compose(item.from, item.to, item.subject, item.text, item.html, item.replyTo)
+}
+
+export fn fake(): Fake => {sent: [], queued: []}
+
+export fn record(self: Fake, message: Message, queued: bool = false): Fake {
+    let item = checked(message)
+    return {sent: self.sent->push(item), queued: queued ? self.queued->push(item) : self.queued}
+}
+
+export fn hasSent(self: Fake, to: email): bool {
+    for item in self.sent {
+        if item.to == to { return true }
+    }
+    return false
+}
+
+// Store one versioned CSV row. Transport credentials and destination
+// settings stay with the worker, outside the queue and the fake.
+export fn payload(self: Message): string {
+    let item = checked(self)
+    let reply = item.replyTo == null ? "" : "{item.replyTo}"
+    let row = ["mail-v1", "{item.from}", "{item.to}", item.subject, item.text, item.html, reply]
+    let data = csv.encode([row])
+    assert(data.error == null)
+    return data.text
+}
+
+export fn restore(data: string): Message {
+    let decoded = csv.decode(data)
+    assert(decoded.error == null and decoded.rows.length == 1)
+    let row = decoded.rows[0]
+    assert(row.length == 7 and row[0] == "mail-v1")
+    let reply: email? = row[6] == "" ? null : row[6]
+    let item = compose(row[1], row[2], row[3], row[4], row[5], reply)
+    assert(payload(item) == data)
+    return item
+}
+
+fn address(value: email): string => '{"email":' + json.quote("{value}") + '}'
+
+fn body(item: Message): string {
+    let to = '"personalizations":[{"to":[' + address(item.to) + ']}]'
+    var fields = [to, '"from":' + address(item.from), '"subject":' + json.quote(item.subject)]
+    if item.replyTo != null { fields = fields->push('"reply_to":' + address(item.replyTo)) }
+    var parts = ['{"type":"text/plain","value":' + json.quote(item.text) + '}']
+    if item.html != "" {
+        parts = parts->push('{"type":"text/html","value":' + json.quote(item.html) + '}')
+    }
+    return '{' + fields->join(",") + ',"content":[' + parts->join(",") + ']}'
+}
+
+fn allowed(origin: string): bool {
+    if origin in ["https://api.sendgrid.com", "https://api.eu.sendgrid.com"] { return true }
+    let loopback = "http://127.0.0.1:"
+    if not origin->startsWith(loopback) { return false }
+    let number = origin->slice(loopback.length)
+    return number != "" and number.length <= 5 and number->containsOnly("0123456789") and
+        not number->startsWith("0") and number->toInt() <= 65535
+}
+
+// Return only the submission result. A server can echo credentials or
+// message contents in its response, even when it rejects the request.
+export fn send(self: Message, apiKey: string, origin: string = "https://api.sendgrid.com"): Delivery {
+    assert(allowed(origin))
+    assert(apiKey != "" and apiKey.length <= 256 and apiKey->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_"))
+    let headers = [["Authorization", "Bearer " + apiKey], ["Content-Type", "application/json"]]
+    let reply = client.post(origin + "/v3/mail/send", body(checked(self)), headers, maxBytes: 8192)
+    let accepted = reply.status == http.accepted
+    let code = accepted ? "" : (reply.status == null ? reply.code : "http")
+    return {accepted: accepted, status: reply.status, code: code}
+}

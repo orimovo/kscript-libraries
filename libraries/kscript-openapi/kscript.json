@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "name": "kscript/openapi",
+  "kind": "library",
+  "version": "0.1.0-rc.1",
+  "exports": { ".": "src/index.kscript" },
+  "dependencies": {
+    "kscript/http": {"shared": true},
+    "kscript/json": {"shared": true},
+    "kscript/router": {"shared": true}
+  },
+  "capabilities": []
+}

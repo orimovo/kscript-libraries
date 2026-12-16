@@ -1,0 +1,62 @@
+// Snapshots are immutable. Supply the same monotonic millisecond clock
+// throughout a store's lifetime. Expiry is exclusive.
+export type Time with [int] { min: 0, max: 253402300799999 }
+export type Key with [string] { min: 1, max: 256 }
+export type Tag with [string] { min: 1, max: 64 }
+export type Capacity with [int] { min: 1, max: 256 }
+export interface Store { entries: map, capacity: Capacity }
+export interface Entry { value: string, expires: int, tags: string[] }
+
+export fn memory(capacity: Capacity = 128): Store => {entries: {}, capacity: capacity}
+
+export fn lookup(self: Store, key: Key, now: Time): string? {
+    if not self.entries->has(key) { return null }
+    let entry: Entry = self.entries[key]
+    return now < entry.expires ? entry.value : null
+}
+
+export fn forget(self: Store, key: Key): Store {
+    return {entries: self.entries->remove(key), capacity: self.capacity}
+}
+
+export fn invalidate(self: Store, tag: Tag): Store {
+    var entries = self.entries
+    for key in self.entries->keys() {
+        if tag in self.entries[key].tags { entries = entries->remove(key) }
+    }
+    return {entries: entries, capacity: self.capacity}
+}
+
+export fn purge(self: Store, now: Time): Store {
+    var entries = self.entries
+    for key in self.entries->keys() {
+        if now >= self.entries[key].expires { entries = entries->remove(key) }
+    }
+    return {entries: entries, capacity: self.capacity}
+}
+
+export fn put(self: Store, key: Key, value: string, now: Time, ttl: duration, tags: string[]? = null): Store {
+    let labels = tags ?? []
+    assert(ttl.ms > 0 and ttl.ms <= 31536000000 and labels.length <= 16)
+    for tag in labels { assert(tag.length > 0 and tag.length <= 64) }
+    var entries = self.entries
+    // At capacity, evict the soonest expiry (including already expired
+    // values). Sorted keys break ties without depending on insertion order.
+    if entries->count() >= self.capacity and not entries->has(key) {
+        let keys = entries->keys()
+        var first = keys[0]
+        for other in keys {
+            if entries[other].expires < entries[first].expires { first = other }
+        }
+        entries = entries->remove(first)
+    }
+    let entry: Entry = {value: value, expires: now + ttl.ms, tags: labels->unique()}
+    return {entries: entries->set(key, entry), capacity: self.capacity}
+}
+
+// Read before computing an expensive fallback. This eager alternative
+// preserves the original value, lifetime and tags on a hit.
+export fn remember(self: Store, key: Key, value: string, now: Time, ttl: duration, tags: string[]? = null): Store {
+    if lookup(self, key, now) != null { return self }
+    return put(self, key, value, now, ttl, tags)
+}
