@@ -81,10 +81,9 @@ fn checkDrawing(pattern: map) {
     checkGrid(pattern.layout, 256)
     let cells = pattern.layout->flatten()->flatten()
     let symbols = pattern.symbols
-    if symbols->type() != "map" or symbols.length > cells.length => throw MaskError "Invalid symbol table"
-    for key in symbols->keys() {
+    if symbols->type() != "map" or symbols->keys().length > cells.length => throw MaskError "Invalid symbol table"
+    for key, rule in symbols {
         if key.length != 1 or not (key in cells) => throw MaskError "Expected one symbol used in the drawing"
-        let rule = symbols[key]
         if rule->type() == "list" {
             checkOptions(rule)
         } else if rule->type() == "map" {
@@ -146,13 +145,7 @@ export fn rotate(pattern: Mask, turns: int = 1): Mask {
 
 export fn mirror(pattern: Mask): Mask {
     checkDrawing(pattern)
-    var layers = []
-    for layer in pattern.layout {
-        var rows = []
-        for row in layer { rows = rows->push(row->reverse()) }
-        layers = layers->push(rows)
-    }
-    return pattern->set("layout", layers)
+    return pattern->set("layout", pattern.layout->map(fn(layer) => layer->map(->reverse())))
 }
 
 fn orientations(layout: list, volume: bool): list {
@@ -290,10 +283,7 @@ fn findDrawing(data: list, pattern: map, rotated: bool, repeated: bool, blank: a
         } else if shape.maxX - shape.minX >= width or shape.maxY - shape.minY >= height or shape.maxZ - shape.minZ >= depth {
             continue
         }
-        var copies = 1
-        if repeated {
-            copies = stamps(width, shape.width) * stamps(height, shape.height) * stamps(depth, shape.depth)
-        }
+        let copies = if repeated { stamps(width, shape.width) * stamps(height, shape.height) * stamps(depth, shape.depth) } else { 1 }
         for z in (repeated ? 0 : -shape.minZ)..(repeated ? 1 : depth - shape.maxZ) {
             for y in (repeated ? 0 : -shape.minY)..(repeated ? 1 : height - shape.maxY) {
                 for x in (repeated ? 0 : -shape.minX)..(repeated ? 1 : width - shape.maxX) {
@@ -301,8 +291,7 @@ fn findDrawing(data: list, pattern: map, rotated: bool, repeated: bool, blank: a
                     if candidate == null { continue }
                     let found: map = candidate
                     if variants.length > 1 {
-                        var key = ""
-                        for p in found.points { key += "{p.layer},{p.row},{p.column} " }
+                        let key = found.points->map(fn(p) => "{p.layer},{p.row},{p.column} ")->join("")
                         if seen->has(key) { continue }
                         seen = seen->set(key, true)
                     }
@@ -325,11 +314,7 @@ export fn run(kind: string, alphabet: string, symbol: string = "cell"): Run {
 fn accepts(value: any, alphabet: string, blank: any): bool {
     if value == blank { return true }
     let text = value->toString()
-    if text.length == 0 { return false }
-    for char in text->chars() {
-        if not alphabet->contains(char) { return false }
-    }
-    return true
+    return text.length > 0 and text->containsOnly(alphabet)
 }
 
 fn runMatch(pattern: map, points: list, copies: int): map {
@@ -367,9 +352,7 @@ fn findRuns(data: list, pattern: map, rotated: bool, repeated: bool, blank: any)
     if repeated {
         let row = data[0][0]
         if data.length != 1 or data[0].length != 1 or row.length > 256 => throw MaskError "Expected a single row of at most 256 cells"
-        for value in row {
-            if not accepts(value, pattern.alphabet, blank) { return [] }
-        }
+        if row->count(fn(value) => not accepts(value, pattern.alphabet, blank)) > 0 { return [] }
         let first = period(row, pattern, false, blank)
         if rotated and first.points.length < row.length {
             return [first, period(row->reverse(), pattern, true, blank)]

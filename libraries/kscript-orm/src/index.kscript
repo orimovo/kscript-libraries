@@ -17,9 +17,9 @@ fn quoted(name: string): string {
 fn checked(item: Model): Model {
     if not identifier(item.table) or not item.fields->has(item.key) => throw ModelError "Invalid table or missing primary key"
     if item.fields->keys().length > 64 or (item.key in item.nullable) => throw ModelError "Use at most 64 fields and a nonnullable key"
-    for name in item.fields->keys() {
+    for name, value in item.fields {
         if not identifier(name) => throw ModelError "Invalid field name"
-        let kind: Field = item.fields[name]
+        let kind: Field = value
         if name == item.key { if not (kind in [Field.integer, Field.text, Field.uuid, Field.slug]) => throw ModelError "Invalid primary key type" }
     }
     for name in item.nullable { if not item.fields->has(name) => throw ModelError "Unknown nullable field" }
@@ -51,8 +51,8 @@ export fn create(self: Model, values: map): Mutation {
     if values->keys() != item.fields->keys() { return invalid() }
     var columns = []
     var slots = []
-    for name in values->keys() {
-        if not valid(item, name, values[name]) { return invalid() }
+    for name, value in values {
+        if not valid(item, name, value) { return invalid() }
         columns = columns->push(quoted(name))
         slots = slots->push("$" + columns.length->toString())
     }
@@ -68,8 +68,8 @@ export fn update(self: Model, id: any, changes: map): Mutation {
     let item = checked(self)
     if not valid(item, item.key, id) or changes->has(item.key) or changes->isEmpty() { return invalid() }
     var updates = []
-    for name in changes->keys() {
-        if not valid(item, name, changes[name]) { return invalid() }
+    for name, value in changes {
+        if not valid(item, name, value) { return invalid() }
         updates = updates->push(quoted(name) + " = $" + (updates.length + 1)->toString())
     }
     let text = "UPDATE " + quoted(item.table) + " SET " + updates->join(", ") + predicate(item, updates.length + 1)
@@ -83,8 +83,7 @@ export fn delete(self: Model, id: any): Mutation {
 }
 
 fn projection(item: Model): string {
-    var columns = []
-    for name in item.fields->keys() { columns = columns->push(quoted(name)) }
+    let columns = item.fields->keys()->map(quoted)
     return "SELECT " + columns->join(", ") + " FROM " + quoted(item.table)
 }
 
@@ -114,8 +113,8 @@ fn read(item: Model, tail: string, params: list): Page {
     var rows = []
     for row in result.rows {
         var record = {}
-        for name in item.fields->keys() {
-            let value = hydrate(item.fields[name], row[name])
+        for name, field in item.fields {
+            let value = hydrate(field, row[name])
             if not valid(item, name, value) { return {ok: false, code: "schema_mismatch", rows: []} }
             record = record->set(name, value)
         }

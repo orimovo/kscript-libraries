@@ -40,11 +40,11 @@ fn address(path: string): string {
 fn folders(serve: map): map {
     if serve.length > 32 => throw Deployment "At most 32 paths can be served"
     var result = {}
-    for path in serve->keys() {
+    for path, volume in serve {
         let part = address(path)
-        if result->has(part) or serve[path]->type() != "string" => throw Deployment "Use distinct paths with named volumes"
-        external(serve[path])
-        result = result->set(part, serve[path])
+        if result->has(part) or volume->type() != "string" => throw Deployment "Use distinct paths with named volumes"
+        external(volume)
+        result = result->set(part, volume)
     }
     return result
 }
@@ -119,16 +119,10 @@ fn encode(value: any): string {
         let text = value->replace("\\", "\\\\")->replace('"', '\\"')->replace("\n", "\\n")
         return '"' + text + '"'
     }
-    var items = []
-    if kind == "list" {
-        for item in value { items = items->push(encode(item)) }
-        return '[' + items->join(",") + ']'
-    }
+    if kind == "list" { return '[' + value->map(encode)->join(",") + ']' }
     if kind != "map" => throw Deployment "Unsupported configuration value"
-    for key in value->keys() {
-        items = items->push(encode(key) + ":" + encode(value[key]))
-    }
-    return '{' + items->join(",") + '}'
+    let fields = value->keys()->map(fn(key) => encode(key) + ":" + encode(value[key]))
+    return '{' + fields->join(",") + '}'
 }
 
 export fn deploy(name: string, target: Environment): map {
@@ -150,9 +144,9 @@ export fn deploy(name: string, target: Environment): map {
         mounts = mounts->push("challenges:/webroot:ro")
     }
     let sites = folders(spec.serve)
-    for path in sites->keys() {
+    for path, folder in sites {
         let volume = "assets-" + path
-        volumes = volumes->set(volume, {external: true, name: sites[path]})
+        volumes = volumes->set(volume, {external: true, name: folder})
         mounts = mounts->push(volume + ":" + root + path + ":ro")
     }
     var networks = {default: {}}

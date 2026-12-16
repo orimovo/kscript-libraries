@@ -41,9 +41,7 @@ assert(graph.topologicalOrder(loop) == null)
 assert(graph.components(loop, strong) == [[1, 2], [3]])
 assert(graph.path(loop, 1, 3)?.cost == 1.5)
 assert(graph.docblock("//" + "x"->repeat(8190)).nodes == [])
-var links = []
-for i in 0..511 { links = links->push([i, i + 1]) }
-let chain = graph.fromEdges(links, directed)
+let chain = graph.fromEdges((0..511)->map(fn(i) => [i, i + 1]), directed)
 assert(graph.path(chain, 0, 511)?.steps == 511)
 assert(graph.order(chain) == (0..512))
 assert(graph.components(chain, strong).length == 512)

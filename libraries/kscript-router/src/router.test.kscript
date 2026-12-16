@@ -77,12 +77,7 @@ fn testInvalidRequests() {
 
 fn testLimitsAndAllow() {
     let methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
-    var declarations = []
-    for method in methods {
-        let item: router.Route = router.route(method, "/:key", "handler")
-        declarations = declarations->push(item)
-    }
-    let routes = router.table(declarations)
+    let routes = router.table(methods->map(fn(method) => router.route(method, "/:key", "handler")))
     for method in methods {
         assert(router.match(routes, method, "/value").params == {key: "value"})
     }

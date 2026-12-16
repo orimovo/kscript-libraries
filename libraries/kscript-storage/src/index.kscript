@@ -16,10 +16,7 @@ fn segment(name: string): bool {
 
 export fn validKey(key: string): bool {
     if key.length > 192 or key->countOf("/") >= 8 { return false }
-    for part in key->split("/") {
-        if not segment(part) { return false }
-    }
-    return key != ""
+    return key != "" and key->split("/")->count(fn(part) => not segment(part)) == 0
 }
 
 export fn disk(folder: string): Disk {

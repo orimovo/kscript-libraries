@@ -117,9 +117,9 @@ fn checked(target: Environment): Environment {
     let cpu = target.cpu
     if cpu != "" { positive(cpu->endsWith("m") ? cpu->slice(0, -1) : cpu) }
     if target.services.length > 32 => throw Deployment "At most 32 companion services are supported"
-    for name in target.services->keys() {
-        if not (name != target.app and target.services[name]->type() == "map") => throw Deployment "Specify a distinct companion name and a service map"
-        checkService(name, target.services[name])
+    for name, companion in target.services {
+        if not (name != target.app and companion->type() == "map") => throw Deployment "Specify a distinct companion name and a service map"
+        checkService(name, companion)
     }
     return target
 }
@@ -220,8 +220,7 @@ export fn manifests(target: Environment): map {
     let spec = checked(target)
     var items = [application(spec), service(spec, spec.app, 80, spec.port)]
     if spec.host != "" { items = items->push(ingress(spec)) }
-    for name in spec.services->keys() {
-        let extra = spec.services[name]
+    for name, extra in spec.services {
         var worker = container(name, extra.image, extra.port, extra->get("memory") ?? "", "")
         let ready = {tcpSocket: {port: extra.port}, periodSeconds: 5, failureThreshold: 10}
         worker = worker->set("readinessProbe", ready)
@@ -248,14 +247,10 @@ fn encode(value: any): string {
         if not value->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.@:/") => throw Deployment "Invalid manifest value"
         return '"' + value + '"'
     }
-    var parts = []
-    if kind == "list" {
-        for item in value { parts = parts->push(encode(item)) }
-        return '[' + parts->join(",") + ']'
-    }
+    if kind == "list" { return '[' + value->map(encode)->join(",") + ']' }
     if kind != "map" => throw Deployment "Unsupported configuration value"
-    for key in value->keys() { parts = parts->push(encode(key) + ":" + encode(value[key])) }
-    return '{' + parts->join(",") + '}'
+    let fields = value->keys()->map(fn(key) => encode(key) + ":" + encode(value[key]))
+    return '{' + fields->join(",") + '}'
 }
 
 export fn deploy(name: string, target: Environment): map {
