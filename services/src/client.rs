@@ -98,15 +98,7 @@ impl Client {
                 .max_blocking_threads(2)
                 .build()
                 .map_err(|_| "unavailable")?;
-            let client = reqwest::Client::builder()
-                .http1_only()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .retry(reqwest::retry::never())
-                .pool_max_idle_per_host(1)
-                .pool_idle_timeout(Duration::from_secs(30))
-                .build()
-                .map_err(|_| "unavailable")?;
+            let client = http_client().build().map_err(|_| "unavailable")?;
             self.transport = Some((runtime, client));
         }
         let (runtime, client) = self.transport.as_ref().ok_or("unavailable")?;
@@ -122,6 +114,16 @@ impl Client {
                 .map_err(|_| "timeout")?
         })
     }
+}
+
+fn http_client() -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .http1_only()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .pool_max_idle_per_host(1)
+        .pool_idle_timeout(Duration::from_secs(30))
 }
 
 impl Drop for Client {
@@ -264,6 +266,10 @@ async fn exchange(request: reqwest::RequestBuilder, limit: usize) -> Result<Vec<
     values[1] = String::from_utf8(data).map_err(|_| "encoding")?;
     Ok(values)
 }
+
+#[cfg(test)]
+#[path = "../../tests/client_tls.rs"]
+mod tls;
 
 #[cfg(test)]
 mod tests {

@@ -123,6 +123,8 @@ jobs:
             cp "target/native/release/kscript-$tool$ext" "target-artifacts/kscript-$tool-$PLATFORM$ext"
           done
           if [[ "$PLATFORM" == linux-x64 ]]; then
+            cargo test --locked --release --manifest-path services/Cargo.toml -- --ignored --exact client::tls::https_certificate_validation | tee target/tls-test.log
+            grep -F "test result: ok. 1 passed" target/tls-test.log
             python3 -B tests/registry.py target/native/release/kscript-registry
           fi
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
@@ -148,7 +150,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: orimovo/kscript-lang
-          ref: 348f2f2ae7250b1c2a2f85e38d7df9793e566c39
+          ref: 1df30d81d864feeba03a7b52de5df07744ae4362
           path: toolchain
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -185,7 +187,7 @@ jobs:
           "$runner" -B tests/docker.py "$cli"
           "$runner" -B tests/latex.py "$cli"
           "$runner" -B tests/debug.py "$cli"
-          "$runner" -B tests/ide/check.py "$cli"
+          "$runner" -B tests/ide/check.py "$cli" --editor
           "$cli" test libraries
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         if: runner.os == 'Linux'
@@ -216,12 +218,15 @@ jobs:
           KSCRIPT_TEST_POSTGRES="postgresql://$(id -un)@$socket/kscript_test?sslmode=disable" \
             python3 -B tests/storage.py "$cli" "$service"
           python3 -B tests/identity.py "$cli" "$service"
+          python3 -B tests/browser_auth.py "$cli" "$service"
           python3 -B tests/portable.py "$cli"
           python3 -B tests/openapi.py "$cli" "$service"
           python3 -B tests/mail.py "$cli" "$service"
           python3 -B tests/ai.py "$cli" "$service"
           python3 -B tests/queue_ops.py "$cli" "$service"
+          python3 -B tests/workers.py "$cli" "$service"
           python3 -B tests/webstack.py "$cli" "$service"
+          python3 -B tests/reactive.py "$cli" "$service"
           python3 -B tests/application.py "$cli" "$service"
           python3 -B tests/delivery.py "$cli" "$service"
 
