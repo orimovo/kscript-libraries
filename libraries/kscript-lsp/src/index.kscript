@@ -158,9 +158,15 @@ export fn reply(id: any, method: string, data: any): map {
         return success(id, null)
     }
     if method == "textDocument/publishDiagnostics" {
+        // A host may send one error as `issue` and any number of findings as `issues`.
+        var found = data->get("issue") == null ? [] : [data.issue]
+        for extra in (data->get("issues") ?? [])->take(255) {
+            found = found->push(extra)
+        }
         var issues = []
-        if data.issue != null {
-            issues = [data.issue->set("severity", 1)->set("source", "kscript")]
+        for issue in found {
+            let severity = issue->get("severity") == "warning" ? 2 : 1
+            issues = issues->push(issue->set("severity", severity)->set("source", "kscript"))
         }
         var params = {uri: data.uri, diagnostics: issues}
         if data.version != null {

@@ -35,7 +35,7 @@ lint -> deploy
 assert(graph.order(jobs) == ["install", "test", "lint", "deploy"])
 assert(graph.reachable(jobs, "install", "deploy"))
 assert(not graph.reachable(jobs, "deploy", "install"))
-assert(graph.components(jobs, strong)->count() == 4)
+assert(graph.components(jobs, strong).length == 4)
 let loop = graph.docblock("1->2 (0)\n2->1\n2->3 (1.5)")
 assert(graph.topologicalOrder(loop) == null)
 assert(graph.components(loop, strong) == [[1, 2], [3]])
@@ -46,7 +46,7 @@ for i in 0..511 { links = links->push([i, i + 1]) }
 let chain = graph.fromEdges(links, directed)
 assert(graph.path(chain, 0, 511)?.steps == 511)
 assert(graph.order(chain) == (0..512))
-assert(graph.components(chain, strong)->count() == 512)
+assert(graph.components(chain, strong).length == 512)
 """
 EXPECTED = "London -> Reading -> Bath\n113"
 INVALID = [

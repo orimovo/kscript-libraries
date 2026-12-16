@@ -4,7 +4,8 @@ export enum Error { limit, rule, selector, property, variable, value }
 export interface Sheet { css: string, error: Error? }
 export type Pixels with [int] { min: 0, max: 65535 }
 
-export fn rem(pixels: Pixels): string => (pixels / 16)->toString() + "rem"
+// A whole number of rem prints without a decimal point, so 16px is "1rem".
+export fn rem(pixels: Pixels): string => pixels % 16 == 0 ? "{pixels->divFloor(16)}rem" : "{pixels / 16}rem"
 
 fn fail(reason: Error): Sheet => {css: "", error: reason}
 
@@ -63,7 +64,7 @@ fn value(raw: string, variables: map): string? {
 
 export fn compile(source: string, variables: map? = null): Sheet {
     let bindings = variables ?? {}
-    if source.length > 8192 or bindings->count() > 64 or source->countOf('}') > 64 => return fail(limit)
+    if source.length > 8192 or bindings->keys().length > 64 or source->countOf('}') > 64 => return fail(limit)
     for key in bindings->keys() {
         if not identifier(key) or bindings[key]->type() != "string" or not token(bindings[key]) {
             return fail(variable)

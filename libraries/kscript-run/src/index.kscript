@@ -1,14 +1,14 @@
 export enum Process { script, site, service }
-export const Host: string = "host"
-export const Docker: string = "docker"
-export const MySql: string = "mysql"
-export const MariaDb: string = "mariadb"
-export const Postgres: string = "postgres"
-export const Redis: string = "redis"
-export const Valkey: string = "valkey"
-export const Mailpit: string = "mailpit"
-export const RustFS: string = "rustfs"
-export const Meilisearch: string = "meilisearch"
+export const host: string = "host"
+export const docker: string = "docker"
+export const mySql: string = "mysql"
+export const mariaDb: string = "mariadb"
+export const postgres: string = "postgres"
+export const redis: string = "redis"
+export const valkey: string = "valkey"
+export const mailpit: string = "mailpit"
+export const rustFs: string = "rustfs"
+export const meilisearch: string = "meilisearch"
 
 export interface Setup {
     name: string, runtime: string, kind: string, entry: string, port: int,
@@ -33,7 +33,7 @@ fn variable(key: string) {
 }
 
 fn provider(name: string) {
-    if not (name in [MySql, MariaDb, Postgres, Redis, Valkey, Mailpit, RustFS, Meilisearch]) => throw Validation "Unknown provider"
+    if not (name in [mySql, mariaDb, postgres, redis, valkey, mailpit, rustFs, meilisearch]) => throw Validation "Unknown provider"
 }
 
 fn checkImage(image: string) {
@@ -82,43 +82,43 @@ fn overlay(base: map, changes: map): map {
 
 // Provider secrets are names only. Docker receives no expanded credentials in argv.
 fn provision(name: string, image: string, database: string): map {
-    if name in [MySql, MariaDb] {
-        let prefix = name == MySql ? "MYSQL" : "MARIADB"
+    if name in [mySql, mariaDb] {
+        let prefix = name == mySql ? "MYSQL" : "MARIADB"
         let values = {}->set(prefix + "_DATABASE", database)->set(prefix + "_USER", "app")
         return {
             image: image, ports: ["3306:3306"], variables: values, data: "/var/lib/mysql",
             required: [prefix + "_PASSWORD", prefix + "_ROOT_PASSWORD"],
-            ready: name == MySql ? ["mysqladmin", "ping", "-h", "127.0.0.1"] : ["healthcheck.sh", "--connect", "--innodb_initialized"]
+            ready: name == mySql ? ["mysqladmin", "ping", "-h", "127.0.0.1"] : ["healthcheck.sh", "--connect", "--innodb_initialized"]
         }
     }
-    if name == Postgres {
+    if name == postgres {
         return {
             image: image, ports: ["5432:5432"], variables: {POSTGRES_DB: database, POSTGRES_USER: "app"},
             data: "/var/lib/postgresql/data", required: ["POSTGRES_PASSWORD"],
             ready: ["pg_isready", "-h", "127.0.0.1", "-U", "app", "-d", database]
         }
     }
-    if name in [Redis, Valkey] {
+    if name in [redis, valkey] {
         // The pinned image must configure authentication and supply this probe.
         return {
             image: image, ports: ["6379:6379"], data: "/data", ready: [name + "-ready"],
-            required: [name == Redis ? "REDIS_PASSWORD" : "VALKEY_PASSWORD"]
+            required: [name == redis ? "REDIS_PASSWORD" : "VALKEY_PASSWORD"]
         }
     }
-    if name == Mailpit {
+    if name == mailpit {
         return {
             image: image, ports: ["1025:1025", "8025:8025"], memory: "64m", ready: ["/mailpit", "readyz"],
             variables: {MP_SMTP_BIND_ADDR: "0.0.0.0:1025", MP_UI_BIND_ADDR: "0.0.0.0:8025", MP_MAX_MESSAGES: "500"}
         }
     }
-    if name == Meilisearch {
+    if name == meilisearch {
         return {
             image: image, ports: ["7700:7700"], data: "/meili_data", required: ["MEILI_MASTER_KEY"],
             variables: {MEILI_HTTP_ADDR: "0.0.0.0:7700", MEILI_NO_ANALYTICS: "true", MEILI_ENV: "production"},
             ready: ["curl", "-q", "--fail", "--silent", "http://127.0.0.1:7700/health"]
         }
     }
-    if name != RustFS => throw Validation "Unknown sidecar provider"
+    if name != rustFs => throw Validation "Unknown sidecar provider"
     return {
         image: image, ports: ["9000:9000", "9001:9001"], data: "/data",
         variables: {RUSTFS_VOLUMES: "/data", RUSTFS_ADDRESS: ":9000", RUSTFS_CONSOLE_ADDRESS: ":9001", RUSTFS_CONSOLE_ENABLE: "true"},
@@ -150,7 +150,7 @@ fn checkPorts(services: map, listen: int) {
 // Recompute defaults on inheritance, removal and runtime changes. Keep explicit
 // overrides separate so removing a provider cannot leave its credentials behind.
 fn resolved(self: Setup): Setup {
-    if not (self.runtime in [Host, Docker]) => throw Validation "Expected a host or Docker runtime"
+    if not (self.runtime in [host, docker]) => throw Validation "Expected a host or Docker runtime"
     var settings = {}
     var services = self.services
     var required = self.requirements
@@ -159,38 +159,38 @@ fn resolved(self: Setup): Setup {
         if self.images->has(name) {
             services = services->set(name, provision(name, self.images[name], self.name->replace("-", "_")))
         }
-        let host = self.runtime == Host ? "127.0.0.1" : name
-        if name in [MySql, MariaDb, Postgres] {
-            let password = name == MySql ? "MYSQL_PASSWORD" : (name == MariaDb ? "MARIADB_PASSWORD" : "POSTGRES_PASSWORD")
+        let address = self.runtime == host ? "127.0.0.1" : name
+        if name in [mySql, mariaDb, postgres] {
+            let password = name == mySql ? "MYSQL_PASSWORD" : (name == mariaDb ? "MARIADB_PASSWORD" : "POSTGRES_PASSWORD")
             let db = {
-                driver: name == Postgres ? "postgres" : "mysql", host: host,
-                port: name == Postgres ? 5432 : 3306, database: self.name->replace("-", "_"),
+                driver: name == postgres ? "postgres" : "mysql", host: address,
+                port: name == postgres ? 5432 : 3306, database: self.name->replace("-", "_"),
                 username: "app", password: {env: password}
             }
             settings = settings->set("database", {connections: {main: db}})
             required = required->push(password)
         }
-        if name in [Redis, Valkey] {
-            let password = name == Redis ? "REDIS_PASSWORD" : "VALKEY_PASSWORD"
-            let store = {host: host, port: 6379, password: {env: password}}
+        if name in [redis, valkey] {
+            let password = name == redis ? "REDIS_PASSWORD" : "VALKEY_PASSWORD"
+            let store = {host: address, port: 6379, password: {env: password}}
             settings = settings->merge({
                 redis: {connections: {main: store}}, cache: {store: "redis"},
                 queue: {default: "redis"}, auth: {sessions: "redis"}
             })
             required = required->push(password)
         }
-        if name == Mailpit {
-            settings = settings->set("mail", {driver: "smtp", host: host, port: 1025, encryption: "none"})
+        if name == mailpit {
+            settings = settings->set("mail", {driver: "smtp", host: address, port: 1025, encryption: "none"})
         }
-        if name == Meilisearch {
+        if name == meilisearch {
             settings = settings->set("search", {
-                driver: "meilisearch", url: "http://{host}:7700", key: {env: "MEILI_MASTER_KEY"}
+                driver: "meilisearch", url: "http://{address}:7700", key: {env: "MEILI_MASTER_KEY"}
             })
             required = required->push("MEILI_MASTER_KEY")
         }
-        if name == RustFS {
+        if name == rustFs {
             settings = settings->set("storage", {s3: {
-                endpoint: "http://{host}:9000", region: "us-east-1", bucket: "uploads",
+                endpoint: "http://{address}:9000", region: "us-east-1", bucket: "uploads",
                 key: {env: "RUSTFS_ACCESS_KEY"}, secret: {env: "RUSTFS_SECRET_KEY"}
             }})
             required = required->push("RUSTFS_ACCESS_KEY", "RUSTFS_SECRET_KEY")
@@ -209,7 +209,7 @@ export fn block(name: string, parent: map): Setup {
         return resolved(parent->merge({name: name, destination: {}}))
     }
     return {
-        name: name, runtime: Host, kind: "script", entry: "", port: 0,
+        name: name, runtime: host, kind: "script", entry: "", port: 0,
         serviceName: "", restart: "no", args: [], reload: false,
         providers: [], variables: {}, required: [], envFile: "", settings: {},
         before: [], after: [], health: {}, services: {}, images: {}, destination: {},

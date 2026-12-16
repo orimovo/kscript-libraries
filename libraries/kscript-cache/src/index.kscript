@@ -43,7 +43,7 @@ export fn put(self: Store, key: Key, value: string, now: Time, ttl: duration, ta
     var entries = self.entries
     // At capacity, evict the soonest expiry (including already expired
     // values). Sorted keys break ties without depending on insertion order.
-    if entries->count() >= self.capacity and not entries->has(key) {
+    if entries->keys().length >= self.capacity and not entries->has(key) {
         let keys = entries->keys()
         var first = keys[0]
         for other in keys {

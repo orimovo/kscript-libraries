@@ -16,7 +16,7 @@ fn quoted(name: string): string {
 
 fn checked(item: Model): Model {
     if not identifier(item.table) or not item.fields->has(item.key) => throw ModelError "Invalid table or missing primary key"
-    if item.fields->count() > 64 or (item.key in item.nullable) => throw ModelError "Use at most 64 fields and a nonnullable key"
+    if item.fields->keys().length > 64 or (item.key in item.nullable) => throw ModelError "Use at most 64 fields and a nonnullable key"
     for name in item.fields->keys() {
         if not identifier(name) => throw ModelError "Invalid field name"
         let kind: Field = item.fields[name]

@@ -302,7 +302,7 @@ const demos = new Map([
   ['money.currency', example('money') + '\necho price.currency'],
   ['string.length', 'echo "KScript".length  // 7'],
   ['string->trim', 'echo "  KScript  "->trim()'],
-  ['list->count', 'echo [1, 2, 3]->count()'],
+  ['list->count', 'echo [1, 2, 3]->count(fn(x) => x > 1)  // 2'],
   ['int->divFloor', 'echo (-7)->divFloor(3)  // -3'],
 ]);
 const guides = new Map(snippets.map(s => [s.prefix, s.description]));

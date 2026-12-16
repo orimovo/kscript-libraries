@@ -8,11 +8,11 @@ import "kscript/docker" as docker
 
 let base = environment.block("local", {})
 let site = base->run(as: site, entry: "web.kscript")
-let local = site->provide([environment.MySql, environment.Mailpit])->check("/up")
-let staging = environment.block("staging", local)->without([environment.Mailpit])->run(in: environment.Docker, port: 9090)
+let local = site->provide([environment.mySql, environment.mailpit])->check("/up")
+let staging = environment.block("staging", local)->without([environment.mailpit])->run(in: environment.docker, port: 9090)
 let image = "registry.example.org/team/shop@sha256:" + "a"->repeat(64)
 let pin = "registry.example.org/team/mailpit@sha256:" + "b"->repeat(64)
-let dev = site->provide([environment.Mailpit], images: {mailpit: pin})
+let dev = site->provide([environment.mailpit], images: {mailpit: pin})
 let launch = dev->steps(before: [["prepare", "two words"]], after: ["cleanup"])
 let destination = docker.deploy("staging", docker.target(staging, image))
 let ready = staging->deploy(to: destination)
@@ -20,7 +20,7 @@ let ready = staging->deploy(to: destination)
 
 A new setup selects the host and the application's entry script. Sites default to port 8080. Changing the process kind resets its port, restart policy and health check. Check intervals and timeouts use seconds. Use `env(set: ..., require: ..., file: ...)` for string values, required names and a project-local file name. Pass nonempty variable names to `missing` as the available set. Keep secret values out of declarations. Explicit `config` maps merge recursively over provider defaults.
 
-`provide` supplies connection settings and required variable names for MySql, MariaDb, Postgres, Redis, Valkey, Mailpit, Meilisearch and RustFS. Settings use loopback for Host and service names for Docker. The last provider for a connection wins. Without an image, the application connects to an existing service.
+`provide` supplies connection settings and required variable names for MySql, MariaDb, Postgres, Redis, Valkey, Mailpit, Meilisearch and RustFS. Settings use loopback for `host` and service names for `docker`. Provider constants are lower camelCase, such as `environment.mySql` and `environment.rustFs`. The last provider for a connection wins. Without an image, the application connects to an existing service.
 
 ## Local services and steps
 
