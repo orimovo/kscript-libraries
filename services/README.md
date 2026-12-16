@@ -2,6 +2,25 @@
 
 One optional executable provides access to resources selected by the operator. KScript applications use typed packages. Programs that do not call a service need neither the binary nor a service process.
 
+## What runs where
+
+A script imports the library for the feature it uses. For example, the [notebook](../examples/notebook/main.kscript) imports `kscript/auth` to verify the signed-in account. The [service package](../libraries/kscript-service/README.md) passes the request to a local process. The [provider](src/main.rs) checks its configuration before opening the identity store.
+
+```mermaid
+flowchart LR
+  App["KScript app"] --> Auth["kscript/auth"]
+  App --> Client["kscript/client"]
+  Auth --> Bridge["kscript/service"]
+  Client --> Bridge
+  Bridge -->|private pipe per worker| Provider["kscript-services"]
+  Provider -->|identity| Store["Account store"]
+  Provider -->|origins| API["Approved HTTP API"]
+```
+
+The process has no public listener. It adds a pipe round trip and a process per active worker using services. A static page, an HTTP listener or ordinary file access with `kscript/io` can run without it. [Mail](../libraries/kscript-mail/README.md) and [chat](../libraries/kscript-ai/README.md) use the outbound client. [Queues](../libraries/kscript-queue/README.md) persist jobs. The application supplies a worker to perform them.
+
+**The provider configuration is shared by the application and all its service-enabled libraries.** A service delegation alone cannot isolate one library to queue operations and another to SQL. Use a separate provider configuration and application for each trust boundary.
+
 ## Install a provider
 
 Choose the matching `kscript-services-{linux,macos,windows}-{x64,arm64}` asset from the [catalogue release](https://github.com/orimovo/kscript-libraries/releases). Windows executables end in `.exe`. Verify the file against the release checksum and use the [pinned verifier](../registry/README.md) for signed catalogues. Store it in a private, administrator-controlled directory. On Unix grant the owner execute permission. Keep configuration, executable and databases outside script write grants. On Windows restrict their ACLs to the service account and administrators.
@@ -25,7 +44,7 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `crypto` | Set to true for [password hashing and random tokens](../libraries/kscript-crypto/README.md) |
 | `desktop` | Explicit local [Linux display](../libraries/kscript-desktop/README.md) for short, public dialogs |
 
-The service rejects unknown configuration fields, disabled operations and nonempty untagged SQLite databases. Protect PostgreSQL with a dedicated least-privilege role. Every trusted service library can use **all** enabled operations. Keep unrelated trust domains in separate applications and providers.
+The service rejects unknown configuration fields, disabled operations and nonempty untagged SQLite databases. Protect PostgreSQL with a dedicated least-privilege role.
 
 ## Invoke the provider
 
