@@ -9,8 +9,8 @@ export type Storage with [string] { oneOf: ["remote", '$1'] }
 export interface Schema { name: string }
 export fn block(name: string, mode: Mode = editable, storage: Storage = "remote"): Schema => {name: name}
 export fn field(self: Schema, name: string, kind: Kind): Schema => self
-export fn requiredPrimaryKey(self: Schema, value: string): Schema => self
-export fn optionalOnReady(self: Schema): Schema => self`;
+export fn requiredPrimaryKey(self: Schema): string => ""
+export fn optionalOnLazyLoad(self: Schema): string => "default"`;
 const router = `export interface Routes { path: string }
 export fn block(): Routes => {path: ""}
 export fn group(self: Routes, prefix: string): Routes => self
@@ -21,10 +21,16 @@ export fn matches(self: Routes): bool => true
 export fn handle(self: Routes, value: string): bool => true
 export fn finish(self: Routes): bool => false`;
 
-const imports = 'import "./schema.kscript" as model\nimport "./router.kscript" as api\n';
+const policy = `export interface Policy { name: string }
+export fn block(name: string): Policy => {name: name}
+export fn requiredAllowed(self: Policy, verified: bool): bool => false
+export fn optionalAudit(self: Policy, user: string, allowed: bool): bool => allowed`;
+
+const imports = 'import "./schema.kscript" as model\nimport "./router.kscript" as api\nimport "./policy.kscript" as policy\n';
 
 async function blocks(doc, replace, complete, apply) {
   const model = imports + 'model User(';
+  const signedIn = imports + 'export policy SignedIn { ';
   const group = imports + 'fn home(): string => "ok"\napi { group("/🧭") { group("/v1") { ';
   async function items(marked) {
     const offset = marked.indexOf('▏');
@@ -51,8 +57,15 @@ async function blocks(doc, replace, complete, apply) {
   const literal = await expect(model + 'readOnly, storage: ▏', '"$1"', '');
   assert.equal(typeof literal.insertText, 'string');
   await expect(model + ') { id: Pa▏', 'Password', 'Pa');
-  await expect(model + ') { fn onR▏', 'onReady()', 'onR', 'onReady() {\n\t$0\n}');
+  await expect(model + ') { fn onL▏', 'onLazyLoad()', 'onL', 'onLazyLoad() {\n\t$0\n}');
   await expect(model + ') { ▏', 'fn primaryKey()', '', 'fn primaryKey() {\n\t$0\n}');
+  await expect(signedIn + '▏', 'fn allowed(verified: bool)', '', 'fn allowed(verified: bool) {\n\t$0\n}');
+  await expect(signedIn + 'fn au▏', 'audit(user: string, allowed: bool)', 'au',
+    'audit(user: string, allowed: bool) {\n\t$0\n}');
+  for (const body of [' => true', ' { return true }', ': bool => true']) {
+    const item = await expect(signedIn + 'fn al▏' + body, 'allowed(verified: bool)', 'al');
+    assert.equal(typeof item.insertText, 'string');
+  }
   await expect(group + 'ge▏ } } }', 'get()', 'ge', 'get($0)');
   await expect(group + 'ge▏("/home", home) } } }', 'get', 'ge');
   await expect(group + 'get("/home", home)->u▏', 'use()', 'u', 'use($0)');
@@ -62,4 +75,4 @@ async function blocks(doc, replace, complete, apply) {
   console.log('KScript library block completions passed');
 }
 
-module.exports = { schema, router, imports, blocks };
+module.exports = { schema, router, policy, imports, blocks };

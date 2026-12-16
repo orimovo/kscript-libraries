@@ -71,6 +71,8 @@ Type `f` on a blank statement line inside a function and select **for** or **for
 
 Save your direct imports and run **KScript: Select Project for Navigation** in a trusted workspace. Choose the project folder so the developer CLI can resolve the imported signatures. Repeat after changing imports. With a CLI supporting library blocks, request completion in a named header such as `model User(`, after a field name and colon, or after `fn ` inside the model. Accept a method to start editing its body.
 
+For an imported library named `policy`, start `export policy SignedIn { fn al` and request completion. If the library declares `requiredAllowed(self: Policy, verified: bool): bool`, accepting the method inserts `allowed(verified: bool)` and puts the cursor in its body. An existing return annotation or body stays intact. The method runs when called. For example, another file can import the same library and the policy file as `policies`, bind `let guard = policies.SignedIn()` and call `guard->allowed(true)`.
+
 Inside a route group, complete a child call or type `->` after a route with a named handler to see modifiers. Accepting a call puts the cursor inside its parentheses. The library supplies the available names, including when imported under a different alias.
 
 ### Regenerate editor syntax

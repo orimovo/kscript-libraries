@@ -24,6 +24,7 @@ const doc = {
     assert.equal(start.line, range.end.line);
     return this.text.split('\n')[start.line].slice(start.character, range.end.character);
   },
+  lineAt(n) { return { text: this.text.split('\n')[n] }; },
   positionAt(n) {
     const lines = this.text.slice(0, n).split('\n');
     return new Position(lines.length - 1, lines.at(-1).length);
@@ -243,9 +244,10 @@ async function projectNavigation(change) {
   workspace.workspaceFolders = [{ uri: fileUri(unrelated) }, ...original];
   const lib = path.join(root, 'lib', 'quotes.kscript');
   const importer = path.join(root, 'quote.kscript');
-  const { schema, router, imports: blockImports, blocks } = require('./blocks');
+  const { schema, router, policy, imports: blockImports, blocks } = require('./blocks');
   fs.writeFileSync(path.join(root, 'schema.kscript'), schema);
   fs.writeFileSync(path.join(root, 'router.kscript'), router);
+  fs.writeFileSync(path.join(root, 'policy.kscript'), policy);
   fs.mkdirSync(path.dirname(lib));
   const source = "import './lib/quotes.kscript' as costs\necho costs.unitPrice()";
   const declaration = 'export fn unitPrice(): int => 25';

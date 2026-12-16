@@ -20,13 +20,14 @@ const kinds = [null, 'Text', 'Method', 'Function', 'Constructor', 'Field',
 // Keep library literals plain, even if they contain VS Code placeholders.
 // Only the client supplies tab stops, after checking the entire edit.
 function callText(text, span, doc) {
-  if (!vscode.SnippetString || !/^(?:fn )?[\p{L}_][\p{L}\p{N}_]*\(\)$/u.test(text)) return text;
+  if (!vscode.SnippetString || !/^(?:fn )?[\p{L}_][\p{L}\p{N}_]*\([\p{L}\p{N}_:., ?\[\]]*\)$/u.test(text)) return text;
   const prefix = doc.getText(new vscode.Range(new vscode.Position(span.start.line, 0), span.start));
   if (text.startsWith('fn ') || /\bfn\s+$/.test(prefix)) {
-    const suffix = doc.lineAt?.(span.end.line).text.slice(span.end.character);
-    if (/^\s*(?:=>|\{)/.test(suffix)) return text;
+    const suffix = doc.lineAt(span.end.line).text.slice(span.end.character);
+    if (/^\s*(?:=>|\{|:)/.test(suffix)) return text;
     return new vscode.SnippetString(text + ' {\n\t$0\n}');
   }
+  if (!text.endsWith('()')) return text;
   return new vscode.SnippetString(text.slice(0, -1) + '$0)');
 }
 

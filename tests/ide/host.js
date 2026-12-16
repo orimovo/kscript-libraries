@@ -97,9 +97,10 @@ exports.run = async () => {
     assert(tests.some(l => l.command.command === 'kscript.runTestsInFile'));
     await commands.executeCommand('kscript.runTestsInFile');
     editor = await window.showTextDocument(doc);
-    const { schema, router, imports, blocks } = require('./blocks');
+    const { schema, router, policy, imports, blocks } = require('./blocks');
     await workspace.fs.writeFile(vscode.Uri.joinPath(root, 'schema.kscript'), Buffer.from(schema));
     await workspace.fs.writeFile(vscode.Uri.joinPath(root, 'router.kscript'), Buffer.from(router));
+    await workspace.fs.writeFile(vscode.Uri.joinPath(root, 'policy.kscript'), Buffer.from(policy));
     await replace(imports);
     assert(await doc.save());
     // Select the single disposable workspace using the extension's normal picker.
@@ -111,7 +112,19 @@ exports.run = async () => {
       assert(await editor.insertSnippet(snippet, range));
       return doc.offsetAt(editor.selection.active);
     });
-    console.log('KScript 0.2.0 live provider checks passed');
+    await replace(imports + 'api Named() { get("/") { return "ok" } }');
+    await commands.executeCommand('kscript.checkFile');
+    const named = await waitFor(() => problems().find(d => d.code === 'KS_SIGNATURE'));
+    assert.equal(doc.getText(named.range), 'Named');
+    await replace(imports + 'export policy SignedIn { fn audit(user: string, allowed: bool) => allowed }');
+    await commands.executeCommand('kscript.checkFile');
+    await waitFor(() => problems().find(d => /Missing required block method allowed/.test(d.message)));
+    const policies = 'import "./policy.kscript" as policy\nexport policy SignedIn { fn allowed(verified: bool): bool => verified }';
+    await workspace.fs.writeFile(vscode.Uri.joinPath(root, 'policies.kscript'), Buffer.from(policies));
+    await replace('import "./policy.kscript" as policy\nimport "./policies.kscript" as policies\nlet guard = policies.SignedIn()\nassert(guard->allowed(true))');
+    await commands.executeCommand('kscript.checkFile');
+    assert.deepEqual(problems(), []);
+    console.log('KScript live provider checks passed');
   }
   await replace('echo "🧭";echo "ok"');
   const edits = await commands.executeCommand('vscode.executeFormatDocumentProvider', uri,
