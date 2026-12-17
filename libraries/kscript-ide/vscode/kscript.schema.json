@@ -9,18 +9,21 @@
     "schemaVersion": {
       "const": 1
     },
-    "app": {
+    "main": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]+[.]kscript$",
+      "description": "The project entry file alongside kscript.json."
+    },
+    "paths": {
       "type": "object",
-      "required": [
-        "main"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "main": {
-          "type": "string",
-          "pattern": "^[A-Za-z0-9_-]+[.]kscript$",
-          "description": "The project entry file alongside kscript.json."
-        }
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "folders": {
+      "type": "array",
+      "items": {
+        "type": "string"
       }
     },
     "kind": {

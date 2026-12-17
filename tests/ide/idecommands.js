@@ -144,7 +144,7 @@ async function exercise() {
   fs.mkdirSync(path.dirname(dependency.fsPath), { recursive: true });
   fs.mkdirSync(first.uri.fsPath);
   fs.writeFileSync(path.join(cwd, 'kscript.json'),
-    JSON.stringify({ schemaVersion: 1, app: { main: 'start.kscript' }, dependencies: {} }));
+    JSON.stringify({ schemaVersion: 1, main: 'start.kscript', dependencies: {} }));
   fs.writeFileSync(path.join(cwd, 'package', 'kscript.json'), '{}');
   fs.writeFileSync(source.fsPath, 'echo "hello";echo "🧭"\n');
   for (const uri of [child, other, dependency]) fs.writeFileSync(uri.fsPath, 'echo 1;echo 2');
