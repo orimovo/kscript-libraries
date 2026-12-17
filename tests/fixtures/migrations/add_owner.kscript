@@ -1,0 +1,8 @@
+import "kscript/migration" as migration
+
+export migration addOwner {
+    table("books") {
+        string("owner", length: 64)->index()->default("nobody")
+        renameColumn("note", "summary")
+    }
+}
