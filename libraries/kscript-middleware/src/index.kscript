@@ -61,7 +61,7 @@ export fn pipeline(groups: list, global: list? = null): Pipeline {
             names = names->set(route.name, true)
             routes = routes->push(route)
         }
-        for name in names->keys() { policies = policies->set(name, batch.guards) }
+        for name in names { policies = policies->set(name, batch.guards) }
     }
     return {routes: router.table(routes), guards: policies, global: before}
 }

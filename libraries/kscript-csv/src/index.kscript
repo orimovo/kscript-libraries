@@ -78,10 +78,8 @@ export fn encode(rows: string[][]): Encoded {
             if size + field.length > 8192 { return tooLarge }
             if not valid(field->chars()) { return {text: "", error: Error.character} }
             // Quote a lone empty field so it survives even in the last row.
-            var value = field
-            if (row.length == 1 and field == "") or field->contains(",") or field->contains('"') or field->contains("\r") or field->contains("\n") {
-                value = '"' + field->replace('"', '""') + '"'
-            }
+            let quote = (row.length == 1 and field == "") or field->contains(",") or field->contains('"') or field->contains("\r") or field->contains("\n")
+            let value = if quote { '"' + field->replace('"', '""') + '"' } else { field }
             size += value.length
             if size > 8192 { return tooLarge }
             fields = fields->push(value)

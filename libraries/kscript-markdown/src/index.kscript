@@ -68,18 +68,9 @@ fn inline(raw: string): string {
 fn codeLine(line: string, highlight: bool): string {
     if not highlight { return html.escape(line) }
     let keywords = ["export", "import", "fn", "let", "var", "if", "else", "for", "in", "while", "return", "echo"]
-    let words = line->split(" ")
-    var output = ""
-    for pos in 0..words.length {
-        if pos != 0 { output += " " }
-        let word = words[pos]
-        if word in keywords {
-            output += '<span class="keyword">' + word + "</span>"
-        } else {
-            output += html.escape(word)
-        }
-    }
-    return output
+    return line->split(" ")
+        ->map(fn(word) => word in keywords ? '<span class="keyword">' + word + "</span>" : html.escape(word))
+        ->join(" ")
 }
 
 export fn render(source: string): string {

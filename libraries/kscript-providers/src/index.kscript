@@ -125,9 +125,8 @@ fn checked(plan: Setup): Setup {
         if not (plan.port == 0 and plan.health.length == 0) => throw Validation "Only sites accept ports and health checks"
     }
     if not (plan.services.length <= 32 and plan.required.length <= 64) => throw Validation "Expected up to 32 services and 64 requirements"
-    for name in plan.services->keys() {
+    for name, spec in plan.services {
         checkService(name)
-        let spec = plan.services[name]
         if not (spec->type() == "map" and spec->keys() == ["image"]) => throw Validation "Expected a service with only an image field"
         checkImage(spec.image)
     }
@@ -175,18 +174,13 @@ export fn env(self: Setup, require: string[]): Setup {
 }
 
 export fn missing(self: Setup, available: string[]): list {
-    var absent = []
-    for name in checked(self).required {
-        if not (name in available) => absent = absent->push(name)
-    }
-    return absent
+    return checked(self).required->filter(fn(name) => not (name in available))
 }
 
 fn overlay(base: map, changes: map): map {
     var result = base
-    for key in changes->keys() {
+    for key, value in changes {
         let previous = base->get(key)
-        let value = changes[key]
         if previous->type() == "map" and value->type() == "map" {
             result = result->set(key, overlay(previous, value))
         } else {
@@ -213,7 +207,7 @@ export fn block(
     var plan = run(setup(name, parent), kind, entry, port, restart)
     let images = services ?? {}
     if images.length > 32 => throw Validation "Expected at most 32 service images"
-    for key in images->keys() => plan = service(plan, key, images[key])
+    for key, image in images => plan = service(plan, key, image)
     if require != null => plan = env(plan, require)
     if settings != null => plan = config(plan, settings)
     if health != null => plan = check(plan, health)

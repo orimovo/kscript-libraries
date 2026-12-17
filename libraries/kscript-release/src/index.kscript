@@ -38,8 +38,7 @@ export fn endpoint(self: Rollout): string {
 }
 
 export fn rejected(stage: Stage): Action {
-    if stage == Stage.deploy { return Action.rollback }
-    return Action.failed
+    return if stage == Stage.deploy { Action.rollback } else { Action.failed }
 }
 
 export fn confirms(self: Health, expected: Build): bool {
@@ -53,8 +52,7 @@ export fn assess(self: Rollout, stage: Stage, response: Health, attempt: Attempt
     if attempt > plan.attempts => throw Deployment "Attempt exceeds the rollout limit"
     let expected = stage == Stage.deploy ? plan.candidate : plan.previous
     if confirms(response, expected) {
-        if stage == Stage.deploy { return Action.promoted }
-        return Action.restored
+        return if stage == Stage.deploy { Action.promoted } else { Action.restored }
     }
     if attempt < plan.attempts { return Action.retry }
     return rejected(stage)

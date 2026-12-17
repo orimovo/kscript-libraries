@@ -141,10 +141,7 @@ fn sections(components: list, token: string, suffix: string): string {
     for instance in checked(components) {
         body += '<section id="live-' + instance.id + '">'
         for control in instance.actions {
-            var fields = []
-            for binding in control.bindings {
-                fields = fields->push(field(binding.rule.name, binding.label, binding.value, binding.error))
-            }
+            let fields = control.bindings->map(fn(binding) => field(binding.rule.name, binding.label, binding.value, binding.error))
             body += markup(instance.id + "." + control.name + suffix, token, fields, control.submit)
         }
         body += "</section>"
@@ -185,9 +182,7 @@ fn deliver(ctx: web.Context, components: list, token: string, revision: Revision
             } else if key != name {
                 continue
             }
-            var rules = []
-            for binding in control.bindings { rules = rules->push(binding.rule) }
-            let input = web.check(data.values->remove("_action"), rules)
+            let input = web.check(data.values->remove("_action"), control.bindings->map(.rule))
             if not input.ok { return rejected(input) }
             return {id: instance.id, state: instance.state, action: control.name, input: input}
         }

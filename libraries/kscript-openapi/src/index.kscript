@@ -20,11 +20,7 @@ export fn table(operations: list): router.Router {
         if not (op.status in [http.ok, http.created, http.accepted, http.noContent]) => throw ApiContract "Unsupported operation response status"
         if op.summary.length > 512 or names->has(op.name) => throw ApiContract "Operation summaries are limited to 512 characters and names must be unique"
         names = names->set(op.name, true)
-        var shape = []
-        for part in op.path->split("/") {
-            shape = shape->push(part->startsWith(":") ? ":" : part)
-        }
-        let key = shape->join("/")
+        let key = op.path->split("/")->map(fn(part) => part->startsWith(":") ? ":" : part)->join("/")
         if paths->get(key, op.path) != op.path => throw ApiContract "Inconsistent path parameter names"
         paths = paths->set(key, op.path)
     }
@@ -33,20 +29,13 @@ export fn table(operations: list): router.Router {
 
 export fn listing(operations: list): string {
     table(operations)
-    var lines = []
-    for op in operations {
-        lines = lines->push("{op.method} {op.path} {op.name}")
-    }
-    return lines->join("\n")
+    return operations->map(fn(op) => "{op.method} {op.path} {op.name}")->join("\n")
 }
 
 export fn routesJson(operations: list): string {
     table(operations)
-    var rows = []
-    for op in operations {
-        let route = '{"method":' + json.quote(op.method) + ',"path":' + json.quote(op.path) + ',"name":' + json.quote(op.name)
-        rows = rows->push(route + ',"summary":' + json.quote(op.summary) + ',"status":' + op.status->toString() + '}')
-    }
+    let rows = operations->map(fn(op) => '{"method":' + json.quote(op.method) + ',"path":' + json.quote(op.path) + ',"name":' + json.quote(op.name) +
+        ',"summary":' + json.quote(op.summary) + ',"status":' + op.status->toString() + '}')
     return "[" + rows->join(",") + "]"
 }
 
@@ -63,17 +52,10 @@ fn describe(op: Operation): string {
 }
 
 fn pathItem(path: string, methods: list): string {
-    var parts = []
-    var parameters = []
-    for part in path->split("/") {
-        if part->startsWith(":") {
-            let name = part->slice(1)
-            parts = parts->push('{' + name + '}')
-            parameters = parameters->push('{"name":' + json.quote(name) + ',"in":"path","required":true,"schema":{"type":"string"}}')
-        } else {
-            parts = parts->push(part)
-        }
-    }
+    let segments = path->split("/")
+    let parts = segments->map(fn(part) => part->startsWith(":") ? '{' + part->slice(1) + '}' : part)
+    let parameters = segments->filter(->startsWith(":"))
+        ->map(fn(part) => '{"name":' + json.quote(part->slice(1)) + ',"in":"path","required":true,"schema":{"type":"string"}}')
     var result = json.quote(parts->join("/")) + ':{'
     if parameters.length > 0 { result += '"parameters":[' + parameters->join(",") + '],' }
     return result + methods->join(",") + '}'
@@ -89,8 +71,8 @@ export fn document(operations: list, title: string, version: string): string {
         paths = paths->set(op.path, methods->push(describe(op)))
     }
     var items = []
-    for path in paths->keys() {
-        items = items->push(pathItem(path, paths[path]))
+    for path, methods in paths {
+        items = items->push(pathItem(path, methods))
     }
     let info = '{"title":' + json.quote(title) + ',"version":' + json.quote(version) + '}'
     return '{"openapi":"3.0.3","info":' + info + ',"paths":{' + items->join(",") + '}}'

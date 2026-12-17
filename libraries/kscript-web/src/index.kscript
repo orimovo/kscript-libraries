@@ -196,10 +196,8 @@ export fn check(fields: map, rules: list): Validation {
             }
         }
     }
-    for key in fields->keys() {
-        if not names->has(key) => return invalid(http.unprocessableContent, "unknown")
-    }
-    if errors.length > 0 => return {ok: false, status: http.unprocessableContent, values: {}, errors: errors}
+    if fields->keys()->count(fn(key) => not names->has(key)) > 0 => return invalid(http.unprocessableContent, "unknown")
+    if not errors->isEmpty() => return {ok: false, status: http.unprocessableContent, values: {}, errors: errors}
     return {ok: true, status: http.ok, values: values, errors: {}}
 }
 

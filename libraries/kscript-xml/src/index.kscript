@@ -123,9 +123,8 @@ fn writeElement(node: map, depth: int): string {
     if attrs->keys().length > 32 or children.length > 128 => throw XmlError "Exceeded attribute or child limit"
     checkName(name)
     var result = "<" + name
-    for key in attrs->keys() {
+    for key, value in attrs {
         checkName(key)
-        let value = attrs[key]
         if key == "xmlns" or value->type() != "string" => throw XmlError "Invalid attribute"
         if value->contains("\t") or value->contains("\n") => throw XmlError "Attribute contains a tab or newline"
         result += " " + key + '="' + escape(value) + '"'
