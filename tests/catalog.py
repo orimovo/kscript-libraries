@@ -28,7 +28,7 @@ class Catalog(unittest.TestCase):
             data = json.loads(path.read_bytes())
             path.write_text(json.dumps(data | {"version": "1.2.3+build-1"}))
         (self.root / "tools").mkdir()
-        for tool in ("catalog.py", "releases.py", "editor_update.py"):
+        for tool in ("catalog.py", "compiler_range.py", "releases.py", "editor_update.py"):
             shutil.copyfile(ROOT / "tools" / tool, self.root / "tools" / tool)
         self.manifest = self.libs / "kscript-io/kscript.json"
         self.entry = self.libs / "kscript-io/src/index.kscript"
@@ -38,9 +38,9 @@ class Catalog(unittest.TestCase):
         with ZipFile(self.editor, "w") as archive:
             archive.writestr("extension/package.json", json.dumps(metadata))
 
-    def cli(self):
+    def cli(self, *extra):
         return subprocess.run([sys.executable, "-B", self.root / "tools/catalog.py",
-                               "--editor", self.editor, "--output", self.output],
+                               "--editor", self.editor, "--output", self.output, *extra],
                               capture_output=True, text=True)
 
     def bundle(self, channel):
@@ -64,6 +64,31 @@ class Catalog(unittest.TestCase):
         self.output = self.root / "ambiguous"
         shutil.copytree(moved, package)
         self.reject()
+
+    def test_compiler_range_keeps_only_supported_packages(self):
+        graph = self.libs / "kscript-graph/kscript.json"
+        graph.write_text(json.dumps(json.loads(graph.read_bytes()) | {"kscript": ">=0.5.0"}))
+        self.reject()  # A declared range needs the bundled compiler version.
+        self.output = self.root / "old"
+        result = self.cli("--compiler", "0.4.0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        files = json.loads((self.output / CATALOG).read_bytes())["files"]
+        self.assertFalse(any(key.startswith("kscript-graph/") for key in files))
+        self.assertIn("kscript-io/kscript.json", files)
+        self.output = self.root / "new"
+        self.assertEqual(self.cli("--compiler", "0.5.0").returncode, 0)
+        files = json.loads((self.output / CATALOG).read_bytes())["files"]
+        self.assertIn("kscript-graph/src/index.kscript", files)
+        for bad in ("not a range", ""):
+            graph.write_text(json.dumps(json.loads(graph.read_bytes()) | {"kscript": bad}))
+            self.output = self.root / f"bad{len(bad)}"
+            self.assertNotEqual(self.cli("--compiler", "0.5.0").returncode, 0)
+            self.assertFalse(self.output.exists())
+        ide = self.libs / "kscript-ide/kscript.json"
+        graph.write_text(json.dumps(json.loads(graph.read_bytes()) | {"kscript": "*"}))
+        ide.write_text(json.dumps(json.loads(ide.read_bytes()) | {"kscript": ">=9.0.0"}))
+        self.output = self.root / "no-editor"
+        self.assertNotEqual(self.cli("--compiler", "0.5.0").returncode, 0)
 
     def test_build_download_and_extension(self):
         builds = self.root / "builds"
