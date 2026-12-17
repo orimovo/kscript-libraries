@@ -112,15 +112,30 @@ For an editable label, pass `[live.bind(web.rule("label", maxLength: 64), "Name"
 **Experiment ([F14](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f14--live-components)).** `live(...) { on(...) }` runs the whole request lifecycle. Load the authorized instance, then give one handler per declared action. Each handler writes and returns the fresh instance.
 
 ```kscript
-fn rename(input: live.Input, label: Label): live.Component {
-    let row: Counter = input.state
-    return ui(store.rename(row, label))
+import "kscript/http" as http
+import "kscript/live" as live
+import "kscript/web" as web
+
+type Label with [string] { min: 1, max: 64 }
+interface Counter { id: string, label: string, count: int }
+
+fn ui(row: Counter): live.Component {
+    let name = live.bind(web.rule("label", maxLength: 64), "Name", row.label)
+    return live.component(row.id, row, [
+        live.action("increment", "Count is {row.count}"),
+        live.action("rename", "Rename", [name])
+    ])
 }
 
-fn counter(ctx: routes.Context, id: CounterId): web.Response {
-    let row = store.load(session(ctx), id) ?? throw NotFound "No counter"
-    return live(ctx.request, component: ui(row), token: session(ctx).token, revision: row.revision) {
-        on("increment") { return ui(store.bump(row)) }
+// Write the change atomically in your store, then return the fresh instance.
+fn rename(input: live.Input, label: Label): live.Component {
+    let row: Counter = input.state
+    return ui({id: row.id, label: label->toString(), count: row.count})
+}
+
+export fn counter(request: http.Request, row: Counter, token: string, revision: live.Revision): web.Response {
+    return live(request, component: ui(row), token: token, revision: revision) {
+        on("increment") { return ui({id: row.id, label: row.label, count: row.count + 1}) }
         on("rename", rename)
     }
 }
@@ -135,7 +150,7 @@ fn counter(ctx: routes.Context, id: CounterId): web.Response {
 | Handler throws `NotFound`, `Validation`, `Forbidden`, `Conflict` | 404, 422, 403, 409. Anything else 500. No message text |
 | Declared action without an `on` handler | 500 |
 
-A named handler's parameters after `live.Input` read that action's validated fields and convert to their types. Check authorization again in the write, for example with `policy.authorize(...)`. The [block test](../../tests/live-block.test.kscript) runs in `tests/webstack.py`.
+A named handler's parameters after `live.Input` read that action's validated fields and convert to their types. Check authorization again in the write, for example with `policy.authorize(...)` from [kscript/policy](../kscript-policy/README.md). Every reply renders `revision + 1`, so a handler that does not write leaves the next submit stale until reload. The [block test](../../tests/live-block.test.kscript) runs in `tests/webstack.py`.
 
 ## Standalone forms
 

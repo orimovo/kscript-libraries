@@ -85,32 +85,37 @@ routes {
 
 `ctx.params["id"]` still works in this prerelease. The [params fixture](../../tests/fixtures/routes/params.test.kscript) is checked by `tests/plans.py`.
 
-## Bind models and check abilities
+## Check abilities and bind models
 
-A handler or guard parameter typed by a [model](../kscript-orm/README.md) loads the record from its key. A missing record answers 404 before anything runs. `->can(ability)` is a lazy guard that answers 403. An ability is an ordinary function, so a typo is a compile error. Needs a compiler with model binding and guard parameters ([F15 and F16](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#4-web-layer-live-components-routes-and-policies-f14f16)).
+`->can(ability)` is a lazy guard that answers 403. An ability is an ordinary function, so a typo is a compile error. Its typed parameters after the context come from **path segments only**. `policy.authorize(allowed)` throws `Forbidden` inside a handler, which answers a bare 403. Needs a compiler with guard parameters ([F16](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f16--guards-and-policies)).
 
 ```kscript
-fn canEdit(ctx: routes.Context, book: Book): bool => book.owner == currentUser(ctx).id
+import "kscript/routes" as routes
+import "kscript/policy" as policy
 
-routes {
-    get("/books/:book", show)
-    put("/books/:book", edit)->can(canEdit)
-    delete("/books/:book", remove)
+// Fixture identity only. Read an authenticated session in a real application.
+fn user(ctx: routes.Context): string => ctx.request.headers->get("x-user", "")
+
+fn canEdit(ctx: routes.Context, owner: string): bool => owner == user(ctx)
+fn edit(ctx: routes.Context, owner: string): string => "edited {owner}"
+fn remove(ctx: routes.Context, owner: string): string {
+    policy.authorize(user(ctx) == "admin")
+    return "removed {owner}"
 }
 
-fn remove(ctx: routes.Context, book: Book): string {
-    policy.authorize(currentUser(ctx).admin)
-    return "removed"
+routes {
+    put("/notes/:owner", edit)->can(canEdit)
+    delete("/notes/:owner", remove)
 }
 ```
 
 | Request | Response |
 | --- | --- |
-| `GET /books/9` (no row) or `/books/x` | 404. Neither guard nor handler runs |
-| `PUT /books/1` by someone else | 403 |
-| `DELETE /books/1` when `authorize` fails | 403. The message is never sent |
+| `PUT /notes/ann` with `X-User: ann` | 200 `edited ann` |
+| `PUT /notes/ann` with `X-User: bob` | 403. The handler does not run |
+| `DELETE /notes/ann` with `X-User: ann` | 403. The `authorize` message is never sent |
 
-Read the user from an authenticated session in `ctx`. A guard's parameters come from path segments only (`pathParam`), so `?book=1` cannot satisfy a guard on `/by-id/:id`: it answers 422 and nothing runs. The [can fixture](../../tests/fixtures/routes/can.test.kscript) is checked by `tests/plans.py`.
+A parameter typed by a [model](../kscript-orm/README.md#route-model-binding), such as `book: Book`, loads the record from its key in a guard or a handler. A missing record answers 404 before anything runs. Because guards read the path only, `?book=1` cannot satisfy a guard on `/by-id/:id`. The [can fixture](../../tests/fixtures/routes/can.test.kscript) is checked by `tests/plans.py`.
 
 ## Return a response
 
