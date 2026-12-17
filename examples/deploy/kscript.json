@@ -1,5 +1,5 @@
 {
-  "app": { "main": "environments.kscript" },
+  "main": "environments.kscript",
   "dependencies": {
     "kscript/docker": {
       "labels": [
