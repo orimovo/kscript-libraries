@@ -29,6 +29,10 @@ fn checked(item: Model): Model {
 export fn model(table: string, fields: map, key: string = "id", nullable: string[]? = null): Model {
     return checked({table: table, key: key, fields: fields, nullable: nullable ?? []})
 }
+// Editor hints: the SQL shape each query verb contributes to a hover. They are
+// data, not code. `tools` and the editor read them as literals. The runtime SQL
+// is built below. tests/orm_sql.py keeps the two in step.
+export const modelSql: string = 'FROM {table}'
 
 fn valid(item: Model, name: string, value: any): bool {
     if not item.fields->has(name) { return false }
@@ -131,9 +135,11 @@ export fn find(self: Model, id: any): Lookup {
     if result.rows.length > 1 { return {ok: false, code: "schema_mismatch", row: null} }
     return {ok: true, code: "", row: result.rows.length == 0 ? null : result.rows[0]}
 }
+export const findSql: string = 'WHERE id = ?'
 
 export fn page(self: Model, limit: PageSize, offset: PageOffset = 0): Page {
     let item = checked(self)
     let tail = " ORDER BY " + quoted(item.key) + " LIMIT $1 OFFSET $2"
     return read(item, tail, [limit, offset])
 }
+export const pageSql: string = 'LIMIT {limit}'
