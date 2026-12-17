@@ -1,5 +1,6 @@
 import "kscript/html" as html
 
+/// Wrap source in a pre and code block with the HTML escaped.
 export fn codeBlock(source: string): string {
     return '<pre><code class="language-kscript">' + html.escape(source) + '</code></pre>'
 }

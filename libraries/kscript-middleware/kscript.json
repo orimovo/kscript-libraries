@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "kscript/middleware",
   "kind": "library",
-  "version": "0.1.0-rc.5",
+  "version": "0.1.0-rc.6",
   "exports": { ".": "src/index.kscript" },
   "parts": ["src/types.kscript"],
   "dependencies": {

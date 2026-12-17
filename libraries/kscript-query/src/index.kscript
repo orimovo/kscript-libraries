@@ -1,5 +1,8 @@
+/// Why a query string failed: bad pair, character, escape or size limit.
 export enum Error { pair, character, escape, limit }
+/// Decoded key and value pairs, or the error.
 export interface Decoded { pairs: string[][], error: Error? }
+/// Encoded query text, or the error.
 export interface Encoded { text: string, error: Error? }
 
 fn alphabet(): string => "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._"
@@ -31,6 +34,7 @@ fn unescape(raw: string, form: bool): string? {
     return pending.length == 0 ? text : null
 }
 
+/// Decode a query string into pairs. Splits on delimiters before unescaping, and limits size to 8192 characters and 128 pairs. Form mode treats plus as a space.
 export fn decode(text: string, form: bool = false): Decoded {
     if text == "" { return {pairs: [], error: null} }
     if text.length > 8192 or text->countOf("&") >= 128 { return {pairs: [], error: Error.limit} }
@@ -68,6 +72,7 @@ fn escape(text: string, budget: int, form: bool): string? {
     return output
 }
 
+/// Encode pairs into a query string, escaping every unreserved byte. Returns a limit error when too large.
 export fn encode(pairs: string[][], form: bool = false): Encoded {
     let tooLarge: Encoded = {text: "", error: Error.limit}
     if pairs.length > 128 { return tooLarge }

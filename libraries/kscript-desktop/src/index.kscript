@@ -16,10 +16,12 @@ fn show(op: string, title: string, message: string, seconds: Seconds): Answer {
     return Answer.protocol
 }
 
+/// Show a desktop alert and wait up to seconds. Returns an Answer and never throws for service failures.
 export fn alert(title: string, message: string, seconds: Seconds = 4): Answer {
     return show("desktop.alert", title, message, seconds)
 }
 
+/// Ask the user to confirm on the desktop and wait up to seconds. Returns an Answer.
 export fn confirm(title: string, message: string, seconds: Seconds = 4): Answer {
     return show("desktop.confirm", title, message, seconds)
 }

@@ -1,10 +1,12 @@
-// Compile a bounded stylesheet grammar. Neither rules nor values are
-// evaluated as KScript. Fail the whole sheet if any declaration is invalid.
+/// Compile a bounded stylesheet grammar. Neither rules nor values are
+/// evaluated as KScript. Fail the whole sheet if any declaration is invalid.
 export enum Error { limit, rule, selector, property, variable, value }
+/// Result of compile: the CSS text, or empty text with an error.
 export interface Sheet { css: string, error: Error? }
+/// A pixel length from 0 to 65535.
 export type Pixels with [int] { min: 0, max: 65535 }
 
-// A whole number of rem prints without a decimal point, so 16px is "1rem".
+/// A whole number of rem prints without a decimal point, so 16px is "1rem".
 export fn rem(pixels: Pixels): string => pixels % 16 == 0 ? "{pixels->divFloor(16)}rem" : "{pixels / 16}rem"
 
 fn fail(reason: Error): Sheet => {css: "", error: reason}
@@ -62,6 +64,7 @@ fn value(raw: string, variables: map): string? {
     return values->join(" ")
 }
 
+/// Compiles a limited rule grammar into CSS, substituting variables by name. Input is never evaluated as code; the whole sheet fails with an Error if any selector, property, variable or value is invalid or a size limit is exceeded.
 export fn compile(source: string, variables: map? = null): Sheet {
     let bindings = variables ?? {}
     if source.length > 8192 or bindings->keys().length > 64 or source->countOf('}') > 64 => return fail(limit)

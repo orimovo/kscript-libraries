@@ -1,7 +1,13 @@
+/// The result of dispatch: the request, the status, the matched route name and params, and the Allow header value.
 export interface Context { request: http.Request, status: http.StatusCode, name: string, params: map, allow: string }
+/// A response: status, body, content type, Allow header and an optional Location.
 export interface Response { status: http.StatusCode, body: string, contentType: string, allow: string, location?: string }
 
+/// The value type a form rule converts a field to.
 export enum Kind { text, integer, positive, email, slug, boolean }
+/// A field length bound, 1 to 8192 characters.
 export type Length with [int] { min: 1, max: 8192 }
+/// A form field rule: name, value kind, whether it is required and its length bounds.
 export interface Rule { name: string, kind: Kind, required: bool, minLength: Length, maxLength: Length }
+/// The outcome of reading or checking input: ok flag, status, converted values and per-field errors.
 export interface Validation { ok: bool, status: http.StatusCode, values: map, errors: map }

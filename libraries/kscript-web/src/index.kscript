@@ -2,6 +2,7 @@ import "kscript/http" as http
 import "kscript/router" as router
 import "kscript/query" as codec
 
+/// Builds a router route for a method, path and handler name.
 export fn route(method: http.Method, path: string, name: string): router.Route {
     return router.route(method, path, name)
 }
@@ -40,6 +41,8 @@ export fn dispatch(routes: router.Router, request: http.Request): Context {
     return {request: request, status: http.ok, name: matched.name, params: matched.params, allow: ""}
 }
 
+/// Turns a dispatched context into a 403 context when permitted is false.
+/// A context that already failed dispatch keeps its original status.
 export fn authorize(self: Context, permitted: bool): Context {
     return self.status == http.ok and not permitted ? rejected(self.request, http.forbidden) : self
 }
@@ -56,6 +59,7 @@ fn response(ctx: Context, body: string, contentType: string, status: http.Status
     return {status: status, body: body, contentType: contentType, allow: ctx.allow}
 }
 
+/// Builds a text/plain response. A failed dispatch or a 5xx status yields an empty error body instead.
 @example {
     import "kscript/http" as http
 
@@ -70,14 +74,18 @@ export fn text(self: Context, body: string, status: http.StatusCode = http.ok): 
     return response(self, body, "text/plain", status)
 }
 
+/// Builds a text/html response. A failed dispatch or a 5xx status yields an empty error body instead.
 export fn html(self: Context, markup: string, status: http.StatusCode = http.ok): Response {
     return response(self, markup, "text/html", status)
 }
 
+/// Builds an application/json response from already-encoded JSON. A failed dispatch or a 5xx status yields an empty error body instead.
 export fn json(self: Context, encoded: string, status: http.StatusCode = http.ok): Response {
     return response(self, encoded, "application/json", status)
 }
 
+/// Builds an empty error response for the given status.
+/// Throws WebContract when the status is below 400.
 export fn error(self: Context, status: http.StatusCode = http.internalServerError): Response {
     if status < http.badRequest => throw WebContract "Expected a client or server error status"
     return text(self, "", status)
@@ -86,13 +94,21 @@ export fn error(self: Context, status: http.StatusCode = http.internalServerErro
 /// All convenience responses go through response(), preserving failed routes
 /// and their Allow header even when handlers choose a success response.
 export fn isReady(self: Context): bool => self.status == http.ok
+/// True when the request method equals the given method.
 export fn isMethod(self: Context, method: http.Method): bool => self.request.method == method
+/// Answers 202 with an empty body.
 export fn accepted(self: Context): Response => text(self, "", http.accepted)
+/// Answers 204 with an empty body.
 export fn noContent(self: Context): Response => text(self, "", http.noContent)
+/// Answers 400 with an empty body.
 export fn badRequest(self: Context): Response => error(self, http.badRequest)
+/// Answers 403 with an empty body.
 export fn forbidden(self: Context): Response => error(self, http.forbidden)
+/// Answers 404 with an empty body.
 export fn notFound(self: Context): Response => error(self, http.notFound)
+/// Answers 409 with an empty body.
 export fn conflict(self: Context): Response => error(self, http.conflict)
+/// Answers 503 with an empty body.
 export fn serviceUnavailable(self: Context): Response => error(self, http.serviceUnavailable)
 
 /// Answer 422 for a failure caught at a typed boundary:
@@ -138,11 +154,14 @@ fn integer(raw: string): int? {
     return raw->toInt()
 }
 
+/// Reads a route parameter as a positive integer, default name id.
+/// Returns null when it is missing, malformed, zero, negative or out of range.
 export fn id(self: Context, name: string = "id"): int? {
     let value = integer(self.params->get(name, ""))
     return (value ?? 0) > 0 ? value : null
 }
 
+/// True for a form field name: 1 to 64 characters, starting with a letter, then letters, digits or underscore.
 export fn fieldName(name: string): bool {
     let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
     return name != "" and name.length <= 64 and letters->contains(name[0]) and name->containsOnly(letters + "0123456789_")
@@ -193,6 +212,8 @@ fn convert(raw: string, kind: Kind): any {
     return value
 }
 
+/// Builds a failed Validation with the given status and an empty values map.
+/// The reason is stored under the _request error key.
 export fn invalid(status: http.StatusCode, reason: string): Validation {
     return {ok: false, status: status, values: {}, errors: {_request: reason}}
 }

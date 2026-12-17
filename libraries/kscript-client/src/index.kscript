@@ -5,6 +5,7 @@ fn failure(code: string): Response {
     return {ok: false, code: code, status: null, headers: [], body: ""}
 }
 
+/// Sends one HTTP request through the host service and returns a Response. Enforces limits on headers, URL, body, timeout (up to 4 s) and response size (up to 512 KiB); a failure returns ok false with a code instead of throwing.
 export fn request(method: http.Method, url: string, body: string = "", headers: string[][]? = null, timeout: duration = 3.5s, maxBytes: int = 524288): Response {
     let supplied = headers ?? []
     if supplied.length > 64 or service.byteLength(url) > 8192 or service.byteLength(body) > 524288 { return failure("limit") }
@@ -30,10 +31,12 @@ export fn request(method: http.Method, url: string, body: string = "", headers: 
     return {ok: success, code: success ? "" : "http", status: status, headers: pairs, body: values[1]}
 }
 
+/// Sends a bounded GET request. See request for limits.
 export fn get(url: string, timeout: duration = 3.5s, maxBytes: int = 524288): Response {
     return request(http.Method.GET, url, timeout: timeout, maxBytes: maxBytes)
 }
 
+/// Returns the first response header with the given name, matched in lower case, or null if absent.
 export fn header(self: Response, name: string): string? {
     let key = name->lower()
     for pair in self.headers {
@@ -42,22 +45,28 @@ export fn header(self: Response, name: string): string? {
     return null
 }
 
+/// Sends a bounded POST request with an optional body and headers. See request for limits.
 export fn post(url: string, body: string = "", headers: string[][]? = null, timeout: duration = 3.5s, maxBytes: int = 524288): Response {
     return request(http.Method.POST, url, body, headers, timeout, maxBytes)
 }
 
+/// Sends a bounded HEAD request with optional headers. See request for limits.
 export fn head(url: string, headers: string[][]? = null, timeout: duration = 3.5s, maxBytes: int = 524288): Response {
     return request(http.Method.HEAD, url, headers: headers, timeout: timeout, maxBytes: maxBytes)
 }
 
-// Never classify a failed transfer as an HTTP response.
+/// Never classify a failed transfer as an HTTP response.
 export fn hasStatus(self: Response, status: http.StatusCode): bool => self.status == status
+/// True when the response has a 3xx status.
 export fn isRedirect(self: Response): bool => self.status != null and self.status >= http.multipleChoices and self.status < http.badRequest
+/// True when the response has a 4xx status.
 export fn isClientError(self: Response): bool => self.status != null and self.status >= http.badRequest and self.status < http.internalServerError
+/// True when the response has a 5xx status.
 export fn isServerError(self: Response): bool => self.status != null and self.status >= http.internalServerError
+/// True when a complete HTTP response was received, including an error status.
 export fn hasResponse(self: Response): bool => self.status != null
 
-// Read an exact string by JSON Pointer from a successful, bounded response.
+/// Read an exact string by JSON Pointer from a successful, bounded response.
 export fn jsonString(self: Response, pointer: string): string? {
     if not self.ok or service.byteLength(pointer) > 8192 or service.byteLength(self.body) > 524288 { return null }
     let data = service.call(["http.jsonString", self.body, pointer])

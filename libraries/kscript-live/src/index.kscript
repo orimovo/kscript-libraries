@@ -2,6 +2,7 @@ import "kscript/html" as html
 import "kscript/http" as http
 import "kscript/web" as web
 
+/// Builds a form field record. Throws Component when the name is not a valid field name.
 export fn field(name: string, label: string, value: string = "", error: string = ""): Field {
     if not web.fieldName(name) => throw Component "Invalid field name"
     return {name: name, label: label, value: value, error: error}
@@ -11,6 +12,8 @@ fn validToken(token: string): bool {
     return token.length == 64 and token->containsOnly("0123456789abcdef")
 }
 
+/// Renders a POST form with hidden action and token inputs and one labelled text input per field.
+/// Labels, values and errors are HTML-escaped. Throws Component for an invalid action, token or field.
 export fn form(action: string, token: string, fields: list, submit: string): string {
     if not web.fieldName(action) => throw Component "Invalid action name"
     return markup(action, token, fields, submit)
@@ -68,6 +71,8 @@ fn posted(ctx: web.Context, token: string): web.Validation {
     return {ok: true, status: http.ok, values: fields->remove("_token"), errors: {}}
 }
 
+/// Validates a posted form: route, POST method, same-origin fetch metadata, matching CSRF token and action name.
+/// Returns the checked field values, or a failed Validation.
 export fn submit(ctx: web.Context, action: string, token: string, rules: list): web.Validation {
     let data = posted(ctx, token)
     if not data.ok { return data }
@@ -77,16 +82,18 @@ export fn submit(ctx: web.Context, action: string, token: string, rules: list): 
     return web.check(data.values->remove("_action"), rules)
 }
 
-// A binding supplies both the visible input and its validation rule. State
-// stays on the server. Only these inputs may arrive with the action.
+/// A binding supplies both the visible input and its validation rule. State
+/// stays on the server. Only these inputs may arrive with the action.
 export fn bind(rule: web.Rule, label: string, value: string = "", error: string = ""): Binding {
     return {rule: rule, label: label, value: value, error: error}
 }
 
+/// Declares a named component action with a submit label and optional input bindings.
 export fn action(name: string, submit: string, bindings: list? = null): Action {
     return {name: name, submit: submit, bindings: bindings ?? []}
 }
 
+/// Declares a component with an ID, server-side state and its actions.
 export fn component(id: string, state: map, actions: list): Component {
     return {id: id, state: state, actions: actions}
 }
@@ -120,8 +127,8 @@ fn checked(components: list): list {
     return components
 }
 
-// A frame posts to its own document. The adjacent link works even when a
-// browser or embedding policy blocks frames. Only allow local route prefixes.
+/// A frame posts to its own document. The adjacent link works even when a
+/// browser or embedding policy blocks frames. Only allow local route prefixes.
 export fn frame(id: string, title: string, base: string = "/live"): string {
     if not web.fieldName(id) or title->isBlank() or title.length > 256 => throw Component "Invalid frame ID or title"
     if not base->startsWith("/") or base.length + id.length + 1 > 2048 => throw Component "Expected an absolute frame path up to 2048 characters"
@@ -149,9 +156,10 @@ fn sections(components: list, token: string, suffix: string): string {
     return body
 }
 
+/// Renders every component as a section with one form per action.
 export fn render(components: list, token: string): string => sections(components, token, "")
 
-// The version belongs to this instance, so a sibling can remain untouched.
+/// The version belongs to this instance, so a sibling can remain untouched.
 export fn fragment(instance: Component, token: string, revision: Revision): string {
     return sections([instance], token, ".{revision}")
 }
@@ -190,26 +198,30 @@ fn deliver(ctx: web.Context, components: list, token: string, revision: Revision
     return rejected(web.invalid(http.forbidden, "action"))
 }
 
+/// Matches a posted action against the declared components and validates its inputs.
+/// Returns an Event, or a rejected Event carrying the failed Validation.
 export fn dispatch(ctx: web.Context, components: list, token: string): Event {
     return deliver(ctx, components, token, null)
 }
 
-// Select the authorized instance from the route, never from the submitted
-// action. The application must also check this revision in its atomic write.
+/// Select the authorized instance from the route, never from the submitted
+/// action. The application must also check this revision in its atomic write.
 export fn update(ctx: web.Context, instance: Component, token: string, revision: Revision): Event {
     return deliver(ctx, [instance], token, revision)
 }
 
-// The application supplies authorized components and performs any writes.
-// Keep the lifecycle independent of storage and host permissions.
+/// The application supplies authorized components and performs any writes.
+/// Keep the lifecycle independent of storage and host permissions.
 export fn snapshot(components: list, token: string): Snapshot {
     return {status: http.ok, components: components, token: token, revision: null}
 }
 
+/// Builds a Snapshot of one component instance at a given revision.
 export fn scoped(instance: Component, token: string, revision: Revision): Snapshot {
     return {status: http.ok, components: [instance], token: token, revision: revision}
 }
 
+/// Builds an empty Snapshot for an error status. Throws Component when the status is below 400.
 export fn unavailable(status: http.StatusCode = http.serviceUnavailable): Snapshot {
     if status < http.badRequest => throw Component "Unavailable components require an error status"
     return {status: status, components: [], token: "", revision: null}
@@ -230,8 +242,8 @@ fn checkedStatus(view: Snapshot): http.StatusCode {
     return http.ok
 }
 
-// Only a validated submission exposes a change. Keep the authorized instance
-// for a stale form or field error so a component document can offer a retry.
+/// Only a validated submission exposes a change. Keep the authorized instance
+/// for a stale form or field error so a component document can offer a retry.
 export fn open(ctx: web.Context, view: Snapshot): Page {
     if not ctx->isReady() { return failed(ctx.status) }
     let loaded = checkedStatus(view)
@@ -252,8 +264,8 @@ export fn open(ctx: web.Context, view: Snapshot): Page {
     return failed(status)
 }
 
-// A scoped conflict needs a fresh revision before the user can retry. Never
-// redispatch the POST during a refresh or render pre-write data as a success.
+/// A scoped conflict needs a fresh revision before the user can retry. Never
+/// redispatch the POST during a refresh or render pre-write data as a success.
 export fn saved(self: Page, write: Write): Page {
     if self.change == null { return failed(http.internalServerError) }
     if not write.ok or not (write.affected in [0, 1]) { return failed(http.serviceUnavailable) }
@@ -262,6 +274,8 @@ export fn saved(self: Page, write: Write): Page {
     return {snapshot: self.snapshot, status: status, errors: {}, change: null, reload: true}
 }
 
+/// Swaps in a fresh Snapshot after a write.
+/// Fails the page when no reload is pending, the snapshot is invalid, the component changed or the revision did not advance.
 export fn refresh(self: Page, view: Snapshot): Page {
     if not self.reload { return failed(http.internalServerError) }
     let loaded = checkedStatus(view)
@@ -275,6 +289,8 @@ export fn refresh(self: Page, view: Snapshot): Page {
     return ready(view, self.status, {})
 }
 
+/// Renders the page as an HTML response.
+/// Answers a bare error while a change or reload is still pending or the page failed.
 export fn reply(self: Page, ctx: web.Context): web.Response {
     if self.change != null or self.reload { return ctx->error() }
     if self.status != http.ok { return ctx->error(self.status) }
@@ -283,18 +299,18 @@ export fn reply(self: Page, ctx: web.Context): web.Response {
     return ctx->html(sections(view.components, view.token, suffix))
 }
 
-// Component block (F14). The application loads the authorized instance and
-// lists one handler per declared action:
-//
-//     return live(ctx.request, component: counter(row), token: session.token, revision: row.revision) {
-//         on("increment") { return counter(store.bump(row)) }
-//         on("rename", rename)
-//     }
-//
-// The block runs `open` once: route, method, origin, CSRF token, revision and
-// the action's own bindings are checked before any handler runs. A handler
-// performs the write and returns the fresh instance to render. GET and HEAD,
-// and every rejected POST, render or answer through `finish`.
+/// Component block (F14). The application loads the authorized instance and
+/// lists one handler per declared action:
+///
+///     return live(ctx.request, component: counter(row), token: session.token, revision: row.revision) {
+///         on("increment") { return counter(store.bump(row)) }
+///         on("rename", rename)
+///     }
+///
+/// The block runs `open` once: route, method, origin, CSRF token, revision and
+/// the action's own bindings are checked before any handler runs. A handler
+/// performs the write and returns the fresh instance to render. GET and HEAD,
+/// and every rejected POST, render or answer through `finish`.
 export fn block(request: http.Request, component: Component, token: string, revision: Revision? = null): Live {
     let context: web.Context = {request: request, status: request.status, name: "", params: {}, allow: ""}
     let view = revision == null ? snapshot([component], token) : scoped(component, token, revision ?? 0)
@@ -302,32 +318,35 @@ export fn block(request: http.Request, component: Component, token: string, revi
             revision: revision, selected: false}
 }
 
-// Selects the handler for the validated action. Only the first match runs.
+/// Selects the handler for the validated action. Only the first match runs.
 export fn on(self: Live, name: string): Live {
     if self.selected or (self.page.change?.action ?? "") != name { return self }
     return {context: self.context, page: self.page, component: self.component, token: self.token,
             revision: self.revision, selected: true}
 }
 
+/// True once on has selected a handler for this action.
 export fn matches(self: Live): bool => self.selected
 
+/// Returns the validated action input for the handler. Throws Component when no action was validated.
 export fn context(self: Live): Input {
     let change: Change = self.page.change ?? throw Component "No validated action"
     return {id: change.id, state: change.state, action: change.action, values: change.values}
 }
 
-// A typed handler parameter after the input reads one validated field of
-// this action's bindings. Undeclared fields never reach the page change.
+/// A typed handler parameter after the input reads one validated field of
+/// this action's bindings. Undeclared fields never reach the page change.
 export fn param(self: Live, name: string): string? {
     let values = self.page.change?.values ?? {}
     return values->has(name) ? "{values[name]}" : null
 }
 
+/// Answers 422 with an empty body.
 export fn reject(self: Live, name: string): web.Response => self.context->error(http.unprocessableContent)
 
-// The handler wrote and returned the fresh instance. A scoped write must have
-// advanced the revision by one, so the next form carries the next revision.
-// A concurrent write then makes that form stale (409), never silently lost.
+/// The handler wrote and returned the fresh instance. A scoped write must have
+/// advanced the revision by one, so the next form carries the next revision.
+/// A concurrent write then makes that form stale (409), never silently lost.
 export fn handle(self: Live, value: Component): web.Response {
     if value.id != self.component.id { return self.context->error() }
     let markup = self.revision == null ? render([value], self.token)
@@ -335,9 +354,10 @@ export fn handle(self: Live, value: Component): web.Response {
     return self.context->html(markup)
 }
 
+/// Renders the page, or answers the rejection, when no handler ran.
 export fn finish(self: Live): web.Response => reply(self.page, self.context)
 
-// A handler failure answers a bare status and never echoes err.message.
+/// A handler failure answers a bare status and never echoes err.message.
 export fn fail(self: Live, err: map): web.Response {
     let kind = err.type
     let status = kind == "NotFound" ? http.notFound

@@ -1,16 +1,28 @@
+/// A route definition: method, path pattern and handler name.
 export interface Route { method: string, path: string, name: string }
+/// A compiled route table.
 export interface Router { entries: list }
+/// Result of matching a request: status, route name, captured parameters and the Allow list for a 405.
 export interface Match { status: int, name: string, params: map, allow: string }
 
+/// HTTP methods a route may use.
 export enum Method { GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS }
+/// Status of a successful match.
 export const ok: int = 200
+/// Status for a malformed method or path.
 export const badRequest: int = 400
+/// Status when no route matches the path.
 export const notFound: int = 404
+/// Status when the path matches but not for this method.
 export const methodNotAllowed: int = 405
 
+/// Define a GET route.
 export fn get(path: string, name: string): Route => route(Method.GET, path, name)
+/// Define a POST route.
 export fn post(path: string, name: string): Route => route(Method.POST, path, name)
+/// True when the match found a route.
 export fn matched(self: Match): bool => self.status == ok
+/// The captured path parameter with this name, or null.
 export fn parameter(self: Match, name: string): string? => self.params->get(name, null)
 
 fn identifier(value: string): bool {
@@ -40,6 +52,7 @@ fn segments(path: string, pattern: bool): list? {
     return parts
 }
 
+/// Define a route record from a method, a path pattern and a name. Validation happens in group() and table().
 export fn route(method: string, path: string, name: string): Route {
     return {method: method, path: path, name: name}
 }
@@ -53,6 +66,7 @@ fn checkRoute(item: any) {
     if not identifier(item.name) => throw RouteContract "Expected a route identifier"
 }
 
+/// Prefix every route path. Validates the prefix and routes and allows at most 256 routes.
 export fn group(prefix: string, routes: list): list {
     if segments(prefix, true) == null or routes.length > 256 => throw RouteContract "Expected a valid prefix and at most 256 routes"
     var result = []
@@ -65,8 +79,8 @@ export fn group(prefix: string, routes: list): list {
     return result
 }
 
-// One bit per segment gives lexicographic precedence to the first differing
-// literal. Replacing each capture with ":" detects equivalent patterns.
+/// One bit per segment gives lexicographic precedence to the first differing
+/// literal. Replacing each capture with ":" detects equivalent patterns.
 export fn table(routes: list): Router {
     if routes.length > 256 => throw RouteContract "A table permits at most 256 routes"
     var entries = []
@@ -106,6 +120,7 @@ fn failure(status: int, allow: string = ""): Match {
     return {status: status, name: "", params: {}, allow: allow}
 }
 
+/// Match a method and path against the table. Returns 400 for an invalid method or path, 405 with an Allow list, or 404. Paths are never decoded or normalised.
 export fn match(router: Router, method: string, path: string): Match {
     if method == "" or method.length > 32 { return failure(badRequest) }
     if not method->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") { return failure(badRequest) }

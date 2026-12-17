@@ -1,4 +1,5 @@
 // The CLI owns the verified VSIX path and the editor process.
+/// Map ide command arguments to an action record. Only install is accepted.
 export fn command(args: list): map {
     if args == ["install"] {
         return {action: "installEditor", editor: "vscode"}

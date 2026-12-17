@@ -6,13 +6,17 @@ fn request(fields: string[]): string {
     return reply.values[0]
 }
 
+/// Hashes a password through the crypto service and returns the encoded hash.
 export fn hashPassword(password: string): string => request(["crypto.hashPassword", password])
 
+/// True when the password matches the hash. Throws CryptoService on an unexpected service result.
 export fn verifyPassword(password: string, hash: string): bool {
     let result = request(["crypto.verifyPassword", password, hash])
     if not (result in ["0", "1"]) => throw CryptoService "Invalid password verification result"
     return result == "1"
 }
 
+/// Returns a random token from the crypto service.
 export fn randomToken(): string => request(["crypto.randomToken"])
+/// Returns the SHA-256 digest of a value from the crypto service.
 export fn sha256(value: string): string => request(["crypto.sha256", value])

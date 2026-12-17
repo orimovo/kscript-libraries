@@ -1,5 +1,5 @@
-// A migration records schema operations as data. SQL is rendered only when
-// a plan runs, once the database dialect is known.
+/// A migration records schema operations as data. SQL is rendered only when
+/// a plan runs, once the database dialect is known.
 export interface Migration {
     name: string
     side: string
@@ -12,7 +12,9 @@ export interface Migration {
     explicit: bool
 }
 
+/// Database dialects a plan can be rendered for.
 export type Dialect with [string] { oneOf: ["sqlite", "postgres"] }
+/// Maximum length of a string column, 1 to 65535.
 export type Length with [int] { min: 1, max: 65535 }
 
 // Identifiers come from the migration source. Validate and quote every one,
@@ -29,6 +31,7 @@ fn quoted(name: string): string {
     return '"' + name + '"'
 }
 
+/// Start an empty migration with the given name. Steps are recorded as data.
 export fn block(name: string): Migration {
     return {
         name: name, side: "up", inside: false, group: "", target: "",
@@ -47,37 +50,44 @@ fn top(self: Migration, inside: bool) {
     }
 }
 
-// up() and down() group the steps for each direction. Without down() the
-// plan reverses up() when every step can be reversed.
+/// up() and down() group the steps for each direction. Without down() the
+/// plan reverses up() when every step can be reversed.
 export fn up(self: Migration): Migration {
     top(self, true)
     return self->set("inside", true)->set("side", "up")
 }
+/// Close the up() group.
 export fn leaveUp(self: Migration): Migration => self->set("inside", false)
 
+/// Start the explicit down() group. Only one is allowed, and not inside a table block.
 export fn down(self: Migration): Migration {
     top(self, true)
     if self.explicit => throw MigrationError "Expected one down()"
     return self->set("inside", true)->set("side", "down")->set("explicit", true)
 }
+/// Close the down() group and return to recording up steps.
 export fn leaveDown(self: Migration): Migration => self->set("inside", false)->set("side", "up")
 
+/// Begin a create-table block. The table name is validated and quoted when used.
 export fn create(self: Migration, table: string): Migration {
     top(self, false)
     quoted(table)
     return self->set("group", "create")->set("target", table)->set("columns", [])
 }
+/// End the create-table block and record the step. Throws when it has no columns.
 export fn leaveCreate(self: Migration): Migration {
     if self.columns.length == 0 => throw MigrationError "Expected at least one column"
     let op = {kind: "create", table: self.target, columns: self.columns}
     return record(self, op)->set("group", "")->set("target", "")->set("columns", [])
 }
 
+/// Begin a block that alters an existing table. The table name is validated.
 export fn table(self: Migration, table: string): Migration {
     top(self, false)
     quoted(table)
     return self->set("group", "table")->set("target", table)->set("columns", [])
 }
+/// End the table block and record any pending added columns.
 export fn leaveTable(self: Migration): Migration => flush(self)->set("group", "")->set("target", "")
 
 // Columns added in a table() block become one step, ending at the next
@@ -93,29 +103,34 @@ fn altering(self: Migration): Migration {
     return flush(self)
 }
 
+/// Record a step that drops a column. Only valid inside table().
 export fn dropColumn(self: Migration, column: string): Migration {
     quoted(column)
     return record(altering(self), {kind: "dropColumn", table: self.target, column: column})
 }
 
+/// Record a step that renames a column. Only valid inside table().
 export fn renameColumn(self: Migration, from: string, to: string): Migration {
     quoted(from)
     quoted(to)
     return record(altering(self), {kind: "renameColumn", table: self.target, from: from, to: to})
 }
 
+/// Record a step that drops a table. Not reversible without down().
 export fn drop(self: Migration, table: string): Migration {
     top(self, false)
     quoted(table)
     return record(self, {kind: "drop", table: table, exists: false})
 }
 
+/// Record a step that drops a table only when it exists. Not reversible without down().
 export fn dropIfExists(self: Migration, table: string): Migration {
     top(self, false)
     quoted(table)
     return record(self, {kind: "drop", table: table, exists: true})
 }
 
+/// Record a step that renames a table.
 export fn rename(self: Migration, from: string, to: string): Migration {
     top(self, false)
     quoted(from)
@@ -136,20 +151,28 @@ fn add(self: Migration, name: string, kind: string, length: int = 0, references:
     return self->set("columns", self.columns->push(column))
 }
 
+/// Add the primary key column id. Only valid inside create(), and it takes no modifiers.
 export fn id(self: Migration): Migration => add(self, "id", "id")
+/// Add a string column, 255 characters long unless length is given.
 export fn string(self: Migration, name: string, length: Length = 255): Migration => add(self, name, "string", length: length)
+/// Add a text column.
 export fn text(self: Migration, name: string): Migration => add(self, name, "text")
+/// Add an integer column.
 export fn integer(self: Migration, name: string): Migration => add(self, name, "integer")
+/// Add a big integer column.
 export fn bigInteger(self: Migration, name: string): Migration => add(self, name, "bigInteger")
+/// Add a boolean column.
 export fn boolean(self: Migration, name: string): Migration => add(self, name, "boolean")
+/// Add a floating point column.
 export fn float(self: Migration, name: string): Migration => add(self, name, "float")
 
+/// Add a column that references the id of another table. Both names are validated.
 export fn foreignId(self: Migration, name: string, references: string): Migration {
     quoted(references)
     return add(self, name, "foreign", references: references)
 }
 
-// Text columns: the SQL provider returns timestamps only as text.
+/// Text columns: the SQL provider returns timestamps only as text.
 export fn timestamps(self: Migration): Migration {
     return add(add(self, "created_at", "text", nullable: true), "updated_at", "text", nullable: true)
 }
@@ -164,9 +187,13 @@ fn amend(self: Migration, key: string, value: any): Migration {
     return self->set("columns", self.columns->slice(0, last)->push(column->set(key, value)))
 }
 
+/// Make the last added column nullable.
 export fn modifyNullable(self: Migration): Migration => amend(self, "nullable", true)
+/// Make the last added column unique.
 export fn modifyUnique(self: Migration): Migration => amend(self, "unique", true)
+/// Create an index on the last added column.
 export fn modifyIndex(self: Migration): Migration => amend(self, "index", true)
+/// Set a literal default on the last added column. Only int, float, bool and string values are accepted.
 export fn modifyDefault(self: Migration, value: any): Migration {
     let kind = value->type()
     if not (kind in ["int", "float", "bool", "string"]) => throw MigrationError "Expected a literal default"
@@ -290,9 +317,9 @@ fn statements(ops: list, dialect: Dialect): string[] {
     return result
 }
 
-// Render the plan for one database. Versions follow the order of the list,
-// starting from 1. Pass the result to sql.migrate, sql.verify or sql.rollback.
-// Rendering never touches a database, so it also works as a dry run.
+/// Render the plan for one database. Versions follow the order of the list,
+/// starting from 1. Pass the result to sql.migrate, sql.verify or sql.rollback.
+/// Rendering never touches a database, so it also works as a dry run.
 export fn plan(migrations: list, dialect: Dialect): list {
     if migrations.length == 0 or migrations.length > 256 => throw MigrationError "Expected 1 to 256 migrations"
     var result = []

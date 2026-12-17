@@ -1,5 +1,8 @@
+/// Reasons a CSV decode or encode can fail: bad quoting, bad line break, a control character, uneven column counts or a size limit.
 export enum Error { quote, lineBreak, character, columns, limit }
+/// Result of decode: the parsed rows, or an empty list with an error.
 export interface Decoded { rows: string[][], error: Error? }
+/// Result of encode: the CSV text, or empty text with an error.
 export interface Encoded { text: string, error: Error? }
 
 fn valid(chars: list): bool {
@@ -11,6 +14,7 @@ fn valid(chars: list): bool {
 
 fn invalid(error: Error): Decoded => {rows: [], error: error}
 
+/// Parses CSV text of up to 8192 characters into rows of fields. Control characters other than tab and line breaks are rejected, and the result carries an Error instead of throwing.
 export fn decode(text: string): Decoded {
     if text.length > 8192 { return invalid(Error.limit) }
     let input = text->chars()
@@ -63,6 +67,7 @@ export fn decode(text: string): Decoded {
     return {rows: rows, error: null}
 }
 
+/// Writes rows as CSV with CRLF line breaks, quoting fields that need it. Rows must have the same nonzero column count, at most 256 rows and 64 columns and 8192 characters in total; control characters are rejected.
 export fn encode(rows: string[][]): Encoded {
     let tooLarge: Encoded = {text: "", error: Error.limit}
     if rows.length > 256 { return tooLarge }
