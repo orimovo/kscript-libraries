@@ -176,7 +176,7 @@ export fn browser(request: BrowserRequest, origin: string): Browser {
     return {identity: {state: State.guest, user: null}, csrf: reply.values[2], setCookie: field}
 }
 
-fn post(request: BrowserRequest, origin: string, csrf: string, operation: string, args: string[]): service.Reply {
+fn post(request: BrowserRequest, origin: string, csrf: string, operation: string, args: list<string>): service.Reply {
     let denied: service.Reply = {ok: false, code: "credentials", values: []}
     if request.method != BrowserMethod.POST or not sameOrigin(request, origin) or not isHex256(csrf) { return denied }
     let secret = browserSecret(request.headers)

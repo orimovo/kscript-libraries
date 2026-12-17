@@ -5,7 +5,7 @@ export type Dialect with [string] { oneOf: ["sqlite", "postgres"] }
 /// SQL text with its bind parameters.
 export interface Statement { text: string, params: list }
 /// A versioned migration with up and down statements.
-export interface Migration { version: Version, up: string[], down: string[] }
+export interface Migration { version: Version, up: list<string>, down: list<string> }
 
 /// Query result: success flag, failure code and rows.
 export interface Rows { ok: bool, code: string, rows: list }

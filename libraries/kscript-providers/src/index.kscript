@@ -43,7 +43,7 @@ fn checkImage(image: string) {
     }
 }
 
-fn selection(required: list, omit: string[]?): list {
+fn selection(required: list, omit: list<string>?): list {
     var labels = required
     let extra = omit ?? []
     if extra.length > 32 => throw Validation "Expected at most 32 additional labels"
@@ -58,7 +58,7 @@ fn selection(required: list, omit: string[]?): list {
 
 /// Builds a local run plan for an entry script. Throws Validation for an invalid entry path or omit label.
 /// Only describes the commands. Nothing is executed.
-export fn development(entry: string, omit: string[]? = null): Development {
+export fn development(entry: string, omit: list<string>? = null): Development {
     checkEntry(entry)
     return {
         provider: Provider.local,
@@ -71,7 +71,7 @@ export fn development(entry: string, omit: string[]? = null): Development {
 /// Builds a docker deployment plan for an entry script and an image pinned by SHA-256.
 /// The container runs with no network, a read-only filesystem, no capabilities and a non-root user.
 /// Throws Validation for an invalid entry, image or omit label. Nothing is executed.
-export fn deployment(entry: string, image: string, omit: string[]? = null): Deployment {
+export fn deployment(entry: string, image: string, omit: list<string>? = null): Deployment {
     checkEntry(entry)
     checkImage(image)
     return {
@@ -171,7 +171,7 @@ export fn service(self: Setup, name: string, image: string): Setup {
 }
 
 /// Removes the named services from a setup.
-export fn without(self: Setup, names: string[]): Setup {
+export fn without(self: Setup, names: list<string>): Setup {
     var services = self.services
     for name in names {
         checkService(name)
@@ -181,14 +181,14 @@ export fn without(self: Setup, names: string[]): Setup {
 }
 
 /// Adds required environment variable names. KSCRIPT_ENV and invalid names are rejected.
-export fn env(self: Setup, require: string[]): Setup {
+export fn env(self: Setup, require: list<string>): Setup {
     var required = self.required
     for name in require => required = required->push(name)
     return checked(self->set("required", required->unique()))
 }
 
 /// Returns the required variable names that are not in the available list.
-export fn missing(self: Setup, available: string[]): list {
+export fn missing(self: Setup, available: list<string>): list {
     return checked(self).required->filter(fn(name) => not (name in available))
 }
 
@@ -219,7 +219,7 @@ export fn check(self: Setup, path: string, every: int = 30, timeout: int = 5, tr
 export fn block(
     name: string, parent: Setup? = null, kind: Process? = null, entry: string? = null,
     port: port? = null, restart: string? = null, services: map? = null,
-    require: string[]? = null, settings: map? = null, health: string? = null
+    require: list<string>? = null, settings: map? = null, health: string? = null
 ): Setup {
     var plan = run(setup(name, parent), kind, entry, port, restart)
     let images = services ?? {}

@@ -1,6 +1,6 @@
 import "kscript/service" as service
 
-fn request(fields: string[]): string {
+fn request(fields: list<string>): string {
     let reply = service.call(fields)
     if not reply.ok or reply.values.length != 1 => throw CryptoService "Expected one cryptographic result"
     return reply.values[0]

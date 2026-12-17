@@ -135,7 +135,7 @@ export fn target(setup: Setup, image: string): Environment {
 // A short site declaration or a complete setup from a separate planner.
 export fn block(
     name: string, image: string, setup: Setup? = null, port: port? = null,
-    restart: string? = null, require: string[]? = null, health: string? = null
+    restart: string? = null, require: list<string>? = null, health: string? = null
 ): Environment {
     checkPart(name)
     if setup != null {

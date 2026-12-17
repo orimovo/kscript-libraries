@@ -10,7 +10,7 @@ export interface Index { documents: map }
 /// A document to index: ID, title and body. Title up to 256 and body up to 4096 characters.
 export interface Document { id: Id, title: string, body: string }
 /// A page of matching document IDs and the total number of matches.
-export interface Results { ids: string[], total: int }
+export interface Results { ids: list<string>, total: int }
 
 /// Returns an empty Index.
 export fn index(): Index => {documents: {}}

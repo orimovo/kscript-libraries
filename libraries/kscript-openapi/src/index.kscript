@@ -5,7 +5,7 @@ import "kscript/router" as router
 /// An API operation: method, path, name, summary and success status.
 export interface Operation { method: http.Method, path: string, name: string, summary: string, status: http.StatusCode }
 /// A client request built for an operation: method, path, body, headers and expected status.
-export interface Request { method: http.Method, path: string, body: string, headers: string[][], status: http.StatusCode }
+export interface Request { method: http.Method, path: string, body: string, headers: list<list<string>>, status: http.StatusCode }
 
 /// Builds an Operation from a route, with an optional summary and success status.
 export fn operation(route: router.Route, summary: string = "", status: http.StatusCode = http.ok): Operation {

@@ -6,7 +6,7 @@ fn failure(code: string): Response {
 }
 
 /// Sends one HTTP request through the host service and returns a Response. Enforces limits on headers, URL, body, timeout (up to 4 s) and response size (up to 512 KiB); a failure returns ok false with a code instead of throwing.
-export fn request(method: http.Method, url: string, body: string = "", headers: string[][]? = null, timeout: duration = 3.5s, maxBytes: int = 524288): Response {
+export fn request(method: http.Method, url: string, body: string = "", headers: list<list<string>>? = null, timeout: duration = 3.5s, maxBytes: int = 524288): Response {
     let supplied = headers ?? []
     if supplied.length > 64 or service.byteLength(url) > 8192 or service.byteLength(body) > 524288 { return failure("limit") }
     if timeout.ms < 1 or timeout.ms > 4000 or maxBytes < 1 or maxBytes > 524288 { return failure("input") }
@@ -46,12 +46,12 @@ export fn header(self: Response, name: string): string? {
 }
 
 /// Sends a bounded POST request with an optional body and headers. See request for limits.
-export fn post(url: string, body: string = "", headers: string[][]? = null, timeout: duration = 3.5s, maxBytes: int = 524288): Response {
+export fn post(url: string, body: string = "", headers: list<list<string>>? = null, timeout: duration = 3.5s, maxBytes: int = 524288): Response {
     return request(http.Method.POST, url, body, headers, timeout, maxBytes)
 }
 
 /// Sends a bounded HEAD request with optional headers. See request for limits.
-export fn head(url: string, headers: string[][]? = null, timeout: duration = 3.5s, maxBytes: int = 524288): Response {
+export fn head(url: string, headers: list<list<string>>? = null, timeout: duration = 3.5s, maxBytes: int = 524288): Response {
     return request(http.Method.HEAD, url, headers: headers, timeout: timeout, maxBytes: maxBytes)
 }
 

@@ -16,7 +16,7 @@ fn validTag(code: string): bool {
     return true
 }
 
-fn checkLocales(locales: string[]) {
+fn checkLocales(locales: list<string>) {
     if locales.length <= 0 or locales.length > 128 => throw LocaleError "Expected 1 to 128 locales"
     var seen = {}
     for code in locales {
@@ -25,7 +25,7 @@ fn checkLocales(locales: string[]) {
     }
 }
 
-fn choose(wish: string, locales: string[], exact: bool): string? {
+fn choose(wish: string, locales: list<string>, exact: bool): string? {
     if not validTag(wish) { return null }
     let wanted = wish->lower()
     var related: string? = null
@@ -41,7 +41,7 @@ fn choose(wish: string, locales: string[], exact: bool): string? {
 
 // Reject ambiguous separators before removing any prefix. In particular,
 // stripping a locale from /fr//host must never produce a network-path URL.
-fn parse(path: string, locales: string[]): map? {
+fn parse(path: string, locales: list<string>): map? {
     checkLocales(locales)
     if path.length > 2048 or not path->startsWith("/") or path->contains("//") { return null }
     for char in path->chars() {
@@ -58,7 +58,7 @@ fn parse(path: string, locales: string[]): map? {
 }
 
 /// The locale of a path from its prefix, or the first locale when unprefixed. Returns null for an unsafe path.
-export fn pageLanguage(path: string, locales: string[]): string? {
+export fn pageLanguage(path: string, locales: list<string>): string? {
     return parse(path, locales)?.code
 }
 
@@ -69,7 +69,7 @@ fn local(plain: string, code: string, fallback: string): string? {
 }
 
 /// Rewrite a path for a locale, keeping any anchor. Returns null for an unsafe path or unknown locale.
-export fn localePath(path: string, code: string, locales: string[]): string? {
+export fn localePath(path: string, code: string, locales: list<string>): string? {
     if path.length > 2048 { return null }
     var anchor = ""
     if path->contains("#") {
@@ -89,7 +89,7 @@ export fn localePath(path: string, code: string, locales: string[]): string? {
 }
 
 /// The local path to redirect to for the asked or cookie language, or null when none is needed. Only local paths are returned.
-export fn languageRedirect(path: string, locales: string[], asked: string? = null, cookie: string? = null): string? {
+export fn languageRedirect(path: string, locales: list<string>, asked: string? = null, cookie: string? = null): string? {
     let page = parse(path, locales) ?? {}
     if page.length == 0 { return null }
     if asked == null and page.prefixed { return null }
