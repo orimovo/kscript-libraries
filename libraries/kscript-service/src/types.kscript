@@ -1,1 +1,1 @@
-export interface Reply { ok: bool, code: string, values: string[] }
+export interface Reply { ok: bool, code: string, values: list<string> }
