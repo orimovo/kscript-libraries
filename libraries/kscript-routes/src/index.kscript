@@ -109,13 +109,6 @@ export fn param(self: Scope, name: string): string? {
     return null
 }
 
-// A path value that fails conversion names no resource. Missing or invalid
-// query input is unprocessable. The handler never runs.
-export fn reject(self: Scope, name: string): bool {
-    if not matches(self) { return finish(self) }
-    return http.respond(self.request, name in self.params ? http.notFound : http.unprocessableContent)
-}
-
 export fn handle(self: Scope, value: string): bool {
     if not matches(self) { return finish(self) }
     return http.respond(self.request, http.ok, value)
@@ -131,4 +124,21 @@ export fn finish(self: Scope): bool {
     if self.selected { return http.respond(request, self.status) }
     if self.allow.length > 0 { return http.respond(request, http.methodNotAllowed, allow: self.allow->join(", ")) }
     return http.respond(request, http.notFound)
+}
+
+// A catchable failure thrown by a selected handler. The body never echoes
+// err.message, and fatal codes never reach this hook.
+export fn fail(self: Scope, err: map): bool {
+    let kind = err.type
+    let status = kind == "NotFound" ? http.notFound
+        : kind == "Validation" ? http.unprocessableContent
+        : kind == "Forbidden" ? http.forbidden
+        : http.internalServerError
+    return http.respond(self.request, status)
+}
+
+// A handler parameter that is missing or does not convert. A path parameter
+// answers 404 because the URL names nothing. Other input answers 422.
+export fn reject(self: Scope, name: string): bool {
+    return http.respond(self.request, self.params->has(name) ? http.notFound : http.unprocessableContent)
 }
