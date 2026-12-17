@@ -247,11 +247,17 @@ def check(kscript, root):
         assert result["omitted"] == ["kscript/" + name for name in packages], result
         cli("check", "web.kscript", "--locked", error="KS_IMPORT")
     cli("lib", "get")
+    # An application file may change under the lock. A locked dependency may not.
     card = app / "_components/hello-card.kscript"
     original = card.read_bytes()
     card.write_bytes(original + b"\n")
-    cli("check", "web.kscript", "--locked", error="KS_LOCK_DRIFT")
+    cli("check", "web.kscript", "--locked")
     card.write_bytes(original)
+    dependency = app / "kscript-html/src/index.kscript"
+    original = dependency.read_bytes()
+    dependency.write_bytes(original + b"\n")
+    cli("check", "web.kscript", "--locked", error="KS_LOCK_DRIFT")
+    dependency.write_bytes(original)
 
     exe = root / ("web.exe" if os.name == "nt" else "web")
     cli("build", "web.kscript", "--out", exe, "--locked")
