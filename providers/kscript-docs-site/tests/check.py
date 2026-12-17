@@ -175,6 +175,13 @@ def check(binary, root):
     # The connection failing is a failure, and no output is printed.
     code, err = go(run=lambda command, **kw: subprocess.CompletedProcess(command, 255))
     assert code == 1 and err == ""
+
+    def hang(command, **kw):
+        raise subprocess.TimeoutExpired(command, 300)
+
+    code, err = go(run=hang)
+    assert code == 1 and json.loads(err)["diagnostics"] == [{"code": "KS_DOCS_SSH"}]
+    assert not any(v in err for v in VALUES.values())
     # A host-key mismatch makes ssh fail the same way. Strict checking is in the command, shown above.
     print(f"docs-site passed locked plans, {len(NAMES) * 4 + sum(map(len, invalid.values()))} refused values, "
           "denied grants and the executable against a fake ssh.")
