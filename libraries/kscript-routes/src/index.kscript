@@ -2,6 +2,7 @@ import "kscript/policy" as policies
 import "kscript/router" as router
 import "kscript/http" as http
 import "kscript/middleware" as gate
+import "kscript/web" as web
 
 // A rejected match still owns the path and method. Never fall through to
 // another handler or confuse a guard's 404 with an unmatched route.
@@ -150,10 +151,27 @@ export fn context(self: Scope): Context {
     return {request: self.request, params: self.params}
 }
 
-export fn handle(self: Scope, value: string): bool {
+// A handler returning text gets a 200 plain-text reply. A handler returning
+// a web.Response chooses its status and content type. A server error never
+// exposes its body, as in kscript/web.
+export fn handleText(self: Scope, value: string): bool {
     if not matches(self) { return finish(self) }
     return http.respond(self.request, http.ok, value)
 }
+
+export fn handle(self: Scope, value: web.Response): bool {
+    if not matches(self) { return finish(self) }
+    let body = value.status >= http.internalServerError ? "" : value.body
+    return http.respond(self.request, value.status, body, contentType: value.contentType)
+}
+
+fn reply(body: string, contentType: string, status: http.StatusCode): web.Response {
+    return {status: status, body: body, contentType: contentType, allow: ""}
+}
+
+export fn text(self: Context, body: string, status: http.StatusCode = http.ok): web.Response => reply(body, "text/plain", status)
+export fn html(self: Context, markup: string, status: http.StatusCode = http.ok): web.Response => reply(markup, "text/html", status)
+export fn json(self: Context, encoded: string, status: http.StatusCode = http.ok): web.Response => reply(encoded, "application/json", status)
 
 export fn finish(self: Scope): bool {
     let request = self.request
