@@ -28,9 +28,9 @@ INVENTORY = {
     1: "auth backups cache caddy calendar chrome client convert crypto csv desktop fly graph i18n io json kubernetes latex "
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs server service-plan systemd valkey "
-       "middleware net orm policy process query redis router search storage style test xml",
-    2: "ai docker html http mail openapi providers release routes sql web",
-    3: "migration",
+       "middleware net policy process query redis router search storage style test xml",
+    2: "ai docker html http mail openapi orm providers release sql web",
+    3: "migration routes",
     4: "live",
     5: "queue",
 }
@@ -109,6 +109,8 @@ def context(case, code, first):
         return 'import "kscript/client" as client\n' + first + 'let origin = "https://example.test"\n' + code
     if case == "sql:2":
         return first + code
+    if case == "routes:3":
+        return 'import "kscript/routes" as routes\n' + code
     if case == "live:1":
         return code + '''
 let ctx: web.Context = {
@@ -143,6 +145,12 @@ assert(sql.migrate([sql.migration(1, [
     "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT NOT NULL)"
 ], ["DROP TABLE books"])]).ok)
 '''
+    if case == "orm:2":
+        return '''import "kscript/sql" as sql
+assert(sql.migrate([sql.migration(1, [
+    "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT NOT NULL, price REAL)"
+], ["DROP TABLE books"])]).ok)
+'''
     if case == "live:1":
         return f'''import "kscript/sql" as sql
 assert(sql.migrate([sql.migration(1, {json.dumps(SCHEMA)}, ["DROP TABLE counters", "DROP TABLE sessions"])]).ok)
@@ -171,7 +179,7 @@ def exercise(cli, service, root, case, code, first):
     entry = "main.kscript"
     if case in {"test:1", "chrome:1"}:
         entry = "math.test.kscript" if case == "test:1" else "chrome.test.kscript"
-    elif case in {"auth:1", "html:1", "live:1", "live:2", "live:3", "live:4", "release:1"}:
+    elif case in {"auth:1", "html:1", "live:1", "live:2", "live:3", "live:4", "release:1", "web:2"}:
         # Compile the original excerpt as application code first. Only the
         # generated probe is allowed to include test assertions.
         (app / entry).write_text(code, encoding="utf-8")
@@ -215,6 +223,8 @@ def exercise(cli, service, root, case, code, first):
         print(f"Checked {case} and verified grant denial ({NEEDS_HOST[case]})")
     elif case in {"test:1", "chrome:1"}:
         run("test", entry)
+    elif case == "web:2":
+        run("test", entry)
     elif case.startswith(("http:", "web:", "routes:")):
         with listening([cli, "serve", entry, "--port", "0", "--locked"], app) as (_, address):
             if case == "routes:1":
@@ -225,6 +235,11 @@ def exercise(cli, service, root, case, code, first):
             elif case == "routes:2":
                 verify(send(address, b"GET /ping HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"pong")
                 verify(send(address, b"POST /ping HTTP/1.1\r\n" + HOST + b"\r\n"), 405, allow=b"GET, HEAD")
+            elif case == "routes:3":
+                for target, status, body in [(b"/books/7", 200, b"book 7"), (b"/books/x", 404, None),
+                                             (b"/tags/rust?page=3", 200, b"rust page 3"),
+                                             (b"/tags/rust?page=x", 422, None)]:
+                    verify(send(address, b"GET " + target + b" HTTP/1.1\r\n" + HOST + b"\r\n"), status, body)
             elif case == "http:2":
                 request = b"POST /message HTTP/1.1\r\n" + HOST + b"Content-Length: 3\r\n\r\ntea"
                 verify(send(address, request), 201, b"tea")
