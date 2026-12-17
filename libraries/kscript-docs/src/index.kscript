@@ -738,6 +738,7 @@ fn typesPage(site: map, path: string): string {
     let root = rootFrom(path)
     let language = site.reference.language
     var rows = ""
+    var headings = []
     for name in language.types {
         var fields = []
         for p in language.properties {
@@ -752,10 +753,11 @@ fn typesPage(site: map, path: string): string {
             if m[0] == name { methods += 1 }
         }
         let link = methods > 0 ? '<a href="' + html.escape(local("/reference/methods/{kindSlug(name)}/", root)) + '">' + "{methods}" + "</a>" : "0"
+        headings = headings->push({level: 2, id: "type-{kindSlug(name)}", label: name})
         rows += '<tr id="type-' + html.escape(kindSlug(name)) + '"><td><code>' + html.escape(name) + "</code></td><td>" + html.escape(fields->join(", ")) + "</td><td>" + html.escape(subset) + "</td><td>" + link + "</td></tr>"
     }
     let body  = intro("Types", "Every built-in type with its properties and methods.", table(["Type", "Properties", "Accepts", "Methods"], rows))
-    return layout(site, path, "Types", body, "", "")
+    return layout(site, path, "Types", body, toc(headings), "")
 }
 
 fn methodsIndex(site: map, path: string): string {
@@ -778,29 +780,34 @@ fn methodsPage(site: map, path: string): string {
         if path == "/reference/methods/{kindSlug(k)}/" { kind = k }
     }
     if kind == "" => throw DocsError "Unknown page"
-    var rows = ""
+    var entries = ""
+    var headings = []
     for m in site.reference.language.methods {
         if m[0] == kind {
             let id = "m-{slugOf(m[1])}-{m[2]}"
-            rows += '<tr id="' + html.escape(id) + '"><td><code>' + html.escape("{kind}->{m[1]}") + "</code></td><td>" + html.escape("{m[2]}") + "</td><td><code>" + html.escape("{m[3]}") + "</code></td></tr>"
+            let shape = "{kind}->{m[1]}({m[2]})" + (m[3] == "" ? "" : ": {m[3]}")
+            entries += '<section class="symbol" id="' + html.escape(id) + '"><pre class="signature"><code>' + html.escape(shape) + "</code></pre></section>"
+            headings = headings->push({level: 2, id: id, label: "->{m[1]}"})
         }
     }
-    let body  = intro("{kind} methods", "Methods available on {kind} values.", table(["Method", "Arguments", "Returns"], rows))
-    return layout(site, path, "{kind} methods", body, "", "")
+    let body  = intro("{kind} methods", "Methods available on {kind} values.", entries)
+    return layout(site, path, "{kind} methods", body, toc(headings), "")
 }
 
 fn callsPage(site: map, path: string): string {
     var rows = ""
+    var headings = []
     for call in site.reference.language.calls {
         var params = []
         for p in call.parameters {
             let mark = p.required ? "" : "?"
             params = params->push("{p.name}{mark}: {p.type}")
         }
+        headings = headings->push({level: 2, id: "call-{slugOf(call.name)}", label: call.name})
         rows += '<tr id="call-' + html.escape(slugOf(call.name)) + '"><td><code>' + html.escape(call.name) + "</code></td><td>" + html.escape(params->join(", ")) + "</td><td>" + html.escape(call.effects->join(", ")) + "</td></tr>"
     }
     let body  = intro("Calls", "Calls that act on files and folders, with the access each one needs.", table(["Call", "Parameters", "Effects"], rows))
-    return layout(site, path, "Calls", body, "", "")
+    return layout(site, path, "Calls", body, toc(headings), "")
 }
 
 fn errorsPage(site: map, path: string): string {
@@ -814,20 +821,24 @@ fn errorsPage(site: map, path: string): string {
 
 fn settingsPage(site: map, path: string): string {
     var rows = ""
+    var headings = []
     for s in site.reference.settings {
+        headings = headings->push({level: 2, id: "setting-{slugOf(s.name)}", label: s.name})
         rows += '<tr id="setting-' + html.escape(slugOf(s.name)) + '"><td><code>' + html.escape(s.name) + "</code></td><td>" + html.escape(s.summary) + "</td></tr>"
     }
     let body  = intro("Settings", "The fields a package manifest (kscript.json) accepts.", table(["Field", "Meaning"], rows))
-    return layout(site, path, "Settings", body, "", "")
+    return layout(site, path, "Settings", body, toc(headings), "")
 }
 
 fn environmentPage(site: map, path: string): string {
     var rows = ""
+    var headings = []
     for v in site.reference.environment {
+        headings = headings->push({level: 2, id: slugOf(v.name), label: v.name})
         rows += '<tr id="' + html.escape(slugOf(v.name)) + '"><td><code>' + html.escape(v.name) + "</code></td><td>" + html.escape(v.summary) + "</td></tr>"
     }
     let body  = intro("Environment", "Variables the CLI and its build read.", table(["Variable", "Meaning"], rows))
-    return layout(site, path, "Environment", body, "", "")
+    return layout(site, path, "Environment", body, toc(headings), "")
 }
 
 fn cliPage(site: map, path: string): string {
