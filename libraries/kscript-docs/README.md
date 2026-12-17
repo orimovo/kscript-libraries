@@ -22,6 +22,10 @@ The CLI compiles this package and its `kscript/html` dependency from the install
 
 `site` holds `version`, `catalogue` (signed tag or null), `libraries`, `chapters` (slug, group, label, source, title and headings), `reference` (language, errors, environment, settings, commands and flags), `options` and `hidden`. Each library is the output of `kscript describe kscript/NAME`: exported functions, types and constants with doc comments, fenced examples, a reserved `deprecated` field and the host grants the code can reach.
 
+## Reference pages
+
+Method pages list one signature entry per method (`text->upper(): string`), as the guide's method chapters do, and every reference page with sections has an "On this page" list. There is no XML format tab: KScript has no XML dialect.
+
 ## Code colours
 
 The CLI tokenizes `kscript` blocks with the editor's TextMate grammar and passes the runs as `site.highlight`. This library only maps scopes to the site's `hl-*` classes, so pages are coloured with no script. `export fn grammar()` holds that grammar. `generate.py` copies it from [kscript-ide](../kscript-ide/vscode/syntaxes/kscript.tmLanguage.json), which `kscript-ide/generate.py` builds from `kscript describe`. `generate.py --check` fails when the copy is stale. A library without `grammar` shows plain code.

@@ -1,79 +1,108 @@
+import "kscript/convert" as convert
 import "kscript/job" as job
 import "kscript/queue" as queue
 import "kscript/worker" as worker
 
 type Pages with [int] { min: 1 }
 
-job PlanReading(queue: "reading", attempts: 1, backoff: 1s) {
+// A queue is a named block. `Dead` receives what `Reading` gives up on.
+queue Dead {}
+queue Reading(retries: 2, backoff: 0s, lease: 30s, deadLetter: Dead, labels: {team: "books"}) {}
+queue Mail(retries: 1) {}
+
+job PlanReading(queues: [Reading, Mail]) {
     title: string,
     pages: Pages,
     note: string?
+    fn handle(item: PlanReading): bool {
+        if item.title == "Boom" => throw Boom "private-message-text"
+        return item.pages < 500
+    }
 }
 
-job Other(queue: "reading") { id: int }
-
-fn plan(ctx: worker.Context, item: PlanReading): bool {
-    assert(ctx.attempt == 1 and ctx.queue == "reading")
-    return item.pages < 500
+job Other(queues: [Reading]) {
+    id: int
+    fn handle(item: Other): bool {
+        return true
+    }
 }
 
-fn explode(ctx: worker.Context, item: PlanReading): bool {
-    throw Boom "handler failed"
+fn dead(): map? {
+    let held = queue.reserve("dead")
+    if held == null => return null
+    assert(queue.ack(held))
+    let text = held?.payload ?? ""
+    return convert.convert(text->slice("kdead1:".length), from: convert.Format.json)
 }
 
-fn work(): worker.Outcome => worker(queue: "reading", lease: 30s, maxIdlePolls: 2) {
-    run(PlanReading, plan)
-}
-
-fn crashing(): worker.Outcome => worker(queue: "reading", lease: 30s, maxIdlePolls: 2) {
-    run(PlanReading, explode)
-}
-
-// Typed dispatch, then a worker decodes it into the same record.
+// Typed dispatch to the default queue, then a worker decodes it into the same record.
 assert(PlanReading->dispatch(title: "Dune", pages: 412, note: null) > 0)
-assert(work().status == worker.Status.done)
-assert(work().status == worker.Status.idle)
+let first = worker(queue: Reading, jobs: [PlanReading], maxIdlePolls: 2) { }
+assert(first.status == worker.Status.done)
+assert(worker(queue: Reading, jobs: [PlanReading], maxIdlePolls: 2) { }.status == worker.Status.idle)
 
-// A handler that answers false, or throws, retries the job. Attempts are spent
-// at once here, so the queue keeps both as failed.
-assert(PlanReading->dispatch(title: "Big", pages: 900, note: "x") > 0)
-assert(work().status == worker.Status.retried)
+// `on:` picks another listed queue. A job on one queue never runs from the other.
+assert(PlanReading->dispatch(title: "Emma", pages: 300, note: null, on: Mail) > 0)
+assert(worker(queue: Reading, jobs: [PlanReading], maxIdlePolls: 1) { }.status == worker.Status.idle)
+assert(worker(queue: Mail, jobs: [PlanReading], maxIdlePolls: 1) { }.status == worker.Status.done)
+
+// A handler that answers false is retried, then after `retries` attempts its payload
+// moves to the dead-letter target with the code and attempt count, not the handler's words.
+assert(PlanReading->dispatch(title: "Big", pages: 900, note: "x", key: "big") > 0)
+assert(worker(queue: Reading, jobs: [PlanReading], maxIdlePolls: 2) { }.status == worker.Status.retried)
+let moved = worker(queue: Reading, jobs: [PlanReading], maxIdlePolls: 2) { }
+assert(moved.status == worker.Status.deadLettered and moved.code == "failed")
+let record = dead()
+assert(record != null)
+assert(record?.code == "failed" and record?.attempts == 2 and record?.queue == "reading" and record?.job == "PlanReading")
+assert(record?.labels?.team == "books" and (record?.payload ?? "")->startsWith("kjob1:PlanReading:"))
+assert(dead() == null)
+
+// A handler that throws keeps only the error type in the record. Its message stays out.
 assert(PlanReading->dispatch(title: "Boom", pages: 3, note: null) > 0)
-assert(crashing().status == worker.Status.retried)
+assert(worker(queue: Reading, jobs: [PlanReading], maxIdlePolls: 2) { }.status == worker.Status.retried)
+assert(worker(queue: Reading, jobs: [PlanReading], maxIdlePolls: 2) { }.code == "threw")
+let thrown = dead()
+assert(thrown?.code == "threw" and thrown?.error == "Boom")
+assert(not "{thrown}"->contains("private-message-text"))
 
-// Untrusted payloads never reach a handler: another job, bad JSON, wrong
-// base type and a missing field all end as retried or unknown, then failed.
-assert(queue.enqueue("reading", 'kjob1:Other:{"id":1}', maxAttempts: 1) > 0)
-assert(work().status == worker.Status.unknown)
-assert(queue.enqueue("reading", 'not a job', maxAttempts: 1) > 0)
-assert(work().status == worker.Status.unknown)
-assert(queue.enqueue("reading", 'kjob1:PlanReading:{oops', maxAttempts: 1) > 0)
-assert(work().status == worker.Status.retried)
-assert(queue.enqueue("reading", 'kjob1:PlanReading:{"title":7,"pages":3,"note":null}', maxAttempts: 1) > 0)
-assert(work().status == worker.Status.retried)
-assert(queue.enqueue("reading", 'kjob1:PlanReading:{"title":"a","pages":2}', maxAttempts: 1) > 0)
-assert(work().status == worker.Status.retried)
-assert(queue.enqueue("reading", 'kjob1:PlanReading:{"title":"a","pages":2,"note":null,"extra":1}', maxAttempts: 1) > 0)
-assert(work().status == worker.Status.retried)
-assert(queue.enqueue("reading", 'kjob1:PlanReading:{"title":"a","pages":99999999999999999999999,"note":null}', maxAttempts: 1) > 0)
-assert(work().status == worker.Status.retried)
-assert(queue.enqueue("reading", 'kjob1:PlanReading:{"title":"a","pages":0,"note":null}', maxAttempts: 1) > 0)
-assert(work().status == worker.Status.retried)
-assert(work().status == worker.Status.idle)
-assert(queue.failed("reading") == 10)
+// A queue without a dead-letter target keeps the job as failed after its attempts.
+assert(PlanReading->dispatch(title: "Big", pages: 900, note: null, on: Mail) > 0)
+assert(worker(queue: Mail, jobs: [PlanReading], maxIdlePolls: 1) { }.status == worker.Status.retried)
+assert(queue.failed("mail") == 1)
 
-// A job registered on another queue throws WorkerError.
-fn wrong(): worker.Outcome => worker(queue: "other", maxIdlePolls: 1) {
-    run(PlanReading, plan)
+// Poison payloads never reach a handler. Each is retried, then dead-lettered with its code:
+// another job's payload, bad JSON, a wrong base type, a missing or extra field, a number
+// beyond 64 bits and a broken refinement. The worker keeps running.
+let poison = [
+    'kjob1:Other:{"id":1}',
+    'not a job',
+    'kjob1:PlanReading:{oops',
+    'kjob1:PlanReading:{"title":7,"pages":3,"note":null}',
+    'kjob1:PlanReading:{"title":"a","pages":2}',
+    'kjob1:PlanReading:{"title":"a","pages":2,"note":null,"extra":1}',
+    'kjob1:PlanReading:{"title":"a","pages":99999999999999999999999,"note":null}',
+    'kjob1:PlanReading:{"title":"a","pages":0,"note":null}'
+]
+var codes = []
+for text in poison {
+    assert(queue.enqueue("reading", text, maxAttempts: 2) > 0)
+    assert(worker(queue: Reading, jobs: [PlanReading], maxIdlePolls: 2) { }.status == worker.Status.retried)
+    let last = worker(queue: Reading, jobs: [PlanReading], maxIdlePolls: 2) { }
+    assert(last.status == worker.Status.deadLettered)
+    codes = codes->push(last.code)
 }
-assert(queue.enqueue("other", 'kjob1:PlanReading:{"title":"a","pages":2,"note":null}') > 0)
-let refused = wrong() catch WorkerError => null
+assert(codes == ["unclaimed", "unclaimed", "rejected", "rejected", "rejected", "rejected", "rejected", "rejected"])
+assert(worker(queue: Reading, jobs: [PlanReading], maxIdlePolls: 1) { }.status == worker.Status.idle)
+
+// A job that does not list the worker's queue is refused before anything is reserved.
+assert(queue.enqueue("mail", 'kjob1:PlanReading:{"title":"a","pages":2,"note":null}') > 0)
+let refused = worker(queue: Mail, jobs: [Other], maxIdlePolls: 1) { } catch WorkerError => null
 assert(refused == null)
-// The wrong registration was refused before reserving, so the waiting job has no attempt used.
-let waiting = queue.reserve("other")
+let waiting = queue.reserve("mail")
 assert(waiting != null and (waiting?.attempts ?? -1) == 1)
 
 // Fakes record dispatches without touching a queue.
-let fake = job.fake()->record(PlanReading, {title: "Dune", pages: 3, note: null}, delay: 5m)
+let fake = job.fake()->record(PlanReading, {title: "Dune", pages: 3, note: null}, delay: 5m, on: "Mail")
 assert(fake->count(PlanReading) == 1 and fake->count(Other) == 0)
-assert(fake.dispatched[0].delaySeconds == 300)
+assert(fake.dispatched[0].delaySeconds == 300 and fake.dispatched[0].queue == "mail")
