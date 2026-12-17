@@ -28,8 +28,8 @@ INVENTORY = {
     1: "auth backups cache caddy calendar chrome client convert crypto csv desktop fly graph i18n io json kubernetes latex "
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs server service-plan systemd valkey "
-       "middleware net orm policy process query redis router search storage style test web xml",
-    2: "ai docker html http mail openapi providers release routes sql",
+       "middleware net orm policy process query redis router search storage style test xml",
+    2: "ai docker html http mail openapi providers release routes sql web",
     4: "live",
     5: "queue",
 }
@@ -124,6 +124,10 @@ assert(result.status == 200 and result.body->contains("left.increment"))
         "live:3": 'assert(page(0, 5, "a"->repeat(64))->contains("left.increment"))',
         "live:4": 'assert(render("<title>", "b"->repeat(64))->contains("&lt;title&gt;"))',
         "release:1": 'assert(rollout("stage").attempts == 2)',
+        "web:2": 'let request: http.Request = {status: http.ok, method: http.Method.POST, path: "/", query: "", '
+                 'headers: {"content-type": "application/x-www-form-urlencoded"}, body: "title=&tag=x"}\n'
+                 'assert(create({request: request, status: http.ok, name: "create", params: {}, allow: ""}).status '
+                 '== http.unprocessableContent)',
     }.get(case, "") + "\n"
 
 
