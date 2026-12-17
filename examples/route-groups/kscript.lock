@@ -65,15 +65,16 @@
         "gate": "kscript-middleware/src/index.kscript",
         "http": "kscript-http/src/index.kscript",
         "policies": "kscript-policy/src/index.kscript",
-        "router": "kscript-router/src/index.kscript"
+        "router": "kscript-router/src/index.kscript",
+        "web": "kscript-web/src/index.kscript"
       },
       "manifest": {
         "listenDelegated": true,
         "name": "kscript/routes",
-        "sha256": "8c98baddc9331f67e8d67e6c18354b4d27df41f4c97f80268baf5027b2d1500b",
-        "version": "0.2.0"
+        "sha256": "a7dfbfb0888af03af12bcf2365b6b2bab3bdd8d31e8b5012d2f7b05ba00a7c39",
+        "version": "0.3.0-rc.1"
       },
-      "sha256": "ac8701fdf5e1ce76ba63c266c219c542d9ff2812b0d68640da0b14d23231c4f6"
+      "sha256": "570c321a59fb83ef6beba42071a37baf218ebe6ceddebe51230936a69b1bde94"
     },
     "kscript-web/src/index.kscript": {
       "imports": {

@@ -2,13 +2,14 @@
   "schemaVersion": 1,
   "name": "kscript/routes",
   "kind": "library",
-  "version": "0.2.0",
+  "version": "0.3.0-rc.1",
   "exports": { ".": "src/index.kscript" },
   "dependencies": {
     "kscript/policy": {"shared": true},
     "kscript/router": {"shared": true},
     "kscript/http": {"shared": true},
-    "kscript/middleware": {"shared": true}
+    "kscript/middleware": {"shared": true},
+    "kscript/web": {"shared": true}
   },
   "capabilities": []
 }
