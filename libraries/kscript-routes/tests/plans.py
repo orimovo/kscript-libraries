@@ -166,7 +166,9 @@ def run(kscript, root):
         ('routes { post(path: "/") }', "KS_SIGNATURE"),
         ('routes { unknown(path: "/") { return "ok" } }', "KS_CALL"),
         ('routes { group("/", true) { get("/") { return "ok" } } }', "KS_TYPE"),
-        ('fn ok(): string => "ok"\nroutes { get("/", ok)->use(true) }', "KS_TYPE"),
+        # A decision computed before routing is not a lazy guard.
+        ('fn ok(): string => "ok"\nroutes { get("/", ok)->use(true) }', "KS_ARGUMENT"),
+        ('fn ok(ctx: routes.Context): string => "ok"\nroutes { get("/", ok)->use(ok) }', "KS_TYPE"),
         ('fn ok(ctx: int): string => "ok"\nroutes { get("/", ok) }', "KS_TYPE"),
         ('echo hostReceive("x")', "KS_CALL"),
     ]:
@@ -182,7 +184,7 @@ def run(kscript, root):
         'policy Invalid(failure: http.ok) { fn allowed(request: http.Request): bool => true }',
         'routes.block(with: {allowed: false, failure: req.status}, request: req)',
         'routes.group(routes.block(request: req), "/", {allowed: false, failure: req.status})',
-        'routes.modifyUse(routes.get(routes.block(request: req), "/"), {allowed: false, failure: req.status})',
+        'routes.guardUse(routes.get(routes.block(request: req), "/"), false, req.status)',
     ]:
         entry.write_text(imports + request + source, encoding="utf-8")
         cli("lock")

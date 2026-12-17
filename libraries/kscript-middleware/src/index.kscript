@@ -37,11 +37,15 @@ export fn through(self: web.Context, guards: list): web.Context {
     return self
 }
 
+// Deprecated with `pipeline`: both decide every guard before routing.
+// Prefer a routes block with `group(prefix, use: check)`, which runs
+// `check` only for a matched route.
 export fn group(routes: list, guards: list? = null): Group {
     if routes.length == 0 => throw Middleware "A group requires at least one route"
     return {routes: routes, guards: guards ?? []}
 }
 
+// Deprecated: see `group`.
 // Use the route name as a policy key only inside a group. Two groups with
 // different policies may never claim the same handler, even across verbs.
 export fn pipeline(groups: list, global: list? = null): Pipeline {
