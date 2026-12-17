@@ -2,7 +2,7 @@ import "kscript/policy" as policies
 import "kscript/router" as router
 import "kscript/http" as http
 import "kscript/middleware" as gate
-import "kscript/query" as query
+import "kscript/query" as codec
 import "kscript/web" as web
 
 // A rejected match still owns the path and method. Never fall through to
@@ -157,7 +157,7 @@ export fn context(self: Scope): Context {
 // converts the text to the declared type before the handler runs.
 export fn param(self: Scope, name: string): string? {
     if name in self.params { return self.params[name] }
-    let decoded = query.decode(self.request.query)
+    let decoded = codec.decode(self.request.query)
     if decoded.error != null { return null }
     for pair in decoded.pairs {
         if pair[0] == name { return pair[1] }
