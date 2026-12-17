@@ -65,6 +65,14 @@ class Catalog(unittest.TestCase):
         shutil.copytree(moved, package)
         self.reject()
 
+    def test_starter_lock_matches_the_starter_manifest_not_the_example_environment(self):
+        # libraries/kscript.json is the environment library examples resolve
+        # against. The web starter's manifest and its lock are kept apart.
+        files = json.loads(self.bundle("stable")[CATALOG])["files"]
+        digest = sha256(files["kscript.json"].encode("utf-8")).hexdigest()
+        self.assertIn(digest, files["kscript.lock"])
+        self.assertNotEqual(files["kscript.json"], (self.libs / "kscript.json").read_bytes().decode())
+
     def test_compiler_range_keeps_only_supported_packages(self):
         graph = self.libs / "kscript-graph/kscript.json"
         graph.write_text(json.dumps(json.loads(graph.read_bytes()) | {"kscript": ">=0.5.0"}))
@@ -134,7 +142,7 @@ class Catalog(unittest.TestCase):
         shutil.copytree(self.libs, base)
         self.entry.write_text("do not promote this source")
         self.manifest.write_text(json.dumps(json.loads(self.manifest.read_bytes()) | {"version":"1.2.4-rc.1"}))
-        (self.libs / "kscript.lock").write_text("preview lock")
+        (self.libs / "_starter/kscript.lock").write_text("preview lock")
         (self.libs / "kscript-lsp/src/index.kscript").write_text("new editor protocol")
         command = [sys.executable, "-B", self.root / "tools/editor_update.py", base,
                    "--editor", self.editor, "--output", self.output]
@@ -142,7 +150,7 @@ class Catalog(unittest.TestCase):
         files = json.loads((self.output / CATALOG).read_bytes())["files"]
         self.assertEqual(files["kscript-lsp/src/index.kscript"], "new editor protocol")
         self.assertEqual(files["kscript-io/src/index.kscript"], (base / "kscript-io/src/index.kscript").read_bytes().decode())
-        self.assertEqual(files["kscript.lock"], (base / "kscript.lock").read_bytes().decode())
+        self.assertEqual(files["kscript.lock"], (base / "_starter/kscript.lock").read_bytes().decode())
 
     def test_exact_sources_checksums_and_repeatability(self):
         self.entry.write_bytes('echo "🧭"\r\n'.encode("utf-8"))
@@ -160,7 +168,8 @@ class Catalog(unittest.TestCase):
             names.extend([folder.name + "/kscript.json", folder.name + "/src/index.kscript"])
             manifest = json.loads((folder / "kscript.json").read_bytes())
             names.extend(folder.name + "/" + name for name in manifest.get("parts", []))
-        files = {name: (self.libs / name).read_bytes().decode("utf-8") for name in names}
+        moved = {"kscript.json": "_starter/kscript.json", "kscript.lock": "_starter/kscript.lock"}
+        files = {name: (self.libs / moved.get(name, name)).read_bytes().decode("utf-8") for name in names}
         self.assertEqual(json.loads(assets[CATALOG]), dict(
             schemaVersion=1, ideSha256=sha256(assets[EDITOR]).hexdigest(), files=files))
 
