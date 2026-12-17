@@ -246,7 +246,10 @@ def run(kscript, root):
         cli("check")
         graph = cli("tree", "--why", "kscript/routes")
         assert graph["listenDelegated"] and not graph["effectiveGrants"], graph
-        cli("run", error="KS_GRANT")
+        # A manifest main with a listen delegation serves under run (lang #85),
+        # so only the other entry files still need an explicit grant.
+        if fixture != "route-groups":
+            cli("run", error="KS_GRANT")
         exe = root / (fixture + ".exe" if os.name == "nt" else fixture)
         cli("build", "--out", exe)
         denied = subprocess.run([exe], cwd=root, capture_output=True, timeout=10)
@@ -255,9 +258,13 @@ def run(kscript, root):
         exercise([exe, "--serve", "--listen", "127.0.0.1:0"], root, fixture)
         print(f"Verified {fixture} on the locked VM and standalone", flush=True)
 
-    # A policy implementation is part of the locked application graph.
+    # The application's own files never drift the lock (lang #76), but a changed
+    # package under it always does.
     with (app / "policies.kscript").open("a", encoding="utf-8") as policies:
         policies.write("\n// changed after locking\n")
+    cli("check")
+    with (app / "kscript-policy/src/index.kscript").open("a", encoding="utf-8") as package:
+        package.write("\n// changed after locking\n")
     cli("check", error="KS_LOCK_DRIFT")
 
     imports = 'import "kscript/routes" as routes\n'
@@ -281,11 +288,11 @@ def run(kscript, root):
         ('fn ok(): string => "ok"\nroutes { get("/", ok)->use(ok) }', "KS_TYPE"),
         ('fn ok(ctx: int): string => "ok"\nroutes { get("/", ok) }', "KS_ROUTE_PARAM"),
         ('fn ok(form: map): string => "ok"\nroutes { get("/:form", ok) }', "KS_TYPE"),
-        ('fn ok(ids: int[]): string => "ok"\nroutes { get("/:ids", ok) }', "KS_TYPE"),
+        ('fn ok(ids: list<int>): string => "ok"\nroutes { get("/:ids", ok) }', "KS_TYPE"),
         # `->can` is a lazy guard (F16): a function, a bool result, text or model parameters.
         ('fn ok(): string => "ok"\nroutes { get("/", ok)->can(true) }', "KS_ARGUMENT"),
         ('fn ok(): string => "ok"\nroutes { get("/", ok)->can(ok) }', "KS_TYPE"),
-        ('fn g(ids: int[]): bool => true\nfn ok(): string => "ok"\nroutes { get("/", ok)->can(g) }', "KS_TYPE"),
+        ('fn g(ids: list<int>): bool => true\nfn ok(): string => "ok"\nroutes { get("/", ok)->can(g) }', "KS_TYPE"),
         ('echo policy.authorize("yes")', "KS_TYPE"),
         ('echo hostReceive("x")', "KS_CALL"),
         # Route names come from source (F12): unknown, duplicate, computed, missing parameter.

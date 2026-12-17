@@ -43,9 +43,13 @@ def exercise(cli, provider, root):
     config.write_text(json.dumps(dict(paths, crypto=True)), encoding="utf-8")
     config.chmod(0o600)
     manifest = work / "kscript.json"
-    for lib in "service@rc auth@rc crypto@rc sql@rc orm@rc http@rc query@rc router@rc web@rc middleware@rc policy@rc json@rc routes@rc html live@rc".split():
+    for lib in "service@rc http@rc auth@rc crypto@rc sql@rc orm@rc query@rc router@rc web@rc middleware@rc policy@rc json@rc routes@rc html live@rc".split():
         run("lib", "add", "kscript/" + lib)
     spec = json.loads(manifest.read_text(encoding="utf-8"))
+    # routes receives requests itself, so the application delegates listen to it
+    # the same way examples/route-groups does.
+    spec["dependencies"]["kscript/routes"]["listen"] = True
+    manifest.write_text(json.dumps(spec), encoding="utf-8")
     for name in ["auth", "sql", "orm", "crypto"]:
         run("lib", "get")
         denied = run("lock", "main.kscript", denied=True)
