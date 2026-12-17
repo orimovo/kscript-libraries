@@ -1,4 +1,5 @@
 import "kscript/service" as service
+import "kscript/http" as http
 
 fn isHex256(value: string): bool {
     return value.length == 64 and value->containsOnly("0123456789abcdef")
@@ -57,6 +58,18 @@ export fn authenticate(authorization: string?): Identity {
     if account == null { return {state: State.invalid, user: null} }
     return {state: State.authenticated, user: account}
 }
+
+/// The signed-in user of a request, for a handler or guard that asks for one:
+/// `fn store(user: auth.User, input: NewBook)`. `null` for a missing, malformed
+/// or unknown bearer token, so a handler that needs a user answers 401 before
+/// it runs. The routes library never sees this package.
+export fn provide(request: http.Request): User? {
+    return authenticate(request->header("authorization")).user
+}
+
+/// Guards for `group(use: auth.signedIn)` and `->use(auth.guest)`.
+export fn signedIn(user: User?): bool => user != null
+export fn guest(user: User?): bool => user == null
 
 export fn isSignedIn(self: Identity): bool {
     return self.state == State.authenticated and (self.user?.id ?? 0) > 0 and

@@ -67,7 +67,8 @@ def exercise(command, cwd, fixture):
             check(b"GET /tags/rust?page=x", 422)
             check(b"GET /tags/Rust_Lang", 404)
             check(b"GET /search?q=tea%20cup", 200, b"found tea cup")
-            check(b"GET /search", 422)
+            # A parameter with a default reads the query and is optional.
+            check(b"GET /search", 200, b"found ")
             check(b"GET /search?q=%zz", 400)
             check(b"GET /legacy/7", 200, b"legacy 7")
             check(b"GET /never/x", 404)
@@ -100,8 +101,18 @@ def exercise(command, cwd, fixture):
             check(b"GET /value/books/7", 200, b"Book 7")
             check(b"GET /json", 200, b'{"ok":true}', mime=b"application/json")
             check(b"POST /made", 201, b"made")
-            check(b"POST /store?pages=3", 303, b"", location=b"/value/books/3")
-            check(b"POST /store?pages=0", 422, b'{"error":"invalid","path":"pages","expected":"Pages"}', mime=b"application/json")
+            # An interface parameter is the form body. The query never fills it.
+            form = b"Content-Type: application/x-www-form-urlencoded\r\n"
+            check(b"POST /store", 303, b"", location=b"/value/books/3", headers=form, payload=b"title=T&pages=3")
+            check(b"POST /store?pages=3", 422, headers=form, payload=b"title=T")
+            check(b"POST /store", 422, b'{"error":"invalid","path":"pages","expected":"Pages"}', mime=b"application/json",
+                  headers=form, payload=b"title=T&pages=0")
+            check(b"POST /store", 422, b'{"error":"invalid","path":"pages","expected":"Pages"}', mime=b"application/json",
+                  headers=form, payload=b"title=T&pages=x")
+            # A repeated field, another media type and no body all reject without running the handler.
+            check(b"POST /store", 422, headers=form, payload=b"title=T&pages=3&pages=4")
+            check(b"POST /store", 422, payload=b"title=T&pages=3")
+            check(b"POST /store", 422, headers=b"Content-Type: application/json\r\n", payload=b"{}")
             # A server error never carries the handler's body.
             check(b"GET /fail", 500)
             assert b"secret detail" not in send(address, b"GET /fail HTTP/1.1\r\n" + HOST + b"\r\n")
@@ -177,7 +188,7 @@ def exercise(command, cwd, fixture):
 def run(kscript, root):
     app = root / "app"
     deps = {}
-    for slug in ("routes", "http", "middleware", "policy", "router", "web", "query"):
+    for slug in ("routes", "http", "middleware", "policy", "router", "web", "query", "json"):
         package = PACKAGE.parent / ("kscript-" + slug)
         shutil.copytree(package, app / package.name)
         deps["kscript/" + slug] = {"path": package.name}
@@ -248,20 +259,21 @@ def run(kscript, root):
         ('routes(with: true) { get(path: "/") { return "ok" } }', "KS_TYPE"),
         ('routes { get(path: "/") { return 1 } }', "KS_TYPE"),
         ('routes { get(path: "/") {\nif true { return "a" }\nreturn {status: 200, body: "", contentType: "text/plain", allow: ""}\n} }', "KS_TYPE"),
-        ('fn ok(ctx: routes.Context): int => 1\nroutes { get("/", ok) }', "KS_TYPE"),
+                # The old context parameter is renamed (F22).
+        ('fn ok(ctx: routes.Context): string => "ok"\nroutes { get("/", ok) }', "KS_RENAMED"),
         ('routes { post(path: "/") }', "KS_SIGNATURE"),
         ('routes { unknown(path: "/") { return "ok" } }', "KS_CALL"),
         ('routes { group("/", true) { get("/") { return "ok" } } }', "KS_TYPE"),
         # A decision computed before routing is not a lazy guard.
         ('fn ok(): string => "ok"\nroutes { get("/", ok)->use(true) }', "KS_ARGUMENT"),
-        ('fn ok(ctx: routes.Context): string => "ok"\nroutes { get("/", ok)->use(ok) }', "KS_TYPE"),
-        ('fn ok(ctx: int): string => "ok"\nroutes { get("/", ok) }', "KS_TYPE"),
-        ('fn ok(ctx: routes.Context, form: map): string => "ok"\nroutes { get("/:form", ok) }', "KS_TYPE"),
-        ('fn ok(ctx: routes.Context, ids: int[]): string => "ok"\nroutes { get("/:ids", ok) }', "KS_TYPE"),
+        ('fn ok(): string => "ok"\nroutes { get("/", ok)->use(ok) }', "KS_TYPE"),
+        ('fn ok(ctx: int): string => "ok"\nroutes { get("/", ok) }', "KS_ROUTE_PARAM"),
+        ('fn ok(form: map): string => "ok"\nroutes { get("/:form", ok) }', "KS_TYPE"),
+        ('fn ok(ids: int[]): string => "ok"\nroutes { get("/:ids", ok) }', "KS_TYPE"),
         # `->can` is a lazy guard (F16): a function, a bool result, text or model parameters.
         ('fn ok(): string => "ok"\nroutes { get("/", ok)->can(true) }', "KS_ARGUMENT"),
-        ('fn ok(ctx: routes.Context): string => "ok"\nroutes { get("/", ok)->can(ok) }', "KS_TYPE"),
-        ('fn g(ctx: routes.Context, ids: int[]): bool => true\nfn ok(ctx: routes.Context): string => "ok"\nroutes { get("/", ok)->can(g) }', "KS_TYPE"),
+        ('fn ok(): string => "ok"\nroutes { get("/", ok)->can(ok) }', "KS_TYPE"),
+        ('fn g(ids: int[]): bool => true\nfn ok(): string => "ok"\nroutes { get("/", ok)->can(g) }', "KS_TYPE"),
         ('echo policy.authorize("yes")', "KS_TYPE"),
         ('echo hostReceive("x")', "KS_CALL"),
         # Route names come from source (F12): unknown, duplicate, computed, missing parameter.

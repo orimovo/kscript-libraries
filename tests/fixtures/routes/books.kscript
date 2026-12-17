@@ -1,8 +1,6 @@
-import "kscript/routes" as routes
-
-export fn index(ctx: routes.Context): string => "index"
-export fn create(ctx: routes.Context): string => "create form"
-export fn store(ctx: routes.Context): string => "stored"
-export fn show(ctx: routes.Context): string => "show " + ctx.params->get("book", ctx.params->get("id", ""))
-export fn update(ctx: routes.Context): string => "updated " + ctx.params->get("book", ctx.params->get("id", ""))
+export fn index(): string => "index"
+export fn create(): string => "create form"
+export fn store(): string => "stored"
+export fn show(book: string): string => "show " + book
+export fn update(book: string): string => "updated " + book
 // No edit or destroy: those routes do not exist.

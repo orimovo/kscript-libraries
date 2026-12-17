@@ -45,4 +45,4 @@ Flag a field in a model block, `title: Title(unique)`. The model records it in `
 
 ## Route-model binding
 
-A routes handler or guard can take a model directly, as in `fn show(ctx: routes.Context, book: Book)`. The compiler calls `Book->bind(text)` with the path or query text. `bind` accepts canonical positive decimals for an integer key and text for other keys. Malformed text or a missing row gives `null`, so the route answers 404 without running the handler. A database failure throws `Unavailable` (500).
+A routes handler or guard can take a model directly, as in `fn show(book: Book)`. The compiler calls `Book->bind(text)` with the path or query text. `bind` accepts canonical positive decimals for an integer key and text for other keys. Malformed text or a missing row gives `null`, so the route answers 404 without running the handler. A database failure throws `Unavailable` (500).
