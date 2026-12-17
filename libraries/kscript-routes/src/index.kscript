@@ -288,6 +288,15 @@ export fn handleText(self: Scope, value: string): bool {
     return http.respond(self.request, http.ok, value)
 }
 
+/// A handler returning a `kscript/view` `View` gets a 200 HTML reply. The
+/// compiler renders the view and picks this hook only when the program holds a
+/// view library, so routes never imports one. Only a view reaches it.
+@internal
+export fn handleHtml(self: Scope, value: string): bool {
+    if not matches(self) { return finish(self) }
+    return http.respond(self.request, http.ok, value, contentType: "text/html")
+}
+
 /// A handler returning data (a record, interface, list or map) gets a 200
 /// JSON reply. The declared result type picks this hook, never the value.
 @internal
