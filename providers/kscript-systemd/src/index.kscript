@@ -95,8 +95,7 @@ export fn block(
 // All strings have a closed ASCII alphabet. The receiver independently
 // checks these fields against its local, operator-owned policy.
 fn request(target: Environment): string {
-    var keys = []
-    for key in target.secrets { keys = keys->push('"' + key + '"') }
+    let keys = target.secrets->map(fn(key) => '"' + key + '"')
     return [
         '{"version":1,"name":"' + target.name + '"',
         '"action":"' + target.action + '"',

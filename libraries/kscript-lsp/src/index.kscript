@@ -47,14 +47,12 @@ fn capabilities(editor: bool, options: any): map {
 
 fn completions(data: map, rich: bool): map {
     let kinds = {method: 2, function: 3, variable: 6, parameter: 6, type: 7, interface: 8, property: 10, enum: 13, enumMember: 20, constant: 21}
-    var items = []
-    for item in data.items {
+    fn entry(item: any): map {
         let text = rich ? item.label : item
-        let edit = {range: data.range, newText: text}
-        let entry = rich ? item->remove("category")->set("kind", kinds->get(item.category, 1)) : {label: text}
-        items = items->push(entry->set("textEdit", edit))
+        let base = rich ? item->remove("category")->set("kind", kinds->get(item.category, 1)) : {label: text}
+        return base->set("textEdit", {range: data.range, newText: text})
     }
-    return {isIncomplete: data.incomplete, items: items}
+    return {isIncomplete: data.incomplete, items: data.items->map(entry)}
 }
 
 fn symbols(data: list): list {
@@ -105,42 +103,35 @@ fn editorResult(method: string, data: any): any {
         }
         return {types: types, requiredPackages: {}}
     }
-    var items = []
     if method == "kscript/tests" {
-        for test in data {
-            items = items->push({name: test.name, fullName: test.name, group: false, range: test.range, children: []})
-        }
-        return {tests: items}
+        return {tests: data->map(fn(test) => {name: test.name, fullName: test.name, group: false, range: test.range, children: []})}
     }
     if method == "textDocument/documentHighlight" {
-        for occurrence in data {
-            items = items->push({range: occurrence.range, kind: occurrence.write ? 3 : 2})
-        }
-        return items
+        return data->map(fn(occurrence) => {range: occurrence.range, kind: occurrence.write ? 3 : 2})
     }
     if method == "textDocument/inlayHint" {
-        for hint in data {
-            let parameter = hint.category == "parameter"
-            items = items->push({position: hint.position, label: hint.label, kind: parameter ? 2 : 1, paddingRight: parameter})
+        fn hint(item: any): map {
+            let parameter = item.category == "parameter"
+            return {position: item.position, label: item.label, kind: parameter ? 2 : 1, paddingRight: parameter}
         }
-        return items
+        return data->map(hint)
     }
     if method == "textDocument/codeAction" {
-        for action in data.actions {
+        fn declare(action: any): map {
             let edit = {range: action.range, newText: action.newText}
             let title = "Declare {action.name} with {action.newText}"
-            items = items->push({kind: action.kind, title: title, edit: {changes: {}->set(data.uri, [edit])}})
+            return {kind: action.kind, title: title, edit: {changes: {}->set(data.uri, [edit])}}
         }
-        return items
+        return data.actions->map(declare)
     }
     if method == "textDocument/codeLens" {
-        for lens in data.lenses {
-            let count = lens.references.length
+        fn lens(item: any): map {
+            let count = item.references.length
             let title = count == 1 ? "1 reference" : "{count} references"
-            let args = [data.uri, lens.range.start, lens.references]
-            items = items->push({range: lens.range, command: {title: title, command: "kscript.showReferences", arguments: args}})
+            let args = [data.uri, item.range.start, item.references]
+            return {range: item.range, command: {title: title, command: "kscript.showReferences", arguments: args}}
         }
-        return items
+        return data.lenses->map(lens)
     }
     return data
 }
@@ -163,11 +154,7 @@ export fn reply(id: any, method: string, data: any): map {
         for extra in (data->get("issues") ?? [])->take(255) {
             found = found->push(extra)
         }
-        var issues = []
-        for issue in found {
-            let severity = issue->get("severity") == "warning" ? 2 : 1
-            issues = issues->push(issue->set("severity", severity)->set("source", "kscript"))
-        }
+        let issues = found->map(fn(issue) => issue->set("severity", issue->get("severity") == "warning" ? 2 : 1)->set("source", "kscript"))
         var params = {uri: data.uri, diagnostics: issues}
         if data.version != null {
             params = params->set("version", data.version)

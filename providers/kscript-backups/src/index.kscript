@@ -177,16 +177,10 @@ fn encode(value: any): string {
         let text = value->replace("\\", "\\\\")->replace('"', '\\"')->replace("\n", "\\n")
         return '"' + text + '"'
     }
-    var items = []
-    if kind == "list" {
-        for item in value { items = items->push(encode(item)) }
-        return '[' + items->join(",") + ']'
-    }
+    if kind == "list" { return '[' + value->map(encode)->join(",") + ']' }
     if kind != "map" => throw Deployment "Unsupported configuration value"
-    for key in value->keys() {
-        items = items->push(encode(key) + ":" + encode(value[key]))
-    }
-    return '{' + items->join(",") + '}'
+    let fields = value->keys()->map(fn(key) => encode(key) + ":" + encode(value[key]))
+    return '{' + fields->join(",") + '}'
 }
 
 fn secret(key: string): string => '${' + key + ':?required}'

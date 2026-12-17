@@ -56,11 +56,11 @@ fn address(path: string): string {
 fn folders(serve: map): map {
     if serve.length > 32 => throw Deployment "At most 32 paths can be served"
     var result = {}
-    for path in serve->keys() {
+    for path, volume in serve {
         let part = address(path)
-        if result->has(part) or serve[path]->type() != "string" => throw Deployment "Use distinct paths with named volumes"
-        external(serve[path])
-        result = result->set(part, serve[path])
+        if result->has(part) or volume->type() != "string" => throw Deployment "Use distinct paths with named volumes"
+        external(volume)
+        result = result->set(part, volume)
     }
     return result
 }
@@ -88,9 +88,9 @@ fn checked(target: Environment): Environment {
         if not (target.email == "" and not target.staging) => throw Deployment "Local sites do not accept certificate settings"
         if not (target.upstream == "app" and target.appPort == 8080) => throw Deployment "Image configuration cannot override the upstream"
     }
-    for path in target.serve->keys() {
-        if target.serve[path] == target.name + "_caddy-data" => throw Deployment "Cannot serve Caddy data"
-        if target.serve[path] == target.name + "_caddy-config" => throw Deployment "Cannot serve Caddy configuration"
+    for path, volume in target.serve {
+        if volume == target.name + "_caddy-data" => throw Deployment "Cannot serve Caddy data"
+        if volume == target.name + "_caddy-config" => throw Deployment "Cannot serve Caddy configuration"
     }
     return target
 }
@@ -134,16 +134,10 @@ fn encode(value: any): string {
         let text = value->replace("\\", "\\\\")->replace('"', '\\"')->replace("\n", "\\n")
         return '"' + text + '"'
     }
-    var items = []
-    if kind == "list" {
-        for item in value { items = items->push(encode(item)) }
-        return '[' + items->join(",") + ']'
-    }
+    if kind == "list" { return '[' + value->map(encode)->join(",") + ']' }
     if kind != "map" => throw Deployment "Unsupported configuration value"
-    for key in value->keys() {
-        items = items->push(encode(key) + ":" + encode(value[key]))
-    }
-    return '{' + items->join(",") + '}'
+    let fields = value->keys()->map(fn(key) => encode(key) + ":" + encode(value[key]))
+    return '{' + fields->join(",") + '}'
 }
 
 export fn deploy(name: string, target: Environment): map {
@@ -162,9 +156,9 @@ export fn deploy(name: string, target: Environment): map {
     }
     if spec.public { service = service->set("ports", ["80:80", "443:443"]) }
     let sites = folders(spec.serve)
-    for path in sites->keys() {
+    for path, folder in sites {
         let volume = "assets-" + path
-        volumes = volumes->set(volume, {external: true, name: sites[path]})
+        volumes = volumes->set(volume, {external: true, name: folder})
         mounts = mounts->push(volume + ":" + root + path + ":ro")
     }
     var networks = {default: {}}

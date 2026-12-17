@@ -159,9 +159,7 @@ fn slot(g: Graph, node: int|string): int {
 
 export fn neighbours(g: Graph, of: int|string, incoming: bool = false): list {
     let links = incoming ? g.incoming : g.outgoing
-    var result = []
-    for arc in links[slot(g, of)] { result = result->push(g.nodes[arc.peer]) }
-    return result
+    return links[slot(g, of)]->map(fn(arc) => g.nodes[arc.peer])
 }
 
 fn orient(g: Graph, from: int, arc: map): map {
@@ -202,9 +200,7 @@ fn flood(g: Graph, root: int, owners: map, mode: string): map {
 }
 
 fn labels(g: Graph, slots: list): list {
-    var result = []
-    for index in slots { result = result->push(g.nodes[index]) }
-    return result
+    return slots->map(fn(index) => g.nodes[index])
 }
 
 export fn walk(g: Graph, from: int|string): list {

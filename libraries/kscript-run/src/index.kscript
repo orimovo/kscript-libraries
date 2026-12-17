@@ -68,9 +68,8 @@ fn checkHealth(health: map) {
 
 fn overlay(base: map, changes: map): map {
     var result = base
-    for key in changes->keys() {
+    for key, value in changes {
         let previous = base->get(key)
-        let value = changes[key]
         if previous->type() == "map" and value->type() == "map" {
             result = result->set(key, overlay(previous, value))
         } else {
@@ -245,10 +244,7 @@ export fn run(
 
 export fn without(self: Setup, providers: string[]): Setup {
     for item in providers => provider(item)
-    var kept = []
-    for item in self.providers {
-        if not (item in providers) => kept = kept->push(item)
-    }
+    let kept = self.providers->filter(fn(item) => not (item in providers))
     var images = self.images
     var services = self.services
     for item in providers {
@@ -265,10 +261,10 @@ export fn provide(self: Setup, providers: string[], images: map? = null): Setup 
     var names = result.providers
     for item in providers => names = names->push(item)
     let pins = images ?? {}
-    for key in pins->keys() {
+    for key, pin in pins {
         if not (key in providers and not result.services->has(key)) => throw Validation "Image must belong to a selected provider without a custom sidecar"
-        if pins[key]->type() != "string" => throw Validation "Expected an image reference string"
-        checkImage(pins[key])
+        if pin->type() != "string" => throw Validation "Expected an image reference string"
+        checkImage(pin)
     }
     return resolved(result->merge({providers: names->unique(), images: result.images->merge(pins)}))
 }
@@ -280,9 +276,9 @@ export fn env(self: Setup, set: map? = null, require: string[]? = null, file: st
         variable(key)
         keys = keys->push(key)
     }
-    for key in values->keys() {
+    for key, text in values {
         variable(key)
-        if values[key]->type() != "string" => throw Validation "Environment values must be strings"
+        if text->type() != "string" => throw Validation "Environment values must be strings"
     }
     if file != null {
         if not (file?.length > 0 and file?.length <= 128 and file->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-_.")) => throw Validation "Expected a local environment filename of at most 128 characters"
@@ -294,13 +290,7 @@ export fn env(self: Setup, set: map? = null, require: string[]? = null, file: st
 }
 
 export fn missing(self: Setup, available: string[]): list {
-    var absent = []
-    for key in self.required {
-        if not (key in available) and (self.variables->get(key) ?? "") == "" {
-            absent = absent->push(key)
-        }
-    }
-    return absent
+    return self.required->filter(fn(key) => not (key in available) and (self.variables->get(key) ?? "") == "")
 }
 
 export fn config(self: Setup, settings: map): Setup {
@@ -332,9 +322,9 @@ export fn service(
     var spec = {image: image}
     if givenPorts.length > 0 => spec = spec->set("ports", givenPorts)
     if not (givenVariables.length <= 64 and givenRequired.length <= 64 and givenRequired == givenRequired->unique()) => throw Validation "Expected up to 64 variables and 64 distinct requirements"
-    for key in givenVariables->keys() {
+    for key, text in givenVariables {
         variable(key)
-        if not (givenVariables[key]->type() == "string" and givenVariables[key].length <= 4096) => throw Validation "Expected a string variable of at most 4096 characters"
+        if not (text->type() == "string" and text.length <= 4096) => throw Validation "Expected a string variable of at most 4096 characters"
     }
     for key in givenRequired {
         variable(key)

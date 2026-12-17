@@ -29,12 +29,7 @@ export fn record(self: Fake, message: Message, queued: bool = false): Fake {
     return {sent: self.sent->push(item), queued: queued ? self.queued->push(item) : self.queued}
 }
 
-export fn hasSent(self: Fake, to: email): bool {
-    for item in self.sent {
-        if item.to == to { return true }
-    }
-    return false
-}
+export fn hasSent(self: Fake, to: email): bool => self.sent->count(fn(item) => item.to == to) > 0
 
 // Store one versioned CSV row. Transport credentials and destination
 // settings stay with the worker, outside the queue and the fake.

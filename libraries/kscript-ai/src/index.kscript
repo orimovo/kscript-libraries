@@ -31,11 +31,7 @@ export fn chat(endpoint: string, model: string, messages: list, adapter: Adapter
         if token.length > 4096 or not token->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~+/=") { return failure("input") }
         headers = headers->push(["Authorization", "Bearer " + token])
     }
-    var turns = []
-    for item in messages {
-        let turn: Message = item
-        turns = turns->push('{"role":' + json.quote(turn.role) + ',"content":' + json.quote(turn.content) + '}')
-    }
+    let turns = messages->map(fn(item) => '{"role":' + json.quote(item.role) + ',"content":' + json.quote(item.content) + '}')
     let budget = adapter == Adapter.ollama ? '"options":{"num_predict":' + limit->toString() + '}' : '"max_tokens":' + limit->toString()
     let body = '{"model":' + json.quote(model) + ',"stream":false,' + budget + ',"messages":[' + turns->join(",") + ']}'
     let reply = client.post(endpoint, body, headers)

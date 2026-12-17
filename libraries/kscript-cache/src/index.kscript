@@ -21,16 +21,16 @@ export fn forget(self: Store, key: Key): Store {
 
 export fn invalidate(self: Store, tag: Tag): Store {
     var entries = self.entries
-    for key in self.entries->keys() {
-        if tag in self.entries[key].tags { entries = entries->remove(key) }
+    for key, entry in self.entries {
+        if tag in entry.tags { entries = entries->remove(key) }
     }
     return {entries: entries, capacity: self.capacity}
 }
 
 export fn purge(self: Store, now: Time): Store {
     var entries = self.entries
-    for key in self.entries->keys() {
-        if now >= self.entries[key].expires { entries = entries->remove(key) }
+    for key, entry in self.entries {
+        if now >= entry.expires { entries = entries->remove(key) }
     }
     return {entries: entries, capacity: self.capacity}
 }

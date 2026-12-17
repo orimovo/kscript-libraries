@@ -32,8 +32,7 @@ export fn query(self: Index, text: string, limit: PageSize = 20, offset: Offset 
     // to retain the lexical ID tie-break without sorting all hits.
     var buckets = {}
     var total = 0
-    for id in self.documents->keys() {
-        let weights = self.documents[id]
+    for id, weights in self.documents {
         var score = 0
         for term in terms {
             if not weights->has(term) {

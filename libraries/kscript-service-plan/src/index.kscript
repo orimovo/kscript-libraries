@@ -47,14 +47,10 @@ fn encode(value: any): string {
     let kind = value->type()
     if kind == "int" { return value->toString() }
     if kind == "string" { return '"' + value + '"' }
-    var parts = []
-    if kind == "list" {
-        for item in value { parts = parts->push(encode(item)) }
-        return '[' + parts->join(",") + ']'
-    }
+    if kind == "list" { return '[' + value->map(encode)->join(",") + ']' }
     if kind != "map" => throw Validation "Unsupported Compose value"
-    for key in value->keys() { parts = parts->push(encode(key) + ":" + encode(value[key])) }
-    return '{' + parts->join(",") + '}'
+    let fields = value->keys()->map(fn(key) => encode(key) + ":" + encode(value[key]))
+    return '{' + fields->join(",") + '}'
 }
 
 // The health command is always an exec array. No caller-supplied process or shell fragment.
@@ -89,24 +85,23 @@ export fn compose(
         healthcheck: {test: probe(service, values), interval: "5s", timeout: "3s", retries: 24}
     }
     var env = {}
-    for key in values->keys() {
+    for key, item in values {
         if not (key in [
             "MYSQL_DATABASE", "MYSQL_USER", "MARIADB_DATABASE", "MARIADB_USER", "POSTGRES_DB", "POSTGRES_USER",
             "MEILI_HTTP_ADDR", "MEILI_NO_ANALYTICS", "MEILI_ENV", "MP_SMTP_BIND_ADDR", "MP_UI_BIND_ADDR",
             "MP_MAX_MESSAGES", "RUSTFS_VOLUMES", "RUSTFS_ADDRESS", "RUSTFS_CONSOLE_ADDRESS", "RUSTFS_CONSOLE_ENABLE"
         ]) => throw Validation "Unsupported service variable"
-        if values[key]->type() != "string" => throw Validation "Expected a string service value"
-        text(values[key])
-        env = env->set(key, values[key])
+        if item->type() != "string" => throw Validation "Expected a string service value"
+        text(item)
+        env = env->set(key, item)
     }
     var required = []
-    for key in credentials->keys() {
+    for key, source in credentials {
         if not (key in [
             "MYSQL_PASSWORD", "MYSQL_ROOT_PASSWORD", "MARIADB_PASSWORD", "MARIADB_ROOT_PASSWORD",
             "POSTGRES_PASSWORD", "REDISCLI_AUTH", "VALKEYCLI_AUTH", "MEILI_MASTER_KEY",
             "RUSTFS_ACCESS_KEY", "RUSTFS_SECRET_KEY"
         ]) => throw Validation "Unsupported service credential"
-        let source = credentials[key]
         if source->type() != "string" => throw Validation "Expected a credential variable name"
         variable(source)
         if env->has(key) or source in required => throw Validation "Duplicate credential mapping"

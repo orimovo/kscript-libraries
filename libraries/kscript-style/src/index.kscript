@@ -65,8 +65,8 @@ fn value(raw: string, variables: map): string? {
 export fn compile(source: string, variables: map? = null): Sheet {
     let bindings = variables ?? {}
     if source.length > 8192 or bindings->keys().length > 64 or source->countOf('}') > 64 => return fail(limit)
-    for key in bindings->keys() {
-        if not identifier(key) or bindings[key]->type() != "string" or not token(bindings[key]) {
+    for key, binding in bindings {
+        if not identifier(key) or binding->type() != "string" or not token(binding) {
             return fail(variable)
         }
     }
