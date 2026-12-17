@@ -55,8 +55,10 @@ assert(queue.enqueue("reading", 'kjob1:PlanReading:{"title":"a","pages":2}', max
 assert(work().status == worker.Status.retried)
 assert(queue.enqueue("reading", 'kjob1:PlanReading:{"title":"a","pages":2,"note":null,"extra":1}', maxAttempts: 1) > 0)
 assert(work().status == worker.Status.retried)
+assert(queue.enqueue("reading", 'kjob1:PlanReading:{"title":"a","pages":99999999999999999999999,"note":null}', maxAttempts: 1) > 0)
+assert(work().status == worker.Status.retried)
 assert(work().status == worker.Status.idle)
-assert(queue.failed("reading") == 8)
+assert(queue.failed("reading") == 9)
 
 // A job registered on another queue throws WorkerError.
 fn wrong(): worker.Outcome => worker(queue: "other", maxIdlePolls: 1) {

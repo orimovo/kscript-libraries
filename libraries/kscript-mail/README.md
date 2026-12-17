@@ -60,7 +60,7 @@ echo outbox->hasSent("bo@books.test")
 | `Welcome->capture(fake, …)` | Records it in a fake, with `queued: true` for the queued list |
 | `Welcome->deliver(…, apiKey, origin)` | Builds and submits it as `send` does |
 
-An unknown placeholder, a missing field or a header-breaking newline fails with `KS_THROW` before anything is recorded or sent. To queue a mail, dispatch a [job](../kscript-job/README.md) whose handler calls `Welcome->deliver`. Keep the API key with the worker, never in the job. A `view:` template and `->queue()` wait for typed in-block methods. Tested in [mail-blocks.test.kscript](../../tests/mail-blocks.test.kscript).
+HTML escaping is not context-aware: never put a `{field}` inside an `href` or `src`, because a `javascript:` value would pass. An unknown placeholder, a missing field or a header-breaking newline fails with `KS_THROW` before anything is recorded or sent. To queue a mail, dispatch a [job](../kscript-job/README.md) whose handler calls `Welcome->deliver`. Keep the API key with the worker, never in the job. A `view:` template and `->queue()` wait for typed in-block methods. Tested in [mail-blocks.test.kscript](../../tests/mail-blocks.test.kscript).
 
 ## Submit a message
 

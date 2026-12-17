@@ -65,7 +65,13 @@ fn fits(kind: string, value: any): bool {
     if kind == "float" { return found == "int" or found == "float" }
     if kind == "bool" { return found == "bool" }
     if kind == "map" { return found == "map" }
-    if kind == "list" or kind->endsWith("[]") { return found == "list" }
+    if kind->endsWith("[]") {
+        if found != "list" { return false }
+        let element = kind->slice(0, kind.length - 2)
+        for item in value { if not fits(element, item) => return false }
+        return true
+    }
+    if kind == "list" { return found == "list" }
     if kind == "any" { return true }
     // Strings and every native text type travel as text.
     return found == "string"
@@ -109,6 +115,12 @@ export fn schedule(self: Spec, payload: Self, every: duration): int? {
 export fn bind(self: Spec, key: string): Self? {
     let head = prefix(self)
     if not key->startsWith(head) or key.length > maxPayload => return null
+    // The JSON reader stops execution on an integer beyond 64 bits. Refuse long digit runs first.
+    var run = 0
+    for char in key->chars() {
+        run = "0123456789"->contains(char) ? run + 1 : 0
+        if run > 18 => return null
+    }
     let data = convert.convert(key->slice(head.length), from: convert.Format.json) catch Json => return null
     if data->type() != "map" or not conforms(self, data) => return null
     return data

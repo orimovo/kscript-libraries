@@ -46,7 +46,8 @@ Declare `kscript/job` with `"service": true` beside `kscript/queue`. A job reach
 | Content | Data only. Never put credentials or secrets in a job. Anyone who can write the queue can write a payload |
 | Decoding | A worker accepts a payload only if it names the registered job, holds exactly the declared fields, and each value has the declared base type. Otherwise the job is retried until the queue keeps it as failed |
 | Authority | A payload cannot choose a handler. Only handlers registered with `run(Name, handler)` can run |
-| Refinements | A stored value that breaks a refinement such as `Pages` is caught by the compiler's record check, which stops the worker (`KS_REFINEMENT`). The queue then retires the job after its attempts. Typed `dispatch` never writes such a value ⚠️ |
+| Refinements ⚠️ | The library checks base types, list elements and 18-digit integers. It cannot check refinements, enums or native text types such as `email`. A stored value that breaks one (`Pages`, `Tone`, a bad `email`) stops the worker process (`KS_REFINEMENT`, `KS_ENUM`, `KS_EMAIL`). The job stays leased and the queue retires it after its attempts, so anyone who can write the queue can crash a worker once per attempt. Typed `dispatch` never writes such a value. Restrict queue access and keep `lease` short. A compiler change that sends a failed record check to `reject` would remove this |
+| Duplicate delivery | A handler that outlives its lease runs again. Make handlers idempotent, for mail use `key:` and short work |
 
 ## Not yet
 
