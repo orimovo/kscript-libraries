@@ -116,6 +116,17 @@ def exercise(command, cwd, fixture):
             check(b"GET /not-redirect", 500)
             # An over-long target is a route error with a bare 500, never an empty reply.
             check(b"GET /moved?id=" + b"%2F" * 700, 500)
+        elif fixture == "resource":
+            # Only the actions the module exports are routed, in resource order.
+            check(b"GET /books", 200, b"index")
+            check(b"GET /books/create", 200, b"create form")
+            check(b"POST /books", 200, b"stored")
+            check(b"GET /books/7", 200, b"show 7")
+            check(b"PUT /books/7", 200, b"updated 7")
+            check(b"PATCH /books/7", 200, b"updated 7")
+            check(b"GET /books/7/edit", 404)
+            check(b"DELETE /books/7", 405, allow=b"GET, HEAD, PUT, PATCH")
+            check(b"GET /admin/notes/3", 200, b"show 3")
         elif fixture == "can":
             ann, bob, admin = (b"X-User: %s\r\n" % name for name in (b"ann", b"bob", b"admin"))
             check(b"GET /books/1", 200, b"book 1 by ann")
@@ -196,7 +207,7 @@ def run(kscript, root):
     deps["kscript/routes"]["listen"] = True
     manifest()
 
-    for fixture in ("readme", "site", "denied", "groups", "failures", "responses", "named", "params", "can", "route-groups"):
+    for fixture in ("readme", "site", "denied", "groups", "failures", "responses", "named", "params", "can", "resource", "route-groups"):
         if fixture == "route-groups":
             entry = app / "main.kscript"
             shutil.copytree(PACKAGE.parents[1] / "examples" / fixture, app, dirs_exist_ok=True)
@@ -206,6 +217,8 @@ def run(kscript, root):
                 shutil.copyfile(PACKAGE.parents[1] / "tests/fixtures/routes" / (fixture + ".test.kscript"), entry)
             if fixture == "can":
                 shutil.copyfile(PACKAGE.parents[1] / "tests/fixtures/routes/shelf.kscript", app / "shelf.kscript")
+            if fixture == "resource":
+                shutil.copyfile(PACKAGE.parents[1] / "tests/fixtures/routes/books.kscript", app / "books.kscript")
             cli("lock")
         cli("check")
         graph = cli("tree", "--why", "kscript/routes")
