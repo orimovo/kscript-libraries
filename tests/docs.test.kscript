@@ -38,7 +38,8 @@ fn reference(): map => {
 fn site(): map => {
     version: "0.4.0", catalogue: null, libraries: [library()], chapters: chapters(), reference: reference(),
     options: {published: false, versions: null, stylesheet: [], editLinks: true},
-    hidden: []
+    hidden: [],
+    highlight: {"let x = \"<b>\"": [["storage.modifier.kscript", "let"], ["", " x = "], ["string.quoted.double.kscript", "\"<b>\""]], "bad": [["comment", "other"]]}
 }
 
 fn hiddenSite(): map => {
@@ -139,4 +140,14 @@ fn testUnknownPagesFail() {
     } catch DocsError as failure {
         assert(failure.message != "")
     }
+}
+
+fn testKscriptBlocksAreColouredByToken() {
+    let text = "```kscript\nlet x = \"<b>\"\n```\n\n```kscript\nbad\n```\n\n```sh\nlet x = \"<b>\"\n```\n"
+    let page = docs.page(site(), "/a/", text)
+    assert(page->contains('<span class="hl-kw">let</span>'))
+    assert(page->contains('<span class="hl-str">&quot;&lt;b&gt;&quot;</span>'))
+    // Tokens that do not spell the source are ignored, and other languages are plain.
+    assert(not page->contains("hl-com"))
+    assert(not page->contains("<b>"))
 }

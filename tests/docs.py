@@ -33,7 +33,7 @@ def library_tests(kscript, root, env):
     shutil.copyfile(TESTS / "docs.test.kscript", app / "main.test.kscript")
     proc, doc = run([kscript, "test", "main.test.kscript", "--env", "dev", "--json"], cwd=app, env=env)
     result = (doc or {}).get("result", {})
-    assert proc.returncode == 0 and result.get("failed") == 0 and result.get("passed", 0) >= 12, (proc, doc)
+    assert proc.returncode == 0 and result.get("failed") == 0 and result.get("passed", 0) >= 13, (proc, doc)
 
 
 def cli_pages(kscript, root, env):
@@ -65,6 +65,11 @@ def cli_pages(kscript, root, env):
         # Only the site's own script file may load, and no inline code.
         assert "<script>" not in text and "javascript:" not in text, page
         assert text.count("<script") == text.count('<script src="'), page
+    # Code is coloured on the server from the editor's grammar, with no script.
+    import re
+    blocks = [b for page in site.rglob("*.html") for b in
+              re.findall(r'<div class="code" data-lang="kscript">.*?</code>', page.read_text(encoding="utf-8"), re.S)]
+    assert blocks and all("hl-" in b for b in blocks), "kscript blocks must be coloured"
     proc = subprocess.run([kscript, "docs", "--quickstart", "--env", "dev"], env=env, capture_output=True, timeout=120)
     assert proc.returncode == 0 and b"```kscript" in proc.stdout, proc
 
@@ -74,6 +79,8 @@ def main():
     parser.add_argument("kscript", type=Path)
     args = parser.parse_args()
     kscript = args.kscript.resolve()
+    # The docs grammar is the editor's, copied by generate.py.
+    subprocess.run([sys.executable, "-B", LIBRARIES / "kscript-docs/generate.py", "--check"], check=True)
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder)
         env = dict(os.environ, KSCRIPT_HOME=str(root / "home"))
