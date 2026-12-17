@@ -1,9 +1,9 @@
 export type MemoryMiB with [int] { min: 16, max: 4096 }
 
 export interface Environment {
-    name: string, image: string, domains: string[], email: string, staging: bool,
+    name: string, image: string, domains: list<string>, email: string, staging: bool,
     service: string, upstream: string, appPort: port, memory: MemoryMiB, public: bool,
-    serve: map, networks: string[], useImageConfig: bool
+    serve: map, networks: list<string>, useImageConfig: bool
 }
 
 fn label(text: string) {
@@ -96,9 +96,9 @@ fn checked(target: Environment): Environment {
 }
 
 export fn block(
-    name: string, image: string, domains: string[], email: string = "", staging: bool = false,
+    name: string, image: string, domains: list<string>, email: string = "", staging: bool = false,
     service: string = "caddy", upstream: string = "app", appPort: port = 8080,
-    memory: MemoryMiB = 128, public: bool = true, serve: map? = null, networks: string[]? = null,
+    memory: MemoryMiB = 128, public: bool = true, serve: map? = null, networks: list<string>? = null,
     useImageConfig: bool = false
 ): Environment {
     return checked({

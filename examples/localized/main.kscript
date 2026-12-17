@@ -8,7 +8,7 @@ enum Page { welcome }
 fn handle(req: http.Request): bool {
     if req.status != http.ok => return http.respond(req, req.status)
 
-    let locales: string[] = ["en", "fr"]
+    let locales: list<string> = ["en", "fr"]
     let language = i18n.pageLanguage(req.path, locales)
     let path = i18n.localePath(req.path, "en", locales)
     if language == null or path == null => return http.respond(req, http.badRequest)

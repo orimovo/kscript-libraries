@@ -234,7 +234,7 @@ export fn block(name: string, parent: map): Setup {
 export fn run(
     self: Setup, in: string? = null, as: Process? = null, port: int? = null,
     name: string? = null, restart: string? = null, entry: string? = null,
-    args: string[]? = null, reload: bool? = null
+    args: list<string>? = null, reload: bool? = null
 ): Setup {
     let kind = as ?? self.kind
     if not (kind in ["site", "service", "script"]) => throw Validation "Unknown process kind"
@@ -257,13 +257,13 @@ export fn run(
     }))
 }
 
-fn selected(providers: string|string[]): string[] {
+fn selected(providers: string|list<string>): list<string> {
     if providers->type() == "string" => return [providers]
     return providers
 }
 
 /// Returns a Setup with the named providers, and any pinned images or sidecars for them, removed.
-export fn without(self: Setup, providers: string|string[]): Setup {
+export fn without(self: Setup, providers: string|list<string>): Setup {
     let removed = selected(providers)
     for item in removed => provider(item)
     let kept = self.providers->filter(fn(item) => not (item in removed))
@@ -279,7 +279,7 @@ export fn without(self: Setup, providers: string|string[]): Setup {
 }
 
 /// `image` pins a single provider inline: provide(mailpit, image: pin).
-export fn provide(self: Setup, providers: string|string[], image: string? = null, images: map? = null): Setup {
+export fn provide(self: Setup, providers: string|list<string>, image: string? = null, images: map? = null): Setup {
     let added = selected(providers)
     if image != null and (images != null or added.length != 1) => throw Validation "An inline image needs exactly one provider and no images map"
     var result = without(self, added)
@@ -295,7 +295,7 @@ export fn provide(self: Setup, providers: string|string[], image: string? = null
 }
 
 /// Returns a Setup with environment values set, required variable names added and an optional local env file named. Values must be strings and names are validated; the file name cannot contain path separators.
-export fn env(self: Setup, set: map? = null, require: string[]? = null, file: string? = null): Setup {
+export fn env(self: Setup, set: map? = null, require: list<string>? = null, file: string? = null): Setup {
     var keys = self.requirements
     let values = set ?? {}
     for key in (require ?? []) {
@@ -316,7 +316,7 @@ export fn env(self: Setup, set: map? = null, require: string[]? = null, file: st
 }
 
 /// Lists required variable names that are neither in available nor given a nonempty value in the Setup.
-export fn missing(self: Setup, available: string[]): list {
+export fn missing(self: Setup, available: list<string>): list {
     return self.required->filter(fn(key) => not (key in available) and (self.variables->get(key) ?? "") == "")
 }
 
@@ -335,9 +335,9 @@ fn checkArgs(args: list) {
 
 /// Returns a Setup with a custom sidecar container added. Validates the image, ports, variables, commands, data directory and memory limit, and rejects reserved or duplicate names.
 export fn service(
-    self: Setup, name: string, image: string, ports: string[]? = null, variables: map? = null,
-    command: string[]? = null, ready: string[]? = null, data: string = "", memory: string = "",
-    readOnly: bool = false, required: string[]? = null
+    self: Setup, name: string, image: string, ports: list<string>? = null, variables: map? = null,
+    command: list<string>? = null, ready: list<string>? = null, data: string = "", memory: string = "",
+    readOnly: bool = false, required: list<string>? = null
 ): Setup {
     let givenPorts = ports ?? []
     let givenVariables = variables ?? {}
