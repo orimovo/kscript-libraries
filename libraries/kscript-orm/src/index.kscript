@@ -37,7 +37,7 @@ fn checked(item: Model): Model {
     assert("tag" in notes.nullable)
 }
 /// Builds a Model from a table name, a map of field names to Field kinds, a primary key and optional nullable fields. Throws ModelError for an invalid identifier, missing or nullable key, unsupported key type or more than 64 fields.
-export fn model(table: string, fields: map, key: string = "id", nullable: string[]? = null): Model {
+export fn model(table: string, fields: map, key: string = "id", nullable: list<string>? = null): Model {
     return checked({table: table, key: key, fields: fields, nullable: nullable ?? [], unique: []})
 }
 /// Editor hints: the SQL shape each query verb contributes to a hover. They are

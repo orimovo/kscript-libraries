@@ -58,7 +58,7 @@
         "sha256": "f73d4cc8da78c9cc63b5bf04f72ca404eb7170c4dee979a9ec9772969f7aaee6",
         "version": "0.1.0-rc.3"
       },
-      "sha256": "ff8f90fa5d871c7c5858fcffcce8150c9007b6091ddd5f9d6a6a742cb6a595a4"
+      "sha256": "39845e494542e5df0461978c37b087c80924ec911f926a9faed175738eefa479"
     },
     "kscript-router/src/index.kscript": {
       "imports": {},
@@ -85,7 +85,7 @@
         "sha256": "b872a83d24964f561b0bdf007806fde4d33c41b479258b4ebcd2bea0f40d84c2",
         "version": "0.4.0-rc.4"
       },
-      "sha256": "d83c72b15036419d9fe8c94c30f68e30c5594c00acddeae39e67ff3e2a171ce0"
+      "sha256": "468c2348922ca55568f9269e1873821a2e79fd8f4ada16d2dad8091131e68e60"
     },
     "kscript-web/src/index.kscript": {
       "imports": {

@@ -13,7 +13,7 @@ export const imageMark = "docs-registry.invalid/docs-image@sha256:00000000000000
 export interface Site { name: string, sitePort: port, health: string, keep: int }
 
 // The only inputs, by name. KSCRIPT_DOCS_DOMAIN is for smoke tests and links.
-export fn variables(): string[] => [
+export fn variables(): list<string> => [
     "KSCRIPT_DOCS_DIGEST", "KSCRIPT_DOCS_FOLDER", "KSCRIPT_DOCS_HOST",
     "KSCRIPT_DOCS_IMAGE", "KSCRIPT_DOCS_REGISTRY", "KSCRIPT_DOCS_USER"
 ]

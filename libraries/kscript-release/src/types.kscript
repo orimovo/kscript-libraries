@@ -5,7 +5,7 @@ export interface Build { image: string, marker: string }
 /// A site with candidate and previous builds and an attempt limit.
 export interface Rollout { site: docker.Setup, candidate: Build, previous: Build, attempts: Attempt }
 /// A program to run with arguments, standard input and required names.
-export interface Command { program: string, args: string[], input: string, required: string[] }
+export interface Command { program: string, args: list<string>, input: string, required: list<string> }
 /// HTTP status that counts as healthy.
 export const healthyStatus: int = 200
 /// A health response: status, null for a transport failure, and body.

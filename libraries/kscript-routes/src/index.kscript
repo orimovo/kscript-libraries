@@ -15,7 +15,7 @@ export interface Redirect { location: string, status: http.StatusCode, setCookie
 /// A rejected match still owns the path and method. Never fall through to
 /// another handler or confuse a guard's 404 with an unmatched route.
 export interface Scope {
-    request: http.Request, status: http.StatusCode, selected: bool, allow: string[],
+    request: http.Request, status: http.StatusCode, selected: bool, allow: list<string>,
     prefix: string, parents: list, params: map
 }
 

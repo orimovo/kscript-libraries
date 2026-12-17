@@ -6,7 +6,7 @@ export type WaitSeconds with [int] { min: 1, max: 90 }
 
 export interface Environment {
     name: string, host: string, folder: string, user: string, port: port,
-    sitePort: SitePort, health: string, restart: string, secrets: string[],
+    sitePort: SitePort, health: string, restart: string, secrets: list<string>,
     keep: Retention, wait: WaitSeconds, action: Action, release: string, unit: string, runAs: string, memory: string
 }
 
@@ -80,7 +80,7 @@ fn checked(target: Environment): Environment {
 export fn block(
     name: string, host: string, folder: string, release: string = "",
     user: string = "ubuntu", port: port = 22, sitePort: port? = null,
-    health: string = "", restart: string = "on-failure", secrets: string[]? = null,
+    health: string = "", restart: string = "on-failure", secrets: list<string>? = null,
     unit: string? = null, runAs: string = "kscript", memory: string = "",
     keep: Retention = 3, wait: WaitSeconds = 60, action: Action = Action.deploy
 ): Environment {
@@ -139,7 +139,7 @@ export interface Source { name: string, kind: string, port: int }
 export fn destination(
     setup: Source, host: string, folder: string, release: string = "",
     user: string = "ubuntu", port: port = 22, sitePort: port? = null,
-    health: string = "", restart: string = "on-failure", secrets: string[]? = null,
+    health: string = "", restart: string = "on-failure", secrets: list<string>? = null,
     unit: string? = null, runAs: string = "kscript", memory: string = "",
     keep: Retention = 3, wait: WaitSeconds = 60, action: Action = Action.deploy
 ): map {

@@ -1,7 +1,7 @@
 export type RenewalSeconds with [int] { min: 3600, max: 604800 }
 
 export interface Environment {
-    name: string, image: string, domains: string[], email: string, webroot: string, agreeTerms: bool,
+    name: string, image: string, domains: list<string>, email: string, webroot: string, agreeTerms: bool,
     staging: bool, scheduled: bool, every: RenewalSeconds
 }
 
@@ -63,7 +63,7 @@ fn checked(target: Environment): Environment {
 }
 
 export fn block(
-    name: string, image: string, domains: string[], email: string, webroot: string,
+    name: string, image: string, domains: list<string>, email: string, webroot: string,
     agreeTerms: bool, staging: bool = false, scheduled: bool = true, every: RenewalSeconds = 86400
 ): Environment {
     return checked({

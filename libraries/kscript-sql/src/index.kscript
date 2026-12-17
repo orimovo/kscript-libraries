@@ -81,7 +81,7 @@ export fn execute(text: string, params: list? = null): Mutation {
 export fn transaction(statements: list): Mutation => write("sql.transaction", statements)
 
 /// Define a migration with a version and its up and down statements.
-export fn migration(version: Version, up: string[], down: string[]): Migration {
+export fn migration(version: Version, up: list<string>, down: list<string>): Migration {
     return {version: version, up: up, down: down}
 }
 

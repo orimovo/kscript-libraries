@@ -41,7 +41,7 @@
         "sha256": "f08b3d4fe489a474768082490fa5b9ebf3c965d686a1684a0cf1adb631229299",
         "version": "0.1.2"
       },
-      "sha256": "2186efae6553bb4da0063927c1190ecafc80154b8dd0b1f50aa13d61c2163cb1"
+      "sha256": "edc1710383cdb08aa3a2a4c2879cce08412de8e690c63965815bca3675d1a014"
     },
     "kscript-router/src/index.kscript": {
       "imports": {},

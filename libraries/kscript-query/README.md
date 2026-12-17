@@ -12,8 +12,8 @@ if url.error != null => throw Query "Could not encode the query pairs"
 echo url.text
 ```
 
-`decode(text: string, form: bool = false)` returns `pairs: string[][]` and `error: Error?`.
-`encode(pairs: string[][], form: bool = false)` returns `text: string` and `error: Error?`.
+`decode(text: string, form: bool = false)` returns `pairs: list<list<string>>` and `error: Error?`.
+`encode(pairs: list<list<string>>, form: bool = false)` returns `text: string` and `error: Error?`.
 Check for a null error before using the data. A failure returns an empty list or empty string.
 
 * Each pair has exactly two strings. Order, duplicate keys, empty names and empty values survive a round trip. The empty query contains zero pairs. `=` contains one pair of empty strings.

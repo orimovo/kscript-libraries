@@ -12,8 +12,8 @@ if file.error != null => throw Csv "Could not encode the output table"
 echo file.text
 ```
 
-`decode(text: string)` returns `rows: string[][]` and `error: Error?`.
-`encode(rows: string[][])` returns `text: string` and `error: Error?`.
+`decode(text: string)` returns `rows: list<list<string>>` and `error: Error?`.
+`encode(rows: list<list<string>>)` returns `text: string` and `error: Error?`.
 A null error means success. On failure the result contains an empty list or empty string. Check `error` before using the data.
 
 * All cells, including headings, are strings. Spaces, tabs, leading zeroes and Unicode are preserved.
