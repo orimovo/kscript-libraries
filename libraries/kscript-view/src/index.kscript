@@ -11,6 +11,17 @@ export fn declare(source: string, refs: list, values: map): View => {source: sou
 // `\{` in the markup is a literal `{`.
 fn literal(text: string): string => text->replace("\\\{", "\{")
 
+// Attributes a slot may fill. A View built by hand cannot reach a URL, style or
+// script sink: the compiler's own list is repeated here on purpose.
+fn plain(attribute: string): bool {
+    if attribute->startsWith("aria-") or attribute->startsWith("data-") => return true
+    return attribute in ["class", "id", "title", "alt", "value", "placeholder", "name", "for", "lang", "dir", "role"]
+}
+
+// Escaped for text and quoted attributes, and `{` too so a value is never read
+// as a template expression by a script on the page.
+fn show(value: any): string => html.escape(textOf(value))->replace("\{", "&#123;")
+
 fn textOf(value: any): string {
     let kind = value->type()
     if kind == "null" { return "" }
@@ -41,11 +52,13 @@ export fn render(self: View): string {
         let ref: map = item
         let start: int = ref.start
         let end: int = ref.end
-        if ref.kind == "handler" => throw ViewError "A view has no handlers"
+        let kind: string = ref.kind
+        if kind == "attribute" and not plain("{ref.attribute}") => throw ViewError "A view slot cannot fill this attribute"
+        if kind != "text" and kind != "attribute" => throw ViewError "A view has no handlers"
         if start < at or end < start or end > self.source.length => throw ViewError "A reference lies outside the markup"
         let path: list = ref.path
         let name: string = ref.name
-        result += literal(self.source->slice(at, start)) + html.escape(textOf(lookup(self.values, name, path)))
+        result += literal(self.source->slice(at, start)) + show(lookup(self.values, name, path))
         at = end
     }
     return (result + literal(self.source->slice(at)))->trim()
