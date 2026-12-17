@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "app": { "main": "main.kscript" },
+  "main": "main.kscript",
   "dependencies": {
     "example/book-card": { "path": "card" },
     "kscript/auth": { "path": "kscript-auth", "service": true },

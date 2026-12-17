@@ -1,5 +1,5 @@
 {
-  "app": { "main": "plans.kscript" },
+  "main": "plans.kscript",
   "schemaVersion": 1,
   "dependencies": {
     "kscript/providers": { "path": "kscript-providers", "labels": ["dev", "ci", "providers"] }

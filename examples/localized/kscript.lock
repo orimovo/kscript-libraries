@@ -7,7 +7,7 @@
       },
       "manifest": {
         "name": null,
-        "sha256": "e3a77807c265c2da5c2bd33792795e061728786185eddfe2cfe3b778beebecd9",
+        "sha256": "dd6981b6deda81d19c4ff1b58b18daee86438956bdf83d2983235d77255f8111",
         "version": null
       },
       "sha256": "910e08bd6991e9102c133654642573f70940c53af02de8daa61d8e219d1e24ab"
@@ -61,7 +61,7 @@
       },
       "manifest": {
         "name": null,
-        "sha256": "e3a77807c265c2da5c2bd33792795e061728786185eddfe2cfe3b778beebecd9",
+        "sha256": "dd6981b6deda81d19c4ff1b58b18daee86438956bdf83d2983235d77255f8111",
         "version": null
       }
     }

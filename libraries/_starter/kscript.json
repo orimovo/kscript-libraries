@@ -1,5 +1,6 @@
 {
   "schemaVersion": 1,
+  "main": "web.kscript",
   "dependencies": {
     "kscript/io": { "path": "kscript-io", "labels": ["io", "web"] },
     "kscript/http": { "path": "kscript-http", "labels": ["http", "web"] },

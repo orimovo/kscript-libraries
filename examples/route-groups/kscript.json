@@ -1,5 +1,5 @@
 {
-  "app": { "main": "main.kscript" },
+  "main": "main.kscript",
   "schemaVersion": 1,
   "dependencies": {
     "kscript/http": { "path": "kscript-http" },
