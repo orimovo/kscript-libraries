@@ -22,6 +22,12 @@ A new setup selects the host and the application's entry script. Sites default t
 
 `provide` supplies connection settings and required variable names for MySql, MariaDb, Postgres, Redis, Valkey, Mailpit, Meilisearch and RustFS. Settings use loopback for `host` and service names for `docker`. Provider constants are lower camelCase, such as `environment.mySql` and `environment.rustFs`. The last provider for a connection wins. Without an image, the application connects to an existing service.
 
+## Environment files
+
+In `environments.kscript`, each named environment applies its steps to a setup. With a compiler that lowers named builder steps, list the calls inside the block, such as `environment local(default) { run(as: site, port: 8080) provide(mailpit, image: pin) }`. Otherwise chain them in `fn build(setup: Setup) => setup->run(...)->provide(...)`. A child named with `extends:` starts from its parent's setup.
+
+`provide` and `without` take one provider or a list. `provide(mailpit, image: pin)` is the same as `provide([mailpit], images: {mailpit: pin})`. `check` takes whole-second durations such as `every: 30s` or `every: 1m30s`, or a number of seconds. `1500ms` is rejected.
+
 ## Local services and steps
 
 Pass digest-pinned images keyed by provider name to `provide` for managed sidecars. A child inherits those pins and recomputes its database name. Repeating `provide` for a provider without its pin returns it to external management. Use `without` to remove the provider, its generated service and its requirements. Published ports bind to loopback. A host port can only be assigned once.
