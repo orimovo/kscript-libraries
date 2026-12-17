@@ -140,17 +140,30 @@ fn sqlText(value: any): string {
 // Length and bounds, `oneOf` and `not` are expressed. `pattern` is not:
 // regular expression dialects differ, so it stays a check on the value.
 fn condition(column: string, kind: Field, rule: list, dialect: string): string {
+    // A hand-built model may carry any shape. Reject it as a ModelError.
+    if rule.length < 5 => throw ModelError "Invalid rule"
+    let first: any = rule[0]
+    let second: any = rule[1]
+    if (first != null and first->type() != "int") or (second != null and second->type() != "int") or rule[2]->type() != "bool" => throw ModelError "Invalid rule"
     var parts = []
     let measured = kind == Field.integer ? column : (dialect == "postgres" ? "char_length(" + column + ")" : "length(" + column + ")")
     let low: int? = rule[0]
     let high: int? = rule[1]
     if low != null { parts = parts->push(measured + " >= " + low->toString()) }
     if high != null { parts = parts->push(measured + " <= " + high->toString()) }
+    let allow: bool = rule[2]
     if rule.length > 5 {
         var items = []
-        for i in 5..rule.length { items = items->push(sqlText(rule[i])) }
-        let allow: bool = rule[2]
+        let want = kind == Field.integer ? "int" : "string"
+        for i in 5..rule.length {
+            // A value of the wrong type could never match, and PostgreSQL rejects the mix.
+            if rule[i]->type() != want => throw ModelError "Invalid rule"
+            items = items->push(sqlText(rule[i]))
+        }
         parts = parts->push(column + (allow ? " IN (" : " NOT IN (") + items->join(", ") + ")")
+    } else if allow {
+        // `oneOf` with no value admits nothing, as the language rule does.
+        parts = parts->push("1 = 0")
     }
     return parts->join(" AND ")
 }
@@ -174,7 +187,7 @@ export fn schema(self: Model, dialect: string): string {
         let kind: Field = value
         let column = quoted(name)
         var text = column + " " + columnType(kind, dialect)
-        if name == item.key { text = text + " PRIMARY KEY" }
+        if name == item.key { text = text + " PRIMARY KEY" + (kind == Field.integer ? "" : " NOT NULL") }
         if not (name in item.nullable) and name != item.key { text = text + " NOT NULL" }
         if name in (item.unique ?? []) { text = text + " UNIQUE" }
         if rules->has(name) {
