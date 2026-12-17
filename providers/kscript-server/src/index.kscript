@@ -122,3 +122,20 @@ export fn deploy(name: string, target: Environment): map {
         input: request(plan), required: []
     }
 }
+
+// In an environment block, `deploy(to: server(...))` lowers to this hook with the setup built so far.
+export interface Source { name: string, kind: string, port: int }
+
+export fn destination(
+    setup: Source, host: string, folder: string, image: string = "",
+    user: string = "ubuntu", port: port = 22, sitePort: port? = null,
+    health: string = "", restart: string = "unless-stopped", secrets: string[]? = null,
+    keep: Retention = 3, wait: WaitSeconds = 60, action: Action = Action.deploy
+): map {
+    let listen: port? = sitePort ?? (setup.kind == "site" ? setup.port : null)
+    return deploy(setup.name, block(
+        name: setup.name, host: host, folder: folder, image: image, user: user, port: port,
+        sitePort: listen, health: health, restart: restart, secrets: secrets,
+        keep: keep, wait: wait, action: action
+    ))
+}

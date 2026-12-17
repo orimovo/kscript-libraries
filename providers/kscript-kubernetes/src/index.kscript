@@ -272,3 +272,25 @@ export fn deploy(name: string, target: Environment): map {
     }
     return {program: "kubectl", args: args, input: input, required: ["KUBECONFIG"]}
 }
+
+// In an environment block, `deploy(to: kubernetes(...))` lowers to this hook with the setup built so far.
+export interface Source { name: string, kind: string, port: int }
+
+export fn destination(
+    setup: Source, image: string, context: string, namespace: string = "default",
+    app: string? = null, replicas: ReplicaCount = 2, port: ServicePort? = null,
+    host: string = "", ingressClass: string = "", tlsSecret: string = "",
+    pullSecret: string = "", secrets: string[]? = null, health: string = "",
+    every: ProbeSeconds = 30, timeout: ProbeSeconds = 5, tries: ProbeTries = 3, memory: string = "",
+    cpu: string = "", keep: HistoryLimit = 3, wait: WaitSeconds = 120, services: map? = null,
+    action: Action = Action.deploy
+): map {
+    let listen: ServicePort = port ?? (setup.kind == "site" ? setup.port : 8080)
+    return deploy(setup.name, block(
+        name: setup.name, image: image, context: context, namespace: namespace,
+        app: app, replicas: replicas, port: listen, host: host, ingressClass: ingressClass,
+        tlsSecret: tlsSecret, pullSecret: pullSecret, secrets: secrets, health: health,
+        every: every, timeout: timeout, tries: tries, memory: memory, cpu: cpu,
+        keep: keep, wait: wait, services: services, action: action
+    ))
+}

@@ -129,3 +129,23 @@ export fn deploy(name: string, target: Environment): map {
     if target.action == "rollback" { args = args->push("--rollback") }
     return {program: "flyctl", args: args, input: input, required: ["FLY_API_TOKEN", "FLY_CONFIG_DIR"]}
 }
+
+// In an environment block, `deploy(to: fly(...))` lowers to this hook with the setup built so far.
+export interface Source { name: string, kind: string, port: int }
+
+export fn destination(
+    setup: Source, app: string, image: string, region: string = "",
+    strategy: Strategy = Strategy.rolling, wait: WaitSeconds = 120,
+    memory: string = "512mb", cpus: CpuCount = 1, machines: MachineCount = 1,
+    port: port? = null, https: bool = true, stopWhenIdle: bool = false,
+    health: string = "", every: IntervalSeconds = 30, timeout: int = 5,
+    volume: string = "", volumeSize: VolumeGiB = 1, action: Action = Action.deploy
+): map {
+    let listen: port? = port ?? (setup.kind == "site" ? setup.port : null)
+    return deploy(setup.name, block(
+        name: setup.name, app: app, image: image, region: region, strategy: strategy,
+        wait: wait, memory: memory, cpus: cpus, machines: machines, port: listen,
+        https: https, stopWhenIdle: stopWhenIdle, health: health, every: every,
+        timeout: timeout, volume: volume, volumeSize: volumeSize, action: action
+    ))
+}

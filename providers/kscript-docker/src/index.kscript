@@ -160,3 +160,6 @@ export fn deploy(name: string, target: Environment): map {
         required: target.setup.required
     }
 }
+
+// In an environment block, `deploy(to: docker(...))` lowers to this hook with the setup built so far.
+export fn destination(setup: Setup, image: string): map => deploy(setup.name, target(setup, image))
