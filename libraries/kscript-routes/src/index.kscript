@@ -2,6 +2,7 @@ import "kscript/policy" as policies
 import "kscript/router" as router
 import "kscript/http" as http
 import "kscript/middleware" as gate
+import "kscript/query" as codec
 import "kscript/web" as web
 
 // A rejected match still owns the path and method. Never fall through to
@@ -159,6 +160,19 @@ export fn matches(self: Scope): bool => self.selected and self.status == http.ok
 export fn context(self: Scope): Context {
     if not matches(self) => throw RouteContract "Context requires a selected and permitted route"
     return {request: self.request, params: self.params}
+}
+
+// A typed handler parameter after the context reads its path segment
+// first, then the first query pair with the same name. The compiler
+// converts the text to the declared type before the handler runs.
+export fn param(self: Scope, name: string): string? {
+    if name in self.params { return self.params[name] }
+    let decoded = codec.decode(self.request.query)
+    if decoded.error != null { return null }
+    for pair in decoded.pairs {
+        if pair[0] == name { return pair[1] }
+    }
+    return null
 }
 
 // A handler returning text gets a 200 plain-text reply. A handler returning

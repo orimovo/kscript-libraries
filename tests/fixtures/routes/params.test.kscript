@@ -1,0 +1,18 @@
+import "kscript/routes" as routes
+
+fn show(ctx: routes.Context, id: int): string => "book " + id->toString()
+fn tagged(ctx: routes.Context, tag: slug, page: int = 1): string => tag->toString() + " page " + page->toString()
+fn search(ctx: routes.Context, q: string): string => "found " + q
+fn legacy(ctx: routes.Context): string => "legacy " + ctx.params["id"]
+fn unexpected(ctx: routes.Context, id: int): string {
+    assert(false)
+    return "unreachable"
+}
+
+routes {
+    get("/books/:id", show)
+    get("/tags/:tag", tagged)
+    get("/search", search)
+    get("/legacy/:id", legacy)
+    get("/never/:id", unexpected)
+}

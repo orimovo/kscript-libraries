@@ -62,6 +62,29 @@ curl -i -H 'X-API-Version: 1' http://127.0.0.1:8000/challenge/7/input
 curl -i -H 'X-API-Version: 1' -X PUT -d tea http://127.0.0.1:8000/challenge/7/answer
 ```
 
+## Typed handler parameters
+
+A named handler can declare typed parameters after its context. Each one reads its path segment, then the first query pair with the same name. Needs a compiler with the `param` hook ([F4](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f4--typed-handler-parameters)).
+
+```kscript
+fn show(ctx: routes.Context, id: int): string => "book " + id->toString()
+fn tagged(ctx: routes.Context, tag: slug, page: int = 1): string => tag->toString() + " page " + page->toString()
+
+routes {
+    get("/books/:id", show)
+    get("/tags/:tag", tagged)
+}
+```
+
+| Request | Response |
+| --- | --- |
+| `GET /books/7` | 200 `book 7` |
+| `GET /books/x` or `/books/99999999999999999999` | 404. The handler does not run |
+| `GET /tags/rust?page=3` | 200 `rust page 3` |
+| `GET /tags/rust?page=x` | 422 |
+
+`ctx.params["id"]` still works in this prerelease. The [params fixture](../../tests/fixtures/routes/params.test.kscript) is checked by `tests/plans.py`.
+
 ## Return a response
 
 A handler that returns text replies 200 with `text/plain`. A handler that returns a `web.Response` chooses the status and content type. The compiler binds each handler by its static result, so both can sit in one block. Build a response from the handler's context with `ctx->text(body, status)`, `ctx->html(markup)` or `ctx->json(encoded)`. A handler must return text or responses on every path, not both. A server error never sends the handler's body. This needs a compiler with `handleText` selection hooks and kscript/routes 0.3.0-rc.1. Use 0.2.0 with older compilers.

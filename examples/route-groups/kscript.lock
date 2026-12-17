@@ -62,6 +62,7 @@
     },
     "kscript-routes/src/index.kscript": {
       "imports": {
+        "codec": "kscript-query/src/index.kscript",
         "gate": "kscript-middleware/src/index.kscript",
         "http": "kscript-http/src/index.kscript",
         "policies": "kscript-policy/src/index.kscript",
@@ -71,10 +72,10 @@
       "manifest": {
         "listenDelegated": true,
         "name": "kscript/routes",
-        "sha256": "34f4dd7f2a2877f4002778adb05e18b83ce813ccc792b53b1fece839c55a2879",
-        "version": "0.3.0-rc.3"
+        "sha256": "eeb6311a86e254e99ccf9ca7a72aa6cd4335fb3e0eca7de0c21a7d786a8c8149",
+        "version": "0.3.0-rc.4"
       },
-      "sha256": "2bc19430c809006e830d48e287fce2ecdf9b9893517544f58e64a08f822d358b"
+      "sha256": "a7594ca8a52db692896b9e7f57b83b3e3443be84110e9bfc64a79e156f1435f0"
     },
     "kscript-web/src/index.kscript": {
       "imports": {
