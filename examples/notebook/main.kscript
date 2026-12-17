@@ -66,7 +66,7 @@ fn editor(ctx: web.Context, note: notes.Note, authorization: string): web.Respon
     // Bind the form to this session without exposing the bearer or its stored digest.
     let csrf = crypto.sha256("notebook.edit.v1\n" + authorization->lower())
     if ctx->isMethod(http.Method.POST) {
-        return save(ctx, note.owner, live.submit(ctx, "edit", csrf, notes.fields()))
+        return save(ctx, note.owner, live.submit(ctx.request, "edit", csrf, notes.fields()))
     }
     let field = live.field("body", "Private note", note.body)
     return ctx->html(live.form("edit", csrf, [field], "Save"))
