@@ -80,4 +80,4 @@ def main(cli):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    main(Path(sys.argv[1]).resolve(strict=True))
