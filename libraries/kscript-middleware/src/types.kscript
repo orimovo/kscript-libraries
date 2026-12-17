@@ -1,4 +1,8 @@
+/// HTTP statuses a guard may fail with: 400, 403, 404, 409, 415, 422, 429 or 503.
 export type FailureStatus with [int] { oneOf: [400, 403, 404, 409, 415, 422, 429, 503] }
+/// A verified allow or deny decision with the status to fail with. It carries no credential or token.
 export interface Guard { allowed: bool, failure: FailureStatus }
+/// Routes with the guards that apply to them. Deprecated together with pipeline.
 export interface Group { routes: list, guards: list }
+/// Route table, guards by route name and global guards. Deprecated; prefer routes blocks.
 export interface Pipeline { routes: router.Router, guards: map, global: list }

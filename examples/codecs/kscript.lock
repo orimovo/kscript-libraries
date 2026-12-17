@@ -8,7 +8,7 @@
         "sha256": "99e420db229c81a26ac57af60672d65a77a7adb5ef9850686a7b8d166034a550",
         "version": "0.1.2"
       },
-      "sha256": "b7532572cccd59020e44704cc500cb5e6d92a9caa1c1c855367a0b27ab0a7e40"
+      "sha256": "347e4c14d6809357a01d8e324b7bf750c32d24f09cde47b48d591d729f5ed591"
     },
     "kscript-query/src/index.kscript": {
       "imports": {},
@@ -17,7 +17,7 @@
         "sha256": "8dcf210e91cca2556c8b3ab91fb054e5909da2796aa507f783eac87263ad3405",
         "version": "0.1.0-rc.2"
       },
-      "sha256": "a83b240fa97d40a8b0077545826bf0d3a745e3032dee6f7a42701de7812c02b7"
+      "sha256": "ff8f90fa5d871c7c5858fcffcce8150c9007b6091ddd5f9d6a6a742cb6a595a4"
     },
     "main.kscript": {
       "imports": {

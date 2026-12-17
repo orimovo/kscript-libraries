@@ -1,4 +1,6 @@
+/// A graph with a directed flag, nodes, edges and adjacency lists in both directions.
 export interface Graph { directed: bool, nodes: list, edges: list, outgoing: list, incoming: list }
+/// A found route: nodes, edges, step count and total cost.
 export interface Route { nodes: list, edges: list, steps: int, cost: int|float }
 
 // The two sentinels let the scanner look ahead for an operator or a comment.
@@ -36,6 +38,8 @@ fn readNode(chars: list, start: int): map {
     return {node: node, next: skip(chars, pos)}
 }
 
+/// Parses a text graph with one node or edge per line, written as a -- b or a -> b with an optional weight in parentheses.
+/// Throws GraphError beyond 8192 characters or 1024 rows, or for invalid syntax.
 export fn docblock(source: string): Graph {
     if source.length > 8192 => throw GraphError "Source exceeds 8192 characters"
     var rows = []
@@ -85,6 +89,8 @@ fn link(index: list, slot: int, peer: int, edge: int): list {
     return index->replaceAt(slot, index[slot]->push({peer: peer, edge: edge}))
 }
 
+/// Builds a Graph from rows of a node, an edge or an edge with weight.
+/// Limits are 1024 rows, 512 nodes and 1024 edges. A repeated edge replaces the earlier one.
 export fn fromEdges(rows: list, directed: bool = false): Graph {
     if rows.length > 1024 => throw GraphError "Graph exceeds 1024 rows"
     var nodes = []
@@ -157,6 +163,7 @@ fn slot(g: Graph, node: int|string): int {
     return index
 }
 
+/// Lists the nodes directly reachable from a node, or those pointing to it when incoming is true. Throws GraphError for an unknown node.
 export fn neighbours(g: Graph, of: int|string, incoming: bool = false): list {
     let links = incoming ? g.incoming : g.outgoing
     return links[slot(g, of)]->map(fn(arc) => g.nodes[arc.peer])
@@ -166,6 +173,7 @@ fn orient(g: Graph, from: int, arc: map): map {
     return {from: g.nodes[from], to: g.nodes[arc.peer], weight: g.edges[arc.edge].weight}
 }
 
+/// Returns the edge from one node to another, or null when none exists. Throws GraphError for an unknown node.
 export fn edge(g: Graph, from: int|string, to: int|string): map? {
     let a = slot(g, from)
     let b = slot(g, to)
@@ -203,10 +211,12 @@ fn labels(g: Graph, slots: list): list {
     return slots->map(fn(index) => g.nodes[index])
 }
 
+/// Returns the nodes reachable from a node in breadth-first discovery order, including the start.
 export fn walk(g: Graph, from: int|string): list {
     return labels(g, flood(g, slot(g, from), {}, "forward").slots)
 }
 
+/// True when the target node can be reached from the start node.
 export fn reachable(g: Graph, from: int|string, to: int|string): bool {
     let target = slot(g, to)
     return target in flood(g, slot(g, from), {}, "forward").slots
@@ -234,6 +244,7 @@ fn finishOrder(g: Graph): list {
     return result->reverse()
 }
 
+/// Groups nodes into connected components, or strongly connected ones when strong is true on a directed graph.
 export fn components(g: Graph, strong: bool = false): list {
     checkShape(g)
     let reverse = strong and g.directed
@@ -257,7 +268,7 @@ export fn components(g: Graph, strong: bool = false): list {
     return result
 }
 
-// Kahn's algorithm. Nodes become ready after their last prerequisite.
+/// Kahn's algorithm. Nodes become ready after their last prerequisite.
 export fn topologicalOrder(g: Graph): list? {
     checkShape(g)
     if not g.directed => throw GraphError "Ordering requires a directed graph"
@@ -281,6 +292,7 @@ export fn topologicalOrder(g: Graph): list? {
     return labels(g, queue)
 }
 
+/// Returns a topological order. Throws GraphError when the graph has a cycle or is not directed.
 export fn order(g: Graph): list {
     let result = topologicalOrder(g)
     if result == null => throw GraphError "Graph contains a cycle"
@@ -323,6 +335,8 @@ fn search(g: Graph, start: int, goal: int, fewest: bool, avoid: list): list {
     return best
 }
 
+/// Finds the cheapest route between two nodes, or the one with fewest steps when fewest is true.
+/// Nodes in avoid are skipped. Returns null when no route exists.
 export fn path(g: Graph, from: int|string, to: int|string, fewest: bool = false, avoid: list? = null): Route? {
     let start = slot(g, from)
     let goal = slot(g, to)
@@ -340,6 +354,7 @@ export fn path(g: Graph, from: int|string, to: int|string, fewest: bool = false,
     return {nodes: nodes->reverse(), edges: edges->reverse(), steps: edges.length, cost: best[goal].cost}
 }
 
+/// Returns the lowest cost from a node to every reachable node, keyed by node text.
 export fn distances(g: Graph, from: int|string): map {
     let best = search(g, slot(g, from), -1, false, [])
     var result = {}

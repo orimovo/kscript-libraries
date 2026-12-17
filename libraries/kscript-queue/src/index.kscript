@@ -1,5 +1,6 @@
 import "kscript/service" as service
 
+/// Adds a job to the named queue and returns its ID. Delay, attempt limit and lease values are range-checked types; a nonempty key is passed to the provider. Throws QueueError on an invalid receipt.
 export fn enqueue(name: slug, payload: string, delaySeconds: DelaySeconds = 0, maxAttempts: Attempts = 3, key: string = ""): int {
     let reply = service.call(["queue.enqueue", "{name}", payload, "{delaySeconds}", "{maxAttempts}", key])
     if not reply.ok or reply.values.length != 1 => throw QueueError "Expected an enqueue receipt"
@@ -19,6 +20,7 @@ fn reservation(reply: service.Reply): Job? {
     return {id: id, payload: reply.values[1], attempts: attempts, lease: lease, expiresAt: expiresAt}
 }
 
+/// Leases the next ready job from the named queue, or returns null when none is ready. The job carries a 64-character lease token that later ack and retry calls must present.
 export fn reserve(name: slug, leaseSeconds: LeaseSeconds = 60): Job? {
     return reservation(service.call(["queue.reserve", "{name}", "{leaseSeconds}"]))
 }
@@ -29,12 +31,15 @@ fn changed(fields: string[]): bool {
     return reply.values[0] == "1"
 }
 
+/// Marks a reserved job as done. Returns true only if the lease was still valid and the job changed.
 export fn ack(self: Job): bool => changed(["queue.ack", "{self.id}", self.lease])
 
+/// Releases a reserved job to be retried after the delay. Returns true only if the lease was still valid and the job changed.
 export fn retry(self: Job, delaySeconds: DelaySeconds = 0): bool {
     return changed(["queue.retry", "{self.id}", self.lease, "{delaySeconds}"])
 }
 
+/// Returns how many jobs are in the failed state for the named queue. Throws QueueError on an invalid count.
 export fn failed(name: slug): int {
     let reply = service.call(["queue.failed", "{name}"])
     if not reply.ok or reply.values.length != 1 => throw QueueError "Failed to fetch failure count"
@@ -43,7 +48,7 @@ export fn failed(name: slug): int {
     return count
 }
 
-// List IDs separately so a page never contains 100 full-size payloads.
+/// List IDs separately so a page never contains 100 full-size payloads.
 export fn failedIds(name: slug, after: Cursor = 0, limit: PageSize = 20): int[] {
     let reply = service.call(["queue.failedIds", "{name}", "{after}", "{limit}"])
     if not reply.ok or reply.values.length > limit => throw QueueError "Invalid failure page"
@@ -58,6 +63,7 @@ export fn failedIds(name: slug, after: Cursor = 0, limit: PageSize = 20): int[] 
     return ids
 }
 
+/// Returns the payload and attempt count of a failed job, or null if no such failed job exists.
 export fn inspectFailed(name: slug, id: JobId): Failure? {
     let reply = service.call(["queue.inspectFailed", "{name}", "{id}"])
     if not reply.ok and reply.code == "missing" { return null }
@@ -65,10 +71,12 @@ export fn inspectFailed(name: slug, id: JobId): Failure? {
     return {id: id, payload: reply.values[0], attempts: reply.values[1]->toInt(0)}
 }
 
+/// Moves a failed job back onto the queue. Returns true if a job changed.
 export fn retryFailed(name: slug, id: JobId): bool {
     return changed(["queue.retryFailed", "{name}", "{id}"])
 }
 
+/// Discards a failed job. Returns true if a job was removed.
 export fn forgetFailed(name: slug, id: JobId): bool {
     return changed(["queue.forgetFailed", "{name}", "{id}"])
 }
@@ -81,7 +89,7 @@ fn scheduledId(reply: service.Reply): int? {
     return id
 }
 
-// Call from a periodic task. The provider serializes ticks on its own clock.
+/// Call from a periodic task. The provider serializes ticks on its own clock.
 export fn schedule(name: slug, task: slug, payload: string, everySeconds: IntervalSeconds, maxAttempts: Attempts = 3): int? {
     return scheduledId(service.call(["queue.schedule", "{name}", "{task}", payload, "{everySeconds}", "{maxAttempts}"]))
 }
@@ -97,14 +105,17 @@ fn wait(milliseconds: PollMilliseconds) {
     if not reply.ok or reply.values.length != 0 => throw QueueError "Queue wait failed"
 }
 
+/// Stops the named queue so workers receive no more jobs. Returns true if the state changed.
 export fn stop(name: slug): bool => changed(["queue.stop", "{name}"])
+/// Resumes a stopped queue. Returns true if the state changed.
 export fn resume(name: slug): bool => changed(["queue.resume", "{name}"])
 
+/// Creates a Worker bound to the queue's current generation, with its lease and polling limits.
 export fn worker(name: slug, leaseSeconds: LeaseSeconds = 60, pollMilliseconds: PollMilliseconds = 250, maxIdlePolls: PollLimit = 240): Worker {
     return {name: name, generation: generation(name), leaseSeconds: leaseSeconds, pollMilliseconds: pollMilliseconds, maxIdlePolls: maxIdlePolls}
 }
 
-// Drain ready work immediately. Back off only between unsuccessful probes.
+/// Drain ready work immediately. Back off only between unsuccessful probes.
 export fn next(self: Worker): Job? {
     for poll in 0..self.maxIdlePolls {
         if poll > 0 { wait(self.pollMilliseconds) }
@@ -115,12 +126,13 @@ export fn next(self: Worker): Job? {
     return null
 }
 
+/// Acknowledges the job when success is true; otherwise schedules a retry after retrySeconds. Returns whether the job changed.
 export fn finish(self: Job, success: bool, retrySeconds: DelaySeconds = 30): bool {
     if success { return ack(self) }
     return retry(self, retrySeconds)
 }
 
-// Keep one generation for the whole run, including every idle interval.
+/// Keep one generation for the whole run, including every idle interval.
 export fn runSchedule(name: slug, task: slug, payload: string, everySeconds: IntervalSeconds, maxAttempts: Attempts = 3, pollMilliseconds: PollMilliseconds = 1000, maxTicks: PollLimit = 3600): int {
     let current = generation(name)
     var added = 0

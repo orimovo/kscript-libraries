@@ -1,15 +1,27 @@
+/// Seconds to delay a job, from 0 to 30 days.
 export type DelaySeconds with [int] { min: 0, max: 2592000 }
+/// Seconds a reserved job stays leased, from 1 to 86400.
 export type LeaseSeconds with [int] { min: 1, max: 86400 }
+/// Maximum attempts for a job, from 1 to 100.
 export type Attempts with [int] { min: 1, max: 100 }
+/// Positive job identifier.
 export type JobId with [int] { min: 1 }
+/// Non-negative position used for paging and queue generations.
 export type Cursor with [int] { min: 0 }
+/// Page size for failed-job listings, from 1 to 100.
 export type PageSize with [int] { min: 1, max: 100 }
+/// Interval between scheduled ticks in seconds, from 1 to 30 days.
 export type IntervalSeconds with [int] { min: 1, max: 2592000 }
+/// Idle polling interval in milliseconds, from 10 to 1000.
 export type PollMilliseconds with [int] { min: 10, max: 1000 }
+/// Maximum number of idle polls or ticks, from 1 to 86400.
 export type PollLimit with [int] { min: 1, max: 86400 }
+/// Polling settings for one queue, bound to the queue generation seen when it was created.
 export interface Worker {
     name: slug, generation: Cursor, leaseSeconds: LeaseSeconds,
     pollMilliseconds: PollMilliseconds, maxIdlePolls: PollLimit
 }
+/// A leased job: its ID, payload, attempt count, lease token and lease expiry.
 export interface Job { id: int, payload: string, attempts: int, lease: string, expiresAt: int }
+/// A failed job as returned by inspectFailed: ID, payload and attempts.
 export interface Failure { id: JobId, payload: string, attempts: Attempts }

@@ -57,6 +57,7 @@ fn parse(path: string, locales: string[]): map? {
     return {code: prefix, plain: tail == "" ? "/" : tail, prefixed: true}
 }
 
+/// The locale of a path from its prefix, or the first locale when unprefixed. Returns null for an unsafe path.
 export fn pageLanguage(path: string, locales: string[]): string? {
     return parse(path, locales)?.code
 }
@@ -67,6 +68,7 @@ fn local(plain: string, code: string, fallback: string): string? {
     return path.length <= 2048 ? path : null
 }
 
+/// Rewrite a path for a locale, keeping any anchor. Returns null for an unsafe path or unknown locale.
 export fn localePath(path: string, code: string, locales: string[]): string? {
     if path.length > 2048 { return null }
     var anchor = ""
@@ -86,6 +88,7 @@ export fn localePath(path: string, code: string, locales: string[]): string? {
     return target + anchor
 }
 
+/// The local path to redirect to for the asked or cookie language, or null when none is needed. Only local paths are returned.
 export fn languageRedirect(path: string, locales: string[], asked: string? = null, cookie: string? = null): string? {
     let page = parse(path, locales) ?? {}
     if page.length == 0 { return null }
@@ -106,8 +109,8 @@ fn message(messages: map, code: string, key: string): string? {
     return text
 }
 
-// Split only the original text. A replacement containing another placeholder
-// is data, regardless of key order.
+/// Split only the original text. A replacement containing another placeholder
+/// is data, regardless of key order.
 export fn translate(messages: map, key: string, locale: string, fallback: string = "en", values: map? = null): string {
     let text = message(messages, locale, key) ?? message(messages, fallback, key)
     if text == null { return key }

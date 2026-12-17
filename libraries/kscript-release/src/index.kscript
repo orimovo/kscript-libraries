@@ -16,37 +16,42 @@ fn checked(plan: Rollout): Rollout {
     return plan
 }
 
+/// Define a rollout of a candidate build with a previous build to restore. Both are validated before use.
 export fn rollout(site: docker.Setup, candidate: Build, previous: Build, attempts: Attempt = 3): Rollout {
     return checked({site: site, candidate: candidate, previous: previous, attempts: attempts})
 }
 
+/// The docker environment that selects the candidate image.
 export fn target(self: Rollout): docker.Environment {
     let plan = checked(self)
     return docker.target(plan.site, plan.candidate.image)
 }
 
-// The project command host supplies the selected environment as data.
+/// The project command host supplies the selected environment as data.
 export fn rollback(name: string, plan: Rollout): Command {
     let valid = checked(plan)
     return docker.deploy(name, docker.target(valid.site, valid.previous.image))
 }
 
+/// The local health check URL for the rollout site.
 export fn endpoint(self: Rollout): string {
     let site = checked(self).site
     let path = site.health->get("path", "/health")
     return "http://127.0.0.1:" + site.port->toString() + path
 }
 
+/// The action after a failed check. A failed deploy rolls back, and a failed rollback is final.
 export fn rejected(stage: Stage): Action {
     return if stage == Stage.deploy { Action.rollback } else { Action.failed }
 }
 
+/// True when a health response is healthy and its body equals the expected build marker.
 export fn confirms(self: Health, expected: Build): bool {
     return self.status == healthyStatus and self.body === expected.marker
 }
 
-// Only a response identifying the expected build can prove a switch. A
-// transport failure has a null status. A stale healthy replica also retries.
+/// Only a response identifying the expected build can prove a switch. A
+/// transport failure has a null status. A stale healthy replica also retries.
 export fn assess(self: Rollout, stage: Stage, response: Health, attempt: Attempt = 1): Action {
     let plan = checked(self)
     if attempt > plan.attempts => throw Deployment "Attempt exceeds the rollout limit"

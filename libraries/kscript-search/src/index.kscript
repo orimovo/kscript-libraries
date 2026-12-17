@@ -1,14 +1,21 @@
-// A compact, caller-owned index. Build each document's word table once.
-// Query time depends on the document count and number of terms, not body size.
+/// A compact, caller-owned index. Build each document's word table once.
+/// Query time depends on the document count and number of terms, not body size.
 export type Id with [string] { min: 1, max: 128 }
+/// Results per query page, from 1 to 100.
 export type PageSize with [int] { min: 1, max: 100 }
+/// Number of results to skip, from 0 to 256.
 export type Offset with [int] { min: 0, max: 256 }
+/// In-memory search index: a map of document ID to term weights.
 export interface Index { documents: map }
+/// A document to index: ID, title and body. Title up to 256 and body up to 4096 characters.
 export interface Document { id: Id, title: string, body: string }
+/// A page of matching document IDs and the total number of matches.
 export interface Results { ids: string[], total: int }
 
+/// Returns an empty Index.
 export fn index(): Index => {documents: {}}
 
+/// Returns an Index with the document added or replaced. Title terms weigh more than body terms. Throws SearchError for a blank ID, oversized text, more than 256 terms or more than 256 documents.
 export fn upsert(self: Index, document: Document): Index {
     if document.id->isBlank() or document.title.length > 256 or document.body.length > 4096 => throw SearchError "Expected a nonblank ID, title up to 256 and body up to 4096 characters"
     if not (self.documents->keys().length < 256 or self.documents->has(document.id)) => throw SearchError "Index capacity exceeded"
@@ -21,8 +28,10 @@ export fn upsert(self: Index, document: Document): Index {
     return {documents: self.documents->set(document.id, weights)}
 }
 
+/// Returns an Index without the given document ID.
 export fn forget(self: Index, id: Id): Index => {documents: self.documents->remove(id)}
 
+/// Returns a page of IDs of documents that contain every query term, best score first with ties broken by ID order. Throws SearchError for a query over 512 characters or 16 terms.
 export fn query(self: Index, text: string, limit: PageSize = 20, offset: Offset = 0): Results {
     if text.length > 512 => throw SearchError "Query exceeds 512 characters"
     let terms = text->lower()->words()->unique()

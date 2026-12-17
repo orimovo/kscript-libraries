@@ -36,6 +36,7 @@ fn checked(item: Model): Model {
     assert(notes.key == "note_id")
     assert("tag" in notes.nullable)
 }
+/// Builds a Model from a table name, a map of field names to Field kinds, a primary key and optional nullable fields. Throws ModelError for an invalid identifier, missing or nullable key, unsupported key type or more than 64 fields.
 export fn model(table: string, fields: map, key: string = "id", nullable: string[]? = null): Model {
     return checked({table: table, key: key, fields: fields, nullable: nullable ?? []})
 }
@@ -103,6 +104,7 @@ fn predicate(item: Model, index: int): string {
     return " WHERE " + quoted(item.key) + " = $" + index->toString()
 }
 
+/// Updates the row with the given key using the changed fields. Values are type-checked against the model and sent as bound parameters; the key cannot be changed. Returns a Mutation with an invalid_field code for unknown or mistyped input.
 export fn update(self: Model, id: any, changes: map): Mutation {
     let item = checked(self)
     if not valid(item, item.key, id) or changes->has(item.key) or changes->isEmpty() { return invalid() }
@@ -115,6 +117,7 @@ export fn update(self: Model, id: any, changes: map): Mutation {
     return sql.execute(text, params: changes->values()->push(id))
 }
 
+/// Deletes the row with the given key, sent as a bound parameter. Returns a Mutation, with an invalid_field code if the key does not match the model.
 export fn delete(self: Model, id: any): Mutation {
     let item = checked(self)
     if not valid(item, item.key, id) { return invalid() }
@@ -162,6 +165,7 @@ fn read(item: Model, tail: string, params: list): Page {
     return {ok: true, code: "", rows: rows}
 }
 
+/// Reads one row by primary key, with every column revalidated against the model. Returns a Lookup whose row is null when none exists, or a schema_mismatch code if the store returns inconsistent data.
 export fn find(self: Model, id: any): Lookup {
     let item = checked(self)
     if not valid(item, item.key, id) { return {ok: false, code: "invalid_field", row: null} }
@@ -170,6 +174,7 @@ export fn find(self: Model, id: any): Lookup {
     if result.rows.length > 1 { return {ok: false, code: "schema_mismatch", row: null} }
     return {ok: true, code: "", row: result.rows.length == 0 ? null : result.rows[0]}
 }
+/// Editor hint for the SQL shape of find. Not used at runtime.
 export const findSql: string = 'WHERE id = ?'
 
 // Canonical positive decimal only, bounded before conversion so hostile
@@ -203,9 +208,11 @@ export fn bind(self: Model, key: string): Self? {
     return found.row
 }
 
+/// Reads rows ordered by primary key with a bounded limit and offset. Each row is revalidated against the model; returns a Page, with a schema_mismatch code on inconsistent data.
 export fn page(self: Model, limit: PageSize, offset: PageOffset = 0): Page {
     let item = checked(self)
     let tail = " ORDER BY " + quoted(item.key) + " LIMIT $1 OFFSET $2"
     return read(item, tail, [limit, offset])
 }
+/// Editor hint for the SQL shape of page. Not used at runtime.
 export const pageSql: string = 'LIMIT {limit}'

@@ -21,6 +21,7 @@ fn decode(field: string): any {
     return field->slice(1)
 }
 
+/// Build a statement from SQL text and bind parameters. Values are sent apart from the text.
 export fn statement(text: string, params: list? = null): Statement {
     return {text: text, params: params ?? []}
 }
@@ -36,6 +37,7 @@ fn append(fields: list, item: Statement): list {
     return result
 }
 
+/// Run a read statement through the SQL service. Returns rows keyed by column, or a failure code without throwing for provider errors.
 export fn query(text: string, params: list? = null): Rows {
     let fields = append(["sql.query"], statement(text, params: params))
     if fields.length == 0 { return {ok: false, code: "sql_bind", rows: []} }
@@ -69,14 +71,16 @@ fn write(operation: string, statements: list): Mutation {
     return {ok: true, code: "", affected: reply.values[0]->toInt()}
 }
 
+/// Run one write statement. Returns the affected row count or a failure code.
 export fn execute(text: string, params: list? = null): Mutation {
     return write("sql.execute", [statement(text, params: params)])
 }
 
-// All writes go to one connection in one request. No transaction can be
-// abandoned between requests or committed by a different worker.
+/// All writes go to one connection in one request. No transaction can be
+/// abandoned between requests or committed by a different worker.
 export fn transaction(statements: list): Mutation => write("sql.transaction", statements)
 
+/// Define a migration with a version and its up and down statements.
 export fn migration(version: Version, up: string[], down: string[]): Migration {
     return {version: version, up: up, down: down}
 }
@@ -99,8 +103,8 @@ fn schema(operation: string, migrations: list): Schema {
     return {ok: true, code: "", version: reply.values[0]->toInt()}
 }
 
-// PostgreSQL answers version(). SQLite rejects the unknown function, which
-// the provider reports as sql_error. Any other failure stops the caller.
+/// PostgreSQL answers version(). SQLite rejects the unknown function, which
+/// the provider reports as sql_error. Any other failure stops the caller.
 export fn dialect(): Dialect {
     let probe = query("SELECT version() AS v")
     if probe.ok and "{probe.rows[0].v}"->startsWith("PostgreSQL") { return "postgres" }
@@ -108,6 +112,9 @@ export fn dialect(): Dialect {
     throw SqlError "Unable to detect the database dialect"
 }
 
+/// Apply the migrations through the SQL service. Returns the resulting schema version.
 export fn migrate(migrations: list): Schema => schema("sql.migrate", migrations)
+/// Check the migrations against the applied history without changing the schema.
 export fn verify(migrations: list): Schema => schema("sql.verify", migrations)
+/// Roll the schema back through the migrations down statements.
 export fn rollback(migrations: list): Schema => schema("sql.rollback", migrations)

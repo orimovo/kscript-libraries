@@ -7,7 +7,7 @@
       },
       "manifest": {
         "name": null,
-        "sha256": "ed61e65549e9ddbd6cd6747aa94ed3b7b90f7639b76255df1f0c25234779cd4f",
+        "sha256": "113489bd040c243e0c60c949a7d9f0abfc18245e8f1db3c92d17d68e46ed54ff",
         "version": null
       },
       "sha256": "2ad605cc799891d60c970cc79ee3f2d88dd95f1fafa280e1c11ed92278746adc"
@@ -28,7 +28,7 @@
         "sha256": "26ccd146ba9909ec67d42dd9c2978fd9069975cb8b5387e27111cc11fd0157d2",
         "version": "0.2.4"
       },
-      "sha256": "a44248bf3ef3cde9a65bf6933f594529e6c7ae373a5fcced4785993f93fcafb4"
+      "sha256": "3433c8145ea0c1280e25cb524d91323550d7f2b34de1d4b6d91d754fb49ab114"
     }
   },
   "registry": {

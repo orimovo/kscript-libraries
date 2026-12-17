@@ -1,4 +1,4 @@
-// Render one fixed service. Only the provider selects ports, commands and mounts.
+/// Render one fixed service. Only the provider selects ports, commands and mounts.
 export interface Target { name: string, image: string, port: port }
 
 fn label(value: string) {
@@ -7,6 +7,7 @@ fn label(value: string) {
     if value->startsWith("-") or value->endsWith("-") => throw Validation "Labels cannot start or end with a hyphen"
 }
 
+/// Validates a Target: a lowercase label name and an image pinned by SHA-256 on a named registry. Throws Validation otherwise.
 export fn check(target: Target) {
     label(target.name)
     if target.image.length > 327 => throw Validation "Image reference exceeds 327 characters"
@@ -19,8 +20,8 @@ export fn check(target: Target) {
     for part in path->skip(1) { label(part) }
 }
 
-// Credential names are the only values forwarded into the Docker CLI's environment.
-// Keep the allowed names distinct from process, loader and Compose controls.
+/// Credential names are the only values forwarded into the Docker CLI's environment.
+/// Keep the allowed names distinct from process, loader and Compose controls.
 export fn variable(key: string) {
     if key.length < 3 or key.length > 128 => throw Validation "Expected a credential name of 3 to 128 characters"
     if not key->containsOnly("ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789") => throw Validation "Invalid credential variable name"
@@ -29,6 +30,7 @@ export fn variable(key: string) {
     if key->startsWith("DOCKER_") or key->startsWith("COMPOSE_") => throw Validation "Compose and Docker control variables are forbidden"
 }
 
+/// Validates a database name, a nonroot user and the credential variable name that holds the password. Throws Validation otherwise.
 export fn database(database: string, user: string, passwordEnv: string) {
     let chars = "abcdefghijklmnopqrstuvwxyz0123456789_"
     if not (database.length > 0 and database.length <= 63 and database->containsOnly(chars)) => throw Validation "Invalid database name"
@@ -67,6 +69,7 @@ fn probe(service: string, values: map): list {
     return ["CMD", "curl", "-q", "--fail", "--silent", "http://127.0.0.1:{port}/health"]
 }
 
+/// Builds the docker compose command and document for one fixed service. Ports bind to 127.0.0.1, only allowlisted variables and credential names are accepted, and credentials appear only as required environment references, never as values. Throws Validation on any unsupported input.
 export fn compose(
     service: string, target: Target, internal: port, values: map, credentials: map,
     data: string = "", extra: int = 0, extraInternal: int = 0

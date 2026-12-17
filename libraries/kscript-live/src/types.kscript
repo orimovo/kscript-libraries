@@ -1,14 +1,23 @@
+/// A form field: name, visible label, current value and error text.
 export interface Field { name: string, label: string, value: string, error: string }
+/// An action input: its validation rule, label, current value and error text.
 export interface Binding { rule: web.Rule, label: string, value: string, error: string }
+/// A named component action: submit label and its input bindings.
 export interface Action { name: string, submit: string, bindings: list }
+/// A live component: ID, server-side state and actions.
 export interface Component { id: string, state: map, actions: list }
+/// A dispatched action: component ID, state, action name and the validated input.
 export interface Event { id: string, state: map, action: string, input: web.Validation }
+/// A non-negative version number for one component instance.
 export type Revision with [int] { min: 0 }
 
-// A snapshot comes from the application. A revision scopes it to one instance.
-export interface Snapshot { status: http.StatusCode, components: list, token: string, revision: Revision? }
-export interface Change { id: string, state: map, action: string, values: map, token: string, revision: Revision? }
+/// A snapshot comes from the application. A revision scopes it to one instance.
+export interface Snapshot { status: http.StatusCode, components: list, token: string, revision?: Revision }
+/// A validated submission: component, action, checked values, form token and revision.
+export interface Change { id: string, state: map, action: string, values: map, token: string, revision?: Revision }
+/// The result of an application write: ok flag and rows affected.
 export interface Write { ok: bool, affected: int }
+/// The page lifecycle state: snapshot, status, field errors, pending change and whether a reload is due.
 export interface Page {
     snapshot: Snapshot,
     status: http.StatusCode,
@@ -17,7 +26,7 @@ export interface Page {
     reload: bool
 }
 
-// A component block (F14). The state of one `live(...) { on(...) }` run.
+/// A component block (F14). The state of one `live(...) { on(...) }` run.
 export interface Live {
     context: web.Context,
     page: Page,
@@ -27,5 +36,5 @@ export interface Live {
     selected: bool
 }
 
-// What an action handler receives: the server's instance and validated input.
+/// What an action handler receives: the server's instance and validated input.
 export interface Input { id: string, state: map, action: string, values: map }

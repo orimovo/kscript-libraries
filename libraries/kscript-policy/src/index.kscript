@@ -1,22 +1,26 @@
 import "kscript/http" as http
 import "kscript/middleware" as gate
 
+/// A named policy and the status it answers when denied.
 export interface Policy { name: string, failure: gate.FailureStatus }
 
+/// Declares a policy with a name and a failure status, default 403.
 export fn block(name: string, failure: gate.FailureStatus = http.forbidden): Policy {
     return {name: name, failure: failure}
 }
 
+/// Always false. A policy denies by default until a rule is declared.
 export fn requiredAllowed(self: Policy, request: http.Request): bool => false
 
+/// Turns the policy decision for a request into a middleware guard that fails with the policy status.
 export fn check(self: Policy, request: http.Request): gate.Guard {
     return gate.guard(self->allowed(request), self.failure)
 }
 
-// Authorize inside a handler (F16). A denial throws Forbidden, which the
-// routes `fail` hook answers with a bare 403. The message is constant and is
-// never sent to the client. Pass the ability's decision, such as
-// `policy.authorize(books.update(user, book))`.
+/// Authorize inside a handler (F16). A denial throws Forbidden, which the
+/// routes `fail` hook answers with a bare 403. The message is constant and is
+/// never sent to the client. Pass the ability's decision, such as
+/// `policy.authorize(books.update(user, book))`.
 export fn authorize(allowed: bool) {
     if not allowed => throw Forbidden "Not authorized"
 }

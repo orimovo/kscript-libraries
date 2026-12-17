@@ -12,12 +12,14 @@ fn readUser(reply: service.Reply): User {
     return {id: id, address: address, subject: reply.values[2]}
 }
 
+/// Create an account through the auth service. Returns null for a duplicate or invalid input.
 export fn register(address: email, password: string): User? {
     let reply = service.call(["auth.register", "{address}", password])
     if not reply.ok and reply.code in ["duplicate", "input"] { return null }
     return readUser(reply)
 }
 
+/// Open a session for the credentials. Returns null when they are wrong. The session token is a 64 digit hex string.
 export fn login(address: email, password: string, ttlSeconds: SessionSeconds = defaultSessionSeconds): Session? {
     let reply = service.call(["auth.login", "{address}", password, "{ttlSeconds}"])
     if not reply.ok and reply.code == "credentials" { return null }
@@ -29,12 +31,14 @@ export fn login(address: email, password: string, ttlSeconds: SessionSeconds = d
     return {userId: id, token: token, expiresAt: expiresAt}
 }
 
+/// Look up the user for a session token. Returns null when the token is unknown.
 export fn user(token: string): User? {
     let reply = service.call(["auth.user", token])
     if not reply.ok and reply.code == "missing" { return null }
     return readUser(reply)
 }
 
+/// End the session for a token. Returns whether a session was removed.
 export fn logout(token: string): bool {
     let reply = service.call(["auth.logout", token])
     if not reply.ok or reply.values.length != 1 or not (reply.values[0] in ["0", "1"]) => throw AuthService "Invalid logout result"
@@ -47,8 +51,8 @@ fn bearer(authorization: string): string? {
     return isHex256(token) ? token : null
 }
 
-// Only an absent header qualifies for guest access. Never retain credentials
-// in the request identity or turn provider failures into anonymous access.
+/// Only an absent header qualifies for guest access. Never retain credentials
+/// in the request identity or turn provider failures into anonymous access.
 export fn authenticate(authorization: string?): Identity {
     if authorization == null { return {state: State.guest, user: null} }
     let token = bearer(authorization)
@@ -58,19 +62,23 @@ export fn authenticate(authorization: string?): Identity {
     return {state: State.authenticated, user: account}
 }
 
+/// True only for an authenticated identity with a valid user id and subject.
 export fn isSignedIn(self: Identity): bool {
     return self.state == State.authenticated and (self.user?.id ?? 0) > 0 and
         isHex256(self.user?.subject ?? "")
 }
 
+/// True only when the identity is a guest with no user.
 export fn isGuest(self: Identity): bool {
     return self.state == State.guest and self.user == null
 }
 
+/// True when the identity is signed in and its subject equals the owner subject.
 export fn owns(self: Identity, ownerSubject: string?): bool {
     return isSignedIn(self) and self.user?.subject === ownerSubject
 }
 
+/// End the session named by a bearer header. Returns false for a missing or malformed header.
 export fn signOut(authorization: string?): bool {
     if authorization == null { return false }
     let token = bearer(authorization)
@@ -138,6 +146,7 @@ fn readBrowser(reply: service.Reply, clear: bool): Browser {
     return {identity: {state: State.authenticated, user: account}, csrf: values[0], setCookie: ""}
 }
 
+/// Read or begin a browser session for a same-origin GET over HTTPS. Returns an invalid identity for cross-site, malformed or ambiguous cookies, and sets a Secure HttpOnly SameSite=Strict cookie only when a new guest session starts.
 export fn browser(request: BrowserRequest, origin: string): Browser {
     if request.method != BrowserMethod.GET or not sameOrigin(request, origin) { return invalidBrowser() }
     let secret = browserSecret(request.headers)
@@ -161,8 +170,8 @@ fn post(request: BrowserRequest, origin: string, csrf: string, operation: string
     return reply
 }
 
-// A validated application POST. Account mutations below also check the
-// credential and the CSRF proof inside the service for every operation.
+/// A validated application POST. Account mutations below also check the
+/// credential and the CSRF proof inside the service for every operation.
 export fn browserPost(request: BrowserRequest, origin: string, csrf: string): Identity {
     let reply = post(request, origin, csrf, "auth.browserPost", [])
     return readBrowser(reply, false).identity
@@ -179,30 +188,37 @@ fn issued(reply: service.Reply): string? {
     return cookie(reply.values[0], reply.values[1]->toInt(0))
 }
 
+/// Register an account from a validated same-origin POST. The CSRF proof and session cookie are checked by the service.
 export fn browserRegister(request: BrowserRequest, origin: string, csrf: string, address: email, password: string): bool {
     return accepted(post(request, origin, csrf, "auth.browserRegister", ["{address}", password]))
 }
 
+/// Log in from a validated same-origin POST. Returns the new session cookie header, or null when rejected.
 export fn browserLogin(request: BrowserRequest, origin: string, csrf: string, address: email, password: string, ttlSeconds: SessionSeconds = defaultSessionSeconds): string? {
     return issued(post(request, origin, csrf, "auth.browserLogin", ["{address}", password, "{ttlSeconds}"]))
 }
 
+/// Replace the browser session secret after a validated POST. Returns the new cookie header, or null.
 export fn browserRotate(request: BrowserRequest, origin: string, csrf: string): string? {
     return issued(post(request, origin, csrf, "auth.browserRotate", []))
 }
 
+/// End the browser session after a validated POST. Returns a cookie header that clears it, or null.
 export fn browserLogout(request: BrowserRequest, origin: string, csrf: string): string? {
     return accepted(post(request, origin, csrf, "auth.browserLogout", [])) ? cookie("", 0) : null
 }
 
+/// Change the password after a validated POST that supplies the current one. Returns a cookie header that clears the session, or null.
 export fn changePassword(request: BrowserRequest, origin: string, csrf: string, current: string, password: string): string? {
     return accepted(post(request, origin, csrf, "auth.changePassword", [current, password])) ? cookie("", 0) : null
 }
 
+/// Ask for a password recovery code after a validated POST. Returns whether the service accepted the request.
 export fn requestRecovery(request: BrowserRequest, origin: string, csrf: string, address: email): bool {
     return accepted(post(request, origin, csrf, "auth.requestRecovery", ["{address}"]))
 }
 
+/// Reset the password with a recovery code after a validated POST. Returns a cookie header that clears the session, or null.
 export fn resetPassword(request: BrowserRequest, origin: string, csrf: string, code: string, password: string): string? {
     return accepted(post(request, origin, csrf, "auth.resetPassword", [code, password])) ? cookie("", 0) : null
 }

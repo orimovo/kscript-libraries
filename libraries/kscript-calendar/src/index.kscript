@@ -1,9 +1,13 @@
+/// A calendar date: year, month and day.
 export interface Date { year: int, month: int, day: int }
+/// A time of day: hour, minute and second.
 export interface Time { hour: int, minute: int, second: int }
+/// A date and time with a UTC offset in minutes.
 export interface DateTime { date: Date, time: Time, offsetMinutes: int }
 
 fn validYear(year: int): bool => year >= 1 and year <= 9999
 
+/// True for a leap year in the Gregorian calendar. Years outside 1 to 9999 are never leap years.
 export fn isLeapYear(year: int): bool {
     return validYear(year) and year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
 }
@@ -13,6 +17,7 @@ fn monthLength(year: int, month: int): int {
     return month in [4, 6, 9, 11] ? 30 : 31
 }
 
+/// Returns the days in a month, or null for a year outside 1 to 9999 or a month outside 1 to 12.
 export fn daysInMonth(year: int, month: int): int? {
     if not validYear(year) or month < 1 or month > 12 { return null }
     return monthLength(year, month)
@@ -59,16 +64,20 @@ fn fromDayIndex(index: int): Date {
     return {year: year, month: month, day: day}
 }
 
+/// Returns the weekday from 1 (Monday) to 7 (Sunday), or null for a null or invalid date.
 export fn dayOfWeek(date: Date?): int? {
     if date == null or not validDate(date) { return null }
     return dayIndex(date) % 7 + 1
 }
 
+/// Returns the signed number of days from start to end, or null when either date is null or invalid.
 export fn daysBetween(start: Date?, end: Date?): int? {
     if start == null or end == null or not validDate(start) or not validDate(end) { return null }
     return dayIndex(end) - dayIndex(start)
 }
 
+/// Adds days, which may be negative, to a date.
+/// Returns null for a null or invalid date or a result outside years 1 to 9999.
 export fn addDays(date: Date?, days: int): Date? {
     if date == null or not validDate(date) { return null }
     let index = dayIndex(date)
@@ -87,6 +96,8 @@ fn shiftMonth(date: Date, months: int): Date? {
     return {year: year, month: month, day: date.day > limit ? limit : date.day}
 }
 
+/// Adds months to a date, clamping the day to the target month length.
+/// Returns null for a null or invalid date or a result outside years 1 to 9999.
 export fn addMonths(date: Date?, months: int): Date? {
     if date == null or not validDate(date) { return null }
     return shiftMonth(date, months)
@@ -98,18 +109,21 @@ fn digits(text: string, start: int, end: int): int {
     return part->containsOnly("0123456789") ? part->toInt() : -1
 }
 
+/// Parses YYYY-MM-DD with ASCII digits only. Returns null for any other text or an invalid date.
 export fn parseDate(text: string): Date? {
     if text.length != 10 or text->slice(4, 5) != "-" or text->slice(7, 8) != "-" { return null }
     let date: Date = {year: digits(text, 0, 4), month: digits(text, 5, 7), day: digits(text, 8, 10)}
     return validDate(date) ? date : null
 }
 
+/// Parses HH:MM:SS with ASCII digits only. Returns null for any other text or an out-of-range value.
 export fn parseTime(text: string): Time? {
     if text.length != 8 or text->slice(2, 3) != ":" or text->slice(5, 6) != ":" { return null }
     let time: Time = {hour: digits(text, 0, 2), minute: digits(text, 3, 5), second: digits(text, 6, 8)}
     return validTime(time) ? time : null
 }
 
+/// Parses Z or a signed hh:mm offset within 14 hours, returning minutes. Returns null for anything else, including -00:00.
 export fn parseOffset(text: string): int? {
     if text == "Z" { return 0 }
     if text.length != 6 or text->slice(3, 4) != ":" or text == "-00:00" { return null }
@@ -123,6 +137,8 @@ export fn parseOffset(text: string): int? {
     return sign == "-" ? -total : total
 }
 
+/// Parses an RFC 3339 style YYYY-MM-DDTHH:MM:SS value with a Z or hh:mm offset.
+/// Returns null for any other text.
 export fn parseDateTime(text: string): DateTime? {
     if not (text.length in [20, 25]) or text->slice(10, 11) != "T" { return null }
     let date = parseDate(text->slice(0, 10))
@@ -137,11 +153,13 @@ fn pad(value: int, width: int = 2): string => ("0000" + value->toString())->slic
 fn dateText(date: Date): string => "{pad(date.year, 4)}-{pad(date.month)}-{pad(date.day)}"
 fn timeText(time: Time): string => "{pad(time.hour)}:{pad(time.minute)}:{pad(time.second)}"
 
+/// Formats a date as YYYY-MM-DD, or null for a null or invalid date.
 export fn formatDate(date: Date?): string? {
     if date == null or not validDate(date) { return null }
     return dateText(date)
 }
 
+/// Formats a time as HH:MM:SS, or null for a null or invalid time.
 export fn formatTime(time: Time?): string? {
     if time == null or not validTime(time) { return null }
     return timeText(time)
@@ -154,6 +172,7 @@ fn offsetText(minutes: int): string {
     return "{sign}{pad(amount->divFloor(60))}:{pad(amount % 60)}"
 }
 
+/// Formats an offset in minutes as Z or a signed hh:mm, or null when null or beyond 14 hours.
 export fn formatOffset(minutes: int?): string? {
     if minutes == null or not validOffset(minutes) { return null }
     return offsetText(minutes)
@@ -167,6 +186,7 @@ fn dateTimeText(value: DateTime): string {
     return "{dateText(value.date)}T{timeText(value.time)}{offsetText(value.offsetMinutes)}"
 }
 
+/// Formats a date and time as YYYY-MM-DDTHH:MM:SS plus the offset, or null when null or invalid.
 export fn formatDateTime(value: DateTime?): string? {
     if value == null or not validDateTime(value) { return null }
     return dateTimeText(value)
@@ -182,9 +202,12 @@ fn shiftOffset(value: DateTime, offsetMinutes: int): DateTime? {
     return {date: date, time: time, offsetMinutes: offsetMinutes}
 }
 
+/// Returns the same instant expressed at another offset in minutes.
+/// Returns null for a null or invalid input, an invalid offset or a date out of range.
 export fn atOffset(value: DateTime?, offsetMinutes: int?): DateTime? {
     if value == null or offsetMinutes == null or not validDateTime(value) or not validOffset(offsetMinutes) { return null }
     return shiftOffset(value, offsetMinutes)
 }
 
+/// Returns the same instant at offset zero, or null for a null or invalid value.
 export fn toUtc(value: DateTime?): DateTime? => atOffset(value, 0)

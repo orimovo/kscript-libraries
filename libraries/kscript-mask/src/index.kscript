@@ -1,4 +1,6 @@
+/// A drawing pattern: kind, layered grid and symbol rules.
 export interface Mask { kind: string, layout: list, symbols: map }
+/// A run pattern: kind, alphabet and symbol.
 export interface Run { kind: string, alphabet: string, symbol: string }
 
 // Every grid is indexed [layer][row][column], even for a single row.
@@ -61,6 +63,7 @@ fn grid(input: string|list): list {
     return input
 }
 
+/// A symbol rule that matches any cell.
 export fn any(): map => {any: true}
 
 fn checkOptions(values: list) {
@@ -68,6 +71,7 @@ fn checkOptions(values: list) {
     for value in values { checkCell(value) }
 }
 
+/// A symbol rule that captures the cell, optionally limited to allowed values.
 export fn capture(allowed: list? = null): map {
     if allowed != null { checkOptions(allowed) }
     return {capture: true, allowed: allowed}
@@ -103,6 +107,7 @@ fn checkDrawing(pattern: map) {
     if not active => throw MaskError "Drawing has no active symbols"
 }
 
+/// Build a validated pattern from text or a drawing, merging extra symbol rules. Throws when invalid or when no symbol is active.
 export fn define(kind: string, layout: string|map, symbols: map? = null): Mask {
     let text = layout->type() == "string"
     if not text { checkDrawing(layout) }
@@ -113,6 +118,7 @@ export fn define(kind: string, layout: string|map, symbols: map? = null): Mask {
     return pattern
 }
 
+/// Build a Mask of kind Mask from documentation text.
 export fn docblock(source: string): Mask => define("Mask", source)
 
 // Quarter turns about the depth and vertical axes generate all 24 cube rotations.
@@ -136,6 +142,7 @@ fn turn(layers: list, vertical: bool): list {
     return result
 }
 
+/// Rotate the pattern by quarter turns.
 export fn rotate(pattern: Mask, turns: int = 1): Mask {
     checkDrawing(pattern)
     var layers = pattern.layout
@@ -143,6 +150,7 @@ export fn rotate(pattern: Mask, turns: int = 1): Mask {
     return pattern->set("layout", layers)
 }
 
+/// Mirror each row of the pattern.
 export fn mirror(pattern: Mask): Mask {
     checkDrawing(pattern)
     return pattern->set("layout", pattern.layout->map(fn(layer) => layer->map(->reverse())))
@@ -303,7 +311,7 @@ fn findDrawing(data: list, pattern: map, rotated: bool, repeated: bool, blank: a
     return matches
 }
 
-// A run reads one or more complete cells from an explicit alphabet.
+/// A run reads one or more complete cells from an explicit alphabet.
 export fn run(kind: string, alphabet: string, symbol: string = "cell"): Run {
     checkKind(kind)
     checkKind(symbol)
@@ -394,6 +402,7 @@ fn findRuns(data: list, pattern: map, rotated: bool, repeated: bool, blank: any)
     return matches
 }
 
+/// Find matches of one or more patterns in a grid or text. Limits input size and allows at most 32 patterns.
 export fn find(input: string|list, pattern: map|list, rotated: bool = false, repeated: bool = false, blank: any = null): list {
     let data = grid(input)
     checkGrid(data, 4096)

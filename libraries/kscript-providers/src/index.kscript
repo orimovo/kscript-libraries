@@ -1,6 +1,10 @@
+/// Where a plan runs: the local machine or a docker container.
 export enum Provider { local, docker }
+/// The dependency profile a plan runs under: local or prod.
 export enum Profile { local, prod }
+/// A local development plan: provider, profile, library selection and the run command.
 export interface Development { provider: Provider, environment: Profile, select: list, argv: list }
+/// A docker deployment plan: provider, profile, library selection, build command and the container run command.
 export interface Deployment { provider: Provider, environment: Profile, select: list, build: list, argv: list }
 
 // Providers describe a target project. Only a separate caller can act on a plan.
@@ -52,6 +56,8 @@ fn selection(required: list, omit: string[]?): list {
     return args->push("--omit=" + labels->unique()->join(","))
 }
 
+/// Builds a local run plan for an entry script. Throws Validation for an invalid entry path or omit label.
+/// Only describes the commands. Nothing is executed.
 export fn development(entry: string, omit: string[]? = null): Development {
     checkEntry(entry)
     return {
@@ -62,6 +68,9 @@ export fn development(entry: string, omit: string[]? = null): Development {
     }
 }
 
+/// Builds a docker deployment plan for an entry script and an image pinned by SHA-256.
+/// The container runs with no network, a read-only filesystem, no capabilities and a non-root user.
+/// Throws Validation for an invalid entry, image or omit label. Nothing is executed.
 export fn deployment(entry: string, image: string, omit: string[]? = null): Deployment {
     checkEntry(entry)
     checkImage(image)
@@ -78,8 +87,9 @@ export fn deployment(entry: string, image: string, omit: string[]? = null): Depl
     }
 }
 
-// Named setups are immutable snapshots. Profile selection and execution are separate.
+/// Named setups are immutable snapshots. Profile selection and execution are separate.
 export enum Process { script, site, service }
+/// A named process setup: kind, entry, port, restart policy, service images, required variables, settings and health check.
 export interface Setup {
     name: string, kind: string, entry: string, port: int, restart: string,
     services: map, required: list, settings: map, health: map
@@ -134,6 +144,7 @@ fn checked(plan: Setup): Setup {
     return plan
 }
 
+/// Creates a validated Setup, either a default script setup or a renamed copy of a parent.
 export fn setup(name: string, parent: Setup? = null): Setup {
     if parent != null => return checked(parent->set("name", name))
     return checked({
@@ -142,7 +153,7 @@ export fn setup(name: string, parent: Setup? = null): Setup {
     })
 }
 
-// A change of process kind resets the port, restart policy and health check.
+/// A change of process kind resets the port, restart policy and health check.
 export fn run(self: Setup, kind: string? = null, entry: string? = null, port: int? = null, restart: string? = null): Setup {
     let process = kind ?? self.kind
     let changed = process != self.kind
@@ -154,10 +165,12 @@ export fn run(self: Setup, kind: string? = null, entry: string? = null, port: in
     }))
 }
 
+/// Adds a service with a pinned image. Throws Validation for a reserved name or an unpinned image.
 export fn service(self: Setup, name: string, image: string): Setup {
     return checked(self->set("services", self.services->set(name, {image: image})))
 }
 
+/// Removes the named services from a setup.
 export fn without(self: Setup, names: string[]): Setup {
     var services = self.services
     for name in names {
@@ -167,12 +180,14 @@ export fn without(self: Setup, names: string[]): Setup {
     return checked(self->set("services", services))
 }
 
+/// Adds required environment variable names. KSCRIPT_ENV and invalid names are rejected.
 export fn env(self: Setup, require: string[]): Setup {
     var required = self.required
     for name in require => required = required->push(name)
     return checked(self->set("required", required->unique()))
 }
 
+/// Returns the required variable names that are not in the available list.
 export fn missing(self: Setup, available: string[]): list {
     return checked(self).required->filter(fn(name) => not (name in available))
 }
@@ -190,15 +205,17 @@ fn overlay(base: map, changes: map): map {
     return result
 }
 
+/// Merges settings into the setup, combining nested maps.
 export fn config(self: Setup, settings: map): Setup {
     return checked(self->set("settings", overlay(self.settings, settings)))
 }
 
+/// Sets a health check with a path, interval, timeout and attempt count. Only sites accept one.
 export fn check(self: Setup, path: string, every: int = 30, timeout: int = 5, tries: int = 3): Setup {
     return checked(self->set("health", {path: path, every: every, timeout: timeout, tries: tries}))
 }
 
-// Build a named environment using the same validation and inheritance as the methods.
+/// Build a named environment using the same validation and inheritance as the methods.
 export fn block(
     name: string, parent: Setup? = null, kind: Process? = null, entry: string? = null,
     port: port? = null, restart: string? = null, services: map? = null,
@@ -214,7 +231,7 @@ export fn block(
     return plan
 }
 
-// A setup name is independent of the target CLI's dependency profile.
+/// A setup name is independent of the target CLI's dependency profile.
 export fn host(self: Setup, profile: string): list {
     let plan = checked(self)
     if not (profile in ["local", "dev", "ci", "prod"]) => throw Validation "Unknown host profile"
