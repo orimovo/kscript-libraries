@@ -27,5 +27,7 @@ routes {
     put("/books/:book", edit)->can(canEdit)
     delete("/books/:book", remove)
     // The path does not name `book`, so `?book=` cannot satisfy the guard.
-    put("/by-id/:id", editById)->can(canEdit)
+    // A literal path is a compile error (KS_ROUTE_PARAM); a computed one
+    // keeps the run-time check, which rejects.
+    put("/by-id" + "/:id", editById)->can(canEdit)
 }
