@@ -73,6 +73,6 @@ In an application, import each file and call it, for example `import "./migratio
 
 ## Safety
 
-Table and column names must be lowercase words of at most 63 letters, digits or `_`. `_kscript_` and `sqlite_` prefixes are refused, and every name is quoted. Defaults take only numbers, booleans and text, which are escaped. A bad name or a misplaced step throws before any SQL is sent. The package needs no host access. Only `sql.dialect()` and the run functions reach the database, with the grants of `kscript/sql`.
+Table and column names must be lowercase words of at most 63 letters, digits or `_`. `_kscript_` and `sqlite_` prefixes are refused, and every name is quoted. Defaults take only numbers, booleans and text, which are escaped. A bad name or a misplaced step throws before any SQL is sent. A migration built by hand as a map is checked again when the plan renders: unknown types, lengths outside 1–65535, and defaults that are not short text, numbers or booleans throw. Text defaults cannot contain a backslash or NUL. The package needs no host access. Only `sql.dialect()` and the run functions reach the database, with the grants of `kscript/sql`.
 
 Write raw SQL with `sql.migration(version, up, down)` when the builder cannot express a change. See the [migration tests](../../tests/migration.py).

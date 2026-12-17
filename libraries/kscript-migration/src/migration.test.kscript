@@ -114,3 +114,34 @@ fn testRejectsInvalidPlans() {
     assert(rejected2(plans([open], "sqlite") catch => null))
     assert(rejected2(plans([migration.block("empty")], "sqlite") catch => null))
 }
+
+fn crafted(column: map): list? => migration.plan([{
+    name: "x", side: "up", inside: false, group: "", target: "", columns: [], down: [{kind: "drop", table: "books", exists: false}], explicit: true,
+    up: [{kind: "create", table: "books", columns: [column]}]
+}], "sqlite")
+
+fn column(patch: map): map {
+    let base = {name: "title", kind: "string", size: 10, references: "", nullable: false, unique: false, index: false, fallback: false, value: null}
+    return base->merge(patch)
+}
+
+fn testHandBuiltMigrationsAreRevalidated() {
+    assert(crafted(column({})) != null)
+    for patch in [
+        {size: "9); DROP TABLE x; --"}, {size: -5}, {size: 70000}, {size: 1.5},
+        {kind: "zzz); DROP"}, {kind: "drp"},
+        {name: "x; DROP TABLE y"}, {name: "Title"}, {references: "x--"},
+        {fallback: true, value: ["x'); DROP TABLE x; --"]}, {fallback: true, value: {}},
+        {fallback: true, value: "back\\slash"}, {fallback: true, value: "nul\u0000"},
+        {fallback: true, value: "a"->repeat(256)}, {fallback: true, value: 1e300}
+    ] {
+        assert(rejected2(crafted(column(patch)) catch => null))
+    }
+    let quote = crafted(column({fallback: true, value: "it's\nok"}))
+    assert(quote != null and quote[0].up[0]->contains("DEFAULT 'it''s\nok'"))
+    let unknownStep = migration.plan([{
+        name: "x", side: "up", inside: false, group: "", target: "", columns: [], down: [{kind: "drop", table: "books", exists: false}], explicit: true,
+        up: [{kind: "drp", table: "books"}]
+    }], "sqlite") catch => null
+    assert(unknownStep == null)
+}

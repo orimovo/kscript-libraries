@@ -64,7 +64,7 @@ if not result.ok or result.affected != 2 => throw ExampleError "Unexpected numbe
 
 A transaction accepts 1–128 writes. The service commits all writes or rolls them back together on error. An update that matches zero rows succeeds. Inspect `ok` and `code` before using results. Codes include `sql_bind`, `sql_constraint`, `sql_columns`, `sql_limit`, `sql_busy`, `sql_type`, `invalid_sql` and `sql_error`. A transport failure after a commit can leave its outcome unknown. Use a unique operation identifier before retrying writes.
 
-Describe schema changes with blocks instead of SQL strings in [kscript/migration](../kscript-migration/README.md). `sql.dialect()` returns `"sqlite"` or `"postgres"` for its renderer.
+Describe schema changes with blocks instead of SQL strings in [kscript/migration](../kscript-migration/README.md). `sql.dialect()` returns `"sqlite"` or `"postgres"` for its renderer. It tells them apart with `SELECT version()`, so pass the dialect yourself if a PostgreSQL role cannot call it.
 
 Run migrations as a deployment step. Number the full plan consecutively from 1. Each version has 1–64 up statements and 1–64 down statements. The service serializes migrations, verifies SHA-256 checksums of both directions and applies any pending versions atomically. Repeating the same plan is safe. Call `sql.verify(plan)` before serving traffic and stop on `stale_schema`. Verification checks the complete version history and a schema fingerprint. SQLite fingerprints the stored schema definitions. PostgreSQL covers public columns, indexes and constraints. It does not check routines, privileges or row contents.
 
