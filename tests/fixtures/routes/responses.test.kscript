@@ -18,6 +18,17 @@ type Pages with [int] { min: 1, max: 5000 }
 interface NewBook { title: string, pages: Pages }
 fn store(input: NewBook): routes.Redirect => routes.redirect(valueBook, id: input.pages->toString())
 
+// A session cookie rides on a redirect or a response. Only kscript/auth's exact form passes.
+fn session(): string => "__Host-kscript=" + "a"->repeat(64) + "; Path=/; Max-Age=60; Secure; HttpOnly; SameSite=Strict"
+fn login(): routes.Redirect => routes.redirect(valueBook, id: "1")->withCookie(session())
+fn enter(): web.Response => routes.text("in")->withSession(session())
+fn crash(): web.Response => routes.text("x", http.internalServerError)->withSession(session())
+fn injected(): routes.Redirect => routes.redirect(valueBook, id: "1")->withCookie(session() + "\r\nX-Injected: 1")
+fn nul(): routes.Redirect => routes.redirect(valueBook, id: "1")->withCookie(session() + "\u{0}")
+fn lax(): routes.Redirect => routes.redirect(valueBook, id: "1")->withCookie(session()->replace("Strict", "Lax"))
+fn foreign(): routes.Redirect => routes.redirect(valueBook, id: "1")->withCookie("other=1; Path=/")
+fn domain(): routes.Redirect => routes.redirect(valueBook, id: "1")->withCookie(session() + "; Domain=evil.example")
+
 routes {
     get("/text/plain") { return "café" }
     get("/value/plain") { return {status: http.ok, body: "café", contentType: "text/plain", allow: ""} }
@@ -31,4 +42,12 @@ routes {
     post("/made", made)
     post("/store", store)
     get("/fail", failed)
+    post("/login", login)
+    post("/enter", enter)
+    post("/crash", crash)
+    post("/injected", injected)
+    post("/nul", nul)
+    post("/lax", lax)
+    post("/foreign", foreign)
+    post("/domain", domain)
 }

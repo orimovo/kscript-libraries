@@ -113,6 +113,18 @@ def exercise(command, cwd, fixture):
             check(b"POST /store", 422, headers=form, payload=b"title=T&pages=3&pages=4")
             check(b"POST /store", 422, payload=b"title=T&pages=3")
             check(b"POST /store", 422, headers=b"Content-Type: application/json\r\n", payload=b"{}")
+            # A session cookie rides only on a redirect or response, in kscript/auth's exact form.
+            cookie = b"Set-Cookie: __Host-kscript=" + b"a" * 64 + b"; Path=/; Max-Age=60; Secure; HttpOnly; SameSite=Strict"
+            for line, status in ((b"POST /login", 303), (b"POST /enter", 200)):
+                raw = send(address, line + b" HTTP/1.1\r\n" + HOST + b"\r\n")
+                assert raw.split(b"\r\n").count(cookie) == 1, raw
+                assert raw.startswith(b"HTTP/1.1 %d " % status), raw
+            # No cookie on a server error, and a malformed or foreign cookie never leaves the handler.
+            assert b"Set-Cookie" not in send(address, b"POST /crash HTTP/1.1\r\n" + HOST + b"\r\n")
+            for path in (b"/injected", b"/nul", b"/lax", b"/foreign", b"/domain"):
+                raw = send(address, b"POST " + path + b" HTTP/1.1\r\n" + HOST + b"\r\n", denied=True)
+                assert b"Set-Cookie" not in raw and b"X-Injected" not in raw and b"evil.example" not in raw, (path, raw)
+                assert not raw.startswith((b"HTTP/1.1 200", b"HTTP/1.1 303")), (path, raw)
             # A server error never carries the handler's body.
             check(b"GET /fail", 500)
             assert b"secret detail" not in send(address, b"GET /fail HTTP/1.1\r\n" + HOST + b"\r\n")

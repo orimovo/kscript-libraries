@@ -11,7 +11,7 @@ import "kscript/json" as escape
 /// the path values and models, or for a provider type such as `auth.User`.
 export interface Context { request: http.Request, params: map }
 /// A redirect result. Build it with `redirect(routeName, id: 7)`.
-export interface Redirect { location: string, status: http.StatusCode }
+export interface Redirect { location: string, status: http.StatusCode, setCookie?: string }
 /// A rejected match still owns the path and method. Never fall through to
 /// another handler or confuse a guard's 404 with an unmatched route.
 export interface Scope {
@@ -300,7 +300,7 @@ export fn handleJson(self: Scope, value: any): bool {
 @internal
 export fn handleRedirect(self: Scope, value: Redirect): bool {
     if not matches(self) { return finish(self) }
-    return http.respond(self.request, value.status, location: value.location)
+    return http.respond(self.request, value.status, location: value.location, setCookie: value.setCookie ?? "")
 }
 
 fn jsonText(value: any, depth: int): string {
@@ -325,7 +325,7 @@ fn jsonText(value: any, depth: int): string {
 export fn handle(self: Scope, value: web.Response): bool {
     if not matches(self) { return finish(self) }
     let body = value.status >= http.internalServerError ? "" : value.body
-    return http.respond(self.request, value.status, body, contentType: value.contentType, location: value.location ?? "")
+    return http.respond(self.request, value.status, body, contentType: value.contentType, location: value.location ?? "", setCookie: value.setCookie ?? "")
 }
 
 fn reply(body: string, contentType: string, status: http.StatusCode): web.Response {
@@ -356,6 +356,21 @@ export fn redirect(name: RouteName, status: http.StatusCode = http.seeOther, val
     if target.length > 2048 => throw RouteContract "Redirect target exceeds 2048 characters"
     return {location: target, status: status}
 }
+
+// A cookie leaves a handler only as a session cookie from kscript/auth, and
+// kscript/http still checks its exact form (name, flags, size) before sending.
+// This earlier check keeps a malformed value from ever reaching the reply.
+fn sessionCookie(value: string): string {
+    let shape = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-=;/ "
+    if value.length > 180 or not value->startsWith("__Host-kscript=") or not value->containsOnly(shape) => throw RouteContract "Expected a session cookie from kscript/auth"
+    return value
+}
+
+/// Adds the session cookie that `auth.browserLogin` and its siblings return to a redirect, such as `routes.redirect(home)->withCookie(cookie)`. Cookies never ride on a server error.
+export fn withCookie(self: Redirect, cookie: string): Redirect => {location: self.location, status: self.status, setCookie: sessionCookie(cookie)}
+
+/// Adds a session cookie to a response, such as `routes.text("ok")->withSession(cookie)`.
+export fn withSession(self: web.Response, cookie: string): web.Response => {status: self.status, body: self.body, contentType: self.contentType, allow: self.allow, location: self.location, setCookie: sessionCookie(cookie)}
 
 /// Builds a plain-text web.Response with the given body and status.
 export fn text(body: string, status: http.StatusCode = http.ok): web.Response => reply(body, "text/plain", status)
