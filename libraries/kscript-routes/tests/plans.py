@@ -17,11 +17,12 @@ from web import HOST, listening, send, verify
 
 def exercise(command, cwd, fixture):
     with listening(command, cwd) as (server, address):
-        def check(line, status, expected=None, *, allow=None, payload=b"", headers=b"", mime=b"text/plain; charset=utf-8"):
+        def check(line, status, expected=None, *, allow=None, payload=b"", headers=b"", mime=b"text/plain; charset=utf-8",
+                  location=None):
             if payload:
                 headers += b"Content-Length: %d\r\n" % len(payload)
             raw = send(address, line + b" HTTP/1.1\r\n" + HOST + headers + b"\r\n" + payload)
-            verify(raw, status, expected, mime=mime, allow=allow, head_only=line.startswith(b"HEAD "))
+            verify(raw, status, expected, mime=mime, allow=allow, head_only=line.startswith(b"HEAD "), location=location)
 
         if fixture == "readme":
             check(b"GET /status", 200, b"ready")
@@ -103,6 +104,12 @@ def exercise(command, cwd, fixture):
             check(b"GET /fail", 500)
             assert b"secret detail" not in send(address, b"GET /fail HTTP/1.1\r\n" + HOST + b"\r\n")
             check(b"GET /made", 405, allow=b"POST")
+            # Named-route redirects stay on this origin, whatever the request.
+            check(b"GET /moved/7", 303, b"", location=b"/value/books/7")
+            check(b"GET /moved/%2F%2Fevil.example", 303, b"", location=b"/value/books/%252F%252Fevil.example")
+            check(b"GET /found", 302, b"", location=b"/value/books/..%2Fx%3Fy?tab=a%20b")
+            check(b"HEAD /found", 302, b"", location=b"/value/books/..%2Fx%3Fy?tab=a%20b")
+            check(b"GET /not-redirect", 500)
         elif fixture == "can":
             ann, bob, admin = (b"X-User: %s\r\n" % name for name in (b"ann", b"bob", b"admin"))
             check(b"GET /books/1", 200, b"book 1 by ann")

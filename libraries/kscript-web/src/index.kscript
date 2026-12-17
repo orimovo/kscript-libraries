@@ -40,9 +40,9 @@ fn response(ctx: Context, body: string, contentType: string, status: http.Status
     // inspecting the reply must see the same safe error as the client.
     if ctx.status != http.ok or status >= http.internalServerError {
         let failure = ctx.status == http.ok ? status : ctx.status
-        return {status: failure, body: "", contentType: "text/plain", allow: ctx.allow}
+        return {status: failure, body: "", contentType: "text/plain", allow: ctx.allow, location: ""}
     }
-    return {status: status, body: body, contentType: contentType, allow: ctx.allow}
+    return {status: status, body: body, contentType: contentType, allow: ctx.allow, location: ""}
 }
 
 export fn text(self: Context, body: string, status: http.StatusCode = http.ok): Response {

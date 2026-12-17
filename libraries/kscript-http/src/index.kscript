@@ -96,6 +96,10 @@ fn reason(status: int): string {
     if status == created { return "201 Created" }
     if status == accepted { return "202 Accepted" }
     if status == noContent { return "204 No Content" }
+    if status == found { return "302 Found" }
+    if status == seeOther { return "303 See Other" }
+    if status == temporaryRedirect { return "307 Temporary Redirect" }
+    if status == permanentRedirect { return "308 Permanent Redirect" }
     if status == badRequest { return "400 Bad Request" }
     if status == forbidden { return "403 Forbidden" }
     if status == notFound { return "404 Not Found" }
@@ -115,6 +119,12 @@ fn reason(status: int): string {
 
 // Only a canonical host-only session cookie may cross this boundary.
 // Never pass arbitrary header strings to the host.
+// A relative path such as `/books/7?tab=a`. `//host` and `/\\host` would
+// leave the origin, and validTarget already refuses `\\`, spaces and controls.
+fn validLocation(value: string): bool {
+    return value.length <= 2048 and not value->startsWith("//") and validTarget(value)
+}
+
 fn validSessionCookie(value: string): bool {
     if value.length > 180 { return false }
     let parts = value->split("; ")
@@ -129,7 +139,7 @@ fn validSessionCookie(value: string): bool {
 
 export type ContentType with [string] { oneOf: ["text/plain", "text/html", "application/json", "application/xml"] }
 
-export fn respond(request: Request, status: StatusCode, body: string = "", contentType: ContentType = "text/plain", allow: string = "GET, HEAD", setCookie: string = "", components: bool = false): bool {
+export fn respond(request: Request, status: StatusCode, body: string = "", contentType: ContentType = "text/plain", allow: string = "GET, HEAD", setCookie: string = "", components: bool = false, location: string = ""): bool {
     let line = reason(status)
     if line == "" => throw HttpResponse "Unsupported response status"
     // Neither application diagnostics nor session changes belong on a failed
@@ -155,6 +165,14 @@ export fn respond(request: Request, status: StatusCode, body: string = "", conte
             if not token(item) => throw HttpResponse "Invalid method in Allow header"
         }
         fields += "Allow: {allow}\r\n"
+    }
+    // A redirect names a path on this origin only, never a host or scheme,
+    // so no request value can send the client elsewhere.
+    let redirect = status == found or status == seeOther or status == temporaryRedirect or status == permanentRedirect
+    if redirect != (location != "") => throw HttpResponse "A redirect needs exactly one Location"
+    if redirect {
+        if not validLocation(location) => throw HttpResponse "Location must be a path on this origin"
+        fields += "Location: {location}\r\n"
     }
     if status == noContent {
         if body != "" => throw HttpResponse "A 204 response cannot carry a body"
