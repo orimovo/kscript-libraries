@@ -26,16 +26,26 @@ fn checked(item: Model): Model {
     return item
 }
 
+@example {
+    let books = orm.model("books", {id: orm.Field.integer, title: orm.Field.text})
+    assert(books.table == "books")
+    assert(books.key == "id")
+    assert(books.nullable.length == 0)
+
+    let notes = orm.model("notes", {note_id: orm.Field.uuid, body: orm.Field.text, tag: orm.Field.slug}, key: "note_id", nullable: ["tag"])
+    assert(notes.key == "note_id")
+    assert("tag" in notes.nullable)
+}
 export fn model(table: string, fields: map, key: string = "id", nullable: string[]? = null): Model {
     return checked({table: table, key: key, fields: fields, nullable: nullable ?? []})
 }
-// Editor hints: the SQL shape each query verb contributes to a hover. They are
-// data, not code. `tools` and the editor read them as literals. The runtime SQL
-// is built below. tests/orm_sql.py keeps the two in step.
+/// Editor hints: the SQL shape each query verb contributes to a hover. They are
+/// data, not code. `tools` and the editor read them as literals. The runtime SQL
+/// is built below. tests/orm_sql.py keeps the two in step.
 export const modelSql: string = 'FROM {table}'
 
-// `model Book(table: "books") { id: int, title: string }` declares the
-// model and, through the compiler, the record type `Book`.
+/// `model Book(table: "books") { id: int, title: string }` declares the
+/// model and, through the compiler, the record type `Book`.
 export fn block(name: string, table: string, key: string = "id"): Model {
     return {table: table, key: key, fields: {}, nullable: []}
 }
@@ -51,8 +61,8 @@ fn kind(type: FieldType): Field {
     throw ModelError "Unsupported field type"
 }
 
-// A refined or enum field keeps its base column. The application type
-// still checks the full value at a typed boundary.
+/// A refined or enum field keeps its base column. The application type
+/// still checks the full value at a typed boundary.
 export fn field(self: Model, name: string, type: FieldType): Model {
     if self.fields->has(name) => throw ModelError "Duplicate field"
     let nullable = type.nullable ? self.nullable->push(name) : self.nullable
@@ -73,8 +83,8 @@ fn valid(item: Model, name: string, value: any): bool {
 
 fn invalid(): Mutation => {ok: false, code: "invalid_field", affected: 0}
 
-// The caller owns the primary key. All fields must be supplied, including
-// nullable ones. Unknown fields and attempts to edit the key are rejected.
+/// The caller owns the primary key. All fields must be supplied, including
+/// nullable ones. Unknown fields and attempts to edit the key are rejected.
 export fn create(self: Model, values: map): Mutation {
     let item = checked(self)
     if values->keys() != item.fields->keys() { return invalid() }
@@ -170,10 +180,10 @@ fn positive(raw: string): int? {
     return raw->toInt()
 }
 
-// Route-model binding (F15). The compiler calls `Book->bind(text)` for a
-// handler or guard parameter `book: Book`. The key converts by the primary
-// key's column kind. Malformed text or a missing row gives null, so the route
-// rejects without running the handler. A store failure throws and never binds.
+/// Route-model binding (F15). The compiler calls `Book->bind(text)` for a
+/// handler or guard parameter `book: Book`. The key converts by the primary
+/// key's column kind. Malformed text or a missing row gives null, so the route
+/// rejects without running the handler. A store failure throws and never binds.
 export fn bind(self: Model, key: string): Self? {
     let item = checked(self)
     let column: Field = item.fields[item.key]
