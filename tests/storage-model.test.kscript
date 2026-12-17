@@ -12,13 +12,26 @@ model Book(table: "books") {
     ref: uuid,
     label: slug
 }
+// Value rules become CHECK constraints (F21).
+type Code with [string] { trim, min: 3, max: 5, not: ["bad", "it's"] }
+type Level with [int] { min: 1, max: 5 }
+type Mode with [string] { oneOf: ["read", "write"] }
+model Item(table: "items") {
+    id: int,
+    code: Code(unique),
+    level: Level,
+    mode: Mode,
+    note: string?
+}
 model Tag(table: "tags", key: "label") { label: slug, name: string }
 model Ticket(table: "tickets", key: "ref") { ref: uuid, name: string }
 
 let create = "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT UNIQUE NOT NULL, price DOUBLE PRECISION, published BOOLEAN NOT NULL, owner TEXT NOT NULL, ref TEXT NOT NULL, label TEXT NOT NULL)"
 let keyed = ["CREATE TABLE tags (label TEXT PRIMARY KEY, name TEXT NOT NULL)", "CREATE TABLE tickets (ref TEXT PRIMARY KEY, name TEXT NOT NULL)"]
-let plan = [sql.migration(1, [create], ["DROP TABLE books"]), sql.migration(2, keyed, ["DROP TABLE tickets", "DROP TABLE tags"])]
-assert(sql.migrate(plan).version == 2)
+let dialect = sql.dialect()
+let rules = [Item->schema(dialect)]
+let plan = [sql.migration(1, [create], ["DROP TABLE books"]), sql.migration(2, keyed, ["DROP TABLE tickets", "DROP TABLE tags"]), sql.migration(3, rules, ["DROP TABLE items"])]
+assert(sql.migrate(plan).version == 3)
 assert(Book.fields["title"] == model.Field.text and Book.fields["owner"] == model.Field.email)
 assert(Book.nullable == ["price"] and Book.key == "id")
 let book: Book = {
@@ -53,6 +66,24 @@ let row: Ticket = {ref: ticket, name: "T"}
 assert(Ticket->create(row).affected == 1)
 assert(Ticket->bind(ticket)?.name == "T")
 assert(Ticket->bind("not-a-uuid") == null)
+// A rule SQL can express is enforced by the database, and a violation is
+// reported as a field. The mapping needs no SQL text.
+let ok = {id: 1, code: "abc", level: 3, mode: "read", note: null}
+assert(Item->create(ok).affected == 1)
+fn item(id: int, code: string, level: int, mode: string): map => {id: id, code: code, level: level, mode: mode, note: null}
+for case in [["code", item(2, "ab", 3, "read")], ["code", item(2, "abcdef", 3, "read")], ["code", item(2, "bad", 3, "read")], ["code", item(2, "it's", 3, "read")], ["level", item(2, "xyz", 0, "read")], ["level", item(2, "xyz", 6, "read")], ["mode", item(2, "xyz", 3, "delete")]] {
+    let result = Item->create(case[1])
+    assert(not result.ok and result.code == "check" and result.field == case[0])
+}
+assert(Item->create({id: 3, code: "abc", level: 3, mode: "read", note: null}).field == "code")
+assert(Item->create({id: 4, code: "xyz", level: 3, mode: "write", note: null}).affected == 1)
+assert(Item->update(4, {level: 9}).field == "level")
+let known = Item.rules ?? {}
+assert(known->has("code") and not known->has("note"))
+// Nothing is emitted for a field with no rule.
+assert(not Item->schema("sqlite")->contains("note\" TEXT CHECK"))
 assert(Book->delete(7).affected == 1)
+// Each rollback undoes the last migration of the plan it is given.
 assert(sql.rollback(plan).ok)
+assert(sql.rollback([plan[0], plan[1]]).ok)
 echo "storage passed"
