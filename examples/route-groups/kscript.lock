@@ -70,10 +70,10 @@
       "manifest": {
         "listenDelegated": true,
         "name": "kscript/routes",
-        "sha256": "91b15c85d9bdb9bd73b26ebd5a58c613eaf75ba4d759f6467eef153de18af13b",
-        "version": "0.1.2"
+        "sha256": "be2986c00bb16c169413ae74f92508747c9bb1c3d7dd245846fa67a979d353a0",
+        "version": "0.1.3"
       },
-      "sha256": "39b451fcd30b3542551c47bc5b89474d0dabde0f8ca9ce51d8d358b553b005ec"
+      "sha256": "da52830c4dfef6e60c247da1cfdb84681d5e1d7cf067d61c3ccc557df1661655"
     },
     "kscript-web/src/index.kscript": {
       "imports": {

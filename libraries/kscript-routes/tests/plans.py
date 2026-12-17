@@ -55,6 +55,10 @@ def exercise(command, cwd, fixture):
             check(b"GET /challenge/7/status", 200, b"ready")
             check(b"GET /locked/nested", 429)
             check(b"GET /status", 200, b"ready")
+        elif fixture == "named":
+            check(b"GET /books/7", 200, b"/books/7?tab=a%20b")
+            check(b"GET /admin/books", 200, b"/admin/books /")
+            check(b"GET /encoded", 200, b"/books/..%2Fx%3Fy")
         elif fixture == "denied":
             check(b"GET /private", 403)
             check(b"HEAD /private", 403)
@@ -117,7 +121,7 @@ def run(kscript, root):
     deps["kscript/routes"]["listen"] = True
     manifest()
 
-    for fixture in ("readme", "site", "denied", "groups", "route-groups"):
+    for fixture in ("readme", "site", "denied", "groups", "named", "route-groups"):
         if fixture == "route-groups":
             entry = app / "main.kscript"
             shutil.copytree(PACKAGE.parents[1] / "examples" / fixture, app, dirs_exist_ok=True)
@@ -160,6 +164,11 @@ def run(kscript, root):
         ('fn ok(): string => "ok"\nroutes { get("/", ok)->use(true) }', "KS_TYPE"),
         ('fn ok(ctx: int): string => "ok"\nroutes { get("/", ok) }', "KS_TYPE"),
         ('echo hostReceive("x")', "KS_CALL"),
+        # Route names come from source (F12): unknown, duplicate, computed, missing parameter.
+        ('fn ok(): string => routes.url(nowhere)\nroutes { get("/", ok)->name(home) }', "KS_NAME"),
+        ('fn ok(): string => "ok"\nroutes { get("/", ok)->name(home)\nget("/x", ok)->name(home) }', "KS_DUPLICATE"),
+        ('fn ok(): string => "ok"\nlet p = "/"\nroutes { get(p, ok)->name(home) }', "KS_ROUTE_NAME"),
+        ('fn ok(): string => routes.url(item)\nroutes { get("/:id", ok)->name(item) }', "KS_ROUTE_PARAM"),
     ]:
         entry.write_text(imports + source, encoding="utf-8")
         cli("lock", error=error)
