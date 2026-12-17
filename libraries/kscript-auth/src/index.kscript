@@ -69,14 +69,16 @@ export fn authenticate(authorization: string?): Identity {
 /// `fn store(user: auth.User, input: NewBook)`. `null` for a missing, malformed
 /// or unknown bearer token, so a handler that needs a user answers 401 before
 /// it runs. The routes library never sees this package.
+// Reads the header map directly: calling kscript/http would require its host
+// delegations here, and this library needs none.
 export fn provide(request: http.Request): User? {
-    return authenticate(request->header("authorization")).user
+    return authenticate(request.headers->get("authorization", null)).user
 }
 
 /// Guards for `group(use: auth.signedIn)` and `->use(auth.guest)`.
 export fn signedIn(user: User?): bool => user != null
 /// Anonymous means no credential. A malformed or unknown token is not a guest.
-export fn guest(request: http.Request): bool => isGuest(authenticate(request->header("authorization")))
+export fn guest(request: http.Request): bool => isGuest(authenticate(request.headers->get("authorization", null)))
 
 /// True only for an authenticated identity with a valid user id and subject.
 export fn isSignedIn(self: Identity): bool {

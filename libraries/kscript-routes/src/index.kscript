@@ -387,10 +387,8 @@ export fn finish(self: Scope): bool {
 @internal
 export fn fail(self: Scope, err: map): bool {
     let kind = err.type
-    // A failed typed boundary names the field path and the expected type only.
-    if kind == "Type" {
-        return http.respond(self.request, http.unprocessableContent, web.invalidInput(err), contentType: "application/json")
-    }
+    // A Type failure inside a handler is the server's own bug: 500 with no
+    // body. Request input is rejected earlier through `invalid` (422).
     let status = kind == "NotFound" ? http.notFound
         : kind == "Validation" ? http.unprocessableContent
         : kind == "Forbidden" ? http.forbidden

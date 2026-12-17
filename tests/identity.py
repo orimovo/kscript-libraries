@@ -39,11 +39,11 @@ def check(kscript, service, root):
     binary = Path(shutil.copy2(service, provider / service.name))
     config = provider / "kscript-services.json"
     deps = {}
-    for name in ("service", "auth", "crypto", "queue"):
+    for name in ("service", "http", "auth", "crypto", "queue"):
         package = "kscript-" + name
         shutil.copytree(LIBRARIES / package, app / package)
         entry = {"path": package}
-        if name != "service":
+        if name not in ("service", "http"):
             entry["service"] = True
         deps["kscript/" + name] = entry
     manifest = app / "kscript.json"
