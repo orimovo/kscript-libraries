@@ -36,19 +36,25 @@ Review all code granted service access. This is a trusted SQL interface with the
 
 ## Bound values and migrations
 
-```kscript
+````kscript
 import "kscript/sql" as sql
 
-let plan = [sql.migration(1, [
-    "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT UNIQUE NOT NULL)"
-], ["DROP TABLE books"])]
+sql v1 {
+    up(```sql
+    CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT UNIQUE NOT NULL)
+    ```)
+    down("DROP TABLE books")
+}
+let plan = [v1]
 if not sql.migrate(plan).ok => throw ExampleError "Migration failed"
 if not sql.verify(plan).ok => throw ExampleError "Schema verification failed"
 let saved = sql.execute("INSERT INTO books (id, title) VALUES ($1, $2)", params: [1, "O'Brien"])
 if not saved.ok or saved.affected != 1 => throw ExampleError "Unable to save book"
 let rows = sql.query("SELECT title FROM books WHERE id=$1", params: [1])
 if not rows.ok or rows.rows[0].title != "O'Brien" => throw ExampleError "Book lookup failed"
-```
+````
+
+A migration block is named after its version: `v1` to `v256`, with no leading zero. Each `up` or `down` child adds one statement in order. A `sql` fence is plain text, so it may span lines and end with one semicolon. Put each statement in its own child. The block builds the same value as `sql.migration(1, [...], ["DROP TABLE books"])`, which stays available for this prerelease, and both forms share checksums.
 
 Use one statement per string. Bind consecutive `$1`, `$2` parameters. The provider supports integers, finite floats, booleans, text and null. KScript email, UUID, handle, IP and slug parameters become canonical text. SQLite returns booleans as integers. Use explicit casts for PostgreSQL parameters with no inferred type, and cast unsupported result types such as timestamps or numeric to text. Select distinct, nonempty column names. Each statement accepts at most 256 parameters and 64 KiB of SQL. A service frame fits 1 MiB and 8,192 fields, including headers. Limit and page larger queries.
 
