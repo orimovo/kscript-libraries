@@ -2,7 +2,7 @@
   "name": "kscript-ide",
   "displayName": "KScript",
   "description": "KScript language tools, navigation, refactoring, tests and debugging.",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "publisher": "orimovo",
   "icon": "icon.png",
   "galleryBanner": {
