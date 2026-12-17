@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "name": "kscript/docs",
+  "kind": "library",
+  "version": "0.2.0",
+  "exports": {
+    ".": "src/index.kscript"
+  },
+  "dependencies": {
+    "kscript/html": {
+      "shared": true
+    }
+  },
+  "capabilities": []
+}
