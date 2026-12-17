@@ -53,6 +53,12 @@ The [notebook walkthrough](examples/notebook/README.md) builds an API with a pri
 
 A package can keep its public contract in [src/types.kscript](libraries/kscript-web/src/types.kscript) and implementations in [src/index.kscript](libraries/kscript-web/src/index.kscript). The manifest lists declaration files under `parts`. Consumers import one namespace. The installer, pins and locks cover both files.
 
+## Planned
+
+| Item | Waits for |
+| --- | --- |
+| Redis list support for the queue driver (`queue Reading(driver: redis)`) | List commands (push, pop, move) in [redis](libraries/kscript-redis/README.md), which has string keys only. Today `driver` offers `service` alone |
+
 ## Run a server-rendered page
 
 Try the [multilingual HTTP app](examples/localized/README.md) for typed routes, translations, escaped HTML and tested error responses.
