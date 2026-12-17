@@ -97,6 +97,8 @@ export fn index(): map => {}
 export fn modifyName(self: Scope, name: RouteName): Scope => self
 
 fn encode(text: string): string {
+    // A dot segment would be normalised away by clients.
+    if text == "." or text == ".." => return text->replace(".", "%2E")
     let safe = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
     let hex = "0123456789ABCDEF"
     var out = ""
@@ -120,13 +122,13 @@ export fn url(name: RouteName, values?: map): string {
     let entry = index()[name] ?? throw RouteContract "Unknown route name"
     let given = values ?? {}
     var path = "/"
-    for part in entry.args { path = join(path, part) }
+    for part in entry->split("\n") { path = join(path, part) }
     var used = []
     var segments = []
     for segment in path->split("/") {
         if segment->startsWith(":") {
             let key = segment->slice(1)
-            if given[key] == null => throw RouteContract "Missing a path parameter"
+            if given[key] == null or "{given[key]}" == "" => throw RouteContract "Missing a path parameter"
             segments = segments->push(encode("{given[key]}"))
             used = used->push(key)
         } else {

@@ -3,9 +3,12 @@ import "kscript/http" as http
 
 fn book(ctx: routes.Context): string => routes.url(bookPage, id: ctx.params["id"], tab: "a b")
 fn admin(): string => routes.url(adminBooks) + " " + routes.url(home)
-fn encoded(): string => routes.url(bookPage, values: {id: "../x?y"})
+fn encoded(): string => routes.url(bookPage, values: {id: "../x?y"}) + " " + routes.url(bookPage, id: "..")
+
+fn empty(): string => routes.url(bookPage, id: "") catch => "rejected"
 
 routes {
+    get("/empty", empty)
     get("/", admin)->name(home)
     get("/books/:id", book)->name(bookPage)
     get("/encoded", encoded)

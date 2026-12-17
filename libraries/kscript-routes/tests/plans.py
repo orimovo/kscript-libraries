@@ -67,7 +67,8 @@ def exercise(command, cwd, fixture):
         elif fixture == "named":
             check(b"GET /books/7", 200, b"/books/7?tab=a%20b")
             check(b"GET /admin/books", 200, b"/admin/books /")
-            check(b"GET /encoded", 200, b"/books/..%2Fx%3Fy")
+            check(b"GET /empty", 200, b"rejected")
+            check(b"GET /encoded", 200, b"/books/..%2Fx%3Fy /books/%2E%2E")
         elif fixture == "denied":
             check(b"GET /private", 403)
             check(b"HEAD /private", 403)
