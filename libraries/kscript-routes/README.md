@@ -63,6 +63,10 @@ curl -i -H 'X-API-Version: 1' http://127.0.0.1:8000/challenge/7/input
 curl -i -H 'X-API-Version: 1' -X PUT -d tea http://127.0.0.1:8000/challenge/7/answer
 ```
 
+## Return a response
+
+A handler that returns text replies 200 with `text/plain`. A handler that returns a `web.Response` chooses the status and content type. The compiler binds each handler by its static result, so both can sit in one block. Build a response from the handler's context with `ctx->text(body, status)`, `ctx->html(markup)` or `ctx->json(encoded)`. A handler must return text or responses on every path, not both. A server error never sends the handler's body. This needs a compiler with `handleText` selection hooks and kscript/routes 0.3.0-rc.1. Use 0.2.0 with older compilers.
+
 ## Matching and responses
 
 * A plain `routes { … }` block receives one request and is public. Omit `request:` when you have not called `http.receive()`. To check the current request or use its fields in handlers, receive it once and pass it as shown.
