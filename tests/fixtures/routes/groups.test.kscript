@@ -7,6 +7,11 @@ fn input(ctx: routes.Context): string => ctx.params["id"]
 fn submit(ctx: routes.Context): string => ctx.params["id"] + ":" + ctx.request.body
 fn detail(ctx: routes.Context): string => ctx.params["id"] + "/" + ctx.params["part"]
 fn ready(): string => "ready"
+fn owns(ctx: routes.Context): bool => ctx.params["id"] == "7"
+fn reached(ctx: routes.Context): bool {
+    assert(false)
+    return true
+}
 fn unexpected(): string {
     assert(false)
     return "unreachable"
@@ -27,8 +32,9 @@ let selected = routes.get(routes.block(request: req), "/:id")
 assert(ReadOnly->allowed(selected.request))
 assert(ReadOnly->check(selected.request) == gate.guard(true))
 assert(selected.params == {id: "7"})
-let denied = routes.modifyUse(selected, gate.owner(false))
-assert(denied.params.length == 0 and not routes.matches(denied))
+let denied = routes.guardUse(selected, false, http.notFound)
+assert(denied.params.length == 0 and denied.status == http.notFound and not routes.matches(denied))
+assert(routes.guardUse(selected, true) == selected)
 
 let middleware = gate {
     use(gate.available(true))
@@ -37,15 +43,18 @@ let middleware = gate {
 routes(middleware) {
     get("/restricted", ready)->require(ReadOnly)
     put("/restricted", unexpected)->require(ReadOnly)->require(Never)
-    get("/never", unexpected)->use(gate.owner(false))->require(Never)
+    get("/never", unexpected)->use(fn(ctx: routes.Context) => false, failure: http.notFound)->require(Never)
     group("/challenge/:id", gate.signedIn(true)) {
         get("/input", input)
-        put("/answer", submit)->use(gate.owner(true))
+        put("/answer", submit)->use(owns, failure: http.notFound)
         group("/items/:part") {
             get("/", detail)
-            get("/secret", unexpected)->use(gate.owner(false))->use(gate.available(false))
+            get("/secret", unexpected)->use(fn(ctx: routes.Context) => false, failure: http.notFound)->use(reached)
         }
         get("/status", ready)
+    }
+    group("/lazy", use: reached) {
+        get("/", unexpected)
     }
     group("/locked", gate.throttle(false)) {
         group("/nested", gate.owner(false)) {

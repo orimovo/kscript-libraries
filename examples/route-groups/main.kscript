@@ -1,19 +1,14 @@
 import "kscript/http" as http
-import "kscript/middleware" as gate
 import "kscript/routes" as routes
 import "./policies.kscript" as policies
 
 fn input(ctx: routes.Context): string => "Challenge " + ctx.params["id"]
 fn submit(ctx: routes.Context): string => ctx.params["id"] + ": " + ctx.request.body
+fn version(ctx: routes.Context): bool => ctx.request->header("X-API-Version") == "1"
 
-let request = http.receive()
-let version = gate {
-    use(gate.guard(request->header("X-API-Version") == "1", http.badRequest))
-}
-
-routes(request: request) {
+routes {
     get("/ping") { return "pong" }
-    group("/challenge/:id", version) {
+    group("/challenge/:id", use: version, failure: http.badRequest) {
         get("/input", input)
         put("/answer", submit)->require(policies.HasAnswer())
     }
