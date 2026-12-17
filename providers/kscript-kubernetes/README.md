@@ -27,3 +27,7 @@ Execution needs a trusted absolute `kubectl` path via `--exec` and `--pass-env K
 - The default action applies manifests. `wait` sets the Deployment progress deadline in seconds, default 120. Use a separately reviewed block with `action: "status"` to wait for the app rollout, or `action: "rollback"` to undo its previous revision. Undo affects the app Deployment only. Image builds, registry pushes, namespace and secret creation, pruning and automatic rollback remain separate.
 
 Run `python3 -B providers/kscript-kubernetes/tests/plans.py /path/to/kscript` from the repository root. The offline tests inspect JSON, arguments, rejected inputs and standalone output. Live cluster behavior remains unverified.
+
+## Deploy from a run environment
+
+Inside a [`kscript/run`](../../libraries/kscript-run/README.md) environment, `deploy(to: kubernetes(image: pin, context: "test-cluster"))` lowers to `kubernetes.destination(setup: ...)` on a compiler with [F13](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f13--deploy-inside-the-environment-block). It takes the same settings as the registration without `name`. The setup supplies the name, and `port` defaults to the site port, otherwise 8080. The plan matches a registration with the same settings. A child environment must repeat `deploy`.
