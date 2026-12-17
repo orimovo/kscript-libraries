@@ -41,7 +41,7 @@ Check `ok` and `code` first. An absent record gives a successful lookup with `ro
 
 ## Unique fields
 
-Flag a field in a model block, `title: Title(unique)`. The model records it in `unique`. Declare the real `UNIQUE` constraint in the migration, because the database decides. When `create` or `update` fails on a constraint and a flagged field holds that value, the result is `{ok: false, code: "unique", field: "title"}`. Answer 422 with `path: field`. Any other constraint failure, such as a duplicate key, keeps `sql_constraint`, so answer 409. Result text never includes SQL or driver messages. Needs a compiler with field flags (F21).
+Flag a field in a model block, `title: Title(unique)`. The model records it in `unique`. Declare a table-wide `UNIQUE` constraint on each flagged column in the migration, because the database decides. The label comes from a follow-up lookup, so it can name the field when a different constraint (NOT NULL, CHECK) failed while the value exists elsewhere, and a concurrent change can mislabel it. On PostgreSQL a failed statement aborts an open transaction, so the lookup is skipped and the result stays `sql_constraint`. Keep authorization in the application. When `create` or `update` fails on a constraint and a flagged field holds that value, the result is `{ok: false, code: "unique", field: "title"}`. Answer 422 with `path: field`. Any other constraint failure, such as a duplicate key, keeps `sql_constraint`, so answer 409. Result text never includes SQL or driver messages. Needs a compiler with field flags (F21).
 
 ## Route-model binding
 

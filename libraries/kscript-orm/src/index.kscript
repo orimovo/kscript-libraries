@@ -98,7 +98,7 @@ fn labelled(item: Model, result: Mutation, values: map, id: any): Mutation {
             text = text + " AND " + quoted(item.key) + " <> $2"
             params = params->push(id)
         }
-        let hit = sql.query(text, params: params)
+        let hit = sql.query(text + " LIMIT 1", params: params)
         if hit.ok and hit.rows.length > 0 { return {ok: false, code: "unique", affected: 0, field: name} }
     }
     return result
