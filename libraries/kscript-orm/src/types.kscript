@@ -1,8 +1,8 @@
 export enum Field { integer, text, real, boolean, email, uuid, slug }
 /// The compiler describes each field of a `model Book(table: "books") { … }`
 /// block. The library only receives these values, never the source.
-export interface FieldType { name: string, nullable: bool, refinement: string?, default: any, unique?: bool }
-export interface Model { table: string, key: string, fields: map, nullable: string[], unique?: string[] }
+export interface FieldType { name: string, nullable: bool, refinement: string?, default: any, unique?: bool, rule?: list }
+export interface Model { table: string, key: string, fields: map, nullable: string[], unique?: string[], rules?: map }
 export interface Mutation { ok: bool, code: string, affected: int, field?: string }
 export interface Lookup { ok: bool, code: string, row: map? }
 export interface Page { ok: bool, code: string, rows: list }
