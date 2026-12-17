@@ -4,6 +4,7 @@
     "kscript/io": { "path": "kscript-io", "labels": ["io", "web"] },
     "kscript/http": { "path": "kscript-http", "labels": ["http", "web"] },
     "kscript/html": { "path": "kscript-html", "labels": ["html", "web"] },
+    "kscript/json": { "path": "kscript-json" },
     "kscript/middleware": { "path": "kscript-middleware" },
     "kscript/orm": { "path": "kscript-orm", "service": true },
     "kscript/policy": { "path": "kscript-policy" },
