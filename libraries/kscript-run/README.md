@@ -55,6 +55,6 @@ Use `run(as: site, reload: true)` for a single-worker development site. Valid ap
 
 ## Deployment
 
-Use a reviewed provider's `deploy` result as the destination. In an environment block, write `deploy(to: docker(image: pin))`. The compiler passes the setup built so far to the provider's `destination` hook. The provider must be a directly imported `deploy` command provider. The handler checks the plan shape and program conventions. It cannot authenticate hand-written plans or check all arguments and input. Review the selected provider and project before granting execution. A child must bind its own destination because a rendered plan may contain its parent's deployment paths. Only the destination's four fields reach the deployment host. The example uses a placeholder image and assumes the database is reachable on the Docker network.
+Use a reviewed provider's `deploy` result as the destination. The handler checks the plan shape and program conventions. It cannot authenticate hand-written plans or check all arguments and input. Review the selected provider and project before granting execution. A child must bind its own destination because a rendered plan may contain its parent's deployment paths. Only the destination's four fields reach the deployment host. The example uses a placeholder image and assumes the database is reachable on the Docker network.
 
 Run `python3 -B libraries/kscript-run/tests/plans.py /path/to/kscript` from the library checkout for offline VM, standalone and provider comparisons.
