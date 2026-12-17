@@ -85,6 +85,33 @@ routes {
 
 `ctx.params["id"]` still works in this prerelease. The [params fixture](../../tests/fixtures/routes/params.test.kscript) is checked by `tests/plans.py`.
 
+## Bind models and check abilities
+
+A handler or guard parameter typed by a [model](../kscript-orm/README.md) loads the record from its key. A missing record answers 404 before anything runs. `->can(ability)` is a lazy guard that answers 403. An ability is an ordinary function, so a typo is a compile error. Needs a compiler with model binding and guard parameters ([F15 and F16](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#4-web-layer-live-components-routes-and-policies-f14f16)).
+
+```kscript
+fn canEdit(ctx: routes.Context, book: Book): bool => book.owner == currentUser(ctx).id
+
+routes {
+    get("/books/:book", show)
+    put("/books/:book", edit)->can(canEdit)
+    delete("/books/:book", remove)
+}
+
+fn remove(ctx: routes.Context, book: Book): string {
+    policy.authorize(currentUser(ctx).admin)
+    return "removed"
+}
+```
+
+| Request | Response |
+| --- | --- |
+| `GET /books/9` (no row) or `/books/x` | 404. Neither guard nor handler runs |
+| `PUT /books/1` by someone else | 403 |
+| `DELETE /books/1` when `authorize` fails | 403. The message is never sent |
+
+Read the user from an authenticated session in `ctx`. A guard parameter that the path does not name reads the query, so never take identity or a role as a parameter. The [can fixture](../../tests/fixtures/routes/can.test.kscript) is checked by `tests/plans.py`.
+
 ## Return a response
 
 A handler that returns text replies 200 with `text/plain`. A handler that returns a `web.Response` chooses the status and content type. The compiler binds each handler by its static result, so both can sit in one block. Build a response from the handler's context with `ctx->text(body, status)`, `ctx->html(markup)` or `ctx->json(encoded)`. A handler must return text or responses on every path, not both. A server error never sends the handler's body. This needs a compiler with `handleText` selection hooks and kscript/routes 0.3.0-rc.1. Use 0.2.0 with older compilers.

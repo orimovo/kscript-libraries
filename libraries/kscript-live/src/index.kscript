@@ -282,3 +282,68 @@ export fn reply(self: Page, ctx: web.Context): web.Response {
     let suffix = view.revision == null ? "" : ".{view.revision}"
     return ctx->html(sections(view.components, view.token, suffix))
 }
+
+// Component block (F14). The application loads the authorized instance and
+// lists one handler per declared action:
+//
+//     return live(ctx.request, component: counter(row), token: session.token, revision: row.revision) {
+//         on("increment") { return counter(store.bump(row)) }
+//         on("rename", rename)
+//     }
+//
+// The block runs `open` once: route, method, origin, CSRF token, revision and
+// the action's own bindings are checked before any handler runs. A handler
+// performs the write and returns the fresh instance to render. GET and HEAD,
+// and every rejected POST, render or answer through `finish`.
+export fn block(request: http.Request, component: Component, token: string, revision: Revision? = null): Live {
+    let context: web.Context = {request: request, status: request.status, name: "", params: {}, allow: ""}
+    let view = revision == null ? snapshot([component], token) : scoped(component, token, revision ?? 0)
+    return {context: context, page: open(context, view), component: component, token: token,
+            revision: revision, selected: false}
+}
+
+// Selects the handler for the validated action. Only the first match runs.
+export fn on(self: Live, name: string): Live {
+    if self.selected or (self.page.change?.action ?? "") != name { return self }
+    return {context: self.context, page: self.page, component: self.component, token: self.token,
+            revision: self.revision, selected: true}
+}
+
+export fn matches(self: Live): bool => self.selected
+
+export fn context(self: Live): Input {
+    let change: Change = self.page.change ?? throw Component "No validated action"
+    return {id: change.id, state: change.state, action: change.action, values: change.values}
+}
+
+// A typed handler parameter after the input reads one validated field of
+// this action's bindings. Undeclared fields never reach the page change.
+export fn param(self: Live, name: string): string? {
+    let values = self.page.change?.values ?? {}
+    return values->has(name) ? "{values[name]}" : null
+}
+
+export fn reject(self: Live, name: string): web.Response => self.context->error(http.unprocessableContent)
+
+// The handler wrote and returned the fresh instance. A scoped write must have
+// advanced the revision by one, so the next form carries the next revision.
+// A concurrent write then makes that form stale (409), never silently lost.
+export fn handle(self: Live, value: Component): web.Response {
+    if value.id != self.component.id { return self.context->error() }
+    let markup = self.revision == null ? render([value], self.token)
+        : fragment(value, self.token, (self.revision ?? 0) + 1)
+    return self.context->html(markup)
+}
+
+export fn finish(self: Live): web.Response => reply(self.page, self.context)
+
+// A handler failure answers a bare status and never echoes err.message.
+export fn fail(self: Live, err: map): web.Response {
+    let kind = err.type
+    let status = kind == "NotFound" ? http.notFound
+        : kind == "Validation" ? http.unprocessableContent
+        : kind == "Forbidden" ? http.forbidden
+        : kind == "Conflict" ? http.conflict
+        : http.internalServerError
+    return self.context->error(status)
+}

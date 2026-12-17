@@ -162,6 +162,28 @@ export fn find(self: Model, id: any): Lookup {
 }
 export const findSql: string = 'WHERE id = ?'
 
+// Canonical positive decimal only, bounded before conversion so hostile
+// path text can never overflow.
+fn positive(raw: string): int? {
+    if raw == "" or raw.length > 19 or not raw->containsOnly("0123456789") or raw->startsWith("0") => return null
+    if raw.length == 19 and raw > "9223372036854775807" => return null
+    return raw->toInt()
+}
+
+// Route-model binding (F15). The compiler calls `Book->bind(text)` for a
+// handler or guard parameter `book: Book`. The key converts by the primary
+// key's column kind. Malformed text or a missing row gives null, so the route
+// rejects without running the handler. A store failure throws and never binds.
+export fn bind(self: Model, key: string): Self? {
+    let item = checked(self)
+    let column: Field = item.fields[item.key]
+    let id: any = column == Field.integer ? positive(key) : key
+    if id == null or not valid(item, item.key, id) { return null }
+    let found = find(item, id)
+    if not found.ok => throw Unavailable "Model lookup failed"
+    return found.row
+}
+
 export fn page(self: Model, limit: PageSize, offset: PageOffset = 0): Page {
     let item = checked(self)
     let tail = " ORDER BY " + quoted(item.key) + " LIMIT $1 OFFSET $2"

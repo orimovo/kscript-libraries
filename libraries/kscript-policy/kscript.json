@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "kscript/policy",
   "kind": "library",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "exports": { ".": "src/index.kscript" },
   "dependencies": {
     "kscript/http": {"shared": true},

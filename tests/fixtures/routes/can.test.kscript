@@ -1,0 +1,28 @@
+import "kscript/routes" as routes
+import "kscript/policy" as policy
+import "./shelf.kscript" as shelf
+
+shelf Book(table: "books") {
+    id: int,
+    owner: string
+}
+
+// Test identity only. A real application reads an authenticated session.
+fn user(ctx: routes.Context): string => ctx.request.headers->get("x-user", "")
+
+// Abilities are ordinary functions. `->can` binds `book` like the handler.
+fn canEdit(ctx: routes.Context, book: Book): bool => book.owner == user(ctx)
+fn canRemove(ctx: routes.Context, book: Book): bool => user(ctx) == "admin"
+
+fn show(ctx: routes.Context, book: Book): string => "book {book.id} by {book.owner}"
+fn edit(ctx: routes.Context, book: Book): string => "edited {book.id}"
+fn remove(ctx: routes.Context, book: Book): string {
+    policy.authorize(canRemove(ctx, book))
+    return "removed {book.id}"
+}
+
+routes {
+    get("/books/:book", show)
+    put("/books/:book", edit)->can(canEdit)
+    delete("/books/:book", remove)
+}

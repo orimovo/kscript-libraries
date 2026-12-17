@@ -28,6 +28,12 @@ let found: Book = Book->find(7).row ?? {}
 assert(found == book and found.owner.domain == "example.test")
 assert(Book->update(7, {price: 2.5}).affected == 1)
 assert(Book->page(10).rows->first()?.price == 2.5)
+// Route-model binding (F15): canonical keys only, null for a missing row.
+assert(Book->bind("7")?.price == 2.5)
+assert(Book->bind("8") == null)
+for key in ["007", "+7", "-7", "", "7 OR 1=1", "99999999999999999999"] {
+    assert(Book->bind(key) == null)
+}
 assert(Book->delete(7).affected == 1)
 assert(sql.rollback(plan).ok)
 echo "storage passed"

@@ -1,0 +1,11 @@
+// An in-memory model library for the `can` fixture. It opts into
+// block-declared types (F7) and route-model binding (F15) like kscript/orm.
+export interface FieldType { name: string, nullable: bool, refinement: string?, default: any }
+export interface Shelf { table: string }
+export fn block(name: string, table: string): Shelf => {table: table}
+export fn field(self: Shelf, name: string, type: FieldType): Shelf => self
+export fn bind(self: Shelf, key: string): Self? {
+    if key == "1" => return {id: 1, owner: "ann"}
+    if key == "2" => return {id: 2, owner: "admin"}
+    return null
+}

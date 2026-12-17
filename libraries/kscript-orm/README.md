@@ -38,3 +38,7 @@ Declare the actual unique key with `key: "book_id"` when it differs from `id`. N
 Supported fields are `integer`, `text`, `real`, `boolean`, `email`, `uuid` and `slug`. Store the last three as text columns. The package expects native KScript values when writing and revalidates them when reading. Invalid native text fails the language type check. SQLite boolean columns must hold zero or one. Application-specific interfaces can check the complete result at the read boundary, as shown by [Book](../../tests/storage-types.kscript) and the [CRUD tests](../../tests/storage.test.kscript).
 
 Check `ok` and `code` first. An absent record gives a successful lookup with `row == null`. Mutations report `affected`. Pages contain up to 100 rows ordered by the key. An invalid field, type or attempted key change returns `invalid_field`. Keep ownership checks in the application. A model declaration grants no row-level authorization.
+
+## Route-model binding
+
+A routes handler or guard can take a model directly, as in `fn show(ctx: routes.Context, book: Book)`. The compiler calls `Book->bind(text)` with the path or query text. `bind` accepts canonical positive decimals for an integer key and text for other keys. Malformed text or a missing row gives `null`, so the route answers 404 without running the handler. A database failure throws `Unavailable` (500).

@@ -18,3 +18,7 @@ Import the file as `policies`. Calling `policies.HasAnswer()` creates the policy
 Outside a route, import `kscript/policy` and call `rule->allowed(request)` for a boolean or `rule->check(request)` for a [middleware guard](../kscript-middleware/README.md). Check again for each new request. The policy name is required. Use `policy SignedIn { … }` for a local binding and `export policy SignedIn { … }` for a reusable factory. Authenticate with a trusted identity provider before granting access. A request header or body by itself cannot establish identity.
 
 Run `python3 -B libraries/kscript-routes/tests/plans.py /path/to/kscript` from the repository root to exercise the locked VM and standalone server.
+
+## Authorize in a handler
+
+`policy.authorize(allowed)` throws `Forbidden` when `allowed` is false. A routes or live block answers a bare 403 through its `fail` hook, and the message is never sent. Pass an ability's decision, such as `policy.authorize(canEdit(ctx, book))`. For a route-level check, use `->can(canEdit)` from [kscript/routes](../kscript-routes/README.md#bind-models-and-check-abilities).

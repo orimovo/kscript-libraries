@@ -62,6 +62,15 @@ export fn guardUse(self: Scope, allowed: bool, failure: gate.FailureStatus = htt
     return restrict(self, gate.guard(false, failure))
 }
 
+// `->can(ability)` reads like Laravel's `can` middleware (F16). It is the same
+// lazy guard as `->use`, answering 403 by default. The compiler calls the
+// ability in the application, binding its typed parameters such as
+// `book: Book` like a handler's, and passes only the decision here.
+export fn guardCan(self: Scope, allowed: bool, failure: gate.FailureStatus = http.forbidden): Scope {
+    if allowed or not matches(self) { return self }
+    return restrict(self, gate.guard(false, failure))
+}
+
 // A deferred policy sees only the selected request after earlier guards pass.
 export fn modifyRequire(self: Scope, rule: policies.Policy): Scope {
     if not matches(self) { return self }

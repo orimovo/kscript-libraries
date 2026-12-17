@@ -107,6 +107,36 @@ For an editable label, pass `[live.bind(web.rule("label", maxLength: 64), "Name"
 - Dispatch accepts POST only and applies the same route, origin, CSRF and input checks as `live.submit`. A token can be replayed while valid. Enforce authorization again when writing and use atomic updates for concurrent clicks.
 - This is a full-page interaction. The library has no client runtime, automatic state store or automatic component discovery.
 
+## Component block
+
+**Experiment ([F14](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f14--live-components)).** `live(...) { on(...) }` runs the whole request lifecycle. Load the authorized instance, then give one handler per declared action. Each handler writes and returns the fresh instance.
+
+```kscript
+fn rename(input: live.Input, label: Label): live.Component {
+    let row: Counter = input.state
+    return ui(store.rename(row, label))
+}
+
+fn counter(ctx: routes.Context, id: CounterId): web.Response {
+    let row = store.load(session(ctx), id) ?? throw NotFound "No counter"
+    return live(ctx.request, component: ui(row), token: session(ctx).token, revision: row.revision) {
+        on("increment") { return ui(store.bump(row)) }
+        on("rename", rename)
+    }
+}
+```
+
+| Case | Reply |
+| --- | --- |
+| GET or HEAD | The controls at the current revision |
+| Valid action | The handler's fresh instance at `revision + 1` |
+| Stale revision, bad token, cross-site POST, unknown action | 409 or 403 before any handler runs |
+| Invalid or undeclared field | 422 |
+| Handler throws `NotFound`, `Validation`, `Forbidden`, `Conflict` | 404, 422, 403, 409. Anything else 500. No message text |
+| Declared action without an `on` handler | 500 |
+
+A named handler's parameters after `live.Input` read that action's validated fields and convert to their types. Check authorization again in the write, for example with `policy.authorize(...)`. The [block test](../../tests/live-block.test.kscript) runs in `tests/webstack.py`.
+
 ## Standalone forms
 
 Put these two helpers in their own module. On GET, call `render` with the current title and session token. On POST, pass the request context and the expected token to `save`. The caller owns the database write.
