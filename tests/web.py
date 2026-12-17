@@ -107,7 +107,7 @@ def send(address, request, denied=False):
 
 
 def verify(data, status, expected=None, mime=b"text/plain; charset=utf-8", head_only=False, allow=None,
-           components=False):
+           components=False, location=None):
     head, separator, body = data.partition(b"\r\n\r\n")
     lines = head.split(b"\r\n")
     assert separator and lines[0].startswith(f"HTTP/1.1 {status} ".encode()), data[:300]
@@ -129,6 +129,7 @@ def verify(data, status, expected=None, mime=b"text/plain; charset=utf-8", head_
     assert len(names) == len(set(names)), head
     assert not {b"strict-transport-security", b"server", b"x-powered-by", b"access-control-allow-origin"}.intersection(names)
     assert [s[7:] for s in lines if s.startswith(b"Allow: ")] == ([allow] if allow else []), head
+    assert [s[10:] for s in lines if s.startswith(b"Location: ")] == ([location] if location else []), head
     if status == 204:
         assert b"Content-Length" not in head and not body, head
         return
@@ -208,8 +209,14 @@ def api(command, cwd):
                         value.replace(age + b"; Secure", b"01; Secure")]:
                 head = b"POST /cookie HTTP/1.1\r\n" + HOST + b"Content-Length: %d\r\n\r\n" % len(bad)
                 assert not send(address, head + bad, denied=True)
-        for route in [b"/invalid-type", b"/invalid-allow", b"/invalid-status", b"/invalid-frames"]:
+        for route in [b"/invalid-type", b"/invalid-allow", b"/invalid-status", b"/invalid-frames",
+                      b"/location-without-redirect"]:
             assert not send(address, OK.replace(b"/ ", route + b" "), denied=True)
+        verify(send(address, OK.replace(b"/ ", b"/next ")), 303, b"", location=b"/done?a=%20")
+        # Only a path on this origin may follow Location.
+        for index in range(13):
+            hostile = b"/invalid-location?%d " % index
+            assert not send(address, OK.replace(b"/ ", hostile), denied=True), index
         verify(send(address, b"OPTIONS" + target + b"\r\n"), 200, b"ready")
         assert server.poll() is None
 
@@ -290,6 +297,13 @@ if req.path == "/frames" {
     assert(http.respond(req, http.ok, "oops", req.query + "text/plain\r\nInjected: true"))
 } else if req.path == "/invalid-allow" {
     assert(http.respond(req, http.methodNotAllowed, allow: "GET\r\nInjected: true"))
+} else if req.path == "/next" {
+    assert(http.respond(req, http.seeOther, location: "/done?a=%20"))
+} else if req.path == "/invalid-location" {
+    let hostile = ["", "//evil.example", "https://evil.example", "/\\evil", "/a\r\nX-Test: data", "/a%zz", "evil", "/" + "a"->repeat(2048), "/a b", "/..//evil.example", "/.//evil.example", "/a/../b", "/a//b"]
+    assert(http.respond(req, http.seeOther, location: hostile[req.query->toInt()]))
+} else if req.path == "/location-without-redirect" {
+    assert(http.respond(req, http.ok, "ok", location: "/done"))
 } else if req.path == "/invalid-status" {
     assert(http.respond(req, req.status + 799))
 } else if req.method == "PUT" {

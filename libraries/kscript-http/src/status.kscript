@@ -5,6 +5,9 @@ export const noContent: StatusCode = 204
 // Additional classification boundaries for received responses.
 export const multipleChoices: StatusCode = 300
 export const found: StatusCode = 302
+export const seeOther: StatusCode = 303
+export const temporaryRedirect: StatusCode = 307
+export const permanentRedirect: StatusCode = 308
 export const badRequest: StatusCode = 400
 export const forbidden: StatusCode = 403
 export const notFound: StatusCode = 404

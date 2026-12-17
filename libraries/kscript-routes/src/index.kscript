@@ -199,16 +199,30 @@ export fn handleText(self: Scope, value: string): bool {
 export fn handle(self: Scope, value: web.Response): bool {
     if not matches(self) { return finish(self) }
     let body = value.status >= http.internalServerError ? "" : value.body
-    return http.respond(self.request, value.status, body, contentType: value.contentType)
+    return http.respond(self.request, value.status, body, contentType: value.contentType, location: value.location ?? "")
 }
 
 fn reply(body: string, contentType: string, status: http.StatusCode): web.Response {
     return {status: status, body: body, contentType: contentType, allow: ""}
 }
 
+// A redirect to a named route, such as `ctx->redirect(bookPage, id: 7)`.
+// The target comes from the program index, never from request text, and
+// `url` percent-encodes every value, so it stays on this origin.
+export fn redirect(self: Context, name: RouteName, status: http.StatusCode = http.seeOther, values?: map): web.Response {
+    if not (status in [http.found, http.seeOther, http.temporaryRedirect, http.permanentRedirect]) => throw RouteContract "Expected a redirect status"
+    let target = url(name, values)
+    if target.length > 2048 => throw RouteContract "Redirect target exceeds 2048 characters"
+    return {status: status, body: "", contentType: "text/plain", allow: "", location: target}
+}
+
 export fn text(self: Context, body: string, status: http.StatusCode = http.ok): web.Response => reply(body, "text/plain", status)
 export fn html(self: Context, markup: string, status: http.StatusCode = http.ok): web.Response => reply(markup, "text/html", status)
 export fn json(self: Context, encoded: string, status: http.StatusCode = http.ok): web.Response => reply(encoded, "application/json", status)
+
+// Answer 422 for a failure caught at a typed boundary, as kscript/web does:
+// `let form: NewBook = raw catch Type => return ctx->unprocessable(err)`.
+export fn unprocessable(self: Context, err: map): web.Response => reply(web.invalidInput(err), "application/json", http.unprocessableContent)
 
 export fn finish(self: Scope): bool {
     let request = self.request

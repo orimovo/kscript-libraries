@@ -31,8 +31,7 @@ INVENTORY = {
        "middleware net policy process query redis router search storage style test xml",
     2: "ai docker html http mail openapi orm providers release sql web",
     3: "migration",
-    4: "routes",
-    5: "live queue",
+    5: "live queue routes",
 }
 NEEDS_HOST = {
     "ai:2": "user's Ollama server",
@@ -250,6 +249,10 @@ def exercise(cli, service, root, case, code, first):
                     reply = send(address, line + b" HTTP/1.1\r\n" + HOST + b"X-User: " + user + b"\r\n\r\n")
                     verify(reply, status, body)
                     assert b"Not authorized" not in reply, reply
+            elif case == "routes:5":
+                verify(send(address, b"GET /latest HTTP/1.1\r\n" + HOST + b"\r\n"), 303, b"",
+                       location=b"/books/7?tab=notes")
+                verify(send(address, b"GET /books/7 HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"book 7")
             elif case == "http:2":
                 request = b"POST /message HTTP/1.1\r\n" + HOST + b"Content-Length: 3\r\n\r\ntea"
                 verify(send(address, request), 201, b"tea")

@@ -103,6 +103,8 @@ Use `request->header("Authorization")` to look up a field case-insensitively, an
 
 All responses disable MIME sniffing, referrer disclosure, camera, microphone and geolocation access. They set same-origin resource and opener policies. The default framing policy is `DENY`. HTML pages disable scripts, forbid changes to the base URL and allow forms to submit only to the same origin. On trusted component pages, `http.respond(request, http.ok, page, "text/html", components: true)` also permits same-origin frames and sets `X-Frame-Options` to `SAMEORIGIN`.
 
+A redirect status (302, 303, 307 or 308) requires `location:`, and any other status refuses it. The adapter accepts only a path on this origin, such as `/books/7?tab=a`, with at most 2,048 characters of unreserved, reserved or valid `%XX` text. It refuses `//host`, an empty or dot segment, a scheme, a backslash, spaces and control characters. Prefer `ctx->redirect(name, …)` from [kscript/routes](../kscript-routes/README.md#redirect-to-a-named-route), which builds the path from a route name.
+
 This HTTP listener sends no Strict-Transport-Security header. Configure HSTS at the public HTTPS endpoint when appropriate.
 
 For browser authentication, pass the session helper's entire cookie value as `setCookie:`. The adapter accepts only the host-only `__Host-kscript` cookie, with a lowercase 64-character hexadecimal ID, path `/`, a lifetime of 1 to 2,592,000 seconds, `Secure`, `HttpOnly` and `SameSite=Strict`. Deletion requires an empty ID and zero lifetime. No caller-controlled header names or extra attributes are accepted. Serve the public endpoint over HTTPS.

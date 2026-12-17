@@ -117,6 +117,30 @@ routes {
 
 A parameter typed by a [model](../kscript-orm/README.md#route-model-binding), such as `book: Book`, loads the record from its key in a guard or a handler. A missing record answers 404 before anything runs. Because guards read the path only, `?book=1` cannot satisfy a guard on `/by-id/:id`. The [can fixture](../../tests/fixtures/routes/can.test.kscript) is checked by `tests/plans.py`.
 
+## Redirect to a named route
+
+`ctx->redirect(bookPage, id: 7)` answers 303 See Other with `Location: /books/7`. Pass `status: http.found`, `http.temporaryRedirect` or `http.permanentRedirect` for 302, 307 or 308. Any other status throws. The target is a route name, never text. Labels fill its `:params` and the rest become the query, as with `routes.url`. Every value is percent-encoded, so request text cannot add a host or a segment. A missing path parameter is a compile error, `KS_ROUTE_PARAM`. A target over 2,048 characters answers 500. A path parameter named `status` cannot be a label; pass `values: {status: …}`. A `/` inside a value stays encoded as `%2F`, so a proxy must not decode it before routing.
+
+A redirect is a `web.Response`, so one handler can redirect on success and answer 422 on invalid input with `ctx->unprocessable(err)`, the same body as kscript/web.
+
+```kscript
+import "kscript/routes" as routes
+import "kscript/web" as web
+
+fn show(ctx: routes.Context): string => "book {ctx.params["id"]}"
+fn latest(ctx: routes.Context): web.Response => ctx->redirect(bookPage, id: 7, tab: "notes")
+
+routes {
+    get("/books/:id", show)->name(bookPage)
+    get("/latest", latest)
+}
+```
+
+| Request | Response |
+| --- | --- |
+| `GET /latest` | 303, `Location: /books/7?tab=notes`, empty body |
+| `GET /books/7` | 200 `book 7` |
+
 ## Return a response
 
 A handler that returns text replies 200 with `text/plain`. A handler that returns a `web.Response` chooses the status and content type. The compiler binds each handler by its static result, so both can sit in one block. Build a response from the handler's context with `ctx->text(body, status)`, `ctx->html(markup)` or `ctx->json(encoded)`. A handler must return text or responses on every path, not both. A server error never sends the handler's body. This needs a compiler with `handleText` selection hooks and kscript/routes 0.3.0-rc.1. Use 0.2.0 with older compilers.
