@@ -243,15 +243,21 @@ export fn run(
     }))
 }
 
-export fn without(self: Setup, providers: string[]): Setup {
-    for item in providers => provider(item)
+fn selected(providers: string|string[]): string[] {
+    if providers->type() == "string" => return [providers]
+    return providers
+}
+
+export fn without(self: Setup, providers: string|string[]): Setup {
+    let removed = selected(providers)
+    for item in removed => provider(item)
     var kept = []
     for item in self.providers {
-        if not (item in providers) => kept = kept->push(item)
+        if not (item in removed) => kept = kept->push(item)
     }
     var images = self.images
     var services = self.services
-    for item in providers {
+    for item in removed {
         if images->has(item) {
             images = images->remove(item)
             services = services->remove(item)
@@ -260,13 +266,16 @@ export fn without(self: Setup, providers: string[]): Setup {
     return resolved(self->merge({providers: kept, images: images, services: services}))
 }
 
-export fn provide(self: Setup, providers: string[], images: map? = null): Setup {
-    var result = without(self, providers)
+// `image` pins a single provider inline: provide(mailpit, image: pin).
+export fn provide(self: Setup, providers: string|string[], image: string? = null, images: map? = null): Setup {
+    let added = selected(providers)
+    if image != null and (images != null or added.length != 1) => throw Validation "An inline image needs exactly one provider and no images map"
+    var result = without(self, added)
     var names = result.providers
-    for item in providers => names = names->push(item)
-    let pins = images ?? {}
+    for item in added => names = names->push(item)
+    let pins = image == null ? (images ?? {}) : {}->set(added[0], image)
     for key in pins->keys() {
-        if not (key in providers and not result.services->has(key)) => throw Validation "Image must belong to a selected provider without a custom sidecar"
+        if not (key in added and not result.services->has(key)) => throw Validation "Image must belong to a selected provider without a custom sidecar"
         if pins[key]->type() != "string" => throw Validation "Expected an image reference string"
         checkImage(pins[key])
     }
@@ -369,9 +378,34 @@ export fn service(
     return self->set("services", services)
 }
 
-export fn check(self: Setup, path: string, every: int = 30, timeout: int = 5, tries: int = 3): Setup {
+// Whole seconds from an int or a duration such as 30s or 1m30s.
+fn seconds(value: int|duration): int {
+    if value->type() == "int" => return value
+    var total = 0
+    var digits = ""
+    for char in value->toString()->chars() {
+        if "0123456789"->contains(char) {
+            digits = digits + char
+        } else {
+            let factor = match char {
+                "d" => 86400
+                "h" => 3600
+                "m" => 60
+                "s" => 1
+                _ => 0
+            }
+            if factor == 0 or digits == "" or digits.length > 7 => throw Validation "Health durations must be whole seconds"
+            total = total + digits->toInt() * factor
+            digits = ""
+        }
+    }
+    if digits != "" => throw Validation "Health durations must be whole seconds"
+    return total
+}
+
+export fn check(self: Setup, path: string, every: int|duration = 30, timeout: int|duration = 5, tries: int = 3): Setup {
     if self.kind != "site" => throw Validation "Only sites support health checks"
-    let health = {path: path, every: every, timeout: timeout, tries: tries}
+    let health = {path: path, every: seconds(every), timeout: seconds(timeout), tries: tries}
     checkHealth(health)
     return self->set("health", health)
 }

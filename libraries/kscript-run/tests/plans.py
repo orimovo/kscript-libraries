@@ -87,6 +87,11 @@ assert(inherited->provide([environment.mySql]).services == custom.services)
 let mixed = first->steps(before: [["tool", "two words"], "last"], after: [["stop"]])
 assert(mixed.before == ["first", ["tool", "two words"], "last"] and mixed.after == [["stop"]])
 assert(environment.plan("staging", ready) == destination)
+assert(job->provide(environment.mailpit) == job->provide([environment.mailpit]))
+assert(inherited->without(environment.mySql) == inherited->without([environment.mySql]))
+assert(custom->provide(environment.mySql, image: image) == managed)
+assert(site->check("/up", every: 30s, timeout: 5s) == site->check("/up", every: 30, timeout: 5))
+assert(site->check("/up", every: 1m30s).health.every == 90 and site->check("/up", every: 1h).health.every == 3600)
 echo "checked"
 '''
     entry.write_text(good, encoding="utf-8")
@@ -153,7 +158,12 @@ assert(setup.plan("staging", ready) == request)
         'site->service("db", image, ready: ["--privileged"])',
         'base->steps(before: [" "])', 'base->steps(after: [[]])',
         'base->steps(before: [["tool", 1]])', 'base->steps(after: [1])',
-        'base->check("/up")', 'site->check("/../")', 'site->service("worker", image)',
+        'base->check("/up")', 'site->check("/up", every: 1500ms)', 'site->check("/up", every: 2h)',
+        'site->check("/up", timeout: 0s)',
+        'base->provide([environment.redis, environment.valkey], image: image)',
+        'base->provide(environment.redis, image: image, images: {redis: image})',
+        'base->provide(environment.redis, image: "db:latest")', 'base->without("unknown")',
+        'site->check("/../")', 'site->service("worker", image)',
         'site->service("db", "db:latest")', 'environment.plan("local", ready)',
         'environment.plan("staging", staging)', 'environment.plan("child", environment.block("child", ready))',
         'base->deploy(to: destination)', 'staging->deploy(to: destination->set("program", "sh"))',
