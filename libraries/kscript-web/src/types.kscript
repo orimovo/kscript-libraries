@@ -1,7 +1,8 @@
 /// The result of dispatch: the request, the status, the matched route name and params, and the Allow header value.
 export interface Context { request: http.Request, status: http.StatusCode, name: string, params: map, allow: string }
 /// A response: status, body, content type, Allow header and an optional Location.
-export interface Response { status: http.StatusCode, body: string, contentType: string, allow: string, location?: string }
+/// A handler reply. `setCookie` holds one session cookie built by kscript/auth; kscript/http refuses any other cookie.
+export interface Response { status: http.StatusCode, body: string, contentType: string, allow: string, location?: string, setCookie?: string }
 
 /// The value type a form rule converts a field to.
 export enum Kind { text, integer, positive, email, slug, boolean }
