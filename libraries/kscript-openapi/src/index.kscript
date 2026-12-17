@@ -2,15 +2,18 @@ import "kscript/http" as http
 import "kscript/json" as json
 import "kscript/router" as router
 
+/// An API operation: method, path, name, summary and success status.
 export interface Operation { method: http.Method, path: string, name: string, summary: string, status: http.StatusCode }
+/// A client request built for an operation: method, path, body, headers and expected status.
 export interface Request { method: http.Method, path: string, body: string, headers: string[][], status: http.StatusCode }
 
+/// Builds an Operation from a route, with an optional summary and success status.
 export fn operation(route: router.Route, summary: string = "", status: http.StatusCode = http.ok): Operation {
     return {method: route.method, path: route.path, name: route.name, summary: summary, status: status}
 }
 
-// Validate structural records as well as those made by operation(). OpenAPI
-// requires a unique operationId and one variable spelling per path template.
+/// Validate structural records as well as those made by operation(). OpenAPI
+/// requires a unique operationId and one variable spelling per path template.
 export fn table(operations: list): router.Router {
     let routes = router.table(operations)
     var names = {}
@@ -27,11 +30,13 @@ export fn table(operations: list): router.Router {
     return routes
 }
 
+/// Lists each operation as a line of method, path and name. Validates the table first.
 export fn listing(operations: list): string {
     table(operations)
     return operations->map(fn(op) => "{op.method} {op.path} {op.name}")->join("\n")
 }
 
+/// Encodes the operations as a JSON array of method, path, name, summary and status. Validates the table first.
 export fn routesJson(operations: list): string {
     table(operations)
     let rows = operations->map(fn(op) => '{"method":' + json.quote(op.method) + ',"path":' + json.quote(op.path) + ',"name":' + json.quote(op.name) +
@@ -61,6 +66,8 @@ fn pathItem(path: string, methods: list): string {
     return result + methods->join(",") + '}'
 }
 
+/// Builds an OpenAPI 3.0.3 JSON document for the operations.
+/// Throws ApiContract for a blank or over-long title or version, or an invalid table.
 export fn document(operations: list, title: string, version: string): string {
     if title->trim() == "" or title.length > 256 => throw ApiContract "Expected a nonblank title of up to 256 characters"
     if version->trim() == "" or version.length > 64 => throw ApiContract "Expected a nonblank version of up to 64 characters"
@@ -78,8 +85,8 @@ export fn document(operations: list, title: string, version: string): string {
     return '{"openapi":"3.0.3","info":' + info + ',"paths":{' + items->join(",") + '}}'
 }
 
-// A client must address the same operation with exactly the supplied
-// parameters, even when a literal route could shadow a parameter value.
+/// A client must address the same operation with exactly the supplied
+/// parameters, even when a literal route could shadow a parameter value.
 export fn request(operations: list, name: string, params: map, body: string = ""): Request {
     let routes = table(operations)
     let index = operations->pluck("name")->indexOf(name)

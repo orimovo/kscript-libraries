@@ -1,8 +1,16 @@
+/// Number of health check attempts, 1 to 10.
 export type Attempt with [int] { min: 1, max: 10 }
+/// A build: image reference and the marker its health endpoint returns.
 export interface Build { image: string, marker: string }
+/// A site with candidate and previous builds and an attempt limit.
 export interface Rollout { site: docker.Setup, candidate: Build, previous: Build, attempts: Attempt }
+/// A program to run with arguments, standard input and required names.
 export interface Command { program: string, args: string[], input: string, required: string[] }
+/// HTTP status that counts as healthy.
 export const healthyStatus: int = 200
+/// A health response: status, null for a transport failure, and body.
 export interface Health { status: int?, body: string }
+/// Rollout stage: deploying the candidate or rolling back.
 export enum Stage { deploy, rollback }
+/// Next step after a health check: retry, promoted, rollback, restored or failed.
 export enum Action { retry, promoted, rollback, restored, failed }

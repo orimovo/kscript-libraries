@@ -1,5 +1,6 @@
 import "kscript/csv" as records
 
+/// Text formats that convert can read.
 export enum Format { json, yaml, csv }
 
 fn space(chars: list, offset: int): int {
@@ -204,6 +205,7 @@ fn settings(text: string): any {
     return result.value
 }
 
+/// Parse JSON, YAML or CSV text into data. Input is limited to 8192 characters. CSV uses its first row as names unless header is false.
 export fn convert(self: string, from: Format, header: bool = true): any {
     if self.length > 8192 => throw Limit "Text exceeds conversion limit"
     if from == Format.json => return readJson(self)

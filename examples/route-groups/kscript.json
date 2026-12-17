@@ -3,6 +3,7 @@
   "schemaVersion": 1,
   "dependencies": {
     "kscript/http": { "path": "kscript-http" },
+    "kscript/json": { "path": "kscript-json" },
     "kscript/middleware": { "path": "kscript-middleware" },
     "kscript/policy": { "path": "kscript-policy" },
     "kscript/query": { "path": "kscript-query" },

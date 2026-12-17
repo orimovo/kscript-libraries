@@ -28,9 +28,9 @@ import "kscript/http" as http
 import "kscript/routes" as routes
 import "./policies.kscript" as policies
 
-fn input(ctx: routes.Context): string => "Challenge " + ctx.params["id"]
-fn submit(ctx: routes.Context): string => ctx.params["id"] + ": " + ctx.request.body
-fn version(ctx: routes.Context): bool => ctx.request->header("X-API-Version") == "1"
+fn input(id: string): string => "Challenge " + id
+fn submit(id: string, request: http.Request): string => id + ": " + request.body
+fn version(request: http.Request): bool => request->header("X-API-Version") == "1"
 
 routes {
     get("/ping") { return "pong" }
@@ -41,7 +41,7 @@ routes {
 }
 ```
 
-`use: version` is a lazy guard. The application calls `version(ctx)` only after a method and path under the group match, so `/ping` never reads the header. `failure:` sets the status for a rejected guard, 403 by default. Chain `->use(check, failure: …)` to guard one route. Guards run outermost first and stop at the first rejection. The routes library receives only the decision, so a guard that calls `kscript/auth` needs no extra grant on `kscript/routes`.
+`use: version` is a lazy guard. The application calls `version(request)` only after a method and path under the group match, so `/ping` never reads the header. `failure:` sets the status for a rejected guard, 403 by default. Chain `->use(check, failure: …)` to guard one route. Guards run outermost first and stop at the first rejection. The routes library receives only the decision, so a guard that calls `kscript/auth` needs no extra grant on `kscript/routes`.
 
 [policies.kscript](../../examples/route-groups/policies.kscript) declares the [policy](../kscript-policy/README.md) in a separate file. The routes library calls its `allowed(request)` method only after previous guards have passed. A denied request keeps the first failure status and skips the handler.
 
@@ -53,7 +53,7 @@ From the libraries repository root, copy the locked example and its packages int
 
 ```sh
 app=$(mktemp -d)
-cp -R examples/route-groups/. libraries/kscript-routes libraries/kscript-policy libraries/kscript-http libraries/kscript-middleware libraries/kscript-web libraries/kscript-router libraries/kscript-query "$app/"
+cp -R examples/route-groups/. libraries/kscript-routes libraries/kscript-policy libraries/kscript-http libraries/kscript-json libraries/kscript-middleware libraries/kscript-web libraries/kscript-router libraries/kscript-query "$app/"
 (cd "$app" && kscript check --locked && kscript serve --port 8000 --locked)
 ```
 
@@ -66,11 +66,11 @@ curl -i -H 'X-API-Version: 1' -X PUT -d tea http://127.0.0.1:8000/challenge/7/an
 
 ## Typed handler parameters
 
-A named handler can declare typed parameters after its context. Each one reads its path segment, then the first query pair with the same name. Needs a compiler with the `param` hook ([F4](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f4--typed-handler-parameters)).
+A handler declares only the parameters it uses, with no context. Each one reads its path segment, then the first query pair with the same name. Needs a compiler with the `param` hook ([F4](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f4--typed-handler-parameters)).
 
 ```kscript
-fn show(ctx: routes.Context, id: int): string => "book " + id->toString()
-fn tagged(ctx: routes.Context, tag: slug, page: int = 1): string => tag->toString() + " page " + page->toString()
+fn show(id: int): string => "book " + id->toString()
+fn tagged(tag: slug, page: int = 1): string => tag->toString() + " page " + page->toString()
 
 routes {
     get("/books/:id", show)
@@ -85,7 +85,7 @@ routes {
 | `GET /tags/rust?page=3` | 200 `rust page 3` |
 | `GET /tags/rust?page=x` | 422 |
 
-`ctx.params["id"]` still works in this prerelease. The [params fixture](../../tests/fixtures/routes/params.test.kscript) is checked by `tests/plans.py`.
+A handler that declares `ctx: routes.Context` is a `KS_RENAMED` error with a quick fix to `request: http.Request`. The [params fixture](../../tests/fixtures/routes/params.test.kscript) is checked by `tests/plans.py`.
 
 ## Check abilities and bind models
 
@@ -96,12 +96,12 @@ import "kscript/routes" as routes
 import "kscript/policy" as policy
 
 // Fixture identity only. Read an authenticated session in a real application.
-fn user(ctx: routes.Context): string => ctx.request.headers->get("x-user", "")
+fn user(request: http.Request): string => request.headers->get("x-user", "")
 
-fn canEdit(ctx: routes.Context, owner: string): bool => owner == user(ctx)
-fn edit(ctx: routes.Context, owner: string): string => "edited {owner}"
-fn remove(ctx: routes.Context, owner: string): string {
-    policy.authorize(user(ctx) == "admin")
+fn canEdit(request: http.Request, owner: string): bool => owner == user(request)
+fn edit(owner: string): string => "edited {owner}"
+fn remove(request: http.Request, owner: string): string {
+    policy.authorize(user(request) == "admin")
     return "removed {owner}"
 }
 
@@ -133,20 +133,19 @@ A parameter typed by a [model](../kscript-orm/README.md#route-model-binding), su
 | `update` | `PUT` and `PATCH /books/:book` |
 | `destroy` | `DELETE /books/:book` |
 
-The key is the handlers' parameter: with `show(ctx, book: Book)` the routes use `:book`, and the model binds. Pass `key:` only when no keyed handler takes parameters (default `id`). A keyed handler that does not declare the key is a compile error, so a guard and the handler always read the same path segment. Modifiers apply to every route, including `index`, `create` and `store`. A guard that takes the key, such as `->can(owns)` with `owns(ctx, book: Book)`, is therefore a compile error on a resource: guard the keyed routes separately. The first matching route wins, so put a hand-written route before a resource it overlaps. The [resource fixture](../../tests/fixtures/routes/resource.test.kscript) is checked by `tests/plans.py`.
+The key is the handlers' parameter: with `show(book: Book)` the routes use `:book`, and the model binds. Pass `key:` only when no keyed handler takes parameters (default `id`). A keyed handler that does not declare the key is a compile error, so a guard and the handler always read the same path segment. Modifiers apply to every route, including `index`, `create` and `store`. A guard that takes the key, such as `->can(owns)` with `owns(book: Book)`, is therefore a compile error on a resource: guard the keyed routes separately. The first matching route wins, so put a hand-written route before a resource it overlaps. The [resource fixture](../../tests/fixtures/routes/resource.test.kscript) is checked by `tests/plans.py`.
 
 ## Redirect to a named route
 
-`ctx->redirect(bookPage, id: 7)` answers 303 See Other with `Location: /books/7`. Pass `status: http.found`, `http.temporaryRedirect` or `http.permanentRedirect` for 302, 307 or 308. Any other status throws. The target is a route name, never text. Labels fill its `:params` and the rest become the query, as with `routes.url`. Every value is percent-encoded, so request text cannot add a host or a segment. A missing path parameter is a compile error, `KS_ROUTE_PARAM`. A target over 2,048 characters answers 500. A path parameter named `status` cannot be a label; pass `values: {status: …}`. A `/` inside a value stays encoded as `%2F`, so a proxy must not decode it before routing.
+`routes.redirect(bookPage, id: 7)` answers 303 See Other with `Location: /books/7`. Pass `status: http.found`, `http.temporaryRedirect` or `http.permanentRedirect` for 302, 307 or 308. Any other status throws. The target is a route name, never text. Labels fill its `:params` and the rest become the query, as with `routes.url`. Every value is percent-encoded, so request text cannot add a host or a segment. A missing path parameter is a compile error, `KS_ROUTE_PARAM`. A target over 2,048 characters answers 500. A path parameter named `status` cannot be a label; pass `values: {status: …}`. A `/` inside a value stays encoded as `%2F`, so a proxy must not decode it before routing.
 
-A redirect is a `web.Response`, so one handler can redirect on success and answer 422 on invalid input with `ctx->unprocessable(err)`, the same body as kscript/web.
+A handler that returns `routes.Redirect` answers 303 with no body. Invalid input never reaches the handler: a body or parameter that fails its type answers 422 with the path and the expected type.
 
 ```kscript
 import "kscript/routes" as routes
-import "kscript/web" as web
 
-fn show(ctx: routes.Context): string => "book {ctx.params["id"]}"
-fn latest(ctx: routes.Context): web.Response => ctx->redirect(bookPage, id: 7, tab: "notes")
+fn show(id: string): string => "book {id}"
+fn latest(): routes.Redirect => routes.redirect(bookPage, id: 7, tab: "notes")
 
 routes {
     get("/books/:id", show)->name(bookPage)
@@ -161,13 +160,13 @@ routes {
 
 ## Return a response
 
-A handler that returns text replies 200 with `text/plain`. A handler that returns a `web.Response` chooses the status and content type. The compiler binds each handler by its static result, so both can sit in one block. Build a response from the handler's context with `ctx->text(body, status)`, `ctx->html(markup)` or `ctx->json(encoded)`. A handler must return text or responses on every path, not both. A server error never sends the handler's body. This needs a compiler with `handleText` selection hooks and kscript/routes 0.3.0-rc.1. Use 0.2.0 with older compilers.
+A handler that returns text replies 200 with `text/plain`. A handler that returns a `web.Response` chooses the status and content type. The compiler binds each handler by its static result, so both can sit in one block. Build one with `routes.text(body, status)`, `routes.html(markup)` or `routes.json(encoded)`. A record or interface result answers JSON 200, and `routes.Redirect` answers 303. A handler must return text or responses on every path, not both. A server error never sends the handler's body. This needs a compiler with `handleText` selection hooks and kscript/routes 0.3.0-rc.1. Use 0.2.0 with older compilers.
 
 ## Matching and responses
 
 * A plain `routes { … }` block receives one request and is public. Omit `request:` when you have not called `http.receive()`. To check the current request or use its fields in handlers, receive it once and pass it as shown.
 * `with:` takes one `middleware.Guard`. Omission or `null` means public access. Evaluate the decision on the server. For protected routes pass an explicit rejection when credentials are missing or invalid. The guard runs before any matched handler. Malformed requests, unknown paths and method mismatches retain their HTTP errors.
-* `get`, `head`, `post`, `put`, `patch`, `delete` and `options` take a path beginning with `/`. Nested groups combine prefixes. A named handler can read captured segments from `ctx.params` and the request from `ctx.request`. The query string is separate. Paths are case-sensitive and percent escapes stay encoded. See [kscript/router](../kscript-router/README.md) for named path parameters.
+* `get`, `head`, `post`, `put`, `patch`, `delete` and `options` take a path beginning with `/`. Nested groups combine prefixes. A handler declares the segments it reads by name, and `request: http.Request` for the raw request. The query string is separate. Paths are case-sensitive and percent escapes stay encoded. See [kscript/router](../kscript-router/README.md) for named path parameters.
 * The first matching method and path wins. GET also handles HEAD, with the same byte length and no response body. Put a dedicated `head` before `get` to override it. A known path with a different method returns 405 and an `Allow` header. Unknown paths return 404.
 * Return a string on every handler path. Only the selected, permitted handler runs. Keep route arguments free of side effects, and put application work inside the handler. The block sends one plain-text reply and returns the send result.
 

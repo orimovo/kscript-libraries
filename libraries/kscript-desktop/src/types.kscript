@@ -1,2 +1,4 @@
+/// Seconds to wait, 1 to 4.
 export type Seconds with [int] { min: 1, max: 4 }
+/// Outcome of a desktop prompt, including denied, invalid, unavailable and protocol failures.
 export enum Answer { accepted, cancelled, timeout, denied, invalid, unavailable, protocol }

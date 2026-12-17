@@ -1,15 +1,27 @@
+/// Kinds of process a deployment can run: a one-shot script, a listening site or a background service.
 export enum Process { script, site, service }
+/// Runtime name for running directly on the host.
 export const host: string = "host"
+/// Runtime name for running in Docker.
 export const docker: string = "docker"
+/// Provider name for a MySQL database sidecar.
 export const mySql: string = "mysql"
+/// Provider name for a MariaDB database sidecar.
 export const mariaDb: string = "mariadb"
+/// Provider name for a PostgreSQL database sidecar.
 export const postgres: string = "postgres"
+/// Provider name for a Redis sidecar.
 export const redis: string = "redis"
+/// Provider name for a Valkey sidecar.
 export const valkey: string = "valkey"
+/// Provider name for a Mailpit mail-capture sidecar.
 export const mailpit: string = "mailpit"
+/// Provider name for a RustFS object storage sidecar.
 export const rustFs: string = "rustfs"
+/// Provider name for a Meilisearch sidecar.
 export const meilisearch: string = "meilisearch"
 
+/// Immutable deployment description built by chaining run, provide, env, service, check, steps and deploy.
 export interface Setup {
     name: string, runtime: string, kind: string, entry: string, port: int,
     serviceName: string, restart: string, args: list, reload: bool,
@@ -18,6 +30,7 @@ export interface Setup {
     destination: map, overrides: map, requirements: list
 }
 
+/// Deployment command produced by a provider: program, arguments, standard input and required variable names. Validated before use; only the host grants execution.
 export interface Plan { program: string, args: list, input: string, required: list }
 
 fn label(value: string) {
@@ -201,6 +214,7 @@ fn resolved(self: Setup): Setup {
     return self->merge({services: services, settings: overlay(settings, self.overrides), required: keys})
 }
 
+/// Starts a new Setup with the given label, or resolves a parent Setup under a new name with its destination cleared. Throws Validation on an invalid label.
 export fn block(name: string, parent: map): Setup {
     label(name)
     if parent.length > 0 {
@@ -216,6 +230,7 @@ export fn block(name: string, parent: map): Setup {
     }
 }
 
+/// Returns a Setup with the process kind, runtime, port, restart policy, entry script and arguments changed. Validates each value; only a site may have a port.
 export fn run(
     self: Setup, in: string? = null, as: Process? = null, port: int? = null,
     name: string? = null, restart: string? = null, entry: string? = null,
@@ -247,6 +262,7 @@ fn selected(providers: string|string[]): string[] {
     return providers
 }
 
+/// Returns a Setup with the named providers, and any pinned images or sidecars for them, removed.
 export fn without(self: Setup, providers: string|string[]): Setup {
     let removed = selected(providers)
     for item in removed => provider(item)
@@ -262,7 +278,7 @@ export fn without(self: Setup, providers: string|string[]): Setup {
     return resolved(self->merge({providers: kept, images: images, services: services}))
 }
 
-// `image` pins a single provider inline: provide(mailpit, image: pin).
+/// `image` pins a single provider inline: provide(mailpit, image: pin).
 export fn provide(self: Setup, providers: string|string[], image: string? = null, images: map? = null): Setup {
     let added = selected(providers)
     if image != null and (images != null or added.length != 1) => throw Validation "An inline image needs exactly one provider and no images map"
@@ -278,6 +294,7 @@ export fn provide(self: Setup, providers: string|string[], image: string? = null
     return resolved(result->merge({providers: names->unique(), images: result.images->merge(pins)}))
 }
 
+/// Returns a Setup with environment values set, required variable names added and an optional local env file named. Values must be strings and names are validated; the file name cannot contain path separators.
 export fn env(self: Setup, set: map? = null, require: string[]? = null, file: string? = null): Setup {
     var keys = self.requirements
     let values = set ?? {}
@@ -298,10 +315,12 @@ export fn env(self: Setup, set: map? = null, require: string[]? = null, file: st
     }))
 }
 
+/// Lists required variable names that are neither in available nor given a nonempty value in the Setup.
 export fn missing(self: Setup, available: string[]): list {
     return self.required->filter(fn(key) => not (key in available) and (self.variables->get(key) ?? "") == "")
 }
 
+/// Returns a Setup with provider setting overrides merged in.
 export fn config(self: Setup, settings: map): Setup {
     return resolved(self->set("overrides", overlay(self.overrides, settings)))
 }
@@ -314,6 +333,7 @@ fn checkArgs(args: list) {
     if not (args[0]->trim() != "" and not args[0]->startsWith("-")) => throw Validation "Expected a nonempty program name without a leading dash"
 }
 
+/// Returns a Setup with a custom sidecar container added. Validates the image, ports, variables, commands, data directory and memory limit, and rejects reserved or duplicate names.
 export fn service(
     self: Setup, name: string, image: string, ports: string[]? = null, variables: map? = null,
     command: string[]? = null, ready: string[]? = null, data: string = "", memory: string = "",
@@ -393,6 +413,7 @@ fn seconds(value: int|duration): int {
     return total
 }
 
+/// Returns a Setup with a health check for a site: path, interval, timeout and tries. Durations accept whole seconds or duration values; throws Validation for other kinds.
 export fn check(self: Setup, path: string, every: int|duration = 30, timeout: int|duration = 5, tries: int = 3): Setup {
     if self.kind != "site" => throw Validation "Only sites support health checks"
     let health = {path: path, every: seconds(every), timeout: seconds(timeout), tries: tries}
@@ -415,6 +436,7 @@ fn appendSteps(previous: list, extra: list): list {
     return result
 }
 
+/// Returns a Setup with lifecycle commands appended to run before and after the process. Each step is a command string or argument list; at most 64 in total.
 export fn steps(self: Setup, before: list? = null, after: list? = null): Setup {
     return self->merge({before: appendSteps(self.before, before ?? []), after: appendSteps(self.after, after ?? [])})
 }
@@ -455,10 +477,12 @@ fn checked(name: string, destination: Plan): map {
     return destination
 }
 
+/// Returns a Setup with a validated provider Plan set as its destination. The plan must match the Setup name and an allowed program; throws Validation otherwise.
 export fn deploy(self: Setup, to: Plan): Setup {
     return self->set("destination", checked(self.name, to))
 }
 
+/// Returns the validated deployment plan for a target Setup. Throws Validation if the target has no destination or its name does not match.
 export fn plan(name: string, target: Setup): map {
     label(name)
     if not (name === target.name and target.destination.length > 0) => throw Validation "Missing deployment or mismatched target name"

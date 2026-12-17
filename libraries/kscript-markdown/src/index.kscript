@@ -73,6 +73,8 @@ fn codeLine(line: string, highlight: bool): string {
         ->join(" ")
 }
 
+/// Renders a small Markdown subset to HTML: headings, paragraphs, lists, quotes, code blocks and inline code and links.
+/// Text is HTML-escaped. Throws MarkdownError beyond 8192 characters or on NUL.
 export fn render(source: string): string {
     if source.length > 8192 or source->contains("\u0000") => throw MarkdownError "Expected at most 8192 characters without NUL"
     let lines = source->replace("\r\n", "\n")->replace("\r", "\n")->split("\n")
@@ -113,4 +115,5 @@ export fn render(source: string): string {
     return output
 }
 
+/// Renders doc comment text with render.
 export fn docblock(source: string): string => render(source)

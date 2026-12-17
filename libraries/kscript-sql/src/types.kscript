@@ -1,8 +1,15 @@
+/// Migration version, 1 to 256.
 export type Version with [int] { min: 1, max: 256 }
+/// Supported databases: sqlite or postgres.
 export type Dialect with [string] { oneOf: ["sqlite", "postgres"] }
+/// SQL text with its bind parameters.
 export interface Statement { text: string, params: list }
+/// A versioned migration with up and down statements.
 export interface Migration { version: Version, up: string[], down: string[] }
 
+/// Query result: success flag, failure code and rows.
 export interface Rows { ok: bool, code: string, rows: list }
+/// Write result: success flag, failure code and affected row count.
 export interface Mutation { ok: bool, code: string, affected: int }
+/// Migration result: success flag, failure code and schema version.
 export interface Schema { ok: bool, code: string, version: int }

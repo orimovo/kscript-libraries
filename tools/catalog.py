@@ -15,6 +15,10 @@ from releases import package_version, packages
 LIBRARIES = Path(__file__).resolve().parents[1] / "libraries"
 WEB = ("kscript.json", "kscript.lock", "web.kscript",
        "_components/home.kscript", "_components/hello-card.kscript")
+# The starter's manifest and lock are kept in _starter so that libraries/kscript.json
+# can be the environment library examples resolve against. An older tree has them
+# beside the packages.
+MOVED = ("kscript.json", "kscript.lock")
 CATALOG = "kscript-libraries-v1.json"
 EDITOR = "kscript-ide.vsix"
 MAX_CATALOG = 4 * 1024 * 1024
@@ -65,7 +69,11 @@ def compatible(slug, data, compiler):
 
 
 def build(editor, output, libraries=LIBRARIES, builds=None, tag=None, compiler=None):
-    files = {name: source(name, libraries) for name in WEB}
+    def starter(name):
+        moved = f"_starter/{name}"
+        return moved if name in MOVED and (libraries / moved).is_file() else name
+
+    files = {name: source(starter(name), libraries) for name in WEB}
     versions = {}
     folders = packages(libraries)
     for slug, folder in list(folders.items()):

@@ -83,7 +83,7 @@ let ctx: web.Context = {request: request, status: http.ok, name: "save", params:
     ):
         (app / "bad.kscript").write_text(source + f'echo live.render([{declaration}], token)\n', encoding="utf-8")
         run([kscript, "run", "bad.kscript"], app, "KS_THROW")
-        (app / "bad.kscript").write_text(source + f'echo live.dispatch(ctx, [{declaration}], token)\n', encoding="utf-8")
+        (app / "bad.kscript").write_text(source + f'echo live.dispatch(ctx.request, [{declaration}], token)\n', encoding="utf-8")
         run([kscript, "run", "bad.kscript"], app, "KS_THROW")
 
 

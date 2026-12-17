@@ -9,9 +9,9 @@ import tempfile
 
 
 PROVIDER_ROOT = Path(__file__).resolve().parents[1] / "providers"
-PROVIDERS = """docker server systemd fly kubernetes backups caddy lets-encrypt nginx
+PROVIDERS = """docker server docs-site systemd fly kubernetes backups caddy lets-encrypt nginx
 mailpit mariadb meilisearch mysql postgres redis-provider rustfs valkey""".split()
-PROGRAMS = {"server": "ssh", "systemd": "ssh", "fly": "flyctl", "kubernetes": "kubectl"}
+PROGRAMS = {"docs-site": "kscript-docs-deploy", "server": "ssh", "systemd": "ssh", "fly": "flyctl", "kubernetes": "kubectl"}
 SECRET = "fixture-value-never-print"
 
 

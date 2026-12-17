@@ -64,8 +64,12 @@ assert(queue.failed("reading") == 9)
 fn wrong(): worker.Outcome => worker(queue: "other", maxIdlePolls: 1) {
     run(PlanReading, plan)
 }
+assert(queue.enqueue("other", 'kjob1:PlanReading:{"title":"a","pages":2,"note":null}') > 0)
 let refused = wrong() catch WorkerError => null
 assert(refused == null)
+// The wrong registration was refused before reserving, so the waiting job has no attempt used.
+let waiting = queue.reserve("other")
+assert(waiting != null and (waiting?.attempts ?? -1) == 1)
 
 // Fakes record dispatches without touching a queue.
 let fake = job.fake()->record(PlanReading, {title: "Dune", pages: 3, note: null}, delay: 5m)

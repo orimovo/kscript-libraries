@@ -24,3 +24,16 @@ assert(not box->hasSent("nobody@books.test"))
 // A newline in a value cannot add a header: the subject check refuses it.
 let injected = Welcome->message(to: "ann@books.test", name: "Ann\r\nBcc: spy@books.test") catch MailError => null
 assert(injected == null)
+
+// Bidirectional control characters are refused in the subject.
+let bidi = Welcome->message(to: "ann@books.test", name: "Ann\u202e") catch MailError => null
+assert(bidi == null)
+
+// A value that opens an attribute must be a web, mail or relative target.
+mail Link(from: "hello@books.test", subject: 'Link', text: 'See {url}', html: '<a href="{url}">go</a>') { to: email, url: string }
+let good = Link->message(to: "ann@books.test", url: "https://books.test/a?x=1&y=2")
+assert(good.html == '<a href="https://books.test/a?x=1&amp;y=2">go</a>')
+for bad in ["javascript:alert(1)", " JaVa\tScript:alert(1)", "data:text/html,x", "//evil.test/x", "vbscript:x"] {
+    let refusedLink = Link->message(to: "ann@books.test", url: bad) catch MailError => null
+    assert(refusedLink == null)
+}

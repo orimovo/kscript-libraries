@@ -93,6 +93,8 @@ fn readElement(chars: list, start: int, depth: int): map {
     return {node: {name: name, attributes: attrs, children: children}, next: pos + 1}
 }
 
+/// Parses one XML element into a map of name, attributes and children.
+/// Throws XmlError beyond 8192 characters, for invalid or mismatched markup, or for content after the root.
 export fn read(source: string): map {
     if source.length > 8192 => throw XmlError "Source exceeds 8192 characters"
     let text = source->replace("\r\n", "\n")->replace("\r", "\n")
@@ -148,6 +150,8 @@ fn writeElement(node: map, depth: int): string {
     return result + "</" + name + ">"
 }
 
+/// Serializes a node map of name, attributes and children to XML, escaping text and attribute values.
+/// Throws XmlError for an invalid shape, name or attribute, or output beyond 8192 characters.
 export fn write(node: map): string {
     let text = writeElement(node, 1)
     if text.length > 8192 => throw XmlError "XML exceeds 8192 characters"

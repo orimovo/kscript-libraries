@@ -3,6 +3,16 @@
   "dependencies": {
     "kscript/io": { "path": "kscript-io", "labels": ["io", "web"] },
     "kscript/http": { "path": "kscript-http", "labels": ["http", "web"] },
-    "kscript/html": { "path": "kscript-html", "labels": ["html", "web"] }
+    "kscript/html": { "path": "kscript-html", "labels": ["html", "web"] },
+    "kscript/json": { "path": "kscript-json" },
+    "kscript/middleware": { "path": "kscript-middleware" },
+    "kscript/orm": { "path": "kscript-orm", "service": true },
+    "kscript/policy": { "path": "kscript-policy" },
+    "kscript/query": { "path": "kscript-query" },
+    "kscript/router": { "path": "kscript-router" },
+    "kscript/routes": { "path": "kscript-routes", "listen": true },
+    "kscript/service": { "path": "kscript-service" },
+    "kscript/sql": { "path": "kscript-sql", "service": true },
+    "kscript/web": { "path": "kscript-web" }
   }
 }

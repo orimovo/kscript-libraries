@@ -136,6 +136,7 @@ fn editorResult(method: string, data: any): any {
     return data
 }
 
+/// Builds the JSON-RPC response for a host request, including capabilities for initialize, diagnostics, completions and code lenses.
 export fn reply(id: any, method: string, data: any): map {
     // Older hosts only supply diagnostics and the plain completion list.
     if method == "initialize" or method == "initializeEditor" {

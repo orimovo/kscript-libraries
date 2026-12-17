@@ -6,7 +6,7 @@ fn failure(id: any, code: int, message: string): map {
     return {jsonrpc: "2.0", id: id, error: {code: code, message: message}}
 }
 
-// The host supplies decoded requests and a read-only snapshot of describe.
+/// The host supplies decoded requests and a read-only snapshot of describe.
 export fn reply(request: any, parseError: bool, catalog: string, version: string): map? {
     if parseError {
         return failure(null, -32700, "Parse error")

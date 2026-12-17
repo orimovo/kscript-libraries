@@ -1,24 +1,33 @@
-// Snapshots are immutable. Supply the same monotonic millisecond clock
-// throughout a store's lifetime. Expiry is exclusive.
+/// Snapshots are immutable. Supply the same monotonic millisecond clock
+/// throughout a store's lifetime. Expiry is exclusive.
 export type Time with [int] { min: 0, max: 253402300799999 }
+/// Cache key, 1 to 256 characters.
 export type Key with [string] { min: 1, max: 256 }
+/// Invalidation tag, 1 to 64 characters.
 export type Tag with [string] { min: 1, max: 64 }
+/// Maximum number of entries, 1 to 256.
 export type Capacity with [int] { min: 1, max: 256 }
+/// An immutable in-memory cache with a capacity.
 export interface Store { entries: map, capacity: Capacity }
+/// A cached value with its expiry time and tags.
 export interface Entry { value: string, expires: int, tags: string[] }
 
+/// Create an empty in-memory store.
 export fn memory(capacity: Capacity = 128): Store => {entries: {}, capacity: capacity}
 
+/// The value for a key, or null when missing or expired.
 export fn lookup(self: Store, key: Key, now: Time): string? {
     if not self.entries->has(key) { return null }
     let entry: Entry = self.entries[key]
     return now < entry.expires ? entry.value : null
 }
 
+/// A store without the key.
 export fn forget(self: Store, key: Key): Store {
     return {entries: self.entries->remove(key), capacity: self.capacity}
 }
 
+/// A store without any entry carrying the tag.
 export fn invalidate(self: Store, tag: Tag): Store {
     var entries = self.entries
     for key, entry in self.entries {
@@ -27,6 +36,7 @@ export fn invalidate(self: Store, tag: Tag): Store {
     return {entries: entries, capacity: self.capacity}
 }
 
+/// A store without expired entries.
 export fn purge(self: Store, now: Time): Store {
     var entries = self.entries
     for key, entry in self.entries {
@@ -35,6 +45,7 @@ export fn purge(self: Store, now: Time): Store {
     return {entries: entries, capacity: self.capacity}
 }
 
+/// A store with the value added. The lifetime must be positive and at most one year, with at most 16 tags. At capacity the entry expiring soonest is evicted.
 export fn put(self: Store, key: Key, value: string, now: Time, ttl: duration, tags: string[]? = null): Store {
     let labels = tags ?? []
     if ttl.ms <= 0 or ttl.ms > 31536000000 => throw CacheError "Expiry must be positive and at most one year"
@@ -55,8 +66,8 @@ export fn put(self: Store, key: Key, value: string, now: Time, ttl: duration, ta
     return {entries: entries->set(key, entry), capacity: self.capacity}
 }
 
-// Read before computing an expensive fallback. This eager alternative
-// preserves the original value, lifetime and tags on a hit.
+/// Read before computing an expensive fallback. This eager alternative
+/// preserves the original value, lifetime and tags on a hit.
 export fn remember(self: Store, key: Key, value: string, now: Time, ttl: duration, tags: string[]? = null): Store {
     if lookup(self, key, now) != null { return self }
     return put(self, key, value, now, ttl, tags)

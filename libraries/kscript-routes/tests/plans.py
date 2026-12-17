@@ -67,7 +67,8 @@ def exercise(command, cwd, fixture):
             check(b"GET /tags/rust?page=x", 422)
             check(b"GET /tags/Rust_Lang", 404)
             check(b"GET /search?q=tea%20cup", 200, b"found tea cup")
-            check(b"GET /search", 422)
+            # A parameter with a default reads the query and is optional.
+            check(b"GET /search", 200, b"found ")
             check(b"GET /search?q=%zz", 400)
             check(b"GET /legacy/7", 200, b"legacy 7")
             check(b"GET /never/x", 404)
@@ -100,8 +101,18 @@ def exercise(command, cwd, fixture):
             check(b"GET /value/books/7", 200, b"Book 7")
             check(b"GET /json", 200, b'{"ok":true}', mime=b"application/json")
             check(b"POST /made", 201, b"made")
-            check(b"POST /store?pages=3", 303, b"", location=b"/value/books/3")
-            check(b"POST /store?pages=0", 422, b'{"error":"invalid","path":"pages","expected":"Pages"}', mime=b"application/json")
+            # An interface parameter is the form body. The query never fills it.
+            form = b"Content-Type: application/x-www-form-urlencoded\r\n"
+            check(b"POST /store", 303, b"", location=b"/value/books/3", headers=form, payload=b"title=T&pages=3")
+            check(b"POST /store?pages=3", 422, headers=form, payload=b"title=T")
+            check(b"POST /store", 422, b'{"error":"invalid","path":"pages","expected":"Pages"}', mime=b"application/json",
+                  headers=form, payload=b"title=T&pages=0")
+            check(b"POST /store", 422, b'{"error":"invalid","path":"pages","expected":"Pages"}', mime=b"application/json",
+                  headers=form, payload=b"title=T&pages=x")
+            # A repeated field, another media type and no body all reject without running the handler.
+            check(b"POST /store", 422, headers=form, payload=b"title=T&pages=3&pages=4")
+            check(b"POST /store", 422, payload=b"title=T&pages=3")
+            check(b"POST /store", 422, headers=b"Content-Type: application/json\r\n", payload=b"{}")
             # A server error never carries the handler's body.
             check(b"GET /fail", 500)
             assert b"secret detail" not in send(address, b"GET /fail HTTP/1.1\r\n" + HOST + b"\r\n")
@@ -127,7 +138,7 @@ def exercise(command, cwd, fixture):
             check(b"GET /books/7/edit", 404)
             check(b"DELETE /books/7", 405, allow=b"GET, HEAD, PUT, PATCH")
             check(b"GET /admin/notes/3", 200, b"show 3")
-        elif fixture == "can":
+        elif fixture in ("can", "policy"):
             ann, bob, admin = (b"X-User: %s\r\n" % name for name in (b"ann", b"bob", b"admin"))
             check(b"GET /books/1", 200, b"book 1 by ann")
             for path in (b"/books/9", b"/books/x", b"/books/01"):
@@ -177,7 +188,7 @@ def exercise(command, cwd, fixture):
 def run(kscript, root):
     app = root / "app"
     deps = {}
-    for slug in ("routes", "http", "middleware", "policy", "router", "web", "query"):
+    for slug in ("routes", "http", "middleware", "policy", "router", "web", "query", "json"):
         package = PACKAGE.parent / ("kscript-" + slug)
         shutil.copytree(package, app / package.name)
         deps["kscript/" + slug] = {"path": package.name}
@@ -207,7 +218,7 @@ def run(kscript, root):
     deps["kscript/routes"]["listen"] = True
     manifest()
 
-    for fixture in ("readme", "site", "denied", "groups", "failures", "responses", "named", "params", "can", "resource", "route-groups"):
+    for fixture in ("readme", "site", "denied", "groups", "failures", "responses", "named", "params", "can", "policy", "resource", "route-groups"):
         if fixture == "route-groups":
             entry = app / "main.kscript"
             shutil.copytree(PACKAGE.parents[1] / "examples" / fixture, app, dirs_exist_ok=True)
@@ -215,7 +226,7 @@ def run(kscript, root):
         else:
             if fixture != "readme":
                 shutil.copyfile(PACKAGE.parents[1] / "tests/fixtures/routes" / (fixture + ".test.kscript"), entry)
-            if fixture == "can":
+            if fixture in ("can", "policy"):
                 shutil.copyfile(PACKAGE.parents[1] / "tests/fixtures/routes/shelf.kscript", app / "shelf.kscript")
             if fixture == "resource":
                 shutil.copyfile(PACKAGE.parents[1] / "tests/fixtures/routes/books.kscript", app / "books.kscript")
@@ -241,7 +252,6 @@ def run(kscript, root):
     imports += 'import "kscript/policy" as policy\nimport "kscript/http" as http\n'
     for source, error in [
         ('routes Named() { get("/") { return "ok" } }', "KS_SIGNATURE"),
-        ('policy Missing {}', "KS_MISSING"),
         ('policy Invalid(failure: 200) { fn allowed(request: http.Request): bool => true }', "KS_REFINEMENT"),
         ('policy Invalid { fn allowed(request: string): bool => true }', "KS_SIGNATURE"),
         ('fn ok(): string => "ok"\nroutes { get("/", ok)->require(true) }', "KS_TYPE"),
@@ -249,20 +259,21 @@ def run(kscript, root):
         ('routes(with: true) { get(path: "/") { return "ok" } }', "KS_TYPE"),
         ('routes { get(path: "/") { return 1 } }', "KS_TYPE"),
         ('routes { get(path: "/") {\nif true { return "a" }\nreturn {status: 200, body: "", contentType: "text/plain", allow: ""}\n} }', "KS_TYPE"),
-        ('fn ok(ctx: routes.Context): int => 1\nroutes { get("/", ok) }', "KS_TYPE"),
+                # The old context parameter is renamed (F22).
+        ('fn ok(ctx: routes.Context): string => "ok"\nroutes { get("/", ok) }', "KS_RENAMED"),
         ('routes { post(path: "/") }', "KS_SIGNATURE"),
         ('routes { unknown(path: "/") { return "ok" } }', "KS_CALL"),
         ('routes { group("/", true) { get("/") { return "ok" } } }', "KS_TYPE"),
         # A decision computed before routing is not a lazy guard.
         ('fn ok(): string => "ok"\nroutes { get("/", ok)->use(true) }', "KS_ARGUMENT"),
-        ('fn ok(ctx: routes.Context): string => "ok"\nroutes { get("/", ok)->use(ok) }', "KS_TYPE"),
-        ('fn ok(ctx: int): string => "ok"\nroutes { get("/", ok) }', "KS_TYPE"),
-        ('fn ok(ctx: routes.Context, form: map): string => "ok"\nroutes { get("/:form", ok) }', "KS_TYPE"),
-        ('fn ok(ctx: routes.Context, ids: int[]): string => "ok"\nroutes { get("/:ids", ok) }', "KS_TYPE"),
+        ('fn ok(): string => "ok"\nroutes { get("/", ok)->use(ok) }', "KS_TYPE"),
+        ('fn ok(ctx: int): string => "ok"\nroutes { get("/", ok) }', "KS_ROUTE_PARAM"),
+        ('fn ok(form: map): string => "ok"\nroutes { get("/:form", ok) }', "KS_TYPE"),
+        ('fn ok(ids: int[]): string => "ok"\nroutes { get("/:ids", ok) }', "KS_TYPE"),
         # `->can` is a lazy guard (F16): a function, a bool result, text or model parameters.
         ('fn ok(): string => "ok"\nroutes { get("/", ok)->can(true) }', "KS_ARGUMENT"),
-        ('fn ok(ctx: routes.Context): string => "ok"\nroutes { get("/", ok)->can(ok) }', "KS_TYPE"),
-        ('fn g(ctx: routes.Context, ids: int[]): bool => true\nfn ok(ctx: routes.Context): string => "ok"\nroutes { get("/", ok)->can(g) }', "KS_TYPE"),
+        ('fn ok(): string => "ok"\nroutes { get("/", ok)->can(ok) }', "KS_TYPE"),
+        ('fn g(ids: int[]): bool => true\nfn ok(): string => "ok"\nroutes { get("/", ok)->can(g) }', "KS_TYPE"),
         ('echo policy.authorize("yes")', "KS_TYPE"),
         ('echo hostReceive("x")', "KS_CALL"),
         # Route names come from source (F12): unknown, duplicate, computed, missing parameter.
@@ -275,10 +286,11 @@ def run(kscript, root):
         cli("lock", error=error)
     request = 'let req = {status: 200, method: "GET", path: "/", query: "", headers: {}, body: ""}\n'
     # Matching the public fields cannot install a method or authorise a request.
+    # An omitted `allowed` denies, so a forged value never authorises.
     entry.write_text(imports + request + 'let fake: policy.Policy = {name: "fake", failure: 403}\n'
-                     'routes.modifyRequire(routes.get(routes.block(request: req), "/"), fake)', encoding="utf-8")
+                     'echo fake->allowed(req)', encoding="utf-8")
     cli("lock")
-    cli("run", error="KS_BLOCK_METHOD")
+    assert cli("run")["output"] == "false"
     for source in [
         'policy Invalid(failure: http.ok) { fn allowed(request: http.Request): bool => true }',
         'routes.block(with: {allowed: false, failure: req.status}, request: req)',

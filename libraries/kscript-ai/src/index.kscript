@@ -1,6 +1,7 @@
 import "kscript/client" as client
 import "kscript/json" as json
 
+/// Builds a chat message for a role.
 export fn message(role: Role, text: string): Message => {role: role, content: text}
 
 fn failure(code: string): Reply => {ok: false, code: code, text: ""}
@@ -18,12 +19,16 @@ fn valid(messages: list): bool {
     return true
 }
 
+/// Returns a canned answer without any network call, after the same conversation checks as chat.
+/// Fails with code input or protocol.
 export fn fake(messages: list, answer: string): Reply {
     if not valid(messages) { return failure("input") }
     if answer == "" { return failure("protocol") }
     return {ok: true, text: answer, code: ""}
 }
 
+/// Sends a non-streamed chat request and returns the reply text, or a failed Reply with a short code.
+/// Checks message count and size, model, and token characters first. The token is only sent as a Bearer header and is never echoed.
 export fn chat(endpoint: string, model: string, messages: list, adapter: Adapter = Adapter.completions, token: string = "", limit: OutputLimit = defaultLimit): Reply {
     if model.length > 128 or model->trim() == "" or not valid(messages) { return failure("input") }
     var headers = [["Content-Type", "application/json"], ["Accept", "application/json"]]

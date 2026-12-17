@@ -1,6 +1,7 @@
-// A disk is a namespace inside an explicitly granted directory. The
-// application entry alone can pass paths to the reviewed kscript/io adapter.
+/// A disk is a namespace inside an explicitly granted directory. The
+/// application entry alone can pass paths to the reviewed kscript/io adapter.
 export interface Disk { folder: string }
+/// A pending file write: the relative path and the text to store.
 export interface Write { path: string, text: string }
 
 fn segment(name: string): bool {
@@ -14,22 +15,26 @@ fn segment(name: string): bool {
     return true
 }
 
+/// True if the key is a safe relative path: at most 192 characters and 8 segments, each segment limited to letters, digits, hyphen, underscore and inner dots, with no leading or trailing dot and no reserved device names.
 export fn validKey(key: string): bool {
     if key.length > 192 or key->countOf("/") >= 8 { return false }
     return key != "" and key->split("/")->count(fn(part) => not segment(part)) == 0
 }
 
+/// Returns a Disk for a folder name. Throws StorageError if the name is not a single safe path segment.
 export fn disk(folder: string): Disk {
     if not segment(folder) => throw StorageError "Invalid disk folder"
     return {folder: folder}
 }
 
+/// Returns the folder-relative path for a key. Throws StorageError if the folder or key is invalid, so a key cannot escape the folder.
 export fn path(self: Disk, key: string): string {
     // Structural values can also be constructed by the caller.
     if not segment(self.folder) or not validKey(key) => throw StorageError "Invalid disk folder or storage key"
     return self.folder + "/" + key
 }
 
+/// Returns a Write for the validated path of the key and the given text. Performs no I/O.
 export fn create(self: Disk, key: string, text: string): Write {
     return {path: path(self, key), text: text}
 }

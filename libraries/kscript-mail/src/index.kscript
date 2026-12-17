@@ -3,8 +3,11 @@ import "kscript/csv" as csv
 import "kscript/http" as http
 import "kscript/json" as json
 
-export interface Message { from: email, to: email, subject: string, text: string, html: string, replyTo: email? }
+/// An email: sender, recipient, subject, plain text, optional HTML and optional reply-to.
+export interface Message { from: email, to: email, subject: string, text: string, html: string, replyTo?: email }
+/// The result of a send: accepted flag, HTTP status and a failure code.
 export interface Delivery { accepted: bool, status: http.StatusCode?, code: string }
+/// An in-memory mailbox for tests: sent and queued messages.
 export interface Fake { sent: list, queued: list }
 
 /// The compiler describes each field of a `mail Name(...) { … }` block.
@@ -12,10 +15,12 @@ export interface FieldType { name: string, nullable: bool, refinement: string?, 
 /// A declared mailable: sender, templates and the typed fields that fill them.
 export interface Mailable { name: string, from: email, subject: string, text: string, html: string, replyTo: email?, fields: map }
 
+/// Builds a Message after checking it.
+/// Throws MailError for a blank or over-long subject, control characters, a blank text part, an oversized body or NUL.
 export fn compose(from: email, to: email, subject: string, text: string, html: string = "", replyTo: email? = null): Message {
     if subject.length > 256 or subject->trim() == "" => throw MailError "Expected a nonblank subject up to 256 characters"
     for char in subject->chars() {
-        if char < " " or (char in ["\u007f", "\u0085", "\u2028", "\u2029"]) => throw MailError "Subject contains a control character"
+        if char < " " or (char in ["\u007f", "\u0085", "\u2028", "\u2029", "\u200e", "\u200f", "\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\u2066", "\u2067", "\u2068", "\u2069"]) => throw MailError "Subject contains a control character"
     }
     if text.length + html.length > 65536 or text->trim() == "" => throw MailError "Expected plain text and at most 65536 body characters"
     if text->contains("\u0000") or html->contains("\u0000") => throw MailError "Message contains NUL"
@@ -27,17 +32,20 @@ fn checked(item: Message): Message {
     return compose(item.from, item.to, item.subject, item.text, item.html, item.replyTo)
 }
 
+/// Creates an empty in-memory mailbox for tests.
 export fn fake(): Fake => {sent: [], queued: []}
 
+/// Returns a mailbox with the checked message added to sent, and to queued when queued is true.
 export fn record(self: Fake, message: Message, queued: bool = false): Fake {
     let item = checked(message)
     return {sent: self.sent->push(item), queued: queued ? self.queued->push(item) : self.queued}
 }
 
+/// True when a message was sent to the address.
 export fn hasSent(self: Fake, to: email): bool => self.sent->count(fn(item) => item.to == to) > 0
 
-// Store one versioned CSV row. Transport credentials and destination
-// settings stay with the worker, outside the queue and the fake.
+/// Store one versioned CSV row. Transport credentials and destination
+/// settings stay with the worker, outside the queue and the fake.
 export fn payload(self: Message): string {
     let item = checked(self)
     let reply = item.replyTo == null ? "" : "{item.replyTo}"
@@ -47,6 +55,7 @@ export fn payload(self: Message): string {
     return data.text
 }
 
+/// Decodes a payload back to a Message. Throws MailError unless it is exactly one canonical mail-v1 record.
 export fn restore(data: string): Message {
     let decoded = csv.decode(data)
     if decoded.error != null or decoded.rows.length != 1 => throw MailError "Expected one mail record"
@@ -80,8 +89,8 @@ fn allowed(origin: string): bool {
         not number->startsWith("0") and number->toInt() <= 65535
 }
 
-// Return only the submission result. A server can echo credentials or
-// message contents in its response, even when it rejects the request.
+/// Return only the submission result. A server can echo credentials or
+/// message contents in its response, even when it rejects the request.
 export fn send(self: Message, apiKey: string, origin: string = "https://api.sendgrid.com"): Delivery {
     if not allowed(origin) => throw MailError "Unapproved mail origin"
     if apiKey == "" or apiKey.length > 256 or not apiKey->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_") => throw MailError "Invalid mail API key"
@@ -112,6 +121,14 @@ fn escaped(value: string): string {
     return value->replace("&", "&amp;")->replace("<", "&lt;")->replace(">", "&gt;")->replace('"', "&quot;")->replace("'", "&#39;")
 }
 
+// A value placed at the start of an attribute must be a plain web, mail or relative target.
+fn safeTarget(value: string): bool {
+    let flat = value->trim()->lower()->replace("\t", "")->replace("\n", "")->replace("\r", "")->replace(" ", "")
+    if flat->startsWith("//") => return false
+    if flat->startsWith("http://") or flat->startsWith("https://") or flat->startsWith("mailto:") => return true
+    return not flat->contains(":")
+}
+
 // One pass over the template, so a value that contains `{other}` is never expanded again.
 fn render(template: string, values: map, html: bool): string {
     var out = ""
@@ -125,7 +142,9 @@ fn render(template: string, values: map, html: bool): string {
         if not values->has(name) or name == "to" => throw MailError "Template names an unknown field"
         let value = values[name]
         let text = value == null ? "" : "{value}"
-        out = out + rest->slice(0, open) + (html ? escaped(text) : text)
+        let before = out + rest->slice(0, open)
+        if html and (before->endsWith('="') or before->endsWith("='")) and not safeTarget(text) => throw MailError "Attribute value uses a disallowed scheme"
+        out = before + (html ? escaped(text) : text)
         rest = rest->slice(close + 1)
     }
     return out

@@ -15,10 +15,10 @@ import "kscript/web" as web
 
 fn counters(ctx: web.Context, session: model.Session): web.Response {
     if not ctx->isReady() { return ctx->error(ctx.status) }
-    var page: live.Page = live.open(ctx, session->load())
+    var page: live.Page = live.open(ctx.request, session->load())
     if page.change != null { page = page->saved(session->save(page.change)) }
     if page.reload { page = page->refresh(session->load()) }
-    return page->reply(ctx)
+    return page->reply(ctx.request)
 }
 ```
 
@@ -62,7 +62,7 @@ Map GET and POST to `/live/:id`. To use a different local prefix, pass `base: "/
 For direct control over dispatch and rendering, use the lower-level functions.
 
 1. On GET, render `live.fragment(instance, token, revision)` in the component document. Use a server-side CSRF token specific to this session and instance. Keep a nonnegative integer `live.Revision` for this instance.
-2. On POST, reload authorized state and call `live.update(ctx, instance, token, revision)`. It accepts only the declared actions and bindings for this instance. The hidden action key includes its revision, for example `left.increment.0`. Check `event.input.ok` before writing. A mismatched revision returns 409 with `_request` set to `stale`. Render the latest state with a message so the user can review and retry.
+2. On POST, reload authorized state and call `live.update(ctx.request, instance, token, revision)`. It accepts only the declared actions and bindings for this instance. The hidden action key includes its revision, for example `left.increment.0`. Check `event.input.ok` before writing. A mismatched revision returns 409 with `_request` set to `stale`. Render the latest state with a message so the user can review and retry.
 3. Check the session, ID and revision again in the write and increment the revision atomically. If another request won the race, return 409. Reload the instance and render its new controls. Only the application owns persistence and authorization.
 
 Run `python3 -B tests/reactive.py /path/to/kscript /path/to/kscript-services` from the repository root. The test creates disposable SQLite sessions and checks both the locked VM and standalone build.
@@ -94,7 +94,7 @@ export fn page(left: int, right: int, token: string): string {
 }
 
 export fn click(ctx: web.Context, left: int, right: int, token: string): live.Event {
-    return live.dispatch(ctx, counters(left, right), token)
+    return live.dispatch(ctx.request, counters(left, right), token)
 }
 ```
 
@@ -166,7 +166,7 @@ export fn render(title: string, token: string, error: string = ""): string {
 }
 
 export fn save(ctx: web.Context, token: string): web.Validation {
-    return live.submit(ctx, "save", token, [web.rule("title", maxLength: 80)])
+    return live.submit(ctx.request, "save", token, [web.rule("title", maxLength: 80)])
 }
 ```
 

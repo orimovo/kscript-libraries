@@ -7,6 +7,7 @@ fn wordEnd(chars: list, start: int): int {
     return pos
 }
 
+/// Checks LaTeX source of up to 8192 characters for balanced braces, math delimiters and environments, at most 64 levels deep, and returns it unchanged. Throws LatexError on a control character or any structural problem; nothing is executed.
 export fn docblock(source: string): string {
     if source.length > 8192 => throw LatexError "Source exceeds 8192 characters"
     let chars = source->chars()->push("")

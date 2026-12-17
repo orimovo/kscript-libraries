@@ -36,8 +36,9 @@ fn checked(item: Model): Model {
     assert(notes.key == "note_id")
     assert("tag" in notes.nullable)
 }
+/// Builds a Model from a table name, a map of field names to Field kinds, a primary key and optional nullable fields. Throws ModelError for an invalid identifier, missing or nullable key, unsupported key type or more than 64 fields.
 export fn model(table: string, fields: map, key: string = "id", nullable: string[]? = null): Model {
-    return checked({table: table, key: key, fields: fields, nullable: nullable ?? []})
+    return checked({table: table, key: key, fields: fields, nullable: nullable ?? [], unique: []})
 }
 /// Editor hints: the SQL shape each query verb contributes to a hover. They are
 /// data, not code. `tools` and the editor read them as literals. The runtime SQL
@@ -47,7 +48,7 @@ export const modelSql: string = 'FROM {table}'
 /// `model Book(table: "books") { id: int, title: string }` declares the
 /// model and, through the compiler, the record type `Book`.
 export fn block(name: string, table: string, key: string = "id"): Model {
-    return {table: table, key: key, fields: {}, nullable: []}
+    return {table: table, key: key, fields: {}, nullable: [], unique: []}
 }
 
 fn kind(type: FieldType): Field {
@@ -66,7 +67,10 @@ fn kind(type: FieldType): Field {
 export fn field(self: Model, name: string, type: FieldType): Model {
     if self.fields->has(name) => throw ModelError "Duplicate field"
     let nullable = type.nullable ? self.nullable->push(name) : self.nullable
-    return {table: self.table, key: self.key, fields: self.fields->set(name, kind(type)), nullable: nullable}
+    let unique = type.unique == true ? (self.unique ?? [])->push(name) : (self.unique ?? [])
+    // The compiler's value rules as data: [min, max, oneOf, fold, pattern, ...values].
+    let rules = type.rule == null ? (self.rules ?? {}) : (self.rules ?? {})->set(name, type.rule)
+    return {table: self.table, key: self.key, fields: self.fields->set(name, kind(type)), nullable: nullable, unique: unique, rules: rules}
 }
 
 fn valid(item: Model, name: string, value: any): bool {
@@ -83,6 +87,120 @@ fn valid(item: Model, name: string, value: any): bool {
 
 fn invalid(): Mutation => {ok: false, code: "invalid_field", affected: 0}
 
+// A constraint failure on a declared unique field names that field, so the
+// caller can answer 422 with its path. The database constraint decides; this
+// probe only labels the failure. No SQL or driver text is returned. Any other
+// constraint failure (such as a duplicate key) keeps `sql_constraint` for 409.
+fn labelled(item: Model, result: Mutation, values: map, id: any): Mutation {
+    if result.ok or result.code != "sql_constraint" { return result }
+    for name in item.unique ?? [] {
+        if not values->has(name) or values[name] == null { continue }
+        var text = "SELECT 1 FROM " + quoted(item.table) + " WHERE " + quoted(name) + " = $1"
+        var params = [values[name]]
+        if id != null {
+            text = text + " AND " + quoted(item.key) + " <> $2"
+            params = params->push(id)
+        }
+        let hit = sql.query(text + " LIMIT 1", params: params)
+        if hit.ok and hit.rows.length > 0 { return {ok: false, code: "unique", affected: 0, field: name} }
+    }
+    // Otherwise name a field whose value breaks its declared rule, so the
+    // caller can still answer 422 with a path.
+    let rules = item.rules ?? {}
+    for name, value in values {
+        if rules->has(name) and breaks(rules[name], value) { return {ok: false, code: "check", affected: 0, field: name} }
+    }
+    return result
+}
+
+// Whether a stored value breaks a rule. Text counts characters and an
+// integer counts its value, as the language rule does. `pattern` is not
+// evaluated here: it is checked when the value is typed.
+fn breaks(rule: list, value: any): bool {
+    let kind = value->type()
+    if kind != "string" and kind != "int" { return false }
+    let size: int = kind == "string" ? value.length : value
+    let low: int? = rule[0]
+    let high: int? = rule[1]
+    if (low != null and size < low) or (high != null and size > high) { return true }
+    if rule.length <= 5 { return false }
+    var listed = false
+    for i in 5..rule.length { if rule[i] == value { listed = true } }
+    let allow: bool = rule[2]
+    return listed != allow
+}
+
+fn sqlText(value: any): string {
+    if value->type() == "int" { return "{value}" }
+    let text: string = value
+    if text->contains("\\") or text->contains("\u0000") => throw ModelError "Unsupported rule value"
+    return "'" + text->replace("'", "''") + "'"
+}
+
+// The SQL condition for a field's rule, or "" when SQL has nothing to say.
+// Length and bounds, `oneOf` and `not` are expressed. `pattern` is not:
+// regular expression dialects differ, so it stays a check on the value.
+fn condition(column: string, kind: Field, rule: list, dialect: string): string {
+    // A hand-built model may carry any shape. Reject it as a ModelError.
+    if rule.length < 5 => throw ModelError "Invalid rule"
+    let first: any = rule[0]
+    let second: any = rule[1]
+    if (first != null and first->type() != "int") or (second != null and second->type() != "int") or rule[2]->type() != "bool" => throw ModelError "Invalid rule"
+    var parts = []
+    let measured = kind == Field.integer ? column : (dialect == "postgres" ? "char_length(" + column + ")" : "length(" + column + ")")
+    let low: int? = rule[0]
+    let high: int? = rule[1]
+    if low != null { parts = parts->push(measured + " >= " + low->toString()) }
+    if high != null { parts = parts->push(measured + " <= " + high->toString()) }
+    let allow: bool = rule[2]
+    if rule.length > 5 {
+        var items = []
+        let want = kind == Field.integer ? "int" : "string"
+        for i in 5..rule.length {
+            // A value of the wrong type could never match, and PostgreSQL rejects the mix.
+            if rule[i]->type() != want => throw ModelError "Invalid rule"
+            items = items->push(sqlText(rule[i]))
+        }
+        parts = parts->push(column + (allow ? " IN (" : " NOT IN (") + items->join(", ") + ")")
+    } else if allow {
+        // `oneOf` with no value admits nothing, as the language rule does.
+        parts = parts->push("1 = 0")
+    }
+    return parts->join(" AND ")
+}
+
+fn columnType(kind: Field, dialect: string): string {
+    if kind == Field.integer { return dialect == "postgres" ? "BIGINT" : "INTEGER" }
+    if kind == Field.real { return "DOUBLE PRECISION" }
+    if kind == Field.boolean { return "BOOLEAN" }
+    return "TEXT"
+}
+
+/// The `CREATE TABLE` statement for a model: column types, the key, `NOT
+/// NULL`, `UNIQUE` for flagged fields and a `CHECK` for each rule SQL can
+/// express. A `NULL` passes every `CHECK`, so nullable fields stay nullable.
+export fn schema(self: Model, dialect: string): string {
+    let item = checked(self)
+    if dialect != "sqlite" and dialect != "postgres" => throw ModelError "Unknown dialect"
+    let rules = item.rules ?? {}
+    var parts = []
+    for name, value in item.fields {
+        let kind: Field = value
+        let column = quoted(name)
+        var text = column + " " + columnType(kind, dialect)
+        if name == item.key { text = text + " PRIMARY KEY" + (kind == Field.integer ? "" : " NOT NULL") }
+        if not (name in item.nullable) and name != item.key { text = text + " NOT NULL" }
+        if name in (item.unique ?? []) { text = text + " UNIQUE" }
+        if rules->has(name) {
+            let rule: list = rules[name]
+            let clause = condition(column, kind, rule, dialect)
+            if clause != "" { text = text + " CHECK (" + clause + ")" }
+        }
+        parts = parts->push(text)
+    }
+    return "CREATE TABLE " + quoted(item.table) + " (" + parts->join(", ") + ")"
+}
+
 /// The caller owns the primary key. All fields must be supplied, including
 /// nullable ones. Unknown fields and attempts to edit the key are rejected.
 export fn create(self: Model, values: map): Mutation {
@@ -96,13 +214,14 @@ export fn create(self: Model, values: map): Mutation {
         slots = slots->push("$" + columns.length->toString())
     }
     let text = "INSERT INTO " + quoted(item.table) + " (" + columns->join(", ") + ") VALUES (" + slots->join(", ") + ")"
-    return sql.execute(text, params: values->values())
+    return labelled(item, sql.execute(text, params: values->values()), values, null)
 }
 
 fn predicate(item: Model, index: int): string {
     return " WHERE " + quoted(item.key) + " = $" + index->toString()
 }
 
+/// Updates the row with the given key using the changed fields. Values are type-checked against the model and sent as bound parameters; the key cannot be changed. Returns a Mutation with an invalid_field code for unknown or mistyped input.
 export fn update(self: Model, id: any, changes: map): Mutation {
     let item = checked(self)
     if not valid(item, item.key, id) or changes->has(item.key) or changes->isEmpty() { return invalid() }
@@ -112,9 +231,10 @@ export fn update(self: Model, id: any, changes: map): Mutation {
         updates = updates->push(quoted(name) + " = $" + (updates.length + 1)->toString())
     }
     let text = "UPDATE " + quoted(item.table) + " SET " + updates->join(", ") + predicate(item, updates.length + 1)
-    return sql.execute(text, params: changes->values()->push(id))
+    return labelled(item, sql.execute(text, params: changes->values()->push(id)), changes, id)
 }
 
+/// Deletes the row with the given key, sent as a bound parameter. Returns a Mutation, with an invalid_field code if the key does not match the model.
 export fn delete(self: Model, id: any): Mutation {
     let item = checked(self)
     if not valid(item, item.key, id) { return invalid() }
@@ -162,6 +282,7 @@ fn read(item: Model, tail: string, params: list): Page {
     return {ok: true, code: "", rows: rows}
 }
 
+/// Reads one row by primary key, with every column revalidated against the model. Returns a Lookup whose row is null when none exists, or a schema_mismatch code if the store returns inconsistent data.
 export fn find(self: Model, id: any): Lookup {
     let item = checked(self)
     if not valid(item, item.key, id) { return {ok: false, code: "invalid_field", row: null} }
@@ -170,6 +291,7 @@ export fn find(self: Model, id: any): Lookup {
     if result.rows.length > 1 { return {ok: false, code: "schema_mismatch", row: null} }
     return {ok: true, code: "", row: result.rows.length == 0 ? null : result.rows[0]}
 }
+/// Editor hint for the SQL shape of find. Not used at runtime.
 export const findSql: string = 'WHERE id = ?'
 
 // Canonical positive decimal only, bounded before conversion so hostile
@@ -203,9 +325,11 @@ export fn bind(self: Model, key: string): Self? {
     return found.row
 }
 
+/// Reads rows ordered by primary key with a bounded limit and offset. Each row is revalidated against the model; returns a Page, with a schema_mismatch code on inconsistent data.
 export fn page(self: Model, limit: PageSize, offset: PageOffset = 0): Page {
     let item = checked(self)
     let tail = " ORDER BY " + quoted(item.key) + " LIMIT $1 OFFSET $2"
     return read(item, tail, [limit, offset])
 }
+/// Editor hint for the SQL shape of page. Not used at runtime.
 export const pageSql: string = 'LIMIT {limit}'

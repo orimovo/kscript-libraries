@@ -37,6 +37,7 @@ fn eventBody(command: string, data: any): map {
     return {}
 }
 
+/// Builds a debug adapter protocol message as a map. With no request number it is an event named by the command; otherwise it is a response whose success flag follows the failure argument, carrying the failure text on error or a body on success.
 export fn reply(seq: int, request: int?, command: string, data: any, failure: string?): map {
     if request == null {
         return {seq: seq, type: "event", event: command, body: eventBody(command, data)}

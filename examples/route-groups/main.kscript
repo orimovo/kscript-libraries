@@ -2,9 +2,9 @@ import "kscript/http" as http
 import "kscript/routes" as routes
 import "./policies.kscript" as policies
 
-fn input(ctx: routes.Context): string => "Challenge " + ctx.params["id"]
-fn submit(ctx: routes.Context): string => ctx.params["id"] + ": " + ctx.request.body
-fn version(ctx: routes.Context): bool => ctx.request->header("X-API-Version") == "1"
+fn input(id: string): string => "Challenge " + id
+fn submit(id: string, request: http.Request): string => id + ": " + request.body
+fn version(request: http.Request): bool => request->header("X-API-Version") == "1"
 
 routes {
     get("/ping") { return "pong" }
