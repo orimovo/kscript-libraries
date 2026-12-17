@@ -127,7 +127,7 @@ def exercise(command, cwd, fixture):
             check(b"GET /books/7/edit", 404)
             check(b"DELETE /books/7", 405, allow=b"GET, HEAD, PUT, PATCH")
             check(b"GET /admin/notes/3", 200, b"show 3")
-        elif fixture == "can":
+        elif fixture in ("can", "policy"):
             ann, bob, admin = (b"X-User: %s\r\n" % name for name in (b"ann", b"bob", b"admin"))
             check(b"GET /books/1", 200, b"book 1 by ann")
             for path in (b"/books/9", b"/books/x", b"/books/01"):
@@ -207,7 +207,7 @@ def run(kscript, root):
     deps["kscript/routes"]["listen"] = True
     manifest()
 
-    for fixture in ("readme", "site", "denied", "groups", "failures", "responses", "named", "params", "can", "resource", "route-groups"):
+    for fixture in ("readme", "site", "denied", "groups", "failures", "responses", "named", "params", "can", "policy", "resource", "route-groups"):
         if fixture == "route-groups":
             entry = app / "main.kscript"
             shutil.copytree(PACKAGE.parents[1] / "examples" / fixture, app, dirs_exist_ok=True)
@@ -215,7 +215,7 @@ def run(kscript, root):
         else:
             if fixture != "readme":
                 shutil.copyfile(PACKAGE.parents[1] / "tests/fixtures/routes" / (fixture + ".test.kscript"), entry)
-            if fixture == "can":
+            if fixture in ("can", "policy"):
                 shutil.copyfile(PACKAGE.parents[1] / "tests/fixtures/routes/shelf.kscript", app / "shelf.kscript")
             if fixture == "resource":
                 shutil.copyfile(PACKAGE.parents[1] / "tests/fixtures/routes/books.kscript", app / "books.kscript")
@@ -241,7 +241,6 @@ def run(kscript, root):
     imports += 'import "kscript/policy" as policy\nimport "kscript/http" as http\n'
     for source, error in [
         ('routes Named() { get("/") { return "ok" } }', "KS_SIGNATURE"),
-        ('policy Missing {}', "KS_MISSING"),
         ('policy Invalid(failure: 200) { fn allowed(request: http.Request): bool => true }', "KS_REFINEMENT"),
         ('policy Invalid { fn allowed(request: string): bool => true }', "KS_SIGNATURE"),
         ('fn ok(): string => "ok"\nroutes { get("/", ok)->require(true) }', "KS_TYPE"),
@@ -275,10 +274,11 @@ def run(kscript, root):
         cli("lock", error=error)
     request = 'let req = {status: 200, method: "GET", path: "/", query: "", headers: {}, body: ""}\n'
     # Matching the public fields cannot install a method or authorise a request.
+    # An omitted `allowed` denies, so a forged value never authorises.
     entry.write_text(imports + request + 'let fake: policy.Policy = {name: "fake", failure: 403}\n'
-                     'routes.modifyRequire(routes.get(routes.block(request: req), "/"), fake)', encoding="utf-8")
+                     'echo fake->allowed(req)', encoding="utf-8")
     cli("lock")
-    cli("run", error="KS_BLOCK_METHOD")
+    assert cli("run")["output"] == "false"
     for source in [
         'policy Invalid(failure: http.ok) { fn allowed(request: http.Request): bool => true }',
         'routes.block(with: {allowed: false, failure: req.status}, request: req)',
