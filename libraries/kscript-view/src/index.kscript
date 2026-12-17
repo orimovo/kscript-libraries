@@ -41,6 +41,58 @@ fn lookup(values: map, name: string, path: list): any {
     return current
 }
 
+fn unreserved(): string => names() + "-._~"
+
+// Every character a URL may hold as written. A space, control character,
+// backslash, quote, angle bracket or non-ASCII character is refused, so a
+// value cannot hide a scheme from the browser's URL parser.
+fn urlChars(): string => unreserved() + ":/?#[]@!$&'()*+,;=%"
+
+fn schemes(attribute: string): list {
+    if attribute == "href" => return ["http", "https", "mailto", "tel"]
+    if attribute == "src" or attribute == "action" => return ["http", "https"]
+    throw ViewError "A view slot cannot fill this URL attribute"
+}
+
+// A URL for `href`, `src` or `action` that opens the attribute: a relative
+// reference or one of the attribute's schemes. `javascript:`, `data:` and
+// protocol-relative `//host` never pass.
+fn url(value: any, attribute: string): string {
+    let text = textOf(value)
+    if text.length > 2048 or not text->containsOnly(urlChars()) => throw ViewError "A view URL is not valid"
+    let colon = text->indexOf(":")
+    var end = text.length
+    for mark in ["/", "?", "#"] {
+        let at = text->indexOf(mark)
+        if at >= 0 and at < end => end = at
+    }
+    if colon >= 0 and colon < end {
+        if not (text->slice(0, colon)->lower() in schemes(attribute)) => throw ViewError "A view URL has a scheme that is not allowed"
+    } else if text->startsWith("//") {
+        throw ViewError "A view URL cannot name another host"
+    }
+    return html.escape(text)
+}
+
+// A value placed after a literal path root: every byte but the unreserved
+// ones is percent-encoded, so it can add no scheme, host or markup.
+fn pathPart(value: any): string {
+    let text = textOf(value)
+    if text.length > 2048 => throw ViewError "A view URL is not valid"
+    let hex = "0123456789ABCDEF"
+    var output = ""
+    for char in text->chars() {
+        if unreserved()->contains(char) {
+            output += char
+        } else {
+            for byte in char->utf8Bytes() {
+                output += "%" + hex[byte->divFloor(16)] + hex[byte % 16]
+            }
+        }
+    }
+    return output
+}
+
 fn lower(): string => "abcdefghijklmnopqrstuvwxyz"
 fn names(): string => "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
@@ -81,11 +133,17 @@ export fn render(self: View): string {
         let end: int = ref.end
         let kind: string = ref.kind
         if kind == "attribute" and not plain("{ref.attribute}") => throw ViewError "A view slot cannot fill this attribute"
-        if kind != "text" and kind != "attribute" and kind != "handler" => throw ViewError "A view reference has an unknown kind"
+        if not (kind in ["text", "attribute", "handler", "url", "path"]) => throw ViewError "A view reference has an unknown kind"
         if start < at or end < start or end > self.source.length => throw ViewError "A reference lies outside the markup"
         let path: list = ref.path
         let name: string = ref.name
-        if kind == "handler" {
+        if kind == "url" or kind == "path" {
+            let attribute: string = ref.attribute
+            schemes(attribute)
+            result += literal(self.source->slice(at, start))
+            let value = lookup(self.values, name, path)
+            result += kind == "url" ? url(value, attribute) : pathPart(value)
+        } else if kind == "handler" {
             if path.length != 0 or not action(name) => throw ViewError "A handler is a plain method name"
             result = withoutOn(result + literal(self.source->slice(at, start))) + "name=\"_action\" value=\"{name}\""
         } else {
