@@ -55,6 +55,15 @@ def exercise(command, cwd, fixture):
             check(b"GET /challenge/7/status", 200, b"ready")
             check(b"GET /locked/nested", 429)
             check(b"GET /status", 200, b"ready")
+        elif fixture == "failures":
+            check(b"GET /books/1", 200, b"one")
+            check(b"GET /books/2", 404)
+            check(b"POST /books", 422)
+            check(b"POST /books", 200, b"tea", payload=b"tea")
+            check(b"GET /admin", 403)
+            check(b"GET /broken", 500)
+            check(b"GET /count", 500)
+            check(b"GET /books/1", 200, b"one")
         elif fixture == "denied":
             check(b"GET /private", 403)
             check(b"HEAD /private", 403)
@@ -117,7 +126,7 @@ def run(kscript, root):
     deps["kscript/routes"]["listen"] = True
     manifest()
 
-    for fixture in ("readme", "site", "denied", "groups", "route-groups"):
+    for fixture in ("readme", "site", "denied", "groups", "failures", "route-groups"):
         if fixture == "route-groups":
             entry = app / "main.kscript"
             shutil.copytree(PACKAGE.parents[1] / "examples" / fixture, app, dirs_exist_ok=True)

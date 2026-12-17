@@ -1,0 +1,17 @@
+import "kscript/http" as http
+import "kscript/routes" as routes
+
+fn find(id: string): string? => id == "1" ? "one" : null
+fn show(ctx: routes.Context): string => find(ctx.params["id"]) ?? throw NotFound "No book {ctx.params["id"]}"
+
+let req = http.receive()
+routes(request: req) {
+    get("/books/:id", show)
+    post("/books") {
+        if req.body == "" => throw Validation "Missing title"
+        return req.body
+    }
+    get("/admin") { throw Forbidden "secret detail" }
+    get("/broken") { throw Database "secret detail" }
+    get("/count") { return "x"->toInt()->toString() }
+}
