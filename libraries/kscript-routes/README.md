@@ -162,20 +162,20 @@ routes {
 
 ### Session cookies
 
-A handler cannot write headers. The one cookie it can send is the session cookie that `kscript/auth` builds, and `kscript/http` refuses any other form.
+A handler cannot write headers. The one cookie it can send is a session cookie in `kscript/auth`'s form, and `kscript/http` refuses any other.
 
 | Do | How |
 |---|---|
-| Sign in, then redirect | `return routes.redirect(home)->withCookie(cookie)` |
+| Sign in, then redirect | `return routes.redirect(home)->withCookie(cookie)` (use POST) |
 | Reply with a cookie | `return routes.text("in")->withSession(cookie)` |
 
-| Rule | Where it is enforced |
+| Rule | Enforced by |
 |---|---|
-| Name `__Host-kscript`, `Path=/`, `Secure`, `HttpOnly`, `SameSite=Strict`, 64 hex digits, at most 30 days, at most 180 bytes | `kscript/http` (`Domain`, `Lax` or any other attribute is an error) |
-| CR, LF, NUL and any character outside letters, digits and `_-=;/ ` | `withCookie` and `withSession` throw `RouteContract` |
+| `__Host-kscript=<64 hex>` or an empty id with `Max-Age=0` (logout), `Path=/`, `Secure`, `HttpOnly`, `SameSite=Strict`, 30 days at most. Any other attribute, CR, LF, NUL or non-ASCII is refused | `kscript/http`, always, even for a hand-built `Response` |
+| Same charset, prefix and 180-byte cap, as an earlier check | `withCookie` and `withSession` (a bare 500) |
 | A server error (5xx) never carries a cookie | `kscript/http` |
 
-A cookie that fails either check leaves the request without a reply. Other cookies need a new host-reviewed API.
+Take the cookie from `kscript/auth`. The form is checked, not the id: a handler that builds the id from request text can fix a session. A cookie that `kscript/http` refuses ends the connection with no reply. Other cookies need a new host-reviewed API.
 
 A handler that returns text replies 200 with `text/plain`. A handler that returns a `web.Response` chooses the status and content type. The compiler binds each handler by its static result, so both can sit in one block. Build one with `routes.text(body, status)`, `routes.html(markup)` or `routes.json(encoded)`. A record or interface result answers JSON 200, and `routes.Redirect` answers 303. A handler must return text or responses on every path, not both. A server error never sends the handler's body. This needs a compiler with `handleText` selection hooks and kscript/routes 0.3.0-rc.1. Use 0.2.0 with older compilers.
 

@@ -82,8 +82,8 @@
       "manifest": {
         "listenDelegated": true,
         "name": "kscript/routes",
-        "sha256": "451b9b1c85207506b2187c96d3f84743d190a8ae89cf3ba3101d7415f2d61bcd",
-        "version": "0.4.0-rc.3"
+        "sha256": "b872a83d24964f561b0bdf007806fde4d33c41b479258b4ebcd2bea0f40d84c2",
+        "version": "0.4.0-rc.4"
       },
       "sha256": "d83c72b15036419d9fe8c94c30f68e30c5594c00acddeae39e67ff3e2a171ce0"
     },
@@ -98,8 +98,8 @@
         "parts": {
           "types.kscript": "aed3ac2b51ab888d7e1de616ea78882be178720b76767523e50338670a6f769d"
         },
-        "sha256": "9e87d9ce14f3d1fadd380d977fd7ed49118c2fcceaf87c601c8a3930a9484fd6",
-        "version": "0.1.0-rc.12"
+        "sha256": "a17d651187ead05c8d05c356b630d9964786d03af6b5ae7650f97a5cc0d950bf",
+        "version": "0.1.0-rc.13"
       },
       "sha256": "47effd04808ef927befc5c1e4b4f879c19fe5802203b80b73a5abda3e5b306fd"
     },
