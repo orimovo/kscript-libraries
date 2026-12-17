@@ -121,6 +121,8 @@ A parameter typed by a [model](../kscript-orm/README.md#route-model-binding), su
 
 `ctx->redirect(bookPage, id: 7)` answers 303 See Other with `Location: /books/7`. Pass `status: http.found`, `http.temporaryRedirect` or `http.permanentRedirect` for 302, 307 or 308. Any other status throws. The target is a route name, never text. Labels fill its `:params` and the rest become the query, as with `routes.url`. Every value is percent-encoded, so request text cannot add a host or a segment. A missing path parameter is a compile error, `KS_ROUTE_PARAM`. A target over 2,048 characters answers 500. A path parameter named `status` cannot be a label; pass `values: {status: …}`. A `/` inside a value stays encoded as `%2F`, so a proxy must not decode it before routing.
 
+A redirect is a `web.Response`, so one handler can redirect on success and answer 422 on invalid input with `ctx->unprocessable(err)`, the same body as kscript/web.
+
 ```kscript
 import "kscript/routes" as routes
 import "kscript/web" as web

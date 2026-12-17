@@ -100,6 +100,8 @@ def exercise(command, cwd, fixture):
             check(b"GET /value/books/7", 200, b"Book 7")
             check(b"GET /json", 200, b'{"ok":true}', mime=b"application/json")
             check(b"POST /made", 201, b"made")
+            check(b"POST /store?pages=3", 303, b"", location=b"/value/books/3")
+            check(b"POST /store?pages=0", 422, b'{"error":"invalid","path":"pages","expected":"Pages"}', mime=b"application/json")
             # A server error never carries the handler's body.
             check(b"GET /fail", 500)
             assert b"secret detail" not in send(address, b"GET /fail HTTP/1.1\r\n" + HOST + b"\r\n")
@@ -233,7 +235,7 @@ def run(kscript, root):
         ('routes { get(path: 1) { return "ok" } }', "KS_TYPE"),
         ('routes(with: true) { get(path: "/") { return "ok" } }', "KS_TYPE"),
         ('routes { get(path: "/") { return 1 } }', "KS_TYPE"),
-        ('routes { get(path: "/") {\nif true { return "a" }\nreturn {status: 200, body: "", contentType: "text/plain", allow: "", location: ""}\n} }', "KS_TYPE"),
+        ('routes { get(path: "/") {\nif true { return "a" }\nreturn {status: 200, body: "", contentType: "text/plain", allow: ""}\n} }', "KS_TYPE"),
         ('fn ok(ctx: routes.Context): int => 1\nroutes { get("/", ok) }', "KS_TYPE"),
         ('routes { post(path: "/") }', "KS_SIGNATURE"),
         ('routes { unknown(path: "/") { return "ok" } }', "KS_CALL"),
