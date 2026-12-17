@@ -1,0 +1,26 @@
+import "kscript/mail" as mail
+
+mail Welcome(from: "hello@books.test", subject: 'Welcome, {name}', text: 'Hi {name}, thanks for joining.', html: '<p>Hi {name}</p>') {
+    to: email,
+    name: string
+}
+
+// Typed values fill the templates. Values are escaped in HTML only.
+let note = Welcome->message(to: "ann@books.test", name: "Ann <b>")
+assert(note.to == "ann@books.test" and note.from == "hello@books.test")
+assert(note.subject == "Welcome, Ann <b>")
+assert(note.html == "<p>Hi Ann &lt;b&gt;</p>")
+
+// A value that looks like a placeholder is never expanded a second time.
+let echoed = Welcome->message(to: "ann@books.test", name: '{to}')
+assert(echoed.subject == 'Welcome, {to}')
+
+var box = mail.fake()
+box = Welcome->capture(box, to: "bo@books.test", name: "Bo")
+box = Welcome->capture(box, to: "cy@books.test", name: "Cy", queued: true)
+assert(box->hasSent("bo@books.test") and box->hasSent("cy@books.test") and box.queued.length == 1)
+assert(not box->hasSent("nobody@books.test"))
+
+// A newline in a value cannot add a header: the subject check refuses it.
+let injected = Welcome->message(to: "ann@books.test", name: "Ann\r\nBcc: spy@books.test") catch MailError => null
+assert(injected == null)

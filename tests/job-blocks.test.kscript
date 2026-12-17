@@ -1,0 +1,71 @@
+import "kscript/job" as job
+import "kscript/queue" as queue
+import "kscript/worker" as worker
+
+type Pages with [int] { min: 1 }
+
+job PlanReading(queue: "reading", attempts: 1, backoff: 1s) {
+    title: string,
+    pages: Pages,
+    note: string?
+}
+
+job Other(queue: "reading") { id: int }
+
+fn plan(ctx: worker.Context, item: PlanReading): bool {
+    assert(ctx.attempt == 1 and ctx.queue == "reading")
+    return item.pages < 500
+}
+
+fn explode(ctx: worker.Context, item: PlanReading): bool {
+    throw Boom "handler failed"
+}
+
+fn work(): worker.Outcome => worker(queue: "reading", lease: 30s, maxIdlePolls: 2) {
+    run(PlanReading, plan)
+}
+
+fn crashing(): worker.Outcome => worker(queue: "reading", lease: 30s, maxIdlePolls: 2) {
+    run(PlanReading, explode)
+}
+
+// Typed dispatch, then a worker decodes it into the same record.
+assert(PlanReading->dispatch(title: "Dune", pages: 412, note: null) > 0)
+assert(work().status == worker.Status.done)
+assert(work().status == worker.Status.idle)
+
+// A handler that answers false, or throws, retries the job. Attempts are spent
+// at once here, so the queue keeps both as failed.
+assert(PlanReading->dispatch(title: "Big", pages: 900, note: "x") > 0)
+assert(work().status == worker.Status.retried)
+assert(PlanReading->dispatch(title: "Boom", pages: 3, note: null) > 0)
+assert(crashing().status == worker.Status.retried)
+
+// Untrusted payloads never reach a handler: another job, bad JSON, wrong
+// base type and a missing field all end as retried or unknown, then failed.
+assert(queue.enqueue("reading", 'kjob1:Other:{"id":1}', maxAttempts: 1) > 0)
+assert(work().status == worker.Status.unknown)
+assert(queue.enqueue("reading", 'not a job', maxAttempts: 1) > 0)
+assert(work().status == worker.Status.unknown)
+assert(queue.enqueue("reading", 'kjob1:PlanReading:{oops', maxAttempts: 1) > 0)
+assert(work().status == worker.Status.retried)
+assert(queue.enqueue("reading", 'kjob1:PlanReading:{"title":7,"pages":3,"note":null}', maxAttempts: 1) > 0)
+assert(work().status == worker.Status.retried)
+assert(queue.enqueue("reading", 'kjob1:PlanReading:{"title":"a","pages":2}', maxAttempts: 1) > 0)
+assert(work().status == worker.Status.retried)
+assert(queue.enqueue("reading", 'kjob1:PlanReading:{"title":"a","pages":2,"note":null,"extra":1}', maxAttempts: 1) > 0)
+assert(work().status == worker.Status.retried)
+assert(work().status == worker.Status.idle)
+assert(queue.failed("reading") == 8)
+
+// A job registered on another queue throws WorkerError.
+fn wrong(): worker.Outcome => worker(queue: "other", maxIdlePolls: 1) {
+    run(PlanReading, plan)
+}
+let refused = wrong() catch WorkerError => null
+assert(refused == null)
+
+// Fakes record dispatches without touching a queue.
+let fake = job.fake()->record(PlanReading, {title: "Dune", pages: 3, note: null}, delay: 5m)
+assert(fake->count(PlanReading) == 1 and fake->count(Other) == 0)
+assert(fake.dispatched[0].delaySeconds == 300)

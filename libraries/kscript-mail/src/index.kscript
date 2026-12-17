@@ -7,6 +7,11 @@ export interface Message { from: email, to: email, subject: string, text: string
 export interface Delivery { accepted: bool, status: http.StatusCode?, code: string }
 export interface Fake { sent: list, queued: list }
 
+/// The compiler describes each field of a `mail Name(...) { … }` block.
+export interface FieldType { name: string, nullable: bool, refinement: string?, default: any }
+/// A declared mailable: sender, templates and the typed fields that fill them.
+export interface Mailable { name: string, from: email, subject: string, text: string, html: string, replyTo: email?, fields: map }
+
 export fn compose(from: email, to: email, subject: string, text: string, html: string = "", replyTo: email? = null): Message {
     if subject.length > 256 or subject->trim() == "" => throw MailError "Expected a nonblank subject up to 256 characters"
     for char in subject->chars() {
@@ -85,4 +90,70 @@ export fn send(self: Message, apiKey: string, origin: string = "https://api.send
     let accepted = reply.status == http.accepted
     let code = accepted ? "" : (reply.status == null ? reply.code : "http")
     return {accepted: accepted, status: reply.status, code: code}
+}
+
+// ---- Typed mailables (`mail Welcome(...) { to: email, name: string }`) ----
+
+/// `mail Welcome(from: "hello@books.test", subject: 'Welcome, {name}', text: 'Hi {name}') { to: email, name: string }`
+/// declares the mailable and, through the compiler, the record type `Welcome`.
+/// Templates use `{field}` and must be single-quoted so KScript leaves the braces alone.
+/// A field is `to` (required, an `email`) or a value for a template.
+export fn block(name: string, from: email, subject: string, text: string, html: string = "", replyTo: email? = null): Mailable {
+    return {name: name, from: from, subject: subject, text: text, html: html, replyTo: replyTo, fields: {}}
+}
+
+export fn field(self: Mailable, name: string, type: FieldType): Mailable {
+    if self.fields->has(name) or self.fields->keys().length >= 32 => throw MailError "Duplicate or too many mail fields"
+    if name == "to" and (type.name != "email" or type.nullable) => throw MailError "Field to must be a nonnullable email"
+    return {name: self.name, from: self.from, subject: self.subject, text: self.text, html: self.html, replyTo: self.replyTo, fields: self.fields->set(name, type.name)}
+}
+
+fn escaped(value: string): string {
+    return value->replace("&", "&amp;")->replace("<", "&lt;")->replace(">", "&gt;")->replace('"', "&quot;")->replace("'", "&#39;")
+}
+
+// One pass over the template, so a value that contains `{other}` is never expanded again.
+fn render(template: string, values: map, html: bool): string {
+    var out = ""
+    var rest = template
+    while rest != "" {
+        let open = rest->indexOf('{')
+        if open < 0 { return out + rest }
+        let close = rest->indexOf('}')
+        if close < open => throw MailError "Unclosed or misplaced template placeholder"
+        let name = rest->slice(open + 1, close)
+        if not values->has(name) or name == "to" => throw MailError "Template names an unknown field"
+        let value = values[name]
+        let text = value == null ? "" : "{value}"
+        out = out + rest->slice(0, open) + (html ? escaped(text) : text)
+        rest = rest->slice(close + 1)
+    }
+    return out
+}
+
+fn built(self: Mailable, values: map): Message {
+    if values->keys().length != self.fields->keys().length => throw MailError "Mail values do not match its fields"
+    for name in self.fields->keys() { if not values->has(name) => throw MailError "Mail values do not match its fields" }
+    if not self.fields->has("to") => throw MailError "A mailable needs a to field"
+    let to: email = "{values.to}"
+    let html = self.html == "" ? "" : render(self.html, values, true)
+    return compose(self.from, to, render(self.subject, values, false), render(self.text, values, false), html, self.replyTo)
+}
+
+/// Build the message. An unknown or mistyped field is a compile error.
+@example {
+    mail Hello(from: "hello@books.test", subject: 'Hi {name}', text: 'Hi {name}') { to: email, name: string }
+    let note = Hello->message(to: "ann@books.test", name: "Ann")
+    assert(note.subject == "Hi Ann" and note.to == "ann@books.test")
+}
+export fn message(self: Mailable, values: Self): Message => built(self, values)
+
+/// Build and submit the message in one step. Delivery settings stay with the caller.
+export fn deliver(self: Mailable, values: Self, apiKey: string, origin: string = "https://api.sendgrid.com"): Delivery {
+    return send(built(self, values), apiKey, origin)
+}
+
+/// Record the message in a fake instead of sending it.
+export fn capture(self: Mailable, fake: Fake, values: Self, queued: bool = false): Fake {
+    return record(fake, built(self, values), queued)
 }

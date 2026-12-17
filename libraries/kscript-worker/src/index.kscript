@@ -1,0 +1,74 @@
+import "kscript/job" as jobs
+import "kscript/queue" as queues
+
+export enum Status { idle, done, retried, unknown }
+/// Passed to a handler as its first parameter.
+export interface Context { id: int, attempt: int, queue: slug }
+/// What one `worker(...) { … }` run did with the job it reserved.
+export interface Outcome { status: Status, id: int }
+/// Block state: the reserved job (if any) and the handler selection so far.
+export interface Run { queue: slug, job: queues.Job?, selected: bool, backoff: duration }
+
+fn seconds(span: duration): int => (span / 1s)->ceil()
+
+/// Reserve one job from `queue` and offer it to the `run(Job, handler)` children.
+/// Only a job whose payload was written by a listed `job` block can run, and only
+/// its own handler runs it. `queue.worker` keeps polling until a job arrives, the
+/// queue is stopped, or `maxIdlePolls` probes pass with nothing ready.
+///
+/// ```kscript fragment
+/// fn work(): worker.Outcome => worker(queue: "reading", lease: 60s) {
+///     run(PlanReading, plan)
+/// }
+/// ```
+export fn block(queue: slug, lease: duration = 60s, pollMilliseconds: queues.PollMilliseconds = 250, maxIdlePolls: queues.PollLimit = 240): Run {
+    let source = queues.worker(queue, seconds(lease), pollMilliseconds, maxIdlePolls)
+    return {queue: queue, job: queues.next(source), selected: false, backoff: 30s}
+}
+
+/// Register one job's handler: `run(PlanReading, plan)` with
+/// `fn plan(ctx: worker.Context, job: PlanReading): bool`. The job must belong
+/// to this worker's queue, so a wrong registration fails when the worker starts.
+export fn run(self: Run, spec: jobs.Spec): Run {
+    if spec.queue != self.queue => throw WorkerError "Job belongs to another queue"
+    let stored = self.job?.payload ?? ""
+    if stored == "" or not spec->owns(stored) { return self }
+    return {queue: self.queue, job: self.job, selected: true, backoff: spec.backoff}
+}
+
+export fn matches(self: Run): bool => self.selected
+
+export fn context(self: Run): Context {
+    let held = self.job
+    return {id: held?.id ?? 0, attempt: held?.attempts ?? 0, queue: self.queue}
+}
+
+/// The stored payload. The job's own `bind` decodes and checks it.
+export fn param(self: Run, name: string): string? => self.job?.payload
+
+fn retried(self: Run, status: Status): Outcome {
+    let held = self.job
+    if held != null {
+        queues.retry(held, seconds(self.backoff))
+        return {status: status, id: held?.id ?? 0}
+    }
+    return {status: Status.idle, id: 0}
+}
+
+/// A payload that fails to decode is retried until the queue keeps it as failed.
+export fn reject(self: Run, name: string): Outcome => retried(self, Status.retried)
+
+/// `true` acknowledges the job. `false` retries it after the job's backoff.
+export fn handle(self: Run, value: bool): Outcome {
+    let held = self.job
+    if held != null and value {
+        if queues.ack(held) { return {status: Status.done, id: held?.id ?? 0} }
+    }
+    return retried(self, Status.retried)
+}
+
+/// A thrown failure retries the job. The message and payload never leave the worker.
+export fn fail(self: Run, err: map): Outcome => retried(self, Status.retried)
+
+/// No handler claimed the job, so it is retried and eventually kept as failed.
+export fn finish(self: Run): Outcome => retried(self, Status.unknown)

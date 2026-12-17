@@ -36,6 +36,32 @@ echo mail.restore(note->payload()) // note
 
 `fake()` creates an empty outbox. `record` returns a new outbox with the message in `sent`, and also in `queued` if requested. A fake does not intercept calls to `send`. Keep tests on the explicit fake path.
 
+## Declare a mailable
+
+A `mail` block declares a typed message. Fields fill the `{field}` placeholders of single-quoted templates. `to` is required and must be an `email`. Values are escaped in `html` only.
+
+```kscript
+import "kscript/mail" as mail
+
+mail Welcome(from: "hello@books.test", subject: 'Welcome, {name}', text: 'Hi {name}, thanks for joining.', html: '<p>Hi {name}</p>') {
+    to: email,
+    name: string
+}
+
+let note = Welcome->message(to: "ann@books.test", name: "Ann <b>")
+let outbox = Welcome->capture(mail.fake(), to: "bo@books.test", name: "Bo")
+echo note.html
+echo outbox->hasSent("bo@books.test")
+```
+
+| Call | Result |
+| --- | --- |
+| `Welcome->message(to:, name:)` | A checked `Message`. A bad email is `KS_EMAIL`, a wrong type `KS_TYPE`, an unknown label `KS_LABEL` |
+| `Welcome->capture(fake, …)` | Records it in a fake, with `queued: true` for the queued list |
+| `Welcome->deliver(…, apiKey, origin)` | Builds and submits it as `send` does |
+
+An unknown placeholder, a missing field or a header-breaking newline fails with `KS_THROW` before anything is recorded or sent. To queue a mail, dispatch a [job](../kscript-job/README.md) whose handler calls `Welcome->deliver`. Keep the API key with the worker, never in the job. A `view:` template and `->queue()` wait for typed in-block methods. Tested in [mail-blocks.test.kscript](../../tests/mail-blocks.test.kscript).
+
 ## Submit a message
 
 Configure one trusted origin, `https://api.sendgrid.com` or `https://api.eu.sendgrid.com`, in the [provider configuration](../kscript-client/README.md). Run the application with `--service /absolute/path/to/kscript-services`. Pass the API key from protected runtime configuration. Keep it out of scripts, logs, queued messages and command arguments.
