@@ -1,7 +1,6 @@
 import "kscript/auth" as auth
 import "kscript/http" as http
-import "kscript/middleware" as gate
-import "kscript/router" as router
+import "kscript/routes" as routes
 import "kscript/web" as web
 import "./forms.kscript" as forms
 
@@ -9,100 +8,112 @@ import "./forms.kscript" as forms
 export const origin = "https://accounts.example.test"
 export const maximumPasswordLength = 1024
 export const continueLink = '<a href="/">Continue</a>'
-enum Action { home, register, login, recover, reset, rotate, logout, password, privatePage }
-interface AccountReply { response: web.Response, cookie: string }
 
-fn reply(response: web.Response, cookie: string = ""): AccountReply {
-    return {response: response, cookie: cookie}
+fn reply(status: http.StatusCode): web.Response => routes.text("", status)
+
+// A cookie leaves only as the string kscript/auth issued, never from request text.
+fn cookied(response: web.Response, cookie: string): web.Response => cookie == "" ? response : response->withSession(cookie)
+
+fn accepted(ok: bool): web.Response => ok ? routes.html(continueLink, http.accepted) : reply(http.forbidden)
+
+fn issued(cookie: string?): web.Response {
+    if cookie == null => return reply(http.forbidden)
+    return routes.html(continueLink)->withSession(cookie)
 }
 
-fn accepted(ctx: web.Context, ok: bool): AccountReply {
-    return reply(ok ? ctx->html(continueLink, http.accepted) : ctx->forbidden())
+fn proofRule(): web.Rule => web.rule("csrf", maxLength: 64)
+fn addressRule(): web.Rule => web.rule("address", web.Kind.email)
+fn passwordRule(): web.Rule => web.rule("password", minLength: auth.minimumPasswordLength, maxLength: maximumPasswordLength)
+
+fn form(request: http.Request, rules: list): web.Validation {
+    let data = web.read(request)
+    if not data.ok => return data
+    return web.check(data.values, rules)
 }
 
-fn issued(ctx: web.Context, cookie: string?): AccountReply {
-    if cookie == null => return reply(ctx->forbidden())
-    return reply(ctx->html(continueLink), cookie)
+// Verify the submitted proof before acting. Account mutations also recheck
+// the live credential and proof in the provider. Failure carries its status.
+fn submit(request: http.Request, rules: list, guestOnly: bool): web.Validation {
+    let input = form(request, rules)
+    if not input.ok => return input
+    let identity = auth.browserPost(request, origin, input.values.csrf)
+    return (guestOnly ? identity->isGuest() : identity->isSignedIn()) ? input : web.invalid(http.forbidden, "access")
 }
 
-fn home(ctx: web.Context): AccountReply {
-    let view = auth.browser(ctx.request, origin)
+fn home(request: http.Request): web.Response {
+    let view = auth.browser(request, origin)
     let signedIn = view.identity->isSignedIn()
     if not signedIn and not view.identity->isGuest() {
-        return reply(ctx->forbidden(), view.setCookie)
+        return cookied(reply(http.forbidden), view.setCookie)
     }
     let body = forms.render(signedIn, view.csrf, auth.minimumPasswordLength, maximumPasswordLength)
-    return reply(ctx->html(body), view.setCookie)
+    return cookied(routes.html(body), view.setCookie)
 }
 
-fn rules(action: Action): list {
-    let proof = web.rule("csrf", maxLength: 64)
-    let address = web.rule("address", web.Kind.email)
-    let password = web.rule("password", minLength: auth.minimumPasswordLength, maxLength: maximumPasswordLength)
-    if action in [Action.login, Action.register] => return [proof, address, password]
-    if action == Action.recover => return [proof, address]
-    if action == Action.reset => return [proof, web.rule("code", maxLength: 64), password]
-    if action == Action.password => return [proof, web.rule("current", maxLength: maximumPasswordLength), password]
-    return [proof]
+fn register(request: http.Request): web.Response {
+    let input = submit(request, [proofRule(), addressRule(), passwordRule()], true)
+    if not input.ok => return reply(input.status)
+    let csrf: string = input.values.csrf
+    return accepted(auth.browserRegister(request, origin, csrf, input.values.address, input.values.password))
 }
 
-fn policy(action: Action, identity: auth.Identity): gate.Guard {
-    if action in [Action.register, Action.login, Action.recover, Action.reset] {
-        return gate.guest(identity->isGuest())
-    }
-    return gate.signedIn(identity->isSignedIn())
+fn login(request: http.Request): web.Response {
+    let input = submit(request, [proofRule(), addressRule(), passwordRule()], true)
+    if not input.ok => return reply(input.status)
+    let csrf: string = input.values.csrf
+    return issued(auth.browserLogin(request, origin, csrf, input.values.address, input.values.password))
 }
 
-fn handle(ctx: web.Context): AccountReply {
-    if not ctx->isReady() => return reply(ctx->error(ctx.status))
-    if ctx.name == Action.home => return home(ctx)
-    let input = ctx->validate(rules(ctx.name))
-    if not input.ok => return reply(ctx->error(input.status))
-
-    // Verify the submitted proof before dispatch. Account mutations also
-    // recheck the live credential and proof in the provider.
-    let request = ctx.request
-    let fields = input.values
-    let csrf: string = fields.csrf
-    let identity = auth.browserPost(request, origin, csrf)
-    let access = ctx->through([policy(ctx.name, identity)])
-    if not access->isReady() => return reply(access->error(access.status))
-
-    if access.name == Action.privatePage => return reply(access->text("Private page"))
-    if access.name == Action.login {
-        return issued(access, auth.browserLogin(request, origin, csrf, fields.address, fields.password))
-    }
-    if access.name == Action.register {
-        return accepted(access, auth.browserRegister(request, origin, csrf, fields.address, fields.password))
-    }
-    if access.name == Action.recover {
-        return accepted(access, auth.requestRecovery(request, origin, csrf, fields.address))
-    }
-    if access.name == Action.reset {
-        return issued(access, auth.resetPassword(request, origin, csrf, fields.code, fields.password))
-    }
-    if access.name == Action.password {
-        return issued(access, auth.changePassword(request, origin, csrf, fields.current, fields.password))
-    }
-    if access.name == Action.rotate => return issued(access, auth.browserRotate(request, origin, csrf))
-    if access.name == Action.logout => return issued(access, auth.browserLogout(request, origin, csrf))
-    return reply(access->forbidden())
+fn recover(request: http.Request): web.Response {
+    let input = submit(request, [proofRule(), addressRule()], true)
+    if not input.ok => return reply(input.status)
+    let csrf: string = input.values.csrf
+    return accepted(auth.requestRecovery(request, origin, csrf, input.values.address))
 }
 
-fn main() {
-    let routes = router.table([
-        router.get("/", Action.home),
-        router.post("/register", Action.register),
-        router.post("/login", Action.login),
-        router.post("/recover", Action.recover),
-        router.post("/reset", Action.reset),
-        router.post("/rotate", Action.rotate),
-        router.post("/logout", Action.logout),
-        router.post("/password", Action.password),
-        router.post("/private", Action.privatePage)
-    ])
-    let ctx = web.dispatch(routes, http.receive())
-    let result = handle(ctx)
-    let response = ctx->finish(result.response)
-    if not http.respond(ctx.request, response.status, response.body, response.contentType, response.allow, setCookie: result.cookie) => throw Response "Could not send the HTTP response"
+fn reset(request: http.Request): web.Response {
+    let input = submit(request, [proofRule(), web.rule("code", maxLength: 64), passwordRule()], true)
+    if not input.ok => return reply(input.status)
+    let csrf: string = input.values.csrf
+    return issued(auth.resetPassword(request, origin, csrf, input.values.code, input.values.password))
+}
+
+fn rotate(request: http.Request): web.Response {
+    let input = submit(request, [proofRule()], false)
+    if not input.ok => return reply(input.status)
+    let csrf: string = input.values.csrf
+    return issued(auth.browserRotate(request, origin, csrf))
+}
+
+fn logout(request: http.Request): web.Response {
+    let input = submit(request, [proofRule()], false)
+    if not input.ok => return reply(input.status)
+    let csrf: string = input.values.csrf
+    return issued(auth.browserLogout(request, origin, csrf))
+}
+
+fn privatePage(request: http.Request): web.Response {
+    let input = submit(request, [proofRule()], false)
+    if not input.ok => return reply(input.status)
+    let csrf: string = input.values.csrf
+    return routes.text("Private page")
+}
+
+fn changePassword(request: http.Request): web.Response {
+    let input = submit(request, [proofRule(), web.rule("current", maxLength: maximumPasswordLength), passwordRule()], false)
+    if not input.ok => return reply(input.status)
+    let csrf: string = input.values.csrf
+    return issued(auth.changePassword(request, origin, csrf, input.values.current, input.values.password))
+}
+
+routes {
+    get("/", home)
+    post("/register", register)
+    post("/login", login)
+    post("/recover", recover)
+    post("/reset", reset)
+    post("/rotate", rotate)
+    post("/logout", logout)
+    post("/password", changePassword)
+    post("/private", privatePage)
 }
