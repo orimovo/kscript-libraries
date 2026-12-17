@@ -69,7 +69,8 @@ export fn provide(request: http.Request): User? {
 
 /// Guards for `group(use: auth.signedIn)` and `->use(auth.guest)`.
 export fn signedIn(user: User?): bool => user != null
-export fn guest(user: User?): bool => user == null
+/// Anonymous means no credential. A malformed or unknown token is not a guest.
+export fn guest(request: http.Request): bool => isGuest(authenticate(request->header("authorization")))
 
 export fn isSignedIn(self: Identity): bool {
     return self.state == State.authenticated and (self.user?.id ?? 0) > 0 and
