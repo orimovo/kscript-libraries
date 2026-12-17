@@ -60,6 +60,12 @@ def cli_pages(kscript, root, env):
              if k.endswith("/kscript.json") and k.count("/") == 1]
     for slug in slugs:
         assert (site / "lib" / slug / "index.html").is_file(), slug
+    # Method pages show one signature entry per method, with an "On this page" list.
+    method_pages = sorted((site / "reference" / "methods").glob("*/index.html"))
+    assert method_pages, "no method pages"
+    for page in method_pages:
+        text = page.read_text(encoding="utf-8")
+        assert 'class="signature"' in text and 'class="toc-title"' in text and "<table" not in text, page
     for page in site.rglob("*.html"):
         text = page.read_text(encoding="utf-8")
         # Only the site's own script file may load, and no inline code.
