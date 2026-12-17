@@ -10,8 +10,19 @@ fn rejected(request: http.Request, status: http.StatusCode, allow: string = ""):
     return {request: request, status: status, name: "", params: {}, allow: allow}
 }
 
-// Preserve malformed request errors and never dispatch them to an application
-// route. An explicit HEAD wins, otherwise HEAD can use the matched GET route.
+/// Preserve malformed request errors and never dispatch them to an application
+/// route. An explicit HEAD wins, otherwise HEAD can use the matched GET route.
+@example {
+    import "kscript/http" as http
+    import "kscript/router" as router
+
+    let request = {status: 200, method: "GET", path: "/notes/7", query: "", headers: {}, body: ""}
+    let routes = router.table([router.get("/notes/:id", "note")])
+    let ctx: web.Context = web.dispatch(routes, request)
+    assert(ctx.status == http.ok)
+    assert(ctx.name == "note")
+    assert(ctx->id() == 7)
+}
 export fn dispatch(routes: router.Router, request: http.Request): Context {
     if request.status == http.methodNotAllowed => return rejected(request, http.methodNotAllowed, "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
     if request.status != http.ok => return rejected(request, request.status)
@@ -45,6 +56,16 @@ fn response(ctx: Context, body: string, contentType: string, status: http.Status
     return {status: status, body: body, contentType: contentType, allow: ctx.allow}
 }
 
+@example {
+    import "kscript/http" as http
+
+    let request = {status: 200, method: "GET", path: "/", query: "", headers: {}, body: ""}
+    let ctx: web.Context = {request: request, status: http.ok, name: "home", params: {}, allow: ""}
+    let reply = ctx->text("ready", http.created)
+    assert(reply.status == http.created)
+    assert(reply.contentType == "text/plain")
+    assert(reply.body == "ready")
+}
 export fn text(self: Context, body: string, status: http.StatusCode = http.ok): Response {
     return response(self, body, "text/plain", status)
 }
@@ -62,8 +83,8 @@ export fn error(self: Context, status: http.StatusCode = http.internalServerErro
     return text(self, "", status)
 }
 
-// All convenience responses go through response(), preserving failed routes
-// and their Allow header even when handlers choose a success response.
+/// All convenience responses go through response(), preserving failed routes
+/// and their Allow header even when handlers choose a success response.
 export fn isReady(self: Context): bool => self.status == http.ok
 export fn isMethod(self: Context, method: http.Method): bool => self.request.method == method
 export fn accepted(self: Context): Response => text(self, "", http.accepted)
@@ -74,13 +95,28 @@ export fn notFound(self: Context): Response => error(self, http.notFound)
 export fn conflict(self: Context): Response => error(self, http.conflict)
 export fn serviceUnavailable(self: Context): Response => error(self, http.serviceUnavailable)
 
-// Answer 422 for a failure caught at a typed boundary:
-// `let form: NewBook = data.values catch Type => return ctx->unprocessable(err)`.
-// The body names only the declared field path and type, never the input or
-// the failure message. Anything that is not a declared name is dropped.
+/// Answer 422 for a failure caught at a typed boundary:
+/// `let form: NewBook = data.values catch Type => return ctx->unprocessable(err)`.
+/// The body names only the declared field path and type, never the input or
+/// the failure message. Anything that is not a declared name is dropped.
+@example {
+    import "kscript/http" as http
+
+    let request = {status: 200, method: "POST", path: "/notes", query: "", headers: {}, body: ""}
+    let ctx: web.Context = {request: request, status: http.ok, name: "create", params: {}, allow: ""}
+    let reply = ctx->unprocessable({path: "title", expected: "Title"})
+    assert(reply.status == http.unprocessableContent)
+    assert(reply.contentType == "application/json")
+}
 export fn unprocessable(self: Context, err: map): Response => json(self, invalidInput(err), http.unprocessableContent)
 
-// The 422 body for a caught boundary failure, shared with kscript/routes.
+/// The 422 body for a caught boundary failure, shared with kscript/routes.
+@example {
+    let body = web.invalidInput({path: "title", expected: "Title"})
+    assert(body == '{"error":"invalid","path":"title","expected":"Title"}')
+    // Anything that is not a declared name is dropped.
+    assert(web.invalidInput({path: "a b", expected: "Title"}) == '{"error":"invalid","path":"","expected":"Title"}')
+}
 export fn invalidInput(err: map): string {
     let names = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.?[]"
     let path: string = err->get("path", "") catch => ""
@@ -112,8 +148,8 @@ export fn fieldName(name: string): bool {
     return name != "" and name.length <= 64 and letters->contains(name[0]) and name->containsOnly(letters + "0123456789_")
 }
 
-// Deprecated after F6: declare an interface and bind input with a typed
-// `let … catch Type`. Kept for one prerelease while examples migrate.
+/// Deprecated after F6: declare an interface and bind input with a typed
+/// `let … catch Type`. Kept for one prerelease while examples migrate.
 export fn rule(name: string, kind: Kind = Kind.text, required: bool = true, minLength: Length = 1, maxLength: Length = 8192): Rule {
     if not fieldName(name) or minLength > maxLength => throw WebContract "Invalid field name or length bounds"
     return {name: name, kind: kind, required: required, minLength: minLength, maxLength: maxLength}
@@ -161,7 +197,7 @@ export fn invalid(status: http.StatusCode, reason: string): Validation {
     return {ok: false, status: status, values: {}, errors: {_request: reason}}
 }
 
-// Decode each source independently. Never merge URL parameters into POST data.
+/// Decode each source independently. Never merge URL parameters into POST data.
 export fn input(self: Context): Validation {
     if self.status != http.ok => return invalid(self.status, "route")
     let request = self.request
@@ -186,9 +222,9 @@ export fn input(self: Context): Validation {
     return {ok: true, status: http.ok, values: fields, errors: {}}
 }
 
-// Only a complete, valid set of fields reaches application code. A failed
-// check exposes per-field errors without echoing submitted values or secrets.
-// Deprecated with `rule`.
+/// Only a complete, valid set of fields reaches application code. A failed
+/// check exposes per-field errors without echoing submitted values or secrets.
+/// Deprecated with `rule`.
 export fn check(fields: map, rules: list): Validation {
     if rules.length > 128 => throw WebContract "A form permits at most 128 field rules"
     var values = {}
@@ -220,7 +256,7 @@ export fn check(fields: map, rules: list): Validation {
     return {ok: true, status: http.ok, values: values, errors: {}}
 }
 
-// Deprecated with `rule`. Use `input` and a typed binding.
+/// Deprecated with `rule`. Use `input` and a typed binding.
 export fn validate(self: Context, rules: list): Validation {
     let data = input(self)
     if not data.ok => return data

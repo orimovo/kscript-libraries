@@ -5,8 +5,8 @@ import "kscript/middleware" as gate
 import "kscript/query" as codec
 import "kscript/web" as web
 
-// A rejected match still owns the path and method. Never fall through to
-// another handler or confuse a guard's 404 with an unmatched route.
+/// A rejected match still owns the path and method. Never fall through to
+/// another handler or confuse a guard's 404 with an unmatched route.
 export interface Context { request: http.Request, params: map }
 export interface Scope {
     request: http.Request, status: http.StatusCode, selected: bool, allow: string[],
@@ -31,8 +31,29 @@ fn join(prefix: string, path: string): string {
     return prefix == "/" ? path : (path == "/" ? prefix : prefix + path)
 }
 
-// Deprecated: an eager `guard` decides before routing. Prefer the lazy
-// `group(prefix, use: check)`, which runs `check` only for a matched route.
+/// Only the eager `guard` parameter is deprecated: it decides before routing.
+/// Prefer the lazy
+/// `group(prefix, use: check)`, which runs `check` only for a matched route.
+@example {
+    import "kscript/http" as http
+
+    fn version(ctx: routes.Context): bool => ctx.request->header("X-API-Version") == "1"
+    fn input(ctx: routes.Context): string => "Challenge " + ctx.params["id"]
+
+    fn app() {
+        routes {
+            get("/ping") { return "pong" }
+            group("/challenge/:id", use: version, failure: http.badRequest) {
+                get("/input", input)
+            }
+        }
+    }
+
+    let request = {status: 200, method: "GET", path: "/challenge/7/input", query: "", headers: {"x-api-version": "1"}, body: ""}
+    let ctx: routes.Context = {request: request, params: {id: "7"}}
+    assert(version(ctx))
+    assert(input(ctx) == "Challenge 7")
+}
 export fn group(self: Scope, prefix: string, guard: gate.Guard? = null): Scope {
     if self.selected { return self }
     let parent = {prefix: self.prefix, status: self.status}
@@ -54,24 +75,27 @@ fn restrict(self: Scope, guard: gate.Guard): Scope {
             prefix: self.prefix, parents: self.parents, params: status == http.ok ? self.params : {}}
 }
 
-// The compiler lowers `->use(check)` and `group(prefix, use: check)` to an
-// application call of `check(context(self))` once the route matches, then
-// passes the decision here. This library never holds or calls the function.
+/// The compiler lowers `->use(check)` and `group(prefix, use: check)` to an
+/// application call of `check(context(self))` once the route matches, then
+/// passes the decision here. This library never holds or calls the function.
+@internal
 export fn guardUse(self: Scope, allowed: bool, failure: gate.FailureStatus = http.forbidden): Scope {
     if allowed or not matches(self) { return self }
     return restrict(self, gate.guard(false, failure))
 }
 
-// `->can(ability)` reads like Laravel's `can` middleware (F16). It is the same
-// lazy guard as `->use`, answering 403 by default. The compiler calls the
-// ability in the application, binding its typed parameters such as
-// `book: Book` like a handler's, and passes only the decision here.
+/// `->can(ability)` reads like Laravel's `can` middleware (F16). It is the same
+/// lazy guard as `->use`, answering 403 by default. The compiler calls the
+/// ability in the application, binding its typed parameters such as
+/// `book: Book` like a handler's, and passes only the decision here.
+@internal
 export fn guardCan(self: Scope, allowed: bool, failure: gate.FailureStatus = http.forbidden): Scope {
     if allowed or not matches(self) { return self }
     return restrict(self, gate.guard(false, failure))
 }
 
-// A deferred policy sees only the selected request after earlier guards pass.
+/// A deferred policy sees only the selected request after earlier guards pass.
+@internal
 export fn modifyRequire(self: Scope, rule: policies.Policy): Scope {
     if not matches(self) { return self }
     return restrict(self, rule->check(self.request))
@@ -101,6 +125,19 @@ fn select(self: Scope, method: http.Method, path: string): Scope {
             prefix: self.prefix, parents: self.parents, params: {}}
 }
 
+@example {
+    fn show(ctx: routes.Context, id: int): string => "book " + id->toString()
+
+    fn app() {
+        routes {
+            get("/books/:id", show)
+        }
+    }
+
+    let request = {status: 200, method: "GET", path: "/books/7", query: "", headers: {}, body: ""}
+    let ctx: routes.Context = {request: request, params: {id: "7"}}
+    assert(show(ctx, 7) == "book 7")
+}
 export fn get(self: Scope, path: string): Scope => select(self, http.Method.GET, path)
 export fn head(self: Scope, path: string): Scope => select(self, http.Method.HEAD, path)
 export fn post(self: Scope, path: string): Scope => select(self, http.Method.POST, path)
@@ -109,17 +146,20 @@ export fn patch(self: Scope, path: string): Scope => select(self, http.Method.PA
 export fn delete(self: Scope, path: string): Scope => select(self, http.Method.DELETE, path)
 export fn options(self: Scope, path: string): Scope => select(self, http.Method.OPTIONS, path)
 
-// Named routes (F12). The compiler replaces the placeholder member with every
-// `->name(word)` in the program, and fills `index()` from source as
-// `{word: {call, args}}`, where `args` are the literal group prefixes and path.
-// No routes block runs to build them.
-// `resource("/books", books, key: "book")` routes each of these actions that
-// the module exports, in this order. The compiler reads this literal and
-// never runs it. `create` precedes `show`, so `/create` is never a key.
+/// Named routes (F12). The compiler replaces the placeholder member with every
+/// `->name(word)` in the program, and fills `index()` from source as
+/// `{word: {call, args}}`, where `args` are the literal group prefixes and path.
+/// No routes block runs to build them.
+/// `resource("/books", books, key: "book")` routes each of these actions that
+/// the module exports, in this order. The compiler reads this literal and
+/// never runs it. `create` precedes `show`, so `/create` is never a key.
+@internal
 export const resourceChildren: string = "index get, create get /create, store post, show get /:key, edit get /:key/edit, update put /:key, update patch /:key, destroy delete /:key"
 
 export enum RouteName { unnamed }
+@internal
 export fn index(): map => {}
+@internal
 export fn modifyName(self: Scope, name: RouteName): Scope => self
 
 fn encode(text: string): string {
@@ -141,9 +181,20 @@ fn encode(text: string): string {
     return out
 }
 
-// A relative URL for a named route, such as `url(bookPage, id: 7)`. Path
-// parameters come from `values` and the rest become the query string. Every
-// value is percent-encoded, so a value cannot add a segment, host or query.
+/// A relative URL for a named route, such as `url(bookPage, id: 7)`. Path
+/// parameters come from `values` and the rest become the query string. Every
+/// value is percent-encoded, so a value cannot add a segment, host or query.
+@example {
+    fn show(ctx: routes.Context, id: int): string => "book " + id->toString()
+
+    fn app() {
+        routes { get("/books/:id", show)->name(bookPage) }
+    }
+
+    assert(routes.url(bookPage, id: 7) == "/books/7")
+    assert(routes.url(bookPage, id: 7, tab: "a b") == "/books/7?tab=a%20b")
+    assert(routes.url(bookPage, id: "../x") == "/books/..%2Fx")
+}
 export fn url(name: RouteName, values?: map): string {
     let entry = index()[name] ?? throw RouteContract "Unknown route name"
     let given = values ?? {}
@@ -176,9 +227,9 @@ export fn context(self: Scope): Context {
     return {request: self.request, params: self.params}
 }
 
-// A typed handler parameter after the context reads its path segment
-// first, then the first query pair with the same name. The compiler
-// converts the text to the declared type before the handler runs.
+/// A typed handler parameter after the context reads its path segment
+/// first, then the first query pair with the same name. The compiler
+/// converts the text to the declared type before the handler runs.
 export fn param(self: Scope, name: string): string? {
     if name in self.params { return self.params[name] }
     let decoded = codec.decode(self.request.query)
@@ -189,13 +240,13 @@ export fn param(self: Scope, name: string): string? {
     return null
 }
 
-// A lazy guard's typed parameters read path segments only (F16). A query
-// value must never choose the record a guard authorises.
+/// A lazy guard's typed parameters read path segments only (F16). A query
+/// value must never choose the record a guard authorises.
 export fn pathParam(self: Scope, name: string): string? => self.params->has(name) ? self.params[name] : null
 
-// A handler returning text gets a 200 plain-text reply. A handler returning
-// a web.Response chooses its status and content type. A server error never
-// exposes its body, as in kscript/web.
+/// A handler returning text gets a 200 plain-text reply. A handler returning
+/// a web.Response chooses its status and content type. A server error never
+/// exposes its body, as in kscript/web.
 export fn handleText(self: Scope, value: string): bool {
     if not matches(self) { return finish(self) }
     return http.respond(self.request, http.ok, value)
@@ -211,9 +262,27 @@ fn reply(body: string, contentType: string, status: http.StatusCode): web.Respon
     return {status: status, body: body, contentType: contentType, allow: ""}
 }
 
-// A redirect to a named route, such as `ctx->redirect(bookPage, id: 7)`.
-// The target comes from the program index, never from request text, and
-// `url` percent-encodes every value, so it stays on this origin.
+/// A redirect to a named route, such as `ctx->redirect(bookPage, id: 7)`.
+/// The target comes from the program index, never from request text, and
+/// `url` percent-encodes every value, so it stays on this origin.
+@example {
+    import "kscript/web" as web
+
+    fn show(ctx: routes.Context, id: int): string => "book " + id->toString()
+    fn store(ctx: routes.Context): web.Response => ctx->redirect(bookPage, id: 7)
+
+    fn app() {
+        routes {
+            get("/books/:id", show)->name(bookPage)
+            post("/books", store)
+        }
+    }
+
+    let ctx: routes.Context = {request: {status: 200, method: "POST", path: "/books", query: "", headers: {}, body: ""}, params: {}}
+    let reply = ctx->redirect(bookPage, id: 7)
+    assert(reply.status == 303)
+    assert(reply.location == "/books/7")
+}
 export fn redirect(self: Context, name: RouteName, status: http.StatusCode = http.seeOther, values?: map): web.Response {
     if not (status in [http.found, http.seeOther, http.temporaryRedirect, http.permanentRedirect]) => throw RouteContract "Expected a redirect status"
     let target = url(name, values)
@@ -225,8 +294,8 @@ export fn text(self: Context, body: string, status: http.StatusCode = http.ok): 
 export fn html(self: Context, markup: string, status: http.StatusCode = http.ok): web.Response => reply(markup, "text/html", status)
 export fn json(self: Context, encoded: string, status: http.StatusCode = http.ok): web.Response => reply(encoded, "application/json", status)
 
-// Answer 422 for a failure caught at a typed boundary, as kscript/web does:
-// `let form: NewBook = raw catch Type => return ctx->unprocessable(err)`.
+/// Answer 422 for a failure caught at a typed boundary, as kscript/web does:
+/// `let form: NewBook = raw catch Type => return ctx->unprocessable(err)`.
 export fn unprocessable(self: Context, err: map): web.Response => reply(web.invalidInput(err), "application/json", http.unprocessableContent)
 
 export fn finish(self: Scope): bool {
@@ -241,8 +310,9 @@ export fn finish(self: Scope): bool {
     return http.respond(request, http.notFound)
 }
 
-// A catchable failure thrown by a selected handler. The body never echoes
-// err.message, and fatal codes never reach this hook.
+/// A catchable failure thrown by a selected handler. The body never echoes
+/// err.message, and fatal codes never reach this hook.
+@internal
 export fn fail(self: Scope, err: map): bool {
     let kind = err.type
     let status = kind == "NotFound" ? http.notFound
@@ -252,8 +322,8 @@ export fn fail(self: Scope, err: map): bool {
     return http.respond(self.request, status)
 }
 
-// A handler parameter that is missing or does not convert. A path parameter
-// answers 404 because the URL names nothing. Other input answers 422.
+/// A handler parameter that is missing or does not convert. A path parameter
+/// answers 404 because the URL names nothing. Other input answers 422.
 export fn reject(self: Scope, name: string): bool {
     return http.respond(self.request, self.params->has(name) ? http.notFound : http.unprocessableContent)
 }
