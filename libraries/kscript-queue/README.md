@@ -1,5 +1,25 @@
 # kscript/queue
 
+## Queue blocks
+
+```kscript fragment
+import "kscript/queue" as queue
+
+queue Dead {}
+queue Reading(driver: service, retries: 3, backoff: 30s, lease: 60s, deadLetter: Dead, labels: {team: "books"}) {}
+```
+
+| Option | Meaning |
+| --- | --- |
+| Block name | The queue name in kebab case: `DeadLetters` is `dead-letters` |
+| `driver` | `service`, the provider's local store. Redis needs list commands that `kscript/redis` lacks, so it is not offered |
+| `retries` | Attempts (1 to 100, default 3) before a job is dead-lettered, or kept as failed without a target |
+| `backoff`, `lease` | Delay before a retry, and how long a reserved job stays leased |
+| `deadLetter` | Another queue block. It receives the payload with the failure code, attempts and error type |
+| `labels` | An object of up to eight entries, copied into the dead-letter record |
+
+[Jobs](../kscript-job/README.md) list the queues they may run on, `job Digest(queues: [Reading, Mail])`, and [workers](../kscript-worker/README.md) serve one. The string functions below stay the transport and work without blocks.
+
 Declare `kscript/service` and `kscript/queue` in the application with `"service": true` on the queue dependency. Set `"jobs"` in the provider's private `kscript-services.json` to an absolute path to a new SQLite database, separate from identity and application SQL. Run the producer and workers with `--service /absolute/path/to/kscript-services` against the same local store.
 
 ```kscript

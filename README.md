@@ -44,7 +44,7 @@ The [notebook walkthrough](examples/notebook/README.md) builds an API with a pri
 | Ranked search, cache entries and disk storage | [search](libraries/kscript-search/README.md), [cache](libraries/kscript-cache/README.md), [storage](libraries/kscript-storage/README.md) |
 | Queued mail and chat model adapters | [mail](libraries/kscript-mail/README.md), [ai](libraries/kscript-ai/README.md) |
 | Managed workers, interval schedules, retries and failed jobs | [queue](libraries/kscript-queue/README.md) |
-| Typed jobs and workers, `job Name(queue:) { fields }` | [job](libraries/kscript-job/README.md), [worker](libraries/kscript-worker/README.md) |
+| Typed jobs, queue blocks and workers, `job Name(queues: [Q]) { fields }` | [job](libraries/kscript-job/README.md), [worker](libraries/kscript-worker/README.md) |
 | Typed HTML views, `view Name(book: Book) { … }` | [view](libraries/kscript-view/README.md) |
 | Routing, forms, validation and server-rendered actions | [text routes](libraries/kscript-routes/README.md), [http](libraries/kscript-http/README.md), [web](libraries/kscript-web/README.md), [middleware and guards](libraries/kscript-middleware/README.md), [live](libraries/kscript-live/README.md) |
 | Outbound HTTP and HTTPS | [client](libraries/kscript-client/README.md) |
@@ -52,6 +52,12 @@ The [notebook walkthrough](examples/notebook/README.md) builds an API with a pri
 | Linux dialogs | [desktop](libraries/kscript-desktop/README.md) |
 
 A package can keep its public contract in [src/types.kscript](libraries/kscript-web/src/types.kscript) and implementations in [src/index.kscript](libraries/kscript-web/src/index.kscript). The manifest lists declaration files under `parts`. Consumers import one namespace. The installer, pins and locks cover both files.
+
+## Planned
+
+| Item | Waits for |
+| --- | --- |
+| Redis list support for the queue driver (`queue Reading(driver: redis)`) | List commands (push, pop, move) in [redis](libraries/kscript-redis/README.md), which has string keys only. Today `driver` offers `service` alone |
 
 ## Run a server-rendered page
 

@@ -1,12 +1,12 @@
 import "kscript/convert" as convert
 import "kscript/json" as json
-import "kscript/queue" as queues
+import "kscript/queue" as store
 
 /// The compiler describes each field of a `job Name(...) { … }` block. The
 /// library only receives these values, never the source.
 export interface FieldType { name: string, nullable: bool, refinement: string?, default: any }
-/// A declared job: its name, queue and retry policy, plus the declared field names.
-export interface Spec { name: string, queue: slug, attempts: queues.Attempts, backoff: duration, fields: map }
+/// A declared job: its name, the queues it may run on, plus the declared field names.
+export interface Spec { name: string, queues: list<store.Queue>, fields: map }
 /// A job recorded by `fake()` instead of reaching a queue.
 export interface Dispatched { name: string, queue: slug, payload: string, delaySeconds: int }
 export interface Fake { dispatched: list }
@@ -16,18 +16,48 @@ export interface Fake { dispatched: list }
 export const version: string = "kjob1"
 export const maxPayload: int = 8000
 
-/// `job PlanReading(queue: "reading", attempts: 3, backoff: 30s) { book: Book }`
-/// declares the job and, through the compiler, the record type `PlanReading`.
-export fn block(name: string, queue: slug = "default", attempts: queues.Attempts = 3, backoff: duration = 30s): Spec {
-    return {name: name, queue: queue, attempts: attempts, backoff: backoff, fields: {}}
+/// `job SendDigest(queues: [Reading, Mail]) { title: string  fn handle(item: SendDigest): bool { … } }`
+/// declares the job, the record type `SendDigest` and the queues it may run on. The list holds
+/// one to sixteen distinct queue blocks. The first is the default for `dispatch`.
+export fn block(name: string, queues: list<store.Queue>): Spec {
+    if queues.length == 0 or queues.length > 16 => throw JobError "A job lists one to sixteen queues"
+    var seen = []
+    for each in queues {
+        if seen->contains(each.name) => throw JobError "A job lists each queue once"
+        seen = seen->push(each.name)
+    }
+    return {name: name, queues: queues, fields: {}}
 }
+
+/// How one run of a job's handler ended. `code` is empty on success, else `rejected` (the
+/// payload broke the record's declaration, so the handler never ran), `failed` (it answered
+/// false) or `threw`. `error` is the thrown error's type, never its message, which may
+/// quote payload text.
+export interface Attempt { ok: bool, code: string, error: string }
+
+/// Run the job's own handler on a decoded payload. A record that breaks its declaration is a
+/// `Type` failure raised at the handler's entry, so the handler body never sees it.
+export fn perform(self: Spec, data: map): Attempt {
+    try {
+        if self->handle(data) => return {ok: true, code: "", error: ""}
+        return {ok: false, code: "failed", error: ""}
+    } catch Type {
+        return {ok: false, code: "rejected", error: "Type"}
+    } catch err {
+        return {ok: false, code: "threw", error: "{err.type}"}
+    }
+}
+
+/// The handler. `handle(item: Name): bool` runs inside the block, receives the checked record
+/// and returns `true` to acknowledge or `false` to retry. A worker calls it, nothing else does.
+export fn requiredHandle(self: Spec, item: Self): bool => true
 
 /// Every field is part of the payload and checked again when a worker decodes it.
 /// The stored kind is the field's base type, with `?` when it can be null.
 export fn field(self: Spec, name: string, type: FieldType): Spec {
     if self.fields->has(name) or self.fields->keys().length >= 32 => throw JobError "Duplicate or too many job fields"
     let kind = type.nullable ? type.name + "?" : type.name
-    return {name: self.name, queue: self.queue, attempts: self.attempts, backoff: self.backoff, fields: self.fields->set(name, kind)}
+    return {name: self.name, queues: self.queues, fields: self.fields->set(name, kind)}
 }
 
 fn encoded(value: any, depth: int): string {
@@ -94,25 +124,36 @@ export fn stored(self: Spec, data: map): string {
     return text
 }
 
-/// Queue one job. A wrong or missing field, or a wrong type, is a compile
-/// error. `key` makes a repeat dispatch of the same job a no-op. Returns the
-/// queued job's ID.
-export fn dispatch(self: Spec, payload: Self, delay: duration = 0s, key: string = ""): int {
-    let text = stored(self, payload)
-    return queues.enqueue(self.queue, text, seconds(delay), self.attempts, key)
+// The queue a dispatch picks: the one named by `on`, which the compiler limited to this job's
+// list and which arrives as the block's name, else the job's first. It is checked again here.
+fn chosen(self: Spec, on: string?): store.Queue {
+    if on == null => return self.queues[0]
+    let wanted = store.slugOf(on ?? "")
+    for each in self.queues {
+        if each.name == wanted => return each
+    }
+    throw JobError "The job does not list this queue"
 }
 
-/// Queue the job again every `every`. The queue's own clock serializes ticks.
-export fn schedule(self: Spec, payload: Self, every: duration): int? {
-    let text = stored(self, payload)
+/// Queue one job on one of its queues. `on: Reading` must be a queue the job lists, otherwise
+/// it is a compile error (`KS_ENUM`). Without `on` the job's first queue is used. A wrong or
+/// missing field, or a wrong type, is a compile error. `key` makes a repeat dispatch of the
+/// same job a no-op. Returns the queued job's ID.
+export fn dispatch(self: Spec, payload: Self, on: Self.queues? = null, delay: duration = 0s, key: string = ""): int {
+    let target = chosen(self, on)
+    return store.enqueue(target.name, stored(self, payload), seconds(delay), target.retries, key)
+}
+
+/// Queue the job again every `every`, on one of its queues. The queue's own clock serializes ticks.
+export fn schedule(self: Spec, payload: Self, every: duration, on: Self.queues? = null): int? {
+    let target = chosen(self, on)
     let task: slug = self.name->lower()
-    return queues.schedule(self.queue, task, text, seconds(every), self.attempts)
+    return store.schedule(target.name, task, stored(self, payload), seconds(every), target.retries)
 }
 
-/// Decode a stored payload for a handler parameter such as `job: PlanReading`.
-/// A payload of another job, other fields or bad JSON is `null`, so the worker
-/// retries it and the queue eventually keeps it in the failed list.
-export fn bind(self: Spec, key: string): Self? {
+/// Decode a stored payload for the worker. A payload of another job, other fields or bad JSON
+/// is `null`. The record's own declaration is checked again when the handler is called.
+export fn decode(self: Spec, key: string): map? {
     let head = prefix(self)
     if not key->startsWith(head) or key.length > maxPayload => return null
     // The JSON reader stops execution on an integer beyond 64 bits. Refuse long digit runs first.
@@ -134,13 +175,18 @@ export fn fake(): Fake => {dispatched: []}
 
 /// Record a dispatch without a queue. Use it in tests of the code that dispatches.
 @example {
-    job Ping(queue: "pings") { to: string }
+    import "kscript/queue" as queue
+    queue Pings {}
+    job Ping(queues: [Pings]) {
+        to: string
+        fn handle(item: Ping): bool { return true }
+    }
     let recorded = job.fake()->record(Ping, {to: "ann"}, delay: 1m)
     assert(recorded->count(Ping) == 1)
     assert(recorded.dispatched[0].delaySeconds == 60)
 }
-export fn record(self: Fake, spec: Spec, data: map, delay: duration = 0s): Fake {
-    let item = {name: spec.name, queue: spec.queue, payload: stored(spec, data), delaySeconds: seconds(delay)}
+export fn record(self: Fake, spec: Spec, data: map, delay: duration = 0s, on: string? = null): Fake {
+    let item = {name: spec.name, queue: chosen(spec, on).name, payload: stored(spec, data), delaySeconds: seconds(delay)}
     return {dispatched: self.dispatched->push(item)}
 }
 

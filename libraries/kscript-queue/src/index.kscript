@@ -1,5 +1,30 @@
 import "kscript/service" as service
 
+/// The queue name a block name stands for: `DeadLetters` is `dead-letters`.
+export fn slugOf(name: string): slug {
+    var out = ""
+    var first = true
+    for char in name->chars() {
+        let lower = char->lower()
+        if lower != char and not first { out = out + "-" }
+        out = out + lower
+        first = false
+    }
+    return out
+}
+
+/// `queue Reading(driver: service, retries: 3, backoff: 30s, lease: 60s, deadLetter: Failed) { }`
+/// declares a queue named after the block, in kebab case: `DeadLetters` is `dead-letters`.
+/// A job lists the queues it may run on, `job Digest(queues: [Reading, Mail])`, and a worker
+/// serves one of them. A queue named in `deadLetter` receives the payload with its failure
+/// details after the last attempt. `labels` is a small object copied into that record.
+export fn block(name: string, driver: Driver = service, retries: Attempts = 3, backoff: duration = 30s, lease: duration = 60s, deadLetter: Queue? = null, labels: map? = null): Queue {
+    let slugged = slugOf(name)
+    if name.length > 100 => throw QueueError "Queue name is too long"
+    if labels != null and (labels->keys().length > 8) => throw QueueError "A queue has at most 8 labels"
+    return {name: slugged, driver: driver, retries: retries, backoff: backoff, lease: lease, deadLetter: deadLetter?.name, labels: labels}
+}
+
 /// Adds a job to the named queue and returns its ID. Delay, attempt limit and lease values are range-checked types; a nonempty key is passed to the provider. Throws QueueError on an invalid receipt.
 export fn enqueue(name: slug, payload: string, delaySeconds: DelaySeconds = 0, maxAttempts: Attempts = 3, key: string = ""): int {
     let reply = service.call(["queue.enqueue", "{name}", payload, "{delaySeconds}", "{maxAttempts}", key])
