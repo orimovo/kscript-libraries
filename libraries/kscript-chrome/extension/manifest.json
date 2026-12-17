@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "KScript Highlighter",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "minimum_chrome_version": "105",
   "description": "Colour KScript files and diffs on GitHub and KScript examples on the web.",
   "permissions": ["alarms", "storage"],
