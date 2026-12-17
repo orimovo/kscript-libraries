@@ -89,6 +89,61 @@ export fn patch(self: Scope, path: string): Scope => select(self, http.Method.PA
 export fn delete(self: Scope, path: string): Scope => select(self, http.Method.DELETE, path)
 export fn options(self: Scope, path: string): Scope => select(self, http.Method.OPTIONS, path)
 
+// Named routes (F12). The compiler replaces the placeholder member with every
+// `->name(word)` in the program, and fills `index()` from source as
+// `{word: {call, args}}`, where `args` are the literal group prefixes and path.
+// No routes block runs to build them.
+export enum RouteName { unnamed }
+export fn index(): map => {}
+export fn modifyName(self: Scope, name: RouteName): Scope => self
+
+fn encode(text: string): string {
+    // A dot segment would be normalised away by clients.
+    if text == "." or text == ".." => return text->replace(".", "%2E")
+    let safe = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+    let hex = "0123456789ABCDEF"
+    var out = ""
+    for c in text->chars() {
+        if safe->contains(c) {
+            out = out + c
+        } else {
+            for b in c->utf8Bytes() {
+                let high = b->divFloor(16)
+                out = out + "%" + hex->slice(high, high + 1) + hex->slice(b % 16, b % 16 + 1)
+            }
+        }
+    }
+    return out
+}
+
+// A relative URL for a named route, such as `url(bookPage, id: 7)`. Path
+// parameters come from `values` and the rest become the query string. Every
+// value is percent-encoded, so a value cannot add a segment, host or query.
+export fn url(name: RouteName, values?: map): string {
+    let entry = index()[name] ?? throw RouteContract "Unknown route name"
+    let given = values ?? {}
+    var path = "/"
+    for part in entry->split("\n") { path = join(path, part) }
+    var used = []
+    var segments = []
+    for segment in path->split("/") {
+        if segment->startsWith(":") {
+            let key = segment->slice(1)
+            if given[key] == null or "{given[key]}" == "" => throw RouteContract "Missing a path parameter"
+            segments = segments->push(encode("{given[key]}"))
+            used = used->push(key)
+        } else {
+            segments = segments->push(segment)
+        }
+    }
+    var query = []
+    for key, value in given {
+        if not (key in used) => query = query->push(encode(key) + "=" + encode("{value}"))
+    }
+    let base = segments->join("/")
+    return query.length == 0 ? base : base + "?" + query->join("&")
+}
+
 export fn matches(self: Scope): bool => self.selected and self.status == http.ok and self.request.status == http.ok
 
 export fn context(self: Scope): Context {
