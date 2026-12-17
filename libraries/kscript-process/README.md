@@ -27,7 +27,7 @@ kscript build main.kscript --out app --locked
 
 ## Arguments and results
 
-`run(args: string[]): Result` passes each string as one argument without shell expansion. Pass `[]` for no arguments. The child starts in the executable's directory with a cleared environment and null stdin.
+`run(args: list<string>): Result` passes each string as one argument without shell expansion. Pass `[]` for no arguments. The child starts in the executable's directory with a cleared environment and null stdin.
 
 - `code` is the integer exit code. A nonzero exit returns a result. Signal termination without an exit code gives `-1`.
 - `output` and `errors` contain stdout and stderr respectively. Both must be UTF-8. The host preserves line endings.

@@ -7,7 +7,7 @@ fn bulk(value: string): string {
     return "$" + "{size}\r\n{value}\r\n"
 }
 
-fn request(args: string[]): string {
+fn request(args: list<string>): string {
     var data = "*{args.length}\r\n"
     for arg in args { data += bulk(arg) }
     let wire = hostExchange("{data}*1\r\n$4\r\nQUIT\r\n", "")
@@ -40,7 +40,7 @@ export fn set(key: string, value: string, ttlSeconds: TtlSeconds = 0): bool {
     return true
 }
 
-fn changed(args: string[]): bool {
+fn changed(args: list<string>): bool {
     let reply = request(args)
     if not (reply == ":0" or reply == ":1") => throw RedisError "Expected zero or one changed key"
     return reply == ":1"

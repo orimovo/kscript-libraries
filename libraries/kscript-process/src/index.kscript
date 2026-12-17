@@ -2,4 +2,4 @@ export interface Result { code: int, output: string, errors: string }
 
 // The caller grants one trusted executable with --exec. Each string is one argument.
 // Returns the exit code and captured UTF-8 streams as code, output and errors.
-export fn run(args: string[]): Result => hostProcess(args)
+export fn run(args: list<string>): Result => hostProcess(args)
