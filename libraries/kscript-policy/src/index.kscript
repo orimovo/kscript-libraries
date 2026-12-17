@@ -4,19 +4,30 @@ import "kscript/middleware" as gate
 /// A named policy and the status it answers when denied.
 export interface Policy { name: string, failure: gate.FailureStatus }
 
+// `strict: true` is read by the compiler (F16 B): a route that binds the model
+// of `policy Book(strict: true)` must carry one of its abilities.
 /// Declares a policy with a name and a failure status, default 403.
-export fn block(name: string, failure: gate.FailureStatus = http.forbidden): Policy {
+export fn block(name: string, failure: gate.FailureStatus = http.forbidden, strict: bool = false): Policy {
     return {name: name, failure: failure}
 }
 
-/// Always false. A policy denies by default until a rule is declared.
-export fn requiredAllowed(self: Policy, request: http.Request): bool => false
+/// An open method set (F16 B): any other `fn` in the block is an ability. The
+/// compiler lifts it to `Name.fn` and the library sees only the name. A method
+/// named by a hook below, such as `allowed`, stays a block method.
+export fn member(self: Policy, name: string): Policy => self
+
+/// An omitted `allowed` denies.
+export fn optionalAllowed(self: Policy, request: http.Request): bool => false
 
 /// Turns the policy decision for a request into a middleware guard that fails with the policy status.
 export fn check(self: Policy, request: http.Request): gate.Guard {
     return gate.guard(self->allowed(request), self.failure)
 }
 
+// Authorize inside a handler (F16). A denial throws Forbidden, which the
+// routes `fail` hook answers with a bare 403. The message is constant and is
+// never sent to the client. Pass the ability's decision, such as
+// `policy.authorize(books.update(user, book))`.
 /// Authorize inside a handler (F16). A denial throws Forbidden, which the
 /// routes `fail` hook answers with a bare 403. The message is constant and is
 /// never sent to the client. Pass the ability's decision, such as

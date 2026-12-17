@@ -30,7 +30,7 @@
         "sha256": "5fe6c0f73d65b79e976c57a1fcbfef2872c66ef761f93a664a7cad80dbd58544",
         "version": "0.2.4"
       },
-      "sha256": "42d86c354b3965f50dd1ea96f5ff8c5344e640bff2b1c0a2e7fa3f96e2bdab35"
+      "sha256": "b92fba864b1ffbbe9a73b10d13c28c0d05a63669010fbe0d3a9f6f8294556d90"
     },
     "kscript-http/src/index.kscript": {
       "imports": {},

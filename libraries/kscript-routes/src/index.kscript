@@ -4,11 +4,16 @@ import "kscript/http" as http
 import "kscript/middleware" as gate
 import "kscript/query" as codec
 import "kscript/web" as web
+import "kscript/json" as escape
 
+/// The older handler context. Handlers no longer take one: a parameter of this
+/// type is the compile error `KS_RENAMED`. Ask for `request: http.Request`, for
+/// the path values and models, or for a provider type such as `auth.User`.
+export interface Context { request: http.Request, params: map }
+/// A redirect result. Build it with `redirect(routeName, id: 7)`.
+export interface Redirect { location: string, status: http.StatusCode }
 /// A rejected match still owns the path and method. Never fall through to
 /// another handler or confuse a guard's 404 with an unmatched route.
-export interface Context { request: http.Request, params: map }
-/// Routing state threaded through a routes block: the request, the current status, whether a route was selected, the methods allowed for the path, the group prefix stack and captured path parameters.
 export interface Scope {
     request: http.Request, status: http.StatusCode, selected: bool, allow: string[],
     prefix: string, parents: list, params: map
@@ -39,8 +44,8 @@ fn join(prefix: string, path: string): string {
 @example {
     import "kscript/http" as http
 
-    fn version(ctx: routes.Context): bool => ctx.request->header("X-API-Version") == "1"
-    fn input(ctx: routes.Context): string => "Challenge " + ctx.params["id"]
+    fn version(request: http.Request): bool => request->header("X-API-Version") == "1"
+    fn input(id: int): string => "Challenge " + id->toString()
 
     fn app() {
         routes {
@@ -52,9 +57,8 @@ fn join(prefix: string, path: string): string {
     }
 
     let request = {status: 200, method: "GET", path: "/challenge/7/input", query: "", headers: {"x-api-version": "1"}, body: ""}
-    let ctx: routes.Context = {request: request, params: {id: "7"}}
-    assert(version(ctx))
-    assert(input(ctx) == "Challenge 7")
+    assert(version(request))
+    assert(input(7) == "Challenge 7")
 }
 export fn group(self: Scope, prefix: string, guard: gate.Guard? = null): Scope {
     if self.selected { return self }
@@ -79,7 +83,7 @@ fn restrict(self: Scope, guard: gate.Guard): Scope {
 }
 
 /// The compiler lowers `->use(check)` and `group(prefix, use: check)` to an
-/// application call of `check(context(self))` once the route matches, then
+/// application call of `check(…)` once the route matches, then
 /// passes the decision here. This library never holds or calls the function.
 @internal
 export fn guardUse(self: Scope, allowed: bool, failure: gate.FailureStatus = http.forbidden): Scope {
@@ -129,7 +133,7 @@ fn select(self: Scope, method: http.Method, path: string): Scope {
 }
 
 @example {
-    fn show(ctx: routes.Context, id: int): string => "book " + id->toString()
+    fn show(id: int): string => "book " + id->toString()
 
     fn app() {
         routes {
@@ -137,9 +141,7 @@ fn select(self: Scope, method: http.Method, path: string): Scope {
         }
     }
 
-    let request = {status: 200, method: "GET", path: "/books/7", query: "", headers: {}, body: ""}
-    let ctx: routes.Context = {request: request, params: {id: "7"}}
-    assert(show(ctx, 7) == "book 7")
+    assert(show(7) == "book 7")
 }
 export fn get(self: Scope, path: string): Scope => select(self, http.Method.GET, path)
 /// Selects this route if the request is a HEAD for the path, within the current group prefix.
@@ -197,7 +199,7 @@ fn encode(text: string): string {
 /// parameters come from `values` and the rest become the query string. Every
 /// value is percent-encoded, so a value cannot add a segment, host or query.
 @example {
-    fn show(ctx: routes.Context, id: int): string => "book " + id->toString()
+    fn show(id: int): string => "book " + id->toString()
 
     fn app() {
         routes { get("/books/:id", show)->name(bookPage) }
@@ -235,13 +237,33 @@ export fn url(name: RouteName, values?: map): string {
 /// True when a route was selected and neither the guard status nor the request status is a failure.
 export fn matches(self: Scope): bool => self.selected and self.status == http.ok and self.request.status == http.ok
 
-/// Returns the request and path parameters of the selected route. Throws RouteContract unless a route was selected and permitted.
-export fn context(self: Scope): Context {
-    if not matches(self) => throw RouteContract "Context requires a selected and permitted route"
-    return {request: self.request, params: self.params}
+/// The raw request, for `fn show(request: http.Request)`. Handlers take only
+/// what they use. The compiler supplies each parameter by its kind.
+export fn request(self: Scope): http.Request => self.request
+
+/// The decoded request body, for a handler parameter typed by an interface
+/// such as `input: NewBook`. Only a URL-encoded form body in UTF-8 is read.
+/// A repeated field, a malformed body or any other media type gives `null`,
+/// which the compiler turns into `reject`. The compiler converts the text of
+/// each declared field and checks the interface before the handler runs.
+export fn input(self: Scope): map? {
+    let request = self.request
+    if request.method in [http.Method.GET, http.Method.HEAD] { return null }
+    let mime = request.headers->get("content-type", "")->lower()
+    let media = mime->before(";")->trim()
+    let charset = mime->contains(";") ? mime->after(";")->trim() : "charset=utf-8"
+    if media != "application/x-www-form-urlencoded" or charset != "charset=utf-8" { return null }
+    let decoded = codec.decode(request.body, form: true)
+    if decoded.error != null { return null }
+    var fields = {}
+    for pair in decoded.pairs {
+        if fields->has(pair[0]) { return null }
+        fields = fields->set(pair[0], pair[1])
+    }
+    return fields
 }
 
-/// A typed handler parameter after the context reads its path segment
+/// A typed handler parameter reads its path segment
 /// first, then the first query pair with the same name. The compiler
 /// converts the text to the declared type before the handler runs.
 export fn param(self: Scope, name: string): string? {
@@ -266,6 +288,39 @@ export fn handleText(self: Scope, value: string): bool {
     return http.respond(self.request, http.ok, value)
 }
 
+/// A handler returning data (a record, interface, list or map) gets a 200
+/// JSON reply. The declared result type picks this hook, never the value.
+@internal
+export fn handleJson(self: Scope, value: any): bool {
+    if not matches(self) { return finish(self) }
+    return http.respond(self.request, http.ok, jsonText(value, 0), contentType: "application/json")
+}
+
+/// A handler returning `Redirect` answers with its status and Location.
+@internal
+export fn handleRedirect(self: Scope, value: Redirect): bool {
+    if not matches(self) { return finish(self) }
+    return http.respond(self.request, value.status, location: value.location)
+}
+
+fn jsonText(value: any, depth: int): string {
+    if depth > 16 => throw RouteContract "Response data nests too deeply"
+    let kind = value->type()
+    if kind == "null" => return "null"
+    if kind in ["int", "float", "bool"] => return "{value}"
+    if kind == "list" {
+        var parts = []
+        for item in value { parts = parts->push(jsonText(item, depth + 1)) }
+        return "[" + parts->join(",") + "]"
+    }
+    if kind == "map" {
+        var parts = []
+        for key, item in value { parts = parts->push(escape.quote(key) + ":" + jsonText(item, depth + 1)) }
+        return "\{" + parts->join(",") + "\}"
+    }
+    return escape.quote("{value}")
+}
+
 /// Sends a web.Response for the selected route with its status, content type and location. A body is dropped for any server error status. Falls back to finish when no route matched.
 export fn handle(self: Scope, value: web.Response): bool {
     if not matches(self) { return finish(self) }
@@ -277,14 +332,12 @@ fn reply(body: string, contentType: string, status: http.StatusCode): web.Respon
     return {status: status, body: body, contentType: contentType, allow: ""}
 }
 
-/// A redirect to a named route, such as `ctx->redirect(bookPage, id: 7)`.
+/// A redirect to a named route, such as `redirect(bookPage, id: 7)`.
 /// The target comes from the program index, never from request text, and
 /// `url` percent-encodes every value, so it stays on this origin.
 @example {
-    import "kscript/web" as web
-
-    fn show(ctx: routes.Context, id: int): string => "book " + id->toString()
-    fn store(ctx: routes.Context): web.Response => ctx->redirect(bookPage, id: 7)
+    fn show(id: int): string => "book " + id->toString()
+    fn store(): routes.Redirect => routes.redirect(bookPage, id: 7)
 
     fn app() {
         routes {
@@ -293,28 +346,28 @@ fn reply(body: string, contentType: string, status: http.StatusCode): web.Respon
         }
     }
 
-    let ctx: routes.Context = {request: {status: 200, method: "POST", path: "/books", query: "", headers: {}, body: ""}, params: {}}
-    let reply = ctx->redirect(bookPage, id: 7)
+    let reply = routes.redirect(bookPage, id: 7)
     assert(reply.status == 303)
     assert(reply.location == "/books/7")
 }
-export fn redirect(self: Context, name: RouteName, status: http.StatusCode = http.seeOther, values?: map): web.Response {
+export fn redirect(name: RouteName, status: http.StatusCode = http.seeOther, values?: map): Redirect {
     if not (status in [http.found, http.seeOther, http.temporaryRedirect, http.permanentRedirect]) => throw RouteContract "Expected a redirect status"
     let target = url(name, values)
     if target.length > 2048 => throw RouteContract "Redirect target exceeds 2048 characters"
-    return {status: status, body: "", contentType: "text/plain", allow: "", location: target}
+    return {location: target, status: status}
 }
 
 /// Builds a plain-text web.Response with the given body and status.
-export fn text(self: Context, body: string, status: http.StatusCode = http.ok): web.Response => reply(body, "text/plain", status)
+export fn text(body: string, status: http.StatusCode = http.ok): web.Response => reply(body, "text/plain", status)
 /// Builds an HTML web.Response with the given markup and status. The markup is not escaped here.
-export fn html(self: Context, markup: string, status: http.StatusCode = http.ok): web.Response => reply(markup, "text/html", status)
+export fn html(markup: string, status: http.StatusCode = http.ok): web.Response => reply(markup, "text/html", status)
 /// Builds a JSON web.Response from already encoded text and the given status.
-export fn json(self: Context, encoded: string, status: http.StatusCode = http.ok): web.Response => reply(encoded, "application/json", status)
+export fn json(encoded: string, status: http.StatusCode = http.ok): web.Response => reply(encoded, "application/json", status)
 
-/// Answer 422 for a failure caught at a typed boundary, as kscript/web does:
-/// `let form: NewBook = raw catch Type => return ctx->unprocessable(err)`.
-export fn unprocessable(self: Context, err: map): web.Response => reply(web.invalidInput(err), "application/json", http.unprocessableContent)
+/// Answer 422 for a failure caught at a typed boundary:
+/// `let form: NewBook = raw catch Type => return routes.unprocessable(err)`.
+/// A handler that declares an interface parameter gets this without a catch.
+export fn unprocessable(err: map): web.Response => reply(web.invalidInput(err), "application/json", http.unprocessableContent)
 
 /// Sends the reply for an unhandled request: the failure status, 405 with an Allow header when the path matched other methods, or 404. Returns whether the reply was sent.
 export fn finish(self: Scope): bool {
@@ -334,6 +387,10 @@ export fn finish(self: Scope): bool {
 @internal
 export fn fail(self: Scope, err: map): bool {
     let kind = err.type
+    // A failed typed boundary names the field path and the expected type only.
+    if kind == "Type" {
+        return http.respond(self.request, http.unprocessableContent, web.invalidInput(err), contentType: "application/json")
+    }
     let status = kind == "NotFound" ? http.notFound
         : kind == "Validation" ? http.unprocessableContent
         : kind == "Forbidden" ? http.forbidden
@@ -345,4 +402,16 @@ export fn fail(self: Scope, err: map): bool {
 /// answers 404 because the URL names nothing. Other input answers 422.
 export fn reject(self: Scope, name: string): bool {
     return http.respond(self.request, self.params->has(name) ? http.notFound : http.unprocessableContent)
+}
+
+/// A body that does not match the declared interface. The reply names only the
+/// field path and expected type, never the input or a message.
+export fn invalid(self: Scope, err: map): bool {
+    return http.respond(self.request, http.unprocessableContent, web.invalidInput(err), contentType: "application/json")
+}
+
+/// A provider returned nothing for a parameter that needs a value, such as
+/// `user: auth.User` without a valid bearer token.
+export fn unauthorized(self: Scope, name: string): bool {
+    return http.respond(self.request, http.unauthorized)
 }

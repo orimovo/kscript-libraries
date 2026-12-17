@@ -36,7 +36,7 @@ Use `gate.FailureStatus` for a guard failure. Its `oneOf` refinement allows 400,
 
 ## Route blocks
 
-Prefer lazy guards in a [routes block](../kscript-routes/README.md#guard-a-group-and-one-route). Write the guard as a function of the route context, such as `fn signedIn(ctx: routes.Context): bool`. Pass it as `group("/notes", use: signedIn)` or chain `->use(owner, failure: http.notFound)` to one route. The application calls the guard only after a method and path match, so a public route never opens the identity store. A guard returns a `bool`. Its failure status is a `gate.FailureStatus`, 403 by default. The routes library receives the decision and never the function, so it needs no grant that the guard uses.
+Prefer lazy guards in a [routes block](../kscript-routes/README.md#guard-a-group-and-one-route). Write the guard as a function of the request, such as `fn signedIn(request: http.Request): bool`. Pass it as `group("/notes", use: signedIn)` or chain `->use(owner, failure: http.notFound)` to one route. The application calls the guard only after a method and path match, so a public route never opens the identity store. A guard returns a `bool`. Its failure status is a `gate.FailureStatus`, 403 by default. The routes library receives the decision and never the function, so it needs no grant that the guard uses.
 
 Group guards run from outermost to innermost, then route guards and [named policies](../kscript-policy/README.md) in declaration order. The first rejection wins and later guards and the handler never run. The version check in the challenge example validates the request format and provides no authentication.
 

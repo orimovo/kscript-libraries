@@ -1,4 +1,3 @@
-/// Escapes ampersand, angle brackets and both quote characters so text is safe in HTML text and attribute values.
 export fn escape(text: string): string {
     let escaped = text->replace("&", "&amp;")->replace("<", "&lt;")->replace(">", "&gt;")
     return escaped->replace('"', "&quot;")->replace("'", "&#39;")
@@ -38,7 +37,7 @@ fn renderText(text: string, values: map): string {
     return result
 }
 
-/// Pass a trusted template. Only its original text is scanned for slots.
+// Pass a trusted template. Only its original text is scanned for slots.
 export fn render(template: string, values: map): string {
     if template.length > 65536 or template->countOf("<") > 1024 or template->countOf('{') > 256 => throw HtmlError "Template exceeds size, tag or slot limit"
     let parts = template->split("<")
@@ -145,9 +144,9 @@ fn composeText(text: string, values: map, components: map, context: string): str
     return result
 }
 
-/// The template is trusted, but a slot must be in a supported HTML context.
-/// Keep executable, raw-text and foreign content literal. A rendered child
-/// is an explicit trust boundary and never becomes parser input.
+// The template is trusted, but a slot must be in a supported HTML context.
+// Keep executable, raw-text and foreign content literal. A rendered child
+// is an explicit trust boundary and never becomes parser input.
 export fn compose(template: string, values: map, components: map): string {
     if template.length > 65536 or template->countOf("<") > 1024 or template->countOf('{{') > 256 => throw HtmlError "Template exceeds size, tag or slot limit"
     if template->contains("\u0000") => throw HtmlError "Template contains NUL"

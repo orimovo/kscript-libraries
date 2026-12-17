@@ -2,7 +2,7 @@ import "kscript/http" as http
 import "kscript/routes" as routes
 
 fn find(id: string): string? => id == "1" ? "one" : null
-fn show(ctx: routes.Context): string => find(ctx.params["id"]) ?? throw NotFound "No book {ctx.params["id"]}"
+fn show(id: string): string => find(id) ?? throw NotFound "No book {id}"
 
 let req = http.receive()
 routes(request: req) {

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "kscript/ide",
   "kind": "library",
-  "version": "0.5.4",
+  "version": "0.5.5",
   "exports": { ".": "src/index.kscript" },
   "commands": { "ide": "command" },
   "dependencies": {},

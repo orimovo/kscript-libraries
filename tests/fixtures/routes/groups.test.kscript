@@ -3,12 +3,12 @@ import "kscript/policy" as policy
 import "kscript/routes" as routes
 import "kscript/middleware" as gate
 
-fn input(ctx: routes.Context): string => ctx.params["id"]
-fn submit(ctx: routes.Context): string => ctx.params["id"] + ":" + ctx.request.body
-fn detail(ctx: routes.Context): string => ctx.params["id"] + "/" + ctx.params["part"]
+fn input(id: string): string => id
+fn submit(id: string, request: http.Request): string => id + ":" + request.body
+fn detail(id: string, part: string): string => id + "/" + part
 fn ready(): string => "ready"
-fn owns(ctx: routes.Context): bool => ctx.params["id"] == "7"
-fn reached(ctx: routes.Context): bool {
+fn owns(id: string): bool => id == "7"
+fn reached(): bool {
     assert(false)
     return true
 }
@@ -43,13 +43,13 @@ let middleware = gate {
 routes(middleware) {
     get("/restricted", ready)->require(ReadOnly)
     put("/restricted", unexpected)->require(ReadOnly)->require(Never)
-    get("/never", unexpected)->use(fn(ctx: routes.Context) => false, failure: http.notFound)->require(Never)
+    get("/never", unexpected)->use(fn() => false, failure: http.notFound)->require(Never)
     group("/challenge/:id", gate.signedIn(true)) {
         get("/input", input)
         put("/answer", submit)->use(owns, failure: http.notFound)
         group("/items/:part") {
             get("/", detail)
-            get("/secret", unexpected)->use(fn(ctx: routes.Context) => false, failure: http.notFound)->use(reached)
+            get("/secret", unexpected)->use(fn() => false, failure: http.notFound)->use(reached)
         }
         get("/status", ready)
     }

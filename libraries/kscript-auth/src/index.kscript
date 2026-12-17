@@ -1,4 +1,5 @@
 import "kscript/service" as service
+import "kscript/http" as http
 
 fn isHex256(value: string): bool {
     return value.length == 64 and value->containsOnly("0123456789abcdef")
@@ -51,6 +52,8 @@ fn bearer(authorization: string): string? {
     return isHex256(token) ? token : null
 }
 
+// Only an absent header qualifies for guest access. Never retain credentials
+// in the request identity or turn provider failures into anonymous access.
 /// Only an absent header qualifies for guest access. Never retain credentials
 /// in the request identity or turn provider failures into anonymous access.
 export fn authenticate(authorization: string?): Identity {
@@ -61,6 +64,19 @@ export fn authenticate(authorization: string?): Identity {
     if account == null { return {state: State.invalid, user: null} }
     return {state: State.authenticated, user: account}
 }
+
+/// The signed-in user of a request, for a handler or guard that asks for one:
+/// `fn store(user: auth.User, input: NewBook)`. `null` for a missing, malformed
+/// or unknown bearer token, so a handler that needs a user answers 401 before
+/// it runs. The routes library never sees this package.
+export fn provide(request: http.Request): User? {
+    return authenticate(request->header("authorization")).user
+}
+
+/// Guards for `group(use: auth.signedIn)` and `->use(auth.guest)`.
+export fn signedIn(user: User?): bool => user != null
+/// Anonymous means no credential. A malformed or unknown token is not a guest.
+export fn guest(request: http.Request): bool => isGuest(authenticate(request->header("authorization")))
 
 /// True only for an authenticated identity with a valid user id and subject.
 export fn isSignedIn(self: Identity): bool {
@@ -170,6 +186,8 @@ fn post(request: BrowserRequest, origin: string, csrf: string, operation: string
     return reply
 }
 
+// A validated application POST. Account mutations below also check the
+// credential and the CSRF proof inside the service for every operation.
 /// A validated application POST. Account mutations below also check the
 /// credential and the CSRF proof inside the service for every operation.
 export fn browserPost(request: BrowserRequest, origin: string, csrf: string): Identity {

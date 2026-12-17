@@ -1,0 +1,111 @@
+#!/usr/bin/python3 -I
+"""Run the reviewed `kscript/docs-site` plan against the host named by the environment.
+
+`kscript deploy --exec` starts this file with the plan's argument list and request on
+stdin, and with only the six granted variables. The plan holds stand-ins for the host,
+account, folder and image. This program checks each variable against a closed alphabet,
+replaces the stand-ins as whole values, and runs only the one fixed OpenSSH command.
+
+Every failure happens before a connection is made. The only output is a JSON
+diagnostic with a code. It never prints a value.
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+
+SSH = "/usr/bin/ssh"
+RECEIVER = "/usr/local/libexec/kscript-server"
+HOST, USER, FOLDER = "docs-host.invalid", "docs-user", "/docs-folder"
+IMAGE = "docs-registry.invalid/docs-image@sha256:" + "0" * 64
+NAMES = ["KSCRIPT_DOCS_DIGEST", "KSCRIPT_DOCS_FOLDER", "KSCRIPT_DOCS_HOST",
+         "KSCRIPT_DOCS_IMAGE", "KSCRIPT_DOCS_REGISTRY", "KSCRIPT_DOCS_USER"]
+LABEL = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")
+ACCOUNT = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+PART = re.compile(r"[a-z0-9_-]{1,63}")
+
+
+class Refused(Exception):
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
+
+def check(ok, code):
+    if not ok:
+        raise Refused(code)
+
+
+def labels(text, limit=253):
+    return len(text) <= limit and all(LABEL.fullmatch(part) for part in text.split("."))
+
+
+def values(environ):
+    """The six variables, each checked. A missing or empty one is KS_DOCS_ENV_MISSING."""
+    got = {name: environ.get(name, "") for name in NAMES}
+    check(all(got.values()), "KS_DOCS_ENV_MISSING")
+    host, user, folder = got["KSCRIPT_DOCS_HOST"], got["KSCRIPT_DOCS_USER"], got["KSCRIPT_DOCS_FOLDER"]
+    check(labels(host) and "." in host, "KS_DOCS_ENV_INVALID")
+    check(ACCOUNT.fullmatch(user) and user != "root", "KS_DOCS_ENV_INVALID")
+    parts = folder.split("/")
+    check(folder.startswith("/") and len(folder) <= 240 and all(PART.fullmatch(p) for p in parts[1:]),
+          "KS_DOCS_ENV_INVALID")
+    registry, image, digest = got["KSCRIPT_DOCS_REGISTRY"], got["KSCRIPT_DOCS_IMAGE"], got["KSCRIPT_DOCS_DIGEST"]
+    check(labels(registry, 255) and "." in registry, "KS_DOCS_ENV_INVALID")
+    check(all(LABEL.fullmatch(p) for p in image.split("/")) and len(image) <= 200, "KS_DOCS_ENV_INVALID")
+    check(re.fullmatch(r"sha256:[0-9a-f]{64}", digest), "KS_DOCS_ENV_INVALID")
+    return host, user, folder, f"{registry}/{image}@{digest}"
+
+
+def template(name):
+    """The arguments `kscript/server` plans, with the stand-ins. A drift test compares them."""
+    ssh = f"/etc/kscript/ssh/{name}"
+    return [
+        "-F", "/dev/null", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+        "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "PreferredAuthentications=publickey",
+        "-o", f"IdentityFile={ssh}/identity",
+        "-o", "StrictHostKeyChecking=yes", "-o", "GlobalKnownHostsFile=/dev/null",
+        "-o", f"UserKnownHostsFile={ssh}/known_hosts", "-o", "UpdateHostKeys=no",
+        "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes",
+        "-p", "22", "-l", USER, "--", HOST, RECEIVER,
+    ]
+
+
+def plan(args, request, environ):
+    """The command and request to run. Anything but the exact reviewed plan is refused."""
+    check(isinstance(args, list) and all(isinstance(a, str) for a in args), "KS_DOCS_PLAN")
+    name = next((a.rsplit("/", 2)[1] for a in args if a.startswith("IdentityFile=/etc/kscript/ssh/")), "")
+    check(LABEL.fullmatch(name) is not None and args == template(name), "KS_DOCS_PLAN")
+    try:
+        body = json.loads(request)
+    except ValueError:
+        raise Refused("KS_DOCS_PLAN")
+    check(isinstance(body, dict) and body.get("version") == 1 and body.get("action") == "deploy"
+          and body.get("folder") == FOLDER and body.get("image") == IMAGE and body.get("secrets") == []
+          and body.get("name") == name, "KS_DOCS_PLAN")
+    host, user, folder, image = values(environ)
+    final = [host if a == HOST else user if a == USER else a for a in args]
+    body["folder"], body["image"] = folder, image
+    return final, json.dumps(body, separators=(",", ":"))
+
+
+def main(argv, environ, request, run=subprocess.run):
+    try:
+        final, body = plan(argv, request, environ)
+    except Refused as error:
+        print(json.dumps({"diagnostics": [{"code": error.code}], "schemaVersion": 1}), file=sys.stderr)
+        return 2
+    # A cleared environment, no agent and no shell. Only the fixed OpenSSH command runs.
+    try:
+        done = run([SSH, *final], input=body.encode(), env={}, timeout=300, check=False,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (subprocess.SubprocessError, OSError):
+        # No traceback: it would print the command, which names the host.
+        print(json.dumps({"diagnostics": [{"code": "KS_DOCS_SSH"}], "schemaVersion": 1}), file=sys.stderr)
+        return 1
+    return 0 if done.returncode == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:], dict(os.environ), sys.stdin.read(65537)))

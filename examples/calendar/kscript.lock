@@ -5,8 +5,8 @@
       "imports": {},
       "manifest": {
         "name": "kscript/calendar",
-        "sha256": "99f6a71859e1911d060968681722c3b56edfdf1adfa237ea64db9bca6de61b04",
-        "version": "0.1.0-rc.2"
+        "sha256": "36cd927e0d52995ef1adff92c386ee3a6b955cc6ea8cf1344230a13fee7f8c21",
+        "version": "0.1.0-rc.3"
       },
       "sha256": "f6cd03e982a70602b3c2530b691d133c09d5839e75d46a57dbdbf9d462ca4473"
     },
