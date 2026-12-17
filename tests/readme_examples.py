@@ -28,8 +28,8 @@ INVENTORY = {
     1: "auth backups cache caddy calendar chrome client convert crypto csv desktop fly graph i18n io json kubernetes latex "
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs server service-plan systemd valkey "
-       "middleware net policy process query redis router search storage style test view xml docs-site",
-    2: "ai docker html http openapi orm providers release sql web",
+       "middleware net policy process query redis router search storage style test xml docs-site",
+    2: "ai docker html http openapi orm providers release sql view web",
     3: "mail migration",
     5: "live queue routes",
 }
@@ -109,7 +109,7 @@ def context(case, code, first):
         return first + 'let apiKey = "fixture"\nlet origin = "https://api.sendgrid.com"\n' + code
     if case == "openapi:2":
         return 'import "kscript/client" as client\n' + first + 'let origin = "https://example.test"\n' + code
-    if case == "sql:2":
+    if case in ("sql:2", "view:2"):
         return first + code
     if case == "routes:3":
         return 'import "kscript/routes" as routes\n' + code
