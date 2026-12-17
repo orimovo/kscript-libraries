@@ -57,12 +57,12 @@ fn accepts(token: string, supplied: string): bool {
     return matches == 64
 }
 
-fn posted(ctx: web.Context, token: string): web.Validation {
-    if ctx.status != http.ok { return web.invalid(ctx.status, "route") }
-    if ctx.request.method != http.Method.POST { return web.invalid(http.forbidden, "action") }
-    let site = ctx.request.headers->get("sec-fetch-site", "")
+fn posted(request: http.Request, token: string): web.Validation {
+    if request.status != http.ok { return web.invalid(request.status, "route") }
+    if request.method != http.Method.POST { return web.invalid(http.forbidden, "action") }
+    let site = request.headers->get("sec-fetch-site", "")
     if not (site in ["", "same-origin", "none"]) { return web.invalid(http.forbidden, "origin") }
-    let data = web.input(ctx)
+    let data = web.read(request)
     if not data.ok { return data }
     let fields = data.values
     if not accepts(token, fields->get("_token", "")) {
@@ -73,8 +73,8 @@ fn posted(ctx: web.Context, token: string): web.Validation {
 
 /// Validates a posted form: route, POST method, same-origin fetch metadata, matching CSRF token and action name.
 /// Returns the checked field values, or a failed Validation.
-export fn submit(ctx: web.Context, action: string, token: string, rules: list): web.Validation {
-    let data = posted(ctx, token)
+export fn submit(request: http.Request, action: string, token: string, rules: list): web.Validation {
+    let data = posted(request, token)
     if not data.ok { return data }
     if not web.fieldName(action) or data.values->get("_action", "") != action {
         return web.invalid(http.forbidden, "action")
@@ -175,8 +175,8 @@ fn validRevision(value: string): bool {
     return value.length < 19 or value <= "9223372036854775807"
 }
 
-fn deliver(ctx: web.Context, components: list, token: string, revision: Revision?): Event {
-    let data = posted(ctx, token)
+fn deliver(request: http.Request, components: list, token: string, revision: Revision?): Event {
+    let data = posted(request, token)
     if not data.ok { return rejected(data) }
     let key = data.values->get("_action", "")
     for instance in checked(components) {
@@ -200,14 +200,14 @@ fn deliver(ctx: web.Context, components: list, token: string, revision: Revision
 
 /// Matches a posted action against the declared components and validates its inputs.
 /// Returns an Event, or a rejected Event carrying the failed Validation.
-export fn dispatch(ctx: web.Context, components: list, token: string): Event {
-    return deliver(ctx, components, token, null)
+export fn dispatch(request: http.Request, components: list, token: string): Event {
+    return deliver(request, components, token, null)
 }
 
 /// Select the authorized instance from the route, never from the submitted
 /// action. The application must also check this revision in its atomic write.
-export fn update(ctx: web.Context, instance: Component, token: string, revision: Revision): Event {
-    return deliver(ctx, [instance], token, revision)
+export fn update(request: http.Request, instance: Component, token: string, revision: Revision): Event {
+    return deliver(request, [instance], token, revision)
 }
 
 /// The application supplies authorized components and performs any writes.
@@ -244,12 +244,12 @@ fn checkedStatus(view: Snapshot): http.StatusCode {
 
 /// Only a validated submission exposes a change. Keep the authorized instance
 /// for a stale form or field error so a component document can offer a retry.
-export fn open(ctx: web.Context, view: Snapshot): Page {
-    if not ctx->isReady() { return failed(ctx.status) }
+export fn open(request: http.Request, view: Snapshot): Page {
+    if request.status != http.ok { return failed(request.status) }
     let loaded = checkedStatus(view)
     if loaded != http.ok { return failed(loaded) }
-    if ctx.request.method in [http.Method.GET, http.Method.HEAD] { return ready(view, http.ok, {}) }
-    let event = deliver(ctx, view.components, view.token, view.revision)
+    if request.method in [http.Method.GET, http.Method.HEAD] { return ready(view, http.ok, {}) }
+    let event = deliver(request, view.components, view.token, view.revision)
     if event.input.ok {
         let change: Change = {
             id: event.id, state: event.state, action: event.action,
@@ -291,7 +291,8 @@ export fn refresh(self: Page, view: Snapshot): Page {
 
 /// Renders the page as an HTML response.
 /// Answers a bare error while a change or reload is still pending or the page failed.
-export fn reply(self: Page, ctx: web.Context): web.Response {
+export fn reply(self: Page, request: http.Request): web.Response {
+    let ctx: web.Context = {request: request, status: request.status, name: "", params: {}, allow: ""}
     if self.change != null or self.reload { return ctx->error() }
     if self.status != http.ok { return ctx->error(self.status) }
     let view = self.snapshot
@@ -314,7 +315,7 @@ export fn reply(self: Page, ctx: web.Context): web.Response {
 export fn block(request: http.Request, component: Component, token: string, revision: Revision? = null): Live {
     let context: web.Context = {request: request, status: request.status, name: "", params: {}, allow: ""}
     let view = revision == null ? snapshot([component], token) : scoped(component, token, revision ?? 0)
-    return {context: context, page: open(context, view), component: component, token: token,
+    return {context: context, page: open(request, view), component: component, token: token,
             revision: revision, selected: false}
 }
 
@@ -355,7 +356,7 @@ export fn handle(self: Live, value: Component): web.Response {
 }
 
 /// Renders the page, or answers the rejection, when no handler ran.
-export fn finish(self: Live): web.Response => reply(self.page, self.context)
+export fn finish(self: Live): web.Response => reply(self.page, self.context.request)
 
 /// A handler failure answers a bare status and never echoes err.message.
 export fn fail(self: Live, err: map): web.Response {

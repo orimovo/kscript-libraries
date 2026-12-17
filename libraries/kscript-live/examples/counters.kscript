@@ -29,7 +29,7 @@ fn dashboard(ctx: web.Context, session: model.Session): web.Response {
 fn document(ctx: web.Context, result: live.Page): web.Response {
     let status = result.status
     let fieldError = result.errors->has("label")
-    if not (status in [http.ok, http.conflict] or fieldError) { return result->reply(ctx) }
+    if not (status in [http.ok, http.conflict] or fieldError) { return result->reply(ctx.request) }
     let view = result.snapshot
     let row: model.Counter = view.components[0].state
     let page = ```html
@@ -50,7 +50,7 @@ fn document(ctx: web.Context, result: live.Page): web.Response {
 
 fn counter(ctx: web.Context, session: model.Session): web.Response {
     let id: string = ctx.params.id
-    var page = live.open(ctx, session->load(id))
+    var page = live.open(ctx.request, session->load(id))
     if page.change != null { page = page->saved(session->save(page.change)) }
     if page.reload { page = page->refresh(session->load(id)) }
     return document(ctx, page)
