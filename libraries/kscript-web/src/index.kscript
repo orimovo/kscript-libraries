@@ -74,6 +74,19 @@ export fn notFound(self: Context): Response => error(self, http.notFound)
 export fn conflict(self: Context): Response => error(self, http.conflict)
 export fn serviceUnavailable(self: Context): Response => error(self, http.serviceUnavailable)
 
+// Answer 422 for a failure caught at a typed boundary:
+// `let form: NewBook = data.values catch Type => return ctx->unprocessable(err)`.
+// The body names only the declared field path and type, never the input or
+// the failure message. Anything that is not a declared name is dropped.
+export fn unprocessable(self: Context, err: map): Response {
+    let names = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.?[]"
+    let path: string = err->get("path", "") catch => ""
+    let expected: string = err->get("expected", "") catch => ""
+    let field = path.length <= 256 and path->containsOnly(names) ? path : ""
+    let kind = expected.length <= 256 and expected->containsOnly(names) ? expected : ""
+    return json(self, "\{\"error\":\"invalid\",\"path\":\"{field}\",\"expected\":\"{kind}\"\}", http.unprocessableContent)
+}
+
 // Decimal conversion in KScript checks overflow. Bound the digits first so
 // out-of-range request input becomes a validation error, never a VM fault.
 fn integer(raw: string): int? {
@@ -96,6 +109,8 @@ export fn fieldName(name: string): bool {
     return name != "" and name.length <= 64 and letters->contains(name[0]) and name->containsOnly(letters + "0123456789_")
 }
 
+// Deprecated after F6: declare an interface and bind input with a typed
+// `let … catch Type`. Kept for one prerelease while examples migrate.
 export fn rule(name: string, kind: Kind = Kind.text, required: bool = true, minLength: Length = 1, maxLength: Length = 8192): Rule {
     if not fieldName(name) or minLength > maxLength => throw WebContract "Invalid field name or length bounds"
     return {name: name, kind: kind, required: required, minLength: minLength, maxLength: maxLength}
@@ -170,6 +185,7 @@ export fn input(self: Context): Validation {
 
 // Only a complete, valid set of fields reaches application code. A failed
 // check exposes per-field errors without echoing submitted values or secrets.
+// Deprecated with `rule`.
 export fn check(fields: map, rules: list): Validation {
     if rules.length > 128 => throw WebContract "A form permits at most 128 field rules"
     var values = {}
@@ -201,6 +217,7 @@ export fn check(fields: map, rules: list): Validation {
     return {ok: true, status: http.ok, values: values, errors: {}}
 }
 
+// Deprecated with `rule`. Use `input` and a typed binding.
 export fn validate(self: Context, rules: list): Validation {
     let data = input(self)
     if not data.ok => return data

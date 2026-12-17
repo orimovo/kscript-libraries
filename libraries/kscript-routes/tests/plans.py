@@ -17,11 +17,11 @@ from web import HOST, listening, send, verify
 
 def exercise(command, cwd, fixture):
     with listening(command, cwd) as (server, address):
-        def check(line, status, expected=None, *, allow=None, payload=b"", headers=b""):
+        def check(line, status, expected=None, *, allow=None, payload=b"", headers=b"", mime=b"text/plain; charset=utf-8"):
             if payload:
                 headers += b"Content-Length: %d\r\n" % len(payload)
             raw = send(address, line + b" HTTP/1.1\r\n" + HOST + headers + b"\r\n" + payload)
-            verify(raw, status, expected, allow=allow, head_only=line.startswith(b"HEAD "))
+            verify(raw, status, expected, mime=mime, allow=allow, head_only=line.startswith(b"HEAD "))
 
         if fixture == "readme":
             check(b"GET /status", 200, b"ready")
@@ -64,6 +64,24 @@ def exercise(command, cwd, fixture):
             check(b"GET /broken", 500)
             check(b"GET /count", 500)
             check(b"GET /books/1", 200, b"one")
+        elif fixture == "responses":
+            # Text and web.Response handlers produce identical replies.
+            for path in (b"/plain", b"/books/7"):
+                text = send(address, b"GET /text" + path + b" HTTP/1.1\r\n" + HOST + b"\r\n")
+                value = send(address, b"GET /value" + path + b" HTTP/1.1\r\n" + HOST + b"\r\n")
+                assert text == value, (text, value)
+                for method in (b"GET", b"HEAD"):
+                    text = send(address, method + b" /text" + path + b" HTTP/1.1\r\n" + HOST + b"\r\n")
+                    value = send(address, method + b" /value" + path + b" HTTP/1.1\r\n" + HOST + b"\r\n")
+                    assert text == value, (text, value)
+            check(b"GET /text/plain", 200, "café".encode())
+            check(b"GET /value/books/7", 200, b"Book 7")
+            check(b"GET /json", 200, b'{"ok":true}', mime=b"application/json")
+            check(b"POST /made", 201, b"made")
+            # A server error never carries the handler's body.
+            check(b"GET /fail", 500)
+            assert b"secret detail" not in send(address, b"GET /fail HTTP/1.1\r\n" + HOST + b"\r\n")
+            check(b"GET /made", 405, allow=b"POST")
         elif fixture == "denied":
             check(b"GET /private", 403)
             check(b"HEAD /private", 403)
@@ -126,7 +144,7 @@ def run(kscript, root):
     deps["kscript/routes"]["listen"] = True
     manifest()
 
-    for fixture in ("readme", "site", "denied", "groups", "failures", "route-groups"):
+    for fixture in ("readme", "site", "denied", "groups", "failures", "responses", "route-groups"):
         if fixture == "route-groups":
             entry = app / "main.kscript"
             shutil.copytree(PACKAGE.parents[1] / "examples" / fixture, app, dirs_exist_ok=True)
@@ -163,6 +181,8 @@ def run(kscript, root):
         ('routes { get(path: 1) { return "ok" } }', "KS_TYPE"),
         ('routes(with: true) { get(path: "/") { return "ok" } }', "KS_TYPE"),
         ('routes { get(path: "/") { return 1 } }', "KS_TYPE"),
+        ('routes { get(path: "/") {\nif true { return "a" }\nreturn {status: 200, body: "", contentType: "text/plain", allow: ""}\n} }', "KS_TYPE"),
+        ('fn ok(ctx: routes.Context): int => 1\nroutes { get("/", ok) }', "KS_TYPE"),
         ('routes { post(path: "/") }', "KS_SIGNATURE"),
         ('routes { unknown(path: "/") { return "ok" } }', "KS_CALL"),
         ('routes { group("/", true) { get("/") { return "ok" } } }', "KS_TYPE"),

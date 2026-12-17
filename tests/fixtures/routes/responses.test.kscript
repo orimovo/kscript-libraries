@@ -1,0 +1,20 @@
+import "kscript/http" as http
+import "kscript/routes" as routes
+import "kscript/web" as web
+
+// Each /text route has a /value twin that must answer with identical bytes.
+fn title(ctx: routes.Context): string => "Book " + ctx.params["id"]
+fn book(ctx: routes.Context): web.Response => ctx->text("Book " + ctx.params["id"])
+fn encoded(ctx: routes.Context): web.Response => ctx->json('{"ok":true}')
+fn made(ctx: routes.Context): web.Response => ctx->text("made", http.created)
+fn failed(ctx: routes.Context): web.Response => ctx->text("secret detail", http.internalServerError)
+
+routes {
+    get("/text/plain") { return "café" }
+    get("/value/plain") { return {status: http.ok, body: "café", contentType: "text/plain", allow: ""} }
+    get("/text/books/:id", title)
+    get("/value/books/:id", book)
+    get("/json", encoded)
+    post("/made", made)
+    get("/fail", failed)
+}

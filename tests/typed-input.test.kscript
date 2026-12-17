@@ -1,0 +1,66 @@
+import "kscript/http" as http
+import "kscript/web" as web
+
+type Title with [string] { min: 1, max: 40 }
+type Pages with [int] { min: 1, max: 5000 }
+interface NewNote { title: Title, tag: slug }
+interface NewBook { title: Title, pages: Pages }
+
+fn context(body: string): web.Context {
+    let request: http.Request = {status: http.ok, method: http.Method.POST, path: "/notes", query: "", headers: {"content-type": "application/x-www-form-urlencoded"}, body: body}
+    return {request: request, status: http.ok, name: "create", params: {}, allow: ""}
+}
+
+// A form handler: decode with web.input, then bind the typed record.
+fn create(ctx: web.Context): web.Response {
+    let data = ctx->input()
+    if not data.ok => return ctx->error(data.status)
+    let note: NewNote = data.values catch Type => return ctx->unprocessable(err)
+    return ctx->text("{note.title} #{note.tag}", http.created)
+}
+
+// JSON-shaped input keeps numbers, so refinements of int apply directly.
+fn book(ctx: web.Context, values: any): web.Response {
+    let input: NewBook = values catch Type => return ctx->unprocessable(err)
+    return ctx->text("{input.title}:{input.pages}")
+}
+
+let ok = create(context("title=Dune&tag=sci-fi"))
+assert(ok.status == http.created)
+assert(ok.body == "Dune #sci-fi")
+
+let blank = create(context("title=&tag=sci-fi"))
+assert(blank.status == http.unprocessableContent)
+assert(blank.contentType == "application/json")
+assert(blank.body == "\{\"error\":\"invalid\",\"path\":\"title\",\"expected\":\"Title\"\}")
+
+let tag = create(context("title=Dune&tag=Not%20a%20slug"))
+assert(tag.status == http.unprocessableContent)
+assert(tag.body == "\{\"error\":\"invalid\",\"path\":\"tag\",\"expected\":\"slug\"\}")
+
+let missing = create(context("title=Dune"))
+assert(missing.status == http.unprocessableContent)
+assert(missing.body->contains("\"path\":\"tag\""))
+
+// Submitted text never reaches the body.
+let hostile = create(context("title=%3Cscript%3E&tag=%3Cscript%3E"))
+assert(hostile.status == http.unprocessableContent)
+assert(not hostile.body->contains("script"))
+
+let media = create({request: {status: http.ok, method: http.Method.POST, path: "/notes", query: "", headers: {}, body: "title=x"}, status: http.ok, name: "create", params: {}, allow: ""})
+assert(media.status == http.unsupportedMediaType)
+
+let ctx = context("")
+assert(book(ctx, {title: "Dune", pages: 412}).body == "Dune:412")
+assert(book(ctx, {title: "Dune", pages: 0}).body->contains("\"path\":\"pages\",\"expected\":\"Pages\""))
+assert(book(ctx, {title: "Dune", pages: "412"}).status == http.unprocessableContent)
+
+// Only declared names reach the body, even from a hand-made failure.
+let forged = ctx->unprocessable({path: "\"x", expected: "</a>"})
+assert(forged.body == "\{\"error\":\"invalid\",\"path\":\"\",\"expected\":\"\"\}")
+
+// A failed dispatch keeps its own status.
+let failed: web.Context = {request: ctx.request, status: http.notFound, name: "", params: {}, allow: ""}
+assert(failed->unprocessable({path: "title", expected: "Title"}).status == http.notFound)
+
+echo "typed input passed"
