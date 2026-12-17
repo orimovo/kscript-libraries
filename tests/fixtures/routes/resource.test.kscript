@@ -1,0 +1,9 @@
+import "kscript/routes" as routes
+import "./books.kscript" as books
+
+routes {
+    resource("/books", books, key: "book")
+    group("/admin") {
+        resource("/notes", books)
+    }
+}

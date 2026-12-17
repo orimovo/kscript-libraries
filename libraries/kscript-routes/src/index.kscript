@@ -113,6 +113,11 @@ export fn options(self: Scope, path: string): Scope => select(self, http.Method.
 // `->name(word)` in the program, and fills `index()` from source as
 // `{word: {call, args}}`, where `args` are the literal group prefixes and path.
 // No routes block runs to build them.
+// `resource("/books", books, key: "book")` routes each of these actions that
+// the module exports, in this order. The compiler reads this literal and
+// never runs it. `create` precedes `show`, so `/create` is never a key.
+export const resourceChildren: string = "index get, create get /create, store post, show get /:key, edit get /:key/edit, update put /:key, update patch /:key, destroy delete /:key"
+
 export enum RouteName { unnamed }
 export fn index(): map => {}
 export fn modifyName(self: Scope, name: RouteName): Scope => self
