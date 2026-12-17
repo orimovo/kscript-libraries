@@ -5,7 +5,7 @@ import "kscript/orm" as model
 type Title with [string] { max: 200 }
 model Book(table: "books") {
     id: int,
-    title: Title,
+    title: Title(unique),
     price: float?,
     published: bool,
     owner: email,
@@ -25,7 +25,13 @@ let book: Book = {
     id: 7, title: "雪'); DROP TABLE books; --", price: null, published: true,
     owner: "Reader@EXAMPLE.test", ref: "3F2A8C1E9B7D4C2A8E1F0A9B8C7D6E5F", label: "new-book"
 }
+assert(Book.unique == ["title"])
 assert(Book->create(book).affected == 1)
+// A duplicate on a unique field names the field. A duplicate key does not.
+let twin = Book->create({id: 8, title: book.title, price: null, published: true, owner: book.owner, ref: book.ref, label: book.label})
+assert(not twin.ok and twin.code == "unique" and twin.field == "title")
+let again = Book->create({id: 7, title: "other", price: null, published: true, owner: book.owner, ref: book.ref, label: book.label})
+assert(not again.ok and again.code == "sql_constraint" and again.field == null)
 assert(Book->update(7, {title: null}).code == "invalid_field")
 let found: Book = Book->find(7).row ?? {}
 assert(found == book and found.owner.domain == "example.test")

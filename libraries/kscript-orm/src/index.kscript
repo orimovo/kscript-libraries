@@ -37,7 +37,7 @@ fn checked(item: Model): Model {
     assert("tag" in notes.nullable)
 }
 export fn model(table: string, fields: map, key: string = "id", nullable: string[]? = null): Model {
-    return checked({table: table, key: key, fields: fields, nullable: nullable ?? []})
+    return checked({table: table, key: key, fields: fields, nullable: nullable ?? [], unique: []})
 }
 /// Editor hints: the SQL shape each query verb contributes to a hover. They are
 /// data, not code. `tools` and the editor read them as literals. The runtime SQL
@@ -47,7 +47,7 @@ export const modelSql: string = 'FROM {table}'
 /// `model Book(table: "books") { id: int, title: string }` declares the
 /// model and, through the compiler, the record type `Book`.
 export fn block(name: string, table: string, key: string = "id"): Model {
-    return {table: table, key: key, fields: {}, nullable: []}
+    return {table: table, key: key, fields: {}, nullable: [], unique: []}
 }
 
 fn kind(type: FieldType): Field {
@@ -66,7 +66,8 @@ fn kind(type: FieldType): Field {
 export fn field(self: Model, name: string, type: FieldType): Model {
     if self.fields->has(name) => throw ModelError "Duplicate field"
     let nullable = type.nullable ? self.nullable->push(name) : self.nullable
-    return {table: self.table, key: self.key, fields: self.fields->set(name, kind(type)), nullable: nullable}
+    let unique = type.unique == true ? (self.unique ?? [])->push(name) : (self.unique ?? [])
+    return {table: self.table, key: self.key, fields: self.fields->set(name, kind(type)), nullable: nullable, unique: unique}
 }
 
 fn valid(item: Model, name: string, value: any): bool {
@@ -83,6 +84,26 @@ fn valid(item: Model, name: string, value: any): bool {
 
 fn invalid(): Mutation => {ok: false, code: "invalid_field", affected: 0}
 
+// A constraint failure on a declared unique field names that field, so the
+// caller can answer 422 with its path. The database constraint decides; this
+// probe only labels the failure. No SQL or driver text is returned. Any other
+// constraint failure (such as a duplicate key) keeps `sql_constraint` for 409.
+fn labelled(item: Model, result: Mutation, values: map, id: any): Mutation {
+    if result.ok or result.code != "sql_constraint" { return result }
+    for name in item.unique ?? [] {
+        if not values->has(name) or values[name] == null { continue }
+        var text = "SELECT 1 FROM " + quoted(item.table) + " WHERE " + quoted(name) + " = $1"
+        var params = [values[name]]
+        if id != null {
+            text = text + " AND " + quoted(item.key) + " <> $2"
+            params = params->push(id)
+        }
+        let hit = sql.query(text, params: params)
+        if hit.ok and hit.rows.length > 0 { return {ok: false, code: "unique", affected: 0, field: name} }
+    }
+    return result
+}
+
 /// The caller owns the primary key. All fields must be supplied, including
 /// nullable ones. Unknown fields and attempts to edit the key are rejected.
 export fn create(self: Model, values: map): Mutation {
@@ -96,7 +117,7 @@ export fn create(self: Model, values: map): Mutation {
         slots = slots->push("$" + columns.length->toString())
     }
     let text = "INSERT INTO " + quoted(item.table) + " (" + columns->join(", ") + ") VALUES (" + slots->join(", ") + ")"
-    return sql.execute(text, params: values->values())
+    return labelled(item, sql.execute(text, params: values->values()), values, null)
 }
 
 fn predicate(item: Model, index: int): string {
@@ -112,7 +133,7 @@ export fn update(self: Model, id: any, changes: map): Mutation {
         updates = updates->push(quoted(name) + " = $" + (updates.length + 1)->toString())
     }
     let text = "UPDATE " + quoted(item.table) + " SET " + updates->join(", ") + predicate(item, updates.length + 1)
-    return sql.execute(text, params: changes->values()->push(id))
+    return labelled(item, sql.execute(text, params: changes->values()->push(id)), changes, id)
 }
 
 export fn delete(self: Model, id: any): Mutation {
