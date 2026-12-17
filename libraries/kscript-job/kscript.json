@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "name": "kscript/job",
+  "kind": "library",
+  "version": "0.1.0-rc.1",
+  "exports": {
+    ".": "src/index.kscript"
+  },
+  "dependencies": {
+    "kscript/convert": {
+      "shared": true
+    },
+    "kscript/json": {
+      "shared": true
+    },
+    "kscript/queue": {
+      "shared": true
+    }
+  },
+  "capabilities": []
+}
