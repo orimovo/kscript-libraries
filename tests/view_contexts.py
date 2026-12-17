@@ -25,6 +25,12 @@ view Script(note: string) {
     <script>var a = {ok: 1};</script><p>{note}</p><style>p { color: red }</style>
     ```
 }
+view Joined(a: string, b: string) {
+    ```html
+    <form action="/{a}/{b}"></form><img src="{a}/{b}">
+    ```
+}
+fn join(a: string, b: string): string => view.render(Joined(a, b)) catch => "refused"
 fn show3(target: string, id: string, note: string): string => view.render(Links(target, id, note)) catch => "refused"
 fn show(target: string): string => show3(target, "1", "n")
 echo show3("https://ex.com/a?b=1&c=2", "a b/é", "<\\"'>")
@@ -47,6 +53,11 @@ echo show("http://a b")
 echo show("x\\u{0}y")
 echo show3("/ok", "../../x%2f", "n")
 echo view.render(Script("</script><b>"))
+echo join("x", "y")
+echo join("", "y")
+echo join("x", "")
+echo join("/", "y")
+echo join("x", "..")
 '''
 LINK = '<a href="{t}" title="n">x</a><a href="/b/1?n=n">y</a><img src="{t}">'
 EXPECTED = "\n".join(
@@ -63,6 +74,11 @@ EXPECTED = "\n".join(
     + [
         '<a href="/ok" title="n">x</a><a href="/b/..%2F..%2Fx%252f?n=n">y</a><img src="/ok">',
         '<script>var a = {ok: 1};</script><p>&lt;/script&gt;&lt;b&gt;</p><style>p { color: red }</style>',
+        '<form action="/x/y"></form><img src="x/y">',
+        "refused",  # empty first path part would give `//y`
+        "refused",
+        "refused",  # `/` then `/y` would be protocol-relative
+        '<form action="/x/%2E%2E"></form><img src="x/%2E%2E">',
     ]
 ) + "\n"
 

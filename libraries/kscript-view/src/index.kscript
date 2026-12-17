@@ -14,12 +14,17 @@ fn literal(text: string): string => text->replace("\\\{", "\{")
 // Attributes a slot may fill. A View built by hand cannot reach a URL, style or
 // script sink: the compiler's own list is repeated here on purpose.
 fn plain(attribute: string): bool {
+    for gadget in ["data-hx", "data-bind", "data-ng", "data-x-", "data-alpine", "data-on", "data-action", "data-controller", "data-turbo", "data-bs-", "data-target", "data-toggle", "data-dismiss", "data-v-", "data-vue", "data-ember", "data-sveltekit", "data-script", "data-src", "data-href", "data-url", "data-template"] {
+        if attribute->startsWith(gadget) => return false
+    }
     if attribute->startsWith("aria-") or attribute->startsWith("data-") => return true
     return attribute in ["class", "id", "title", "alt", "value", "placeholder", "name", "for", "lang", "dir", "role"]
 }
 
-// Escaped for text and quoted attributes, and `{` too so a value is never read
-// as a template expression by a script on the page.
+// Escaped for text and quoted attributes. `{` is also written as `&#123;`:
+// that only keeps a value from looking like this library's own `{slot}` text. It
+// is no defence against a client-side template engine, which reads the decoded
+// DOM; never mount one over a view.
 fn show(value: any): string => html.escape(textOf(value))->replace("\{", "&#123;")
 
 fn textOf(value: any): string {
@@ -74,11 +79,13 @@ fn url(value: any, attribute: string): string {
     return html.escape(text)
 }
 
-// A value placed after a literal path root: every byte but the unreserved
+// A value placed after a literal path root (never empty, and `.` or `..` stay
+// inert): every byte but the unreserved
 // ones is percent-encoded, so it can add no scheme, host or markup.
 fn pathPart(value: any): string {
     let text = textOf(value)
-    if text.length > 2048 => throw ViewError "A view URL is not valid"
+    if text.length == 0 or text.length > 2048 => throw ViewError "A view URL is not valid"
+    if text == "." or text == ".." => return text->replace(".", "%2E")
     let hex = "0123456789ABCDEF"
     var output = ""
     for char in text->chars() {
@@ -142,7 +149,16 @@ export fn render(self: View): string {
             schemes(attribute)
             result += literal(self.source->slice(at, start))
             let value = lookup(self.values, name, path)
-            result += kind == "url" ? url(value, attribute) : pathPart(value)
+            if kind == "url" {
+                let text = textOf(value)
+                let next = end < self.source.length ? self.source->slice(end, end + 1) : ""
+                // An empty or root value followed by a literal slash would
+                // read as a protocol-relative `//host`.
+                if (text == "" or text == "/") and (next == "/" or next == "\\") => throw ViewError "A view URL cannot name another host"
+                result += url(value, attribute)
+            } else {
+                result += pathPart(value)
+            }
         } else if kind == "handler" {
             if path.length != 0 or not action(name) => throw ViewError "A handler is a plain method name"
             result = withoutOn(result + literal(self.source->slice(at, start))) + "name=\"_action\" value=\"{name}\""

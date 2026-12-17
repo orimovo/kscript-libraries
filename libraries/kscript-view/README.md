@@ -41,3 +41,11 @@ fn page(): web.Response => html(BookPage({id: 7, title: "Tea & Toast"}))
 ````
 
 A `handleView` result hook in `kscript/routes` is not shipped: it would make every routes application declare `kscript/view`.
+
+## What the library does not decide
+
+| Concern | Rule |
+| --- | --- |
+| A hand-built `View` | `View` is a plain record. One built by hand renders as written, script included. Build views only with `declare` or a `view` declaration. |
+| Handler names | `on={m}` renders `name="_action" value="m"`. A `name` or `value` slot can also produce that pair, so the server must dispatch only methods the view references, never any posted name. |
+| Client template engines | `{` is escaped for this library's own slots only. Do not mount a client-side template engine over a view. |
