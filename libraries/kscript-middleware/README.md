@@ -36,11 +36,15 @@ Use `gate.FailureStatus` for a guard failure. Its `oneOf` refinement allows 400,
 
 ## Route blocks
 
-In the [challenge example](../kscript-routes/README.md#guard-a-group-and-one-route), `gate { use(...) }` combines decisions into one guard. Passing it to `group("/challenge/:id", version)` checks the API version for both GET and PUT. Chaining `->require(policies.HasAnswer())` to PUT checks the body on that route alone. Use `->use(guard)` for an existing decision or [a named policy](../kscript-policy/README.md) for a check that should run only after a match. The version check validates the request format and provides no authentication.
+Prefer lazy guards in a [routes block](../kscript-routes/README.md#guard-a-group-and-one-route). Write the guard as a function of the route context, such as `fn signedIn(ctx: routes.Context): bool`. Pass it as `group("/notes", use: signedIn)` or chain `->use(owner, failure: http.notFound)` to one route. The application calls the guard only after a method and path match, so a public route never opens the identity store. A guard returns a `bool`. Its failure status is a `gate.FailureStatus`, 403 by default. The routes library receives the decision and never the function, so it needs no grant that the guard uses.
 
-Apply a guard to all routes with `routes(with: policy)`. Group guards follow from outermost to innermost, then route guards in declaration order. The first rejection wins and the handler never runs. Keep each decision free of side effects because arguments can be evaluated even for an unmatched route.
+Group guards run from outermost to innermost, then route guards and [named policies](../kscript-policy/README.md) in declaration order. The first rejection wins and later guards and the handler never run. The version check in the challenge example validates the request format and provides no authentication.
+
+`routes(with: policy)` and `group(prefix, guard)` still accept an eager `gate.Guard` for one prerelease. They are deprecated because the decision is computed before routing.
 
 ## Dispatch with a pipeline
+
+`gate.pipeline` and `gate.group` are deprecated for the same reason. Move their routes to a routes block with lazy guards.
 
 A group without guards inherits only the global guards. Keep routes sharing a handler in the same group. A request must pass global guards and then its matched group. A missing group policy fails closed. HEAD inherits the matched GET policy. Dispatch preserves routing errors such as a disallowed method. The library accepts up to 128 groups, 256 total routes and 64 decisions at each stage.
 

@@ -21,32 +21,31 @@ Run `kscript lock main.kscript`, review the lock, then run `kscript serve --lock
 
 ## Guard a group and one route
 
-The [challenge example](../../examples/route-groups/main.kscript) uses `kscript/routes`, `kscript/policy` and `kscript/middleware`. Both handlers under `/challenge/:id` require the version header. Only PUT requires a nonempty answer. The public `/ping` route sits outside the group.
+The [challenge example](../../examples/route-groups/main.kscript) uses `kscript/routes` and `kscript/policy`. Both handlers under `/challenge/:id` require the version header. Only PUT requires a nonempty answer. The public `/ping` route sits outside the group.
 
 ```kscript
 import "kscript/http" as http
-import "kscript/middleware" as gate
 import "kscript/routes" as routes
 import "./policies.kscript" as policies
 
 fn input(ctx: routes.Context): string => "Challenge " + ctx.params["id"]
 fn submit(ctx: routes.Context): string => ctx.params["id"] + ": " + ctx.request.body
+fn version(ctx: routes.Context): bool => ctx.request->header("X-API-Version") == "1"
 
-let request = http.receive()
-let version = gate {
-    use(gate.guard(request->header("X-API-Version") == "1", http.badRequest))
-}
-
-routes(request: request) {
+routes {
     get("/ping") { return "pong" }
-    group("/challenge/:id", version) {
+    group("/challenge/:id", use: version, failure: http.badRequest) {
         get("/input", input)
         put("/answer", submit)->require(policies.HasAnswer())
     }
 }
 ```
 
-[policies.kscript](../../examples/route-groups/policies.kscript) declares the [policy](../kscript-policy/README.md) in a separate file. The routes library calls its `allowed(request)` method only after a method and path match and previous guards have passed. A denied request keeps the first failure status and skips the handler.
+`use: version` is a lazy guard. The application calls `version(ctx)` only after a method and path under the group match, so `/ping` never reads the header. `failure:` sets the status for a rejected guard, 403 by default. Chain `->use(check, failure: …)` to guard one route. Guards run outermost first and stop at the first rejection. The routes library receives only the decision, so a guard that calls `kscript/auth` needs no extra grant on `kscript/routes`.
+
+[policies.kscript](../../examples/route-groups/policies.kscript) declares the [policy](../kscript-policy/README.md) in a separate file. The routes library calls its `allowed(request)` method only after previous guards have passed. A denied request keeps the first failure status and skips the handler.
+
+`group(prefix, guard)` with a precomputed `gate.Guard` still works for one prerelease and is deprecated. The eager `->use(gate.Guard)` modifier is removed in 0.3.0.
 
 From the libraries repository root, copy the locked example and its packages into a temporary directory.
 
