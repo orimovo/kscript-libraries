@@ -13,10 +13,18 @@ fn moved(ctx: routes.Context): web.Response => ctx->redirect(valueBook, id: ctx.
 fn movedTo(ctx: routes.Context, id: string): web.Response => ctx->redirect(valueBook, id: id)
 fn found(ctx: routes.Context): web.Response => ctx->redirect(valueBook, id: "../x?y", tab: "a b", status: http.found)
 fn notRedirect(ctx: routes.Context): web.Response => ctx->redirect(valueBook, id: "1", status: http.ok)
+// One handler mixes a redirect and a 422: both are web.Response.
+type Pages with [int] { min: 1, max: 5000 }
+interface NewBook { title: string, pages: Pages }
+fn store(ctx: routes.Context, pages: int): web.Response {
+    let raw: map = {title: "T", pages: pages}
+    let form: NewBook = raw catch Type => return ctx->unprocessable(err)
+    return ctx->redirect(valueBook, id: form.pages->toString())
+}
 
 routes {
     get("/text/plain") { return "café" }
-    get("/value/plain") { return {status: http.ok, body: "café", contentType: "text/plain", allow: "", location: ""} }
+    get("/value/plain") { return {status: http.ok, body: "café", contentType: "text/plain", allow: ""} }
     get("/text/books/:id", title)
     get("/value/books/:id", book)->name(valueBook)
     get("/moved/:id", moved)
@@ -25,5 +33,6 @@ routes {
     get("/not-redirect", notRedirect)
     get("/json", encoded)
     post("/made", made)
+    post("/store", store)
     get("/fail", failed)
 }

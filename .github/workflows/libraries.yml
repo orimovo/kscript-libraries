@@ -19,7 +19,23 @@ jobs:
     timeout-minutes: 3
     outputs:
       packages: ${{ steps.list.outputs.packages }}
+      compiler: ${{ steps.compiler.outputs.sha }}
+      version: ${{ steps.compiler.outputs.version }}
     steps:
+      # kscript-lang main is already gated by its own CI. Resolve it once so
+      # every job in this run builds and filters against the same commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: orimovo/kscript-lang
+          ref: main
+          path: compiler
+          persist-credentials: false
+      - id: compiler
+        working-directory: compiler
+        run: |
+          set -euo pipefail
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -51,7 +67,7 @@ jobs:
           library: ${{ matrix.library }}
 
   catalog:
-    needs: build
+    needs: [discover, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     outputs:
@@ -78,8 +94,10 @@ jobs:
           python3 -B tools/editor_update.py target/base/libraries --editor target/builds/library-ide/kscript-ide.vsix --output target/catalog
       - id: bundle
         if: ${{ !inputs.stable_editor }}
+        env:
+          COMPILER_VERSION: ${{ needs.discover.outputs.version }}
         run: |
-          channel=$(python3 -B tools/catalog.py --editor target/builds/library-ide/kscript-ide.vsix --builds target/builds --tag "catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" --output target/catalog)
+          channel=$(python3 -B tools/catalog.py --editor target/builds/library-ide/kscript-ide.vsix --builds target/builds --tag "catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" --compiler "$COMPILER_VERSION" --output target/catalog)
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
@@ -136,7 +154,7 @@ jobs:
           if-no-files-found: error
 
   libraries:
-    needs: [catalog, companions]
+    needs: [discover, catalog, companions]
     env:
       KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
     strategy:
@@ -152,7 +170,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: orimovo/kscript-lang
-          ref: 808c5b768fc27a71a8bb037a785d91435fb3c2e5
+          ref: ${{ needs.discover.outputs.compiler }}
           path: toolchain
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -162,7 +180,7 @@ jobs:
       - name: Test candidate services against the compiler hosts
         working-directory: toolchain
         run: cargo test --locked --features host,mcp,lsp,debug --test debug --test mcp --test lsp --test process --test connect --test io
-      - name: Build the pinned host
+      - name: Build the host from kscript-lang main
         working-directory: toolchain
         run: cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
       - name: Test packages on VM and standalone executables

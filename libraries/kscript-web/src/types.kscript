@@ -1,5 +1,5 @@
 export interface Context { request: http.Request, status: http.StatusCode, name: string, params: map, allow: string }
-export interface Response { status: http.StatusCode, body: string, contentType: string, allow: string, location: string }
+export interface Response { status: http.StatusCode, body: string, contentType: string, allow: string, location?: string }
 
 export enum Kind { text, integer, positive, email, slug, boolean }
 export type Length with [int] { min: 1, max: 8192 }

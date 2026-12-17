@@ -40,9 +40,9 @@ fn response(ctx: Context, body: string, contentType: string, status: http.Status
     // inspecting the reply must see the same safe error as the client.
     if ctx.status != http.ok or status >= http.internalServerError {
         let failure = ctx.status == http.ok ? status : ctx.status
-        return {status: failure, body: "", contentType: "text/plain", allow: ctx.allow, location: ""}
+        return {status: failure, body: "", contentType: "text/plain", allow: ctx.allow}
     }
-    return {status: status, body: body, contentType: contentType, allow: ctx.allow, location: ""}
+    return {status: status, body: body, contentType: contentType, allow: ctx.allow}
 }
 
 export fn text(self: Context, body: string, status: http.StatusCode = http.ok): Response {
@@ -78,13 +78,16 @@ export fn serviceUnavailable(self: Context): Response => error(self, http.servic
 // `let form: NewBook = data.values catch Type => return ctx->unprocessable(err)`.
 // The body names only the declared field path and type, never the input or
 // the failure message. Anything that is not a declared name is dropped.
-export fn unprocessable(self: Context, err: map): Response {
+export fn unprocessable(self: Context, err: map): Response => json(self, invalidInput(err), http.unprocessableContent)
+
+// The 422 body for a caught boundary failure, shared with kscript/routes.
+export fn invalidInput(err: map): string {
     let names = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.?[]"
     let path: string = err->get("path", "") catch => ""
     let expected: string = err->get("expected", "") catch => ""
     let field = path.length <= 256 and path->containsOnly(names) ? path : ""
     let kind = expected.length <= 256 and expected->containsOnly(names) ? expected : ""
-    return json(self, "\{\"error\":\"invalid\",\"path\":\"{field}\",\"expected\":\"{kind}\"\}", http.unprocessableContent)
+    return "\{\"error\":\"invalid\",\"path\":\"{field}\",\"expected\":\"{kind}\"\}"
 }
 
 // Decimal conversion in KScript checks overflow. Bound the digits first so
