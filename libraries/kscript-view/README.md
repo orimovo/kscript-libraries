@@ -1,0 +1,31 @@
+# kscript/view
+
+Import this library as `view` to declare typed HTML views. The compiler checks every `{slot}`, so a typo is an error at the markup, never silent text.
+
+````kscript
+import "kscript/view" as view
+
+interface Book { id: int, title: string }
+
+view BookPage(book: Book) {
+    ```html
+    <h1 class="book-{book.id}">{book.title}</h1>
+    ```
+}
+
+echo view.render(BookPage({id: 7, title: "Tea & Toast"}))
+````
+
+| Written | Meaning |
+|---|---|
+| `view Name(book: Book) { … }` | A function `Name(book: Book): view.View`. A name starts with a capital letter |
+| `{book}`, `{book.title}` | A slot: a parameter or a field of it. An unknown name is `KS_NAME`, an unknown field `KS_FIELD`, both at the markup |
+| `\{` | A literal `{` |
+| `on={…}`, a slot in `href`, `src`, `style` or an event attribute | `KS_VIEW`. A view has no handlers or URL sinks |
+| `view.render(page)` | The markup with each slot escaped for HTML text or a quoted attribute, trimmed |
+
+A value is shown as text. A list or a record in a slot is an error, and `null` is empty. `render` never trusts a value, so escaping is not the caller's job.
+
+`view.View` is `{source, refs, values}`: the markup, the checked references (`name`, `path`, `start`, `end` in characters, `kind`, `attribute`) and the arguments. Another library can render it differently. The compiler only needs `declare(source, refs, values)`.
+
+This needs a compiler with F24 view declarations. Run `python3 -B tests/view_render.py "$(command -v kscript)"` to check the locked VM and standalone.
