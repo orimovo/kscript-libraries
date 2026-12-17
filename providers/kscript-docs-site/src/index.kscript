@@ -1,0 +1,38 @@
+// Deploy a static documentation site that is baked into a container image.
+// Planning is pure. It holds only variable NAMES. The values are read by the
+// operator-installed `kscript-docs-deploy` executable at deploy time.
+import "kscript/server" as server
+
+// Fixed stand-ins that pass the server planner's own checks. The executable
+// replaces each one, as a whole value, after it validates the variable.
+export const hostMark = "docs-host.invalid"
+export const userMark = "docs-user"
+export const folderMark = "/docs-folder"
+export const imageMark = "docs-registry.invalid/docs-image@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+
+export interface Site { name: string, sitePort: port, health: string, keep: int }
+
+// The only inputs, by name. KSCRIPT_DOCS_DOMAIN is for smoke tests and links.
+export fn variables(): string[] => [
+    "KSCRIPT_DOCS_DIGEST", "KSCRIPT_DOCS_FOLDER", "KSCRIPT_DOCS_HOST",
+    "KSCRIPT_DOCS_IMAGE", "KSCRIPT_DOCS_REGISTRY", "KSCRIPT_DOCS_USER"
+]
+
+export fn block(name: string, sitePort: port = 8080, health: string = "/", keep: int = 3): Site {
+    // The server planner validates the name, port, health path and retention.
+    let probe = server.block(
+        name: name, host: hostMark, folder: folderMark, image: imageMark, user: userMark,
+        sitePort: sitePort, health: health, keep: keep
+    )
+    return {name: probe.name, sitePort: probe.sitePort, health: probe.health, keep: probe.keep}
+}
+
+export fn deploy(name: string, target: Site): map {
+    if not (name === target.name) => throw Deployment "Selected name does not match deployment target"
+    let checked = block(name: target.name, sitePort: target.sitePort, health: target.health, keep: target.keep)
+    let plan = server.deploy(name, server.block(
+        name: name, host: hostMark, folder: folderMark, image: imageMark, user: userMark,
+        sitePort: checked.sitePort, health: checked.health, keep: checked.keep
+    ))
+    return {program: "kscript-docs-deploy", args: plan.args, input: plan.input, required: variables()}
+}
