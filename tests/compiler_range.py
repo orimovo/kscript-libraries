@@ -14,7 +14,7 @@ import compiler_range  # noqa: E402
 
 class CompilerRange(unittest.TestCase):
     def test_matches_the_compiler(self):
-        for line in (ROOT / "tests/compiler_range_cases.txt").read_text().splitlines():
+        for line in (ROOT / "tests/compiler_range_cases.txt").read_text().strip("\n").split("\n"):
             version, rest = line.split("|", 1)
             range_, expected = rest.rsplit("|", 1)
             with self.subTest(line):
