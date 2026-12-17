@@ -21,14 +21,14 @@ Run `python3 -B libraries/kscript-routes/tests/plans.py /path/to/kscript` from t
 
 ## Name the abilities of a model
 
-`policy Book { fn update(ctx, book: Book): bool … }` declares the abilities of one model ([F16 B](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f16-b--policy-blocks)). The block binds no name. Each `fn` becomes `Book.update`, and the library sees only the member names.
+`policy Book { fn update(book: Book): bool … }` declares the abilities of one model ([F16 B](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f16-b--policy-blocks)). The block binds no name. Each `fn` becomes `Book.update`, and the library sees only the member names.
 
 ```text
 import "kscript/policy" as policy
 
 policy Book(strict: true) {
-    fn update(ctx: routes.Context, book: Book): bool => book.owner == user(ctx)
-    fn remove(ctx: routes.Context, book: Book): bool => user(ctx) == "admin"
+    fn update(request: http.Request, book: Book): bool => book.owner == user(request)
+    fn remove(request: http.Request, book: Book): bool => user(request) == "admin"
 }
 
 routes { put("/books/:book", save)->can(update) }
@@ -41,4 +41,4 @@ routes { put("/books/:book", save)->can(update) }
 
 ## Authorize in a handler
 
-`policy.authorize(allowed)` throws `Forbidden` when `allowed` is false. A routes or live block answers a bare 403 through its `fail` hook, and the message is never sent. Pass an ability's decision, such as `policy.authorize(canEdit(ctx, book))`. For a route-level check, use `->can(canEdit)` from [kscript/routes](../kscript-routes/README.md#bind-models-and-check-abilities).
+`policy.authorize(allowed)` throws `Forbidden` when `allowed` is false. A routes or live block answers a bare 403 through its `fail` hook, and the message is never sent. Pass an ability's decision, such as `policy.authorize(canEdit(request, book))`. For a route-level check, use `->can(canEdit)` from [kscript/routes](../kscript-routes/README.md#bind-models-and-check-abilities).

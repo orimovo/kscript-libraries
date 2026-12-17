@@ -1,4 +1,4 @@
-export type FailureStatus with [int] { oneOf: [400, 403, 404, 409, 415, 422, 429, 503] }
+export type FailureStatus with [int] { oneOf: [400, 401, 403, 404, 409, 415, 422, 429, 503] }
 export interface Guard { allowed: bool, failure: FailureStatus }
 export interface Group { routes: list, guards: list }
 export interface Pipeline { routes: router.Router, guards: map, global: list }

@@ -101,6 +101,7 @@ fn reason(status: int): string {
     if status == temporaryRedirect { return "307 Temporary Redirect" }
     if status == permanentRedirect { return "308 Permanent Redirect" }
     if status == badRequest { return "400 Bad Request" }
+    if status == unauthorized { return "401 Unauthorized" }
     if status == forbidden { return "403 Forbidden" }
     if status == notFound { return "404 Not Found" }
     if status == methodNotAllowed { return "405 Method Not Allowed" }
@@ -165,6 +166,8 @@ export fn respond(request: Request, status: StatusCode, body: string = "", conte
         if not validSessionCookie(setCookie) => throw HttpResponse "Invalid session cookie"
         if not failed { fields += "Set-Cookie: {setCookie}\r\n" }
     }
+    // A bearer challenge names no realm and carries no detail.
+    if status == unauthorized { fields += "WWW-Authenticate: Bearer\r\n" }
     if status == methodNotAllowed {
         if allow.length > 128 => throw HttpResponse "Allow header exceeds 128 characters"
         for item in allow->split(", ") {

@@ -9,6 +9,7 @@ export const seeOther: StatusCode = 303
 export const temporaryRedirect: StatusCode = 307
 export const permanentRedirect: StatusCode = 308
 export const badRequest: StatusCode = 400
+export const unauthorized: StatusCode = 401
 export const forbidden: StatusCode = 403
 export const notFound: StatusCode = 404
 export const methodNotAllowed: StatusCode = 405

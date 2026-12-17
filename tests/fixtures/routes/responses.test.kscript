@@ -3,24 +3,20 @@ import "kscript/routes" as routes
 import "kscript/web" as web
 
 // Each /text route has a /value twin that must answer with identical bytes.
-fn title(ctx: routes.Context): string => "Book " + ctx.params["id"]
-fn book(ctx: routes.Context): web.Response => ctx->text("Book " + ctx.params["id"])
-fn encoded(ctx: routes.Context): web.Response => ctx->json('{"ok":true}')
-fn made(ctx: routes.Context): web.Response => ctx->text("made", http.created)
-fn failed(ctx: routes.Context): web.Response => ctx->text("secret detail", http.internalServerError)
+fn title(id: string): string => "Book " + id
+fn book(id: string): web.Response => routes.text("Book " + id)
+fn encoded(): web.Response => routes.json('{"ok":true}')
+fn made(): web.Response => routes.text("made", http.created)
+fn failed(): web.Response => routes.text("secret detail", http.internalServerError)
 // Redirects name a route. Request text only fills encoded values.
-fn moved(ctx: routes.Context): web.Response => ctx->redirect(valueBook, id: ctx.params["id"])
-fn movedTo(ctx: routes.Context, id: string): web.Response => ctx->redirect(valueBook, id: id)
-fn found(ctx: routes.Context): web.Response => ctx->redirect(valueBook, id: "../x?y", tab: "a b", status: http.found)
-fn notRedirect(ctx: routes.Context): web.Response => ctx->redirect(valueBook, id: "1", status: http.ok)
-// One handler mixes a redirect and a 422: both are web.Response.
+fn moved(id: string): routes.Redirect => routes.redirect(valueBook, id: id)
+fn movedTo(id: string = ""): routes.Redirect => routes.redirect(valueBook, id: id)
+fn found(): routes.Redirect => routes.redirect(valueBook, id: "../x?y", tab: "a b", status: http.found)
+fn notRedirect(): routes.Redirect => routes.redirect(valueBook, id: "1", status: http.ok)
+// An interface parameter is the request body: a bad one answers 422 and the handler only redirects.
 type Pages with [int] { min: 1, max: 5000 }
 interface NewBook { title: string, pages: Pages }
-fn store(ctx: routes.Context, pages: int): web.Response {
-    let raw: map = {title: "T", pages: pages}
-    let form: NewBook = raw catch Type => return ctx->unprocessable(err)
-    return ctx->redirect(valueBook, id: form.pages->toString())
-}
+fn store(input: NewBook): routes.Redirect => routes.redirect(valueBook, id: input.pages->toString())
 
 routes {
     get("/text/plain") { return "café" }
