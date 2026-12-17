@@ -5,3 +5,5 @@ import "kscript/policy" as policy
 export policy BrowserOnly {
     fn allowed(request: http.Request): bool => not request.headers->has("authorization")
 }
+
+export fn browserOnly(request: http.Request): bool => BrowserOnly()->check(request).allowed
