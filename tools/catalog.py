@@ -4,9 +4,11 @@ from hashlib import sha256
 from io import BytesIO
 import json
 import re
+import sys
 from pathlib import Path
 from zipfile import ZipFile, ZipInfo
 
+from compiler_range import satisfies
 from releases import package_version, packages
 
 
@@ -53,15 +55,30 @@ def package_build(folder):
     return buf.getvalue()
 
 
-def build(editor, output, libraries=LIBRARIES, builds=None, tag=None):
+def compatible(slug, data, compiler):
+    """Keep a package only if the bundled compiler meets its "kscript" range."""
+    if "kscript" not in data:
+        return True
+    if compiler is None:
+        raise ValueError(f"kscript/{slug} declares a compiler range. Pass --compiler")
+    return satisfies(compiler, data["kscript"])
+
+
+def build(editor, output, libraries=LIBRARIES, builds=None, tag=None, compiler=None):
     files = {name: source(name, libraries) for name in WEB}
     versions = {}
     folders = packages(libraries)
-    for slug, folder in folders.items():
+    for slug, folder in list(folders.items()):
         manifest = f"{folder.name}/kscript.json"
         entry = f"{folder.name}/src/index.kscript"
+        data = json.loads(source(manifest, folder.parent))
+        if not compatible(slug, data, compiler):
+            if slug == "ide":
+                raise ValueError("kscript/ide must support the bundled compiler")
+            print(f"Excluded kscript/{slug}: needs kscript {data['kscript']}", file=sys.stderr)
+            del folders[slug]
+            continue
         files[manifest] = source(manifest, folder.parent)
-        data = json.loads(files[manifest])
         versions[slug] = package_version(slug, data)
         if data["schemaVersion"] != 1 or data["exports"] != {".": "src/index.kscript"}:
             raise ValueError(f"Unsupported manifest or entry point: {manifest}")
@@ -126,5 +143,6 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--builds", type=Path)
     parser.add_argument("--tag")
+    parser.add_argument("--compiler", help="KScript version the catalogue ships with")
     args = parser.parse_args()
-    print(build(args.editor, args.output, builds=args.builds, tag=args.tag))
+    print(build(args.editor, args.output, builds=args.builds, tag=args.tag, compiler=args.compiler))

@@ -155,6 +155,8 @@ After the Linux, Windows and macOS checks pass on main, CI tags new package vers
 
 `kscript lib add kscript/http@latest` selects the stable version in the local CLI catalogue. Use an explicit version or range for a narrower requirement. The CLI fails if its snapshot has no match. No moving Git tag or network lookup changes an existing application.
 
+A package that needs a newer compiler declares a range, for example `"kscript": ">=0.5.0"` in its `kscript.json`. `tools/catalog.py --compiler VERSION` leaves out a package whose range that compiler does not meet, so a catalogue release only ships packages its compiler can load. The CLI checks the same range and reports `KS_PACKAGE_VERSION` with the required range. Keep [compiler_range.py](tools/compiler_range.py) in step with the compiler's `Version::satisfies`. [The shared cases](tests/compiler_range_cases.txt) come from the compiler.
+
 ## Typed application libraries
 
 | Install with `kscript lib add` | Public API | Runtime access |

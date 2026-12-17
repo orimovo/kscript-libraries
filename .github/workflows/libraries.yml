@@ -26,6 +26,7 @@ jobs:
       - run: test -z "$(git ls-files '*.vsix')"
       - run: python3 -B tests/builds.py
       - run: python3 -B tests/catalog.py
+      - run: python3 -B tests/compiler_range.py
       - run: python3 -B tests/orm_sql.py
       - id: list
         run: |
