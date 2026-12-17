@@ -21,6 +21,21 @@ sql v2 {
 }
 assert(v1.version == 1 and v2.version == 2 and v1.down == first.down and v2 == index)
 let plan = [v1, v2]
+
+// A block reaches the same service checks as the list form.
+sql v3 {
+    up("CREATE TABLE a (x INT); DROP TABLE books")
+    down("DROP TABLE a")
+}
+sql v4 {
+    up("DELETE FROM _kscript_migrations")
+    down("DROP TABLE a")
+}
+assert(sql.migrate([v3]).code == "invalid_sql" and sql.migrate([v4]).code == "invalid_sql")
+var wide = sql.block("v1")->down("DROP TABLE a")
+for i in 0..65 { wide = wide->up("CREATE TABLE a{i} (x INT)") }
+assert(sql.migrate([wide]).code == "sql_limit")
+assert(not sql.migrate([v2, v1]).ok)
 assert(sql.verify(plan).code == "stale_schema")
 assert(sql.migrate([first]).version == 1)
 assert(sql.verify(plan).code == "stale_schema")

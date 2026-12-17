@@ -86,7 +86,7 @@ def check(cli, provider, work):
         'echo orm.model("books; DROP TABLE books", {id: orm.Field.integer})',
         'echo orm.model("books", {id: orm.Field.integer, "x,admin": orm.Field.text})',
         'echo orm.delete({table: "books --", key: "id", fields: {id: orm.Field.integer}, nullable: []}, 7)',
-        *(f'sql {name} {{ down("DROP TABLE books") }}' for name in ("v0", "v257", "v01", "x1", "v")),
+        *(f'sql {name} {{ down("DROP TABLE books") }}' for name in ("v0", "v257", "v01", "x1", "v", "v99999999999999999999")),
     ):
         entry.write_text(imports + case + "\n", encoding="utf-8")
         command("run", error="KS_THROW")

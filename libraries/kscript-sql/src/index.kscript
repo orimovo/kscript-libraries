@@ -84,7 +84,8 @@ export fn migration(version: Version, up: string[], down: string[]): Migration {
 // A migration block takes its version from its name, so `v3` is version 3.
 // Only the canonical spelling v1 to v256 is accepted.
 export fn block(name: string): Migration {
-    let number = name->slice(1)->toInt() catch => 0
+    // Check the length first: an overlong number overflows, which is fatal.
+    let number = name.length > 4 ? 0 : (name->slice(1)->toInt() catch => 0)
     if number < 1 or number > 256 or name != "v{number}" {
         throw SqlError "Expected a migration name from v1 to v256"
     }
