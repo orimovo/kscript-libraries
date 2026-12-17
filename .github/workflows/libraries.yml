@@ -237,6 +237,7 @@ jobs:
           for package in server systemd; do
             python3 -B "providers/kscript-$package/tests/check.py" "$cli" --native
           done
+          python3 -B providers/kscript-docs-site/tests/check.py "$cli"
           for package in fly kubernetes backups; do
             python3 -B "providers/kscript-$package/tests/plans.py" "$cli"
           done
