@@ -1,0 +1,310 @@
+// A migration records schema operations as data. SQL is rendered only when
+// a plan runs, once the database dialect is known.
+export interface Migration {
+    name: string
+    side: string
+    inside: bool
+    group: string
+    target: string
+    columns: list
+    up: list
+    down: list
+    explicit: bool
+}
+
+export type Dialect with [string] { oneOf: ["sqlite", "postgres"] }
+export type Length with [int] { min: 1, max: 65535 }
+
+// Identifiers come from the migration source. Validate and quote every one,
+// so a name can never end a statement or reach the migration history table.
+fn identifier(name: string): bool {
+    let start = "abcdefghijklmnopqrstuvwxyz_"
+    return name.length > 0 and name.length <= 63 and start->contains(name[0]) and
+        name->containsOnly(start + "0123456789") and
+        not name->startsWith("_kscript_") and not name->startsWith("sqlite_")
+}
+
+fn quoted(name: string): string {
+    if not identifier(name) => throw MigrationError "Invalid SQL identifier"
+    return '"' + name + '"'
+}
+
+export fn block(name: string): Migration {
+    return {
+        name: name, side: "up", inside: false, group: "", target: "",
+        columns: [], up: [], down: [], explicit: false
+    }
+}
+
+fn record(self: Migration, op: map): Migration {
+    if self.side == "up" => return self->set("up", self.up->push(op))
+    return self->set("down", self.down->push(op))
+}
+
+fn top(self: Migration, inside: bool) {
+    if self.group != "" or (inside and self.inside) {
+        throw MigrationError "Expected this step outside a table"
+    }
+}
+
+// up() and down() group the steps for each direction. Without down() the
+// plan reverses up() when every step can be reversed.
+export fn up(self: Migration): Migration {
+    top(self, true)
+    return self->set("inside", true)->set("side", "up")
+}
+export fn leaveUp(self: Migration): Migration => self->set("inside", false)
+
+export fn down(self: Migration): Migration {
+    top(self, true)
+    if self.explicit => throw MigrationError "Expected one down()"
+    return self->set("inside", true)->set("side", "down")->set("explicit", true)
+}
+export fn leaveDown(self: Migration): Migration => self->set("inside", false)->set("side", "up")
+
+export fn create(self: Migration, table: string): Migration {
+    top(self, false)
+    quoted(table)
+    return self->set("group", "create")->set("target", table)->set("columns", [])
+}
+export fn leaveCreate(self: Migration): Migration {
+    if self.columns.length == 0 => throw MigrationError "Expected at least one column"
+    let op = {kind: "create", table: self.target, columns: self.columns}
+    return record(self, op)->set("group", "")->set("target", "")->set("columns", [])
+}
+
+export fn table(self: Migration, table: string): Migration {
+    top(self, false)
+    quoted(table)
+    return self->set("group", "table")->set("target", table)->set("columns", [])
+}
+export fn leaveTable(self: Migration): Migration => flush(self)->set("group", "")->set("target", "")
+
+// Columns added in a table() block become one step, ending at the next
+// drop or rename so that statements keep their source order.
+fn flush(self: Migration): Migration {
+    if self.columns.length == 0 { return self }
+    let op = {kind: "add", table: self.target, columns: self.columns}
+    return record(self, op)->set("columns", [])
+}
+
+fn altering(self: Migration): Migration {
+    if self.group != "table" => throw MigrationError "Expected this step inside table()"
+    return flush(self)
+}
+
+export fn dropColumn(self: Migration, column: string): Migration {
+    quoted(column)
+    return record(altering(self), {kind: "dropColumn", table: self.target, column: column})
+}
+
+export fn renameColumn(self: Migration, from: string, to: string): Migration {
+    quoted(from)
+    quoted(to)
+    return record(altering(self), {kind: "renameColumn", table: self.target, from: from, to: to})
+}
+
+export fn drop(self: Migration, table: string): Migration {
+    top(self, false)
+    quoted(table)
+    return record(self, {kind: "drop", table: table, exists: false})
+}
+
+export fn dropIfExists(self: Migration, table: string): Migration {
+    top(self, false)
+    quoted(table)
+    return record(self, {kind: "drop", table: table, exists: true})
+}
+
+export fn rename(self: Migration, from: string, to: string): Migration {
+    top(self, false)
+    quoted(from)
+    quoted(to)
+    return record(self, {kind: "rename", from: from, to: to})
+}
+
+fn add(self: Migration, name: string, kind: string, length: int = 0, references: string = "", nullable: bool = false): Migration {
+    if self.group == "" => throw MigrationError "Expected a column inside create() or table()"
+    if kind == "id" and self.group != "create" => throw MigrationError "Expected id() inside create()"
+    if self.columns.length >= 64 => throw MigrationError "Expected at most 64 columns"
+    quoted(name)
+    for column in self.columns { if column.name == name => throw MigrationError "Duplicate column" }
+    let column = {
+        name: name, kind: kind, size: length, references: references, nullable: nullable,
+        unique: false, index: false, fallback: false, value: null
+    }
+    return self->set("columns", self.columns->push(column))
+}
+
+export fn id(self: Migration): Migration => add(self, "id", "id")
+export fn string(self: Migration, name: string, length: Length = 255): Migration => add(self, name, "string", length: length)
+export fn text(self: Migration, name: string): Migration => add(self, name, "text")
+export fn integer(self: Migration, name: string): Migration => add(self, name, "integer")
+export fn bigInteger(self: Migration, name: string): Migration => add(self, name, "bigInteger")
+export fn boolean(self: Migration, name: string): Migration => add(self, name, "boolean")
+export fn float(self: Migration, name: string): Migration => add(self, name, "float")
+
+export fn foreignId(self: Migration, name: string, references: string): Migration {
+    quoted(references)
+    return add(self, name, "foreign", references: references)
+}
+
+// Text columns: the SQL provider returns timestamps only as text.
+export fn timestamps(self: Migration): Migration {
+    return add(add(self, "created_at", "text", nullable: true), "updated_at", "text", nullable: true)
+}
+
+fn amend(self: Migration, key: string, value: any): Migration {
+    if self.group == "" or self.columns.length == 0 {
+        throw MigrationError "Expected a modifier after a column"
+    }
+    let last = self.columns.length - 1
+    let column: map = self.columns[last]
+    if column.kind == "id" => throw MigrationError "id() takes no modifiers"
+    return self->set("columns", self.columns->slice(0, last)->push(column->set(key, value)))
+}
+
+export fn modifyNullable(self: Migration): Migration => amend(self, "nullable", true)
+export fn modifyUnique(self: Migration): Migration => amend(self, "unique", true)
+export fn modifyIndex(self: Migration): Migration => amend(self, "index", true)
+export fn modifyDefault(self: Migration, value: any): Migration {
+    let kind = value->type()
+    if not (kind in ["int", "float", "bool", "string"]) => throw MigrationError "Expected a literal default"
+    return amend(amend(self, "fallback", true), "value", value)
+}
+
+// A Migration can be built by hand, so every default is checked here too.
+fn literal(value: any): string {
+    let kind = value->type()
+    if kind == "bool" { return value ? "TRUE" : "FALSE" }
+    if kind == "int" { return "{value}" }
+    if kind == "float" and value->abs() < 1e15 { return "{value}" }
+    // Backslashes change meaning with some PostgreSQL settings and NUL ends C strings.
+    if kind == "string" and value.length <= 255 and not value->contains("\\") and not value->contains("\u0000") {
+        return "'" + value->replace("'", "''") + "'"
+    }
+    throw MigrationError "Expected a number, boolean or short text default without a backslash"
+}
+
+fn columnType(column: map, dialect: Dialect): string {
+    let postgres = dialect == "postgres"
+    let kind = column.kind
+    if kind == "id" { return postgres ? "BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY" : "INTEGER PRIMARY KEY" }
+    if kind == "string" {
+        let size = column.size
+        if size->type() != "int" or size < 1 or size > 65535 => throw MigrationError "Expected a length from 1 to 65535"
+        return "VARCHAR({size})"
+    }
+    if kind == "text" { return "TEXT" }
+    if kind == "integer" { return "INTEGER" }
+    if kind == "bigInteger" { return "BIGINT" }
+    if kind == "boolean" { return "BOOLEAN" }
+    if kind == "float" { return "DOUBLE PRECISION" }
+    if kind == "foreign" { return postgres ? "BIGINT" : "INTEGER" }
+    throw MigrationError "Unknown column type"
+}
+
+fn definition(column: map, dialect: Dialect): string {
+    var text = quoted(column.name) + " " + columnType(column, dialect)
+    if column.kind == "id" { return text }
+    if not column.nullable { text = text + " NOT NULL" }
+    if column.fallback { text = text + " DEFAULT " + literal(column.value) }
+    if column.unique { text = text + " UNIQUE" }
+    if column.references != "" { text = text + " REFERENCES " + quoted(column.references) + ' ("id")' }
+    return text
+}
+
+fn append(items: list, more: list): list {
+    var result = items
+    for item in more { result = result->push(item) }
+    return result
+}
+
+fn indexName(table: string, column: string): string => table + "_" + column + "_index"
+
+fn indexes(table: string, columns: list): string[] {
+    var result = []
+    for item in columns {
+        let column: map = item
+        if column.index {
+            let name = quoted(indexName(table, column.name))
+            result = result->push("CREATE INDEX {name} ON {quoted(table)} ({quoted(column.name)})")
+        }
+    }
+    return result
+}
+
+fn render(op: map, dialect: Dialect): string[] {
+    if op.kind == "create" {
+        var parts = []
+        for column in op.columns { parts = parts->push(definition(column, dialect)) }
+        let create = "CREATE TABLE {quoted(op.table)} ({parts->join(", ")})"
+        return append([create], indexes(op.table, op.columns))
+    }
+    if op.kind == "add" {
+        var result = []
+        for column in op.columns {
+            result = result->push("ALTER TABLE {quoted(op.table)} ADD COLUMN {definition(column, dialect)}")
+        }
+        return append(result, indexes(op.table, op.columns))
+    }
+    if op.kind == "dropColumn" { return ["ALTER TABLE {quoted(op.table)} DROP COLUMN {quoted(op.column)}"] }
+    if op.kind == "dropIndex" { return ["DROP INDEX {quoted(op.name)}"] }
+    if op.kind == "renameColumn" {
+        return ["ALTER TABLE {quoted(op.table)} RENAME COLUMN {quoted(op.from)} TO {quoted(op.to)}"]
+    }
+    if op.kind == "rename" { return ["ALTER TABLE {quoted(op.from)} RENAME TO {quoted(op.to)}"] }
+    if op.kind != "drop" => throw MigrationError "Unknown step"
+    if op.exists == true { return ["DROP TABLE IF EXISTS {quoted(op.table)}"] }
+    return ["DROP TABLE {quoted(op.table)}"]
+}
+
+// Reverse create, add and rename steps in the opposite order. Data removed
+// by a drop cannot be restored, so such a migration needs down().
+fn inverse(ops: list): list {
+    var result = []
+    for item in ops->reverse() {
+        let op: map = item
+        if op.kind == "create" {
+            result = result->push({kind: "drop", table: op.table, exists: false})
+        } else if op.kind == "add" {
+            for entry in op.columns->reverse() {
+                let column: map = entry
+                if column.index { result = result->push({kind: "dropIndex", name: indexName(op.table, column.name)}) }
+                result = result->push({kind: "dropColumn", table: op.table, column: column.name})
+            }
+        } else if op.kind == "renameColumn" {
+            result = result->push({kind: "renameColumn", table: op.table, from: op.to, to: op.from})
+        } else if op.kind == "rename" {
+            result = result->push({kind: "rename", from: op.to, to: op.from})
+        } else {
+            throw MigrationError "Add down() to reverse this migration"
+        }
+    }
+    return result
+}
+
+fn statements(ops: list, dialect: Dialect): string[] {
+    var result = []
+    for op in ops { result = append(result, render(op, dialect)) }
+    return result
+}
+
+// Render the plan for one database. Versions follow the order of the list,
+// starting from 1. Pass the result to sql.migrate, sql.verify or sql.rollback.
+// Rendering never touches a database, so it also works as a dry run.
+export fn plan(migrations: list, dialect: Dialect): list {
+    if migrations.length == 0 or migrations.length > 256 => throw MigrationError "Expected 1 to 256 migrations"
+    var result = []
+    var version = 1
+    for item in migrations {
+        let step: Migration = item
+        if step.group != "" or step.inside => throw MigrationError "Unfinished migration"
+        if step.up.length == 0 => throw MigrationError "Expected at least one step"
+        let down = step.explicit ? step.down : inverse(step.up)
+        if down.length == 0 => throw MigrationError "Expected at least one down step"
+        result = result->push({version: version, up: statements(step.up, dialect), down: statements(down, dialect)})
+        version += 1
+    }
+    return result
+}

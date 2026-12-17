@@ -26,6 +26,7 @@ jobs:
       - run: test -z "$(git ls-files '*.vsix')"
       - run: python3 -B tests/builds.py
       - run: python3 -B tests/catalog.py
+      - run: python3 -B tests/orm_sql.py
       - id: list
         run: |
           packages=$(python3 -B tools/builds.py --list)
@@ -229,8 +230,10 @@ jobs:
           trap 'pg_ctl -D "$pgdir/data" -m fast -w stop' EXIT
           createdb -h "$pgdir" kscript_test
           socket=$(python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1],safe=""))' "$pgdir")
-          KSCRIPT_TEST_POSTGRES="postgresql://$(id -un)@$socket/kscript_test?sslmode=disable" \
-            python3 -B tests/storage.py "$cli" "$service"
+          export KSCRIPT_TEST_POSTGRES="postgresql://$(id -un)@$socket/kscript_test?sslmode=disable"
+          python3 -B tests/storage.py "$cli" "$service"
+          python3 -B tests/migration.py "$cli" "$service"
+          unset KSCRIPT_TEST_POSTGRES
           python3 -B tests/identity.py "$cli" "$service"
           python3 -B tests/browser_auth.py "$cli" "$service"
           python3 -B tests/portable.py "$cli"

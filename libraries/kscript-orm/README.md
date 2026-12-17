@@ -16,6 +16,23 @@ if not titles.ok => throw ExampleError "Book page unavailable"
 if books->delete(7).affected != 1 => throw ExampleError "Unable to delete book"
 ```
 
+With a compiler that supports block-declared types, a `model` block declares the model and the record type `Book` together:
+
+```kscript
+import "kscript/orm" as model
+
+model Book(table: "books") {
+    id: int,
+    title: string,
+    price: float?
+}
+
+let saved = Book->create({id: 7, title: "First edition", price: null})
+let found: Book = Book->find(7).row ?? {}
+```
+
+Each field type maps to a column kind: `int`, `float`, `bool`, `string`, `email`, `uuid` and `slug`. A refinement or enum of `string` stores text. A nullable type such as `float?` adds the field to `nullable`. Pass `key: "book_id"` in the header for another key. Defaults such as `days: int = 0` are accepted but not used yet. Other types throw `ModelError`. See [the model test](../../tests/storage-model.test.kscript).
+
 Declare the actual unique key with `key: "book_id"` when it differs from `id`. Names use lowercase ASCII letters, digits and underscores, starting with a letter or underscore. Only declared fields are projected or writable. Use `nullable: ["price"]` to permit null values. Create requires every declared field. Update accepts only a nonempty subset and cannot change the key. Values are bound separately on both databases.
 
 Supported fields are `integer`, `text`, `real`, `boolean`, `email`, `uuid` and `slug`. Store the last three as text columns. The package expects native KScript values when writing and revalidates them when reading. Invalid native text fails the language type check. SQLite boolean columns must hold zero or one. Application-specific interfaces can check the complete result at the read boundary, as shown by [Book](../../tests/storage-types.kscript) and the [CRUD tests](../../tests/storage.test.kscript).
