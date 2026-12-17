@@ -39,8 +39,6 @@ A handler returns the `View` itself. When the program holds this library, the co
 fn page(): view.View => BookPage({id: 7, title: "Tea & Toast"})
 ````
 
-A `handleView` result hook in `kscript/routes` is not shipped: it would make every routes application declare `kscript/view`.
-
 ## What the library does not decide
 
 | Concern | Rule |
