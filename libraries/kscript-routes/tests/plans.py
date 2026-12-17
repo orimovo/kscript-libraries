@@ -87,6 +87,11 @@ def exercise(command, cwd, fixture):
             check(b"GET /admin/books", 200, b"/admin/books /")
             check(b"GET /empty", 200, b"rejected")
             check(b"GET /encoded", 200, b"/books/..%2Fx%3Fy /books/%2E%2E")
+        elif fixture == "views":
+            # A handler returning a view answers HTML with every slot escaped for its context.
+            check(b"GET /page", 200, b'<h1 class="b-7">Tea &amp; &lt;Toast&gt;</h1>', mime=b"text/html; charset=utf-8")
+            check(b"GET /stray", 500)
+            check(b"GET /form", 200, b'<form method="post"><button name="_action" value="up">+</button></form>', mime=b"text/html; charset=utf-8")
         elif fixture == "responses":
             # Text and web.Response handlers produce identical replies.
             for path in (b"/plain", b"/books/7"):
@@ -200,7 +205,7 @@ def exercise(command, cwd, fixture):
 def run(kscript, root):
     app = root / "app"
     deps = {}
-    for slug in ("routes", "http", "middleware", "policy", "router", "web", "query", "json"):
+    for slug in ("routes", "http", "middleware", "policy", "router", "web", "query", "json", "view", "html"):
         package = PACKAGE.parent / ("kscript-" + slug)
         shutil.copytree(package, app / package.name)
         deps["kscript/" + slug] = {"path": package.name}
@@ -230,7 +235,7 @@ def run(kscript, root):
     deps["kscript/routes"]["listen"] = True
     manifest()
 
-    for fixture in ("readme", "site", "denied", "groups", "failures", "responses", "named", "params", "can", "policy", "resource", "route-groups"):
+    for fixture in ("readme", "site", "denied", "groups", "failures", "responses", "views", "named", "params", "can", "policy", "resource", "route-groups"):
         if fixture == "route-groups":
             entry = app / "main.kscript"
             shutil.copytree(PACKAGE.parents[1] / "examples" / fixture, app, dirs_exist_ok=True)
