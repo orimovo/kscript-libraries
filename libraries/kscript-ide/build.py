@@ -12,7 +12,8 @@ FILES = ("package.json", "snippets.json", "tests.json", "helpers.js", "make.js",
          "walkthrough/mistakes.md", "walkthrough/run.md", "walkthrough/project.md", "commands.js", "commandPicker.js",
          "icons/docs-light.svg", "icons/docs-dark.svg", "extension.js", "lsp.js", "project.js", "providers.js", "testing.js", "docs.js",
          "icons/kscript-light.svg", "icons/kscript-dark.svg", "icons/activity.svg",
-         "language-configuration.json", "syntaxes/kscript.tmLanguage.json")
+         "language-configuration.json", "syntaxes/kscript.tmLanguage.json",
+         "syntaxes/kscript.markdown.tmLanguage.json")
 
 
 def files():

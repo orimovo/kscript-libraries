@@ -45,6 +45,8 @@ routes {
 
 [policies.kscript](../../examples/route-groups/policies.kscript) declares the [policy](../kscript-policy/README.md) in a separate file. The routes library calls its `allowed(request)` method only after previous guards have passed. A denied request keeps the first failure status and skips the handler.
 
+A guard covers the routes written under it in its own file. With an `app { routes("routes/api.kscript", prefix: "/api", use: auth) }` bootstrap ([F17](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f17--app-bootstrap-across-route-files)), `use:` and `prefix:` apply to the routes in that file only, like a Laravel middleware group. Another file can still answer under `/api`, so guard those routes in their own file.
+
 `group(prefix, guard)` with a precomputed `gate.Guard` still works for one prerelease and is deprecated. The eager `->use(gate.Guard)` modifier is removed in 0.3.0.
 
 From the libraries repository root, copy the locked example and its packages into a temporary directory.
