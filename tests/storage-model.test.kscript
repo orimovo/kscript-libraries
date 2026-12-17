@@ -1,0 +1,33 @@
+import "kscript/sql" as sql
+import "kscript/orm" as model
+
+// A model block declares the table and the record type Book (F7).
+type Title with [string] { max: 200 }
+model Book(table: "books") {
+    id: int,
+    title: Title,
+    price: float?,
+    published: bool,
+    owner: email,
+    ref: uuid,
+    label: slug
+}
+
+let create = "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT UNIQUE NOT NULL, price DOUBLE PRECISION, published BOOLEAN NOT NULL, owner TEXT NOT NULL, ref TEXT NOT NULL, label TEXT NOT NULL)"
+let plan = [sql.migration(1, [create], ["DROP TABLE books"])]
+assert(sql.migrate(plan).version == 1)
+assert(Book.fields["title"] == model.Field.text and Book.fields["owner"] == model.Field.email)
+assert(Book.nullable == ["price"] and Book.key == "id")
+let book: Book = {
+    id: 7, title: "雪'); DROP TABLE books; --", price: null, published: true,
+    owner: "Reader@EXAMPLE.test", ref: "3F2A8C1E9B7D4C2A8E1F0A9B8C7D6E5F", label: "new-book"
+}
+assert(Book->create(book).affected == 1)
+assert(Book->update(7, {title: null}).code == "invalid_field")
+let found: Book = Book->find(7).row ?? {}
+assert(found == book and found.owner.domain == "example.test")
+assert(Book->update(7, {price: 2.5}).affected == 1)
+assert(Book->page(10).rows->first()?.price == 2.5)
+assert(Book->delete(7).affected == 1)
+assert(sql.rollback(plan).ok)
+echo "storage passed"
