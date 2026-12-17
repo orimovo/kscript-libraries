@@ -81,27 +81,6 @@ export fn migration(version: Version, up: string[], down: string[]): Migration {
     return {version: version, up: up, down: down}
 }
 
-// A migration block takes its version from its name, so `v3` is version 3.
-// Only the canonical spelling v1 to v256 is accepted.
-export fn block(name: string): Migration {
-    // Check the length first: an overlong number overflows, which is fatal.
-    let number = name.length > 4 ? 0 : (name->slice(1)->toInt() catch => 0)
-    if number < 1 or number > 256 or name != "v{number}" {
-        throw SqlError "Expected a migration name from v1 to v256"
-    }
-    return {version: number, up: [], down: []}
-}
-
-// Each child adds one statement in source order. The text stays data: it is
-// sent as a separate service field and the provider accepts one statement.
-export fn up(self: Migration, text: string): Migration {
-    return {version: self.version, up: self.up->push(text), down: self.down}
-}
-
-export fn down(self: Migration, text: string): Migration {
-    return {version: self.version, up: self.up, down: self.down->push(text)}
-}
-
 fn schema(operation: string, migrations: list): Schema {
     var fields = [operation]
     for item in migrations {
@@ -118,6 +97,15 @@ fn schema(operation: string, migrations: list): Schema {
     let reply = service.call(fields)
     if not reply.ok { return {ok: false, code: reply.code, version: 0} }
     return {ok: true, code: "", version: reply.values[0]->toInt()}
+}
+
+// PostgreSQL answers version(). SQLite rejects the unknown function, which
+// the provider reports as sql_error. Any other failure stops the caller.
+export fn dialect(): Dialect {
+    let probe = query("SELECT version() AS v")
+    if probe.ok and "{probe.rows[0].v}"->startsWith("PostgreSQL") { return "postgres" }
+    if not probe.ok and probe.code == "sql_error" { return "sqlite" }
+    throw SqlError "Unable to detect the database dialect"
 }
 
 export fn migrate(migrations: list): Schema => schema("sql.migrate", migrations)

@@ -36,25 +36,19 @@ Review all code granted service access. This is a trusted SQL interface with the
 
 ## Bound values and migrations
 
-````kscript
+```kscript
 import "kscript/sql" as sql
 
-sql v1 {
-    up(```sql
-    CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT UNIQUE NOT NULL)
-    ```)
-    down("DROP TABLE books")
-}
-let plan = [v1]
+let plan = [sql.migration(1, [
+    "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT UNIQUE NOT NULL)"
+], ["DROP TABLE books"])]
 if not sql.migrate(plan).ok => throw ExampleError "Migration failed"
 if not sql.verify(plan).ok => throw ExampleError "Schema verification failed"
 let saved = sql.execute("INSERT INTO books (id, title) VALUES ($1, $2)", params: [1, "O'Brien"])
 if not saved.ok or saved.affected != 1 => throw ExampleError "Unable to save book"
 let rows = sql.query("SELECT title FROM books WHERE id=$1", params: [1])
 if not rows.ok or rows.rows[0].title != "O'Brien" => throw ExampleError "Book lookup failed"
-````
-
-A migration block is named after its version: `v1` to `v256`, with no leading zero. Each `up` or `down` child adds one statement in order. A `sql` fence is plain text, so it may span lines and end with one semicolon. Put each statement in its own child. The block builds the same value as `sql.migration(1, [...], ["DROP TABLE books"])`, which stays available for this prerelease, and both forms share checksums. The checksum covers the indentation and line endings inside a fence, so never re-indent an applied migration and keep its file in LF line endings, or `verify` reports `stale_schema`.
+```
 
 Use one statement per string. Bind consecutive `$1`, `$2` parameters. The provider supports integers, finite floats, booleans, text and null. KScript email, UUID, handle, IP and slug parameters become canonical text. SQLite returns booleans as integers. Use explicit casts for PostgreSQL parameters with no inferred type, and cast unsupported result types such as timestamps or numeric to text. Select distinct, nonempty column names. Each statement accepts at most 256 parameters and 64 KiB of SQL. A service frame fits 1 MiB and 8,192 fields, including headers. Limit and page larger queries.
 
@@ -69,6 +63,8 @@ if not result.ok or result.affected != 2 => throw ExampleError "Unexpected numbe
 ```
 
 A transaction accepts 1–128 writes. The service commits all writes or rolls them back together on error. An update that matches zero rows succeeds. Inspect `ok` and `code` before using results. Codes include `sql_bind`, `sql_constraint`, `sql_columns`, `sql_limit`, `sql_busy`, `sql_type`, `invalid_sql` and `sql_error`. A transport failure after a commit can leave its outcome unknown. Use a unique operation identifier before retrying writes.
+
+Describe schema changes with blocks instead of SQL strings in [kscript/migration](../kscript-migration/README.md). `sql.dialect()` returns `"sqlite"` or `"postgres"` for its renderer.
 
 Run migrations as a deployment step. Number the full plan consecutively from 1. Each version has 1–64 up statements and 1–64 down statements. The service serializes migrations, verifies SHA-256 checksums of both directions and applies any pending versions atomically. Repeating the same plan is safe. Call `sql.verify(plan)` before serving traffic and stop on `stale_schema`. Verification checks the complete version history and a schema fingerprint. SQLite fingerprints the stored schema definitions. PostgreSQL covers public columns, indexes and constraints. It does not check routines, privileges or row contents.
 

@@ -5,44 +5,13 @@ import "./storage-types.kscript" as records
 let create = "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT UNIQUE NOT NULL, price DOUBLE PRECISION, published BOOLEAN NOT NULL, owner TEXT NOT NULL, ref TEXT NOT NULL, label TEXT NOT NULL)"
 let first = sql.migration(1, [create], ["DROP TABLE books"])
 let index = sql.migration(2, ["CREATE INDEX books_label ON books(label)"], ["DROP INDEX books_label"])
-let list = [first, index]
-
-// The block form must reach the same checksums as the list form. The service
-// trims the fence and one trailing semicolon before hashing.
-sql v1 {
-    up(```sql
-CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT UNIQUE NOT NULL, price DOUBLE PRECISION, published BOOLEAN NOT NULL, owner TEXT NOT NULL, ref TEXT NOT NULL, label TEXT NOT NULL);
-```)
-    down("DROP TABLE books")
-}
-sql v2 {
-    up("CREATE INDEX books_label ON books(label)")
-    down("DROP INDEX books_label")
-}
-assert(v1.version == 1 and v2.version == 2 and v1.down == first.down and v2 == index)
-let plan = [v1, v2]
-
-// A block reaches the same service checks as the list form.
-sql v3 {
-    up("CREATE TABLE a (x INT); DROP TABLE books")
-    down("DROP TABLE a")
-}
-sql v4 {
-    up("DELETE FROM _kscript_migrations")
-    down("DROP TABLE a")
-}
-assert(sql.migrate([v3]).code == "invalid_sql" and sql.migrate([v4]).code == "invalid_sql")
-var wide = sql.block("v1")->down("DROP TABLE a")
-for i in 0..65 { wide = wide->up("CREATE TABLE a{i} (x INT)") }
-assert(sql.migrate([wide]).code == "sql_limit")
-assert(not sql.migrate([v2, v1]).ok)
+let plan = [first, index]
 assert(sql.verify(plan).code == "stale_schema")
 assert(sql.migrate([first]).version == 1)
 assert(sql.verify(plan).code == "stale_schema")
 assert(sql.migrate(plan).version == 2)
 assert(sql.migrate(plan).version == 2)
 assert(sql.verify(plan).ok and sql.verify([first]).code == "stale_schema")
-assert(sql.verify(list).ok and sql.migrate(list).version == 2)
 let edited = sql.migration(1, [create], ["DROP TABLE IF EXISTS books"])
 assert(sql.migrate([edited, index]).code == "stale_schema")
 
@@ -94,7 +63,6 @@ assert(books->delete(7).affected == 0)
 let missing = books->find(7)
 assert(missing.ok and missing.row == null)
 assert(sql.rollback(plan).version == 1)
-assert(sql.verify([v1]).ok and sql.verify([first]).ok and sql.verify(plan).code == "stale_schema")
-assert(sql.migrate(list).version == 2 and sql.rollback(list).version == 1)
-assert(sql.rollback([v1]).ok)
+assert(sql.verify([first]).ok and sql.verify(plan).code == "stale_schema")
+assert(sql.rollback([first]).ok)
 echo "storage passed"
