@@ -80,6 +80,11 @@ def exercise(command, cwd, fixture):
             check(b"GET /broken", 500)
             check(b"GET /count", 500)
             check(b"GET /books/1", 200, b"one")
+        elif fixture == "named":
+            check(b"GET /books/7", 200, b"/books/7?tab=a%20b")
+            check(b"GET /admin/books", 200, b"/admin/books /")
+            check(b"GET /empty", 200, b"rejected")
+            check(b"GET /encoded", 200, b"/books/..%2Fx%3Fy /books/%2E%2E")
         elif fixture == "responses":
             # Text and web.Response handlers produce identical replies.
             for path in (b"/plain", b"/books/7"):
@@ -160,7 +165,7 @@ def run(kscript, root):
     deps["kscript/routes"]["listen"] = True
     manifest()
 
-    for fixture in ("readme", "site", "denied", "groups", "failures", "responses", "params", "route-groups"):
+    for fixture in ("readme", "site", "denied", "groups", "failures", "responses", "named", "params", "route-groups"):
         if fixture == "route-groups":
             entry = app / "main.kscript"
             shutil.copytree(PACKAGE.parents[1] / "examples" / fixture, app, dirs_exist_ok=True)
@@ -207,6 +212,11 @@ def run(kscript, root):
         ('fn ok(ctx: routes.Context, form: map): string => "ok"\nroutes { get("/:form", ok) }', "KS_TYPE"),
         ('fn ok(ctx: routes.Context, ids: int[]): string => "ok"\nroutes { get("/:ids", ok) }', "KS_TYPE"),
         ('echo hostReceive("x")', "KS_CALL"),
+        # Route names come from source (F12): unknown, duplicate, computed, missing parameter.
+        ('fn ok(): string => routes.url(nowhere)\nroutes { get("/", ok)->name(home) }', "KS_NAME"),
+        ('fn ok(): string => "ok"\nroutes { get("/", ok)->name(home)\nget("/x", ok)->name(home) }', "KS_DUPLICATE"),
+        ('fn ok(): string => "ok"\nlet p = "/"\nroutes { get(p, ok)->name(home) }', "KS_ROUTE_NAME"),
+        ('fn ok(): string => routes.url(item)\nroutes { get("/:id", ok)->name(item) }', "KS_ROUTE_PARAM"),
     ]:
         entry.write_text(imports + source, encoding="utf-8")
         cli("lock", error=error)
