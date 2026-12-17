@@ -16,6 +16,7 @@ fn canRemove(ctx: routes.Context, book: Book): bool => user(ctx) == "admin"
 
 fn show(ctx: routes.Context, book: Book): string => "book {book.id} by {book.owner}"
 fn edit(ctx: routes.Context, book: Book): string => "edited {book.id}"
+fn editById(ctx: routes.Context, id: int): string => "edited id {id}"
 fn remove(ctx: routes.Context, book: Book): string {
     policy.authorize(canRemove(ctx, book))
     return "removed {book.id}"
@@ -25,4 +26,6 @@ routes {
     get("/books/:book", show)
     put("/books/:book", edit)->can(canEdit)
     delete("/books/:book", remove)
+    // The path does not name `book`, so `?book=` cannot satisfy the guard.
+    put("/by-id/:id", editById)->can(canEdit)
 }

@@ -177,7 +177,16 @@ fn positive(raw: string): int? {
 export fn bind(self: Model, key: string): Self? {
     let item = checked(self)
     let column: Field = item.fields[item.key]
-    let id: any = column == Field.integer ? positive(key) : key
+    var id: any = key
+    if column == Field.integer {
+        id = positive(key)
+    } else if column == Field.uuid {
+        let typed: uuid = key catch Type => return null
+        id = typed
+    } else if column == Field.slug {
+        let typed: slug = key catch Type => return null
+        id = typed
+    }
     if id == null or not valid(item, item.key, id) { return null }
     let found = find(item, id)
     if not found.ok => throw Unavailable "Model lookup failed"

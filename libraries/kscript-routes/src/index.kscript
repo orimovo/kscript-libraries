@@ -184,6 +184,10 @@ export fn param(self: Scope, name: string): string? {
     return null
 }
 
+// A lazy guard's typed parameters read path segments only (F16). A query
+// value must never choose the record a guard authorises.
+export fn pathParam(self: Scope, name: string): string? => self.params->has(name) ? self.params[name] : null
+
 // A handler returning text gets a 200 plain-text reply. A handler returning
 // a web.Response chooses its status and content type. A server error never
 // exposes its body, as in kscript/web.

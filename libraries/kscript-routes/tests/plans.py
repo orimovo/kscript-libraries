@@ -116,6 +116,8 @@ def exercise(command, cwd, fixture):
             check(b"DELETE /books/1", 403, headers=ann)
             check(b"DELETE /books/1", 200, b"removed 1", headers=admin)
             check(b"DELETE /books/9", 404, headers=admin)
+            # A guard reads the path only: a query value never authorises.
+            check(b"PUT /by-id/2?book=1", 422, headers=ann)
             # A denial is a bare status. The authorize message never leaves.
             reply = send(address, b"DELETE /books/1 HTTP/1.1\r\n" + HOST + ann + b"\r\n")
             assert b"Not authorized" not in reply, reply

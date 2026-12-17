@@ -110,7 +110,7 @@ fn remove(ctx: routes.Context, book: Book): string {
 | `PUT /books/1` by someone else | 403 |
 | `DELETE /books/1` when `authorize` fails | 403. The message is never sent |
 
-Read the user from an authenticated session in `ctx`. A guard parameter that the path does not name reads the query, so never take identity or a role as a parameter. The [can fixture](../../tests/fixtures/routes/can.test.kscript) is checked by `tests/plans.py`.
+Read the user from an authenticated session in `ctx`. A guard's parameters come from path segments only (`pathParam`), so `?book=1` cannot satisfy a guard on `/by-id/:id`: it answers 422 and nothing runs. The [can fixture](../../tests/fixtures/routes/can.test.kscript) is checked by `tests/plans.py`.
 
 ## Return a response
 
