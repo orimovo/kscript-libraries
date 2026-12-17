@@ -41,9 +41,36 @@ fn lookup(values: map, name: string, path: list): any {
     return current
 }
 
+fn lower(): string => "abcdefghijklmnopqrstuvwxyz"
+fn names(): string => "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+
+// A method name: camelCase letters and digits, as the compiler only lets a
+// component declare. Never a character that could leave the quoted value.
+fn action(name: string): bool {
+    if name.length == 0 or name.length > 64 or not lower()->contains(name->slice(0, 1)) => return false
+    for ch in name->chars() {
+        if not names()->contains(ch) => return false
+    }
+    return true
+}
+
+// The `on=` that opens a handler reference leaves the markup: the reference
+// becomes a form-submit name and value. Anything else before it is an error.
+fn withoutOn(text: string): string {
+    var n = text.length
+    while n > 0 and text->slice(n - 1, n)->isBlank() { n -= 1 }
+    if n == 0 or text->slice(n - 1, n) != "=" => throw ViewError "A handler belongs after on="
+    n -= 1
+    while n > 0 and text->slice(n - 1, n)->isBlank() { n -= 1 }
+    if n < 2 or text->slice(n - 2, n) != "on" => throw ViewError "A handler belongs after on="
+    if n > 2 and names()->contains(text->slice(n - 3, n - 2)) => throw ViewError "A handler belongs after on="
+    return text->slice(0, n - 2)
+}
+
 /// Fills every checked `{slot}` with its value, escaped for HTML text or a
-/// quoted attribute. The markup around a slot is copied as written. A view has
-/// no handlers, so a handler reference is an error. Surrounding whitespace is
+/// quoted attribute. The markup around a slot is copied as written. A handler
+/// reference `on={up}` (a component's view) becomes `name="_action" value="up"`
+/// for a submit button inside the author's form. Surrounding whitespace is
 /// trimmed.
 export fn render(self: View): string {
     var result = ""
@@ -54,11 +81,16 @@ export fn render(self: View): string {
         let end: int = ref.end
         let kind: string = ref.kind
         if kind == "attribute" and not plain("{ref.attribute}") => throw ViewError "A view slot cannot fill this attribute"
-        if kind != "text" and kind != "attribute" => throw ViewError "A view has no handlers"
+        if kind != "text" and kind != "attribute" and kind != "handler" => throw ViewError "A view reference has an unknown kind"
         if start < at or end < start or end > self.source.length => throw ViewError "A reference lies outside the markup"
         let path: list = ref.path
         let name: string = ref.name
-        result += literal(self.source->slice(at, start)) + show(lookup(self.values, name, path))
+        if kind == "handler" {
+            if path.length != 0 or not action(name) => throw ViewError "A handler is a plain method name"
+            result = withoutOn(result + literal(self.source->slice(at, start))) + "name=\"_action\" value=\"{name}\""
+        } else {
+            result += literal(self.source->slice(at, start)) + show(lookup(self.values, name, path))
+        }
         at = end
     }
     return (result + literal(self.source->slice(at)))->trim()

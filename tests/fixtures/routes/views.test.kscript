@@ -1,0 +1,25 @@
+import "kscript/http" as http
+import "kscript/routes" as routes
+import "kscript/view" as view
+import "kscript/web" as web
+
+interface Book { id: int, title: string }
+
+view BookPage(book: Book) {
+    ```html
+    <h1 class="b-{book.id}">{book.title}</h1>
+    ```
+}
+
+fn html(page: view.View): web.Response => {status: http.ok, body: view.render(page), contentType: "text/html", allow: ""}
+fn page(): web.Response => html(BookPage({id: 7, title: "Tea & <Toast>"}))
+// A component's view carries `on={method}` references; the library turns one into a submit name and value.
+fn form(): web.Response => html(view.declare("<form method=\"post\"><button on=\{up}>+</button></form>", [{name: "up", path: [], start: 31, end: 35, kind: "handler", attribute: ""}], {}))
+// A handler reference outside `on=` is refused at render time, so the reply is a bare 500.
+fn stray(): web.Response => html(view.declare("<p \{up}>x</p>", [{name: "up", path: [], start: 3, end: 7, kind: "handler", attribute: ""}], {}))
+
+routes {
+    get("/page", page)
+    get("/form", form)
+    get("/stray", stray)
+}

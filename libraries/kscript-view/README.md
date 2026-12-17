@@ -21,7 +21,8 @@ echo view.render(BookPage({id: 7, title: "Tea & Toast"}))
 | `view Name(book: Book) { … }` | A function `Name(book: Book): view.View`. A name starts with a capital letter |
 | `{book}`, `{book.title}` | A slot: a parameter or a field of it. An unknown name is `KS_NAME`, an unknown field `KS_FIELD`, both at the markup |
 | `\{` | A literal `{` |
-| `on={…}`, a slot in `href`, `src`, `style` or an event attribute | `KS_VIEW`. A view has no handlers or URL sinks |
+| `on={…}` in a `view` declaration, a slot in `href`, `src`, `style` or an event attribute | `KS_VIEW`. A view has no handlers or URL sinks |
+| `on={method}` in a component's view | The library renders `name="_action" value="method"` for a submit button inside the author's `<form method="post">`. The method must be a plain camelCase name, and `on=` must open it, or `render` throws |
 | `view.render(page)` | The markup with each slot escaped for HTML text or a quoted attribute, trimmed |
 
 A value is shown as text. A list or a record in a slot is an error, and `null` is empty. `render` never trusts a value, so escaping is not the caller's job.
@@ -29,3 +30,14 @@ A value is shown as text. A list or a record in a slot is an error, and `null` i
 `view.View` is `{source, refs, values}`: the markup, the checked references (`name`, `path`, `start`, `end` in characters, `kind`, `attribute`) and the arguments. Another library can render it differently. The compiler only needs `declare(source, refs, values)`.
 
 This needs a compiler with F24 view declarations. Run `python3 -B tests/view_render.py "$(command -v kscript)"` to check the locked VM and standalone.
+
+## Serve a view
+
+A handler returns `web.Response` with the rendered markup. [`tests/fixtures/routes/views.test.kscript`](../../tests/fixtures/routes/views.test.kscript) shows the pattern and runs on the locked VM and standalone from `kscript-routes/tests/plans.py`.
+
+````kscript
+fn html(page: view.View): web.Response => {status: http.ok, body: view.render(page), contentType: "text/html", allow: ""}
+fn page(): web.Response => html(BookPage({id: 7, title: "Tea & Toast"}))
+````
+
+A `handleView` result hook in `kscript/routes` is not shipped: it would make every routes application declare `kscript/view`.
