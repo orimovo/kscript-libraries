@@ -55,6 +55,22 @@ def exercise(command, cwd, fixture):
             check(b"GET /challenge/7/status", 200, b"ready")
             check(b"GET /locked/nested", 429)
             check(b"GET /status", 200, b"ready")
+        elif fixture == "params":
+            check(b"GET /books/7", 200, b"book 7")
+            check(b"HEAD /books/7", 200, b"book 7")
+            check(b"GET /books/x", 404)
+            check(b"GET /books/99999999999999999999", 404)
+            check(b"POST /books/7", 405, allow=b"GET, HEAD")
+            check(b"GET /tags/rust-lang", 200, b"rust-lang page 1")
+            check(b"GET /tags/rust?page=3", 200, b"rust page 3")
+            check(b"GET /tags/rust?page=x", 422)
+            check(b"GET /tags/Rust_Lang", 404)
+            check(b"GET /search?q=tea%20cup", 200, b"found tea cup")
+            check(b"GET /search", 422)
+            check(b"GET /search?q=%zz", 400)
+            check(b"GET /legacy/7", 200, b"legacy 7")
+            check(b"GET /never/x", 404)
+            check(b"GET /never", 404)
         elif fixture == "denied":
             check(b"GET /private", 403)
             check(b"HEAD /private", 403)
@@ -117,7 +133,7 @@ def run(kscript, root):
     deps["kscript/routes"]["listen"] = True
     manifest()
 
-    for fixture in ("readme", "site", "denied", "groups", "route-groups"):
+    for fixture in ("readme", "site", "denied", "groups", "params", "route-groups"):
         if fixture == "route-groups":
             entry = app / "main.kscript"
             shutil.copytree(PACKAGE.parents[1] / "examples" / fixture, app, dirs_exist_ok=True)
@@ -159,6 +175,8 @@ def run(kscript, root):
         ('routes { group("/", true) { get("/") { return "ok" } } }', "KS_TYPE"),
         ('fn ok(): string => "ok"\nroutes { get("/", ok)->use(true) }', "KS_TYPE"),
         ('fn ok(ctx: int): string => "ok"\nroutes { get("/", ok) }', "KS_TYPE"),
+        ('fn ok(ctx: routes.Context, form: map): string => "ok"\nroutes { get("/:form", ok) }', "KS_TYPE"),
+        ('fn ok(ctx: routes.Context, ids: int[]): string => "ok"\nroutes { get("/:ids", ok) }', "KS_TYPE"),
         ('echo hostReceive("x")', "KS_CALL"),
     ]:
         entry.write_text(imports + source, encoding="utf-8")

@@ -63,6 +63,29 @@ curl -i -H 'X-API-Version: 1' http://127.0.0.1:8000/challenge/7/input
 curl -i -H 'X-API-Version: 1' -X PUT -d tea http://127.0.0.1:8000/challenge/7/answer
 ```
 
+## Typed handler parameters
+
+A named handler can declare typed parameters after its context. Each one reads its path segment, then the first query pair with the same name. Needs a compiler with the `param` hook ([F4](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f4--typed-handler-parameters)).
+
+```kscript
+fn show(ctx: routes.Context, id: int): string => "book " + id->toString()
+fn tagged(ctx: routes.Context, tag: slug, page: int = 1): string => tag->toString() + " page " + page->toString()
+
+routes {
+    get("/books/:id", show)
+    get("/tags/:tag", tagged)
+}
+```
+
+| Request | Response |
+| --- | --- |
+| `GET /books/7` | 200 `book 7` |
+| `GET /books/x` or `/books/99999999999999999999` | 404. The handler does not run |
+| `GET /tags/rust?page=3` | 200 `rust page 3` |
+| `GET /tags/rust?page=x` | 422 |
+
+`ctx.params["id"]` still works in this prerelease. The [params fixture](../../tests/fixtures/routes/params.test.kscript) is checked by `tests/plans.py`.
+
 ## Matching and responses
 
 * A plain `routes { … }` block receives one request and is public. Omit `request:` when you have not called `http.receive()`. To check the current request or use its fields in handlers, receive it once and pass it as shown.

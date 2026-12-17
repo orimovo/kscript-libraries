@@ -2,6 +2,7 @@ import "kscript/policy" as policies
 import "kscript/router" as router
 import "kscript/http" as http
 import "kscript/middleware" as gate
+import "kscript/query" as query
 
 // A rejected match still owns the path and method. Never fall through to
 // another handler or confuse a guard's 404 with an unmatched route.
@@ -93,6 +94,26 @@ export fn matches(self: Scope): bool => self.selected and self.status == http.ok
 export fn context(self: Scope): Context {
     if not matches(self) => throw RouteContract "Context requires a selected and permitted route"
     return {request: self.request, params: self.params}
+}
+
+// A typed handler parameter after the context reads its path segment
+// first, then the first query pair with the same name. The compiler
+// converts the text to the declared type before the handler runs.
+export fn param(self: Scope, name: string): string? {
+    if name in self.params { return self.params[name] }
+    let decoded = query.decode(self.request.query)
+    if decoded.error != null { return null }
+    for pair in decoded.pairs {
+        if pair[0] == name { return pair[1] }
+    }
+    return null
+}
+
+// A path value that fails conversion names no resource. Missing or invalid
+// query input is unprocessable. The handler never runs.
+export fn reject(self: Scope, name: string): bool {
+    if not matches(self) { return finish(self) }
+    return http.respond(self.request, name in self.params ? http.notFound : http.unprocessableContent)
 }
 
 export fn handle(self: Scope, value: string): bool {
