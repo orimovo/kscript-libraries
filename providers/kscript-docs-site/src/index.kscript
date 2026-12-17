@@ -18,18 +18,22 @@ export fn variables(): string[] => [
     "KSCRIPT_DOCS_IMAGE", "KSCRIPT_DOCS_REGISTRY", "KSCRIPT_DOCS_USER"
 ]
 
-export fn block(name: string, sitePort: port = 8080, health: string = "/", keep: int = 3): Site {
+// A child keeps the parent's port, health path and retention unless it sets its own.
+export fn block(
+    name: string, parent: Site? = null, sitePort: port? = null, health: string? = null, keep: int? = null
+): Site {
+    let base: Site = parent ?? {name: name, sitePort: 8080, health: "/", keep: 3}
     // The server planner validates the name, port, health path and retention.
     let probe = server.block(
         name: name, host: hostMark, folder: folderMark, image: imageMark, user: userMark,
-        sitePort: sitePort, health: health, keep: keep
+        sitePort: sitePort ?? base.sitePort, health: health ?? base.health, keep: keep ?? base.keep
     )
     return {name: probe.name, sitePort: probe.sitePort, health: probe.health, keep: probe.keep}
 }
 
 export fn deploy(name: string, target: Site): map {
     if not (name === target.name) => throw Deployment "Selected name does not match deployment target"
-    let checked = block(name: target.name, sitePort: target.sitePort, health: target.health, keep: target.keep)
+    let checked = block(name: target.name, parent: target)
     let plan = server.deploy(name, server.block(
         name: name, host: hostMark, folder: folderMark, image: imageMark, user: userMark,
         sitePort: checked.sitePort, health: checked.health, keep: checked.keep

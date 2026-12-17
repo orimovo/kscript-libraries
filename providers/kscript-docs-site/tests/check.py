@@ -39,7 +39,8 @@ def project(root, binary):
     app.mkdir()
     readme = (PACKAGE / "README.md").read_text()
     source = readme.split("```kscript\n", 1)[1].split("\n```", 1)[0]
-    block = 'environment { name: "staging" }\nenvironment { name: "production", sitePort: 8081 }\n'
+    block = ('fn staging(): environment.Site => environment.block(name: "staging", sitePort: 8081)\n'
+             'environment { name: "staging", sitePort: 8081 }\nenvironment { name: "production", parent: staging() }\n')
     (app / "environments.kscript").write_text('import "kscript/docs-site" as environment\n' + block)
     (app / "main.test.kscript").write_text(source + "\necho plan.program\necho plan.args->join('|')\necho plan.input\n")
     return app
@@ -76,7 +77,9 @@ def check(binary, root):
     request = json.loads(plan["input"])
     assert request["folder"] == module.FOLDER and request["image"] == module.IMAGE
     assert request["action"] == "deploy" and request["secrets"] == [] and request["name"] == "staging"
-    assert cli("deploy", "--env", "production", "--plan")["args"] == module.template("production")
+    production = cli("deploy", "--env", "production", "--plan")
+    assert production["args"] == module.template("production")
+    assert json.loads(production["input"])["sitePort"] == 8081, "a child keeps its parent's port"
     for bad in ('name: "../x"', 'name: "staging", sitePort: 70000', 'name: "staging", health: "/x;id"',
                 'name: "staging", keep: 0', 'name: "root user"'):
         (app / "bad.kscript").write_text('import "kscript/docs-site" as environment\nlet t = environment { %s }\n' % bad)

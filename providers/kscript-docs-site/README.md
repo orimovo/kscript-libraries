@@ -9,7 +9,7 @@ let target = environment { name: "staging" }
 let plan = environment.deploy("staging", target)
 ```
 
-Install `kscript/docs-site` with a developer installation. For a CLI with environment discovery, put the import and the bare `environment { ... }` block in `environments.kscript`. Give each environment its own name and, if needed, its own `sitePort`.
+Install `kscript/docs-site` with a developer installation. For a CLI with environment discovery, put the import and the bare `environment { ... }` block in `environments.kscript`. A child takes `parent:` and keeps its port, health path and retention unless it sets its own: `environment { name: "production", parent: staging() }`, where `staging()` is a function that returns `environment.block(name: "staging")`.
 
 ## Variables
 
