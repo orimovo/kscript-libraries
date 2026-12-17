@@ -3,11 +3,19 @@ import "kscript/middleware" as gate
 
 export interface Policy { name: string, failure: gate.FailureStatus }
 
-export fn block(name: string, failure: gate.FailureStatus = http.forbidden): Policy {
+// `strict: true` is read by the compiler (F16 B): a route that binds the model
+// of `policy Book(strict: true)` must carry one of its abilities.
+export fn block(name: string, failure: gate.FailureStatus = http.forbidden, strict: bool = false): Policy {
     return {name: name, failure: failure}
 }
 
-export fn requiredAllowed(self: Policy, request: http.Request): bool => false
+// An open method set (F16 B): any other `fn` in the block is an ability. The
+// compiler lifts it to `Name.fn` and the library sees only the name. A method
+// named by a hook below, such as `allowed`, stays a block method.
+export fn member(self: Policy, name: string): Policy => self
+
+// An omitted `allowed` denies.
+export fn optionalAllowed(self: Policy, request: http.Request): bool => false
 
 export fn check(self: Policy, request: http.Request): gate.Guard {
     return gate.guard(self->allowed(request), self.failure)

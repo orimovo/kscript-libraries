@@ -19,6 +19,26 @@ Outside a route, import `kscript/policy` and call `rule->allowed(request)` for a
 
 Run `python3 -B libraries/kscript-routes/tests/plans.py /path/to/kscript` from the repository root to exercise the locked VM and standalone server.
 
+## Name the abilities of a model
+
+`policy Book { fn update(ctx, book: Book): bool … }` declares the abilities of one model ([F16 B](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f16-b--policy-blocks)). The block binds no name. Each `fn` becomes `Book.update`, and the library sees only the member names.
+
+```text
+import "kscript/policy" as policy
+
+policy Book(strict: true) {
+    fn update(ctx: routes.Context, book: Book): bool => book.owner == user(ctx)
+    fn remove(ctx: routes.Context, book: Book): bool => user(ctx) == "admin"
+}
+
+routes { put("/books/:book", save)->can(update) }
+```
+
+* `->can(update)` finds the ability in the policy of a model the handler binds. Use `->can(Book.update)` when two bound models both define it, and `->can(policies.Book.update)` for a policy in an import. A listed `policies(...)` file in an [app block](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f17--app-bootstrap-across-route-files) is found without an import.
+* `strict: true` makes the compiler refuse a route that binds `Book` without one of its abilities. It is off by default.
+* A method named `allowed` is the classic request check above, not an ability, and its block keeps its name. Use separate blocks for the two styles. An omitted `allowed` denies.
+* Needs a host compiler with policy blocks. The [policy fixture](../../tests/fixtures/routes/policy.test.kscript) is checked by `libraries/kscript-routes/tests/plans.py`.
+
 ## Authorize in a handler
 
 `policy.authorize(allowed)` throws `Forbidden` when `allowed` is false. A routes or live block answers a bare 403 through its `fail` hook, and the message is never sent. Pass an ability's decision, such as `policy.authorize(canEdit(ctx, book))`. For a route-level check, use `->can(canEdit)` from [kscript/routes](../kscript-routes/README.md#bind-models-and-check-abilities).

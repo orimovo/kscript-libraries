@@ -37,10 +37,10 @@
       },
       "manifest": {
         "name": "kscript/policy",
-        "sha256": "4934ed5c9acdfbf1102899d592b8362679df89ad4c59b1f1f80c368ec37d1474",
-        "version": "0.2.0"
+        "sha256": "823dff28c864f44bd6f45785921f2db32d0fd247e8a40bece037ac1d9fa66d09",
+        "version": "0.3.0-rc.1"
       },
-      "sha256": "55083e19422d0dded67fd3caf093d99d8083045a5dedea0a3a1e4ee75451ea72"
+      "sha256": "0f423e69d93523af951a27e29b223839310e37163f9789d828d4d0d43aa29471"
     },
     "kscript-query/src/index.kscript": {
       "imports": {},

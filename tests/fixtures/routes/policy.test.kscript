@@ -1,0 +1,34 @@
+import "kscript/routes" as routes
+import "kscript/policy" as policy
+import "./shelf.kscript" as shelf
+
+shelf Book(table: "books") {
+    id: int,
+    owner: string
+}
+
+// Test identity only. A real application reads an authenticated session.
+fn user(ctx: routes.Context): string => ctx.request.headers->get("x-user", "")
+
+// A policy block names the abilities of one model (F16 B). `->can(edit)`
+// resolves in the policy of the model the handler binds, and `book` binds
+// like the handler's parameter.
+policy Book {
+    fn edit(ctx: routes.Context, book: Book): bool => book.owner == user(ctx)
+    fn remove(ctx: routes.Context, book: Book): bool => user(ctx) == "admin"
+}
+
+fn show(ctx: routes.Context, book: Book): string => "book {book.id} by {book.owner}"
+fn edit(ctx: routes.Context, book: Book): string => "edited {book.id}"
+fn editById(ctx: routes.Context, id: int): string => "edited id {id}"
+fn remove(ctx: routes.Context, book: Book): string => "removed {book.id}"
+
+routes {
+    get("/books/:book", show)
+    put("/books/:book", edit)->can(edit)
+    delete("/books/:book", remove)->can(remove)
+    // The path does not name `book`, so `?book=` cannot satisfy the guard.
+    // A literal path is a compile error (KS_ROUTE_PARAM); a computed one
+    // keeps the run-time check, which rejects.
+    put("/by-id" + "/:id", editById)->can(Book.edit)
+}
