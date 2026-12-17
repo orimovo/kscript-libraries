@@ -24,20 +24,20 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = {p.name: p for tree in ("libraries", "providers") for p in (ROOT / tree).glob("kscript-*")}
 # Make a disappeared fence or a new example that needs a fixture visible in CI.
 INVENTORY = {
-    0: "debug ide lsp mcp service",
+    0: "debug ide job lsp mcp service worker",
     1: "auth backups cache caddy calendar chrome client convert crypto csv desktop fly graph i18n io json kubernetes latex "
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs server service-plan systemd valkey "
        "middleware net policy process query redis router search storage style test xml",
-    2: "ai docker html http mail openapi orm providers release sql web",
-    3: "migration",
+    2: "ai docker html http openapi orm providers release sql web",
+    3: "mail migration",
     5: "live queue routes",
 }
 NEEDS_HOST = {
     "ai:2": "user's Ollama server",
     "client:1": "external HTTPS origin",
     "desktop:1": "interactive display",
-    "mail:2": "mail submission",
+    "mail:3": "mail submission",
     "net:1": "TCP echo service",
     "openapi:2": "client origin",
     "process:1": "trusted executable",
@@ -102,7 +102,7 @@ def context(case, code, first):
     # example text intact, including the replacement line in the AI guide.
     if case == "ai:2":
         return first.split("let reply =")[0] + code
-    if case == "mail:2":
+    if case == "mail:3":
         return first + 'let apiKey = "fixture"\nlet origin = "https://api.sendgrid.com"\n' + code
     if case == "openapi:2":
         return 'import "kscript/client" as client\n' + first + 'let origin = "https://example.test"\n' + code

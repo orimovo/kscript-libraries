@@ -43,7 +43,7 @@ def exercise(cli, provider, root):
     config.write_text(json.dumps(dict(paths, crypto=True)), encoding="utf-8")
     config.chmod(0o600)
     manifest = work / "kscript.json"
-    for lib in "service@rc auth@rc crypto@rc sql@rc orm@rc http@rc query@rc router@rc web@rc middleware@rc html live@rc".split():
+    for lib in "service@rc auth@rc crypto@rc sql@rc orm@rc http@rc query@rc router@rc web@rc middleware@rc policy@rc json@rc routes@rc html live@rc".split():
         run("lib", "add", "kscript/" + lib)
     spec = json.loads(manifest.read_text(encoding="utf-8"))
     for name in ["auth", "sql", "orm", "crypto"]:
