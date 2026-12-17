@@ -1,11 +1,9 @@
 import "kscript/auth" as auth
 import "kscript/http" as http
 import "kscript/i18n" as i18n
-import "kscript/middleware" as gate
 import "kscript/orm" as orm
-import "kscript/policy" as policy
-import "kscript/router" as router
 import "kscript/queue" as queue
+import "kscript/routes" as routes
 import "kscript/sql" as sql
 import "kscript/web" as web
 import "./books.kscript" as books
@@ -14,116 +12,136 @@ import "./page.kscript" as page
 
 // The public TLS endpoint is configuration. Never infer it from a request.
 export const origin: string = "https://books.example.test"
-enum Route { preview, shelf, register, login, logout, create, plan, item }
 
-fn dispatch(request: http.Request): web.Context {
-    let routes = router.table([
-        router.get("/", Route.preview),
-        router.get("/fr", Route.preview),
-        router.get("/shelf", Route.shelf),
-        router.get("/fr/shelf", Route.shelf),
-        router.get("/api/books/:id", Route.item),
-        router.post("/register", Route.register),
-        router.post("/login", Route.login),
-        router.post("/logout", Route.logout),
-        router.post("/books", Route.create),
-        router.post("/plan", Route.plan)
-    ])
-    let ctx = web.dispatch(routes, request)
-    if not ctx->isReady() or ctx.name == Route.preview => return ctx
-    return ctx->through([policies.BrowserOnly()->check(request)])
+fn reply(status: http.StatusCode): web.Response => routes.text("", status)
+
+// A cookie leaves only as the string kscript/auth issued, never from request text.
+fn cookied(response: web.Response, cookie: string): web.Response => cookie == "" ? response : response->withSession(cookie)
+
+fn language(request: http.Request): string => i18n.pageLanguage(request.path, ["en", "fr"]) ?? "en"
+
+fn proofRule(): web.Rule => web.rule("csrf", maxLength: 64)
+fn credentialRules(): list => [proofRule(), web.rule("address", web.Kind.email),
+    web.rule("password", minLength: auth.minimumPasswordLength, maxLength: 1024)]
+
+fn form(request: http.Request, rules: list): web.Validation {
+    let data = web.read(request)
+    if not data.ok => return data
+    return web.check(data.values, rules)
 }
 
-fn send(ctx: web.Context, response: web.Response, cookie: string = ""): bool {
-    let reply = ctx->finish(response)
-    return http.respond(ctx.request, reply.status, reply.body, reply.contentType, reply.allow, setCookie: cookie)
+fn preview(request: http.Request): web.Response => routes.html(page.preview(language(request)))
+
+fn shelf(request: http.Request): web.Response {
+    let lang = language(request)
+    let view = auth.browser(request, origin)
+    if view.identity->isGuest() {
+        return cookied(routes.html(page.account(lang, view.csrf, auth.minimumPasswordLength)), view.setCookie)
+    }
+    if not view.identity->isSignedIn() => return cookied(reply(http.forbidden), view.setCookie)
+    let recent = sql.query("SELECT id, owner, title, pages, days FROM books WHERE owner = $1 ORDER BY id DESC LIMIT 10", [view.identity.user?.subject])
+    if not recent.ok => return reply(http.serviceUnavailable)
+    return routes.html(page.shelf(lang, view.csrf, recent.rows))
 }
 
-fn item(ctx: web.Context, identity: auth.Identity, id: int): web.Response {
+interface Lookup { status: http.StatusCode, book: books.Book? }
+
+// A foreign book and a missing one both answer 404.
+fn find(identity: auth.Identity, id: int): Lookup {
     let model = orm.model("books", {
         id: orm.Field.integer, owner: orm.Field.text, title: orm.Field.text,
         pages: orm.Field.integer, days: orm.Field.integer
     })
     let found = model->find(id)
-    if not found.ok => return ctx->serviceUnavailable()
-    if found.row == null => return ctx->notFound()
+    if not found.ok => return {status: http.serviceUnavailable, book: null}
+    if found.row == null => return {status: http.notFound, book: null}
     let book: books.Book = found.row ?? {}
-    let owned = ctx->through([gate.owner(identity->owns(book.owner))])
-    if not owned->isReady() => return owned->error(owned.status)
-    if ctx.name == Route.item => return owned->json(book->encode())
-    let key = book.id->toString()
+    return identity->owns(book.owner) ? {status: http.ok, book: book} : {status: http.notFound, book: null}
+}
+
+fn plan(identity: auth.Identity, id: int): web.Response {
+    let found = find(identity, id)
+    if found.status != http.ok => return reply(found.status)
+    let key = id->toString()
     let job = queue.enqueue(books.planQueue, key, key: key)
-    return owned->html(page.back(), http.accepted)
+    return routes.html(page.back(), http.accepted)
 }
 
-fn read(ctx: web.Context): bool {
-    let lang = i18n.pageLanguage(ctx.request.path, ["en", "fr"]) ?? "en"
-    if ctx.name == Route.preview => return send(ctx, ctx->html(page.preview(lang)))
-    let view = auth.browser(ctx.request, origin)
-    let identity = view.identity
-    if ctx.name == Route.shelf and identity->isGuest() {
-        let form = page.account(lang, view.csrf, auth.minimumPasswordLength)
-        return send(ctx, ctx->html(form), view.setCookie)
-    }
-    let signed = ctx->through([gate.signedIn(identity->isSignedIn())])
-    if not signed->isReady() => return send(signed, signed->error(signed.status), view.setCookie)
-    if ctx.name == Route.item {
-        let id = signed->id()
-        if id == null => return send(signed, signed->notFound())
-        return send(signed, item(signed, identity, id))
-    }
-    let recent = sql.query("SELECT id, owner, title, pages, days FROM books WHERE owner = $1 ORDER BY id DESC LIMIT 10", [identity.user?.subject])
-    if not recent.ok => return send(signed, signed->serviceUnavailable())
-    return send(signed, signed->html(page.shelf(lang, view.csrf, recent.rows)))
+fn show(request: http.Request, id: string): web.Response {
+    let view = auth.browser(request, origin)
+    if not view.identity->isSignedIn() => return cookied(reply(http.forbidden), view.setCookie)
+    let valid = id->containsOnly("0123456789") and not id->startsWith("0") and id.length <= 18
+    if not valid => return reply(http.notFound)
+    let found = find(view.identity, id->toInt())
+    if found.status != http.ok => return reply(found.status)
+    let book: books.Book = found.book ?? {}
+    return routes.json(book->encode())
 }
 
-fn write(ctx: web.Context): bool {
-    let guest = ctx.name in [Route.register, Route.login]
-    var rules = [web.rule("csrf", maxLength: 64)]
-    if guest {
-        rules = rules->push(web.rule("address", web.Kind.email),
-            web.rule("password", minLength: auth.minimumPasswordLength, maxLength: 1024))
-    } else if ctx.name == Route.create {
-        rules = rules->push(web.rule("title", maxLength: 128), web.rule("pages", web.Kind.positive))
-    } else if ctx.name == Route.plan {
-        rules = rules->push(web.rule("id", web.Kind.positive))
-    }
-    let input = ctx->validate(rules)
-    if not input.ok => return send(ctx, ctx->error(input.status))
-    let fields = input.values
-    let request = ctx.request
-    let csrf: string = fields.csrf
+fn register(request: http.Request): web.Response {
+    let input = form(request, credentialRules())
+    if not input.ok => return reply(input.status)
+    let csrf: string = input.values.csrf
+    if not auth.browserPost(request, origin, csrf)->isGuest() => return reply(http.forbidden)
+    if not auth.browserRegister(request, origin, csrf, input.values.address, input.values.password) => return reply(http.forbidden)
+    return routes.html(page.back(), http.accepted)
+}
+
+fn login(request: http.Request): web.Response {
+    let input = form(request, credentialRules())
+    if not input.ok => return reply(input.status)
+    let csrf: string = input.values.csrf
+    if not auth.browserPost(request, origin, csrf)->isGuest() => return reply(http.forbidden)
+    let cookie = auth.browserLogin(request, origin, csrf, input.values.address, input.values.password)
+    if cookie == null => return reply(http.forbidden)
+    return routes.html(page.back())->withSession(cookie)
+}
+
+fn logout(request: http.Request): web.Response {
+    let input = form(request, [proofRule()])
+    if not input.ok => return reply(input.status)
+    let csrf: string = input.values.csrf
+    if not auth.browserPost(request, origin, csrf)->isSignedIn() => return reply(http.forbidden)
+    let cookie = auth.browserLogout(request, origin, csrf)
+    if cookie == null => return reply(http.forbidden)
+    return routes.html(page.back())->withSession(cookie)
+}
+
+fn create(request: http.Request): web.Response {
+    let input = form(request, [proofRule(), web.rule("title", maxLength: 128), web.rule("pages", web.Kind.positive)])
+    if not input.ok => return reply(input.status)
+    let csrf: string = input.values.csrf
     let identity = auth.browserPost(request, origin, csrf)
-    let access = guest ? gate.guest(identity->isGuest()) : gate.signedIn(identity->isSignedIn())
-    let checked = ctx->through([access])
-    if not checked->isReady() => return send(checked, checked->error(checked.status))
-    if ctx.name == Route.register {
-        if not auth.browserRegister(request, origin, csrf, fields.address, fields.password) {
-            return send(checked, checked->forbidden())
-        }
-        return send(checked, checked->html(page.back(), http.accepted))
-    }
-    if ctx.name in [Route.login, Route.logout] {
-        let cookie = guest ? auth.browserLogin(request, origin, csrf, fields.address, fields.password) :
-            auth.browserLogout(request, origin, csrf)
-        if cookie == null => return send(checked, checked->forbidden())
-        return send(checked, checked->html(page.back()), cookie)
-    }
-    if ctx.name == Route.plan => return send(checked, item(checked, identity, fields.id))
-    if fields.pages > books.maxPages => return send(checked, checked->error(http.unprocessableContent))
-    let pages: books.Pages = fields.pages
+    if not identity->isSignedIn() => return reply(http.forbidden)
+    if input.values.pages > books.maxPages => return reply(http.unprocessableContent)
+    let pages: books.Pages = input.values.pages
     let saved = sql.execute("INSERT INTO books (owner, title, pages) VALUES ($1, $2, $3)",
-        [identity.user?.subject, fields.title, pages])
-    if not saved.ok => return send(checked, checked->serviceUnavailable())
-    return send(checked, checked->html(page.back(), http.created))
+        [identity.user?.subject, input.values.title, pages])
+    if not saved.ok => return reply(http.serviceUnavailable)
+    return routes.html(page.back(), http.created)
 }
 
-fn handle(ctx: web.Context): bool {
-    if not ctx->isReady() => return send(ctx, ctx->error(ctx.status))
-    return ctx->isMethod(http.Method.POST) ? write(ctx) : read(ctx)
+fn schedule(request: http.Request): web.Response {
+    let input = form(request, [proofRule(), web.rule("id", web.Kind.positive)])
+    if not input.ok => return reply(input.status)
+    let csrf: string = input.values.csrf
+    let identity = auth.browserPost(request, origin, csrf)
+    if not identity->isSignedIn() => return reply(http.forbidden)
+    return plan(identity, input.values.id)
 }
 
-fn main() {
-    let ctx = dispatch(http.receive())
-    if not handle(ctx) => throw Response "Could not send the reading list response"
+routes {
+    get("/", preview)
+    get("/fr", preview)
+    // Account routes use the browser session exclusively.
+    group("/", use: policies.browserOnly) {
+        get("/shelf", shelf)
+        get("/fr/shelf", shelf)
+        get("/api/books/:id", show)
+        post("/register", register)
+        post("/login", login)
+        post("/logout", logout)
+        post("/books", create)
+        post("/plan", schedule)
+    }
 }
