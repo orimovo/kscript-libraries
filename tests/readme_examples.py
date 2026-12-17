@@ -28,7 +28,7 @@ INVENTORY = {
     1: "auth backups cache caddy calendar chrome client convert crypto csv desktop fly graph i18n io json kubernetes latex "
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs server service-plan systemd valkey "
-       "middleware net policy process query redis router search storage style test xml docs-site",
+       "middleware net policy process query redis router search storage style test view xml docs-site",
     2: "ai docker html http openapi orm providers release sql web",
     3: "mail migration",
     5: "live queue routes",
@@ -63,6 +63,9 @@ def inventory():
                 json.loads(code)
             elif language == "kscript":
                 examples.append(code)
+            elif language == "text":
+                # Declaration forms shown for reading, not for running.
+                pass
             else:
                 assert language == "sh", (readme, language)
                 check = subprocess.run(["sh", "-n"], input=code.encode(), capture_output=True, timeout=5)

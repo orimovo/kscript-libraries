@@ -1,0 +1,65 @@
+import "kscript/html" as html
+
+/// A checked html view: its markup, the compiler's checked references and the
+/// parameters it was called with.
+export interface View { source: string, refs: list, values: map }
+
+/// The hook `view Name(params) { ```html … ``` }` calls. Import this library
+/// as `view` to declare views.
+export fn declare(source: string, refs: list, values: map): View => {source: source, refs: refs, values: values}
+
+// `\{` in the markup is a literal `{`.
+fn literal(text: string): string => text->replace("\\\{", "\{")
+
+// Attributes a slot may fill. A View built by hand cannot reach a URL, style or
+// script sink: the compiler's own list is repeated here on purpose.
+fn plain(attribute: string): bool {
+    if attribute->startsWith("aria-") or attribute->startsWith("data-") => return true
+    return attribute in ["class", "id", "title", "alt", "value", "placeholder", "name", "for", "lang", "dir", "role"]
+}
+
+// Escaped for text and quoted attributes, and `{` too so a value is never read
+// as a template expression by a script on the page.
+fn show(value: any): string => html.escape(textOf(value))->replace("\{", "&#123;")
+
+fn textOf(value: any): string {
+    let kind = value->type()
+    if kind == "null" { return "" }
+    if kind in ["string", "int", "float", "bool"] { return "{value}" }
+    throw ViewError "Expected a value that can be shown as text"
+}
+
+fn lookup(values: map, name: string, path: list): any {
+    if not values->has(name) => throw ViewError "A view parameter is missing"
+    var current: any = values[name]
+    for field in path {
+        if current->type() != "map" => throw ViewError "A view path needs a record"
+        let record: map = current
+        if not record->has(field) => throw ViewError "A view field is missing"
+        current = record[field]
+    }
+    return current
+}
+
+/// Fills every checked `{slot}` with its value, escaped for HTML text or a
+/// quoted attribute. The markup around a slot is copied as written. A view has
+/// no handlers, so a handler reference is an error. Surrounding whitespace is
+/// trimmed.
+export fn render(self: View): string {
+    var result = ""
+    var at = 0
+    for item in self.refs {
+        let ref: map = item
+        let start: int = ref.start
+        let end: int = ref.end
+        let kind: string = ref.kind
+        if kind == "attribute" and not plain("{ref.attribute}") => throw ViewError "A view slot cannot fill this attribute"
+        if kind != "text" and kind != "attribute" => throw ViewError "A view has no handlers"
+        if start < at or end < start or end > self.source.length => throw ViewError "A reference lies outside the markup"
+        let path: list = ref.path
+        let name: string = ref.name
+        result += literal(self.source->slice(at, start)) + show(lookup(self.values, name, path))
+        at = end
+    }
+    return (result + literal(self.source->slice(at)))->trim()
+}
