@@ -40,7 +40,7 @@ def digest(text):
     return hashlib.sha256(text.encode("ascii")).hexdigest()
 
 
-def programs(cli, work, name, source, libraries, delegated, modules=()):
+def programs(cli, work, name, source, libraries, delegated, modules=(), listening=""):
     work.mkdir()
     for module in modules:
         shutil.copy(EXAMPLE / module, work)
@@ -48,7 +48,7 @@ def programs(cli, work, name, source, libraries, delegated, modules=()):
     for lib in libraries.split():
         package = "kscript-" + lib
         shutil.copytree(ROOT / "libraries" / package, work / package)
-        deps["kscript/" + lib] = {"path": package}
+        deps["kscript/" + lib] = {"path": package, **({"listen": True} if lib in listening.split() else {})}
     manifest = work / "kscript.json"
     (work / "main.kscript").write_text(source, encoding="utf-8")
     exe = work / (name + (".exe" if os.name == "nt" else ""))
@@ -134,8 +134,8 @@ def exercise(cli, provider, root, receiver):
     deliver = sender(cli, provider, root, receiver)
     work = root / "accounts"
     source = (EXAMPLE / "main.kscript").read_text(encoding="utf-8")
-    commands = programs(cli, work, "accounts", source, "auth service web query router http html middleware",
-                        "auth", modules=["forms.kscript"])
+    commands = programs(cli, work, "accounts", source, "auth service web query router http html middleware policy json routes",
+                        "auth", modules=["forms.kscript"], listening="routes")
     private = root / "provider"
     outbox = root / "outbox"
     outbox.mkdir(mode=0o700)
