@@ -1,0 +1,31 @@
+import "kscript/sql" as sql
+import "kscript/migration" as migration
+import "./migrations/create_books.kscript" as books
+import "./migrations/add_owner.kscript" as owner
+
+let dialect = sql.dialect()
+let first = migration.plan([books.createBooks()], dialect)
+let plan = migration.plan([books.createBooks(), owner.addOwner()], dialect)
+assert(sql.verify(plan).code == "stale_schema")
+assert(sql.migrate(first).version == 1)
+assert(sql.verify(plan).code == "stale_schema")
+assert(sql.migrate(plan).version == 2)
+assert(sql.migrate(plan).version == 2)
+assert(sql.verify(plan).ok and sql.verify(first).code == "stale_schema")
+
+// The list form with the same statements shares the checksums.
+let list = [sql.migration(1, plan[0].up, plan[0].down), sql.migration(2, plan[1].up, plan[1].down)]
+assert(sql.verify(list).ok)
+
+let saved = sql.execute('INSERT INTO "books" ("title", "pages") VALUES ($1, $2)', params: ["Dune", 412])
+assert(saved.ok and saved.affected == 1)
+let rows = sql.query('SELECT "id", "title", "pages", "owner", "summary" FROM "books"')
+assert(rows.ok and rows.rows == [{id: 1, title: "Dune", pages: 412, owner: "nobody", summary: null}])
+assert(sql.execute('INSERT INTO "books" ("title") VALUES ($1)', params: ["Dune"]).code == "sql_constraint")
+
+assert(sql.rollback(plan).version == 1)
+assert(sql.verify(first).ok and sql.verify(plan).code == "stale_schema")
+assert(sql.query('SELECT "note" FROM "books"').rows == [{note: null}])
+assert(sql.rollback(first).ok)
+assert(sql.verify(first).code == "stale_schema")
+echo "migration passed"

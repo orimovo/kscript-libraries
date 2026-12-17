@@ -1,0 +1,12 @@
+import "kscript/migration" as migration
+
+export migration createBooks {
+    create("books") {
+        id()
+        string("title")->unique()
+        integer("pages")->default(1)
+        boolean("published")->default(false)
+        text("note")->nullable()
+        timestamps()
+    }
+}

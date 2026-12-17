@@ -99,6 +99,15 @@ fn schema(operation: string, migrations: list): Schema {
     return {ok: true, code: "", version: reply.values[0]->toInt()}
 }
 
+// PostgreSQL answers version(). SQLite rejects the unknown function, which
+// the provider reports as sql_error. Any other failure stops the caller.
+export fn dialect(): Dialect {
+    let probe = query("SELECT version() AS v")
+    if probe.ok and "{probe.rows[0].v}"->startsWith("PostgreSQL") { return "postgres" }
+    if not probe.ok and probe.code == "sql_error" { return "sqlite" }
+    throw SqlError "Unable to detect the database dialect"
+}
+
 export fn migrate(migrations: list): Schema => schema("sql.migrate", migrations)
 export fn verify(migrations: list): Schema => schema("sql.verify", migrations)
 export fn rollback(migrations: list): Schema => schema("sql.rollback", migrations)
