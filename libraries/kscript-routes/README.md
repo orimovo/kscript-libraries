@@ -53,7 +53,7 @@ From the libraries repository root, copy the locked example and its packages int
 
 ```sh
 app=$(mktemp -d)
-cp -R examples/route-groups/. libraries/kscript-routes libraries/kscript-policy libraries/kscript-http libraries/kscript-middleware libraries/kscript-web libraries/kscript-router libraries/kscript-query "$app/"
+cp -R examples/route-groups/. libraries/kscript-routes libraries/kscript-policy libraries/kscript-http libraries/kscript-json libraries/kscript-middleware libraries/kscript-web libraries/kscript-router libraries/kscript-query "$app/"
 (cd "$app" && kscript check --locked && kscript serve --port 8000 --locked)
 ```
 
