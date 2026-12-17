@@ -25,3 +25,7 @@ Execution needs a trusted absolute `flyctl` path via `--exec` on Linux. The CLI 
 - App creation, image builds, secret generation and automatic recovery remain separate. To request an explicit rollback, select `action: "rollback"` with the reviewed previous image digest and configuration. Use a flyctl version supporting `--rollback`.
 
 Run `python3 -B providers/kscript-fly/tests/plans.py /path/to/kscript` from the repository root with Python 3.11 or newer. The offline tests check TOML, arguments, rejected inputs and standalone output. Live Fly operations remain unverified.
+
+## Deploy from a run environment
+
+Inside a [`kscript/run`](../../libraries/kscript-run/README.md) environment, `deploy(to: fly(app: "acme-shop-stage", image: pin))` lowers to `fly.destination(setup: ...)` on a compiler with [F13](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f13--deploy-inside-the-environment-block). It takes the same settings as the registration without `name`. The setup supplies the name, and `port` defaults to the site port. The plan matches a registration with the same settings. A child environment must repeat `deploy`.
