@@ -2,7 +2,7 @@
 
 The [server](main.kscript) demonstrates registration, login, bearer sessions, a private note, an escaped edit form and logout. The [migration](migrate.kscript) creates and verifies the schema.
 
-The [auth package](../../libraries/kscript-auth/README.md) checks the header and returns a typed identity. The [middleware pipeline](../../libraries/kscript-middleware/README.md) groups routes by access. Health is public, registration and login require a guest, and the note, editor and logout require a signed-in account. A malformed, revoked or expired bearer credential grants neither guest nor account access.
+The [auth package](../../libraries/kscript-auth/README.md) checks the header and returns a typed identity. A [routes block](../../libraries/kscript-routes/README.md) groups routes by access with lazy guards, and each handler declares only what it uses, such as `user: auth.User` and `request: http.Request`. Health is public, registration and login require a guest, and the note, editor and logout require a signed-in account. A malformed, revoked or expired bearer credential grants neither guest nor account access.
 
 The [`Note` model](note.kscript) declares the owner key and the editable body field. The [ORM](../../libraries/kscript-orm/README.md) binds values as query parameters. The controller takes the key from the authenticated subject and checks the stored owner before displaying a note or opening its editor. API and form writes share the same field rules and save function. The client cannot choose an owner.
 
@@ -24,6 +24,9 @@ kscript lib add kscript/query@rc
 kscript lib add kscript/router@rc
 kscript lib add kscript/web@rc
 kscript lib add kscript/middleware@rc
+kscript lib add kscript/policy@rc
+kscript lib add kscript/json@rc
+kscript lib add kscript/routes@rc
 kscript lib add kscript/html
 kscript lib add kscript/live@rc
 ```

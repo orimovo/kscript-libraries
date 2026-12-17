@@ -1,0 +1,147 @@
+import "kscript/convert" as convert
+import "kscript/json" as json
+import "kscript/queue" as queues
+
+/// The compiler describes each field of a `job Name(...) { … }` block. The
+/// library only receives these values, never the source.
+export interface FieldType { name: string, nullable: bool, refinement: string?, default: any }
+/// A declared job: its name, queue and retry policy, plus the declared field names.
+export interface Spec { name: string, queue: slug, attempts: queues.Attempts, backoff: duration, fields: map }
+/// A job recorded by `fake()` instead of reaching a queue.
+export interface Dispatched { name: string, queue: slug, payload: string, delaySeconds: int }
+export interface Fake { dispatched: list }
+
+// A job payload is `kjob1:<Name>:<JSON>`. The prefix routes it to one
+// handler without parsing, and the JSON must match the declared fields.
+export const version: string = "kjob1"
+export const maxPayload: int = 8000
+
+/// `job PlanReading(queue: "reading", attempts: 3, backoff: 30s) { book: Book }`
+/// declares the job and, through the compiler, the record type `PlanReading`.
+export fn block(name: string, queue: slug = "default", attempts: queues.Attempts = 3, backoff: duration = 30s): Spec {
+    return {name: name, queue: queue, attempts: attempts, backoff: backoff, fields: {}}
+}
+
+/// Every field is part of the payload and checked again when a worker decodes it.
+/// The stored kind is the field's base type, with `?` when it can be null.
+export fn field(self: Spec, name: string, type: FieldType): Spec {
+    if self.fields->has(name) or self.fields->keys().length >= 32 => throw JobError "Duplicate or too many job fields"
+    let kind = type.nullable ? type.name + "?" : type.name
+    return {name: self.name, queue: self.queue, attempts: self.attempts, backoff: self.backoff, fields: self.fields->set(name, kind)}
+}
+
+fn encoded(value: any, depth: int): string {
+    if depth > 8 => throw JobError "Job payload is nested too deeply"
+    let kind = value->type()
+    if kind == "null" { return "null" }
+    if kind == "int" or kind == "float" or kind == "bool" { return "{value}" }
+    if kind == "list" {
+        var items = []
+        for item in value { items = items->push(encoded(item, depth + 1)) }
+        return "[" + items->join(",") + "]"
+    }
+    if kind == "map" {
+        var items = []
+        for name, item in value { items = items->push(json.quote(name) + ":" + encoded(item, depth + 1)) }
+        return '{' + items->join(',') + '}'
+    }
+    // Text and every native text type travel as their canonical text.
+    return json.quote("{value}")
+}
+
+fn seconds(span: duration): int => (span / 1s)->floor()
+
+fn prefix(self: Spec): string => version + ":" + self.name + ":"
+
+// Does one decoded value fit the field's base type? A refinement such as
+// `Pages` or an enum is checked by the compiler when the handler binds it.
+fn fits(kind: string, value: any): bool {
+    let found = value->type()
+    if kind->endsWith("?") {
+        if found == "null" { return true }
+        return fits(kind->slice(0, kind.length - 1), value)
+    }
+    if kind == "int" { return found == "int" }
+    if kind == "float" { return found == "int" or found == "float" }
+    if kind == "bool" { return found == "bool" }
+    if kind == "map" { return found == "map" }
+    if kind->endsWith("[]") {
+        if found != "list" { return false }
+        let element = kind->slice(0, kind.length - 2)
+        for item in value { if not fits(element, item) => return false }
+        return true
+    }
+    if kind == "list" { return found == "list" }
+    if kind == "any" { return true }
+    // Strings and every native text type travel as text.
+    return found == "string"
+}
+
+// Exactly the declared fields, each of its declared base type.
+fn conforms(self: Spec, data: map): bool {
+    if data->keys().length != self.fields->keys().length => return false
+    for name, kind in self.fields {
+        if not data->has(name) or not fits(kind, data[name]) => return false
+    }
+    return true
+}
+
+/// The stored form of one job. It holds data only, never credentials.
+export fn stored(self: Spec, data: map): string {
+    if not conforms(self, data) => throw JobError "Job payload does not match its fields"
+    let text = prefix(self) + encoded(data, 0)
+    if text.length > maxPayload => throw JobError "Job payload is too large"
+    return text
+}
+
+/// Queue one job. A wrong or missing field, or a wrong type, is a compile
+/// error. `key` makes a repeat dispatch of the same job a no-op. Returns the
+/// queued job's ID.
+export fn dispatch(self: Spec, payload: Self, delay: duration = 0s, key: string = ""): int {
+    let text = stored(self, payload)
+    return queues.enqueue(self.queue, text, seconds(delay), self.attempts, key)
+}
+
+/// Queue the job again every `every`. The queue's own clock serializes ticks.
+export fn schedule(self: Spec, payload: Self, every: duration): int? {
+    let text = stored(self, payload)
+    let task: slug = self.name->lower()
+    return queues.schedule(self.queue, task, text, seconds(every), self.attempts)
+}
+
+/// Decode a stored payload for a handler parameter such as `job: PlanReading`.
+/// A payload of another job, other fields or bad JSON is `null`, so the worker
+/// retries it and the queue eventually keeps it in the failed list.
+export fn bind(self: Spec, key: string): Self? {
+    let head = prefix(self)
+    if not key->startsWith(head) or key.length > maxPayload => return null
+    // The JSON reader stops execution on an integer beyond 64 bits. Refuse long digit runs first.
+    var run = 0
+    for char in key->chars() {
+        run = "0123456789"->contains(char) ? run + 1 : 0
+        if run > 18 => return null
+    }
+    let data = convert.convert(key->slice(head.length), from: convert.Format.json) catch Json => return null
+    if data->type() != "map" or not conforms(self, data) => return null
+    return data
+}
+
+/// Routing support for `kscript/worker`.
+export fn owns(self: Spec, stored: string): bool => stored->startsWith(prefix(self))
+
+/// An empty record of dispatches, for tests of code that dispatches.
+export fn fake(): Fake => {dispatched: []}
+
+/// Record a dispatch without a queue. Use it in tests of the code that dispatches.
+@example {
+    job Ping(queue: "pings") { to: string }
+    let recorded = job.fake()->record(Ping, {to: "ann"}, delay: 1m)
+    assert(recorded->count(Ping) == 1)
+    assert(recorded.dispatched[0].delaySeconds == 60)
+}
+export fn record(self: Fake, spec: Spec, data: map, delay: duration = 0s): Fake {
+    let item = {name: spec.name, queue: spec.queue, payload: stored(spec, data), delaySeconds: seconds(delay)}
+    return {dispatched: self.dispatched->push(item)}
+}
+
+export fn count(self: Fake, spec: Spec): int => self.dispatched->count(fn(item) => item.name == spec.name)
