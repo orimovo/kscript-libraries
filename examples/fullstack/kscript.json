@@ -14,6 +14,7 @@
     "kscript/query": { "path": "kscript-query" },
     "kscript/queue": { "path": "kscript-queue", "service": true },
     "kscript/router": { "path": "kscript-router" },
+    "kscript/routes": { "path": "kscript-routes", "listen": true },
     "kscript/service": { "path": "kscript-service" },
     "kscript/sql": { "path": "kscript-sql", "service": true },
     "kscript/web": { "path": "kscript-web" }

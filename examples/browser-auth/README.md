@@ -2,7 +2,7 @@
 
 [main.kscript](main.kscript) serves the [HTML forms](forms.kscript) without client scripts. The renderer receives only the sign-in state, CSRF proof and password limits. [deliver.kscript](deliver.kscript) runs as a separate trusted mail sender.
 
-The controller validates each form against its action's field list. On POST, [`auth.browserPost`](../../libraries/kscript-auth/README.md#browser-sessions) checks the origin, cookie and submitted CSRF proof. The [middleware](../../libraries/kscript-middleware/README.md) then admits guests to registration, login and recovery, and signed-in users to private actions. An invalid session satisfies neither guard. The provider rechecks the credential and proof on account changes, so a revoked session cannot rely on an earlier decision.
+A [`routes` block](../../libraries/kscript-routes/README.md) binds one handler per page. Each handler validates its form's field list. On POST, [`auth.browserPost`](../../libraries/kscript-auth/README.md#browser-sessions) checks the origin, cookie and submitted CSRF proof. Registration, login and recovery then admit only guests, and private actions admit only signed-in users. An invalid session is neither. Cookies reach the reply only through `withSession`, from the string `kscript/auth` issued. The provider rechecks the credential and proof on account changes, so a revoked session cannot rely on an earlier decision.
 
 ## Run the isolated test
 
@@ -16,7 +16,7 @@ The test locks both applications and exercises the VM and standalone builds on p
 
 ## Serve the account page
 
-Copy [main.kscript](main.kscript) and [forms.kscript](forms.kscript) into the same app directory. Install the matching `kscript/auth`, `kscript/service`, `kscript/html`, `kscript/http`, `kscript/query`, `kscript/router`, `kscript/web` and `kscript/middleware` packages. Add `"service": true` to the auth dependency. Replace the fixed `origin` value with the site's public HTTPS origin. Set up a TLS proxy that forwards the exact Host, Origin and fetch metadata headers and passes Set-Cookie unchanged. Keep the HTTP listener private.
+Copy [main.kscript](main.kscript) and [forms.kscript](forms.kscript) into the same app directory. Install the matching `kscript/auth`, `kscript/service`, `kscript/html`, `kscript/http`, `kscript/query`, `kscript/router`, `kscript/web`, `kscript/middleware`, `kscript/policy`, `kscript/json` and `kscript/routes` packages. Add `"service": true` to the auth dependency and `"listen": true` to the routes dependency. Replace the fixed `origin` value with the site's public HTTPS origin. Set up a TLS proxy that forwards the exact Host, Origin and fetch metadata headers and passes Set-Cookie unchanged. Keep the HTTP listener private.
 
 Place the following settings in the trusted web provider's private `kscript-services.json`. Use absolute locations outside the app's grants. Create the outbox first. Its parent path must stay under trusted control. The provider checks the final directory and rejects symlinks. On Unix use mode 0700 for the directory and 0600 for configuration and messages. On Windows restrict access with ACLs to the service account and administrators. The filesystem must support hard links for exclusive, complete publication.
 
