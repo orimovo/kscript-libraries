@@ -1,0 +1,1205 @@
+import "kscript/html" as html
+
+// The offline guide and reference behind `kscript docs`.
+//
+// The CLI passes `site`: its version, the signed catalogue tag or null, the
+// compiler's description of every installed library, the guide chapters
+// (slug, group, label, source path, title and headings), the reference data
+// generated from the compiler and the CLI, the user's options and the pages
+// the user hid. A chapter's Markdown arrives with its page. Chapters, doc
+// comments, examples and reference text are untrusted data. Every character
+// of them is escaped. Only a fragment, a path on this site or an HTTPS URL
+// with a plain host can become a link.
+
+fn repository(): string => "https://github.com/orimovo/kscript-lang/blob/main/"
+fn lowercase(): string => "abcdefghijklmnopqrstuvwxyz"
+fn digits(): string => "0123456789"
+fn urlText(): string => "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~:/?#=&+%"
+
+fn slugOf(text: string): string {
+    var result = ""
+    for c in text->lower()->chars() {
+        if (lowercase() + digits())->contains(c) {
+            result += c
+        } else if result != "" and not result->endsWith("-") {
+            result += "-"
+        }
+    }
+    return result->endsWith("-") ? result->slice(0, -1) : result
+}
+
+// ---------------------------------------------------------------- data
+
+fn chapters(site: map): list => site.chapters
+
+fn chapterPath(slug: string): string => slug == "overview" ? "/" : "/{slug}/"
+
+fn shown(site: map, path: string): bool => not site.hidden->contains(path)
+
+fn chapterTitle(chapter: map): string => chapter.title == "" ? chapter.label : chapter.title
+
+fn visibleChapters(site: map): list {
+    var result = []
+    for chapter in chapters(site) {
+        if shown(site, chapterPath(chapter.slug)) { result = result->push(chapter) }
+    }
+    return result
+}
+
+fn librarySlug(name: string): string {
+    let slug = name->after("kscript/")
+    if not name->startsWith("kscript/") or slug == "" or not slug->containsOnly(lowercase() + digits() + "-") => throw DocsError "Invalid library name"
+    return slug
+}
+
+fn kindSlug(kind: string): string {
+    let slug = slugOf(kind->replace("[]", " list"))
+    if slug == "" => throw DocsError "Invalid type name"
+    return slug
+}
+
+fn kinds(site: map): list {
+    var result = []
+    for m in site.reference.language.methods {
+        if not result->contains(m[0]) { result = result->push(m[0]) }
+    }
+    return result
+}
+
+fn referencePages(): list => [
+    {path: "/reference/", label: "Reference"},
+    {path: "/reference/types/", label: "Types"},
+    {path: "/reference/methods/", label: "Methods"},
+    {path: "/reference/calls/", label: "Calls"},
+    {path: "/reference/cli/", label: "Commands"},
+    {path: "/reference/errors/", label: "Error codes"},
+    {path: "/reference/settings/", label: "Settings"},
+    {path: "/reference/environment/", label: "Environment"}
+]
+
+export fn routes(site: map): list {
+    var result = [
+        {path: "/lib/", chapter: ""},
+        {path: "/assets/search.json", chapter: ""},
+        {path: "/assets/docs.css", chapter: ""},
+        {path: "/assets/docs.js", chapter: ""}
+    ]
+    for chapter in chapters(site) {
+        let slug: string = chapter.slug
+        if slug == "" or slug.length > 64 or slug->startsWith(".") or not slug->containsOnly(lowercase() + digits() + "-.") => throw DocsError "Invalid chapter slug"
+        result = result->push({path: chapterPath(slug), chapter: slug})
+        if slug == "quickstart" { result = result->push({path: "/quickstart.md", chapter: slug}) }
+    }
+    for library in site.libraries {
+        result = result->push({path: "/lib/{librarySlug(library.name)}/", chapter: ""})
+    }
+    for item in referencePages() { result = result->push({path: item.path, chapter: ""}) }
+    for kind in kinds(site) { result = result->push({path: "/reference/methods/{kindSlug(kind)}/", chapter: ""}) }
+    return result
+}
+
+// Relative links keep an exported copy usable from any directory.
+fn rootFrom(path: string): string {
+    let depth = path->countOf("/") - 1
+    return depth == 0 ? "./" : "../"->repeat(depth)
+}
+
+fn local(target: string, root: string): string {
+    if target->startsWith("/") { return root + target->slice(1) }
+    return target
+}
+
+// ---------------------------------------------------------------- text
+
+fn safeUrl(url: string): bool {
+    if url == "" or url.length > 1024 or not url->containsOnly(urlText()) { return false }
+    if url->startsWith("#") { return true }
+    if url->startsWith("/") { return not url->startsWith("//") and not url->contains(":") }
+    if not url->startsWith("https://") { return false }
+    let host = url->slice(8)->before("/")->before("?")->before("#")
+    let names = lowercase() + "ABCDEFGHIJKLMNOPQRSTUVWXYZ" + digits() + ".-"
+    return host != "" and host->containsOnly(names) and not host->startsWith(".") and not host->contains("..")
+}
+
+// Resolve a chapter's relative Markdown link against its repository path.
+fn resolve(url: string, source: string, guide: list): string {
+    if url->startsWith("#") or url->startsWith("https://") or url->startsWith("http://") { return url }
+    if url->contains(":") or url->startsWith("/") { return "" }
+    // A library's doc comment has no repository path to resolve against.
+    if source == "" { return "" }
+    let fragment = url->contains("#") ? "#" + url->after("#") : ""
+    let target = url->before("#")
+    var parts = source->split("/")
+    parts = parts->take(parts.length - 1)
+    for part in target->split("/") {
+        if part == ".." {
+            if parts.length == 0 { return "" }
+            parts = parts->take(parts.length - 1)
+        } else if part != "." and part != "" {
+            parts = parts->push(part)
+        }
+    }
+    let path = parts->join("/")
+    if path == "" { return fragment }
+    for chapter in guide {
+        if chapter.source == path { return chapterPath(chapter.slug) + fragment }
+    }
+    return repository() + path + fragment
+}
+
+fn anchor(text: string, used: map): string {
+    var slug = ""
+    for c in text->lower()->chars() {
+        if (lowercase() + digits() + "-_")->contains(c) {
+            slug += c
+        } else if c == " " {
+            slug += "-"
+        }
+    }
+    if slug == "" { slug = "section" }
+    var result = slug
+    var n = 0
+    while used->has(result) {
+        n += 1
+        result = "{slug}-{n}"
+    }
+    return result
+}
+
+fn emphasis(raw: string): string {
+    if not raw->contains("**") { return html.escape(raw) }
+    let parts = raw->split("**")
+    var output = html.escape(parts[0])
+    var pos = 1
+    while pos + 1 < parts.length {
+        output += "<strong>" + html.escape(parts[pos]) + "</strong>" + html.escape(parts[pos + 1])
+        pos += 2
+    }
+    if pos < parts.length { output += "**" + html.escape(parts[pos]) }
+    return output
+}
+
+// Links, then emphasis, in text outside code spans.
+fn prose(raw: string, context: map): string {
+    if not raw->contains("](") { return emphasis(raw) }
+    let parts = raw->split("[")
+    var output = emphasis(parts[0])
+    for pos in 1..parts.length {
+        let part = parts[pos]
+        let label = part->before("](")
+        let rest = part->after("](")
+        let image = output->endsWith("!")
+        if label != "" and part->contains("](") and rest->contains(")") and not label->contains("]") {
+            var url = rest->before(")")
+            url = url->before(" ")
+            if image {
+                output = output->slice(0, -1) + emphasis(label)
+            } else {
+                let target = resolve(url, context.source, context.guide)
+                if safeUrl(target) {
+                    output += '<a href="' + html.escape(local(target, context.root)) + '">' + emphasis(label) + "</a>"
+                } else {
+                    output += emphasis(label)
+                }
+            }
+            output += emphasis(rest->after(")"))
+        } else {
+            output += "[" + emphasis(part)
+        }
+    }
+    return output
+}
+
+fn inline(raw: string, context: map): string {
+    if not raw->contains("`") { return prose(raw, context) }
+    let parts = raw->split("`")
+    var output = prose(parts[0], context)
+    var pos = 1
+    while pos + 1 < parts.length {
+        output += "<code>" + html.escape(parts[pos]) + "</code>" + prose(parts[pos + 1], context)
+        pos += 2
+    }
+    if pos < parts.length { output += "`" + prose(parts[pos], context) }
+    return output
+}
+
+// Split a table row on pipes outside code spans.
+fn cells(row: string): list {
+    var line = row->trim()
+    if line->startsWith("|") { line = line->slice(1) }
+    if line->endsWith("|") { line = line->slice(0, -1) }
+    let parts = line->replace("\\|", "\u0001")->split("`")
+    var result = []
+    var current = ""
+    for i in 0..parts.length {
+        if i % 2 == 1 {
+            current += "`" + parts[i] + (i + 1 < parts.length ? "`" : "")
+        } else {
+            let pieces = parts[i]->split("|")
+            current += pieces[0]
+            for j in 1..pieces.length {
+                result = result->push(current->replace("\u0001", "|")->trim())
+                current = pieces[j]
+            }
+        }
+    }
+    return result->push(current->replace("\u0001", "|")->trim())
+}
+
+fn separator(line: string): bool {
+    let text = line->trim()
+    return text->startsWith("|") and text->contains("-") and text->containsOnly("|-: ")
+}
+
+// "right" or "center" for a separator cell such as `---:`, otherwise "".
+fn alignment(cell: string): string {
+    let text = cell->trim()
+    if text->startsWith(":") and text->endsWith(":") and text.length > 1 { return "center" }
+    return text->endsWith(":") ? "right" : ""
+}
+
+fn cell(tag: string, text: string, align: string, context: map): string {
+    let mark = align == "" ? "" : ' class="' + align + '"'
+    return "<" + tag + mark + ">" + inline(text, context) + "</" + tag + ">"
+}
+
+fn isItem(line: string): bool {
+    let text = line->trim()
+    if text->startsWith("- ") or text->startsWith("* ") { return true }
+    let number = text->before(". ")
+    return number != "" and number.length < 4 and number->containsOnly(digits()) and text->contains(". ")
+}
+
+fn itemText(line: string): string {
+    let text = line->trim()
+    return text->startsWith("- ") or text->startsWith("* ") ? text->slice(2) : text->after(". ")
+}
+
+fn blockStart(line: string): bool {
+    let text = line->trim()
+    return text->startsWith("#") or text->startsWith("```") or text->startsWith(">") or text->startsWith("|") or isItem(line)
+}
+
+fn closes(line: string, fence: string): bool {
+    let text = line->trim()
+    return text->startsWith(fence) and text->containsOnly("`")
+}
+
+fn languageName(language: string): string {
+    if language == "sh" { return "Shell" }
+    if language == "kscript" { return "KScript" }
+    if language == "powershell" { return "PowerShell" }
+    return language == "" ? "Text" : language
+}
+
+// The language becomes an attribute only when it is plain text.
+fn code(text: string, language: string): string {
+    var output = '<div class="code"'
+    if language != "" and language->containsOnly(lowercase() + digits() + "-") {
+        output += ' data-lang="' + language + '"'
+    }
+    output += '><div class="code-bar"><span class="code-lang">' + html.escape(languageName(language)) + "</span>"
+    output += '<span class="code-actions"><button type="button" class="link copy" title="Copy to the clipboard">Copy</button></span></div>'
+    return output + '<pre tabindex="0"><code>' + html.escape(text) + "</code></pre></div>"
+}
+
+// Block-level Markdown without raw HTML. Returns the body and the contents.
+fn markdown(source: string, context: map): map {
+    if source.length > 262144 => throw DocsError "Chapter exceeds 256 KiB"
+    let lines = source->replace("\r\n", "\n")->replace("\r", "\n")->split("\n")
+    var body = ""
+    var headings = []
+    var used = {}
+    var title = ""
+    var pos = 0
+    while pos < lines.length {
+        let line = lines[pos]
+        let text = line->trim()
+        pos += 1
+        if text == "" { continue }
+        if text->startsWith("```") {
+            // The closing fence repeats at least as many backticks as the opening one.
+            var ticks = 3
+            while text->slice(ticks, ticks + 1) == "`" { ticks += 1 }
+            let fence = "`"->repeat(ticks)
+            let language = text->slice(ticks)->trim()->before(" ")
+            var block = []
+            while pos < lines.length and not closes(lines[pos], fence) {
+                block = block->push(lines[pos])
+                pos += 1
+            }
+            pos += 1
+            body += code(block->join("\n"), language)
+        } else if text->startsWith("#") and text->before(" ")->containsOnly("#") and text->before(" ").length <= 6 and text->contains(" ") {
+            let level = text->before(" ").length
+            let label = text->after(" ")->trim()
+            let id = anchor(label, used)
+            used = used->set(id, true)
+            if level == 1 and title == "" { title = label }
+            if level == 2 or level == 3 { headings = headings->push({level: level, id: id, label: label}) }
+            body += "<h{level} id=\"{id}\">" + inline(label, context) + "</h{level}>"
+        } else if text->startsWith("|") and pos < lines.length and separator(lines[pos]) {
+            var aligns = []
+            for mark in cells(lines[pos]) { aligns = aligns->push(alignment(mark)) }
+            body += '<div class="table"><table><thead><tr>'
+            let head = cells(text)
+            for i in 0..head.length { body += cell("th", head[i], i < aligns.length ? aligns[i] : "", context) }
+            body += "</tr></thead><tbody>"
+            pos += 1
+            while pos < lines.length and lines[pos]->trim()->startsWith("|") {
+                body += "<tr>"
+                let row = cells(lines[pos])
+                for i in 0..row.length { body += cell("td", row[i], i < aligns.length ? aligns[i] : "", context) }
+                body += "</tr>"
+                pos += 1
+            }
+            body += "</tbody></table></div>"
+        } else if text->startsWith(">") {
+            var quote = [text->slice(1)->trim()]
+            while pos < lines.length and lines[pos]->trim()->startsWith(">") {
+                quote = quote->push(lines[pos]->trim()->slice(1)->trim())
+                pos += 1
+            }
+            body += "<blockquote><p>" + inline(quote->join(" "), context) + "</p></blockquote>"
+        } else if isItem(line) {
+            let ordered = not (text->startsWith("- ") or text->startsWith("* "))
+            body += ordered ? "<ol>" : "<ul>"
+            var item = itemText(line)
+            while pos < lines.length {
+                let next = lines[pos]
+                if next->isBlank() {
+                    break
+                }
+                if isItem(next) {
+                    body += "<li>" + inline(item, context) + "</li>"
+                    item = itemText(next)
+                } else if next->startsWith(" ") and not next->trim()->startsWith("```") {
+                    item += " " + next->trim()
+                } else {
+                    break
+                }
+                pos += 1
+            }
+            body += "<li>" + inline(item, context) + "</li>" + (ordered ? "</ol>" : "</ul>")
+        } else if text->containsOnly("-") and text.length >= 3 {
+            body += "<hr>"
+        } else {
+            var paragraph = [text]
+            while pos < lines.length and not lines[pos]->isBlank() and not blockStart(lines[pos]) {
+                paragraph = paragraph->push(lines[pos]->trim())
+                pos += 1
+            }
+            body += "<p>" + inline(paragraph->join(" "), context) + "</p>"
+        }
+    }
+    return {body: body, headings: headings, title: title}
+}
+
+// Doc comments and examples come from installed packages.
+fn comment(text: string, context: map): string {
+    if text == "" { return "" }
+    var output = ""
+    for paragraph in text->split("\n\n") {
+        output += "<p>" + inline(paragraph->replace("\n", " "), context) + "</p>"
+    }
+    return output
+}
+
+// ---------------------------------------------------------------- layout
+
+fn navLink(site: map, target: string, label: string, path: string, root: string): string {
+    if not shown(site, target) { return "" }
+    let current = target == path ? ' aria-current="page"' : ""
+    return '<li><a href="' + html.escape(local(target, root)) + '"' + current + ">" + html.escape(label) + "</a></li>"
+}
+
+fn section(name: string, items: string): string {
+    if items == "" { return "" }
+    return '<details class="nav-section" open><summary>' + html.escape(name) + "</summary><ul>" + items + "</ul></details>"
+}
+
+fn sidebar(site: map, path: string, root: string): string {
+    var output = ""
+    var group = ""
+    var items = ""
+    for chapter in chapters(site) {
+        if chapter.group != group {
+            output += section(group, items)
+            group = chapter.group
+            items = ""
+        }
+        items += navLink(site, chapterPath(chapter.slug), chapter.label, path, root)
+    }
+    output += section(group, items)
+    var reference = navLink(site, "/lib/", "Libraries", path, root)
+    for item in referencePages() { reference += navLink(site, item.path, item.label, path, root) }
+    return output + section("Reference", reference)
+}
+
+fn toc(headings: list): string {
+    if headings.length == 0 { return "" }
+    var output = '<div class="toc-title">On this page</div><ul>'
+    for item in headings {
+        output += '<li class="l' + "{item.level}" + '"><a href="#' + item.id + '">' + html.escape(item.label) + "</a></li>"
+    }
+    return output + "</ul>"
+}
+
+fn pager(site: map, path: string, root: string): string {
+    let pages = visibleChapters(site)
+    var active = -1
+    for i in 0..pages.length {
+        if chapterPath(pages[i].slug) == path { active = i }
+    }
+    if active < 0 { return "" }
+    var result = ""
+    if active > 0 {
+        let page = pages[active - 1]
+        result += '<a class="prev" href="' + html.escape(local(chapterPath(page.slug), root)) + '"><span>Previous</span>' + html.escape(chapterTitle(page)) + "</a>"
+    }
+    if active + 1 < pages.length {
+        let page = pages[active + 1]
+        result += '<a class="next" href="' + html.escape(local(chapterPath(page.slug), root)) + '"><span>Next</span>' + html.escape(chapterTitle(page)) + "</a>"
+    }
+    return result
+}
+
+// The origin of an HTTPS URL, for the Content-Security-Policy, or "".
+fn origin(url: string): string {
+    if not safeUrl(url) or not url->startsWith("https://") { return "" }
+    return "https://" + url->slice(8)->before("/")->before("?")->before("#")
+}
+
+fn layout(site: map, path: string, title: string, body: string, contents: string, source: string): string {
+    let root = rootFrom(path)
+    let options = site.options
+    var styles = '<link rel="icon" href="' + root + 'assets/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="' + root + 'assets/docs.css">'
+    for url in options.stylesheet {
+        if safeUrl(url) { styles += '<link rel="stylesheet" href="' + html.escape(local(url, root)) + '">' }
+    }
+    var connect = "'self'"
+    var picker = ""
+    if options.versions != null and safeUrl(options.versions) {
+        let versions = local(options.versions, root)
+        connect += " " + origin(options.versions)
+        picker = '<select id="versions" class="versions" aria-label="Documentation version" data-url="' + html.escape(versions) + '" hidden></select>'
+    }
+    var edit = ""
+    if options.editLinks and source != "" and safeUrl(repository() + source) {
+        edit = '<p class="edit"><a href="' + html.escape(repository() + source) + '">View this page on GitHub</a></p>'
+    }
+    let template = ```html
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  {{>policy}}
+  <title>{{title}} · KScript docs</title>
+  {{>styles}}
+</head>
+<body>
+  <a class="skip" href="#content">Skip to content</a>
+  <header class="top">
+    <button type="button" class="icon menu-toggle" aria-label="Menu" aria-expanded="false">Menu</button>
+    <a class="brand" href="{{@home}}"><img src="{{@icon}}" alt="" width="24" height="24"><span>KScript</span> <span class="brand-docs">docs</span></a>
+    <a class="version" href="{{@home}}" aria-label="Documentation home">{{version}}</a>
+    {{>picker}}
+    <div class="search" role="search">
+      <input type="search" id="search" placeholder="Search" aria-label="Search the docs" autocomplete="off" spellcheck="false">
+      <kbd class="search-key">/</kbd>
+      <div class="results" id="search-results" role="listbox" hidden></div>
+    </div>
+  </header>
+  <div class="layout">
+    <nav class="sidebar" aria-label="Docs">{{>sidebar}}</nav>
+    <main class="content" id="content">
+      <article class="doc">{{>body}}</article>
+      <nav class="pager" aria-label="Previous and next">{{>pager}}</nav>
+      {{>edit}}
+    </main>
+    <aside class="toc" aria-label="On this page">{{>contents}}</aside>
+  </div>
+  {{>scripts}}
+</body>
+</html>
+```
+    let policy = '<meta http-equiv="Content-Security-Policy" content="' + html.escape("default-src 'none'; base-uri 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src " + connect + "; form-action 'none'") + '">'
+    let values = {title: title, home: root, version: "v{site.version}", icon: root + "assets/favicon.svg"}
+    let components = {
+        policy: policy, styles: styles, picker: picker, sidebar: sidebar(site, path, root), body: body,
+        pager: pager(site, path, root), edit: edit, contents: contents,
+        scripts: '<script src="' + root + 'assets/docs.js"></script>'
+    }
+    return html.compose(template, values, components)
+}
+
+// ---------------------------------------------------------------- library pages
+
+fn signature(f: map): string {
+    var params = []
+    for p in f.parameters {
+        let optional = p.optional ? "?" : ""
+        let fallback = p.default ? " = …" : ""
+        params = params->push("{p.name}{optional}: {p.type}{fallback}")
+    }
+    let result = f.result == null ? "" : ": {f.result}"
+    return "fn {f.name}(" + params->join(", ") + ")" + result
+}
+
+fn grants(items: list): string {
+    if items.length == 0 { return "" }
+    var flags = []
+    for item in items { flags = flags->push("--" + item) }
+    return '<p class="requires">Requires <code>' + html.escape(flags->join(" ")) + "</code></p>"
+}
+
+fn examples(items: list): string {
+    var output = ""
+    for item in items { output += code(item, "kscript") }
+    return output
+}
+
+fn libraryRequires(library: map): list {
+    var result = []
+    for f in library.functions {
+        for g in f.requires {
+            if not result->contains(g) { result = result->push(g) }
+        }
+    }
+    return result
+}
+
+fn libraryPage(site: map, library: map, path: string): string {
+    let context = {source: "", guide: [], root: rootFrom(path)}
+    let name: string = library.name
+    var body = "<h1>" + html.escape(name) + "</h1>"
+    body += '<p class="meta">Version <code>' + html.escape("{library.version}") + "</code>"
+    if library->has("error") {
+        body += "</p><p class=\"warning\">The compiler rejected this library: <code>" + html.escape("{library.error}") + "</code></p>"
+        return layout(site, path, name, body, "", "")
+    }
+    if library.dependencies.length > 0 {
+        body += " · Depends on "
+        var links = []
+        for dep in library.dependencies {
+            links = links->push('<a href="' + html.escape(local("/lib/{librarySlug(dep)}/", context.root)) + '">' + html.escape(dep) + "</a>")
+        }
+        body += links->join(", ")
+    }
+    body += "</p>"
+    body += code('import "' + name + '" as ' + librarySlug(name)->replace("-", ""), "kscript")
+    body += grants(libraryRequires(library))
+    var headings = []
+    if library.functions.length > 0 {
+        body += '<h2 id="functions">Functions</h2>'
+        headings = headings->push({level: 2, id: "functions", label: "Functions"})
+        for f in library.functions {
+            let id = "fn-" + f.name
+            body += '<section class="symbol" id="' + html.escape(id) + '">'
+            body += '<pre class="signature"><code>' + html.escape(signature(f)) + "</code></pre>"
+            body += comment(f.docs, context) + examples(f.examples) + grants(f.requires) + "</section>"
+            headings = headings->push({level: 3, id: id, label: f.name})
+        }
+    }
+    if library.types.length > 0 {
+        body += '<h2 id="types">Types</h2>'
+        headings = headings->push({level: 2, id: "types", label: "Types"})
+        for t in library.types {
+            let id = "type-" + t.name
+            var shape = "{t.kind} {t.name}"
+            if t->has("members") { shape += ' { ' + t.members->join(", ") + ' }' }
+            if t->has("fields") {
+                var fields = []
+                for key in t.fields->keys() { fields = fields->push("{key}: {t.fields[key]}") }
+                shape += ' { ' + fields->join(", ") + ' }'
+            }
+            if t.kind == "type" { shape += " with [{t.base}]" }
+            body += '<section class="symbol" id="' + html.escape(id) + '"><pre class="signature"><code>' + html.escape(shape) + "</code></pre>"
+            body += comment(t->get("docs", ""), context) + examples(t->get("examples", [])) + "</section>"
+            headings = headings->push({level: 3, id: id, label: t.name})
+        }
+    }
+    if library.constants.length > 0 {
+        body += '<h2 id="constants">Constants</h2>'
+        headings = headings->push({level: 2, id: "constants", label: "Constants"})
+        for c in library.constants {
+            let shape = c.type == null ? "const {c.name}" : "const {c.name}: {c.type}"
+            body += '<section class="symbol"><pre class="signature"><code>' + html.escape(shape) + "</code></pre>" + comment(c.docs, context) + "</section>"
+        }
+    }
+    return layout(site, path, name, body, toc(headings), "")
+}
+
+fn libraryIndex(site: map, path: string): string {
+    let root = rootFrom(path)
+    var body = "<h1>Installed libraries</h1><p>"
+    body += html.escape("{site.libraries.length} libraries from the installed catalogue")
+    if site.catalogue != null { body += " <code>" + html.escape("{site.catalogue}") + "</code>" }
+    body += '.</p><div class="table"><table><thead><tr><th>Library</th><th>Version</th><th>Exports</th><th>Requires</th></tr></thead><tbody>'
+    for library in site.libraries {
+        let target = local("/lib/{librarySlug(library.name)}/", root)
+        let exports = library->has("error") ? "—" : "{library.functions.length + library.types.length + library.constants.length}"
+        let needs = library->has("error") ? [] : libraryRequires(library)
+        body += '<tr><td><a href="' + html.escape(target) + '">' + html.escape(library.name) + "</a></td><td><code>" + html.escape("{library.version}") + "</code></td>"
+        body += "<td>" + html.escape(exports) + "</td><td>" + html.escape(needs->join(", ")) + "</td></tr>"
+    }
+    return layout(site, path, "Libraries", body + "</tbody></table></div>", "", "")
+}
+
+// ---------------------------------------------------------------- reference pages
+
+fn th(items: list): string {
+    var output = "<thead><tr>"
+    for item in items { output += "<th>" + html.escape(item) + "</th>" }
+    return output + "</tr></thead>"
+}
+
+// Each value is text. A leading "`" marks a cell shown as code.
+fn tr(items: list): string {
+    var output = "<tr>"
+    for item in items {
+        if item->startsWith("`") {
+            output += "<td><code>" + html.escape(item->slice(1)) + "</code></td>"
+        } else {
+            output += "<td>" + html.escape(item) + "</td>"
+        }
+    }
+    return output + "</tr>"
+}
+
+fn table(head: list, rows: string): string => '<div class="table"><table>' + th(head) + "<tbody>" + rows + "</tbody></table></div>"
+
+fn intro(title: string, lead: string, body: string): string => "<h1>" + html.escape(title) + "</h1><p>" + html.escape(lead) + "</p>" + body
+
+fn referenceIndex(site: map, path: string): string {
+    let root = rootFrom(path)
+    let language = site.reference.language
+    var cards = ""
+    let notes = {
+        "/reference/types/": "{language.types.length} types and their properties.",
+        "/reference/methods/": "{language.methods.length} methods by type.",
+        "/reference/calls/": "{language.calls.length} calls with their parameters and effects.",
+        "/reference/cli/": "{site.reference.commands.length} commands and every option.",
+        "/reference/errors/": "{site.reference.errors.length} error codes.",
+        "/reference/settings/": "{site.reference.settings.length} manifest fields.",
+        "/reference/environment/": "{site.reference.environment.length} environment variables."
+    }
+    for item in referencePages() {
+        if item.path != "/reference/" and shown(site, item.path) {
+            cards += '<li><a href="' + html.escape(local(item.path, root)) + '"><strong>' + html.escape(item.label) + "</strong><span>" + html.escape(notes[item.path]) + "</span></a></li>"
+        }
+    }
+    if shown(site, "/lib/") {
+        cards += '<li><a href="' + html.escape(local("/lib/", root)) + '"><strong>Libraries</strong><span>' + html.escape("{site.libraries.length} installed libraries with signatures and grants.") + "</span></a></li>"
+    }
+    let body  = intro("Reference", "Generated from the compiler, the CLI and the installed libraries of this release.", '<ul class="cards">' + cards + "</ul>")
+    return layout(site, path, "Reference", body, "", "")
+}
+
+fn typesPage(site: map, path: string): string {
+    let root = rootFrom(path)
+    let language = site.reference.language
+    var rows = ""
+    for name in language.types {
+        var fields = []
+        for p in language.properties {
+            if p[0] == name { fields = fields->push("{p[1]}: {p[2]}") }
+        }
+        var subset = ""
+        for native in language.nativeTypes {
+            if native.name == name and native->has("subset") { subset = "{native.subset}" }
+        }
+        var methods = 0
+        for m in language.methods {
+            if m[0] == name { methods += 1 }
+        }
+        let link = methods > 0 ? '<a href="' + html.escape(local("/reference/methods/{kindSlug(name)}/", root)) + '">' + "{methods}" + "</a>" : "0"
+        rows += '<tr id="type-' + html.escape(kindSlug(name)) + '"><td><code>' + html.escape(name) + "</code></td><td>" + html.escape(fields->join(", ")) + "</td><td>" + html.escape(subset) + "</td><td>" + link + "</td></tr>"
+    }
+    let body  = intro("Types", "Every built-in type with its properties and methods.", table(["Type", "Properties", "Accepts", "Methods"], rows))
+    return layout(site, path, "Types", body, "", "")
+}
+
+fn methodsIndex(site: map, path: string): string {
+    let root = rootFrom(path)
+    var items = ""
+    for kind in kinds(site) {
+        var count = 0
+        for m in site.reference.language.methods {
+            if m[0] == kind { count += 1 }
+        }
+        items += '<li><a href="' + html.escape(local("/reference/methods/{kindSlug(kind)}/", root)) + '"><strong>' + html.escape(kind) + "</strong><span>" + html.escape("{count} methods") + "</span></a></li>"
+    }
+    let body  = intro("Methods", "Call a method with an arrow, as in text->upper().", '<ul class="cards">' + items + "</ul>")
+    return layout(site, path, "Methods", body, "", "")
+}
+
+fn methodsPage(site: map, path: string): string {
+    var kind = ""
+    for k in kinds(site) {
+        if path == "/reference/methods/{kindSlug(k)}/" { kind = k }
+    }
+    if kind == "" => throw DocsError "Unknown page"
+    var rows = ""
+    for m in site.reference.language.methods {
+        if m[0] == kind {
+            let id = "m-{slugOf(m[1])}-{m[2]}"
+            rows += '<tr id="' + html.escape(id) + '"><td><code>' + html.escape("{kind}->{m[1]}") + "</code></td><td>" + html.escape("{m[2]}") + "</td><td><code>" + html.escape("{m[3]}") + "</code></td></tr>"
+        }
+    }
+    let body  = intro("{kind} methods", "Methods available on {kind} values.", table(["Method", "Arguments", "Returns"], rows))
+    return layout(site, path, "{kind} methods", body, "", "")
+}
+
+fn callsPage(site: map, path: string): string {
+    var rows = ""
+    for call in site.reference.language.calls {
+        var params = []
+        for p in call.parameters {
+            let mark = p.required ? "" : "?"
+            params = params->push("{p.name}{mark}: {p.type}")
+        }
+        rows += '<tr id="call-' + html.escape(slugOf(call.name)) + '"><td><code>' + html.escape(call.name) + "</code></td><td>" + html.escape(params->join(", ")) + "</td><td>" + html.escape(call.effects->join(", ")) + "</td></tr>"
+    }
+    let body  = intro("Calls", "Calls that act on files and folders, with the access each one needs.", table(["Call", "Parameters", "Effects"], rows))
+    return layout(site, path, "Calls", body, "", "")
+}
+
+fn errorsPage(site: map, path: string): string {
+    var rows = ""
+    for e in site.reference.errors {
+        rows += '<tr id="' + html.escape(e.code) + '"><td><code>' + html.escape(e.code) + "</code></td><td>" + html.escape(e.message) + "</td></tr>"
+    }
+    let body  = intro("Error codes", "Every code the compiler and the CLI report, with the first message written beside it.", table(["Code", "Message"], rows))
+    return layout(site, path, "Error codes", body, "", "")
+}
+
+fn settingsPage(site: map, path: string): string {
+    var rows = ""
+    for s in site.reference.settings {
+        rows += '<tr id="setting-' + html.escape(slugOf(s.name)) + '"><td><code>' + html.escape(s.name) + "</code></td><td>" + html.escape(s.summary) + "</td></tr>"
+    }
+    let body  = intro("Settings", "The fields a package manifest (kscript.json) accepts.", table(["Field", "Meaning"], rows))
+    return layout(site, path, "Settings", body, "", "")
+}
+
+fn environmentPage(site: map, path: string): string {
+    var rows = ""
+    for v in site.reference.environment {
+        rows += '<tr id="' + html.escape(slugOf(v.name)) + '"><td><code>' + html.escape(v.name) + "</code></td><td>" + html.escape(v.summary) + "</td></tr>"
+    }
+    let body  = intro("Environment", "Variables the CLI and its build read.", table(["Variable", "Meaning"], rows))
+    return layout(site, path, "Environment", body, "", "")
+}
+
+fn cliPage(site: map, path: string): string {
+    var rows = ""
+    var details = ""
+    var headings = []
+    for c in site.reference.commands {
+        rows += '<tr><td><a href="#cmd-' + html.escape(c.name) + '"><code>' + html.escape(c.name) + "</code></a></td><td>" + html.escape(c.summary) + "</td></tr>"
+        if c.usage != "" {
+            details += '<h3 id="cmd-' + html.escape(c.name) + '">' + html.escape(c.name) + "</h3>" + code(c.usage, "sh")
+            headings = headings->push({level: 3, id: "cmd-{c.name}", label: c.name})
+        }
+    }
+    var flags = []
+    for f in site.reference.flags { flags = flags->push("<code>" + html.escape(f) + "</code>") }
+    var body = intro("Commands", "Every command of this CLI build, with its usage.", table(["Command", "Summary"], rows))
+    body += "<h2 id=\"options\">Options</h2><p>" + flags->join(" ") + "</p><h2 id=\"usage\">Usage</h2>" + details
+    return layout(site, path, "Commands", body, toc(headings), "")
+}
+
+// ---------------------------------------------------------------- guide pages
+
+fn guidePage(site: map, path: string, text: string): string {
+    var source = ""
+    var slug = ""
+    for chapter in chapters(site) {
+        if chapterPath(chapter.slug) == path {
+            source = chapter.source
+            slug = chapter.slug
+        }
+    }
+    if slug == "" => throw DocsError "Unknown page"
+    let rendered = markdown(text, {source: source, guide: chapters(site), root: rootFrom(path)})
+    let title = rendered.title == "" ? slug : rendered.title
+    return layout(site, path, title, rendered.body, toc(rendered.headings), source)
+}
+
+// ---------------------------------------------------------------- search
+
+// JSON text for the search index. Every string is escaped for a script
+// context, so it can never close a tag or start markup. The host removes
+// control characters from chapter text before it reaches this library.
+fn json(text: string): string {
+    var output = text->replace("\\", "\\\\")->replace('"', '\\"')->replace("\n", "\\n")->replace("\r", "\\r")->replace("\t", "\\t")
+    output = output->replace("<", "\\u003c")->replace(">", "\\u003e")->replace("&", "\\u0026")
+    return '"' + output + '"'
+}
+
+fn entry(heading: string, label: string, title: string, text: string, level: string, url: string): string {
+    return '{"heading":' + json(heading) + ',"label":' + json(label) + ',"title":' + json(title) + ',"text":' + json(text) + ',"level":' + json(level) + ',"url":' + json(url) + "}"
+}
+
+fn search(site: map): string {
+    var items = []
+    for chapter in visibleChapters(site) {
+        let page = chapterPath(chapter.slug)->slice(1)
+        let title = chapterTitle(chapter)
+        items = items->push(entry(title, chapter.label, title, "", "h1", page))
+        var ids = {}
+        for h in chapter.headings {
+            let id = anchor(h.text, ids)
+            ids = ids->set(id, true)
+            if h.level == 2 or h.level == 3 {
+                items = items->push(entry(h.text, chapter.label, title, "", "h{h.level}", page + "#" + id))
+            }
+        }
+    }
+    for library in site.libraries {
+        let base = "lib/{librarySlug(library.name)}/"
+        items = items->push(entry(library.name, "Libraries", library.name, "Library {library.version}", "h1", base))
+        if not library->has("error") {
+            for f in library.functions { items = items->push(entry(f.name, library.name, library.name, signature(f), "h3", base + "#fn-{f.name}")) }
+            for t in library.types { items = items->push(entry(t.name, library.name, library.name, "{t.kind} {t.name}", "h3", base + "#type-{t.name}")) }
+        }
+    }
+    for item in referencePages() {
+        if shown(site, item.path) { items = items->push(entry(item.label, "Reference", item.label, "", "h1", item.path->slice(1))) }
+    }
+    for e in site.reference.errors { items = items->push(entry(e.code, "Error codes", "Error codes", e.message, "h3", "reference/errors/#" + e.code)) }
+    for c in site.reference.commands { items = items->push(entry(c.name, "Commands", "Commands", c.summary, "h3", "reference/cli/#cmd-{c.name}")) }
+    for m in site.reference.language.methods {
+        items = items->push(entry("{m[0]}->{m[1]}", "Methods", "{m[0]} methods", "returns {m[3]}", "h3", "reference/methods/{kindSlug(m[0])}/#m-{slugOf(m[1])}-{m[2]}"))
+    }
+    return "[" + items->join(",") + "]"
+}
+
+// The compact guide for coding agents, followed by the installed libraries.
+fn quickstart(site: map, text: string): string {
+    var output = text->trim() + "\n\n## Installed libraries\n\n"
+    for library in site.libraries {
+        output += "- {library.name} {library.version}"
+        if not library->has("error") {
+            let needs = libraryRequires(library)
+            if needs.length > 0 { output += " (requires " + needs->join(", ") + ")" }
+        }
+        output += "\n"
+    }
+    return output + "\nRun `kscript docs` for the full guide and reference, or `kscript describe kscript/NAME --json` for one library.\n"
+}
+
+export fn page(site: map, path: string, text: string): string {
+    if path == "/lib/" { return libraryIndex(site, path) }
+    if path == "/assets/search.json" { return search(site) }
+    if path == "/assets/docs.css" { return style() }
+    if path == "/assets/docs.js" { return script() }
+    if path == "/quickstart.md" { return quickstart(site, text) }
+    if path == "/reference/" { return referenceIndex(site, path) }
+    if path == "/reference/types/" { return typesPage(site, path) }
+    if path == "/reference/methods/" { return methodsIndex(site, path) }
+    if path == "/reference/calls/" { return callsPage(site, path) }
+    if path == "/reference/cli/" { return cliPage(site, path) }
+    if path == "/reference/errors/" { return errorsPage(site, path) }
+    if path == "/reference/settings/" { return settingsPage(site, path) }
+    if path == "/reference/environment/" { return environmentPage(site, path) }
+    if path->startsWith("/reference/methods/") { return methodsPage(site, path) }
+    if path->startsWith("/lib/") {
+        for library in site.libraries {
+            if path == "/lib/{librarySlug(library.name)}/" { return libraryPage(site, library, path) }
+        }
+        throw DocsError "Unknown page"
+    }
+    return guidePage(site, path, text)
+}
+
+// ---------------------------------------------------------------- assets
+
+// A compact default. A site can replace this file and add stylesheets.
+fn style(): string => ```css
+:root { color-scheme: light dark; --fg: #1d2330; --muted: #5b6475; --bg: #fff; --panel: #f5f7fa; --line: #dde2ea; --accent: #5b3cc4; --code: #f2f0fb; }
+@media (prefers-color-scheme: dark) { :root { --fg: #e6e8ee; --muted: #9aa3b5; --bg: #14161c; --panel: #1b1e26; --line: #2c3140; --accent: #a993ff; --code: #221f33; } }
+* { box-sizing: border-box; }
+body { margin: 0; font: 16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--fg); background: var(--bg); }
+a { color: var(--accent); }
+.skip { position: absolute; left: -999px; }
+.skip:focus { left: 8px; top: 8px; z-index: 5; background: var(--bg); padding: 4px 8px; }
+code, pre { font-family: ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace; font-size: 0.9em; }
+code { background: var(--code); padding: 0.1em 0.3em; border-radius: 4px; }
+pre { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px; overflow-x: auto; margin: 0; }
+pre code { background: none; padding: 0; }
+.top { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 16px; padding: 10px 20px; background: var(--bg); border-bottom: 1px solid var(--line); }
+.brand { font-weight: 700; text-decoration: none; color: var(--fg); display: flex; align-items: center; gap: 6px; }
+.brand-docs, .version { color: var(--muted); font-weight: 400; text-decoration: none; }
+.menu-toggle { display: none; }
+.versions { background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 6px; padding: 4px; }
+.search { position: relative; margin-left: auto; }
+.search input { width: 260px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--fg); }
+.search-key { position: absolute; right: 8px; top: 7px; color: var(--muted); font-size: 0.75em; border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+.results { position: absolute; right: 0; width: 380px; max-height: 60vh; overflow-y: auto; margin: 4px 0 0; padding: 4px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; }
+.result { display: block; padding: 6px 8px; text-decoration: none; color: var(--fg); border-radius: 4px; }
+.result.active, .result:hover { background: var(--panel); }
+.result-kind { color: var(--muted); font-size: 0.75em; margin-right: 8px; text-transform: uppercase; }
+.result-section { color: var(--muted); margin-left: 8px; font-size: 0.85em; }
+.result-text, .results-empty { color: var(--muted); font-size: 0.85em; padding: 4px 8px; }
+mark { background: var(--code); color: inherit; }
+.layout { display: grid; grid-template-columns: 240px minmax(0, 1fr) 220px; gap: 32px; max-width: 1400px; margin: 0 auto; padding: 0 20px; }
+.sidebar, .toc { position: sticky; top: 56px; align-self: start; max-height: calc(100vh - 56px); overflow-y: auto; padding: 20px 0; font-size: 0.9em; }
+.nav-section summary, .toc-title { font-size: 0.75em; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 12px 0 6px; cursor: pointer; }
+.sidebar ul, .toc ul { list-style: none; margin: 0; padding: 0; }
+.sidebar a, .toc a { display: block; padding: 3px 8px; color: var(--fg); text-decoration: none; border-radius: 4px; }
+.sidebar a[aria-current], .toc a.active { background: var(--code); color: var(--accent); font-weight: 600; }
+.toc .l3 a { padding-left: 20px; }
+.content { min-width: 0; padding: 20px 0 80px; }
+.table { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; margin: 16px 0; font-size: 0.92em; }
+th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; vertical-align: top; }
+th.right, td.right { text-align: right; }
+th.center, td.center { text-align: center; }
+th { background: var(--panel); }
+blockquote { margin: 16px 0; padding: 4px 16px; border-left: 4px solid var(--accent); background: var(--panel); }
+.code { margin: 16px 0; }
+.code-bar { display: flex; justify-content: space-between; font-size: 0.75em; color: var(--muted); padding: 4px 0; }
+.link { background: none; border: 0; color: var(--accent); cursor: pointer; font: inherit; }
+.hl-str { color: #0b7a5a; } .hl-com { color: var(--muted); font-style: italic; } .hl-kw { color: var(--accent); font-weight: 600; } .hl-num { color: #b45309; } .hl-cmd { color: #1d4ed8; }
+.signature { border-left: 4px solid var(--accent); }
+.symbol { margin: 24px 0; }
+.meta, .requires, .edit { color: var(--muted); }
+.warning { color: #b3261e; }
+.pager { display: flex; justify-content: space-between; gap: 16px; margin-top: 40px; }
+.pager a { display: block; padding: 12px 16px; border: 1px solid var(--line); border-radius: 10px; text-decoration: none; color: var(--fg); }
+.pager span { display: block; color: var(--muted); font-size: 0.8em; }
+.cards { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
+.cards a { display: block; padding: 16px; border: 1px solid var(--line); border-radius: 10px; text-decoration: none; color: var(--fg); height: 100%; }
+.cards span { display: block; color: var(--muted); font-size: 0.9em; }
+@media (max-width: 1100px) { .layout { grid-template-columns: 220px minmax(0, 1fr); } .toc { display: none; } }
+@media (max-width: 720px) { .layout { display: block; } .sidebar { display: none; } body.nav-open .sidebar { display: block; } .menu-toggle { display: inline-block; } .search input { width: 140px; } .results { width: 280px; } }
+```
+
+// Results are built with text nodes and same-origin links only. Highlighting
+// reads each code block's text and rebuilds it from text nodes and spans.
+fn script(): string => ```js
+(function () {
+  "use strict";
+  var script = document.currentScript;
+  var indexUrl = new URL("search.json", script.src);
+  var root = new URL("../", script.src);
+
+  var menu = document.querySelector(".menu-toggle");
+  if (menu) {
+    menu.addEventListener("click", function () {
+      var open = document.body.classList.toggle("nav-open");
+      menu.setAttribute("aria-expanded", open ? "true" : "false");
+    });
+  }
+  document.addEventListener("click", function (e) {
+    if (document.body.classList.contains("nav-open") && !e.target.closest(".sidebar") && !e.target.closest(".menu-toggle")) {
+      document.body.classList.remove("nav-open");
+    }
+  });
+
+  function copy(text, button) {
+    var done = function () {
+      var old = button.textContent;
+      button.textContent = "Copied";
+      setTimeout(function () { button.textContent = old; }, 1200);
+    };
+    if (navigator.clipboard && window.isSecureContext !== false) {
+      navigator.clipboard.writeText(text).then(done, function () {});
+    } else {
+      var area = document.createElement("textarea");
+      area.value = text;
+      document.body.appendChild(area);
+      area.select();
+      try { document.execCommand("copy"); done(); } catch (e) {}
+      area.remove();
+    }
+  }
+  document.addEventListener("click", function (e) {
+    var button = e.target.closest("button.copy");
+    if (button) {
+      var block = button.closest(".code");
+      if (block) { copy(block.querySelector("code").textContent, button); }
+    }
+  });
+
+  var pattern = /("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')|(\/\/[^\n]*)|(\b(?:echo|let|var|const|type|with|fn|if|else|for|in|return|true|false|null|import|export|and|or|not|throw|catch|try|while)\b)|(\b(?:[A-Z]{3})?[0-9]+(?:\.[0-9]+)?\b)|(\b\w+(?=\())/g;
+  var classes = ["", "hl-str", "hl-com", "hl-kw", "hl-num", "hl-cmd"];
+  document.querySelectorAll('.code[data-lang="kscript"] code').forEach(function (code) {
+    var text = code.textContent;
+    var out = document.createDocumentFragment();
+    var last = 0, match;
+    pattern.lastIndex = 0;
+    while ((match = pattern.exec(text)) !== null) {
+      if (match.index > last) { out.appendChild(document.createTextNode(text.slice(last, match.index))); }
+      var span = document.createElement("span");
+      for (var i = 1; i < classes.length; i++) { if (match[i] !== undefined) { span.className = classes[i]; } }
+      span.textContent = match[0];
+      out.appendChild(span);
+      last = match.index + match[0].length;
+      if (match[0] === "") { pattern.lastIndex++; }
+    }
+    if (last < text.length) { out.appendChild(document.createTextNode(text.slice(last))); }
+    code.textContent = "";
+    code.appendChild(out);
+  });
+
+  var input = document.getElementById("search");
+  var results = document.getElementById("search-results");
+  var index = null, loading = null, active = -1, shown = [];
+  function loadIndex() {
+    if (index) { return Promise.resolve(index); }
+    if (!loading) {
+      loading = fetch(indexUrl).then(function (response) {
+        if (!response.ok) { throw new Error("index"); }
+        return response.json();
+      }).then(function (data) {
+        index = data.map(function (entry) {
+          var title = String(entry.heading).toLowerCase();
+          return {
+            t: title,
+            all: (title + " " + entry.label + " " + entry.title + " " + entry.text).toLowerCase(),
+            e: { t: String(entry.heading), s: String(entry.title), u: String(entry.url), d: String(entry.text).slice(0, 120), k: entry.level === "h1" ? "page" : "heading" }
+          };
+        });
+        return index;
+      }).catch(function () {
+        loading = null;
+        results.textContent = "Could not load search. Try again.";
+        results.hidden = false;
+      });
+    }
+    return loading;
+  }
+  function search(q) {
+    q = q.trim().toLowerCase();
+    var words = q.split(/\s+/);
+    var scored = [];
+    index.forEach(function (entry) {
+      if (!words.every(function (word) { return entry.all.indexOf(word) >= 0; })) { return; }
+      var score = entry.t === q ? 100 : entry.t.indexOf(q) === 0 ? 80 : entry.t.indexOf(q) >= 0 ? 60 : 30;
+      scored.push({ entry: entry, score: score + (entry.e.k === "page" ? 6 : 0) });
+    });
+    scored.sort(function (a, b) { return b.score - a.score || a.entry.t.length - b.entry.t.length; });
+    return scored.slice(0, 14).map(function (item) { return item.entry.e; });
+  }
+  function target(e) {
+    var url = new URL(e.u, root);
+    return url.origin === root.origin || url.protocol === "file:" ? url.href : null;
+  }
+  function render(q) {
+    results.replaceChildren();
+    if (!shown.length) {
+      var none = document.createElement("div");
+      none.className = "results-empty";
+      none.textContent = "Nothing matches “" + q + "”.";
+      results.appendChild(none);
+      return;
+    }
+    shown.forEach(function (e, i) {
+      var href = target(e);
+      if (!href) { return; }
+      var a = document.createElement("a");
+      a.className = "result" + (i === active ? " active" : "");
+      a.setAttribute("role", "option");
+      a.href = href;
+      var kind = document.createElement("span");
+      kind.className = "result-kind";
+      kind.textContent = e.k;
+      var name = document.createElement("span");
+      name.className = "result-name";
+      name.textContent = e.t;
+      var section = document.createElement("span");
+      section.className = "result-section";
+      section.textContent = e.s;
+      a.append(kind, name, section);
+      if (e.d) {
+        var text = document.createElement("div");
+        text.className = "result-text";
+        text.textContent = e.d;
+        a.appendChild(text);
+      }
+      results.appendChild(a);
+    });
+  }
+  function showResults() {
+    var q = input.value;
+    if (!q.trim()) { active = -1; results.hidden = true; return; }
+    loadIndex().then(function () {
+      if (!index || q !== input.value) { return; }
+      shown = search(q);
+      active = shown.length ? 0 : -1;
+      render(q);
+      results.hidden = false;
+    });
+  }
+  function move(by) {
+    var items = results.querySelectorAll(".result");
+    if (!items.length) { return; }
+    active = (active + by + items.length) % items.length;
+    items.forEach(function (el, i) { el.classList.toggle("active", i === active); });
+    items[active].scrollIntoView({ block: "nearest" });
+  }
+  if (input && results) {
+    input.addEventListener("focus", function () { loadIndex(); if (input.value) { showResults(); } });
+    input.addEventListener("input", showResults);
+    input.addEventListener("keydown", function (e) {
+      if (e.key === "ArrowDown") { e.preventDefault(); move(1); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); move(-1); }
+      else if (e.key === "Enter" && active >= 0 && shown[active]) {
+        var href = target(shown[active]);
+        if (href) { e.preventDefault(); location.href = href; results.hidden = true; }
+      } else if (e.key === "Escape") { e.preventDefault(); results.hidden = true; input.blur(); }
+    });
+    document.addEventListener("keydown", function (e) {
+      var typing = /INPUT|TEXTAREA|SELECT/.test((document.activeElement || {}).tagName || "");
+      if ((e.key === "/" && !typing) || (e.key === "k" && (e.ctrlKey || e.metaKey))) { e.preventDefault(); input.focus(); input.select(); }
+    });
+    document.addEventListener("click", function (e) { if (!e.target.closest(".search")) { results.hidden = true; } });
+    var q = new URLSearchParams(location.search).get("q");
+    if (q) { input.value = q; input.focus(); showResults(); }
+  }
+
+  var links = Array.prototype.slice.call(document.querySelectorAll(".toc a"));
+  if (links.length && "IntersectionObserver" in window) {
+    var byId = {};
+    links.forEach(function (a) { byId[decodeURIComponent(a.getAttribute("href").slice(1))] = a; });
+    var visible = {};
+    var observer = new IntersectionObserver(function (entries) {
+      entries.forEach(function (en) { visible[en.target.id] = en.isIntersecting; });
+      var first = links.find(function (a) { return visible[decodeURIComponent(a.getAttribute("href").slice(1))]; });
+      if (first) { links.forEach(function (a) { a.classList.toggle("active", a === first); }); }
+    }, { rootMargin: "-60px 0px -60% 0px" });
+    Object.keys(byId).forEach(function (id) { var el = document.getElementById(id); if (el) { observer.observe(el); } });
+  }
+
+  // The version list names same-origin or HTTPS pages. Anything else is skipped.
+  var picker = document.getElementById("versions");
+  if (picker && picker.dataset.url) {
+    fetch(new URL(picker.dataset.url, location.href)).then(function (r) { return r.json(); }).then(function (data) {
+      var list = Array.isArray(data.versions) ? data.versions : [];
+      list.forEach(function (item) {
+        var url;
+        try { url = new URL(String(item.url), location.href); } catch (e) { return; }
+        if (url.protocol !== "https:" && url.origin !== location.origin) { return; }
+        var option = document.createElement("option");
+        option.value = url.href;
+        option.textContent = String(item.version);
+        if (location.href.indexOf(url.pathname) === 0 && url.pathname !== "/") { option.selected = true; }
+        picker.appendChild(option);
+      });
+      picker.hidden = picker.options.length === 0;
+    }).catch(function () {});
+    picker.addEventListener("change", function () { location.href = picker.value; });
+  }
+
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape") {
+      document.body.classList.remove("nav-open");
+      if (menu) { menu.setAttribute("aria-expanded", "false"); }
+    }
+  });
+})();
+```

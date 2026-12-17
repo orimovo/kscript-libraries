@@ -1,0 +1,142 @@
+import "kscript/docs" as docs
+
+fn library(): map => {
+    name: "kscript/evil", version: "1.0.0", dependencies: [],
+    functions: [{
+        name: "run", result: "string", requires: ["read"], examples: ['</code><script>alert(1)</script>'],
+        parameters: [{name: "text", type: "string", optional: false, default: false, group: null}],
+        docs: 'See <img src=x onerror=alert(1)> [bad](javascript:alert(1)) [plain](http://example.com) [ok](https://example.com/a) [here](#x) [rel](../src/x.rs)'
+    }],
+    types: [], constants: []
+}
+
+fn chapter(slug: string, group: string, label: string, source: string, title: string): map => {
+    slug: slug, group: group, label: label, source: source, title: title,
+    headings: [{level: 2, text: "Second"}, {level: 2, text: "Second"}, {level: 3, text: "Third <b>"}]
+}
+
+fn chapters(): list => [
+    chapter("overview", "Start", "Overview", "README.md", "Getting started"),
+    chapter("a", "Start <b>", "A <b>", "docs/a.md", "A <script>"),
+    chapter("b", "More", "B", "docs/b.md", "B")
+]
+
+fn reference(): map => {
+    language: {
+        types: ["int", "money[]"], properties: [["money", "amount", "float"]],
+        methods: [["int", "abs", 0, "int"], ["money[]", "sum", 0, "money"]],
+        calls: [{name: "folder->copy", effects: ["read:folder"], parameters: [{name: "to", type: "filePath", required: true}]}],
+        nativeTypes: [{name: "money", fields: ["amount"]}]
+    },
+    errors: [{code: "KS_X", message: "A <b> message"}],
+    environment: [{name: "KSCRIPT_ENV", summary: "Selects the environment"}],
+    settings: [{name: "name", summary: "The name"}],
+    commands: [{name: "run", summary: "Run a file", usage: "kscript run FILE"}],
+    flags: ["--env"]
+}
+
+fn site(): map => {
+    version: "0.4.0", catalogue: null, libraries: [library()], chapters: chapters(), reference: reference(),
+    options: {published: false, versions: null, stylesheet: [], editLinks: true},
+    hidden: []
+}
+
+fn hiddenSite(): map => {
+    version: "0.4.0", catalogue: null, libraries: [library()], chapters: chapters(), reference: reference(),
+    options: {published: true, versions: "https://example.com/versions.json", stylesheet: ["/assets/extra.css", "http://evil.example/x.css"], editLinks: false},
+    hidden: ["/b/"]
+}
+
+fn paths(): list {
+    var result = []
+    for route in docs.routes(site()) { result = result->push(route.path) }
+    return result
+}
+
+fn testRoutesListEveryPageOnce() {
+    let found = paths()
+    assert(found->contains("/") and found->contains("/lib/evil/") and found->contains("/a/"))
+    assert(found->contains("/reference/errors/") and found->contains("/reference/methods/money-list/"))
+    assert(found->contains("/assets/search.json") and found->contains("/assets/docs.js"))
+    assert(found->unique().length == found.length)
+}
+
+fn testEveryRouteRenders() {
+    for route in docs.routes(site()) {
+        let text = route.chapter == "" ? "" : "# Heading\n\nText"
+        assert(docs.page(site(), route.path, text).length > 0)
+    }
+}
+
+fn testLibraryTextIsEscaped() {
+    let page = docs.page(site(), "/lib/evil/", "")
+    assert(not page->contains("<script>alert") and not page->contains("<img src=x"))
+    assert(page->contains("&lt;script&gt;alert(1)&lt;/script&gt;"))
+    assert(page->contains("fn run(text: string): string"))
+    assert(page->contains("--read"))
+}
+
+fn testOnlyLocalAndHttpsLinks() {
+    let page = docs.page(site(), "/lib/evil/", "")
+    assert(not page->contains('href="javascript') and not page->contains('href="http://'))
+    assert(page->contains('href="https://example.com/a"') and page->contains('href="#x"'))
+    // A library has no repository path, so a relative link is dropped, not sent to this repository.
+    assert(not page->contains("x.rs"))
+}
+
+fn testChapterMarkdownIsEscapedAndLinked() {
+    let text = "# T <i>\n\n<script>x</script> [a](./b.md) [r](../src/x.rs) [j](javascript:x)\n\n```kscript\nlet x = \"<b>\"\n```\n\n| A | B |\n| --- | ---: |\n| 1 | 2 |\n"
+    let page = docs.page(site(), "/a/", text)
+    assert(not page->contains("<script>x") and not page->contains("<i>"))
+    assert(page->contains('href="../b/"'))
+    assert(page->contains("github.com/orimovo/kscript-lang/blob/main/src/x.rs"))
+    assert(not page->contains("javascript:"))
+    assert(page->contains('data-lang="kscript"') and page->contains('class="right"'))
+}
+
+fn testLayoutKeepsGroupsLabelsAndTitlesAsText() {
+    let page = docs.page(site(), "/a/", "# T")
+    assert(page->contains("Start &lt;b&gt;") and page->contains("A &lt;b&gt;"))
+    assert(not page->contains("A <b>") and not page->contains("A <script>"))
+    assert(page->contains("Previous") and page->contains("Next"))
+}
+
+fn testHeadingIdsRepeatLikeTheRenderer() {
+    let found = docs.page(site(), "/assets/search.json", "")
+    assert(found->contains("a/#second-1") and found->contains("a/#second"))
+}
+
+fn testHiddenPagesLeaveNavigationAndSearch() {
+    let page = docs.page(hiddenSite(), "/a/", "# T")
+    assert(not page->contains('href="../b/"'))
+    assert(not page->contains("View this page on GitHub"))
+    assert(not docs.page(hiddenSite(), "/assets/search.json", "")->contains('"url":"b/"'))
+}
+
+fn testOptionsOnlyAddLocalOrHttpsStylesAndKnownConnect() {
+    let page = docs.page(hiddenSite(), "/a/", "# T")
+    assert(page->contains('href="../assets/extra.css"'))
+    assert(not page->contains("evil.example"))
+    assert(page->contains("https://example.com"))
+}
+
+fn testSearchIndexIsInertJson() {
+    let found = docs.page(site(), "/assets/search.json", "")
+    assert(found->startsWith('[{') and found->endsWith('}]'))
+    assert(not found->contains("<") and not found->contains(">"))
+    assert(found->contains("\\u003cb\\u003e"))
+}
+
+fn testReferenceTextIsEscaped() {
+    let page = docs.page(site(), "/reference/errors/", "")
+    assert(page->contains("A &lt;b&gt; message") and not page->contains("A <b> message"))
+}
+
+fn testUnknownPagesFail() {
+    try {
+        docs.page(site(), "/lib/missing/", "")
+        assert(false)
+    } catch DocsError as failure {
+        assert(failure.message != "")
+    }
+}
