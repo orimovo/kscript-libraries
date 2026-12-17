@@ -39,4 +39,11 @@ A handler returns the `View` itself. When the program holds this library, the co
 fn page(): view.View => BookPage({id: 7, title: "Tea & Toast"})
 ````
 
+## What the library does not decide
+
+| Concern | Rule |
+| --- | --- |
+| A hand-built `View` | `View` is a plain record. One built by hand renders as written, script included. Build views only with `declare` or a `view` declaration. |
+| Handler names | `on={m}` renders `name="_action" value="m"`. A `name` or `value` slot can also produce that pair, so the server must dispatch only methods the view references, never any posted name. |
+| Client template engines | `{` is escaped for this library's own slots only. Do not mount a client-side template engine over a view. |
 Only a result typed exactly as a view library's `declare` result takes this path; a `string`, `any` or `map` never does. A `View` handler needs `handleHtml` (otherwise `KS_TYPE`), so a view is never sent as JSON. `web.Response` with `view.render` stays as the explicit form.
