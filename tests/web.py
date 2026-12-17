@@ -214,9 +214,9 @@ def api(command, cwd):
             assert not send(address, OK.replace(b"/ ", route + b" "), denied=True)
         verify(send(address, OK.replace(b"/ ", b"/next ")), 303, b"", location=b"/done?a=%20")
         # Only a path on this origin may follow Location.
-        for index in range(9):
-            target = b"/invalid-location?%d " % index
-            assert not send(address, OK.replace(b"/ ", target), denied=True), index
+        for index in range(13):
+            hostile = b"/invalid-location?%d " % index
+            assert not send(address, OK.replace(b"/ ", hostile), denied=True), index
         verify(send(address, b"OPTIONS" + target + b"\r\n"), 200, b"ready")
         assert server.poll() is None
 
@@ -300,7 +300,7 @@ if req.path == "/frames" {
 } else if req.path == "/next" {
     assert(http.respond(req, http.seeOther, location: "/done?a=%20"))
 } else if req.path == "/invalid-location" {
-    let hostile = ["", "//evil.example", "https://evil.example", "/\\evil", "/a\r\nX-Test: data", "/a%zz", "evil", "/" + "a"->repeat(2048), "/a b"]
+    let hostile = ["", "//evil.example", "https://evil.example", "/\\evil", "/a\r\nX-Test: data", "/a%zz", "evil", "/" + "a"->repeat(2048), "/a b", "/..//evil.example", "/.//evil.example", "/a/../b", "/a//b"]
     assert(http.respond(req, http.seeOther, location: hostile[req.query->toInt()]))
 } else if req.path == "/location-without-redirect" {
     assert(http.respond(req, http.ok, "ok", location: "/done"))

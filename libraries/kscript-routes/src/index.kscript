@@ -211,7 +211,9 @@ fn reply(body: string, contentType: string, status: http.StatusCode): web.Respon
 // `url` percent-encodes every value, so it stays on this origin.
 export fn redirect(self: Context, name: RouteName, status: http.StatusCode = http.seeOther, values?: map): web.Response {
     if not (status in [http.found, http.seeOther, http.temporaryRedirect, http.permanentRedirect]) => throw RouteContract "Expected a redirect status"
-    return {status: status, body: "", contentType: "text/plain", allow: "", location: url(name, values)}
+    let target = url(name, values)
+    if target.length > 2048 => throw RouteContract "Redirect target exceeds 2048 characters"
+    return {status: status, body: "", contentType: "text/plain", allow: "", location: target}
 }
 
 export fn text(self: Context, body: string, status: http.StatusCode = http.ok): web.Response => reply(body, "text/plain", status)

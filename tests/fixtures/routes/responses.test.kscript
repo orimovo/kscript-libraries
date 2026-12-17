@@ -10,6 +10,7 @@ fn made(ctx: routes.Context): web.Response => ctx->text("made", http.created)
 fn failed(ctx: routes.Context): web.Response => ctx->text("secret detail", http.internalServerError)
 // Redirects name a route. Request text only fills encoded values.
 fn moved(ctx: routes.Context): web.Response => ctx->redirect(valueBook, id: ctx.params["id"])
+fn movedTo(ctx: routes.Context, id: string): web.Response => ctx->redirect(valueBook, id: id)
 fn found(ctx: routes.Context): web.Response => ctx->redirect(valueBook, id: "../x?y", tab: "a b", status: http.found)
 fn notRedirect(ctx: routes.Context): web.Response => ctx->redirect(valueBook, id: "1", status: http.ok)
 
@@ -19,6 +20,7 @@ routes {
     get("/text/books/:id", title)
     get("/value/books/:id", book)->name(valueBook)
     get("/moved/:id", moved)
+    get("/moved", movedTo)
     get("/found", found)
     get("/not-redirect", notRedirect)
     get("/json", encoded)

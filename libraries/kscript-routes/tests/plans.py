@@ -106,10 +106,14 @@ def exercise(command, cwd, fixture):
             check(b"GET /made", 405, allow=b"POST")
             # Named-route redirects stay on this origin, whatever the request.
             check(b"GET /moved/7", 303, b"", location=b"/value/books/7")
-            check(b"GET /moved/%2F%2Fevil.example", 303, b"", location=b"/value/books/%252F%252Fevil.example")
+            check(b"GET /moved?id=%2F%2Fevil.example", 303, b"", location=b"/value/books/%2F%2Fevil.example")
+            check(b"GET /moved?id=https://evil.example/%0D%0AX:1", 303, b"",
+                  location=b"/value/books/https%3A%2F%2Fevil.example%2F%0D%0AX%3A1")
             check(b"GET /found", 302, b"", location=b"/value/books/..%2Fx%3Fy?tab=a%20b")
             check(b"HEAD /found", 302, b"", location=b"/value/books/..%2Fx%3Fy?tab=a%20b")
             check(b"GET /not-redirect", 500)
+            # An over-long target is a route error with a bare 500, never an empty reply.
+            check(b"GET /moved?id=" + b"%2F" * 700, 500)
         elif fixture == "can":
             ann, bob, admin = (b"X-User: %s\r\n" % name for name in (b"ann", b"bob", b"admin"))
             check(b"GET /books/1", 200, b"book 1 by ann")
@@ -229,7 +233,7 @@ def run(kscript, root):
         ('routes { get(path: 1) { return "ok" } }', "KS_TYPE"),
         ('routes(with: true) { get(path: "/") { return "ok" } }', "KS_TYPE"),
         ('routes { get(path: "/") { return 1 } }', "KS_TYPE"),
-        ('routes { get(path: "/") {\nif true { return "a" }\nreturn {status: 200, body: "", contentType: "text/plain", allow: ""}\n} }', "KS_TYPE"),
+        ('routes { get(path: "/") {\nif true { return "a" }\nreturn {status: 200, body: "", contentType: "text/plain", allow: "", location: ""}\n} }', "KS_TYPE"),
         ('fn ok(ctx: routes.Context): int => 1\nroutes { get("/", ok) }', "KS_TYPE"),
         ('routes { post(path: "/") }', "KS_SIGNATURE"),
         ('routes { unknown(path: "/") { return "ok" } }', "KS_CALL"),

@@ -119,10 +119,16 @@ fn reason(status: int): string {
 
 // Only a canonical host-only session cookie may cross this boundary.
 // Never pass arbitrary header strings to the host.
-// A relative path such as `/books/7?tab=a`. `//host` and `/\\host` would
-// leave the origin, and validTarget already refuses `\\`, spaces and controls.
+// A relative path such as `/books/7?tab=a`. validTarget refuses `\\`,
+// spaces and controls. An empty or dot segment could resolve to `//host`.
 fn validLocation(value: string): bool {
-    return value.length <= 2048 and not value->startsWith("//") and validTarget(value)
+    if value.length > 2048 or not validTarget(value) { return false }
+    let path = value->split("?")[0]
+    if path->contains("//") { return false }
+    for segment in path->slice(1)->split("/") {
+        if segment == "." or segment == ".." { return false }
+    }
+    return true
 }
 
 fn validSessionCookie(value: string): bool {
