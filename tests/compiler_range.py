@@ -25,7 +25,8 @@ class CompilerRange(unittest.TestCase):
                 self.assertEqual(result, expected)
 
     def test_rejects_non_strings_and_long_ranges(self):
-        for bad in (None, 1, ">=0.1.0 " * 40):
+        # 86 euro signs: 258 UTF-8 bytes, under 256 characters.
+        for bad in (None, 1, ">=0.1.0 " * 40, ">=0.1.0 " + "€" * 86):
             with self.assertRaises(ValueError):
                 compiler_range.satisfies("0.4.0", bad)
 

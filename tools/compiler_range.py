@@ -8,8 +8,13 @@ import re
 IDENT = re.compile(r"[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*")
 
 
+I64_MAX = 2**63 - 1
+
+
 def _number(part):
-    if not part.isascii() or not part.isdigit() or (len(part) > 1 and part[0] == "0"):
+    # The compiler parses an i64, so larger numbers are invalid there too.
+    if not part.isascii() or not part.isdigit() or (len(part) > 1 and part[0] == "0") \
+            or int(part) > I64_MAX:
         raise ValueError(f"Invalid version number {part!r}")
     return int(part)
 
@@ -95,8 +100,11 @@ def _matches(version, filt):
 
 def satisfies(compiler, range_):
     """True when the compiler version meets the range. Invalid input raises."""
-    if not isinstance(range_, str) or not 1 <= len(range_) <= 256:
-        raise ValueError("A kscript range is a string of 1 to 256 characters")
+    # The compiler counts UTF-8 bytes. Python's split() also treats
+    # \x1c-\x1f as spaces, which the compiler's split_whitespace does not.
+    if not isinstance(range_, str) or not 1 <= len(range_.encode("utf-8")) <= 256 \
+            or any("\x1c" <= c <= "\x1f" for c in range_):
+        raise ValueError("A kscript range is 1 to 256 bytes without separators")
     version = parse(compiler)
     matched, budget = False, 1024
     for group in range_.split("||"):
