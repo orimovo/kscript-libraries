@@ -92,6 +92,7 @@ A handler that declares `ctx: routes.Context` is a `KS_RENAMED` error with a qui
 `->can(ability)` is a lazy guard that answers 403. An ability is an ordinary function, so a typo is a compile error. Its typed parameters after the context come from **path segments only**. `policy.authorize(allowed)` throws `Forbidden` inside a handler, which answers a bare 403. Needs a compiler with guard parameters ([F16](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f16--guards-and-policies)).
 
 ```kscript
+import "kscript/http" as http
 import "kscript/routes" as routes
 import "kscript/policy" as policy
 
