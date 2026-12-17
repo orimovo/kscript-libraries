@@ -13,6 +13,7 @@
     "kscript/routes": { "path": "kscript-routes", "listen": true },
     "kscript/service": { "path": "kscript-service" },
     "kscript/sql": { "path": "kscript-sql", "service": true },
+    "kscript/view": { "path": "kscript-view" },
     "kscript/web": { "path": "kscript-web" }
   }
 }
