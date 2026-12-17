@@ -2,108 +2,109 @@ import "kscript/auth" as auth
 import "kscript/crypto" as crypto
 import "kscript/http" as http
 import "kscript/live" as live
-import "kscript/middleware" as gate
 import "kscript/orm" as orm
-import "kscript/router" as router
+import "kscript/routes" as routes
 import "kscript/web" as web
 import "./note.kscript" as notes
 
-enum Endpoint { health, register, login, logout, read, create, update, remove, editor }
-export const healthPath = "/health"
+fn reply(status: http.StatusCode): web.Response => routes.text("", status)
 
-fn routes(identity: auth.Identity): gate.Pipeline {
-    return gate.pipeline([
-        gate.group([router.get(healthPath, Endpoint.health)]),
-        gate.group([
-            router.post("/register", Endpoint.register),
-            router.post("/login", Endpoint.login)
-        ], [gate.guest(identity->isGuest())]),
-        gate.group([
-            router.post("/logout", Endpoint.logout),
-            router.get("/note", Endpoint.read),
-            router.post("/note", Endpoint.create),
-            web.route(http.Method.PUT, "/note", Endpoint.update),
-            web.route(http.Method.DELETE, "/note", Endpoint.remove),
-            router.get("/editor", Endpoint.editor),
-            router.post("/editor", Endpoint.editor)
-        ], [gate.signedIn(identity->isSignedIn())])
-    ])
-}
+fn health(): web.Response => routes.json('{"ok":true}')
 
-fn credentials(ctx: web.Context): web.Response {
-    let input = ctx->validate([
+fn credentials(request: http.Request): web.Validation {
+    let data = web.read(request)
+    if not data.ok => return data
+    return web.check(data.values, [
         web.rule("address", web.Kind.email),
         web.rule("password", minLength: auth.minimumPasswordLength, maxLength: 256)
     ])
-    if not input.ok => return ctx->error(input.status)
+}
+
+fn register(request: http.Request): web.Response {
+    let input = credentials(request)
+    if not input.ok => return reply(input.status)
     let address: email = input.values.address
     let password: string = input.values.password
-    if ctx.name == Endpoint.register {
-        let created = auth.register(address, password)
-        return ctx->accepted()
-    }
+    let created = auth.register(address, password)
+    return reply(http.accepted)
+}
+
+fn login(request: http.Request): web.Response {
+    let input = credentials(request)
+    if not input.ok => return reply(input.status)
+    let address: email = input.values.address
+    let password: string = input.values.password
     let session = auth.login(address, password)
-    if session == null => return ctx->forbidden()
-    return ctx->text(session?.token ?? "")
+    if session == null => return reply(http.forbidden)
+    return routes.text(session?.token ?? "")
 }
 
-fn result(ctx: web.Context, saved: orm.Mutation): web.Response {
-    if saved.code == "sql_constraint" => return ctx->conflict()
-    if not saved.ok => return ctx->serviceUnavailable()
-    if saved.affected == 0 => return ctx->notFound()
-    return ctx->noContent()
+fn logout(request: http.Request): web.Response {
+    return auth.signOut(request->header("Authorization")) ? reply(http.noContent) : reply(http.forbidden)
 }
 
-fn save(ctx: web.Context, owner: string, input: web.Validation): web.Response {
-    if not input.ok => return ctx->error(input.status)
+fn result(saved: orm.Mutation): web.Response {
+    if saved.code == "sql_constraint" => return reply(http.conflict)
+    if not saved.ok => return reply(http.serviceUnavailable)
+    if saved.affected == 0 => return reply(http.notFound)
+    return reply(http.noContent)
+}
+
+fn save(owner: string, input: web.Validation, create: bool): web.Response {
+    if not input.ok => return reply(input.status)
     let note: notes.Note = {owner: owner, body: input.values.body}
     let model = notes.model()
-    if ctx.name == Endpoint.create => return result(ctx, model->create(note))
-    return result(ctx, model->update(owner, {body: note.body}))
+    return create ? result(model->create(note)) : result(model->update(owner, {body: note.body}))
 }
 
-fn editor(ctx: web.Context, note: notes.Note, authorization: string): web.Response {
+fn form(request: http.Request): web.Validation {
+    let data = web.read(request)
+    return data.ok ? web.check(data.values, notes.fields()) : data
+}
+
+fn show(user: auth.User): web.Response {
+    let record = notes.model()->find(user.subject)
+    if not record.ok => return reply(http.serviceUnavailable)
+    if record.row?.owner !== user.subject => return reply(http.notFound)
+    let note: notes.Note = record.row ?? {}
+    return routes.text(note.body)
+}
+
+fn create(user: auth.User, request: http.Request): web.Response => save(user.subject, form(request), true)
+
+fn update(user: auth.User, request: http.Request): web.Response => save(user.subject, form(request), false)
+
+fn remove(user: auth.User, request: http.Request): web.Response {
+    if request.body != "" => return reply(http.badRequest)
+    return result(notes.model()->delete(user.subject))
+}
+
+fn editor(user: auth.User, request: http.Request): web.Response {
+    let record = notes.model()->find(user.subject)
+    if not record.ok => return reply(http.serviceUnavailable)
+    if record.row?.owner !== user.subject => return reply(http.notFound)
+    let note: notes.Note = record.row ?? {}
     // Bind the form to this session without exposing the bearer or its stored digest.
-    let csrf = crypto.sha256("notebook.edit.v1\n" + authorization->lower())
-    if ctx->isMethod(http.Method.POST) {
-        return save(ctx, note.owner, live.submit(ctx.request, "edit", csrf, notes.fields()))
+    let csrf = crypto.sha256("notebook.edit.v1\n" + (request->header("Authorization") ?? "")->lower())
+    if request.method == http.Method.POST {
+        return save(user.subject, live.submit(request, "edit", csrf, notes.fields()), false)
     }
     let field = live.field("body", "Private note", note.body)
-    return ctx->html(live.form("edit", csrf, [field], "Save"))
+    return routes.html(live.form("edit", csrf, [field], "Save"))
 }
 
-fn handle(ctx: web.Context, identity: auth.Identity, authorization: string?): web.Response {
-    if not ctx->isReady() => return ctx->error(ctx.status)
-    if ctx.name == Endpoint.health => return ctx->json('{"ok":true}')
-    if ctx.name in [Endpoint.register, Endpoint.login] => return credentials(ctx)
-    if ctx.name == Endpoint.logout {
-        return auth.signOut(authorization) ? ctx->noContent() : ctx->forbidden()
-    }
-
-    let owner = identity.user?.subject
-    if owner == null or authorization == null => return ctx->forbidden()
-    if ctx.name == Endpoint.remove {
-        if ctx.request.body != "" => return ctx->badRequest()
-        return result(ctx, notes.model()->delete(owner))
-    }
-    if ctx.name in [Endpoint.create, Endpoint.update] {
-        return save(ctx, owner, ctx->validate(notes.fields()))
-    }
-
-    let record = notes.model()->find(owner)
-    let access = ctx->through([gate.available(record.ok), gate.owner(identity->owns(record.row?.owner))])
-    if not access->isReady() => return access->error(access.status)
-    let note: notes.Note = record.row ?? {}
-    if access.name == Endpoint.read => return access->text(note.body)
-    return editor(access, note, authorization)
-}
-
-fn main() {
-    let request = http.receive()
+routes {
     // The health check must work without opening an identity store.
-    let authorization = request.status == http.ok and request.path != healthPath ? request->header("Authorization") : null
-    let identity = auth.authenticate(authorization)
-    let ctx = routes(identity)->dispatch(request)
-    let reply = ctx->finish(handle(ctx, identity, authorization))
-    if not http.respond(request, reply.status, reply.body, reply.contentType, reply.allow) => throw Response "Could not send the HTTP response"
+    get("/health", health)
+    post("/register", register)->use(auth.guest)
+    post("/login", login)->use(auth.guest)
+    group("/", use: auth.signedIn) {
+        post("/logout", logout)
+        get("/note", show)
+        post("/note", create)
+        put("/note", update)
+        delete("/note", remove)
+        get("/editor", editor)
+        post("/editor", editor)
+    }
 }
