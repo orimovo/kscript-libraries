@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "kscript/routes",
   "kind": "library",
-  "version": "0.3.0-rc.4",
+  "version": "0.3.0-rc.5",
   "exports": { ".": "src/index.kscript" },
   "dependencies": {
     "kscript/policy": {"shared": true},

@@ -107,6 +107,51 @@ For an editable label, pass `[live.bind(web.rule("label", maxLength: 64), "Name"
 - Dispatch accepts POST only and applies the same route, origin, CSRF and input checks as `live.submit`. A token can be replayed while valid. Enforce authorization again when writing and use atomic updates for concurrent clicks.
 - This is a full-page interaction. The library has no client runtime, automatic state store or automatic component discovery.
 
+## Component block
+
+**Experiment ([F14](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f14--live-components)).** `live(...) { on(...) }` runs the whole request lifecycle. Load the authorized instance, then give one handler per declared action. Each handler writes and returns the fresh instance.
+
+```kscript
+import "kscript/http" as http
+import "kscript/live" as live
+import "kscript/web" as web
+
+type Label with [string] { min: 1, max: 64 }
+interface Counter { id: string, label: string, count: int }
+
+fn ui(row: Counter): live.Component {
+    let name = live.bind(web.rule("label", maxLength: 64), "Name", row.label)
+    return live.component(row.id, row, [
+        live.action("increment", "Count is {row.count}"),
+        live.action("rename", "Rename", [name])
+    ])
+}
+
+// Write the change atomically in your store, then return the fresh instance.
+fn rename(input: live.Input, label: Label): live.Component {
+    let row: Counter = input.state
+    return ui({id: row.id, label: label->toString(), count: row.count})
+}
+
+export fn counter(request: http.Request, row: Counter, token: string, revision: live.Revision): web.Response {
+    return live(request, component: ui(row), token: token, revision: revision) {
+        on("increment") { return ui({id: row.id, label: row.label, count: row.count + 1}) }
+        on("rename", rename)
+    }
+}
+```
+
+| Case | Reply |
+| --- | --- |
+| GET or HEAD | The controls at the current revision |
+| Valid action | The handler's fresh instance at `revision + 1` |
+| Stale revision, bad token, cross-site POST, unknown action | 409 or 403 before any handler runs |
+| Invalid or undeclared field | 422 |
+| Handler throws `NotFound`, `Validation`, `Forbidden`, `Conflict` | 404, 422, 403, 409. Anything else 500. No message text |
+| Declared action without an `on` handler | 500 |
+
+A named handler's parameters after `live.Input` read that action's validated fields and convert to their types. Check authorization again in the write, for example with `policy.authorize(...)` from [kscript/policy](../kscript-policy/README.md). Every reply renders `revision + 1`, so a handler that does not write leaves the next submit stale until reload. The [block test](../../tests/live-block.test.kscript) runs in `tests/webstack.py`.
+
 ## Standalone forms
 
 Put these two helpers in their own module. On GET, call `render` with the current title and session token. On POST, pass the request context and the expected token to `save`. The caller owns the database write.

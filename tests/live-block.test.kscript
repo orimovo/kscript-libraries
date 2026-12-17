@@ -1,0 +1,95 @@
+import "kscript/http" as http
+import "kscript/live" as live
+import "kscript/policy" as policy
+import "kscript/web" as web
+
+// F14: a component block selects one handler per validated action. No
+// database, service or listener grant is needed.
+type Label with [string] { min: 1, max: 64 }
+interface Counter { id: string, label: string, count: int }
+
+fn request(method: string, body: string = "", site: string = ""): http.Request {
+    var headers = {"content-type": "application/x-www-form-urlencoded"}
+    if site != "" { headers = headers->set("sec-fetch-site", site) }
+    return {status: http.ok, method: method, path: "/live/left", query: "", body: body, headers: headers}
+}
+
+fn ui(row: Counter): live.Component {
+    let name = live.bind(web.rule("label", maxLength: 64), "Name", row.label)
+    return live.component(row.id, row, [
+        live.action("increment", "Count is {row.count}"),
+        live.action("rename", "Rename", [name]),
+        live.action("lock", "Lock"),
+        live.action("orphan", "No handler")
+    ])
+}
+
+// A named handler binds typed input fields after the validated input.
+fn rename(input: live.Input, label: Label): live.Component {
+    let row: Counter = input.state
+    return ui({id: row.id, label: label->toString(), count: row.count})
+}
+
+fn serve(req: http.Request, row: Counter, revision: live.Revision?): web.Response {
+    let token = "a"->repeat(64)
+    return live(req, component: ui(row), token: token, revision: revision) {
+        on("increment") { return ui({id: row.id, label: row.label, count: row.count + 1}) }
+        on("rename", rename)
+        on("lock") {
+            policy.authorize(row.label == "admin")
+            return ui(row)
+        }
+    }
+}
+
+let token = "a"->repeat(64)
+let row: Counter = {id: "left", label: "tea", count: 2}
+let post = fn(body: string): http.Request => request(http.Method.POST, body)
+
+// GET renders the declared controls with the current revision.
+let shown = serve(request(http.Method.GET), row, 4)
+assert(shown.status == http.ok and shown.contentType == "text/html")
+assert(shown.body == live.fragment(ui(row), token, 4))
+
+// A valid action runs its handler once and renders the next revision.
+let bumped = serve(post("_action=left.increment.4&_token={token}"), row, 4)
+assert(bumped.status == http.ok)
+assert(bumped.body == live.fragment(ui({id: "left", label: "tea", count: 3}), token, 5))
+
+// Page mode (no revision) renders without a revision suffix.
+let page = serve(post("_action=left.increment&_token={token}"), row, null)
+assert(page.body == live.render([ui({id: "left", label: "tea", count: 3})], token))
+
+// Typed input binds through the param hook.
+let renamed = serve(post("_action=left.rename.4&_token={token}&label=coffee"), row, 4)
+assert(renamed.body == live.fragment(ui({id: "left", label: "coffee", count: 2}), token, 5))
+
+// Rejections answer before any handler runs. Statuses only, never input.
+for pair in [
+    ["_action=left.increment.3&_token={token}", http.conflict],
+    ["_action=left.increment.4&_token={"b"->repeat(64)}", http.forbidden],
+    ["_action=left.unknown.4&_token={token}", http.forbidden],
+    ["_action=left.rename.4&_token={token}&label=", http.unprocessableContent],
+    ["_action=left.rename.4&_token={token}&label=x&extra=1", http.unprocessableContent],
+    ["_action=left.increment.4&_token={token}&label=x", http.unprocessableContent]
+] {
+    let body: string = pair[0]
+    let status: int = pair[1]
+    let reply = serve(post(body), row, 4)
+    assert(reply.status == status)
+    assert(not reply.body->contains("coffee") and not reply.body->contains(token))
+}
+
+// A cross-site POST is refused even with a valid token.
+let cross = serve(request(http.Method.POST, "_action=left.increment.4&_token={token}", "cross-site"), row, 4)
+assert(cross.status == http.forbidden)
+
+// authorize denies with a bare 403 through the fail hook.
+let denied = serve(post("_action=left.lock.4&_token={token}"), row, 4)
+assert(denied.status == http.forbidden and not denied.body->contains("Not authorized"))
+let allowed = serve(post("_action=left.lock.4&_token={token}"), {id: "left", label: "admin", count: 0}, 4)
+assert(allowed.status == http.ok)
+
+// A declared action without a handler fails closed.
+assert(serve(post("_action=left.orphan.4&_token={token}"), row, 4).status == http.internalServerError)
+echo "live block passed"

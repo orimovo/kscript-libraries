@@ -103,6 +103,24 @@ def exercise(command, cwd, fixture):
             check(b"GET /fail", 500)
             assert b"secret detail" not in send(address, b"GET /fail HTTP/1.1\r\n" + HOST + b"\r\n")
             check(b"GET /made", 405, allow=b"POST")
+        elif fixture == "can":
+            ann, bob, admin = (b"X-User: %s\r\n" % name for name in (b"ann", b"bob", b"admin"))
+            check(b"GET /books/1", 200, b"book 1 by ann")
+            for path in (b"/books/9", b"/books/x", b"/books/01"):
+                check(b"GET " + path, 404)
+                check(b"PUT " + path, 404, headers=ann)
+            check(b"PUT /books/1", 200, b"edited 1", headers=ann)
+            check(b"PUT /books/2", 403, headers=ann)
+            check(b"PUT /books/1", 403, headers=bob)
+            check(b"PUT /books/1", 403)
+            check(b"DELETE /books/1", 403, headers=ann)
+            check(b"DELETE /books/1", 200, b"removed 1", headers=admin)
+            check(b"DELETE /books/9", 404, headers=admin)
+            # A guard reads the path only: a query value never authorises.
+            check(b"PUT /by-id/2?book=1", 422, headers=ann)
+            # A denial is a bare status. The authorize message never leaves.
+            reply = send(address, b"DELETE /books/1 HTTP/1.1\r\n" + HOST + ann + b"\r\n")
+            assert b"Not authorized" not in reply, reply
         elif fixture == "denied":
             check(b"GET /private", 403)
             check(b"HEAD /private", 403)
@@ -165,7 +183,7 @@ def run(kscript, root):
     deps["kscript/routes"]["listen"] = True
     manifest()
 
-    for fixture in ("readme", "site", "denied", "groups", "failures", "responses", "named", "params", "route-groups"):
+    for fixture in ("readme", "site", "denied", "groups", "failures", "responses", "named", "params", "can", "route-groups"):
         if fixture == "route-groups":
             entry = app / "main.kscript"
             shutil.copytree(PACKAGE.parents[1] / "examples" / fixture, app, dirs_exist_ok=True)
@@ -173,6 +191,8 @@ def run(kscript, root):
         else:
             if fixture != "readme":
                 shutil.copyfile(PACKAGE.parents[1] / "tests/fixtures/routes" / (fixture + ".test.kscript"), entry)
+            if fixture == "can":
+                shutil.copyfile(PACKAGE.parents[1] / "tests/fixtures/routes/shelf.kscript", app / "shelf.kscript")
             cli("lock")
         cli("check")
         graph = cli("tree", "--why", "kscript/routes")
@@ -213,6 +233,11 @@ def run(kscript, root):
         ('fn ok(ctx: int): string => "ok"\nroutes { get("/", ok) }', "KS_TYPE"),
         ('fn ok(ctx: routes.Context, form: map): string => "ok"\nroutes { get("/:form", ok) }', "KS_TYPE"),
         ('fn ok(ctx: routes.Context, ids: int[]): string => "ok"\nroutes { get("/:ids", ok) }', "KS_TYPE"),
+        # `->can` is a lazy guard (F16): a function, a bool result, text or model parameters.
+        ('fn ok(): string => "ok"\nroutes { get("/", ok)->can(true) }', "KS_ARGUMENT"),
+        ('fn ok(ctx: routes.Context): string => "ok"\nroutes { get("/", ok)->can(ok) }', "KS_TYPE"),
+        ('fn g(ctx: routes.Context, ids: int[]): bool => true\nfn ok(ctx: routes.Context): string => "ok"\nroutes { get("/", ok)->can(g) }', "KS_TYPE"),
+        ('echo policy.authorize("yes")', "KS_TYPE"),
         ('echo hostReceive("x")', "KS_CALL"),
         # Route names come from source (F12): unknown, duplicate, computed, missing parameter.
         ('fn ok(): string => routes.url(nowhere)\nroutes { get("/", ok)->name(home) }', "KS_NAME"),
@@ -233,6 +258,7 @@ def run(kscript, root):
         'routes.block(with: {allowed: false, failure: req.status}, request: req)',
         'routes.group(routes.block(request: req), "/", {allowed: false, failure: req.status})',
         'routes.guardUse(routes.get(routes.block(request: req), "/"), false, req.status)',
+        'routes.guardCan(routes.get(routes.block(request: req), "/"), false, req.status)',
     ]:
         entry.write_text(imports + request + source, encoding="utf-8")
         cli("lock")

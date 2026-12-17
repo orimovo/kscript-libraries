@@ -85,6 +85,38 @@ routes {
 
 `ctx.params["id"]` still works in this prerelease. The [params fixture](../../tests/fixtures/routes/params.test.kscript) is checked by `tests/plans.py`.
 
+## Check abilities and bind models
+
+`->can(ability)` is a lazy guard that answers 403. An ability is an ordinary function, so a typo is a compile error. Its typed parameters after the context come from **path segments only**. `policy.authorize(allowed)` throws `Forbidden` inside a handler, which answers a bare 403. Needs a compiler with guard parameters ([F16](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f16--guards-and-policies)).
+
+```kscript
+import "kscript/routes" as routes
+import "kscript/policy" as policy
+
+// Fixture identity only. Read an authenticated session in a real application.
+fn user(ctx: routes.Context): string => ctx.request.headers->get("x-user", "")
+
+fn canEdit(ctx: routes.Context, owner: string): bool => owner == user(ctx)
+fn edit(ctx: routes.Context, owner: string): string => "edited {owner}"
+fn remove(ctx: routes.Context, owner: string): string {
+    policy.authorize(user(ctx) == "admin")
+    return "removed {owner}"
+}
+
+routes {
+    put("/notes/:owner", edit)->can(canEdit)
+    delete("/notes/:owner", remove)
+}
+```
+
+| Request | Response |
+| --- | --- |
+| `PUT /notes/ann` with `X-User: ann` | 200 `edited ann` |
+| `PUT /notes/ann` with `X-User: bob` | 403. The handler does not run |
+| `DELETE /notes/ann` with `X-User: ann` | 403. The `authorize` message is never sent |
+
+A parameter typed by a [model](../kscript-orm/README.md#route-model-binding), such as `book: Book`, loads the record from its key in a guard or a handler. A missing record answers 404 before anything runs. Because guards read the path only, `?book=1` cannot satisfy a guard on `/by-id/:id`. The [can fixture](../../tests/fixtures/routes/can.test.kscript) is checked by `tests/plans.py`.
+
 ## Return a response
 
 A handler that returns text replies 200 with `text/plain`. A handler that returns a `web.Response` chooses the status and content type. The compiler binds each handler by its static result, so both can sit in one block. Build a response from the handler's context with `ctx->text(body, status)`, `ctx->html(markup)` or `ctx->json(encoded)`. A handler must return text or responses on every path, not both. A server error never sends the handler's body. This needs a compiler with `handleText` selection hooks and kscript/routes 0.3.0-rc.1. Use 0.2.0 with older compilers.

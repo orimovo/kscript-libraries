@@ -88,14 +88,15 @@ let ctx: web.Context = {request: request, status: http.ok, name: "save", params:
 
 
 def lifecycle(kscript, app):
-    # No database, service or listener grant is needed for the lifecycle.
-    script = "live-lifecycle.test.kscript"
-    shutil.copyfile(ROOT / "tests" / script, app / script)
-    exe = app / ("lifecycle" + SUFFIX)
-    run([kscript, "lock", script], app)
-    run([kscript, "run", script, "--locked"], app)
-    run([kscript, "build", script, "--out", exe, "--locked"], app)
-    run([exe], app)
+    # No database, service or listener grant is needed for the lifecycle or
+    # the component block (F14).
+    for script, name in (("live-lifecycle.test.kscript", "lifecycle"), ("live-block.test.kscript", "block")):
+        shutil.copyfile(ROOT / "tests" / script, app / script)
+        exe = app / (name + SUFFIX)
+        run([kscript, "lock", script], app)
+        run([kscript, "run", script, "--locked"], app)
+        run([kscript, "build", script, "--out", exe, "--locked"], app)
+        run([exe], app)
 
 
 def programs(kscript, root, name, dependencies, port=None):
@@ -253,7 +254,7 @@ def site(kscript, provider, root):
     cases = 0
     service = root / ("kscript-services" + SUFFIX)
     shutil.copy2(provider, service)
-    for command, cwd, flags in programs(kscript, root, "site", "io http router query html web middleware live sql service"):
+    for command, cwd, flags in programs(kscript, root, "site", "io http router query html web middleware policy live sql service"):
         data = root / ("session-vm" if flags else "session-native")
         data.mkdir()
         sessions = counter_sessions(root, service, data.name)

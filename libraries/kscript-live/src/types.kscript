@@ -16,3 +16,16 @@ export interface Page {
     change: Change?,
     reload: bool
 }
+
+// A component block (F14). The state of one `live(...) { on(...) }` run.
+export interface Live {
+    context: web.Context,
+    page: Page,
+    component: Component,
+    token: string,
+    revision: Revision?,
+    selected: bool
+}
+
+// What an action handler receives: the server's instance and validated input.
+export interface Input { id: string, state: map, action: string, values: map }
