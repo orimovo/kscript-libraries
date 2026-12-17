@@ -2,12 +2,15 @@
   "schemaVersion": 1,
   "name": "kscript/worker",
   "kind": "library",
-  "version": "0.1.0-rc.1",
+  "version": "0.2.0-rc.1",
   "exports": {
     ".": "src/index.kscript"
   },
   "dependencies": {
     "kscript/job": {
+      "shared": true
+    },
+    "kscript/json": {
       "shared": true
     },
     "kscript/queue": {

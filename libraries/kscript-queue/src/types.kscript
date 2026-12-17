@@ -25,3 +25,12 @@ export interface Worker {
 export interface Job { id: int, payload: string, attempts: int, lease: string, expiresAt: int }
 /// A failed job as returned by inspectFailed: ID, payload and attempts.
 export interface Failure { id: JobId, payload: string, attempts: Attempts }
+/// Where a queue keeps its jobs. `service` is the provider's local store. A Redis driver
+/// needs list commands that `kscript/redis` does not have, so it is not offered.
+export enum Driver { service }
+/// A queue declared with `queue Reading(retries: 3) { }`. `retries` is the number of attempts
+/// before a job is dead-lettered, or kept as failed when no target is set.
+export interface Queue {
+    name: slug, driver: Driver, retries: Attempts, backoff: duration, lease: duration,
+    deadLetter: slug?, labels: map?
+}

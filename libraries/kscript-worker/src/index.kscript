@@ -1,81 +1,80 @@
-import "kscript/job" as jobs
-import "kscript/queue" as queues
+import "kscript/job" as kjob
+import "kscript/json" as json
+import "kscript/queue" as store
 
-export enum Status { idle, done, retried, unknown }
-/// Passed to a handler as its first parameter.
-export interface Context { id: int, attempt: int, queue: slug }
-/// What one `worker(...) { … }` run did with the job it reserved.
-export interface Outcome { status: Status, id: int }
-/// Block state: the reserved job (if any) and the handler selection so far.
-export interface Run { queue: slug, job: queues.Job?, selected: bool, backoff: duration, lease: duration, pollMilliseconds: int, maxIdlePolls: int, reserved: bool }
+export enum Status { idle, done, retried, deadLettered, unknown }
+/// What one `worker(…)` run did with the job it reserved. `code` is why it failed:
+/// `rejected` (the payload broke its declaration), `failed` (the handler answered false),
+/// `threw` (the handler threw) or `unclaimed` (no listed job owns the payload).
+export interface Outcome { status: Status, id: int, code: string? }
+
+// A dead-letter record is `kdead1:<JSON>`. It holds data only, never an error message.
+export const deadVersion: string = "kdead1"
 
 fn seconds(span: duration): int => (span / 1s)->ceil()
 
-/// Reserve one job from `queue` and offer it to the `run(Job, handler)` children.
-/// Only a job whose payload was written by a listed `job` block can run, and only
-/// its own handler runs it. `queue.worker` keeps polling until a job arrives, the
-/// queue is stopped, or `maxIdlePolls` probes pass with nothing ready.
+fn envelope(queue: store.Queue, name: string, held: store.Job, code: string, error: string): string {
+    let labels = queue.labels ?? {}
+    var text = '{"queue":' + json.quote(queue.name) + ',"job":' + json.quote(name)
+    text = text + ',"code":' + json.quote(code) + ',"attempts":' + "{held.attempts}" + ',"error":' + json.quote(error)
+    text = text + ',"labels":{'
+    var items = []
+    for key, value in labels { items = items->push(json.quote(key) + ":" + json.quote("{value}")) }
+    return deadVersion + ":" + text + items->join(",") + '},"payload":' + json.quote(held.payload) + "}"
+}
+
+// After the queue's last attempt the payload moves to its dead-letter queue, with the
+// failure code, the attempts used and the error type. Without a target the queue keeps
+// the job as failed, as before. A repeat of this move is a no-op, so a lost lease cannot
+// duplicate the record.
+fn failed(queue: store.Queue, held: store.Job, name: string, code: string, error: string): Outcome {
+    let target = queue.deadLetter
+    if target != null and held.attempts >= queue.retries {
+        let sent = store.enqueue(target, envelope(queue, name, held, code, error), 0, 1, "dead-{queue.name}-{held.id}")
+        if sent > 0 and store.ack(held) => return {status: Status.deadLettered, id: held.id, code: code}
+    }
+    store.retry(held, seconds(queue.backoff))
+    return {status: Status.retried, id: held.id, code: code}
+}
+
+fn listed(queue: store.Queue, spec: kjob.Spec): bool {
+    for each in spec.queues {
+        if each.name == queue.name => return true
+    }
+    return false
+}
+
+/// Serve one queue: `worker(queue: Reading, jobs: [SendDigest, Other]) { }`. Reserves one job,
+/// polling until one arrives, the queue stops or `maxIdlePolls` pass. Only a job in `jobs`
+/// can run, only its own `handle` runs it, and every listed job must list this queue
+/// (`WorkerError` before anything is reserved). `true` acknowledges. Anything else fails the
+/// attempt: it retries after the queue's `backoff`, and after its `retries` attempts the
+/// payload goes to the queue's dead-letter target. Write it at the top level of the entry,
+/// as a function cannot see a queue block.
 ///
 /// ```kscript fragment
-/// fn work(): worker.Outcome => worker(queue: "reading", lease: 60s) {
-///     run(PlanReading, plan)
-/// }
+/// let outcome = worker(queue: Reading, jobs: [SendDigest]) { }
 /// ```
-export fn block(queue: slug, lease: duration = 60s, pollMilliseconds: queues.PollMilliseconds = 250, maxIdlePolls: queues.PollLimit = 240): Run {
-    return {queue: queue, job: null, selected: false, backoff: 30s, lease: lease, pollMilliseconds: pollMilliseconds, maxIdlePolls: maxIdlePolls, reserved: false}
-}
-
-// Reserve only after the first registration has been checked, so a wrong queue never costs an attempt.
-fn reserved(self: Run): Run {
-    if self.reserved => return self
-    let source = queues.worker(self.queue, seconds(self.lease), self.pollMilliseconds, self.maxIdlePolls)
-    return {queue: self.queue, job: queues.next(source), selected: self.selected, backoff: self.backoff, lease: self.lease, pollMilliseconds: self.pollMilliseconds, maxIdlePolls: self.maxIdlePolls, reserved: true}
-}
-
-/// Register one job's handler: `run(PlanReading, plan)` with
-/// `fn plan(ctx: worker.Context, job: PlanReading): bool`. The job must belong
-/// to this worker's queue, so a wrong registration fails before any job is reserved.
-export fn run(self: Run, spec: jobs.Spec): Run {
-    if spec.queue != self.queue => throw WorkerError "Job belongs to another queue"
-    let held = reserved(self)
-    let stored = held.job?.payload ?? ""
-    if held.selected or stored == "" or not spec->owns(stored) { return held }
-    return {queue: held.queue, job: held.job, selected: true, backoff: spec.backoff, lease: held.lease, pollMilliseconds: held.pollMilliseconds, maxIdlePolls: held.maxIdlePolls, reserved: true}
-}
-
-export fn matches(self: Run): bool => self.selected
-
-export fn context(self: Run): Context {
-    let held = self.job
-    return {id: held?.id ?? 0, attempt: held?.attempts ?? 0, queue: self.queue}
-}
-
-/// The stored payload. The job's own `bind` decodes and checks it.
-export fn param(self: Run, name: string): string? => self.job?.payload
-
-fn retried(self: Run, status: Status): Outcome {
-    let held = self.job
-    if held != null {
-        queues.retry(held, seconds(self.backoff))
-        return {status: status, id: held?.id ?? 0}
+export fn block(queue: store.Queue, jobs: list<kjob.Spec>, pollMilliseconds: store.PollMilliseconds = 250, maxIdlePolls: store.PollLimit = 240): Outcome {
+    if jobs.length == 0 or jobs.length > 16 => throw WorkerError "A worker serves one to sixteen jobs"
+    for spec in jobs {
+        if not listed(queue, spec) => throw WorkerError "Job does not list this queue"
     }
-    return {status: Status.idle, id: 0}
+    let source = store.worker(queue.name, seconds(queue.lease), pollMilliseconds, maxIdlePolls)
+    let held = store.next(source)
+    if held == null => return {status: Status.idle, id: 0, code: null}
+    return serve(queue, jobs, held ?? throw WorkerError "No job")
 }
 
-/// A payload that fails to decode is retried until the queue keeps it as failed.
-export fn reject(self: Run, name: string): Outcome => retried(self, Status.retried)
-
-/// `true` acknowledges the job. `false` retries it after the job's backoff.
-export fn handle(self: Run, value: bool): Outcome {
-    let held = self.job
-    if held != null and value {
-        if queues.ack(held) { return {status: Status.done, id: held?.id ?? 0} }
+fn serve(queue: store.Queue, jobs: list<kjob.Spec>, held: store.Job): Outcome {
+    for spec in jobs {
+        if spec->owns(held.payload) {
+            let data = spec->decode(held.payload)
+            if data == null => return failed(queue, held, spec.name, "rejected", "")
+            let attempt = spec->perform(data)
+            if attempt.ok and store.ack(held) => return {status: Status.done, id: held.id, code: null}
+            return failed(queue, held, spec.name, attempt.code, attempt.error)
+        }
     }
-    return retried(self, Status.retried)
+    return failed(queue, held, "", "unclaimed", "")
 }
-
-/// A thrown failure retries the job. The message and payload never leave the worker.
-export fn fail(self: Run, err: map): Outcome => retried(self, Status.retried)
-
-/// No handler claimed the job, so it is retried and eventually kept as failed.
-export fn finish(self: Run): Outcome => retried(self, Status.unknown)
