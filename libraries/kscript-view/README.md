@@ -33,11 +33,10 @@ This needs a compiler with F24 view declarations. Run `python3 -B tests/view_ren
 
 ## Serve a view
 
-A handler returns `web.Response` with the rendered markup. [`tests/fixtures/routes/views.test.kscript`](../../tests/fixtures/routes/views.test.kscript) shows the pattern and runs on the locked VM and standalone from `kscript-routes/tests/plans.py`.
+A handler returns the `View` itself. When the program holds this library, the compiler renders the result and `kscript/routes` sends it as `text/html` through its `handleHtml` hook (a routes app never imports `kscript/view`). [`tests/fixtures/routes/views.test.kscript`](../../tests/fixtures/routes/views.test.kscript) runs it on the locked VM and standalone from `kscript-routes/tests/plans.py`.
 
 ````kscript
-fn html(page: view.View): web.Response => {status: http.ok, body: view.render(page), contentType: "text/html", allow: ""}
-fn page(): web.Response => html(BookPage({id: 7, title: "Tea & Toast"}))
+fn page(): view.View => BookPage({id: 7, title: "Tea & Toast"})
 ````
 
 A `handleView` result hook in `kscript/routes` is not shipped: it would make every routes application declare `kscript/view`.
@@ -49,3 +48,4 @@ A `handleView` result hook in `kscript/routes` is not shipped: it would make eve
 | A hand-built `View` | `View` is a plain record. One built by hand renders as written, script included. Build views only with `declare` or a `view` declaration. |
 | Handler names | `on={m}` renders `name="_action" value="m"`. A `name` or `value` slot can also produce that pair, so the server must dispatch only methods the view references, never any posted name. |
 | Client template engines | `{` is escaped for this library's own slots only. Do not mount a client-side template engine over a view. |
+Only a result typed exactly as a view library's `declare` result takes this path; a `string`, `any` or `map` never does. A `View` handler needs `handleHtml` (otherwise `KS_TYPE`), so a view is never sent as JSON. `web.Response` with `view.render` stays as the explicit form.
