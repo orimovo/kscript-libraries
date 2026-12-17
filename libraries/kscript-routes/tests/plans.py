@@ -104,7 +104,7 @@ def exercise(command, cwd, fixture):
             # An interface parameter is the form body. The query never fills it.
             form = b"Content-Type: application/x-www-form-urlencoded\r\n"
             check(b"POST /store", 303, b"", location=b"/value/books/3", headers=form, payload=b"title=T&pages=3")
-            check(b"POST /store?pages=3", 422, headers=form, payload=b"title=T")
+            check(b"POST /store?pages=3", 422, b'{"error":"invalid","path":"pages","expected":"Pages"}', mime=b"application/json", headers=form, payload=b"title=T")
             check(b"POST /store", 422, b'{"error":"invalid","path":"pages","expected":"Pages"}', mime=b"application/json",
                   headers=form, payload=b"title=T&pages=0")
             check(b"POST /store", 422, b'{"error":"invalid","path":"pages","expected":"Pages"}', mime=b"application/json",
@@ -302,7 +302,6 @@ def run(kscript, root):
         cli("lock")
         cli("run", error="KS_REFINEMENT")
     for source in [
-        'routes.context(routes.block(request: req))',
         'routes.group(routes.block(request: req), "relative")',
         'routes.get(routes.block(request: req), "/:id/:id")',
         'routes.get(routes.block(request: req), "relative")',

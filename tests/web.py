@@ -237,7 +237,9 @@ def check(kscript, root):
         else:
             return doc["result"]
 
-    # Exercise the committed lock before regenerating anything.
+    # The starter owns the manifest and lock that web.kscript runs against.
+    for name in ("kscript.json", "kscript.lock"):
+        shutil.copyfile(SOURCE / "_starter" / name, app / name)
     cli("check", "web.kscript", "--locked")
     for label in ("io", "html", "http", "web"):
         result = cli("lib", "get", f"--omit={label}")
