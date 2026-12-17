@@ -16,14 +16,14 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def check(cli, provider, work):
+def check(cli, provider, work, name="storage.test.kscript"):
     deps = {}
     for slug in ("service", "sql", "orm"):
         folder = f"kscript-{slug}"
         shutil.copytree(ROOT / "libraries" / folder, work / folder)
         deps[f"kscript/{slug}"] = {"path": folder}
     app = work / "kscript.json"
-    entry = work / "storage.test.kscript"
+    entry = work / name
     for name in (entry.name, "storage-types.kscript"):
         shutil.copyfile(ROOT / "tests" / name, work / name)
     service = Path(shutil.copy2(provider, work))
@@ -105,6 +105,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kscript", type=Path)
     parser.add_argument("provider", type=Path)
+    parser.add_argument("--entry", default="storage.test.kscript",
+                        help="storage-model.test.kscript needs a compiler with block-declared types")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        check(args.kscript.resolve(strict=True), args.provider.resolve(strict=True), Path(tmp).resolve())
+        check(args.kscript.resolve(strict=True), args.provider.resolve(strict=True), Path(tmp).resolve(), args.entry)

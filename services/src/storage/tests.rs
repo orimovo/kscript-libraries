@@ -294,3 +294,33 @@ fn do_not_adopt_existing_databases() {
         );
     }
 }
+
+#[test]
+fn migrations_can_add_a_column() {
+    let scratch = Scratch::new("add-column");
+    let mut db = Storage::open(&scratch.path()).unwrap();
+    call(&mut db, FIRST).unwrap();
+    let two = [
+        "sql.migrate", "1", "1", UP, "1", DOWN, "2", "1",
+        "ALTER TABLE ksql_books ADD COLUMN extra TEXT NOT NULL DEFAULT 'x'", "1",
+        "ALTER TABLE ksql_books DROP COLUMN extra",
+    ];
+    assert_eq!(call(&mut db, &two).unwrap(), ["2"]);
+    let mut verify = two.to_vec();
+    verify[0] = "sql.verify";
+    assert_eq!(call(&mut db, &verify).unwrap(), ["2"]);
+}
+
+#[test]
+fn printf_cannot_build_oversized_text() {
+    let scratch = Scratch::new("printf");
+    let mut db = Storage::open(&scratch.path()).unwrap();
+    let rows = call(
+        &mut db,
+        &["sql.query", "SELECT printf('%1000000000s', 'x') AS v", "0"],
+    );
+    // The statement fails or yields NULL, never a gigabyte of text.
+    if let Ok(fields) = rows {
+        assert!(fields.iter().all(|f| f.len() < (1 << 21)));
+    }
+}

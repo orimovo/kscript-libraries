@@ -30,6 +30,7 @@ INVENTORY = {
        "rustfs server service-plan systemd valkey "
        "middleware net orm policy process query redis router search storage style test xml",
     2: "ai docker html http mail openapi providers release routes sql web",
+    3: "migration",
     4: "live",
     5: "queue",
 }
@@ -44,7 +45,7 @@ NEEDS_HOST = {
     "redis:1": "Redis server",
     "release:2": "deployed health endpoint",
 }
-DELEGATED = set("ai auth client crypto desktop mail orm queue sql".split())
+DELEGATED = set("ai auth client crypto desktop mail migration orm queue sql".split())
 
 
 def inventory():
@@ -176,7 +177,7 @@ def exercise(cli, service, root, case, code, first):
         (app / entry).write_text(code, encoding="utf-8")
         entry = "probe.test.kscript"
     grants = []
-    if case.startswith(("crypto:", "queue:", "sql:", "orm:")) or case == "live:1":
+    if case.startswith(("crypto:", "queue:", "sql:", "orm:")) or case in ("live:1", "migration:3"):
         db = app / "data.sqlite"
         config = {"database": str(db)}
         if case == "crypto:1":

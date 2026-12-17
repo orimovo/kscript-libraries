@@ -51,8 +51,9 @@ fn authorize(ctx: AuthContext<'_>, internal: bool) -> Authorization {
             "abs" | "avg" | "coalesce" | "count" | "date" | "datetime" | "glob" | "ifnull"
             | "length" | "like" | "lower" | "max" | "min" | "nullif" | "replace" | "round"
             | "strftime" | "substr" | "sum" | "trim" | "upper"
-            // SQLite's ALTER TABLE implementation.
-            | "sqlite_rename_column" | "sqlite_rename_table" | "sqlite_rename_test"
+            // SQLite's ALTER TABLE implementation. ADD COLUMN formats the new
+            // definition with printf, a pure function.
+            | "printf" | "sqlite_rename_column" | "sqlite_rename_table" | "sqlite_rename_test"
             | "sqlite_rename_quotefix" | "sqlite_drop_column"
         ),
         _ => false,
