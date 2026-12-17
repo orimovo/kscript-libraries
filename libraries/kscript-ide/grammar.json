@@ -26,20 +26,24 @@
       ]
     },
     {
-      "match": "\\b(fn|type|enum|interface)\\s+([[:alpha:]_]\\w*)",
+      "match": "\\b(fn|type|enum|interface|class)\\s+([[:alpha:]_]\\w*)",
       "captures": {
         "1": { "name": "storage.type.kscript" },
         "2": { "name": "entity.name.kscript" }
       }
     },
     { "name": "storage.modifier.kscript", "match": "\\b(let|var|const|export)\\b" },
-    { "name": "keyword.control.kscript", "match": "\\b(import|as|with|return|if|else|while|for|in|break|continue|echo)\\b" },
+    { "name": "keyword.control.kscript", "match": "\\b(import|as|with|return|if|else|while|for|in|break|continue|echo|try|catch|finally|throw|match|when)\\b" },
+    {
+      "match": "^\\s*(model|routes|app|policy|component|on)\\b(?=[\\w\\s\"'.,:()-]*\\{)",
+      "captures": { "1": { "name": "keyword.control.kscript" } }
+    },
     { "name": "constant.language.kscript", "match": "\\b(true|false|null)\\b" },
     { "name": "constant.other.handle.kscript", "match": "@\\w+" },
     { "name": "constant.numeric.kscript", "match": "\\b(?:[A-Z]{3}\\d+(?:\\.\\d+)?|(?:\\d+(?:\\.\\d+)?(?:ms|s|m|h|d|w))+|\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b" },
     { "name": "entity.name.function.kscript", "match": "\\b[[:alpha:]_]\\w*(?=\\s*\\()" },
     { "name": "support.type.kscript" },
-    { "name": "keyword.operator.kscript", "match": "->|\\?\\.|\\.\\.=?|[!+*/%=<>?&|-]+|\\b(and|or|not)\\b" }
+    { "name": "keyword.operator.kscript", "match": "->|\\?\\.|\\.\\.=?|[!+*/%=<>?&|-]+|\\b(and|or|not|is)\\b" }
   ],
   "repository": {
     "escape": { "name": "constant.character.escape.kscript", "match": "\\\\." },
