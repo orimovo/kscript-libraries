@@ -31,7 +31,7 @@ kscript lib add kscript/html
 kscript lib add kscript/live@rc
 ```
 
-Add `"service": true` alongside the existing `path` and `pin` in **each** of the `kscript/auth`, `kscript/crypto`, `kscript/sql` and `kscript/orm` dependency records. Retain the pins. Also add `"listen": true` to the `kscript/auth` and `kscript/routes` records, because the routes block and the auth provider call the HTTP adapter. Select your own verified provider path.
+Add `"service": true` alongside the existing `path` and `pin` in **each** of the `kscript/auth`, `kscript/crypto`, `kscript/sql` and `kscript/orm` dependency records. Retain the pins. Select your own verified provider path.
 
 ```sh
 provider=/srv/notebook/bin/kscript-services-linux-x64

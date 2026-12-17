@@ -46,9 +46,6 @@ def exercise(cli, provider, root):
     for lib in "service@rc auth@rc crypto@rc sql@rc orm@rc http@rc query@rc router@rc web@rc middleware@rc policy@rc json@rc routes@rc html live@rc".split():
         run("lib", "add", "kscript/" + lib)
     spec = json.loads(manifest.read_text(encoding="utf-8"))
-    # The routes block and the auth provider both call the HTTP adapter.
-    for name in ["auth", "routes"]:
-        spec["dependencies"]["kscript/" + name]["listen"] = True
     for name in ["auth", "sql", "orm", "crypto"]:
         run("lib", "get")
         denied = run("lock", "main.kscript", denied=True)
