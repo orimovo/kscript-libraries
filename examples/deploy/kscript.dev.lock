@@ -9,7 +9,7 @@
       },
       "manifest": {
         "name": null,
-        "sha256": "573ae69d0ac0b37d75dbdaf0dc3c64d419e93b76309b1775a9e0659529fb3bf5",
+        "sha256": "6ac8d790c0c72e02138567381dd6fdafb02d681aaa8240e2cd5bd12701490ae4",
         "version": null
       }
     },
@@ -20,7 +20,7 @@
         "sha256": "dd987ea98fa7c985d714b0e26e0171c1bba40e1ca47f7d7cdad0cde0bded5e6c",
         "version": "0.3.0"
       },
-      "sha256": "c6048812ee3b718754f0cd8f86458754f34d235a03c81739f19e621d299fe00c"
+      "sha256": "a8c9e89a0e9b4a746e9ff28ba87e1b6866ec4fac55f96acd77c1dd8d0506f9b2"
     },
     "libraries/kscript-providers/src/index.kscript": {
       "imports": {},
@@ -29,7 +29,7 @@
         "sha256": "fb82d28e24d3cd28ab8a6f29745db1dd33445cf15ea894a6fbe7248ce2ce986a",
         "version": "0.2.5"
       },
-      "sha256": "3433c8145ea0c1280e25cb524d91323550d7f2b34de1d4b6d91d754fb49ab114"
+      "sha256": "17c70afc55f8b710f8f3c30ee6d6677ab4124f72904fad55a547e373dbeb1e91"
     }
   },
   "schemaVersion": 1

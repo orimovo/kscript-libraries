@@ -1,7 +1,7 @@
 /// Reasons a CSV decode or encode can fail: bad quoting, bad line break, a control character, uneven column counts or a size limit.
 export enum Error { quote, lineBreak, character, columns, limit }
 /// Result of decode: the parsed rows, or an empty list with an error.
-export interface Decoded { rows: string[][], error: Error? }
+export interface Decoded { rows: list<list<string>>, error: Error? }
 /// Result of encode: the CSV text, or empty text with an error.
 export interface Encoded { text: string, error: Error? }
 
@@ -68,7 +68,7 @@ export fn decode(text: string): Decoded {
 }
 
 /// Writes rows as CSV with CRLF line breaks, quoting fields that need it. Rows must have the same nonzero column count, at most 256 rows and 64 columns and 8192 characters in total; control characters are rejected.
-export fn encode(rows: string[][]): Encoded {
+export fn encode(rows: list<list<string>>): Encoded {
     let tooLarge: Encoded = {text: "", error: Error.limit}
     if rows.length > 256 { return tooLarge }
     var lines = []

@@ -249,7 +249,7 @@ fn append(items: list, more: list): list {
 
 fn indexName(table: string, column: string): string => table + "_" + column + "_index"
 
-fn indexes(table: string, columns: list): string[] {
+fn indexes(table: string, columns: list): list<string> {
     var result = []
     for item in columns {
         let column: map = item
@@ -261,7 +261,7 @@ fn indexes(table: string, columns: list): string[] {
     return result
 }
 
-fn render(op: map, dialect: Dialect): string[] {
+fn render(op: map, dialect: Dialect): list<string> {
     if op.kind == "create" {
         var parts = []
         for column in op.columns { parts = parts->push(definition(column, dialect)) }
@@ -311,7 +311,7 @@ fn inverse(ops: list): list {
     return result
 }
 
-fn statements(ops: list, dialect: Dialect): string[] {
+fn statements(ops: list, dialect: Dialect): list<string> {
     var result = []
     for op in ops { result = append(result, render(op, dialect)) }
     return result

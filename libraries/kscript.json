@@ -1,19 +1,26 @@
 {
   "schemaVersion": 1,
   "dependencies": {
+    "kscript/client": { "path": "kscript-client", "service": true },
+    "kscript/convert": { "path": "kscript-convert" },
+    "kscript/csv": { "path": "kscript-csv" },
     "kscript/io": { "path": "kscript-io", "labels": ["io", "web"] },
     "kscript/http": { "path": "kscript-http", "labels": ["http", "web"] },
     "kscript/html": { "path": "kscript-html", "labels": ["html", "web"] },
     "kscript/json": { "path": "kscript-json" },
+    "kscript/job": { "path": "kscript-job", "service": true },
+    "kscript/mail": { "path": "kscript-mail", "service": true },
     "kscript/middleware": { "path": "kscript-middleware" },
     "kscript/orm": { "path": "kscript-orm", "service": true },
     "kscript/policy": { "path": "kscript-policy" },
+    "kscript/queue": { "path": "kscript-queue", "service": true },
     "kscript/query": { "path": "kscript-query" },
     "kscript/router": { "path": "kscript-router" },
     "kscript/routes": { "path": "kscript-routes", "listen": true },
     "kscript/service": { "path": "kscript-service" },
     "kscript/sql": { "path": "kscript-sql", "service": true },
     "kscript/view": { "path": "kscript-view" },
-    "kscript/web": { "path": "kscript-web" }
+    "kscript/web": { "path": "kscript-web" },
+    "kscript/worker": { "path": "kscript-worker", "service": true }
   }
 }

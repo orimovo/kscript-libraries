@@ -3,7 +3,7 @@ export type ListenPort with [int] { min: 1024, max: 65535 }
 
 export interface Environment {
     name: string, image: string, port: ListenPort, service: string, upstream: string, appPort: port,
-    memory: MemoryMiB, public: bool, readOnly: bool, serve: map, networks: string[],
+    memory: MemoryMiB, public: bool, readOnly: bool, serve: map, networks: list<string>,
     webroot: string, useImageConfig: bool
 }
 
@@ -72,7 +72,7 @@ fn checked(target: Environment): Environment {
 export fn block(
     name: string, image: string, port: ListenPort = 8080, service: string = "nginx",
     upstream: string = "app", appPort: port = 8080, memory: MemoryMiB = 128, public: bool = false,
-    readOnly: bool = true, serve: map? = null, networks: string[]? = null,
+    readOnly: bool = true, serve: map? = null, networks: list<string>? = null,
     webroot: string = "", useImageConfig: bool = false
 ): Environment {
     return checked({

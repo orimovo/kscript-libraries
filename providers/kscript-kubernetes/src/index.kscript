@@ -10,7 +10,7 @@ export type ProbeTries with [int] { min: 1, max: 100 }
 export interface Environment {
     name: string, app: string, image: string, context: string, namespace: string,
     replicas: ReplicaCount, port: ServicePort, host: string, ingressClass: string, tlsSecret: string,
-    pullSecret: string, secrets: string[], health: string, every: ProbeSeconds, timeout: ProbeSeconds,
+    pullSecret: string, secrets: list<string>, health: string, every: ProbeSeconds, timeout: ProbeSeconds,
     tries: ProbeTries, memory: string, cpu: string, keep: HistoryLimit, wait: WaitSeconds, services: map, action: Action
 }
 
@@ -128,7 +128,7 @@ export fn block(
     name: string, image: string, context: string, namespace: string = "default",
     app: string? = null, replicas: ReplicaCount = 2, port: ServicePort = 8080,
     host: string = "", ingressClass: string = "", tlsSecret: string = "",
-    pullSecret: string = "", secrets: string[]? = null, health: string = "",
+    pullSecret: string = "", secrets: list<string>? = null, health: string = "",
     every: ProbeSeconds = 30, timeout: ProbeSeconds = 5, tries: ProbeTries = 3, memory: string = "",
     cpu: string = "", keep: HistoryLimit = 3, wait: WaitSeconds = 120, services: map? = null,
     action: Action = Action.deploy
@@ -280,7 +280,7 @@ export fn destination(
     setup: Source, image: string, context: string, namespace: string = "default",
     app: string? = null, replicas: ReplicaCount = 2, port: ServicePort? = null,
     host: string = "", ingressClass: string = "", tlsSecret: string = "",
-    pullSecret: string = "", secrets: string[]? = null, health: string = "",
+    pullSecret: string = "", secrets: list<string>? = null, health: string = "",
     every: ProbeSeconds = 30, timeout: ProbeSeconds = 5, tries: ProbeTries = 3, memory: string = "",
     cpu: string = "", keep: HistoryLimit = 3, wait: WaitSeconds = 120, services: map? = null,
     action: Action = Action.deploy
