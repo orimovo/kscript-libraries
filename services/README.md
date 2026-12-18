@@ -83,10 +83,12 @@ Each connection gets a fresh VM, so [kscript/shared](../libraries/kscript-shared
 `maxEntries` and `maxKeys` accept 1 through 1,048,576 and `maxBytes` 1 through 1 GiB.
 
 - Workers and server processes on one host that use the same file share state, which survives restarts. It is not shared between hosts.
-- The cache holds at most `maxEntries` values and `maxBytes` of value data. Expired values go first, then those closest to expiry. A value is at most 1,000,000 bytes.
-- Locks and limit counters each hold at most `maxKeys` keys. A full table refuses new locks and hits. Live leases and counts are never evicted.
+- The cache holds at most `maxEntries` values and `maxBytes` of value data. Expired values go first, then those closest to expiry. A value is at most 1,000,000 bytes. One write evicts at most 8,192 values: a large value that needs more is refused, keeps the space it freed and succeeds on a later try.
+- Stored values are cache data and can be evicted at any time. Keep records that must survive in a database. `put` and `forget` ignore locks, so only writers that use `save` are fenced.
+- Locks and limit counters each hold at most `maxKeys` keys. A full table refuses new locks and hits, and a new limit key stays refused until a window ends, up to its `per`. Live leases and counts are never evicted.
 - A lease lasts at most 60 seconds and a wait at most 2 seconds. Waiting polls without holding a database lock and is not first come, first served.
-- Keys and lease tokens are stored as SHA-256 digests. **Values are stored as plain text.** Keep secrets out.
+- Keys and lease tokens are stored as SHA-256 digests. Key digests are unsalted, so addresses and other guessable keys can be recovered. Protect the file. **Values are stored as plain text.** Keep secrets out.
+- Expiry follows the host clock. Stepping it back keeps leases, values and windows alive longer. Stepping it forward ends them early.
 - Every service-enabled library in the application can read and change every key. Key prefixes are not a boundary.
 - Recent writes can be lost on power failure. The request deadline still applies: a timed-out call may already have counted or taken a lease.
 - Anyone who can create many distinct keys can fill a table. Prefer keys for signed-in users and limit clients at the proxy too.

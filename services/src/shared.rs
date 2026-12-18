@@ -18,7 +18,10 @@ const MAX_LEASE_MS: i64 = 60_000;
 // Waits and busy timeouts stay well inside the host's request deadline.
 const MAX_WAIT_MS: i64 = 2_000;
 const BUSY: Duration = Duration::from_secs(1);
+const LAST_ATTEMPT: Duration = Duration::from_millis(50);
 const MAX_LIMIT: i64 = 1_000_000;
+// Bounds the work, and so the time, of one write.
+const MAX_EVICTIONS: i64 = 8_192;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -236,9 +239,9 @@ impl Shared {
                 if !leased(&tx, &lock, lease, now)? {
                     return flag(0);
                 }
-                store(&tx, max, &name, data, now, ttl)?;
+                let stored = store(&tx, max, &name, data, now, ttl)?;
                 tx.commit().map_err(storage)?;
-                flag(1)
+                if stored { flag(1) } else { Err("limit") }
             }
             [op, name, limit, per, cost] if op == "shared.take" => self.take(
                 &key(name)?,
@@ -290,8 +293,11 @@ impl Shared {
         {
             return Ok(vec![winner]);
         }
-        store(&tx, max, name, data, now, ttl)?;
+        let stored = store(&tx, max, name, data, now, ttl)?;
         tx.commit().map_err(storage)?;
+        if !stored {
+            return Err("limit");
+        }
         Ok(vec![data.to_owned()])
     }
 
@@ -300,7 +306,13 @@ impl Shared {
         let until = Instant::now() + Duration::from_millis(wait as u64);
         let mut pause = Duration::from_millis(2);
         loop {
-            match self.acquire(name, &lease, ttl) {
+            let left = until.saturating_duration_since(Instant::now());
+            self.db
+                .busy_timeout(left.clamp(LAST_ATTEMPT, BUSY))
+                .map_err(storage)?;
+            let attempt = self.acquire(name, &lease, ttl);
+            self.db.busy_timeout(BUSY).map_err(storage)?;
+            match attempt {
                 Ok(Some(expires)) => return Ok(vec![lease, expires.to_string()]),
                 Ok(None) => {}
                 Err(e) if e.sqlite_error_code() == Some(ErrorCode::DatabaseBusy) => {}
@@ -405,7 +417,8 @@ fn allowance(allowed: bool, remaining: i64, reset_ms: i64) -> Vec<String> {
 }
 
 // Call inside a write transaction. Expired entries go first, then those
-// closest to expiry. The value being written is never the one evicted.
+// closest to expiry. False means the eviction bound was reached first: commit
+// the progress and refuse the value, so that a later write can finish.
 fn store(
     db: &Connection,
     (max_entries, max_bytes): (i64, i64),
@@ -413,12 +426,42 @@ fn store(
     data: &str,
     now: i64,
     ttl: i64,
-) -> Result<(), &'static str> {
+) -> Result<bool, &'static str> {
     let size = data.len() as i64;
     if size > max_bytes {
         return Err("limit");
     }
     expire(db, "entries", now)?;
+    let previous: Option<i64> = db
+        .query_row("SELECT bytes FROM entries WHERE key=?1", [name], |r| {
+            r.get(0)
+        })
+        .optional()
+        .map_err(storage)?;
+    let rows = total(db, "entries")? + i64::from(previous.is_none()) - max_entries;
+    let bytes = total(db, "bytes")? - previous.unwrap_or(0) + size - max_bytes;
+    if rows > 0 || bytes > 0 {
+        // One statement removes only as many of the oldest as are needed.
+        db.execute(
+            "DELETE FROM entries WHERE rowid IN (
+                SELECT id FROM (
+                    SELECT id,
+                        sum(bytes) OVER oldest - bytes AS freed,
+                        row_number() OVER oldest - 1 AS before
+                    FROM (SELECT rowid AS id, bytes, expires_at FROM entries
+                          WHERE key<>?1 ORDER BY expires_at, rowid LIMIT ?4)
+                    WINDOW oldest AS (ORDER BY expires_at, id))
+                WHERE before<?2 OR freed<?3)",
+            params![name, rows, bytes, MAX_EVICTIONS],
+        )
+        .map_err(storage)?;
+        let extra = i64::from(previous.is_none());
+        if total(db, "entries")? + extra > max_entries
+            || total(db, "bytes")? - previous.unwrap_or(0) + size > max_bytes
+        {
+            return Ok(false);
+        }
+    }
     db.execute(
         "INSERT INTO entries(key,value,bytes,expires_at) VALUES (?1,?2,?3,?4)
          ON CONFLICT(key) DO UPDATE SET
@@ -426,19 +469,7 @@ fn store(
         params![name, data, size, now + ttl],
     )
     .map_err(storage)?;
-    while total(db, "entries")? > max_entries || total(db, "bytes")? > max_bytes {
-        let removed = db
-            .execute(
-                "DELETE FROM entries WHERE key=(
-                    SELECT key FROM entries WHERE key<>?1 ORDER BY expires_at LIMIT 1)",
-                [name],
-            )
-            .map_err(storage)?;
-        if removed == 0 {
-            return Err("limit");
-        }
-    }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -658,5 +689,46 @@ mod tests {
             let mut input = serde_json::Deserializer::from_str(json);
             assert!(config(&mut input).is_err(), "{json}");
         }
+    }
+
+    #[test]
+    fn a_large_write_evicts_in_bounded_steps() {
+        let dir = temp();
+        let rows = MAX_EVICTIONS * 2 + 10;
+        let mut s = open(&dir, serde_json::json!({"maxBytes": rows}));
+        s.db.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?1)
+             INSERT INTO entries(key,value,bytes,expires_at)
+             SELECT 'row' || i, 'v', 1, 9000000000000 FROM n",
+            [rows],
+        )
+        .unwrap();
+        let large = "v".repeat(rows as usize);
+        let put = ["shared.put", "large", &large, "1000"];
+        // Each refused write keeps what it freed, so retrying makes progress.
+        assert_eq!(run(&mut s, &put), Err("limit"));
+        assert_eq!(total(&s.db, "entries").unwrap(), rows - MAX_EVICTIONS);
+        assert_eq!(run(&mut s, &put), Err("limit"));
+        assert!(run(&mut s, &put).is_ok());
+        assert_eq!(total(&s.db, "entries").unwrap(), 1);
+    }
+
+    #[test]
+    fn a_blocked_lock_stays_close_to_its_wait() {
+        let dir = temp();
+        let mut s = open(&dir, serde_json::json!({}));
+        let mut writer = open(&dir, serde_json::json!({}));
+        let held = writer
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        let started = Instant::now();
+        assert_eq!(
+            run(&mut s, &["shared.lock", "k", "1000", "100"]),
+            Err("busy")
+        );
+        assert!(started.elapsed() < BUSY);
+        drop(held);
+        assert!(run(&mut s, &["shared.lock", "k", "1000", "0"]).is_ok());
     }
 }

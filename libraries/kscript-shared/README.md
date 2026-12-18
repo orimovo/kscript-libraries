@@ -12,7 +12,7 @@ let page = shared.get("page") ?? shared.add("page", "rendered", ttl: 1h)
 
 let held = shared.lock("order:42", ttl: 5s, wait: 1s)
 if held != null {
-    held->save("order:42:state", "paid", ttl: 6h)
+    held->save("order:42:summary", "rendered", ttl: 6h)
     held->unlock()
 }
 ```
@@ -30,6 +30,8 @@ if held != null {
 | `peek(key, limit, per)` | The same without counting |
 | `reset(key)` | Clears a key's counts |
 
+- Values are a cache and can be evicted. Do not keep the only copy of a record here.
+- `put` and `forget` ignore locks. Only `save` is refused after a lease ends.
 - A handler that fails with a step limit or timeout skips `finally`, so a lock frees only when its lease expires. Keep `ttl` short and write with `save`.
 - A limit window starts at the first hit. Refused calls are not counted.
 - `ttl` for values and `per` for limits are at most 7 days.
