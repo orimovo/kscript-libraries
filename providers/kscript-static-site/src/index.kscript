@@ -1,0 +1,104 @@
+// Upload a built static site over SSH with one reviewed rsync command.
+// Planning is pure. The host, key and known hosts are named, never held:
+// `kscript deploy --exec` fills them in for names the caller grants.
+
+export interface Site {
+    name: string, source: string, folder: string, user: string, port: port,
+    hostVar: string, keyVar: string, knownHostsVar: string, maxDelete: int, rootVar: string
+}
+
+export const lower = "abcdefghijklmnopqrstuvwxyz"
+export const upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+export const digits = "0123456789"
+
+// A component starts with a letter or digit, so it is never "..", hidden or an option.
+fn component(part: string, allowed: string) {
+    if not (part.length > 0 and part.length <= 63) => throw Deployment "Path components must contain 1 to 63 characters"
+    if not (lower + digits)->contains(part[0]) => throw Deployment "Path components must start with a letter or digit"
+    if not part->containsOnly(allowed) => throw Deployment "Invalid path component character"
+}
+
+// Deletion is on, so the remote folder is a directory of its own, three or more levels deep.
+fn remote(folder: string) {
+    if not (folder->startsWith("/") and folder.length <= 240) => throw Deployment "Use an absolute folder of at most 240 characters"
+    let parts = folder->split("/")->skip(1)
+    if parts.length < 3 => throw Deployment "Use a folder at least three levels deep, such as /opt/site/public"
+    for part in parts { component(part, lower + digits + "-_") }
+}
+
+// The folder to upload, below the project root that `rootVar` names. It never climbs.
+// The command runs from the folder of the rsync executable, so a relative root cannot work.
+fn local(source: string) {
+    if not (source.length > 0 and source.length <= 240) => throw Deployment "Use a source folder of at most 240 characters"
+    for part in source->split("/") { component(part, lower + digits + "-_.") }
+}
+
+fn account(user: string) {
+    if not (user.length > 0 and user.length <= 32 and user != "root") => throw Deployment "Use a non-root account with 1 to 32 characters"
+    if not lower->contains(user[0]) => throw Deployment "Account names must start with a lowercase letter"
+    if not user->containsOnly(lower + digits + "-_") => throw Deployment "Invalid account name"
+}
+
+fn variable(name: string) {
+    if not (name.length > 0 and name.length <= 64 and upper->contains(name[0])) => throw Deployment "Variable names start with a capital letter and hold at most 64 characters"
+    if not name->containsOnly(upper + digits + "_") => throw Deployment "Invalid variable name character"
+}
+
+export fn block(
+    name: string, source: string, folder: string, user: string = "ubuntu", port: port = 22,
+    hostVar: string = "DEPLOY_HOST", keyVar: string = "DEPLOY_SSH_KEY",
+    knownHostsVar: string = "DEPLOY_KNOWN_HOSTS", maxDelete: int = 2000,
+    rootVar: string = "DEPLOY_ROOT"
+): Site {
+    component(name, lower + digits + "-")
+    local(source)
+    remote(folder)
+    account(user)
+    variable(hostVar)
+    variable(keyVar)
+    variable(knownHostsVar)
+    variable(rootVar)
+    if [hostVar, keyVar, knownHostsVar, rootVar]->unique().length != 4 => throw Deployment "Use a different variable for the root, host, key and known hosts"
+    if not (maxDelete >= 1 and maxDelete <= 100000) => throw Deployment "maxDelete must be from 1 to 100000"
+    return {
+        name: name, source: source, folder: folder, user: user, port: port,
+        hostVar: hostVar, keyVar: keyVar, knownHostsVar: knownHostsVar, maxDelete: maxDelete, rootVar: rootVar
+    }
+}
+
+export fn deploy(name: string, target: Site): map {
+    if not (name === target.name) => throw Deployment "Selected name does not match deployment target"
+    let site = block(
+        name: target.name, source: target.source, folder: target.folder, user: target.user, port: target.port,
+        hostVar: target.hostVar, keyVar: target.keyVar, knownHostsVar: target.knownHostsVar,
+        maxDelete: target.maxDelete, rootVar: target.rootVar
+    )
+    // rsync splits this on spaces and honours the quotes. It runs no shell.
+    let ssh = [
+        "/usr/bin/ssh -F /dev/null -T -o BatchMode=yes -o ConnectTimeout=10",
+        "-o IdentitiesOnly=yes -o IdentityAgent=none -o PreferredAuthentications=publickey",
+        "-o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UpdateHostKeys=no",
+        "-o ForwardAgent=no -o ClearAllForwardings=yes",
+        "-o \"IdentityFile=" + '${file:' + site.keyVar + '}' + "\"",
+        "-o \"UserKnownHostsFile=" + '${file:' + site.knownHostsVar + '}' + "\"",
+        "-p " + site.port->toString()
+    ]->join(" ")
+    return {
+        program: "rsync",
+        args: [
+            // Without --links, symbolic links are skipped.
+            "--recursive", "--times", "--compress", "--chmod=u=rwX,go=rX",
+            // New files move into place together, then old ones go.
+            "--delay-updates", "--delete-delay", "--max-delete=" + site.maxDelete->toString(),
+            // Dotfiles are never sent, and remote ones such as .well-known are never deleted.
+            "--exclude=.*",
+            "--rsh=" + ssh, "--",
+            '${folder:' + site.rootVar + '}/' + site.source + "/",
+            site.user + "@" + '${host:' + site.hostVar + '}' + ":" + site.folder + "/"
+        ],
+        // rsync deletes even when a source is missing, so the host checks the
+        // build before rsync starts.
+        files: ['${folder:' + site.rootVar + '}/' + site.source + "/index.html"],
+        input: "", required: [], values: [site.rootVar, site.hostVar, site.keyVar, site.knownHostsVar]
+    }
+}

@@ -10,8 +10,8 @@ import tempfile
 
 PROVIDER_ROOT = Path(__file__).resolve().parents[1] / "providers"
 PROVIDERS = """docker server docs-site systemd fly kubernetes backups caddy lets-encrypt nginx
-mailpit mariadb meilisearch mysql postgres redis-provider rustfs valkey""".split()
-PROGRAMS = {"docs-site": "kscript-docs-deploy", "server": "ssh", "systemd": "ssh", "fly": "flyctl", "kubernetes": "kubectl"}
+static-site mailpit mariadb meilisearch mysql postgres redis-provider rustfs valkey""".split()
+PROGRAMS = {"docs-site": "kscript-docs-deploy", "server": "ssh", "systemd": "ssh", "fly": "flyctl", "static-site": "rsync", "kubernetes": "kubectl"}
 SECRET = "fixture-value-never-print"
 
 
@@ -59,7 +59,11 @@ def check(cli, root):
         command = ["deploy", "--env", slug]
         plan = run(*command, "--plan")
         program = PROGRAMS.get(slug, "docker")
-        assert plan["program"] == program and plan["args"] and plan["input"], slug
+        assert plan["program"] == program and plan["args"], slug
+        if slug == "static-site":
+            # No input, and its variables are filled into the arguments. Its own check runs it.
+            continue
+        assert plan["input"], slug
         mock = root / program
         mock.write_text("""#!/usr/bin/python3 -I
 import json, os, sys
