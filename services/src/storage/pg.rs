@@ -319,6 +319,12 @@ impl<C: GenericClient> Driver for Session<'_, C> {
         Ok(out)
     }
 
+    // PostgreSQL has no readonly flag to check, and `Rows` rejects a statement
+    // without columns before it runs.
+    fn returning(&mut self, text: &str, args: &[Value<'_>]) -> Result<Rows> {
+        self.query(text, args)
+    }
+
     fn schema(&mut self) -> Result<Rows> {
         self.query("SELECT table_name::text, column_name::text, ordinal_position::int AS position,
                 data_type::text, is_nullable::text, column_default::text, character_maximum_length::int AS max_length

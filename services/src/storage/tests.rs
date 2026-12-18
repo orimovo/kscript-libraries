@@ -324,3 +324,72 @@ fn printf_cannot_build_oversized_text() {
         assert!(fields.iter().all(|f| f.len() < (1 << 21)));
     }
 }
+
+/// Shared by both databases.
+fn returning(url: &str) {
+    let mut db = Storage::open(url).unwrap();
+    let count = ["sql.query", "SELECT count(*) AS n FROM ksql_returning", "0"];
+    let table = [
+        "sql.migrate",
+        "1",
+        "1",
+        "CREATE TABLE ksql_returning (id INTEGER PRIMARY KEY, v TEXT)",
+        "1",
+        "DROP TABLE ksql_returning",
+    ];
+    call(&mut db, &table).unwrap();
+    let insert = "INSERT INTO ksql_returning (id, v) VALUES ($1, $2) RETURNING id, v";
+    let args = ["sql.executeReturning", insert, "2", "i1", "ta"];
+    assert_eq!(call(&mut db, &args).unwrap(), ["2", "id", "v", "i1", "ta"]);
+    assert_eq!(call(&mut db, &args).unwrap_err(), "sql_constraint");
+
+    // The read operation and the row-less one never write.
+    let second = "INSERT INTO ksql_returning (id) VALUES (2)";
+    for request in [
+        &["sql.query", "INSERT INTO ksql_returning (id) VALUES (2) RETURNING id", "0"][..],
+        &[
+            "sql.query",
+            "WITH x AS (SELECT 2) INSERT INTO ksql_returning (id) SELECT * FROM x RETURNING id",
+            "0",
+        ],
+        &["sql.executeReturning", second, "0"],
+        &["sql.executeReturning", "DROP TABLE ksql_returning", "0"],
+        &["sql.executeReturning", "SELECT 1 AS one", "0"],
+    ] {
+        assert_eq!(call(&mut db, request).unwrap_err(), INVALID, "{request:?}");
+    }
+    assert_eq!(call(&mut db, &count).unwrap(), ["1", "n", "i1"]);
+
+    // A reply over the limit undoes the write that produced it.
+    let big = "v".repeat(60_000);
+    let param = format!("t{big}");
+    // PostgreSQL does not number an integer primary key itself.
+    let rows: Vec<_> = (100..120).map(|id| format!("({id}, $1)")).collect();
+    let many = format!(
+        "INSERT INTO ksql_returning (id, v) VALUES {} RETURNING v",
+        rows.join(",")
+    );
+    let request = ["sql.executeReturning", &many, "1", &param];
+    assert_eq!(call(&mut db, &request).unwrap_err(), "sql_limit");
+    assert_eq!(call(&mut db, &count).unwrap(), ["1", "n", "i1"]);
+
+    let update = "WITH t AS (SELECT CAST($1 AS TEXT) AS wanted) UPDATE ksql_returning SET v = 'b' \
+        WHERE id IN (SELECT CAST(wanted AS INTEGER) FROM t) RETURNING v";
+    let request = ["sql.executeReturning", update, "1", "t1"];
+    assert_eq!(call(&mut db, &request).unwrap(), ["1", "v", "tb"]);
+    let delete = "DELETE FROM ksql_returning RETURNING id";
+    let request = ["sql.executeReturning", delete, "0"];
+    assert_eq!(call(&mut db, &request).unwrap(), ["1", "id", "i1"]);
+}
+
+#[test]
+fn sqlite_writes_that_return_rows() {
+    let scratch = Scratch::new("returning");
+    returning(&scratch.path());
+}
+
+#[test]
+#[ignore = "requires KSCRIPT_TEST_POSTGRES pointing at a disposable empty PostgreSQL database"]
+fn postgres_writes_that_return_rows() {
+    returning(&std::env::var("KSCRIPT_TEST_POSTGRES").unwrap());
+}
