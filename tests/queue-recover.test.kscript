@@ -57,5 +57,10 @@ assert(queue.pruneFailed(name, olderThan: 7d) == 0 and queue.failed(name) == 1)
 assert(queue.pruneFailed("reports", olderThan: 0s) == 0)
 assert(queue.pruneFailed(name, olderThan: 0s) == 1 and queue.failed(name) == 0)
 assert(queue.enqueue(name, "stale", key: "mail-43") != old)
-assert(queue.reserve(name)?.id == waiting)
+for each in 0..2 {
+    let held = queue.reserve(name)
+    assert(held != null)
+    if held != null { assert(queue.ack(held)) }
+}
+assert(queue.reserve(name) == null and waiting != old)
 echo "recovered"
