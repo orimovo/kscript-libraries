@@ -23,7 +23,18 @@ In a private directory place `kscript-services.json` beside the service binary. 
 {"database":"/absolute/private/path/app.db"}
 ```
 
-Alternatively use a `postgresql://` URI with a numeric loopback address or a percent-encoded absolute Unix socket directory. For example, `postgresql://app@%2Fvar%2Frun%2Fpostgresql/app?sslmode=disable` selects a Unix socket. Remote connections and TLS are unsupported. Use a dedicated database and a least-privilege role with access to the public schema. Keep passwords out of application source, arguments and logs.
+Alternatively use a `postgresql://` URI with a numeric loopback address or a percent-encoded absolute Unix socket directory. For example, `postgresql://app@%2Fvar%2Frun%2Fpostgresql/app?sslmode=disable` selects a Unix socket. Any other host needs TLS, described below. Use a dedicated database and a least-privilege role with access to the public schema. Keep passwords out of application source, arguments and logs.
+
+To reach PostgreSQL on another host, such as a container on a private network, add `databaseCa` to the service configuration and require TLS in the URI. This needs `kscript-services` 0.1.0-rc.7 or later.
+
+```json
+{
+  "database": "postgresql://app:password@postgres/app?sslmode=require",
+  "databaseCa": "/srv/notebook/postgres-ca.pem"
+}
+```
+
+`databaseCa` is an absolute path to a PEM file of the authority that signed the server certificate. Like the configuration, it must be a regular file with a single link and, on Unix, mode 0600. Only that authority is trusted. The certificate must name the host used in the URI. The service requires SCRAM authentication with channel binding, so the role needs a SCRAM password. Channel binding needs a server certificate with an ECDSA or RSA (PKCS#1) signature, so Ed25519 and RSA-PSS certificates fail to connect. PostgreSQL 17's `sslnegotiation=direct` is unsupported. Percent-encode `@` and other reserved characters in the password. A missing `sslmode=require`, a socket directory or SQLite together with `databaseCa` is rejected. There is no option to send credentials to another host without TLS, and client certificates and revocation checks are unsupported.
 
 ```sh
 kscript lock main.kscript
@@ -33,6 +44,12 @@ kscript build main.kscript --out app --locked
 ```
 
 Review all code granted service access. This is a trusted SQL interface with the authority of the configured database role. Never forward an HTTP field as SQL, an identifier or a migration.
+
+## Writes that return rows
+
+`executeReturning` accepts one INSERT, UPDATE or DELETE with RETURNING, or a statement starting with WITH, and returns rows like `query`. It needs `kscript-services` 0.1.0-rc.8 or later. The statement runs in its own transaction, so a reported constraint, size limit or column type error rolls the write back. A timeout or lost connection can leave the outcome unknown, so use a unique operation identifier before retrying. A statement that returns no columns is rejected before it runs. SQLite rejects recursive WITH.
+
+For example, `sql.executeReturning("INSERT INTO books (title) VALUES ($1) RETURNING id", params: ["Dune"])` returns the new row. Check `ok` before using `rows`.
 
 ## Bound values and migrations
 
@@ -52,7 +69,7 @@ if not rows.ok or rows.rows[0].title != "O'Brien" => throw ExampleError "Book lo
 
 Use one statement per string. Bind consecutive `$1`, `$2` parameters. The provider supports integers, finite floats, booleans, text and null. KScript email, UUID, handle, IP and slug parameters become canonical text. SQLite returns booleans as integers. Use explicit casts for PostgreSQL parameters with no inferred type, and cast unsupported result types such as timestamps or numeric to text. Select distinct, nonempty column names. Each statement accepts at most 256 parameters and 64 KiB of SQL. A service frame fits 1 MiB and 8,192 fields, including headers. Limit and page larger queries.
 
-Use `query` for SELECT and `execute` for INSERT, UPDATE or DELETE without RETURNING. The provider rejects embedded semicolons, leading comments and transaction control. SQLite also uses a restricted function list and denies extension loading, attachments, PRAGMAs, triggers and virtual tables.
+Use `query` for SELECT, `execute` for INSERT, UPDATE or DELETE without RETURNING, and `executeReturning` for writes that return rows. `query` never accepts a write. The provider rejects embedded semicolons, leading comments and transaction control. SQLite also uses a restricted function list and denies extension loading, attachments, PRAGMAs, triggers and virtual tables.
 
 ```kscript
 let result = sql.transaction([

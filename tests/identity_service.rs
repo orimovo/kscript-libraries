@@ -1,5 +1,8 @@
 //! Run with cargo test --locked --manifest-path services/Cargo.toml identity
-use super::{AuthThrottle, Identity, MAX_PENDING_ATTEMPTS, crypto, digest, token};
+use super::{
+    AuthThrottle, Identity, MAX_MAC_KEY, MAX_MAC_MESSAGE, MAX_PENDING_ATTEMPTS, crypto, digest,
+    sign, token, verify_mac,
+};
 use crate::jobs::Jobs;
 use rusqlite::Connection;
 use std::{fs, path::PathBuf, thread, time::Duration};
@@ -505,4 +508,94 @@ fn scheduled_jobs_do_not_overlap_and_retries_cannot_steal_a_lease() {
     let mut jobs = Jobs::open(&path).unwrap();
     assert_eq!(jobs.call(&args(&tick)), Err("skipped"));
     assert_eq!(jobs.call(&claim), Err("empty"));
+}
+
+// RFC 4231 cases 1 to 4, 6 and 7. Binary keys and data bypass the text protocol.
+#[test]
+fn hmac_sha256_matches_rfc_4231() {
+    let long_key = [0xaa; 131];
+    let case4: Vec<u8> = (1..=25).collect();
+    for (key, message, expected) in [
+        (
+            &[0x0b; 20][..],
+            &b"Hi There"[..],
+            "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7",
+        ),
+        (
+            b"Jefe",
+            b"what do ya want for nothing?",
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
+        ),
+        (
+            &[0xaa; 20],
+            &[0xdd; 50],
+            "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe",
+        ),
+        (
+            &case4,
+            &[0xcd; 50],
+            "82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b",
+        ),
+        (
+            &long_key,
+            b"Test Using Larger Than Block-Size Key - Hash Key First",
+            "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54",
+        ),
+        (
+            &long_key,
+            b"This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm.",
+            "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2",
+        ),
+    ] {
+        assert_eq!(sign(key, message).unwrap(), expected);
+        assert_eq!(verify_mac(key, message, expected), Ok(true));
+    }
+}
+
+#[test]
+fn hmac_sha256_rejects_bad_input() {
+    let mac = crypto(&args(&["crypto.hmacSha256", "Jefe", "data"])).unwrap()[0].clone();
+    let verify = |key: &str, message: &str, mac: &str| {
+        crypto(&args(&["crypto.verifyHmacSha256", key, message, mac]))
+    };
+    assert_eq!(verify("Jefe", "data", &mac).unwrap(), ["1"]);
+    let flipped = format!(
+        "{}{}",
+        &mac[..63],
+        if mac.ends_with('0') { '1' } else { '0' }
+    );
+    for bad in [
+        "",
+        &mac[..62],
+        &mac[..63],
+        &flipped,
+        &mac.to_ascii_uppercase(),
+        &format!("{mac}00"),
+        &"g".repeat(64),
+        &"é".repeat(32),
+    ] {
+        assert_eq!(verify("Jefe", "data", bad).unwrap(), ["0"]);
+    }
+    assert_eq!(verify("other", "data", &mac).unwrap(), ["0"]);
+    assert_eq!(verify("Jefe", "other", &mac).unwrap(), ["0"]);
+
+    let key = "k".repeat(MAX_MAC_KEY);
+    let message = "m".repeat(MAX_MAC_MESSAGE);
+    assert!(crypto(&args(&["crypto.hmacSha256", &key, &message])).is_ok());
+    assert!(crypto(&args(&["crypto.hmacSha256", "Jefe", ""])).is_ok());
+    for (key, message) in [
+        ("", "data"),
+        (&*"k".repeat(MAX_MAC_KEY + 1), "data"),
+        ("Jefe", &*"m".repeat(MAX_MAC_MESSAGE + 1)),
+    ] {
+        assert_eq!(
+            crypto(&args(&["crypto.hmacSha256", key, message])),
+            Err("input")
+        );
+        assert_eq!(verify(key, message, &mac), Err("input"));
+    }
+    assert_eq!(
+        crypto(&args(&["crypto.hmacSha256", "Jefe"])),
+        Err("operation")
+    );
 }

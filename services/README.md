@@ -37,13 +37,14 @@ Create `kscript-services.json` alongside that executable. Use a private director
 
 | Property | Authority |
 | --- | --- |
-| `database` | [SQL](../libraries/kscript-sql/README.md) and [typed models](../libraries/kscript-orm/README.md) for a private SQLite file or local PostgreSQL role |
+| `database` | [SQL](../libraries/kscript-sql/README.md) and [typed models](../libraries/kscript-orm/README.md) for a private SQLite file or PostgreSQL role |
+| `databaseCa` | Certificate authority for [PostgreSQL over TLS](../libraries/kscript-sql/README.md), required for any host other than loopback |
 | `identity` | [Accounts and sessions](../libraries/kscript-auth/README.md) in their own SQLite file |
 | `authThrottle` | Optional [password attempt limits](#limit-password-attempts) shared by all workers using the same `identity` database |
 | `recoveryOutbox` | Optional private directory for [one-time password recovery messages](../examples/browser-auth/README.md). Requires `identity`. Grant access to the trusted sender only and keep the directory outside application file grants. |
 | `jobs` | [Persistent job queue](../libraries/kscript-queue/README.md) in its own SQLite file |
 | `origins` | Array of exact [HTTP client origins](../libraries/kscript-client/README.md) |
-| `crypto` | Set to true for [password hashing and random tokens](../libraries/kscript-crypto/README.md) |
+| `crypto` | Set to true for [password hashing, random tokens and HMAC-SHA256](../libraries/kscript-crypto/README.md) |
 | `desktop` | Explicit local [Linux display](../libraries/kscript-desktop/README.md) for short, public dialogs |
 
 The service rejects unknown configuration fields, disabled operations and nonempty untagged SQLite databases. Protect PostgreSQL with a dedicated least-privilege role.
