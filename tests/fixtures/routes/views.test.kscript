@@ -9,8 +9,9 @@ view BookPage(book: Book) {
     ```
 }
 
-// A handler returns the View itself: the compiler renders it into routes' handleHtml.
-fn page(): view.View => BookPage({id: 7, title: "Tea & <Toast>"})
+// A handler returns a view's Html: the compiler sends it to routes' handleHtml.
+fn page(): view.Html => BookPage({id: 7, title: "Tea & <Toast>"})
+// A View built by hand or by a component is rendered first.
 // A component's view carries `on={method}` references; the library turns one into a submit name and value.
 fn form(): view.View => view.declare("<form method=\"post\"><button on=\{up}>+</button></form>", [{name: "up", path: [], start: 31, end: 35, kind: "handler", attribute: ""}], {})
 // A handler reference outside `on=` is refused at render time, so the reply is a bare 500.
