@@ -77,7 +77,7 @@ Starting with `kscript-services` 0.1.0-rc.10, the provider can act as a relying 
 
 - Sessions live in the identity database. Only digests of session and login secrets are stored.
 - Signed back-channel messages need a `jti` and are accepted once. An account deletion also ends that account's sessions.
-- Each provider request has a 1.5-second limit, follows no redirect and reads at most 64 KiB.
+- Each provider request has a 1.2-second limit, follows no redirect and reads at most 64 KiB.
 - Starting a sign-in needs no credentials. Rate limit the login route, for example with [kscript/shared](../libraries/kscript-shared/README.md). At most 16384 sign-ins are pending. A newer one then drops the oldest.
 - After a failed discovery or key request, the provider waits 10 seconds before trying again.
 - Applications sharing an identity database keep separate sessions by `clientId`.
