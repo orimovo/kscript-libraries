@@ -22,6 +22,8 @@ type Reply = Result<Vec<String>, &'static str>;
 #[serde(deny_unknown_fields, default)]
 struct Config {
     database: Option<String>,
+    #[serde(rename = "databaseCa")]
+    database_ca: Option<String>,
     identity: Option<String>,
     #[serde(rename = "authThrottle", deserialize_with = "auth_throttle")]
     auth_throttle: Option<identity::AuthThrottle>,
@@ -97,6 +99,9 @@ impl Services {
         if (c.recovery_outbox.is_some() || c.auth_throttle.is_some()) && c.identity.is_none() {
             return Err("configuration");
         }
+        if c.database_ca.is_some() && c.database.is_none() {
+            return Err("configuration");
+        }
         // Never share a session or worker database with application SQL.
         let mut paths = std::collections::HashSet::new();
         let state = c.shared.as_ref().map(|s| &s.path);
@@ -127,7 +132,7 @@ impl Services {
             database: c
                 .database
                 .as_deref()
-                .map(storage::Storage::open)
+                .map(|url| storage::Storage::open_with(url, c.database_ca.as_deref()))
                 .transpose()?,
             crypto: c.crypto,
             desktop: c.desktop,

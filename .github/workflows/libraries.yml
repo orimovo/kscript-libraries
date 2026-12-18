@@ -158,6 +158,25 @@ jobs:
           if [[ "$PLATFORM" == linux-x64 ]]; then
             cargo test --locked --release --manifest-path services/Cargo.toml -- --ignored --exact client::tls::https_certificate_validation | tee target/tls-test.log
             grep -F "test result: ok. 1 passed" target/tls-test.log
+            cargo test --locked --release --manifest-path services/Cargo.toml -- --ignored --exact storage::pg::tls::postgres_certificate_validation | tee target/pg-tls-test.log
+            grep -F "test result: ok. 1 passed" target/pg-tls-test.log
+            pgbin="$(pg_config --bindir)"
+            pg="$(mktemp -d)"
+            key=(-newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes)
+            openssl req "${key[@]}" -x509 -days 1 -subj "/CN=Disposable CA" -keyout "$pg/ca.key" -out "$pg/ca.pem"
+            openssl req "${key[@]}" -subj /CN=localhost -keyout "$pg/server.key" -out "$pg/server.csr"
+            printf 'subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n' > "$pg/server.ext"
+            openssl x509 -req -days 1 -in "$pg/server.csr" -CA "$pg/ca.pem" -CAkey "$pg/ca.key" \
+              -CAcreateserial -extfile "$pg/server.ext" -out "$pg/server.pem"
+            chmod 600 "$pg/ca.pem" "$pg/server.key"
+            echo disposable > "$pg/password"
+            "$pgbin/initdb" -U kscript --pwfile="$pg/password" --auth-local=trust --auth-host=scram-sha-256 -D "$pg/data"
+            "$pgbin/pg_ctl" -D "$pg/data" -l "$pg/log" -w start -o "-k $pg -p 54329 -c listen_addresses=localhost -c ssl=on -c ssl_cert_file=$pg/server.pem -c ssl_key_file=$pg/server.key"
+            trap '"$pgbin/pg_ctl" -D "$pg/data" -m fast -w stop' EXIT
+            KSCRIPT_TEST_POSTGRES_TLS="postgresql://kscript:disposable@localhost:54329/postgres?sslmode=require" \
+              KSCRIPT_TEST_POSTGRES_CA="$pg/ca.pem" \
+              cargo test --locked --release --manifest-path services/Cargo.toml -- --ignored --exact storage::pg::tls::real_postgres_over_tls | tee target/pg-real-test.log
+            grep -F "test result: ok. 1 passed" target/pg-real-test.log
             python3 -B tests/registry.py target/native/release/kscript-registry
           fi
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
