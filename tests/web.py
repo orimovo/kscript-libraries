@@ -264,7 +264,7 @@ def check(kscript, root):
     cli("run", "web.kscript", "--locked", error="KS_GRANT")
     cli("run", "web.kscript", "--listen", "0.0.0.0:0", "--locked", error="KS_GRANT")
     cli("run", "web.kscript", "--serve", "--locked", error="KS_GRANT")
-    cli("run", "web.kscript", "--listen-public", "0.0.0.0:0", "--locked", error="KS_GRANT")
+    cli("run", "web.kscript", "--listen-public", "224.0.0.1:0", "--locked", error="KS_GRANT")
     listener = ["--listen", "127.0.0.1:0"]
     vm = [kscript, "run", "web.kscript"]
     for command, cwd, flags in ((vm, app, ["--locked"]), ([exe], root, [])):
