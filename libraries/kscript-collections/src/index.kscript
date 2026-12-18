@@ -1,0 +1,182 @@
+/// Folds the list from left to right with `combine(total, item)`.
+export fn reduce(self: list, combine: function, start: any): any {
+    var total = start
+    for item in self {
+        total = combine(total, item)
+    }
+    return total
+}
+
+/// Maps each item to a list and joins the lists.
+export fn flatMap(self: list, map: function): list {
+    var out = []
+    for item in self {
+        for value in map(item) {
+            out = out->push(value)
+        }
+    }
+    return out
+}
+
+/// The first item the test accepts, or null.
+export fn find(self: list, test: function): any {
+    for item in self {
+        if test(item) {
+            return item
+        }
+    }
+    return null
+}
+
+/// Whether the test accepts at least one item.
+export fn any(self: list, test: function): bool {
+    for item in self {
+        if test(item) {
+            return true
+        }
+    }
+    return false
+}
+
+/// Whether the test accepts every item. True for an empty list.
+export fn all(self: list, test: function): bool {
+    for item in self {
+        if not test(item) {
+            return false
+        }
+    }
+    return true
+}
+
+fn merge(left: list, right: list, compare: function): list {
+    var out = []
+    var at = 0
+    for item in right {
+        while at < left.length and compare(left[at], item) <= 0 {
+            out = out->push(left[at])
+            at += 1
+        }
+        out = out->push(item)
+    }
+    for item in left->skip(at) {
+        out = out->push(item)
+    }
+    return out
+}
+
+/// A stable sort by `compare(a, b)`: negative puts `a` first, positive puts `b` first.
+export fn sortWith(self: list, compare: function): list {
+    var runs = []
+    for item in self {
+        runs = runs->push([item])
+    }
+    while runs.length > 1 {
+        var next = []
+        for pair in runs->chunk(2) {
+            if pair.length == 2 {
+                next = next->push(merge(pair[0], pair[1], compare))
+            } else {
+                next = next->push(pair[0])
+            }
+        }
+        runs = next
+    }
+    if runs.length == 0 {
+        return []
+    }
+    return runs[0]
+}
+
+fn padding(width: int, length: int, fill: string): string {
+    if fill.length == 0 {
+        throw CollectionError "The padding text is empty"
+    }
+    if width <= length {
+        return ""
+    }
+    let missing = width - length
+    return fill->repeat((missing + fill.length - 1)->divFloor(fill.length))->slice(0, missing)
+}
+
+/// Repeats `fill` before the text until it has `width` characters.
+export fn padStart(self: string, width: int, fill: string): string => padding(width, self.length, fill) + self
+
+/// Repeats `fill` after the text until it has `width` characters.
+export fn padEnd(self: string, width: int, fill: string): string => self + padding(width, self.length, fill)
+
+/// The text without `prefix`, when it starts with it.
+export fn stripPrefix(self: string, prefix: string): string {
+    if prefix.length > 0 and self->startsWith(prefix) {
+        return self->slice(prefix.length)
+    }
+    return self
+}
+
+/// The text without `suffix`, when it ends with it.
+export fn stripSuffix(self: string, suffix: string): string {
+    if suffix.length > 0 and self->endsWith(suffix) {
+        return self->slice(0, self.length - suffix.length)
+    }
+    return self
+}
+
+/// Percent-encodes every byte outside RFC 3986's unreserved set.
+export fn urlEncode(self: string): string {
+    let digits = "0123456789ABCDEF"
+    var out = ""
+    for byte in self->utf8Bytes() {
+        let letter = [byte]->utf8Text()
+        if byte < 128 and "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"->contains(letter) {
+            out += letter
+        } else {
+            out += "%" + digits->slice(byte->divFloor(16), byte->divFloor(16) + 1) + digits->slice(byte->modFloor(16), byte->modFloor(16) + 1)
+        }
+    }
+    return out
+}
+
+/// The character with this Unicode code point.
+export fn fromCodePoint(self: int): string {
+    if self < 0 or self > 1114111 or (self >= 55296 and self <= 57343) {
+        throw CollectionError "Not a Unicode scalar value"
+    }
+    if self < 128 {
+        return [self]->utf8Text()
+    }
+    if self < 2048 {
+        return [192 + self->divFloor(64), 128 + self->modFloor(64)]->utf8Text()
+    }
+    if self < 65536 {
+        return [224 + self->divFloor(4096), 128 + self->divFloor(64)->modFloor(64), 128 + self->modFloor(64)]->utf8Text()
+    }
+    return [240 + self->divFloor(262144), 128 + self->divFloor(4096)->modFloor(64), 128 + self->divFloor(64)->modFloor(64), 128 + self->modFloor(64)]->utf8Text()
+}
+
+fn bits(left: int, right: int, either: bool): int {
+    if left < 0 or right < 0 {
+        throw CollectionError "Bit operations need numbers that are not negative"
+    }
+    var a = left
+    var b = right
+    var place = 1
+    var out = 0
+    while a > 0 or b > 0 {
+        let x = a->modFloor(2) == 1
+        let y = b->modFloor(2) == 1
+        if (either and (x or y)) or (x and y) {
+            out += place
+        }
+        a = a->divFloor(2)
+        b = b->divFloor(2)
+        if a > 0 or b > 0 {
+            place *= 2
+        }
+    }
+    return out
+}
+
+/// Bitwise AND of two numbers that are not negative.
+export fn bitAnd(self: int, other: int): int => bits(self, other, false)
+
+/// Bitwise OR of two numbers that are not negative.
+export fn bitOr(self: int, other: int): int => bits(self, other, true)
