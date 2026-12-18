@@ -92,6 +92,9 @@ export fn deploy(name: string, target: Site): map {
             "--delay-updates", "--delete-delay", "--max-delete=" + site.maxDelete->toString(),
             // Dotfiles are never sent, and remote ones such as .well-known are never deleted.
             "--exclude=.*",
+            // GNU rsync otherwise builds the file list as it goes, and can delete
+            // before it has seen that index.html is missing.
+            "--no-inc-recursive",
             "--rsh=" + ssh, "--",
             // The folder, then its index.html by name. If that file is
             // missing, rsync deletes nothing. It does not check what the file holds.

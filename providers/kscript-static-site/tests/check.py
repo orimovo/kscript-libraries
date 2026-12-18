@@ -125,14 +125,19 @@ os.execv({real!r}, [{real!r}, *args[1:]])
     fake.chmod(0o700)
     run = [a.replace("/usr/bin/ssh", str(fake)).replace("${host:DROPLET_HOST}", VALUES["DROPLET_HOST"]).replace("${dir:SITE_ROOT}", str(app))
            for a in args]
+    assert "--no-inc-recursive" in run
+    if b"openrsync" in subprocess.run([real, "--version"], capture_output=True).stdout:
+        # openrsync lacks the flag and builds the whole list first anyway.
+        run.remove("--no-inc-recursive")
     done = subprocess.run([real, *run], cwd="/", env={}, capture_output=True, timeout=60)
     assert done.returncode == 0, done.stderr
     assert sorted(p.name for p in remote.iterdir()) == [".well-known", "index.html"], "uploads, deletes stale files, keeps and skips dotfiles and links"
     # An empty build, without its index.html, deletes nothing.
     (site / "index.html").unlink()
     (remote / "kept.html").write_text("x")
-    subprocess.run([real, *run], cwd="/", env={}, capture_output=True, timeout=60)
-    assert (remote / "index.html").exists() and (remote / "kept.html").exists()
+    done = subprocess.run([real, *run], cwd="/", env={}, capture_output=True, timeout=60)
+    assert (remote / "index.html").exists() and (remote / "kept.html").exists(), (
+        sorted(p.name for p in remote.iterdir()), done.returncode, done.stderr)
     # A missing source deletes nothing.
     shutil.rmtree(site)
     done = subprocess.run([real, *run], cwd="/", env={}, capture_output=True, timeout=60)
