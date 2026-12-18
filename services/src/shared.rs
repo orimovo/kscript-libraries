@@ -523,9 +523,9 @@ mod tests {
             run(&mut s, &["shared.add", "k", "two", "60000"]).unwrap(),
             ["one"]
         );
-        run(&mut s, &["shared.put", "k", "three", "50"]).unwrap();
+        run(&mut s, &["shared.put", "k", "three", "2000"]).unwrap();
         assert_eq!(run(&mut s, &["shared.get", "k"]).unwrap(), ["three"]);
-        pause(80);
+        pause(2100);
         assert!(run(&mut s, &["shared.get", "k"]).unwrap().is_empty());
         assert_eq!(run(&mut s, &["shared.forget", "k"]).unwrap(), ["0"]);
         assert_eq!(
@@ -559,12 +559,16 @@ mod tests {
         let dir = temp();
         let mut s = open(&dir, serde_json::json!({}));
         let mut other = open(&dir, serde_json::json!({}));
-        let old = run(&mut s, &["shared.lock", "job", "60", "0"]).unwrap();
+        let old = run(&mut s, &["shared.lock", "job", "60000", "0"]).unwrap();
         assert_eq!(
             run(&mut other, &["shared.lock", "job", "60000", "0"]),
             Err("busy")
         );
-        let new = run(&mut other, &["shared.lock", "job", "60000", "500"]).unwrap();
+        assert_eq!(
+            run(&mut s, &["shared.extend", "job", &old[0], "60"]).unwrap(),
+            ["1"]
+        );
+        let new = run(&mut other, &["shared.lock", "job", "60000", "2000"]).unwrap();
         assert_ne!(old[0], new[0]);
         assert_eq!(
             run(
@@ -638,10 +642,10 @@ mod tests {
         assert_eq!(run(&mut s, &peek).unwrap()[..2], ["1", "1"]);
         assert_eq!(run(&mut s, &["shared.reset", "k"]).unwrap(), ["1"]);
         assert_eq!(run(&mut s, &take).unwrap()[..2], ["1", "1"]);
-        let short = ["shared.take", "s", "1", "50", "1"];
+        let short = ["shared.take", "s", "1", "2000", "1"];
         assert_eq!(run(&mut s, &short).unwrap()[0], "1");
         assert_eq!(run(&mut s, &short).unwrap()[0], "0");
-        pause(80);
+        pause(2100);
         assert_eq!(run(&mut s, &short).unwrap()[0], "1");
     }
 
