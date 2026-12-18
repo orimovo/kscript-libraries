@@ -18,6 +18,8 @@ if not crypto.verifyHmacSha256("example-key", "seed:42", mac) => throw Signature
 
 `randomToken()` returns 32 bytes from the operating system as 64 lowercase hexadecimal characters. `sha256(text)` returns the lowercase hexadecimal digest of the exact UTF-8 input. Use the password functions for credentials.
 
+`randomUrlToken()` returns 32 fresh bytes as 43 unpadded base64url characters, for links and URLs. It re-encodes `randomToken()` output in the library, so it needs no newer service binary. `auth` accepts only its own hexadecimal tokens.
+
 `hmacSha256(key, message)` signs the UTF-8 bytes of `message` and returns 64 lowercase hexadecimal characters. `verifyHmacSha256(key, message, mac)` compares in constant time and returns false for a wrong or malformed `mac`, including uppercase hex. Both accept a key of 1 to 1024 bytes and a message of at most 65536 bytes, and throw `CryptoService` outside those limits. Keys are text, so pick a random one such as `randomToken()` output. They need `kscript-services` 0.1.0-rc.6 or later.
 
  Keep secrets out of source, logs and debugger views. Service failures stop execution.
