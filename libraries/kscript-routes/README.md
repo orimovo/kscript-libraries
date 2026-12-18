@@ -163,7 +163,15 @@ routes {
 
 ### Session cookies
 
-A handler cannot write headers. The one cookie it can send is a session cookie in `kscript/auth`'s form, and `kscript/http` refuses any other.
+`withCookie` and `withSession` send one session cookie in `kscript/auth`'s form. Other cookies and headers use the helpers below, checked by [kscript/http](../kscript-http/README.md#headers-cookies-and-external-redirects).
+
+| Do | How |
+|---|---|
+| Add a header | `routes.text("ok")->withHeader("Retry-After", "30")` |
+| Add a typed cookie | `routes.text("ok")->addCookie({name: "theme", value: "dark", maxAge: 86400})` |
+| Do either on a redirect | `routes.redirect(home)->asResponse()->addCookie(cookie)` |
+| Redirect to a declared origin | `return routes.external("https://git.example.org/")` |
+| Send a 503 or 500 JSON body | `return routes.failure('\{"error":"busy"}', retryAfter: 5)` |
 
 | Do | How |
 |---|---|
@@ -176,9 +184,9 @@ A handler cannot write headers. The one cookie it can send is a session cookie i
 | Same charset, prefix and 180-byte cap, as an earlier check | `withCookie` and `withSession` (a bare 500) |
 | A server error (5xx) never carries a cookie | `kscript/http` |
 
-Take the cookie from `kscript/auth`. The form is checked, not the id: a handler that builds the id from request text can fix a session. A cookie that `kscript/http` refuses ends the connection with no reply. Other cookies need a new host-reviewed API.
+Take the cookie from `kscript/auth`. The form is checked, not the id: a handler that builds the id from request text can fix a session. A cookie that `kscript/http` refuses ends the connection with no reply.
 
-A handler that returns text replies 200 with `text/plain`. A handler that returns a `web.Response` chooses the status and content type. The compiler binds each handler by its static result, so both can sit in one block. Build one with `routes.text(body, status)`, `routes.html(markup)` or `routes.json(encoded)`. A record or interface result answers JSON 200, and `routes.Redirect` answers 303. A handler must return text or responses on every path, not both. A server error never sends the handler's body. This needs a compiler with `handleText` selection hooks and kscript/routes 0.3.0-rc.1. Use 0.2.0 with older compilers.
+A handler that returns text replies 200 with `text/plain`. A handler that returns a `web.Response` chooses the status and content type. The compiler binds each handler by its static result, so both can sit in one block. Build one with `routes.text(body, status)`, `routes.html(markup)` or `routes.json(encoded)`. A record or interface result answers JSON 200, and `routes.Redirect` answers 303. A handler must return text or responses on every path, not both. A server error never sends the handler's body, except one built with `routes.failure`. This needs a compiler with `handleText` selection hooks and kscript/routes 0.3.0-rc.1. Use 0.2.0 with older compilers.
 
 ## Matching and responses
 

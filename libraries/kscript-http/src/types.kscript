@@ -1,4 +1,9 @@
 export type StatusCode with [int] { min: 100, max: 599 }
 export enum Method { GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS }
+export enum SameSite { Strict, Lax }
+export type CookieAge with [int] { min: 0, max: 31536000 }
+// Secure and Path=/ are always set. sameSite defaults to Strict and httpOnly
+// to true. A domain must be listed in the root manifest's http.cookieDomains.
+export interface Cookie { name: string, value: string, maxAge: CookieAge, sameSite?: SameSite, httpOnly?: bool, domain?: string }
 // A rejected request can carry an unknown method or an empty token.
 export interface Request { status: StatusCode, method: string, path: string, query: string, headers: map, body: string }

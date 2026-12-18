@@ -330,11 +330,12 @@ fn jsonText(value: any, depth: int): string {
     return escape.quote("{value}")
 }
 
-/// Sends a web.Response for the selected route with its status, content type and location. A body is dropped for any server error status. Falls back to finish when no route matched.
+/// Sends a web.Response for the selected route with its status, content type and location. A body is dropped for any server error status unless `failure` built the response. Falls back to finish when no route matched.
 export fn handle(self: Scope, value: web.Response): bool {
     if not matches(self) { return finish(self) }
-    let body = value.status >= http.internalServerError ? "" : value.body
-    return http.respond(self.request, value.status, body, contentType: value.contentType, location: value.location ?? "", setCookie: value.setCookie ?? "")
+    let expose: bool = value.expose ?? false
+    let body = value.status >= http.internalServerError and not expose ? "" : value.body
+    return http.respond(self.request, value.status, body, contentType: value.contentType, location: value.location ?? "", setCookie: value.setCookie ?? "", headers: value.headers ?? {}, cookies: value.cookies ?? [], expose: expose)
 }
 
 fn reply(body: string, contentType: string, status: http.StatusCode): web.Response {
@@ -375,11 +376,50 @@ fn sessionCookie(value: string): string {
     return value
 }
 
+// Copies a response with one field set, keeping every other field.
+fn adding(response: map, key: string, value: any): map => response->set(key, value)
+
 /// Adds the session cookie that `auth.browserLogin` and its siblings return to a redirect, such as `routes.redirect(home)->withCookie(cookie)`. Cookies never ride on a server error.
 export fn withCookie(self: Redirect, cookie: string): Redirect => {location: self.location, status: self.status, setCookie: sessionCookie(cookie)}
 
 /// Adds a session cookie to a response, such as `routes.text("ok")->withSession(cookie)`.
-export fn withSession(self: web.Response, cookie: string): web.Response => {status: self.status, body: self.body, contentType: self.contentType, allow: self.allow, location: self.location, setCookie: sessionCookie(cookie)}
+export fn withSession(self: web.Response, cookie: string): web.Response => adding(self, "setCookie", sessionCookie(cookie))
+
+/// Turns a redirect into a response so it can carry headers and typed cookies.
+export fn asResponse(self: Redirect): web.Response {
+    let response: web.Response = {status: self.status, body: "", contentType: "text/plain", allow: "", location: self.location}
+    let cookie: string = self.setCookie ?? ""
+    return cookie == "" ? response : adding(response, "setCookie", cookie)
+}
+
+/// Adds one response header, such as `->withHeader("Retry-After", "30")`.
+/// kscript/http accepts only its listed names and values.
+export fn withHeader(self: web.Response, name: string, value: string): web.Response {
+    let headers: map = self.headers ?? {}
+    return adding(self, "headers", headers->set(name, value))
+}
+
+/// Adds a typed cookie. Call it again for another one.
+export fn addCookie(self: web.Response, cookie: http.Cookie): web.Response {
+    let cookies: list<http.Cookie> = self.cookies ?? []
+    return adding(self, "cookies", cookies->push(cookie))
+}
+
+/// A redirect to another https origin. kscript/http sends it only when the
+/// root manifest lists that origin in http.redirectOrigins.
+export fn external(target: string, status: http.StatusCode = http.seeOther): Redirect {
+    if not (status in [http.found, http.seeOther, http.temporaryRedirect, http.permanentRedirect]) => throw RouteContract "Expected a redirect status"
+    if not target->startsWith("https://") => throw RouteContract "Expected an https target"
+    return {location: target, status: status}
+}
+
+/// A deliberate 500 or 503 whose JSON body the client should see. Never build
+/// it from a caught error. An unexpected failure stays a bare status.
+export fn failure(encoded: string, status: http.StatusCode = http.serviceUnavailable, retryAfter?: int): web.Response {
+    let response: web.Response = {status: status, body: encoded, contentType: "application/json", allow: "", expose: true}
+    if retryAfter == null => return response
+    return withHeader(response, "Retry-After", "{retryAfter}")
+}
 
 /// Builds a plain-text web.Response with the given body and status.
 export fn text(body: string, status: http.StatusCode = http.ok): web.Response => reply(body, "text/plain", status)
