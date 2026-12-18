@@ -1,6 +1,6 @@
 # kscript/oidc
 
-Sessions and signed account messages for sites that sign people in with an OpenID Connect provider. The [provider service](../../services/README.md#sign-in-with-openid-connect) checks tokens and owns sessions. This package reads requests and maps results to statuses. It needs `"service": true` and `kscript-services` 0.1.0-rc.10 or later.
+Sessions and signed account messages for sites that sign people in with an OpenID Connect provider. The [provider service](../../services/README.md#sign-in-with-openid-connect) checks tokens and owns sessions. This package reads requests and maps results to statuses. It needs `"service": true` and `kscript-services` 0.1.0-rc.11 or later.
 
 ```json
 {
