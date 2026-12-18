@@ -82,6 +82,7 @@ fn remote_hosts_need_an_authority_and_required_tls() {
         "postgresql://u:p@postgres/db?sslmode=verify-full",
         "postgresql://u:p@postgres/db?sslmode=require&hostaddr=192.0.2.1",
         "postgresql://u:p@127.0.0.1/db",
+        "postgresql://u:pa@ss@postgres/db?sslmode=require",
     ] {
         rejected(url, Some(&ca));
     }
@@ -100,7 +101,6 @@ fn remote_hosts_need_an_authority_and_required_tls() {
 fn the_authority_file_is_checked() {
     const URL: &str = "postgresql://u:p@localhost:1/db?sslmode=require";
     let scratch = Scratch::new("files");
-    rejected(URL, Some("ca.pem"));
     rejected(URL, Some(scratch.0.to_str().unwrap()));
     rejected(URL, Some(scratch.0.join("absent.pem").to_str().unwrap()));
     for (name, text) in [
@@ -121,12 +121,27 @@ fn the_authority_file_is_checked() {
         set_mode(&open, 0o644);
         rejected(URL, Some(&open));
         let ca = scratch.file("ca.pem", AUTHORITY);
+        // The same readable file, named from the working directory.
+        let up = "../".repeat(std::env::current_dir().unwrap().components().count());
+        let relative = format!("{up}{}", ca.trim_start_matches('/'));
+        assert!(std::fs::metadata(&relative).is_ok());
+        rejected(URL, Some(&relative));
         let link = scratch.0.join("link.pem");
         std::os::unix::fs::symlink(&ca, &link).unwrap();
         rejected(URL, Some(link.to_str().unwrap()));
         std::fs::hard_link(&ca, scratch.0.join("second.pem")).unwrap();
         rejected(URL, Some(&ca));
     }
+}
+
+#[test]
+fn a_silent_server_cannot_stall_startup() {
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    let url = format!("postgresql://u:p@127.0.0.1:{port}/db");
+    let started = std::time::Instant::now();
+    assert_eq!(refusal(&url, None), Some("database_unavailable"));
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
 }
 
 #[test]

@@ -33,7 +33,9 @@ impl Storage {
     /// `ca` names the only authority to trust for a PostgreSQL TLS connection.
     pub fn open_with(url: &str, ca: Option<&str>) -> Result<Self> {
         if url.starts_with("postgres://") || url.starts_with("postgresql://") {
-            Ok(Self(Backend::Postgres(Box::new(pg::Postgres::open(url, ca)?))))
+            Ok(Self(Backend::Postgres(Box::new(pg::Postgres::open(
+                url, ca,
+            )?))))
         } else if ca.is_none() && Path::new(url).is_absolute() {
             Ok(Self(Backend::Sqlite(sqlite::Sqlite::open(url)?)))
         } else {

@@ -18,7 +18,8 @@ use std::{
     io::Read,
     net::IpAddr,
     path::Path,
-    sync::Arc,
+    sync::{Arc, mpsc},
+    thread,
     time::Duration,
 };
 use tokio_postgres_rustls::MakeRustlsConnect;
@@ -36,6 +37,7 @@ struct Session<'a, C> {
 }
 
 const MAX_CA: u64 = 65536;
+const STARTUP: Duration = Duration::from_secs(10);
 
 /// Trusts only the certificates in the configured file, never the public roots.
 /// The file follows the same ownership rules as the service configuration.
@@ -86,6 +88,21 @@ fn connector(path: &str) -> Result<MakeRustlsConnect> {
     Ok(MakeRustlsConnect::new(tls))
 }
 
+fn start(config: &Config, tls: Option<MakeRustlsConnect>) -> Result<Client> {
+    let mut client = match tls {
+        Some(tls) => config.connect(tls),
+        None => config.connect(NoTls),
+    }
+    .map_err(|_| UNAVAILABLE)?;
+    client
+        .batch_execute(
+            "SET statement_timeout = '5s'; SET lock_timeout = '3s';
+            SET search_path = public;",
+        )
+        .map_err(error)?;
+    Ok(client)
+}
+
 fn error(e: postgres::Error) -> &'static str {
     match e.code().map(|c| c.code()) {
         Some(code) if code.starts_with("23") => "sql_constraint",
@@ -103,7 +120,8 @@ impl Postgres {
         if config.get_hosts().is_empty()
             || !config.get_hostaddrs().is_empty()
             || !config.get_hosts().iter().all(|host| match host {
-                Host::Tcp(_) => true,
+                // An unencoded `@` in a password lands here. Never resolve it.
+                Host::Tcp(name) => !name.contains('@'),
                 #[cfg(unix)]
                 Host::Unix(path) => path.is_absolute(),
             })
@@ -135,17 +153,13 @@ impl Postgres {
             }
         };
         config.connect_timeout(Duration::from_secs(5));
-        let mut client = match tls {
-            Some(tls) => config.connect(tls),
-            None => config.connect(NoTls),
-        }
-        .map_err(|_| UNAVAILABLE)?;
-        client
-            .batch_execute(
-                "SET statement_timeout = '5s'; SET lock_timeout = '3s';
-            SET search_path = public;",
-            )
-            .map_err(error)?;
+        // The connect timeout ends once TCP does. Bound the handshake,
+        // authentication and session setup too.
+        let (done, ready) = mpsc::sync_channel(1);
+        thread::spawn(move || {
+            let _ = done.send(start(&config, tls));
+        });
+        let client = ready.recv_timeout(STARTUP).map_err(|_| UNAVAILABLE)??;
         Ok(Self {
             client,
             cache: Cache::new(),

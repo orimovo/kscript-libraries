@@ -34,7 +34,7 @@ To reach PostgreSQL on another host, such as a container on a private network, a
 }
 ```
 
-`databaseCa` is an absolute path to a PEM file of the authority that signed the server certificate. Like the configuration, it must be a regular file with a single link and, on Unix, mode 0600. Only that authority is trusted. The certificate must name the host used in the URI. The service requires SCRAM authentication with channel binding, so the role needs a SCRAM password. A missing `sslmode=require`, a socket directory or SQLite together with `databaseCa` is rejected. There is no option to send credentials to another host without TLS, and client certificates and revocation checks are unsupported.
+`databaseCa` is an absolute path to a PEM file of the authority that signed the server certificate. Like the configuration, it must be a regular file with a single link and, on Unix, mode 0600. Only that authority is trusted. The certificate must name the host used in the URI. The service requires SCRAM authentication with channel binding, so the role needs a SCRAM password. Channel binding needs a server certificate with an ECDSA or RSA (PKCS#1) signature, so Ed25519 and RSA-PSS certificates fail to connect. PostgreSQL 17's `sslnegotiation=direct` is unsupported. Percent-encode `@` and other reserved characters in the password. A missing `sslmode=require`, a socket directory or SQLite together with `databaseCa` is rejected. There is no option to send credentials to another host without TLS, and client certificates and revocation checks are unsupported.
 
 ```sh
 kscript lock main.kscript
