@@ -53,7 +53,7 @@ The service rejects unknown configuration fields, disabled operations and nonemp
 
 ## Sign in with OpenID Connect
 
-Starting with `kscript-services` 0.1.0-rc.10, the provider can act as a relying party. It runs the authorization code flow with PKCE (S256), `client_secret_basic` and ES256 ID tokens. The client secret, the tokens and the session digests stay in the provider.
+Starting with `kscript-services` 0.1.0-rc.11, the provider can act as a relying party. It runs the authorization code flow with PKCE (S256), `client_secret_basic` and ES256 ID tokens. The client secret, the tokens and the session digests stay in the provider.
 
 ```json
 {

@@ -1,6 +1,6 @@
 # kscript/oidc
 
-Sign people in with an OpenID Connect provider. The [provider service](../../services/README.md#sign-in-with-openid-connect) holds the client secret, checks tokens and owns sessions. This package reads requests, sets cookies and maps results to statuses. It needs `"service": true`, `kscript-services` 0.1.0-rc.10 or later and `kscript/http` 0.3.0 or later.
+Sign people in with an OpenID Connect provider. The [provider service](../../services/README.md#sign-in-with-openid-connect) holds the client secret, checks tokens and owns sessions. This package reads requests, sets cookies and maps results to statuses. It needs `"service": true`, `kscript-services` 0.1.0-rc.11 or later and `kscript/http` 0.3.0 or later.
 
 ```json
 {

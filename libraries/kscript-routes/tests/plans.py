@@ -56,6 +56,50 @@ def exercise(command, cwd, fixture):
             check(b"GET /challenge/7/status", 200, b"ready")
             check(b"GET /locked/nested", 429)
             check(b"GET /status", 200, b"ready")
+        elif fixture == "wildcard":
+            check(b"GET /orbit/new", 200, b"fixed")
+            check(b"GET /orbit/A1", 200, b"one [A1]")
+            check(b"GET /orbit/A1/x/y", 200, b"A1 [x/y]")
+            check(b"GET /files", 200, b"tree []")
+            check(b"HEAD /files/x", 200, b"tree [x]")
+            check(b"GET /g", 200, b"tree []")
+            check(b"POST /files/x", 405, allow=b"GET, HEAD")
+            # Split on "/" first, then decode each segment exactly once.
+            check(b"GET /orbit/a%20b", 200, b"one [a b]")
+            check(b"GET /admin/keys", 403)
+            # An escaped unreserved character would name a route the raw path does not show.
+            for alias in (b"/%61dmin/keys", b"/admin/%6Beys", b"/%6Frbit/new", b"/orbit/%41", b"/files/a%2E"):
+                check(b"GET " + alias, 400)
+            # A decoded "/" or C1 control is refused in every segment.
+            for alias in (b"/orbit/a%2Fb", b"/orbit/..%2Fx", b"/raw/a%2fb", b"/admin%2Fkeys", b"/orbit/%C2%80", b"/files/%C2%9F"):
+                check(b"GET " + alias, 400)
+            check(b"GET /caf%C3%A9/@x", 200, b"fixed")
+            check(b"GET /orbit/%252e%252e", 200, b"one [%2e%2e]")
+            check(b"GET /orbit/caf%C3%A9", 200, "one [caf\u00e9]".encode())
+            check(b"GET /orbit/a@b:c", 200, b"one [a@b:c]")
+            check(b"GET /a%20b", 200, b"fixed")
+            check(b"GET /A%20b", 404)
+            check(b"GET /raw/a%20b", 200, b"/raw/a%20b")
+            for bad in (b"%", b"%2", b"%zz", b"%ff", b"%C0%AF", b"%E0%80%AF", b"%ED%A0%80", b"%C3", b".", b"..",
+                        b"%2e", b"%2E%2e", b"%00", b"%0A", b"%1F", b"%7F", b"%5C"):
+                check(b"GET /orbit/" + bad, 400)
+                check(b"GET /files/x/" + bad, 400)
+                check(b"GET /nowhere/" + bad, 400)
+            for bad in (b"/orbit/", b"/orbit//x", b"//orbit", b"/files/x/", b"/nowhere/"):
+                check(b"GET " + bad, 400)
+            check(b"GET /files/a%2Fb", 400)
+            check(b"POST /files/a%2Fb", 400)
+            check(b"GET /orbit/A1/a%2Fb", 400)
+            check(b"GET /guarded/open/a", 200, b"tree [open/a]")
+            check(b"GET /guarded/shut", 403)
+            check(b"GET /links", 200, b"/files/a%20b/c%25/%C3%A9 /files /a%20b /caf%C3%A9/@x")
+            for method in (b"GET", b"POST", b"PUT", b"PATCH", b"DELETE", b"OPTIONS"):
+                check(method + b" /any", 200, method)
+            check(b"HEAD /any", 200, b"HEAD")
+            check(b"GET /match", 200, b"GET")
+            check(b"HEAD /match", 200, b"HEAD")
+            check(b"DELETE /match", 200, b"DELETE")
+            check(b"POST /match", 405, allow=b"GET, HEAD, DELETE")
         elif fixture == "params":
             check(b"GET /books/7", 200, b"book 7")
             check(b"HEAD /books/7", 200, b"book 7")
@@ -86,7 +130,7 @@ def exercise(command, cwd, fixture):
             check(b"GET /books/7", 200, b"/books/7?tab=a%20b")
             check(b"GET /admin/books", 200, b"/admin/books /")
             check(b"GET /empty", 200, b"rejected")
-            check(b"GET /encoded", 200, b"/books/..%2Fx%3Fy /books/%2E%2E")
+            check(b"GET /encoded", 200, b"/books/x%3Fy rejected rejected")
         elif fixture == "views":
             # A handler returning a view answers HTML with every slot escaped for its context.
             check(b"GET /page", 200, b'<h1 class="b-7">Tea &amp; &lt;Toast&gt;</h1>', mime=b"text/html; charset=utf-8")
@@ -136,14 +180,16 @@ def exercise(command, cwd, fixture):
             check(b"GET /made", 405, allow=b"POST")
             # Named-route redirects stay on this origin, whatever the request.
             check(b"GET /moved/7", 303, b"", location=b"/value/books/7")
-            check(b"GET /moved?id=%2F%2Fevil.example", 303, b"", location=b"/value/books/%2F%2Fevil.example")
-            check(b"GET /moved?id=https://evil.example/%0D%0AX:1", 303, b"",
-                  location=b"/value/books/https%3A%2F%2Fevil.example%2F%0D%0AX%3A1")
-            check(b"GET /found", 302, b"", location=b"/value/books/..%2Fx%3Fy?tab=a%20b")
-            check(b"HEAD /found", 302, b"", location=b"/value/books/..%2Fx%3Fy?tab=a%20b")
+            # A "/" or dot value has no routable URL, so no Location leaves.
+            for hostile in (b"%2F%2Fevil.example", b"https://evil.example/", b".."):
+                check(b"GET /moved?id=" + hostile, 500)
+            check(b"GET /moved?id=https:evil.example%0D%0AX:1", 303, b"",
+                  location=b"/value/books/https%3Aevil.example%0D%0AX%3A1")
+            check(b"GET /found", 302, b"", location=b"/value/books/x%3Fy?tab=a%20b")
+            check(b"HEAD /found", 302, b"", location=b"/value/books/x%3Fy?tab=a%20b")
             check(b"GET /not-redirect", 500)
             # An over-long target is a route error with a bare 500, never an empty reply.
-            check(b"GET /moved?id=" + b"%2F" * 700, 500)
+            check(b"GET /moved?id=" + b"%3F" * 700, 500)
         elif fixture == "resource":
             # Only the actions the module exports are routed, in resource order.
             check(b"GET /books", 200, b"index")
@@ -192,8 +238,9 @@ def exercise(command, cwd, fixture):
             check(b"POST /special", 405, allow=b"HEAD, GET")
             check(b"OPTIONS /notes", 405, allow=b"GET, HEAD, POST, PUT, PATCH, DELETE")
             check(b"GET /Notes", 404)
-            check(b"GET /encoded%2Fpath", 200, b"literal")
-            check(b"GET /encoded/path", 404)
+            # Literals compare with the decoded segment.
+            check(b"GET /two%20words", 200, b"literal")
+            check(b"GET /two%2520words", 404)
             check(b"GET /notes?bad=%xz", 400)
             check(b"GET /notes", 400, headers=HOST)
             check(b"TRACE /notes", 405, allow=b"GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
@@ -235,7 +282,7 @@ def run(kscript, root):
     deps["kscript/routes"]["listen"] = True
     manifest()
 
-    for fixture in ("readme", "site", "denied", "groups", "failures", "responses", "views", "named", "params", "can", "policy", "resource", "route-groups"):
+    for fixture in ("readme", "site", "denied", "groups", "failures", "responses", "views", "named", "params", "can", "policy", "resource", "wildcard", "route-groups"):
         if fixture == "route-groups":
             entry = app / "main.kscript"
             shutil.copytree(PACKAGE.parents[1] / "examples" / fixture, app, dirs_exist_ok=True)
@@ -331,6 +378,10 @@ def run(kscript, root):
         'routes.get(routes.block(request: req), "relative")',
         'routes.get(routes.block(request: req), "/?query")',
         'routes.get(routes.block(request: req), "/#fragment")',
+        'routes.get(routes.block(request: req), "/trailing/")',
+        'routes.match(routes.block(request: req), "/", [])',
+        'routes.get(routes.block(request: req), "/a%20b")',
+        'routes.group(routes.block(request: req), "/%61")',
     ]:
         entry.write_text(imports + request + source, encoding="utf-8")
         cli("lock")

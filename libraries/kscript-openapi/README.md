@@ -36,7 +36,7 @@ echo api.document(operations, "Notes", "1.0")
 ## Inspect a contract
 
 * `api.listing(operations)` returns lines like `GET /notes/:id show` in declaration order. `api.routesJson(operations)` returns a JSON array with method, path, name, summary and numeric success status.
-* `api.document(operations, title, version)` groups methods under a single path such as `/notes/{id}`. Each capture is a required string path parameter. Responses carry plain text except for HEAD or 204. POST, PUT and PATCH accept an optional plain-text body. The application supplies handlers that implement the contract.
+* `api.document(operations, title, version)` groups methods under a single path such as `/notes/{id}`. Each capture is a required string path parameter. A `:name*` capture appears as `{name}` with a description, as OpenAPI has no multi-segment parameter; `api.request` takes its value with `/` separators. Responses carry plain text except for HEAD or 204. POST, PUT and PATCH accept an optional plain-text body. The application supplies handlers that implement the contract.
 * `api.operation(route, summary, status)` adds an optional summary of up to 512 characters and one success status (200 by default, 201, 202 or 204). Titles and versions must contain non-whitespace and fit in 256 and 64 characters respectively. JSON strings preserve quotes, backslashes, control characters and Unicode.
 * Each export checks [router limits](../kscript-router/README.md), unique operation names and consistent parameter names across methods. Invalid declarations fail before use. Large documents must fit the runtime string limit of 1 MiB.
 
