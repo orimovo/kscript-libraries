@@ -92,16 +92,13 @@ export fn deploy(name: string, target: Site): map {
             "--delay-updates", "--delete-delay", "--max-delete=" + site.maxDelete->toString(),
             // Dotfiles are never sent, and remote ones such as .well-known are never deleted.
             "--exclude=.*",
-            // GNU rsync otherwise builds the file list as it goes, and can delete
-            // before it has seen that index.html is missing.
-            "--no-inc-recursive",
             "--rsh=" + ssh, "--",
-            // The folder, then its index.html by name. If that file is
-            // missing, rsync deletes nothing. It does not check what the file holds.
-            '${dir:' + site.rootVar + '}/' + site.source + "/",
-            '${dir:' + site.rootVar + '}/' + site.source + "/index.html",
+            '${folder:' + site.rootVar + '}/' + site.source + "/",
             site.user + "@" + '${host:' + site.hostVar + '}' + ":" + site.folder + "/"
         ],
+        // rsync deletes even when a source is missing, so the host checks the
+        // build before rsync starts.
+        files: ['${folder:' + site.rootVar + '}/' + site.source + "/index.html"],
         input: "", required: [], values: [site.rootVar, site.hostVar, site.keyVar, site.knownHostsVar]
     }
 }

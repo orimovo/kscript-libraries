@@ -45,7 +45,8 @@ def check(binary, root):
     args = plan["args"]
     assert plan["program"] == "rsync" and plan["input"] == "" and plan["required"] == []
     assert sorted(plan["values"]) == NAMES
-    assert args[-3] == "${dir:SITE_ROOT}/site/" and args[-2:] == ["${dir:SITE_ROOT}/site/index.html", "ubuntu@${host:DROPLET_HOST}:/opt/example/site/"]
+    assert args[-2:] == ["${folder:SITE_ROOT}/site/", "ubuntu@${host:DROPLET_HOST}:/opt/example/site/"]
+    assert plan["files"] == ["${folder:SITE_ROOT}/site/index.html"]
     rsh = next(a for a in args if a.startswith("--rsh="))
     assert "StrictHostKeyChecking=yes" in rsh and "StrictHostKeyChecking=no" not in rsh
     assert "--max-delete=2000" in args and "--links" not in args and "--archive" not in args
@@ -93,10 +94,27 @@ Path("received.json").write_text(json.dumps([args, files, [Path(f).read_text() f
     for key, value in (("DROPLET_HOST", "h:;touch x;#"), ("DROPLET_HOST", "a/b"), ("DROPLET_HOST", "root@h"),
                        ("SITE_ROOT", ".."), ("SITE_ROOT", "/"), ("SITE_ROOT", "/a/..")):
         cli(*execute, *grants, error="KS_GRANT", variables={**secret, key: value})
+    # An incomplete build stops before rsync starts, so nothing remote is deleted.
+    built = {**secret, "SITE_ROOT": str(app)}
+    page = app / "site/index.html"
+    page.parent.mkdir()
+    cli(*execute, *grants, error="KS_IO", variables=built)
+    page.write_text("")
+    cli(*execute, *grants, error="KS_IO", variables=built)
+    page.unlink()
+    page.mkdir()
+    cli(*execute, *grants, error="KS_IO", variables=built)
+    page.rmdir()
+    if os.name != "nt":
+        page.symlink_to("/etc/hosts")
+        cli(*execute, *grants, error="KS_IO", variables=built)
+        page.unlink()
+    page.write_text("built")
     assert not (root / "received.json").exists()
+    secret["SITE_ROOT"] = str(app)
     assert cli(*execute, *grants)["code"] == 0
     sent, files, contents = json.loads((root / "received.json").read_text())
-    assert sent[-3:-1] == ["/needle-root/site/", "/needle-root/site/index.html"]
+    assert sent[-2] == f"{app}/site/"
     assert sent[-1] == "ubuntu@needle-host.example.org:/opt/example/site/"
     assert contents == ["needle-private-key\n", "needle-known-hosts\n"]
     assert not any(Path(f).exists() for f in files), "key files must be removed"
@@ -107,7 +125,7 @@ Path("received.json").write_text(json.dumps([args, files, [Path(f).read_text() f
         print("static-site passed plans, refusals and grants. No rsync here, so no transfer ran.")
         return
     site, remote = app / "site", root / "remote"
-    site.mkdir()
+    site.mkdir(exist_ok=True)
     remote.mkdir()
     (site / "index.html").write_text("new")
     (site / "link").symlink_to("/etc/hosts")
@@ -123,21 +141,11 @@ args = [a.replace("/opt/example/site/", {str(remote) + '/'!r}) for a in args]
 os.execv({real!r}, [{real!r}, *args[1:]])
 """)
     fake.chmod(0o700)
-    run = [a.replace("/usr/bin/ssh", str(fake)).replace("${host:DROPLET_HOST}", VALUES["DROPLET_HOST"]).replace("${dir:SITE_ROOT}", str(app))
+    run = [a.replace("/usr/bin/ssh", str(fake)).replace("${host:DROPLET_HOST}", VALUES["DROPLET_HOST"]).replace("${folder:SITE_ROOT}", str(app))
            for a in args]
-    assert "--no-inc-recursive" in run
-    if b"openrsync" in subprocess.run([real, "--version"], capture_output=True).stdout:
-        # openrsync lacks the flag and builds the whole list first anyway.
-        run.remove("--no-inc-recursive")
     done = subprocess.run([real, *run], cwd="/", env={}, capture_output=True, timeout=60)
     assert done.returncode == 0, done.stderr
     assert sorted(p.name for p in remote.iterdir()) == [".well-known", "index.html"], "uploads, deletes stale files, keeps and skips dotfiles and links"
-    # An empty build, without its index.html, deletes nothing.
-    (site / "index.html").unlink()
-    (remote / "kept.html").write_text("x")
-    done = subprocess.run([real, *run], cwd="/", env={}, capture_output=True, timeout=60)
-    assert (remote / "index.html").exists() and (remote / "kept.html").exists(), (
-        sorted(p.name for p in remote.iterdir()), done.returncode, done.stderr)
     # A missing source deletes nothing.
     shutil.rmtree(site)
     done = subprocess.run([real, *run], cwd="/", env={}, capture_output=True, timeout=60)

@@ -25,7 +25,7 @@ kscript deploy --env staging --locked --exec /usr/bin/rsync \
   --pass-env SITE_ROOT --pass-env DROPLET_HOST --pass-env DROPLET_SSH_KEY --pass-env DROPLET_KNOWN_HOSTS
 ```
 
-The plan holds variable names, never values. The host must be a DNS name or IPv4 address and the root an absolute folder, or nothing runs. This needs a CLI with `${host:…}` and `${dir:…}` values. Older ones refuse the plan. The key and known hosts are written to private temporary files for the length of the command. Host key checking is strict.
+The plan holds variable names, never values. The host must be a DNS name or IPv4 address and the root an absolute folder, or nothing runs. This needs a CLI with `${host:…}` and `${folder:…}` values. Older ones refuse the plan. A CLI with these also checks a plan's `files`. The key and known hosts are written to private temporary files for the length of the command. Host key checking is strict.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -38,10 +38,10 @@ The plan holds variable names, never values. The host must be a DNS name or IPv4
 
 ## Limits
 
-* `source` must hold `index.html`. Without it the command fails and nothing is deleted. The check is by name only: an `index.html` that is empty, partly written, a symbolic link or a folder passes, and files still get deleted. Deploy only after the build succeeds.
+* `source/index.html` must be a regular, non-empty file, or nothing runs. A partly written one passes. Deploy only after the build succeeds.
 * Dotfiles are neither uploaded nor deleted, including `.well-known`.
 * A `source` folder that is itself a symbolic link is followed.
-* Deploy with GNU rsync. macOS `openrsync` refuses the plan's `--no-inc-recursive` flag, so nothing is copied.
+* Deploy with GNU rsync. macOS `openrsync` keeps source file permissions.
 * Both machines need `rsync`. The plan uses `/usr/bin/ssh`. Tested with a stand-in for `ssh`, never a live host.
 * The web server is not managed. Point it at `folder` yourself.
 * Updated files move into place at the end of the transfer, one at a time. The switch is not atomic.
