@@ -38,8 +38,15 @@ fn append(fields: list, item: Statement): list {
 }
 
 /// Run a read statement through the SQL service. Returns rows keyed by column, or a failure code without throwing for provider errors.
-export fn query(text: string, params: list? = null): Rows {
-    let fields = append(["sql.query"], statement(text, params: params))
+export fn query(text: string, params: list? = null): Rows => read("sql.query", text, params)
+
+/// Run one write that returns rows: INSERT, UPDATE or DELETE with RETURNING, or a writing WITH. Failures roll the write back.
+export fn executeReturning(text: string, params: list? = null): Rows {
+    return read("sql.executeReturning", text, params)
+}
+
+fn read(operation: string, text: string, params: list?): Rows {
+    let fields = append([operation], statement(text, params: params))
     if fields.length == 0 { return {ok: false, code: "sql_bind", rows: []} }
     let reply = service.call(fields)
     if not reply.ok { return {ok: false, code: reply.code, rows: []} }

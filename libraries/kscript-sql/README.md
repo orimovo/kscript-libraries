@@ -45,6 +45,12 @@ kscript build main.kscript --out app --locked
 
 Review all code granted service access. This is a trusted SQL interface with the authority of the configured database role. Never forward an HTTP field as SQL, an identifier or a migration.
 
+## Writes that return rows
+
+`executeReturning` accepts one INSERT, UPDATE or DELETE with RETURNING, or a statement starting with WITH, and returns rows like `query`. It needs `kscript-services` 0.1.0-rc.8 or later. The statement runs in its own transaction, so a result over the size limits or with an unsupported column type rolls the write back. A statement that returns no columns is rejected before it runs. SQLite rejects recursive WITH.
+
+For example, `sql.executeReturning("INSERT INTO books (title) VALUES ($1) RETURNING id", params: ["Dune"])` returns the new row. Check `ok` before using `rows`.
+
 ## Bound values and migrations
 
 ```kscript
@@ -63,7 +69,7 @@ if not rows.ok or rows.rows[0].title != "O'Brien" => throw ExampleError "Book lo
 
 Use one statement per string. Bind consecutive `$1`, `$2` parameters. The provider supports integers, finite floats, booleans, text and null. KScript email, UUID, handle, IP and slug parameters become canonical text. SQLite returns booleans as integers. Use explicit casts for PostgreSQL parameters with no inferred type, and cast unsupported result types such as timestamps or numeric to text. Select distinct, nonempty column names. Each statement accepts at most 256 parameters and 64 KiB of SQL. A service frame fits 1 MiB and 8,192 fields, including headers. Limit and page larger queries.
 
-Use `query` for SELECT and `execute` for INSERT, UPDATE or DELETE without RETURNING. The provider rejects embedded semicolons, leading comments and transaction control. SQLite also uses a restricted function list and denies extension loading, attachments, PRAGMAs, triggers and virtual tables.
+Use `query` for SELECT, `execute` for INSERT, UPDATE or DELETE without RETURNING, and `executeReturning` for writes that return rows. `query` never accepts a write. The provider rejects embedded semicolons, leading comments and transaction control. SQLite also uses a restricted function list and denies extension loading, attachments, PRAGMAs, triggers and virtual tables.
 
 ```kscript
 let result = sql.transaction([

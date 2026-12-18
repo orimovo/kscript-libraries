@@ -58,6 +58,10 @@ let restore = sql.statement("UPDATE books SET price=NULL WHERE id=$1", params: [
 assert(sql.transaction([change, restore]).affected == 2)
 let committed: records.Book = books->find(7).row ?? {}
 assert(committed.title == "Changed" and committed.price == null)
+let renamed = sql.executeReturning("UPDATE books SET title=$1 WHERE id=$2 RETURNING id, title", params: ["Renamed", 7])
+assert(renamed.ok and renamed.rows == [{id: 7, title: "Renamed"}])
+assert(sql.query("UPDATE books SET title='x' RETURNING id").code == "invalid_sql")
+assert(sql.executeReturning("UPDATE books SET title='x'").code == "invalid_sql")
 assert(books->delete(7).affected == 1)
 assert(books->delete(7).affected == 0)
 let missing = books->find(7)

@@ -188,6 +188,25 @@ fn prepare<'a>(db: &'a Connection, text: &str, args: &[Value<'_>]) -> Result<Cac
     Ok(stmt)
 }
 
+/// Rejects a statement without columns before it runs.
+fn collect(mut stmt: CachedStatement<'_>) -> Result<Rows> {
+    let mut out = Rows::new(stmt.column_names().into_iter())?;
+    let columns = stmt.column_count();
+    let mut stream = stmt.raw_query();
+    while let Some(row) = stream.next().map_err(error)? {
+        for i in 0..columns {
+            out.push(match row.get_ref(i).map_err(error)? {
+                ValueRef::Null => "n".into(),
+                ValueRef::Integer(n) => format!("i{n}"),
+                ValueRef::Real(n) if n.is_finite() => format!("f{n:?}"),
+                ValueRef::Text(s) => format!("t{}", std::str::from_utf8(s).map_err(|_| ERROR)?),
+                _ => return Err("sql_type"),
+            })?;
+        }
+    }
+    Ok(out)
+}
+
 impl Driver for &Connection {
     fn execute(&mut self, text: &str, args: &[Value<'_>]) -> Result<u64> {
         let mut stmt = prepare(self, text, args)?;
@@ -202,21 +221,11 @@ impl Driver for &Connection {
         if !stmt.readonly() {
             return Err(INVALID);
         }
-        let mut out = Rows::new(stmt.column_names().into_iter())?;
-        let columns = stmt.column_count();
-        let mut stream = stmt.raw_query();
-        while let Some(row) = stream.next().map_err(error)? {
-            for i in 0..columns {
-                out.push(match row.get_ref(i).map_err(error)? {
-                    ValueRef::Null => "n".into(),
-                    ValueRef::Integer(n) => format!("i{n}"),
-                    ValueRef::Real(n) if n.is_finite() => format!("f{n:?}"),
-                    ValueRef::Text(s) => format!("t{}", std::str::from_utf8(s).map_err(|_| ERROR)?),
-                    _ => return Err("sql_type"),
-                })?;
-            }
-        }
-        Ok(out)
+        collect(stmt)
+    }
+
+    fn returning(&mut self, text: &str, args: &[Value<'_>]) -> Result<Rows> {
+        collect(prepare(self, text, args)?)
     }
 
     fn schema(&mut self) -> Result<Rows> {

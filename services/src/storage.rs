@@ -119,6 +119,8 @@ impl Rows {
 trait Driver {
     fn execute(&mut self, text: &str, args: &[Value<'_>]) -> Result<u64>;
     fn query(&mut self, text: &str, args: &[Value<'_>]) -> Result<Rows>;
+    /// A write that yields rows. Callers run it inside a transaction.
+    fn returning(&mut self, text: &str, args: &[Value<'_>]) -> Result<Rows>;
     fn schema(&mut self) -> Result<Rows>;
 }
 
@@ -130,6 +132,7 @@ struct Statement<'a> {
 enum Request<'a> {
     Query(Statement<'a>),
     Execute(Statement<'a>),
+    Returning(Statement<'a>),
     Transaction(Vec<Statement<'a>>),
     Migrations(migrations::Plan<'a>),
 }
@@ -178,6 +181,10 @@ impl<'a> Request<'a> {
         let request = match op {
             "sql.query" => Self::Query(statement(&mut fields, &["SELECT"])?),
             "sql.execute" => Self::Execute(statement(&mut fields, WRITE)?),
+            "sql.executeReturning" => Self::Returning(statement(
+                &mut fields,
+                &["INSERT", "UPDATE", "DELETE", "WITH"],
+            )?),
             "sql.transaction" if fields.len() > 0 => {
                 let mut batch = Vec::new();
                 while fields.len() > 0 {
@@ -200,12 +207,17 @@ impl<'a> Request<'a> {
     }
 
     fn atomic(&self) -> bool {
-        matches!(self, Self::Transaction(_) | Self::Migrations(_))
+        // Returned rows can exceed a limit after the write. Roll back then.
+        matches!(
+            self,
+            Self::Returning(_) | Self::Transaction(_) | Self::Migrations(_)
+        )
     }
 
     fn apply(self, db: &mut impl Driver) -> Result<Vec<String>> {
         let affected = match self {
             Self::Query(s) => return Ok(db.query(s.text, &s.args)?.fields),
+            Self::Returning(s) => return Ok(db.returning(s.text, &s.args)?.fields),
             Self::Execute(s) => db.execute(s.text, &s.args)?,
             Self::Transaction(batch) => {
                 let mut total = 0_u64;
