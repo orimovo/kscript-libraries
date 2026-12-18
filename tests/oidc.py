@@ -18,7 +18,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from browser_auth import configure, programs
 from web import listening
@@ -89,10 +89,24 @@ class Provider(BaseHTTPRequestHandler):
         else:
             self.answer(404, {})
 
+    def do_POST(self):
+        form = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        expected = "Basic " + base64.b64encode(f"{CLIENT}:{SECRET.replace(' ', '+')}".encode()).decode()
+        grant = self.server.codes.pop(form.get("code", [""])[0], None)
+        if (self.path != "/token" or self.headers["Authorization"] != expected or grant is None
+                or encode(hashlib.sha256(form["code_verifier"][0].encode()).digest()) != grant["challenge"]):
+            return self.answer(400, {"error": "invalid_grant"})
+        now = int(time.time())
+        claims = {"iss": self.server.issuer, "aud": CLIENT, "sub": "player-2", "name": "Ada",
+                  "email": "ada@example.test", "nonce": grant["nonce"], "iat": now, "exp": now + 300}
+        self.answer(200, {"id_token": self.server.signer.token("JWT", claims)})
+
+
 def exercise(cli, provider, root):
     idp = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
     idp.issuer = f"http://127.0.0.1:{idp.server_port}"
     idp.signer = Signer(root)
+    idp.codes = {}
     threading.Thread(target=idp.serve_forever, daemon=True).start()
 
     source = (EXAMPLE / "main.kscript").read_text(encoding="utf-8")
@@ -121,10 +135,42 @@ def exercise(cli, provider, root):
         assert SECRET not in text
         return text, {c.split("=", 1)[0]: c for c in reply.headers.get_all("Set-Cookie", [])}
 
-    post = {"Origin": ORIGIN, "Sec-Fetch-Site": "same-origin"}
-    signed_out = "<p>Signed out</p>"
+    def refresh(page):
+        match = re.search(r'content="0;url=([^"]+)"', page)
+        assert match, page
+        return match[1].replace("&amp;", "&")
 
-    # Sign-in arrives with the login routes, so seed the provider's own store.
+    def sign_in(code):
+        page, cookies = request("/auth/login")
+        target = urlsplit(refresh(page))
+        query = {k: v[0] for k, v in parse_qs(target.query).items()}
+        assert (target.path, query["response_type"], query["code_challenge_method"]) == ("/authorize", "code", "S256")
+        login = cookies["__Host-oidc-login"]
+        assert all(flag in login for flag in ("Secure", "HttpOnly", "SameSite=Lax", "Path=/"))
+        idp.codes[code] = {"challenge": query["code_challenge"], "nonce": query["nonce"]}
+        callback = "/auth/callback?" + urlencode({"code": code, "state": query["state"], "session_state": "x"})
+        return login.split(";")[0], callback
+
+    # `landing` sends anything that could leave the named place to `/`.
+    rejected = ["", "evil.example", "//evil.example", "/\t/evil.example", "/\\evil.example", "/a b",
+                "/a\"b", "javascript:alert(1)", "http://evil.example/", "http://127.0.0.1.evil.example/"]
+    entries = ", ".join(json.dumps(target) for target in rejected)
+    (root / "site" / "landing.kscript").write_text(
+        'import "kscript/oidc" as oidc\n'
+        'fn stays(target: string): bool => oidc.landing(target)->contains(\'content="0;url=/"\')\n'
+        f'for target in [{entries}] {{ if not stays(target) {{ throw Landing "left the site" }} }}\n'
+        'if stays("https://account.example.org/logout") { throw Landing "refused https" }\n', encoding="utf-8")
+    for step in (["lock"], ["run"]):
+        result = subprocess.run([cli, *step, "landing.kscript", *(["--locked"] if step == ["run"] else [])],
+                                cwd=root / "site", capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0, result.stdout + result.stderr
+    # The lock now names the last entry, so restore the site's own.
+    subprocess.run([cli, "lock", "main.kscript"], cwd=root / "site", check=True, capture_output=True, timeout=60)
+
+    post = {"Origin": ORIGIN, "Sec-Fetch-Site": "same-origin"}
+    signed_out = '<p>Signed out</p><a href="/auth/login">Sign in</a>'
+
+    # A session seeded in the provider's own store, without a browser sign-in.
     def session():
         value = secrets.token_hex(32)
         with closing(sqlite3.connect(root / "accounts.sqlite")) as database:
@@ -135,7 +181,7 @@ def exercise(cli, provider, root):
         return "__Host-oidc-session=" + value
 
     def token(cookie):
-        value, = HEX.findall(request("/", cookie)[0])
+        value = HEX.findall(request("/", cookie)[0])[0]
         return value
 
     for index, command in enumerate(commands):
@@ -178,6 +224,29 @@ def exercise(cli, provider, root):
             request("/auth/account-deleted", "", notice, "application/secevent+jwt", expected=202)
             request("/auth/account-deleted", "", notice, "application/secevent+jwt", expected=400)
             assert request("/", cookie)[0] == signed_out
+
+            login, callback = sign_in(f"code-{index}")
+            # A callback without this browser's cookie, or with another state,
+            # signs nobody in and leaves the sign-in waiting.
+            _, cookies = request(callback)
+            assert "__Host-oidc-session" not in cookies
+            _, cookies = request("/auth/callback?state=" + "0" * 64 + "&code=x", login)
+            assert not cookies
+            page, cookies = request(callback, login)
+            assert refresh(page) == "/"
+            session_cookie = cookies["__Host-oidc-session"]
+            assert "SameSite=Strict" in session_cookie and "Max-Age=2592000" in session_cookie
+            cookie = session_cookie.split(";")[0]
+            _, replay = request(callback, login)
+            assert "__Host-oidc-session" not in replay
+
+            path, form = "/auth/logout", urlencode({"csrf": token(cookie)})
+            for headers in ({}, {**post, "Origin": ORIGIN + ".bad"}, {**post, "Sec-Fetch-Site": "cross-site"}):
+                request(path, cookie, form, expected=403, **headers)
+            page, cookies = request(path, cookie, form, Origin="null", **{"Sec-Fetch-Site": "same-origin"})
+            assert urlsplit(refresh(page)).path == "/logout"
+            assert "Max-Age=0" in cookies["__Host-oidc-session"]
+            assert not HEX.findall(request("/", cookie)[0])
     idp.shutdown()
     idp.server_close()
 
