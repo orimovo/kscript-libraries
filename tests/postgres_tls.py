@@ -147,6 +147,17 @@ def scram(stream, binding):
     send(stream, b"R", struct.pack("!I", 0))
 
 
+def aborted(error, mode):
+    """Whether a rejecting client ended the connection as expected.
+
+    Linux resets a socket closed with unread data, which can discard the alert
+    before it is read. The client still sent nothing and reports a failure.
+    """
+    if mode in ("scram", "trust"):
+        return False
+    return isinstance(error, (ssl.SSLEOFError, ConnectionError)) or error.reason == mode
+
+
 def serve(connection, context, binding, mode):
     assert exact(connection, 8) == struct.pack("!II", 8, 80877103), "expected SSLRequest"
     if mode == "plain":
@@ -158,17 +169,19 @@ def serve(connection, context, binding, mode):
                              do_handshake_on_connect=False) as stream:
         try:
             stream.do_handshake()
-        except ssl.SSLError as error:
-            if error.reason == mode:
+        except (ssl.SSLError, ConnectionError) as error:
+            if aborted(error, mode):
                 return
-            raise
+            raise AssertionError(f"{mode}: handshake failed") from error
         if mode not in ("scram", "trust"):
             # TLS 1.3 reports the client's alert on the first read.
             try:
                 data = stream.recv(1)
-            except ssl.SSLError as error:
-                assert error.reason == mode, error.reason
+            except (ssl.SSLError, ConnectionError) as error:
+                assert aborted(error, mode), f"{mode}: {error}"
                 return
+            if not data:
+                return  # Closed without sending anything.
             raise AssertionError(f"expected {mode}, received {data!r}")
         length = struct.unpack("!I", exact(stream, 4))[0]
         exact(stream, length - 4)
