@@ -1,0 +1,97 @@
+"""Test the release preview offline and how Cut release hands over to the publisher."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+from cut_release import markdown, plan
+
+
+class Preview(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.root)
+        self.git("init")
+
+    def git(self, *args):
+        subprocess.run(["git", "-c", "user.name=CI", "-c", "user.email=ci@example.invalid",
+                        "-c", "tag.gpgSign=false", "-c", "commit.gpgSign=false",
+                        *args], check=True, capture_output=True)
+
+    def save(self, slug, version, **extra):
+        package = self.root / f"libraries/kscript-{slug}"
+        package.mkdir(parents=True, exist_ok=True)
+        (package / "kscript.json").write_text(json.dumps(
+            dict(name=f"kscript/{slug}", kind="library", version=version, **extra)))
+        self.git("add", "-A")
+        self.git("commit", "-m", f"{slug} {version}")
+
+    def test_reports_changes_since_the_newest_catalogue(self):
+        self.save("math", "1.0.0")
+        self.git("tag", "math/v1.0.0")
+        self.git("tag", "catalog/9.1")
+        self.save("new", "1.0.0", kscript=">=9.0.0")
+        self.git("tag", "catalog/10.1")
+        self.save("math", "1.1.0")
+        result = plan(self.root, "1.0.0")
+        self.assertEqual(result["previous"], "catalog/10.1")
+        self.assertEqual(len(result["commits"]), 1)
+        self.assertEqual(result["tags"], ["math/v1.1.0", "new/v1.0.0"])
+        self.assertEqual(result["excluded"], {"new": ">=9.0.0"})
+        self.assertEqual((result["channel"], result["packages"]), ("stable", 1))
+        self.assertIn(result["sha"], markdown(result))
+
+    def test_commit_subjects_stay_in_their_block(self):
+        self.save("math", "1.0.0")
+        self.git("tag", "catalog/1.1")
+        self.git("commit", "--allow-empty", "--cleanup=verbatim", "-m", "a\r```\r# forged")
+        lines = markdown(plan(self.root, "1.0.0")).splitlines()
+        self.assertEqual([line for line in lines if "forged" in line or "```" in line],
+                         [line for line in lines if line.startswith("    ") and ("forged" in line or "```" in line)])
+
+    def test_prerelease_and_first_catalogue(self):
+        self.save("math", "1.0.0-rc.1")
+        result = plan(self.root, "1.0.0")
+        self.assertIsNone(result["previous"])
+        self.assertEqual(result["channel"], "prerelease")
+
+    def test_refuses_changed_published_version(self):
+        self.save("math", "1.0.0")
+        self.git("tag", "math/v1.0.0")
+        (self.root / "libraries/kscript-math/helper.kscript").write_text("echo 1")
+        self.save("math", "1.0.0")
+        with self.assertRaises(ValueError):
+            plan(self.root, "1.0.0")
+
+
+class Workflow(unittest.TestCase):
+    def test_hands_over_to_the_only_publisher(self):
+        cut = (ROOT / ".github/workflows/cut-release.yml").read_text()
+        preview, release = cut.split("\n  release:\n")
+        self.assertIn("default: true", preview)
+        self.assertNotIn(": write", preview)
+        self.assertIn("!inputs.dry-run", release)
+        self.assertIn('-f release_sha="$GITHUB_SHA"', release)
+        self.assertNotIn("contents: write", release)
+        self.assertNotIn("secrets.", cut)
+        self.assertNotIn("environment:", cut)
+
+    def test_publisher_checks_the_requested_commit(self):
+        workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
+        self.assertIn('"$RELEASE_SHA" != "$GITHUB_SHA"', workflow)
+        tag = workflow.split("\n  tag:\n")[1].split("\n  publish:\n")[0]
+        self.assertIn("needs: [libraries, versions]", tag)
+        self.assertIn("inputs.release_sha == github.sha", tag)
+        self.assertIn("github.ref == 'refs/heads/main'", tag)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -166,6 +166,15 @@ After the Linux, Windows and macOS checks pass on main, CI tags new package vers
 
 A package that needs a newer compiler declares a range, for example `"kscript": ">=0.5.0"` in its `kscript.json`. `tools/catalog.py --compiler VERSION` leaves out a package whose range that compiler does not meet, so a catalogue release only ships packages its compiler can load. The CLI checks the same range and reports `KS_PACKAGE_VERSION` with the required range. Keep [compiler_range.py](tools/compiler_range.py) in step with the compiler's `Version::satisfies`. [The shared cases](tests/compiler_range_cases.txt) come from the compiler.
 
+### Cut release
+
+A push to main releases by itself. Run **Cut release** from the Actions tab on `main` to publish a new catalogue without a new commit, for example after a compiler release or a failed publish.
+
+1. Run it with `dry-run` on, the default. The summary lists the commit, compiler version, channel, commits since the last catalogue, new package tags and packages left out by their compiler range. It publishes nothing and does not run the package tests.
+2. Run it again with `dry-run` off. It starts **KScript libraries** for that commit, which tests, tags, signs and publishes as a push does. It stops if main has moved or a release run on main is still in progress.
+
+It does not change package versions. Bump them in a pull request. The compiler version is read again when the release runs.
+
 ## Typed application libraries
 
 | Install with `kscript lib add` | Public API | Runtime access |

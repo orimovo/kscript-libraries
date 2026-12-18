@@ -68,6 +68,13 @@ def compatible(slug, data, compiler):
     return satisfies(compiler, data["kscript"])
 
 
+def channel(versions):
+    """A hyphen inside SemVer build metadata does not indicate a prerelease."""
+    if any("-" in version.partition("+")[0] for version in versions):
+        return "prerelease"
+    return "stable"
+
+
 def build(editor, output, libraries=LIBRARIES, builds=None, tag=None, compiler=None):
     def starter(name):
         moved = f"_starter/{name}"
@@ -139,10 +146,7 @@ def build(editor, output, libraries=LIBRARIES, builds=None, tag=None, compiler=N
     (output / CATALOG).write_bytes(payload)
     (output / EDITOR).write_bytes(vsix)
     (output / "SHA256SUMS").write_bytes(checksums.encode("ascii"))
-    # A hyphen inside SemVer build metadata does not indicate a prerelease.
-    if any("-" in version.partition("+")[0] for version in versions.values()):
-        return "prerelease"
-    return "stable"
+    return channel(versions.values())
 
 
 if __name__ == "__main__":
