@@ -28,5 +28,31 @@ export fn verifyHmacSha256(key: string, message: string, mac: string): bool {
 
 /// Returns a random token from the crypto service.
 export fn randomToken(): string => request(["crypto.randomToken"])
+/// Returns a random 256-bit token as 43 unpadded base64url characters.
+export fn randomUrlToken(): string => base64Url(randomToken())
+
+// Re-encodes the service's 64 hex digits. `toBase64Url` reads text, so it
+// cannot carry raw bytes. Three digits (12 bits) make two characters and the
+// last digit, padded with two zero bits, makes one.
+fn base64Url(hex: string): string {
+    let digits = "0123456789abcdef"
+    if hex.length != 64 or not hex->containsOnly(digits) => throw CryptoService "Expected a 256-bit token"
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    var out = ""
+    var bits = 0
+    var count = 0
+    for digit in hex->chars() {
+        bits = bits * 16 + digits->indexOf(digit)
+        count += 1
+        if count == 3 {
+            let high = bits->divFloor(64)
+            out = out + letters->slice(high, high + 1) + letters->slice(bits % 64, bits % 64 + 1)
+            bits = 0
+            count = 0
+        }
+    }
+    let last = bits * 4
+    return out + letters->slice(last, last + 1)
+}
 /// Returns the SHA-256 digest of a value from the crypto service.
 export fn sha256(value: string): string => request(["crypto.sha256", value])
