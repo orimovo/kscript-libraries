@@ -103,6 +103,9 @@ def exercise(cli, provider, root):
         "issuer": idp.issuer, "clientId": CLIENT, "clientSecret": SECRET,
         "redirectUri": ORIGIN + "/auth/callback", "postLogoutRedirectUri": ORIGIN + "/"}}
     service = configure(provider, root / "provider", settings)
+    # A first launch of a fresh copy can be slow enough to miss the request
+    # deadline. This one also creates the provider's tables.
+    subprocess.run([service], input=b"", check=True, capture_output=True, timeout=60)
     grants = ["--service", service, "--listen", "127.0.0.1:0", "--serve", "--workers", "2"]
 
     def request(path, cookie="", body=None, mime=None, expected=200, **headers):
@@ -144,7 +147,6 @@ def exercise(cli, provider, root):
             except http.client.RemoteDisconnected:
                 pass
         with listening([*command, *grants, *flags], root / "site") as (_, address):
-            # An unknown session also makes the provider create its tables.
             assert request("/", "__Host-oidc-session=" + "a" * 64)[0] == signed_out
             cookie = session()
             form = urlencode({"csrf": token(cookie)})
