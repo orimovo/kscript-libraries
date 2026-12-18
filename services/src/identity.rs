@@ -1,6 +1,7 @@
 //! The service owns password verification, the clock and token generation.
 //! No identity query, path or credential is taken from application SQL.
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
+use hmac::{Hmac, KeyInit, Mac};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::{
@@ -38,6 +39,8 @@ const MAX_PENDING_ATTEMPTS: i64 = 16_384;
 const GUEST_SECONDS: i64 = 900;
 const RECOVERY_SECONDS: i64 = 900;
 const RECOVERY_COOLDOWN: i64 = 60;
+const MAX_MAC_KEY: usize = 1024;
+const MAX_MAC_MESSAGE: usize = 65_536;
 
 fn is_token(value: &str) -> bool {
     value.len() == 64
@@ -184,6 +187,38 @@ fn verify_password(password: &str, encoded: &str) -> bool {
             .is_ok()
 }
 
+// Errors carry a fixed code. Never add the key or message to them.
+fn keyed_mac(key: &[u8], message: &[u8]) -> Result<Hmac<hmac_sha2::Sha256>, &'static str> {
+    if key.is_empty() || key.len() > MAX_MAC_KEY || message.len() > MAX_MAC_MESSAGE {
+        return Err("input");
+    }
+    let mut mac = Hmac::<hmac_sha2::Sha256>::new_from_slice(key).map_err(|_| "crypto")?;
+    mac.update(message);
+    Ok(mac)
+}
+
+fn sign(key: &[u8], message: &[u8]) -> Result<String, &'static str> {
+    use std::fmt::Write;
+    let mut output = String::with_capacity(64);
+    for byte in keyed_mac(key, message)?.finalize().into_bytes() {
+        write!(output, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    Ok(output)
+}
+
+// Parse the caller's lowercase hex, then let the MAC compare in constant time.
+fn verify_mac(key: &[u8], message: &[u8], encoded: &str) -> Result<bool, &'static str> {
+    let mac = keyed_mac(key, message)?;
+    if !is_token(encoded) {
+        return Ok(false);
+    }
+    let mut tag = [0u8; 32];
+    for (index, byte) in tag.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&encoded[index * 2..index * 2 + 2], 16).map_err(|_| "crypto")?;
+    }
+    Ok(mac.verify_slice(&tag).is_ok())
+}
+
 pub fn crypto(fields: &[String]) -> Reply {
     let value = match fields {
         [op, password] if op == "crypto.hashPassword" => hash_password(password)?,
@@ -192,6 +227,12 @@ pub fn crypto(fields: &[String]) -> Reply {
         }
         [op] if op == "crypto.randomToken" => token()?,
         [op, text] if op == "crypto.sha256" => digest(text),
+        [op, key, message] if op == "crypto.hmacSha256" => {
+            sign(key.as_bytes(), message.as_bytes())?
+        }
+        [op, key, message, mac] if op == "crypto.verifyHmacSha256" => {
+            u8::from(verify_mac(key.as_bytes(), message.as_bytes(), mac)?).to_string()
+        }
         _ => return Err("operation"),
     };
     Ok(vec![value])
