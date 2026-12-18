@@ -1,0 +1,74 @@
+name: Cut release
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: 'Show what would be released without tagging or publishing'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cut-release
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: orimovo/kscript-lang
+          ref: main
+          path: compiler
+          persist-credentials: false
+      - id: compiler
+        working-directory: compiler
+        run: |
+          set -euo pipefail
+          echo "version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Show what this release would publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMPILER_VERSION: ${{ steps.compiler.outputs.version }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          python3 -B tools/cut_release.py --compiler "$COMPILER_VERSION" >> "$GITHUB_STEP_SUMMARY"
+
+  # libraries.yml stays the only publisher. Its run number names the catalogue
+  # tag, so start a run of it rather than calling it from here.
+  release:
+    needs: plan
+    if: github.ref == 'refs/heads/main' && !inputs.dry-run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: write
+    steps:
+      - name: Start the tested and signed release of the previewed commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # An older run finishing last would take "latest" from this release.
+          active=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow libraries.yml --branch main --limit 50 \
+            --json status --jq '[.[] | select(.status != "completed")] | length')
+          if [[ "$active" != 0 ]]; then
+            echo "::error::KScript libraries is still running on main. Run Cut release after it finishes."
+            exit 1
+          fi
+          gh workflow run libraries.yml --repo "$GITHUB_REPOSITORY" --ref main -f release_sha="$GITHUB_SHA"
+          {
+            echo "Release requested for \`$GITHUB_SHA\`. It publishes only if every check passes:"
+            echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/workflows/libraries.yml?query=event%3Aworkflow_dispatch"
+          } >> "$GITHUB_STEP_SUMMARY"

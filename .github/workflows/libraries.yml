@@ -9,6 +9,10 @@ on:
         description: "Release stable editor tools on the reviewed catalogue 11.1 base"
         type: boolean
         default: false
+      release_sha:
+        description: "Publish this exact main commit. Set by the Cut release workflow"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -22,6 +26,15 @@ jobs:
       compiler: ${{ steps.compiler.outputs.sha }}
       version: ${{ steps.compiler.outputs.version }}
     steps:
+      - name: Refuse a release request for any other commit
+        if: inputs.release_sha != ''
+        env:
+          RELEASE_SHA: ${{ inputs.release_sha }}
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/main || "$RELEASE_SHA" != "$GITHUB_SHA" ]]; then
+            echo "::error::Main moved after the release preview, or this is not main. Run Cut release again."
+            exit 1
+          fi
       # kscript-lang main is already gated by its own CI. Resolve it once so
       # every job in this run builds and filters against the same commit.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -283,11 +296,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: python3 -B tests/releases.py
+      - run: python3 -B tests/cut_release.py
       - run: python3 -B tools/releases.py
 
   tag:
     needs: [libraries, versions]
-    if: (github.event_name == 'push' || inputs.stable_editor) && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || inputs.stable_editor || inputs.release_sha == github.sha) && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
