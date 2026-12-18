@@ -144,30 +144,167 @@ fn validSessionCookie(value: string): bool {
     return id.length == 64 and id->containsOnly("0123456789abcdef")
 }
 
+// The compiler fixes these lines from the root manifest's `http` object. A
+// library cannot add to them.
+fn declared(key: string, value: string): bool {
+    let policy = hostPolicy()
+    return "{key}\t{value}" in policy->split("\n")
+}
+
+// A redirect stays on this origin unless the root manifest lists the https
+// origin. The match is on the whole authority, so user information, another
+// port or a longer host name never passes.
+fn allowedLocation(value: string): bool {
+    if not value->startsWith("https://") => return validLocation(value)
+    if value.length > 2048 => return false
+    let rest = value->slice(8)
+    let authority = rest->split("/")[0]
+    if not declared("redirectOrigins", "https://" + authority) => return false
+    let path = rest->slice(authority.length)
+    return path == "" or validLocation(path)
+}
+
+fn printable(value: string): bool {
+    return value->containsOnly(" !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz\u007b|}~")
+}
+
+// `Bearer realm="name"` or `Basic realm="name"` and nothing else.
+fn validChallenge(value: string): bool {
+    if value.length > 200 => return false
+    let parts = value->split("\"")
+    if parts.length != 3 or parts[2] != "" => return false
+    return (parts[0] == "Bearer realm=" or parts[0] == "Basic realm=") and parts[1] != "" and not parts[1]->contains("\\")
+}
+
+// Returns the accepted headers under lowercase names. Host-owned names such
+// as framing, length, connection, content type and Set-Cookie are not listed,
+// so they are refused with every other unknown name. Policy headers accept
+// the strict value or one the root manifest declares.
+fn checkedHeaders(headers: map, status: StatusCode): map {
+    var checked = {}
+    for key, value in headers {
+        let name = key->lower()
+        if checked->has(name) => throw HttpResponse "Duplicate response header"
+        if value->type() != "string" => throw HttpResponse "Response header values must be text"
+        let text = "{value}"
+        if text == "" or text.length > 4096 or not printable(text) => throw HttpResponse "Invalid response header value"
+        var accepted = false
+        if name == "content-security-policy" {
+            accepted = text == "default-src 'none'" or declared("contentSecurityPolicy", text)
+        } else if name == "cache-control" {
+            accepted = text == "no-store" or declared("cacheControl", text)
+        } else if name == "referrer-policy" {
+            accepted = text == "no-referrer" or declared("referrerPolicy", text)
+        } else if name == "cross-origin-opener-policy" {
+            accepted = text == "same-origin" or declared("openerPolicy", text)
+        } else if name == "permissions-policy" {
+            accepted = text == "camera=(), microphone=(), geolocation=()" or declared("permissionsPolicy", text)
+        } else if name in ["retry-after", "ratelimit-limit", "ratelimit-remaining", "ratelimit-reset"] {
+            accepted = text.length <= 9 and decimal(text)
+        } else if name in ["ratelimit", "ratelimit-policy"] {
+            accepted = text.length <= 256
+        } else if name == "www-authenticate" {
+            accepted = status == unauthorized and validChallenge(text)
+        }
+        if not accepted => throw HttpResponse "Response header is not allowed"
+        checked = checked->set(name, text)
+    }
+    return checked
+}
+
+fn headerName(name: string): string {
+    if name == "retry-after" => return "Retry-After"
+    if name == "ratelimit" => return "RateLimit"
+    if name == "ratelimit-limit" => return "RateLimit-Limit"
+    if name == "ratelimit-remaining" => return "RateLimit-Remaining"
+    if name == "ratelimit-reset" => return "RateLimit-Reset"
+    return "RateLimit-Policy"
+}
+
+// Builds every Set-Cookie line from typed parts. `__Host-kscript` stays with
+// the session cookie form above.
+fn cookieLines(cookies: list<Cookie>): string {
+    if cookies.length > 8 => throw HttpResponse "Too many cookies"
+    var lines = ""
+    var seen = []
+    for cookie in cookies {
+        let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+        let name = cookie.name
+        let value = cookie.value
+        let lower = name->lower()
+        if name == "" or name.length > 64 or not name->containsOnly(letters + "-_.") or lower->startsWith("__host-kscript") => throw HttpResponse "Invalid cookie name"
+        if value.length > 3800 or not value->containsOnly(letters + "-._~+/=") => throw HttpResponse "Invalid cookie value"
+        let domain: string = cookie.domain ?? ""
+        if domain != "" {
+            if lower->startsWith("__host-") or not declared("cookieDomains", domain) => throw HttpResponse "Cookie domain is not allowed"
+        }
+        let id = "{name};{domain}"
+        if id in seen => throw HttpResponse "Duplicate cookie"
+        seen = seen->push(id)
+        let age: int = cookie.maxAge
+        let site: SameSite = cookie.sameSite ?? SameSite.Strict
+        let hidden: bool = cookie.httpOnly ?? true
+        var line = "Set-Cookie: {name}={value}; Path=/; Max-Age={age}; Secure; SameSite={site}"
+        if hidden { line += "; HttpOnly" }
+        if domain != "" { line += "; Domain={domain}" }
+        lines += line + "\r\n"
+    }
+    return lines
+}
+
 export type ContentType with [string] { oneOf: ["text/plain", "text/html", "application/json", "application/xml"] }
 
-export fn respond(request: Request, status: StatusCode, body: string = "", contentType: ContentType = "text/plain", allow: string = "GET, HEAD", setCookie: string = "", components: bool = false, location: string = ""): bool {
+/// `headers` and `cookies` add to the fixed protections. `expose` sends the
+/// JSON body of a deliberate 500 or 503. Without it a server error stays generic.
+export fn respond(request: Request, status: StatusCode, body: string = "", contentType: ContentType = "text/plain", allow: string = "GET, HEAD", setCookie: string = "", components: bool = false, location: string = "", headers?: map, cookies?: list<Cookie>, expose: bool = false): bool {
     let line = reason(status)
     if line == "" => throw HttpResponse "Unsupported response status"
     // Neither application diagnostics nor session changes belong on a failed
     // server response. A HEAD reply describes the same public representation.
-    let failed = status >= internalServerError
+    // `expose` is a deliberate public body and changes nothing else.
+    let serverError = status >= internalServerError
+    if expose and (not serverError or contentType != "application/json" or body == "") => throw HttpResponse "Only a 500 or 503 can expose a JSON body"
+    let failed = serverError and not expose
     let mime = failed ? "text/plain" : contentType
-    var fields = "Connection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Resource-Policy: same-origin\r\nCross-Origin-Opener-Policy: same-origin\r\nPermissions-Policy: camera=(), microphone=(), geolocation=()\r\n"
+    let custom = checkedHeaders(headers ?? {}, status)
+    // A server error keeps the strict policy whatever the handler asked for.
+    let policy = serverError ? {} : custom
+    let cache: string = policy->get("cache-control", "no-store")
+    let referrer: string = policy->get("referrer-policy", "no-referrer")
+    let opener: string = policy->get("cross-origin-opener-policy", "same-origin")
+    let permissions: string = policy->get("permissions-policy", "camera=(), microphone=(), geolocation=()")
+    var fields = "Connection: close\r\nCache-Control: {cache}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: {referrer}\r\nCross-Origin-Resource-Policy: same-origin\r\nCross-Origin-Opener-Policy: {opener}\r\nPermissions-Policy: {permissions}\r\n"
     if components and contentType != "text/html" => throw HttpResponse "Components require HTML"
-    if mime != "text/html" {
-        fields += "X-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'none'\r\n"
-    } else if components {
-        fields += "X-Frame-Options: SAMEORIGIN\r\nContent-Security-Policy: default-src 'none'; frame-src 'self'; frame-ancestors 'self'; form-action 'self'; base-uri 'none'\r\n"
-    } else {
-        fields += "X-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'\r\n"
+    var frame = "DENY"
+    var security = "default-src 'none'"
+    if mime == "text/html" {
+        if components {
+            frame = "SAMEORIGIN"
+            security = "default-src 'none'; frame-src 'self'; frame-ancestors 'self'; form-action 'self'; base-uri 'none'"
+        } else {
+            security = "default-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
+        }
     }
+    security = policy->get("content-security-policy", security)
+    fields += "X-Frame-Options: {frame}\r\nContent-Security-Policy: {security}\r\n"
+    for name, value in custom {
+        if name in ["retry-after", "ratelimit", "ratelimit-limit", "ratelimit-remaining", "ratelimit-reset", "ratelimit-policy"] {
+            fields += "{headerName(name)}: {value}\r\n"
+        }
+    }
+    let extra = cookieLines(cookies ?? [])
+    // A shared cache must never store a reply that sets a cookie.
+    if (extra != "" or setCookie != "") and not cache->contains("no-store") and not cache->startsWith("private") => throw HttpResponse "A cookie needs no-store or private caching"
+    if not serverError { fields += extra }
     if setCookie != "" {
         if not validSessionCookie(setCookie) => throw HttpResponse "Invalid session cookie"
-        if not failed { fields += "Set-Cookie: {setCookie}\r\n" }
+        if not serverError { fields += "Set-Cookie: {setCookie}\r\n" }
     }
-    // A bearer challenge names no realm and carries no detail.
-    if status == unauthorized { fields += "WWW-Authenticate: Bearer\r\n" }
+    // The default bearer challenge names no realm and carries no detail.
+    if status == unauthorized {
+        let challenge: string = custom->get("www-authenticate", "Bearer")
+        fields += "WWW-Authenticate: {challenge}\r\n"
+    }
     if status == methodNotAllowed {
         if allow.length > 128 => throw HttpResponse "Allow header exceeds 128 characters"
         for item in allow->split(", ") {
@@ -175,12 +312,12 @@ export fn respond(request: Request, status: StatusCode, body: string = "", conte
         }
         fields += "Allow: {allow}\r\n"
     }
-    // A redirect names a path on this origin only, never a host or scheme,
-    // so no request value can send the client elsewhere.
+    // A redirect names a path on this origin, or an https origin the root
+    // manifest lists, so no request value can choose another host.
     let redirect = status == found or status == seeOther or status == temporaryRedirect or status == permanentRedirect
     if redirect != (location != "") => throw HttpResponse "A redirect needs exactly one Location"
     if redirect {
-        if not validLocation(location) => throw HttpResponse "Location must be a path on this origin"
+        if not allowedLocation(location) => throw HttpResponse "Location must be a local path or a declared origin"
         fields += "Location: {location}\r\n"
     }
     if status == noContent {
