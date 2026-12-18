@@ -23,7 +23,18 @@ In a private directory place `kscript-services.json` beside the service binary. 
 {"database":"/absolute/private/path/app.db"}
 ```
 
-Alternatively use a `postgresql://` URI with a numeric loopback address or a percent-encoded absolute Unix socket directory. For example, `postgresql://app@%2Fvar%2Frun%2Fpostgresql/app?sslmode=disable` selects a Unix socket. Remote connections and TLS are unsupported. Use a dedicated database and a least-privilege role with access to the public schema. Keep passwords out of application source, arguments and logs.
+Alternatively use a `postgresql://` URI with a numeric loopback address or a percent-encoded absolute Unix socket directory. For example, `postgresql://app@%2Fvar%2Frun%2Fpostgresql/app?sslmode=disable` selects a Unix socket. Any other host needs TLS, described below. Use a dedicated database and a least-privilege role with access to the public schema. Keep passwords out of application source, arguments and logs.
+
+To reach PostgreSQL on another host, such as a container on a private network, add `databaseCa` to the service configuration and require TLS in the URI. This needs `kscript-services` 0.1.0-rc.7 or later.
+
+```json
+{
+  "database": "postgresql://app:password@postgres/app?sslmode=require",
+  "databaseCa": "/srv/notebook/postgres-ca.pem"
+}
+```
+
+`databaseCa` is an absolute path to a PEM file of the authority that signed the server certificate. Like the configuration, it must be a regular file with a single link and, on Unix, mode 0600. Only that authority is trusted. The certificate must name the host used in the URI. The service requires SCRAM authentication with channel binding, so the role needs a SCRAM password. A missing `sslmode=require`, a socket directory or SQLite together with `databaseCa` is rejected. There is no option to send credentials to another host without TLS, and client certificates and revocation checks are unsupported.
 
 ```sh
 kscript lock main.kscript

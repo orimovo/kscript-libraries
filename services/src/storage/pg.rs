@@ -3,11 +3,25 @@ use super::{
 };
 use postgres::{
     Client, Config, GenericClient, NoTls, Row, Statement,
-    config::Host,
+    config::{ChannelBinding, Host, SslMode},
     fallible_iterator::FallibleIterator,
     types::{ToSql, Type},
 };
-use std::{collections::HashMap, net::IpAddr, time::Duration};
+use rustls::{
+    ClientConfig, RootCertStore,
+    crypto::ring,
+    pki_types::{CertificateDer, pem::PemObject},
+};
+use std::{
+    collections::HashMap,
+    fs,
+    io::Read,
+    net::IpAddr,
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
+use tokio_postgres_rustls::MakeRustlsConnect;
 
 type Cache = HashMap<String, Statement>;
 
@@ -21,6 +35,57 @@ struct Session<'a, C> {
     cache: &'a mut Cache,
 }
 
+const MAX_CA: u64 = 65536;
+
+/// Trusts only the certificates in the configured file, never the public roots.
+/// The file follows the same ownership rules as the service configuration.
+fn connector(path: &str) -> Result<MakeRustlsConnect> {
+    const BAD: &str = "invalid_database";
+    let path = Path::new(path);
+    let meta = path.symlink_metadata().map_err(|_| BAD)?;
+    if !path.is_absolute() || !meta.is_file() || meta.len() > MAX_CA {
+        return Err(BAD);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.mode() & 0o077 != 0 || meta.nlink() != 1 {
+            return Err(BAD);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return Err(BAD);
+        }
+    }
+    let mut pem = vec![];
+    fs::File::open(path)
+        .and_then(|f| f.take(MAX_CA + 1).read_to_end(&mut pem))
+        .map_err(|_| BAD)?;
+    if pem.len() as u64 > MAX_CA {
+        return Err(BAD);
+    }
+    let mut roots = RootCertStore::empty();
+    for certificate in CertificateDer::pem_slice_iter(&pem) {
+        roots.add(certificate.map_err(|_| BAD)?).map_err(|_| BAD)?;
+    }
+    if roots.is_empty() {
+        return Err(BAD);
+    }
+    // Deprecated for lacking post-quantum key exchange. It is the provider the
+    // HTTP client already links, and builds on every release platform.
+    #[allow(deprecated)]
+    let provider = ring::default_provider();
+    let tls = ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()
+        .map_err(|_| BAD)?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(MakeRustlsConnect::new(tls))
+}
+
 fn error(e: postgres::Error) -> &'static str {
     match e.code().map(|c| c.code()) {
         Some(code) if code.starts_with("23") => "sql_constraint",
@@ -32,24 +97,49 @@ fn error(e: postgres::Error) -> &'static str {
 }
 
 impl Postgres {
-    pub(super) fn open(url: &str) -> Result<Self> {
+    pub(super) fn open(url: &str, ca: Option<&str>) -> Result<Self> {
         let mut config = url.parse::<Config>().map_err(|_| "invalid_database")?;
-        // This adapter has no TLS client. Never send credentials to a remote
-        // address or allow hostaddr to override a checked socket/host.
+        // Never let hostaddr override a checked socket or host.
         if config.get_hosts().is_empty()
             || !config.get_hostaddrs().is_empty()
             || !config.get_hosts().iter().all(|host| match host {
-                Host::Tcp(name) => name.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()),
+                Host::Tcp(_) => true,
                 #[cfg(unix)]
                 Host::Unix(path) => path.is_absolute(),
             })
         {
             return Err("invalid_database");
         }
-        let mut client = config
-            .connect_timeout(Duration::from_secs(5))
-            .connect(NoTls)
-            .map_err(|_| UNAVAILABLE)?;
+        // Without TLS, credentials may only reach this machine.
+        let local = config.get_hosts().iter().all(|host| match host {
+            Host::Tcp(name) => name.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()),
+            #[cfg(unix)]
+            Host::Unix(_) => true,
+        });
+        let tls = match ca {
+            None if !local => return Err("invalid_database"),
+            None => None,
+            // A configured authority means TLS. Refuse any form that could
+            // connect without it: another sslmode, or a socket.
+            Some(path) => {
+                if config.get_ssl_mode() != SslMode::Require
+                    || !config
+                        .get_hosts()
+                        .iter()
+                        .all(|host| matches!(host, Host::Tcp(_)))
+                {
+                    return Err("invalid_database");
+                }
+                config.channel_binding(ChannelBinding::Require);
+                Some(connector(path)?)
+            }
+        };
+        config.connect_timeout(Duration::from_secs(5));
+        let mut client = match tls {
+            Some(tls) => config.connect(tls),
+            None => config.connect(NoTls),
+        }
+        .map_err(|_| UNAVAILABLE)?;
         client
             .batch_execute(
                 "SET statement_timeout = '5s'; SET lock_timeout = '3s';
@@ -231,3 +321,7 @@ impl<C: GenericClient> Driver for Session<'_, C> {
             ORDER BY 1, 3, 2, 4", &[])
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/postgres_tls.rs"]
+mod tls;
