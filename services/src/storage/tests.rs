@@ -391,3 +391,73 @@ fn sqlite_writes_that_return_rows() {
 fn postgres_writes_that_return_rows() {
     returning(&std::env::var("KSCRIPT_TEST_POSTGRES").unwrap());
 }
+
+#[test]
+fn escaped_identifiers_cannot_hide_the_history_table() {
+    let scratch = Scratch::new("escaped");
+    let mut db = Storage::open(&scratch.path()).unwrap();
+    for sql in [
+        r#"SELECT * FROM U&"\005Fkscript_migrations""#,
+        r#"SELECT * FROM u&"!005Fkscript_migrations" UESCAPE '!'"#,
+    ] {
+        let request = ["sql.query", sql, "0"];
+        assert_eq!(call(&mut db, &request).unwrap_err(), INVALID, "{sql}");
+    }
+}
+
+#[test]
+#[ignore = "requires KSCRIPT_TEST_POSTGRES pointing at a disposable empty PostgreSQL database"]
+fn postgres_queries_cannot_write() {
+    let mut db = Storage::open(&std::env::var("KSCRIPT_TEST_POSTGRES").unwrap()).unwrap();
+    // Every step creates one object, so none needs a semicolon.
+    let setup = [
+        "sql.migrate",
+        "1",
+        "1",
+        "CREATE TABLE ksql_ro (id INTEGER)",
+        "1",
+        "DROP TABLE ksql_ro",
+        "2",
+        "1",
+        "CREATE SEQUENCE ksql_ro_seq",
+        "1",
+        "DROP SEQUENCE ksql_ro_seq",
+        "3",
+        "1",
+        "CREATE FUNCTION ksql_ro_write() RETURNS int LANGUAGE sql \
+         AS 'INSERT INTO ksql_ro VALUES (1) RETURNING id'",
+        "1",
+        "DROP FUNCTION ksql_ro_write",
+    ];
+    call(&mut db, &setup).unwrap();
+    let query = |db: &mut Storage, sql: &str| call(db, &["sql.query", sql, "0"]);
+
+    for sql in [
+        "SELECT nextval('ksql_ro_seq')",
+        "SELECT setval('ksql_ro_seq', 50)",
+        "SELECT ksql_ro_write()",
+        "SELECT set_config('transaction_read_only', 'off', true)",
+    ] {
+        assert!(query(&mut db, sql).is_err(), "{sql}");
+    }
+    assert_eq!(
+        query(&mut db, "SELECT count(*) AS n FROM ksql_ro").unwrap(),
+        ["1", "n", "i0"]
+    );
+    assert_eq!(
+        query(&mut db, "SELECT is_called AS used FROM ksql_ro_seq").unwrap(),
+        ["1", "used", "b0"]
+    );
+
+    // A session setting made by a query does not outlive it.
+    for sql in [
+        "SELECT set_config('statement_timeout', '0', false) AS v",
+        "SELECT set_config('default_transaction_read_only', 'on', false) AS v",
+    ] {
+        query(&mut db, sql).unwrap();
+    }
+    let timeout = "SELECT current_setting('statement_timeout') AS v";
+    assert_eq!(query(&mut db, timeout).unwrap(), ["1", "v", "t5s"]);
+    let insert = ["sql.execute", "INSERT INTO ksql_ro VALUES (2)", "0"];
+    assert_eq!(call(&mut db, &insert).unwrap(), ["1"]);
+}

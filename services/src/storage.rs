@@ -178,10 +178,13 @@ fn count(fields: &mut Iter<'_, String>, max: usize) -> Result<usize> {
 fn sql<'a>(source: &'a str, allowed: &[&str]) -> Result<&'a str> {
     let text = source.trim().strip_suffix(';').unwrap_or(source.trim());
     let verb = text.split_ascii_whitespace().next().ok_or(INVALID)?;
+    let lower = text.to_ascii_lowercase();
     if text.len() > MAX_SQL
         || text.contains([';', '\0'])
         || !allowed.iter().any(|v| verb.eq_ignore_ascii_case(v))
-        || text.to_ascii_lowercase().contains("_kscript_migrations")
+        || lower.contains("_kscript_migrations")
+        // PostgreSQL's escaped identifiers can spell any name.
+        || lower.contains("u&\"")
     {
         return Err(INVALID);
     }
