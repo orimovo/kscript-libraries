@@ -1,0 +1,114 @@
+// Sign-in with an OpenID Connect provider. The provider process holds the
+// client secret, checks every token and owns the sessions. This package only
+// reads the request and maps results to statuses.
+import "kscript/service" as service
+import "kscript/http" as http
+
+fn sessionCookie(): string => "__Host-oidc-session"
+
+fn isHex256(value: string): bool {
+    return value.length == 64 and value->containsOnly("0123456789abcdef")
+}
+
+// Empty when absent, repeated or malformed. Other cookies are ignored.
+fn secret(headers: map, name: string): string {
+    let raw: string = headers->get("cookie", "")
+    if raw.length > 8192 { return "" }
+    var found = ""
+    var count = 0
+    for part in raw->split(";") {
+        let entry = part->trim()
+        if entry->startsWith(name + "=") {
+            found = entry->after("=")
+            count += 1
+        }
+    }
+    return count == 1 and isHex256(found) ? found : ""
+}
+
+fn account(values: list<string>, from: int): Account {
+    return {subject: values[from], name: values[from + 1], email: values[from + 2]}
+}
+
+fn visitor(): Viewer => {csrf: ""}
+
+fn read(reply: service.Reply): Viewer {
+    if not reply.ok and reply.code == "credentials" { return visitor() }
+    if not reply.ok or reply.values.length != 4 or not isHex256(reply.values[0]) => throw OidcService "Invalid session"
+    return {csrf: reply.values[0], account: account(reply.values, 1)}
+}
+
+/// The session of a request, with the token its forms must post back.
+export fn viewer(request: http.Request): Viewer {
+    let session = secret(request.headers, sessionCookie())
+    if session == "" { return visitor() }
+    return read(service.call(["oidc.session", session]))
+}
+
+/// The signed-in account, for a handler or guard that asks for one. `null` for a visitor.
+export fn provide(request: http.Request): Account? => viewer(request).account
+
+// A form post from this origin. A page sent with `Referrer-Policy: no-referrer`
+// posts `Origin: null`. Only the browser can set `Sec-Fetch-Site`, so
+// `same-origin` there vouches for such a post.
+fn ownPost(request: http.Request, origin: string): bool {
+    let headers = request.headers
+    let host: string = headers->get("host", "")
+    if request.method != "POST" or host == "" or not origin->startsWith("https://") { return false }
+    if "https://" + host->lower() !== origin { return false }
+    let site: string = headers->get("sec-fetch-site", "")
+    let sent: string = headers->get("origin", "")
+    if sent === origin { return site === "" or site === "same-origin" }
+    return sent === "null" and site === "same-origin"
+}
+
+/// Check a form post: same origin, a session and its CSRF token. A visitor or a
+/// failed check has no `account`, so answer 403.
+export fn post(request: http.Request, origin: string, csrf: string): Viewer {
+    let session = secret(request.headers, sessionCookie())
+    if session == "" or not isHex256(csrf) or not ownPost(request, origin) { return visitor() }
+    return read(service.call(["oidc.post", session, csrf]))
+}
+
+/// End every session of an account, for an app's own removal flow. Returns how many ended.
+export fn revoke(subject: string): int {
+    let reply = service.call(["oidc.revoke", subject])
+    if not reply.ok or reply.values.length != 1 => throw OidcService "Sessions could not be ended"
+    return reply.values[0]->toInt(0)
+}
+
+// The body of a signed message, or empty when the request is not one.
+fn signed(request: http.Request, expected: string): string {
+    let header: string = request.headers->get("content-type", "")
+    if request.method != "POST" or request.body.length > 16384 or not header->contains("/") { return "" }
+    let media = header->contains(";") ? header->before(";") : header
+    return media->trim()->lower() == expected ? request.body->trim() : ""
+}
+
+fn refused(code: string): http.StatusCode {
+    if code in ["invalid_request", "authentication_failed", "invalid_issuer", "invalid_audience"] { return http.badRequest }
+    // The sender retries a 503, so nothing is lost while the provider is down.
+    return http.serviceUnavailable
+}
+
+/// Check an `application/secevent+jwt` account notice. A `purged` account has
+/// already lost its sessions here: delete your own data, then answer `status`.
+export fn notice(request: http.Request): Notice {
+    let body = signed(request, "application/secevent+jwt")
+    if body == "" { return {status: http.badRequest, error: "invalid_request", event: "", subject: ""} }
+    let reply = service.call(["oidc.notice", body])
+    if not reply.ok { return {status: refused(reply.code), error: reply.code, event: "", subject: ""} }
+    if reply.values.length != 2 => throw OidcService "Invalid notice result"
+    return {status: http.accepted, error: "", event: reply.values[0], subject: reply.values[1]}
+}
+
+/// Check an `application/jwt` question about one account. Answer 200 with your
+/// JSON for `subject`, or `status` when it is refused.
+export fn question(request: http.Request): Question {
+    let body = signed(request, "application/jwt")
+    if body == "" { return {status: http.badRequest, error: "invalid_request", kind: "", subject: ""} }
+    let reply = service.call(["oidc.question", body])
+    if not reply.ok { return {status: refused(reply.code), error: reply.code, kind: "", subject: ""} }
+    if reply.values.length != 2 => throw OidcService "Invalid question result"
+    return {status: http.ok, error: "", kind: reply.values[0], subject: reply.values[1]}
+}
