@@ -176,6 +176,26 @@ impl Postgres {
     }
 
     fn dispatch(&mut self, request: Request<'_>) -> Result<Vec<String>> {
+        if matches!(request, Request::Query(_)) {
+            // A SELECT can call functions that write. The database refuses
+            // them here, and rolling back undoes any session setting.
+            let mut tx = self
+                .client
+                .build_transaction()
+                .read_only(true)
+                .start()
+                .map_err(error)?;
+            let reply = request.apply(&mut Session {
+                client: &mut tx,
+                cache: &mut self.cache,
+            });
+            tx.rollback().map_err(error)?;
+            // Session locks survive a rollback and could block migrations.
+            self.client
+                .batch_execute("SELECT pg_advisory_unlock_all()")
+                .map_err(error)?;
+            return reply;
+        }
         if !request.atomic() {
             return request.apply(&mut Session {
                 client: &mut self.client,
