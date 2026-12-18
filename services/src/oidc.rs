@@ -22,7 +22,11 @@ const MAX_LOGINS: i64 = 16_384;
 const MAX_TOKEN: usize = 16 * 1024;
 const MAX_DOCUMENT: usize = 64 * 1024;
 const MAX_KEYS: usize = 16;
-const FETCH_TIMEOUT: Duration = Duration::from_millis(1500);
+// Three requests must still fit inside the host's five-second deadline.
+const FETCH_TIMEOUT: Duration = Duration::from_millis(1200);
+// How long a failed discovery or key request is remembered, so an outage or
+// forged messages cannot make every call wait on the provider.
+const BACKOFF: Duration = Duration::from_secs(10);
 const CACHE_LIFETIME: Duration = Duration::from_secs(3600);
 const REFETCH_GAP: Duration = Duration::from_secs(60);
 const SKEW: i64 = 60;
@@ -80,8 +84,8 @@ pub struct Oidc {
     transport: Option<(Runtime, reqwest::Client)>,
     discovery: Option<Discovery>,
     keys: Option<(Instant, Vec<Key>)>,
-    // The last refetch attempt, so a failing key endpoint is not hammered.
-    tried: Option<Instant>,
+    discovery_failed: Option<Instant>,
+    keys_failed: Option<Instant>,
 }
 
 fn now() -> Result<i64, &'static str> {
@@ -290,8 +294,13 @@ impl Oidc {
             ) STRICT;
             CREATE INDEX IF NOT EXISTS oidc_login_expiry ON oidc_logins(expires_at);
             CREATE TABLE IF NOT EXISTS oidc_sessions (
-                digest TEXT PRIMARY KEY, issuer TEXT NOT NULL, subject TEXT NOT NULL,
-                name TEXT NOT NULL, email TEXT NOT NULL, expires_at INTEGER NOT NULL
+                digest TEXT PRIMARY KEY, client TEXT NOT NULL, issuer TEXT NOT NULL,
+                subject TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL,
+                expires_at INTEGER NOT NULL
+            ) STRICT;
+            CREATE TABLE IF NOT EXISTS oidc_purged (
+                client TEXT NOT NULL, issuer TEXT NOT NULL, subject TEXT NOT NULL,
+                expires_at INTEGER NOT NULL, PRIMARY KEY (client, issuer, subject)
             ) STRICT;
             CREATE INDEX IF NOT EXISTS oidc_session_subject ON oidc_sessions(issuer, subject);
             CREATE INDEX IF NOT EXISTS oidc_session_expiry ON oidc_sessions(expires_at);
@@ -308,7 +317,8 @@ impl Oidc {
             transport: None,
             discovery: None,
             keys: None,
-            tried: None,
+            discovery_failed: None,
+            keys_failed: None,
         })
     }
 
@@ -334,8 +344,9 @@ impl Oidc {
                 }
                 let count = db
                     .execute(
-                        "DELETE FROM oidc_sessions WHERE subject=?1",
-                        params![subject],
+                        "DELETE FROM oidc_sessions
+                         WHERE client=?1 AND rtrim(issuer,'/')=?2 AND subject=?3",
+                        params![self.settings.client_id, self.settings.issuer, subject],
                     )
                     .map_err(|_| "storage")?;
                 Ok(vec![count.to_string()])
@@ -353,7 +364,12 @@ impl Oidc {
                 .max_blocking_threads(2)
                 .build()
                 .map_err(|_| "unavailable")?;
-            let client = http_client().build().map_err(|_| "unavailable")?;
+            // This runtime only runs during a call, so it would not notice a
+            // server closing an idle connection. Never reuse one.
+            let client = http_client()
+                .pool_max_idle_per_host(0)
+                .build()
+                .map_err(|_| "unavailable")?;
             self.transport = Some((runtime, client));
         }
         let (runtime, client) = self.transport.as_ref().ok_or("unavailable")?;
@@ -401,45 +417,64 @@ impl Oidc {
             .as_ref()
             .is_none_or(|d| d.fetched.elapsed() >= CACHE_LIFETIME)
         {
-            let url = address(&format!(
-                "{}/.well-known/openid-configuration",
-                self.settings.issuer
-            ))
-            .map_err(|_| "unavailable")?;
-            let doc = self.json(url, None)?;
-            let issuer = text(&doc, "issuer").ok_or("unavailable")?;
-            if issuer.strip_suffix('/').unwrap_or(issuer) != self.settings.issuer {
+            if self
+                .discovery_failed
+                .is_some_and(|at| at.elapsed() < BACKOFF)
+            {
                 return Err("unavailable");
             }
-            let browser: Vec<String> = self
-                .settings
-                .browser_origins
-                .iter()
-                .filter_map(|o| address(o).ok())
-                .map(|u| u.origin().ascii_serialization())
-                .chain([self.issuer_origin.clone()])
-                .collect();
-            let endpoint = |name: &str, allowed: &[String]| {
-                let url = text(&doc, name).and_then(|s| address(s).ok())?;
-                allowed
-                    .contains(&url.origin().ascii_serialization())
-                    .then_some(url)
-            };
-            let server = std::slice::from_ref(&self.issuer_origin);
-            let end_session = match doc.get("end_session_endpoint") {
-                None => None,
-                Some(_) => Some(endpoint("end_session_endpoint", &browser).ok_or("unavailable")?),
-            };
-            self.discovery = Some(Discovery {
-                fetched: Instant::now(),
-                issuer: issuer.to_owned(),
-                authorization: endpoint("authorization_endpoint", &browser).ok_or("unavailable")?,
-                token: endpoint("token_endpoint", server).ok_or("unavailable")?,
-                keys: endpoint("jwks_uri", server).ok_or("unavailable")?,
-                end_session,
-            });
+            match self.read_discovery() {
+                Ok(found) => {
+                    self.discovery = Some(found);
+                    self.discovery_failed = None;
+                }
+                Err(code) => {
+                    self.discovery_failed = Some(Instant::now());
+                    return Err(code);
+                }
+            }
         }
         self.discovery.as_ref().ok_or("unavailable")
+    }
+
+    fn read_discovery(&mut self) -> Result<Discovery, &'static str> {
+        let url = address(&format!(
+            "{}/.well-known/openid-configuration",
+            self.settings.issuer
+        ))
+        .map_err(|_| "unavailable")?;
+        let doc = self.json(url, None)?;
+        let issuer = text(&doc, "issuer").ok_or("unavailable")?;
+        if issuer.strip_suffix('/').unwrap_or(issuer) != self.settings.issuer {
+            return Err("unavailable");
+        }
+        let browser: Vec<String> = self
+            .settings
+            .browser_origins
+            .iter()
+            .filter_map(|o| address(o).ok())
+            .map(|u| u.origin().ascii_serialization())
+            .chain([self.issuer_origin.clone()])
+            .collect();
+        let endpoint = |name: &str, allowed: &[String]| {
+            let url = text(&doc, name).and_then(|s| address(s).ok())?;
+            allowed
+                .contains(&url.origin().ascii_serialization())
+                .then_some(url)
+        };
+        let server = std::slice::from_ref(&self.issuer_origin);
+        let end_session = match doc.get("end_session_endpoint") {
+            None => None,
+            Some(_) => Some(endpoint("end_session_endpoint", &browser).ok_or("unavailable")?),
+        };
+        Ok(Discovery {
+            fetched: Instant::now(),
+            issuer: issuer.to_owned(),
+            authorization: endpoint("authorization_endpoint", &browser).ok_or("unavailable")?,
+            token: endpoint("token_endpoint", server).ok_or("unavailable")?,
+            keys: endpoint("jwks_uri", server).ok_or("unavailable")?,
+            end_session,
+        })
     }
 
     // Keys are cached for an hour. An unknown `kid` refetches them, but not
@@ -452,26 +487,33 @@ impl Oidc {
                 return Ok(());
             }
         }
-        if self
-            .tried
-            .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
-        {
+        if self.keys_failed.is_some_and(|at| at.elapsed() < BACKOFF) {
             return Err("unavailable");
         }
-        self.tried = Some(Instant::now());
+        match self.read_keys() {
+            Ok(keys) => {
+                self.keys = Some((Instant::now(), keys));
+                self.keys_failed = None;
+                Ok(())
+            }
+            Err(code) => {
+                self.keys_failed = Some(Instant::now());
+                Err(code)
+            }
+        }
+    }
+
+    fn read_keys(&mut self) -> Result<Vec<Key>, &'static str> {
         let url = self.discover()?.keys.clone();
         let doc = self.json(url, None)?;
-        let keys: Vec<Key> = doc
+        Ok(doc
             .get("keys")
             .and_then(Value::as_array)
             .ok_or("unavailable")?
             .iter()
             .filter_map(key)
             .take(MAX_KEYS)
-            .collect();
-        self.keys = Some((Instant::now(), keys));
-        self.tried = None;
-        Ok(())
+            .collect())
     }
 
     fn signed(&mut self, jws: &Jws) -> Result<bool, &'static str> {
@@ -503,25 +545,28 @@ impl Oidc {
             params![now],
         )
         .map_err(|_| "storage")?;
-        let added = tx
-            .execute(
-                "INSERT INTO oidc_logins SELECT ?1,?2,?3,?4,?5,?6
-                 WHERE (SELECT count(*) FROM oidc_logins) < ?7",
-                params![
-                    digest(&secret),
-                    state,
-                    nonce,
-                    verifier,
-                    safe_path(return_to),
-                    now + LOGIN_SECONDS,
-                    MAX_LOGINS
-                ],
-            )
-            .map_err(|_| "storage")?;
+        // A flood of anonymous sign-ins drops the oldest instead of locking
+        // everyone out.
+        tx.execute(
+            "DELETE FROM oidc_logins WHERE digest IN
+             (SELECT digest FROM oidc_logins ORDER BY expires_at, rowid
+              LIMIT max(0, (SELECT count(*) FROM oidc_logins) - ?1 + 1))",
+            params![MAX_LOGINS],
+        )
+        .map_err(|_| "storage")?;
+        tx.execute(
+            "INSERT INTO oidc_logins VALUES (?1,?2,?3,?4,?5,?6)",
+            params![
+                digest(&secret),
+                digest(&state),
+                nonce,
+                verifier,
+                safe_path(return_to),
+                now + LOGIN_SECONDS
+            ],
+        )
+        .map_err(|_| "storage")?;
         tx.commit().map_err(|_| "storage")?;
-        if added != 1 {
-            return Err("limit");
-        }
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
         let scope = std::iter::once("openid")
             .chain(
@@ -559,26 +604,36 @@ impl Oidc {
         if !is_token(secret) {
             return expired();
         }
-        // The transaction is spent by the first callback, whatever happens next.
-        let pending: Option<(String, String, String, String, i64)> = db
+        // Only a callback carrying the right state spends the sign-in, so
+        // another site cannot cancel it. The first such callback spends it,
+        // whatever happens next.
+        let pending: Option<(String, String, String, i64)> = db
             .query_row(
-                "DELETE FROM oidc_logins WHERE digest=?1
-                 RETURNING state, nonce, verifier, return_to, expires_at",
-                params![digest(secret)],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                "DELETE FROM oidc_logins WHERE digest=?1 AND state=?2
+                 RETURNING nonce, verifier, return_to, expires_at",
+                params![digest(secret), digest(state)],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()
             .map_err(|_| "storage")?;
-        let Some((expected, nonce, verifier, return_to, expires)) = pending else {
-            return expired();
+        let Some((nonce, verifier, return_to, expires)) = pending else {
+            let waiting: bool = db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM oidc_logins WHERE digest=?1 AND expires_at>?2)",
+                    params![digest(secret), now()?],
+                    |r| r.get(0),
+                )
+                .map_err(|_| "storage")?;
+            return if waiting {
+                Ok(vec!["mismatch".to_owned()])
+            } else {
+                expired()
+            };
         };
         if expires <= now()? {
             return expired();
         }
         let outcome = |status: &str| Ok(vec![status.to_owned(), return_to.clone()]);
-        if !same(state, &expected) {
-            return outcome("failed");
-        }
         if !error.is_empty() {
             return outcome(if error == "access_denied" {
                 "declined"
@@ -605,10 +660,23 @@ impl Oidc {
             params![now],
         )
         .map_err(|_| "storage")?;
+        // The account may have been deleted while the code was being exchanged.
+        let purged: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM oidc_purged
+                 WHERE client=?1 AND issuer=?2 AND subject=?3 AND expires_at>?4)",
+                params![self.settings.client_id, issuer, subject, now],
+                |r| r.get(0),
+            )
+            .map_err(|_| "storage")?;
+        if purged {
+            return outcome("failed");
+        }
         tx.execute(
-            "INSERT INTO oidc_sessions VALUES (?1,?2,?3,?4,?5,?6)",
+            "INSERT INTO oidc_sessions VALUES (?1,?2,?3,?4,?5,?6,?7)",
             params![
                 digest(&session),
+                self.settings.client_id,
                 issuer,
                 subject,
                 name,
@@ -672,7 +740,12 @@ impl Oidc {
         Ok(Some((
             subject.to_owned(),
             clean(claims.get("name"), 200),
-            clean(claims.get("email"), 254),
+            // An address the provider calls unverified is not passed on.
+            if claims.get("email_verified") == Some(&Value::Bool(false)) {
+                String::new()
+            } else {
+                clean(claims.get("email"), 254)
+            },
         )))
     }
 
@@ -683,8 +756,13 @@ impl Oidc {
         let (subject, name, email): (String, String, String) = db
             .query_row(
                 "SELECT subject, name, email FROM oidc_sessions
-                 WHERE digest=?1 AND expires_at>?2 AND rtrim(issuer,'/')=?3",
-                params![digest(secret), now()?, self.settings.issuer],
+                 WHERE digest=?1 AND expires_at>?2 AND rtrim(issuer,'/')=?3 AND client=?4",
+                params![
+                    digest(secret),
+                    now()?,
+                    self.settings.issuer,
+                    self.settings.client_id
+                ],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()
@@ -699,8 +777,8 @@ impl Oidc {
         }
         let removed = db
             .execute(
-                "DELETE FROM oidc_sessions WHERE digest=?1",
-                params![digest(secret)],
+                "DELETE FROM oidc_sessions WHERE digest=?1 AND client=?2",
+                params![digest(secret), self.settings.client_id],
             )
             .map_err(|_| "storage")?;
         if removed != 1 {
@@ -773,9 +851,18 @@ impl Oidc {
         // Remember the ID for as long as the message would still be accepted.
         use_once(&tx, claims, &issuer, iat + NOTICE_AGE + SKEW, now)?;
         if let Some(subject) = subject {
+            let client = &self.settings.client_id;
             tx.execute(
-                "DELETE FROM oidc_sessions WHERE issuer=?1 AND subject=?2",
-                params![issuer, subject],
+                "DELETE FROM oidc_sessions WHERE client=?1 AND issuer=?2 AND subject=?3",
+                params![client, issuer, subject],
+            )
+            .map_err(|_| "storage")?;
+            // Outlives any sign-in that had already started.
+            tx.execute("DELETE FROM oidc_purged WHERE expires_at<=?1", params![now])
+                .map_err(|_| "storage")?;
+            tx.execute(
+                "INSERT OR REPLACE INTO oidc_purged VALUES (?1,?2,?3,?4)",
+                params![client, issuer, subject, now + LOGIN_SECONDS + SKEW],
             )
             .map_err(|_| "storage")?;
         }

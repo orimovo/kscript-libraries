@@ -180,6 +180,10 @@ jobs:
             KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@127.0.0.1:54329/postgres" \
               cargo test --locked --release --manifest-path services/Cargo.toml -- --ignored --exact storage::tests::postgres_writes_that_return_rows | tee target/pg-returning-test.log
             grep -F "test result: ok. 1 passed" target/pg-returning-test.log
+            "$pgbin/createdb" -h "$pg" -p 54329 -U kscript readonly
+            KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@127.0.0.1:54329/readonly" \
+              cargo test --locked --release --manifest-path services/Cargo.toml -- --ignored --exact storage::tests::postgres_queries_cannot_write | tee target/pg-readonly-test.log
+            grep -F "test result: ok. 1 passed" target/pg-readonly-test.log
             python3 -B tests/registry.py target/native/release/kscript-registry
           fi
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
@@ -301,6 +305,7 @@ jobs:
           python3 -B tests/ai.py "$cli" "$service"
           python3 -B tests/queue_ops.py "$cli" "$service"
           python3 -B tests/workers.py "$cli" "$service"
+          python3 -B tests/shared_state.py "$cli" "$service"
           python3 -B tests/job_blocks.py "$cli" "$service"
           python3 -B tests/view_render.py "$cli"
           python3 -B tests/webstack.py "$cli" "$service"

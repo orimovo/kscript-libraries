@@ -123,7 +123,7 @@ impl Provider {
                     let body = body.to_string();
                     let _ = write!(
                         stream,
-                        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nLocation: /keys\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nLocation: /keys\r\nContent-Length: {}\r\n\r\n{body}",
                         body.len()
                     );
                 });
@@ -285,9 +285,12 @@ fn callback_is_bound_to_the_browser_that_started_it() {
     let first = start(&mut client, &mut db, "/");
     let second = start(&mut client, &mut db, "//evil.example");
     let crossed = ["oidc.finish", &second.secret, &first.state, "code", ""];
+    // A wrong state signs nobody in and leaves the sign-in waiting.
     let reply = call(&mut client, &mut db, &crossed).unwrap();
-    assert_eq!(reply, ["failed", "/"]);
-    assert_eq!(finish(&mut client, &mut db, &second), ["expired"]);
+    assert_eq!(reply, ["mismatch"]);
+    let claims = provider.id_claims(&second.nonce);
+    provider.answer(200, &provider.signer.token("JWT", &claims));
+    assert_eq!(finish(&mut client, &mut db, &second)[0], "signed_in");
     let unknown = ["oidc.finish", &"a".repeat(64), &first.state, "code", ""];
     assert_eq!(call(&mut client, &mut db, &unknown).unwrap(), ["expired"]);
     let denied = [
@@ -305,7 +308,7 @@ fn callback_is_bound_to_the_browser_that_started_it() {
     db.execute("UPDATE oidc_logins SET expires_at=0", [])
         .unwrap();
     assert_eq!(finish(&mut client, &mut db, &late), ["expired"]);
-    assert!(provider.requests("/token").is_empty());
+    assert_eq!(provider.requests("/token").len(), 1);
 }
 
 #[test]
@@ -571,4 +574,109 @@ fn unreachable_provider_is_reported_as_unavailable() {
         .token("secevent+jwt", &provider.notice_claims("n"));
     let reply = call(&mut client, &mut db, &["oidc.notice", &token]);
     assert_eq!(reply, Err("unavailable"));
+}
+
+#[test]
+fn a_deletion_during_the_exchange_leaves_no_session() {
+    let provider = Provider::start();
+    let (mut client, mut db) = provider.client();
+    let started = start(&mut client, &mut db, "/");
+    let claims = provider.id_claims(&started.nonce);
+    provider.answer(200, &provider.signer.token("JWT", &claims));
+    let notice = provider
+        .signer
+        .token("secevent+jwt", &provider.notice_claims("n"));
+    call(&mut client, &mut db, &["oidc.notice", &notice]).unwrap();
+    assert_eq!(finish(&mut client, &mut db, &started)[0], "failed");
+}
+
+#[test]
+fn sessions_belong_to_one_client_and_revoke_ends_them() {
+    let provider = Provider::start();
+    let (mut client, mut db) = provider.client();
+    let session = sign_in(&provider, &mut client, &mut db);
+    let (mut other, _) = provider.client();
+    other.settings.client_id = "other".to_owned();
+    let read = ["oidc.session", session.as_str()];
+    assert_eq!(call(&mut other, &mut db, &read), Err("credentials"));
+    let revoke = ["oidc.revoke", "player-1"];
+    assert_eq!(call(&mut other, &mut db, &revoke).unwrap(), ["0"]);
+    assert_eq!(call(&mut client, &mut db, &revoke).unwrap(), ["1"]);
+    assert_eq!(call(&mut client, &mut db, &read), Err("credentials"));
+}
+
+#[test]
+fn a_full_login_table_drops_the_oldest() {
+    let provider = Provider::start();
+    let (mut client, mut db) = provider.client();
+    let first = start(&mut client, &mut db, "/");
+    db.execute(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?1)
+         INSERT INTO oidc_logins SELECT 'filler'||i,'','','','/',?2 FROM n",
+        params![MAX_LOGINS - 1, now().unwrap() + LOGIN_SECONDS + 1],
+    )
+    .unwrap();
+    let newest = start(&mut client, &mut db, "/");
+    let count: i64 = db
+        .query_row("SELECT count(*) FROM oidc_logins", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, MAX_LOGINS);
+    assert_eq!(finish(&mut client, &mut db, &first), ["expired"]);
+    let claims = provider.id_claims(&newest.nonce);
+    provider.answer(200, &provider.signer.token("JWT", &claims));
+    assert_eq!(finish(&mut client, &mut db, &newest)[0], "signed_in");
+}
+
+#[test]
+fn failed_provider_requests_are_not_repeated_at_once() {
+    let provider = Provider::start();
+    let (mut client, mut db) = provider.client();
+    provider.state.lock().unwrap().keys = json!([]);
+    let token = provider
+        .signer
+        .token("secevent+jwt", &provider.notice_claims("n"));
+    for _ in 0..3 {
+        let reply = call(&mut client, &mut db, &["oidc.notice", &token]);
+        assert_eq!(reply, Err("unavailable"));
+    }
+    assert_eq!(provider.requests("/keys").len(), 1);
+
+    let provider = Provider::start();
+    let (mut client, mut db) = provider.client();
+    provider.state.lock().unwrap().discovery = json!([]);
+    for _ in 0..3 {
+        assert_eq!(
+            call(&mut client, &mut db, &["oidc.begin", "/"]),
+            Err("unavailable")
+        );
+    }
+    assert_eq!(
+        provider.requests("/.well-known/openid-configuration").len(),
+        1
+    );
+}
+
+#[test]
+fn keys_and_issuers_outside_the_rules_are_refused() {
+    let signer = Signer::new("one");
+    assert!(key(&signer.jwk()).is_some());
+    for (name, value) in [
+        ("use", "enc"),
+        ("crv", "P-384"),
+        ("kty", "RSA"),
+        ("x", "AA"),
+    ] {
+        let mut jwk = signer.jwk();
+        jwk[name] = json!(value);
+        assert!(key(&jwk).is_none(), "{name}");
+    }
+    let db = Connection::open_in_memory().unwrap();
+    for issuer in ["http://account.example.org", "https://account.example.org/"] {
+        let settings: Settings = serde_json::from_value(json!({
+            "issuer": issuer, "clientId": "site", "clientSecret": "fixture",
+            "redirectUri": "https://site.test/auth/callback",
+        }))
+        .unwrap();
+        assert!(Oidc::open(settings, &db).is_err(), "{issuer}");
+    }
 }
