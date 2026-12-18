@@ -125,7 +125,7 @@ export fn urlEncode(self: string): string {
     let digits = "0123456789ABCDEF"
     var out = ""
     for byte in self->utf8Bytes() {
-        let letter = [byte]->utf8Text()
+        let letter = [byte]->utf8Text() ?? ""
         if byte < 128 and "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"->contains(letter) {
             out += letter
         } else {
@@ -141,15 +141,15 @@ export fn fromCodePoint(self: int): string {
         throw CollectionError "Not a Unicode scalar value"
     }
     if self < 128 {
-        return [self]->utf8Text()
+        return [self]->utf8Text() ?? ""
     }
     if self < 2048 {
-        return [192 + self->divFloor(64), 128 + self->modFloor(64)]->utf8Text()
+        return [192 + self->divFloor(64), 128 + self->modFloor(64)]->utf8Text() ?? ""
     }
     if self < 65536 {
-        return [224 + self->divFloor(4096), 128 + self->divFloor(64)->modFloor(64), 128 + self->modFloor(64)]->utf8Text()
+        return [224 + self->divFloor(4096), 128 + self->divFloor(64)->modFloor(64), 128 + self->modFloor(64)]->utf8Text() ?? ""
     }
-    return [240 + self->divFloor(262144), 128 + self->divFloor(4096)->modFloor(64), 128 + self->divFloor(64)->modFloor(64), 128 + self->modFloor(64)]->utf8Text()
+    return [240 + self->divFloor(262144), 128 + self->divFloor(4096)->modFloor(64), 128 + self->divFloor(64)->modFloor(64), 128 + self->modFloor(64)]->utf8Text() ?? ""
 }
 
 fn bits(left: int, right: int, either: bool): int {
