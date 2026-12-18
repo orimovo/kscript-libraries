@@ -110,8 +110,8 @@ for id in ids {
 - `failedIds(name, after: 0, limit: 20)` lists failed IDs in ascending order. Request 1 to 100 per page and use the last ID as the next exclusive cursor. A running scan can miss an earlier job that fails later. Restart at zero to refresh.
 - `inspectFailed(name, id)` returns the ID, payload and attempt count, or null if the job is no longer failed in this queue. Treat payloads as sensitive. Inspection never returns a lease, lease digest or deduplication key.
 - After reviewing the failure, call `retryFailed(name, id)` to reset the attempt count and make the same job ready. The key, ID, payload and attempt limit are preserved. A new reservation issues a fresh lease. Call `forgetFailed(name, id)` to permanently delete the failure and release its key.
-- `pruneFailed(name, olderThan: 7d)` permanently deletes this queue's failures at least that old and returns the count. A job's age runs from its last lease deadline or retry time. Nothing prunes on its own, so call it from the worker or a periodic task.
 - Both mutations return false for an absent job, another queue, an active lease or a job with attempts remaining. Each checks eligibility and writes atomically. A failure can change between inspection and a mutation.
+- `pruneFailed(name, olderThan: 7d)` permanently deletes this queue's failures at least that old and returns the count. A job's age runs from its last lease deadline or scheduled retry time, rounded up to whole seconds. It needs `kscript-services` `0.1.0-rc.10` or newer. Pruning a failed scheduled job unblocks its schedule. Nothing prunes on its own, so call it from the worker or a periodic task.
 
 ## Schedule a non-overlapping task
 
@@ -122,7 +122,7 @@ let scheduled = queue.schedule("reports", "summary", "generate-summary", everySe
 if scheduled != null { echo "Queued {scheduled}" }
 ```
 
-Run this script periodically with an external timer. On the first call, the provider enqueues one job immediately. Later calls return null until the interval has elapsed **and** the previous job has been acknowledged or its failure explicitly discarded. Queued, leased, delayed and failed jobs all block another submission. Use a stable task slug of up to 128 bytes. Each queue and task pair has an independent, persistent record. An interval is 1 to 2592000 seconds. The next deadline uses the provider's clock and the interval at successful enqueue. A late call submits just one occurrence. Changing the interval takes effect at the next successful submission.
+Run this script periodically with an external timer. On the first call, the provider enqueues one job immediately. Later calls return null until the interval has elapsed **and** the previous job has been acknowledged or its failure explicitly discarded or pruned. Queued, leased, delayed and failed jobs all block another submission. Use a stable task slug of up to 128 bytes. Each queue and task pair has an independent, persistent record. An interval is 1 to 2592000 seconds. The next deadline uses the provider's clock and the interval at successful enqueue. A late call submits just one occurrence. Changing the interval takes effect at the next successful submission.
 
 Concurrent calls share one database transaction for the job and deadline. An expired lease can still cause redelivery of the **same** job. Make its work idempotent. The scheduler accepts intervals in seconds. Cron expressions are unsupported.
 

@@ -110,7 +110,9 @@ export fn forgetFailed(name: slug, id: JobId): bool {
 /// releases their keys. Ages run from that attempt's lease deadline or retry time, so a job is
 /// kept at least this long. Returns how many were removed.
 export fn pruneFailed(name: slug, olderThan: duration): int {
-    let age: PruneSeconds = (olderThan / 1s)->floor()
+    if olderThan < 0s => throw QueueError "A prune age cannot be negative"
+    // Round up, so a job is never removed younger than asked.
+    let age: PruneSeconds = (olderThan / 1s)->ceil()
     let reply = service.call(["queue.pruneFailed", "{name}", "{age}"])
     if not reply.ok or reply.values.length != 1 => throw QueueError "Failed to prune failed jobs"
     let count = reply.values[0]->toInt(-1)

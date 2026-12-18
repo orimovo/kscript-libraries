@@ -416,7 +416,7 @@ fn postgres_time_and_bytea_casts() {
         let args = ["sql.execute", insert, "3", row[0], row[1], row[2]];
         assert_eq!(call(&mut db, &args).unwrap(), ["1"]);
     }
-    let read = "SELECT (extract(epoch FROM at) * 1000)::int8 AS ms, \
+    let read = "SELECT floor(extract(epoch FROM at) * 1000)::int8 AS ms, \
                 to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS iso, \
                 encode(hash, 'hex') AS hex FROM ksql_casts ORDER BY id";
     assert_eq!(

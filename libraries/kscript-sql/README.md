@@ -69,12 +69,12 @@ if not rows.ok or rows.rows[0].title != "O'Brien" => throw ExampleError "Book lo
 
 Use one statement per string. Bind consecutive `$1`, `$2` parameters. The provider supports integers, finite floats, booleans, text and null. KScript email, UUID, handle, IP and slug parameters become canonical text. SQLite returns booleans as integers. Use explicit casts for PostgreSQL parameters with no inferred type, and cast unsupported result types such as timestamps or numeric to text. Select distinct, nonempty column names. Each statement accepts at most 256 parameters and 64 KiB of SQL. A service frame fits 1 MiB and 8,192 fields, including headers. Limit and page larger queries.
 
-PostgreSQL `timestamptz` and `bytea` columns are read and written through casts. Times below are whole milliseconds since 1970.
+PostgreSQL `timestamptz` and `bytea` columns are read and written through casts. Times below are whole milliseconds since 1970. Declare such columns `timestamptz(3)`: a column with microseconds, such as one filled by `now()`, never equals the milliseconds read from it.
 
 | Need | SQL |
 | --- | --- |
 | Write a time | `to_timestamp($1::int8 / 1000.0)` |
-| Read a time to compare or subtract | `(extract(epoch FROM at) * 1000)::int8 AS at_ms` |
+| Read a time to compare or subtract | `floor(extract(epoch FROM at) * 1000)::int8 AS at_ms` |
 | Read a time to show | `to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS at` |
 | Write or match bytes | `decode($1, 'hex')` |
 | Read bytes | `encode(hash, 'hex') AS hash` |
