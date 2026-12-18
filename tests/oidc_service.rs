@@ -126,6 +126,9 @@ impl Provider {
                         "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nLocation: /keys\r\nContent-Length: {}\r\n\r\n{body}",
                         body.len()
                     );
+                    // Close an unannounced idle connection a little later, as
+                    // real servers do.
+                    std::thread::sleep(Duration::from_millis(100));
                 });
             }
         });
@@ -679,4 +682,17 @@ fn keys_and_issuers_outside_the_rules_are_refused() {
         .unwrap();
         assert!(Oidc::open(settings, &db).is_err(), "{issuer}");
     }
+}
+
+// The runtime only runs during a call, so it cannot see the server close a
+// connection in between. A pooled one would fail the token exchange.
+#[test]
+fn a_connection_closed_between_calls_does_not_fail_the_sign_in() {
+    let provider = Provider::start();
+    let (mut client, mut db) = provider.client();
+    let started = start(&mut client, &mut db, "/");
+    std::thread::sleep(Duration::from_millis(300));
+    let claims = provider.id_claims(&started.nonce);
+    provider.answer(200, &provider.signer.token("JWT", &claims));
+    assert_eq!(finish(&mut client, &mut db, &started)[0], "signed_in");
 }

@@ -128,9 +128,7 @@ impl Rows {
                     b'n' => 4,
                     b'b' => 5,
                     // Scripts print floats without an exponent: 1e300 is long.
-                    b'f' => cell[1..]
-                        .parse::<f64>()
-                        .map_or(0, |n| n.to_string().len() + 2),
+                    b'f' => cell[1..].parse::<f64>().map_or(0, |n| n.to_string().len() + 2),
                     _ => cell.len() - 1,
                 };
             }

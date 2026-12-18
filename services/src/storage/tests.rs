@@ -301,16 +301,8 @@ fn migrations_can_add_a_column() {
     let mut db = Storage::open(&scratch.path()).unwrap();
     call(&mut db, FIRST).unwrap();
     let two = [
-        "sql.migrate",
-        "1",
-        "1",
-        UP,
-        "1",
-        DOWN,
-        "2",
-        "1",
-        "ALTER TABLE ksql_books ADD COLUMN extra TEXT NOT NULL DEFAULT 'x'",
-        "1",
+        "sql.migrate", "1", "1", UP, "1", DOWN, "2", "1",
+        "ALTER TABLE ksql_books ADD COLUMN extra TEXT NOT NULL DEFAULT 'x'", "1",
         "ALTER TABLE ksql_books DROP COLUMN extra",
     ];
     assert_eq!(call(&mut db, &two).unwrap(), ["2"]);
@@ -354,11 +346,7 @@ fn returning(url: &str) {
     // The read operation and the row-less one never write.
     let second = "INSERT INTO ksql_returning (id) VALUES (2)";
     for request in [
-        &[
-            "sql.query",
-            "INSERT INTO ksql_returning (id) VALUES (2) RETURNING id",
-            "0",
-        ][..],
+        &["sql.query", "INSERT INTO ksql_returning (id) VALUES (2) RETURNING id", "0"][..],
         &[
             "sql.query",
             "WITH x AS (SELECT 2) INSERT INTO ksql_returning (id) SELECT * FROM x RETURNING id",
