@@ -180,6 +180,10 @@ jobs:
             KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@127.0.0.1:54329/postgres" \
               cargo test --locked --release --manifest-path services/Cargo.toml -- --ignored --exact storage::tests::postgres_writes_that_return_rows | tee target/pg-returning-test.log
             grep -F "test result: ok. 1 passed" target/pg-returning-test.log
+            "$pgbin/createdb" -h "$pg" -p 54329 -U kscript casts
+            KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@127.0.0.1:54329/casts" \
+              cargo test --locked --release --manifest-path services/Cargo.toml -- --ignored --exact storage::tests::postgres_time_and_bytea_casts | tee target/pg-casts-test.log
+            grep -F "test result: ok. 1 passed" target/pg-casts-test.log
             "$pgbin/createdb" -h "$pg" -p 54329 -U kscript readonly
             KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@127.0.0.1:54329/readonly" \
               cargo test --locked --release --manifest-path services/Cargo.toml -- --ignored --exact storage::tests::postgres_queries_cannot_write | tee target/pg-readonly-test.log
@@ -301,6 +305,7 @@ jobs:
           unset KSCRIPT_TEST_POSTGRES
           python3 -B tests/identity.py "$cli" "$service"
           python3 -B tests/browser_auth.py "$cli" "$service"
+          python3 -B tests/oidc.py "$cli" "$service"
           python3 -B tests/portable.py "$cli"
           python3 -B tests/openapi.py "$cli" "$service"
           python3 -B tests/mail.py "$cli" "$service"

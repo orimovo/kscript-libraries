@@ -1,0 +1,31 @@
+import "kscript/http" as http
+import "kscript/routes" as routes
+
+fn fixed(): string => "fixed"
+fn one(id: string): string => "one [" + id + "]"
+fn tree(rest: string): string => "tree [" + rest + "]"
+fn orbit(id: string, rest: string): string => id + " [" + rest + "]"
+fn raw(request: http.Request): string => request.path
+fn verb(request: http.Request): string => request.method
+// A guard on the raw path must not be bypassed by another spelling.
+fn never(): bool => false
+fn inside(rest: string): bool => rest->startsWith("open")
+fn links(): string => routes.url(files, rest: "a b/c%/é") + " " + routes.url(files, rest: "") + " " + routes.url(spaced) + " " + routes.url(accented)
+
+routes {
+    get("/orbit/new", fixed)
+    get("/orbit/:id", one)
+    get("/orbit/:id/:rest*", orbit)
+    get("/files/:rest*", tree)->name(files)
+    get("/guarded/:rest*", tree)->can(inside)
+    group("/g") {
+        get("/:rest*", tree)
+    }
+    get("/a b", fixed)->name(spaced)
+    get("/café/@x", fixed)->name(accented)
+    get("/admin/keys", fixed)->can(never)
+    get("/raw/:id", raw)
+    get("/links", links)
+    any("/any", verb)
+    match("/match", [http.Method.GET, http.Method.DELETE], verb)
+}

@@ -28,13 +28,23 @@ fn apply(status: http.StatusCode, policy: gate.Guard?): http.StatusCode {
 
 /// Starts a Scope for the incoming request, or the given one. An optional guard is evaluated first and can set a failure status before any route is selected.
 export fn block(with: gate.Guard? = null, request: http.Request? = null): Scope {
-    let incoming: http.Request = request ?? http.receive()
+    let received: http.Request = request ?? http.receive()
+    // A path that does not decode answers 400 before any route or guard.
+    let incoming: http.Request = received.status == http.ok and codec.pathSegments(received.path) == null ? refused(received) : received
     return {request: incoming, status: apply(incoming.status, with), selected: false, allow: [],
             prefix: "/", parents: [], params: {}}
 }
 
+fn refused(request: http.Request): http.Request {
+    return {status: http.badRequest, method: request.method, path: request.path, query: request.query, headers: request.headers, body: request.body}
+}
+
 fn join(prefix: string, path: string): string {
     if not path->startsWith("/") or path->contains("?") or path->contains("#") => throw RouteContract "Expected an absolute route path without query or fragment"
+    // Patterns are written decoded: `url` does the encoding.
+    if path->contains("%") => throw RouteContract "Expected a route path without percent escapes"
+    // A request with an empty segment is 400, so such a route could never match.
+    if path != "/" and (path->endsWith("/") or path->contains("//")) => throw RouteContract "Expected a route path without empty segments"
     return prefix == "/" ? path : (path == "/" ? prefix : prefix + path)
 }
 
@@ -108,26 +118,41 @@ export fn modifyRequire(self: Scope, rule: policies.Policy): Scope {
     return restrict(self, rule->check(self.request))
 }
 
-fn select(self: Scope, method: http.Method, path: string): Scope {
+// A literal route compares with the decoded request path.
+fn same(pattern: string, path: string): bool {
+    if not path->contains("%") { return path === pattern }
+    let parts = codec.pathSegments(path)
+    return parts != null and parts == pattern->slice(1)->split("/")
+}
+
+fn select(self: Scope, methods: list<http.Method>, path: string): Scope {
     if self.selected or self.request.status != http.ok { return self }
     let pattern = join(self.prefix, path)
     var params = {}
     if pattern->contains("/:") {
         // Check the path separately so HEAD and Allow follow declaration order.
-        let table = router.table([router.route(method, pattern, "handler")])
-        let hit = router.match(table, method, self.request.path)
+        let table = router.table([router.route("GET", pattern, "handler")])
+        let hit = router.matchSegments(table, "GET", codec.pathSegments(self.request.path) ?? [])
+        if hit.status == router.badRequest {
+            return {request: refused(self.request), status: self.status, selected: false, allow: [],
+                    prefix: self.prefix, parents: self.parents, params: {}}
+        }
         if hit.status != router.ok { return self }
         if self.status == http.ok { params = hit.params }
-    } else if self.request.path !== pattern { return self }
-    let get = method == http.Method.GET
-    if self.request.method === method or (get and self.request.method === http.Method.HEAD) {
+    } else if not same(pattern, self.request.path) { return self }
+    var selected = false
+    // Only a path hit needs to record allowed methods for a possible 405.
+    var allow = self.allow
+    for method in methods {
+        let get = method == http.Method.GET
+        if self.request.method === method or (get and self.request.method === http.Method.HEAD) { selected = true }
+        if not (method in allow) { allow = allow->push(method) }
+        if get and not (http.Method.HEAD in allow) { allow = allow->push(http.Method.HEAD) }
+    }
+    if selected {
         return {request: self.request, status: self.status, selected: true, allow: [],
                 prefix: self.prefix, parents: self.parents, params: params}
     }
-    // Only a path hit needs to record allowed methods for a possible 405.
-    var allow = self.allow
-    if not (method in allow) { allow = allow->push(method) }
-    if get and not (http.Method.HEAD in allow) { allow = allow->push(http.Method.HEAD) }
     return {request: self.request, status: self.status, selected: false, allow: allow,
             prefix: self.prefix, parents: self.parents, params: {}}
 }
@@ -143,19 +168,26 @@ fn select(self: Scope, method: http.Method, path: string): Scope {
 
     assert(show(7) == "book 7")
 }
-export fn get(self: Scope, path: string): Scope => select(self, http.Method.GET, path)
+export fn get(self: Scope, path: string): Scope => select(self, [http.Method.GET], path)
 /// Selects this route if the request is a HEAD for the path, within the current group prefix.
-export fn head(self: Scope, path: string): Scope => select(self, http.Method.HEAD, path)
+export fn head(self: Scope, path: string): Scope => select(self, [http.Method.HEAD], path)
 /// Selects this route if the request is a POST for the path, within the current group prefix.
-export fn post(self: Scope, path: string): Scope => select(self, http.Method.POST, path)
+export fn post(self: Scope, path: string): Scope => select(self, [http.Method.POST], path)
 /// Selects this route if the request is a PUT for the path, within the current group prefix.
-export fn put(self: Scope, path: string): Scope => select(self, http.Method.PUT, path)
+export fn put(self: Scope, path: string): Scope => select(self, [http.Method.PUT], path)
 /// Selects this route if the request is a PATCH for the path, within the current group prefix.
-export fn patch(self: Scope, path: string): Scope => select(self, http.Method.PATCH, path)
+export fn patch(self: Scope, path: string): Scope => select(self, [http.Method.PATCH], path)
 /// Selects this route if the request is a DELETE for the path, within the current group prefix.
-export fn delete(self: Scope, path: string): Scope => select(self, http.Method.DELETE, path)
+export fn delete(self: Scope, path: string): Scope => select(self, [http.Method.DELETE], path)
 /// Selects this route if the request is an OPTIONS for the path, within the current group prefix.
-export fn options(self: Scope, path: string): Scope => select(self, http.Method.OPTIONS, path)
+export fn options(self: Scope, path: string): Scope => select(self, [http.Method.OPTIONS], path)
+/// Selects this route for every supported method on the path, so it never answers 405.
+export fn any(self: Scope, path: string): Scope => select(self, [http.Method.GET, http.Method.HEAD, http.Method.POST, http.Method.PUT, http.Method.PATCH, http.Method.DELETE, http.Method.OPTIONS], path)
+/// Selects this route for the listed methods, such as `match("/hook", [http.Method.GET, http.Method.POST], hook)`. GET also serves HEAD. A 405 allows exactly these.
+export fn match(self: Scope, path: string, methods: list<http.Method>): Scope {
+    if methods.length == 0 => throw RouteContract "Expected at least one method"
+    return select(self, methods, path)
+}
 
 /// Named routes (F12). The compiler replaces the placeholder member with every
 /// `->name(word)` in the program, and fills `index()` from source as
@@ -176,14 +208,15 @@ export fn index(): map => {}
 @internal
 export fn modifyName(self: Scope, name: RouteName): Scope => self
 
-fn encode(text: string): string {
+// `keep` lists the characters a literal path segment may carry unescaped.
+fn encode(text: string, keep: string = ""): string {
     // A dot segment would be normalised away by clients.
     if text == "." or text == ".." => return text->replace(".", "%2E")
     let safe = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
     let hex = "0123456789ABCDEF"
     var out = ""
     for c in text->chars() {
-        if safe->contains(c) {
+        if safe->contains(c) or keep->contains(c) {
             out = out + c
         } else {
             for b in c->utf8Bytes() {
@@ -198,6 +231,8 @@ fn encode(text: string): string {
 /// A relative URL for a named route, such as `url(bookPage, id: 7)`. Path
 /// parameters come from `values` and the rest become the query string. Every
 /// value is percent-encoded, so a value cannot add a segment, host or query.
+/// A path value that no request could carry throws: a `.` or `..`, or a `/`
+/// outside a `:name*` parameter.
 @example {
     fn show(id: int): string => "book " + id->toString()
 
@@ -207,7 +242,7 @@ fn encode(text: string): string {
 
     assert(routes.url(bookPage, id: 7) == "/books/7")
     assert(routes.url(bookPage, id: 7, tab: "a b") == "/books/7?tab=a%20b")
-    assert(routes.url(bookPage, id: "../x") == "/books/..%2Fx")
+    assert(routes.url(bookPage, id: "a?b") == "/books/a%3Fb")
 }
 export fn url(name: RouteName, values?: map): string {
     let entry = index()[name] ?? throw RouteContract "Unknown route name"
@@ -218,19 +253,31 @@ export fn url(name: RouteName, values?: map): string {
     var segments = []
     for segment in path->split("/") {
         if segment->startsWith(":") {
-            let key = segment->slice(1)
-            if given[key] == null or "{given[key]}" == "" => throw RouteContract "Missing a path parameter"
-            segments = segments->push(encode("{given[key]}"))
+            let rest = segment->endsWith("*")
+            let key = segment->slice(1, rest ? segment.length - 1 : segment.length)
+            if given[key] == null or ("{given[key]}" == "" and not rest) => throw RouteContract "Missing a path parameter"
+            let value = "{given[key]}"
+            if not rest {
+                if value in [".", ".."] or value->contains("/") => throw RouteContract "Invalid path parameter value"
+                segments = segments->push(encode(value))
+            } else if value != "" {
+                // A wildcard keeps its "/" separators. Each part must be routable.
+                for part in value->split("/") {
+                    if part in ["", ".", ".."] => throw RouteContract "Invalid wildcard path value"
+                    segments = segments->push(encode(part))
+                }
+            }
             used = used->push(key)
         } else {
-            segments = segments->push(segment)
+            segments = segments->push(encode(segment, "!$&'()*+,;=:@"))
         }
     }
     var query = []
     for key, value in given {
         if not (key in used) => query = query->push(encode(key) + "=" + encode("{value}"))
     }
-    let base = segments->join("/")
+    let joined = segments->join("/")
+    let base = joined == "" ? "/" : joined
     return query.length == 0 ? base : base + "?" + query->join("&")
 }
 
@@ -241,18 +288,39 @@ export fn matches(self: Scope): bool => self.selected and self.status == http.ok
 /// what they use. The compiler supplies each parameter by its kind.
 export fn request(self: Scope): http.Request => self.request
 
-/// The decoded request body, for a handler parameter typed by an interface
-/// such as `input: NewBook`. Only a URL-encoded form body in UTF-8 is read.
-/// A repeated field, a malformed body or any other media type gives `null`,
-/// which the compiler turns into `reject`. The compiler converts the text of
-/// each declared field and checks the interface before the handler runs.
-export fn input(self: Scope): map? {
-    let request = self.request
-    if request.method in [http.Method.GET, http.Method.HEAD] { return null }
+// "json" or "form" for a UTF-8 body this library reads, else "".
+fn bodyKind(request: http.Request): string {
+    if request.method in [http.Method.GET, http.Method.HEAD] { return "" }
     let mime = request.headers->get("content-type", "")->lower()
     let media = mime->before(";")->trim()
     let charset = mime->contains(";") ? mime->after(";")->trim() : "charset=utf-8"
-    if media != "application/x-www-form-urlencoded" or charset != "charset=utf-8" { return null }
+    if charset != "charset=utf-8" { return "" }
+    if media == "application/json" { return "json" }
+    return media == "application/x-www-form-urlencoded" ? "form" : ""
+}
+
+// Strict JSON within the form body limit. `ok` is false for anything else.
+fn parsedJson(body: string): map {
+    if body.length > 8192 { return {ok: false, value: null} }
+    let value = body->parseJson() catch Type => return {ok: false, value: null}
+    return {ok: true, value: value}
+}
+
+/// The decoded request body, for a handler parameter typed by an interface
+/// such as `input: NewBook`. A URL-encoded form or a JSON object in UTF-8 is
+/// read. A repeated form field, a malformed form, a JSON value that is not an
+/// object or any other media type gives `null`, which the compiler turns into
+/// `reject`. JSON that does not parse also gives `null`, and `reject` answers
+/// 400 for it. The compiler converts the text of each declared field and
+/// checks the interface before the handler runs.
+export fn input(self: Scope): map? {
+    let request = self.request
+    let kind = bodyKind(request)
+    if kind == "" { return null }
+    if kind == "json" {
+        let value = parsedJson(request.body).value
+        return value->type() == "map" ? value : null
+    }
     let decoded = codec.decode(request.body, form: true)
     if decoded.error != null { return null }
     var fields = {}
@@ -461,9 +529,12 @@ export fn fail(self: Scope, err: map): bool {
 }
 
 /// A handler parameter that is missing or does not convert. A path parameter
-/// answers 404 because the URL names nothing. Other input answers 422.
+/// answers 404 because the URL names nothing. A JSON body that does not parse,
+/// or is over 8192 characters, answers 400. Other input answers 422.
 export fn reject(self: Scope, name: string): bool {
-    return http.respond(self.request, self.params->has(name) ? http.notFound : http.unprocessableContent)
+    if self.params->has(name) { return http.respond(self.request, http.notFound) }
+    let unreadable = name == "body" and bodyKind(self.request) == "json" and not parsedJson(self.request.body).ok
+    return http.respond(self.request, unreadable ? http.badRequest : http.unprocessableContent)
 }
 
 /// A body that does not match the declared interface. The reply names only the

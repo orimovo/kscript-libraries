@@ -42,6 +42,7 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `identity` | [Accounts and sessions](../libraries/kscript-auth/README.md) in their own SQLite file |
 | `authThrottle` | Optional [password attempt limits](#limit-password-attempts) shared by all workers using the same `identity` database |
 | `recoveryOutbox` | Optional private directory for [one-time password recovery messages](../examples/browser-auth/README.md). Requires `identity`. Grant access to the trusted sender only and keep the directory outside application file grants. |
+| `oidc` | [Sign-in with an OpenID Connect provider](#sign-in-with-openid-connect). Requires `identity` |
 | `jobs` | [Persistent job queue](../libraries/kscript-queue/README.md) in its own SQLite file |
 | `shared` | [Cache, locks and limits](#share-state-between-workers) shared by all workers, in its own SQLite file |
 | `origins` | Array of exact [HTTP client origins](../libraries/kscript-client/README.md) |
@@ -49,6 +50,38 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `desktop` | Explicit local [Linux display](../libraries/kscript-desktop/README.md) for short, public dialogs |
 
 The service rejects unknown configuration fields, disabled operations and nonempty untagged SQLite databases. Protect PostgreSQL with a dedicated least-privilege role.
+
+## Sign in with OpenID Connect
+
+Starting with `kscript-services` 0.1.0-rc.11, the provider can act as a relying party. It runs the authorization code flow with PKCE (S256), `client_secret_basic` and ES256 ID tokens. The client secret, the tokens and the session digests stay in the provider.
+
+```json
+{
+  "identity": "/srv/site/data/accounts.sqlite",
+  "oidc": {
+    "issuer": "https://account.example.org",
+    "clientId": "site",
+    "clientSecret": "replace with the registered secret",
+    "redirectUri": "https://site.example.org/auth/callback",
+    "postLogoutRedirectUri": "https://site.example.org/"
+  }
+}
+```
+
+| Property | Rule |
+| --- | --- |
+| `issuer` | `https`, or `http` on a loopback address for development. No trailing slash. Discovery must name the same issuer |
+| `scopes` | Defaults to `["profile", "email"]`. `openid` is always sent |
+| `sessionSeconds` | 60 to 2592000, default 2592000 |
+| `browserOrigins` | Extra origins allowed for the authorization and logout pages. Token and key requests never leave the issuer's origin |
+
+- Sessions live in the identity database. Only digests of session and login secrets are stored.
+- Signed back-channel messages need a `jti` and are accepted once. An account deletion also ends that account's sessions.
+- Each provider request has a 1.2-second limit, follows no redirect and reads at most 64 KiB.
+- Starting a sign-in needs no credentials. Rate limit the login route, for example with [kscript/shared](../libraries/kscript-shared/README.md). At most 16384 sign-ins are pending. A newer one then drops the oldest.
+- After a failed discovery or key request, the provider waits 10 seconds before trying again.
+- Applications sharing an identity database keep separate sessions by `clientId`.
+- Key your own records on the account `subject`. The email address is only for display.
 
 ## Limit password attempts
 

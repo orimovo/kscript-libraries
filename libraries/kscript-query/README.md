@@ -30,3 +30,7 @@ Check for a null error before using the data. A failure returns an empty list or
 | `query.Error.limit` | Too many pairs or too much encoded text |
 
 This prerelease uses the KScript methods `utf8Bytes`, `utf8Text` and `divFloor`. See the [locked CSV and query example](../../examples/codecs/README.md) and [test cases](src/query.test.kscript).
+
+## Path segments
+
+`query.pathSegments("/a%20b/%40me")` returns `["a b", "@me"]`: it splits on `/` first, then decodes each segment once as strict UTF-8. An escaped unreserved character or `%2F` is refused. It returns null for a path to answer with 400, as listed in [kscript/routes](../kscript-routes/README.md#paths-wildcards-and-methods).

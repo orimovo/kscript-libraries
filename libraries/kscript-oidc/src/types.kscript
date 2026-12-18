@@ -1,0 +1,8 @@
+/// The signed-in person as the provider described them. Key records on `subject`.
+export interface Account { subject: string, name: string, email: string }
+/// The current session. `account` is absent for a visitor and `csrf` is then empty.
+export interface Viewer { account?: Account, csrf: string }
+/// The answer to a signed notice. `event` is `purged` or `verification` when `status` is 202.
+export interface Notice { status: http.StatusCode, error: string, event: string, subject: string }
+/// The answer to a signed question. `kind` is `data_export` or `subscriptions` when `status` is 200.
+export interface Question { status: http.StatusCode, error: string, kind: string, subject: string }

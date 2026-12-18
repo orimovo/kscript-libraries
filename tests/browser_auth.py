@@ -134,6 +134,17 @@ def exercise(cli, provider, root, receiver):
     deliver = sender(cli, provider, root, receiver)
     work = root / "accounts"
     source = (EXAMPLE / "main.kscript").read_text(encoding="utf-8")
+    # A JSON body reaches the same proof and origin checks as a form.
+    routed = '    post("/private", privatePage)\n'
+    assert source.count(routed) == 1
+    source = source.replace(routed, routed + '    post("/json", jsonPage)\n').replace("routes {\n", """interface Proof { csrf: string }
+fn jsonPage(request: http.Request, input: Proof): web.Response {
+    let identity = auth.browserPost(request, origin, input.csrf)
+    return identity->isSignedIn() ? routes.text("Private page") : reply(http.forbidden)
+}
+
+routes {
+""")
     commands = programs(cli, work, "accounts", source, "auth service web query router http html middleware policy json routes",
                         "auth", modules=["forms.kscript"], listening="routes")
     private = root / "provider"
@@ -178,6 +189,18 @@ def exercise(cli, provider, root, receiver):
         if reply.status >= 400:
             assert not cookies or (path == "/" and cookies == [CLEAR])
         return text, cookies[0] if cookies else ""
+
+    def post_json(session, expected, **headers):
+        cookie, csrf = session
+        default = {"Host": HOST, "Content-Type": "application/json", "Origin": ORIGIN,
+                   "Sec-Fetch-Site": "same-origin", "Cookie": cookie, **headers}
+        client = http.client.HTTPConnection(*address, timeout=18)
+        client.request("POST", "/json", json.dumps({"csrf": csrf}),
+                       {k: v for k, v in default.items() if v is not None})
+        reply = client.getresponse()
+        reply.read()
+        client.close()
+        assert reply.status == expected, (expected, reply.status, headers)
 
     def token(cookie):
         return cookie.split("=", 1)[1]
@@ -274,6 +297,11 @@ def exercise(cli, provider, root, receiver):
             post("/login", signed, 403, **user)
             post("/recover", signed, 403, address=user["address"])
             assert post("/private", signed)[0] == "Private page"
+            post_json(signed, 200)
+            post_json((signed[0], other[1]), 403)
+            for headers in ({"Origin": None}, {"Origin": "https://elsewhere.test"},
+                            {"Sec-Fetch-Site": "cross-site"}, {"Sec-Fetch-Site": "same-site"}):
+                post_json(signed, 403, **headers)
             request("/private", signed[0], [("csrf", signed[1])] * 2, 400)
             post("/private", signed, 422, address=user["address"])
             for path in ("/private", "/rotate", "/logout"):

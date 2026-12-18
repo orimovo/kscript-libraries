@@ -102,3 +102,30 @@ fn testNamedRoutes() {
     let wrong = router.match(routes, router.Method.DELETE, "/post")
     assert(not wrong->matched() and wrong.status == router.methodNotAllowed)
 }
+
+fn testWildcard() {
+    let rows = [
+        router.route("GET", "/a/:rest*", "rest"),
+        router.route("GET", "/a/:id", "one"),
+        router.route("GET", "/a/new", "new"),
+        router.route("GET", "/a", "root")
+    ]
+    for ordered in [rows, [rows[3], rows[2], rows[1], rows[0]]] {
+        let routes = router.table(ordered)
+        assert(router.match(routes, "GET", "/a").name == "root")
+        assert(router.match(routes, "GET", "/a/new").name == "new")
+        assert(router.match(routes, "GET", "/a/7").name == "one")
+        assert(router.match(routes, "GET", "/a/x/y").params == {rest: "x/y"})
+    }
+    let all = router.table([router.route("GET", "/:rest*", "all"), router.route("GET", "/", "root")])
+    assert(router.match(all, "GET", "/").name == "root")
+    assert(router.match(all, "GET", "/b").params == {rest: "b"})
+    let alone = router.table([router.route("GET", "/b/:rest*", "all"), router.route("PUT", "/b/:x*", "put")])
+    assert(router.match(alone, "GET", "/b").params == {rest: ""})
+    assert(router.match(alone, "POST", "/b/c").allow == "GET, PUT")
+    assert(router.matchSegments(alone, "GET", ["b", "c d"]).params == {rest: "c d"})
+    for part in ["", ".", "..", "c/d"] {
+        assert(router.matchSegments(alone, "GET", ["b", part]).status == router.badRequest)
+        assert(router.matchSegments(router.table([]), "GET", [part]).status == router.badRequest)
+    }
+}

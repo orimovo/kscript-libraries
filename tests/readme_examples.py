@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = {p.name: p for tree in ("libraries", "providers") for p in (ROOT / tree).glob("kscript-*")}
 # Make a disappeared fence or a new example that needs a fixture visible in CI.
 INVENTORY = {
-    0: "debug docs ide job lsp mcp service worker",
+    0: "debug docs ide job lsp mcp oidc service worker",
     1: "auth backups cache caddy calendar chrome client collections convert crypto csv desktop fly graph i18n io json kubernetes latex "
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs server service-plan systemd valkey "
@@ -44,7 +44,7 @@ NEEDS_HOST = {
     "redis:1": "Redis server",
     "release:2": "deployed health endpoint",
 }
-DELEGATED = set("ai auth client crypto desktop mail migration orm queue shared sql".split())
+DELEGATED = set("ai auth client crypto desktop mail migration oidc orm queue shared sql".split())
 
 
 def inventory():

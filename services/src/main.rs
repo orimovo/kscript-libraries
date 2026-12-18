@@ -5,6 +5,7 @@ mod client;
 mod desktop;
 mod identity;
 mod jobs;
+mod oidc;
 mod shared;
 mod storage;
 mod wire;
@@ -34,6 +35,7 @@ struct Config {
     shared: Option<shared::Config>,
     crypto: bool,
     desktop: Option<desktop::Desktop>,
+    oidc: Option<oidc::Settings>,
     origins: Vec<String>,
 }
 
@@ -63,6 +65,7 @@ struct Services {
     crypto: bool,
     desktop: Option<desktop::Desktop>,
     client: Option<client::Client>,
+    oidc: Option<oidc::Oidc>,
 }
 
 fn config(path: &Path) -> Result<Config, &'static str> {
@@ -118,15 +121,26 @@ impl Services {
                 return Err("configuration");
             }
         }
+        if c.oidc.is_some() && c.identity.is_none() {
+            return Err("configuration");
+        }
+        let identity = c
+            .identity
+            .as_deref()
+            .map(|path| {
+                identity::Identity::open(path, c.auth_throttle.unwrap_or_default())?
+                    .with_recovery_outbox(c.recovery_outbox.as_deref())
+            })
+            .transpose()?;
+        let oidc = match (c.oidc, &identity) {
+            (Some(settings), Some(identity)) => {
+                Some(oidc::Oidc::open(settings, identity.connection())?)
+            }
+            _ => None,
+        };
         Ok(Self {
-            identity: c
-                .identity
-                .as_deref()
-                .map(|path| {
-                    identity::Identity::open(path, c.auth_throttle.unwrap_or_default())?
-                        .with_recovery_outbox(c.recovery_outbox.as_deref())
-                })
-                .transpose()?,
+            identity,
+            oidc,
             jobs: c.jobs.as_deref().map(jobs::Jobs::open).transpose()?,
             shared: c.shared.map(shared::Shared::open).transpose()?,
             database: c
@@ -152,6 +166,10 @@ impl Services {
         match domain {
             "desktop" => self.desktop.as_ref().ok_or("denied")?.call(args),
             "auth" => self.identity.as_mut().ok_or("denied")?.call(args),
+            "oidc" => self.oidc.as_mut().ok_or("denied")?.call(
+                args,
+                self.identity.as_mut().ok_or("denied")?.connection_mut(),
+            ),
             "crypto" if self.crypto => identity::crypto(args),
             "queue" => self.jobs.as_mut().ok_or("denied")?.call(args),
             "shared" => self.shared.as_mut().ok_or("denied")?.call(args),

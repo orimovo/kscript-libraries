@@ -64,6 +64,28 @@ curl -i -H 'X-API-Version: 1' http://127.0.0.1:8000/challenge/7/input
 curl -i -H 'X-API-Version: 1' -X PUT -d tea http://127.0.0.1:8000/challenge/7/answer
 ```
 
+## Paths, wildcards and methods
+
+| Do | How |
+| --- | --- |
+| Take the rest of a path | `get("/files/:rest*", show)`: last segment only, zero or more segments, `rest` is `""` when none |
+| Answer every method, never 405 | `any("/hook", hook)` |
+| Answer listed methods | `match("/hook", [http.Method.GET, http.Method.POST], hook)`: GET serves HEAD, a 405 allows exactly these |
+
+The raw path is split on `/` first, then each segment is percent-decoded once as strict UTF-8. Handlers and literal routes see the decoded text. `request.path` stays raw.
+
+| Request path | Answer |
+| --- | --- |
+| Bad escape or UTF-8, empty segment, trailing slash, over 32 segments or 2,048 characters | 400 |
+| An escaped letter, digit, `-`, `.`, `_` or `~`, such as `/%61dmin` | 400 |
+| A decoded `/` (`%2F`), backslash, NUL, DEL or C0 or C1 control | 400 |
+
+Routes are tried in declaration order, not ranked. An early `/:rest*` shadows every route after it, including their guards, so write literal routes first, then captures, then wildcards.
+
+Write route patterns decoded. A pattern with `%`, a trailing slash or `//` throws `RouteContract`. `url()` encodes literal segments and values. It throws for a `.` or `..` value, a `/` in a `:name` value, and an empty, `.` or `..` part of a `:name*` value.
+
+Other characters can still be written two ways, such as `@` and `%40`, or `%c3` and `%C3`. Use `->can` or `->use` for checks rather than comparing `request.path`.
+
 ## Typed handler parameters
 
 A handler declares only the parameters it uses, with no context. Each one reads its path segment, then the first query pair with the same name. Needs a compiler with the `param` hook ([F4](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f4--typed-handler-parameters)).
@@ -138,7 +160,7 @@ The key is the handlers' parameter: with `show(book: Book)` the routes use `:boo
 
 ## Redirect to a named route
 
-`routes.redirect(bookPage, id: 7)` answers 303 See Other with `Location: /books/7`. Pass `status: http.found`, `http.temporaryRedirect` or `http.permanentRedirect` for 302, 307 or 308. Any other status throws. The target is a route name, never text. Labels fill its `:params` and the rest become the query, as with `routes.url`. Every value is percent-encoded, so request text cannot add a host or a segment. A missing path parameter is a compile error, `KS_ROUTE_PARAM`. A target over 2,048 characters answers 500. A path parameter named `status` cannot be a label; pass `values: {status: …}`. A `/` inside a value stays encoded as `%2F`, so a proxy must not decode it before routing.
+`routes.redirect(bookPage, id: 7)` answers 303 See Other with `Location: /books/7`. Pass `status: http.found`, `http.temporaryRedirect` or `http.permanentRedirect` for 302, 307 or 308. Any other status throws. The target is a route name, never text. Labels fill its `:params` and the rest become the query, as with `routes.url`. Every value is percent-encoded, so request text cannot add a host or a segment. A missing path parameter is a compile error, `KS_ROUTE_PARAM`. A target over 2,048 characters answers 500. A path parameter named `status` cannot be a label; pass `values: {status: …}`. A `/`, `.` or `..` path value has no URL, so `url` throws and the reply is 500. Check request text before you redirect with it.
 
 A handler that returns `routes.Redirect` answers 303 with no body. Invalid input never reaches the handler: a body or parameter that fails its type answers 422 with the path and the expected type.
 
@@ -158,6 +180,26 @@ routes {
 | --- | --- |
 | `GET /latest` | 303, `Location: /books/7?tab=notes`, empty body |
 | `GET /books/7` | 200 `book 7` |
+
+## Read a request body
+
+A handler parameter typed by an interface, such as `input: NewBook`, takes a URL-encoded form or a JSON object. Both are checked against the interface before the handler runs, and text converts to the declared type in both.
+
+```text
+POST /store  Content-Type: application/json  {"title":"Dune","pages":412}
+```
+
+| Body | Reply |
+| --- | --- |
+| Fits the interface | The handler runs |
+| Wrong or missing field | 422 with the path and expected type |
+| JSON that does not parse, repeats a key, nests past 48 levels or exceeds 8192 characters | 400 |
+| Valid JSON that is not an object, or another media type or charset | 422 |
+| Over 524288 bytes | 413 |
+
+Only `application/json` with no charset or `charset=utf-8` is read as JSON. A guard runs before the body is read. `routes` checks no origin for either body kind, so a signed-in route still calls `auth.browserPost(request, origin, input.csrf)`. For a list or other JSON root, ask for `request: http.Request` and call `request.body->parseJson()`.
+
+JSON bodies need a compiler with `text->parseJson()`, newer than 0.5.0.
 
 ## Return a response
 
@@ -192,7 +234,7 @@ A handler that returns text replies 200 with `text/plain`. A handler that return
 
 * A plain `routes { … }` block receives one request and is public. Omit `request:` when you have not called `http.receive()`. To check the current request or use its fields in handlers, receive it once and pass it as shown.
 * `with:` takes one `middleware.Guard`. Omission or `null` means public access. Evaluate the decision on the server. For protected routes pass an explicit rejection when credentials are missing or invalid. The guard runs before any matched handler. Malformed requests, unknown paths and method mismatches retain their HTTP errors.
-* `get`, `head`, `post`, `put`, `patch`, `delete` and `options` take a path beginning with `/`. Nested groups combine prefixes. A handler declares the segments it reads by name, and `request: http.Request` for the raw request. The query string is separate. Paths are case-sensitive and percent escapes stay encoded. See [kscript/router](../kscript-router/README.md) for named path parameters.
+* `get`, `head`, `post`, `put`, `patch`, `delete` and `options` take a path beginning with `/`. Nested groups combine prefixes. A handler declares the segments it reads by name, and `request: http.Request` for the raw request. The query string is separate. Paths are case-sensitive. See [kscript/router](../kscript-router/README.md) for named path parameters and [paths](#paths-wildcards-and-methods) for decoding.
 * The first matching method and path wins. GET also handles HEAD, with the same byte length and no response body. Put a dedicated `head` before `get` to override it. A known path with a different method returns 405 and an `Allow` header. Unknown paths return 404.
 * Return a string on every handler path. Only the selected, permitted handler runs. Keep route arguments free of side effects, and put application work inside the handler. The block sends one plain-text reply and returns the send result.
 

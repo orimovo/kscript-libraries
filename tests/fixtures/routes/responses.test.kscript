@@ -11,7 +11,7 @@ fn failed(): web.Response => routes.text("secret detail", http.internalServerErr
 // Redirects name a route. Request text only fills encoded values.
 fn moved(id: string): routes.Redirect => routes.redirect(valueBook, id: id)
 fn movedTo(id: string = ""): routes.Redirect => routes.redirect(valueBook, id: id)
-fn found(): routes.Redirect => routes.redirect(valueBook, id: "../x?y", tab: "a b", status: http.found)
+fn found(): routes.Redirect => routes.redirect(valueBook, id: "x?y", tab: "a b", status: http.found)
 fn notRedirect(): routes.Redirect => routes.redirect(valueBook, id: "1", status: http.ok)
 // An interface parameter is the request body: a bad one answers 422 and the handler only redirects.
 type Pages with [int] { min: 1, max: 5000 }

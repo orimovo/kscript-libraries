@@ -384,6 +384,16 @@ impl Identity {
         Ok(id)
     }
 
+    // OpenID Connect sessions live in the identity database, away from
+    // application SQL.
+    pub(super) fn connection(&self) -> &Connection {
+        &self.db
+    }
+
+    pub(super) fn connection_mut(&mut self) -> &mut Connection {
+        &mut self.db
+    }
+
     pub fn with_recovery_outbox(mut self, path: Option<&str>) -> Result<Self, &'static str> {
         if let Some(path) = path {
             let dir = Path::new(path);

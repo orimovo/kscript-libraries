@@ -116,7 +116,7 @@ impl Client {
     }
 }
 
-fn http_client() -> reqwest::ClientBuilder {
+pub(super) fn http_client() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .http1_only()
         .no_proxy()
@@ -145,7 +145,7 @@ fn number(text: &str, max: usize) -> Result<usize> {
 
 // Accept only explicit ASCII URLs. Reject ambiguous authority spellings
 // (userinfo, shorthand IPv4, escaped hosts) before checking the origin.
-fn address(raw: &str) -> Result<Url> {
+pub(super) fn address(raw: &str) -> Result<Url> {
     if !raw.bytes().all(|b| b.is_ascii_graphic()) || raw.contains(['#', '\\']) {
         return Err("input");
     }
