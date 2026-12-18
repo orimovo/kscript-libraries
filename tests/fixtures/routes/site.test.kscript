@@ -17,5 +17,5 @@ routes {
     options(path: "/other") { return "options" }
     head(path: "/special") { return "special" }
     get(path: "/special") { return "ordinary" }
-    get(path: "/encoded%2Fpath") { return "literal" }
+    get(path: "/two words") { return "literal" }
 }

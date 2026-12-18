@@ -204,6 +204,19 @@ impl Jobs {
                 .optional()
                 .map_err(|_| "storage")?
                 .ok_or("missing"),
+            // Age counts from the last lease deadline or retry time, both kept in available_at.
+            [op, name, age] if op == "queue.pruneFailed" => {
+                let count = self
+                    .0
+                    .execute(
+                        &format!(
+                            "DELETE FROM jobs WHERE {FAILED} AND available_at<=unixepoch('subsec')-?2"
+                        ),
+                        params![queue(name)?, bound(age, 0, 31_536_000)?],
+                    )
+                    .map_err(|_| "storage")?;
+                Ok(vec![count.to_string()])
+            }
             [op, name, id] if op == "queue.retryFailed" || op == "queue.forgetFailed" => {
                 let action = if op == "queue.retryFailed" {
                     "UPDATE jobs SET attempts=0,lease_hash=NULL,available_at=unixepoch('subsec')"

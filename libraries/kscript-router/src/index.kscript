@@ -42,7 +42,9 @@ fn segments(path: string, pattern: bool): list? {
     for part in parts {
         if part in ["", ".", ".."] { return null }
         if pattern and part->startsWith(":") {
-            let key = part->slice(1)
+            var key = part->slice(1)
+            // Only the last segment may take the rest of a path.
+            if part == parts[parts.length - 1] and key->endsWith("*") { key = key->slice(0, key.length - 1) }
             if not identifier(key) or key in names { return null }
             names = names->push(key)
         } else if not part->containsOnly(literal) {
@@ -79,8 +81,9 @@ export fn group(prefix: string, routes: list): list {
     return result
 }
 
-/// One bit per segment gives lexicographic precedence to the first differing
-/// literal. Replacing each capture with ":" detects equivalent patterns.
+/// One digit per segment gives lexicographic precedence at the first differing
+/// segment: literal, then capture, then the end of a path, then `:name*`.
+/// Replacing each capture with ":" or "*" detects equivalent patterns.
 export fn table(routes: list): Router {
     if routes.length > 256 => throw RouteContract "A table permits at most 256 routes"
     var entries = []
@@ -91,21 +94,24 @@ export fn table(routes: list): Router {
         if parts == null => throw RouteContract "Invalid route pattern"
         var rank = ""
         var shape = item.method
+        var wild = false
         for part in parts ?? [] {
             let capture = part->startsWith(":")
-            rank += capture ? "0" : "1"
-            shape += "/" + (capture ? ":" : part)
+            wild = capture and part->endsWith("*")
+            rank += wild ? "0" : (capture ? "2" : "3")
+            shape += "/" + (wild ? "*" : (capture ? ":" : part))
         }
+        if not wild { rank += "1" }
         if seen->has(shape) => throw RouteContract "Equivalent routes cannot share a method"
         seen = seen->set(shape, true)
-        entries = entries->push({method: item.method, name: item.name, parts: parts, rank: rank})
+        entries = entries->push({method: item.method, name: item.name, parts: parts, rank: rank, wild: wild})
     }
     return {entries: entries}
 }
 
-fn captures(pattern: list, parts: list): map? {
+fn captures(pattern: list, parts: list, fixed: int): map? {
     var params = {}
-    for i in 0..parts.length {
+    for i in 0..fixed {
         let part = pattern[i]
         if part->startsWith(":") {
             params = params->set(part->slice(1), parts[i])
@@ -122,23 +128,41 @@ fn failure(status: int, allow: string = ""): Match {
 
 /// Match a method and path against the table. Returns 400 for an invalid method or path, 405 with an Allow list, or 404. Paths are never decoded or normalised.
 export fn match(router: Router, method: string, path: string): Match {
-    if method == "" or method.length > 32 { return failure(badRequest) }
-    if not method->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") { return failure(badRequest) }
     let parsed = segments(path, false)
     if parsed == null { return failure(badRequest) }
-    let parts = parsed ?? []
+    return matchSegments(router, method, parsed ?? [])
+}
+
+/// Match segments that the caller has already split and decoded, such as with
+/// `pathSegments` from kscript/query. A `:name*` capture joins the remaining
+/// segments with "/". Answers 400 for an empty, `.` or `..` segment, or one
+/// that contains "/".
+export fn matchSegments(router: Router, method: string, parts: list): Match {
+    if method == "" or method.length > 32 { return failure(badRequest) }
+    if not method->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") { return failure(badRequest) }
+    for part in parts {
+        if part in ["", ".", ".."] or part->contains("/") { return failure(badRequest) }
+    }
     var best = ""
     var methods = []
     var result = failure(notFound)
     for entry in router.entries {
-        if entry.parts.length != parts.length or entry.rank < best { continue }
-        let params = captures(entry.parts, parts)
+        let fixed = entry.wild ? entry.parts.length - 1 : entry.parts.length
+        let fits = entry.wild ? parts.length >= fixed : parts.length == fixed
+        if not fits or entry.rank < best { continue }
+        var params = captures(entry.parts, parts, fixed)
         if params == null { continue }
         // A more specific path also supersedes methods on broader routes.
         if entry.rank > best {
             best = entry.rank
             methods = []
             result = failure(notFound)
+        }
+        if entry.wild {
+            var rest = []
+            for i in fixed..parts.length { rest = rest->push(parts[i]) }
+            let name = entry.parts[fixed]->slice(1, entry.parts[fixed].length - 1)
+            params = (params ?? {})->set(name, rest->join("/"))
         }
         methods = methods->push(entry.method)
         if entry.method == method {
