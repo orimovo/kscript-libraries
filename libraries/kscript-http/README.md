@@ -13,7 +13,7 @@ Run `kscript lock main.kscript` and then `kscript serve --locked`. Visit [the lo
 
 The [starter](../web.kscript) serves a rendered page at `/`, an `ok` response at `/health` and a plain-text POST endpoint at `/echo`. Only the page handler reads `name.txt`. The [home component](../_components/home.kscript) and [hello card](../_components/hello-card.kscript) render its contents as [escaped text](../kscript-html/README.md).
 
-Responses include `Cache-Control: no-store` to keep sensitive bodies out of HTTP caches. The public [method enum, status code and request interface](src/types.kscript) ship with the adapter.
+Responses include `Cache-Control: no-store` to keep sensitive bodies out of HTTP caches unless the application [declares another value](#headers-cookies-and-external-redirects). The public [method enum, status code and request interface](src/types.kscript) ship with the adapter.
 
 Use a host with matching adapter digests and support for `oneOf` refinements. Use the [typed status constants](src/status.kscript) for response codes, such as `http.ok` and `http.forbidden`. From the repository root, run these commands in a POSIX shell.
 
@@ -82,7 +82,33 @@ Save this handler as `main.kscript`, refresh the lock and run `kscript serve --l
 
 The [status list](src/index.kscript) includes 200, 201, 202, 204, common client errors and 500 and 503. An empty error body uses the status line text. A 405 response includes the validated `allow` list. A HEAD response includes the GET byte length and omits the body. Use an empty body for 204. Existing callers of `http.send(status, html)` can use that HTML shortcut for GET pages. Switch to `respond` for HEAD or other methods.
 
-The adapter always sends 500 and 503 as fixed plain-text status messages. It discards supplied bodies and session cookies on these responses. A handler can still supply a public 4xx response, such as a form with escaped validation messages. Keep stack traces, private paths, request headers and account details out of those messages.
+The adapter sends 500 and 503 as fixed plain-text status messages and discards supplied bodies and cookies on these responses. The one exception is `expose: true` with a non-empty `application/json` body, for an outage you want the client to read. Never set it on a caught error. A handler can still supply a public 4xx response, such as a form with escaped validation messages. Keep stack traces, private paths, request headers and account details out of those messages.
+
+## Headers, cookies and external redirects
+
+These need a compiler with `hostPolicy` support. Defaults are unchanged.
+
+```kscript fragment
+http.respond(request, http.tooManyRequests, headers: {"Retry-After": "30"})
+http.respond(request, http.ok, "ok", cookies: [{name: "theme", value: "dark", maxAge: 86400, sameSite: http.SameSite.Lax, httpOnly: false}])
+```
+
+| `headers:` name | Accepted value |
+| --- | --- |
+| `Content-Security-Policy` | `default-src 'none'` or a manifest `contentSecurityPolicy` entry |
+| `Cache-Control` | `no-store` or a `cacheControl` entry |
+| `Referrer-Policy` | `no-referrer` or a `referrerPolicy` entry |
+| `Cross-Origin-Opener-Policy` | `same-origin` or an `openerPolicy` entry |
+| `Permissions-Policy` | the default or a `permissionsPolicy` entry |
+| `Retry-After`, `RateLimit-Limit`, `-Remaining`, `-Reset` | up to 9 digits |
+| `RateLimit`, `RateLimit-Policy` | up to 256 printable characters |
+| `WWW-Authenticate` | `Bearer realm="…"` or `Basic realm="…"`, on 401 only |
+
+Any other name, a repeated name, a control or non-ASCII character or a longer value throws `HttpResponse`. A 500 or 503 keeps only `Retry-After` and `RateLimit*`.
+
+`cookies:` takes up to 8 `http.Cookie` records. `Secure` and `Path=/` are fixed, `sameSite` defaults to `Strict` (or `Lax`), `httpOnly` defaults to `true` and `maxAge` is at most one year. `domain` must be a `cookieDomains` entry. Names starting `__Host-kscript` are reserved for `setCookie:`. A reply with any cookie needs `no-store` or a `private…` cache value.
+
+`location:` also takes `https://` URLs whose origin is a `redirectOrigins` entry. The [manifest form](https://github.com/orimovo/kscript-lang/blob/main/docs/security.md#loosening-http-defaults) is in the security guide. Only the root application can declare it.
 
 ## Deploy behind a reverse proxy
 
@@ -103,8 +129,8 @@ Use `request->header("Authorization")` to look up a field case-insensitively, an
 
 All responses disable MIME sniffing, referrer disclosure, camera, microphone and geolocation access. They set same-origin resource and opener policies. The default framing policy is `DENY`. HTML pages disable scripts, forbid changes to the base URL and allow forms to submit only to the same origin. On trusted component pages, `http.respond(request, http.ok, page, "text/html", components: true)` also permits same-origin frames and sets `X-Frame-Options` to `SAMEORIGIN`.
 
-A redirect status (302, 303, 307 or 308) requires `location:`, and any other status refuses it. The adapter accepts only a path on this origin, such as `/books/7?tab=a`, with at most 2,048 characters of unreserved, reserved or valid `%XX` text. It refuses `//host`, an empty or dot segment, a scheme, a backslash, spaces and control characters. Prefer `ctx->redirect(name, …)` from [kscript/routes](../kscript-routes/README.md#redirect-to-a-named-route), which builds the path from a route name.
+A redirect status (302, 303, 307 or 308) requires `location:`, and any other status refuses it. Without a declared [redirect origin](#headers-cookies-and-external-redirects) the adapter accepts only a path on this origin, such as `/books/7?tab=a`, with at most 2,048 characters of unreserved, reserved or valid `%XX` text. It refuses `//host`, an empty or dot segment, a scheme, a backslash, spaces and control characters. Prefer `ctx->redirect(name, …)` from [kscript/routes](../kscript-routes/README.md#redirect-to-a-named-route), which builds the path from a route name.
 
 This HTTP listener sends no Strict-Transport-Security header. Configure HSTS at the public HTTPS endpoint when appropriate.
 
-For browser authentication, pass the session helper's entire cookie value as `setCookie:`. The adapter accepts only the host-only `__Host-kscript` cookie, with a lowercase 64-character hexadecimal ID, path `/`, a lifetime of 1 to 2,592,000 seconds, `Secure`, `HttpOnly` and `SameSite=Strict`. Deletion requires an empty ID and zero lifetime. No caller-controlled header names or extra attributes are accepted. Serve the public endpoint over HTTPS.
+For browser authentication, pass the session helper's entire cookie value as `setCookie:`. The adapter accepts only the host-only `__Host-kscript` cookie, with a lowercase 64-character hexadecimal ID, path `/`, a lifetime of 1 to 2,592,000 seconds, `Secure`, `HttpOnly` and `SameSite=Strict`. Deletion requires an empty ID and zero lifetime. `setCookie:` accepts no extra attributes. Use `cookies:` for other cookies. Serve the public endpoint over HTTPS.

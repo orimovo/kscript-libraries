@@ -208,6 +208,7 @@ jobs:
             cli=$cli.exe
           fi
           "$runner" -B tests/web.py "$cli"
+          "$runner" -B tests/http_policy.py "$cli"
           "$runner" -B tests/middleware.py "$cli"
           "$runner" -B tests/typed_input.py "$cli"
           "$runner" -B tests/router.py "$cli"
