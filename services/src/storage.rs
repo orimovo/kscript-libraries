@@ -25,10 +25,18 @@ enum Backend {
 }
 
 impl Storage {
-    pub fn open(url: &str) -> Result<Self> {
+    #[cfg(test)]
+    fn open(url: &str) -> Result<Self> {
+        Self::open_with(url, None)
+    }
+
+    /// `ca` names the only authority to trust for a PostgreSQL TLS connection.
+    pub fn open_with(url: &str, ca: Option<&str>) -> Result<Self> {
         if url.starts_with("postgres://") || url.starts_with("postgresql://") {
-            Ok(Self(Backend::Postgres(Box::new(pg::Postgres::open(url)?))))
-        } else if Path::new(url).is_absolute() {
+            Ok(Self(Backend::Postgres(Box::new(pg::Postgres::open(
+                url, ca,
+            )?))))
+        } else if ca.is_none() && Path::new(url).is_absolute() {
             Ok(Self(Backend::Sqlite(sqlite::Sqlite::open(url)?)))
         } else {
             Err("invalid_database")
@@ -103,6 +111,34 @@ impl Rows {
         Ok(())
     }
 
+    /// A script holds these rows as `{name: value, ...}` objects, repeating
+    /// every name, and its values are capped by their printed size. A write
+    /// must fail here, inside the transaction, and not in the script after it.
+    fn fits_script(&self) -> Result<()> {
+        // The cap less room for the enclosing result object.
+        const PRINTED: usize = (1 << 20) - 64;
+        let width = self.fields[0].parse::<usize>().unwrap();
+        // Braces, separators and every `name: `.
+        let names: usize = self.fields[1..=width].iter().map(|n| n.len() + 4).sum();
+        let mut total = 0;
+        for row in self.cells().chunks(width) {
+            total += names + 2;
+            for cell in row {
+                total += match cell.as_bytes()[0] {
+                    b'n' => 4,
+                    b'b' => 5,
+                    // Scripts print floats without an exponent: 1e300 is long.
+                    b'f' => cell[1..].parse::<f64>().map_or(0, |n| n.to_string().len() + 2),
+                    _ => cell.len() - 1,
+                };
+            }
+            if total > PRINTED {
+                return Err(LIMIT);
+            }
+        }
+        Ok(())
+    }
+
     fn cells(&self) -> &[String] {
         &self.fields[1 + self.fields[0].parse::<usize>().unwrap()..]
     }
@@ -111,6 +147,8 @@ impl Rows {
 trait Driver {
     fn execute(&mut self, text: &str, args: &[Value<'_>]) -> Result<u64>;
     fn query(&mut self, text: &str, args: &[Value<'_>]) -> Result<Rows>;
+    /// A write that yields rows. Callers run it inside a transaction.
+    fn returning(&mut self, text: &str, args: &[Value<'_>]) -> Result<Rows>;
     fn schema(&mut self) -> Result<Rows>;
 }
 
@@ -122,6 +160,7 @@ struct Statement<'a> {
 enum Request<'a> {
     Query(Statement<'a>),
     Execute(Statement<'a>),
+    Returning(Statement<'a>),
     Transaction(Vec<Statement<'a>>),
     Migrations(migrations::Plan<'a>),
 }
@@ -139,10 +178,13 @@ fn count(fields: &mut Iter<'_, String>, max: usize) -> Result<usize> {
 fn sql<'a>(source: &'a str, allowed: &[&str]) -> Result<&'a str> {
     let text = source.trim().strip_suffix(';').unwrap_or(source.trim());
     let verb = text.split_ascii_whitespace().next().ok_or(INVALID)?;
+    let lower = text.to_ascii_lowercase();
     if text.len() > MAX_SQL
         || text.contains([';', '\0'])
         || !allowed.iter().any(|v| verb.eq_ignore_ascii_case(v))
-        || text.to_ascii_lowercase().contains("_kscript_migrations")
+        || lower.contains("_kscript_migrations")
+        // PostgreSQL's escaped identifiers can spell any name.
+        || lower.contains("u&\"")
     {
         return Err(INVALID);
     }
@@ -170,6 +212,10 @@ impl<'a> Request<'a> {
         let request = match op {
             "sql.query" => Self::Query(statement(&mut fields, &["SELECT"])?),
             "sql.execute" => Self::Execute(statement(&mut fields, WRITE)?),
+            "sql.executeReturning" => Self::Returning(statement(
+                &mut fields,
+                &["INSERT", "UPDATE", "DELETE", "WITH"],
+            )?),
             "sql.transaction" if fields.len() > 0 => {
                 let mut batch = Vec::new();
                 while fields.len() > 0 {
@@ -192,12 +238,21 @@ impl<'a> Request<'a> {
     }
 
     fn atomic(&self) -> bool {
-        matches!(self, Self::Transaction(_) | Self::Migrations(_))
+        // Returned rows can exceed a limit after the write. Roll back then.
+        matches!(
+            self,
+            Self::Returning(_) | Self::Transaction(_) | Self::Migrations(_)
+        )
     }
 
     fn apply(self, db: &mut impl Driver) -> Result<Vec<String>> {
         let affected = match self {
             Self::Query(s) => return Ok(db.query(s.text, &s.args)?.fields),
+            Self::Returning(s) => {
+                let rows = db.returning(s.text, &s.args)?;
+                rows.fits_script()?;
+                return Ok(rows.fields);
+            }
             Self::Execute(s) => db.execute(s.text, &s.args)?,
             Self::Transaction(batch) => {
                 let mut total = 0_u64;

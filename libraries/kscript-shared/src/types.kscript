@@ -1,0 +1,8 @@
+/// Name of a value, lock or limit, 1 to 256 characters.
+export type Key with [string] { min: 1, max: 256 }
+/// Hits allowed in one window, and the cost of one call, from 1 to 1000000.
+export type Limit with [int] { min: 1, max: 1000000 }
+/// A held lock. It ends at expiresAt (milliseconds since 1970) unless extended.
+export interface Lease { key: Key, token: string, expiresAt: int }
+/// The answer from take or peek. resetAfter is the whole seconds until the window ends.
+export interface Allowance { allowed: bool, limit: Limit, remaining: int, resetAfter: int }

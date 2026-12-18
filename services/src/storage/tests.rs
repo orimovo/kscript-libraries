@@ -324,3 +324,148 @@ fn printf_cannot_build_oversized_text() {
         assert!(fields.iter().all(|f| f.len() < (1 << 21)));
     }
 }
+
+/// Shared by both databases.
+fn returning(url: &str) {
+    let mut db = Storage::open(url).unwrap();
+    let count = ["sql.query", "SELECT count(*) AS n FROM ksql_returning", "0"];
+    let table = [
+        "sql.migrate",
+        "1",
+        "1",
+        "CREATE TABLE ksql_returning (id INTEGER PRIMARY KEY, v TEXT)",
+        "1",
+        "DROP TABLE ksql_returning",
+    ];
+    call(&mut db, &table).unwrap();
+    let insert = "INSERT INTO ksql_returning (id, v) VALUES ($1, $2) RETURNING id, v";
+    let args = ["sql.executeReturning", insert, "2", "i1", "ta"];
+    assert_eq!(call(&mut db, &args).unwrap(), ["2", "id", "v", "i1", "ta"]);
+    assert_eq!(call(&mut db, &args).unwrap_err(), "sql_constraint");
+
+    // The read operation and the row-less one never write.
+    let second = "INSERT INTO ksql_returning (id) VALUES (2)";
+    for request in [
+        &["sql.query", "INSERT INTO ksql_returning (id) VALUES (2) RETURNING id", "0"][..],
+        &[
+            "sql.query",
+            "WITH x AS (SELECT 2) INSERT INTO ksql_returning (id) SELECT * FROM x RETURNING id",
+            "0",
+        ],
+        &["sql.executeReturning", second, "0"],
+        &["sql.executeReturning", "DROP TABLE ksql_returning", "0"],
+        &["sql.executeReturning", "SELECT 1 AS one", "0"],
+    ] {
+        assert_eq!(call(&mut db, request).unwrap_err(), INVALID, "{request:?}");
+    }
+    assert_eq!(call(&mut db, &count).unwrap(), ["1", "n", "i1"]);
+
+    // A reply over the limit undoes the write that produced it.
+    let big = "v".repeat(60_000);
+    let param = format!("t{big}");
+    // PostgreSQL does not number an integer primary key itself.
+    let rows: Vec<_> = (100..120).map(|id| format!("({id}, $1)")).collect();
+    let many = format!(
+        "INSERT INTO ksql_returning (id, v) VALUES {} RETURNING v",
+        rows.join(",")
+    );
+    let request = ["sql.executeReturning", &many, "1", &param];
+    assert_eq!(call(&mut db, &request).unwrap_err(), "sql_limit");
+    assert_eq!(call(&mut db, &count).unwrap(), ["1", "n", "i1"]);
+
+    let update = "WITH t AS (SELECT CAST($1 AS TEXT) AS wanted) UPDATE ksql_returning SET v = 'b' \
+        WHERE id IN (SELECT CAST(wanted AS INTEGER) FROM t) RETURNING v";
+    let request = ["sql.executeReturning", update, "1", "t1"];
+    assert_eq!(call(&mut db, &request).unwrap(), ["1", "v", "tb"]);
+    let delete = "DELETE FROM ksql_returning RETURNING id";
+    let request = ["sql.executeReturning", delete, "0"];
+    assert_eq!(call(&mut db, &request).unwrap(), ["1", "id", "i1"]);
+}
+
+#[test]
+fn sqlite_writes_that_return_rows() {
+    let scratch = Scratch::new("returning");
+    returning(&scratch.path());
+}
+
+#[test]
+#[ignore = "requires KSCRIPT_TEST_POSTGRES pointing at a disposable empty PostgreSQL database"]
+fn postgres_writes_that_return_rows() {
+    returning(&std::env::var("KSCRIPT_TEST_POSTGRES").unwrap());
+}
+
+#[test]
+fn escaped_identifiers_cannot_hide_the_history_table() {
+    let scratch = Scratch::new("escaped");
+    let mut db = Storage::open(&scratch.path()).unwrap();
+    for sql in [
+        r#"SELECT * FROM U&"\005Fkscript_migrations""#,
+        r#"SELECT * FROM u&"!005Fkscript_migrations" UESCAPE '!'"#,
+    ] {
+        let request = ["sql.query", sql, "0"];
+        assert_eq!(call(&mut db, &request).unwrap_err(), INVALID, "{sql}");
+    }
+}
+
+#[test]
+#[ignore = "requires KSCRIPT_TEST_POSTGRES pointing at a disposable empty PostgreSQL database"]
+fn postgres_queries_cannot_write() {
+    let mut db = Storage::open(&std::env::var("KSCRIPT_TEST_POSTGRES").unwrap()).unwrap();
+    // Every step creates one object, so none needs a semicolon.
+    let setup = [
+        "sql.migrate",
+        "1",
+        "1",
+        "CREATE TABLE ksql_ro (id INTEGER)",
+        "1",
+        "DROP TABLE ksql_ro",
+        "2",
+        "1",
+        "CREATE SEQUENCE ksql_ro_seq",
+        "1",
+        "DROP SEQUENCE ksql_ro_seq",
+        "3",
+        "1",
+        "CREATE FUNCTION ksql_ro_write() RETURNS int LANGUAGE sql \
+         AS 'INSERT INTO ksql_ro VALUES (1) RETURNING id'",
+        "1",
+        "DROP FUNCTION ksql_ro_write",
+    ];
+    call(&mut db, &setup).unwrap();
+    let query = |db: &mut Storage, sql: &str| call(db, &["sql.query", sql, "0"]);
+
+    for sql in [
+        "SELECT nextval('ksql_ro_seq')",
+        "SELECT setval('ksql_ro_seq', 50)",
+        "SELECT ksql_ro_write()",
+        "SELECT set_config('transaction_read_only', 'off', true)",
+    ] {
+        assert!(query(&mut db, sql).is_err(), "{sql}");
+    }
+    assert_eq!(
+        query(&mut db, "SELECT count(*) AS n FROM ksql_ro").unwrap(),
+        ["1", "n", "i0"]
+    );
+    assert_eq!(
+        query(&mut db, "SELECT is_called AS used FROM ksql_ro_seq").unwrap(),
+        ["1", "used", "b0"]
+    );
+
+    // Nor does a session lock, even when the reply itself cannot be read.
+    assert!(query(&mut db, "SELECT pg_advisory_lock(7)").is_err());
+    let locks = "SELECT count(*) AS n FROM pg_locks \
+        WHERE locktype = 'advisory' AND pid = pg_backend_pid()";
+    assert_eq!(query(&mut db, locks).unwrap(), ["1", "n", "i0"]);
+
+    // A session setting made by a query does not outlive it.
+    for sql in [
+        "SELECT set_config('statement_timeout', '0', false) AS v",
+        "SELECT set_config('default_transaction_read_only', 'on', false) AS v",
+    ] {
+        query(&mut db, sql).unwrap();
+    }
+    let timeout = "SELECT current_setting('statement_timeout') AS v";
+    assert_eq!(query(&mut db, timeout).unwrap(), ["1", "v", "t5s"]);
+    let insert = ["sql.execute", "INSERT INTO ksql_ro VALUES (2)", "0"];
+    assert_eq!(call(&mut db, &insert).unwrap(), ["1"]);
+}
