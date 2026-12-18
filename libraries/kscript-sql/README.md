@@ -47,7 +47,7 @@ Review all code granted service access. This is a trusted SQL interface with the
 
 ## Writes that return rows
 
-`executeReturning` accepts one INSERT, UPDATE or DELETE with RETURNING, or a statement starting with WITH, and returns rows like `query`. It needs `kscript-services` 0.1.0-rc.8 or later. The statement runs in its own transaction, so a result over the size limits or with an unsupported column type rolls the write back. A statement that returns no columns is rejected before it runs. SQLite rejects recursive WITH.
+`executeReturning` accepts one INSERT, UPDATE or DELETE with RETURNING, or a statement starting with WITH, and returns rows like `query`. It needs `kscript-services` 0.1.0-rc.8 or later. The statement runs in its own transaction, so a reported constraint, size limit or column type error rolls the write back. A timeout or lost connection can leave the outcome unknown, so use a unique operation identifier before retrying. A statement that returns no columns is rejected before it runs. SQLite rejects recursive WITH.
 
 For example, `sql.executeReturning("INSERT INTO books (title) VALUES ($1) RETURNING id", params: ["Dune"])` returns the new row. Check `ok` before using `rows`.
 

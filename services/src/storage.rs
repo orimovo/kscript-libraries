@@ -111,6 +111,34 @@ impl Rows {
         Ok(())
     }
 
+    /// A script holds these rows as `{name: value, ...}` objects, repeating
+    /// every name, and its values are capped by their printed size. A write
+    /// must fail here, inside the transaction, and not in the script after it.
+    fn fits_script(&self) -> Result<()> {
+        // The cap less room for the enclosing result object.
+        const PRINTED: usize = (1 << 20) - 64;
+        let width = self.fields[0].parse::<usize>().unwrap();
+        // Braces, separators and every `name: `.
+        let names: usize = self.fields[1..=width].iter().map(|n| n.len() + 4).sum();
+        let mut total = 0;
+        for row in self.cells().chunks(width) {
+            total += names + 2;
+            for cell in row {
+                total += match cell.as_bytes()[0] {
+                    b'n' => 4,
+                    b'b' => 5,
+                    // Scripts print floats without an exponent: 1e300 is long.
+                    b'f' => cell[1..].parse::<f64>().map_or(0, |n| n.to_string().len() + 2),
+                    _ => cell.len() - 1,
+                };
+            }
+            if total > PRINTED {
+                return Err(LIMIT);
+            }
+        }
+        Ok(())
+    }
+
     fn cells(&self) -> &[String] {
         &self.fields[1 + self.fields[0].parse::<usize>().unwrap()..]
     }
@@ -217,7 +245,11 @@ impl<'a> Request<'a> {
     fn apply(self, db: &mut impl Driver) -> Result<Vec<String>> {
         let affected = match self {
             Self::Query(s) => return Ok(db.query(s.text, &s.args)?.fields),
-            Self::Returning(s) => return Ok(db.returning(s.text, &s.args)?.fields),
+            Self::Returning(s) => {
+                let rows = db.returning(s.text, &s.args)?;
+                rows.fits_script()?;
+                return Ok(rows.fields);
+            }
             Self::Execute(s) => db.execute(s.text, &s.args)?,
             Self::Transaction(batch) => {
                 let mut total = 0_u64;

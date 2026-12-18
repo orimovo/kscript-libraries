@@ -40,7 +40,7 @@ fn append(fields: list, item: Statement): list {
 /// Run a read statement through the SQL service. Returns rows keyed by column, or a failure code without throwing for provider errors.
 export fn query(text: string, params: list? = null): Rows => read("sql.query", text, params)
 
-/// Run one write that returns rows: INSERT, UPDATE or DELETE with RETURNING, or a writing WITH. Failures roll the write back.
+/// Run one write that returns rows: INSERT, UPDATE or DELETE with RETURNING, or a writing WITH. Constraint, limit and type errors roll the write back.
 export fn executeReturning(text: string, params: list? = null): Rows {
     return read("sql.executeReturning", text, params)
 }

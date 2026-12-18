@@ -62,6 +62,22 @@ let renamed = sql.executeReturning("UPDATE books SET title=$1 WHERE id=$2 RETURN
 assert(renamed.ok and renamed.rows == [{id: 7, title: "Renamed"}])
 assert(sql.query("UPDATE books SET title='x' RETURNING id").code == "invalid_sql")
 assert(sql.executeReturning("UPDATE books SET title='x'").code == "invalid_sql")
+// A reply that fits the provider can still be too large for a script once
+// every row repeats its column names. The write must not survive that.
+var columns = "id AS a"
+for i in 0..99 { columns = columns + ", id AS " + "c"->repeat(200) + "{i}" }
+let head = "INSERT INTO books (id, title, published, owner, ref, label) VALUES "
+var values = "(101, 't101', true, 'o', 'r', 'l')"
+for i in 102..181 { values = values + ", ({i}, 't{i}', true, 'o', 'r', 'l')" }
+let wide = sql.executeReturning("{head}{values} RETURNING {columns}")
+assert(not wide.ok and wide.code == "sql_limit")
+assert(sql.query("SELECT id FROM books WHERE id > 100").rows == [])
+// Just under the limit still loads in the script.
+var most = "(101, 't101', true, 'o', 'r', 'l')"
+for i in 102..146 { most = most + ", ({i}, 't{i}', true, 'o', 'r', 'l')" }
+let fits = sql.executeReturning("{head}{most} RETURNING {columns}")
+assert(fits.ok and fits.rows.length == 45)
+assert(sql.execute("DELETE FROM books WHERE id > 100").affected == 45)
 assert(books->delete(7).affected == 1)
 assert(books->delete(7).affected == 0)
 let missing = books->find(7)
