@@ -117,6 +117,9 @@ def exercise(cli, provider, root):
         "issuer": idp.issuer, "clientId": CLIENT, "clientSecret": SECRET,
         "redirectUri": ORIGIN + "/auth/callback", "postLogoutRedirectUri": ORIGIN + "/"}}
     service = configure(provider, root / "provider", settings)
+    # A first launch of a fresh copy can be slow enough to miss the request
+    # deadline. This one also creates the provider's tables.
+    subprocess.run([service], input=b"", check=True, capture_output=True, timeout=60)
     grants = ["--service", service, "--listen", "127.0.0.1:0", "--serve", "--workers", "2"]
 
     def request(path, cookie="", body=None, mime=None, expected=200, **headers):
@@ -148,6 +151,22 @@ def exercise(cli, provider, root):
         callback = "/auth/callback?" + urlencode({"code": code, "state": query["state"], "session_state": "x"})
         return login.split(";")[0], callback
 
+    # `landing` sends anything that could leave the named place to `/`.
+    rejected = ["", "evil.example", "//evil.example", "/\t/evil.example", "/\\evil.example", "/a b",
+                "/a\"b", "javascript:alert(1)", "http://evil.example/", "http://127.0.0.1.evil.example/"]
+    entries = ", ".join(json.dumps(target) for target in rejected)
+    (root / "site" / "landing.kscript").write_text(
+        'import "kscript/oidc" as oidc\n'
+        'fn stays(target: string): bool => oidc.landing(target)->contains(\'content="0;url=/"\')\n'
+        f'for target in [{entries}] {{ if not stays(target) {{ throw Landing "left the site" }} }}\n'
+        'if stays("https://account.example.org/logout") { throw Landing "refused https" }\n', encoding="utf-8")
+    for step in (["lock"], ["run"]):
+        result = subprocess.run([cli, *step, "landing.kscript", *(["--locked"] if step == ["run"] else [])],
+                                cwd=root / "site", capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0, result.stdout + result.stderr
+    # The lock now names the last entry, so restore the site's own.
+    subprocess.run([cli, "lock", "main.kscript"], cwd=root / "site", check=True, capture_output=True, timeout=60)
+
     post = {"Origin": ORIGIN, "Sec-Fetch-Site": "same-origin"}
     signed_out = '<p>Signed out</p><a href="/auth/login">Sign in</a>'
 
@@ -174,7 +193,6 @@ def exercise(cli, provider, root):
             except http.client.RemoteDisconnected:
                 pass
         with listening([*command, *grants, *flags], root / "site") as (_, address):
-            # An unknown session also makes the provider create its tables.
             assert request("/", "__Host-oidc-session=" + "a" * 64)[0] == signed_out
             cookie = session()
             form = urlencode({"csrf": token(cookie)})

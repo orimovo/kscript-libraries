@@ -35,7 +35,7 @@ A `Strict` cookie is not sent on the redirect that follows the provider's return
 
 ## Rules
 
-- `origin` is your fixed `https://` origin. The proxy must preserve `Host` and `Origin`.
+- `origin` is your fixed `https://` origin. The proxy must preserve `Host`, `Origin` and `Sec-Fetch-Site`.
 - Rate limit `/auth/login` and the two signed-message routes, for example with [kscript/shared](../kscript-shared/README.md).
 - Delete your own data when `notice.event` is `purged`. Its sessions are already gone.
 - A 503 tells the sender to retry. Each signed message is accepted once, so make your handling safe to repeat with a new message.
