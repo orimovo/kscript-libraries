@@ -5,6 +5,7 @@ A cache, locks and rate limits that every server worker sees. It needs the [KScr
 ```kscript
 import "kscript/shared" as shared
 
+let address = "192.0.2.1"
 let limit = shared.take("login:{address}", limit: 30, per: 1m)
 if not limit.allowed { echo "Wait {limit.resetAfter} seconds" }
 
