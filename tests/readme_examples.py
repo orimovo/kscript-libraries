@@ -28,7 +28,7 @@ INVENTORY = {
     1: "auth backups cache caddy calendar chrome client convert crypto csv desktop fly graph i18n io json kubernetes latex "
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs server service-plan systemd valkey "
-       "middleware net policy process query redis router search storage style test xml docs-site static-site",
+       "middleware net policy process query redis router search shared storage style test xml docs-site static-site",
     2: "ai docker html http openapi orm providers release sql view web",
     3: "mail migration",
     5: "live queue routes",
@@ -44,7 +44,7 @@ NEEDS_HOST = {
     "redis:1": "Redis server",
     "release:2": "deployed health endpoint",
 }
-DELEGATED = set("ai auth client crypto desktop mail migration orm queue sql".split())
+DELEGATED = set("ai auth client crypto desktop mail migration orm queue shared sql".split())
 
 
 def inventory():
@@ -189,13 +189,15 @@ def exercise(cli, service, root, case, code, first):
         (app / entry).write_text(code, encoding="utf-8")
         entry = "probe.test.kscript"
     grants = []
-    if case.startswith(("crypto:", "queue:", "sql:", "orm:")) or case in ("live:1", "migration:3"):
+    if case.startswith(("crypto:", "queue:", "shared:", "sql:", "orm:")) or case in ("live:1", "migration:3"):
         db = app / "data.sqlite"
         config = {"database": str(db)}
         if case == "crypto:1":
             config = {"crypto": True}
         if case.startswith("queue:"):
             config = {"jobs": str(db)}
+        if case.startswith("shared:"):
+            config = {"shared": {"path": str(db)}}
         (root / "kscript-services.json").write_text(json.dumps(config), encoding="utf-8")
         grants = ["--service", service]
     if case in ("io:1", "storage:1"):
