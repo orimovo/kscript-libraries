@@ -69,6 +69,9 @@ def exercise(command, cwd):
         assert one(fields, "content-security-policy").startswith("default-src 'none'")
         none(fields, "set-cookie", "retry-after")
 
+        status, _, body = get(address, "/account")
+        assert status == 200 and json.loads(body) == {"name": "ann"}, (status, body)
+
         status, fields, _ = get(address, "/policies")
         assert status == 200
         for name, key in (("content-security-policy", "contentSecurityPolicy"), ("cache-control", "cacheControl"),

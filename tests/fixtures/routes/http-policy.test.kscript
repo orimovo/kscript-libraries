@@ -2,6 +2,8 @@ import "kscript/http" as http
 import "kscript/routes" as routes
 import "kscript/web" as web
 
+interface Account { name: string, secret: hidden string }
+fn account(): Account => {name: "ann", secret: "s3cr3t-value"}
 fn page(): web.Response => routes.html("<p>ok</p>")
 fn header(name: string, value: string): web.Response => routes.text("ok")->withHeader(name, value)
 fn policies(): web.Response {
@@ -85,6 +87,7 @@ fn elsewhere(kind: string): routes.Redirect {
 }
 
 routes {
+    get("/account", account)
     get("/", page)->name(home)
     get("/policies", policies)
     get("/strict", strict)
