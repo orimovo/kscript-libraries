@@ -56,11 +56,18 @@ fn describe(op: Operation): string {
     return result + ',"responses":{"' + op.status->toString() + '":' + response + '}}}'
 }
 
+fn parameterName(part: string): string => part->slice(1, part->endsWith("*") ? part.length - 1 : part.length)
+
+// OpenAPI has no multi-segment parameter, so a `:name*` one says what it takes.
+fn parameter(part: string): string {
+    let note = part->endsWith("*") ? ',"description":"The remaining path segments separated by /. May be empty."' : ""
+    return '{"name":' + json.quote(parameterName(part)) + ',"in":"path","required":true' + note + ',"schema":{"type":"string"}}'
+}
+
 fn pathItem(path: string, methods: list): string {
     let segments = path->split("/")
-    let parts = segments->map(fn(part) => part->startsWith(":") ? '{' + part->slice(1) + '}' : part)
-    let parameters = segments->filter(->startsWith(":"))
-        ->map(fn(part) => '{"name":' + json.quote(part->slice(1)) + ',"in":"path","required":true,"schema":{"type":"string"}}')
+    let parts = segments->map(fn(part) => part->startsWith(":") ? '{' + parameterName(part) + '}' : part)
+    let parameters = segments->filter(->startsWith(":"))->map(fn(part) => parameter(part))
     var result = json.quote(parts->join("/")) + ':{'
     if parameters.length > 0 { result += '"parameters":[' + parameters->join(",") + '],' }
     return result + methods->join(",") + '}'
@@ -95,14 +102,16 @@ export fn request(operations: list, name: string, params: map, body: string = ""
     var parts = []
     for part in op.path->split("/") {
         if part->startsWith(":") {
-            let value = params->get(part->slice(1))
+            let value = params->get(parameterName(part))
             if value->type() != "string" or value.length > 2048 => throw ApiContract "Expected a path segment of up to 2048 characters"
-            parts = parts->push(value)
+            // An empty wildcard adds no segment.
+            if value != "" or not part->endsWith("*") { parts = parts->push(value) }
         } else {
             parts = parts->push(part)
         }
     }
-    let path = parts->join("/")
+    let joined = parts->join("/")
+    let path = joined == "" ? "/" : joined
     let target = router.match(routes, op.method, path)
     if target.name != name or target.params != params => throw ApiContract "Parameters do not select the requested operation"
     if body != "" and not acceptsBody(op.method) => throw ApiContract "Request body is not valid for this operation"

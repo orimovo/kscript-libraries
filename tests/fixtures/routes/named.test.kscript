@@ -3,7 +3,9 @@ import "kscript/http" as http
 
 fn book(id: string): string => routes.url(bookPage, id: id, tab: "a b")
 fn admin(): string => routes.url(adminBooks) + " " + routes.url(home)
-fn encoded(): string => routes.url(bookPage, values: {id: "../x?y"}) + " " + routes.url(bookPage, id: "..")
+fn slashed(): string => routes.url(bookPage, id: "a/b") catch => "rejected"
+fn dots(): string => routes.url(bookPage, id: "..") catch => "rejected"
+fn encoded(): string => routes.url(bookPage, values: {id: "x?y"}) + " " + slashed() + " " + dots()
 
 fn empty(): string => routes.url(bookPage, id: "") catch => "rejected"
 

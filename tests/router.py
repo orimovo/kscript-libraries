@@ -23,13 +23,15 @@ INVALID = [
     'echo router.table(router.group("/:x", [router.route("GET", "/:x", "show")]))',
     'echo router.group("/../x", [])',
     'echo router.group("/api", [router.route("GET", "x", "bad")])',
+    'echo router.table([router.route("GET", "/:x*", "a"), router.route("GET", "/:y*", "b")])',
     'echo router.table([{}])',
     'echo router.table([42])',
     'echo router.table(0..257)',
 ] + [
     f'echo router.table([router.route("GET", "{path}", "bad")])'
     for path in ("", "x", "/:", "/:0", "/:a-b", "/:a/:a", "/a:", "/a/", "//x",
-                 "/.", "/..", "/%2f", "/x?y", "/#x", "/*", "/:" + "a" * 65)
+                 "/.", "/..", "/%2f", "/x?y", "/#x", "/*", "/:" + "a" * 65,
+                 "/:a*/x", "/:a*/:b*", "/:*", "/:a**", "/a*")
 ]
 
 

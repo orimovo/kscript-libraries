@@ -306,6 +306,9 @@ fn reject_untrusted_fields_before_mutation() {
         &["queue.inspectFailed", "work", "0"],
         &["queue.retryFailed", "work", "01"],
         &["queue.forgetFailed", "bad--name", "1"],
+        &["queue.pruneFailed", "bad--name", "1"],
+        &["queue.pruneFailed", "work", "-1"],
+        &["queue.pruneFailed", "work", "31536001"],
     ] {
         assert_eq!(jobs.call(&args(fields)), Err("input"));
     }

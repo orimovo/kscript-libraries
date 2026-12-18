@@ -14,10 +14,10 @@
       "imports": {},
       "manifest": {
         "name": "kscript/query",
-        "sha256": "f73d4cc8da78c9cc63b5bf04f72ca404eb7170c4dee979a9ec9772969f7aaee6",
-        "version": "0.1.0-rc.3"
+        "sha256": "b74804610f1028a79c77eac635f4ad666c29f929d60ddbc30d4a84e3cc152282",
+        "version": "0.1.0-rc.4"
       },
-      "sha256": "39845e494542e5df0461978c37b087c80924ec911f926a9faed175738eefa479"
+      "sha256": "9275a998bd5bb2f238270c016032ffb70bad42a6d2055aeaf705a6c53ccea7d7"
     },
     "main.kscript": {
       "imports": {
