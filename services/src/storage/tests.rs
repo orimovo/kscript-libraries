@@ -449,6 +449,12 @@ fn postgres_queries_cannot_write() {
         ["1", "used", "b0"]
     );
 
+    // Nor does a session lock, even when the reply itself cannot be read.
+    assert!(query(&mut db, "SELECT pg_advisory_lock(7)").is_err());
+    let locks = "SELECT count(*) AS n FROM pg_locks \
+        WHERE locktype = 'advisory' AND pid = pg_backend_pid()";
+    assert_eq!(query(&mut db, locks).unwrap(), ["1", "n", "i0"]);
+
     // A session setting made by a query does not outlive it.
     for sql in [
         "SELECT set_config('statement_timeout', '0', false) AS v",

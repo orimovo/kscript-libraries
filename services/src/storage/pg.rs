@@ -190,6 +190,10 @@ impl Postgres {
                 cache: &mut self.cache,
             });
             tx.rollback().map_err(error)?;
+            // Session locks survive a rollback and could block migrations.
+            self.client
+                .batch_execute("SELECT pg_advisory_unlock_all()")
+                .map_err(error)?;
             return reply;
         }
         if !request.atomic() {
