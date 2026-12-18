@@ -288,18 +288,39 @@ export fn matches(self: Scope): bool => self.selected and self.status == http.ok
 /// what they use. The compiler supplies each parameter by its kind.
 export fn request(self: Scope): http.Request => self.request
 
-/// The decoded request body, for a handler parameter typed by an interface
-/// such as `input: NewBook`. Only a URL-encoded form body in UTF-8 is read.
-/// A repeated field, a malformed body or any other media type gives `null`,
-/// which the compiler turns into `reject`. The compiler converts the text of
-/// each declared field and checks the interface before the handler runs.
-export fn input(self: Scope): map? {
-    let request = self.request
-    if request.method in [http.Method.GET, http.Method.HEAD] { return null }
+// "json" or "form" for a UTF-8 body this library reads, else "".
+fn bodyKind(request: http.Request): string {
+    if request.method in [http.Method.GET, http.Method.HEAD] { return "" }
     let mime = request.headers->get("content-type", "")->lower()
     let media = mime->before(";")->trim()
     let charset = mime->contains(";") ? mime->after(";")->trim() : "charset=utf-8"
-    if media != "application/x-www-form-urlencoded" or charset != "charset=utf-8" { return null }
+    if charset != "charset=utf-8" { return "" }
+    if media == "application/json" { return "json" }
+    return media == "application/x-www-form-urlencoded" ? "form" : ""
+}
+
+// Strict JSON within the form body limit. `ok` is false for anything else.
+fn parsedJson(body: string): map {
+    if body.length > 8192 { return {ok: false, value: null} }
+    let value = body->parseJson() catch Type => return {ok: false, value: null}
+    return {ok: true, value: value}
+}
+
+/// The decoded request body, for a handler parameter typed by an interface
+/// such as `input: NewBook`. A URL-encoded form or a JSON object in UTF-8 is
+/// read. A repeated form field, a malformed form, a JSON value that is not an
+/// object or any other media type gives `null`, which the compiler turns into
+/// `reject`. JSON that does not parse also gives `null`, and `reject` answers
+/// 400 for it. The compiler converts the text of each declared field and
+/// checks the interface before the handler runs.
+export fn input(self: Scope): map? {
+    let request = self.request
+    let kind = bodyKind(request)
+    if kind == "" { return null }
+    if kind == "json" {
+        let value = parsedJson(request.body).value
+        return value->type() == "map" ? value : null
+    }
     let decoded = codec.decode(request.body, form: true)
     if decoded.error != null { return null }
     var fields = {}
@@ -508,9 +529,12 @@ export fn fail(self: Scope, err: map): bool {
 }
 
 /// A handler parameter that is missing or does not convert. A path parameter
-/// answers 404 because the URL names nothing. Other input answers 422.
+/// answers 404 because the URL names nothing. A JSON body that does not parse,
+/// or is over 8192 characters, answers 400. Other input answers 422.
 export fn reject(self: Scope, name: string): bool {
-    return http.respond(self.request, self.params->has(name) ? http.notFound : http.unprocessableContent)
+    if self.params->has(name) { return http.respond(self.request, http.notFound) }
+    let unreadable = name == "body" and bodyKind(self.request) == "json" and not parsedJson(self.request.body).ok
+    return http.respond(self.request, unreadable ? http.badRequest : http.unprocessableContent)
 }
 
 /// A body that does not match the declared interface. The reply names only the
