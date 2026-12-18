@@ -4,6 +4,8 @@ export type DelaySeconds with [int] { min: 0, max: 2592000 }
 export type LeaseSeconds with [int] { min: 1, max: 86400 }
 /// Maximum attempts for a job, from 1 to 100.
 export type Attempts with [int] { min: 1, max: 100 }
+/// Minimum age of a failed job to prune, from 0 seconds to 365 days.
+export type PruneSeconds with [int] { min: 0, max: 31536000 }
 /// Positive job identifier.
 export type JobId with [int] { min: 1 }
 /// Non-negative position used for paging and queue generations.

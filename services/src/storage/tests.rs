@@ -394,6 +394,57 @@ fn postgres_writes_that_return_rows() {
     returning(&std::env::var("KSCRIPT_TEST_POSTGRES").unwrap());
 }
 
+/// The service binds and returns bool, int, float and text only. These casts are how an
+/// application reads and writes `timestamptz` and `bytea` columns.
+#[test]
+#[ignore = "requires KSCRIPT_TEST_POSTGRES pointing at a disposable empty PostgreSQL database"]
+fn postgres_time_and_bytea_casts() {
+    let mut db = Storage::open(&std::env::var("KSCRIPT_TEST_POSTGRES").unwrap()).unwrap();
+    let mut table = [
+        "sql.migrate",
+        "1",
+        "1",
+        "CREATE TABLE ksql_casts (id INTEGER PRIMARY KEY, at TIMESTAMPTZ, hash BYTEA)",
+        "1",
+        "DROP TABLE ksql_casts",
+    ];
+    call(&mut db, &table).unwrap();
+    let insert = "INSERT INTO ksql_casts (id, at, hash) VALUES \
+                  ($1, to_timestamp($2::int8 / 1000.0), decode($3, 'hex'))";
+    let at = "i1796378400123";
+    for row in [["i1", at, "tdeadbeef"], ["i2", "n", "n"]] {
+        let args = ["sql.execute", insert, "3", row[0], row[1], row[2]];
+        assert_eq!(call(&mut db, &args).unwrap(), ["1"]);
+    }
+    let read = "SELECT floor(extract(epoch FROM at) * 1000)::int8 AS ms, \
+                to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS iso, \
+                encode(hash, 'hex') AS hex FROM ksql_casts ORDER BY id";
+    assert_eq!(
+        call(&mut db, &["sql.query", read, "0"]).unwrap(),
+        ["3", "ms", "iso", "hex", at, "t2026-12-04T10:00:00.123Z", "tdeadbeef", "n", "n", "n"]
+    );
+    let find = "SELECT id FROM ksql_casts WHERE hash = decode($1, 'hex') \
+                AND at <= to_timestamp($2::int8 / 1000.0)";
+    assert_eq!(
+        call(&mut db, &["sql.query", find, "2", "tdeadbeef", at]).unwrap(),
+        ["1", "id", "i1"]
+    );
+    // Without the casts both directions are refused rather than converted.
+    for (query, args, code) in [
+        ("SELECT at FROM ksql_casts", &[][..], "sql_type"),
+        ("SELECT hash FROM ksql_casts", &[], "sql_type"),
+        ("SELECT id FROM ksql_casts WHERE at > $1", &[at], "sql_bind"),
+        ("SELECT id FROM ksql_casts WHERE hash = $1", &["tdeadbeef"], "sql_bind"),
+    ] {
+        let count = args.len().to_string();
+        let mut request = vec!["sql.query", query, &count];
+        request.extend_from_slice(args);
+        assert_eq!(call(&mut db, &request).unwrap_err(), code, "{query}");
+    }
+    table[0] = "sql.rollback";
+    call(&mut db, &table).unwrap();
+}
+
 #[test]
 fn escaped_identifiers_cannot_hide_the_history_table() {
     let scratch = Scratch::new("escaped");
