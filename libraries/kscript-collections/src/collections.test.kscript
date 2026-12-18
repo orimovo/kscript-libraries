@@ -1,0 +1,39 @@
+import "./index.kscript" as collections
+
+fn testFolds() {
+    assert([1, 2, 3]->reduce(fn(a, x) => a * 10 + x, 0) == 123)
+    assert([1, 2]->flatMap(fn(x) => [x, x + 1]) == [1, 2, 2, 3])
+    assert([1, 2, 3]->find(fn(x) => x > 1) == 2)
+    assert([1, 2]->find(fn(x) => x > 9) == null)
+    assert([1, 2]->any(fn(x) => x == 2))
+    assert(not [1, 2]->all(fn(x) => x == 2))
+    assert([]->all(fn(x) => false))
+}
+
+fn testSort() {
+    let pairs = [[2, "a"], [1, "b"], [2, "c"], [1, "d"], [0, "e"]]
+    let sorted = pairs->sortWith(fn(a, b) => a[0] - b[0])
+    assert(sorted->map(fn(p) => p[1])->join("") == "ebdac")
+    assert([]->sortWith(fn(a, b) => a - b) == [])
+    assert([3, 1, 2]->sortWith(fn(a, b) => b - a) == [3, 2, 1])
+}
+
+fn testText() {
+    assert("7"->padStart(4, "0") == "0007")
+    assert("7"->padEnd(4, "ab") == "7aba")
+    assert("long"->padStart(2, "0") == "long")
+    assert("./a"->stripPrefix("./") == "a")
+    assert("a"->stripPrefix("./") == "a")
+    assert("v1.0"->stripSuffix(".0") == "v1")
+    assert("a b&c=é~"->urlEncode() == "a%20b%26c%3D%C3%A9~")
+}
+
+fn testNumbers() {
+    assert(65->fromCodePoint() == "A")
+    assert(233->fromCodePoint() == "é")
+    assert(8364->fromCodePoint() == "€")
+    assert(128512->fromCodePoint() == "😀")
+    assert(12->bitAnd(10) == 8)
+    assert(12->bitOr(10) == 14)
+    assert(9223372036854775807->bitAnd(5) == 5)
+}
