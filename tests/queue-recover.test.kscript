@@ -46,4 +46,16 @@ let retry = queue.reserve(name)
 assert(retry?.id == urgent and retry?.attempts == 1 and retry?.payload == "urgent")
 if retry != null { assert(queue.ack(retry)) }
 assert(queue.failed(name) == 0 and queue.reserve(name) == null)
+
+// Pruning removes only failures old enough, in the named queue, and frees their keys.
+let old = queue.enqueue(name, "stale", maxAttempts: 1, key: "mail-43")
+let last = queue.reserve(name)
+if last != null { assert(queue.retry(last, delaySeconds: 0)) }
+let waiting = queue.enqueue(name, "waiting")
+assert(queue.failed(name) == 1)
+assert(queue.pruneFailed(name, olderThan: 7d) == 0 and queue.failed(name) == 1)
+assert(queue.pruneFailed("reports", olderThan: 0s) == 0)
+assert(queue.pruneFailed(name, olderThan: 0s) == 1 and queue.failed(name) == 0)
+assert(queue.enqueue(name, "stale", key: "mail-43") != old)
+assert(queue.reserve(name)?.id == waiting)
 echo "recovered"

@@ -110,6 +110,7 @@ for id in ids {
 - `failedIds(name, after: 0, limit: 20)` lists failed IDs in ascending order. Request 1 to 100 per page and use the last ID as the next exclusive cursor. A running scan can miss an earlier job that fails later. Restart at zero to refresh.
 - `inspectFailed(name, id)` returns the ID, payload and attempt count, or null if the job is no longer failed in this queue. Treat payloads as sensitive. Inspection never returns a lease, lease digest or deduplication key.
 - After reviewing the failure, call `retryFailed(name, id)` to reset the attempt count and make the same job ready. The key, ID, payload and attempt limit are preserved. A new reservation issues a fresh lease. Call `forgetFailed(name, id)` to permanently delete the failure and release its key.
+- `pruneFailed(name, olderThan: 7d)` permanently deletes this queue's failures at least that old and returns the count. A job's age runs from its last lease deadline or retry time. Nothing prunes on its own, so call it from the worker or a periodic task.
 - Both mutations return false for an absent job, another queue, an active lease or a job with attempts remaining. Each checks eligibility and writes atomically. A failure can change between inspection and a mutation.
 
 ## Schedule a non-overlapping task
