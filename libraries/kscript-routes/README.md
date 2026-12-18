@@ -181,6 +181,26 @@ routes {
 | `GET /latest` | 303, `Location: /books/7?tab=notes`, empty body |
 | `GET /books/7` | 200 `book 7` |
 
+## Read a request body
+
+A handler parameter typed by an interface, such as `input: NewBook`, takes a URL-encoded form or a JSON object. Both are checked against the interface before the handler runs, and text converts to the declared type in both.
+
+```text
+POST /store  Content-Type: application/json  {"title":"Dune","pages":412}
+```
+
+| Body | Reply |
+| --- | --- |
+| Fits the interface | The handler runs |
+| Wrong or missing field | 422 with the path and expected type |
+| JSON that does not parse, repeats a key, nests past 48 levels or exceeds 8192 characters | 400 |
+| Valid JSON that is not an object, or another media type or charset | 422 |
+| Over 524288 bytes | 413 |
+
+Only `application/json` with no charset or `charset=utf-8` is read as JSON. A guard runs before the body is read. `routes` checks no origin for either body kind, so a signed-in route still calls `auth.browserPost(request, origin, input.csrf)`. For a list or other JSON root, ask for `request: http.Request` and call `request.body->parseJson()`.
+
+JSON bodies need a compiler with `text->parseJson()`, newer than 0.5.0.
+
 ## Return a response
 
 ### Session cookies
