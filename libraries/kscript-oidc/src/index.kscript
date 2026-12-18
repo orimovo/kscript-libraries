@@ -1,10 +1,12 @@
 // Sign-in with an OpenID Connect provider. The provider process holds the
 // client secret, checks every token and owns the sessions. This package only
-// reads the request and maps results to statuses.
+// reads the request, names the cookies and maps results to statuses.
 import "kscript/service" as service
 import "kscript/http" as http
+import "kscript/query" as query
 
 fn sessionCookie(): string => "__Host-oidc-session"
+fn loginCookie(): string => "__Host-oidc-login"
 
 fn isHex256(value: string): bool {
     return value.length == 64 and value->containsOnly("0123456789abcdef")
@@ -26,8 +28,75 @@ fn secret(headers: map, name: string): string {
     return count == 1 and isHex256(found) ? found : ""
 }
 
+fn cookie(name: string, value: string, maxAge: int, sameSite: http.SameSite): http.Cookie {
+    return {name: name, value: value, maxAge: maxAge, sameSite: sameSite}
+}
+
+fn clearLogin(): http.Cookie => cookie(loginCookie(), "", 0, http.SameSite.Lax)
+
 fn account(values: list<string>, from: int): Account {
     return {subject: values[from], name: values[from + 1], email: values[from + 2]}
+}
+
+// A query value given once. Null when the query is malformed or repeats it.
+fn parameter(pairs: list<list<string>>, name: string): string? {
+    var found = ""
+    var count = 0
+    for pair in pairs {
+        if pair[0] == name {
+            found = pair[1]
+            count += 1
+        }
+    }
+    return count > 1 ? null : found
+}
+
+/// Start a sign-in for a GET request. Returns null when the provider cannot be
+/// reached or too many sign-ins are pending. Redirect to `location` with 303 and
+/// send `cookies`. `returnTo` must be a path on this site, else it becomes `/`.
+export fn begin(request: http.Request, returnTo: string = "/"): Signin? {
+    if request.method != "GET" { return null }
+    let reply = service.call(["oidc.begin", returnTo])
+    if not reply.ok and reply.code in ["unavailable", "limit"] { return null }
+    if not reply.ok or reply.values.length != 3 or not isHex256(reply.values[0]) => throw OidcService "Sign-in could not start"
+    let age = reply.values[1]->toInt(0)
+    return {location: reply.values[2], cookies: [cookie(loginCookie(), reply.values[0], age, http.SameSite.Lax)]}
+}
+
+// A callback that does not carry this sign-in's state leaves its cookie alone,
+// so a link from another site cannot cancel it.
+fn ignored(): Finish => {outcome: Outcome.failed, returnTo: "/", cookies: []}
+
+fn finished(outcome: Outcome, returnTo: string): Finish {
+    return {outcome: outcome, returnTo: returnTo, cookies: [clearLogin()]}
+}
+
+/// Finish a sign-in on the callback. The session cookie uses `sameSite`,
+/// `Strict` unless the site opts into `Lax`. With `Strict`, answer with
+/// `landing(returnTo)` instead of a redirect so the next page sees the session.
+export fn finish(request: http.Request, sameSite: http.SameSite = http.SameSite.Strict): Finish {
+    let stale = finished(Outcome.expired, "/")
+    let login = secret(request.headers, loginCookie())
+    if request.method != "GET" or login == "" { return stale }
+    let decoded = query.decode(request.query, form: true)
+    if decoded.error != null { return ignored() }
+    let state = parameter(decoded.pairs, "state")
+    let code = parameter(decoded.pairs, "code")
+    let error = parameter(decoded.pairs, "error")
+    if state == null or code == null or error == null { return ignored() }
+    let reply = service.call(["oidc.finish", login, state ?? "", code ?? "", error ?? ""])
+    let values = reply.values
+    if not reply.ok {
+        if reply.code == "unavailable" { return finished(Outcome.failed, "/") }
+        throw OidcService "Sign-in could not finish"
+    }
+    if values.length == 1 and values[0] == "expired" { return stale }
+    if values.length == 1 and values[0] == "mismatch" { return ignored() }
+    if values.length == 2 and values[0] == "declined" { return finished(Outcome.declined, values[1]) }
+    if values.length == 2 and values[0] == "failed" { return finished(Outcome.failed, values[1]) }
+    if values.length != 7 or values[0] != "signed_in" or not isHex256(values[1]) => throw OidcService "Invalid sign-in result"
+    let session = cookie(sessionCookie(), values[1], values[2]->toInt(0), sameSite)
+    return {outcome: Outcome.signedIn, returnTo: values[3], cookies: [clearLogin(), session], account: account(values, 4)}
 }
 
 fn visitor(): Viewer => {csrf: ""}
@@ -68,6 +137,18 @@ export fn post(request: http.Request, origin: string, csrf: string): Viewer {
     let session = secret(request.headers, sessionCookie())
     if session == "" or not isHex256(csrf) or not ownPost(request, origin) { return visitor() }
     return read(service.call(["oidc.post", session, csrf]))
+}
+
+/// End the session after a checked form post. Returns null when the check fails.
+/// `location` is the provider's sign-out page, or `/` when it has none.
+export fn logout(request: http.Request, origin: string, csrf: string): SignOut? {
+    let session = secret(request.headers, sessionCookie())
+    if session == "" or not isHex256(csrf) or not ownPost(request, origin) { return null }
+    let reply = service.call(["oidc.logout", session, csrf])
+    if not reply.ok and reply.code == "credentials" { return null }
+    if not reply.ok or reply.values.length != 1 => throw OidcService "Sign-out failed"
+    let location = reply.values[0] == "" ? "/" : reply.values[0]
+    return {location: location, cookies: [cookie(sessionCookie(), "", 0, http.SameSite.Strict)]}
 }
 
 /// End every session of an account, for an app's own removal flow. Returns how many ended.
@@ -111,4 +192,21 @@ export fn question(request: http.Request): Question {
     if not reply.ok { return {status: refused(reply.code), error: reply.code, kind: "", subject: ""} }
     if reply.values.length != 2 => throw OidcService "Invalid question result"
     return {status: http.ok, error: "", kind: reply.values[0], subject: reply.values[1]}
+}
+
+/// A page that moves the browser on to `location`, a path on this site, an
+/// https address or a loopback provider used in development. Pass only a
+/// location this package returned or one written in your code, never request
+/// input. The next request starts from this site, so a `Strict` cookie is sent,
+/// and a form's `form-action` policy does not apply. Serve as `text/html` with
+/// status 200.
+export fn landing(location: string): string {
+    // URL characters only. A browser drops tabs and newlines inside an address,
+    // which would turn a local-looking path into another site.
+    let allowed = "!#$%&'()*+,-./0123456789:;=?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]_abcdefghijklmnopqrstuvwxyz~"
+    let local = location->startsWith("/") and not location->startsWith("//")
+    let remote = location->startsWith("https://") or location->startsWith("http://127.0.0.1:") or location->startsWith("http://[::1]:")
+    let target = location->containsOnly(allowed) and (local or remote) ? location : "/"
+    let safe = target->replace("&", "&amp;")->replace("'", "&#39;")
+    return "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"refresh\" content=\"0;url={safe}\"><a href=\"{safe}\">Continue</a>"
 }
