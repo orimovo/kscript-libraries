@@ -42,6 +42,7 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `authThrottle` | Optional [password attempt limits](#limit-password-attempts) shared by all workers using the same `identity` database |
 | `recoveryOutbox` | Optional private directory for [one-time password recovery messages](../examples/browser-auth/README.md). Requires `identity`. Grant access to the trusted sender only and keep the directory outside application file grants. |
 | `jobs` | [Persistent job queue](../libraries/kscript-queue/README.md) in its own SQLite file |
+| `shared` | [Cache, locks and limits](#share-state-between-workers) shared by all workers, in its own SQLite file |
 | `origins` | Array of exact [HTTP client origins](../libraries/kscript-client/README.md) |
 | `crypto` | Set to true for [password hashing, random tokens and HMAC-SHA256](../libraries/kscript-crypto/README.md) |
 | `desktop` | Explicit local [Linux display](../libraries/kscript-desktop/README.md) for short, public dialogs |
@@ -68,6 +69,27 @@ To override the defaults, supply both integers in the private provider configura
 - Registration has a separate allowance with the same settings. Throttled registrations create no account and have the same result as duplicates. The browser helper returns true for either case. The bearer registration helper returns null.
 
 The database holds up to 16,384 reservations, keyed by a digest of the operation and folded address. Protect these digests as sensitive data. Each new attempt removes up to 128 expired rows. At capacity, new checks and registrations fail closed until space becomes available. Public services should also limit traffic by client and in aggregate at the trusted proxy. The provider cannot identify the originating client. An attacker can spend another person's allowance, and a flood of distinct addresses can fill the shared limit.
+
+## Share state between workers
+
+Each connection gets a fresh VM, so [kscript/shared](../libraries/kscript-shared/README.md) keeps cross-request state here. Only `path` is required. The example shows the defaults.
+
+```json
+{
+  "shared": { "path": "/srv/app/data/shared.sqlite", "maxEntries": 65536, "maxBytes": 67108864, "maxKeys": 65536 }
+}
+```
+
+`maxEntries` and `maxKeys` accept 1 through 1,048,576 and `maxBytes` 1 through 1 GiB.
+
+- Workers and server processes on one host that use the same file share state, which survives restarts. It is not shared between hosts.
+- The cache holds at most `maxEntries` values and `maxBytes` of value data. Expired values go first, then those closest to expiry. A value is at most 1,000,000 bytes.
+- Locks and limit counters each hold at most `maxKeys` keys. A full table refuses new locks and hits. Live leases and counts are never evicted.
+- A lease lasts at most 60 seconds and a wait at most 2 seconds. Waiting polls without holding a database lock and is not first come, first served.
+- Keys and lease tokens are stored as SHA-256 digests. **Values are stored as plain text.** Keep secrets out.
+- Every service-enabled library in the application can read and change every key. Key prefixes are not a boundary.
+- Recent writes can be lost on power failure. The request deadline still applies: a timed-out call may already have counted or taken a lease.
+- Anyone who can create many distinct keys can fill a table. Prefer keys for signed-in users and limit clients at the proxy too.
 
 ## Check HTTPS behaviour
 

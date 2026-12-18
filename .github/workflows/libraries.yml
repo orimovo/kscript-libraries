@@ -279,6 +279,7 @@ jobs:
           python3 -B tests/ai.py "$cli" "$service"
           python3 -B tests/queue_ops.py "$cli" "$service"
           python3 -B tests/workers.py "$cli" "$service"
+          python3 -B tests/shared_state.py "$cli" "$service"
           python3 -B tests/job_blocks.py "$cli" "$service"
           python3 -B tests/view_render.py "$cli"
           python3 -B tests/webstack.py "$cli" "$service"

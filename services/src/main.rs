@@ -5,6 +5,7 @@ mod client;
 mod desktop;
 mod identity;
 mod jobs;
+mod shared;
 mod storage;
 mod wire;
 
@@ -27,6 +28,8 @@ struct Config {
     #[serde(rename = "recoveryOutbox")]
     recovery_outbox: Option<String>,
     jobs: Option<String>,
+    #[serde(deserialize_with = "shared::config")]
+    shared: Option<shared::Config>,
     crypto: bool,
     desktop: Option<desktop::Desktop>,
     origins: Vec<String>,
@@ -54,6 +57,7 @@ struct Services {
     database: Option<storage::Storage>,
     identity: Option<identity::Identity>,
     jobs: Option<jobs::Jobs>,
+    shared: Option<shared::Shared>,
     crypto: bool,
     desktop: Option<desktop::Desktop>,
     client: Option<client::Client>,
@@ -95,7 +99,16 @@ impl Services {
         }
         // Never share a session or worker database with application SQL.
         let mut paths = std::collections::HashSet::new();
-        for file in [&c.identity, &c.jobs, &c.database].into_iter().flatten() {
+        let state = c.shared.as_ref().map(|s| &s.path);
+        for file in [
+            c.identity.as_ref(),
+            c.jobs.as_ref(),
+            c.database.as_ref(),
+            state,
+        ]
+        .into_iter()
+        .flatten()
+        {
             if !paths.insert(file) {
                 return Err("configuration");
             }
@@ -110,6 +123,7 @@ impl Services {
                 })
                 .transpose()?,
             jobs: c.jobs.as_deref().map(jobs::Jobs::open).transpose()?,
+            shared: c.shared.map(shared::Shared::open).transpose()?,
             database: c
                 .database
                 .as_deref()
@@ -135,6 +149,7 @@ impl Services {
             "auth" => self.identity.as_mut().ok_or("denied")?.call(args),
             "crypto" if self.crypto => identity::crypto(args),
             "queue" => self.jobs.as_mut().ok_or("denied")?.call(args),
+            "shared" => self.shared.as_mut().ok_or("denied")?.call(args),
             "sql" => self.database.as_mut().ok_or("denied")?.call(args),
             "http" => self.client.as_mut().ok_or("denied")?.call(args),
             _ => Err("denied"),
