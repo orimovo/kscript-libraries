@@ -253,7 +253,7 @@ The [providers library](libraries/kscript-providers/README.md) builds immutable 
 
 | Task | Command providers |
 | --- | --- |
-| Run an application | [Docker Compose](providers/kscript-docker/README.md), [Compose over SSH](providers/kscript-server/README.md), [documentation site over SSH](providers/kscript-docs-site/README.md), [systemd over SSH](providers/kscript-systemd/README.md), [Fly](providers/kscript-fly/README.md), [Kubernetes](providers/kscript-kubernetes/README.md) |
+| Run an application | [Docker Compose](providers/kscript-docker/README.md), [Compose over SSH](providers/kscript-server/README.md), [documentation site over SSH](providers/kscript-docs-site/README.md), [static files over SSH](providers/kscript-static-site/README.md), [systemd over SSH](providers/kscript-systemd/README.md), [Fly](providers/kscript-fly/README.md), [Kubernetes](providers/kscript-kubernetes/README.md) |
 | Manage traffic, certificates and backups | [Caddy](providers/kscript-caddy/README.md), [Nginx](providers/kscript-nginx/README.md), [Let's Encrypt](providers/kscript-lets-encrypt/README.md), [database backups](providers/kscript-backups/README.md) |
 | Provision data services | [PostgreSQL](providers/kscript-postgres/README.md), [MySQL](providers/kscript-mysql/README.md), [MariaDB](providers/kscript-mariadb/README.md), [Redis](providers/kscript-redis-provider/README.md), [Valkey](providers/kscript-valkey/README.md), [Meilisearch](providers/kscript-meilisearch/README.md), [RustFS](providers/kscript-rustfs/README.md), [Mailpit](providers/kscript-mailpit/README.md) |
 

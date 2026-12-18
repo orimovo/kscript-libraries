@@ -28,7 +28,7 @@ INVENTORY = {
     1: "auth backups cache caddy calendar chrome client convert crypto csv desktop fly graph i18n io json kubernetes latex "
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs server service-plan systemd valkey "
-       "middleware net policy process query redis router search storage style test xml docs-site",
+       "middleware net policy process query redis router search storage style test xml docs-site static-site",
     2: "ai docker html http openapi orm providers release sql view web",
     3: "mail migration",
     5: "live queue routes",
