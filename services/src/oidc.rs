@@ -1,0 +1,865 @@
+//! OpenID Connect relying party: authorization code flow with PKCE, ES256 ID
+//! tokens, server-side sessions and signed back-channel messages. The client
+//! secret, tokens and session digests never leave this process.
+use super::client::{address, http_client};
+use super::identity::{digest, token};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
+use reqwest::Url;
+use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::runtime::{Builder, Runtime};
+
+type Reply = Result<Vec<String>, &'static str>;
+
+const LOGIN_SECONDS: i64 = 600;
+const MAX_LOGINS: i64 = 16_384;
+const MAX_TOKEN: usize = 16 * 1024;
+const MAX_DOCUMENT: usize = 64 * 1024;
+const MAX_KEYS: usize = 16;
+const FETCH_TIMEOUT: Duration = Duration::from_millis(1500);
+const CACHE_LIFETIME: Duration = Duration::from_secs(3600);
+const REFETCH_GAP: Duration = Duration::from_secs(60);
+const SKEW: i64 = 60;
+const NOTICE_AGE: i64 = 600;
+const QUESTION_AGE: i64 = 120;
+const MAX_SESSION_SECONDS: i64 = 2_592_000;
+
+const PURGED: &str = "https://schemas.openid.net/secevent/risc/event-type/account-purged";
+const VERIFICATION: &str = "https://schemas.openid.net/secevent/ssf/event-type/verification";
+
+#[derive(serde::Deserialize, Clone)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Settings {
+    issuer: String,
+    client_id: String,
+    client_secret: String,
+    redirect_uri: String,
+    #[serde(default)]
+    post_logout_redirect_uri: Option<String>,
+    #[serde(default = "default_scopes")]
+    scopes: Vec<String>,
+    #[serde(default = "default_session")]
+    session_seconds: i64,
+    /// Other origins the authorization and logout endpoints may use. The
+    /// token and key endpoints always stay on the issuer's origin.
+    #[serde(default)]
+    browser_origins: Vec<String>,
+}
+
+fn default_scopes() -> Vec<String> {
+    vec!["profile".into(), "email".into()]
+}
+
+fn default_session() -> i64 {
+    MAX_SESSION_SECONDS
+}
+
+struct Discovery {
+    fetched: Instant,
+    issuer: String,
+    authorization: Url,
+    token: Url,
+    keys: Url,
+    end_session: Option<Url>,
+}
+
+struct Key {
+    kid: Option<String>,
+    point: [u8; 65],
+}
+
+pub struct Oidc {
+    settings: Settings,
+    issuer_origin: String,
+    transport: Option<(Runtime, reqwest::Client)>,
+    discovery: Option<Discovery>,
+    keys: Option<(Instant, Vec<Key>)>,
+    // The last refetch attempt, so a failing key endpoint is not hammered.
+    tried: Option<Instant>,
+}
+
+fn now() -> Result<i64, &'static str> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .map_err(|_| "unavailable")
+}
+
+fn is_token(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+// Compare digests so timing does not depend on where two values differ.
+fn same(a: &str, b: &str) -> bool {
+    digest(a) == digest(b)
+}
+
+fn csrf(secret: &str) -> String {
+    digest(&format!("kscript.oidc.csrf.v1\0{secret}"))
+}
+
+// Only a path on this site. Anything that could leave it becomes `/`.
+fn safe_path(raw: &str) -> &str {
+    let ok = raw.len() <= 2048
+        && raw.starts_with('/')
+        && raw.bytes().all(|b| b.is_ascii_graphic())
+        && !raw.contains(['\\', '#']);
+    let path = raw.split('?').next().unwrap_or(raw);
+    let segments = path.strip_prefix('/').unwrap_or(path);
+    let dots = segments.split('/').any(|s| {
+        let s = s.to_ascii_lowercase().replace("%2e", ".");
+        s == "." || s == ".."
+    });
+    if ok && !path.starts_with("//") && !dots {
+        raw
+    } else {
+        "/"
+    }
+}
+
+fn form(pairs: &[(&str, &str)]) -> String {
+    let mut url = Url::parse("http://form.invalid/").expect("constant URL");
+    url.query_pairs_mut().extend_pairs(pairs);
+    url.query().unwrap_or_default().to_owned()
+}
+
+// RFC 6749 section 2.3.1: each half is form-encoded before they are joined.
+fn basic(client_id: &str, secret: &str) -> String {
+    let half = |value: &str| form(&[("v", value)])[2..].to_owned();
+    let pair = format!("{}:{}", half(client_id), half(secret));
+    format!("Basic {}", STANDARD.encode(pair))
+}
+
+fn clean(value: Option<&Value>, max: usize) -> String {
+    value
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(max)
+        .collect()
+}
+
+fn text<'a>(claims: &'a Map<String, Value>, name: &str) -> Option<&'a str> {
+    claims.get(name).and_then(Value::as_str)
+}
+
+fn subject_ok(subject: &str) -> bool {
+    !subject.is_empty() && subject.len() <= 255 && !subject.chars().any(char::is_control)
+}
+
+fn time(claims: &Map<String, Value>, name: &str) -> Option<i64> {
+    claims
+        .get(name)
+        .and_then(Value::as_f64)
+        .filter(|t| t.is_finite() && *t >= 0.0 && *t < 1e12)
+        .map(|t| t as i64)
+}
+
+fn audiences(claims: &Map<String, Value>) -> Vec<&str> {
+    match claims.get("aud") {
+        Some(Value::String(one)) => vec![one],
+        Some(Value::Array(many)) if many.iter().all(Value::is_string) => {
+            many.iter().filter_map(Value::as_str).collect()
+        }
+        _ => vec![],
+    }
+}
+
+struct Jws<'a> {
+    signed: &'a str,
+    signature: Vec<u8>,
+    typ: Option<String>,
+    kid: Option<String>,
+    claims: Map<String, Value>,
+}
+
+// Strict compact serialisation: three unpadded base64url parts, ES256 only.
+// Header key references (`jku`, `x5u`, `jwk`) are never read.
+fn read_jws(raw: &str) -> Option<Jws<'_>> {
+    if raw.len() > MAX_TOKEN {
+        return None;
+    }
+    let mut parts = raw.split('.');
+    let (header, payload, signature) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    let object = |part: &str| {
+        let bytes = URL_SAFE_NO_PAD.decode(part).ok()?;
+        match serde_json::from_slice(&bytes).ok()? {
+            Value::Object(map) => Some(map),
+            _ => None,
+        }
+    };
+    let head = object(header)?;
+    if text(&head, "alg") != Some("ES256") || head.contains_key("crit") || head.contains_key("b64")
+    {
+        return None;
+    }
+    let optional = |name: &str| match head.get(name) {
+        None => Some(None),
+        Some(Value::String(s)) => Some(Some(s.clone())),
+        Some(_) => None,
+    };
+    let signature = URL_SAFE_NO_PAD.decode(signature).ok()?;
+    if signature.len() != 64 {
+        return None;
+    }
+    Some(Jws {
+        signed: &raw[..header.len() + 1 + payload.len()],
+        signature,
+        typ: optional("typ")?,
+        kid: optional("kid")?,
+        claims: object(payload)?,
+    })
+}
+
+fn has_type(jws: &Jws, expected: &str) -> bool {
+    let Some(typ) = jws.typ.as_deref() else {
+        return false;
+    };
+    let typ = typ.to_ascii_lowercase();
+    typ.strip_prefix("application/").unwrap_or(&typ) == expected
+}
+
+fn key(value: &Value) -> Option<Key> {
+    let jwk = value.as_object()?;
+    if text(jwk, "kty") != Some("EC")
+        || text(jwk, "crv") != Some("P-256")
+        || jwk.get("use").is_some_and(|u| u.as_str() != Some("sig"))
+        || jwk.get("alg").is_some_and(|a| a.as_str() != Some("ES256"))
+    {
+        return None;
+    }
+    let mut point = [0u8; 65];
+    point[0] = 4;
+    for (name, slot) in [("x", 1..33), ("y", 33..65)] {
+        let bytes = URL_SAFE_NO_PAD.decode(text(jwk, name)?).ok()?;
+        if bytes.len() != 32 {
+            return None;
+        }
+        point[slot].copy_from_slice(&bytes);
+    }
+    Some(Key {
+        kid: text(jwk, "kid").map(str::to_owned),
+        point,
+    })
+}
+
+impl Oidc {
+    pub fn open(settings: Settings, db: &Connection) -> Result<Self, &'static str> {
+        let bad = |_| "configuration";
+        let issuer = address(&settings.issuer).map_err(bad)?;
+        address(&settings.redirect_uri).map_err(bad)?;
+        if let Some(uri) = &settings.post_logout_redirect_uri {
+            address(uri).map_err(bad)?;
+        }
+        for origin in &settings.browser_origins {
+            address(origin).map_err(bad)?;
+        }
+        if settings.issuer.ends_with('/')
+            || issuer.query().is_some()
+            || settings.client_id.is_empty()
+            || settings.client_id.len() > 255
+            || settings.client_secret.is_empty()
+            || settings.client_secret.len() > 1024
+            || !(60..=MAX_SESSION_SECONDS).contains(&settings.session_seconds)
+            || settings.scopes.len() > 16
+            || !settings
+                .scopes
+                .iter()
+                .all(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_graphic()))
+        {
+            return Err("configuration");
+        }
+        db.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS oidc_logins (
+                digest TEXT PRIMARY KEY, state TEXT NOT NULL, nonce TEXT NOT NULL,
+                verifier TEXT NOT NULL, return_to TEXT NOT NULL, expires_at INTEGER NOT NULL
+            ) STRICT;
+            CREATE INDEX IF NOT EXISTS oidc_login_expiry ON oidc_logins(expires_at);
+            CREATE TABLE IF NOT EXISTS oidc_sessions (
+                digest TEXT PRIMARY KEY, issuer TEXT NOT NULL, subject TEXT NOT NULL,
+                name TEXT NOT NULL, email TEXT NOT NULL, expires_at INTEGER NOT NULL
+            ) STRICT;
+            CREATE INDEX IF NOT EXISTS oidc_session_subject ON oidc_sessions(issuer, subject);
+            CREATE INDEX IF NOT EXISTS oidc_session_expiry ON oidc_sessions(expires_at);
+            CREATE TABLE IF NOT EXISTS oidc_tokens (
+                digest TEXT PRIMARY KEY, expires_at INTEGER NOT NULL
+            ) STRICT;
+            CREATE INDEX IF NOT EXISTS oidc_token_expiry ON oidc_tokens(expires_at);
+        ",
+        )
+        .map_err(|_| "storage")?;
+        Ok(Self {
+            issuer_origin: issuer.origin().ascii_serialization(),
+            settings,
+            transport: None,
+            discovery: None,
+            keys: None,
+            tried: None,
+        })
+    }
+
+    pub fn call(&mut self, fields: &[String], db: &mut Connection) -> Reply {
+        match fields {
+            [op, return_to] if op == "oidc.begin" => self.begin(db, return_to),
+            [op, secret, state, code, error] if op == "oidc.finish" => {
+                self.finish(db, secret, state, code, error)
+            }
+            [op, secret] if op == "oidc.session" => self.session(db, secret),
+            [op, secret, proof] if op == "oidc.post" => {
+                if !is_token(secret) || !is_token(proof) || !same(&csrf(secret), proof) {
+                    return Err("credentials");
+                }
+                self.session(db, secret)
+            }
+            [op, secret, proof] if op == "oidc.logout" => self.logout(db, secret, proof),
+            [op, jwt] if op == "oidc.notice" => self.notice(db, jwt),
+            [op, jwt] if op == "oidc.question" => self.question(db, jwt),
+            [op, subject] if op == "oidc.revoke" => {
+                if !subject_ok(subject) {
+                    return Err("input");
+                }
+                let count = db
+                    .execute(
+                        "DELETE FROM oidc_sessions WHERE subject=?1",
+                        params![subject],
+                    )
+                    .map_err(|_| "storage")?;
+                Ok(vec![count.to_string()])
+            }
+            _ => Err("operation"),
+        }
+    }
+
+    // One bounded request. No redirects, proxies or retries, and the body is
+    // never longer than a discovery or token response can reasonably be.
+    fn fetch(&mut self, url: Url, post: Option<String>) -> Result<(u16, String), &'static str> {
+        if self.transport.is_none() {
+            let runtime = Builder::new_current_thread()
+                .enable_all()
+                .max_blocking_threads(2)
+                .build()
+                .map_err(|_| "unavailable")?;
+            let client = http_client().build().map_err(|_| "unavailable")?;
+            self.transport = Some((runtime, client));
+        }
+        let (runtime, client) = self.transport.as_ref().ok_or("unavailable")?;
+        let request = match post {
+            Some(body) => client
+                .post(url)
+                .header(
+                    "authorization",
+                    basic(&self.settings.client_id, &self.settings.client_secret),
+                )
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(body),
+            None => client.get(url),
+        }
+        .header("accept", "application/json");
+        runtime.block_on(async {
+            tokio::time::timeout(FETCH_TIMEOUT, async {
+                let mut response = request.send().await.map_err(|_| "unavailable")?;
+                let status = response.status().as_u16();
+                let mut data = Vec::new();
+                while let Some(chunk) = response.chunk().await.map_err(|_| "unavailable")? {
+                    if chunk.len() > MAX_DOCUMENT - data.len() {
+                        return Err("unavailable");
+                    }
+                    data.extend_from_slice(&chunk);
+                }
+                Ok((status, String::from_utf8(data).map_err(|_| "unavailable")?))
+            })
+            .await
+            .map_err(|_| "unavailable")?
+        })
+    }
+
+    fn json(&mut self, url: Url, post: Option<String>) -> Result<Map<String, Value>, &'static str> {
+        let (status, body) = self.fetch(url, post)?;
+        match (status, serde_json::from_str(&body)) {
+            (200, Ok(Value::Object(map))) => Ok(map),
+            _ => Err("unavailable"),
+        }
+    }
+
+    fn discover(&mut self) -> Result<&Discovery, &'static str> {
+        if self
+            .discovery
+            .as_ref()
+            .is_none_or(|d| d.fetched.elapsed() >= CACHE_LIFETIME)
+        {
+            let url = address(&format!(
+                "{}/.well-known/openid-configuration",
+                self.settings.issuer
+            ))
+            .map_err(|_| "unavailable")?;
+            let doc = self.json(url, None)?;
+            let issuer = text(&doc, "issuer").ok_or("unavailable")?;
+            if issuer.strip_suffix('/').unwrap_or(issuer) != self.settings.issuer {
+                return Err("unavailable");
+            }
+            let browser: Vec<String> = self
+                .settings
+                .browser_origins
+                .iter()
+                .filter_map(|o| address(o).ok())
+                .map(|u| u.origin().ascii_serialization())
+                .chain([self.issuer_origin.clone()])
+                .collect();
+            let endpoint = |name: &str, allowed: &[String]| {
+                let url = text(&doc, name).and_then(|s| address(s).ok())?;
+                allowed
+                    .contains(&url.origin().ascii_serialization())
+                    .then_some(url)
+            };
+            let server = std::slice::from_ref(&self.issuer_origin);
+            let end_session = match doc.get("end_session_endpoint") {
+                None => None,
+                Some(_) => Some(endpoint("end_session_endpoint", &browser).ok_or("unavailable")?),
+            };
+            self.discovery = Some(Discovery {
+                fetched: Instant::now(),
+                issuer: issuer.to_owned(),
+                authorization: endpoint("authorization_endpoint", &browser).ok_or("unavailable")?,
+                token: endpoint("token_endpoint", server).ok_or("unavailable")?,
+                keys: endpoint("jwks_uri", server).ok_or("unavailable")?,
+                end_session,
+            });
+        }
+        self.discovery.as_ref().ok_or("unavailable")
+    }
+
+    // Keys are cached for an hour. An unknown `kid` refetches them, but not
+    // more than once a minute, so forged tokens cannot drive traffic.
+    fn load_keys(&mut self, kid: Option<&str>) -> Result<(), &'static str> {
+        if let Some((fetched, keys)) = &self.keys {
+            let age = fetched.elapsed();
+            let known = kid.is_none_or(|kid| keys.iter().any(|k| k.kid.as_deref() == Some(kid)));
+            if age < CACHE_LIFETIME && (known || age < REFETCH_GAP) {
+                return Ok(());
+            }
+        }
+        if self
+            .tried
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+        {
+            return Err("unavailable");
+        }
+        self.tried = Some(Instant::now());
+        let url = self.discover()?.keys.clone();
+        let doc = self.json(url, None)?;
+        let keys: Vec<Key> = doc
+            .get("keys")
+            .and_then(Value::as_array)
+            .ok_or("unavailable")?
+            .iter()
+            .filter_map(key)
+            .take(MAX_KEYS)
+            .collect();
+        self.keys = Some((Instant::now(), keys));
+        self.tried = None;
+        Ok(())
+    }
+
+    fn signed(&mut self, jws: &Jws) -> Result<bool, &'static str> {
+        self.load_keys(jws.kid.as_deref())?;
+        let (_, keys) = self.keys.as_ref().ok_or("unavailable")?;
+        Ok(keys
+            .iter()
+            .filter(|k| jws.kid.is_none() || k.kid.is_none() || k.kid == jws.kid)
+            .any(|k| {
+                UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, k.point)
+                    .verify(jws.signed.as_bytes(), &jws.signature)
+                    .is_ok()
+            }))
+    }
+
+    fn begin(&mut self, db: &mut Connection, return_to: &str) -> Reply {
+        let endpoint = self.discover()?.authorization.clone();
+        // Warm the key cache now so the callback has less to fetch. A failure
+        // here is retried when the token is checked.
+        let _ = self.load_keys(None);
+        let (secret, state, nonce, verifier) = (token()?, token()?, token()?, token()?);
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| "storage")?;
+        let now = now()?;
+        tx.execute(
+            "DELETE FROM oidc_logins WHERE digest IN
+             (SELECT digest FROM oidc_logins WHERE expires_at<=?1 LIMIT 128)",
+            params![now],
+        )
+        .map_err(|_| "storage")?;
+        let added = tx
+            .execute(
+                "INSERT INTO oidc_logins SELECT ?1,?2,?3,?4,?5,?6
+                 WHERE (SELECT count(*) FROM oidc_logins) < ?7",
+                params![
+                    digest(&secret),
+                    state,
+                    nonce,
+                    verifier,
+                    safe_path(return_to),
+                    now + LOGIN_SECONDS,
+                    MAX_LOGINS
+                ],
+            )
+            .map_err(|_| "storage")?;
+        tx.commit().map_err(|_| "storage")?;
+        if added != 1 {
+            return Err("limit");
+        }
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        let scope = std::iter::once("openid")
+            .chain(
+                self.settings
+                    .scopes
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|s| *s != "openid"),
+            )
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut url = endpoint;
+        url.query_pairs_mut().extend_pairs([
+            ("response_type", "code"),
+            ("client_id", self.settings.client_id.as_str()),
+            ("redirect_uri", self.settings.redirect_uri.as_str()),
+            ("scope", scope.as_str()),
+            ("state", state.as_str()),
+            ("nonce", nonce.as_str()),
+            ("code_challenge", challenge.as_str()),
+            ("code_challenge_method", "S256"),
+        ]);
+        Ok(vec![secret, LOGIN_SECONDS.to_string(), url.into()])
+    }
+
+    fn finish(
+        &mut self,
+        db: &mut Connection,
+        secret: &str,
+        state: &str,
+        code: &str,
+        error: &str,
+    ) -> Reply {
+        let expired = || Ok(vec!["expired".to_owned()]);
+        if !is_token(secret) {
+            return expired();
+        }
+        // The transaction is spent by the first callback, whatever happens next.
+        let pending: Option<(String, String, String, String, i64)> = db
+            .query_row(
+                "DELETE FROM oidc_logins WHERE digest=?1
+                 RETURNING state, nonce, verifier, return_to, expires_at",
+                params![digest(secret)],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .optional()
+            .map_err(|_| "storage")?;
+        let Some((expected, nonce, verifier, return_to, expires)) = pending else {
+            return expired();
+        };
+        if expires <= now()? {
+            return expired();
+        }
+        let outcome = |status: &str| Ok(vec![status.to_owned(), return_to.clone()]);
+        if !same(state, &expected) {
+            return outcome("failed");
+        }
+        if !error.is_empty() {
+            return outcome(if error == "access_denied" {
+                "declined"
+            } else {
+                "failed"
+            });
+        }
+        if code.is_empty() || code.len() > 4096 {
+            return outcome("failed");
+        }
+        let Some((subject, name, email)) = self.exchange(code, &verifier, &nonce).unwrap_or(None)
+        else {
+            return outcome("failed");
+        };
+        let issuer = self.discover()?.issuer.clone();
+        let session = token()?;
+        let now = now()?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| "storage")?;
+        tx.execute(
+            "DELETE FROM oidc_sessions WHERE digest IN
+             (SELECT digest FROM oidc_sessions WHERE expires_at<=?1 LIMIT 128)",
+            params![now],
+        )
+        .map_err(|_| "storage")?;
+        tx.execute(
+            "INSERT INTO oidc_sessions VALUES (?1,?2,?3,?4,?5,?6)",
+            params![
+                digest(&session),
+                issuer,
+                subject,
+                name,
+                email,
+                now + self.settings.session_seconds
+            ],
+        )
+        .map_err(|_| "storage")?;
+        tx.commit().map_err(|_| "storage")?;
+        Ok(vec![
+            "signed_in".to_owned(),
+            session,
+            self.settings.session_seconds.to_string(),
+            return_to,
+            subject,
+            name,
+            email,
+        ])
+    }
+
+    // `None` means the provider's answer did not check out.
+    fn exchange(
+        &mut self,
+        code: &str,
+        verifier: &str,
+        nonce: &str,
+    ) -> Result<Option<(String, String, String)>, &'static str> {
+        let url = self.discover()?.token.clone();
+        let body = form(&[
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("redirect_uri", &self.settings.redirect_uri),
+            ("code_verifier", verifier),
+        ]);
+        let tokens = self.json(url, Some(body))?;
+        let Some(jws) = text(&tokens, "id_token").and_then(read_jws) else {
+            return Ok(None);
+        };
+        if jws.typ.is_some() && !has_type(&jws, "jwt") || !self.signed(&jws)? {
+            return Ok(None);
+        }
+        let claims = &jws.claims;
+        let now = now()?;
+        let issuer = self.discover()?.issuer.clone();
+        let client = self.settings.client_id.as_str();
+        let audience = audiences(claims);
+        let azp = claims.get("azp");
+        if text(claims, "iss") != Some(issuer.as_str())
+            || !audience.contains(&client)
+            || (audience.len() > 1 && azp.is_none())
+            || azp.is_some_and(|v| v.as_str() != Some(client))
+            || time(claims, "exp").is_none_or(|exp| exp + SKEW <= now)
+            || time(claims, "iat").is_none_or(|iat| iat > now + SKEW)
+            || !text(claims, "nonce").is_some_and(|n| same(n, nonce))
+        {
+            return Ok(None);
+        }
+        let Some(subject) = text(claims, "sub").filter(|s| subject_ok(s)) else {
+            return Ok(None);
+        };
+        Ok(Some((
+            subject.to_owned(),
+            clean(claims.get("name"), 200),
+            clean(claims.get("email"), 254),
+        )))
+    }
+
+    fn session(&self, db: &Connection, secret: &str) -> Reply {
+        if !is_token(secret) {
+            return Err("credentials");
+        }
+        let (subject, name, email): (String, String, String) = db
+            .query_row(
+                "SELECT subject, name, email FROM oidc_sessions
+                 WHERE digest=?1 AND expires_at>?2 AND rtrim(issuer,'/')=?3",
+                params![digest(secret), now()?, self.settings.issuer],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|_| "storage")?
+            .ok_or("credentials")?;
+        Ok(vec![csrf(secret), subject, name, email])
+    }
+
+    fn logout(&mut self, db: &mut Connection, secret: &str, proof: &str) -> Reply {
+        if !is_token(secret) || !is_token(proof) || !same(&csrf(secret), proof) {
+            return Err("credentials");
+        }
+        let removed = db
+            .execute(
+                "DELETE FROM oidc_sessions WHERE digest=?1",
+                params![digest(secret)],
+            )
+            .map_err(|_| "storage")?;
+        if removed != 1 {
+            return Err("credentials");
+        }
+        // The local session is gone even when the provider cannot be reached.
+        let endpoint = self.discover().ok().and_then(|d| d.end_session.clone());
+        let Some(mut url) = endpoint else {
+            return Ok(vec![String::new()]);
+        };
+        url.query_pairs_mut()
+            .append_pair("client_id", &self.settings.client_id);
+        if let Some(uri) = &self.settings.post_logout_redirect_uri {
+            url.query_pairs_mut()
+                .append_pair("post_logout_redirect_uri", uri);
+        }
+        Ok(vec![url.into()])
+    }
+
+    // Checks what every signed back-channel message needs: signature, type,
+    // issuer and an audience of this client alone.
+    fn message<'a>(
+        &mut self,
+        raw: &'a str,
+        types: &[&'static str],
+    ) -> Result<(Jws<'a>, &'static str, String), &'static str> {
+        let jws = read_jws(raw).ok_or("invalid_request")?;
+        let kind = types
+            .iter()
+            .copied()
+            .find(|t| has_type(&jws, t))
+            .ok_or("invalid_request")?;
+        if !self.signed(&jws)? {
+            return Err("authentication_failed");
+        }
+        let issuer = self.discover()?.issuer.clone();
+        if text(&jws.claims, "iss") != Some(issuer.as_str()) {
+            return Err("invalid_issuer");
+        }
+        if audiences(&jws.claims) != [self.settings.client_id.as_str()] {
+            return Err("invalid_audience");
+        }
+        Ok((jws, kind, issuer))
+    }
+
+    fn notice(&mut self, db: &mut Connection, raw: &str) -> Reply {
+        let (jws, _, issuer) = self.message(raw.trim(), &["secevent+jwt"])?;
+        let claims = &jws.claims;
+        let now = now()?;
+        let iat = time(claims, "iat")
+            .filter(|iat| (now - iat).abs() <= NOTICE_AGE)
+            .ok_or("invalid_request")?;
+        if claims.contains_key("nonce") || claims.contains_key("exp") {
+            return Err("invalid_request");
+        }
+        let events = claims
+            .get("events")
+            .and_then(Value::as_object)
+            .filter(|e| e.len() == 1)
+            .ok_or("invalid_request")?;
+        let event = events.keys().next().map(String::as_str);
+        let subject = match event {
+            Some(VERIFICATION) => None,
+            Some(PURGED) => Some(named_subject(claims, &issuer)?),
+            _ => return Err("invalid_request"),
+        };
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| "storage")?;
+        // Remember the ID for as long as the message would still be accepted.
+        use_once(&tx, claims, &issuer, iat + NOTICE_AGE + SKEW, now)?;
+        if let Some(subject) = subject {
+            tx.execute(
+                "DELETE FROM oidc_sessions WHERE issuer=?1 AND subject=?2",
+                params![issuer, subject],
+            )
+            .map_err(|_| "storage")?;
+        }
+        tx.commit().map_err(|_| "storage")?;
+        Ok(match subject {
+            Some(subject) => vec!["purged".to_owned(), subject.to_owned()],
+            None => vec!["verification".to_owned(), String::new()],
+        })
+    }
+
+    fn question(&mut self, db: &mut Connection, raw: &str) -> Reply {
+        let (jws, kind, issuer) = self.message(
+            raw.trim(),
+            &["data-export-query+jwt", "subscriptions-query+jwt"],
+        )?;
+        let claims = &jws.claims;
+        let now = now()?;
+        let exp = time(claims, "exp")
+            .filter(|exp| exp + SKEW > now)
+            .ok_or("authentication_failed")?;
+        let iat = time(claims, "iat")
+            .filter(|iat| now - iat <= QUESTION_AGE && *iat <= now + SKEW)
+            .ok_or("authentication_failed")?;
+        if claims.contains_key("nonce") || claims.contains_key("events") {
+            return Err("invalid_request");
+        }
+        let subject = named_subject(claims, &issuer)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| "storage")?;
+        let until = (exp + SKEW).min(iat + QUESTION_AGE) + 1;
+        use_once(&tx, claims, &issuer, until, now)?;
+        tx.commit().map_err(|_| "storage")?;
+        let kind = if kind.starts_with("data") {
+            "data_export"
+        } else {
+            "subscriptions"
+        };
+        Ok(vec![kind.to_owned(), subject.to_owned()])
+    }
+}
+
+fn named_subject<'a>(
+    claims: &'a Map<String, Value>,
+    issuer: &str,
+) -> Result<&'a str, &'static str> {
+    claims
+        .get("sub_id")
+        .and_then(Value::as_object)
+        .filter(|s| text(s, "format") == Some("iss_sub") && text(s, "iss") == Some(issuer))
+        .and_then(|s| text(s, "sub"))
+        .filter(|s| subject_ok(s))
+        .ok_or("invalid_request")
+}
+
+// A `jti` is required and accepted once.
+fn use_once(
+    db: &Connection,
+    claims: &Map<String, Value>,
+    issuer: &str,
+    until: i64,
+    now: i64,
+) -> Result<(), &'static str> {
+    let id = text(claims, "jti")
+        .filter(|id| !id.is_empty() && id.len() <= 255)
+        .ok_or("invalid_request")?;
+    db.execute(
+        "DELETE FROM oidc_tokens WHERE digest IN
+         (SELECT digest FROM oidc_tokens WHERE expires_at<?1 LIMIT 128)",
+        params![now],
+    )
+    .map_err(|_| "storage")?;
+    let added = db
+        .execute(
+            "INSERT OR IGNORE INTO oidc_tokens VALUES (?1,?2)",
+            params![digest(&format!("{issuer}\0{id}")), until],
+        )
+        .map_err(|_| "storage")?;
+    if added != 1 {
+        return Err("invalid_request");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "../../tests/oidc_service.rs"]
+mod tests;

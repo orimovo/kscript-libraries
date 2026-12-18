@@ -654,13 +654,15 @@ dependencies = [
 
 [[package]]
 name = "kscript-services"
-version = "0.1.0-rc.8"
+version = "0.1.0-rc.9"
 dependencies = [
  "argon2",
+ "base64 0.22.1",
  "getrandom 0.3.4",
  "hmac",
  "postgres",
  "reqwest",
+ "ring",
  "rusqlite",
  "rustls",
  "serde",
