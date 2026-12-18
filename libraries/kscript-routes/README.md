@@ -64,6 +64,25 @@ curl -i -H 'X-API-Version: 1' http://127.0.0.1:8000/challenge/7/input
 curl -i -H 'X-API-Version: 1' -X PUT -d tea http://127.0.0.1:8000/challenge/7/answer
 ```
 
+## Paths, wildcards and methods
+
+| Do | How |
+| --- | --- |
+| Take the rest of a path | `get("/files/:rest*", show)`: last segment only, zero or more segments, `rest` is `""` when none |
+| Answer every method, never 405 | `any("/hook", hook)` |
+| Answer listed methods | `match("/hook", [http.Method.GET, http.Method.POST], hook)`: GET serves HEAD, a 405 allows exactly these |
+
+The raw path is split on `/` first, then each segment is percent-decoded once as strict UTF-8. Handlers and literal routes see the decoded text. `request.path` stays raw.
+
+| Request path | Answer |
+| --- | --- |
+| Bad escape or UTF-8, empty segment, trailing slash, over 32 segments or 2,048 characters | 400 |
+| A decoded `.`, `..`, NUL, control, DEL or backslash | 400 |
+| `%2F` in a `:name` segment | Kept: the value holds `/`, and may hold `../`. Do not use it as a file path unchecked |
+| `%2F` in a `:name*` route | 400 |
+
+Routes are still tried in declaration order, so write literal routes before captures and captures before wildcards. `url()` encodes each `/`-separated part of a wildcard value and throws for an empty, `.` or `..` part. A route pattern with a trailing slash or `//` throws `RouteContract`.
+
 ## Typed handler parameters
 
 A handler declares only the parameters it uses, with no context. Each one reads its path segment, then the first query pair with the same name. Needs a compiler with the `param` hook ([F4](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f4--typed-handler-parameters)).
@@ -192,7 +211,7 @@ A handler that returns text replies 200 with `text/plain`. A handler that return
 
 * A plain `routes { … }` block receives one request and is public. Omit `request:` when you have not called `http.receive()`. To check the current request or use its fields in handlers, receive it once and pass it as shown.
 * `with:` takes one `middleware.Guard`. Omission or `null` means public access. Evaluate the decision on the server. For protected routes pass an explicit rejection when credentials are missing or invalid. The guard runs before any matched handler. Malformed requests, unknown paths and method mismatches retain their HTTP errors.
-* `get`, `head`, `post`, `put`, `patch`, `delete` and `options` take a path beginning with `/`. Nested groups combine prefixes. A handler declares the segments it reads by name, and `request: http.Request` for the raw request. The query string is separate. Paths are case-sensitive and percent escapes stay encoded. See [kscript/router](../kscript-router/README.md) for named path parameters.
+* `get`, `head`, `post`, `put`, `patch`, `delete` and `options` take a path beginning with `/`. Nested groups combine prefixes. A handler declares the segments it reads by name, and `request: http.Request` for the raw request. The query string is separate. Paths are case-sensitive. See [kscript/router](../kscript-router/README.md) for named path parameters and [paths](#paths-wildcards-and-methods) for decoding.
 * The first matching method and path wins. GET also handles HEAD, with the same byte length and no response body. Put a dedicated `head` before `get` to override it. A known path with a different method returns 405 and an `Allow` header. Unknown paths return 404.
 * Return a string on every handler path. Only the selected, permitted handler runs. Keep route arguments free of side effects, and put application work inside the handler. The block sends one plain-text reply and returns the send result.
 

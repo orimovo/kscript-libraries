@@ -56,6 +56,44 @@ def exercise(command, cwd, fixture):
             check(b"GET /challenge/7/status", 200, b"ready")
             check(b"GET /locked/nested", 429)
             check(b"GET /status", 200, b"ready")
+        elif fixture == "wildcard":
+            check(b"GET /orbit/new", 200, b"fixed")
+            check(b"GET /orbit/A1", 200, b"one [A1]")
+            check(b"GET /orbit/A1/x/y", 200, b"A1 [x/y]")
+            check(b"GET /files", 200, b"tree []")
+            check(b"HEAD /files/x", 200, b"tree [x]")
+            check(b"GET /g", 200, b"tree []")
+            check(b"POST /files/x", 405, allow=b"GET, HEAD")
+            # Split on "/" first, then decode each segment exactly once.
+            check(b"GET /orbit/a%20b", 200, b"one [a b]")
+            check(b"GET /orbit/a%2Fb", 200, b"one [a/b]")
+            check(b"GET /orbit/%252e%252e", 200, b"one [%2e%2e]")
+            check(b"GET /orbit/caf%C3%A9", 200, "one [caf\u00e9]".encode())
+            check(b"GET /orbit/a@b:c", 200, b"one [a@b:c]")
+            check(b"GET /a%20b", 200, b"fixed")
+            check(b"GET /A%20b", 404)
+            check(b"GET /%6Frbit/new", 200, b"fixed")
+            check(b"GET /raw/a%20b", 200, b"/raw/a%20b")
+            for bad in (b"%", b"%2", b"%zz", b"%ff", b"%C0%AF", b"%E0%80%AF", b"%ED%A0%80", b"%C3", b".", b"..",
+                        b"%2e", b"%2E%2e", b"%00", b"%0A", b"%1F", b"%7F", b"%5C"):
+                check(b"GET /orbit/" + bad, 400)
+                check(b"GET /files/x/" + bad, 400)
+                check(b"GET /nowhere/" + bad, 400)
+            for bad in (b"/orbit/", b"/orbit//x", b"//orbit", b"/files/x/", b"/nowhere/"):
+                check(b"GET " + bad, 400)
+            check(b"GET /files/a%2Fb", 400)
+            check(b"POST /files/a%2Fb", 400)
+            check(b"GET /orbit/A1/a%2Fb", 400)
+            check(b"GET /guarded/open/a", 200, b"tree [open/a]")
+            check(b"GET /guarded/shut", 403)
+            check(b"GET /links", 200, b"/files/a%20b/c%25/%C3%A9 /files")
+            for method in (b"GET", b"POST", b"PUT", b"PATCH", b"DELETE", b"OPTIONS"):
+                check(method + b" /any", 200, method)
+            check(b"HEAD /any", 200, b"HEAD")
+            check(b"GET /match", 200, b"GET")
+            check(b"HEAD /match", 200, b"HEAD")
+            check(b"DELETE /match", 200, b"DELETE")
+            check(b"POST /match", 405, allow=b"GET, HEAD, DELETE")
         elif fixture == "params":
             check(b"GET /books/7", 200, b"book 7")
             check(b"HEAD /books/7", 200, b"book 7")
@@ -192,8 +230,9 @@ def exercise(command, cwd, fixture):
             check(b"POST /special", 405, allow=b"HEAD, GET")
             check(b"OPTIONS /notes", 405, allow=b"GET, HEAD, POST, PUT, PATCH, DELETE")
             check(b"GET /Notes", 404)
-            check(b"GET /encoded%2Fpath", 200, b"literal")
-            check(b"GET /encoded/path", 404)
+            # Literals compare with the decoded segment.
+            check(b"GET /two%20words", 200, b"literal")
+            check(b"GET /two%2520words", 404)
             check(b"GET /notes?bad=%xz", 400)
             check(b"GET /notes", 400, headers=HOST)
             check(b"TRACE /notes", 405, allow=b"GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
@@ -235,7 +274,7 @@ def run(kscript, root):
     deps["kscript/routes"]["listen"] = True
     manifest()
 
-    for fixture in ("readme", "site", "denied", "groups", "failures", "responses", "views", "named", "params", "can", "policy", "resource", "route-groups"):
+    for fixture in ("readme", "site", "denied", "groups", "failures", "responses", "views", "named", "params", "can", "policy", "resource", "wildcard", "route-groups"):
         if fixture == "route-groups":
             entry = app / "main.kscript"
             shutil.copytree(PACKAGE.parents[1] / "examples" / fixture, app, dirs_exist_ok=True)
@@ -331,6 +370,8 @@ def run(kscript, root):
         'routes.get(routes.block(request: req), "relative")',
         'routes.get(routes.block(request: req), "/?query")',
         'routes.get(routes.block(request: req), "/#fragment")',
+        'routes.get(routes.block(request: req), "/trailing/")',
+        'routes.match(routes.block(request: req), "/", [])',
     ]:
         entry.write_text(imports + request + source, encoding="utf-8")
         cli("lock")

@@ -64,3 +64,13 @@ fn testLimits() {
     assert(query.decode(many + "&=").error == query.Error.limit)
     assert(query.encode(pairs->push(["", ""])).error == query.Error.limit)
 }
+
+fn testPathSegments() {
+    assert(query.pathSegments("/") == [])
+    assert(query.pathSegments("/a%20b/c%2Fd/%252e/x:@!") == ["a b", "c/d", "%2e", "x:@!"])
+    assert(query.pathSegments("/%c3%a9") == ["é"])
+    for bad in ["", "a", "//", "/a/", "/a//b", "/.", "/%2E%2e", "/%", "/%0g", "/%ff", "/%C0%AF", "/%ED%A0%80",
+                "/%00", "/%09", "/%7F", "/%5c", "/a b", "/a?b", "/a#b", "/a"->repeat(33), "/" + "x"->repeat(2048)] {
+        assert(query.pathSegments(bad) == null)
+    }
+}

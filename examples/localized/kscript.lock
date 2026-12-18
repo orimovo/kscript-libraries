@@ -46,10 +46,10 @@
       "imports": {},
       "manifest": {
         "name": "kscript/router",
-        "sha256": "074eb1c6da3e57257b180b61406de19254877c2e5fa04afaec184c374f8fdc81",
-        "version": "0.1.1-rc.4"
+        "sha256": "0a539b5e752a180697a49eaba5d12bca2d5ece7d36270fb5eb826bf28244535d",
+        "version": "0.2.0-rc.1"
       },
-      "sha256": "7a7622ae198294cf40d7f5cb247642546bb6457bc54977043c9533056adce2ae"
+      "sha256": "fc728529d7fa4ce66012c00fcf96455e20e43750102a19e9256dee75836cf580"
     },
     "main.kscript": {
       "imports": {

@@ -34,6 +34,32 @@ fn unescape(raw: string, form: bool): string? {
     return pending.length == 0 ? text : null
 }
 
+/// Splits a raw request path on `/`, then percent-decodes each segment once as
+/// strict UTF-8. Returns null for a path to answer with 400: a bad escape or
+/// UTF-8, an empty, `.` or `..` segment, or a decoded NUL, control, DEL or
+/// backslash. A decoded `/` stays inside its segment. At most 2048 characters
+/// and 32 segments.
+export fn pathSegments(path: string): list<string>? {
+    if path == "/" { return [] }
+    if path.length > 2048 or not path->startsWith("/") or not path->containsOnly(alphabet() + "~!$&'()*+,;=:@/%") { return null }
+    let raw = path->slice(1)->split("/")
+    if raw.length > 32 { return null }
+    var parts: list<string> = []
+    for part in raw {
+        let text = unescape(part, form: false)
+        if text == null { return null }
+        let value: string = text ?? ""
+        if value in ["", ".", ".."] { return null }
+        if value != part {
+            for byte in value->utf8Bytes() {
+                if byte < 32 or byte == 127 or byte == 92 { return null }
+            }
+        }
+        parts = parts->push(value)
+    }
+    return parts
+}
+
 /// Decode a query string into pairs. Splits on delimiters before unescaping, and limits size to 8192 characters and 128 pairs. Form mode treats plus as a space.
 export fn decode(text: string, form: bool = false): Decoded {
     if text == "" { return {pairs: [], error: null} }
