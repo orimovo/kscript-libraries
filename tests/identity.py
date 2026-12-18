@@ -1,6 +1,7 @@
 """Exercise locked auth, crypto and queue packages on the VM and standalone."""
 
 import argparse
+import base64
 from contextlib import closing
 import hashlib
 import json
@@ -29,6 +30,30 @@ INVALID = [
     ('hostService(["auth.user", "x"])', "KS_CALL"),
     ("auth.readUser({})", "KS_PRIVATE"),
 ]
+
+
+def encoding(kscript, root):
+    """The hex to base64url step of randomUrlToken against known bytes, without a service."""
+    app = root / "encoding"
+    for name in ("service", "crypto"):
+        shutil.copytree(LIBRARIES / ("kscript-" + name), app / ("kscript-" + name))
+    with (app / "kscript-crypto/src/index.kscript").open("a", encoding="utf-8") as package:
+        package.write("\nexport fn encoded(hex: string): string => base64Url(hex)\n")
+    (app / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "dependencies": {
+        "kscript/service": {"path": "kscript-service"},
+        "kscript/crypto": {"path": "kscript-crypto", "service": True}}}), encoding="utf-8")
+    source = 'import "kscript/crypto" as crypto\n'
+    for raw in (bytes(32), b"\xff" * 32, bytes(range(32)), bytes(range(224, 256)), hashlib.sha256(b"x").digest()):
+        text = base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+        source += f'assert(crypto.encoded("{raw.hex()}") == "{text}")\n'
+    for i, bad in enumerate(("", "a" * 63, "a" * 65, "A" * 64, "g" * 64)):
+        source += f'let bad{i} = crypto.encoded("{bad}") catch CryptoService => "refused"\nassert(bad{i} == "refused")\n'
+    (app / "main.test.kscript").write_text(source, encoding="utf-8", newline="\n")
+    exe = app / ("encoding.exe" if os.name == "nt" else "encoding")
+    for command in (["lock"], ["run", "--locked"], ["build", "--out", exe, "--locked"]):
+        subprocess.run([kscript, command[0], "main.test.kscript", *command[1:]], cwd=app, check=True,
+                       capture_output=True, timeout=120)
+    subprocess.run([exe], cwd=app, check=True, capture_output=True, timeout=30)
 
 
 def check(kscript, service, root):
@@ -210,4 +235,5 @@ if __name__ == "__main__":
     parser.add_argument("service", type=Path)
     options = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
+        encoding(options.kscript.resolve(strict=True), Path(tmp).resolve())
         check(options.kscript.resolve(strict=True), options.service.resolve(strict=True), Path(tmp).resolve())

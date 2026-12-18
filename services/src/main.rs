@@ -5,6 +5,8 @@ mod client;
 mod desktop;
 mod identity;
 mod jobs;
+mod oidc;
+mod shared;
 mod storage;
 mod wire;
 
@@ -21,14 +23,19 @@ type Reply = Result<Vec<String>, &'static str>;
 #[serde(deny_unknown_fields, default)]
 struct Config {
     database: Option<String>,
+    #[serde(rename = "databaseCa")]
+    database_ca: Option<String>,
     identity: Option<String>,
     #[serde(rename = "authThrottle", deserialize_with = "auth_throttle")]
     auth_throttle: Option<identity::AuthThrottle>,
     #[serde(rename = "recoveryOutbox")]
     recovery_outbox: Option<String>,
     jobs: Option<String>,
+    #[serde(deserialize_with = "shared::config")]
+    shared: Option<shared::Config>,
     crypto: bool,
     desktop: Option<desktop::Desktop>,
+    oidc: Option<oidc::Settings>,
     origins: Vec<String>,
 }
 
@@ -54,9 +61,11 @@ struct Services {
     database: Option<storage::Storage>,
     identity: Option<identity::Identity>,
     jobs: Option<jobs::Jobs>,
+    shared: Option<shared::Shared>,
     crypto: bool,
     desktop: Option<desktop::Desktop>,
     client: Option<client::Client>,
+    oidc: Option<oidc::Oidc>,
 }
 
 fn config(path: &Path) -> Result<Config, &'static str> {
@@ -93,27 +102,51 @@ impl Services {
         if (c.recovery_outbox.is_some() || c.auth_throttle.is_some()) && c.identity.is_none() {
             return Err("configuration");
         }
+        if c.database_ca.is_some() && c.database.is_none() {
+            return Err("configuration");
+        }
         // Never share a session or worker database with application SQL.
         let mut paths = std::collections::HashSet::new();
-        for file in [&c.identity, &c.jobs, &c.database].into_iter().flatten() {
+        let state = c.shared.as_ref().map(|s| &s.path);
+        for file in [
+            c.identity.as_ref(),
+            c.jobs.as_ref(),
+            c.database.as_ref(),
+            state,
+        ]
+        .into_iter()
+        .flatten()
+        {
             if !paths.insert(file) {
                 return Err("configuration");
             }
         }
+        if c.oidc.is_some() && c.identity.is_none() {
+            return Err("configuration");
+        }
+        let identity = c
+            .identity
+            .as_deref()
+            .map(|path| {
+                identity::Identity::open(path, c.auth_throttle.unwrap_or_default())?
+                    .with_recovery_outbox(c.recovery_outbox.as_deref())
+            })
+            .transpose()?;
+        let oidc = match (c.oidc, &identity) {
+            (Some(settings), Some(identity)) => {
+                Some(oidc::Oidc::open(settings, identity.connection())?)
+            }
+            _ => None,
+        };
         Ok(Self {
-            identity: c
-                .identity
-                .as_deref()
-                .map(|path| {
-                    identity::Identity::open(path, c.auth_throttle.unwrap_or_default())?
-                        .with_recovery_outbox(c.recovery_outbox.as_deref())
-                })
-                .transpose()?,
+            identity,
+            oidc,
             jobs: c.jobs.as_deref().map(jobs::Jobs::open).transpose()?,
+            shared: c.shared.map(shared::Shared::open).transpose()?,
             database: c
                 .database
                 .as_deref()
-                .map(storage::Storage::open)
+                .map(|url| storage::Storage::open_with(url, c.database_ca.as_deref()))
                 .transpose()?,
             crypto: c.crypto,
             desktop: c.desktop,
@@ -133,8 +166,13 @@ impl Services {
         match domain {
             "desktop" => self.desktop.as_ref().ok_or("denied")?.call(args),
             "auth" => self.identity.as_mut().ok_or("denied")?.call(args),
+            "oidc" => self.oidc.as_mut().ok_or("denied")?.call(
+                args,
+                self.identity.as_mut().ok_or("denied")?.connection_mut(),
+            ),
             "crypto" if self.crypto => identity::crypto(args),
             "queue" => self.jobs.as_mut().ok_or("denied")?.call(args),
+            "shared" => self.shared.as_mut().ok_or("denied")?.call(args),
             "sql" => self.database.as_mut().ok_or("denied")?.call(args),
             "http" => self.client.as_mut().ok_or("denied")?.call(args),
             _ => Err("denied"),

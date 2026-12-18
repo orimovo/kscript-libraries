@@ -37,16 +37,51 @@ Create `kscript-services.json` alongside that executable. Use a private director
 
 | Property | Authority |
 | --- | --- |
-| `database` | [SQL](../libraries/kscript-sql/README.md) and [typed models](../libraries/kscript-orm/README.md) for a private SQLite file or local PostgreSQL role |
+| `database` | [SQL](../libraries/kscript-sql/README.md) and [typed models](../libraries/kscript-orm/README.md) for a private SQLite file or PostgreSQL role |
+| `databaseCa` | Certificate authority for [PostgreSQL over TLS](../libraries/kscript-sql/README.md), required for any host other than loopback |
 | `identity` | [Accounts and sessions](../libraries/kscript-auth/README.md) in their own SQLite file |
 | `authThrottle` | Optional [password attempt limits](#limit-password-attempts) shared by all workers using the same `identity` database |
 | `recoveryOutbox` | Optional private directory for [one-time password recovery messages](../examples/browser-auth/README.md). Requires `identity`. Grant access to the trusted sender only and keep the directory outside application file grants. |
+| `oidc` | [Sign-in with an OpenID Connect provider](#sign-in-with-openid-connect). Requires `identity` |
 | `jobs` | [Persistent job queue](../libraries/kscript-queue/README.md) in its own SQLite file |
+| `shared` | [Cache, locks and limits](#share-state-between-workers) shared by all workers, in its own SQLite file |
 | `origins` | Array of exact [HTTP client origins](../libraries/kscript-client/README.md) |
 | `crypto` | Set to true for [password hashing, random tokens and HMAC-SHA256](../libraries/kscript-crypto/README.md) |
 | `desktop` | Explicit local [Linux display](../libraries/kscript-desktop/README.md) for short, public dialogs |
 
 The service rejects unknown configuration fields, disabled operations and nonempty untagged SQLite databases. Protect PostgreSQL with a dedicated least-privilege role.
+
+## Sign in with OpenID Connect
+
+Starting with `kscript-services` 0.1.0-rc.11, the provider can act as a relying party. It runs the authorization code flow with PKCE (S256), `client_secret_basic` and ES256 ID tokens. The client secret, the tokens and the session digests stay in the provider.
+
+```json
+{
+  "identity": "/srv/site/data/accounts.sqlite",
+  "oidc": {
+    "issuer": "https://account.example.org",
+    "clientId": "site",
+    "clientSecret": "replace with the registered secret",
+    "redirectUri": "https://site.example.org/auth/callback",
+    "postLogoutRedirectUri": "https://site.example.org/"
+  }
+}
+```
+
+| Property | Rule |
+| --- | --- |
+| `issuer` | `https`, or `http` on a loopback address for development. No trailing slash. Discovery must name the same issuer |
+| `scopes` | Defaults to `["profile", "email"]`. `openid` is always sent |
+| `sessionSeconds` | 60 to 2592000, default 2592000 |
+| `browserOrigins` | Extra origins allowed for the authorization and logout pages. Token and key requests never leave the issuer's origin |
+
+- Sessions live in the identity database. Only digests of session and login secrets are stored.
+- Signed back-channel messages need a `jti` and are accepted once. An account deletion also ends that account's sessions.
+- Each provider request has a 1.2-second limit, follows no redirect and reads at most 64 KiB.
+- Starting a sign-in needs no credentials. Rate limit the login route, for example with [kscript/shared](../libraries/kscript-shared/README.md). At most 16384 sign-ins are pending. A newer one then drops the oldest.
+- After a failed discovery or key request, the provider waits 10 seconds before trying again.
+- Applications sharing an identity database keep separate sessions by `clientId`.
+- Key your own records on the account `subject`. The email address is only for display.
 
 ## Limit password attempts
 
@@ -68,6 +103,29 @@ To override the defaults, supply both integers in the private provider configura
 - Registration has a separate allowance with the same settings. Throttled registrations create no account and have the same result as duplicates. The browser helper returns true for either case. The bearer registration helper returns null.
 
 The database holds up to 16,384 reservations, keyed by a digest of the operation and folded address. Protect these digests as sensitive data. Each new attempt removes up to 128 expired rows. At capacity, new checks and registrations fail closed until space becomes available. Public services should also limit traffic by client and in aggregate at the trusted proxy. The provider cannot identify the originating client. An attacker can spend another person's allowance, and a flood of distinct addresses can fill the shared limit.
+
+## Share state between workers
+
+Each connection gets a fresh VM, so [kscript/shared](../libraries/kscript-shared/README.md) keeps cross-request state here. Only `path` is required. The example shows the defaults.
+
+```json
+{
+  "shared": { "path": "/srv/app/data/shared.sqlite", "maxEntries": 65536, "maxBytes": 67108864, "maxKeys": 65536 }
+}
+```
+
+`maxEntries` and `maxKeys` accept 1 through 1,048,576 and `maxBytes` 1 through 1 GiB.
+
+- Workers and server processes on one host that use the same file share state, which survives restarts. It is not shared between hosts.
+- The cache holds at most `maxEntries` values and `maxBytes` of value data. Expired values go first, then those closest to expiry. A value is at most 1,000,000 bytes. One write evicts at most 8,192 values: a large value that needs more is refused, keeps the space it freed and succeeds on a later try.
+- Stored values are cache data and can be evicted at any time. Keep records that must survive in a database. `put` and `forget` ignore locks, so only writers that use `save` are fenced.
+- Locks and limit counters each hold at most `maxKeys` keys. A full table refuses new locks and hits, and a new limit key stays refused until a window ends, up to its `per`. Live leases and counts are never evicted.
+- A lease lasts at most 60 seconds and a wait at most 2 seconds. Waiting polls without holding a database lock and is not first come, first served.
+- Keys and lease tokens are stored as SHA-256 digests. Key digests are unsalted, so addresses and other guessable keys can be recovered. Protect the file. **Values are stored as plain text.** Keep secrets out.
+- Expiry follows the host clock. Stepping it back keeps leases, values and windows alive longer. Stepping it forward ends them early.
+- Every service-enabled library in the application can read and change every key. Key prefixes are not a boundary.
+- Recent writes can be lost on power failure. The request deadline still applies: a timed-out call may already have counted or taken a lease.
+- Anyone who can create many distinct keys can fill a table. Prefer keys for signed-in users and limit clients at the proxy too.
 
 ## Check HTTPS behaviour
 

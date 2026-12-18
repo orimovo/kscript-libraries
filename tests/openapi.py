@@ -135,7 +135,21 @@ def exports(root, cli):
     graph = run(app, [cli, "tree", "main.test.kscript", "--why", "kscript/openapi", "--locked"])
     assert json.loads(graph)["result"]["effectiveGrants"] == []
 
+    wildcard = IMPORTS + '''let files = [api.operation(router.get("/files/:rest*", "file"))]
+assert(api.request(files, "file", {rest: "a/b"}).path == "/files/a/b")
+assert(api.request(files, "file", {rest: ""}).path == "/files")
+assert(api.request([api.operation(router.get("/:rest*", "all"))], "all", {rest: ""}).path == "/")
+echo api.document(files, "Files", "1")
+'''
+    for command, flags in programs(app, cli, "wildcard", wildcard):
+        out = run(app, command + flags)
+        spec = json.loads(json.loads(out)["result"]["output"] if flags else out)
+        item = spec["paths"]["/files/{rest}"]["parameters"][0]
+        assert (item["name"], item["required"]) == ("rest", True) and item["description"], item
+
     cases = [(expression, "KS_THROW") for expression in INVALID] + [
+        ('api.request([api.operation(router.get("/f/:rest*", "f"))], "f", {rest: "a/"})', "KS_THROW"),
+        ('api.table([api.operation(router.get("/f/:x", "a")), api.operation(router.post("/f/:x*", "b"))])', "KS_THROW"),
         ('api.operation(router.route("TRACE", "/", "home"))', "KS_ENUM"),
         ('api.table([router.get("/", "home")])', "KS_FIELD"),
     ]
