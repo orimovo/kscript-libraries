@@ -161,7 +161,8 @@ def exercise(command, cwd, fixture):
             # A repeated field, another media type and no body all reject without running the handler.
             check(b"POST /store", 422, headers=form, payload=b"title=T&pages=3&pages=4")
             check(b"POST /store", 422, payload=b"title=T&pages=3")
-            check(b"POST /store", 422, headers=b"Content-Type: application/json\r\n", payload=b"{}")
+            check(b"POST /store", 422, b'{"error":"invalid","path":"pages","expected":"Pages"}', mime=b"application/json",
+                  headers=b"Content-Type: application/json\r\n", payload=b"{}")
             # A session cookie rides only on a redirect or response, in kscript/auth's exact form.
             cookie = b"Set-Cookie: __Host-kscript=" + b"a" * 64 + b"; Path=/; Max-Age=60; Secure; HttpOnly; SameSite=Strict"
             for line, status in ((b"POST /login", 303), (b"POST /enter", 200)):
@@ -190,6 +191,49 @@ def exercise(command, cwd, fixture):
             check(b"GET /not-redirect", 500)
             # An over-long target is a route error with a bare 500, never an empty reply.
             check(b"GET /moved?id=" + b"%3F" * 700, 500)
+        elif fixture == "json":
+            kind = b"Content-Type: application/json\r\n"
+
+            def body(status, payload, path=b"/store", headers=kind, **expect):
+                check(b"POST " + path, status, headers=headers, payload=payload, **expect)
+
+            def invalid(payload, path, expected):
+                body(422, payload, expected=b'{"error":"invalid","path":"%s","expected":"%s"}' % (path, expected),
+                     mime=b"application/json")
+
+            book = b'{"title":"T","pages":3}'
+            for headers in (kind, b"Content-Type: Application/JSON; charset=UTF-8\r\n"):
+                body(303, book, headers=headers, expected=b"", location=b"/books/3")
+            body(303, b'{"title":"T","pages":"3"}', expected=b"", location=b"/books/3")
+            invalid(b'{"title":"T","pages":0}', b"pages", b"Pages")
+            invalid(b'{"title":"T"}', b"pages", b"Pages")
+            check(b"PUT /books/7", 200, b"7 T 3", headers=kind, payload=book)
+            # Not strict JSON, or over the limit: 400 before the handler.
+            deep = b'{"title":"T","pages":3,"x":' + b"[" * 60 + b"]" * 60 + b"}"
+            long = b'{"title":"' + b"a" * 9000 + b'","pages":3}'
+            for bad in (b"{", b'{"title":"T","pages":3,}', b'{"title":"T","pages":3,"pages":4}',
+                        b"{'title':'T'}", b'{"title":"T","pages":3} x', deep, long):
+                body(400, bad)
+                check(b"PUT /books/7", 400, headers=kind, payload=bad)
+            body(400, b"")
+            body(400, b"\xff")
+            # Valid JSON that is not an object, and other media types, keep answering 422.
+            for other in (b"[1]", b"null", b"3", b'"text"'):
+                body(422, other)
+            for headers in (b"", b"Content-Type: text/plain\r\n", b"Content-Type: application/json; charset=latin1\r\n",
+                            b"Content-Type: application/problem+json\r\n"):
+                body(422, book, headers=headers)
+                body(422, b"{", headers=headers)
+            check(b"POST /store", 413, headers=kind + b"Content-Length: 524289\r\n")
+            # A lazy guard decides before the body is read, and no preflight grants another origin.
+            foreign = kind + b"Origin: https://evil.example\r\n"
+            body(403, book, path=b"/guarded", headers=foreign)
+            body(403, b"{", path=b"/guarded", headers=foreign)
+            body(303, book, path=b"/guarded", headers=kind + b"Origin: https://example.test\r\n",
+                 expected=b"", location=b"/books/3")
+            preflight = send(address, b"OPTIONS /store HTTP/1.1\r\n" + HOST
+                             + b"Origin: https://evil.example\r\nAccess-Control-Request-Method: POST\r\n\r\n")
+            assert preflight.startswith(b"HTTP/1.1 405") and b"Access-Control-" not in preflight, preflight
         elif fixture == "resource":
             # Only the actions the module exports are routed, in resource order.
             check(b"GET /books", 200, b"index")
@@ -282,7 +326,7 @@ def run(kscript, root):
     deps["kscript/routes"]["listen"] = True
     manifest()
 
-    for fixture in ("readme", "site", "denied", "groups", "failures", "responses", "views", "named", "params", "can", "policy", "resource", "wildcard", "route-groups"):
+    for fixture in ("readme", "site", "denied", "groups", "failures", "responses", "views", "named", "params", "can", "policy", "resource", "wildcard", "json", "route-groups"):
         if fixture == "route-groups":
             entry = app / "main.kscript"
             shutil.copytree(PACKAGE.parents[1] / "examples" / fixture, app, dirs_exist_ok=True)
