@@ -34,11 +34,32 @@ fn unescape(raw: string, form: bool): string? {
     return pending.length == 0 ? text : null
 }
 
+// `%61` and `a` would name one route, but a check of the raw path sees two.
+fn needlessEscape(part: string): bool {
+    let hex = "0123456789ABCDEF"
+    let escapes = part->split("%")
+    for i in 1..escapes.length {
+        let byte = hex->indexOf(escapes[i][0]->upper()) * 16 + hex->indexOf(escapes[i][1]->upper())
+        if byte < 128 and (alphabet() + "~")->contains([byte]->utf8Text() ?? "") { return true }
+    }
+    return false
+}
+
+// Backslash, NUL, DEL and the C0 and C1 controls. C1 is C2 80..9F in UTF-8.
+fn unsafeText(value: string): bool {
+    var previous = 0
+    for byte in value->utf8Bytes() {
+        if byte < 32 or byte == 127 or byte == 92 or (previous == 194 and byte < 160) { return true }
+        previous = byte
+    }
+    return false
+}
+
 /// Splits a raw request path on `/`, then percent-decodes each segment once as
 /// strict UTF-8. Returns null for a path to answer with 400: a bad escape or
-/// UTF-8, an empty, `.` or `..` segment, or a decoded NUL, control, DEL or
-/// backslash. A decoded `/` stays inside its segment. At most 2048 characters
-/// and 32 segments.
+/// UTF-8, an escaped unreserved character (letter, digit, `-._~`), an empty,
+/// `.` or `..` segment, or a decoded `/`, backslash, NUL, DEL or C0 or C1
+/// control. At most 2048 characters and 32 segments.
 export fn pathSegments(path: string): list<string>? {
     if path == "/" { return [] }
     if path.length > 2048 or not path->startsWith("/") or not path->containsOnly(alphabet() + "~!$&'()*+,;=:@/%") { return null }
@@ -50,11 +71,7 @@ export fn pathSegments(path: string): list<string>? {
         if text == null { return null }
         let value: string = text ?? ""
         if value in ["", ".", ".."] { return null }
-        if value != part {
-            for byte in value->utf8Bytes() {
-                if byte < 32 or byte == 127 or byte == 92 { return null }
-            }
-        }
+        if value != part and (needlessEscape(part) or value->contains("/") or unsafeText(value)) { return null }
         parts = parts->push(value)
     }
     return parts

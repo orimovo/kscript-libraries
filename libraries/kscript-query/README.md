@@ -33,4 +33,4 @@ This prerelease uses the KScript methods `utf8Bytes`, `utf8Text` and `divFloor`.
 
 ## Path segments
 
-`query.pathSegments("/a%20b/c%2Fd")` returns `["a b", "c/d"]`: it splits on `/` first, then decodes each segment once as strict UTF-8. It returns null for a path to answer with 400, as listed in [kscript/routes](../kscript-routes/README.md#paths-wildcards-and-methods).
+`query.pathSegments("/a%20b/%40me")` returns `["a b", "@me"]`: it splits on `/` first, then decodes each segment once as strict UTF-8. An escaped unreserved character or `%2F` is refused. It returns null for a path to answer with 400, as listed in [kscript/routes](../kscript-routes/README.md#paths-wildcards-and-methods).

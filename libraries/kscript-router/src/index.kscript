@@ -135,10 +135,14 @@ export fn match(router: Router, method: string, path: string): Match {
 
 /// Match segments that the caller has already split and decoded, such as with
 /// `pathSegments` from kscript/query. A `:name*` capture joins the remaining
-/// segments with "/" and answers 400 if one of them already contains "/".
+/// segments with "/". Answers 400 for an empty, `.` or `..` segment, or one
+/// that contains "/".
 export fn matchSegments(router: Router, method: string, parts: list): Match {
     if method == "" or method.length > 32 { return failure(badRequest) }
     if not method->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") { return failure(badRequest) }
+    for part in parts {
+        if part in ["", ".", ".."] or part->contains("/") { return failure(badRequest) }
+    }
     var best = ""
     var methods = []
     var result = failure(notFound)
@@ -156,15 +160,7 @@ export fn matchSegments(router: Router, method: string, parts: list): Match {
         }
         if entry.wild {
             var rest = []
-            var split = false
-            for i in fixed..parts.length {
-                if parts[i]->contains("/") { split = true }
-                rest = rest->push(parts[i])
-            }
-            if split {
-                result = failure(badRequest)
-                continue
-            }
+            for i in fixed..parts.length { rest = rest->push(parts[i]) }
             let name = entry.parts[fixed]->slice(1, entry.parts[fixed].length - 1)
             params = (params ?? {})->set(name, rest->join("/"))
         }

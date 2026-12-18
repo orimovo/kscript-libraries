@@ -41,6 +41,8 @@ fn refused(request: http.Request): http.Request {
 
 fn join(prefix: string, path: string): string {
     if not path->startsWith("/") or path->contains("?") or path->contains("#") => throw RouteContract "Expected an absolute route path without query or fragment"
+    // Patterns are written decoded: `url` does the encoding.
+    if path->contains("%") => throw RouteContract "Expected a route path without percent escapes"
     // A request with an empty segment is 400, so such a route could never match.
     if path != "/" and (path->endsWith("/") or path->contains("//")) => throw RouteContract "Expected a route path without empty segments"
     return prefix == "/" ? path : (path == "/" ? prefix : prefix + path)
@@ -206,14 +208,15 @@ export fn index(): map => {}
 @internal
 export fn modifyName(self: Scope, name: RouteName): Scope => self
 
-fn encode(text: string): string {
+// `keep` lists the characters a literal path segment may carry unescaped.
+fn encode(text: string, keep: string = ""): string {
     // A dot segment would be normalised away by clients.
     if text == "." or text == ".." => return text->replace(".", "%2E")
     let safe = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
     let hex = "0123456789ABCDEF"
     var out = ""
     for c in text->chars() {
-        if safe->contains(c) {
+        if safe->contains(c) or keep->contains(c) {
             out = out + c
         } else {
             for b in c->utf8Bytes() {
@@ -228,6 +231,8 @@ fn encode(text: string): string {
 /// A relative URL for a named route, such as `url(bookPage, id: 7)`. Path
 /// parameters come from `values` and the rest become the query string. Every
 /// value is percent-encoded, so a value cannot add a segment, host or query.
+/// A path value that no request could carry throws: a `.` or `..`, or a `/`
+/// outside a `:name*` parameter.
 @example {
     fn show(id: int): string => "book " + id->toString()
 
@@ -237,7 +242,7 @@ fn encode(text: string): string {
 
     assert(routes.url(bookPage, id: 7) == "/books/7")
     assert(routes.url(bookPage, id: 7, tab: "a b") == "/books/7?tab=a%20b")
-    assert(routes.url(bookPage, id: "../x") == "/books/..%2Fx")
+    assert(routes.url(bookPage, id: "a?b") == "/books/a%3Fb")
 }
 export fn url(name: RouteName, values?: map): string {
     let entry = index()[name] ?? throw RouteContract "Unknown route name"
@@ -253,6 +258,7 @@ export fn url(name: RouteName, values?: map): string {
             if given[key] == null or ("{given[key]}" == "" and not rest) => throw RouteContract "Missing a path parameter"
             let value = "{given[key]}"
             if not rest {
+                if value in [".", ".."] or value->contains("/") => throw RouteContract "Invalid path parameter value"
                 segments = segments->push(encode(value))
             } else if value != "" {
                 // A wildcard keeps its "/" separators. Each part must be routable.
@@ -263,7 +269,7 @@ export fn url(name: RouteName, values?: map): string {
             }
             used = used->push(key)
         } else {
-            segments = segments->push(segment)
+            segments = segments->push(encode(segment, "!$&'()*+,;=:@"))
         }
     }
     var query = []

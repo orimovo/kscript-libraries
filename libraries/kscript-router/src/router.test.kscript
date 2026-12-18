@@ -124,5 +124,8 @@ fn testWildcard() {
     assert(router.match(alone, "GET", "/b").params == {rest: ""})
     assert(router.match(alone, "POST", "/b/c").allow == "GET, PUT")
     assert(router.matchSegments(alone, "GET", ["b", "c d"]).params == {rest: "c d"})
-    assert(router.matchSegments(alone, "GET", ["b", "c/d"]).status == router.badRequest)
+    for part in ["", ".", "..", "c/d"] {
+        assert(router.matchSegments(alone, "GET", ["b", part]).status == router.badRequest)
+        assert(router.matchSegments(router.table([]), "GET", [part]).status == router.badRequest)
+    }
 }

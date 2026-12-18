@@ -77,11 +77,14 @@ The raw path is split on `/` first, then each segment is percent-decoded once as
 | Request path | Answer |
 | --- | --- |
 | Bad escape or UTF-8, empty segment, trailing slash, over 32 segments or 2,048 characters | 400 |
-| A decoded `.`, `..`, NUL, control, DEL or backslash | 400 |
-| `%2F` in a `:name` segment | Kept: the value holds `/`, and may hold `../`. Do not use it as a file path unchecked |
-| `%2F` in a `:name*` route | 400 |
+| An escaped letter, digit, `-`, `.`, `_` or `~`, such as `/%61dmin` | 400 |
+| A decoded `/` (`%2F`), backslash, NUL, DEL or C0 or C1 control | 400 |
 
-Routes are still tried in declaration order, so write literal routes before captures and captures before wildcards. `url()` encodes each `/`-separated part of a wildcard value and throws for an empty, `.` or `..` part. A route pattern with a trailing slash or `//` throws `RouteContract`.
+Routes are tried in declaration order, not ranked. An early `/:rest*` shadows every route after it, including their guards, so write literal routes first, then captures, then wildcards.
+
+Write route patterns decoded. A pattern with `%`, a trailing slash or `//` throws `RouteContract`. `url()` encodes literal segments and values. It throws for a `.` or `..` value, a `/` in a `:name` value, and an empty, `.` or `..` part of a `:name*` value.
+
+Other characters can still be written two ways, such as `@` and `%40`, or `%c3` and `%C3`. Use `->can` or `->use` for checks rather than comparing `request.path`.
 
 ## Typed handler parameters
 
@@ -157,7 +160,7 @@ The key is the handlers' parameter: with `show(book: Book)` the routes use `:boo
 
 ## Redirect to a named route
 
-`routes.redirect(bookPage, id: 7)` answers 303 See Other with `Location: /books/7`. Pass `status: http.found`, `http.temporaryRedirect` or `http.permanentRedirect` for 302, 307 or 308. Any other status throws. The target is a route name, never text. Labels fill its `:params` and the rest become the query, as with `routes.url`. Every value is percent-encoded, so request text cannot add a host or a segment. A missing path parameter is a compile error, `KS_ROUTE_PARAM`. A target over 2,048 characters answers 500. A path parameter named `status` cannot be a label; pass `values: {status: …}`. A `/` inside a value stays encoded as `%2F`, so a proxy must not decode it before routing.
+`routes.redirect(bookPage, id: 7)` answers 303 See Other with `Location: /books/7`. Pass `status: http.found`, `http.temporaryRedirect` or `http.permanentRedirect` for 302, 307 or 308. Any other status throws. The target is a route name, never text. Labels fill its `:params` and the rest become the query, as with `routes.url`. Every value is percent-encoded, so request text cannot add a host or a segment. A missing path parameter is a compile error, `KS_ROUTE_PARAM`. A target over 2,048 characters answers 500. A path parameter named `status` cannot be a label; pass `values: {status: …}`. A `/`, `.` or `..` path value has no URL, so `url` throws and the reply is 500. Check request text before you redirect with it.
 
 A handler that returns `routes.Redirect` answers 303 with no body. Invalid input never reaches the handler: a body or parameter that fails its type answers 422 with the path and the expected type.
 

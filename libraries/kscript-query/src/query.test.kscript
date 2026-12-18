@@ -67,10 +67,13 @@ fn testLimits() {
 
 fn testPathSegments() {
     assert(query.pathSegments("/") == [])
-    assert(query.pathSegments("/a%20b/c%2Fd/%252e/x:@!") == ["a b", "c/d", "%2e", "x:@!"])
+    assert(query.pathSegments("/a%20b/%252e/x:@!/%40") == ["a b", "%2e", "x:@!", "@"])
     assert(query.pathSegments("/%c3%a9") == ["é"])
+    assert(query.pathSegments("/%C2%A0") != null)
     for bad in ["", "a", "//", "/a/", "/a//b", "/.", "/%2E%2e", "/%", "/%0g", "/%ff", "/%C0%AF", "/%ED%A0%80",
-                "/%00", "/%09", "/%7F", "/%5c", "/a b", "/a?b", "/a#b", "/a"->repeat(33), "/" + "x"->repeat(2048)] {
+                "/%00", "/%09", "/%7F", "/%5c",
+                "/%61dmin", "/b%6Foks", "/%41", "/%30", "/%2D", "/%2e", "/%5F", "/%7e", "/c%2Fd", "/a%2f",
+                "/%C2%80", "/%C2%85", "/x%C2%9F", "/a b", "/a?b", "/a#b", "/a"->repeat(33), "/" + "x"->repeat(2048)] {
         assert(query.pathSegments(bad) == null)
     }
 }

@@ -39,7 +39,7 @@ Matching compares complete paths. At the first position where two matching patte
 | 404 | No path matched. |
 | 405 | The winning path has no matching method. Pass `allow` to `http.respond` for the Allow header in declaration order. |
 
-Failures return an empty `name` and `params`. Only 405 sets a nonempty `allow`. Request methods accept 1–32 ASCII letters, digits or hyphens. Paths accept up to 2,048 characters and 32 segments. Literal segments use ASCII letters, digits and `-._~`. Empty segments, trailing slashes except at the root, `.`, `..`, percent escapes, query strings and fragments are rejected. The router performs a linear scan without decoding or normalizing paths. To match decoded segments, split them with `pathSegments` from [kscript/query](../kscript-query/README.md) and call `router.matchSegments(routes, method, parts)`, which answers 400 when a `:name*` capture would hold a decoded `/`. Treat all captured values as untrusted input.
+Failures return an empty `name` and `params`. Only 405 sets a nonempty `allow`. Request methods accept 1–32 ASCII letters, digits or hyphens. Paths accept up to 2,048 characters and 32 segments. Literal segments use ASCII letters, digits and `-._~`. Empty segments, trailing slashes except at the root, `.`, `..`, percent escapes, query strings and fragments are rejected. The router performs a linear scan without decoding or normalizing paths. To match decoded segments, split them with `pathSegments` from [kscript/query](../kscript-query/README.md) and call `router.matchSegments(routes, method, parts)`, which answers 400 for an empty, `.` or `..` segment or one containing `/`. Treat all captured values as untrusted input.
 
 ## Verify
 
