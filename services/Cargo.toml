@@ -1,18 +1,20 @@
 [package]
 name = "kscript-services"
-version = "0.1.0-rc.10"
+version = "0.1.0-rc.11"
 edition = "2024"
 rust-version = "1.91"
 publish = false
 
 [dependencies]
 argon2 = { version = "0.5", features = ["zeroize"] }
+base64 = "0.22"
 getrandom = "0.3"
 hmac = "0.13"
 # hmac 0.13 needs the sha2 0.11 traits.
 hmac-sha2 = { package = "sha2", version = "0.11" }
 postgres = "0.19"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+ring = "0.17"
 rusqlite = { version = "0.37", features = ["bundled", "hooks", "limits"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 serde = { version = "1", features = ["derive"] }
