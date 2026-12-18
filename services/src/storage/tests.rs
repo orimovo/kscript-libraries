@@ -363,15 +363,17 @@ fn returning(url: &str) {
     // A reply over the limit undoes the write that produced it.
     let big = "v".repeat(60_000);
     let param = format!("t{big}");
+    // PostgreSQL does not number an integer primary key itself.
+    let rows: Vec<_> = (100..120).map(|id| format!("({id}, $1)")).collect();
     let many = format!(
-        "INSERT INTO ksql_returning (v) VALUES {} RETURNING v",
-        ["($1)"; 20].join(",")
+        "INSERT INTO ksql_returning (id, v) VALUES {} RETURNING v",
+        rows.join(",")
     );
     let request = ["sql.executeReturning", &many, "1", &param];
     assert_eq!(call(&mut db, &request).unwrap_err(), "sql_limit");
     assert_eq!(call(&mut db, &count).unwrap(), ["1", "n", "i1"]);
 
-    let update = "WITH t AS (SELECT $1 AS wanted) UPDATE ksql_returning SET v = 'b' \
+    let update = "WITH t AS (SELECT CAST($1 AS TEXT) AS wanted) UPDATE ksql_returning SET v = 'b' \
         WHERE id IN (SELECT CAST(wanted AS INTEGER) FROM t) RETURNING v";
     let request = ["sql.executeReturning", update, "1", "t1"];
     assert_eq!(call(&mut db, &request).unwrap(), ["1", "v", "tb"]);
