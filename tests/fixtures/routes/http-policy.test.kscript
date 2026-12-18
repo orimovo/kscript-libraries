@@ -1,0 +1,111 @@
+import "kscript/http" as http
+import "kscript/routes" as routes
+import "kscript/web" as web
+
+fn page(): web.Response => routes.html("<p>ok</p>")
+fn header(name: string, value: string): web.Response => routes.text("ok")->withHeader(name, value)
+fn policies(): web.Response {
+    return page()->withHeader("Content-Security-Policy", "default-src 'self'")->withHeader("Cache-Control", "public, max-age=60")->withHeader("Referrer-Policy", "strict-origin-when-cross-origin")->withHeader("cross-origin-opener-policy", "same-origin-allow-popups")->withHeader("Permissions-Policy", "camera=(self)")
+}
+fn strict(): web.Response => routes.text("ok")->withHeader("Content-Security-Policy", "default-src 'none'")->withHeader("Cache-Control", "no-store")
+fn limits(): web.Response => routes.text("slow", http.tooManyRequests)->withHeader("Retry-After", "30")->withHeader("RateLimit-Limit", "10")->withHeader("RateLimit-Remaining", "0")->withHeader("RateLimit-Reset", "30")->withHeader("RateLimit-Policy", "10;w=60")
+fn login(): web.Response => routes.text("who", http.unauthorized)->withHeader("WWW-Authenticate", 'Bearer realm="api"')
+
+fn session(): string => "__Host-kscript=" + "a"->repeat(64) + "; Path=/; Max-Age=60; Secure; HttpOnly; SameSite=Strict"
+fn cookie(name: string, value: string, age: int, domain: string): http.Cookie => {name: name, value: value, maxAge: age, domain: domain}
+fn cookies(): web.Response => routes.text("ok")->withSession(session())->addCookie({name: "theme", value: "dark", maxAge: 31536000, sameSite: http.SameSite.Lax, httpOnly: false})->addCookie(cookie("visitor", "v1", 0, "outcoded.test"))
+fn redirectCookies(): web.Response => routes.redirect(home)->asResponse()->addCookie(cookie("theme", "dark", 60, ""))
+fn oneCookie(name: string, value: string, domain: string): web.Response => routes.text("ok")->addCookie(cookie(name, value, 60, domain))
+fn badCookie(kind: string): web.Response {
+    if kind == "name" => return oneCookie("a;b", "1", "")
+    if kind == "reserved" => return oneCookie("__Host-kscript", "1", "")
+    if kind == "reserved-case" => return oneCookie("__host-KSCRIPT2", "1", "")
+    if kind == "value" => return oneCookie("a", "1; Domain=evil.test", "")
+    if kind == "crlf" => return oneCookie("a", "1\r\nX-Injected: 1", "")
+    if kind == "domain" => return oneCookie("a", "1", "evil.test")
+    if kind == "subdomain" => return oneCookie("a", "1", "sub.outcoded.test")
+    if kind == "host-domain" => return oneCookie("__Host-a", "1", "outcoded.test")
+    if kind == "twice" => return oneCookie("a", "1", "")->addCookie(cookie("a", "2", 60, ""))
+    var many = routes.text("ok")
+    for i in 1..10 { many = many->addCookie(cookie("c{i}", "1", 60, "")) }
+    return many
+}
+fn cachedCookie(): web.Response => routes.text("ok")->withHeader("Cache-Control", "public, max-age=60")->addCookie(cookie("a", "1", 60, ""))
+fn cachedSession(): web.Response => routes.text("ok")->withHeader("Cache-Control", "public, max-age=60")->withSession(session())
+fn badAge(): web.Response => routes.text("ok")->addCookie(cookie("a", "1", "31536001"->toInt(), ""))
+
+fn badHeader(kind: string): web.Response {
+    if kind == "unknown" => return header("X-Powered-By", "kscript")
+    if kind == "cookie" => return header("Set-Cookie", "a=1")
+    if kind == "length" => return header("Content-Length", "0")
+    if kind == "encoding" => return header("Transfer-Encoding", "chunked")
+    if kind == "connection" => return header("Connection", "keep-alive")
+    if kind == "type" => return header("Content-Type", "text/html")
+    if kind == "frame" => return header("X-Frame-Options", "ALLOWALL")
+    if kind == "location" => return header("Location", "https://evil.test/")
+    if kind == "crlf" => return header("Retry-After", "1\r\nX-Injected: 1")
+    if kind == "lf" => return header("RateLimit", "a\nX-Injected: 1")
+    if kind == "nul" => return header("RateLimit", "a\u{0}")
+    if kind == "name" => return header("Retry-After: 1\r\nX-Injected", "1")
+    if kind == "oversize" => return header("RateLimit-Policy", "1"->repeat(257))
+    if kind == "csp" => return header("Content-Security-Policy", "default-src *")
+    if kind == "cache" => return header("Cache-Control", "public, max-age=31536000")
+    if kind == "referrer" => return header("Referrer-Policy", "unsafe-url")
+    if kind == "opener" => return header("Cross-Origin-Opener-Policy", "unsafe-none")
+    if kind == "permissions" => return header("Permissions-Policy", "camera=*")
+    if kind == "wrong-key" => return header("Referrer-Policy", "default-src 'self'")
+    if kind == "challenge-status" => return header("WWW-Authenticate", 'Bearer realm="api"')
+    if kind == "challenge" => return routes.text("no", http.unauthorized)->withHeader("WWW-Authenticate", 'Bearer realm="a", error="x"')
+    return header("Retry-After", "1")->withHeader("retry-after", "2")
+}
+
+fn unavailable(): web.Response => routes.failure('{"error":"busy"}', retryAfter: 5)
+fn broken(): web.Response => routes.failure('{"error":"down"}', status: http.internalServerError)
+fn hidden(): web.Response => routes.json('{"secret":1}', http.serviceUnavailable)
+fn masked(): web.Response => routes.json('{"secret":1}', http.internalServerError)->withHeader("Cache-Control", "public, max-age=60")->withHeader("Content-Security-Policy", "default-src 'self'")->withHeader("Retry-After", "7")->addCookie(cookie("a", "1", 60, ""))
+fn failedCookies(): web.Response => routes.failure('{"error":"busy"}')->withSession(session())->addCookie(cookie("a", "1", 60, ""))
+fn crash(): web.Response {
+    let items: list<int> = []
+    return routes.text("{items[3]}")
+}
+fn thrown(): web.Response => throw Upstream "secret detail"
+fn exposed(): web.Response => {status: http.ok, body: "x", contentType: "text/plain", allow: "", expose: true}
+
+fn away(): routes.Redirect => routes.external("https://git.outcoded.test/orimovo?tab=a")
+fn awayPort(): routes.Redirect => routes.external("https://outcoded.test:8443")
+fn elsewhere(kind: string): routes.Redirect {
+    if kind == "host" => return routes.external("https://evil.test/")
+    if kind == "suffix" => return routes.external("https://git.outcoded.test.evil.test/")
+    if kind == "userinfo" => return routes.external("https://git.outcoded.test@evil.test/")
+    if kind == "port" => return routes.external("https://git.outcoded.test:444/")
+    if kind == "query" => return routes.external("https://git.outcoded.test?x=1")
+    if kind == "crlf" => return routes.external("https://git.outcoded.test/a\r\nX-Injected: 1")
+    if kind == "http" => return {location: "http://git.outcoded.test/", status: http.seeOther}
+    return {location: "//git.outcoded.test/", status: http.seeOther}
+}
+
+routes {
+    get("/", page)->name(home)
+    get("/policies", policies)
+    get("/strict", strict)
+    get("/limits", limits)
+    get("/login", login)
+    get("/cookies", cookies)
+    get("/redirect-cookies", redirectCookies)
+    get("/cookie/:kind", badCookie)
+    get("/age", badAge)
+    get("/cached-cookie", cachedCookie)
+    get("/cached-session", cachedSession)
+    get("/header/:kind", badHeader)
+    get("/unavailable", unavailable)
+    get("/broken", broken)
+    get("/hidden", hidden)
+    get("/masked", masked)
+    get("/failed-cookies", failedCookies)
+    get("/crash", crash)
+    get("/thrown", thrown)
+    get("/exposed", exposed)
+    get("/away", away)
+    get("/away-port", awayPort)
+    get("/elsewhere/:kind", elsewhere)
+}
