@@ -177,6 +177,9 @@ jobs:
               KSCRIPT_TEST_POSTGRES_CA="$pg/ca.pem" \
               cargo test --locked --release --manifest-path services/Cargo.toml -- --ignored --exact storage::pg::tls::real_postgres_over_tls | tee target/pg-real-test.log
             grep -F "test result: ok. 1 passed" target/pg-real-test.log
+            KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@127.0.0.1:54329/postgres" \
+              cargo test --locked --release --manifest-path services/Cargo.toml -- --ignored --exact storage::tests::postgres_writes_that_return_rows | tee target/pg-returning-test.log
+            grep -F "test result: ok. 1 passed" target/pg-returning-test.log
             python3 -B tests/registry.py target/native/release/kscript-registry
           fi
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
