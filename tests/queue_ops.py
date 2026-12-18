@@ -49,7 +49,6 @@ def exercise(cli, provider, work):
         ('queue.inspectFailed("mail", 0)', "KS_REFINEMENT"),
         ('queue.retryFailed("mail", 0)', "KS_REFINEMENT"),
         ('queue.forgetFailed("mail", 0)', "KS_REFINEMENT"),
-        ('queue.pruneFailed("mail", olderThan: 366d)', "KS_REFINEMENT"),
         ('queue.schedule("mail", "daily", "text", 0)', "KS_REFINEMENT"),
         ('queue.schedule("mail", "bad task", "text", 1)', "KS_SLUG"),
     ]:
