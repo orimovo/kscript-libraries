@@ -78,6 +78,19 @@ struct Key {
     point: [u8; 65],
 }
 
+impl Settings {
+    // Sizes and character sets of the values the URL checks do not cover.
+    fn bounded(&self) -> bool {
+        let sized = |value: &str, max: usize| !value.is_empty() && value.len() <= max;
+        let scope = |s: &String| sized(s, 64) && s.bytes().all(|b| b.is_ascii_graphic());
+        sized(&self.client_id, 255)
+            && sized(&self.client_secret, 1024)
+            && (60..=MAX_SESSION_SECONDS).contains(&self.session_seconds)
+            && self.scopes.len() <= 16
+            && self.scopes.iter().all(scope)
+    }
+}
+
 pub struct Oidc {
     settings: Settings,
     issuer_origin: String,
@@ -179,6 +192,22 @@ fn audiences(claims: &Map<String, Value>) -> Vec<&str> {
     }
 }
 
+// The audience names this client. `azp` is required when there are others,
+// and names this client whenever it is given.
+fn for_client(claims: &Map<String, Value>, client: &str) -> bool {
+    let audience = audiences(claims);
+    let azp = claims.get("azp");
+    audience.contains(&client)
+        && (audience.len() == 1 || azp.is_some())
+        && azp.is_none_or(|v| v.as_str() == Some(client))
+}
+
+// Not expired and not issued in the future, allowing for clock skew.
+fn current(claims: &Map<String, Value>, now: i64) -> bool {
+    time(claims, "exp").is_some_and(|exp| exp + SKEW > now)
+        && time(claims, "iat").is_some_and(|iat| iat <= now + SKEW)
+}
+
 struct Jws<'a> {
     signed: &'a str,
     signature: Vec<u8>,
@@ -271,19 +300,7 @@ impl Oidc {
         for origin in &settings.browser_origins {
             address(origin).map_err(bad)?;
         }
-        if settings.issuer.ends_with('/')
-            || issuer.query().is_some()
-            || settings.client_id.is_empty()
-            || settings.client_id.len() > 255
-            || settings.client_secret.is_empty()
-            || settings.client_secret.len() > 1024
-            || !(60..=MAX_SESSION_SECONDS).contains(&settings.session_seconds)
-            || settings.scopes.len() > 16
-            || !settings
-                .scopes
-                .iter()
-                .all(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_graphic()))
-        {
+        if settings.issuer.ends_with('/') || issuer.query().is_some() || !settings.bounded() {
             return Err("configuration");
         }
         db.execute_batch(
@@ -722,14 +739,9 @@ impl Oidc {
         let now = now()?;
         let issuer = self.discover()?.issuer.clone();
         let client = self.settings.client_id.as_str();
-        let audience = audiences(claims);
-        let azp = claims.get("azp");
         if text(claims, "iss") != Some(issuer.as_str())
-            || !audience.contains(&client)
-            || (audience.len() > 1 && azp.is_none())
-            || azp.is_some_and(|v| v.as_str() != Some(client))
-            || time(claims, "exp").is_none_or(|exp| exp + SKEW <= now)
-            || time(claims, "iat").is_none_or(|iat| iat > now + SKEW)
+            || !for_client(claims, client)
+            || !current(claims, now)
             || !text(claims, "nonce").is_some_and(|n| same(n, nonce))
         {
             return Ok(None);
