@@ -42,11 +42,11 @@ fn hex(chars: list, start: int): int {
 }
 
 fn unicode(n: int): string {
-    if n < 128 => return [n]->utf8Text()
-    if n < 2048 => return [192 + n->divFloor(64), 128 + n % 64]->utf8Text()
+    if n < 128 => return [n]->utf8Text() ?? ""
+    if n < 2048 => return [192 + n->divFloor(64), 128 + n % 64]->utf8Text() ?? ""
     let tail = [128 + n->divFloor(64) % 64, 128 + n % 64]
-    if n < 65536 => return ([224 + n->divFloor(4096)]->push(tail[0])->push(tail[1]))->utf8Text()
-    return ([240 + n->divFloor(262144), 128 + n->divFloor(4096) % 64]->push(tail[0])->push(tail[1]))->utf8Text()
+    if n < 65536 => return ([224 + n->divFloor(4096)]->push(tail[0])->push(tail[1]))->utf8Text() ?? ""
+    return ([240 + n->divFloor(262144), 128 + n->divFloor(4096) % 64]->push(tail[0])->push(tail[1]))->utf8Text() ?? ""
 }
 
 fn quoted(chars: list, start: int): map {

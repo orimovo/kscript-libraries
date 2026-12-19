@@ -21,7 +21,7 @@ let view = live.snapshot([left], token)
 let body = "_action=left.save&_token={token}&label=after"
 let post = context(body)
 let pending = live.open(post.request, view)
-let change: live.Change = pending.change
+let change: live.Change = pending.change ?? throw Missing "Expected a pending change"
 assert(change.id == "left" and change.state.label == "before" and change.action == "save")
 assert(change.values == {label: "after"} and change.revision == null and change.token == token)
 assert(pending->reply(post.request).status == http.internalServerError)
