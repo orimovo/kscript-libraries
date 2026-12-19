@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
@@ -51,7 +52,12 @@ def build(slug, output):
         env = dict(PATH=os.environ["PATH"], HOME=str(work), TMPDIR=str(work),
                    CI="true", KSCRIPT_PACKAGE=f"kscript/{slug}", KSCRIPT_VERSION=version,
                    KSCRIPT_OUTPUT_DIR=str(stage))
-        subprocess.run(["bash", "-eu", "-o", "pipefail", "ci/build.sh"],
+        # Resolve through PATH: Windows would start a bare "bash" from System32,
+        # which is the WSL launcher, before looking at PATH.
+        bash = shutil.which("bash")
+        if not bash:
+            raise ValueError("bash is not on PATH")
+        subprocess.run([bash, "-eu", "-o", "pipefail", "ci/build.sh"],
                        cwd=root, env=env, check=True)
         if stage.is_symlink() or not stage.is_dir():
             raise ValueError("Build replaced the output directory")
