@@ -9,10 +9,10 @@
           "status.kscript": "bbb7c91035bce9f97499f597d43d7f065f2e081ff375121b80e80bdf2112aa50",
           "types.kscript": "adad1408254bd6bd9f74cfdb959345c57a262e72c9502fe8845bb8527e9f246d"
         },
-        "sha256": "ac01ed7ba7a3dc3fa520aa02a8b67117a7516f3fd28787fadc1f5f2e62d37f6d",
-        "version": "0.3.0-rc.1"
+        "sha256": "4ca3d9bc0e32d1fd2ce05a834b94de756a85568016f1b817c79b539ec1791938",
+        "version": "0.3.0-rc.2"
       },
-      "sha256": "966cd3c4e9b849ed5dbf805cb776174f4a1173a7e0696ef3c6e5091d3db924f0"
+      "sha256": "cd97561eb60fd2ceec8abac945d9f54bbef829fdb186807e7ea321dfe2e444cf"
     },
     "kscript-json/src/index.kscript": {
       "imports": {},
