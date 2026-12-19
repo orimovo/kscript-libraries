@@ -387,12 +387,16 @@ fn jsonText(value: any, depth: int): string {
     if kind in ["int", "float", "bool"] => return "{value}"
     if kind == "list" {
         var parts = []
-        for item in value { parts = parts->push(jsonText(item, depth + 1)) }
+        // As `toJson`: a hidden list item is null and a hidden field is left out.
+        for item in value { parts = parts->push(item->isHidden() ? "null" : jsonText(item, depth + 1)) }
         return "[" + parts->join(",") + "]"
     }
     if kind == "map" {
         var parts = []
-        for key, item in value { parts = parts->push(escape.quote(key) + ":" + jsonText(item, depth + 1)) }
+        for key, item in value {
+            if item->isHidden() { continue }
+            parts = parts->push(escape.quote(key) + ":" + jsonText(item, depth + 1))
+        }
         return "\{" + parts->join(",") + "\}"
     }
     return escape.quote("{value}")
