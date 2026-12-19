@@ -74,7 +74,7 @@ fn show(request: http.Request, id: string): web.Response {
     if not valid => return reply(http.notFound)
     let found = find(view.identity, id->toInt())
     if found.status != http.ok => return reply(found.status)
-    let book: books.Book = found.book ?? {}
+    let book: books.Book = found.book ?? throw Missing "A found book must have a row"
     return routes.json(book->encode())
 }
 
