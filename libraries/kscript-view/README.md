@@ -13,30 +13,30 @@ view BookPage(book: Book) {
     ```
 }
 
-echo view.render(BookPage({id: 7, title: "Tea & Toast"}))
+echo BookPage({id: 7, title: "Tea & Toast"})
 ````
 
-| Written | Meaning |
+A `view` declaration returns `view.Html`, markup that is safe to nest. It needs a compiler with sealed types. The syntax (slots, `{if}`, `{for}`, `{match}`, `{let}`, `{layout}`) is in the language reference.
+
+⚠️ Changed: `view` declarations no longer return `view.View`. Replace `view.render(Page())` with `Page()`.
+
+| Function | Result |
 |---|---|
-| `view Name(book: Book) { … }` | A function `Name(book: Book): view.View`. A name starts with a capital letter |
-| `{book}`, `{book.title}` | A slot: a parameter or a field of it. An unknown name is `KS_NAME`, an unknown field `KS_FIELD`, both at the markup |
-| `\{` | A literal `{` |
-| `on={…}` in a `view` declaration, a slot in `href`, `src`, `style` or an event attribute | `KS_VIEW`. A view has no handlers or URL sinks |
-| `on={method}` in a component's view | The library renders `name="_action" value="method"` for a submit button inside the author's `<form method="post">`. The method must be a plain camelCase name, and `on=` must open it, or `render` throws |
-| `view.render(page)` | The markup with each slot escaped for HTML text or a quoted attribute, trimmed |
+| `view.inline(text)` | `Html`. Only `<b>`, `<i>`, `<em>`, `<strong>`, `<code>` and `<br>` without attributes stay markup |
+| `view.format(template, values)` | `inline(template)` with `{name}` filled by escaped values |
+| `view.unsafeRaw(text)` | `Html`, unescaped. Application code only (`KS_GRANT` in a library) |
+| `view.escapeValue`, `escapeUrl`, `escapePath` | What the compiler calls for slots. They return `string` |
 
-A value is shown as text. A list or a record in a slot is an error, and `null` is empty. `render` never trusts a value, so escaping is not the caller's job.
-
-`view.View` is `{source, refs, values}`: the markup, the checked references (`name`, `path`, `start`, `end` in characters, `kind`, `attribute`) and the arguments. Another library can render it differently. The compiler only needs `declare(source, refs, values)`.
+`view.View` (`{source, refs, values}`), `declare` and `render` remain for component views.
 
 This needs a compiler with F24 view declarations. Run `python3 -B tests/view_render.py "$(command -v kscript)"` to check the locked VM and standalone.
 
 ## Serve a view
 
-A handler returns the `View` itself. When the program holds this library, the compiler renders the result and `kscript/routes` sends it as `text/html` through its `handleHtml` hook (a routes app never imports `kscript/view`). [`tests/fixtures/routes/views.test.kscript`](../../tests/fixtures/routes/views.test.kscript) runs it on the locked VM and standalone from `kscript-routes/tests/plans.py`.
+A handler returns the `Html` (or a `View`). When the program holds this library, the compiler renders a `View` and `kscript/routes` sends it as `text/html` through its `handleHtml` hook (a routes app never imports `kscript/view`). [`tests/fixtures/routes/views.test.kscript`](../../tests/fixtures/routes/views.test.kscript) runs it on the locked VM and standalone from `kscript-routes/tests/plans.py`.
 
 ````kscript
-fn page(): view.View => BookPage({id: 7, title: "Tea & Toast"})
+fn page(): view.Html => BookPage({id: 7, title: "Tea & Toast"})
 ````
 
 ## What the library does not decide

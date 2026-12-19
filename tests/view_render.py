@@ -27,20 +27,24 @@ view Plain() {
     ```
 }
 let page = BookPage({id: 7, title: "A <b> & \\"q\\"", note: "it's"}, "it's")
-echo view.render(page)
-echo view.render(Plain())
-echo page.refs.length
+echo page
+echo Plain()
 echo view.render(view.declare("<p>\\{x}</p>", [{name: "x", path: [], start: 3, end: 6, kind: "text", attribute: ""}], {x: "\\{\\{a}}"}))
 let sinks = view.declare("<a href=\\"\\{x}\\">y</a>", [{name: "x", path: [], start: 9, end: 12, kind: "attribute", attribute: "href"}], {x: "javascript:alert(1)"})
 let refused = view.render(sinks) catch => "refused"
 echo refused
+echo view.inline("<b>a</b> <i>b</i><br><a href=x>c</a> <img src=x onerror=y> <b class=z>d</b> &lt;script&gt; <script>e</script>")
+echo view.format("<em>\\{who}</em> \\{<i>} \\{gone}", {who: "<b>\\{who}</b>"})
+echo view.unsafeRaw("<hr>")
 '''
 EXPECTED = (
     '<h1 class="b-7" title="it&#39;s">A &lt;b&gt; &amp; &quot;q&quot;</h1>\n'
     "<p>é{ok}</p>\n"
-    "3\n"
     "<p>&#123;&#123;a}}</p>\n"
     "refused\n"
+    "<b>a</b> <i>b</i><br>&lt;a href=x&gt;c&lt;/a&gt; &lt;img src=x onerror=y&gt; &lt;b class=z&gt;d</b> &amp;lt;script&amp;gt; &lt;script&gt;e&lt;/script&gt;\n"
+    "<em>&lt;b&gt;&#123;who}&lt;/b&gt;</em> &#123;<i>} &#123;gone}\n"
+    "<hr>\n"
 )
 
 
