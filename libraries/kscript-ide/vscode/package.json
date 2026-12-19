@@ -2,7 +2,7 @@
   "name": "kscript-ide",
   "displayName": "KScript",
   "description": "KScript language tools, navigation, refactoring, tests and debugging.",
-  "version": "0.5.6",
+  "version": "0.5.7",
   "publisher": "orimovo",
   "icon": "icon.png",
   "galleryBanner": {
@@ -133,7 +133,11 @@
       {
         "language": "kscript",
         "scopeName": "source.kscript",
-        "path": "./syntaxes/kscript.tmLanguage.json"
+        "path": "./syntaxes/kscript.tmLanguage.json",
+        "embeddedLanguages": {
+          "meta.embedded.block.html.kscript": "html",
+          "meta.embedded.expression.kscript": "kscript"
+        }
       },
       {
         "scopeName": "markdown.kscript.codeblock",

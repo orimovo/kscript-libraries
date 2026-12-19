@@ -1,9 +1,15 @@
 {
   "name": "KScript",
   "scopeName": "source.kscript",
+  "injections": {
+    "L:meta.embedded.block.html.kscript meta.tag - meta.embedded.expression.kscript - meta.embedded.raw.kscript - source.js - source.css": {
+      "patterns": [{ "include": "#interpolation" }]
+    }
+  },
   "patterns": [
     { "name": "comment.line.double-slash.kscript", "begin": "//", "end": "$" },
     { "name": "comment.block.kscript", "begin": "/\\*", "end": "\\*/" },
+    { "include": "#html-fence" },
     {
       "name": "string.quoted.triple.kscript",
       "begin": "```([\\w.-]*)$",
@@ -46,6 +52,79 @@
     { "name": "keyword.operator.kscript", "match": "->|\\?\\.|\\.\\.=?|[!+*/%=<>?&|-]+|\\b(and|or|not|is)\\b" }
   ],
   "repository": {
+    "html-fence": {
+      "begin": "(```)(html)$",
+      "beginCaptures": {
+        "1": { "name": "punctuation.definition.string.begin.kscript" },
+        "2": { "name": "entity.name.tag.kscript" }
+      },
+      "end": "^\\s*(```)",
+      "endCaptures": { "1": { "name": "punctuation.definition.string.end.kscript" } },
+      "name": "meta.embedded.block.html.kscript",
+      "patterns": [
+        {
+          "begin": "(^|\\G)",
+          "while": "^(?!\\s*```)",
+          "patterns": [
+            { "include": "#k-raw" },
+            { "include": "#k-tag" },
+            { "include": "#interpolation" },
+            { "include": "text.html.basic" }
+          ]
+        }
+      ]
+    },
+    "k-raw": {
+      "begin": "(<)(k:raw)\\s*(>)",
+      "beginCaptures": {
+        "1": { "name": "punctuation.definition.tag.begin.kscript" },
+        "2": { "name": "keyword.control.tag.kscript" },
+        "3": { "name": "punctuation.definition.tag.end.kscript" }
+      },
+      "end": "(</)(k:raw)\\s*(>)",
+      "endCaptures": {
+        "1": { "name": "punctuation.definition.tag.begin.kscript" },
+        "2": { "name": "keyword.control.tag.kscript" },
+        "3": { "name": "punctuation.definition.tag.end.kscript" }
+      },
+      "name": "meta.embedded.raw.kscript",
+      "patterns": [{ "include": "text.html.basic" }]
+    },
+    "k-tag": {
+      "begin": "(</?)(k:(?:if|else|for|match|case|let|layout))\\b",
+      "beginCaptures": {
+        "1": { "name": "punctuation.definition.tag.begin.kscript" },
+        "2": { "name": "keyword.control.tag.kscript" }
+      },
+      "end": "(/?>)(?!=)",
+      "endCaptures": { "1": { "name": "punctuation.definition.tag.end.kscript" } },
+      "name": "meta.tag.k.kscript",
+      "contentName": "meta.embedded.expression.kscript",
+      "patterns": [{ "include": "#expression" }]
+    },
+    "expression": {
+      "patterns": [
+        { "begin": "\\(", "end": "\\)", "patterns": [{ "include": "#expression" }] },
+        { "begin": "\\[", "end": "\\]", "patterns": [{ "include": "#expression" }] },
+        { "include": "#nested" },
+        { "name": "keyword.operator.kscript", "match": "->|=>|>=" },
+        { "include": "$self" }
+      ]
+    },
+    "interpolation": {
+      "patterns": [
+        { "include": "#escape-brace" },
+        {
+          "name": "meta.embedded.expression.kscript",
+          "begin": "\\{(?=[[:alpha:]_])",
+          "beginCaptures": { "0": { "name": "punctuation.section.embedded.begin.kscript" } },
+          "end": "\\}",
+          "endCaptures": { "0": { "name": "punctuation.section.embedded.end.kscript" } },
+          "patterns": [{ "include": "#expression" }]
+        }
+      ]
+    },
+    "escape-brace": { "name": "constant.character.escape.kscript", "match": "\\\\\\{" },
     "escape": { "name": "constant.character.escape.kscript", "match": "\\\\." },
     "nested": {
       "begin": "\\{", "end": "\\}|$",
