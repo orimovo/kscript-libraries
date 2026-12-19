@@ -28,7 +28,7 @@ EXAMPLE = ROOT / "examples/browser-auth"
 HOST = "accounts.example.test"
 ORIGIN = "https://" + HOST
 NAME = "__Host-kscript"
-POLICY = "; Path=/; Max-Age={}; Secure; HttpOnly; SameSite=Strict"
+POLICY = "; Path=/; Max-Age={}; Secure; HttpOnly; SameSite=Lax"
 CLEAR = NAME + "=" + POLICY.format(0)
 SECRET = re.compile("[a-f0-9]{64}")
 PASSWORD = "fixture passphrase only!"
@@ -137,7 +137,23 @@ def exercise(cli, provider, root, receiver):
     # A JSON body reaches the same proof and origin checks as a form.
     routed = '    post("/private", privatePage)\n'
     assert source.count(routed) == 1
-    source = source.replace(routed, routed + '    post("/json", jsonPage)\n').replace("routes {\n", """interface Proof { csrf: string }
+    source = source.replace(routed, routed + '    post("/json", jsonPage)\n    get("/strict", strictHome)\n    post("/strict-login", strictLogin)\n    post("/strict-rotate", strictRotate)\n').replace("routes {\n", """interface Proof { csrf: string }
+fn strictHome(request: http.Request): web.Response {
+    let view = auth.browser(request, origin, sameSite: http.SameSite.Strict)
+    return cookied(routes.text("ok"), view.setCookie)
+}
+fn strictLogin(request: http.Request): web.Response {
+    let input = submit(request, [proofRule(), addressRule(), passwordRule()], true)
+    if not input.ok => return reply(input.status)
+    let csrf: string = input.values.csrf
+    return issued(auth.browserLogin(request, origin, csrf, input.values.address, input.values.password, sameSite: http.SameSite.Strict))
+}
+fn strictRotate(request: http.Request): web.Response {
+    let input = submit(request, [proofRule()], false)
+    if not input.ok => return reply(input.status)
+    let csrf: string = input.values.csrf
+    return issued(auth.browserRotate(request, origin, csrf, sameSite: http.SameSite.Strict))
+}
 fn jsonPage(request: http.Request, input: Proof): web.Response {
     let identity = auth.browserPost(request, origin, input.csrf)
     return identity->isSignedIn() ? routes.text("Private page") : reply(http.forbidden)
@@ -297,6 +313,18 @@ routes {
             post("/login", signed, 403, **user)
             post("/recover", signed, 403, address=user["address"])
             assert post("/private", signed)[0] == "Private page"
+            # A Lax cookie still refuses every cross-site write, even with a
+            # valid proof, and a cross-site navigation changes nothing.
+            foreign = {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}
+            state = "SELECT * FROM browsers ORDER BY digest", "SELECT * FROM users ORDER BY id"
+            before = [db(query) for query in state]
+            for path, fields in (("/register", user), ("/login", user), ("/recover", {"address": user["address"]}),
+                                 ("/reset", {"code": "0" * 64, "password": RESET}), ("/rotate", {}), ("/logout", {}),
+                                 ("/password", {"current": PASSWORD, "password": CHANGED}), ("/private", {})):
+                request(path, signed[0], dict(fields, csrf=signed[1]), 403, **foreign)
+                request(path, signed[0], expected=405, **{"Sec-Fetch-Site": "cross-site"})
+            assert not request(cookie=signed[0], expected=403, **{"Sec-Fetch-Site": "cross-site"})[1]
+            assert [db(query) for query in state] == before
             post_json(signed, 200)
             post_json((signed[0], other[1]), 403)
             for headers in ({"Origin": None}, {"Origin": "https://elsewhere.test"},
@@ -383,6 +411,14 @@ routes {
                 # Another account's password changes must leave the first
                 # session usable, including across a runtime restart.
                 assert post("/private", current)[0] == "Private page"
+            # The parameter holds every cookie it issues to Strict.
+            strict = request("/strict")[1]
+            assert strict.endswith("SameSite=Strict")
+            guest = form()
+            body, header = post("/strict-login", guest, **dict(user, password=RESET))
+            assert header.endswith("SameSite=Strict")
+            signed = form(header.split(";")[0])
+            assert post("/strict-rotate", signed)[1].endswith("SameSite=Strict")
             current = login(form(), dict(user, password=RESET))
             assert post("/private", current)[0] == "Private page"
         output, errors = server.communicate()

@@ -200,7 +200,8 @@ def exercise(cli, provider, root):
             assert request("/", "__Host-oidc-session=" + "0" * 64)[0] == signed_out
             path = "/auth/sign-out-everywhere"
             for headers in ({}, {**post, "Origin": ORIGIN + ".bad"}, {**post, "Sec-Fetch-Site": "cross-site"},
-                            {"Origin": "null"}, {"Origin": "null", "Sec-Fetch-Site": "same-site"}):
+                            {"Origin": "null"}, {"Origin": "null", "Sec-Fetch-Site": "same-site"},
+                            {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}):
                 request(path, cookie, form, expected=403, **headers)
             request(path, cookie, urlencode({"csrf": "0" * 64}), expected=403, **post)
             request(path, "", form, expected=403, **post)
@@ -235,18 +236,43 @@ def exercise(cli, provider, root):
             page, cookies = request(callback, login)
             assert refresh(page) == "/"
             session_cookie = cookies["__Host-oidc-session"]
-            assert "SameSite=Strict" in session_cookie and "Max-Age=2592000" in session_cookie
+            assert "SameSite=Lax" in session_cookie and "Max-Age=2592000" in session_cookie
             cookie = session_cookie.split(";")[0]
             _, replay = request(callback, login)
             assert "__Host-oidc-session" not in replay
 
             path, form = "/auth/logout", urlencode({"csrf": token(cookie)})
-            for headers in ({}, {**post, "Origin": ORIGIN + ".bad"}, {**post, "Sec-Fetch-Site": "cross-site"}):
+            foreign = {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"}
+            for headers in ({}, {**post, "Origin": ORIGIN + ".bad"}, {**post, "Sec-Fetch-Site": "cross-site"}, foreign):
                 request(path, cookie, form, expected=403, **headers)
+            request(path, cookie, expected=405, **{"Sec-Fetch-Site": "cross-site"})
+            assert token(cookie)
             page, cookies = request(path, cookie, form, Origin="null", **{"Sec-Fetch-Site": "same-origin"})
             assert urlsplit(refresh(page)).path == "/logout"
             assert "Max-Age=0" in cookies["__Host-oidc-session"]
             assert not HEX.findall(request("/", cookie)[0])
+    # The parameter, then the manifest, hold the session to Strict. The state
+    # cookie stays Lax, which `sign_in` asserts.
+    entry = root / "site" / "main.kscript"
+    assert source.count("oidc.finish(request)") == 1
+
+    def strict(code):
+        subprocess.run([cli, "lock", "main.kscript"], cwd=root / "site", check=True, capture_output=True, timeout=60)
+        with listening([*commands[0], *grants, "--locked"], root / "site") as (_, bound):
+            address[:] = bound
+            login, callback = sign_in(code)
+            _, cookies = request(callback, login)
+            assert "SameSite=Strict" in cookies["__Host-oidc-session"]
+
+    entry.write_text(source.replace("oidc.finish(request)", "oidc.finish(request, http.SameSite.Strict)"), encoding="utf-8")
+    address = list(address)
+    strict("code-parameter")
+    entry.write_text(source, encoding="utf-8")
+    manifest = root / "site" / "kscript.json"
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    data["http"] = {"sessionSameSite": ["Strict"]}
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    strict("code-manifest")
     idp.shutdown()
     idp.server_close()
 

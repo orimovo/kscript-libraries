@@ -25,7 +25,7 @@ fn enter(): web.Response => routes.text("in")->withSession(session())
 fn crash(): web.Response => routes.text("x", http.internalServerError)->withSession(session())
 fn injected(): routes.Redirect => routes.redirect(valueBook, id: "1")->withCookie(session() + "\r\nX-Injected: 1")
 fn nul(): routes.Redirect => routes.redirect(valueBook, id: "1")->withCookie(session() + "\u{0}")
-fn lax(): routes.Redirect => routes.redirect(valueBook, id: "1")->withCookie(session()->replace("Strict", "Lax"))
+fn sameSiteNone(): routes.Redirect => routes.redirect(valueBook, id: "1")->withCookie(session()->replace("Strict", "None"))
 fn foreign(): routes.Redirect => routes.redirect(valueBook, id: "1")->withCookie("other=1; Path=/")
 fn domain(): routes.Redirect => routes.redirect(valueBook, id: "1")->withCookie(session() + "; Domain=evil.example")
 
@@ -47,7 +47,7 @@ routes {
     post("/crash", crash)
     post("/injected", injected)
     post("/nul", nul)
-    post("/lax", lax)
+    post("/same-site-none", sameSiteNone)
     post("/foreign", foreign)
     post("/domain", domain)
 }

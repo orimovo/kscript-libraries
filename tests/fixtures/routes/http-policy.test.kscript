@@ -16,6 +16,18 @@ fn login(): web.Response => routes.text("who", http.unauthorized)->withHeader("W
 fn session(): string => "__Host-kscript=" + "a"->repeat(64) + "; Path=/; Max-Age=60; Secure; HttpOnly; SameSite=Strict"
 fn cookie(name: string, value: string, age: int, domain: string): http.Cookie => {name: name, value: value, maxAge: age, domain: domain}
 fn cookies(): web.Response => routes.text("ok")->withSession(session())->addCookie({name: "theme", value: "dark", maxAge: 31536000, sameSite: http.SameSite.Lax, httpOnly: false})->addCookie(cookie("visitor", "v1", 0, "outcoded.test"))
+fn line(site: string): string => "__Host-kscript=" + "a"->repeat(64) + "; Path=/; Max-Age=60; Secure; HttpOnly; " + site
+// The two sign-in cookies, both asking for Lax. The login cookie is not one.
+fn signIn(): web.Response => routes.text("ok")->withSession(line("SameSite=Lax"))->addCookie({name: "__Host-oidc-session", value: "v", maxAge: 60, sameSite: http.SameSite.Lax})->addCookie({name: "__Host-oidc-login", value: "v", maxAge: 60, sameSite: http.SameSite.Lax})
+fn badSession(kind: string): web.Response {
+    if kind == "none" => return routes.text("ok")->withSession(line("SameSite=None"))
+    if kind == "lower" => return routes.text("ok")->withSession(line("SameSite=lax"))
+    if kind == "upper" => return routes.text("ok")->withSession(line("SAMESITE=Lax"))
+    if kind == "missing" => return routes.text("ok")->withSession("__Host-kscript=" + "a"->repeat(64) + "; Path=/; Max-Age=60; Secure; HttpOnly")
+    if kind == "twice" => return routes.text("ok")->withSession(line("SameSite=Strict; SameSite=None"))
+    if kind == "crlf" => return routes.text("ok")->withSession(line("SameSite=Lax\r\nX-Injected: 1"))
+    return routes.text("ok")->withSession(line("SameSite=Lax "))
+}
 fn redirectCookies(): web.Response => routes.redirect(home)->asResponse()->addCookie(cookie("theme", "dark", 60, ""))
 fn oneCookie(name: string, value: string, domain: string): web.Response => routes.text("ok")->addCookie(cookie(name, value, 60, domain))
 fn badCookie(kind: string): web.Response {
@@ -95,6 +107,8 @@ routes {
     get("/login", login)
     get("/cookies", cookies)
     get("/redirect-cookies", redirectCookies)
+    get("/sign-in", signIn)
+    get("/session/:kind", badSession)
     get("/cookie/:kind", badCookie)
     get("/age", badAge)
     get("/cached-cookie", cachedCookie)

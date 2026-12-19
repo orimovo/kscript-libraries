@@ -104,9 +104,9 @@ export fn signOut(authorization: string?): bool {
 }
 
 // Only this name, scope and policy are accepted by http.respond.
-fn cookie(secret: string, seconds: int): string {
+fn cookie(secret: string, seconds: int, sameSite: http.SameSite = http.SameSite.Lax): string {
     if not ((secret == "" and seconds == 0) or (isHex256(secret) and seconds >= 1 and seconds <= 2592000)) => throw AuthService "Invalid session cookie"
-    return "__Host-kscript={secret}; Path=/; Max-Age={seconds}; Secure; HttpOnly; SameSite=Strict"
+    return "__Host-kscript={secret}; Path=/; Max-Age={seconds}; Secure; HttpOnly; SameSite={sameSite}"
 }
 
 // null means malformed, while an empty result means no session cookie.
@@ -150,8 +150,8 @@ fn invalidBrowser(setCookie: string = ""): Browser {
     return {identity: {state: State.invalid, user: null}, csrf: "", setCookie: setCookie}
 }
 
-fn readBrowser(reply: service.Reply, clear: bool): Browser {
-    if not reply.ok and reply.code == "credentials" { return invalidBrowser(clear ? cookie("", 0) : "") }
+fn readBrowser(reply: service.Reply, clear: bool, sameSite: http.SameSite = http.SameSite.Lax): Browser {
+    if not reply.ok and reply.code == "credentials" { return invalidBrowser(clear ? cookie("", 0, sameSite) : "") }
     let values = reply.values
     if not reply.ok or not (values.length in [1, 4]) or not isHex256(values[0]) => throw AuthService "Invalid browser session"
     if values.length == 1 {
@@ -164,15 +164,15 @@ fn readBrowser(reply: service.Reply, clear: bool): Browser {
     return {identity: {state: State.authenticated, user: account}, csrf: values[0], setCookie: ""}
 }
 
-/// Read or begin a browser session for a same-origin GET over HTTPS. Returns an invalid identity for cross-site, malformed or ambiguous cookies, and sets a Secure HttpOnly SameSite=Strict cookie only when a new guest session starts.
-export fn browser(request: BrowserRequest, origin: string): Browser {
+/// Read or begin a browser session for a same-origin GET over HTTPS. Returns an invalid identity for cross-site, malformed or ambiguous cookies, and sets a Secure HttpOnly cookie only when a new guest session starts. The cookie is SameSite=Lax unless `sameSite` or the app's `http.sessionSameSite` says Strict.
+export fn browser(request: BrowserRequest, origin: string, sameSite: http.SameSite = http.SameSite.Lax): Browser {
     if request.method != BrowserMethod.GET or not sameOrigin(request, origin) { return invalidBrowser() }
     let secret = browserSecret(request.headers)
     if secret == null { return invalidBrowser() }
-    if secret != "" { return readBrowser(service.call(["auth.browser", secret]), true) }
+    if secret != "" { return readBrowser(service.call(["auth.browser", secret]), true, sameSite) }
     let reply = service.call(["auth.beginBrowser"])
     if not reply.ok or reply.values.length != 3 or not isHex256(reply.values[2]) => throw AuthService "Invalid browser session handshake"
-    let field = cookie(reply.values[0], reply.values[1]->toInt(0))
+    let field = cookie(reply.values[0], reply.values[1]->toInt(0), sameSite)
     return {identity: {state: State.guest, user: null}, csrf: reply.values[2], setCookie: field}
 }
 
@@ -202,10 +202,10 @@ fn accepted(reply: service.Reply): bool {
     return reply.ok
 }
 
-fn issued(reply: service.Reply): string? {
+fn issued(reply: service.Reply, sameSite: http.SameSite): string? {
     if not reply.ok { return null }
     if reply.values.length != 2 => throw AuthService "Expected a session secret and its lifetime"
-    return cookie(reply.values[0], reply.values[1]->toInt(0))
+    return cookie(reply.values[0], reply.values[1]->toInt(0), sameSite)
 }
 
 /// Register an account from a validated same-origin POST. The CSRF proof and session cookie are checked by the service.
@@ -214,13 +214,13 @@ export fn browserRegister(request: BrowserRequest, origin: string, csrf: string,
 }
 
 /// Log in from a validated same-origin POST. Returns the new session cookie header, or null when rejected.
-export fn browserLogin(request: BrowserRequest, origin: string, csrf: string, address: email, password: string, ttlSeconds: SessionSeconds = defaultSessionSeconds): string? {
-    return issued(post(request, origin, csrf, "auth.browserLogin", ["{address}", password, "{ttlSeconds}"]))
+export fn browserLogin(request: BrowserRequest, origin: string, csrf: string, address: email, password: string, ttlSeconds: SessionSeconds = defaultSessionSeconds, sameSite: http.SameSite = http.SameSite.Lax): string? {
+    return issued(post(request, origin, csrf, "auth.browserLogin", ["{address}", password, "{ttlSeconds}"]), sameSite)
 }
 
 /// Replace the browser session secret after a validated POST. Returns the new cookie header, or null.
-export fn browserRotate(request: BrowserRequest, origin: string, csrf: string): string? {
-    return issued(post(request, origin, csrf, "auth.browserRotate", []))
+export fn browserRotate(request: BrowserRequest, origin: string, csrf: string, sameSite: http.SameSite = http.SameSite.Lax): string? {
+    return issued(post(request, origin, csrf, "auth.browserRotate", []), sameSite)
 }
 
 /// End the browser session after a validated POST. Returns a cookie header that clears it, or null.
