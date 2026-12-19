@@ -222,7 +222,7 @@ JSON bodies need a compiler with `text->parseJson()`, newer than 0.5.0.
 
 | Rule | Enforced by |
 |---|---|
-| `__Host-kscript=<64 hex>` or an empty id with `Max-Age=0` (logout), `Path=/`, `Secure`, `HttpOnly`, `SameSite=Strict`, 30 days at most. Any other attribute, CR, LF, NUL or non-ASCII is refused | `kscript/http`, always, even for a hand-built `Response` |
+| `__Host-kscript=<64 hex>` or an empty id with `Max-Age=0` (logout), `Path=/`, `Secure`, `HttpOnly`, `SameSite=Lax` or `Strict`, 30 days at most. Any other attribute, CR, LF, NUL or non-ASCII is refused | `kscript/http`, always, even for a hand-built `Response` |
 | Same charset, prefix and 180-byte cap, as an earlier check | `withCookie` and `withSession` (a bare 500) |
 | A server error (5xx) never carries a cookie | `kscript/http` |
 
