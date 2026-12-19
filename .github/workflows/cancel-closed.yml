@@ -1,0 +1,31 @@
+name: Cancel closed pull request runs
+# A merged or closed pull request needs no more CI. Cancel its queued and
+# running runs so runners free up at once.
+on:
+  pull_request:
+    types: [closed]
+
+permissions: {}
+
+jobs:
+  cancel:
+    # Fork pull requests get a read-only token and cannot cancel runs.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_REF: ${{ github.head_ref }}
+          SELF: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          for status in queued in_progress waiting pending requested; do
+            gh api -X GET "repos/$REPO/actions/runs" -f branch="$HEAD_REF" -f event=pull_request \
+              -f status="$status" -F per_page=100 --jq ".workflow_runs[] | select(.id != $SELF) | .id"
+          done | sort -u | while read -r id; do
+            gh api -X POST "repos/$REPO/actions/runs/$id/cancel" --silent || echo "::warning::Could not cancel run $id"
+          done
