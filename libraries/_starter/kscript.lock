@@ -40,10 +40,10 @@
           "status.kscript": "bbb7c91035bce9f97499f597d43d7f065f2e081ff375121b80e80bdf2112aa50",
           "types.kscript": "adad1408254bd6bd9f74cfdb959345c57a262e72c9502fe8845bb8527e9f246d"
         },
-        "sha256": "ac01ed7ba7a3dc3fa520aa02a8b67117a7516f3fd28787fadc1f5f2e62d37f6d",
-        "version": "0.3.0-rc.1"
+        "sha256": "9c7e78fbb3f4477003fed3258b70009138006ee6822fa1c01df4185fb22eaa3c",
+        "version": "0.3.0-rc.3"
       },
-      "sha256": "966cd3c4e9b849ed5dbf805cb776174f4a1173a7e0696ef3c6e5091d3db924f0"
+      "sha256": "b0b34ce3c154ed9045f41450bc20b2e332f80a8085989adba3f3bc9e3c0c1e61"
     },
     "kscript-io/src/index.kscript": {
       "imports": {},

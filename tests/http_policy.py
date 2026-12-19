@@ -24,11 +24,13 @@ POLICY = {
     "permissionsPolicy": ["camera=(self)"],
     "cookieDomains": ["outcoded.test"],
     "redirectOrigins": ["https://git.outcoded.test", "https://outcoded.test:8443"],
+    "sessionSameSite": ["Strict"],
 }
 BAD_HEADERS = ("unknown", "cookie", "length", "encoding", "connection", "type", "frame", "location", "crlf", "lf",
                "nul", "name", "oversize", "csp", "cache", "referrer", "opener", "permissions", "wrong-key",
                "challenge-status", "challenge", "duplicate")
 BAD_COOKIES = ("name", "reserved", "reserved-case", "value", "crlf", "domain", "subdomain", "host-domain", "twice", "many")
+BAD_SESSIONS = ("none", "lower", "upper", "missing", "twice", "crlf", "space")
 BAD_REDIRECTS = ("host", "suffix", "userinfo", "port", "query", "crlf", "http", "relative")
 
 
@@ -57,6 +59,18 @@ def rejected(address, path):
     assert status in (None, 500), (path, status, fields)
     none(fields, "set-cookie", "x-injected", "location")
     assert b"evil" not in body and b"Injected" not in body, (path, body)
+
+
+def sites(address):
+    """The SameSite of each cookie the sign-in route sends."""
+    status, fields, _ = get(address, "/sign-in")
+    assert status == 200
+    found = {}
+    for key, value in fields:
+        if key == "set-cookie":
+            first, *attributes = value.split("; ")
+            found[first.partition("=")[0]] = [a for a in attributes if a.startswith("SameSite=")]
+    return found
 
 
 def exercise(command, cwd):
@@ -100,6 +114,10 @@ def exercise(command, cwd):
             "visitor": ("v1", {"Path=/", "Max-Age=0", "Secure", "HttpOnly", "SameSite=Strict",
                                "Domain=outcoded.test"}),
         }, sent
+        assert sites(address) == {"__Host-kscript": ["SameSite=Strict"], "__Host-oidc-session": ["SameSite=Strict"],
+                                  "__Host-oidc-login": ["SameSite=Lax"]}
+        for kind in BAD_SESSIONS:
+            rejected(address, "/session/" + kind)
         status, fields, _ = get(address, "/redirect-cookies")
         assert status == 303 and one(fields, "location") == "/" and one(fields, "set-cookie").startswith("theme=dark")
 
@@ -183,7 +201,13 @@ def run(kscript, root):
         for path in ("/policies", "/cookies", "/away", "/away-port"):
             rejected(address, path)
         assert get(address, "/strict")[0] == 200
+        assert set(map(tuple, sites(address).values())) == {("SameSite=Lax",)}
     print("Verified undeclared policy is refused", flush=True)
+
+    for value in (["None"], ["lax"], ["Lax\r\nX-Injected: 1"], ["Lax", "Strict"], "Strict"):
+        manifest({"sessionSameSite": value})
+        cli("lock", error="KS_MANIFEST")
+    manifest(None)
 
     # A widened policy needs a new lock under --locked.
     cli("lock")

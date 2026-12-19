@@ -72,9 +72,10 @@ fn finished(outcome: Outcome, returnTo: string): Finish {
 }
 
 /// Finish a sign-in on the callback. The session cookie uses `sameSite`,
-/// `Strict` unless the site opts into `Lax`. With `Strict`, answer with
-/// `landing(returnTo)` instead of a redirect so the next page sees the session.
-export fn finish(request: http.Request, sameSite: http.SameSite = http.SameSite.Strict): Finish {
+/// `Lax` unless it or the app's `http.sessionSameSite` says `Strict`. With
+/// `Strict`, answer with `landing(returnTo)` instead of a redirect so the next
+/// page sees the session.
+export fn finish(request: http.Request, sameSite: http.SameSite = http.SameSite.Lax): Finish {
     let stale = finished(Outcome.expired, "/")
     let login = secret(request.headers, loginCookie())
     if request.method != "GET" or login == "" { return stale }
@@ -148,7 +149,7 @@ export fn logout(request: http.Request, origin: string, csrf: string): SignOut? 
     if not reply.ok and reply.code == "credentials" { return null }
     if not reply.ok or reply.values.length != 1 => throw OidcService "Sign-out failed"
     let location = reply.values[0] == "" ? "/" : reply.values[0]
-    return {location: location, cookies: [cookie(sessionCookie(), "", 0, http.SameSite.Strict)]}
+    return {location: location, cookies: [cookie(sessionCookie(), "", 0, http.SameSite.Lax)]}
 }
 
 /// End every session of an account, for an app's own removal flow. Returns how many ended.

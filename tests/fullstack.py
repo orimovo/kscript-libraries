@@ -86,7 +86,7 @@ def browser(address):
             assert response.getheader("Content-Type") == kind
         issued = response.getheader("Set-Cookie", "")
         if issued:
-            assert issued.endswith("; Secure; HttpOnly; SameSite=Strict")
+            assert issued.endswith("; Secure; HttpOnly; SameSite=Lax")
         return body, issued.split(";")[0]
 
     return request
