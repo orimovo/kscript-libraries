@@ -24,13 +24,13 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = {p.name: p for tree in ("libraries", "providers") for p in (ROOT / tree).glob("kscript-*")}
 # Make a disappeared fence or a new example that needs a fixture visible in CI.
 INVENTORY = {
-    0: "debug docs ide job lsp mcp service worker",
+    0: "debug docs ide job lsp mcp oidc service worker",
     1: "auth backups cache caddy calendar chrome client collections convert crypto csv desktop fly graph i18n io json kubernetes latex "
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs server service-plan systemd valkey "
        "middleware net policy process query redis router search shared storage style test xml docs-site static-site",
-    2: "ai docker html http openapi orm providers release sql view web",
-    3: "mail migration",
+    2: "ai docker html openapi orm providers release sql view web",
+    3: "http mail migration",
     5: "live queue routes",
 }
 NEEDS_HOST = {
@@ -44,7 +44,7 @@ NEEDS_HOST = {
     "redis:1": "Redis server",
     "release:2": "deployed health endpoint",
 }
-DELEGATED = set("ai auth client crypto desktop mail migration orm queue shared sql".split())
+DELEGATED = set("ai auth client crypto desktop mail migration oidc orm queue shared sql".split())
 
 
 def inventory():
@@ -232,7 +232,12 @@ def exercise(cli, service, root, case, code, first):
     elif case == "web:2":
         run("test", entry)
     elif case.startswith(("http:", "web:", "routes:")):
-        with listening([cli, "serve", entry, "--port", "0", "--locked"], app) as (_, address):
+        public = []
+        if case == "http:2":
+            (app / "public").mkdir()
+            (app / "public" / "site.css").write_bytes(b"body {}")
+            public = ["--public", "public"]
+        with listening([cli, "serve", entry, "--port", "0", *public, "--locked"], app) as (_, address):
             if case == "routes:1":
                 verify(send(address, b"GET /status HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"ready")
                 request = b"POST /echo HTTP/1.1\r\n" + HOST
@@ -259,6 +264,10 @@ def exercise(cli, service, root, case, code, first):
                        location=b"/books/7?tab=notes")
                 verify(send(address, b"GET /books/7 HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"book 7")
             elif case == "http:2":
+                # A static file has its own cache rules, so only check what was asked.
+                reply = send(address, b"GET /static/site.css HTTP/1.1\r\n" + HOST + b"\r\n")
+                assert reply.startswith(b"HTTP/1.1 200 ") and reply.endswith(b"\r\n\r\nbody {}"), reply
+            elif case == "http:3":
                 request = b"POST /message HTTP/1.1\r\n" + HOST + b"Content-Length: 3\r\n\r\ntea"
                 verify(send(address, request), 201, b"tea")
                 verify(send(address, b"POST /message HTTP/1.1\r\n" + HOST + b"\r\n"), 422, b"A message is required")

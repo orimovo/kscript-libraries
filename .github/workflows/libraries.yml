@@ -220,6 +220,11 @@ jobs:
         with:
           name: library-catalog
           path: target/catalog
+      # Builds run on Linux only; this keeps the build driver working where
+      # bare "bash" is not the shell on PATH. Linux runs it in discover.
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: python -B tests/builds.py
       - name: Test candidate services against the compiler hosts
         working-directory: toolchain
         run: cargo test --locked --features host,mcp,lsp,debug --test debug --test mcp --test lsp --test process --test connect --test io
@@ -305,6 +310,7 @@ jobs:
           unset KSCRIPT_TEST_POSTGRES
           python3 -B tests/identity.py "$cli" "$service"
           python3 -B tests/browser_auth.py "$cli" "$service"
+          python3 -B tests/oidc.py "$cli" "$service"
           python3 -B tests/portable.py "$cli"
           python3 -B tests/openapi.py "$cli" "$service"
           python3 -B tests/mail.py "$cli" "$service"

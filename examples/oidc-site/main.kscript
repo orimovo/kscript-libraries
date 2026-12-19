@@ -1,0 +1,80 @@
+import "kscript/http" as http
+import "kscript/oidc" as oidc
+import "kscript/routes" as routes
+import "kscript/web" as web
+
+// The public HTTPS origin. Preserve Host and Origin at the proxy.
+export const origin = "https://site.example.test"
+
+fn reply(status: http.StatusCode): web.Response => routes.text("", status)
+
+fn cookied(response: web.Response, cookies: list<http.Cookie>): web.Response {
+    var result = response
+    for cookie in cookies { result = result->addCookie(cookie) }
+    return result
+}
+
+// A 200 page instead of a redirect, so the next request starts from this site
+// and carries a Strict session cookie.
+fn page(location: string, cookies: list<http.Cookie>): web.Response => cookied(routes.html(oidc.landing(location)), cookies)
+
+fn home(request: http.Request): web.Response {
+    let view = oidc.viewer(request)
+    if view.account == null { return routes.html('<p>Signed out</p><a href="/auth/login">Sign in</a>') }
+    // The token is 64 hex characters from the provider, safe in an attribute.
+    return routes.html('<form method="post" action="/auth/logout"><input type="hidden" name="csrf" value="' + view.csrf + '"><button>Sign out</button></form><form method="post" action="/auth/sign-out-everywhere"><input type="hidden" name="csrf" value="' + view.csrf + '"><button>Sign out everywhere</button></form>')
+}
+
+fn login(request: http.Request): web.Response {
+    let signin = oidc.begin(request)
+    if signin == null { return reply(http.serviceUnavailable) }
+    return page(signin?.location ?? "/", signin?.cookies ?? [])
+}
+
+fn callback(request: http.Request): web.Response {
+    let finish = oidc.finish(request)
+    return page(finish.returnTo, finish.cookies)
+}
+
+fn signOut(request: http.Request): web.Response {
+    let input = web.read(request)
+    if not input.ok { return reply(input.status) }
+    let csrf: string = input.values->get("csrf", "")
+    let result = oidc.logout(request, origin, csrf)
+    if result == null { return reply(http.forbidden) }
+    return page(result?.location ?? "/", result?.cookies ?? [])
+}
+
+fn signOutEverywhere(request: http.Request): web.Response {
+    let input = web.read(request)
+    if not input.ok { return reply(input.status) }
+    let csrf: string = input.values->get("csrf", "")
+    let account = oidc.post(request, origin, csrf).account
+    if account == null { return reply(http.forbidden) }
+    oidc.revoke(account?.subject ?? "")
+    return routes.html("<p>Signed out</p>")
+}
+
+fn accountDeleted(request: http.Request): web.Response {
+    let notice = oidc.notice(request)
+    // A real site deletes its own rows for notice.subject here.
+    return routes.text(notice.error, notice.status)
+}
+
+fn dataExport(request: http.Request): web.Response {
+    let question = oidc.question(request)
+    if question.status != http.ok { return routes.text(question.error, question.status) }
+    // An empty export, or no subscriptions. Escaped braces are not interpolation.
+    let answer = question.kind == "data_export" ? "\u007b\u007d" : "\u007b\"subscriptions\":[]\u007d"
+    return routes.json(answer)
+}
+
+routes {
+    get("/", home)
+    get("/auth/login", login)
+    get("/auth/callback", callback)
+    post("/auth/logout", signOut)
+    post("/auth/sign-out-everywhere", signOutEverywhere)
+    post("/auth/account-deleted", accountDeleted)
+    post("/auth/data-export", dataExport)
+}

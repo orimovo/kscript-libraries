@@ -28,14 +28,14 @@ fn testRoutes() {
         ["London", "Oxford", 57], ["Oxford", "Bath", 70],
         ["London", "Reading", 40], ["Reading", "Bath", 73], ["Whitby"]
     ])
-    let route = graph.path(roads, from: "London", to: "Bath") ?? {}
+    let route = graph.path(roads, from: "London", to: "Bath") ?? throw "No route"
     assert(route.nodes == ["London", "Reading", "Bath"])
     assert(route.steps == 2 and route.cost == 113)
     assert(graph.path(roads, "London", "Bath", avoid: ["Reading"])?.cost == 127)
     assert(graph.path(roads, "London", "Whitby") == null)
     assert(graph.path(roads, "London", "Bath", avoid: ["London"]) == null)
     assert(graph.distances(roads, "London") == {London: 0, Reading: 40, Oxford: 57, Bath: 113})
-    let back = graph.path(roads, "Bath", "London") ?? {}
+    let back = graph.path(roads, "Bath", "London") ?? throw "No route"
     assert(back.edges[0] == {from: "Bath", to: "Reading", weight: 73})
     assert(back.edges[1].to == "London")
     let stay = graph.path(roads, "Bath", "Bath")
@@ -44,9 +44,9 @@ fn testRoutes() {
 
 fn testZeroCostAndFewest() {
     let net = graph.docblock("a -> c (8)\na -> b (0)\nb -> a (0)\nb -> c (2.5)")
-    let cheapest = graph.path(net, "a", "c") ?? {}
+    let cheapest = graph.path(net, "a", "c") ?? throw "No route"
     assert(cheapest.nodes == ["a", "b", "c"] and cheapest.cost == 2.5)
-    let direct = graph.path(net, "a", "c", fewest) ?? {}
+    let direct = graph.path(net, "a", "c", fewest) ?? throw "No route"
     assert(direct.steps == 1 and direct.cost == 1 and direct.edges[0].weight == 8)
     assert(graph.path(net, "c", "a") == null)
 }

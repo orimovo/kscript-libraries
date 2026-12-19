@@ -29,7 +29,7 @@ class Builds(unittest.TestCase):
         (folder / "kscript.json").write_text(json.dumps(manifest | overrides))
         if script is not None:
             (folder / "ci").mkdir(exist_ok=True)
-            (folder / "ci/build.sh").write_text(script)
+            (folder / "ci/build.sh").write_text(script, newline="\n")
         return folder
 
     def cli(self, *args):
@@ -69,13 +69,18 @@ class Builds(unittest.TestCase):
         other = self.package("other", "touch ran")
         package = self.package("ide", """
             set -eu
-            [[ $KSCRIPT_OUTPUT_DIR = /* && -d $KSCRIPT_OUTPUT_DIR ]]
+            [[ -d $KSCRIPT_OUTPUT_DIR ]]
             [[ -z $(ls -A "$KSCRIPT_OUTPUT_DIR") && -z ${GITHUB_TOKEN+x} ]]
-            echo "$PWD $KSCRIPT_PACKAGE $KSCRIPT_VERSION" > "$KSCRIPT_OUTPUT_DIR/info"
+            # Git Bash spells paths as /d/a/...; pwd -W gives the Windows form.
+            { pwd -W 2>/dev/null || pwd; echo "$KSCRIPT_OUTPUT_DIR"; echo "$KSCRIPT_PACKAGE $KSCRIPT_VERSION"; } \
+                > "$KSCRIPT_OUTPUT_DIR/info"
         """)
         result = self.cli("ide", "--output", self.output)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((self.output / "info").read_text(), f"{package} kscript/ide 1.2.3\n")
+        cwd, stage, identity = (self.output / "info").read_text().splitlines()
+        self.assertEqual(Path(cwd), package)
+        self.assertTrue(Path(stage).is_absolute(), stage)
+        self.assertEqual(identity, "kscript/ide 1.2.3")
         self.assertFalse((other / "ran").exists())
 
     def test_missing_script_and_invalid_slug(self):
@@ -112,7 +117,7 @@ class Builds(unittest.TestCase):
 
     def test_empty_failed_or_symlinked_output_is_not_published(self):
         for script in ("true", MARK_BUILD + "\nexit 1",
-                       MARK_BUILD + '\nln -s "$PWD/kscript.json" "$KSCRIPT_OUTPUT_DIR/link"'):
+                       MARK_BUILD + '\nexport MSYS=winsymlinks:nativestrict\nln -s "$PWD/kscript.json" "$KSCRIPT_OUTPUT_DIR/link"'):
             with self.subTest(script=script):
                 self.package("ide", script)
                 self.assert_rejected()

@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "name": "kscript/oidc",
+  "kind": "library",
+  "version": "0.1.0-rc.2",
+  "exports": { ".": "src/index.kscript" },
+  "parts": ["src/types.kscript"],
+  "dependencies": {"kscript/service": {"shared": true}, "kscript/http": {"shared": true}, "kscript/query": {"shared": true}},
+  "capabilities": []
+}

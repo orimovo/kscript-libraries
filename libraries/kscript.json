@@ -11,6 +11,7 @@
     "kscript/job": { "path": "kscript-job", "service": true },
     "kscript/mail": { "path": "kscript-mail", "service": true },
     "kscript/middleware": { "path": "kscript-middleware" },
+    "kscript/oidc": { "path": "kscript-oidc", "service": true, "labels": ["web"] },
     "kscript/orm": { "path": "kscript-orm", "service": true },
     "kscript/policy": { "path": "kscript-policy" },
     "kscript/queue": { "path": "kscript-queue", "service": true },
