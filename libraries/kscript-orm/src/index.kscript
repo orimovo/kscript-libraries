@@ -17,6 +17,8 @@ fn quoted(name: string): string {
 fn checked(item: Model): Model {
     if not identifier(item.table) or not item.fields->has(item.key) => throw ModelError "Invalid table or missing primary key"
     if item.fields->keys().length > 64 or (item.key in item.nullable) => throw ModelError "Use at most 64 fields and a nonnullable key"
+    if item.key in (item.hidden ?? []) => throw ModelError "The primary key cannot be hidden"
+    for name in item.hidden ?? [] { if not item.fields->has(name) => throw ModelError "Unknown hidden field" }
     for name, value in item.fields {
         if not identifier(name) => throw ModelError "Invalid field name"
         let kind: Field = value
@@ -70,7 +72,8 @@ export fn field(self: Model, name: string, type: FieldType): Model {
     let unique = type.unique == true ? (self.unique ?? [])->push(name) : (self.unique ?? [])
     // The compiler's value rules as data: [min, max, oneOf, fold, pattern, ...values].
     let rules = type.rule == null ? (self.rules ?? {}) : (self.rules ?? {})->set(name, type.rule)
-    return {table: self.table, key: self.key, fields: self.fields->set(name, kind(type)), nullable: nullable, unique: unique, rules: rules}
+    let secret = type.hidden == true ? (self.hidden ?? [])->push(name) : (self.hidden ?? [])
+    return {table: self.table, key: self.key, fields: self.fields->set(name, kind(type)), nullable: nullable, unique: unique, rules: rules, hidden: secret}
 }
 
 fn valid(item: Model, name: string, value: any): bool {
@@ -86,6 +89,21 @@ fn valid(item: Model, name: string, value: any): bool {
 }
 
 fn invalid(): Mutation => {ok: false, code: "invalid_field", affected: 0}
+
+// The stored values behind `hidden` ones. A hidden value may only go to a
+// hidden column, or it would be read back unmarked. Null means refused.
+fn stored(item: Model, values: map): map? {
+    var plain = {}
+    for name, value in values {
+        if value->isHidden() {
+            if not (name in (item.hidden ?? [])) { return null }
+            plain = plain->set(name, value->reveal())
+        } else {
+            plain = plain->set(name, value)
+        }
+    }
+    return plain
+}
 
 // A constraint failure on a declared unique field names that field, so the
 // caller can answer 422 with its path. The database constraint decides; this
@@ -206,15 +224,17 @@ export fn schema(self: Model, dialect: string): string {
 export fn create(self: Model, values: map): Mutation {
     let item = checked(self)
     if values->keys() != item.fields->keys() { return invalid() }
+    let plain = stored(item, values)
+    if plain == null { return invalid() }
     var columns = []
     var slots = []
-    for name, value in values {
+    for name, value in plain {
         if not valid(item, name, value) { return invalid() }
         columns = columns->push(quoted(name))
         slots = slots->push("$" + columns.length->toString())
     }
     let text = "INSERT INTO " + quoted(item.table) + " (" + columns->join(", ") + ") VALUES (" + slots->join(", ") + ")"
-    return labelled(item, sql.execute(text, params: values->values()), values, null)
+    return labelled(item, sql.execute(text, params: plain->values()), plain, null)
 }
 
 fn predicate(item: Model, index: int): string {
@@ -225,13 +245,15 @@ fn predicate(item: Model, index: int): string {
 export fn update(self: Model, id: any, changes: map): Mutation {
     let item = checked(self)
     if not valid(item, item.key, id) or changes->has(item.key) or changes->isEmpty() { return invalid() }
+    let plain = stored(item, changes)
+    if plain == null { return invalid() }
     var updates = []
-    for name, value in changes {
+    for name, value in plain {
         if not valid(item, name, value) { return invalid() }
         updates = updates->push(quoted(name) + " = $" + (updates.length + 1)->toString())
     }
     let text = "UPDATE " + quoted(item.table) + " SET " + updates->join(", ") + predicate(item, updates.length + 1)
-    return labelled(item, sql.execute(text, params: changes->values()->push(id)), changes, id)
+    return labelled(item, sql.execute(text, params: plain->values()->push(id)), plain, id)
 }
 
 /// Deletes the row with the given key, sent as a bound parameter. Returns a Mutation, with an invalid_field code if the key does not match the model.
@@ -275,7 +297,7 @@ fn read(item: Model, tail: string, params: list): Page {
         for name, field in item.fields {
             let value = hydrate(field, row[name])
             if not valid(item, name, value) { return {ok: false, code: "schema_mismatch", rows: []} }
-            record = record->set(name, value)
+            record = record->set(name, name in (item.hidden ?? []) ? value->hide() : value)
         }
         rows = rows->push(record)
     }
