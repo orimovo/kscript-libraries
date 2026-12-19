@@ -346,6 +346,19 @@ jobs:
       - run: python3 -B tests/cut_release.py
       - run: python3 -B tools/releases.py
 
+  # The one check the shared Mergify queue requires (orimovo/mergify-config).
+  ci-ok:
+    if: always()
+    needs: [discover, build, catalog, companion-linux, companions, libraries, versions]
+    permissions:
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - uses: orimovo/mergify-config/ci-ok@eed808d357fdbbe002093b094559f65c8a9fa9c0 # v1
+        with:
+          needs: ${{ toJSON(needs) }}
+
   tag:
     needs: [libraries, versions]
     if: (github.event_name == 'push' || inputs.stable_editor || inputs.release_sha == github.sha) && github.ref == 'refs/heads/main'
