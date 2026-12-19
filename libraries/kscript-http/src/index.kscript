@@ -135,7 +135,7 @@ fn validLocation(value: string): bool {
 fn validSessionCookie(value: string): bool {
     if value.length > 180 { return false }
     let parts = value->split("; ")
-    if parts.length != 6 or parts[1] != "Path=/" or parts[3] != "Secure" or parts[4] != "HttpOnly" or parts[5] != "SameSite=Strict" { return false }
+    if parts.length != 6 or parts[1] != "Path=/" or parts[3] != "Secure" or parts[4] != "HttpOnly" or (parts[5] != "SameSite=Lax" and parts[5] != "SameSite=Strict") { return false }
     let id = parts[0]->after("=")
     let age = parts[2]->after("=")
     if parts[0] != "__Host-kscript=" + id or parts[2] != "Max-Age=" + age { return false }
@@ -221,6 +221,14 @@ fn headerName(name: string): string {
     return "RateLimit-Policy"
 }
 
+// The root manifest can hold both sign-in cookies to Strict. It never loosens
+// a cookie that a handler already made Strict.
+fn strictSessions(): bool => declared("sessionSameSite", "Strict")
+
+fn sessionLine(value: string): string {
+    return strictSessions() ? value->replace("SameSite=Lax", "SameSite=Strict") : value
+}
+
 // Builds every Set-Cookie line from typed parts. `__Host-kscript` stays with
 // the session cookie form above.
 fn cookieLines(cookies: list<Cookie>): string {
@@ -242,7 +250,9 @@ fn cookieLines(cookies: list<Cookie>): string {
         if id in seen => throw HttpResponse "Duplicate cookie"
         seen = seen->push(id)
         let age: int = cookie.maxAge
-        let site: SameSite = cookie.sameSite ?? SameSite.Strict
+        var site: SameSite = cookie.sameSite ?? SameSite.Strict
+        // The kscript/oidc session. Its login cookie must stay Lax.
+        if name == "__Host-oidc-session" and strictSessions() { site = SameSite.Strict }
         let hidden: bool = cookie.httpOnly ?? true
         var line = "Set-Cookie: {name}={value}; Path=/; Max-Age={age}; Secure; SameSite={site}"
         if hidden { line += "; HttpOnly" }
@@ -298,7 +308,7 @@ export fn respond(request: Request, status: StatusCode, body: string = "", conte
     if not serverError { fields += extra }
     if setCookie != "" {
         if not validSessionCookie(setCookie) => throw HttpResponse "Invalid session cookie"
-        if not serverError { fields += "Set-Cookie: {setCookie}\r\n" }
+        if not serverError { fields += "Set-Cookie: {sessionLine(setCookie)}\r\n" }
     }
     // The default bearer challenge names no realm and carries no detail.
     if status == unauthorized {

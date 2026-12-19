@@ -171,7 +171,7 @@ def exercise(command, cwd, fixture):
                 assert raw.startswith(b"HTTP/1.1 %d " % status), raw
             # No cookie on a server error, and a malformed or foreign cookie never leaves the handler.
             assert b"Set-Cookie" not in send(address, b"POST /crash HTTP/1.1\r\n" + HOST + b"\r\n")
-            for path in (b"/injected", b"/nul", b"/lax", b"/foreign", b"/domain"):
+            for path in (b"/injected", b"/nul", b"/same-site-none", b"/foreign", b"/domain"):
                 raw = send(address, b"POST " + path + b" HTTP/1.1\r\n" + HOST + b"\r\n", denied=True)
                 assert b"Set-Cookie" not in raw and b"X-Injected" not in raw and b"evil.example" not in raw, (path, raw)
                 assert not raw.startswith((b"HTTP/1.1 200", b"HTTP/1.1 303")), (path, raw)

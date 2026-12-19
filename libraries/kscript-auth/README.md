@@ -58,7 +58,19 @@ The [account example](../../examples/browser-auth/README.md) includes sign-up, l
 | `requestRecovery` | `address` | Same true result for known, unknown and throttled addresses. Guest only. |
 | `resetPassword` | `code, password` | Clearing cookie. Consumes the recovery code and guest session. |
 
-For failed validation, the cookie helpers return null, the boolean helpers return false and `browserPost` returns an invalid identity. Provider denial and protocol errors stop execution. On success send the returned cookie through `http.respond` and end the request. The `__Host-kscript` cookie is Secure, HttpOnly, SameSite=Strict and scoped to the host and root path. The provider hashes its random 256-bit value and checks absolute expiry on every use. Browser and bearer credentials are separate. Both password operations revoke every browser and bearer session and outstanding recovery code for the affected user in the password transaction.
+For failed validation, the cookie helpers return null, the boolean helpers return false and `browserPost` returns an invalid identity. Provider denial and protocol errors stop execution. On success send the returned cookie through `http.respond` and end the request. The `__Host-kscript` cookie is Secure, HttpOnly, SameSite=Lax by default and scoped to the host and root path. The provider hashes its random 256-bit value and checks absolute expiry on every use. Browser and bearer credentials are separate. Both password operations revoke every browser and bearer session and outstanding recovery code for the affected user in the password transaction.
+
+### SameSite
+
+The cookie is `Lax` by default. For `Strict`, pass `sameSite: http.SameSite.Strict` to `browser`, `browserLogin` and `browserRotate`, or set it for the whole app in the root manifest. The manifest can only tighten.
+
+```json
+{"schemaVersion": 1, "http": {"sessionSameSite": ["Strict"]}}
+```
+
+Both need `kscript/http` 0.3.0-rc.3 or later, and the manifest key needs a `kscript` release that accepts it.
+
+Under `Lax` a top-level link from another site carries the cookie. Never change state in a `GET` handler. `browser` still refuses a cross-site `GET`, and every `browser*` POST still checks the origin, `Sec-Fetch-Site` and CSRF token.
 
 ### Recovery delivery
 

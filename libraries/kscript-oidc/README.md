@@ -29,7 +29,17 @@ The [example site](../../examples/oidc-site/main.kscript) has every route.
 | Cookie | Policy |
 | --- | --- |
 | `__Host-oidc-login` | `SameSite=Lax`, 10 minutes, one sign-in |
-| `__Host-oidc-session` | `SameSite=Strict` by default. Pass `http.SameSite.Lax` to `finish` to change it |
+| `__Host-oidc-session` | `SameSite=Lax` by default. Pass `http.SameSite.Strict` to `finish`, or set it for the app |
+
+Set it for the whole app in the root manifest. It can only tighten:
+
+```json
+{"schemaVersion": 1, "http": {"sessionSameSite": ["Strict"]}}
+```
+
+This needs `kscript/http` 0.3.0-rc.3 or later and a `kscript` release that accepts the key.
+
+With `Lax`, a link from another site carries the session. Never change state in a `GET` handler. Cross-site `POST` requests do not carry it, and `post` and `logout` still check the origin and CSRF token.
 
 A `Strict` cookie is not sent on the redirect that follows the provider's return. Answer the callback with `landing(returnTo)`, a 200 page that moves on from this site. Use it for sign-out too, so `form-action 'self'` stays as it is. Never pass request input to `landing`.
 
