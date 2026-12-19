@@ -331,6 +331,79 @@ export fn respond(request: Request, status: StatusCode, body: string = "", conte
     return hostSend("HTTP/1.1 {line}\r\n{fields}Content-Type: {mime}{suffix}\r\nContent-Length: {size}\r\n\r\n{payload}")
 }
 
+// A closed list, so a stray file is never served under a guessed type.
+fn fileType(name: string): string {
+    if name->endsWith(".css") => return "text/css; charset=utf-8"
+    if name->endsWith(".js") or name->endsWith(".mjs") => return "text/javascript; charset=utf-8"
+    if name->endsWith(".svg") => return "image/svg+xml; charset=utf-8"
+    if name->endsWith(".txt") => return "text/plain; charset=utf-8"
+    if name->endsWith(".woff2") => return "font/woff2"
+    if name->endsWith(".woff") => return "font/woff"
+    if name->endsWith(".png") => return "image/png"
+    if name->endsWith(".webp") => return "image/webp"
+    if name->endsWith(".jpg") or name->endsWith(".jpeg") => return "image/jpeg"
+    if name->endsWith(".gif") => return "image/gif"
+    if name->endsWith(".avif") => return "image/avif"
+    if name->endsWith(".ico") => return "image/x-icon"
+    return ""
+}
+
+// Only a `v` that prefixes this content's hash earns a long cache life, so an
+// old URL can never pin new content or the reverse.
+fn versioned(query: string, sha256: string): bool {
+    for part in query->split("&") {
+        if part->startsWith("v=") {
+            let version = part->slice(2)
+            if version.length >= 10 and version.length <= 64 and sha256->startsWith(version) => return true
+        }
+    }
+    return false
+}
+
+fn matchesTag(value: string, tag: string): bool {
+    for part in value->split(",") {
+        let item = part->trim()
+        if item == tag or item == "W/" + tag => return true
+    }
+    return false
+}
+
+/// Serves GET and HEAD for files below the `--public` grant. Returns false,
+/// sending nothing, when the request is outside `prefix`. Missing, refused and
+/// unknown file types are all 404.
+export fn serveFile(request: Request, prefix: string = "/static/"): bool {
+    if not prefix->startsWith("/") or not prefix->endsWith("/") => throw HttpRoute "A file prefix starts and ends with a slash"
+    if request.status != ok or not request.path->startsWith(prefix) => return false
+    if not (request.method in [Method.GET, Method.HEAD]) {
+        if not respond(request, methodNotAllowed) => throw HttpWrite "Could not send response"
+        return true
+    }
+    let name = request.path->slice(prefix.length)
+    let mime = fileType(name)
+    let info = mime == "" ? null : hostFileInfo(name)
+    if info == null {
+        if not respond(request, notFound) => throw HttpWrite "Could not send response"
+        return true
+    }
+    let size: int = info->get("size", 0)
+    let sha256: string = info->get("sha256", "")
+    let cache = versioned(request.query, sha256) ? "public, max-age=31536000, immutable" : "no-cache"
+    let tag = "\"sha256-{sha256->slice(0, 16)}\""
+    let fields = "Connection: close\r\nCache-Control: {cache}\r\nETag: {tag}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Resource-Policy: same-origin\r\nCross-Origin-Opener-Policy: same-origin\r\nPermissions-Policy: camera=(), microphone=(), geolocation=()\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'none'\r\n"
+    if matchesTag(request.headers->get("if-none-match", ""), tag) {
+        if not hostSend("HTTP/1.1 304 Not Modified\r\n{fields}\r\n") => throw HttpWrite "Could not send response"
+        return true
+    }
+    let head = "HTTP/1.1 200 OK\r\n{fields}Content-Type: {mime}\r\nContent-Length: {size}\r\n\r\n"
+    if request.method == Method.HEAD {
+        if not hostSend(head) => throw HttpWrite "Could not send response"
+    } else if not hostSendFile(head, name, sha256) {
+        // The file changed after it was hashed.
+        if not respond(request, serviceUnavailable) => throw HttpWrite "Could not send response"
+    }
+    return true
+}
+
 // Existing one-shot HTML pages can keep their original call.
 export fn send(status: int, html: string = ""): bool {
     return respond(rejected(ok, Method.GET), status, status == ok ? html : "", "text/html", "GET")

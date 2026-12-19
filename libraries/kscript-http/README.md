@@ -44,6 +44,37 @@ kscript build web.kscript --out ./web --locked
 
 Use `web.exe` as the Windows output name. Running the starter without `--serve` handles one request and exits. In that mode, the client must connect and finish sending its headers within five seconds.
 
+## Serve static files
+
+Call `http.serveFile` before routing, and start the server with `--public DIR`.
+
+```kscript
+import "kscript/http" as http
+
+let request = http.receive()
+if not http.serveFile(request) {
+    if not http.respond(request, http.notFound) => throw HttpWrite "Could not send response"
+}
+```
+
+```sh
+kscript serve main.kscript --public public --locked
+```
+
+`/static/brand/logo.png` reads `public/brand/logo.png`. Pass `prefix:` to use another path.
+
+| Rule | Behaviour |
+| --- | --- |
+| Names | Lowercase letters, digits, `.`, `_` and `-`, up to 8 segments. No leading dot, percent escape or link. |
+| Types | css, js, mjs, svg, txt, woff, woff2, png, webp, jpg, jpeg, gif, avif, ico. Anything else is 404. |
+| Size | Up to 16 MiB per file. |
+| `?v=` | 10 or more leading characters of the file's SHA-256 give `public, max-age=31536000, immutable`. Otherwise `no-cache`. |
+| Validation | `ETag` with `If-None-Match` answers 304. HEAD sends headers only. |
+
+Everything under the folder is public, and `--public` may not overlap `--write`. Replace files by renaming a new one into place.
+
+⚠️ A transfer holds its worker for up to 30 s with a slow client. Use `--workers` and a buffering proxy.
+
 ## Write a handler
 
 Call `http.receive()` at the start of the entry script. Give data to other modules as arguments and send one reply from the entry. The following example needs only the listener grant.

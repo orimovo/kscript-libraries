@@ -30,8 +30,8 @@ view Joined(a: string, b: string) {
     <form action="/{a}/{b}"></form><img src="{a}/{b}">
     ```
 }
-fn join(a: string, b: string): string => view.render(Joined(a, b)) catch => "refused"
-fn show3(target: string, id: string, note: string): string => view.render(Links(target, id, note)) catch => "refused"
+fn join(a: string, b: string): string => Joined(a, b) catch => "refused"
+fn show3(target: string, id: string, note: string): string => Links(target, id, note) catch => "refused"
 fn show(target: string): string => show3(target, "1", "n")
 echo show3("https://ex.com/a?b=1&c=2", "a b/é", "<\\"'>")
 echo show("mailto:a@b.c")
@@ -52,7 +52,7 @@ echo show("a:b")
 echo show("http://a b")
 echo show("x\\u{0}y")
 echo show3("/ok", "../../x%2f", "n")
-echo view.render(Script("</script><b>"))
+echo Script("</script><b>")
 echo join("x", "y")
 echo join("", "y")
 echo join("x", "")

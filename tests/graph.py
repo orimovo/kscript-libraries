@@ -19,7 +19,7 @@ London -- Reading (40)
 Reading -- Bath (73)
 '// {assert(false)}'
 ```
-let route = graph.path(roads, from: "London", to: "Bath") ?? {}
+let route = graph.path(roads, from: "London", to: "Bath") ?? throw "No route"
 assert(route.nodes == ["London", "Reading", "Bath"])
 assert(route.cost == 113 and route.steps == 2)
 assert(graph.path(roads, "Bath", "London", avoid: ["Reading"])?.cost == 127)

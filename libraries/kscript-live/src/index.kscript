@@ -284,7 +284,7 @@ export fn refresh(self: Page, view: Snapshot): Page {
     if (previous.revision == null) != (view.revision == null) { return failed(http.serviceUnavailable) }
     if view.revision != null {
         if previous.components[0].id != view.components[0].id { return failed(http.serviceUnavailable) }
-        if self.status == http.ok and view.revision <= previous.revision { return failed(http.serviceUnavailable) }
+        if self.status == http.ok and view.revision <= (previous.revision ?? 0) { return failed(http.serviceUnavailable) }
     }
     return ready(view, self.status, {})
 }
