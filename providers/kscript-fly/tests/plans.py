@@ -106,8 +106,7 @@ echo rollback.input
         "cpus": [0, 3], "machines": [0, 33], "port": [0, -1, 65536],
         "health": ["//host", "/../x", "/ok\n", "/ok?x=1", "/ok/"],
         "every": [0, 3601], "timeout": [0, 31], "volume": ["a-b", "/mnt", "x" * 31],
-        "volumeSize": [0, 501], "action": ["destroy"], "token": ["inline"],
-        "services": [{"db": "postgres"}], "files": [{"x": "y"}],
+        "volumeSize": [0, 501], "action": ["destroy"],
     }.items():
         for value in values:
             code = "KS_REFINEMENT" if key in ("wait", "cpus", "machines", "volumeSize", "every") else "KS_THROW"
@@ -125,6 +124,14 @@ echo rollback.input
         if index == 0:
             rejected = native("invalid")
             assert rejected.returncode and b"KS_THROW" in rejected.stderr, rejected
+    # An undeclared key is rejected by 0.7.0 and dropped by later compilers; it must never reach the plan.
+    for key, value in [("token", "inline"), ("services", {"db": "postgres"}), ("files", {"x": "y"})]:
+        entry.write_text(example + f'''
+let extra = environment.deploy("staging", target->set("{key}", {json.dumps(value)})) catch Deployment => plan
+assert(extra == plan)
+echo "dropped"
+''', encoding="utf-8")
+        assert invoke("run")["output"].splitlines()[-1] == "dropped"
 
     for call, error in [
         ('environment.deploy("staging", {})', "KS_FIELD"),

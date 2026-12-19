@@ -25,8 +25,7 @@ def rejected(slug):
     }[slug] + " }"
     fields = {"image": ["db:latest", "untrusted/worker@sha256:" + "a" * 64,
                         "site.example/../db@sha256:" + "1" * 64,
-                        "site.example/db@sha256:" + "X" * 64],
-              "command": ["other"]}
+                        "site.example/db@sha256:" + "X" * 64]}
     if slug in ("caddy", "nginx"):
         yield "environment.config(custom)"
         yield """environment.deploy("staging", target->set("networks", ['${HOME}']))"""
@@ -266,6 +265,14 @@ echo result.input
         invoke("run", error=code)
         if index == 0:
             standalone("mismatch")
+    # An undeclared key is rejected by 0.7.0 and dropped by later compilers; it must never reach the plan.
+    entry.write_text(snippet + "\n" + cases + '''
+let kept = environment.deploy("staging", target)
+let extra = environment.deploy("staging", target->set("command", "other")) catch Deployment => kept
+assert(extra == kept)
+echo "dropped"
+''', encoding="utf-8")
+    assert invoke("run")["output"].splitlines()[-1] == "dropped"
     static = [('environment.deploy("staging", {})', "KS_FIELD"), ('hostProcess(["docker"])', "KS_CALL"),
               ('environment.deploy(1, target)', "KS_TYPE"),
               ('environment { name: "staging", image: target.image, password: "literal" }', "KS_LABEL")]

@@ -4,6 +4,11 @@ import "kscript/html" as html
 /// parameters it was called with.
 export interface View { source: string, refs: list, values: map }
 
+/// Markup that is safe to place in element text. Only a `view` declaration and
+/// this library make one. A compiler that sees this type compiles `view`
+/// declarations to code that returns it.
+export sealed type Html with [string] {}
+
 /// The hook `view Name(params) { ```html … ``` }` calls. Import this library
 /// as `view` to declare views.
 export fn declare(source: string, refs: list, values: map): View => {source: source, refs: refs, values: values}
@@ -169,3 +174,62 @@ export fn render(self: View): string {
     }
     return (result + literal(self.source->slice(at)))->trim()
 }
+
+// The compiler calls the three escapers below for the slots of a `view`
+// declaration. They return `string`, so calling them makes no `Html`.
+
+/// A value escaped for element text or a quoted attribute. `null` is empty.
+export fn escapeValue(value: any): string => show(value)
+
+/// The value that opens `href`, `src` or `action`: a relative reference or an
+/// allowed scheme. `next` is the markup right after it.
+export fn escapeUrl(value: any, attribute: string, next: string): string {
+    let text = textOf(value)
+    // An empty or root value followed by a slash would read as `//host`.
+    if (text == "" or text == "/") and (next == "/" or next == "\\") => throw ViewError "A view URL cannot name another host"
+    return url(value, attribute)
+}
+
+/// A later part of a URL, percent-encoded. It is never empty.
+export fn escapePath(value: any): string => pathPart(value)
+
+// Escaped text with the attribute-free formatting tags restored. Anything with
+// an attribute, any other tag and any entity stays text.
+fn formatted(text: string): string {
+    var result: string = show(text)
+    for tag in ["b", "i", "em", "strong", "code"] {
+        result = result->replace("&lt;{tag}&gt;", "<{tag}>")->replace("&lt;/{tag}&gt;", "</{tag}>")
+    }
+    return result->replace("&lt;br&gt;", "<br>")
+}
+
+/// Text that may use `<b>`, `<i>`, `<em>`, `<strong>`, `<code>` and `<br>`
+/// without attributes. All other markup is shown as text.
+export fn inline(text: string): Html {
+    let result: string = formatted(text)
+    return result
+}
+
+/// `inline(template)` with each `{name}` replaced by `values[name]`, escaped as
+/// text. A value is never read as markup or as another placeholder, `Html`
+/// included: put `Html` in a `view` slot instead. An unknown name stays as
+/// written.
+export fn format(template: string, values: map): Html {
+    let parts = template->split("\{")
+    var result: string = formatted(parts[0])
+    for i in 1..parts.length {
+        let part: string = parts[i]
+        let close = part->indexOf("\}")
+        let name = close > 0 ? part->slice(0, close) : ""
+        if name != "" and values->has(name) {
+            result += show(values[name]) + formatted(part->slice(close + 1))
+        } else {
+            result += "&#123;" + formatted(part)
+        }
+    }
+    return result
+}
+
+/// Markup exactly as given, with no escaping. Only application code may call
+/// it. Never pass it text that a user can influence.
+export fn unsafeRaw(text: string): Html => text
