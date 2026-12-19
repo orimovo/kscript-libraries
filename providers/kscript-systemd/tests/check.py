@@ -83,7 +83,7 @@ echo rollback.input
         "folder": ["", "/", "a/b", "/../etc", "/a;id", "/a//b", "/foo%H", "/x\n"],
         "health": ["//host", "/../a", "/x?q=y", "/x;id"], "restart": ["always;id"],
         "secrets": [["APP_KEY=bad"], ["PATH"], ["a"], ["1APP"], ["A", "A"], ["K" * 129]],
-        "keep": [0, 33], "wait": [0, 91], "action": ["rollback", "deploy;id"], "command": ["id"],
+        "keep": [0, 33], "wait": [0, 91], "action": ["rollback", "deploy;id"],
         "release": ["", "HEAD", "../release", "1" * 11, "A" * 40], "unit": ["../tmp", "shop.service", "-h"],
         "memory": ["256", "0M", "-1M", "128M\\nExecStart=id"], "runAs": ["root", "ubuntu", "-R"],
     }
@@ -97,6 +97,13 @@ echo rollback.input
             if field == "action" and value != "rollback":
                 code = "KS_ENUM"
             cli("run", code=code)
+    # An undeclared key is rejected by 0.7.0 and dropped by later compilers; it must never reach the plan.
+    entry.write_text(source + '''
+let extra = environment.deploy("staging", target->set("command", "id")) catch Deployment => plan
+assert(extra == plan)
+echo "dropped"
+''')
+    assert cli("run")["output"].splitlines()[-1] == "dropped"
     for call, code in [
         ('environment.deploy("other", target)', "KS_THROW"),
         ('environment.block("x", "example.org", "/srv/shop")', "KS_THROW"),

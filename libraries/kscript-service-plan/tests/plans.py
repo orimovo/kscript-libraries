@@ -85,7 +85,7 @@ def invalid(slug):
     yield 'environment { name: "a", image: image->replace("team", "../team") }', "KS_THROW"
     yield 'environment { name: "a", image: image->replace("@sha256:", ":latest@sha256:") }', "KS_THROW"
     yield 'environment { name: "a", image: image->replace("a", "G") }', "KS_THROW"
-    fields = {"port": [0, 65536], "image": ["bad:tag"], "password": ["unrecognized"]}
+    fields = {"port": [0, 65536], "image": ["bad:tag"]}
     if slug in ("mysql", "mariadb", "postgres"):
         fields.update(database=["", "x;drop", "d" * 64], user=["--root", "root", "a" * 33])
         if slug != "postgres":
@@ -191,6 +191,14 @@ echo result.input''')
         cli("run", error=expected)
         if i == 0:
             standalone("mismatch")
+    # An undeclared key is rejected by 0.7.0 and dropped by later compilers; it must never reach the plan.
+    write(snippet + '''
+let image = target.image
+let kept = environment.deploy("staging", target)
+let extra = environment.deploy("staging", target->set("password", "unrecognized")) catch Validation => kept
+assert(extra == kept)
+echo "dropped"''')
+    assert cli("run")["output"].splitlines()[-1] == "dropped"
     static = [('environment { name: "stage", image: image, port: 0 }', "KS_PORT"),
               ('environment { name: "stage", image: image, password: "literal" }', "KS_LABEL"),
               ('environment.deploy("staging", {})', "KS_FIELD"), ('hostProcess(["docker"])', "KS_CALL")]
