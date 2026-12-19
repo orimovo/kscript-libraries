@@ -107,6 +107,10 @@ def main():
     heads = {w: f"{w} {{ }}" for w in BLOCK_HEADS}
     missing = [w for w, line in heads.items() if not covered(grammar, w, line)]
     assert not missing, f"the grammar does not colour block heads: {missing}"
+    # A view's tag header ends at `>` or `/>`, never at `>=`.
+    end = re.compile(grammar["repository"]["k-tag"]["end"])
+    assert end.search("x>") and end.search("x />") and not end.search("x >= 1"), end.pattern
+    assert {"include": "#html-fence"} in grammar["patterns"]
     print("ide grammar: ok", len(found))
 
 

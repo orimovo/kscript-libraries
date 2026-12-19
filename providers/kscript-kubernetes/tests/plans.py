@@ -155,7 +155,7 @@ assert(undo.input == "" and undo.required == status.required and undo.program ==
         "health": ["//host", "/../x", "/ok/", "/ok\n", "/ok?x=1"],
         "every": [0, 3601], "timeout": [0, 3601], "tries": [0, 101],
         "services": services, "secrets": [["KSCRIPT_ENV"], ["TOKEN", "TOKEN"], ["1KEY"], ["NAME=value"]],
-        "action": ["delete"], "registry": [{"password": "literal"}], "kubeconfig": ["plain-text"],
+        "action": ["delete"],
     }.items():
         for value in values:
             code = "KS_REFINEMENT" if key in ("replicas", "keep", "wait", "port", "every", "timeout", "tries") else "KS_THROW"
@@ -169,6 +169,14 @@ assert(undo.input == "" and undo.required == status.required and undo.program ==
         if index == 0:
             rejected = native("invalid")
             assert rejected.returncode and b"KS_THROW" in rejected.stderr, rejected
+    # An undeclared key is rejected by 0.7.0 and dropped by later compilers; it must never reach the plan.
+    for key, value in [("registry", {"password": "literal"}), ("kubeconfig", "plain-text")]:
+        entry.write_text(example + f'''
+let extra = environment.deploy("staging", target->set("{key}", {json.dumps(value)})) catch Deployment => plan
+assert(extra == plan)
+echo "dropped"
+''', encoding="utf-8")
+        assert invoke("run")["output"].splitlines()[-1] == "dropped"
 
     for call, error in [
         ('environment.deploy("staging", {})', "KS_FIELD"),

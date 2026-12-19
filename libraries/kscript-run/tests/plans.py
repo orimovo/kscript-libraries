@@ -168,7 +168,6 @@ assert(setup.plan("staging", ready) == request)
         'environment.plan("staging", staging)', 'environment.plan("child", environment.block("child", ready))',
         'base->deploy(to: destination)', 'staging->deploy(to: destination->set("program", "sh"))',
         'staging->deploy(to: destination->set("required", ["LD_PRELOAD"]))',
-        'staging->deploy(to: destination->set("token", "x"))',
         'staging->deploy(to: destination->set("args", ["run"]))',
     ]
     entry.write_text(good, encoding="utf-8")
@@ -176,6 +175,17 @@ assert(setup.plan("staging", ready) == request)
     for call in bad:
         entry.write_text(example(PACKAGE) + "\necho " + call + "\n", encoding="utf-8")
         invoke("run", error="KS_THROW")
+    # An undeclared key is rejected by 0.7.0 and dropped by later compilers; it must never reach the plan.
+    entry.write_text(example(PACKAGE) + '''
+let extra = destination->set("token", "x")
+let deployed = staging->deploy(to: extra) catch Validation => staging->deploy(to: destination)
+assert(deployed.destination == destination and not deployed.destination->has("token"))
+assert(environment.plan("staging", deployed) == destination)
+let planned = environment.plan("staging", deployed->set("destination", extra)) catch Validation => destination
+assert(planned == destination and not planned->has("token"))
+echo "checked"
+''', encoding="utf-8")
+    assert invoke("run")["output"] == "checked"
     entry.write_text(example(PACKAGE) + '\nhostProcess(["docker"])\n', encoding="utf-8")
     invoke("check", error="KS_CALL")
     print(f"kscript/run passed VM and standalone, 17 destinations, 8 settings pairs and sidecars, {len(bad)} invalid setups and denied effect")
