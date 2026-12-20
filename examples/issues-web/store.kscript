@@ -21,25 +21,31 @@ export fn find(subject: string, id: int): Lookup {
     }}
 }
 
-/// Close an issue and record its notification in one transaction. The update
+/// Close an issue and record its notification in one transaction. `team` is the
+/// one the caller was shown: a caller moved to another team since then is
+/// refused. The first write locks the membership row, so on PostgreSQL a
+/// revocation cannot commit between the check and the update. The update
 /// repeats the membership and revision checks, so a right revoked after the
 /// page was read refuses the write. The outbox row is selected by a token only
 /// this attempt wrote, so a refused update queues nothing.
-export fn close(subject: string, id: int, expected: int): WriteResult {
+export fn close(subject: string, id: int, team: int, expected: int): WriteResult {
     let change = crypto.randomToken()
     let result = sql.transaction([
-        sql.statement("UPDATE issues SET closed = 1, revision = revision + 1, change = $1 WHERE id = $2 AND revision = $3 AND closed = 0 AND team IN (SELECT team FROM members WHERE subject = $4 AND editor = 1)",
-            params: [change, id, expected, subject]),
+        sql.statement("UPDATE members SET locked = 0 WHERE subject = $1 AND team = $2 AND editor = 1",
+            params: [subject, team]),
+        sql.statement("UPDATE issues SET closed = 1, revision = revision + 1, change = $1 WHERE id = $2 AND revision = $3 AND closed = 0 AND team = $4 AND team IN (SELECT team FROM members WHERE subject = $5 AND editor = 1)",
+            params: [change, id, expected, team, subject]),
         sql.statement("INSERT INTO outbox (team, issue, revision) SELECT team, id, revision FROM issues WHERE id = $1 AND change = $2",
             params: [id, change])
     ])
     if not result.ok => return WriteResult.unavailable
-    if result.affected == 2 => return WriteResult.saved
-    if result.affected != 0 => return WriteResult.unavailable
+    // The lock, the update and the outbox row.
+    if result.affected == 3 => return WriteResult.saved
+    if result.affected > 1 => return WriteResult.unavailable
     // Nothing changed. Read again, in the caller's scope, to say why.
     let current = find(subject, id)
     if not current.available => return WriteResult.unavailable
     let record = current.record
     if record == null => return WriteResult.missing
-    return record.issue.closed or record.revision != expected ? WriteResult.conflict : WriteResult.denied
+    return record.team != team or record.issue.closed or record.revision != expected ? WriteResult.conflict : WriteResult.denied
 }

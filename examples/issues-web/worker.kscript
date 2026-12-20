@@ -33,3 +33,6 @@ for turn in 0..100 {
     if job == null => break
     if not job->finish(deliver(job.payload)) => throw Queue "Could not acknowledge a notification job"
 }
+// A job out of attempts stays failed and its outbox row stays sent. Fail the
+// run so that an operator sees it and calls queue.retryFailed.
+if queue.failed(notices) > 0 => throw Outbox "Notifications are waiting in the failed queue"

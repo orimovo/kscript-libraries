@@ -69,10 +69,12 @@ def prepare(cli, app):
         'import "kscript/sql" as sql\nimport "./store.kscript" as store\n'
         'let found = sql.query("SELECT subject, editor, team FROM members WHERE editor = 0 OR team = 9 ORDER BY team")\n'
         'if found.rows.length != 2 => throw Probe "Expected a reader and a neighbour"\n'
-        'if store.close(found.rows[0].subject, 7, 12) != store.WriteResult.denied => throw Probe "reader"\n'
+        'if store.close(found.rows[0].subject, 7, 7, 12) != store.WriteResult.denied => throw Probe "reader"\n'
         # The neighbour owns an issue 7 too, so only their own team's row may move.
-        'if store.close(found.rows[1].subject, 8, 12) != store.WriteResult.missing => throw Probe "missing"\n'
-        'if store.close("0"->repeat(64), 7, 12) != store.WriteResult.missing => throw Probe "stranger"\n',
+        'if store.close(found.rows[1].subject, 8, 9, 12) != store.WriteResult.missing => throw Probe "missing"\n'
+        # Naming another team in the call moves neither team's issue.
+        'if store.close(found.rows[1].subject, 7, 7, 12) != store.WriteResult.conflict => throw Probe "team"\n'
+        'if store.close("0"->repeat(64), 7, 7, 12) != store.WriteResult.missing => throw Probe "stranger"\n',
         encoding="utf-8")
 
 
@@ -158,23 +160,27 @@ def exercise(request, store):
     for missing in ["/issues/8", "/issues/07", "/issues/x", "/issues/9999999999999999999"]:
         request(missing, 404, cookie)
 
-    fields = dict(csrf=csrf, revision=12)
+    fields = dict(csrf=csrf, team=7, revision=12)
     # Every refusal below must leave the store exactly as it was.
     request(close, 403, None, fields)
-    request(close, 403, reader, dict(csrf=reader_csrf, revision=12))
-    request(close, 404, outsider, dict(csrf=outsider_csrf, revision=12))
-    request(close, 403, cookie, dict(csrf=reader_csrf, revision=12))
-    request(close, 403, cookie, dict(csrf="0" * 64, revision=12))
-    request(close, 422, cookie, dict(revision=12))
+    request(close, 403, reader, dict(csrf=reader_csrf, team=7, revision=12))
+    request(close, 404, outsider, dict(csrf=outsider_csrf, team=7, revision=12))
+    request(close, 403, cookie, dict(csrf=reader_csrf, team=7, revision=12))
+    request(close, 403, cookie, dict(csrf="0" * 64, team=7, revision=12))
+    request(close, 422, cookie, dict(team=7, revision=12))
     request(close, 403, cookie, fields, Origin="https://elsewhere.example.test")
     request(close, 403, cookie, fields, **{"Sec-Fetch-Site": "cross-site"})
     request(close, 403, cookie, fields, Authorization="Bearer " + "0" * 64)
     request(close, 415, cookie, fields, **{"Content-Type": "text/plain"})
     request(close, 400, cookie, [*fields.items(), ("revision", "12")])
-    for extra in [dict(id=8), dict(team=9), dict(closed=0)]:
+    for extra in [dict(id=8), dict(owner="neighbour"), dict(closed=0)]:
         request(close, 422, cookie, dict(fields, **extra))
     for revision in ["", "012", "-1", "12.0", "9" * 40]:
         request(close, 422, cookie, dict(fields, revision=revision))
+    for team in ["", "07", "2147483648"]:
+        request(close, 422, cookie, dict(fields, team=team))
+    request(close, 422, cookie, dict(fields, revision=2147483648))
+    request("/issues/2147483648", 404, cookie)
     request(close, 405, cookie)
     request("/issues/8/close", 404, cookie, fields)
     page = request(close, 409, cookie, dict(fields, revision=11))[0]
@@ -187,6 +193,14 @@ def exercise(request, store):
     request(close, 403, cookie, fields)
     assert state(store) == start
     sql(store, "UPDATE members SET editor = 1 WHERE subject = ?", subject)
+
+    # A page shown for one team cannot close the same id in another, even when
+    # the caller has moved there and the revision matches.
+    sql(store, "UPDATE members SET team = 9 WHERE subject = ?", subject)
+    assert 'name="team" value="9"' in request(path, cookie=cookie)[0]
+    request(close, 409, cookie, fields)
+    assert state(store) == start
+    sql(store, "UPDATE members SET team = 7 WHERE subject = ?", subject)
 
     # A failure after the update rolls the whole transaction back.
     sql(store, "INSERT INTO outbox (team, issue, revision) VALUES (7, 7, 13)")
@@ -202,12 +216,12 @@ def exercise(request, store):
     closed = state(store)
     assert closed[0] == [(7, 7, 1, 13), (9, 7, 0, 12)] and closed[1] == [(7, 7, 13, 0)]
     assert "Closed" in request(close, 409, cookie, fields)[0]
-    request(close, 403, reader, dict(csrf=reader_csrf, revision=13))
+    request(close, 403, reader, dict(csrf=reader_csrf, team=7, revision=13))
     assert state(store) == closed
 
     # Two submissions of one revision make one change and one outbox row.
     def submit(_):
-        return request(close, [303, 409], neighbour, dict(csrf=neighbour_csrf, revision=12))[2].status
+        return request(close, [303, 409], neighbour, dict(csrf=neighbour_csrf, team=9, revision=12))[2].status
 
     with ThreadPoolExecutor(2) as pool:
         assert sorted(pool.map(submit, range(2))) == [303, 409]
@@ -236,11 +250,11 @@ def verify(cli, provider, root):
         service = configure(provider, private / "app", {k: stores[k] for k in ["database", "identity"]} | {"crypto": True})
         background = configure(provider, private / "worker", {k: stores[k] for k in ["database", "jobs"]})
 
-        def execute(entry, grant):
+        def execute(entry, grant, error=None):
             directory, executable = built[entry]
             command = [executable] if native else [cli, "run", executable.stem + ".kscript"]
             lock = [] if native else ["--locked"]
-            run([*command, "--service", grant, *lock], directory)
+            run([*command, "--service", grant, *lock], directory, error)
 
         execute("migrate", background)
         execute("seed", service)
@@ -266,6 +280,16 @@ def verify(cli, provider, root):
         assert state(store)[2] == delivered
         assert [row[3] for row in state(store)[1]] == [1, 1]
         assert not sql(stores["jobs"], "SELECT id FROM jobs")
+        # A delivery that keeps failing must not end in a successful run.
+        sql(store, "DELETE FROM notices")
+        sql(store, "UPDATE outbox SET sent = 0 WHERE team = 7")
+        sql(store, "CREATE TRIGGER broken BEFORE INSERT ON notices BEGIN SELECT RAISE(ABORT, 'broken'); END")
+        for attempt in (1, 2, 3):
+            execute("worker", background, "KS_THROW" if attempt == 3 else None)
+            sql(stores["jobs"], "UPDATE jobs SET available_at = 0")
+        execute("worker", background, "KS_THROW")
+        assert not state(store)[2] and len(sql(stores["jobs"], "SELECT id FROM jobs")) == 1
+        sql(store, "DROP TRIGGER broken")
 
 
 if __name__ == "__main__":

@@ -21,6 +21,7 @@ export view IssuePage(record: store.Record, csrf: string, message: string = "") 
 <k:else if record.editor />
 <form method="post" action="/issues/{record.issue.id}/close">
   <input type="hidden" name="csrf" value="{csrf}">
+  <input type="hidden" name="team" value="{record.team}">
   <input type="hidden" name="revision" value="{record.revision}">
   <button type="submit">Close issue</button>
 </form>

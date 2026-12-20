@@ -18,7 +18,7 @@ A server-rendered page, a team-scoped store and an outbox, with no browser scrip
 | Signed in but not an editor, including a right revoked after the page loaded | 403 |
 | No membership, or an issue outside the caller's team | 404 |
 | Extra field such as `team` or `id`, or a malformed revision | 422 |
-| Stale revision or already closed | 409 with the current page |
+| Stale revision, already closed, or the page was shown for another team | 409 with the current page |
 | Success | 303 to the issue page |
 
 Only success writes. The update and its outbox row commit together.
@@ -27,12 +27,20 @@ Only success writes. The update and its outbox row commit together.
 
 The application has no registration route. Create accounts with `auth.register` in a deployment step and add each one to `members (subject, team, editor)` by its `subject`.
 
-| Process | `kscript-services.json` keys |
-| --- | --- |
-| Server | `database`, `identity`, `"crypto": true` |
-| Migration and worker | `database`, `jobs` |
+Give each process its own private directory holding its own copy of `kscript-services` and its own `kscript-services.json`, with only these keys.
 
-Set `origin` in `main.kscript` to the HTTPS address in front of the server. The notices table stands in for a notification service. Keep delivery idempotent when you replace it.
+| Process | Keys | PostgreSQL rights on the application database |
+| --- | --- | --- |
+| Migration | `database` | Owns the schema |
+| Account seeding | `database`, `identity` | `INSERT` on `members` |
+| Server | `database`, `identity`, `"crypto": true` | `SELECT` on `members` and `issues`, `UPDATE (locked)` on `members`, `UPDATE` on `issues`, `INSERT` on `outbox` |
+| Worker | `database`, `jobs` | `SELECT` and `UPDATE (sent)` on `outbox`, `SELECT` and `INSERT` on `notices` |
+
+PostgreSQL has not been exercised by the check below, so test these rights before deploying.
+
+Set `origin` in `main.kscript` to the HTTPS address in front of the server. The proxy must pass `Host` through unchanged, or every request answers 403. The notices table stands in for a notification service. Keep delivery idempotent when you replace it.
+
+A notice that fails three times stays in the failed queue and the worker then exits with an error. Fix the cause and call `queue.retryFailed("issue-closed", id)` for the IDs from `queue.failedIds`.
 
 ## Check
 

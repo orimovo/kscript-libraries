@@ -19,10 +19,11 @@ fn only(values: map, names: list<string>): bool {
     return values->keys().length == names.length and names->count(fn(name) => values->has(name)) == names.length
 }
 
-// Canonical positive decimals that fit an integer.
+// Canonical positive decimals that fit an INTEGER column on either database.
 fn number(raw: string): int? {
-    if raw == "" or raw.length > 18 or raw->startsWith("0") or not raw->containsOnly("0123456789") => return null
-    return raw->toInt()
+    if raw == "" or raw.length > 10 or raw->startsWith("0") or not raw->containsOnly("0123456789") => return null
+    let value = raw->toInt()
+    return value > 2147483647 ? null : value
 }
 
 fn login(request: http.Request): web.Response {
@@ -69,12 +70,14 @@ fn show(request: http.Request, id: string): web.Response {
 fn close(request: http.Request, id: string): web.Response {
     let input = web.read(request)
     if not input.ok => return reply(input.status)
-    if not only(input.values, ["csrf", "revision"]) => return reply(http.unprocessableContent)
+    if not only(input.values, ["csrf", "team", "revision"]) => return reply(http.unprocessableContent)
     let csrf: string = input.values.csrf
     let identity = auth.browserPost(request, origin, csrf)
     if not identity->isSignedIn() => return reply(http.forbidden)
     let expected = number(input.values.revision)
-    if expected == null => return reply(http.unprocessableContent)
+    // Compared with the membership's team below, never used to choose it.
+    let shown = number(input.values.team)
+    if expected == null or shown == null => return reply(http.unprocessableContent)
     let key = number(id)
     if key == null => return reply(http.notFound)
     let subject = identity.user?.subject ?? ""
@@ -84,7 +87,7 @@ fn close(request: http.Request, id: string): web.Response {
     if record == null => return reply(http.notFound)
     // Refuse a reader before any write is attempted. The store checks again.
     if not record.editor => return reply(http.forbidden)
-    let result = store.close(subject, key, expected)
+    let result = store.close(subject, key, shown, expected)
     if result == store.WriteResult.saved => return seeOther("/issues/{key}")
     if result == store.WriteResult.denied => return reply(http.forbidden)
     if result == store.WriteResult.missing => return reply(http.notFound)

@@ -387,7 +387,7 @@ jobs:
           needs: ${{ toJSON(needs) }}
 
   tag:
-    needs: [libraries, versions]
+    needs: [libraries, view-releases, versions]
     if: (github.event_name == 'push' || inputs.stable_editor || inputs.release_sha == github.sha) && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
