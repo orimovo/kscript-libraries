@@ -1,0 +1,55 @@
+import "kscript/view" as view
+import "./store.kscript" as store
+
+view Site(title: string, content: view.Html) {
+    ```html
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>{title}</title></head>
+<body><main>{content}</main></body>
+</html>
+    ```
+}
+
+export view IssuePage(record: store.Record, csrf: string, message: string = "") {
+    ```html
+<k:layout Site(title: record.issue.title) />
+<h1>{record.issue.title}</h1>
+<k:if (message != "")><p role="alert">{message}</p></k:if>
+<k:if record.issue.closed>
+<p role="status">Closed</p>
+<k:else if record.editor />
+<form method="post" action="/issues/{record.issue.id}/close">
+  <input type="hidden" name="csrf" value="{csrf}">
+  <input type="hidden" name="team" value="{record.team}">
+  <input type="hidden" name="revision" value="{record.revision}">
+  <button type="submit">Close issue</button>
+</form>
+<k:else />
+<p role="status">Open</p>
+</k:if>
+    ```
+}
+
+export view SignIn(csrf: string) {
+    ```html
+<k:layout Site(title: "Sign in") />
+<form method="post" action="/login">
+  <input type="hidden" name="csrf" value="{csrf}">
+  <label>Email <input type="email" name="address" autocomplete="username" required></label>
+  <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
+  <button type="submit">Sign in</button>
+</form>
+    ```
+}
+
+export view SignedIn(csrf: string) {
+    ```html
+<k:layout Site(title: "Signed in") />
+<p>You are signed in.</p>
+<form method="post" action="/logout">
+  <input type="hidden" name="csrf" value="{csrf}">
+  <button type="submit">Sign out</button>
+</form>
+    ```
+}

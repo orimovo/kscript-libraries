@@ -23,6 +23,8 @@ For the 0.2.0 editor maintenance release, the manual `stable_editor` workflow op
 
 Try the [reading list](examples/fullstack/README.md) for a complete request from sign-in through a guarded route, a typed model and a queued background job. It serves English and French pages, exposes private JSON and shows how to replace a component package. The public preview runs on loopback HTTP with `kscript serve`. Browser accounts use a fixed HTTPS origin and secure cookies.
 
+Close an issue with a plain form in the [issue tracker](examples/issues-web/README.md): a team-scoped store, typed views and an outbox, with no browser script.
+
 Run the application and the executable library examples with a matching developer CLI and the optional service provider. The checks create disposable accounts and data.
 
 ```sh

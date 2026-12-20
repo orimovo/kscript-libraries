@@ -1,0 +1,108 @@
+import "kscript/auth" as auth
+import "kscript/http" as http
+import "kscript/routes" as routes
+import "kscript/web" as web
+import "./store.kscript" as store
+import "./views.kscript" as views
+
+// The public TLS endpoint is configuration. Never infer it from a request.
+export const origin: string = "https://issues.example.test"
+
+fn reply(status: http.StatusCode): web.Response => routes.text("", status: status)
+
+fn cookied(response: web.Response, cookie: string): web.Response => cookie == "" ? response : response->withSession(cookie)
+
+fn seeOther(location: string): web.Response => {status: http.seeOther, body: "", contentType: "text/plain", allow: "", location: location}
+
+// Exactly these fields. A submitted id, team or state is refused, never bound.
+fn only(values: map, names: list<string>): bool {
+    return values->keys().length == names.length and names->count(fn(name) => values->has(name)) == names.length
+}
+
+// Canonical positive decimals that fit an INTEGER column on either database.
+fn number(raw: string): int? {
+    if raw == "" or raw.length > 10 or raw->startsWith("0") or not raw->containsOnly("0123456789") => return null
+    let value = raw->toInt()
+    return value > 2147483647 ? null : value
+}
+
+fn login(request: http.Request): web.Response {
+    let input = web.read(request)
+    if not input.ok => return reply(input.status)
+    if not only(input.values, ["csrf", "address", "password"]) => return reply(http.unprocessableContent)
+    let csrf: string = input.values.csrf
+    if not auth.browserPost(request, origin, csrf)->isGuest() => return reply(http.forbidden)
+    let address: email = input.values.address catch Type => return reply(http.unprocessableContent)
+    let cookie = auth.browserLogin(request, origin, csrf, address, input.values.password)
+    if cookie == null => return reply(http.forbidden)
+    return seeOther("/login")->withSession(cookie)
+}
+
+fn logout(request: http.Request): web.Response {
+    let input = web.read(request)
+    if not input.ok => return reply(input.status)
+    if not only(input.values, ["csrf"]) => return reply(http.unprocessableContent)
+    let csrf: string = input.values.csrf
+    let cookie = auth.browserLogout(request, origin, csrf)
+    if cookie == null => return reply(http.forbidden)
+    return seeOther("/login")->withSession(cookie)
+}
+
+fn signIn(request: http.Request): web.Response {
+    let view = auth.browser(request, origin)
+    if view.identity->isGuest() => return cookied(routes.html(views.SignIn(view.csrf)), view.setCookie)
+    if view.identity->isSignedIn() => return routes.html(views.SignedIn(view.csrf))
+    return cookied(reply(http.forbidden), view.setCookie)
+}
+
+fn show(request: http.Request, id: string): web.Response {
+    let view = auth.browser(request, origin)
+    if not view.identity->isSignedIn() => return cookied(reply(http.forbidden), view.setCookie)
+    let key = number(id)
+    if key == null => return reply(http.notFound)
+    let found = store.find(view.identity.user?.subject ?? "", key)
+    if not found.available => return reply(http.serviceUnavailable)
+    let record = found.record
+    if record == null => return reply(http.notFound)
+    return routes.html(views.IssuePage(record, view.csrf))
+}
+
+fn close(request: http.Request, id: string): web.Response {
+    let input = web.read(request)
+    if not input.ok => return reply(input.status)
+    if not only(input.values, ["csrf", "team", "revision"]) => return reply(http.unprocessableContent)
+    let csrf: string = input.values.csrf
+    let identity = auth.browserPost(request, origin, csrf)
+    if not identity->isSignedIn() => return reply(http.forbidden)
+    let expected = number(input.values.revision)
+    // Compared with the membership's team below, never used to choose it.
+    let shown = number(input.values.team)
+    if expected == null or shown == null => return reply(http.unprocessableContent)
+    let key = number(id)
+    if key == null => return reply(http.notFound)
+    let subject = identity.user?.subject ?? ""
+    let found = store.find(subject, key)
+    if not found.available => return reply(http.serviceUnavailable)
+    let record = found.record
+    if record == null => return reply(http.notFound)
+    // Refuse a reader before any write is attempted. The store checks again.
+    if not record.editor => return reply(http.forbidden)
+    let result = store.close(subject, key, shown, expected)
+    if result == store.WriteResult.saved => return seeOther("/issues/{key}")
+    if result == store.WriteResult.denied => return reply(http.forbidden)
+    if result == store.WriteResult.missing => return reply(http.notFound)
+    if result == store.WriteResult.unavailable => return reply(http.serviceUnavailable)
+    // Show what is there now. The mutation is never retried.
+    let current = store.find(subject, key)
+    let fresh = current.record
+    if fresh == null => return reply(http.conflict)
+    return routes.html(views.IssuePage(fresh, csrf, message: "This issue changed. Check it and try again."), status: http.conflict)
+}
+
+routes {
+    get("/login", signIn)
+    post("/login", login)
+    post("/logout", logout)
+    get("/issues/:id", show)
+    post("/issues/:id/close", close)
+}

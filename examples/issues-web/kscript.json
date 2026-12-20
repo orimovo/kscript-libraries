@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "main": "main.kscript",
+  "dependencies": {
+    "kscript/auth": { "path": "kscript-auth", "service": true },
+    "kscript/crypto": { "path": "kscript-crypto", "service": true },
+    "kscript/html": { "path": "kscript-html" },
+    "kscript/http": { "path": "kscript-http" },
+    "kscript/json": { "path": "kscript-json" },
+    "kscript/middleware": { "path": "kscript-middleware" },
+    "kscript/policy": { "path": "kscript-policy" },
+    "kscript/query": { "path": "kscript-query" },
+    "kscript/queue": { "path": "kscript-queue", "service": true },
+    "kscript/router": { "path": "kscript-router" },
+    "kscript/routes": { "path": "kscript-routes", "listen": true },
+    "kscript/service": { "path": "kscript-service" },
+    "kscript/sql": { "path": "kscript-sql", "service": true },
+    "kscript/view": { "path": "kscript-view" },
+    "kscript/web": { "path": "kscript-web" }
+  }
+}

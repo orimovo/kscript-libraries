@@ -1,0 +1,51 @@
+# Issue tracker: close an issue with a plain form
+
+A server-rendered page, a team-scoped store and an outbox, with no browser script. It needs a `kscript` newer than 0.7.0 and the optional [service provider](../../services/README.md).
+
+| File | Holds |
+| --- | --- |
+| `main.kscript` | Routes, sign-in and the close handler |
+| `store.kscript` | Scoped read, and the close plus outbox transaction |
+| `views.kscript` | Typed views. Every slot is escaped |
+| `migrate.kscript` | Schema, run as a deployment step |
+| `worker.kscript` | Queues outbox rows and delivers each notice once |
+
+## Rules the example keeps
+
+| Request | Answer |
+| --- | --- |
+| Not signed in, wrong CSRF token or another origin | 403 |
+| Signed in but not an editor, including a right revoked after the page loaded | 403 |
+| No membership, or an issue outside the caller's team | 404 |
+| Extra field such as `team` or `id`, or a malformed revision | 422 |
+| Stale revision, already closed, or the page was shown for another team | 409 with the current page |
+| Success | 303 to the issue page |
+
+Only success writes. The update and its outbox row commit together.
+
+## Configure
+
+The application has no registration route. Create accounts with `auth.register` in a deployment step and add each one to `members (subject, team, editor)` by its `subject`.
+
+Give each process its own private directory holding its own copy of `kscript-services` and its own `kscript-services.json`, with only these keys.
+
+| Process | Keys | PostgreSQL rights on the application database |
+| --- | --- | --- |
+| Migration | `database` | Owns the schema |
+| Account seeding | `database`, `identity` | `INSERT` on `members` |
+| Server | `database`, `identity`, `"crypto": true` | `SELECT` on `members` and `issues`, `UPDATE (locked)` on `members`, `UPDATE` on `issues`, `INSERT` on `outbox` |
+| Worker | `database`, `jobs` | `SELECT` and `UPDATE (sent)` on `outbox`, `SELECT` and `INSERT` on `notices` |
+
+PostgreSQL has not been exercised by the check below, so test these rights before deploying.
+
+Set `origin` in `main.kscript` to the HTTPS address in front of the server. The proxy must pass `Host` through unchanged, or every request answers 403. The notices table stands in for a notification service. Keep delivery idempotent when you replace it.
+
+A notice that fails three times stays in the failed queue and the worker then exits with an error. Fix the cause and call `queue.retryFailed("issue-closed", id)` for the IDs from `queue.failedIds`.
+
+## Check
+
+Copy the packages named in [kscript.json](kscript.json) from [libraries](../../libraries) beside the application, then lock. [tests/issues_web.py](../../tests/issues_web.py) does this and exercises the whole flow on the VM and standalone.
+
+```sh
+python3 -B tests/issues_web.py /path/to/kscript /path/to/kscript-services
+```
