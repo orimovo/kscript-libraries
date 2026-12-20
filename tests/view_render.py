@@ -26,7 +26,7 @@ view Plain() {
     <p>é\\{ok}</p>
     ```
 }
-let page = BookPage({id: 7, title: "A <b> & \\"q\\"", note: "it's"}, "it's")
+let page = BookPage({id: 7, title: "A <b> & \\"q\\""}, "it's")
 echo page
 echo Plain()
 echo view.render(view.declare("<p>\\{x}</p>", [{name: "x", path: [], start: 3, end: 6, kind: "text", attribute: ""}], {x: "\\{\\{a}}"}))
