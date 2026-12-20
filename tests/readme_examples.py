@@ -25,11 +25,11 @@ PACKAGES = {p.name: p for tree in ("libraries", "providers") for p in (ROOT / tr
 # Make a disappeared fence or a new example that needs a fixture visible in CI.
 INVENTORY = {
     0: "debug docs ide job lsp mcp oidc service worker",
-    1: "auth backups cache caddy calendar chrome client collections convert crypto csv desktop fly graph i18n io json kubernetes latex "
+    1: "auth backups cache caddy calendar chrome client collections convert csv desktop fly graph i18n io json kubernetes latex "
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs server service-plan systemd valkey "
        "middleware net policy process query redis router search shared storage style test xml docs-site static-site",
-    2: "ai docker html openapi orm providers release sql view web",
+    2: "ai crypto docker html openapi orm providers release sql view web",
     3: "http mail migration",
     5: "live queue routes",
 }
@@ -192,7 +192,7 @@ def exercise(cli, service, root, case, code, first):
     if case.startswith(("crypto:", "queue:", "shared:", "sql:", "orm:")) or case in ("live:1", "migration:3"):
         db = app / "data.sqlite"
         config = {"database": str(db)}
-        if case == "crypto:1":
+        if case.startswith("crypto:"):
             config = {"crypto": True}
         if case.startswith("queue:"):
             config = {"jobs": str(db)}

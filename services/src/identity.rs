@@ -219,7 +219,99 @@ fn verify_mac(key: &[u8], message: &[u8], encoded: &str) -> Result<bool, &'stati
     Ok(mac.verify_slice(&tag).is_ok())
 }
 
+const MAX_PUBLIC_KEY: usize = 1024;
+const SSH_ED25519: &[u8] = b"ssh-ed25519";
+
+fn b64() -> base64::engine::GeneralPurpose {
+    base64::engine::general_purpose::STANDARD
+}
+
+fn decode_exact<const N: usize>(text: &str) -> Option<[u8; N]> {
+    use base64::Engine;
+    let bytes = b64().decode(text).ok()?;
+    <[u8; N]>::try_from(bytes).ok()
+}
+
+// An `ssh-ed25519 BLOB [comment]` line or the 32 raw bytes in base64. Any other
+// key type, length or encoding is refused, and nothing from the input is echoed.
+fn public_key(text: &str) -> Result<[u8; 32], &'static str> {
+    if text.is_empty() || text.len() > MAX_PUBLIC_KEY {
+        return Err("input");
+    }
+    if let Some(rest) = text.strip_prefix("ssh-ed25519 ") {
+        let blob = rest.split(' ').next().unwrap_or("");
+        let blob: [u8; 51] = decode_exact(blob).ok_or("input")?;
+        let mut expected = Vec::with_capacity(51);
+        expected.extend_from_slice(&(SSH_ED25519.len() as u32).to_be_bytes());
+        expected.extend_from_slice(SSH_ED25519);
+        expected.extend_from_slice(&32u32.to_be_bytes());
+        if blob[..19] != expected[..] {
+            return Err("input");
+        }
+        return Ok(blob[19..].try_into().expect("32 bytes remain"));
+    }
+    decode_exact(text).ok_or("input")
+}
+
+// A wrong length or encoding is simply not a valid signature.
+fn verify_ed25519(key: &str, message: &str, signature: &str) -> Result<bool, &'static str> {
+    use ring::signature::{ED25519, UnparsedPublicKey};
+    if message.len() > MAX_MAC_MESSAGE {
+        return Err("input");
+    }
+    let key = public_key(key)?;
+    let Some(signature) = decode_exact::<64>(signature) else {
+        return Ok(false);
+    };
+    Ok(UnparsedPublicKey::new(&ED25519, key)
+        .verify(message.as_bytes(), &signature)
+        .is_ok())
+}
+
+fn key_pair(seed: &[u8; 32]) -> Result<ring::signature::Ed25519KeyPair, &'static str> {
+    ring::signature::Ed25519KeyPair::from_seed_unchecked(seed).map_err(|_| "crypto")
+}
+
+// The private key is the 32-byte seed in base64.
+fn sign_ed25519(private: &str, message: &str) -> Result<String, &'static str> {
+    use base64::Engine;
+    if message.len() > MAX_MAC_MESSAGE {
+        return Err("input");
+    }
+    let mut seed: [u8; 32] = decode_exact(private).ok_or("input")?;
+    let pair = key_pair(&seed);
+    seed.fill(0);
+    Ok(b64().encode(pair?.sign(message.as_bytes()).as_ref()))
+}
+
+fn generate_ed25519() -> Result<Vec<String>, &'static str> {
+    use base64::Engine;
+    use ring::signature::KeyPair;
+    let mut seed = [0u8; 32];
+    getrandom::fill(&mut seed).map_err(|_| "random")?;
+    let pair = key_pair(&seed);
+    let private = b64().encode(seed);
+    seed.fill(0);
+    Ok(vec![b64().encode(pair?.public_key().as_ref()), private])
+}
+
 pub fn crypto(fields: &[String]) -> Reply {
+    if let [op] = fields
+        && op == "crypto.ed25519KeyPair"
+    {
+        return generate_ed25519();
+    }
+    let value = match fields {
+        [op, key, message, signature] if op == "crypto.verifyEd25519" => {
+            u8::from(verify_ed25519(key, message, signature)?).to_string()
+        }
+        [op, private, message] if op == "crypto.signEd25519" => sign_ed25519(private, message)?,
+        _ => return crypto_basic(fields),
+    };
+    Ok(vec![value])
+}
+
+fn crypto_basic(fields: &[String]) -> Reply {
     let value = match fields {
         [op, password] if op == "crypto.hashPassword" => hash_password(password)?,
         [op, password, encoded] if op == "crypto.verifyPassword" => {

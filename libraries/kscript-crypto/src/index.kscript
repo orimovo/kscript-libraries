@@ -56,3 +56,27 @@ fn base64Url(hex: string): string {
 }
 /// Returns the SHA-256 digest of a value from the crypto service.
 export fn sha256(value: string): string => request(["crypto.sha256", value])
+
+/// True when `signature` is the Ed25519 signature of the UTF-8 `message` under `publicKey`.
+/// A changed message, key or signature, or a signature of the wrong shape, is false.
+/// A malformed or non-Ed25519 key throws CryptoService, and the error holds no input.
+export fn verifyEd25519(publicKey: Ed25519PublicKey, message: string, signature: Ed25519Signature): bool {
+    let result = request(["crypto.verifyEd25519", publicKey, message, signature])
+    if not (result in ["0", "1"]) => throw CryptoService "Invalid signature verification result"
+    return result == "1"
+}
+
+/// Signs the UTF-8 `message` and returns the signature in standard base64 (88 characters).
+export fn signEd25519(privateKey: Ed25519PrivateKey, message: string): Ed25519Signature {
+    let signature: Ed25519Signature = request(["crypto.signEd25519", privateKey, message])
+    return signature
+}
+
+/// Returns a fresh key pair from the operating system's random source.
+export fn ed25519KeyPair(): Ed25519KeyPair {
+    let reply = service.call(["crypto.ed25519KeyPair"])
+    if not reply.ok or reply.values.length != 2 => throw CryptoService "Expected a key pair"
+    let publicKey: Ed25519PublicKey = reply.values[0]
+    let privateKey: Ed25519PrivateKey = reply.values[1]
+    return {publicKey: publicKey, privateKey: privateKey}
+}
