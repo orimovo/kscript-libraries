@@ -1,0 +1,280 @@
+"""Close an issue through a plain form on the locked VM and standalone builds.
+
+Run with python3 -B tests/issues_web.py /path/to/kscript /path/to/kscript-services.
+No browser script runs: every request is a form post or a page read over a
+private loopback listener, with disposable SQLite stores.
+"""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+import http.client
+import json
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import tempfile
+from urllib.parse import urlencode
+
+from browser_auth import configure
+from web import listening
+from webstack import FORM, ROOT, SUFFIX, run
+
+
+HOST = "issues.example.test"
+ORIGIN = "https://" + HOST
+PASSWORD = "Disposable passphrase!"
+TITLE = 'Joë\'s <script>alert("x")</script> & {csrf} $1'
+OTHER = "Team nine issue"
+# (account, team, may edit). The outsider has an account and no membership.
+ACCOUNTS = [("editor", 7, 1), ("reader", 7, 0), ("outsider", None, 0), ("neighbour", 9, 1)]
+
+
+def prepare(cli, app):
+    shutil.copytree(ROOT / "examples/issues-web", app)
+    manifest = app / "kscript.json"
+    original = manifest.read_text(encoding="utf-8")
+    spec = json.loads(original)
+    for dep in spec["dependencies"].values():
+        shutil.copytree(ROOT / "libraries" / dep["path"], app / dep["path"])
+    # Each service delegation is needed, and the listener right is too.
+    for name, dep in spec["dependencies"].items():
+        # Only the worker imports the queue.
+        entry = "worker.kscript" if name == "kscript/queue" else "main.kscript"
+        for grant in ("service", "listen"):
+            if dep.pop(grant, False):
+                manifest.write_text(json.dumps(spec), encoding="utf-8")
+                run([cli, "lock", entry], app, "KS_GRANT")
+                dep[grant] = True
+    manifest.write_text(original, encoding="utf-8")
+    # A slot the record does not have fails at compile time.
+    run([cli, "lock"], app)
+    views = app / "views.kscript"
+    source = views.read_text(encoding="utf-8")
+    views.write_text(source.replace("{record.issue.title}</h1>", "{record.issue.titel}</h1>"), encoding="utf-8")
+    run([cli, "check"], app, "KS_FIELD")
+    views.write_text(source, encoding="utf-8")
+
+    # Fixtures: accounts, and a direct store call that skips every route check.
+    calls = "".join(
+        f'let {name} = auth.register("{name}@example.test", "{PASSWORD}") ?? '
+        'throw Seed "Account exists"\n'
+        + (f'if not sql.execute("INSERT INTO members (subject, team, editor) VALUES ($1, $2, $3)", '
+           f'params: [{name}.subject, {team}, {editor}]).ok => throw Seed "member"\n' if team else "")
+        for name, team, editor in ACCOUNTS)
+    (app / "seed.kscript").write_text(
+        'import "kscript/auth" as auth\nimport "kscript/sql" as sql\n' + calls, encoding="utf-8")
+    (app / "refused.kscript").write_text(
+        'import "kscript/sql" as sql\nimport "./store.kscript" as store\n'
+        'let found = sql.query("SELECT subject, editor, team FROM members WHERE editor = 0 OR team = 9 ORDER BY team")\n'
+        'if found.rows.length != 2 => throw Probe "Expected a reader and a neighbour"\n'
+        'if store.close(found.rows[0].subject, 7, 12) != store.WriteResult.denied => throw Probe "reader"\n'
+        # The neighbour owns an issue 7 too, so only their own team's row may move.
+        'if store.close(found.rows[1].subject, 8, 12) != store.WriteResult.missing => throw Probe "missing"\n'
+        'if store.close("0"->repeat(64), 7, 12) != store.WriteResult.missing => throw Probe "stranger"\n',
+        encoding="utf-8")
+
+
+def build(cli, app, entry):
+    run([cli, "lock", entry + ".kscript"], app)
+    run([cli, "check", entry + ".kscript", "--locked"], app)
+    output = app / (entry + SUFFIX)
+    run([cli, "build", entry + ".kscript", "--out", output, "--locked"], app)
+    return output
+
+
+def sql(path, query, *params):
+    with closing(sqlite3.connect(path, timeout=10)) as db:
+        with db:
+            return db.execute(query, params).fetchall()
+
+
+def browser(address):
+    def request(path, status=200, cookie=None, data=None, **extra):
+        headers = {"Host": HOST}
+        if cookie:
+            headers["Cookie"] = cookie
+        if data is not None:
+            headers.update({"Origin": ORIGIN, "Content-Type": FORM, "Sec-Fetch-Site": "same-origin"})
+        headers.update(extra)
+        with closing(http.client.HTTPConnection(*address, timeout=12)) as client:
+            client.request("POST" if data is not None else "GET", path,
+                           urlencode(data) if data is not None else None, headers)
+            response = client.getresponse()
+            body = response.read().decode()
+        assert response.status in ([status] if isinstance(status, int) else status), (path, status, response.status)
+        assert response.getheader("Cache-Control") == "no-store"
+        assert "<script" not in body
+        issued = response.getheader("Set-Cookie", "")
+        if issued:
+            assert issued.endswith("; Secure; HttpOnly; SameSite=Lax")
+        return body, issued.split(";")[0], response
+
+    return request
+
+
+def token(page):
+    tokens = set(re.findall(r'name="csrf" value="([a-f0-9]{64})"', page))
+    assert len(tokens) == 1
+    return tokens.pop()
+
+
+def sign_in(request, name):
+    page, guest, _ = request("/login")
+    fields = dict(csrf=token(page), address=f"{name}@example.test", password=PASSWORD)
+    request("/login", 403, guest, dict(fields, password="Incorrect passphrase!"))
+    _, cookie, response = request("/login", 303, guest, fields)
+    assert response.getheader("Location") == "/login" and cookie != guest
+    return cookie, token(request("/login", cookie=cookie)[0])
+
+
+def state(store):
+    return (sql(store, "SELECT team, id, closed, revision FROM issues ORDER BY team, id"),
+            sql(store, "SELECT team, issue, revision, sent FROM outbox ORDER BY team, issue, revision"),
+            sql(store, "SELECT team, issue, revision FROM notices ORDER BY team, issue, revision"))
+
+
+def exercise(request, store):
+    start = state(store)
+    path = "/issues/7"
+    close = path + "/close"
+    request(path, 403)
+    accounts = {name: sign_in(request, name) for name, _, _ in ACCOUNTS}
+    cookie, csrf = accounts["editor"]
+    reader, reader_csrf = accounts["reader"]
+    outsider, outsider_csrf = accounts["outsider"]
+    neighbour, neighbour_csrf = accounts["neighbour"]
+
+    page = request(path, cookie=cookie)[0]
+    assert "<script" not in page and "&lt;script&gt;" in page and OTHER not in page
+    assert "Joë&#39;s" in page and "&#123;csrf}" in page
+    assert page.count('action="/issues/7/close"') == 1 and 'name="revision" value="12"' in page
+    assert token(page) == csrf
+    assert "<form" not in request(path, cookie=reader)[0]
+    other = request(path, cookie=neighbour)[0]
+    assert OTHER in other and "Joë" not in other
+    assert "Joë" not in request(path, 404, outsider)[0]
+    for missing in ["/issues/8", "/issues/07", "/issues/x", "/issues/9999999999999999999"]:
+        request(missing, 404, cookie)
+
+    fields = dict(csrf=csrf, revision=12)
+    # Every refusal below must leave the store exactly as it was.
+    request(close, 403, None, fields)
+    request(close, 403, reader, dict(csrf=reader_csrf, revision=12))
+    request(close, 404, outsider, dict(csrf=outsider_csrf, revision=12))
+    request(close, 403, cookie, dict(csrf=reader_csrf, revision=12))
+    request(close, 403, cookie, dict(csrf="0" * 64, revision=12))
+    request(close, 422, cookie, dict(revision=12))
+    request(close, 403, cookie, fields, Origin="https://elsewhere.example.test")
+    request(close, 403, cookie, fields, **{"Sec-Fetch-Site": "cross-site"})
+    request(close, 403, cookie, fields, Authorization="Bearer " + "0" * 64)
+    request(close, 415, cookie, fields, **{"Content-Type": "text/plain"})
+    request(close, 400, cookie, [*fields.items(), ("revision", "12")])
+    for extra in [dict(id=8), dict(team=9), dict(closed=0)]:
+        request(close, 422, cookie, dict(fields, **extra))
+    for revision in ["", "012", "-1", "12.0", "9" * 40]:
+        request(close, 422, cookie, dict(fields, revision=revision))
+    request(close, 405, cookie)
+    request("/issues/8/close", 404, cookie, fields)
+    page = request(close, 409, cookie, dict(fields, revision=11))[0]
+    assert 'name="revision" value="12"' in page
+    assert state(store) == start
+
+    # A right revoked after the page was read stops the write.
+    subject = sql(store, "SELECT subject FROM members WHERE team = 7 AND editor = 1")[0][0]
+    sql(store, "UPDATE members SET editor = 0 WHERE subject = ?", subject)
+    request(close, 403, cookie, fields)
+    assert state(store) == start
+    sql(store, "UPDATE members SET editor = 1 WHERE subject = ?", subject)
+
+    # A failure after the update rolls the whole transaction back.
+    sql(store, "INSERT INTO outbox (team, issue, revision) VALUES (7, 7, 13)")
+    request(close, 503, cookie, fields)
+    assert state(store)[0] == start[0]
+    sql(store, "DELETE FROM outbox")
+    assert state(store) == start
+
+    _, _, response = request(close, 303, cookie, fields)
+    assert response.getheader("Location") == path
+    page = request(path, cookie=cookie)[0]
+    assert "Closed" in page and "<form" not in page
+    closed = state(store)
+    assert closed[0] == [(7, 7, 1, 13), (9, 7, 0, 12)] and closed[1] == [(7, 7, 13, 0)]
+    assert "Closed" in request(close, 409, cookie, fields)[0]
+    request(close, 403, reader, dict(csrf=reader_csrf, revision=13))
+    assert state(store) == closed
+
+    # Two submissions of one revision make one change and one outbox row.
+    def submit(_):
+        return request(close, [303, 409], neighbour, dict(csrf=neighbour_csrf, revision=12))[2].status
+
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(pool.map(submit, range(2))) == [303, 409]
+    assert state(store)[1] == [(7, 7, 13, 0), (9, 7, 13, 0)]
+
+    request("/logout", 403, cookie, dict(csrf=reader_csrf))
+    request("/logout", 303, cookie, dict(csrf=csrf))
+    request(path, 403, cookie)
+
+
+def verify(cli, provider, root):
+    web = root / "web"
+    prepare(cli, web)
+    # Each entry has its own lock, so each gets its own copy of the application.
+    built = {}
+    for entry in ["migrate", "seed", "refused", "worker"]:
+        shutil.copytree(web, root / entry)
+        built[entry] = (root / entry, build(cli, root / entry, entry))
+    server = build(cli, web, "main")
+    for native in (False, True):
+        private = root / ("native" if native else "vm")
+        private.mkdir(mode=0o700)
+        stores = {name: str(private / (name + ".sqlite")) for name in ["database", "identity", "jobs"]}
+        store = stores["database"]
+        # The server has no queue and the worker has no sessions.
+        service = configure(provider, private / "app", {k: stores[k] for k in ["database", "identity"]} | {"crypto": True})
+        background = configure(provider, private / "worker", {k: stores[k] for k in ["database", "jobs"]})
+
+        def execute(entry, grant):
+            directory, executable = built[entry]
+            command = [executable] if native else [cli, "run", executable.stem + ".kscript"]
+            lock = [] if native else ["--locked"]
+            run([*command, "--service", grant, *lock], directory)
+
+        execute("migrate", background)
+        execute("seed", service)
+        for team, title in [(7, TITLE), (9, OTHER)]:
+            sql(store, "INSERT INTO issues (team, id, title, revision) VALUES (?, 7, ?, 12)", team, title)
+        start = state(store)
+        execute("refused", service)
+        assert state(store) == start
+
+        flags = ["--service", service, "--workers", "2"]
+        command = ([server, "--serve", "--listen", "127.0.0.1:0", *flags] if native else
+                   [cli, "serve", "--port", "0", *flags, "--locked"])
+        with listening(command, web) as (_, address):
+            exercise(browser(address), store)
+
+        execute("worker", background)
+        delivered = [(7, 7, 13), (9, 7, 13)]
+        assert state(store)[2] == delivered
+        assert not sql(stores["jobs"], "SELECT id FROM jobs")
+        # A crash between queueing and marking redelivers. One notice remains.
+        sql(store, "UPDATE outbox SET sent = 0")
+        execute("worker", background)
+        assert state(store)[2] == delivered
+        assert [row[3] for row in state(store)[1]] == [1, 1]
+        assert not sql(stores["jobs"], "SELECT id FROM jobs")
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Run Python with assertions enabled")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("cli", type=Path)
+    parser.add_argument("provider", type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as directory:
+        verify(args.cli.resolve(strict=True), args.provider.resolve(strict=True), Path(directory).resolve())
+    print("Issue tracker passed: authorised form edit, denied edits without effects, outbox delivered once")

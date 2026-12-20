@@ -1,0 +1,45 @@
+import "kscript/crypto" as crypto
+import "kscript/sql" as sql
+
+export interface Issue { id: int, title: string, closed: bool }
+// The team and revision stay beside the public record, never inside it.
+export interface Record { issue: Issue, team: int, revision: int, editor: bool }
+export interface Lookup { available: bool, record: Record? }
+export enum WriteResult { saved, conflict, denied, missing, unavailable }
+
+/// Every read is scoped to the caller's membership. The team comes from that
+/// row and never from the request.
+export fn find(subject: string, id: int): Lookup {
+    let found = sql.query("SELECT i.team, i.id, i.title, i.closed, i.revision, m.editor FROM issues i JOIN members m ON m.team = i.team WHERE m.subject = $1 AND i.id = $2", params: [subject, id])
+    if not found.ok => return {available: false, record: null}
+    if found.rows.length != 1 => return {available: true, record: null}
+    let row = found.rows[0]
+    let closed = row.closed == 1
+    return {available: true, record: {
+        issue: {id: row.id, title: row.title, closed: closed},
+        team: row.team, revision: row.revision, editor: row.editor == 1
+    }}
+}
+
+/// Close an issue and record its notification in one transaction. The update
+/// repeats the membership and revision checks, so a right revoked after the
+/// page was read refuses the write. The outbox row is selected by a token only
+/// this attempt wrote, so a refused update queues nothing.
+export fn close(subject: string, id: int, expected: int): WriteResult {
+    let change = crypto.randomToken()
+    let result = sql.transaction([
+        sql.statement("UPDATE issues SET closed = 1, revision = revision + 1, change = $1 WHERE id = $2 AND revision = $3 AND closed = 0 AND team IN (SELECT team FROM members WHERE subject = $4 AND editor = 1)",
+            params: [change, id, expected, subject]),
+        sql.statement("INSERT INTO outbox (team, issue, revision) SELECT team, id, revision FROM issues WHERE id = $1 AND change = $2",
+            params: [id, change])
+    ])
+    if not result.ok => return WriteResult.unavailable
+    if result.affected == 2 => return WriteResult.saved
+    if result.affected != 0 => return WriteResult.unavailable
+    // Nothing changed. Read again, in the caller's scope, to say why.
+    let current = find(subject, id)
+    if not current.available => return WriteResult.unavailable
+    let record = current.record
+    if record == null => return WriteResult.missing
+    return record.issue.closed or record.revision != expected ? WriteResult.conflict : WriteResult.denied
+}

@@ -331,8 +331,35 @@ jobs:
           python3 -B tests/reactive.py "$cli" "$service"
           python3 -B tests/application.py "$cli" "$service"
           python3 -B tests/fullstack.py "$cli" "$service"
+          python3 -B tests/issues_web.py "$cli" "$service"
           python3 -B tests/readme_examples.py "$cli" "$service"
           python3 -B tests/delivery.py "$cli" "$service"
+
+  # Typed views in this tree must still render on released compilers, not only
+  # on kscript-lang main. Add each new release here, pinned to its commit.
+  view-releases:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { release: v0.7.0, commit: bb684d219933668621a02b87a971cce820fa6601 }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: orimovo/kscript-lang
+          ref: ${{ matrix.commit }}
+          path: toolchain
+          persist-credentials: false
+      - name: Build the released host
+        working-directory: toolchain
+        run: cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
+      - name: Render typed views on ${{ matrix.release }}
+        run: python3 -B tests/view_render.py toolchain/target/release/kscript
 
   versions:
     runs-on: ubuntu-24.04
@@ -349,7 +376,7 @@ jobs:
   # The one check the shared Mergify queue requires (orimovo/mergify-config).
   ci-ok:
     if: always()
-    needs: [discover, build, catalog, companion-linux, companions, libraries, versions]
+    needs: [discover, build, catalog, companion-linux, companions, libraries, view-releases, versions]
     permissions:
       actions: read
     runs-on: ubuntu-24.04
