@@ -336,13 +336,10 @@ jobs:
           python3 -B tests/delivery.py "$cli" "$service"
 
   # Typed views in this tree must still render on released compilers, not only
-  # on kscript-lang main. Add each new release here, pinned to its commit.
+  # on kscript-lang main. The ref is v0.7.0, written as its commit so that the job
+  # only ever builds reviewed code. Copy the job for each new release.
   view-releases:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { release: v0.7.0, commit: bb684d219933668621a02b87a971cce820fa6601 }
+    name: view-releases (v0.7.0)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -352,13 +349,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: orimovo/kscript-lang
-          ref: ${{ matrix.commit }}
+          ref: bb684d219933668621a02b87a971cce820fa6601
           path: toolchain
           persist-credentials: false
       - name: Build the released host
         working-directory: toolchain
         run: cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
-      - name: Render typed views on ${{ matrix.release }}
+      - name: Render typed views on v0.7.0
         run: python3 -B tests/view_render.py toolchain/target/release/kscript
 
   versions:
