@@ -1,0 +1,163 @@
+// Server WebSocket routes. The host owns each connection and checks the
+// handshake again, so this adapter only routes and decides. One entry serves
+// HTTP and sockets: `receive()` waits for a connection or a socket event.
+export interface Event { kind: string, socket: int, data: string, code: int, peer: bool, head: string, key: string }
+export interface Upgrade { path: string, query: string, headers: map }
+
+export fn receive(): Event {
+    let raw = hostSocket({op: "next"})
+    return {
+        kind: raw->get("kind", ""),
+        socket: raw->get("socket", 0),
+        data: raw->get("data", ""),
+        code: raw->get("code", 0),
+        peer: raw->get("peer", false),
+        head: raw->get("head", ""),
+        key: raw->get("key", "")
+    }
+}
+
+fn token(text: string): bool {
+    return text != "" and text->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'*+-.^_`|~")
+}
+
+// The upgrade request in an HTTP event, or null for any other request.
+// Headers are data: names are lowercased. A repeated list header (Connection,
+// Cookie, X-Forwarded-For) is joined in order, as proxies add them. Any other
+// repeated name makes it null, so a doubled Authorization or Origin is never
+// resolved by picking one.
+export fn upgrade(event: Event): Upgrade? {
+    if event.kind != "http" or event.head.length > 65536 { return null }
+    let lines = event.head->split("\r\n")
+    let parts = lines[0]->split(" ")
+    if parts.length != 3 or parts[0] != "GET" or not parts[1]->startsWith("/") { return null }
+    var headers = {}
+    for i in 1..(lines.length - 2) {
+        let key = lines[i]->before(":")
+        if key == lines[i] or not token(key) { return null }
+        let name = key->lower()
+        var value = lines[i]->after(":")->trim()
+        if headers->has(name) {
+            if not (name == "connection" or name == "cookie" or name == "x-forwarded-for") { return null }
+            let joiner = if name == "cookie" { "; " } else { ", " }
+            value = headers->get(name, "") + joiner + value
+            if value.length > 65536 { return null }
+        }
+        headers = headers->set(name, value)
+    }
+    if not headers->get("upgrade", "")->lower()->contains("websocket") { return null }
+    var path = parts[1]
+    var query = ""
+    if path->contains("?") {
+        query = path->after("?")
+        path = path->before("?")
+    }
+    return {path: path, query: query, headers: headers}
+}
+
+// The parameters when `pattern` matches the path, else null. A `:name`
+// segment takes one non-empty segment. Everything else matches exactly.
+export fn route(request: Upgrade, pattern: string): map? {
+    let want = pattern->split("/")
+    let have = request.path->split("/")
+    if want.length != have.length { return null }
+    var params = {}
+    for i in 0..want.length {
+        if want[i]->startsWith(":") {
+            if have[i] == "" { return null }
+            params = params->set(want[i]->slice(1), have[i])
+        } else if want[i] != have[i] {
+            return null
+        }
+    }
+    return params
+}
+
+fn reason(status: int): string {
+    if status == 400 { return "Bad Request" }
+    if status == 401 { return "Unauthorized" }
+    if status == 403 { return "Forbidden" }
+    if status == 404 { return "Not Found" }
+    if status == 409 { return "Conflict" }
+    if status == 429 { return "Too Many Requests" }
+    if status == 503 { return "Service Unavailable" }
+    if status >= 500 { return "Server Error" }
+    return "Client Error"
+}
+
+fn delay(ms: int): bool => ms >= 100 and ms <= 86400000
+
+fn timerKey(key: string): bool {
+    return key.length <= 128 and key != "" and key->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-/")
+}
+
+// Answers with a plain status instead of upgrading. 400 to 599 only.
+export fn refuse(status: int): bool {
+    if status < 400 or status > 599 { return false }
+    let text = reason(status)
+    return hostSend("HTTP/1.1 {status} {text}\r\nContent-Length: 0\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n")
+}
+
+// Upgrades the connection and returns its handle, or answers with the status
+// the host gave (400 bad headers, 403 origin, 409 name taken, 503 full) and
+// returns null. `origins` lists the browser origins allowed, exactly. A claimed
+// `name` belongs to one socket: `replace` closes the old one with 1008.
+// `labels` can only be closed by. The limit is 1 MiB. `idle` (100 to 86400000
+// ms, 0 for the host's limit) shortens the silence allowed; the host refuses a
+// value above its own limit. A bad `idle` is answered with 500 and null.
+export fn accept(maxMessage: int = 65536, origins: list? = null, name: string = "", replace: bool = false, labels: list? = null, idle: int = 0): int? {
+    if idle != 0 and not delay(idle) {
+        refuse(500)
+        return null
+    }
+    var options = {op: "upgrade", maxMessage: maxMessage, origins: origins ?? [], replace: replace, labels: labels ?? []}
+    if name != "" { options = options->set("name", name) }
+    if idle != 0 { options = options->set("idle", idle) }
+    let result = hostSocket(options)
+    let handle = result->get("socket", null)
+    if handle == null {
+        refuse(result->get("status", 400))
+        return null
+    }
+    return handle
+}
+
+export fn send(socket: int, text: string): bool => hostSocket({op: "send", socket: socket, text: text})->get("ok", false)
+export fn sendTo(name: string, text: string): bool => hostSocket({op: "send", name: name, text: text})->get("ok", false)
+
+// Codes: 1000, 1008, 1009 or 4000 to 4999.
+export fn close(socket: int, code: int = 1000): bool => hostSocket({op: "close", socket: socket, code: code})->get("ok", false)
+export fn closeTo(name: string, code: int = 1000): bool => hostSocket({op: "close", name: name, code: code})->get("ok", false)
+export fn closeAll(label: string, code: int = 1000): int => hostSocket({op: "closeAll", label: label, code: code})->get("count", 0)
+
+// Timers fire as one `timer` event with `socket` and `key`. A socket has at
+// most 4. A key is 1 to 128 of letters, digits and . _ : - /; a delay is 100
+// ms to 24 h. A bad key or delay returns false and sets nothing. A fifth key,
+// or a socket that is gone, is the host's to refuse. Setting a key again
+// replaces its timer. Closing the socket removes its timers.
+export fn timer(socket: int, key: string, after: int): bool {
+    if not timerKey(key) or not delay(after) { return false }
+    return hostSocket({op: "timer", socket: socket, key: key, after: after})->get("ok", false)
+}
+
+// Fires after `every` ms and again each `every` ms; `after` sets the first delay.
+export fn repeat(socket: int, key: string, every: int, after: int = 0): bool {
+    if not timerKey(key) or not delay(every) { return false }
+    if after != 0 and not delay(after) { return false }
+    var options = {op: "timer", socket: socket, key: key, every: every}
+    if after != 0 { options = options->set("after", after) }
+    return hostSocket(options)->get("ok", false)
+}
+
+// True when a timer or its waiting event was stopped.
+export fn cancelTimer(socket: int, key: string): bool {
+    if not timerKey(key) { return false }
+    return hostSocket({op: "cancelTimer", socket: socket, key: key})->get("ok", false)
+}
+
+// Closes the socket with 1008 after `ms` without a frame, from now. It can
+// only shorten the host limit (300 s by default): the host refuses more.
+export fn idle(socket: int, ms: int): bool {
+    if not delay(ms) { return false }
+    return hostSocket({op: "idle", socket: socket, after: ms})->get("ok", false)
+}
