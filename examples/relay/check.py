@@ -17,6 +17,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import socket
 import struct
@@ -154,9 +155,9 @@ class Run:
         assert SECRET not in text
         return text, {c.split("=", 1)[0]: c.split(";")[0] for c in got.get_all("Set-Cookie", [])}
 
-    def authorize(self, entry, cookie, claims):
+    def authorize(self, started, cookie, claims):
         """Walk a sign-in through the fake provider. Returns the callback's page and cookies."""
-        page, cookies = self.request("GET", entry, cookie)
+        page, cookies = started
         query = {k: v[0] for k, v in parse_qs(urlsplit(refresh(page)).query).items()}
         self.codes += 1
         code = f"{self.address[1]}-{self.codes}"
@@ -166,16 +167,19 @@ class Run:
         return self.request("GET", callback, "; ".join(filter(None, [cookie, login])))
 
     def sign_in(self, subject):
-        return self.authorize("/auth/login", "", {"sub": subject})[1]["__Host-oidc-session"]
+        return self.authorize(self.request("GET", "/auth/login"), "", {"sub": subject})[1]["__Host-oidc-session"]
 
     def step_up(self, cookie, claims):
         """Returns the session the step-up ended with, or the one it began with."""
-        return self.authorize("/auth/step-up", cookie, claims)[1].get("__Host-oidc-session", cookie)
+        assert refresh(self.form("/auth/step-up", cookie, {})[0]) == "/auth/step-up"
+        started = self.request("GET", "/auth/step-up", cookie)
+        self.request("GET", "/auth/step-up", cookie, expected=403)
+        return self.authorize(started, cookie, claims)[1].get("__Host-oidc-session", cookie)
 
     def form(self, path, cookie, fields, expected=200):
         csrf = re.search('value="([a-f0-9]{64})"', self.request("GET", "/", cookie)[0])[1]
         return self.request("POST", path, cookie, urlencode({"csrf": csrf, **fields}), expected,
-                            Origin=ORIGIN, **{"Sec-Fetch-Site": "same-origin"})[0]
+                            Origin=ORIGIN, **{"Sec-Fetch-Site": "same-origin"})
 
     # The agent side.
     def key_pair(self):
@@ -191,8 +195,9 @@ class Run:
     def signed(self, agent, target, method="GET", body="", skew=0):
         now = str(int(time.time()) + skew)
         digest = __import__("hashlib").sha256(body.encode()).hexdigest()
-        message = f"rw-relay-v1\n{method} {target}\n{now}\n{digest}"
-        return {"Authorization": "Bearer " + agent["token"], "X-RW-Time": now,
+        nonce = secrets.token_urlsafe(16)
+        message = f"rw-relay-v1\n{method} {target}\n{now}\n{nonce}\n{digest}"
+        return {"Authorization": "Bearer " + agent["token"], "X-RW-Time": now, "X-RW-Nonce": nonce,
                 "X-RW-Signature": self.sign(agent["private"], message)}
 
     def open(self, agent, target, expected=101, headers=None):
@@ -251,7 +256,7 @@ def cases(run):
 
     def warden(cookie):
         public, private = run.key_pair()
-        return {**json.loads(run.form("/wardens", cookie, {"publicKey": public})), "private": private}
+        return {**json.loads(run.form("/wardens", cookie, {"publicKey": public})[0]), "private": private}
 
     # Small-order, foreign and malformed keys are never stored.
     for key in (SMALL_ORDER, "ssh-rsa " + "A" * 64, "A" * 43 + "!", "short"):
@@ -273,9 +278,18 @@ def cases(run):
 
     def join_code(cookie, subject, of):
         session = run.step_up(cookie, {"sub": subject, "auth_time": int(time.time()) + 5})
-        code = json.loads(run.form("/machines", session, {"warden": of["id"]}))["code"]
+        # The confirmation belongs to the session that stepped up. Another live
+        # session of the account, or the one it replaced, cannot spend it.
+        for stolen in (run.sign_in(subject), cookie):
+            run.form("/machines", stolen, {"warden": of["id"]}, expected=403)
+        code = json.loads(run.form("/machines", session, {"warden": of["id"]})[0])["code"]
         run.form("/machines", session, {"warden": of["id"]}, expected=403)
         return session, code
+
+    # Starting a step-up is a same-origin POST with the CSRF token.
+    run.request("GET", "/auth/step-up", owner, expected=403)
+    run.request("POST", "/auth/step-up", owner, urlencode({"csrf": "0" * 64}), 403,
+                Origin=ORIGIN, **{"Sec-Fetch-Site": "same-origin"})
 
     run.form("/machines", owner, {"warden": second["id"]}, expected=404)
     owner, code = join_code(owner, "player-1", first)
@@ -311,12 +325,14 @@ def cases(run):
         run.signed(one, control_path, skew=-3600),
         run.signed(one, control_path, skew=3600),
         {**good, "X-RW-Signature": FORGED},
+        {k: v for k, v in good.items() if k != "X-RW-Nonce"},
+        {**good, "X-RW-Nonce": "B" * 22},
     ]
     for headers in refused:
         run.open(one, control_path, expected=401, headers=headers)
     # A failed handshake or a browser is refused by the host, whatever it signs.
-    run.open(one, control_path, expected=400, headers={**good, "Sec-WebSocket-Version": "12"})
-    run.open(one, control_path, expected=403, headers={**good, "Origin": ORIGIN})
+    for extra, expected in (({"Sec-WebSocket-Version": "12"}, 400), ({"Origin": ORIGIN}, 403)):
+        run.open(one, control_path, expected=expected, headers={**run.signed(one, control_path), **extra})
     run.open(first, control_path, expected=403)
     run.open(one, "/agent/v1/relay/stream/new?machine=" + one["id"], expected=404)
     run.open(one, "/agent/v1/relay/other", expected=404)
@@ -329,6 +345,9 @@ def cases(run):
         started = time.monotonic()
         status, text, _ = call(run.address, "GET", check_path, headers=headers)
         assert status == expected and time.monotonic() - started < 2, (status, text)
+        # An accepted request is refused when it is sent again.
+        if expected != 401:
+            assert call(run.address, "GET", check_path, headers=headers)[0] == 401
         return text
 
     poll(one, 204)
@@ -351,7 +370,12 @@ def cases(run):
     idle_started = time.monotonic()
     idle_side, idle_other, _ = run.paired(second, two, idle_control)
 
-    control = run.control(one)
+    # A captured upgrade cannot be replayed to take over the control socket:
+    # the replay is refused and the first socket goes on hearing of streams.
+    captured = run.signed(one, control_path)
+    control = run.open(one, control_path, headers=captured)
+    time.sleep(0.2)
+    run.open(one, control_path, expected=401, headers=captured)
     # Unpaired after 30 s: closed with 4408 and the id is spent.
     started = time.monotonic()
     alone, target = run.new_stream(first, one, control)
@@ -429,6 +453,46 @@ def cases(run):
     run.open(first, ninth, expected=404)
     poll(one, 401)
     run.form("/machines/remove", owner, {"machine": one["id"]}, expected=404)
+
+    # Wardens are capped for each account (one is linked already) and in all.
+    def link(cookie, expected):
+        public, private = run.key_pair()
+        text = run.form("/wardens", cookie, {"publicKey": public}, expected)[0]
+        return {**json.loads(text), "private": private} if expected == 200 else None
+
+    for _ in range(4):
+        spare = link(owner, 200)
+    link(owner, 429)
+    link(owner, 429)
+    # The other account is not affected, and refusals used none of the 20.
+    for _ in range(4):
+        link(other_owner, 200)
+    for subject in ("player-11", "player-12"):
+        session = run.sign_in(subject)
+        for _ in range(5):
+            link(session, 200)
+    link(run.sign_in("player-13"), 429)
+
+    # One agent's accepted requests, and so its stored nonces, are capped.
+    def signed_report(expected):
+        target = f"/agent/v1/wardens/check?machine={two['id']}"
+        status, text, _ = call(run.address, "POST", target, "x",
+                               {"Host": HOST, **run.signed(spare, target, "POST", "x")})
+        assert status == expected, (expected, status, text)
+
+    for _ in range(200):
+        signed_report(404)
+    signed_report(401)
+
+    # Step-up starts are capped, which caps join codes and machines.
+    statuses = []
+    while 429 not in statuses and len(statuses) <= 10:
+        csrf = re.search('value="([a-f0-9]{64})"', run.request("GET", "/", owner)[0])[1]
+        statuses.append(call(run.address, "POST", "/auth/step-up", urlencode({"csrf": csrf}),
+                             {"Host": HOST, "Cookie": owner, "Origin": ORIGIN, "Sec-Fetch-Site": "same-origin",
+                              "Content-Type": "application/x-www-form-urlencoded"})[0])
+    # Six were used above: four refused claims, one other account and the code.
+    assert statuses == [200] * 4 + [429], statuses
 
     # Five minutes of silence closes the idle stream, and no sooner.
     remaining = 320 - (time.monotonic() - idle_started)

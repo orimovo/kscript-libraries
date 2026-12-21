@@ -14,6 +14,14 @@ export const origin = "https://relay.example.test"
 export const maxFrame = 49152
 export const unpaired = 30000
 export const idleLimit = 300000
+// Everything a signed-in owner or an agent can write to `kscript/shared` is
+// capped below, so nobody can fill the cache and push out another's codes,
+// slots or limit counts.
+export const wardensPerOwner = 5
+export const wardensInAll = 20
+export const stepUpsPerOwner = 10
+export const stepUpsInAll = 40
+export const signedRequests = 200
 
 fn page(request: http.Request, location: string, cookies: list<http.Cookie>): bool => http.respond(request, 200, oidc.landing(location), "text/html", cookies: cookies)
 fn refuse(request: http.Request, status: http.StatusCode): bool => http.respond(request, status)
@@ -41,11 +49,13 @@ fn store(key: string, record: map, ttl: duration) {
 
 // The record of the agent that sent this request, or null. It needs the bearer
 // token and an Ed25519 signature, by that agent's key, over the method, target,
-// time and body.
+// time, nonce and body. A nonce is accepted once.
 fn authenticate(headers: map, method: string, target: string, body: string): map? {
     let bearer: string = headers->get("authorization", "")
     let time: string = headers->get("x-rw-time", "")
     let signature: string = headers->get("x-rw-signature", "")
+    let nonce: string = headers->get("x-rw-nonce", "")
+    if nonce.length < 16 or nonce.length > 64 or not nonce->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") { return null }
     if not bearer->startsWith("Bearer ") or bearer.length > 200 { return null }
     if not time->isNumeric() or time.length > 12 { return null }
     if signature == "" or signature.length > 128 { return null }
@@ -55,8 +65,13 @@ fn authenticate(headers: map, method: string, target: string, body: string): map
     if record == null { return null }
     if (clock()->divFloor(1000) - time->toInt(0))->abs() > 60 { return null }
     let key: string = record->get("key", "")
-    let message = "rw-relay-v1\n{method} {target}\n{time}\n{crypto.sha256(body)}"
+    let message = "rw-relay-v1\n{method} {target}\n{time}\n{nonce}\n{crypto.sha256(body)}"
     if not crypto.verifyEd25519(key, message, signature) { return null }
+    // Only the key's holder reaches here. The count bounds its stored nonces,
+    // and each outlives the 120 s in which its time stays acceptable.
+    if not shared.take("signed:{id ?? ""}", limit: signedRequests, per: 125s).allowed { return null }
+    let first = crypto.randomToken()
+    if shared.add("nonce:{id ?? ""}:{nonce}", first, ttl: 125s) != first { return null }
     return record->set("id", id ?? "")
 }
 
@@ -269,34 +284,72 @@ fn member(request: http.Request): map? {
     return input.values->set("subject", subject)
 }
 
-fn stepUp(request: http.Request) {
-    let subject = oidc.viewer(request).account?.subject ?? ""
-    if subject == "" or subject.length > 200 {
+// The session token of a request, or empty. `oidc` accepts exactly one.
+fn sessionOf(headers: map): string {
+    let raw: string = headers->get("cookie", "")
+    var found = ""
+    var count = 0
+    for part in raw->split(";") {
+        let entry = part->trim()
+        if entry->startsWith("__Host-oidc-session=") {
+            found = entry->after("=")
+            count += 1
+        }
+    }
+    return count == 1 ? found : ""
+}
+
+// The CSRF-checked half: it records the start, then moves this session on to
+// the GET that `oidc.begin` needs.
+fn startStepUp(request: http.Request) {
+    let form = member(request)
+    let session = sessionOf(request.headers)
+    if form == null or session == "" {
         refuse(request, http.forbidden)
         return
     }
-    let begun = clock()
+    let subject: string = form->get("subject", "")
+    if not shared.take("stepups:{subject}", limit: stepUpsPerOwner, per: 7d).allowed or not shared.take("stepups", limit: stepUpsInAll, per: 7d).allowed {
+        refuse(request, http.tooManyRequests)
+        return
+    }
+    shared.put("stepup:{crypto.sha256(session)}", "{clock()}", ttl: 10m)
+    shared.put("go:{crypto.sha256(session)}", "yes", ttl: 1m)
+    page(request, "/auth/step-up", [])
+}
+
+// Runs once for each start, so another site cannot restart a step-up.
+fn stepUp(request: http.Request) {
+    let session = sessionOf(request.headers)
+    if session == "" or not shared.forget("go:{crypto.sha256(session)}") {
+        refuse(request, http.forbidden)
+        return
+    }
     let signin = oidc.begin(request, "/step-up", prompt: "login", maxAge: 300)
     if signin == null {
         refuse(request, http.serviceUnavailable)
         return
     }
-    shared.put("stepup:{subject}", "{begun}", ttl: 10m)
     page(request, signin?.location ?? "/", signin?.cookies ?? [])
 }
 
-// Confirm only when the same person signed in again after this site began the
-// step-up. The start is spent whatever the answer.
+// Confirm only when the same person signed in again after this session began the
+// step-up. The start is spent whatever the answer, and the confirmation belongs
+// to the new session alone, never to the account's other sessions.
 fn callback(request: http.Request) {
     let before = oidc.viewer(request).account?.subject ?? ""
+    let old = sessionOf(request.headers)
     let finish = oidc.finish(request)
     let subject = finish.account?.subject ?? ""
-    if finish.outcome == oidc.Outcome.signedIn and finish.returnTo == "/step-up" and before != "" and before.length <= 200 {
-        let start = shared.get("stepup:{before}")
-        shared.forget("stepup:{before}")
+    if finish.outcome == oidc.Outcome.signedIn and finish.returnTo == "/step-up" and before != "" and old != "" {
+        let slot = "stepup:{crypto.sha256(old)}"
+        let start = shared.get(slot)
+        shared.forget(slot)
         // `authTime` is whole seconds, so allow the rest of that second.
         if subject == before and start != null and finish.authTime != null and (finish.authTime ?? 0) * 1000 + 999 >= (start ?? "")->toInt(0) {
-            shared.put("confirmed:{before}", "yes", ttl: 5m)
+            for issued in finish.cookies {
+                if issued.name == "__Host-oidc-session" { shared.put("confirmed:{crypto.sha256(issued.value)}", "yes", ttl: 5m) }
+            }
         }
     }
     page(request, finish.returnTo, finish.cookies)
@@ -314,6 +367,13 @@ fn addWarden(request: http.Request) {
         refuse(request, http.badRequest)
         return
     }
+    // The account's own count comes first, so a refused account uses none of
+    // the shared one. Each record lasts as long as its window.
+    let subject: string = form->get("subject", "")
+    if not shared.take("wardens:{subject}", limit: wardensPerOwner, per: 7d).allowed or not shared.take("wardens", limit: wardensInAll, per: 7d).allowed {
+        refuse(request, http.tooManyRequests)
+        return
+    }
     answer(request, enrol("w_", {"kind": "warden", "owner": form->get("subject", ""), "key": key}))
 }
 
@@ -329,7 +389,7 @@ fn addMachine(request: http.Request) {
     let owned = load("agent:{warden->slice(0, 64)}")
     if owned == null or owned->get("kind", "") != "warden" or owned->get("owner", "") != subject {
         refuse(request, http.notFound)
-    } else if not shared.forget("confirmed:{subject}") {
+    } else if not shared.forget("confirmed:{crypto.sha256(sessionOf(request.headers))}") {
         refuse(request, http.forbidden)
     } else {
         let code = crypto.randomUrlToken()
@@ -446,6 +506,8 @@ fn web_(request: http.Request) {
         }
     } else if route == "GET /auth/callback" {
         callback(request)
+    } else if route == "POST /auth/step-up" {
+        startStepUp(request)
     } else if route == "GET /auth/step-up" {
         stepUp(request)
     } else if route == "GET /step-up" {
