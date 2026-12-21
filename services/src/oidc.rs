@@ -16,6 +16,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::runtime::{Builder, Runtime};
 
 type Reply = Result<Vec<String>, &'static str>;
+// Subject, name, email and when the person last authenticated.
+type Identified = (String, String, String, Option<i64>);
 
 const LOGIN_SECONDS: i64 = 600;
 const MAX_LOGINS: i64 = 16_384;
@@ -33,6 +35,8 @@ const SKEW: i64 = 60;
 const NOTICE_AGE: i64 = 600;
 const QUESTION_AGE: i64 = 120;
 const MAX_SESSION_SECONDS: i64 = 2_592_000;
+// Longest `maxAge` a step-up may ask for.
+const MAX_AUTH_AGE: i64 = 2_592_000;
 
 const PURGED: &str = "https://schemas.openid.net/secevent/risc/event-type/account-purged";
 const VERIFICATION: &str = "https://schemas.openid.net/secevent/ssf/event-type/verification";
@@ -182,6 +186,46 @@ fn time(claims: &Map<String, Value>, name: &str) -> Option<i64> {
         .map(|t| t as i64)
 }
 
+// What a sign-in asked of the provider beyond the usual: a forced prompt and
+// a longest age for the person's last authentication.
+#[derive(Clone, Copy, Default)]
+struct Step {
+    prompt_login: bool,
+    max_age: Option<i64>,
+    // When the sign-in began, in seconds.
+    started: i64,
+}
+
+impl Step {
+    fn requested(&self) -> bool {
+        self.prompt_login || self.max_age.is_some()
+    }
+}
+
+// The moment the person last authenticated, from `auth_time`. A claim that is
+// not a number, is negative or lies in the future is never passed on. When the
+// sign-in asked for a step-up, the claim is required and must also be recent
+// enough, and any failure is `Err`. Otherwise a bad claim is just dropped.
+fn authenticated(claims: &Map<String, Value>, now: i64, step: &Step) -> Result<Option<i64>, ()> {
+    let issued = time(claims, "iat").ok_or(())?;
+    let at = match claims.get("auth_time") {
+        Some(Value::Number(_)) => time(claims, "auth_time"),
+        _ => None,
+    }
+    .filter(|at| *at <= now + SKEW && *at <= issued + SKEW);
+    if !step.requested() {
+        return Ok(at);
+    }
+    let at = at.ok_or(())?;
+    if step.max_age.is_some_and(|age| now - at > age + SKEW) {
+        return Err(());
+    }
+    if step.prompt_login && at < step.started - SKEW {
+        return Err(());
+    }
+    Ok(Some(at))
+}
+
 fn audiences(claims: &Map<String, Value>) -> Vec<&str> {
     match claims.get("aud") {
         Some(Value::String(one)) => vec![one],
@@ -328,6 +372,18 @@ impl Oidc {
         ",
         )
         .map_err(|_| "storage")?;
+        // Sign-ins pending from an earlier version gain the defaults: no step-up.
+        let columns: Vec<String> = db
+            .prepare("SELECT name FROM pragma_table_info('oidc_logins')")
+            .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect())
+            .map_err(|_| "storage")?;
+        if !columns.iter().any(|c| c == "prompt") {
+            db.execute_batch(
+                "ALTER TABLE oidc_logins ADD COLUMN prompt TEXT NOT NULL DEFAULT '';
+                 ALTER TABLE oidc_logins ADD COLUMN max_age INTEGER;",
+            )
+            .map_err(|_| "storage")?;
+        }
         Ok(Self {
             issuer_origin: issuer.origin().ascii_serialization(),
             settings,
@@ -341,7 +397,10 @@ impl Oidc {
 
     pub fn call(&mut self, fields: &[String], db: &mut Connection) -> Reply {
         match fields {
-            [op, return_to] if op == "oidc.begin" => self.begin(db, return_to),
+            [op, return_to] if op == "oidc.begin" => self.begin(db, return_to, "", ""),
+            [op, return_to, prompt, max_age] if op == "oidc.begin" => {
+                self.begin(db, return_to, prompt, max_age)
+            }
             [op, secret, state, code, error] if op == "oidc.finish" => {
                 self.finish(db, secret, state, code, error)
             }
@@ -546,7 +605,30 @@ impl Oidc {
             }))
     }
 
-    fn begin(&mut self, db: &mut Connection, return_to: &str) -> Reply {
+    fn begin(
+        &mut self,
+        db: &mut Connection,
+        return_to: &str,
+        prompt: &str,
+        max_age: &str,
+    ) -> Reply {
+        // Anything but the two exact forms is refused before the provider is asked.
+        if !matches!(prompt, "" | "login") {
+            return Err("input");
+        }
+        let max_age: Option<i64> = if max_age.is_empty() {
+            None
+        } else if max_age.len() <= 7 && max_age.bytes().all(|b| b.is_ascii_digit()) {
+            Some(
+                max_age
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|n| *n <= MAX_AUTH_AGE)
+                    .ok_or("input")?,
+            )
+        } else {
+            return Err("input");
+        };
         let endpoint = self.discover()?.authorization.clone();
         // Warm the key cache now so the callback has less to fetch. A failure
         // here is retried when the token is checked.
@@ -572,14 +654,18 @@ impl Oidc {
         )
         .map_err(|_| "storage")?;
         tx.execute(
-            "INSERT INTO oidc_logins VALUES (?1,?2,?3,?4,?5,?6)",
+            "INSERT INTO oidc_logins
+             (digest, state, nonce, verifier, return_to, expires_at, prompt, max_age)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
             params![
                 digest(&secret),
                 digest(&state),
                 nonce,
                 verifier,
                 safe_path(return_to),
-                now + LOGIN_SECONDS
+                now + LOGIN_SECONDS,
+                prompt,
+                max_age
             ],
         )
         .map_err(|_| "storage")?;
@@ -606,6 +692,13 @@ impl Oidc {
             ("code_challenge", challenge.as_str()),
             ("code_challenge_method", "S256"),
         ]);
+        if !prompt.is_empty() {
+            url.query_pairs_mut().append_pair("prompt", prompt);
+        }
+        if let Some(age) = max_age {
+            url.query_pairs_mut()
+                .append_pair("max_age", &age.to_string());
+        }
         Ok(vec![secret, LOGIN_SECONDS.to_string(), url.into()])
     }
 
@@ -624,16 +717,26 @@ impl Oidc {
         // Only a callback carrying the right state spends the sign-in, so
         // another site cannot cancel it. The first such callback spends it,
         // whatever happens next.
-        let pending: Option<(String, String, String, i64)> = db
+        type Pending = (String, String, String, i64, String, Option<i64>);
+        let pending: Option<Pending> = db
             .query_row(
                 "DELETE FROM oidc_logins WHERE digest=?1 AND state=?2
-                 RETURNING nonce, verifier, return_to, expires_at",
+                 RETURNING nonce, verifier, return_to, expires_at, prompt, max_age",
                 params![digest(secret), digest(state)],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
             )
             .optional()
             .map_err(|_| "storage")?;
-        let Some((nonce, verifier, return_to, expires)) = pending else {
+        let Some((nonce, verifier, return_to, expires, prompt, max_age)) = pending else {
             let waiting: bool = db
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM oidc_logins WHERE digest=?1 AND expires_at>?2)",
@@ -661,7 +764,14 @@ impl Oidc {
         if code.is_empty() || code.len() > 4096 {
             return outcome("failed");
         }
-        let Some((subject, name, email)) = self.exchange(code, &verifier, &nonce).unwrap_or(None)
+        let step = Step {
+            prompt_login: prompt == "login",
+            max_age,
+            started: expires - LOGIN_SECONDS,
+        };
+        let Some((subject, name, email, auth_time)) = self
+            .exchange(code, &verifier, &nonce, &step)
+            .unwrap_or(None)
         else {
             return outcome("failed");
         };
@@ -711,6 +821,7 @@ impl Oidc {
             subject,
             name,
             email,
+            auth_time.map(|t| t.to_string()).unwrap_or_default(),
         ])
     }
 
@@ -720,7 +831,8 @@ impl Oidc {
         code: &str,
         verifier: &str,
         nonce: &str,
-    ) -> Result<Option<(String, String, String)>, &'static str> {
+        step: &Step,
+    ) -> Result<Option<Identified>, &'static str> {
         let url = self.discover()?.token.clone();
         let body = form(&[
             ("grant_type", "authorization_code"),
@@ -749,6 +861,9 @@ impl Oidc {
         let Some(subject) = text(claims, "sub").filter(|s| subject_ok(s)) else {
             return Ok(None);
         };
+        let Ok(auth_time) = authenticated(claims, now, step) else {
+            return Ok(None);
+        };
         Ok(Some((
             subject.to_owned(),
             clean(claims.get("name"), 200),
@@ -758,6 +873,7 @@ impl Oidc {
             } else {
                 clean(claims.get("email"), 254)
             },
+            auth_time,
         )))
     }
 

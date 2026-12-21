@@ -615,7 +615,8 @@ fn a_full_login_table_drops_the_oldest() {
     let first = start(&mut client, &mut db, "/");
     db.execute(
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?1)
-         INSERT INTO oidc_logins SELECT 'filler'||i,'','','','/',?2 FROM n",
+         INSERT INTO oidc_logins (digest, state, nonce, verifier, return_to, expires_at)
+         SELECT 'filler'||i,'','','','/',?2 FROM n",
         params![MAX_LOGINS - 1, now().unwrap() + LOGIN_SECONDS + 1],
     )
     .unwrap();
@@ -695,4 +696,266 @@ fn a_connection_closed_between_calls_does_not_fail_the_sign_in() {
     let claims = provider.id_claims(&started.nonce);
     provider.answer(200, &provider.signer.token("JWT", &claims));
     assert_eq!(finish(&mut client, &mut db, &started)[0], "signed_in");
+}
+
+// Step-up sign-in: `prompt` and `maxAge` on begin, `auth_time` on finish.
+
+fn start_step(client: &mut Oidc, db: &mut Connection, prompt: &str, max_age: &str) -> Started {
+    let reply = call(client, db, &["oidc.begin", "/", prompt, max_age]).unwrap();
+    let url = Url::parse(&reply[2]).unwrap();
+    let query = |name: &str| {
+        url.query_pairs()
+            .find(|p| p.0 == name)
+            .map(|p| p.1.into_owned())
+    };
+    assert_eq!(
+        query("prompt").as_deref(),
+        (!prompt.is_empty()).then_some(prompt)
+    );
+    assert_eq!(
+        query("max_age").as_deref(),
+        (!max_age.is_empty()).then_some(max_age)
+    );
+    Started {
+        secret: reply[0].clone(),
+        state: query("state").unwrap(),
+        nonce: query("nonce").unwrap(),
+        challenge: query("code_challenge").unwrap(),
+    }
+}
+
+fn sessions(db: &Connection) -> i64 {
+    db.query_row("SELECT count(*) FROM oidc_sessions", [], |r| r.get(0))
+        .unwrap()
+}
+
+// Signs in with the claims changed by `edit` and returns the callback reply.
+fn step_up(prompt: &str, max_age: &str, edit: impl Fn(&mut Value, i64)) -> (Vec<String>, i64) {
+    let provider = Provider::start();
+    let (mut client, mut db) = provider.client();
+    let started = start_step(&mut client, &mut db, prompt, max_age);
+    let mut claims = provider.id_claims(&started.nonce);
+    edit(&mut claims, now().unwrap());
+    provider.answer(200, &provider.signer.token("JWT", &claims));
+    let reply = finish(&mut client, &mut db, &started);
+    (reply, sessions(&db))
+}
+
+fn authenticated_at(at: i64) -> impl Fn(&mut Value, i64) {
+    move |claims, now| claims["auth_time"] = json!(now + at)
+}
+
+#[test]
+fn step_up_options_are_exact() {
+    let provider = Provider::start();
+    let (mut client, mut db) = provider.client();
+    for (prompt, max_age) in [
+        ("none", ""),
+        ("LOGIN", ""),
+        ("login consent", ""),
+        ("", "-1"),
+        ("", "abc"),
+        ("", "1.5"),
+        ("", " 5"),
+        ("", "+5"),
+        ("", "2592001"),
+        ("", "99999999999"),
+    ] {
+        let fields = ["oidc.begin", "/", prompt, max_age];
+        assert_eq!(call(&mut client, &mut db, &fields), Err("input"));
+    }
+    let pending: i64 = db
+        .query_row("SELECT count(*) FROM oidc_logins", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(pending, 0);
+    // The two options are only sent when asked for.
+    start_step(&mut client, &mut db, "", "");
+    start_step(&mut client, &mut db, "login", "");
+    start_step(&mut client, &mut db, "", "0");
+    start_step(&mut client, &mut db, "login", "300");
+    start_step(&mut client, &mut db, "", "2592000");
+    // The first form of begin still works, with no step-up.
+    start(&mut client, &mut db, "/");
+}
+
+#[test]
+fn a_fresh_auth_time_is_returned() {
+    let (reply, count) = step_up("login", "300", |claims, now| {
+        claims["auth_time"] = json!(now - 5)
+    });
+    assert_eq!(reply[0], "signed_in");
+    assert_eq!(reply.len(), 8);
+    assert!(reply[7].parse::<i64>().unwrap() > 0);
+    assert_eq!(count, 1);
+    // Without a step-up the claim is passed on when it is sound.
+    let (reply, _) = step_up("", "", |claims, now| {
+        claims["auth_time"] = json!(now - 5000)
+    });
+    assert_eq!(
+        (reply[0].as_str(), reply[7].is_empty()),
+        ("signed_in", false)
+    );
+}
+
+#[test]
+fn a_missing_or_malformed_auth_time_fails_a_step_up() {
+    for (prompt, max_age) in [("", "300"), ("login", ""), ("login", "300")] {
+        let cases: Vec<(&str, Box<dyn Fn(&mut Value, i64)>)> = vec![
+            ("missing", Box::new(|_, _| {})),
+            ("null", Box::new(|c, _| c["auth_time"] = Value::Null)),
+            (
+                "string",
+                Box::new(|c, now| c["auth_time"] = json!(now.to_string())),
+            ),
+            ("bool", Box::new(|c, _| c["auth_time"] = json!(true))),
+            ("array", Box::new(|c, now| c["auth_time"] = json!([now]))),
+            (
+                "object",
+                Box::new(|c, now| c["auth_time"] = json!({"t": now})),
+            ),
+            ("negative", Box::new(|c, _| c["auth_time"] = json!(-1))),
+            ("huge", Box::new(|c, _| c["auth_time"] = json!(1e15))),
+        ];
+        for (label, edit) in cases {
+            let (reply, count) = step_up(prompt, max_age, edit);
+            assert_eq!(reply, ["failed", "/"], "{label} {prompt} {max_age}");
+            assert_eq!(count, 0, "{label}");
+        }
+    }
+}
+
+#[test]
+fn an_auth_time_in_the_future_fails_a_step_up() {
+    for ahead in [SKEW + 10, 3600, 86_400] {
+        let (reply, count) = step_up("", "300", authenticated_at(ahead));
+        assert_eq!((reply[0].as_str(), count), ("failed", 0), "{ahead}");
+    }
+    // Later than the token itself, beyond the skew.
+    let (reply, _) = step_up("", "300", |c, now| {
+        c["iat"] = json!(now - 200);
+        c["auth_time"] = json!(now - 100);
+    });
+    assert_eq!(reply[0], "failed");
+    // Within the skew is fine.
+    let (reply, _) = step_up("", "300", authenticated_at(SKEW - 10));
+    assert_eq!(reply[0], "signed_in");
+}
+
+#[test]
+fn an_old_auth_time_fails_a_step_up() {
+    let (reply, count) = step_up("", "300", authenticated_at(-(300 + SKEW + 10)));
+    assert_eq!((reply[0].as_str(), count), ("failed", 0));
+    let (reply, _) = step_up("", "300", authenticated_at(-3600));
+    assert_eq!(reply[0], "failed");
+    // Exactly at the limit, and within the skew past it.
+    for age in [0, 300, 300 + SKEW - 10] {
+        let (reply, _) = step_up("", "300", authenticated_at(-age));
+        assert_eq!(reply[0], "signed_in", "{age}");
+    }
+    // A zero age asks for authentication just now.
+    let (reply, _) = step_up("", "0", authenticated_at(0));
+    assert_eq!(reply[0], "signed_in");
+    let (reply, _) = step_up("", "0", authenticated_at(-(SKEW + 10)));
+    assert_eq!(reply[0], "failed");
+}
+
+#[test]
+fn a_forced_prompt_needs_authentication_since_it_began() {
+    let (reply, _) = step_up("login", "", authenticated_at(0));
+    assert_eq!(reply[0], "signed_in");
+    // The session the person already had is not a new login.
+    let (reply, count) = step_up("login", "", authenticated_at(-(SKEW + 10)));
+    assert_eq!((reply[0].as_str(), count), ("failed", 0));
+    let (reply, _) = step_up("login", "86400", authenticated_at(-3600));
+    assert_eq!(reply[0], "failed");
+}
+
+#[test]
+fn a_bad_auth_time_is_dropped_when_no_step_up_was_asked_for() {
+    let cases: Vec<Box<dyn Fn(&mut Value, i64)>> = vec![
+        Box::new(|c, now| c["auth_time"] = json!(now.to_string())),
+        Box::new(|c, _| c["auth_time"] = json!(-5)),
+        Box::new(|c, now| c["auth_time"] = json!(now + 3600)),
+    ];
+    for edit in cases {
+        let (reply, count) = step_up("", "", edit);
+        assert_eq!(
+            (reply[0].as_str(), reply[7].as_str(), count),
+            ("signed_in", "", 1)
+        );
+    }
+    let (reply, _) = step_up("", "", |_, _| {});
+    assert_eq!(reply[7], "");
+}
+
+#[test]
+fn an_old_or_replayed_token_fails_even_with_a_fresh_auth_time() {
+    // An ID token issued long ago, whatever it says about `auth_time`.
+    let (reply, count) = step_up("login", "300", |c, now| {
+        c["iat"] = json!(now - 4000);
+        c["exp"] = json!(now - 3000);
+        c["auth_time"] = json!(now);
+    });
+    assert_eq!((reply[0].as_str(), count), ("failed", 0));
+    // A token for another sign-in carries another nonce.
+    let (reply, _) = step_up("login", "300", |c, now| {
+        c["nonce"] = json!("0".repeat(64));
+        c["auth_time"] = json!(now);
+    });
+    assert_eq!(reply[0], "failed");
+    // The callback cannot be used twice, so the step-up cannot be replayed.
+    let provider = Provider::start();
+    let (mut client, mut db) = provider.client();
+    let started = start_step(&mut client, &mut db, "login", "300");
+    let mut claims = provider.id_claims(&started.nonce);
+    claims["auth_time"] = json!(now().unwrap());
+    provider.answer(200, &provider.signer.token("JWT", &claims));
+    assert_eq!(finish(&mut client, &mut db, &started)[0], "signed_in");
+    assert_eq!(finish(&mut client, &mut db, &started), ["expired"]);
+    assert_eq!(sessions(&db), 1);
+}
+
+#[test]
+fn a_step_up_keeps_the_subject_and_the_other_checks() {
+    // `sub` is still the account subject, and a bad token fails as before.
+    let (reply, _) = step_up("login", "300", authenticated_at(0));
+    assert_eq!(reply[4], "player-1");
+    let (reply, count) = step_up("login", "300", |c, now| {
+        c["auth_time"] = json!(now);
+        c["aud"] = json!("other");
+    });
+    assert_eq!((reply[0].as_str(), count), ("failed", 0));
+    let (reply, _) = step_up("login", "300", |c, now| {
+        c["auth_time"] = json!(now);
+        c["sub"] = json!("");
+    });
+    assert_eq!(reply[0], "failed");
+}
+
+#[test]
+fn pending_sign_ins_from_an_older_store_gain_the_step_up_columns() {
+    let provider = Provider::start();
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE oidc_logins (
+            digest TEXT PRIMARY KEY, state TEXT NOT NULL, nonce TEXT NOT NULL,
+            verifier TEXT NOT NULL, return_to TEXT NOT NULL, expires_at INTEGER NOT NULL
+        ) STRICT;
+        INSERT INTO oidc_logins VALUES ('d','s','n','v','/',9999999999);",
+    )
+    .unwrap();
+    let settings: Settings = serde_json::from_value(json!({
+        "issuer": provider.issuer, "clientId": "site", "clientSecret": "x",
+        "redirectUri": "https://site.test/auth/callback",
+    }))
+    .unwrap();
+    Oidc::open(settings.clone(), &db).unwrap();
+    // Opening again changes nothing.
+    Oidc::open(settings, &db).unwrap();
+    let (prompt, max_age): (String, Option<i64>) = db
+        .query_row("SELECT prompt, max_age FROM oidc_logins", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((prompt.as_str(), max_age), ("", None));
 }

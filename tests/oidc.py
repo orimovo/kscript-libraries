@@ -98,7 +98,8 @@ class Provider(BaseHTTPRequestHandler):
             return self.answer(400, {"error": "invalid_grant"})
         now = int(time.time())
         claims = {"iss": self.server.issuer, "aud": CLIENT, "sub": "player-2", "name": "Ada",
-                  "email": "ada@example.test", "nonce": grant["nonce"], "iat": now, "exp": now + 300}
+                  "email": "ada@example.test", "nonce": grant["nonce"], "iat": now, "exp": now + 300,
+                  **grant["claims"]}
         self.answer(200, {"id_token": self.server.signer.token("JWT", claims)})
 
 
@@ -140,14 +141,18 @@ def exercise(cli, provider, root):
         assert match, page
         return match[1].replace("&amp;", "&")
 
-    def sign_in(code):
-        page, cookies = request("/auth/login")
+    def sign_in(code, entry="/auth/login", claims=None, step=False):
+        page, cookies = request(entry)
         target = urlsplit(refresh(page))
         query = {k: v[0] for k, v in parse_qs(target.query).items()}
         assert (target.path, query["response_type"], query["code_challenge_method"]) == ("/authorize", "code", "S256")
+        # Only a step-up asks the provider for a new login and a recent one.
+        assert ("prompt" in query, "max_age" in query) == (step, step)
+        if step:
+            assert (query["prompt"], query["max_age"]) == ("login", "300")
         login = cookies["__Host-oidc-login"]
         assert all(flag in login for flag in ("Secure", "HttpOnly", "SameSite=Lax", "Path=/"))
-        idp.codes[code] = {"challenge": query["code_challenge"], "nonce": query["nonce"]}
+        idp.codes[code] = {"challenge": query["code_challenge"], "nonce": query["nonce"], "claims": claims or {}}
         callback = "/auth/callback?" + urlencode({"code": code, "state": query["state"], "session_state": "x"})
         return login.split(";")[0], callback
 
@@ -251,6 +256,39 @@ def exercise(cli, provider, root):
             assert urlsplit(refresh(page)).path == "/logout"
             assert "Max-Age=0" in cookies["__Host-oidc-session"]
             assert not HEX.findall(request("/", cookie)[0])
+    # A step-up needs a recent `auth_time` from the provider. Each stale, missing,
+    # malformed or future claim ends with no session and no `authTime`.
+    def step_up(code, claims):
+        login, callback = sign_in(code, "/auth/step-up", claims, step=True)
+        page, cookies = request(callback, login)
+        return refresh(page), "__Host-oidc-session" in cookies
+
+    address = list(address)
+    with listening([*commands[0], *grants, "--locked"], root / "site") as (_, bound):
+        address[:] = bound
+        now = int(time.time())
+        target, signed_in = step_up("step-fresh", {"auth_time": now - 5})
+        assert (target, signed_in) == (f"/step-up?authTime={now - 5}", True)
+        for label, claims in {
+            "missing": {},
+            "string": {"auth_time": str(now)},
+            "bool": {"auth_time": True},
+            "null": {"auth_time": None},
+            "negative": {"auth_time": -1},
+            "future": {"auth_time": now + 3600},
+            "old": {"auth_time": now - 3600},
+            "old-token": {"auth_time": now, "iat": now - 4000, "exp": now - 3000},
+        }.items():
+            assert step_up("step-" + label, claims) == ("/step-up", False), label
+        # The same callback cannot be spent twice.
+        login, callback = sign_in("step-replay", "/auth/step-up", {"auth_time": now}, step=True)
+        assert "__Host-oidc-session" in request(callback, login)[1]
+        assert "__Host-oidc-session" not in request(callback, login)[1]
+        # A sign-in that is not a step-up does not need the claim.
+        login, callback = sign_in("step-plain")
+        page, cookies = request(callback, login)
+        assert refresh(page) == "/" and "__Host-oidc-session" in cookies
+
     # The parameter, then the manifest, hold the session to Strict. The state
     # cookie stays Lax, which `sign_in` asserts.
     entry = root / "site" / "main.kscript"

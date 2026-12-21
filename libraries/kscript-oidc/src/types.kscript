@@ -4,8 +4,9 @@ export interface Account { subject: string, name: string, email: string }
 export enum Outcome { signedIn, declined, expired, failed }
 /// Where to send the browser to sign in, and the cookie that binds the answer to it.
 export interface Signin { location: string, cookies: list<http.Cookie> }
-/// The callback result. `returnTo` is always a path on this site.
-export interface Finish { outcome: Outcome, returnTo: string, cookies: list<http.Cookie>, account?: Account }
+/// The callback result. `returnTo` is always a path on this site. `authTime` is the
+/// provider's last sign-in time (Unix seconds), always set after a step-up.
+export interface Finish { outcome: Outcome, returnTo: string, cookies: list<http.Cookie>, account?: Account, authTime?: int }
 /// The current session. `account` is absent for a visitor and `csrf` is then empty.
 export interface Viewer { account?: Account, csrf: string }
 /// Where to send the browser after signing out, with the cleared cookie.

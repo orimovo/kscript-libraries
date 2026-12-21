@@ -75,6 +75,7 @@ Starting with `kscript-services` 0.1.0-rc.11, the provider can act as a relying 
 | `sessionSeconds` | 60 to 2592000, default 2592000 |
 | `browserOrigins` | Extra origins allowed for the authorization and logout pages. Token and key requests never leave the issuer's origin |
 
+- Starting with `kscript-services` 0.1.0-rc.13, `oidc.begin` takes `prompt` (`login` or empty) and `maxAge` (0 to 2592000 or empty). They are stored with the pending sign-in, sent as `prompt` and `max_age`, and make the callback require a sound `auth_time`. `finish` returns it as an eighth value, empty when absent. Pending sign-ins from an older store gain the two columns on open. See the [step-up rules](../libraries/kscript-oidc/README.md#step-up-sign-in). Tests: `cargo test --locked --manifest-path services/Cargo.toml oidc` and `python3 -B tests/oidc.py KSCRIPT SERVICE`.
 - Sessions live in the identity database. Only digests of session and login secrets are stored.
 - Signed back-channel messages need a `jti` and are accepted once. An account deletion also ends that account's sessions.
 - Each provider request has a 1.2-second limit, follows no redirect and reads at most 64 KiB.

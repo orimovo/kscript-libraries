@@ -33,8 +33,24 @@ fn login(request: http.Request): web.Response {
 
 fn callback(request: http.Request): web.Response {
     let finish = oidc.finish(request)
+    // After a step-up, `authTime` is present, recent and not in the future. A real
+    // site checks `account.subject` against the signed-in user and `authTime`
+    // against its own step-up start, then allows the action. This one shows it.
+    if finish.outcome == oidc.Outcome.signedIn and finish.returnTo == "/step-up" and finish.authTime != null {
+        return page("/step-up?authTime={finish.authTime ?? 0}", finish.cookies)
+    }
     return page(finish.returnTo, finish.cookies)
 }
+
+// Sign in again before a protected action: the provider must ask for the password,
+// and the person must have signed in within the last five minutes.
+fn stepUp(request: http.Request): web.Response {
+    let signin = oidc.begin(request, "/step-up", prompt: "login", maxAge: 300)
+    if signin == null { return reply(http.serviceUnavailable) }
+    return page(signin?.location ?? "/", signin?.cookies ?? [])
+}
+
+fn confirmed(request: http.Request): web.Response => routes.html("<p>Confirmed</p>")
 
 fn signOut(request: http.Request): web.Response {
     let input = web.read(request)
@@ -73,6 +89,8 @@ routes {
     get("/", home)
     get("/auth/login", login)
     get("/auth/callback", callback)
+    get("/auth/step-up", stepUp)
+    get("/step-up", confirmed)
     post("/auth/logout", signOut)
     post("/auth/sign-out-everywhere", signOutEverywhere)
     post("/auth/account-deleted", accountDeleted)
