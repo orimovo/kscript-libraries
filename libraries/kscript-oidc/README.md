@@ -1,6 +1,6 @@
 # kscript/oidc
 
-Sign people in with an OpenID Connect provider. The [provider service](../../services/README.md#sign-in-with-openid-connect) holds the client secret, checks tokens and owns sessions. This package reads requests, sets cookies and maps results to statuses. It needs `"service": true`, `kscript-services` 0.1.0-rc.11 or later and `kscript/http` 0.3.0 or later.
+Sign people in with an OpenID Connect provider. The [provider service](../../services/README.md#sign-in-with-openid-connect) holds the client secret, checks tokens and owns sessions. This package reads requests, sets cookies and maps results to statuses. It needs `"service": true`, `kscript-services` 0.1.0-rc.13 or later and `kscript/http` 0.3.0 or later.
 
 ```json
 {
@@ -15,14 +15,32 @@ The [example site](../../examples/oidc-site/main.kscript) has every route.
 
 | Function | Use |
 | --- | --- |
-| `begin(request, returnTo)` | `GET /auth/login`. Send `cookies` and move to `location` |
-| `finish(request, sameSite)` | `GET /auth/callback`. Send `cookies`, then `landing(returnTo)` |
+| `begin(request, returnTo, prompt, maxAge)` | `GET /auth/login`. Send `cookies` and move to `location`. `prompt` and `maxAge` ask for a [step-up](#step-up-sign-in) |
+| `finish(request, sameSite)` | `GET /auth/callback`. Send `cookies`, then `landing(returnTo)`. `authTime` is the provider's last sign-in |
 | `viewer(request)` / `provide(request)` | The signed-in account and the CSRF token |
 | `post(request, origin, csrf)` | Check a form post. No `account` means 403 |
 | `logout(request, origin, csrf)` | `POST /auth/logout`. Null means 403 |
 | `notice(request)` | `POST /auth/account-deleted` (`application/secevent+jwt`) |
 | `question(request)` | `POST /auth/data-export` (`application/jwt`) |
 | `revoke(subject)` | End every session of an account |
+
+## Step-up sign-in
+
+Ask the person to sign in again before a sensitive action with `oidc.begin(request, "/billing", prompt: "login", maxAge: 300)`.
+
+| Option | Rule |
+| --- | --- |
+| `prompt` | Empty or `login`. Sent to the provider. Anything else throws |
+| `maxAge` | 0 to 2592000 seconds. Sent as `max_age`. Anything else throws |
+
+When either is given, `finish` signs nobody in unless the ID token has a numeric `auth_time` that is not in the future or later than the token's own `iat` (60 seconds of skew are allowed) and, for `maxAge`, is at most `maxAge` plus 60 seconds old. For `prompt: "login"` it must be no earlier than the start of this sign-in less 60 seconds, so a session the person already had does not count. A missing, malformed, stale or future claim ends as `Outcome.failed` with no session. Replays fail as for any sign-in: the callback is single use, and the token must be current and carry this sign-in's `nonce`. Without a step-up, `authTime` is set only when the claim is sound.
+
+`finish` then returns `authTime` in Unix seconds. This package does not know your action, so the app still checks, before it allows the action:
+
+1. `account.subject` is the signed-in user's `subject`. A step-up as someone else is not a step-up.
+2. `authTime` is at or after the moment your app began the step-up.
+
+Treat `authTime` as the provider's claim, never as input from the request. A provider that never sends `auth_time` cannot step up, which fails closed. The [example site](../../examples/oidc-site/main.kscript) shows the safe pattern: only a signed-in person starts, the start time is kept on the server, and the action opens only when the same `subject` finishes with an `authTime` at or after it. It uses `kscript/shared`, and the callback needs the earlier session cookie, so keep it `Lax`.
 
 ## Cookies
 
