@@ -12,6 +12,7 @@ from pathlib import Path
 import shutil
 import socket
 import struct
+import time
 import subprocess
 import tempfile
 
@@ -36,7 +37,17 @@ if event.kind == "http" {
             var idle = 0
             if mode == "idle" { idle = 300 }
             if mode == "badidle" { idle = 50 }
-            let id = socket.accept(maxMessage: 1000, idle: idle)
+            if mode == "hugeidle" { idle = 3600001 }
+            var name = ""
+            var labels = []
+            if mode == "named" { name = "user" }
+            if mode == "name" { name = request.headers->get("x-name", "") }
+            if mode == "label" { labels = [request.headers->get("x-name", "")] }
+            let id = socket.accept(maxMessage: 1000, idle: idle, name: name, labels: labels)
+            if id != null and mode == "openfail" {
+                let list = [1]
+                let broken = list[5]
+            }
             if id != null and mode == "timers" {
                 socket.timer(id, "once", 200)
                 socket.repeat(id, "beat", 300)
@@ -72,6 +83,16 @@ if event.kind == "http" {
         socket.send(id, "{results}")
     } else if event.data == "short" {
         socket.send(id, "{socket.idle(id, 300)}")
+    } else if event.data == "echo" {
+        socket.send(id, "echo")
+    } else if event.data == "five" {
+        socket.timer(id, "a", 5000)
+        socket.timer(id, "b", 5000)
+        socket.timer(id, "c", 5000)
+        socket.timer(id, "d", 5000)
+        socket.send(id, "four")
+        socket.timer(id, "e", 5000)
+        socket.send(id, "five")
     } else if event.data == "many" {
         let first = socket.timer(id, "a", 5000) and socket.timer(id, "b", 5000)
         let more = socket.timer(id, "c", 5000) and socket.timer(id, "d", 5000)
@@ -83,10 +104,10 @@ if event.kind == "http" {
 """
 
 
-def handshake(address, path, extra=""):
+def handshake(address, path, extra="", upgrade="websocket", connection="Upgrade"):
     stream = socket.create_connection(address, timeout=8)
-    stream.sendall((f"GET {path} HTTP/1.1\r\nHost: a.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                    f"Sec-WebSocket-Key: {KEY}\r\nSec-WebSocket-Version: 13\r\n{extra}\r\n").encode())
+    stream.sendall((f"GET {path} HTTP/1.1\r\nHost: a.test\r\nUpgrade: {upgrade}\r\nConnection: {connection}\r\n"
+                    f"Sec-WebSocket-Key: {KEY}\r\nSec-WebSocket-Version: 13\r\n{extra}\r\n").encode("utf-8"))
     head = b""
     while not head.endswith(b"\r\n\r\n"):
         chunk = stream.recv(1)
@@ -127,6 +148,58 @@ def closed(stream):
 
 
 def check(address):
+    # The host is the authority on the upgrade: smuggling shapes stay refused.
+    for connection, upgrade, expected in [("keep-alive, Upgrade", "websocket", 101), ("Up, grade", "websocket", 400),
+                                          ("xupgrade", "websocket", 400), ("Upgrade", "websocket, h2c", 400)]:
+        stream, status = handshake(address, "/s/open", connection=connection, upgrade=upgrade)
+        assert status == expected, (connection, upgrade, status)
+        stream.close()
+    # A name taken by an open socket is a 409.
+    first, status = handshake(address, "/s/named")
+    assert status == 101
+    assert handshake(address, "/s/named")[1] == 409
+    first.close()
+    # A bad name or label is refused with 400, not an empty reply.
+    for bad in ["x" * 300, "a%00b", "caf\u00e9", "a b"]:
+        assert handshake(address, "/s/name", f"X-Name: {bad}\r\n")[1] == 400, bad
+        assert handshake(address, "/s/label", f"X-Name: {bad}\r\n")[1] == 400, bad
+    assert handshake(address, "/s/name", "X-Name: room-1\r\n")[1] == 101
+    # An idle above what any operator may set is a 500.
+    assert handshake(address, "/s/hugeidle")[1] == 500
+    # A failed open closes with 1011 and delivers nothing.
+    stream, status = handshake(address, "/s/openfail")
+    assert status == 101
+    assert closed(stream) == 1011
+    stream.close()
+    # Header count is bounded before any header is parsed: a thousand names are
+    # refused fast, and a few are served. Before the bound, thousands took seconds.
+    few = "".join(f"X-H{i}: v\r\n" for i in range(40))
+    stream, status = handshake(address, "/s/open", few)
+    assert status == 101
+    stream.close()
+    for count in (80, 5000):
+        many = "".join(f"X-{i}: v\r\n" for i in range(count))
+        started = time.monotonic()
+        assert handshake(address, "/s/open", many)[1] == 404, count
+        assert time.monotonic() - started < 3, count
+    # Unicode spaces are data: only space and tab are trimmed, as the host does.
+    stream, status = handshake(address, "/s/headers", "Cookie: \u00a0a=1\u2003\r\n")
+    assert status == 101
+    assert text(stream).startswith("\u00a0a=1\u2003|")
+    stream.close()
+    assert handshake(address, "/s/open", "Origin: \u00a0https://a.test\r\n")[1] == 403
+    # A fifth timer key is the host's to refuse and ends that event.
+    stream, status = handshake(address, "/s/open")
+    assert status == 101
+    write(stream, "five")
+    assert text(stream) == "four"
+    stream.settimeout(1.5)
+    try:
+        extra = text(stream)
+    except (TimeoutError, socket.timeout, AssertionError):
+        extra = None
+    assert extra != "five", extra
+    stream.close()
     # Routing and refusals.
     assert handshake(address, "/other")[1] == 404
     # A repeated list header is joined in order, as a proxy adds it.

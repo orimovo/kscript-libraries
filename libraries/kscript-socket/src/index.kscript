@@ -21,6 +21,17 @@ fn token(text: string): bool {
     return text != "" and text->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'*+-.^_`|~")
 }
 
+// Optional whitespace as the host trims it: space and tab only, never the
+// Unicode spaces `trim` also strips (NBSP, VT, FF, NEL).
+fn ows(text: string): string {
+    let chars = text->chars()
+    var from = 0
+    var to = chars.length
+    while from < to and (chars[from] == " " or chars[from] == "\t") { from += 1 }
+    while to > from and (chars[to - 1] == " " or chars[to - 1] == "\t") { to -= 1 }
+    return text->slice(from, to)
+}
+
 // The upgrade request in an HTTP event, or null for any other request.
 // Headers are data: names are lowercased. A repeated list header (Connection,
 // Cookie, X-Forwarded-For) is joined in order, as proxies add them. Any other
@@ -29,6 +40,9 @@ fn token(text: string): bool {
 export fn upgrade(event: Event): Upgrade? {
     if event.kind != "http" or event.head.length > 65536 { return null }
     let lines = event.head->split("\r\n")
+    // Checked before any header is copied into a map: a real upgrade has a
+    // handful of lines, and a head of thousands would cost a worker seconds.
+    if lines.length > 65 { return null }
     let parts = lines[0]->split(" ")
     if parts.length != 3 or parts[0] != "GET" or not parts[1]->startsWith("/") { return null }
     var headers = {}
@@ -36,7 +50,7 @@ export fn upgrade(event: Event): Upgrade? {
         let key = lines[i]->before(":")
         if key == lines[i] or not token(key) { return null }
         let name = key->lower()
-        var value = lines[i]->after(":")->trim()
+        var value = ows(lines[i]->after(":"))
         if headers->has(name) {
             if not (name == "connection" or name == "cookie" or name == "x-forwarded-for") { return null }
             let joiner = if name == "cookie" { "; " } else { ", " }
@@ -87,6 +101,10 @@ fn reason(status: int): string {
 
 fn delay(ms: int): bool => ms >= 100 and ms <= 86400000
 
+// The longest idle limit an operator can set is an hour; the host's default is
+// 300 s, and it refuses anything above its own limit by failing the event.
+fn silence(ms: int): bool => ms >= 100 and ms <= 3600000
+
 fn timerKey(key: string): bool {
     return key.length <= 128 and key != "" and key->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-/")
 }
@@ -102,13 +120,26 @@ export fn refuse(status: int): bool {
 // the host gave (400 bad headers, 403 origin, 409 name taken, 503 full) and
 // returns null. `origins` lists the browser origins allowed, exactly. A claimed
 // `name` belongs to one socket: `replace` closes the old one with 1008.
-// `labels` can only be closed by. The limit is 1 MiB. `idle` (100 to 86400000
-// ms, 0 for the host's limit) shortens the silence allowed; the host refuses a
-// value above its own limit. A bad `idle` is answered with 500 and null.
+// `labels` can only be closed by. The limit is 1 MiB. `idle` (100 to 3600000
+// ms, 0 for the host's limit) shortens the silence allowed; a value above the
+// operator's limit (300 s unless `--socket-idle`) is the host's to refuse. A bad `idle` is answered with 500 and null.
 export fn accept(maxMessage: int = 65536, origins: list? = null, name: string = "", replace: bool = false, labels: list? = null, idle: int = 0): int? {
-    if idle != 0 and not delay(idle) {
+    // The host throws on a value outside its limits, which would leave the
+    // client with no reply. Answer 500 for a bad option and 400 for a bad
+    // name or label, which usually comes from the request.
+    if maxMessage < 1 or maxMessage > 1048576 or (idle != 0 and not silence(idle)) or (origins ?? []).length > 64 {
         refuse(500)
         return null
+    }
+    if (name != "" and not timerKey(name)) or (labels ?? []).length > 8 {
+        refuse(400)
+        return null
+    }
+    for label in labels ?? [] {
+        if not timerKey(label) {
+            refuse(400)
+            return null
+        }
     }
     var options = {op: "upgrade", maxMessage: maxMessage, origins: origins ?? [], replace: replace, labels: labels ?? []}
     if name != "" { options = options->set("name", name) }
@@ -158,6 +189,6 @@ export fn cancelTimer(socket: int, key: string): bool {
 // Closes the socket with 1008 after `ms` without a frame, from now. It can
 // only shorten the host limit (300 s by default): the host refuses more.
 export fn idle(socket: int, ms: int): bool {
-    if not delay(ms) { return false }
+    if not silence(ms) { return false }
     return hostSocket({op: "idle", socket: socket, after: ms})->get("ok", false)
 }
