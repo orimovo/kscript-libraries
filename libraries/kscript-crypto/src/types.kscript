@@ -1,0 +1,8 @@
+/// A public key as `ssh-ed25519 BLOB [comment]` text or the 32 raw bytes in standard base64.
+export type Ed25519PublicKey with [string] { min: 44, max: 1024 }
+/// The 32-byte private seed in standard base64 (44 characters). Treat it as a secret.
+export type Ed25519PrivateKey with [string] { min: 44, max: 44, pattern: '[A-Za-z0-9+/]{43}=' }
+/// A signature in standard base64. Any length is accepted so that a bad signature verifies as false.
+export type Ed25519Signature with [string] { max: 128 }
+/// A fresh key pair. Never log `privateKey`.
+export interface Ed25519KeyPair { publicKey: Ed25519PublicKey, privateKey: Ed25519PrivateKey }

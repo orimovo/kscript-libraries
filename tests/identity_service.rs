@@ -3,6 +3,7 @@ use super::{
     AuthThrottle, Identity, MAX_MAC_KEY, MAX_MAC_MESSAGE, MAX_PENDING_ATTEMPTS, crypto, digest,
     sign, token, verify_mac,
 };
+use base64::Engine;
 use crate::jobs::Jobs;
 use rusqlite::Connection;
 use std::{fs, path::PathBuf, thread, time::Duration};
@@ -599,6 +600,176 @@ fn hmac_sha256_rejects_bad_input() {
     }
     assert_eq!(
         crypto(&args(&["crypto.hmacSha256", "Jefe"])),
+        Err("operation")
+    );
+}
+
+fn b64(hex: &str) -> String {
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+// RFC 8032 section 7.1 tests 1 and 2: the only vectors with text messages.
+const VECTORS: [(&str, &str, &str, &str); 2] = [
+    (
+        "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+        "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        "",
+        "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+    ),
+    (
+        "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+        "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
+        "r",
+        "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+    ),
+];
+
+fn ssh_line(public_hex: &str, comment: &str) -> String {
+    let blob = format!("0000000b7373682d6564323535313900000020{public_hex}");
+    format!("ssh-ed25519 {}{comment}", b64(&blob))
+}
+
+#[test]
+fn ed25519_matches_rfc_8032_with_text_messages() {
+    for (seed, public, message, signature) in VECTORS {
+        let (private, key, signature) = (b64(seed), b64(public), b64(signature));
+        assert_eq!(
+            crypto(&args(&["crypto.signEd25519", &private, message])).unwrap(),
+            [signature.clone()]
+        );
+        for key in [key.clone(), ssh_line(public, ""), ssh_line(public, " relay@example.test")] {
+            assert_eq!(
+                crypto(&args(&["crypto.verifyEd25519", &key, message, &signature])).unwrap(),
+                ["1"]
+            );
+        }
+    }
+}
+
+#[test]
+fn ed25519_changed_message_key_or_signature_is_false() {
+    let (_, public, message, signature) = VECTORS[1];
+    let (key, signature) = (b64(public), b64(signature));
+    let verify = |key: &str, message: &str, signature: &str| {
+        crypto(&args(&["crypto.verifyEd25519", key, message, signature]))
+    };
+    assert_eq!(verify(&key, message, &signature).unwrap(), ["1"]);
+    assert_eq!(verify(&key, "s", &signature).unwrap(), ["0"]);
+    assert_eq!(verify(&key, "", &signature).unwrap(), ["0"]);
+    assert_eq!(verify(&key, "rr", &signature).unwrap(), ["0"]);
+    assert_eq!(verify(&b64(VECTORS[0].1), message, &signature).unwrap(), ["0"]);
+    // Flip each bit of one byte in every region of the signature.
+    let raw = base64::engine::general_purpose::STANDARD.decode(&signature).unwrap();
+    for index in [0, 31, 32, 63] {
+        let mut bad = raw.clone();
+        bad[index] ^= 1;
+        let bad = base64::engine::general_purpose::STANDARD.encode(bad);
+        assert_eq!(verify(&key, message, &bad).unwrap(), ["0"]);
+    }
+    // A signature of the wrong shape is false, never an error.
+    let long = format!("{signature}AAAA");
+    for bad in ["", "AAAA", &signature[..80], &long, &"é".repeat(64), &signature.replace('=', "")] {
+        assert_eq!(verify(&key, message, bad).unwrap(), ["0"]);
+    }
+    // Changing one bit of the key changes the answer.
+    let mut raw = base64::engine::general_purpose::STANDARD.decode(&key).unwrap();
+    raw[0] ^= 1;
+    let other = base64::engine::general_purpose::STANDARD.encode(raw);
+    assert_eq!(verify(&other, message, &signature).unwrap(), ["0"]);
+}
+
+#[test]
+fn ed25519_malformed_or_foreign_keys_are_refused_without_echo() {
+    let (_, public, message, signature) = VECTORS[1];
+    let signature = b64(signature);
+    let rsa = format!("ssh-rsa {}", b64("000000077373682d727361"));
+    let wrong_type = format!(
+        "ssh-ed25519 {}",
+        b64(&format!("0000000b7373682d6564323535313800000020{public}"))
+    );
+    let short_key = format!(
+        "ssh-ed25519 {}",
+        b64(&format!("0000000b7373682d6564323535313900000010{}", &public[..32]))
+    );
+    let trailing = format!(
+        "ssh-ed25519 {}",
+        b64(&format!("0000000b7373682d6564323535313900000020{public}00"))
+    );
+    let oversized = format!("ssh-ed25519 {}", "A".repeat(2000));
+    let secret = "SECRETSECRETSECRETSECRETSECRETSECRETSECRET!";
+    for key in [
+        "",
+        secret,
+        &b64(&public[..62]),
+        &b64(&format!("{public}00")),
+        &b64(public).replace('=', ""),
+        &b64(public).to_ascii_uppercase(),
+        &format!(" {}", b64(public)),
+        &rsa,
+        &wrong_type,
+        &short_key,
+        &trailing,
+        &oversized,
+        "ssh-ed25519 ",
+        "ssh-ed25519",
+        "ecdsa-sha2-nistp256 AAAA",
+    ] {
+        let result = crypto(&args(&["crypto.verifyEd25519", key, "r", &signature]));
+        assert_eq!(result, Err("input"));
+    }
+    let too_long = "m".repeat(MAX_MAC_MESSAGE + 1);
+    assert_eq!(
+        crypto(&args(&["crypto.verifyEd25519", &b64(public), &too_long, &signature])),
+        Err("input")
+    );
+    assert_eq!(crypto(&args(&["crypto.verifyEd25519", &b64(public), "r"])), Err("operation"));
+}
+
+#[test]
+fn ed25519_sign_refuses_bad_private_keys_with_a_fixed_code() {
+    let good = b64(VECTORS[1].0);
+    assert!(crypto(&args(&["crypto.signEd25519", &good, &"m".repeat(MAX_MAC_MESSAGE)])).is_ok());
+    for bad in [
+        "",
+        "AAAA",
+        &b64(&VECTORS[1].0[..62]),
+        &b64(&format!("{}00", VECTORS[1].0)),
+        &good.replace('=', ""),
+        "not base64 at all, but long enough to look like a secret....",
+    ] {
+        let result = crypto(&args(&["crypto.signEd25519", bad, "r"]));
+        assert_eq!(result, Err("input"));
+    }
+    assert_eq!(
+        crypto(&args(&["crypto.signEd25519", &good, &"m".repeat(MAX_MAC_MESSAGE + 1)])),
+        Err("input")
+    );
+}
+
+#[test]
+fn ed25519_key_pairs_are_fresh_and_sign_what_they_verify() {
+    let first = crypto(&args(&["crypto.ed25519KeyPair"])).unwrap();
+    let second = crypto(&args(&["crypto.ed25519KeyPair"])).unwrap();
+    assert_eq!(first.len(), 2);
+    assert_ne!(first[0], second[0]);
+    assert_ne!(first[1], second[1]);
+    for pair in [&first, &second] {
+        assert_eq!(pair[0].len(), 44);
+        assert_eq!(pair[1].len(), 44);
+        let signature = crypto(&args(&["crypto.signEd25519", &pair[1], "hello 雪"])).unwrap();
+        let verify = |key: &str, message: &str| {
+            crypto(&args(&["crypto.verifyEd25519", key, message, &signature[0]])).unwrap()
+        };
+        assert_eq!(verify(&pair[0], "hello 雪"), ["1"]);
+        assert_eq!(verify(&pair[0], "hello 雪!"), ["0"]);
+        assert_eq!(verify(&first[0], "hello 雪") == ["1"], pair[0] == first[0]);
+    }
+    assert_eq!(
+        crypto(&args(&["crypto.ed25519KeyPair", "extra"])),
         Err("operation")
     );
 }

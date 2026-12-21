@@ -76,6 +76,26 @@ assert(not crypto.verifyHmacSha256("Jefe", "tampered", mac))
 assert(not crypto.verifyHmacSha256("wrong", "what do ya want for nothing?", mac))
 assert(not crypto.verifyHmacSha256("Jefe", "what do ya want for nothing?", "malformed"))
 
+// RFC 8032 section 7.1 test 2 (message "r"). Keys and signatures are standard base64.
+let edSeed: crypto.Ed25519PrivateKey = "TM0Imyj/ltqdtsNG7BFOD1uKMZ81q6Yk2oz27U+4pvs="
+let edPublic: crypto.Ed25519PublicKey = "PUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw="
+let edRfc = "kqAJqfDUyrhyDoILX2QlQKKye1QWUD+Ps3YiI+vbadoIWsHkPhWZbkWPNhPQ8R2MOHsurrQwKu6wDSkWErsMAA=="
+assert(crypto.signEd25519(edSeed, "r") == edRfc)
+assert(crypto.verifyEd25519(edPublic, "r", edRfc))
+assert(not crypto.verifyEd25519(edPublic, "s", edRfc))
+assert(not crypto.verifyEd25519(edPublic, "r", crypto.signEd25519(edSeed, "s")))
+assert(not crypto.verifyEd25519(edPublic, "r", "malformed"))
+let edPair = crypto.ed25519KeyPair()
+assert(edPair.publicKey != edPublic and edPair.privateKey != edSeed)
+let edSigned = crypto.signEd25519(edPair.privateKey, "hello 雪")
+assert(crypto.verifyEd25519(edPair.publicKey, "hello 雪", edSigned))
+assert(not crypto.verifyEd25519(edPair.publicKey, "hello", edSigned))
+assert(not crypto.verifyEd25519(edPublic, "hello 雪", edSigned))
+let edBadKey = crypto.verifyEd25519("ssh-rsa AAAAB3NzaC1yc2E=" + "x"->repeat(30), "r", edRfc) catch CryptoService => "refused"
+assert(edBadKey == "refused")
+let edShort = crypto.verifyEd25519("A"->repeat(60), "r", edRfc) catch CryptoService => "refused"
+assert(edShort == "refused")
+
 let name: slug = "send-email"
 let payload = "hello\n雪"
 let id = queue.enqueue(name, payload, key: "message-1")

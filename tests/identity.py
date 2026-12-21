@@ -29,6 +29,9 @@ INVALID = [
     ('queue.ack({id: 1})', "KS_FIELD"),
     ('hostService(["auth.user", "x"])', "KS_CALL"),
     ("auth.readUser({})", "KS_PRIVATE"),
+    ('crypto.signEd25519("short", "r")', "KS_REFINEMENT"),
+    ('crypto.verifyEd25519("short", "r", "x")', "KS_REFINEMENT"),
+    ('crypto.verifyEd25519(1, "r", "x")', "KS_TYPE"),
 ]
 
 
@@ -215,6 +218,20 @@ echo "throttled"
         source.write_text(imports + "echo " + expression + "\n", encoding="utf-8")
         cli("check", error=code)
     source.write_text(SCRIPT, encoding="utf-8", newline="\n")
+    # A refused key or seed must not appear in the diagnostic, stdout or stderr.
+    # The markers are synthetic and built at run time, as literals fail at compile time.
+    marker = "SYNTHETICKEYMATERIAL"
+    for call in (f'crypto.verifyEd25519("{marker}"->repeat(3), "r", "x")',
+                 f'crypto.signEd25519("{marker}"->repeat(3), "r")',
+                 f'crypto.signEd25519("{marker}"->repeat(2) + "AAAA", "r")',
+                 f'crypto.verifyEd25519("ssh-ed25519 " + "{marker}"->repeat(3), "r", "x")'):
+        source.write_text(imports + "echo " + call + "\n", encoding="utf-8")
+        cli("lock")
+        proc = run(kscript, "run", source.name, "--service", binary, "--locked")
+        assert proc.returncode != 0 and marker.encode() not in proc.stdout + proc.stderr, proc
+    source.write_text(SCRIPT, encoding="utf-8", newline="\n")
+    cli("lock")
+
     types = app / "kscript-auth" / "src" / "types.kscript"
     original = types.read_bytes()
     types.write_bytes(original + b"\n// edited after lock\n")
@@ -223,6 +240,7 @@ echo "throttled"
     del deps["kscript/auth"]["service"]
     manifest.write_text(json.dumps({"schemaVersion": 1, "dependencies": deps}), encoding="utf-8")
     cli("lock", error="KS_GRANT")
+
     print(f"Auth, throttling, migration, crypto and queue passed on locked VM and standalone. "
           f"Rejected {len(INVALID)} invalid calls, undeclared grants and changed type declarations.")
 

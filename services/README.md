@@ -46,7 +46,7 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `jobs` | [Persistent job queue](../libraries/kscript-queue/README.md) in its own SQLite file |
 | `shared` | [Cache, locks and limits](#share-state-between-workers) shared by all workers, in its own SQLite file |
 | `origins` | Array of exact [HTTP client origins](../libraries/kscript-client/README.md) |
-| `crypto` | Set to true for [password hashing, random tokens and HMAC-SHA256](../libraries/kscript-crypto/README.md) |
+| `crypto` | Set to true for [password hashing, random tokens, HMAC-SHA256 and Ed25519](../libraries/kscript-crypto/README.md) |
 | `desktop` | Explicit local [Linux display](../libraries/kscript-desktop/README.md) for short, public dialogs |
 
 The service rejects unknown configuration fields, disabled operations and nonempty untagged SQLite databases. Protect PostgreSQL with a dedicated least-privilege role.
@@ -150,3 +150,7 @@ kscript run main.kscript --service /srv/notebook/bin/kscript-services-linux-x64 
 ```
 
 Each active worker reuses a private subprocess and its database connections. The process receives no command arguments, environment credentials or service path from the script. The runtime passes UTF-8 fields over bounded pipes. A failed exchange retires that connection without replay. Never assume that a timed-out operation rolled back. Use idempotency keys and check persisted state before retrying writes. Monitor the combined memory of the app and its workers, including password hashing, database caches and native dialogs.
+
+## Ed25519 in `crypto`
+
+Starting with `kscript-services` 0.1.0-rc.12, the `crypto` service signs, verifies and generates Ed25519 keys (`crypto.signEd25519`, `crypto.verifyEd25519`, `crypto.ed25519KeyPair`). It uses `ring`. Keys and signatures are standard base64 and messages are UTF-8 text up to 64 KiB. Errors are fixed codes (`input`, `crypto`, `random`) and never carry key, message or signature text. The private seed exists only in the request and the reply. Tests: `cargo test --locked --manifest-path services/Cargo.toml identity` and `python3 -B tests/identity.py KSCRIPT SERVICE`.

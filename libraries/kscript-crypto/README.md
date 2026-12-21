@@ -22,4 +22,41 @@ if not crypto.verifyHmacSha256("example-key", "seed:42", mac) => throw Signature
 
 `hmacSha256(key, message)` signs the UTF-8 bytes of `message` and returns 64 lowercase hexadecimal characters. `verifyHmacSha256(key, message, mac)` compares in constant time and returns false for a wrong or malformed `mac`, including uppercase hex. Both accept a key of 1 to 1024 bytes and a message of at most 65536 bytes, and throw `CryptoService` outside those limits. Keys are text, so pick a random one such as `randomToken()` output. They need `kscript-services` 0.1.0-rc.6 or later.
 
+## Ed25519 signatures
+
+```kscript
+import "kscript/crypto" as crypto
+
+let pair = crypto.ed25519KeyPair()
+let signature = crypto.signEd25519(pair.privateKey, "hello")
+if not crypto.verifyEd25519(pair.publicKey, "hello", signature) => throw Signature "Invalid signature"
+if crypto.verifyEd25519(pair.publicKey, "hellO", signature) => throw Signature "Accepted a changed message"
+```
+
+| Function | Returns |
+| --- | --- |
+| `ed25519KeyPair()` | `Ed25519KeyPair` with a fresh `publicKey` and `privateKey` |
+| `signEd25519(privateKey, message)` | `Ed25519Signature`, 88 base64 characters |
+| `verifyEd25519(publicKey, message, signature)` | `bool` |
+
+| Type | Format |
+| --- | --- |
+| `Ed25519PublicKey` | `ssh-ed25519 BLOB [comment]` text, or the 32 raw bytes in standard base64 (44 characters) |
+| `Ed25519PrivateKey` | The 32-byte seed in standard base64 (44 characters) |
+| `Ed25519Signature` | 64 bytes in standard base64 with padding |
+
+Messages are UTF-8 text of at most 65536 bytes. Verification follows RFC 8032 (checked against its test vectors 1 and 2, the ones with text messages).
+
+| Input | Result |
+| --- | --- |
+| Changed message, a different key, or a changed signature | `false` |
+| Signature that is not 64 bytes of standard base64 | `false` |
+| Public key that is malformed, non-canonical base64, the wrong length, over 1024 bytes or another key type (`ssh-rsa`, `ecdsa-…`) | `CryptoService`, with no input in the error |
+| Private key that is malformed or the wrong length | Refused by the type (`KS_REFINEMENT`) or `CryptoService` |
+| Message over 65536 bytes | `CryptoService` |
+
+Signing is for applications and test fixtures. A relay only verifies. Needs `kscript-services` 0.1.0-rc.12 or later.
+
+⚠️ `privateKey` is a secret. The package and service never log it or echo it in an error, but your script can: do not `echo` a key pair, keep keys out of source and load them from a secret store. The service clears its copy of the seed after use on a best-effort basis (the signing library may keep its own).
+
  Keep secrets out of source, logs and debugger views. Service failures stop execution.
