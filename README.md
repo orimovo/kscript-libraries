@@ -274,3 +274,5 @@ For data services install [kscript/service-plan](libraries/kscript-service-plan/
 Review the program, arguments, input and required variable names for each plan. Replace placeholders before deployment. Lock reviewed inputs with `kscript deploy --lock` and review `kscript.command-deploy.lock` after each change. Execution needs an absolute trusted executable path via `--exec` and explicit `--pass-env NAME` grants for the required variables. The child runs with the caller's operating system privileges. See the individual guides for prerequisites and recovery limits.
 
 The [dispatch test](tests/provider_dispatch.py) checks all 17 providers together on Linux using disposable executables. Live deployments, image publishing and cross-provider recovery are outside that test.
+
+Pull requests merge through the Mergify queue, which waits for the `ci-ok` check (see mergify-config).
