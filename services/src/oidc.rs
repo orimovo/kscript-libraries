@@ -373,16 +373,22 @@ impl Oidc {
         )
         .map_err(|_| "storage")?;
         // Sign-ins pending from an earlier version gain the defaults: no step-up.
+        // Each column is checked on its own, so a store that stopped between the
+        // two additions is repaired too.
         let columns: Vec<String> = db
             .prepare("SELECT name FROM pragma_table_info('oidc_logins')")
             .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect())
             .map_err(|_| "storage")?;
-        if !columns.iter().any(|c| c == "prompt") {
-            db.execute_batch(
-                "ALTER TABLE oidc_logins ADD COLUMN prompt TEXT NOT NULL DEFAULT '';
-                 ALTER TABLE oidc_logins ADD COLUMN max_age INTEGER;",
-            )
-            .map_err(|_| "storage")?;
+        for (name, definition) in [
+            ("prompt", "TEXT NOT NULL DEFAULT ''"),
+            ("max_age", "INTEGER"),
+        ] {
+            if !columns.iter().any(|c| c == name) {
+                db.execute_batch(&format!(
+                    "ALTER TABLE oidc_logins ADD COLUMN {name} {definition}"
+                ))
+                .map_err(|_| "storage")?;
+            }
         }
         Ok(Self {
             issuer_origin: issuer.origin().ascii_serialization(),

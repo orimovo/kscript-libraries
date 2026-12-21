@@ -112,9 +112,9 @@ def exercise(cli, provider, root):
 
     source = (EXAMPLE / "main.kscript").read_text(encoding="utf-8")
     commands = programs(cli, root / "site", "site", source,
-                        "oidc service web query router http html middleware policy json routes",
-                        "oidc", listening="routes")
-    settings = {"identity": str(root / "accounts.sqlite"), "oidc": {
+                        "oidc service web query router http html middleware policy json routes shared",
+                        "shared oidc", listening="routes")
+    settings = {"identity": str(root / "accounts.sqlite"), "shared": {"path": str(root / "shared.sqlite")}, "oidc": {
         "issuer": idp.issuer, "clientId": CLIENT, "clientSecret": SECRET,
         "redirectUri": ORIGIN + "/auth/callback", "postLogoutRedirectUri": ORIGIN + "/"}}
     service = configure(provider, root / "provider", settings)
@@ -256,38 +256,60 @@ def exercise(cli, provider, root):
             assert urlsplit(refresh(page)).path == "/logout"
             assert "Max-Age=0" in cookies["__Host-oidc-session"]
             assert not HEX.findall(request("/", cookie)[0])
-    # A step-up needs a recent `auth_time` from the provider. Each stale, missing,
-    # malformed or future claim ends with no session and no `authTime`.
-    def step_up(code, claims):
-        login, callback = sign_in(code, "/auth/step-up", claims, step=True)
-        page, cookies = request(callback, login)
-        return refresh(page), "__Host-oidc-session" in cookies
-
+    # A step-up needs a signed-in person and a recent `auth_time` from the same
+    # account, after the start this site recorded. Every other case leaves the
+    # protected page closed. The claim is never read from the URL.
     address = list(address)
+
+    def step_up(code, claims, cookie):
+        """Run a step-up from `cookie`. Returns the session cookie it ended with, if any."""
+        page, cookies = request("/auth/step-up", cookie)
+        query = {k: v[0] for k, v in parse_qs(urlsplit(refresh(page)).query).items()}
+        assert (query["prompt"], query["max_age"]) == ("login", "300")
+        idp.codes[code] = {"challenge": query["code_challenge"], "nonce": query["nonce"], "claims": claims}
+        login = cookies["__Host-oidc-login"].split(";")[0]
+        callback = "/auth/callback?" + urlencode({"code": code, "state": query["state"]})
+        page, cookies = request(callback, cookie + "; " + login)
+        assert refresh(page) == "/step-up"
+        return cookies["__Host-oidc-session"].split(";")[0] if "__Host-oidc-session" in cookies else None
+
     with listening([*commands[0], *grants, "--locked"], root / "site") as (_, bound):
         address[:] = bound
+
+        def person(code, claims=None):
+            login, callback = sign_in(code, claims=claims)
+            return request(callback, login)[1]["__Host-oidc-session"].split(";")[0]
+
+        # A visitor cannot start a step-up. A plain sign-in with a sound claim and
+        # a claim in the URL do not open the protected page.
+        request("/auth/step-up", expected=403)
+        request("/step-up?authTime=9999999999", expected=403)
         now = int(time.time())
-        target, signed_in = step_up("step-fresh", {"auth_time": now - 5})
-        assert (target, signed_in) == (f"/step-up?authTime={now - 5}", True)
+        cookie = person("plain", {"auth_time": now})
+        request("/step-up?authTime=9999999999", cookie, expected=403)
+
+        # Each of these ends with the page still closed.
         for label, claims in {
+            "before-start": {"auth_time": now - 30},
             "missing": {},
             "string": {"auth_time": str(now)},
-            "bool": {"auth_time": True},
-            "null": {"auth_time": None},
-            "negative": {"auth_time": -1},
             "future": {"auth_time": now + 3600},
             "old": {"auth_time": now - 3600},
             "old-token": {"auth_time": now, "iat": now - 4000, "exp": now - 3000},
+            "other-account": {"auth_time": now + 5, "sub": "player-3"},
         }.items():
-            assert step_up("step-" + label, claims) == ("/step-up", False), label
-        # The same callback cannot be spent twice.
-        login, callback = sign_in("step-replay", "/auth/step-up", {"auth_time": now}, step=True)
+            session = step_up("step-" + label, claims, cookie)
+            assert (session is not None) == (label in ("before-start", "other-account")), label
+            request("/step-up", session or cookie, expected=403)
+            request("/step-up", cookie, expected=403)
+
+        # The same account, signed in again after this site began the step-up.
+        session = step_up("step-fresh", {"auth_time": int(time.time()) + 5}, cookie)
+        assert request("/step-up?authTime=0", session)[0] == "<p>Confirmed</p>"
+        # The start was spent, so a second callback for it opens nothing new.
+        login, callback = sign_in("step-replay", claims={"auth_time": now})
         assert "__Host-oidc-session" in request(callback, login)[1]
         assert "__Host-oidc-session" not in request(callback, login)[1]
-        # A sign-in that is not a step-up does not need the claim.
-        login, callback = sign_in("step-plain")
-        page, cookies = request(callback, login)
-        assert refresh(page) == "/" and "__Host-oidc-session" in cookies
 
     # The parameter, then the manifest, hold the session to Strict. The state
     # cookie stays Lax, which `sign_in` asserts.

@@ -1,6 +1,7 @@
 import "kscript/http" as http
 import "kscript/oidc" as oidc
 import "kscript/routes" as routes
+import "kscript/shared" as shared
 import "kscript/web" as web
 
 // The public HTTPS origin. Preserve Host and Origin at the proxy.
@@ -31,26 +32,69 @@ fn login(request: http.Request): web.Response {
     return page(signin?.location ?? "/", signin?.cookies ?? [])
 }
 
+// Step-up state lives on the server, keyed by the account `subject`, never in a URL.
+// Subjects are at most 255 characters, so this example refuses the longest.
+fn pendingKey(subject: string): string => "stepup:{subject}"
+fn confirmedKey(subject: string): string => "confirmed:{subject}"
+fn usable(subject: string): bool => subject != "" and subject.length <= 200
+
+// The shared service's clock in milliseconds, read through a short lease. The lease
+// ends at the service's own time plus its lifetime, in milliseconds.
+fn clock(csrf: string): int? {
+    let lease = shared.lock("clock:{csrf}", ttl: 5s)
+    if lease != null {
+        let ends = lease.expiresAt
+        lease->unlock()
+        return ends - 5000
+    }
+    return null
+}
+
+// Allow the protected action only when the same person signed in again after
+// this site began the step-up. The start comes from the server, `authTime` from
+// the finished sign-in, and the start is spent whatever the answer.
+fn stepped(before: string, finish: oidc.Finish): bool {
+    let subject = finish.account?.subject ?? ""
+    if not usable(before) or subject != before or finish.authTime == null { return false }
+    let start = shared.get(pendingKey(before))
+    shared.forget(pendingKey(before))
+    if start == null { return false }
+    // `authTime` is whole seconds, so allow the rest of that second.
+    return (finish.authTime ?? 0) * 1000 + 999 >= (start ?? "")->toInt(0)
+}
+
 fn callback(request: http.Request): web.Response {
+    // The session the person had when the step-up began. A `Strict` cookie is not
+    // sent on this redirect, so a site that wants step-up keeps this one `Lax`.
+    let before = oidc.viewer(request).account?.subject ?? ""
     let finish = oidc.finish(request)
-    // After a step-up, `authTime` is present, recent and not in the future. A real
-    // site checks `account.subject` against the signed-in user and `authTime`
-    // against its own step-up start, then allows the action. This one shows it.
-    if finish.outcome == oidc.Outcome.signedIn and finish.returnTo == "/step-up" and finish.authTime != null {
-        return page("/step-up?authTime={finish.authTime ?? 0}", finish.cookies)
+    if finish.outcome == oidc.Outcome.signedIn and finish.returnTo == "/step-up" and stepped(before, finish) {
+        shared.put(confirmedKey(before), "yes", ttl: 5m)
     }
     return page(finish.returnTo, finish.cookies)
 }
 
-// Sign in again before a protected action: the provider must ask for the password,
-// and the person must have signed in within the last five minutes.
+// Sign in again before a protected action. Only a signed-in person may start.
+// The provider must ask for the password, and the person must have signed in
+// within the last five minutes.
 fn stepUp(request: http.Request): web.Response {
+    let view = oidc.viewer(request)
+    let subject = view.account?.subject ?? ""
+    if not usable(subject) { return reply(http.forbidden) }
+    let begun = clock(view.csrf)
+    if begun == null { return reply(http.serviceUnavailable) }
     let signin = oidc.begin(request, "/step-up", prompt: "login", maxAge: 300)
     if signin == null { return reply(http.serviceUnavailable) }
+    shared.put(pendingKey(subject), "{begun ?? 0}", ttl: 10m)
     return page(signin?.location ?? "/", signin?.cookies ?? [])
 }
 
-fn confirmed(request: http.Request): web.Response => routes.html("<p>Confirmed</p>")
+// The protected action. Only a recent step-up by this account opens it.
+fn confirmed(request: http.Request): web.Response {
+    let subject = oidc.viewer(request).account?.subject ?? ""
+    if not usable(subject) or shared.get(confirmedKey(subject)) == null { return reply(http.forbidden) }
+    return routes.html("<p>Confirmed</p>")
+}
 
 fn signOut(request: http.Request): web.Response {
     let input = web.read(request)

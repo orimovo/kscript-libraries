@@ -959,3 +959,27 @@ fn pending_sign_ins_from_an_older_store_gain_the_step_up_columns() {
         .unwrap();
     assert_eq!((prompt.as_str(), max_age), ("", None));
 }
+
+#[test]
+fn a_store_that_stopped_between_the_two_additions_is_repaired() {
+    let provider = Provider::start();
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE oidc_logins (
+            digest TEXT PRIMARY KEY, state TEXT NOT NULL, nonce TEXT NOT NULL,
+            verifier TEXT NOT NULL, return_to TEXT NOT NULL, expires_at INTEGER NOT NULL,
+            prompt TEXT NOT NULL DEFAULT ''
+        ) STRICT;",
+    )
+    .unwrap();
+    let settings: Settings = serde_json::from_value(json!({
+        "issuer": provider.issuer, "clientId": "site", "clientSecret": "x",
+        "redirectUri": "https://site.test/auth/callback",
+    }))
+    .unwrap();
+    Oidc::open(settings, &db).unwrap();
+    let max_age = db.query_row("SELECT max_age FROM oidc_logins", [], |r| {
+        r.get::<_, Option<i64>>(0)
+    });
+    assert!(matches!(max_age, Err(rusqlite::Error::QueryReturnedNoRows)));
+}

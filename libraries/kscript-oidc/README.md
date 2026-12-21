@@ -40,7 +40,7 @@ When either is given, `finish` signs nobody in unless the ID token has a numeric
 1. `account.subject` is the signed-in user's `subject`. A step-up as someone else is not a step-up.
 2. `authTime` is at or after the moment your app began the step-up.
 
-Treat `authTime` as the provider's claim, never as input from the request. A provider that never sends `auth_time` cannot step up, which fails closed. The [example site](../../examples/oidc-site/main.kscript) shows the routes.
+Treat `authTime` as the provider's claim, never as input from the request. A provider that never sends `auth_time` cannot step up, which fails closed. The [example site](../../examples/oidc-site/main.kscript) shows the safe pattern: only a signed-in person starts, the start time is kept on the server, and the action opens only when the same `subject` finishes with an `authTime` at or after it. It uses `kscript/shared`, and the callback needs the earlier session cookie, so keep it `Lax`.
 
 ## Cookies
 
