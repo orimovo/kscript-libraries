@@ -773,3 +773,74 @@ fn ed25519_key_pairs_are_fresh_and_sign_what_they_verify() {
         Err("operation")
     );
 }
+
+// Python (tools-free integer maths) enumerated the eight points of order dividing 8
+// by multiplying curve points by the group order, then every canonical, non-canonical
+// and sign-bit encoding of them.
+const SMALL_ORDER_HEX: [&str; 14] = [
+    "0000000000000000000000000000000000000000000000000000000000000000",
+    "0100000000000000000000000000000000000000000000000000000000000000",
+    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+    "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "0000000000000000000000000000000000000000000000000000000000000080",
+    "0100000000000000000000000000000000000000000000000000000000000080",
+    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+    "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+];
+
+#[test]
+fn ed25519_small_order_keys_are_refused_like_malformed_keys() {
+    let (_, public, _, signature) = VECTORS[1];
+    let signature = b64(signature);
+    for hex in SMALL_ORDER_HEX {
+        let raw = b64(hex);
+        for key in [raw.clone(), ssh_line(hex, ""), ssh_line(hex, " c")] {
+            assert_eq!(
+                crypto(&args(&["crypto.verifyEd25519", &key, "r", &signature])),
+                Err("input")
+            );
+        }
+    }
+    // The identity-point forgery from the review: key and R are the identity, S is zero.
+    let forged = b64(&format!("01{}", "00".repeat(63)));
+    for message in ["", "r", "anything"] {
+        assert_eq!(
+            crypto(&args(&["crypto.verifyEd25519", &b64(SMALL_ORDER_HEX[1]), message, &forged])),
+            Err("input")
+        );
+    }
+    // A sound key is untouched by the check.
+    assert!(crypto(&args(&["crypto.verifyEd25519", &b64(public), "r", &signature])).is_ok());
+}
+
+#[test]
+fn ed25519_small_order_r_is_not_a_valid_signature() {
+    let key = b64(VECTORS[1].1);
+    for hex in SMALL_ORDER_HEX {
+        let forged = b64(&format!("{hex}{}", "00".repeat(32)));
+        assert_eq!(
+            crypto(&args(&["crypto.verifyEd25519", &key, "r", &forged])).unwrap(),
+            ["0"]
+        );
+    }
+}
+
+#[test]
+fn ed25519_fresh_key_pair_signs_and_verifies() {
+    let pair = crypto(&args(&["crypto.ed25519KeyPair"])).unwrap();
+    let signature = crypto(&args(&["crypto.signEd25519", &pair[1], "hello"])).unwrap();
+    assert_eq!(
+        crypto(&args(&["crypto.verifyEd25519", &pair[0], "hello", &signature[0]])).unwrap(),
+        ["1"]
+    );
+    assert_eq!(
+        crypto(&args(&["crypto.verifyEd25519", &pair[0], "hellO", &signature[0]])).unwrap(),
+        ["0"]
+    );
+}
