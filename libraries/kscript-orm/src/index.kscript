@@ -48,8 +48,9 @@ export fn model(table: string, fields: map, key: string = "id", nullable: list<s
 export const modelSql: string = 'FROM {table}'
 
 /// `model Book(table: "books") { id: int, title: string }` declares the
-/// model and, through the compiler, the record type `Book`.
-export fn block(name: string, table: string, key: string = "id"): Model {
+/// model and, through the compiler, the record type `Book`. A route handler
+/// may return a `Book` only when the header says `exposed`.
+export fn block(name: string, table: string, key: string = "id", exposed: bool = false): Model {
     return {table: table, key: key, fields: {}, nullable: [], unique: []}
 }
 
@@ -67,13 +68,17 @@ fn kind(type: FieldType): Field {
 /// A refined or enum field keeps its base column. The application type
 /// still checks the full value at a typed boundary.
 export fn field(self: Model, name: string, type: FieldType): Model {
-    if self.fields->has(name) => throw ModelError "Duplicate field"
+    if self.fields->has(name) or (self.relations ?? {})->has(name) => throw ModelError "Duplicate field"
+    // A relation is no column. It names the model that holds this one's ID.
+    if type.relation != null {
+        return self->set("relations", (self.relations ?? {})->set(name, type.relation))
+    }
     let nullable = type.nullable ? self.nullable->push(name) : self.nullable
     let unique = type.unique == true ? (self.unique ?? [])->push(name) : (self.unique ?? [])
     // The compiler's value rules as data: [min, max, oneOf, fold, pattern, ...values].
     let rules = type.rule == null ? (self.rules ?? {}) : (self.rules ?? {})->set(name, type.rule)
     let secret = type.hidden == true ? (self.hidden ?? [])->push(name) : (self.hidden ?? [])
-    return {table: self.table, key: self.key, fields: self.fields->set(name, kind(type)), nullable: nullable, unique: unique, rules: rules, hidden: secret}
+    return {table: self.table, key: self.key, fields: self.fields->set(name, kind(type)), nullable: nullable, unique: unique, rules: rules, hidden: secret, relations: self.relations ?? {}}
 }
 
 fn valid(item: Model, name: string, value: any): bool {
@@ -301,7 +306,85 @@ fn read(item: Model, tail: string, params: list): Page {
         }
         rows = rows->push(record)
     }
-    return {ok: true, code: "", rows: rows}
+    return related(item, rows)
+}
+
+/// The rows of another model that name this one. Loaded only by `with`.
+export struct HasMany<T> {
+    items: list<T>
+    loaded: bool = false
+    /// The rows. Throws NotLoaded unless `with` asked for them.
+    fn all(): list<T> {
+        if not this.loaded => throw NotLoaded "Name this relation in with([...])"
+        return this.items
+    }
+}
+/// The one row of another model that names this one. Loaded only by `with`.
+export struct HasOne<T> {
+    item: T?
+    loaded: bool = false
+    /// The row or null. Throws NotLoaded unless `with` asked for it.
+    fn one(): T? {
+        if not this.loaded => throw NotLoaded "Name this relation in with([...])"
+        return this.item
+    }
+}
+
+// A relation as a row carries it before anything is loaded.
+fn unloaded(kind: string): map => kind == "HasMany" ? {items: [], loaded: false} : {item: null, loaded: false}
+
+/// Most rows one relation may load for one read.
+export const relatedRows: int = 1000
+
+// Every relation of the model, loaded when `with` named it. Each named one
+// costs one query for all the rows together, never one per row.
+fn related(item: Model, rows: list): Page {
+    let relations = item.relations ?? {}
+    var result = rows
+    for name, value in relations {
+        let relation: Relation = value
+        let ids = result->map(fn(row) => row[item.key])
+        if not (name in (item.load ?? [])) or ids.length == 0 {
+            result = result->map(fn(row) => row->set(name, unloaded(relation.kind)))
+            continue
+        }
+        let other = relation.model
+        if other == null => throw ModelError "This relation cannot be loaded here"
+        let target = checked(other)
+        var slots = []
+        for i in 0..ids.length { slots = slots->push("$" + (i + 1)->toString()) }
+        let column = quoted(relation.by)
+        let tail = " WHERE " + column + " IN (" + slots->join(", ") + ") ORDER BY " + column + ", " + quoted(target.key) + " LIMIT " + (relatedRows + 1)->toString()
+        let found = read(target, tail, ids)
+        if not found.ok { return found }
+        if found.rows.length > relatedRows { return {ok: false, code: "relation_limit", rows: []} }
+        var groups = {}
+        for row in found.rows {
+            let owner = "{row[relation.by]}"
+            groups = groups->set(owner, (groups->get(owner, []))->push(row))
+        }
+        var filled = []
+        for row in result {
+            let own: list = groups->get("{row[item.key]}", [])
+            if relation.kind == "HasMany" {
+                filled = filled->push(row->set(name, {items: own, loaded: true}))
+            } else {
+                // Two rows where the model says one is bad data, not a choice.
+                if own.length > 1 { return {ok: false, code: "schema_mismatch", rows: []} }
+                filled = filled->push(row->set(name, {item: own.length == 0 ? null : own[0], loaded: true}))
+            }
+        }
+        result = filled
+    }
+    return {ok: true, code: "", rows: result}
+}
+
+/// Loads the named relations with the rows of the next `find`, `bind` or `page`: `User->with([.posts])->find(id)`. Each relation costs one query however many rows are read. More than 1000 related rows give `relation_limit`.
+export fn with(self: Model, relations: list<Self.Field>): Model {
+    for name in relations {
+        if not (self.relations ?? {})->has(name) => throw ModelError "Not a relation"
+    }
+    return self->set("load", relations)
 }
 
 /// Reads one row by primary key, with every column revalidated against the model. Returns a Lookup whose row is null when none exists, or a schema_mismatch code if the store returns inconsistent data.

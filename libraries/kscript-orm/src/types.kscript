@@ -2,9 +2,9 @@
 export enum Field { integer, text, real, boolean, email, uuid, slug }
 /// The compiler describes each field of a `model Book(table: "books") { … }`
 /// block. The library only receives these values, never the source.
-export interface FieldType { name: string, nullable: bool, refinement: string?, default: any, unique?: bool, rule?: list, hidden?: bool }
+export interface FieldType { name: string, nullable: bool, refinement: string?, default: any, unique?: bool, rule?: list, hidden?: bool, relation?: Relation }
 /// Table name, primary key, field kinds by name and the names of nullable fields.
-export interface Model { table: string, key: string, fields: map, nullable: list<string>, unique?: list<string>, rules?: map, hidden?: list<string> }
+export interface Model { table: string, key: string, fields: map, nullable: list<string>, unique?: list<string>, rules?: map, hidden?: list<string>, relations?: map, load?: list<string> }
 /// Result of a write: success flag, a failure code and the affected row count.
 export interface Mutation { ok: bool, code: string, affected: int, field?: string }
 /// Result of a single-row read: success flag, a failure code and the row, or null if absent.
@@ -15,3 +15,7 @@ export interface Page { ok: bool, code: string, rows: list }
 export type PageSize with [int] { min: 1, max: 100 }
 /// Number of rows to skip, zero or more.
 export type PageOffset with [int] { min: 0 }
+/// The type each model's own ID builds on: a positive integer.
+export type Id with [int] { min: 1 }
+/// A relation field, described by the compiler: the record it is typed as, the other model's field that holds this model's ID, and the other model.
+export interface Relation { kind: string, by: string, model?: Model }
