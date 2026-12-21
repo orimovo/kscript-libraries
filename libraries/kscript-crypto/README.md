@@ -45,7 +45,7 @@ if crypto.verifyEd25519(pair.publicKey, "hellO", signature) => throw Signature "
 | `Ed25519PrivateKey` | The 32-byte seed in standard base64 (44 characters) |
 | `Ed25519Signature` | 64 bytes in standard base64 with padding |
 
-Messages are UTF-8 text of at most 65536 bytes. Verification follows RFC 8032 (checked against its test vectors 1 and 2, the ones with text messages).
+Messages are UTF-8 text of at most 65536 bytes. Verification follows RFC 8032 (checked against its test vectors 1 and 2, the ones with text messages). A public key that is a small-order point (the eight points of order dividing 8, in every canonical and non-canonical encoding) is refused with `input`, like any malformed key, because it verifies a forged signature for every message. A signature whose R is a small-order point is `false`.
 
 | Input | Result |
 | --- | --- |
