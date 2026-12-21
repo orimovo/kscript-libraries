@@ -131,6 +131,14 @@ fn withoutOn(text: string): string {
     return text->slice(0, n - 2)
 }
 
+/// The attributes the compiler writes for `on={close}` on a button. They submit
+/// the action's name with the form around it. The server must still bind that
+/// name to the component's `Action` enum.
+export fn control(name: string): string {
+    if not action(name) => throw ViewError "A handler is a plain method name"
+    return "name=\"_action\" value=\"{name}\""
+}
+
 /// Fills every checked `{slot}` with its value, escaped for HTML text or a
 /// quoted attribute. The markup around a slot is copied as written. A handler
 /// reference `on={up}` (a component's view) becomes `name="_action" value="up"`
@@ -166,7 +174,7 @@ export fn render(self: View): string {
             }
         } else if kind == "handler" {
             if path.length != 0 or not action(name) => throw ViewError "A handler is a plain method name"
-            result = withoutOn(result + literal(self.source->slice(at, start))) + "name=\"_action\" value=\"{name}\""
+            result = withoutOn(result + literal(self.source->slice(at, start))) + control(name)
         } else {
             result += literal(self.source->slice(at, start)) + show(lookup(self.values, name, path))
         }

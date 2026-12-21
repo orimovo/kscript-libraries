@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "name": "kscript/component",
+  "kind": "library",
+  "version": "0.1.0-rc.1",
+  "exports": { ".": "src/index.kscript" },
+  "dependencies": {
+    "kscript/html": { "shared": true },
+    "kscript/view": { "shared": true }
+  },
+  "capabilities": []
+}

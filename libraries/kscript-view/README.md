@@ -25,9 +25,10 @@ A `view` declaration returns `view.Html`, markup that is safe to nest. It needs 
 | `view.inline(text)` | `Html`. Only `<b>`, `<i>`, `<em>`, `<strong>`, `<code>` and `<br>` without attributes stay markup |
 | `view.format(template, values)` | `inline(template)` with `{name}` filled by escaped values |
 | `view.unsafeRaw(text)` | `Html`, unescaped. Application code only (`KS_GRANT` in a library) |
+| `view.control(name)` | What the compiler calls for `on={close}` on a component's button. It returns the `name` and `value` attributes |
 | `view.escapeValue`, `escapeUrl`, `escapePath` | What the compiler calls for slots. They return `string` |
 
-`view.View` (`{source, refs, values}`), `declare` and `render` remain for component views.
+A [component](../kscript-component/README.md)'s view is `Html` too, with a compiler newer than 0.10.0. `view.View` (`{source, refs, values}`), `declare` and `render` remain for older ones.
 
 This needs a compiler with F24 view declarations. Run `python3 -B tests/view_render.py "$(command -v kscript)"` to check the locked VM and standalone.
 
@@ -44,6 +45,6 @@ fn page(): view.Html => BookPage({id: 7, title: "Tea & Toast"})
 | Concern | Rule |
 | --- | --- |
 | A hand-built `View` | `View` is a plain record. One built by hand renders as written, script included. Build views only with `declare` or a `view` declaration. |
-| Handler names | `on={m}` renders `name="_action" value="m"`. A `name` or `value` slot can also produce that pair, so the server must dispatch only methods the view references, never any posted name. |
+| Handler names | `on={m}` renders `name="_action" value="m"`. A `name` or `value` slot can also produce that pair, so bind the posted name to the component's `Action` enum, which holds only declared actions, and never dispatch any other posted name. |
 | Client template engines | `{` is escaped for this library's own slots only. Do not mount a client-side template engine over a view. |
 Only a result typed exactly as a view library's `declare` result takes this path; a `string`, `any` or `map` never does. A `View` handler needs `handleHtml` (otherwise `KS_TYPE`), so a view is never sent as JSON. `web.Response` with `view.render` stays as the explicit form.

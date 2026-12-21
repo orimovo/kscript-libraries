@@ -3,6 +3,7 @@
   "main": "main.kscript",
   "dependencies": {
     "kscript/auth": { "path": "kscript-auth", "service": true },
+    "kscript/component": { "path": "kscript-component" },
     "kscript/crypto": { "path": "kscript-crypto", "service": true },
     "kscript/html": { "path": "kscript-html" },
     "kscript/http": { "path": "kscript-http" },

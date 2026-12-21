@@ -1,4 +1,5 @@
 import "kscript/auth" as auth
+import "kscript/component" as component
 import "kscript/http" as http
 import "kscript/routes" as routes
 import "kscript/web" as web
@@ -55,7 +56,13 @@ fn signIn(request: http.Request): web.Response {
     return cookied(reply(http.forbidden), view.setCookie)
 }
 
-fn show(request: http.Request, id: string): web.Response {
+// The same record as a hand-written form or as a component.
+fn page(record: store.Record, csrf: string, asCard: bool, message: string = "", status: http.StatusCode = http.ok): web.Response {
+    if asCard => return routes.html(views.CardPage(record, views.card(record, csrf), message: message), status: status)
+    return routes.html(views.IssuePage(record, csrf, message: message), status: status)
+}
+
+fn read(request: http.Request, id: string, asCard: bool): web.Response {
     let view = auth.browser(request, origin)
     if not view.identity->isSignedIn() => return cookied(reply(http.forbidden), view.setCookie)
     let key = number(id)
@@ -64,19 +71,36 @@ fn show(request: http.Request, id: string): web.Response {
     if not found.available => return reply(http.serviceUnavailable)
     let record = found.record
     if record == null => return reply(http.notFound)
-    return routes.html(views.IssuePage(record, view.csrf))
+    return page(record, view.csrf, asCard)
 }
+
+fn show(request: http.Request, id: string): web.Response => read(request, id, false)
+
+fn showCard(request: http.Request, id: string): web.Response => read(request, id, true)
 
 fn close(request: http.Request, id: string): web.Response {
     let input = web.read(request)
     if not input.ok => return reply(input.status)
     if not only(input.values, ["csrf", "team", "revision"]) => return reply(http.unprocessableContent)
-    let csrf: string = input.values.csrf
+    return write(request, id, input.values, null)
+}
+
+fn closeCard(request: http.Request, id: string): web.Response {
+    let input = web.read(request)
+    if not input.ok => return reply(input.status)
+    let sent = component.submission(input.values, ["csrf", "team", "revision"])
+    if not sent.ok => return reply(http.unprocessableContent)
+    return write(request, id, sent.controls, sent)
+}
+
+// Both forms pass the same checks and reach the same write.
+fn write(request: http.Request, id: string, controls: map, sent: component.Submission?): web.Response {
+    let csrf: string = controls.csrf
     let identity = auth.browserPost(request, origin, csrf)
     if not identity->isSignedIn() => return reply(http.forbidden)
-    let expected = number(input.values.revision)
+    let expected = number(controls.revision)
     // Compared with the membership's team below, never used to choose it.
-    let shown = number(input.values.team)
+    let shown = number(controls.team)
     if expected == null or shown == null => return reply(http.unprocessableContent)
     let key = number(id)
     if key == null => return reply(http.notFound)
@@ -87,8 +111,14 @@ fn close(request: http.Request, id: string): web.Response {
     if record == null => return reply(http.notFound)
     // Refuse a reader before any write is attempted. The store checks again.
     if not record.editor => return reply(http.forbidden)
+    if sent != null {
+        // This route is for one action. The component says what it changes.
+        if sent.action != "close" => return reply(http.unprocessableContent)
+        let next = views.changed(record, sent.action, sent.input)
+        if next == null or not next.closed => return reply(http.unprocessableContent)
+    }
     let result = store.close(subject, key, shown, expected)
-    if result == store.WriteResult.saved => return seeOther("/issues/{key}")
+    if result == store.WriteResult.saved => return seeOther(sent == null ? "/issues/{key}" : "/cards/{key}")
     if result == store.WriteResult.denied => return reply(http.forbidden)
     if result == store.WriteResult.missing => return reply(http.notFound)
     if result == store.WriteResult.unavailable => return reply(http.serviceUnavailable)
@@ -96,7 +126,7 @@ fn close(request: http.Request, id: string): web.Response {
     let current = store.find(subject, key)
     let fresh = current.record
     if fresh == null => return reply(http.conflict)
-    return routes.html(views.IssuePage(fresh, csrf, message: "This issue changed. Check it and try again."), status: http.conflict)
+    return page(fresh, csrf, sent != null, "This issue changed. Check it and try again.", http.conflict)
 }
 
 routes {
@@ -105,4 +135,6 @@ routes {
     post("/logout", logout)
     get("/issues/:id", show)
     post("/issues/:id/close", close)
+    get("/cards/:id", showCard)
+    post("/cards/:id/close", closeCard)
 }

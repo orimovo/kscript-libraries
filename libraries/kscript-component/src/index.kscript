@@ -1,0 +1,59 @@
+import "kscript/view" as view
+
+/// The compiler describes each field of a `component Name { … }` block. The
+/// library only receives these values, never the source or a function.
+export interface FieldType { name: string, nullable: bool, refinement: string?, default: any }
+/// A declared component. The compiler generates `Name.view` and `Name.apply`.
+export interface Spec { name: string }
+
+export fn block(name: string): Spec => {name: name}
+export fn field(self: Spec, name: string, type: FieldType): Spec => self
+export fn member(self: Spec, name: string): Spec => self
+
+/// The field a submit button fills. `view.control` writes the same name.
+export const actionField: string = "_action"
+
+/// A posted component form, split by who may read each part. `action` is still
+/// the client's text: bind it to `Name.Action`, which holds only the declared
+/// actions. `input` holds every other field, and `Name.apply` refuses one the
+/// action does not declare. When `ok` is false the other parts are empty.
+export interface Submission { ok: bool, action: string, controls: map, input: map }
+
+/// Splits the values of a checked form body. `controls` names the fields the
+/// application put beside the component, such as its CSRF token and revision.
+/// Each of them and the action must have been sent.
+export fn submission(values: map, controls: list<string>): Submission {
+    if controls->contains(actionField) => throw ComponentError "A control cannot use the action field"
+    let refused: Submission = {ok: false, action: "", controls: {}, input: {}}
+    if not values->has(actionField) => return refused
+    let action: string = values[actionField] catch Type => return refused
+    var input = values->remove(actionField)
+    var found = {}
+    for name in controls {
+        if not input->has(name) => return refused
+        found = found->set(name, input[name])
+        input = input->remove(name)
+    }
+    return {ok: true, action: action, controls: found, input: input}
+}
+
+view Posted(path: string, controls: map, content: view.Html) {
+    ```html
+<form method="post" action="{path}" accept-charset="UTF-8">
+<k:for name in controls->keys()><input type="hidden" name="{name}" value="{controls[name]}">
+</k:for>{content}
+</form>
+    ```
+}
+
+/// Puts a component's view inside a real form that posts to `path` on this
+/// site, with one hidden field per control. It works without a script.
+export fn form(path: string, controls: map, content: view.Html): view.Html {
+    if not path->startsWith("/") or path->startsWith("//") => throw ComponentError "A component form posts to a path on this site"
+    if controls->has(actionField) => throw ComponentError "A control cannot use the action field"
+    let markup: string = content
+    let plain = markup->lower()
+    // A nested form, or an end tag, would leave the buttons outside this one.
+    if plain->contains("<form") or plain->contains("</form") => throw ComponentError "A component inside a form holds no form"
+    return Posted(path, controls, content)
+}

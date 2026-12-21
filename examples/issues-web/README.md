@@ -1,14 +1,21 @@
-# Issue tracker: close an issue with a plain form
+# Issue tracker: close an issue with a plain form or a component
 
-A server-rendered page, a team-scoped store and an outbox, with no browser script. It needs a `kscript` newer than 0.7.0 and the optional [service provider](../../services/README.md).
+A server-rendered page, a team-scoped store and an outbox, with no browser script. ⚠️ It needs a `kscript` newer than 0.10.0 and the optional [service provider](../../services/README.md).
 
 | File | Holds |
 | --- | --- |
 | `main.kscript` | Routes, sign-in and the close handler |
 | `store.kscript` | Scoped read, and the close plus outbox transaction |
-| `views.kscript` | Typed views. Every slot is escaped |
+| `views.kscript` | Typed views and the `IssueCard` component. Every slot is escaped |
 | `migrate.kscript` | Schema, run as a deployment step |
 | `worker.kscript` | Queues outbox rows and delivers each notice once |
+
+| Path | Page |
+| --- | --- |
+| `/issues/:id` | A hand-written form |
+| `/cards/:id` | The `IssueCard` component. Only its `action close()` can be posted |
+
+Both post through one `write` function, so they pass the same checks and the same tests. Removing the `/cards` routes and `IssueCard` leaves the form working.
 
 ## Rules the example keeps
 
@@ -17,9 +24,9 @@ A server-rendered page, a team-scoped store and an outbox, with no browser scrip
 | Not signed in, wrong CSRF token or another origin | 403 |
 | Signed in but not an editor, including a right revoked after the page loaded | 403 |
 | No membership, or an issue outside the caller's team | 404 |
-| Extra field such as `team` or `id`, or a malformed revision | 422 |
+| Extra field such as `id`, a malformed revision, or an action the component does not declare | 422 |
 | Stale revision, already closed, or the page was shown for another team | 409 with the current page |
-| Success | 303 to the issue page |
+| Success | 303 to the page it came from |
 
 Only success writes. The update and its outbox row commit together.
 
