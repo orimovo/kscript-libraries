@@ -1,6 +1,6 @@
 # Serve WebSockets
 
-`kscript/socket` adds server WebSocket routes. The host owns each upgraded connection and runs the entry once per event, so no worker waits on an idle socket. Give the package the `listen` right (`"listen": true` on its dependency) and run `kscript lock main.kscript`. Rules and limits: [security](https://github.com/orimovo/kscript-lang/blob/main/docs/security.md#server-sockets).
+`kscript/socket` adds server WebSocket routes. The host owns each upgraded connection and runs the entry once per event, so no worker waits on an idle socket. An application that imports it needs no `listen` delegation: the listener is granted when you run it (`kscript serve` or `--listen`). A package that imports `kscript/socket` needs `"listen": true` on its own dependency, or `kscript lock main.kscript` fails with `KS_GRANT`. Rules and limits: [security](https://github.com/orimovo/kscript-lang/blob/main/docs/security.md#server-sockets).
 
 ```kscript
 import "kscript/socket" as socket

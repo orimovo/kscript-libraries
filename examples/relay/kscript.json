@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "dependencies": {
+    "kscript/crypto": { "path": "kscript-crypto", "service": true },
+    "kscript/oidc": { "path": "kscript-oidc", "service": true },
+    "kscript/shared": { "path": "kscript-shared", "service": true },
+    "kscript/socket": { "path": "kscript-socket", "listen": true },
+    "kscript/http": { "path": "kscript-http", "listen": true },
+    "kscript/web": { "path": "kscript-web" },
+    "kscript/service": { "path": "kscript-service" },
+    "kscript/query": { "path": "kscript-query" },
+    "kscript/router": { "path": "kscript-router" },
+    "kscript/html": { "path": "kscript-html" },
+    "kscript/middleware": { "path": "kscript-middleware" },
+    "kscript/policy": { "path": "kscript-policy" },
+    "kscript/json": { "path": "kscript-json" },
+    "kscript/routes": { "path": "kscript-routes" }
+  }
+}

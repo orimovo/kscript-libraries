@@ -1,0 +1,550 @@
+import "kscript/crypto" as crypto
+import "kscript/http" as http
+import "kscript/oidc" as oidc
+import "kscript/shared" as shared
+import "kscript/socket" as socket
+import "kscript/web" as web
+
+// A synthetic relay: a warden and a machine dial in, and the app forwards
+// frames between exactly those two. A test fixture, not a product: shared
+// values are a cache, so real records belong in a database.
+
+// The public HTTPS origin. Preserve Host and Origin at the proxy.
+export const origin = "https://relay.example.test"
+export const maxFrame = 49152
+export const unpaired = 30000
+export const idleLimit = 300000
+// Everything a signed-in owner or an agent can write to `kscript/shared` is
+// capped below, so nobody can fill the cache and push out another's codes,
+// slots or limit counts.
+export const wardensPerOwner = 5
+export const wardensInAll = 20
+export const stepUpsPerOwner = 10
+export const stepUpsInAll = 40
+export const signedRequests = 200
+
+fn page(request: http.Request, location: string, cookies: list<http.Cookie>): bool => http.respond(request, 200, oidc.landing(location), "text/html", cookies: cookies)
+fn refuse(request: http.Request, status: http.StatusCode): bool => http.respond(request, status)
+fn answer(request: http.Request, body: map): bool => http.respond(request, 200, body->toJson(), "application/json")
+
+// The shared service's clock in milliseconds, read through a short lease.
+fn clock(): int {
+    let lease = shared.lock("clock:{crypto.randomToken()}", ttl: 5s)
+    if lease == null => throw RelayClock "No clock"
+    let ends = lease.expiresAt
+    lease->unlock()
+    return ends - 5000
+}
+
+fn load(key: string): map? {
+    let value = shared.get(key)
+    if value == null { return null }
+    let record: map = (value ?? "")->parseJson()
+    return record
+}
+
+fn store(key: string, record: map, ttl: duration) {
+    shared.put(key, record->toJson(), ttl: ttl)
+}
+
+// The record of the agent that sent this request, or null. It needs the bearer
+// token and an Ed25519 signature, by that agent's key, over the method, target,
+// time, nonce and body. A nonce is accepted once.
+fn authenticate(headers: map, method: string, target: string, body: string): map? {
+    let bearer: string = headers->get("authorization", "")
+    let time: string = headers->get("x-rw-time", "")
+    let signature: string = headers->get("x-rw-signature", "")
+    let nonce: string = headers->get("x-rw-nonce", "")
+    if nonce.length < 16 or nonce.length > 64 or not nonce->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") { return null }
+    if not bearer->startsWith("Bearer ") or bearer.length > 200 { return null }
+    if not time->isNumeric() or time.length > 12 { return null }
+    if signature == "" or signature.length > 128 { return null }
+    let id = shared.get("token:{crypto.sha256(bearer->after("Bearer "))}")
+    if id == null { return null }
+    let record = load("agent:{id ?? ""}")
+    if record == null { return null }
+    if (clock()->divFloor(1000) - time->toInt(0))->abs() > 60 { return null }
+    let key: string = record->get("key", "")
+    let message = "rw-relay-v1\n{method} {target}\n{time}\n{nonce}\n{crypto.sha256(body)}"
+    if not crypto.verifyEd25519(key, message, signature) { return null }
+    // Only the key's holder reaches here. The count bounds its stored nonces,
+    // and each outlives the 120 s in which its time stays acceptable.
+    if not shared.take("signed:{id ?? ""}", limit: signedRequests, per: 125s).allowed { return null }
+    let first = crypto.randomToken()
+    if shared.add("nonce:{id ?? ""}:{nonce}", first, ttl: 125s) != first { return null }
+    return record->set("id", id ?? "")
+}
+
+// A new agent with its own token. Only the token's digest is kept.
+fn enrol(prefix: string, record: map): map {
+    let id = prefix + crypto.randomUrlToken()
+    let token = crypto.randomUrlToken()
+    let digest = crypto.sha256(token)
+    store("agent:{id}", record->set("token", digest), 7d)
+    shared.put("token:{digest}", id, ttl: 7d)
+    return {"id": id, "token": token}
+}
+
+// A key the service cannot use, a small-order point included, is never stored.
+fn usableKey(key: string): bool {
+    if key.length < 44 or key.length > 1024 { return false }
+    let checked = crypto.verifyEd25519(key, "", "") catch CryptoService => return false
+    return not checked
+}
+
+// The first free slot below `count`, taken for `owner`, or -1.
+fn claim(prefix: string, count: int, owner: string, ttl: duration): int {
+    for i in 0..count {
+        if shared.add("{prefix}:{i}", owner, ttl: ttl) == owner { return i }
+    }
+    return -1
+}
+
+// Pairing and teardown of one stream never run together.
+fn guarded(stream: string): shared.Lease {
+    let lease = shared.lock("lock:{stream}", ttl: 5s, wait: 2s)
+    if lease == null => throw RelayBusy "Stream is busy"
+    return lease
+}
+
+// Spends the stream id, frees its slot and closes both sides. With
+// `onlyUnpaired`, a stream that has paired is left alone.
+fn teardown(stream: string, code: int, onlyUnpaired: bool = false) {
+    let lease = guarded(stream)
+    let record = load("stream:{stream}")
+    if record != null {
+        let warden: int = record->get("wardenSocket", 0)
+        let machine: int = record->get("machineSocket", 0)
+        if not onlyUnpaired or machine == 0 {
+            shared.forget("stream:{stream}")
+            if machine == 0 {
+                shared.forget("pend:{record->get("warden", "")}:{record->get("pend", 0)}")
+            } else {
+                shared.forget("open:{record->get("machine", "")}:{record->get("open", 0)}")
+                shared.forget("sock:{machine}")
+                socket.close(machine, code)
+            }
+            shared.forget("sock:{warden}")
+            socket.close(warden, code)
+        }
+    }
+    lease->unlock()
+}
+
+// A removal that ran between authentication and the upgrade has already made
+// its close, so a socket accepted after it closes itself.
+fn dropRemoved(machine: string, handle: int) {
+    if shared.get("agent:{machine}") == null { socket.close(handle, 1008) }
+}
+
+// A second socket for a side is upgraded only to be told so.
+fn taken() {
+    let id = socket.accept(maxMessage: maxFrame)
+    if id != null { socket.close(id ?? 0, 4409) }
+}
+
+fn openStream(agent: map, machine: string) {
+    let warden: string = agent->get("id", "")
+    let target = load("agent:{machine}")
+    if agent->get("kind", "") != "warden" or target == null or target->get("warden", "") != warden {
+        socket.refuse(404)
+        return
+    }
+    let stream = "s_" + crypto.randomUrlToken()
+    let slot = claim("pend:{warden}", 8, stream, 45s)
+    if slot < 0 {
+        socket.refuse(429)
+        return
+    }
+    let id = socket.accept(maxMessage: maxFrame, labels: ["machine:{machine}"], idle: idleLimit)
+    if id == null {
+        shared.forget("pend:{warden}:{slot}")
+        return
+    }
+    let handle: int = id ?? 0
+    store("stream:{stream}", {"warden": warden, "machine": machine, "wardenSocket": handle, "machineSocket": 0, "pend": slot, "open": 0}, 7d)
+    store("sock:{handle}", {"stream": stream, "side": "warden"}, 7d)
+    socket.timer(handle, "pair", unpaired)
+    // Only the bound machine hears of the stream, and only its id.
+    if socket.sendTo("control:{machine}", {"open": stream}->toJson()) {
+        socket.send(handle, {"stream": stream}->toJson())
+    } else {
+        teardown(stream, 1008)
+    }
+    dropRemoved(machine, handle)
+}
+
+fn joinStream(agent: map, stream: string) {
+    let kind: string = agent->get("kind", "")
+    let id: string = agent->get("id", "")
+    let record = load("stream:{stream}")
+    if record == null {
+        socket.refuse(404)
+        return
+    }
+    if record->get(kind, "") != id {
+        socket.refuse(403)
+        return
+    }
+    // The warden took its side when it opened the stream.
+    if kind == "warden" {
+        taken()
+        return
+    }
+    let lease = guarded(stream)
+    let current = load("stream:{stream}")
+    if current == null {
+        socket.refuse(404)
+    } else if current->get("machineSocket", 0) != 0 {
+        taken()
+    } else {
+        let slot = claim("open:{id}", 16, stream, 7d)
+        if slot < 0 {
+            socket.refuse(429)
+        } else {
+            let accepted = socket.accept(maxMessage: maxFrame, labels: ["machine:{id}"], idle: idleLimit)
+            if accepted == null {
+                shared.forget("open:{id}:{slot}")
+            } else {
+                let handle: int = accepted ?? 0
+                let warden: int = current->get("wardenSocket", 0)
+                store("stream:{stream}", current->set("machineSocket", handle)->set("open", slot), 7d)
+                store("sock:{handle}", {"stream": stream, "side": "machine"}, 7d)
+                shared.forget("pend:{current->get("warden", "")}:{current->get("pend", 0)}")
+                socket.cancelTimer(warden, "pair")
+                socket.send(warden, {"paired": true}->toJson())
+                dropRemoved(id, handle)
+            }
+        }
+    }
+    lease->unlock()
+}
+
+fn upgrade(event: socket.Event) {
+    let request = socket.upgrade(event)
+    if request == null { return }
+    let target = request.query == "" ? request.path : "{request.path}?{request.query}"
+    let agent = authenticate(request.headers, "GET", target, "")
+    if agent == null {
+        socket.refuse(401)
+        return
+    }
+    let who: map = agent ?? {}
+    let stream = socket.route(request, "/agent/v1/relay/stream/:stream")
+    if request.path == "/agent/v1/relay/control" {
+        if who->get("kind", "") != "machine" {
+            socket.refuse(403)
+            return
+        }
+        let machine: string = who->get("id", "")
+        // The newest control socket replaces the old one. Frames are pings only.
+        let control = socket.accept(maxMessage: 4096, name: "control:{machine}", replace: true, labels: ["machine:{machine}"])
+        if control != null { dropRemoved(machine, control ?? 0) }
+    } else if stream == null {
+        socket.refuse(404)
+    } else {
+        let name: string = stream->get("stream", "")
+        if name == "new" {
+            let machine = if request.query->startsWith("machine=") { request.query->after("machine=") } else { "" }
+            openStream(who, machine->slice(0, 64))
+        } else if name.length > 64 {
+            socket.refuse(404)
+        } else {
+            joinStream(who, name)
+        }
+    }
+}
+
+// Frames and closes only count for a socket bound to a stream side.
+fn frame(event: socket.Event) {
+    let bound = load("sock:{event.socket}")
+    if bound == null { return }
+    let stream: string = bound->get("stream", "")
+    let record = load("stream:{stream}")
+    if record == null { return }
+    let other = if bound->get("side", "") == "warden" { "machineSocket" } else { "wardenSocket" }
+    let peer: int = record->get(other, 0)
+    // Nothing is forwarded, or kept, before the stream is paired.
+    if peer == 0 {
+        teardown(stream, 1008)
+    } else if not socket.send(peer, event.data) {
+        teardown(stream, 1000)
+    }
+}
+
+// Signed in, same origin and a matching CSRF token.
+fn member(request: http.Request): map? {
+    let input = web.read(request)
+    if not input.ok { return null }
+    let csrf: string = input.values->get("csrf", "")
+    let account = oidc.post(request, origin, csrf).account
+    if account == null { return null }
+    let subject = account?.subject ?? ""
+    if subject == "" or subject.length > 200 { return null }
+    return input.values->set("subject", subject)
+}
+
+// The session token of a request, or empty. `oidc` accepts exactly one.
+fn sessionOf(headers: map): string {
+    let raw: string = headers->get("cookie", "")
+    var found = ""
+    var count = 0
+    for part in raw->split(";") {
+        let entry = part->trim()
+        if entry->startsWith("__Host-oidc-session=") {
+            found = entry->after("=")
+            count += 1
+        }
+    }
+    return count == 1 ? found : ""
+}
+
+// The CSRF-checked half: it records the start, then moves this session on to
+// the GET that `oidc.begin` needs.
+fn startStepUp(request: http.Request) {
+    let form = member(request)
+    let session = sessionOf(request.headers)
+    if form == null or session == "" {
+        refuse(request, http.forbidden)
+        return
+    }
+    let subject: string = form->get("subject", "")
+    if not shared.take("stepups:{subject}", limit: stepUpsPerOwner, per: 7d).allowed or not shared.take("stepups", limit: stepUpsInAll, per: 7d).allowed {
+        refuse(request, http.tooManyRequests)
+        return
+    }
+    shared.put("stepup:{crypto.sha256(session)}", "{clock()}", ttl: 10m)
+    shared.put("go:{crypto.sha256(session)}", "yes", ttl: 1m)
+    page(request, "/auth/step-up", [])
+}
+
+// Runs once for each start, so another site cannot restart a step-up.
+fn stepUp(request: http.Request) {
+    let session = sessionOf(request.headers)
+    if session == "" or not shared.forget("go:{crypto.sha256(session)}") {
+        refuse(request, http.forbidden)
+        return
+    }
+    let signin = oidc.begin(request, "/step-up", prompt: "login", maxAge: 300)
+    if signin == null {
+        refuse(request, http.serviceUnavailable)
+        return
+    }
+    page(request, signin?.location ?? "/", signin?.cookies ?? [])
+}
+
+// Confirm only when the same person signed in again after this session began the
+// step-up. The start is spent whatever the answer, and the confirmation belongs
+// to the new session alone, never to the account's other sessions.
+fn callback(request: http.Request) {
+    let before = oidc.viewer(request).account?.subject ?? ""
+    let old = sessionOf(request.headers)
+    let finish = oidc.finish(request)
+    let subject = finish.account?.subject ?? ""
+    if finish.outcome == oidc.Outcome.signedIn and finish.returnTo == "/step-up" and before != "" and old != "" {
+        let slot = "stepup:{crypto.sha256(old)}"
+        let start = shared.get(slot)
+        shared.forget(slot)
+        // `authTime` is whole seconds, so allow the rest of that second.
+        if subject == before and start != null and finish.authTime != null and (finish.authTime ?? 0) * 1000 + 999 >= (start ?? "")->toInt(0) {
+            for issued in finish.cookies {
+                if issued.name == "__Host-oidc-session" { shared.put("confirmed:{crypto.sha256(issued.value)}", "yes", ttl: 5m) }
+            }
+        }
+    }
+    page(request, finish.returnTo, finish.cookies)
+}
+
+// A warden links its public key to the signed-in owner.
+fn addWarden(request: http.Request) {
+    let form = member(request)
+    if form == null {
+        refuse(request, http.forbidden)
+        return
+    }
+    let key: string = form->get("publicKey", "")
+    if not usableKey(key) {
+        refuse(request, http.badRequest)
+        return
+    }
+    // The account's own count comes first, so a refused account uses none of
+    // the shared one. Each record lasts as long as its window.
+    let subject: string = form->get("subject", "")
+    if not shared.take("wardens:{subject}", limit: wardensPerOwner, per: 7d).allowed or not shared.take("wardens", limit: wardensInAll, per: 7d).allowed {
+        refuse(request, http.tooManyRequests)
+        return
+    }
+    answer(request, enrol("w_", {"kind": "warden", "owner": form->get("subject", ""), "key": key}))
+}
+
+// A one-use join code. It needs a fresh sign-in, spent by this call.
+fn addMachine(request: http.Request) {
+    let form = member(request)
+    if form == null {
+        refuse(request, http.forbidden)
+        return
+    }
+    let subject: string = form->get("subject", "")
+    let warden: string = form->get("warden", "")
+    let owned = load("agent:{warden->slice(0, 64)}")
+    if owned == null or owned->get("kind", "") != "warden" or owned->get("owner", "") != subject {
+        refuse(request, http.notFound)
+    } else if not shared.forget("confirmed:{crypto.sha256(sessionOf(request.headers))}") {
+        refuse(request, http.forbidden)
+    } else {
+        let code = crypto.randomUrlToken()
+        store("code:{crypto.sha256(code)}", {"warden": warden, "owner": subject}, 15m)
+        answer(request, {"code": code})
+    }
+}
+
+fn join(request: http.Request) {
+    // Counted before anything is read, so guesses count too. One window for
+    // every caller, because the adapter does not pass a peer address.
+    if not shared.take("join", limit: 10, per: 1m).allowed {
+        refuse(request, http.tooManyRequests)
+        return
+    }
+    let input = web.read(request)
+    if not input.ok {
+        refuse(request, input.status)
+        return
+    }
+    let key: string = input.values->get("publicKey", "")
+    if not usableKey(key) {
+        refuse(request, http.badRequest)
+        return
+    }
+    let code: string = input.values->get("code", "")
+    let slot = "code:{crypto.sha256(code)}"
+    let pending = load(slot)
+    // Removing the code is the one-use step: only one caller can remove it.
+    if pending == null or not shared.forget(slot) {
+        refuse(request, http.forbidden)
+        return
+    }
+    answer(request, enrol("m_", {"kind": "machine", "owner": pending->get("owner", ""), "warden": pending->get("warden", ""), "key": key}))
+}
+
+fn removeMachine(request: http.Request) {
+    let form = member(request)
+    if form == null {
+        refuse(request, http.forbidden)
+        return
+    }
+    let machine: string = form->get("machine", "")
+    let record = load("agent:{machine->slice(0, 64)}")
+    if record == null or record->get("kind", "") != "machine" or record->get("owner", "") != form->get("subject", "") {
+        refuse(request, http.notFound)
+        return
+    }
+    // The credential goes first, so no upgrade can follow the close.
+    shared.forget("token:{record->get("token", "")}")
+    shared.forget("agent:{machine}")
+    shared.forget("check:{machine}")
+    socket.closeAll("machine:{machine}", 1008)
+    http.respond(request, 204)
+}
+
+// The key check: the machine polls, and 204 means nothing to report yet.
+fn keyCheck(request: http.Request) {
+    let agent = authenticate(request.headers, request.method, request.path, request.body)
+    if agent == null or agent->get("kind", "") != "machine" {
+        refuse(request, http.unauthorized)
+        return
+    }
+    let slot = "check:{agent->get("id", "")}"
+    let waiting = shared.get(slot)
+    if waiting != null and shared.forget(slot) {
+        http.respond(request, 200, waiting ?? "")
+    } else {
+        http.respond(request, 204)
+    }
+}
+
+fn keyReport(request: http.Request) {
+    let target = "{request.path}?{request.query}"
+    let agent = authenticate(request.headers, request.method, target, request.body)
+    if agent == null or agent->get("kind", "") != "warden" {
+        refuse(request, http.unauthorized)
+        return
+    }
+    let machine = request.query->after("machine=")->slice(0, 64)
+    let record = load("agent:{machine}")
+    if record == null or record->get("warden", "") != agent->get("id", "") or request.body.length > 512 {
+        refuse(request, http.notFound)
+        return
+    }
+    shared.put("check:{machine}", request.body == "" ? "ready" : request.body, ttl: 15m)
+    http.respond(request, 204)
+}
+
+fn home(request: http.Request) {
+    let view = oidc.viewer(request)
+    if view.account == null {
+        http.respond(request, 200, "<a href=\"/auth/login\">Sign in</a>", "text/html")
+    } else {
+        // The token is 64 hex characters from the provider, safe in an attribute.
+        http.respond(request, 200, "<input type=\"hidden\" name=\"csrf\" value=\"" + view.csrf + "\">", "text/html")
+    }
+}
+
+fn web_(request: http.Request) {
+    if request.status != http.ok {
+        refuse(request, request.status)
+        return
+    }
+    let route = "{request.method} {request.path}"
+    if route == "GET /" {
+        home(request)
+    } else if route == "GET /auth/login" {
+        let signin = oidc.begin(request)
+        if signin == null {
+            refuse(request, http.serviceUnavailable)
+        } else {
+            page(request, signin?.location ?? "/", signin?.cookies ?? [])
+        }
+    } else if route == "GET /auth/callback" {
+        callback(request)
+    } else if route == "POST /auth/step-up" {
+        startStepUp(request)
+    } else if route == "GET /auth/step-up" {
+        stepUp(request)
+    } else if route == "GET /step-up" {
+        http.respond(request, 200, "<a href=\"/\">Back</a>", "text/html")
+    } else if route == "POST /wardens" {
+        addWarden(request)
+    } else if route == "POST /machines" {
+        addMachine(request)
+    } else if route == "POST /machines/remove" {
+        removeMachine(request)
+    } else if route == "POST /agent/v1/machines/join" {
+        join(request)
+    } else if route == "GET /agent/v1/machines/check" {
+        keyCheck(request)
+    } else if route == "POST /agent/v1/wardens/check" {
+        keyReport(request)
+    } else {
+        refuse(request, http.notFound)
+    }
+}
+
+let event = socket.receive()
+if event.kind == "http" {
+    if socket.upgrade(event) == null {
+        web_(http.receive())
+    } else {
+        upgrade(event)
+    }
+} else if event.kind == "message" {
+    frame(event)
+} else if event.kind == "close" {
+    let bound = load("sock:{event.socket}")
+    if bound != null {
+        shared.forget("sock:{event.socket}")
+        teardown(bound->get("stream", ""), 1000)
+    }
+} else if event.kind == "timer" {
+    let bound = load("sock:{event.socket}")
+    if bound != null { teardown(bound->get("stream", ""), 4408, onlyUnpaired: true) }
+}
