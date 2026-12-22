@@ -2,6 +2,7 @@ use super::{
     BIND, CACHE_SIZE, Driver, ERROR, INVALID, LIMIT, MAX_PARAMS, MAX_SQL, Request, Result, Rows,
     UNAVAILABLE, Value,
 };
+use crate::flight::Flight;
 use rusqlite::{
     CachedStatement, Connection, ErrorCode, OpenFlags, TransactionBehavior,
     hooks::{AuthAction, AuthContext, Authorization},
@@ -13,6 +14,10 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant};
+
+const BUSY: Duration = Duration::from_secs(3);
+/// How long a read that can be cancelled waits for a writer before it looks.
+const LOOK: Duration = Duration::from_millis(20);
 
 pub(super) struct Sqlite {
     db: Connection,
@@ -95,7 +100,7 @@ impl Sqlite {
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
         .map_err(|_| UNAVAILABLE)?;
-        db.busy_timeout(Duration::from_secs(3)).map_err(error)?;
+        db.busy_timeout(BUSY).map_err(error)?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;")
             .map_err(error)?;
         let tx = db
@@ -163,6 +168,40 @@ impl Sqlite {
         let reply = result?;
         tx.commit().map_err(error)?;
         Ok(reply)
+    }
+}
+
+impl Sqlite {
+    /// A query that ends when its flight does. The progress handler belongs
+    /// to this flight and the next request replaces it, so a late cancel
+    /// cannot interrupt anything else.
+    pub(super) fn read(
+        &mut self,
+        request: Request<'_>,
+        flight: &Arc<Flight>,
+    ) -> Result<Vec<String>> {
+        let Request::Query(query) = request else {
+            return Err(INVALID);
+        };
+        let watched = Arc::clone(flight);
+        self.db
+            .progress_handler(10000, Some(move || watched.check().is_err()));
+        self.internal.store(false, Ordering::Relaxed);
+        // SQLite does not look at the handler while it waits for a writer.
+        self.db.busy_timeout(LOOK).map_err(error)?;
+        let start = Instant::now();
+        let result = loop {
+            if let Err(code) = flight.check() {
+                break Err(code);
+            }
+            // Busy means that no row was read yet.
+            match (&mut &self.db).query(query.text, &query.args) {
+                Err("sql_busy") if start.elapsed() < BUSY => (),
+                other => break other.map(|rows| rows.fields),
+            }
+        };
+        self.db.busy_timeout(BUSY).map_err(error)?;
+        result
     }
 }
 

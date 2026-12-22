@@ -4,8 +4,10 @@ mod migrations;
 mod pg;
 mod sqlite;
 
+use crate::flight::Flight;
 use std::path::Path;
 use std::slice::Iter;
+use std::sync::Arc;
 
 const INVALID: &str = "invalid_sql";
 const BIND: &str = "sql_bind";
@@ -43,11 +45,24 @@ impl Storage {
         }
     }
 
-    pub fn call(&mut self, fields: &[String]) -> Result<Vec<String>> {
+    #[cfg(test)]
+    fn call(&mut self, fields: &[String]) -> Result<Vec<String>> {
+        self.run(fields, None)
+    }
+
+    /// The process has to end: see `pg::Postgres::lost`.
+    pub fn lost(&self) -> bool {
+        matches!(&self.0, Backend::Postgres(db) if db.lost)
+    }
+
+    pub fn run(&mut self, fields: &[String], flight: Option<&Arc<Flight>>) -> Result<Vec<String>> {
         let request = Request::parse(fields)?;
         match &mut self.0 {
-            Backend::Sqlite(db) => db.run(request),
-            Backend::Postgres(db) => db.run(request),
+            Backend::Sqlite(db) => match flight {
+                Some(flight) => db.read(request, flight),
+                None => db.run(request),
+            },
+            Backend::Postgres(db) => db.run(request, flight.map(Arc::as_ref)),
         }
     }
 }

@@ -36,7 +36,8 @@ fn open(database: &str) -> Services {
 }
 
 fn call(services: &mut Services, fields: &[&str]) -> Reply {
-    services.call(&fields.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>())
+    let fields: Vec<_> = fields.iter().map(|s| (*s).to_owned()).collect();
+    services.call(&fields, None)
 }
 
 const TABLE: &[&str] = &[

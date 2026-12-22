@@ -47,5 +47,10 @@ if [[ "$PLATFORM" == linux-x64 ]]; then
   KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@127.0.0.1:54329/marked" \
     cargo test --locked --release --manifest-path services/Cargo.toml -- --ignored --exact reads::postgres_marked_queries_cannot_write | tee target/pg-marked-test.log
   grep -F "test result: ok. 1 passed" target/pg-marked-test.log
+  KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@127.0.0.1:54329/postgres" \
+    KSCRIPT_TEST_POSTGRES_TLS="postgresql://kscript:disposable@localhost:54329/postgres?sslmode=require" \
+    KSCRIPT_TEST_POSTGRES_CA="$pg/ca.pem" \
+    cargo test --locked --release --manifest-path services/Cargo.toml -- --ignored --test-threads 1 cancel::postgres_cancel | tee target/pg-cancel-test.log
+  grep -F "test result: ok. 2 passed" target/pg-cancel-test.log
   python3 -B tests/registry.py target/native/release/kscript-registry
 fi

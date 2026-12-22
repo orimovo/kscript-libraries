@@ -144,6 +144,43 @@ fn a_silent_server_cannot_stall_startup() {
     assert!(started.elapsed() < std::time::Duration::from_secs(20));
 }
 
+/// After a cancelled read the server accepts but never answers.
+#[test]
+fn short_reads_share_one_attempt_to_connect_again() {
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    server.set_nonblocking(true).unwrap();
+    let port = server.local_addr().unwrap().port();
+    let mut db = super::Postgres {
+        client: None,
+        attempt: None,
+        lost: false,
+        config: format!("postgresql://u:p@127.0.0.1:{port}/db")
+            .parse()
+            .unwrap(),
+        tls: None,
+        cache: super::Cache::new(),
+    };
+    let read = |db: &mut super::Postgres, id| {
+        let flight = super::Flight::new(id, std::time::Duration::from_millis(30));
+        let fields = ["sql.query", "SELECT 1 AS n", "0"].map(String::from);
+        let request = super::Request::parse(&fields).unwrap();
+        db.run(request, Some(&flight))
+    };
+    for id in 0..20 {
+        assert_eq!(read(&mut db, id), Err("timeout"));
+        assert!(!db.lost);
+    }
+    let mut sockets = vec![];
+    while let Ok((socket, _)) = server.accept() {
+        sockets.push(socket);
+    }
+    assert_eq!(sockets.len(), 1);
+    // It hung for too long. The process then ends, which closes it.
+    db.attempt.as_mut().unwrap().until = std::time::Instant::now();
+    assert_eq!(read(&mut db, 20), Err("database_unavailable"));
+    assert!(db.lost);
+}
+
 #[test]
 fn an_authority_without_a_database_is_a_configuration_error() {
     let config: crate::Config = serde_json::from_str(r#"{"databaseCa":"/ca.pem"}"#).unwrap();

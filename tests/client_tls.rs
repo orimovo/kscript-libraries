@@ -32,7 +32,7 @@ fn https_certificate_validation() {
         .add_root_certificate(reqwest::Certificate::from_pem(pem.as_bytes()).unwrap())
         .build()
         .unwrap();
-    client.transport = Some((runtime, transport));
+    client.transport = Some((runtime, Some(transport)));
     let valid = client.call(&request);
     let rejected = ["wrong host", "expired", "future"].map(|case| (case, client.call(&request)));
     assert!(server.wait().unwrap().success(), "TLS fixture failed");
