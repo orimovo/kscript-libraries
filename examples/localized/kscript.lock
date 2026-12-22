@@ -15,8 +15,8 @@
       "imports": {},
       "manifest": {
         "name": "kscript/html",
-        "sha256": "5fe6c0f73d65b79e976c57a1fcbfef2872c66ef761f93a664a7cad80dbd58544",
-        "version": "0.2.4"
+        "sha256": "2f9210cf62d5efcf5a26ca62ca6eb92a12bfab7ad1da57d5a14643f85b08cebc",
+        "version": "0.2.5"
       },
       "sha256": "b92fba864b1ffbbe9a73b10d13c28c0d05a63669010fbe0d3a9f6f8294556d90"
     },

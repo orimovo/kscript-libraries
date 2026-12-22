@@ -2,7 +2,7 @@ import "./index.kscript" as latex
 
 fn testRejectsInvalidInput() {
     try {
-        latex.docblock("}")
+        let _ = latex.docblock("}")
         assert(false)
     } catch LatexError as failure {
         assert(failure.message == "Unmatched closing brace")

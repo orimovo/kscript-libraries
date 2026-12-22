@@ -81,7 +81,7 @@ export fn leaveGroup(self: Scope): Scope {
     if self.selected { return self }
     let parent = self.parents[self.parents.length - 1]
     return {request: self.request, status: parent.status, selected: false, allow: self.allow,
-            prefix: parent.prefix, parents: self.parents->pop(), params: {}}
+            prefix: parent.prefix, parents: self.parents->take(self.parents.length - 1), params: {}}
 }
 
 fn restrict(self: Scope, guard: gate.Guard): Scope {

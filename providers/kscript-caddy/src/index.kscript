@@ -77,7 +77,7 @@ fn checked(target: Environment): Environment {
     checkImage(target.image)
     if not (target.networks.length <= 16 and target.networks->unique() == target.networks) => throw Deployment "Supply at most 16 unique networks"
     for network in target.networks { external(network) }
-    folders(target.serve)
+    let _ = folders(target.serve)
     if not (target.domains.length > 0 and target.domains.length <= 32) => throw Deployment "Supply 1 to 32 domains"
     if target.domains->unique() != target.domains => throw Deployment "Domain names must be distinct"
     for host in target.domains {

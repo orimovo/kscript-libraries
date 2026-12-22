@@ -231,7 +231,7 @@ fn finishOrder(g: Graph): list {
         var stack = [root]
         while stack.length > 0 {
             let at = stack->last()
-            stack = stack->pop()
+            stack = stack->take(stack.length - 1)
             if at < 0 {
                 result = result->push(-1 - at)
             } else if not seen->has("{at}") {
