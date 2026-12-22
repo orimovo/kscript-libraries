@@ -78,6 +78,7 @@ for post in user.posts->all() => echo post.title
 | --- | --- |
 | IDs | `orm.Id` is a positive integer. It gives the model its own type, such as `User.Id` |
 | Link | The other model needs a field typed as this model's ID. Index that column in the migration. With several, name one: `orm.HasMany<Post>(by: .author)` |
+| Key | The `orm.Id` field must be the primary key. ⚠️ With `key:` naming another field, a model with a relation throws `ModelError`. It loaded wrong rows before |
 | Loading | Only `with` loads. Each named relation costs one extra query for all the rows together. Reading a property never queries |
 | Not loaded | `loaded` is false. `all()` and `one()` throw `NotLoaded` |
 | Limits | At most `orm.relatedRows` (1000) related rows a read, else `relation_limit`. One level. A second row for a `HasOne` is `schema_mismatch` |
@@ -103,7 +104,7 @@ let post: Post = Post->with([.tags])->find(1).row ?? {}
 
 | Rule | Detail |
 | --- | --- |
-| Hidden table | `post_tag`: both model names in lower case with underscores, in alphabetical order. Columns `post` and `tag`. The pair is the primary key, and each side has an index |
+| Hidden table | `post_tag`, at most 63 characters: both model names in lower case with underscores, in alphabetical order. Columns `post` and `tag`. The pair is the primary key, and each side has an index |
 | Creating it | `linkSchema(dialect)` returns the statements for a migration. Take them from **one** side: both sides share the table, and a second `CREATE TABLE` fails. The migration's `down` drops it by name |
 | `link`, `unlink` | Add or remove one pair. `affected` is 0 when a row or the link is missing. An existing link is `sql_constraint` |
 | Your own table | `orm.ManyToMany<Tag>(through: PostTag)`, where `PostTag` is a model with one `Post.Id` and one `Tag.Id` field. It has its own `schema`, and you create its rows. `link`, `unlink` and `linkSchema` do not touch it |

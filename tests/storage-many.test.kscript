@@ -14,7 +14,17 @@ orm User(table: "users") {
 orm Letter(table: "letters") { id: orm.Id, author: User.Id, reader: User.Id? }
 orm Follow(table: "follows") { id: orm.Id, follower: User.Id, followed: User.Id }
 
+// Rows are matched by primary key, so it must be the field other models hold.
+export orm Coded(table: "coded", key: "code") { id: orm.Id, code: int, tags: orm.ManyToMany<Label> }
+export orm Label(table: "labels") { id: orm.Id, posts: orm.ManyToMany<Coded> }
+fn misplaced(own: bool): bool {
+    if own { let model = Coded() catch ModelError => return true }
+    let model = Label() catch ModelError => return true
+    return false
+}
+
 let dialect = sql.dialect()
+assert(misplaced(true) and misplaced(false))
 let tables = [Post->schema(dialect), Tag->schema(dialect), Pin->schema(dialect), User->schema(dialect), Letter->schema(dialect), Follow->schema(dialect)]
 // The hidden table is the same from both sides. A link model has its own schema.
 let links = Post->linkSchema(dialect)

@@ -71,6 +71,10 @@ export fn field(self: Model, name: string, type: FieldType): Model {
     if self.fields->has(name) or (self.relations ?? {})->has(name) => throw ModelError "Duplicate field"
     // A relation is no column. It names the model that holds this one's ID.
     if type.relation != null {
+        let relation = type.relation
+        // Rows are matched by primary key, and the other model holds the `Id`.
+        if relation.key != null and relation.key != self.key => throw ModelError "A model with a relation needs its Id as the primary key"
+        if relation.model != null and relation.toKey != null and relation.toKey != relation.model.key => throw ModelError "The other model needs its Id as the primary key"
         return self->set("relations", (self.relations ?? {})->set(name, type.relation))
     }
     let nullable = type.nullable ? self.nullable->push(name) : self.nullable

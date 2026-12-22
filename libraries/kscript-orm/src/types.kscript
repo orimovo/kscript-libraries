@@ -17,5 +17,5 @@ export type PageSize with [int] { min: 1, max: 100 }
 export type PageOffset with [int] { min: 0 }
 /// The type each model's own ID builds on: a positive integer.
 export type Id with [int] { min: 1 }
-/// A relation field, described by the compiler: the record it is typed as, the other model's field that holds this model's ID, and the other model. For `ManyToMany`, `by` and `to` are the link table's columns for this model's ID and the other's, and `through` is the declared link model, if any.
-export interface Relation { kind: string, by: string, to?: string, model?: Model, through?: Model }
+/// A relation field, described by the compiler: the record it is typed as, the other model's field that holds this model's ID, and the other model. For `ManyToMany`, `by` and `to` are the link table's columns for this model's ID and the other's, and `through` is the declared link model, if any. `key` and `toKey` are the fields those IDs come from.
+export interface Relation { kind: string, by: string, to?: string, key?: string, toKey?: string, model?: Model, through?: Model }
