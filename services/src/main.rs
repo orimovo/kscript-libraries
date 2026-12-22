@@ -201,18 +201,18 @@ fn read(fields: &[String]) -> Result<&[String], &'static str> {
             let mut names = rest.iter().skip(4).step_by(2);
             matches!(method.as_str(), "GET" | "HEAD")
                 && !names.any(|name| {
-                    ["x-http-method-override", "x-http-method", "x-method-override"]
-                        .iter()
-                        .any(|other| name.eq_ignore_ascii_case(other))
+                    [
+                        "x-http-method-override",
+                        "x-http-method",
+                        "x-method-override",
+                    ]
+                    .iter()
+                    .any(|other| name.eq_ignore_ascii_case(other))
                 })
         }
         _ => false,
     };
-    if listed {
-        Ok(fields)
-    } else {
-        Err("read_only")
-    }
+    if listed { Ok(fields) } else { Err("read_only") }
 }
 
 fn run() -> Result<(), &'static str> {
