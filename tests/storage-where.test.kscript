@@ -1,0 +1,66 @@
+import "kscript/sql" as sql
+import "kscript/orm" as orm
+
+orm User(table: "users") { id: orm.Id, email: string(unique), team: int, note: string?, code: hidden string, posts: orm.HasMany<Post> }
+orm Post(table: "posts") { id: orm.Id, author: User.Id, title: string, draft: bool }
+
+let dialect = sql.dialect()
+let plan = [sql.migration(1, [User->schema(dialect), Post->schema(dialect)], ["DROP TABLE posts", "DROP TABLE users"])]
+assert(sql.migrate(plan).ok)
+for id in 1..5 { assert(User->create({id: id, email: "u{id}@x.dev", team: id < 3 ? 1 : 2, note: id == 1 ? null : "n", code: "c{id}"}).affected == 1) }
+for id in 1..6 { assert(Post->create({id: id, author: id < 4 ? 1 : 2, title: "p{id}", draft: id == 2}).affected == 1) }
+
+// One typed row, or null.
+let user = User->findBy(email: "u2@x.dev")
+assert(user != null and user?.id == 2 and user?.team == 1)
+assert(User->findBy(email: "' OR 1=1 --") == null)
+assert(User->findBy(id: 3)?.email == "u3@x.dev")
+// A hidden column is compared and stays hidden, in the model too.
+let secret = User->findBy(code: "c4")
+assert(secret?.id == 4 and secret != null)
+if secret != null { assert(secret.code->isHidden()) }
+assert(not User->where(code: "c4")->toJson()->contains("c4"))
+fn several(): bool {
+    let user = User->findBy(team: 1) catch ModelError => return true
+    return false
+}
+assert(several())
+
+// Typed rows. Conditions add up, and null means null.
+fn ids(users: list<User>): list => users->map(fn(user) => user.id)
+assert(ids(User->where(team: 1)->rows(10)) == [1, 2])
+assert(ids(User->where(note: null)->rows(10)) == [1])
+assert(ids(User->where(team: 1)->where(note: "n")->rows(10)) == [2])
+assert(ids(User->where(team: 1, note: "n")->rows(10)) == [2])
+assert(ids(User->where(team: 1)->where(team: 2)->rows(10)) == [])
+assert(ids(User->where(team: 2)->rows(1, offset: 1)) == [4])
+assert(ids(User->rows(2)) == [1, 2])
+assert(User->where(team: 2)->page(10).rows.length == 2)
+let drafts = Post->where(author: 1, draft: true)->rows(10)
+for post in drafts { assert(post.id == 2 and post.title == "p2") }
+assert(drafts.length == 1)
+let loaded = User->with([.posts])->where(team: 1)->rows(10)
+for user in loaded { assert(user.posts->all().length == (user.id == 1 ? 3 : 2)) }
+assert(User->where(team: 1)->with([.posts])->findBy(id: 1)?.posts?.loaded == true)
+
+// Every verb with a row keeps the conditions.
+let mine = Post->where(author: 1)
+assert(mine->find(1).row != null and mine->find(4).ok and mine->find(4).row == null)
+assert(mine->bind("1") != null and mine->bind("4") == null)
+assert(mine->update(4, {title: "stolen"}).affected == 0 and mine->update(1, {title: "new"}).affected == 1)
+assert(mine->delete(4).affected == 0 and mine->delete(3).affected == 1)
+assert(Post->find(4).row?.title == "p4" and Post->find(3).row == null)
+
+// A verb without one refuses them instead of dropping them.
+fn refused(verb: string, dialect: string): bool {
+    let mine = Post->where(author: 1)
+    if verb == "create" { let done = mine->create({id: 9, author: 2, title: "x", draft: false}) catch ModelError => return true }
+    if verb == "schema" { let done = mine->schema(dialect) catch ModelError => return true }
+    if verb == "links" { let done = mine->linkSchema(dialect) catch ModelError => return true }
+    if verb == "relation" { let done = User->where(posts: null) catch ModelError => return true }
+    if verb == "forged" { let done = orm.page({table: "posts", key: "id", fields: {id: orm.Field.integer}, nullable: [], match: [["id\" = 1 OR 1=1 --", 1]]}, 5) catch ModelError => return true }
+    return false
+}
+for verb in ["create", "schema", "links", "relation", "forged"] { assert(refused(verb, dialect)) }
+assert(sql.rollback(plan).ok)
+echo "storage passed"

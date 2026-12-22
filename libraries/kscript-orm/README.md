@@ -41,6 +41,24 @@ Supported fields are `integer`, `text`, `real`, `boolean`, `email`, `uuid` and `
 
 Check `ok` and `code` first. An absent record gives a successful lookup with `row == null`. Mutations report `affected`. Pages contain up to 100 rows ordered by the key. An invalid field, type or attempted key change returns `invalid_field`. Keep ownership checks in the application. A model declaration grants no row-level authorization.
 
+## Find rows by a field
+
+```text
+let user = User->findBy(email: address)
+if user == null => return web.notFound()
+for post in Post->where(author: user.id, draft: false)->rows(20) => echo post.title
+```
+
+| Verb | Result |
+| --- | --- |
+| `findBy(field: value)` | The one row as a `User`, or null. Two matching rows throw `ModelError`, so name a unique field |
+| `where(field: value)` | The model with a condition. Several fields, or a second `where`, must all match. `null` means the field is null |
+| `rows(limit, offset: 0)` | A `list` of the model, ordered by key, at most 100. `page` returns the same rows with a code |
+
+The compiler checks each field and value, and every value is a bound parameter. A condition holds for `find`, `findBy`, `rows`, `page`, `bind`, `update` and `delete`: `Post->where(author: me)->update(4, {title: "x"})` changes nothing when post 4 is another author's. `create`, `link`, `unlink`, `schema` and `linkSchema` throw `ModelError` after a `where`. A failed read in `findBy` and `rows` throws `Unavailable`. Compare a hidden column with its plain value. Only equality is built. ⚠️ `rows` gives untyped maps before a compiler newer than 0.13.0. Bind them as `list<Post>` there.
+
+Check: `python3 -B tests/storage.py KSCRIPT SERVICES --entry storage-where.test.kscript` and `python3 -B tests/orm_queries.py KSCRIPT SERVICES`, which counts the queries of a relation.
+
 ## Hidden fields
 
 Declare `secret: hidden string`, or use a `hidden` type. Rows from `find`, `page` and `bind` mark those values hidden, so output, logs and `toJson` leave them out until `->reveal()`. `create` and `update` accept hidden values and store the real value. A hidden value written to a column that is not hidden returns `invalid_field`, and a primary key cannot be hidden. Raw `sql.query` rows are not marked until you check them as a type. Needs a compiler with `hidden` (after 0.6.0).

@@ -209,7 +209,7 @@ fn columnType(kind: Field, dialect: string): string {
 /// NULL`, `UNIQUE` for flagged fields and a `CHECK` for each rule SQL can
 /// express. A `NULL` passes every `CHECK`, so nullable fields stay nullable.
 export fn schema(self: Model, dialect: string): string {
-    let item = checked(self)
+    let item = unfiltered(self)
     if dialect != "sqlite" and dialect != "postgres" => throw ModelError "Unknown dialect"
     let rules = item.rules ?? {}
     var parts = []
@@ -233,7 +233,7 @@ export fn schema(self: Model, dialect: string): string {
 /// The caller owns the primary key. All fields must be supplied, including
 /// nullable ones. Unknown fields and attempts to edit the key are rejected.
 export fn create(self: Model, values: map): Mutation {
-    let item = checked(self)
+    let item = unfiltered(self)
     if values->keys() != item.fields->keys() { return invalid() }
     let plain = stored(item, values)
     if plain == null { return invalid() }
@@ -248,9 +248,53 @@ export fn create(self: Model, values: map): Mutation {
     return labelled(item, sql.execute(text, params: plain->values()), plain, null)
 }
 
-fn predicate(item: Model, index: int): string {
-    return " WHERE " + quoted(item.key) + " = $" + index->toString()
+// The conditions `where` added, after `text` and its `params`. Every verb that
+// reads, changes or deletes rows goes through here, so none forgets one.
+interface Clause { text: string, params: list }
+fn matching(item: Model, text: string, params: list): Clause {
+    var parts = text == "" ? [] : [text]
+    var bound = params
+    for pair in item.match ?? [] {
+        let name: string = pair[0]
+        let column = quoted(name)
+        if not item.fields->has(name) => throw ModelError "Unknown field"
+        let value: any = pair[1]->isHidden() ? pair[1]->reveal() : pair[1]
+        if value == null {
+            parts = parts->push(column + " IS NULL")
+        } else {
+            bound = bound->push(value)
+            parts = parts->push(column + " = $" + bound.length->toString())
+        }
+    }
+    return {text: parts.length == 0 ? "" : " WHERE " + parts->join(" AND "), params: bound}
 }
+
+fn byKey(item: Model, id: any, params: list? = null): Clause {
+    let bound = (params ?? [])->push(id)
+    return matching(item, quoted(item.key) + " = $" + bound.length->toString(), bound)
+}
+
+// A verb that makes a row, a link or a table has no row to compare.
+fn unfiltered(item: Model): Model {
+    if not (item.match ?? [])->isEmpty() => throw ModelError "This verb takes no where"
+    return checked(item)
+}
+
+/// Keeps only the rows whose fields have these values: `Post->where(author: user.id, draft: false)`. A second `where` narrows further, and `null` means the field is null. It holds for `find`, `findBy`, `rows`, `page`, `bind`, `update` and `delete`. The compiler checks each field and value, and every value is a bound parameter.
+export fn where(self: Model, values: Self): Model {
+    let item = checked(self)
+    if values->isEmpty() => throw ModelError "Name at least one field"
+    var pairs = item.match ?? []
+    for name, value in values {
+        if not item.fields->has(name) => throw ModelError "Not a stored field"
+        if value != null and not valid(item, name, value) => throw ModelError "Invalid value"
+        // A model can be printed, and a hidden column's value must not be.
+        pairs = pairs->push([name, name in (item.hidden ?? []) and value != null ? value->hide() : value])
+    }
+    return item->set("match", pairs)
+}
+/// Editor hint for the SQL shape of where. Not used at runtime.
+export const whereSql: string = 'WHERE {match}'
 
 /// Updates the row with the given key using the changed fields. Values are type-checked against the model and sent as bound parameters; the key cannot be changed. Returns a Mutation with an invalid_field code for unknown or mistyped input.
 export fn update(self: Model, id: any, changes: map): Mutation {
@@ -263,15 +307,17 @@ export fn update(self: Model, id: any, changes: map): Mutation {
         if not valid(item, name, value) { return invalid() }
         updates = updates->push(quoted(name) + " = $" + (updates.length + 1)->toString())
     }
-    let text = "UPDATE " + quoted(item.table) + " SET " + updates->join(", ") + predicate(item, updates.length + 1)
-    return labelled(item, sql.execute(text, params: plain->values()->push(id)), plain, id)
+    let clause = byKey(item, id, plain->values())
+    let text = "UPDATE " + quoted(item.table) + " SET " + updates->join(", ") + clause.text
+    return labelled(item, sql.execute(text, params: clause.params), plain, id)
 }
 
 /// Deletes the row with the given key, sent as a bound parameter. Returns a Mutation, with an invalid_field code if the key does not match the model.
 export fn delete(self: Model, id: any): Mutation {
     let item = checked(self)
     if not valid(item, item.key, id) { return invalid() }
-    return sql.execute("DELETE FROM " + quoted(item.table) + predicate(item, 1), params: [id])
+    let clause = byKey(item, id)
+    return sql.execute("DELETE FROM " + quoted(item.table) + clause.text, params: clause.params)
 }
 
 fn projection(item: Model): string {
@@ -399,7 +445,7 @@ fn hiddenLink(item: Model, name: string): Relation {
 
 /// The `CREATE TABLE` statement of each hidden link table this model's `ManyToMany` relations use: `Post->linkSchema(dialect)`. Put them in a migration once, from one side of the relation. A relation with a link model is left out: its model has its own `schema`.
 export fn linkSchema(self: Model, dialect: string): list<string> {
-    let item = checked(self)
+    let item = unfiltered(self)
     if dialect != "sqlite" and dialect != "postgres" => throw ModelError "Unknown dialect"
     var statements = []
     for name, value in item.relations ?? {} {
@@ -419,7 +465,7 @@ export fn linkSchema(self: Model, dialect: string): list<string> {
 
 /// Links two rows by a `ManyToMany` relation without a link model: `Post->link(1, .tags, 7)`. `affected` is 0 when either row is missing. An existing link gives `sql_constraint`. With a link model, create a row of that model.
 export fn link(self: Model, id: any, relation: Self.Field, other: any): Mutation {
-    let item = checked(self)
+    let item = unfiltered(self)
     let found = hiddenLink(item, relation)
     let target = partner(found)
     if not valid(item, item.key, id) or not valid(target, target.key, other) { return invalid() }
@@ -429,7 +475,7 @@ export fn link(self: Model, id: any, relation: Self.Field, other: any): Mutation
 
 /// Removes one link of a `ManyToMany` relation without a link model: `Post->unlink(1, .tags, 7)`. `affected` is 0 when there was none. Neither row is deleted.
 export fn unlink(self: Model, id: any, relation: Self.Field, other: any): Mutation {
-    let item = checked(self)
+    let item = unfiltered(self)
     let found = hiddenLink(item, relation)
     let target = partner(found)
     if not valid(item, item.key, id) or not valid(target, target.key, other) { return invalid() }
@@ -513,13 +559,26 @@ export fn with(self: Model, relations: list<Self.Field>): Model {
 export fn find(self: Model, id: any): Lookup {
     let item = checked(self)
     if not valid(item, item.key, id) { return {ok: false, code: "invalid_field", row: null} }
-    let result = read(item, predicate(item, 1) + " LIMIT 2", [id])
+    let clause = byKey(item, id)
+    let result = read(item, clause.text + " LIMIT 2", clause.params)
     if not result.ok { return {ok: false, code: result.code, row: null} }
     if result.rows.length > 1 { return {ok: false, code: "schema_mismatch", row: null} }
     return {ok: true, code: "", row: result.rows.length == 0 ? null : result.rows[0]}
 }
 /// Editor hint for the SQL shape of find. Not used at runtime.
 export const findSql: string = 'WHERE id = ?'
+
+/// The one row whose fields have these values, or null: `User->findBy(email: address)`. It is a `User`, so its fields are typed. More than one matching row throws ModelError, so name a unique field. A failed read throws Unavailable.
+export fn findBy(self: Model, values: Self): Self? {
+    let item = where(self, values)
+    let clause = matching(item, "", [])
+    let found = read(item, clause.text + " LIMIT 2", clause.params)
+    if not found.ok => throw Unavailable "Model lookup failed"
+    if found.rows.length > 1 => throw ModelError "More than one row matches"
+    return found.rows.length == 0 ? null : found.rows[0]
+}
+/// Editor hint for the SQL shape of findBy. Not used at runtime.
+export const findBySql: string = 'WHERE {match}'
 
 // Canonical positive decimal only, bounded before conversion so hostile
 // path text can never overflow.
@@ -555,8 +614,19 @@ export fn bind(self: Model, key: string): Self? {
 /// Reads rows ordered by primary key with a bounded limit and offset. Each row is revalidated against the model; returns a Page, with a schema_mismatch code on inconsistent data.
 export fn page(self: Model, limit: PageSize, offset: PageOffset = 0): Page {
     let item = checked(self)
-    let tail = " ORDER BY " + quoted(item.key) + " LIMIT $1 OFFSET $2"
-    return read(item, tail, [limit, offset])
+    let clause = matching(item, "", [])
+    let next = clause.params.length + 1
+    let tail = clause.text + " ORDER BY " + quoted(item.key) + " LIMIT $" + next->toString() + " OFFSET $" + (next + 1)->toString()
+    return read(item, tail, clause.params->push(limit, offset))
 }
 /// Editor hint for the SQL shape of page. Not used at runtime.
 export const pageSql: string = 'LIMIT {limit}'
+
+/// The same rows as `page`, as a list of the model: `for post in Post->where(author: 1)->rows(20)`. A failed read throws Unavailable instead of returning a code.
+export fn rows(self: Model, limit: PageSize, offset: PageOffset = 0): list<Self> {
+    let found = page(self, limit, offset)
+    if not found.ok => throw Unavailable "Model read failed"
+    return found.rows
+}
+/// Editor hint for the SQL shape of rows. Not used at runtime.
+export const rowsSql: string = 'LIMIT {limit}'
