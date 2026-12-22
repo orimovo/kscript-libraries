@@ -27,6 +27,7 @@ ORIGIN = "https://" + HOST
 PASSWORD = "Disposable passphrase!"
 TITLE = 'Joë\'s <script>alert("x")</script> & {csrf} $1'
 OTHER = "Team nine issue"
+WORKER = {"kscript/job", "kscript/queue", "kscript/worker"}
 # (account, team, may edit). The outsider has an account and no membership.
 ACCOUNTS = [("editor", 7, 1), ("reader", 7, 0), ("outsider", None, 0), ("neighbour", 9, 1)]
 
@@ -40,8 +41,8 @@ def prepare(cli, app):
         shutil.copytree(ROOT / "libraries" / dep["path"], app / dep["path"])
     # Each service delegation is needed, and the listener right is too.
     for name, dep in spec["dependencies"].items():
-        # Only the worker imports the queue.
-        entry = "worker.kscript" if name == "kscript/queue" else "main.kscript"
+        # Only the worker entry imports these.
+        entry = "worker.kscript" if name in WORKER else "main.kscript"
         for grant in ("service", "listen"):
             if dep.pop(grant, False):
                 manifest.write_text(json.dumps(spec), encoding="utf-8")
@@ -58,6 +59,24 @@ def prepare(cli, app):
     views.write_text(source.replace("action close()", "fn close()"), encoding="utf-8")
     run([cli, "check"], app, "KS_VIEW")
     views.write_text(source, encoding="utf-8")
+    # A store that takes another revision type does not meet the contract.
+    store = app / "store.kscript"
+    source = store.read_text(encoding="utf-8")
+    struct = source.index("export struct Database")
+    store.write_text(source[:struct] + source[struct:].replace("expected: int", "expected: string"), encoding="utf-8")
+    run([cli, "check"], app, "KS_CONTRACT")
+    store.write_text(source, encoding="utf-8")
+    # A job field of the wrong type is refused before the worker runs.
+    worker = app / "worker.kscript"
+    source = worker.read_text(encoding="utf-8")
+    worker.write_text(source.replace("team: row.team, issue", 'team: "seven", issue'), encoding="utf-8")
+    run([cli, "lock", "worker.kscript"], app, "KS_TYPE")
+    worker.write_text(source, encoding="utf-8")
+    # The write is reached only by an editor whose request describes a close.
+    shutil.copyfile(ROOT / "tests/issue-contract.test.kscript", app / "contract.test.kscript")
+    run([cli, "lock", "contract.test.kscript"], app)
+    run([cli, "run", "contract.test.kscript", "--locked"], app)
+    (app / "contract.test.kscript").unlink()
 
     # Fixtures: accounts, and a direct store call that skips every route check.
     calls = "".join(
@@ -70,14 +89,15 @@ def prepare(cli, app):
         'import "kscript/auth" as auth\nimport "kscript/sql" as sql\n' + calls, encoding="utf-8")
     (app / "refused.kscript").write_text(
         'import "kscript/sql" as sql\nimport "./store.kscript" as store\n'
+        'let issues = store.Database()\n'
         'let found = sql.query("SELECT subject, editor, team FROM members WHERE editor = 0 OR team = 9 ORDER BY team")\n'
         'if found.rows.length != 2 => throw Probe "Expected a reader and a neighbour"\n'
-        'if store.close(found.rows[0].subject, 7, 7, 12) != store.WriteResult.denied => throw Probe "reader"\n'
+        'if issues->close(found.rows[0].subject, 7, 7, 12) != store.WriteResult.denied => throw Probe "reader"\n'
         # The neighbour owns an issue 7 too, so only their own team's row may move.
-        'if store.close(found.rows[1].subject, 8, 9, 12) != store.WriteResult.missing => throw Probe "missing"\n'
+        'if issues->close(found.rows[1].subject, 8, 9, 12) != store.WriteResult.missing => throw Probe "missing"\n'
         # Naming another team in the call moves neither team's issue.
-        'if store.close(found.rows[1].subject, 7, 7, 12) != store.WriteResult.conflict => throw Probe "team"\n'
-        'if store.close("0"->repeat(64), 7, 7, 12) != store.WriteResult.missing => throw Probe "stranger"\n',
+        'if issues->close(found.rows[1].subject, 7, 7, 12) != store.WriteResult.conflict => throw Probe "team"\n'
+        'if issues->close("0"->repeat(64), 7, 7, 12) != store.WriteResult.missing => throw Probe "stranger"\n',
         encoding="utf-8")
 
 
@@ -302,6 +322,12 @@ def verify(cli, provider, root):
         assert state(store)[2] == delivered
         assert [row[3] for row in state(store)[1]] == [1, 1]
         assert not sql(stores["jobs"], "SELECT id FROM jobs")
+        # A number outside the declared bounds is refused before it is queued.
+        sql(store, "UPDATE outbox SET sent = 0, revision = -1 WHERE team = 7")
+        execute("worker", background, "KS_REFINEMENT")
+        assert state(store)[2] == delivered
+        assert not sql(stores["jobs"], "SELECT id FROM jobs")
+        sql(store, "UPDATE outbox SET sent = 1, revision = 13 WHERE team = 7")
         # A delivery that keeps failing must not end in a successful run.
         sql(store, "DELETE FROM notices")
         sql(store, "UPDATE outbox SET sent = 0 WHERE team = 7")
