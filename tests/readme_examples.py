@@ -28,8 +28,8 @@ INVENTORY = {
     1: "auth backups cache caddy calendar chrome client collections convert csv desktop fly graph i18n io json kubernetes latex "
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs server service-plan socket systemd valkey "
-       "middleware net policy process query redis router search shared storage style test xml docs-site static-site",
-    2: "ai crypto docker html openapi providers release sql view web",
+       "middleware net policy process query router search shared storage style test xml docs-site static-site",
+    2: "ai crypto docker html openapi providers redis release sql view web",
     3: "http mail migration orm",
     5: "queue routes",
     6: "component",
@@ -43,6 +43,7 @@ NEEDS_HOST = {
     "openapi:2": "client origin",
     "process:1": "trusted executable",
     "redis:1": "Redis server",
+    "redis:2": "Redis server",
     "release:2": "deployed health endpoint",
     "socket:1": "upgraded WebSocket connection",
 }

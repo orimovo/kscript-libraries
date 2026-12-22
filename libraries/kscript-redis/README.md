@@ -30,10 +30,24 @@ kscript build main.kscript --out ./demo --locked
 | `expire(key, seconds)` | Sets a positive expiry and returns false for a missing key. |
 | `increment(key)` | Uses INCR and returns the new signed integer. A missing key becomes 1. |
 
+`ping`, `get` and `exists` may be entries of a [`parallel` block](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#parallel-blocks). The others can write, so they are refused there (`KS_PARALLEL`).
+
+```kscript
+import "kscript/redis" as redis
+
+let page = parallel {
+    title: redis.get("page:title"),
+    draft: redis.exists("page:draft")
+}
+echo page.title ?? "Untitled"
+```
+
+⚠️ Version 0.1.3 needs a KScript release after 0.13.0. An older compiler refuses the package (`KS_CALL`), and a whole library catalogue that holds it (`KS_CATALOG_INCOMPATIBLE`).
+
 ## Protocol and limits
 
 Keys and values are UTF-8 text. RESP2 bulk strings use byte lengths so embedded line breaks stay inside a single argument. Each operation opens a fresh TCP connection and sends one command followed by QUIT. The adapter reads through EOF and checks both replies, including the byte count of a returned value. Redis errors and malformed replies stop the script. Only a valid null bulk reply denotes a missing key. A failed or timed-out write may have succeeded on the server. Take care before repeating an increment.
 
 Only the entry script can call the reviewed adapter. Supply the [same explicit endpoint grant as TCP](../kscript-net/README.md#grant-one-destination) at runtime. The grant covers the entire endpoint, including raw TCP if the application also imports the network adapter. Use an isolated, trusted Redis endpoint. This client requires RESP2, QUIT and access to the default database without AUTH. It sends plaintext and has no TLS, cluster redirects, subscriptions or connection pooling.
 
-The request and reply each have a 1 MiB ceiling including framing and QUIT. A five-second deadline covers each exchange or the remaining request budget in a service handler. Missing grants, deadlines, invalid UTF-8 and oversized frames fail with the TCP adapter's error codes.
+The request and reply each have a 1 MiB ceiling including framing and QUIT. A five-second deadline covers each exchange or the remaining request budget in a service handler. A read past its deadline closes its connection and is not sent again. Missing grants, deadlines, invalid UTF-8 and oversized frames fail with the TCP adapter's error codes.

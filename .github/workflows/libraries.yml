@@ -315,6 +315,7 @@ jobs:
           export KSCRIPT_TEST_POSTGRES="postgresql://$(id -un)@$socket/kscript_test?sslmode=disable"
           python3 -B tests/storage.py "$cli" "$service"
           python3 -B tests/service_reads.py "$cli" "$service"
+          python3 -B tests/redis_reads.py "$cli"
           python3 -B tests/storage.py "$cli" "$service" --entry storage-relations.test.kscript
           python3 -B tests/storage.py "$cli" "$service" --entry storage-many.test.kscript
           python3 -B tests/migration.py "$cli" "$service"
