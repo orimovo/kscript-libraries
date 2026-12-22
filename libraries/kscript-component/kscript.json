@@ -2,11 +2,14 @@
   "schemaVersion": 1,
   "name": "kscript/component",
   "kind": "library",
-  "version": "0.1.0-rc.1",
+  "version": "0.1.0-rc.2",
   "exports": { ".": "src/index.kscript" },
+  "parts": ["src/types.kscript"],
   "dependencies": {
     "kscript/html": { "shared": true },
-    "kscript/view": { "shared": true }
+    "kscript/http": { "shared": true },
+    "kscript/view": { "shared": true },
+    "kscript/web": { "shared": true }
   },
   "capabilities": []
 }

@@ -41,4 +41,4 @@ routes { put("/books/:book", save)->can(update) }
 
 ## Authorize in a handler
 
-`policy.authorize(allowed)` throws `Forbidden` when `allowed` is false. A routes or live block answers a bare 403 through its `fail` hook, and the message is never sent. Pass an ability's decision, such as `policy.authorize(canEdit(request, book))`. For a route-level check, use `->can(canEdit)` from [kscript/routes](../kscript-routes/README.md#bind-models-and-check-abilities).
+`policy.authorize(allowed)` throws `Forbidden` when `allowed` is false. A routes block answers a bare 403 through its `fail` hook, and the message is never sent. Pass an ability's decision, such as `policy.authorize(canEdit(request, book))`. For a route-level check, use `->can(canEdit)` from [kscript/routes](../kscript-routes/README.md#bind-models-and-check-abilities).

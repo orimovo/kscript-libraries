@@ -6,8 +6,9 @@
   "exports": { ".": "src/index.kscript" },
   "dependencies": {
     "kscript/http": {"shared": true},
-    "kscript/live": {"shared": true},
+    "kscript/component": {"shared": true},
     "kscript/sql": {"shared": true},
+    "kscript/view": {"shared": true},
     "kscript/web": {"shared": true}
   },
   "capabilities": []

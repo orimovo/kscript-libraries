@@ -64,33 +64,33 @@ def run(command, cwd, error=None):
 
 def invalid_components(kscript, app):
     source = '''import "kscript/http" as http
-import "kscript/live" as live
+import "kscript/component" as component
 import "kscript/web" as web
 let token = "a"->repeat(64)
-let label = live.bind(web.rule("label"), "Name")
-let save = live.action("save", "Save", [label])
-let left = live.component("left", {}, [save])
+let label = component.bind(web.rule("label"), "Name")
+let save = component.action("save", "Save", [label])
+let left = component.instance("left", {}, [save])
 let request: http.Request = {status: http.ok, method: http.Method.POST, path: "/", query: "", headers: {"content-type": "application/x-www-form-urlencoded"}, body: "_action=left.save&_token={token}&label=test"}
 let ctx: web.Context = {request: request, status: http.ok, name: "save", params: {}, allow: ""}
 '''
     for declaration in (
         'left, left',
-        'live.component("left", {}, [save, save])',
-        'live.component("left", {}, [live.action("save", "Save", [label, label])])',
-        'live.component("left.right", {}, [save])',
-        'live.component("left", {}, [live.action("bad.name", "Save")])',
+        'component.instance("left", {}, [save, save])',
+        'component.instance("left", {}, [component.action("save", "Save", [label, label])])',
+        'component.instance("left.right", {}, [save])',
+        'component.instance("left", {}, [component.action("bad.name", "Save")])',
         '{id: "bad<id>", state: {}, actions: [save]}',
     ):
-        (app / "bad.kscript").write_text(source + f'echo live.render([{declaration}], token)\n', encoding="utf-8")
+        (app / "bad.kscript").write_text(source + f'echo component.render([{declaration}], token)\n', encoding="utf-8")
         run([kscript, "run", "bad.kscript"], app, "KS_THROW")
-        (app / "bad.kscript").write_text(source + f'echo live.dispatch(ctx.request, [{declaration}], token)\n', encoding="utf-8")
+        (app / "bad.kscript").write_text(source + f'echo component.dispatch(ctx.request, [{declaration}], token)\n', encoding="utf-8")
         run([kscript, "run", "bad.kscript"], app, "KS_THROW")
 
 
 def lifecycle(kscript, app):
     # No database, service or listener grant is needed for the lifecycle or
-    # the component block (F14).
-    for script, name in (("live-lifecycle.test.kscript", "lifecycle"), ("live-block.test.kscript", "block")):
+    # a single-instance request.
+    for script, name in (("component-lifecycle.test.kscript", "lifecycle"), ("component-request.test.kscript", "request")):
         shutil.copyfile(ROOT / "tests" / script, app / script)
         exe = app / (name + SUFFIX)
         run([kscript, "lock", script], app)
@@ -254,7 +254,7 @@ def site(kscript, provider, root):
     cases = 0
     service = root / ("kscript-services" + SUFFIX)
     shutil.copy2(provider, service)
-    for command, cwd, flags in programs(kscript, root, "site", "io http router query html web middleware policy live sql service"):
+    for command, cwd, flags in programs(kscript, root, "site", "io http router query html view web middleware policy component sql service"):
         data = root / ("session-vm" if flags else "session-native")
         data.mkdir()
         sessions = counter_sessions(root, service, data.name)

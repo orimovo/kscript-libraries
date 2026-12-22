@@ -46,8 +46,8 @@
       },
       "manifest": {
         "name": "kscript/policy",
-        "sha256": "3c73a9594e0f9106e29f603797eb6637a85ab90d9b5269dd0482ac204f0a4bfa",
-        "version": "0.3.0-rc.2"
+        "sha256": "464e758c6efb97208a54841aee33c8657d6391dc31f6e42fe6fc36a39019f856",
+        "version": "0.3.0-rc.3"
       },
       "sha256": "18072b9bc44096a75fa9b13e7a045813c40a79d577d366a5f9c586131bfe8402"
     },
@@ -98,8 +98,8 @@
         "parts": {
           "types.kscript": "9bdec124f7796175eb9c7bff0c361d1b8712454124fa7f4c31935ce339832603"
         },
-        "sha256": "701bb340635b7257efb9517dfd6ab3c1bff5bc6fcb5dd960a4c5dc9130e2b593",
-        "version": "0.1.0-rc.14"
+        "sha256": "71cbeee99d406cc594e8d94329589cd8a8a41a85d68a9675781af74fb9b1c777",
+        "version": "0.1.0-rc.15"
       },
       "sha256": "47effd04808ef927befc5c1e4b4f879c19fe5802203b80b73a5abda3e5b306fd"
     },

@@ -1,22 +1,22 @@
 import "kscript/http" as http
 import "kscript/io" as io
 import "kscript/html" as html
-import "kscript/live" as live
+import "kscript/component" as component
 import "kscript/middleware" as gate
 import "example/counters" as model
 import "kscript/web" as web
 
 fn counters(ctx: web.Context, session: model.Session): web.Response {
-    var page = live.open(ctx.request, session->load())
+    var page = component.open(ctx.request, session->load())
     if page.change != null { page = page->saved(session->save(page.change)) }
     if page.reload { page = page->refresh(session->load()) }
     return page->reply(ctx.request)
 }
 
 fn page(title: string, token: string, error: string = ""): string {
-    let field = live.field("title", "Title <&>", title, error)
+    let field = component.input("title", "Title <&>", title, error)
     let heading = html.render('<h1>{title}</h1>', {title: title})
-    return heading + live.form("save", token, [field], "Save & return")
+    return heading + component.inputForm("save", token, [field], "Save & return")
 }
 
 fn edit(ctx: web.Context): web.Response {
@@ -25,7 +25,7 @@ fn edit(ctx: web.Context): web.Response {
     // token and the edit permission to the authenticated session and resource.
     let token = io.readText("csrf")
     if not ctx->isMethod(http.Method.POST) { return ctx->html(page("New note", token)) }
-    let data = live.submit(ctx.request, "save", token, [web.rule("title", minLength: 2, maxLength: 64)])
+    let data = component.submit(ctx.request, "save", token, [web.rule("title", minLength: 2, maxLength: 64)])
     if not data.ok {
         if data.status == http.unprocessableContent {
             let error = data.errors->get("title", "unexpected")
