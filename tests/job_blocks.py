@@ -50,9 +50,9 @@ MAIL_ERRORS = [
     ('Welcome->message(to: "nope", name: "Ann")', "KS_EMAIL"),
     ('Welcome->message(to: "ann@books.test", name: 3)', "KS_TYPE"),
     ('Welcome->message(to: "ann@books.test", name: "Ann", cc: "x")', "KS_LABEL"),
+    ('Welcome->message(to: "ann@books.test")', "KS_FIELD"),
+    ('Welcome->message(name: "Ann")', "KS_FIELD"),
 ]
-# Fields the compiler cannot yet require fail when the code runs, never later.
-MAIL_RUNTIME = ['Welcome->message(to: "ann@books.test")', 'Welcome->message(name: "Ann")']
 
 
 def manifest(names, granted):
@@ -141,10 +141,6 @@ def exercise(cli, provider, root):
     for expression, code in MAIL_ERRORS:
         source.write_text(MAIL_HEAD + "echo " + expression + "\n", encoding="utf-8")
         run([cli, "lock", source], folder, error=code)
-    for expression in MAIL_RUNTIME:
-        source.write_text(MAIL_HEAD + "echo " + expression + "\n", encoding="utf-8")
-        run([cli, "lock", source], folder)
-        run([cli, "run", source, "--locked"], folder, error="KS_THROW")
 
 
 if __name__ == "__main__":
