@@ -45,9 +45,9 @@ component Sheet {
     ```html
 <h2>{label}</h2>
 <form on:submit={increment}><button>Count is {count}</button></form>
-<k:if editable><form on:submit={rename} action="/sheets/left"><input name="label" value="{label}"><button>Rename</button></form></k:if>
+<k:if editable><form on:submit={rename} action="/sheets/left"><input bind={label} value="{label}"><button>Rename</button></form></k:if>
 <form on:submit={add}
-    action="/sheets/left"><input name="by" value="1"><button>Add</button></form>
+    action="/sheets/left"><input name="by" bind={by} value="1"><button>Add</button></form>
     ```
 }
 

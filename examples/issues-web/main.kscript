@@ -3,6 +3,7 @@ import "kscript/component" as component
 import "kscript/http" as http
 import "kscript/routes" as routes
 import "kscript/web" as web
+import "./close.kscript" as closing
 import "./store.kscript" as store
 import "./views.kscript" as views
 
@@ -67,7 +68,7 @@ fn read(request: http.Request, id: string, asCard: bool): web.Response {
     if not view.identity->isSignedIn() => return cookied(reply(http.forbidden), view.setCookie)
     let key = number(id)
     if key == null => return reply(http.notFound)
-    let found = store.find(view.identity.user?.subject ?? "", key)
+    let found = store.Database()->find(view.identity.user?.subject ?? "", key)
     if not found.available => return reply(http.serviceUnavailable)
     let record = found.record
     if record == null => return reply(http.notFound)
@@ -93,6 +94,15 @@ fn closeCard(request: http.Request, id: string): web.Response {
     return write(request, id, sent.controls, sent)
 }
 
+// The plain form posts to a route that only closes. A component names its
+// action, and this route is for one action. The component says what it changes.
+fn describesClose(record: store.Record, sent: component.Submission?): bool {
+    if sent == null => return true
+    if sent.action != "close" => return false
+    let next = views.changed(record, sent.action, sent.input)
+    return next != null and next.closed
+}
+
 // Both forms pass the same checks and reach the same write.
 fn write(request: http.Request, id: string, controls: map, sent: component.Submission?): web.Response {
     let csrf: string = controls.csrf
@@ -105,25 +115,15 @@ fn write(request: http.Request, id: string, controls: map, sent: component.Submi
     let key = number(id)
     if key == null => return reply(http.notFound)
     let subject = identity.user?.subject ?? ""
-    let found = store.find(subject, key)
-    if not found.available => return reply(http.serviceUnavailable)
-    let record = found.record
-    if record == null => return reply(http.notFound)
-    // Refuse a reader before any write is attempted. The store checks again.
-    if not record.editor => return reply(http.forbidden)
-    if sent != null {
-        // This route is for one action. The component says what it changes.
-        if sent.action != "close" => return reply(http.unprocessableContent)
-        let next = views.changed(record, sent.action, sent.input)
-        if next == null or not next.closed => return reply(http.unprocessableContent)
-    }
-    let result = store.close(subject, key, shown, expected)
+    let issues = store.Database()
+    let result = closing.closeIssue(issues, subject, key, shown, expected, fn(record) => describesClose(record, sent))
     if result == store.WriteResult.saved => return seeOther(sent == null ? "/issues/{key}" : "/cards/{key}")
     if result == store.WriteResult.denied => return reply(http.forbidden)
     if result == store.WriteResult.missing => return reply(http.notFound)
+    if result == store.WriteResult.refused => return reply(http.unprocessableContent)
     if result == store.WriteResult.unavailable => return reply(http.serviceUnavailable)
     // Show what is there now. The mutation is never retried.
-    let current = store.find(subject, key)
+    let current = issues->find(subject, key)
     let fresh = current.record
     if fresh == null => return reply(http.conflict)
     return page(fresh, csrf, sent != null, "This issue changed. Check it and try again.", http.conflict)

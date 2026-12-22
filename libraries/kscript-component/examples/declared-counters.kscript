@@ -16,16 +16,17 @@ component CounterCard {
     editable: bool
     error: string
 
+    computed caption(): string => "{label} — Count is {count}"
     action increment() => {count: count + 1}
     action rename(label: Label) => {label: label->toString()}
 
     ```html
 <form on:submit={increment}>
-  <button>{label} — Count is {count}</button>
+  <button>{caption()}</button>
 </form>
 <k:if editable>
 <form on:submit={rename}>
-  <label>Name <input name="label" value="{label}" aria-invalid="{error.length > 0}">
+  <label>Name <input bind={label} value="{label}" aria-invalid="{error.length > 0}">
   <k:if (error != "")><span role="alert">{error}</span></k:if></label>
   <button>Rename</button>
 </form>
