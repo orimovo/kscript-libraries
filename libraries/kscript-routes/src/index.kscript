@@ -4,7 +4,6 @@ import "kscript/http" as http
 import "kscript/middleware" as gate
 import "kscript/query" as codec
 import "kscript/web" as web
-import "kscript/json" as escape
 
 /// The older handler context. Handlers no longer take one: a parameter of this
 /// type is the compile error `KS_RENAMED`. Ask for `request: http.Request`, for
@@ -370,7 +369,7 @@ export fn handleHtml(self: Scope, value: string): bool {
 @internal
 export fn handleJson(self: Scope, value: any): bool {
     if not matches(self) { return finish(self) }
-    return http.respond(self.request, http.ok, jsonText(value, 0), contentType: "application/json")
+    return http.respond(self.request, http.ok, value->toJson(), contentType: "application/json")
 }
 
 /// A handler returning `Redirect` answers with its status and Location.
@@ -378,28 +377,6 @@ export fn handleJson(self: Scope, value: any): bool {
 export fn handleRedirect(self: Scope, value: Redirect): bool {
     if not matches(self) { return finish(self) }
     return http.respond(self.request, value.status, location: value.location, setCookie: value.setCookie ?? "")
-}
-
-fn jsonText(value: any, depth: int): string {
-    if depth > 16 => throw RouteContract "Response data nests too deeply"
-    let kind = value->type()
-    if kind == "null" => return "null"
-    if kind in ["int", "float", "bool"] => return "{value}"
-    if kind == "list" {
-        var parts = []
-        // As `toJson`: a hidden list item is null and a hidden field is left out.
-        for item in value { parts = parts->push(item->isHidden() ? "null" : jsonText(item, depth + 1)) }
-        return "[" + parts->join(",") + "]"
-    }
-    if kind == "map" {
-        var parts = []
-        for key, item in value {
-            if item->isHidden() { continue }
-            parts = parts->push(escape.quote(key) + ":" + jsonText(item, depth + 1))
-        }
-        return "\{" + parts->join(",") + "\}"
-    }
-    return escape.quote("{value}")
 }
 
 /// Sends a web.Response for the selected route with its status, content type and location. A body is dropped for any server error status unless `failure` built the response. Falls back to finish when no route matched.

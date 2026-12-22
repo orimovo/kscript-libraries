@@ -160,6 +160,113 @@ export fn instance(id: string, state: map, actions: list): Instance {
     return {id: id, state: state, actions: actions}
 }
 
+/// The key of one declared component. Use a CSRF token from trusted state,
+/// specific to this session and component.
+export fn key(id: string, token: string, revision: Revision): Key {
+    if not web.fieldName(id) or not validToken(token) => throw Component "Expected a valid component ID and form token"
+    return {id: id, token: token, revision: revision}
+}
+
+view Fields(token: string, scope: string) {
+    ```html
+<input type="hidden" name="_token" value="{token}"><input type="hidden" name="_scope" value="{scope}">
+    ```
+}
+
+/// The hidden fields of a component's form. Write `{component.fields(key)}` in
+/// each `<form method="post">` of a component with several forms. A component
+/// without a form of its own gets one around it.
+export fn fields(key: Key): view.Html => Fields(key.token, scopeOf(key))
+
+fn scopeOf(key: Key): string => "{key.id}.{key.revision}"
+
+/// Puts a declared component (`component Name { … }`) into the page lifecycle,
+/// scoped to one instance at one revision. `content` is `Name.view(state)`.
+/// `allowed` names the actions this user may call now: decide it from your
+/// permission check, never from the markup. A view that offers any other
+/// action is refused. With none, the markup is shown without a form.
+export fn declared(key: Key, state: map, allowed: list<string>, content: view.Html): Snapshot {
+    let card: Declared = {id: key.id, state: state, allowed: allowed, content: content}
+    return {status: http.ok, components: [], token: key.token, revision: key.revision, declared: card}
+}
+
+// A record can bypass the factory, so check it before each use.
+fn checkedCard(card: Declared): Declared {
+    if not web.fieldName(card.id) or card.allowed.length > 128 => throw Component "Invalid component ID or too many actions"
+    for name in card.allowed {
+        if not web.fieldName(name) or card.allowed->count(fn(other) => other == name) != 1 => throw Component "Invalid or repeated action"
+    }
+    return card
+}
+
+view Section(id: string, content: view.Html) {
+    ```html
+<section id="live-{id}">{content}</section>
+    ```
+}
+
+view Wrapped(hidden: view.Html, content: view.Html) {
+    ```html
+<form method="post" accept-charset="UTF-8">{hidden}{content}</form>
+    ```
+}
+
+fn occurrences(text: string, part: string): int => text->split(part).length - 1
+
+/// The markup of a declared component, ready to place in a page of your own.
+/// Throws Component when a form lacks its hidden fields or when the view offers
+/// an action outside `allowed`.
+export fn content(snapshot: Snapshot): view.Html {
+    let given = snapshot.declared
+    if given == null => throw Component "Expected a snapshot from component.declared"
+    let card = checkedCard(given)
+    if checkedStatus(snapshot) != http.ok => throw Component "Expected a complete snapshot"
+    let key = key(card.id, snapshot.token, snapshot.revision ?? 0)
+    let hidden: string = fields(key)
+    // Escaped text holds no `<` and no quote, so a value cannot add to what is
+    // counted here.
+    let markup: string = card.content
+    let offered = markup->split('name="_action" value="')->slice(1)
+    if occurrences(markup, 'name="_action"') != offered.length => throw Component "Write each action of a component with on= on a button"
+    for rest in offered {
+        let name = rest->before('"')
+        if not card.allowed->contains(name) => throw Component "The view offers an action this user may not call"
+    }
+    let pieces = markup->split("<form")
+    if occurrences(markup->lower(), "<form") != pieces.length - 1 => throw Component "Write form tags in lower case"
+    // Outside a form a button does nothing and a token has no use.
+    let bare = pieces.length == 1
+    if pieces[0]->contains(hidden) or (not bare and pieces[0]->contains('name="_action"')) => throw Component "Put component.fields and each action inside a form"
+    if bare {
+        // Nothing to post means no form and no token either.
+        return Section(card.id, offered.length == 0 ? card.content : Wrapped(fields(key), card.content))
+    }
+    for piece in pieces->slice(1) { checkForm(piece, hidden) }
+    return Section(card.id, card.content)
+}
+
+// One form of a component, from after `<form` up to the next one. It posts to
+// this site and carries its hidden fields once.
+fn checkForm(piece: string, hidden: string) {
+    if not piece->contains("</form>") => throw Component "Close each form in a component"
+    let inside = piece->before("</form>")
+    let after = piece->after("</form>")
+    if not inside->startsWith(' method="post"') or occurrences(inside, hidden) != 1 {
+        throw Component 'Start each form in a component with <form method="post"> and component.fields(key)'
+    }
+    var rest = inside->before(">")->slice(' method="post"'.length)
+    if rest->startsWith(' action="') {
+        let target = rest->slice(' action="'.length)
+        if not target->startsWith("/") or target->startsWith("//") => throw Component "A component form posts to a path on this site"
+        rest = target->after('"')
+    }
+    // Any other spelling of the target would skip the check above.
+    var close = rest->lower()
+    for space in [" ", "\t", "\n", "\r"] { close = close->replace(space, "") }
+    if close->contains("action=") => throw Component 'Write action="/path" straight after method="post"'
+    if after->contains(hidden) or after->contains('name="_action"') => throw Component "Put component.fields and each action inside a form"
+}
+
 // Check the full declaration before dispatch, even on a match. Structural
 // records can bypass the factories. A dot cannot be part of either name.
 fn checked(components: list): list {
@@ -237,6 +344,26 @@ fn validRevision(value: string): bool {
     return value.length < 19 or value <= "9223372036854775807"
 }
 
+// A declared component posts its action's own name. The instance and the
+// revision travel beside it in `_scope`. Its inputs stay unchecked text:
+// `Name.apply` refuses one that is missing, mistyped or not declared.
+fn deliverDeclared(request: http.Request, given: Declared, token: string, revision: Revision): Event {
+    let card = checkedCard(given)
+    let data = posted(request, token)
+    if not data.ok { return rejected(data) }
+    let denied = rejected(web.invalid(http.forbidden, "action"))
+    let scope: string = data.values->get("_scope", "")
+    if not scope->startsWith(card.id + ".") { return denied }
+    let seen = scope->slice(card.id.length + 1)
+    if not validRevision(seen) { return denied }
+    // Before the action: the change may be why it is no longer allowed.
+    if seen != "{revision}" { return rejected(web.invalid(http.conflict, "stale")) }
+    let name: string = data.values->get("_action", "")
+    if not card.allowed->contains(name) { return denied }
+    let input: web.Validation = {ok: true, status: http.ok, values: data.values->remove("_action")->remove("_scope"), errors: {}}
+    return {id: card.id, state: card.state, action: name, input: input}
+}
+
 fn deliver(request: http.Request, components: list, token: string, revision: Revision?): Event {
     let data = posted(request, token)
     if not data.ok { return rejected(data) }
@@ -300,6 +427,7 @@ fn ready(snapshot: Snapshot, status: http.StatusCode, errors: map): Page {
 fn checkedStatus(snapshot: Snapshot): http.StatusCode {
     if snapshot.status >= http.badRequest { return snapshot.status }
     if snapshot.status != http.ok or not validToken(snapshot.token) { return http.serviceUnavailable }
+    if snapshot.declared != null { return snapshot.revision == null or snapshot.components.length != 0 ? http.serviceUnavailable : http.ok }
     if snapshot.revision != null and snapshot.components.length != 1 { return http.serviceUnavailable }
     return http.ok
 }
@@ -311,7 +439,9 @@ export fn open(request: http.Request, snapshot: Snapshot): Page {
     let loaded = checkedStatus(snapshot)
     if loaded != http.ok { return failed(loaded) }
     if request.method in [http.Method.GET, http.Method.HEAD] { return ready(snapshot, http.ok, {}) }
-    let event = deliver(request, snapshot.components, snapshot.token, snapshot.revision)
+    let card = snapshot.declared
+    let event = card == null ? deliver(request, snapshot.components, snapshot.token, snapshot.revision)
+        : deliverDeclared(request, card, snapshot.token, snapshot.revision ?? 0)
     if event.input.ok {
         let change: Change = {
             id: event.id, state: event.state, action: event.action,
@@ -326,6 +456,15 @@ export fn open(request: http.Request, snapshot: Snapshot): Page {
     return failed(status)
 }
 
+/// Refuses a pending change whose input breaks a rule of the application, such
+/// as a `Validation` from `Name.apply`. Nothing was written, so nothing reloads.
+/// The page answers 422, and a scoped one keeps `errors` for its document.
+export fn refused(self: Page, errors: map? = null): Page {
+    if self.change == null { return failed(http.internalServerError) }
+    if self.snapshot.revision == null { return failed(http.unprocessableContent) }
+    return ready(self.snapshot, http.unprocessableContent, errors ?? {})
+}
+
 /// A scoped conflict needs a fresh revision before the user can retry. Never
 /// redispatch the POST during a refresh or render pre-write data as a success.
 export fn saved(self: Page, write: Write): Page {
@@ -334,6 +473,13 @@ export fn saved(self: Page, write: Write): Page {
     if write.affected != 1 and self.snapshot.revision == null { return failed(http.conflict) }
     let status = write.affected == 1 ? http.ok : http.conflict
     return {snapshot: self.snapshot, status: status, errors: {}, change: null, reload: true}
+}
+
+fn instanceId(snapshot: Snapshot): string {
+    let card = snapshot.declared
+    if card != null { return card.id }
+    let id: string = snapshot.components[0].id
+    return id
 }
 
 /// Swaps in a fresh Snapshot after a write.
@@ -345,7 +491,7 @@ export fn refresh(self: Page, snapshot: Snapshot): Page {
     let previous = self.snapshot
     if (previous.revision == null) != (snapshot.revision == null) { return failed(http.serviceUnavailable) }
     if snapshot.revision != null {
-        if previous.components[0].id != snapshot.components[0].id { return failed(http.serviceUnavailable) }
+        if (previous.declared == null) != (snapshot.declared == null) or instanceId(previous) != instanceId(snapshot) { return failed(http.serviceUnavailable) }
         if self.status == http.ok and snapshot.revision <= (previous.revision ?? 0) { return failed(http.serviceUnavailable) }
     }
     return ready(snapshot, self.status, {})
@@ -358,6 +504,7 @@ export fn reply(self: Page, request: http.Request): web.Response {
     if self.change != null or self.reload { return ctx->error() }
     if self.status != http.ok { return ctx->error(self.status) }
     let snapshot = self.snapshot
+    if snapshot.declared != null { return ctx->html(content(snapshot)) }
     let suffix = snapshot.revision == null ? "" : ".{snapshot.revision}"
     return ctx->html(sections(snapshot.components, snapshot.token, suffix))
 }

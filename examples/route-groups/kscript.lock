@@ -14,15 +14,6 @@
       },
       "sha256": "d7746bc847c72dbb25fccc2880dc87dcbbf8cd9cb494966cf042dc43256f2f4e"
     },
-    "kscript-json/src/index.kscript": {
-      "imports": {},
-      "manifest": {
-        "name": "kscript/json",
-        "sha256": "6a91abdf7054da8dbf107b9deaa78b7c162755cb15944e915d22ea5e3dcad2e6",
-        "version": "0.1.0-rc.2"
-      },
-      "sha256": "57e95418e7eab958b7398623fca17cb0b8ae9dd988739f530ffc23c231b8587d"
-    },
     "kscript-middleware/src/index.kscript": {
       "imports": {
         "http": "kscript-http/src/index.kscript",
@@ -72,7 +63,6 @@
     "kscript-routes/src/index.kscript": {
       "imports": {
         "codec": "kscript-query/src/index.kscript",
-        "escape": "kscript-json/src/index.kscript",
         "gate": "kscript-middleware/src/index.kscript",
         "http": "kscript-http/src/index.kscript",
         "policies": "kscript-policy/src/index.kscript",
@@ -82,10 +72,10 @@
       "manifest": {
         "listenDelegated": true,
         "name": "kscript/routes",
-        "sha256": "fcfb43c357e70ac9e67e16698e57e751f0aaf9b5dddec73ac3d7826c349ea5cf",
-        "version": "0.6.0-rc.4"
+        "sha256": "e0b9894b0920e72982ed145cd6097c2e0bd4e31db464fc01bf3835414f93d9c9",
+        "version": "0.6.0-rc.5"
       },
-      "sha256": "bf0cf867b49b0d44c9fc7fa7de8e189fabf05a86cc9385a57bd3bb17d1cacedd"
+      "sha256": "c49d7b18c0dead599dbc5573d744df9134916389dd7b7e88e328937deec11197"
     },
     "kscript-web/src/index.kscript": {
       "imports": {
@@ -98,10 +88,10 @@
         "parts": {
           "types.kscript": "9bdec124f7796175eb9c7bff0c361d1b8712454124fa7f4c31935ce339832603"
         },
-        "sha256": "71cbeee99d406cc594e8d94329589cd8a8a41a85d68a9675781af74fb9b1c777",
-        "version": "0.1.0-rc.15"
+        "sha256": "e53441d367245bb2fc81c3c7c9c9c96fca63ae9620f543226e96627925988ed9",
+        "version": "0.1.0-rc.16"
       },
-      "sha256": "47effd04808ef927befc5c1e4b4f879c19fe5802203b80b73a5abda3e5b306fd"
+      "sha256": "45cf494aa074af317fb227382cc92716698e14a08edd0ce6a8e106c90d8c4c40"
     },
     "main.kscript": {
       "imports": {

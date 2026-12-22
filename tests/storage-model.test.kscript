@@ -27,12 +27,22 @@ model Tag(table: "tags", key: "label") { label: slug, name: string }
 model Ticket(table: "tickets", key: "ref") { ref: uuid, name: string }
 
 model Account(table: "accounts") { id: int, name: string, secret: hidden string }
+// Without `table:` the name in snake case plus "s" is the table.
+model BlogPost { id: int, title: string }
+model HTTPLog { id: int }
+model Oauth2Token { id: int }
+model Category { id: int }
 let create = "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT UNIQUE NOT NULL, price DOUBLE PRECISION, published BOOLEAN NOT NULL, owner TEXT NOT NULL, ref TEXT NOT NULL, label TEXT NOT NULL)"
 let keyed = ["CREATE TABLE tags (label TEXT PRIMARY KEY, name TEXT NOT NULL)", "CREATE TABLE tickets (ref TEXT PRIMARY KEY, name TEXT NOT NULL)"]
 let dialect = sql.dialect()
 let rules = [Item->schema(dialect)]
-let plan = [sql.migration(1, [create], ["DROP TABLE books"]), sql.migration(2, keyed, ["DROP TABLE tickets", "DROP TABLE tags"]), sql.migration(3, rules, ["DROP TABLE items"]), sql.migration(4, [Account->schema(dialect)], ["DROP TABLE accounts"])]
-assert(sql.migrate(plan).version == 4)
+let plan = [sql.migration(1, [create], ["DROP TABLE books"]), sql.migration(2, keyed, ["DROP TABLE tickets", "DROP TABLE tags"]), sql.migration(3, rules, ["DROP TABLE items"]), sql.migration(4, [Account->schema(dialect)], ["DROP TABLE accounts"]), sql.migration(5, [BlogPost->schema(dialect)], ["DROP TABLE blog_posts"])]
+assert(sql.migrate(plan).version == 5)
+assert([BlogPost.table, HTTPLog.table, Oauth2Token.table, Category.table] == ["blog_posts", "http_logs", "oauth2_tokens", "categorys"])
+assert(Book.table == "books")
+assert(BlogPost->create({id: 1, title: "a"}).affected == 1)
+assert(sql.query("SELECT title FROM blog_posts").rows == [{title: "a"}])
+assert(BlogPost->find(1).row?.title == "a")
 assert(Book.fields["title"] == model.Field.text and Book.fields["owner"] == model.Field.email)
 assert(Book.nullable == ["price"] and Book.key == "id")
 let book: Book = {
@@ -95,6 +105,7 @@ assert(Account->find(1).row?.secret->reveal() == "s-1")
 assert(Account->update(1, {name: account.secret}).code == "invalid_field")
 // Each rollback undoes the last migration of the plan it is given.
 assert(sql.rollback(plan).ok)
+assert(sql.rollback([plan[0], plan[1], plan[2], plan[3]]).ok)
 assert(sql.rollback([plan[0], plan[1], plan[2]]).ok)
 assert(sql.rollback([plan[0], plan[1]]).ok)
 echo "storage passed"

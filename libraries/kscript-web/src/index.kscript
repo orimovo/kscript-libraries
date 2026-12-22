@@ -239,7 +239,7 @@ export fn read(request: http.Request): Validation {
     for pair in decoded.pairs {
         let key = pair[0]
         if fields->has(key) => return invalid(http.badRequest, "duplicate")
-        if not fieldName(key) and not (key in ["_action", "_token"]) => return invalid(http.badRequest, "name")
+        if not fieldName(key) and not (key in ["_action", "_token", "_scope"]) => return invalid(http.badRequest, "name")
         if pair[1]->contains("\u0000") => return invalid(http.badRequest, "encoding")
         fields = fields->set(key, pair[1])
     }

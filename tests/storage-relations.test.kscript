@@ -8,7 +8,7 @@ orm User(table: "users") {
     profile: orm.HasOne<Profile>
 }
 orm Post(table: "posts") { id: orm.Id, author: User.Id, title: string, editor: orm.HasOne<Desk> }
-orm Profile(table: "profiles") { id: orm.Id, user: User.Id(unique), bio: string }
+orm Profile(table: "profiles") { id: orm.Id, user: User.Id(unique), bio: string, token: hidden string }
 orm Desk(table: "desks") { id: orm.Id, post: Post.Id, label: string }
 
 let dialect = sql.dialect()
@@ -17,7 +17,7 @@ assert(sql.migrate(plan).ok)
 assert(not User->schema(dialect)->contains("posts"))
 for id in 1..4 { assert(User->create({id: id, name: "u{id}"}).affected == 1) }
 for id in 1..6 { assert(Post->create({id: id, author: id < 4 ? 1 : 2, title: "p{id}"}).affected == 1) }
-assert(Profile->create({id: 9, user: 1, bio: "b"}).affected == 1)
+assert(Profile->create({id: 9, user: 1, bio: "b", token: "private"}).affected == 1)
 
 // Nothing is fetched by reading a property.
 let bare: User = User->find(1).row ?? {}
@@ -33,6 +33,19 @@ assert(user.posts->all()->map(fn(post) => post.id) == [1, 2, 3])
 assert(user.profile->one()?.bio == "b")
 let quiet: User = User->with([.profile])->find(2).row ?? {}
 assert(quiet.profile->one() == null and not quiet.posts.loaded)
+
+// JSON leaves out a relation that was not loaded, on a related row too, and
+// writes a loaded one as its rows. Hidden columns stay out.
+fn json(value: any): any => value->toJson()->parseJson()
+assert(json(bare) == {id: 1, name: "u1"})
+let posts = [1, 2, 3]->map(fn(id) => {id: id, author: 1, title: "p{id}"})
+assert(json(user) == {id: 1, name: "u1", posts: posts, profile: {id: 9, user: 1, bio: "b"}})
+assert(json(quiet) == {id: 2, name: "u2", profile: null})
+let lonely: User = User->with([.posts])->find(3).row ?? {}
+assert(json(lonely) == {id: 3, name: "u3", posts: []})
+// An unchecked row is written the same way.
+assert(json(User->find(1).row) == {id: 1, name: "u1"})
+assert(json(User->with([.posts])->find(3).row) == {id: 3, name: "u3", posts: []})
 
 // A page groups each user's own rows.
 let page = User->with([.posts])->page(10)
