@@ -1,0 +1,55 @@
+import "kscript/sql" as sql
+import "kscript/orm" as orm
+
+orm User(table: "users") {
+    id: orm.Id,
+    name: string,
+    posts: orm.HasMany<Post>,
+    profile: orm.HasOne<Profile>
+}
+orm Post(table: "posts") { id: orm.Id, author: User.Id, title: string, editor: orm.HasOne<Desk> }
+orm Profile(table: "profiles") { id: orm.Id, user: User.Id(unique), bio: string }
+orm Desk(table: "desks") { id: orm.Id, post: Post.Id, label: string }
+
+let dialect = sql.dialect()
+let plan = [sql.migration(1, [User->schema(dialect), Post->schema(dialect), Profile->schema(dialect), Desk->schema(dialect)], ["DROP TABLE desks", "DROP TABLE profiles", "DROP TABLE posts", "DROP TABLE users"])]
+assert(sql.migrate(plan).ok)
+assert(not User->schema(dialect)->contains("posts"))
+for id in 1..4 { assert(User->create({id: id, name: "u{id}"}).affected == 1) }
+for id in 1..6 { assert(Post->create({id: id, author: id < 4 ? 1 : 2, title: "p{id}"}).affected == 1) }
+assert(Profile->create({id: 9, user: 1, bio: "b"}).affected == 1)
+
+// Nothing is fetched by reading a property.
+let bare: User = User->find(1).row ?? {}
+assert(not bare.posts.loaded and not bare.profile.loaded)
+fn unread(user: User): bool {
+    let rows = user.posts->all() catch NotLoaded => return true
+    return false
+}
+assert(unread(bare))
+
+let user: User = User->with([.posts, .profile])->find(1).row ?? {}
+assert(user.posts->all()->map(fn(post) => post.id) == [1, 2, 3])
+assert(user.profile->one()?.bio == "b")
+let quiet: User = User->with([.profile])->find(2).row ?? {}
+assert(quiet.profile->one() == null and not quiet.posts.loaded)
+
+// A page groups each user's own rows.
+let page = User->with([.posts])->page(10)
+assert(page.ok)
+let users: list<User> = page.rows
+assert(users->map(fn(u) => u.posts.items.length) == [3, 2, 0])
+assert(User->with([.posts])->page(10, offset: 50).rows == [])
+
+fn refused(): bool {
+    let model = User->with([.name]) catch ModelError => return true
+    return false
+}
+assert(refused())
+// Two rows for a HasOne are reported, not chosen between.
+assert(Desk->create({id: 1, post: 1, label: "a"}).affected == 1)
+assert(Desk->create({id: 2, post: 1, label: "b"}).affected == 1)
+assert(Post->with([.editor])->find(1).code == "schema_mismatch")
+assert(Post->with([.editor])->find(2).ok)
+assert(sql.rollback(plan).ok)
+echo "storage passed"
