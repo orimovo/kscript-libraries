@@ -12,6 +12,9 @@ export interface Key { id: string, token: string, revision: Revision }
 /// One `component Name { … }` on a page: server-side state, the actions this
 /// user may call and its rendered markup.
 export interface Declared { id: string, state: map, allowed: list<string>, content: view.Html }
+/// One input an action refused: its name, the failed check and the declared
+/// type. The name comes from the declaration, never from the request.
+export interface InputError { path: string, code: string, expected: string }
 /// A dispatched action: component ID, state, action name and the validated input.
 export interface Event { id: string, state: map, action: string, input: web.Validation }
 /// A non-negative version number for one component instance.
