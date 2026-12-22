@@ -36,13 +36,13 @@ kscript build main.kscript --out ./demo --locked
 import "kscript/redis" as redis
 
 let page = parallel {
-    title: redis.get("page:title")
+    title: redis.get("page:title"),
     draft: redis.exists("page:draft")
 }
 echo page.title ?? "Untitled"
 ```
 
-⚠️ Version 0.1.3 needs a KScript release after 0.13.0. An older compiler refuses the package with `KS_CALL`.
+⚠️ Version 0.1.3 needs a KScript release after 0.13.0. An older compiler refuses the package (`KS_CALL`), and a whole library catalogue that holds it (`KS_CATALOG_INCOMPATIBLE`).
 
 ## Protocol and limits
 
