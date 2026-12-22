@@ -31,7 +31,7 @@ let saved = Book->create({id: 7, title: "First edition", price: null})
 let found: Book = Book->find(7).row ?? {}
 ```
 
-`table:` is optional. Without it the table is the model name in snake case plus `s`: `BlogPost` is `blog_posts` and `HTTPLog` is `http_logs`. There are no other plural rules, so `Category` is `categorys`: name it with `table: "categories"`. ⚠️ Models can share a default table without any error: the same name in two files or in a library you import, or names that split into the same words (`HTTPLog` and `HttpLog`, `BlogPost` and `Blog_Post`). Reading through one does not apply the other's `hidden` marks, so give one a `table:`. Needs `kscript/orm` 0.1.0-rc.13.
+`table:` is optional. Without it the compiler names the table: the model name in snake case and plural. `BlogPost` is `blog_posts`, `HTTPLog` is `http_logs`, `Category` is `categories`, `Status` is `statuses` and `Box` is `boxes`. There are no irregular plurals. Two models that would share a table are a build error unless both write `table:`. The [rules are in the language reference](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#model-ids-and-relations). Needs `kscript/orm` 0.1.0-rc.13 and a compiler newer than 0.13.0. An older one throws `ModelError` for a model without `table:`.
 
 Each field type maps to a column kind: `int`, `float`, `bool`, `string`, `email`, `uuid` and `slug`. A refinement or enum of `string` stores text. A nullable type such as `float?` adds the field to `nullable`. Pass `key: "book_id"` in the header for another key. Defaults such as `days: int = 0` are accepted but not used yet. Other types throw `ModelError`. See [the model test](../../tests/storage-model.test.kscript).
 

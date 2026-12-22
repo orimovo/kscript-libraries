@@ -27,7 +27,7 @@ model Tag(table: "tags", key: "label") { label: slug, name: string }
 model Ticket(table: "tickets", key: "ref") { ref: uuid, name: string }
 
 model Account(table: "accounts") { id: int, name: string, secret: hidden string }
-// Without `table:` the name in snake case plus "s" is the table.
+// Without `table:` the compiler names the table: snake case, plural.
 model BlogPost { id: int, title: string }
 model HTTPLog { id: int }
 model Oauth2Token { id: int }
@@ -38,7 +38,7 @@ let dialect = sql.dialect()
 let rules = [Item->schema(dialect)]
 let plan = [sql.migration(1, [create], ["DROP TABLE books"]), sql.migration(2, keyed, ["DROP TABLE tickets", "DROP TABLE tags"]), sql.migration(3, rules, ["DROP TABLE items"]), sql.migration(4, [Account->schema(dialect)], ["DROP TABLE accounts"]), sql.migration(5, [BlogPost->schema(dialect)], ["DROP TABLE blog_posts"])]
 assert(sql.migrate(plan).version == 5)
-assert([BlogPost.table, HTTPLog.table, Oauth2Token.table, Category.table] == ["blog_posts", "http_logs", "oauth2_tokens", "categorys"])
+assert([BlogPost.table, HTTPLog.table, Oauth2Token.table, Category.table] == ["blog_posts", "http_logs", "oauth2_tokens", "categories"])
 assert(Book.table == "books")
 assert(BlogPost->create({id: 1, title: "a"}).affected == 1)
 assert(sql.query("SELECT title FROM blog_posts").rows == [{title: "a"}])
