@@ -72,7 +72,7 @@ For failed validation, the cookie helpers return null, the boolean helpers retur
 
 - `same-origin` sends nothing to other sites. Your own site sees the full URL, so keep secrets out of URLs.
 - Leave the other pages on the default.
-- If the manifest entry is missing, the page answers 500 instead of failing later at sign-in.
+- If the manifest entry is missing, the page does not load: the connection closes without an answer and stderr logs `KS_THROW`. A proxy usually shows that as 502.
 - `auth.referrerPolicy` needs `kscript/auth` 0.1.0-rc.9 or later.
 
 ### SameSite

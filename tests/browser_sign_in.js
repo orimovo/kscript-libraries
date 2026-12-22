@@ -34,16 +34,20 @@ const { origin, host, port, path, password } = JSON.parse(fs.readFileSync(0, "ut
             assert.equal(await press("Register", { address, password }), 202);
             assert.equal(await press("Sign in", { address, password }), 200);
 
-            // Another site still cannot post here, whatever policy it picks.
+            // Another site still cannot post here, whatever policy it picks, even
+            // with the live proof. The browser also keeps the Lax cookie back, so
+            // browser_auth.py covers the origin check on its own.
+            await page.goto(origin + path);
+            const csrf = await page.locator("[name=csrf]").first().inputValue();
             await page.route("https://elsewhere.test/*", route => route.fulfill({
                 contentType: "text/html", headers: { "Referrer-Policy": new URL(route.request().url()).pathname.slice(1) },
-                body: `<form method="post" action="${origin}/logout"><button>Go</button></form>`,
+                body: `<form method="post" action="${origin}/logout"><input type="hidden" name="csrf" value="${csrf}"><button>Go</button></form>`,
             }));
             for (const policy of ["same-origin", "no-referrer", "unsafe-url"]) {
                 await page.goto("https://elsewhere.test/" + policy);
                 const answered = page.waitForResponse(response => response.request().method() === "POST");
                 await page.getByRole("button").click();
-                assert.ok([403, 422].includes((await answered).status()));
+                assert.equal((await answered).status(), 403);
             }
             // Still signed in, so none of those posts did anything.
             assert.equal(await press("Sign out"), 200);
