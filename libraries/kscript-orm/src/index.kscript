@@ -366,11 +366,19 @@ fn partner(relation: Relation): Model {
 // Where a many to many relation keeps its pairs. Without a link model it is
 // a hidden table named after both columns in alphabetical order, so the two
 // models' relations share it.
-fn linkTable(relation: Relation): string {
+fn linkTable(owner: Model, relation: Relation): string {
     let to = relation.to
     if to == null or to == relation.by => throw ModelError "Invalid many to many relation"
     let link = relation.through
-    if link == null { return relation.by < to ? relation.by + "_" + to : to + "_" + relation.by }
+    if link == null {
+        let name = relation.by < to ? relation.by + "_" + to : to + "_" + relation.by
+        // A link model of that name would share the hidden table's rows.
+        for field, value in owner.relations ?? {} {
+            let other: Relation = value
+            if other.through?.table == name => throw ModelError "A link model already uses the hidden link table's name"
+        }
+        return name
+    }
     let item = checked(link)
     if not item.fields->has(relation.by) or not item.fields->has(to) => throw ModelError "The link model lacks a linking field"
     return item.table
@@ -391,7 +399,7 @@ export fn linkSchema(self: Model, dialect: string): list<string> {
     for name, value in item.relations ?? {} {
         let relation: Relation = value
         if relation.kind != "ManyToMany" or relation.through != null { continue }
-        let table = linkTable(relation)
+        let table = linkTable(item, relation)
         let target = partner(relation)
         let own: Field = item.fields[item.key]
         let theirs: Field = target.fields[target.key]
@@ -409,7 +417,7 @@ export fn link(self: Model, id: any, relation: Self.Field, other: any): Mutation
     let found = hiddenLink(item, relation)
     let target = partner(found)
     if not valid(item, item.key, id) or not valid(target, target.key, other) { return invalid() }
-    let text = "INSERT INTO " + quoted(linkTable(found)) + " (" + quoted(found.by) + ", " + quoted(found.to ?? "") + ") SELECT a." + quoted(item.key) + ", b." + quoted(target.key) + " FROM " + quoted(item.table) + " AS a CROSS JOIN " + quoted(target.table) + " AS b WHERE a." + quoted(item.key) + " = $1 AND b." + quoted(target.key) + " = $2"
+    let text = "INSERT INTO " + quoted(linkTable(item, found)) + " (" + quoted(found.by) + ", " + quoted(found.to ?? "") + ") SELECT a." + quoted(item.key) + ", b." + quoted(target.key) + " FROM " + quoted(item.table) + " AS a CROSS JOIN " + quoted(target.table) + " AS b WHERE a." + quoted(item.key) + " = $1 AND b." + quoted(target.key) + " = $2"
     return sql.execute(text, params: [id, other])
 }
 
@@ -419,7 +427,7 @@ export fn unlink(self: Model, id: any, relation: Self.Field, other: any): Mutati
     let found = hiddenLink(item, relation)
     let target = partner(found)
     if not valid(item, item.key, id) or not valid(target, target.key, other) { return invalid() }
-    let text = "DELETE FROM " + quoted(linkTable(found)) + " WHERE " + quoted(found.by) + " = $1 AND " + quoted(found.to ?? "") + " = $2"
+    let text = "DELETE FROM " + quoted(linkTable(item, found)) + " WHERE " + quoted(found.by) + " = $1 AND " + quoted(found.to ?? "") + " = $2"
     return sql.execute(text, params: [id, other])
 }
 
@@ -434,10 +442,10 @@ fn ownedRows(target: Model, relation: Relation, slots: string, ids: list): Page 
 
 // The same through a link table. A link model may hold a pair twice, and a
 // relation is a set of rows.
-fn linkedRows(target: Model, relation: Relation, slots: string, ids: list): Page {
+fn linkedRows(item: Model, target: Model, relation: Relation, slots: string, ids: list): Page {
     let by = "l." + quoted(relation.by)
     let columns = target.fields->keys()->map(fn(name) => "t." + quoted(name))->join(", ")
-    let from = " FROM " + quoted(target.table) + " AS t JOIN " + quoted(linkTable(relation)) + " AS l ON l." + quoted(relation.to ?? "") + " = t." + quoted(target.key)
+    let from = " FROM " + quoted(target.table) + " AS t JOIN " + quoted(linkTable(item, relation)) + " AS l ON l." + quoted(relation.to ?? "") + " = t." + quoted(target.key)
     let text = "SELECT DISTINCT " + by + " AS \"" + ownerColumn() + "\", " + columns + from + " WHERE " + by + " IN (" + slots + ") ORDER BY " + by + ", t." + quoted(target.key) + bound()
     return rowsOf(target, text, ids, linked: true)
 }
@@ -461,7 +469,7 @@ fn related(item: Model, rows: list): Page {
         for i in 0..ids.length { slots = slots->push("$" + (i + 1)->toString()) }
         let linked = relation.kind == "ManyToMany"
         let ownerName = linked ? ownerColumn() : relation.by
-        let found = linked ? linkedRows(target, relation, slots->join(", "), ids) : ownedRows(target, relation, slots->join(", "), ids)
+        let found = linked ? linkedRows(item, target, relation, slots->join(", "), ids) : ownedRows(target, relation, slots->join(", "), ids)
         if not found.ok { return found }
         if found.rows.length > relatedRows { return {ok: false, code: "relation_limit", rows: []} }
         var groups = {}

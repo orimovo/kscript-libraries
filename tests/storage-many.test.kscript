@@ -23,7 +23,17 @@ fn misplaced(own: bool): bool {
     return false
 }
 
+// A link model may not take the hidden table's name.
+export orm Song(table: "songs") { id: orm.Id, moods: orm.ManyToMany<Mood>, main: orm.ManyToMany<Mood>(through: Pick) }
+export orm Mood(table: "moods") { id: orm.Id }
+export orm Pick(table: "mood_song") { id: orm.Id, song: Song.Id, mood: Mood.Id }
+fn clashes(): bool {
+    let done = Song()->link(1, .moods, 1) catch ModelError => return true
+    return false
+}
+
 let dialect = sql.dialect()
+assert(clashes())
 assert(misplaced(true) and misplaced(false))
 let tables = [Post->schema(dialect), Tag->schema(dialect), Pin->schema(dialect), User->schema(dialect), Letter->schema(dialect), Follow->schema(dialect)]
 // The hidden table is the same from both sides. A link model has its own schema.
