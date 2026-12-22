@@ -10,19 +10,26 @@ fn bulk(value: string): string {
 fn request(args: list<string>): string {
     var data = "*{args.length}\r\n"
     for arg in args { data += bulk(arg) }
-    let wire = hostExchange("{data}*1\r\n$4\r\nQUIT\r\n", "")
+    return answer(hostExchange("{data}*1\r\n$4\r\nQUIT\r\n", ""))
+}
+
+// The host writes this request itself and refuses any command but PING, GET
+// and EXISTS, so a parallel entry may call it.
+fn read(args: list<string>): string => answer(hostRedisRead(args))
+
+fn answer(wire: string): string {
     if not wire->endsWith("\r\n+OK\r\n") => throw RedisError "Missing Redis QUIT acknowledgement"
     return wire->slice(0, -7)
 }
 
 export fn ping(): bool {
-    if request(["PING"]) != "+PONG" => throw RedisError "Expected PONG"
+    if read(["PING"]) != "+PONG" => throw RedisError "Expected PONG"
     return true
 }
 
 // Compare the complete byte count instead of splitting the value into lines.
 export fn get(key: string): string? {
-    let reply = request(["GET", key])
+    let reply = read(["GET", key])
     if reply == "$-1" { return null }
     if not reply->contains("\r\n") => throw RedisError "Missing bulk string length"
     let value = reply->after("\r\n")
@@ -40,17 +47,16 @@ export fn set(key: string, value: string, ttlSeconds: TtlSeconds = 0): bool {
     return true
 }
 
-fn changed(args: list<string>): bool {
-    let reply = request(args)
+fn changed(reply: string): bool {
     if not (reply == ":0" or reply == ":1") => throw RedisError "Expected zero or one changed key"
     return reply == ":1"
 }
 
-export fn exists(key: string): bool => changed(["EXISTS", key])
-export fn delete(key: string): bool => changed(["DEL", key])
+export fn exists(key: string): bool => changed(read(["EXISTS", key]))
+export fn delete(key: string): bool => changed(request(["DEL", key]))
 
 export fn expire(key: string, seconds: ExpirySeconds): bool {
-    return changed(["EXPIRE", key, "{seconds}"])
+    return changed(request(["EXPIRE", key, "{seconds}"]))
 }
 
 export fn increment(key: string): int {
