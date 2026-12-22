@@ -106,7 +106,10 @@ echo "reads passed"
     assert build.returncode == 0, build
     native = invoke(standalone, "--service", service)
     assert native.returncode == 0 and native.stdout == "reads passed\n", native
-    assert Origin.seen == ["GET", "HEAD"] * 2, Origin.seen
+    # Both requests of a run are in the block, whose reads start together.
+    assert len(Origin.seen) == 4, Origin.seen
+    for once in (Origin.seen[:2], Origin.seen[2:]):
+        assert sorted(once) == ["GET", "HEAD"], Origin.seen
 
     # Without the delegation the package cannot read either.
     del deps["kscript/sql"]["service"]
