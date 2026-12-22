@@ -48,7 +48,9 @@ PostgreSQL has not been exercised by the check below, so test these rights befor
 
 Set `origin` in `main.kscript` to the HTTPS address in front of the server. The proxy must pass `Host` through unchanged, or every request answers 403. The notices table stands in for a notification service. Keep delivery idempotent when you replace it.
 
-A notice that fails three times stays in the failed queue and the worker then exits with an error. Earlier versions of this example used a queue named `issue-closed`: run the old worker until it is empty before you replace it. Fix the cause and call `queue.retryFailed("notices", id)` for the IDs from `queue.failedIds`.
+A notice that fails three times stays in the failed queue and the worker then exits with an error. Fix the cause and call `queue.retryFailed("notices", id)` for the IDs from `queue.failedIds`.
+
+⚠️ Earlier versions used a queue named `issue-closed`, which this worker never reads. Before replacing the old worker, stop the server, retry its failed jobs with `queue.retryFailed("issue-closed", id)`, and run it until both the queue and its failed list are empty.
 
 ## Check
 

@@ -322,6 +322,12 @@ def verify(cli, provider, root):
         assert state(store)[2] == delivered
         assert [row[3] for row in state(store)[1]] == [1, 1]
         assert not sql(stores["jobs"], "SELECT id FROM jobs")
+        # A number outside the declared bounds is refused before it is queued.
+        sql(store, "UPDATE outbox SET sent = 0, revision = -1 WHERE team = 7")
+        execute("worker", background, "KS_REFINEMENT")
+        assert state(store)[2] == delivered
+        assert not sql(stores["jobs"], "SELECT id FROM jobs")
+        sql(store, "UPDATE outbox SET sent = 1, revision = 13 WHERE team = 7")
         # A delivery that keeps failing must not end in a successful run.
         sql(store, "DELETE FROM notices")
         sql(store, "UPDATE outbox SET sent = 0 WHERE team = 7")
