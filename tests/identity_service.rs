@@ -1,7 +1,7 @@
 //! Run with cargo test --locked --manifest-path services/Cargo.toml identity
 use super::{
     AuthThrottle, Identity, MAX_MAC_KEY, MAX_MAC_MESSAGE, MAX_PENDING_ATTEMPTS, crypto, digest,
-    sign, token, verify_mac,
+    sign, token, validate_new_password, verify_mac,
 };
 use base64::Engine;
 use crate::jobs::Jobs;
@@ -37,6 +37,14 @@ fn args(fields: &[&str]) -> Vec<String> {
 
 const PASSWORD: &str = "fixture passphrase only";
 const EMAIL: &str = "Jo@example.test";
+
+#[test]
+fn a_new_password_has_at_least_15_characters() {
+    // Characters, not bytes: each of these is two bytes long.
+    for (count, accepted) in [(14, false), (15, true)] {
+        assert_eq!(validate_new_password(&"é".repeat(count)).is_ok(), accepted);
+    }
+}
 
 #[test]
 fn default_throttle_survives_restart_and_preserves_existing_sessions() {

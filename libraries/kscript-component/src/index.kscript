@@ -173,9 +173,9 @@ view Fields(token: string, scope: string) {
     ```
 }
 
-/// The hidden fields of a component's form. Write `{component.fields(key)}` in
-/// each `<form method="post">` of a component with several forms. A component
-/// without a form of its own gets one around it.
+/// The hidden fields of a component's form. `<form on:submit={name}>` prints
+/// them itself. Write `{component.fields(key)}` in a `<form method="post">` of
+/// your own. A component without a form gets one around it.
 export fn fields(key: Key): view.Html => Fields(key.token, scopeOf(key))
 
 fn scopeOf(key: Key): string => "{key.id}.{key.revision}"
@@ -245,6 +245,53 @@ export fn content(snapshot: Snapshot): view.Html {
     return Section(card.id, card.content)
 }
 
+// The lower-case attribute names of one start tag, read as a browser reads them
+// from after its name. A quoted value may hold `>` and a user's long text, so it
+// is skipped whole.
+fn attributes(tag: string): list<string> {
+    var names: list<string> = []
+    var rest = tag
+    var state = "before"
+    var name = ""
+    while rest != "" {
+        var next = rest->before(">").length
+        for mark in ['"', "'"] { next = rest->slice(0, next)->before(mark).length }
+        let stop = rest->slice(next, next + 1)
+        for char in (rest->slice(0, next) + stop)->chars() {
+            let blank = [" ", "\t", "\n", "\r", "\u{c}"]->contains(char)
+            if char == ">" {
+                if state == "name" or state == "after" { names = names->push(name->lower()) }
+                return names
+            }
+            if state == "value" {
+                if char == '"' or char == "'" { state = "quoted" } else if not blank { state = "unquoted" }
+            } else if state == "unquoted" {
+                if blank { state = "before" }
+            } else if state == "before" {
+                if not blank and char != "/" {
+                    name = char
+                    state = "name"
+                }
+            } else if char == "=" or char == "/" {
+                names = names->push(name->lower())
+                state = char == "=" ? "value" : "before"
+            } else if blank {
+                state = "after"
+            } else if state == "after" {
+                names = names->push(name->lower())
+                name = char
+                state = "name"
+            } else { name += char }
+        }
+        rest = rest->slice(next + 1)
+        if state == "quoted" {
+            rest = rest->after(stop)
+            state = "before"
+        }
+    }
+    return names
+}
+
 // One form of a component, from after `<form` up to the next one. It posts to
 // this site and carries its hidden fields once.
 fn checkForm(piece: string, hidden: string) {
@@ -252,18 +299,20 @@ fn checkForm(piece: string, hidden: string) {
     let inside = piece->before("</form>")
     let after = piece->after("</form>")
     if not inside->startsWith(' method="post"') or occurrences(inside, hidden) != 1 {
-        throw Component 'Start each form in a component with <form method="post"> and component.fields(key)'
+        throw Component 'Start each form in a component with <form on:submit=, or <form method="post"> and component.fields(key)'
     }
-    var rest = inside->before(">")->slice(' method="post"'.length)
-    if rest->startsWith(' action="') {
-        let target = rest->slice(' action="'.length)
-        if not target->startsWith("/") or target->startsWith("//") => throw Component "A component form posts to a path on this site"
-        rest = target->after('"')
+    let names = attributes(inside)
+    let targets = names->count(fn(name) => name == "action")
+    if targets > 0 {
+        let rest = inside->slice(' method="post"'.length)->trim()
+        // Any other spelling or place would skip the check of the path.
+        if targets > 1 or names[1] != "action" or not rest->startsWith('action="') => throw Component 'Write action="/path" straight after method="post"'
+        let target = rest->slice('action="'.length)
+        // A browser drops tabs and line ends, decodes references and reads
+        // a backslash as `/`. Any of those next would name another site.
+        let next = target->slice(1, 2)
+        if not target->startsWith("/") or ["/", "\\", "&", "\t", "\n", "\r"]->contains(next) => throw Component "A component form posts to a path on this site"
     }
-    // Any other spelling of the target would skip the check above.
-    var close = rest->lower()
-    for space in [" ", "\t", "\n", "\r"] { close = close->replace(space, "") }
-    if close->contains("action=") => throw Component 'Write action="/path" straight after method="post"'
     if after->contains(hidden) or after->contains('name="_action"') => throw Component "Put component.fields and each action inside a form"
 }
 
@@ -454,6 +503,27 @@ export fn open(request: http.Request, snapshot: Snapshot): Page {
         return ready(snapshot, status, event.input.errors)
     }
     return failed(status)
+}
+
+/// Which inputs `Name.apply` refused, from the caught `Validation`: each name
+/// with its failed check, such as `{label: "KS_REFINEMENT"}`. Pass it to
+/// `refused`. A failure of the whole input is under `_request`.
+export fn inputErrors(failure: map): map {
+    let given = failure->get("errors", [])
+    // An application may throw its own `{name: message}`.
+    let named: map? = given catch Type => null
+    if named != null => return named
+    let listed: list = given catch Type => return {_request: failure->get("type", "Validation")}
+    var found = {}
+    for item in listed {
+        let read: InputError? = item catch Type => null
+        let error: InputError = read ?? {path: "", code: "Validation", expected: ""}
+        // `title.first` is a fault of the input `title`.
+        let name = error.path->before(".")->before("[")
+        let key = name == "" ? "_request" : name
+        if not found->has(key) { found = found->set(key, error.code) }
+    }
+    return found
 }
 
 /// Refuses a pending change whose input breaks a rule of the application, such

@@ -15,37 +15,34 @@ component CounterCard {
     count: int
     editable: bool
     error: string
-    key: component.Key
 
+    computed caption(): string => "{label} — Count is {count}"
     action increment() => {count: count + 1}
     action rename(label: Label) => {label: label->toString()}
 
     ```html
-<form method="post">
-  {component.fields(key)}
-  <button on={increment}>{label} — Count is {count}</button>
+<form on:submit={increment}>
+  <button>{caption()}</button>
 </form>
 <k:if editable>
-<form method="post">
-  {component.fields(key)}
-  <label>Name <input name="label" value="{label}" aria-invalid="{error.length > 0}">
+<form on:submit={rename}>
+  <label>Name <input bind={label} value="{label}" aria-invalid="{error.length > 0}">
   <k:if (error != "")><span role="alert">{error}</span></k:if></label>
-  <button on={rename}>Rename</button>
+  <button>Rename</button>
 </form>
 </k:if>
     ```
 }
 
-fn cardOf(row: model.Counter, key: component.Key, error: string = ""): CounterCard {
-    return {label: row.label, count: row.count, editable: row.editable == 1, error: error, key: key}
+fn cardOf(row: model.Counter, error: string = ""): CounterCard {
+    return {label: row.label, count: row.count, editable: row.editable == 1, error: error}
 }
 
 // The row's own permission decides what may be called, not the markup.
 fn present(row: model.Counter, token: string, error: string = ""): component.Snapshot {
     let key = component.key(row.id, token, row.revision)
-    let card = cardOf(row, key, error)
     let allowed: list<string> = row.editable == 1 ? ["increment", "rename"] : ["increment"]
-    return component.declared(key, row, allowed, CounterCard.view(card))
+    return component.declared(key, row, allowed, CounterCard.view(cardOf(row, error), key))
 }
 
 fn load(session: model.Session, id: string): component.Snapshot {
@@ -57,10 +54,8 @@ fn load(session: model.Session, id: string): component.Snapshot {
 // The component says what the action changes. The store owns the write.
 fn apply(session: model.Session, page: component.Page, change: component.Change): component.Page {
     let row: model.Counter = change.state
-    let card = cardOf(row, component.key(row.id, change.token, row.revision))
     let action: CounterCard.Action = change.action
-    let next: CounterCard? = CounterCard.apply(card, action, change.values) catch Validation => null
-    if next == null => return page->refused(action == CounterCard.Action.rename ? {label: "length"} : null)
+    let next: CounterCard = CounterCard.apply(cardOf(row), action, change.values) catch Validation => return page->refused(component.inputErrors(err))
     let write: component.Change = {
         id: change.id, state: change.state, action: change.action, values: {label: next.label},
         token: change.token, revision: change.revision

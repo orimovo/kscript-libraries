@@ -5,10 +5,11 @@ A server-rendered page, a team-scoped store and an outbox, with no browser scrip
 | File | Holds |
 | --- | --- |
 | `main.kscript` | Routes, sign-in and the close handler |
-| `store.kscript` | Scoped read, and the close plus outbox transaction |
+| `store.kscript` | The `IssueStore` contract, and `Database`: the scoped read, and the close plus outbox transaction |
+| `close.kscript` | `closeIssue`, which decides who may write. It takes any `IssueStore`, so a [fake](../../tests/issue-contract.test.kscript) tests it without a database |
 | `views.kscript` | Typed views and the `IssueCard` component. Every slot is escaped |
 | `migrate.kscript` | Schema, run as a deployment step |
-| `worker.kscript` | Queues outbox rows and delivers each notice once |
+| `worker.kscript` | The `NotifyClosed` job. Queues outbox rows and delivers each notice once |
 
 | Path | Page |
 | --- | --- |
@@ -47,7 +48,9 @@ PostgreSQL has not been exercised by the check below, so test these rights befor
 
 Set `origin` in `main.kscript` to the HTTPS address in front of the server. The proxy must pass `Host` through unchanged, or every request answers 403. The notices table stands in for a notification service. Keep delivery idempotent when you replace it.
 
-A notice that fails three times stays in the failed queue and the worker then exits with an error. Fix the cause and call `queue.retryFailed("issue-closed", id)` for the IDs from `queue.failedIds`.
+A notice that fails three times stays in the failed queue and the worker then exits with an error. Fix the cause and call `queue.retryFailed("notices", id)` for the IDs from `queue.failedIds`.
+
+⚠️ Earlier versions used a queue named `issue-closed`, which this worker never reads. Before replacing the old worker, stop the server, retry its failed jobs with `queue.retryFailed("issue-closed", id)`, and run it until both the queue and its failed list are empty.
 
 ## Check
 
