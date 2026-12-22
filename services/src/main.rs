@@ -19,6 +19,11 @@ use std::{
 
 type Reply = Result<Vec<String>, &'static str>;
 
+/// A host sends this field before the operation of a read, so that nothing in
+/// a `parallel` entry can write. Any script can send it too: it is a request
+/// to refuse writes, never evidence that there are none.
+const READ: &str = "read";
+
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields, default)]
 struct Config {
@@ -159,6 +164,10 @@ impl Services {
     }
 
     fn call(&mut self, args: &[String]) -> Reply {
+        let args = match args {
+            [mark, rest @ ..] if mark == READ => read(rest)?,
+            _ => args,
+        };
         let (domain, _) = args
             .first()
             .and_then(|s| s.split_once('.'))
@@ -178,6 +187,32 @@ impl Services {
             _ => Err("denied"),
         }
     }
+}
+
+/// The operations a marked frame may name. Storage runs every `sql.query`
+/// where the database refuses writes, marked or not. The grants and checks of
+/// an unmarked frame still follow.
+fn read(fields: &[String]) -> Result<&[String], &'static str> {
+    let listed = match fields {
+        [op, ..] if op == "sql.query" => true,
+        [op, method, rest @ ..] if op == "http.request" => {
+            // After the address, two limits and the body. Some servers run
+            // the method named in one of these headers instead.
+            let mut names = rest.iter().skip(4).step_by(2);
+            matches!(method.as_str(), "GET" | "HEAD")
+                && !names.any(|name| {
+                    [
+                        "x-http-method-override",
+                        "x-http-method",
+                        "x-method-override",
+                    ]
+                    .iter()
+                    .any(|other| name.eq_ignore_ascii_case(other))
+                })
+        }
+        _ => false,
+    };
+    if listed { Ok(fields) } else { Err("read_only") }
 }
 
 fn run() -> Result<(), &'static str> {
@@ -201,3 +236,7 @@ fn main() {
         std::process::exit(1);
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/service_reads.rs"]
+mod reads;

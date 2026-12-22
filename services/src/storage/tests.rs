@@ -520,3 +520,21 @@ fn postgres_queries_cannot_write() {
     let insert = ["sql.execute", "INSERT INTO ksql_ro VALUES (2)", "0"];
     assert_eq!(call(&mut db, &insert).unwrap(), ["1"]);
 }
+
+// Two guards stop a write in `sql.query`. Each must hold without the other.
+#[test]
+fn sqlite_query_guards_hold_on_their_own() {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE t (id INTEGER)").unwrap();
+    let write = "INSERT INTO t VALUES (1) RETURNING id";
+    assert_eq!(super::Driver::query(&mut &db, write, &[]).err(), Some(INVALID));
+    let rows: i64 = db
+        .query_row("SELECT count(*) FROM t", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+
+    let scratch = Scratch::new("verbs");
+    let mut db = Storage::open(&scratch.path()).unwrap();
+    let with = "WITH x AS (SELECT 1 AS n) SELECT n FROM x";
+    assert_eq!(call(&mut db, &["sql.query", with, "0"]).unwrap_err(), INVALID);
+}

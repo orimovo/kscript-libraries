@@ -105,6 +105,18 @@ To override the defaults, supply both integers in the private provider configura
 
 The database holds up to 16,384 reservations, keyed by a digest of the operation and folded address. Protect these digests as sensitive data. Each new attempt removes up to 128 expired rows. At capacity, new checks and registrations fail closed until space becomes available. Public services should also limit traffic by client and in aggregate at the trusted proxy. The provider cannot identify the originating client. An attacker can spend another person's allowance, and a flood of distinct addresses can fill the shared limit.
 
+## Reads marked by the host
+
+A frame may start with the field `read` (from 0.1.0-rc.15). The mark asks the provider to refuse writes. A script can send it too, so it is not trusted and grants nothing.
+
+| Marked operation | Check |
+| --- | --- |
+| `sql.query` | One SELECT. PostgreSQL runs it in a `READ ONLY` transaction that is always rolled back. SQLite runs it only if the prepared statement is read-only, with a fixed function list |
+| `http.request` with `GET` or `HEAD` | The usual origin, header and size checks. A method override header such as `X-HTTP-Method-Override` is `read_only` |
+| Anything else, including a second mark | `read_only`, before any store or connection is used |
+
+An unmarked `sql.query` runs with the same protection. ⚠️ A `READ ONLY` transaction does not stop PostgreSQL administration functions or extensions with their own connections ([limits](../libraries/kscript-sql/README.md#bound-values-and-migrations)). Use a least-privilege role. Tests: [service_reads.rs](../tests/service_reads.rs) and [service_reads.py](../tests/service_reads.py).
+
 ## Share state between workers
 
 Each connection gets a fresh VM, so [kscript/shared](../libraries/kscript-shared/README.md) keeps cross-request state here. Only `path` is required. The example shows the defaults.

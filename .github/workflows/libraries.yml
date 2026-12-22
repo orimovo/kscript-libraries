@@ -314,6 +314,7 @@ jobs:
           socket=$(python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1],safe=""))' "$pgdir")
           export KSCRIPT_TEST_POSTGRES="postgresql://$(id -un)@$socket/kscript_test?sslmode=disable"
           python3 -B tests/storage.py "$cli" "$service"
+          python3 -B tests/service_reads.py "$cli" "$service"
           python3 -B tests/storage.py "$cli" "$service" --entry storage-relations.test.kscript
           python3 -B tests/storage.py "$cli" "$service" --entry storage-many.test.kscript
           python3 -B tests/migration.py "$cli" "$service"
@@ -365,9 +366,10 @@ jobs:
   # The relay fixture (plan step 25) must pass on a released compiler: every
   # case, VM and standalone, with the services built from this tree. About six
   # minutes of it is the real 30 s pairing and 5 min idle limits. The ref is
-  # v0.9.0, written as its commit so that only reviewed code is built.
+  # v0.12.0, written as its commit so that only reviewed code is built. It is the
+  # first release that accepts kscript/service 0.1.0-rc.3.
   relay-release:
-    name: relay-release (v0.9.0)
+    name: relay-release (v0.12.0)
     needs: companion-linux
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -378,7 +380,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: orimovo/kscript-lang
-          ref: cff8308d1673ead7afe2686ec82e41ab18b092e7
+          ref: 36e8142482a3009885a113f12a187967ab5d992a
           path: toolchain
           persist-credentials: false
       - name: Build the released host
@@ -388,7 +390,7 @@ jobs:
         with:
           name: native-linux-x64
           path: target/native
-      - name: Run every relay case on v0.9.0
+      - name: Run every relay case on v0.12.0
         run: |
           chmod 700 target/native/kscript-services-linux-x64
           python3 -B examples/relay/check.py toolchain/target/release/kscript target/native/kscript-services-linux-x64

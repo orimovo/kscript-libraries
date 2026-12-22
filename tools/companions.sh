@@ -43,5 +43,9 @@ if [[ "$PLATFORM" == linux-x64 ]]; then
   KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@127.0.0.1:54329/readonly" \
     cargo test --locked --release --manifest-path services/Cargo.toml -- --ignored --exact storage::tests::postgres_queries_cannot_write | tee target/pg-readonly-test.log
   grep -F "test result: ok. 1 passed" target/pg-readonly-test.log
+  "$pgbin/createdb" -h "$pg" -p 54329 -U kscript marked
+  KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@127.0.0.1:54329/marked" \
+    cargo test --locked --release --manifest-path services/Cargo.toml -- --ignored --exact reads::postgres_marked_queries_cannot_write | tee target/pg-marked-test.log
+  grep -F "test result: ok. 1 passed" target/pg-marked-test.log
   python3 -B tests/registry.py target/native/release/kscript-registry
 fi

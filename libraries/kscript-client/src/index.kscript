@@ -5,21 +5,40 @@ fn failure(code: string): Response {
     return {ok: false, code: code, status: null, headers: [], body: ""}
 }
 
-/// Sends one HTTP request through the host service and returns a Response. Enforces limits on headers, URL, body, timeout (up to 4 s) and response size (up to 512 KiB); a failure returns ok false with a code instead of throwing.
-export fn request(method: http.Method, url: string, body: string = "", headers: list<list<string>>? = null, timeout: duration = 3.5s, maxBytes: int = 524288): Response {
+fn refused(code: string): Prepared => {code: code, fields: []}
+
+fn prepare(method: http.Method, url: string, body: string, headers: list<list<string>>?, timeout: duration, maxBytes: int): Prepared {
     let supplied = headers ?? []
-    if supplied.length > 64 or service.byteLength(url) > 8192 or service.byteLength(body) > 524288 { return failure("limit") }
-    if timeout.ms < 1 or timeout.ms > 4000 or maxBytes < 1 or maxBytes > 524288 { return failure("input") }
+    if supplied.length > 64 or service.byteLength(url) > 8192 or service.byteLength(body) > 524288 { return refused("limit") }
+    if timeout.ms < 1 or timeout.ms > 4000 or maxBytes < 1 or maxBytes > 524288 { return refused("input") }
     var fields = ["http.request", method, url, "{timeout.ms}", "{maxBytes}", body]
     var total = 0
     for pair in supplied {
-        if pair.length != 2 { return failure("input") }
+        if pair.length != 2 { return refused("input") }
         let length = service.byteLength(pair[0]) + service.byteLength(pair[1])
         total += length
-        if length > 8192 or total > 32768 { return failure("limit") }
+        if length > 8192 or total > 32768 { return refused("limit") }
         fields = fields->push(pair[0], pair[1])
     }
-    let reply = service.call(fields)
+    return {code: "", fields: fields}
+}
+
+// GET and HEAD only. Never share a function that also calls service.call: a
+// parallel entry is refused when anything it can reach may write.
+fn fetch(method: http.Method, url: string, headers: list<list<string>>?, timeout: duration, maxBytes: int): Response {
+    let ready = prepare(method, url, "", headers, timeout, maxBytes)
+    if ready.code != "" { return failure(ready.code) }
+    return decode(service.read(ready.fields))
+}
+
+/// Sends one HTTP request through the host service and returns a Response. Enforces limits on headers, URL, body, timeout (up to 4 s) and response size (up to 512 KiB); a failure returns ok false with a code instead of throwing.
+export fn request(method: http.Method, url: string, body: string = "", headers: list<list<string>>? = null, timeout: duration = 3.5s, maxBytes: int = 524288): Response {
+    let ready = prepare(method, url, body, headers, timeout, maxBytes)
+    if ready.code != "" { return failure(ready.code) }
+    return decode(service.call(ready.fields))
+}
+
+fn decode(reply: service.Reply): Response {
     if not reply.ok { return failure(reply.code) }
     let values = reply.values
     if values.length < 2 or values.length % 2 != 0 or values.length > 130 { return failure("protocol") }
@@ -31,9 +50,9 @@ export fn request(method: http.Method, url: string, body: string = "", headers: 
     return {ok: success, code: success ? "" : "http", status: status, headers: pairs, body: values[1]}
 }
 
-/// Sends a bounded GET request. See request for limits.
+/// Sends a bounded GET request. A parallel entry may call it. See request for limits.
 export fn get(url: string, timeout: duration = 3.5s, maxBytes: int = 524288): Response {
-    return request(http.Method.GET, url, timeout: timeout, maxBytes: maxBytes)
+    return fetch(http.Method.GET, url, null, timeout, maxBytes)
 }
 
 /// Returns the first response header with the given name, matched in lower case, or null if absent.
@@ -50,9 +69,9 @@ export fn post(url: string, body: string = "", headers: list<list<string>>? = nu
     return request(http.Method.POST, url, body, headers, timeout, maxBytes)
 }
 
-/// Sends a bounded HEAD request with optional headers. See request for limits.
+/// Sends a bounded HEAD request with optional headers. A parallel entry may call it. See request for limits.
 export fn head(url: string, headers: list<list<string>>? = null, timeout: duration = 3.5s, maxBytes: int = 524288): Response {
-    return request(http.Method.HEAD, url, headers: headers, timeout: timeout, maxBytes: maxBytes)
+    return fetch(http.Method.HEAD, url, headers, timeout, maxBytes)
 }
 
 /// Never classify a failed transfer as an HTTP response.
