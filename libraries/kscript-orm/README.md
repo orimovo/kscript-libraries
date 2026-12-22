@@ -31,6 +31,8 @@ let saved = Book->create({id: 7, title: "First edition", price: null})
 let found: Book = Book->find(7).row ?? {}
 ```
 
+`table:` is optional. Without it the table is the model name in snake case plus `s`: `BlogPost` is `blog_posts` and `HTTPLog` is `http_logs`. There are no other plural rules, so `Category` is `categorys`: name it with `table: "categories"`. ⚠️ Models can share a default table without any error: the same name in two files or in a library you import, or names that split into the same words (`HTTPLog` and `HttpLog`, `BlogPost` and `Blog_Post`). Reading through one does not apply the other's `hidden` marks, so give one a `table:`. Needs `kscript/orm` 0.1.0-rc.13.
+
 Each field type maps to a column kind: `int`, `float`, `bool`, `string`, `email`, `uuid` and `slug`. A refinement or enum of `string` stores text. A nullable type such as `float?` adds the field to `nullable`. Pass `key: "book_id"` in the header for another key. Defaults such as `days: int = 0` are accepted but not used yet. Other types throw `ModelError`. See [the model test](../../tests/storage-model.test.kscript).
 
 Declare the actual unique key with `key: "book_id"` when it differs from `id`. Names use lowercase ASCII letters, digits and underscores, starting with a letter or underscore. Only declared fields are projected or writable. Use `nullable: ["price"]` to permit null values. Create requires every declared field. Update accepts only a nonempty subset and cannot change the key. Values are bound separately on both databases.
@@ -81,9 +83,12 @@ for post in user.posts->all() => echo post.title
 | Key | The `orm.Id` field must be the primary key. ⚠️ With `key:` naming another field, a model with a relation throws `ModelError`. It loaded wrong rows before |
 | Loading | Only `with` loads. Each named relation costs one extra query for all the rows together. Reading a property never queries |
 | Not loaded | `loaded` is false. `all()` and `one()` throw `NotLoaded` |
+| JSON | A relation that was not loaded is left out. A loaded one is written under its field name: `"posts": [...]` (`[]` when empty), `"profile": {...}` or `null` |
 | Limits | At most `orm.relatedRows` (1000) related rows a read, else `relation_limit`. One level. A second row for a `HasOne` is `schema_mismatch` |
 | Writing | A relation is not a column. `create`, `update` and `schema` ignore it |
 | Authorization | A relation returns every linked row. Check ownership in the application |
+
+⚠️ JSON of a row with a relation field no longer checks back into the model, because the field is missing or is a plain list. Decode into a struct of your own, or read the row again. A relation value you build yourself, such as `{items: [], loaded: false}`, is written as it is. Needs a compiler with `jsonAs` (the first release after 0.12.0).
 
 Polymorphic relations are not built. Check: `python3 -B tests/storage.py KSCRIPT SERVICES --entry storage-relations.test.kscript`.
 
