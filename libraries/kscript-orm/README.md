@@ -108,7 +108,30 @@ for post in user.posts->all() => echo post.title
 
 ⚠️ JSON of a row with a relation field no longer checks back into the model, because the field is missing or is a plain list. Decode into a struct of your own, or read the row again. A relation value you build yourself, such as `{items: [], loaded: false}`, is written as it is. Needs a compiler with `jsonAs` (the first release after 0.12.0).
 
-Polymorphic relations are not built. Check: `python3 -B tests/storage.py KSCRIPT SERVICES --entry storage-relations.test.kscript`.
+Check: `python3 -B tests/storage.py KSCRIPT SERVICES --entry storage-relations.test.kscript`.
+
+## The ID of one of several models
+
+⚠️ Needs a compiler with [`Post.Id | Video.Id`](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#the-id-of-one-of-several-models), newer than 0.13.0.
+
+```text
+orm Comment { id: orm.Id, target: Post.Id | Video.Id, text: string }
+orm Post { id: orm.Id, comments: orm.HasMany<Comment> }
+
+Comment->create({id: 1, target: {type: "post", id: 3}, text: "Hi"})
+let post: Post = Post->with([.comments])->find(3).row ?? {}
+```
+
+| Rule | Detail |
+| --- | --- |
+| Columns | `target_type`, with a `CHECK` that lists the models, and `target_id`. Another field may not use either name |
+| Index | Add one on `(target_type, target_id)` in the migration |
+| Loading | `with` on the other side matches the model and the ID, in one query. The target itself is not loaded: `match` it, then `find` |
+| Finding | `Comment->where(target: {type: "post", id: 3})` |
+| Refused | An unlisted model or a partial value is `invalid_field`. `unique` on such a field throws `ModelError` |
+| ⚠️ No foreign key | One column cannot refer to several tables. Deleting a post leaves its comments, and a new row with that ID gets them |
+
+Check: `python3 -B tests/storage.py KSCRIPT SERVICES --entry storage-targets.test.kscript`.
 
 ## Many to many
 
