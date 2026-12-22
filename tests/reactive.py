@@ -1,4 +1,7 @@
-"""Test script-free live components on the locked VM and standalone. Add --browser for Playwright."""
+"""Test script-free components on the locked VM and standalone. Add --browser for Playwright.
+
+Counters built at run time and a declared component run the same requests.
+"""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -21,7 +24,7 @@ from webstack import FORM, ROOT, SCHEMA, SUFFIX, counter_model, run, seed
 POLICY = "default-src 'none'; frame-src 'self'; frame-ancestors 'self'; form-action 'self'; base-uri 'none'"
 
 
-def programs(cli, root):
+def programs(cli, root, example):
     app = root / "app"
     app.mkdir()
     deps = {}
@@ -30,7 +33,7 @@ def programs(cli, root):
         shutil.copytree(ROOT / "libraries" / package, app / package)
         deps["kscript/" + name] = {"path": package}
     counter_model(app, deps)
-    shutil.copyfile(app / "kscript-component/examples/counters.kscript", app / "main.kscript")
+    shutil.copyfile(app / "kscript-component/examples" / example, app / "main.kscript")
     manifest = app / "kscript.json"
     def write():
         manifest.write_text(json.dumps(dict(schemaVersion=1, dependencies=deps)), encoding="utf-8")
@@ -82,7 +85,8 @@ def configure(provider, root):
     return service, sessions
 
 
-def exercise(address, sessions, database):
+def exercise(address, sessions, database, declared):
+    """`declared` posts the action's own name with the instance and revision in `_scope`."""
     (cookie, token, tokens), (other, _, _) = sessions[:2]
     left, right = "/live/left", "/live/right"
 
@@ -91,7 +95,8 @@ def exercise(address, sessions, database):
         with closing(http.client.HTTPConnection(*address, timeout=8)) as client:
             client.request("POST" if body is not None else "GET", path, body=body, headers=headers)
             reply = client.getresponse()
-            page = reply.read().decode("utf-8")
+            # A typed view also writes `{` as an entity.
+            page = reply.read().decode("utf-8").replace("&#123;", "{")
             assert reply.status in (status if isinstance(status, tuple) else (status,)), (path, reply.status, status)
             assert reply.getheader("Cache-Control") == "no-store"
             assert not session or session not in page
@@ -113,6 +118,9 @@ def exercise(address, sessions, database):
                 assert all(token not in page for token in tokens.values())
             return reply.status, page
 
+    def shows(key, action, revision):
+        return f'name="_scope" value="{key}.{revision}"' if declared else f'value="{key}.{action}.{revision}"'
+
     request("/", session="", status=403)
     request(left, session="session=unknown", status=403)
     request("/live/unknown", status=403)
@@ -121,10 +129,14 @@ def exercise(address, sessions, database):
     for key in tokens:
         assert f'name="live-{key}"' in page and f'src="/live/{key}"' in page and f'href="/live/{key}"' in page
         _, instance = request("/live/" + key)
-        assert f'value="{key}.increment.0"' in instance and f'value="{tokens[key]}"' in instance
+        assert shows(key, "increment", 0) in instance and f'value="{tokens[key]}"' in instance
 
     def form(action, key="left", **fields):
-        return urlencode(dict(_action=action, _token=tokens[key], **fields))
+        sent = dict(_action=action)
+        if declared:
+            instance, name, *rest = action.split(".", 2)
+            sent = dict(_action=name, _scope=".".join([instance, *rest]))
+        return urlencode(dict(sent, _token=tokens[key], **fields))
 
     first = form("left.increment.0")
     request(left, first, 403, other)
@@ -151,11 +163,11 @@ def exercise(address, sessions, database):
         replies = list(workers.map(lambda _: request(left, first, (200, 409)), range(2)))
     assert sorted(status for status, _ in replies) == [200, 409]
     for _, page in [*replies, request(left, first, 409)]:
-        assert "Tea — Count is 1" in page and 'value="left.increment.1"' in page
+        assert "Tea — Count is 1" in page and shows("left", "increment", 1) in page
     label = """雪 "><script>bad()</script> & ' {{>controls}}"""
     safe = escape(label).replace("&#x27;", "&#39;")
     _, changed = request(left, form("left.rename.1", label=label))
-    assert safe + " — Count is 1" in changed and 'value="left.increment.2"' in changed
+    assert safe + " — Count is 1" in changed and shows("left", "increment", 2) in changed
     assert safe in request(left)[1]
     assert "Coffee — Count is 6" in request(right, form("right.increment.0", "right"))[1]
     assert "Tea — Count is 0" in request(left, session=other)[1]
@@ -172,7 +184,7 @@ def exercise(address, sessions, database):
         db.execute("UPDATE counters SET revision=9223372036854775807 WHERE owner=1 AND id='right'")
         maximum = "right.increment.9223372036854775807"
         _, conflict = request(right, form(maximum, "right"), 409)
-        assert maximum in conflict and "Coffee — Count is 6" in conflict
+        assert shows("right", "increment", 9223372036854775807) in conflict and "Coffee — Count is 6" in conflict
         db.execute("DELETE FROM sessions WHERE owner=1")
         request(left, form("left.increment.2"), 403)
         request("/", status=403)
@@ -230,12 +242,22 @@ const {chromium} = require("playwright");
 
 def main(cli, provider, root, browser):
     os.environ.update(KSCRIPT_HOME=str(root / "config"), KSCRIPT_ENV="prod")
-    for command, cwd, flags in programs(cli, root):
+    for example, declared in [("counters.kscript", False), ("declared-counters.kscript", True)]:
+        area = root / ("declared" if declared else "built")
+        area.mkdir()
+        serve(cli, provider, area, example, declared, browser)
+    print("Scoped counters, session isolation, CSRF, stale writes and form fallback passed for both kinds of component on VM and standalone")
+    if browser:
+        print("Chromium clicks with JavaScript disabled passed on both backends")
+
+
+def serve(cli, provider, root, example, declared, browser):
+    for command, cwd, flags in programs(cli, root, example):
         service, sessions = configure(provider, root / ("vm" if flags else "standalone"))
         grants = ["--serve", "--workers", "2", "--listen", "127.0.0.1:0", "--service", service]
         with listening([*command, *grants, *flags], cwd) as (server, address):
             try:
-                exercise(address, sessions, service.parent / "state.sqlite")
+                exercise(address, sessions, service.parent / "state.sqlite", declared)
                 if browser:
                     chromium(address, sessions[2][0])
             except Exception:
@@ -243,9 +265,6 @@ def main(cli, provider, root, browser):
                 print(server.communicate(timeout=8))
                 raise
             assert server.poll() is None
-    print("Scoped counters, session isolation, CSRF, stale writes and form fallback passed on VM and standalone")
-    if browser:
-        print("Chromium clicks with JavaScript disabled passed on both backends")
 
 
 if __name__ == "__main__":
