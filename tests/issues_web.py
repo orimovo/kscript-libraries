@@ -269,6 +269,17 @@ def exercise(request, store, base, action, enhanced=False):
     sql(store, "DELETE FROM outbox")
     assert state(store) == start
 
+    # Saved, but out of the team before the fresh read. That is no refusal.
+    if enhanced:
+        sql(store, "CREATE TRIGGER leave AFTER INSERT ON outbox BEGIN UPDATE members SET team = 8 WHERE editor = 1 AND team = 7; END")
+        request(close, 503, cookie, fields)
+        assert state(store)[0][0] == (7, 7, 1, 13)
+        sql(store, "DROP TRIGGER leave")
+        sql(store, "UPDATE members SET team = 7 WHERE team = 8")
+        sql(store, "UPDATE issues SET closed = 0, revision = 12, change = '' WHERE team = 7")
+        sql(store, "DELETE FROM outbox")
+        assert state(store) == start
+
     # A page redirects. The client gets the saved card at once.
     body, _, response = request(close, 200 if enhanced else 303, cookie, fields)
     assert response.getheader("Location") == (None if enhanced else path)

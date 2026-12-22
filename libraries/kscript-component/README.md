@@ -190,9 +190,10 @@ if component.asked(request, id) => return component.partial(component.enhanced(s
 - One change at a time for each component. Others on the page are not held up.
 - It drops an answer with an older revision, another or a repeated ID, a script, a frame or an `on…` attribute.
 - After an answer that confirms a change, the component dispatches `component:saved` with `{id, action, revision}`.
-- An element keeps its identity through `data-key`, `id`, a form's action or a control's name. Give repeated rows a `data-key`.
+- An element keeps its identity through `data-key`, `id`, a form's action or a control's name. Give repeated rows a `data-key`. Rows that cannot be told apart are replaced, and their unsaved text is lost.
 - The browser handles these forms itself: a `target`, a file input, another encoding, or a component that holds a frame, a script, a style or another component.
-- ⚠️ When the write is done but the fresh read fails, answer 503, never a 4xx. The client then reads again instead of reporting a refusal.
+- ⚠️ When the write is done but the fresh read fails, answer 503, never a 4xx. `page->refresh` keeps the status of the failed read, so check it as the [example](examples/enhanced-counters.kscript) does. The client then reads again instead of reporting a refusal.
+- ⚠️ Answer the client directly. It treats a redirect as no answer and reads the component again.
 - ⚠️ `script-src 'self'` allows every script on your origin. Never serve users' uploads from it.
 - ⚠️ With `kscript/auth`, a page that holds a form must send `Referrer-Policy: same-origin`, declared under `http.referrerPolicy`. Otherwise the browser posts `Origin: null` and the application answers 403, with or without the client.
 

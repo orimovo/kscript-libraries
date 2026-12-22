@@ -105,7 +105,12 @@ fn counter(ctx: web.Context, session: model.Session): web.Response {
     var page = component.open(ctx.request, load(session, id))
     let change = page.change
     if change != null { page = apply(session, page, change) }
-    if page.reload { page = page->refresh(load(session, id)) }
+    if page.reload {
+        let saved = page.status == http.ok
+        page = page->refresh(load(session, id))
+        // The write is done. A 4xx here would look like a refusal of it.
+        if saved and page.status != http.ok => return ctx->error(http.serviceUnavailable)
+    }
     let status = page.status
     if not (status in [http.ok, http.conflict] or page.errors->has("label")) { return page->reply(ctx.request) }
     let row: model.Counter = page.snapshot.declared?.state ?? {}

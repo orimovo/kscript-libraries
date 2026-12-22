@@ -126,6 +126,17 @@ def exercise(address, session, database):
     assert regions(part) == [("left", "2", "/live/left")] and "Count is 2" in part
     _, part = request("/live/left", form("increment", 1), 409, "left")
     assert regions(part) == [("left", "2", "/live/left")]
+    # Saved, but signed out before the reload. That is no refusal.
+    owner, csrf = None, session[1]
+    for asked in ("right", None):
+        with closing(sqlite3.connect(database)) as db, db:
+            owner, revision = db.execute("SELECT s.owner, c.revision FROM sessions s JOIN counters c ON c.owner = s.owner AND c.id = 'right' WHERE s.cookie = ?", (cookie,)).fetchone()
+            db.execute("CREATE TRIGGER leave AFTER UPDATE ON counters BEGIN DELETE FROM sessions WHERE owner = NEW.owner; END")
+        request("/live/right", form("increment", revision, "right"), 503, asked)
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("DROP TRIGGER leave")
+            db.execute("INSERT INTO sessions VALUES (?, ?, ?)", (cookie, owner, csrf))
+            assert db.execute("SELECT revision FROM counters WHERE owner = ? AND id = 'right'", (owner,)).fetchone() == (revision + 1,)
     _, part = request("/live/left", form("rename", 2, label=" "), 422, "left")
     assert regions(part) == [("left", "2", "/live/left")] and 'aria-invalid="true"' in part
 

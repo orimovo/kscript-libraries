@@ -10,8 +10,8 @@ const REGION = "[data-live-key]";
 // A region holding any of these keeps the browser's own form handling.
 const UNSUPPORTED = "script,iframe,frame,object,embed,base,meta,link,style,template,input[type=file],input[type=image]," + REGION;
 
-// An input called `action` or `attributes` hides that property of its form, so
-// read the DOM through the prototypes.
+// An input called `action` hides that property of its form, and a form called
+// `importNode` hides that one of the document. Read both through the prototypes.
 const getter = (type, name) => {
     const read = Object.getOwnPropertyDescriptor(type.prototype, name).get;
     return node => read.call(node);
@@ -32,6 +32,10 @@ const closest = method(Element, "closest");
 const select = method(Element, "querySelectorAll");
 const insertBefore = method(Node, "insertBefore");
 const removeChild = method(Node, "removeChild");
+const selectAll = method(Document, "querySelectorAll");
+const importNode = method(Document, "importNode");
+const activeElement = getter(Document, "activeElement");
+const listen = method(EventTarget, "addEventListener");
 
 // The message line belongs to this client, so an update leaves it alone.
 const isStatus = node => nodeType(node) === 1 && attribute(node, "data-live-status") !== null;
@@ -41,7 +45,8 @@ const revisionOf = region => BigInt(attribute(region, "data-live-revision"));
 // revision, no active content and no repeated identity.
 function usable(region) {
     const url = attribute(region, "data-live-url") ?? "";
-    if (!/^\/(?![/\\])/.test(url) || !REVISION.test(attribute(region, "data-live-revision") ?? "")) return false;
+    if (!url.startsWith("/") || new URL(url, location.href).origin !== location.origin) return false;
+    if (!REVISION.test(attribute(region, "data-live-revision") ?? "")) return false;
     if (select(region, UNSUPPORTED).length) return false;
     const seen = new Set();
     for (const node of [region, ...select(region, "*")]) {
@@ -58,7 +63,7 @@ function usable(region) {
 // The only region with this key, or null when it is missing, repeated or not
 // usable.
 function find(scope, key) {
-    const found = [...scope.querySelectorAll(REGION)].filter(node => attribute(node, "data-live-key") === key);
+    const found = [...selectAll(scope, REGION)].filter(node => attribute(node, "data-live-key") === key);
     return found.length === 1 && usable(found[0]) ? found[0] : null;
 }
 
@@ -70,6 +75,8 @@ async function ask(url, key, body) {
         mode: "same-origin",
         credentials: "same-origin",
         cache: "no-store",
+        // A redirect says nothing about the change, and a 307 would post again.
+        redirect: "error",
         signal: AbortSignal.timeout(TIMEOUT),
     });
     const html = (response.headers.get("content-type") ?? "").startsWith("text/html");
@@ -123,24 +130,53 @@ function setValue(control, value) {
     else control.value = value;
 }
 
+const ownKey = node => attribute(node, "data-key") ?? attribute(node, "id");
+
 // What makes an element the same one after an update: its own key, else the
-// action of a form or the name of a control. Text a user typed for one action
-// can then never move into the form of another.
+// action of a form or the name of a control. A form of a declared component
+// also counts its own hidden values, such as the ID of a row.
 function label(node) {
     const name = nodeName(node);
     if (nodeType(node) !== 1) return name;
-    const own = attribute(node, "data-key") ?? attribute(node, "id");
+    const own = ownKey(node);
     if (own !== null) return `${name} key ${own}`;
     const field = attribute(node, "name") ?? "";
     const value = attribute(node, "value") ?? "";
     if (name === "FORM") {
-        const hidden = select(node, "input[type=hidden][name=_action]")[0];
-        return `${name} ${hidden ? attribute(hidden, "value") : ""} ${attribute(node, "action") ?? ""}`;
+        const hidden = [...select(node, "input[type=hidden]")].map(input => [attribute(input, "name"), attribute(input, "value")]);
+        const declared = hidden.some(([key]) => key === "_scope");
+        const kept = hidden.filter(([key]) => key === "_action" || (declared && key !== "_scope" && key !== "_token"));
+        return `${name} ${JSON.stringify(kept)} ${attribute(node, "action") ?? ""}`;
     }
     if (name === "INPUT") return `${name} ${node.type} ${field} ${checkable(node) ? value : ""}`;
     if (name === "BUTTON") return `${name} ${field} ${value}`;
     if (name === "OPTION") return `${name} ${node.value}`;
     return name === "TEXTAREA" || name === "SELECT" ? `${name} ${field}` : name;
+}
+
+const editable = node => nodeType(node) !== 1 ? [] : [node, ...select(node, "*")].filter(part =>
+    ["INPUT", "TEXTAREA", "SELECT"].includes(nodeName(part)) && attribute(part, "type") !== "hidden");
+
+// The labels of two lists of siblings. Where siblings share one and hold inputs,
+// what they hold tells them apart. If it cannot, they get none and are replaced,
+// so a draft is lost rather than moved to another record.
+function identify(...lists) {
+    const names = new Map(lists.flat().map(node => [node, label(node)]));
+    const repeated = () => {
+        const found = new Set();
+        for (const list of lists) {
+            const seen = new Set();
+            for (const node of list) (seen.has(names.get(node)) ? found : seen).add(names.get(node));
+        }
+        return node => found.has(names.get(node)) && nodeType(node) === 1 && ownKey(node) === null && editable(node).length > 0;
+    };
+    const settle = change => {
+        const unclear = repeated();
+        for (const node of [...names.keys()].filter(unclear)) names.set(node, change(node));
+    };
+    settle(node => `${label(node)} holds ${JSON.stringify([...select(node, "form"), ...editable(node)].map(label))}`);
+    settle(() => null);
+    return names;
 }
 
 function morph(from, to) {
@@ -152,13 +188,12 @@ function morph(from, to) {
     const held = name => name === "open" && nodeName(from) === "DETAILS";
     for (const { name } of [...attributes(from)]) if (attribute(to, name) === null && !held(name)) removeAttribute(from, name);
     for (const { name, value } of attributes(to)) if (attribute(from, name) !== value) setAttribute(from, name, value);
-    const waiting = new Map();
     const old = [...childNodes(from)].filter(node => !isStatus(node));
-    for (const node of old) {
-        const key = label(node);
-        waiting.set(key, [...(waiting.get(key) ?? []), node]);
-    }
-    const plan = [...childNodes(to)].filter(node => !isStatus(node)).map(node => ({ node, kept: waiting.get(label(node))?.shift() }));
+    const fresh = [...childNodes(to)].filter(node => !isStatus(node));
+    const names = identify(old, fresh);
+    const waiting = new Map();
+    for (const node of old) waiting.set(names.get(node), [...(waiting.get(names.get(node)) ?? []), node]);
+    const plan = fresh.map(node => ({ node, kept: names.get(node) === null ? undefined : waiting.get(names.get(node))?.shift() }));
     for (const rest of waiting.values()) for (const node of rest) removeChild(from, node);
     let at = [...childNodes(from)].find(node => !isStatus(node)) ?? null;
     for (const { node, kept } of plan) {
@@ -184,19 +219,19 @@ function focusRegion(region) {
 // Put the server's markup in place. Keep the focused element, its selection and
 // every edit that has not been saved. `sent` holds the values of a saved form.
 function update(region, next, sent) {
-    const active = region.contains(document.activeElement) ? document.activeElement : null;
+    const active = region.contains(activeElement(document)) ? activeElement(document) : null;
     const range = active && selectionOf(active);
     const drafts = new Map();
     for (const control of controls(region)) {
         const value = valueOf(control);
         if (value !== defaultOf(control) && sent?.get(control) !== value) drafts.set(control, value);
     }
-    morph(region, document.importNode(next, true));
+    morph(region, importNode(document, next, true));
     for (const control of controls(region)) setValue(control, drafts.get(control) ?? defaultOf(control));
     if (!active) return;
     if (region.contains(active)) {
-        if (document.activeElement !== active) active.focus({ preventScroll: true });
-        if (document.activeElement === active) {
+        if (activeElement(document) !== active) active.focus({ preventScroll: true });
+        if (activeElement(document) === active) {
             const now = range && selectionOf(active);
             if (now && now.some((part, i) => part !== range[i])) active.setSelectionRange(...range);
             return;
@@ -234,9 +269,15 @@ async function send(region, key, url, form, body) {
     }
     if (!region.isConnected) return;
     const { outcome, next } = result;
-    if (next) update(region, next, outcome === "saved" ? sent : null);
+    try {
+        if (next) update(region, next, outcome === "saved" ? sent : null);
+    } catch (error) {
+        // Never leave the progress message, or claim a result that is not shown.
+        announce(region, "uncertain");
+        throw error;
+    }
     announce(region, outcome);
-    if (outcome === "invalid" && region.contains(document.activeElement)) {
+    if (outcome === "invalid" && region.contains(activeElement(document))) {
         select(region, "[aria-invalid=true]")[0]?.focus();
     }
     if (outcome === "saved") {
@@ -266,7 +307,7 @@ function submission(form, button) {
     return { url: url.href, body };
 }
 
-document.addEventListener("submit", event => {
+listen(document, "submit", event => {
     const form = event.target;
     const region = closest(form, REGION);
     if (event.defaultPrevented || !region) return;

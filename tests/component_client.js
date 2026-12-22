@@ -205,8 +205,8 @@ async function withScripts(browser) {
     assert.ok((await count(page, "left").textContent()).startsWith(hostile));
     assert.equal(await region(page, "left").locator("img,script").count(), 0);
 
-    // The focused field goes away with the permission. Its draft must not move
-    // to another form, and the focus stays in the component.
+    // The focused field goes away with the permission. The focus stays in the
+    // component.
     db.prepare("UPDATE counters SET editable = 0 WHERE owner = ? AND id = 'left'").run(ownerOf(scripted));
     await name(page, "left").fill("nowhere to go");
     await count(page, "left").evaluate(node => node.form.requestSubmit(node));
@@ -237,12 +237,13 @@ async function shapes(browser) {
         data-live-saving="1" data-live-saved="2" data-live-conflict="3" data-live-invalid="4" data-live-refused="5" data-live-uncertain="6">
         <form method="post" action="/a">${fields}<button name="_action" value="save">Save</button></form>${extra}<p role="status" data-live-status></p></section>`;
     const document = body => `<!doctype html><meta charset="utf-8"><script type="module" src="/client.js"></script>${body}`;
-    let answer = "", posted = [], first = "";
+    let answer = "", posted = [], first = "", reply = {}, latest = "", hang = false;
     await page.route("**/*", (route, request) => {
         const { pathname } = new URL(request.url());
         if (pathname === "/client.js") return route.fulfill({ contentType: "text/javascript", body: fs.readFileSync(client) });
         if (request.method() === "POST") posted.push({ body: request.postData(), fetched: request.headers()["x-kscript-component"] === "a" });
-        return route.fulfill({ contentType: "text/html", body: request.method() === "POST" ? answer : document(first) });
+        if (request.method() === "POST") return hang ? undefined : route.fulfill({ contentType: "text/html", body: answer, ...reply });
+        return route.fulfill({ contentType: "text/html", body: pathname === "/a" ? latest : document(first) });
     });
     const status = page.locator("[data-live-status]");
     // Playwright cannot drive a form whose inputs hide its DOM methods.
@@ -284,11 +285,97 @@ async function shapes(browser) {
     assert.deepEqual(await page.locator("p input").evaluateAll(all => all.map(node => [node.name, node.value])), [["z", "draft z"], ["w", ""], ["x", "draft x"]]);
     assert.ok(await focused(page.getByLabel("x", { exact: true })));
 
+    // Rows without a key of their own. Item 1 goes away with its draft: neither
+    // may reach item 2, whether other rows remain or not.
+    const item = (id, scope) => `<li><form method="post" action="/a">${scope}<input type="hidden" name="id" value="${id}">
+        <input name="note" aria-label="note ${id}" value=""><button name="_action" value="note">Note</button></form></li>`;
+    for (const [scope, before, after] of [["", [1, 2, 3], [2, 3]], ["", [1, 2], [2]],
+        ['<input type="hidden" name="_scope" value="a.1">', [1], [2]], ['<input type="hidden" name="_scope" value="a.1">', [1, 2, 3], [3, 2]]]) {
+        first = part(1, "", `<ul>${before.map(id => item(id, scope)).join("")}</ul>`);
+        answer = part(2, "", `<ul>${after.map(id => item(id, scope)).join("")}</ul>`);
+        await page.goto(origin + "/shapes");
+        for (const id of before) await page.getByLabel("note " + id).fill("for " + id);
+        await page.getByRole("button", { name: "Save" }).click();
+        await status.getByText("2").waitFor();
+        for (const id of after) {
+            const value = await page.getByLabel("note " + id).inputValue();
+            assert.ok(value === "" || value === "for " + id, `${value} in ${id}`);
+            // The hidden values of a declared component tell its rows apart.
+            if (scope && before.includes(id)) assert.equal(value, "for " + id);
+        }
+    }
+
+    // Only an answer that proves the result changes the page or the message.
+    // Each of these is read again from the component's address.
+    const press = async (want, given = {}, body = part(2, ""), now = part(5, "")) => {
+        first = part(3, "");
+        answer = body;
+        reply = given;
+        latest = now;
+        posted = [];
+        await page.goto(origin + "/shapes");
+        await page.evaluate(() => { window.events = 0; document.addEventListener("component:saved", () => window.events++); });
+        await page.getByRole("button", { name: "Save" }).click();
+        await status.getByText(want).waitFor({ timeout: 15000 });
+        assert.equal(posted.length, 1);
+        assert.equal(await page.evaluate(() => window.events), want === "2" ? 1 : 0);
+        return page.locator("[data-live-key]").getAttribute("data-live-revision");
+    };
+    assert.equal(await press("2", {}, part(4, "")), "4");
+    assert.equal(await press("6", {}, part(3, "")), "5");
+    for (const code of [409, 422]) {
+        assert.equal(await press("6", { status: code }), "5");
+        assert.equal(await press(code === 409 ? "3" : "4", { status: code }, part(3, "")), "3");
+    }
+    assert.equal(await press("6", { status: 503 }, "", part(2, "")), "3");
+    assert.equal(await press("6", { contentType: "text/plain" }, part(4, "")), "5");
+    assert.equal(await press("6", { contentType: "application/json" }, part(4, "")), "5");
+    // A redirect is no answer, here or to another site, and nothing posts twice.
+    for (const code of [303, 307]) for (const location of ["/a", "http://elsewhere.invalid/a"]) {
+        assert.equal(await press("6", { status: code, headers: { location } }, ""), "5");
+    }
+    for (const tag of ["<iframe></iframe>", "<object></object>", "<embed>", '<base href="/x">', "<meta>", "<link>", "<style></style>",
+        "<template></template>", '<input type="image">', '<input type="file">', "<script></script>"]) {
+        assert.equal(await press("6", {}, part(4, "", tag)), "5", tag);
+    }
+    assert.equal(await press("6", {}, part(4, "").replace('url="/a"', 'url="/\t/evil.invalid"')), "5");
+    // A server that never answers.
+    hang = true;
+    assert.equal(await press("6"), "5");
+    hang = false;
+
+    // A form that hides a method of the document does not stop an update.
+    const hiding = ["importNode", "querySelectorAll", "activeElement"].map(n => `<form name="${n}"></form>`).join("");
+    reply = {};
+    first = hiding + part(1, "");
+    answer = part(2, "");
+    await page.goto(origin + "/shapes");
+    await page.evaluate(() => Document.prototype.querySelector.call(document, "button").click());
+    await page.waitForFunction(() => Document.prototype.querySelector.call(document, "[data-live-status]").textContent === "2");
+
+    // The page can cancel a submit, and can remove a component that is waiting.
+    first = part(1, "");
+    posted = [];
+    await page.goto(origin + "/shapes");
+    await page.evaluate(() => document.querySelector("form").addEventListener("submit", event => event.preventDefault()));
+    await page.getByRole("button", { name: "Save" }).click();
+    await page.waitForTimeout(200);
+    assert.equal(posted.length, 0);
+    await page.goto(origin + "/shapes");
+    await page.evaluate(() => {
+        window.events = 0;
+        document.addEventListener("component:saved", () => window.events++);
+        document.querySelector("button").click();
+        document.querySelector("section").remove();
+    });
+    await page.waitForTimeout(300);
+    assert.deepEqual([posted.length, await page.evaluate(() => window.events)], [1, 0]);
+
     // What the client cannot do safely stays with the browser.
     const regular = part(1, "");
     for (const body of [regular + regular.replace('id="live-a"', 'id="live-b"'), part(1, '<input type="file" name="f">'), regular.replace("<form ", '<form target="_blank" '),
         regular.replace("<form ", '<form enctype="multipart/form-data" '), regular.replace("<button ", '<button formaction="/b" '),
-        regular.replace('data-live-revision="1"', 'data-live-revision="01"'), regular.replace("data-live-key", "data-other")]) {
+        regular.replace('action="/a"', 'action="http://elsewhere.invalid/a"'), regular.replace('data-live-revision="1"', 'data-live-revision="01"'), regular.replace("data-live-key", "data-other")]) {
         first = body;
         answer = document("<h1>Answered</h1>");
         posted = [];
