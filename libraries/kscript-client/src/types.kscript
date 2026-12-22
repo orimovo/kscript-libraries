@@ -1,2 +1,4 @@
+/// The frame of a checked request, or the code of a refused one.
+interface Prepared { code: string, fields: list<string> }
 /// A null status means no complete response. Repeated fields stay separate.
 export interface Response { ok: bool, code: string, status: http.StatusCode?, headers: list<list<string>>, body: string }

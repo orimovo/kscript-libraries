@@ -37,18 +37,23 @@ fn append(fields: list, item: Statement): list {
     return result
 }
 
-/// Run a read statement through the SQL service. Returns rows keyed by column, or a failure code without throwing for provider errors.
-export fn query(text: string, params: list? = null): Rows => read("sql.query", text, params)
+/// Run a read statement through the SQL service. Returns rows keyed by column, or a failure code without throwing for provider errors. A parallel entry may call it.
+export fn query(text: string, params: list? = null): Rows {
+    let fields = append(["sql.query"], statement(text, params: params))
+    if fields.length == 0 { return {ok: false, code: "sql_bind", rows: []} }
+    // Never share a function that also calls service.call: a parallel entry
+    // is refused when anything it can reach may write.
+    return decodeRows(service.read(fields))
+}
 
 /// Run one write that returns rows: INSERT, UPDATE or DELETE with RETURNING, or a writing WITH. Constraint, limit and type errors roll the write back.
 export fn executeReturning(text: string, params: list? = null): Rows {
-    return read("sql.executeReturning", text, params)
+    let fields = append(["sql.executeReturning"], statement(text, params: params))
+    if fields.length == 0 { return {ok: false, code: "sql_bind", rows: []} }
+    return decodeRows(service.call(fields))
 }
 
-fn read(operation: string, text: string, params: list?): Rows {
-    let fields = append([operation], statement(text, params: params))
-    if fields.length == 0 { return {ok: false, code: "sql_bind", rows: []} }
-    let reply = service.call(fields)
+fn decodeRows(reply: service.Reply): Rows {
     if not reply.ok { return {ok: false, code: reply.code, rows: []} }
     let width = reply.values[0]->toInt()
     if width <= 0 or width > 128 => throw SqlError "Expected 1 to 128 columns"

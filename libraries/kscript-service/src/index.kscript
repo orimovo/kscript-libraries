@@ -1,3 +1,5 @@
 // A service has a separate grant from running processes or reading files.
 export fn call(fields: list<string>): Reply => hostService(fields)
+/// Ask for a read. The host refuses any operation other than sql.query and http.request with GET or HEAD, so a parallel entry may call this.
+export fn read(fields: list<string>): Reply => hostServiceRead(fields)
 export fn byteLength(text: string): int => hostByteLength(text)
