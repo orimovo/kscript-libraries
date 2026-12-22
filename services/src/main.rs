@@ -208,7 +208,11 @@ fn read(fields: &[String]) -> Result<&[String], &'static str> {
         }
         _ => false,
     };
-    if listed { Ok(fields) } else { Err("read_only") }
+    if listed {
+        Ok(fields)
+    } else {
+        Err("read_only")
+    }
 }
 
 fn run() -> Result<(), &'static str> {
