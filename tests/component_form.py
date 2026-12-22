@@ -77,7 +77,7 @@ def main(cli):
         work = Path(root, "app")
         work.mkdir()
         deps = {}
-        for name in ("component", "html", "view"):
+        for name in ("component", "html", "http", "query", "router", "view", "web"):
             shutil.copytree(LIBS / f"kscript-{name}", work / f"kscript-{name}")
             deps[f"kscript/{name}"] = {"path": f"kscript-{name}"}
         (work / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "dependencies": deps}), encoding="utf-8")

@@ -1,6 +1,6 @@
 import "kscript/html" as html
 import "kscript/http" as http
-import "kscript/live" as live
+import "kscript/component" as component
 import "kscript/middleware" as gate
 import "example/counters" as model
 import "kscript/web" as web
@@ -10,7 +10,7 @@ fn dashboard(ctx: web.Context, session: model.Session): web.Response {
     if view.status != http.ok { return ctx->error(view.status) }
     var frames = ""
     for item in view.components {
-        frames += live.frame(item.id, "{item.id} counter")
+        frames += component.frame(item.id, "{item.id} counter")
     }
     let page = ```html
 <!doctype html>
@@ -26,7 +26,7 @@ fn dashboard(ctx: web.Context, session: model.Session): web.Response {
     return ctx->html(html.compose(page, {}, {counters: frames}))
 }
 
-fn document(ctx: web.Context, result: live.Page): web.Response {
+fn document(ctx: web.Context, result: component.Page): web.Response {
     let status = result.status
     let fieldError = result.errors->has("label")
     if not (status in [http.ok, http.conflict] or fieldError) { return result->reply(ctx.request) }
@@ -44,13 +44,13 @@ fn document(ctx: web.Context, result: live.Page): web.Response {
         notice = html.render('<p role="alert">{message}</p>', {message: "This counter changed. Review it and try again."})
     }
     let error = fieldError ? "Enter a name from 1 to 64 characters." : ""
-    let controls = live.fragment(model.counter(row, error), view.token, row.revision)
+    let controls = component.fragment(model.counter(row, error), view.token, row.revision)
     return ctx->html(html.compose(page, {title: row.label}, {notice: notice, controls: controls}), status)
 }
 
 fn counter(ctx: web.Context, session: model.Session): web.Response {
     let id: string = ctx.params.id
-    var page = live.open(ctx.request, session->load(id))
+    var page = component.open(ctx.request, session->load(id))
     if page.change != null { page = page->saved(session->save(page.change)) }
     if page.reload { page = page->refresh(session->load(id)) }
     return document(ctx, page)

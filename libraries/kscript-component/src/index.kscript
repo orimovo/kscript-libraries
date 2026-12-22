@@ -1,4 +1,7 @@
+import "kscript/html" as html
+import "kscript/http" as http
 import "kscript/view" as view
+import "kscript/web" as web
 
 /// The compiler describes each field of a `component Name { … }` block. The
 /// library only receives these values, never the source or a function.
@@ -56,4 +59,305 @@ export fn form(path: string, controls: map, content: view.Html): view.Html {
     // A nested form, or an end tag, would leave the buttons outside this one.
     if plain->contains("<form") or plain->contains("</form") => throw ComponentError "A component inside a form holds no form"
     return Posted(path, controls, content)
+}
+
+// Server-rendered instances, forms and the request lifecycle. The application
+// builds the action list at run time.
+
+/// Builds a form field record. Throws Component when the name is not a valid field name.
+export fn input(name: string, label: string, value: string = "", error: string = ""): Field {
+    if not web.fieldName(name) => throw Component "Invalid field name"
+    return {name: name, label: label, value: value, error: error}
+}
+
+fn validToken(token: string): bool {
+    return token.length == 64 and token->containsOnly("0123456789abcdef")
+}
+
+/// Renders a POST form with hidden action and token inputs and one labelled text input per field.
+/// Labels, values and errors are HTML-escaped. Throws Component for an invalid action, token or field.
+export fn inputForm(action: string, token: string, fields: list, submit: string): string {
+    if not web.fieldName(action) => throw Component "Invalid action name"
+    return markup(action, token, fields, submit)
+}
+
+// Callers construct action keys from checked identifiers and decimal revisions.
+// Post to this document. Each input has a visible label.
+fn markup(action: string, token: string, fields: list, submit: string): string {
+    if not validToken(token) or fields.length > 126 => throw Component "Expected a valid form token and at most 126 fields"
+    var body = '<form method="post" accept-charset="UTF-8">'
+    body += '<input type="hidden" name="_action" value="' + action + '">'
+    body += '<input type="hidden" name="_token" value="' + token + '">'
+    var names = {}
+    var size = submit.length
+    if size > 65536 => throw Component "Submit label exceeds form size limit"
+    for item in fields {
+        let entry: Field = item
+        size += entry.label.length + entry.value.length + entry.error.length
+        if size > 65536 or not web.fieldName(entry.name) or names->has(entry.name) => throw Component "Oversized form or invalid or repeated field"
+        names = names->set(entry.name, true)
+        body += "<label>" + html.escape(entry.label)
+        body += '<input type="text" name="' + entry.name + '" value="' + html.escape(entry.value) + '"'
+        if entry.error != "" {
+            body += ' aria-invalid="true"><span role="alert">' + html.escape(entry.error) + "</span>"
+        } else {
+            body += ">"
+        }
+        body += "</label>"
+    }
+    return body + '<button type="submit">' + html.escape(submit) + "</button></form>"
+}
+
+// Compare the full token. The caller supplies a per-session CSRF token from
+// trusted state. Never use an authentication credential as the form token.
+fn accepts(token: string, supplied: string): bool {
+    if not validToken(token) or not validToken(supplied) { return false }
+    var matches = 0
+    for i in 0..64 {
+        if token[i] == supplied[i] { matches += 1 }
+    }
+    return matches == 64
+}
+
+fn posted(request: http.Request, token: string): web.Validation {
+    if request.status != http.ok { return web.invalid(request.status, "route") }
+    if request.method != http.Method.POST { return web.invalid(http.forbidden, "action") }
+    let site = request.headers->get("sec-fetch-site", "")
+    if not (site in ["", "same-origin", "none"]) { return web.invalid(http.forbidden, "origin") }
+    let data = web.read(request)
+    if not data.ok { return data }
+    let fields = data.values
+    if not accepts(token, fields->get("_token", "")) {
+        return web.invalid(http.forbidden, "action")
+    }
+    return {ok: true, status: http.ok, values: fields->remove("_token"), errors: {}}
+}
+
+/// Validates a posted form: route, POST method, same-origin fetch metadata, matching CSRF token and action name.
+/// Returns the checked field values, or a failed Validation.
+export fn submit(request: http.Request, action: string, token: string, rules: list): web.Validation {
+    let data = posted(request, token)
+    if not data.ok { return data }
+    if not web.fieldName(action) or data.values->get("_action", "") != action {
+        return web.invalid(http.forbidden, "action")
+    }
+    return web.check(data.values->remove("_action"), rules)
+}
+
+/// A binding supplies both the visible input and its validation rule. State
+/// stays on the server. Only these inputs may arrive with the action.
+export fn bind(rule: web.Rule, label: string, value: string = "", error: string = ""): Binding {
+    return {rule: rule, label: label, value: value, error: error}
+}
+
+/// Declares a named component action with a submit label and optional input bindings.
+export fn action(name: string, submit: string, bindings: list? = null): Action {
+    return {name: name, submit: submit, bindings: bindings ?? []}
+}
+
+/// Declares an instance with an ID, server-side state and its actions.
+export fn instance(id: string, state: map, actions: list): Instance {
+    return {id: id, state: state, actions: actions}
+}
+
+// Check the full declaration before dispatch, even on a match. Structural
+// records can bypass the factories. A dot cannot be part of either name.
+fn checked(components: list): list {
+    var ids = {}
+    var count = 0
+    for item in components {
+        let instance: Instance = item
+        if not web.fieldName(instance.id) or ids->has(instance.id) => throw Component "Invalid or repeated component ID"
+        ids = ids->set(instance.id, true)
+        var names = {}
+        count += instance.actions.length
+        if instance.actions.length == 0 or count > 128 => throw Component "Each component requires an action and the page permits at most 128"
+        for entry in instance.actions {
+            let control: Action = entry
+            if not web.fieldName(control.name) or names->has(control.name) => throw Component "Invalid or repeated action"
+            names = names->set(control.name, true)
+            if control.bindings.length > 126 => throw Component "An action permits at most 126 bindings"
+            var fields = {}
+            for value in control.bindings {
+                let binding: Binding = value
+                let rule = binding.rule
+                if not web.fieldName(rule.name) or fields->has(rule.name) or rule.minLength > rule.maxLength => throw Component "Invalid or repeated field binding"
+                fields = fields->set(rule.name, true)
+            }
+        }
+    }
+    return components
+}
+
+/// A frame posts to its own document. The adjacent link works even when a
+/// browser or embedding policy blocks frames. Only allow local route prefixes.
+export fn frame(id: string, title: string, base: string = "/live"): string {
+    if not web.fieldName(id) or title->isBlank() or title.length > 256 => throw Component "Invalid frame ID or title"
+    if not base->startsWith("/") or base.length + id.length + 1 > 2048 => throw Component "Expected an absolute frame path up to 2048 characters"
+    let parts = base->slice(1)->split("/")
+    if parts.length > 31 => throw Component "Frame path exceeds 31 segments"
+    for part in parts {
+        if part in ["", ".", ".."] or not part->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~") => throw Component "Invalid frame path segment"
+    }
+    let path = base + "/" + id
+    let label = html.escape(title)
+    return '<iframe name="live-' + id + '" title="' + label + '" sandbox="allow-forms allow-same-origin" src="' + path + '"></iframe>' +
+        '<a href="' + path + '">Open ' + label + '</a>'
+}
+
+fn sections(components: list, token: string, suffix: string): string {
+    var body = ""
+    for instance in checked(components) {
+        body += '<section id="live-' + instance.id + '">'
+        for control in instance.actions {
+            let fields = control.bindings->map(fn(binding) => input(binding.rule.name, binding.label, binding.value, binding.error))
+            body += markup(instance.id + "." + control.name + suffix, token, fields, control.submit)
+        }
+        body += "</section>"
+    }
+    return body
+}
+
+/// Renders every component as a section with one form per action.
+export fn render(components: list, token: string): string => sections(components, token, "")
+
+/// The version belongs to this instance, so a sibling can remain untouched.
+export fn fragment(instance: Instance, token: string, revision: Revision): string {
+    return sections([instance], token, ".{revision}")
+}
+
+fn rejected(input: web.Validation): Event {
+    return {id: "", state: {}, action: "", input: input}
+}
+
+// Compare canonical decimal strings so hostile input cannot overflow.
+fn validRevision(value: string): bool {
+    if value == "" or value.length > 19 or not value->containsOnly("0123456789") { return false }
+    if value.length > 1 and value->startsWith("0") { return false }
+    return value.length < 19 or value <= "9223372036854775807"
+}
+
+fn deliver(request: http.Request, components: list, token: string, revision: Revision?): Event {
+    let data = posted(request, token)
+    if not data.ok { return rejected(data) }
+    let key = data.values->get("_action", "")
+    for instance in checked(components) {
+        for control in instance.actions {
+            let name = instance.id + "." + control.name
+            if revision != null {
+                if not key->startsWith(name + ".") { continue }
+                let seen = key->slice(name.length + 1)
+                if not validRevision(seen) { return rejected(web.invalid(http.forbidden, "action")) }
+                if seen != "{revision}" { return rejected(web.invalid(http.conflict, "stale")) }
+            } else if key != name {
+                continue
+            }
+            let input = web.check(data.values->remove("_action"), control.bindings->map(.rule))
+            if not input.ok { return rejected(input) }
+            return {id: instance.id, state: instance.state, action: control.name, input: input}
+        }
+    }
+    return rejected(web.invalid(http.forbidden, "action"))
+}
+
+/// Matches a posted action against the declared components and validates its inputs.
+/// Returns an Event, or a rejected Event carrying the failed Validation.
+export fn dispatch(request: http.Request, components: list, token: string): Event {
+    return deliver(request, components, token, null)
+}
+
+/// Select the authorized instance from the route, never from the submitted
+/// action. The application must also check this revision in its atomic write.
+export fn update(request: http.Request, instance: Instance, token: string, revision: Revision): Event {
+    return deliver(request, [instance], token, revision)
+}
+
+/// The application supplies authorized components and performs any writes.
+/// Keep the lifecycle independent of storage and host permissions.
+export fn snapshot(components: list, token: string): Snapshot {
+    return {status: http.ok, components: components, token: token, revision: null}
+}
+
+/// Builds a Snapshot of one component instance at a given revision.
+export fn scoped(instance: Instance, token: string, revision: Revision): Snapshot {
+    return {status: http.ok, components: [instance], token: token, revision: revision}
+}
+
+/// Builds an empty Snapshot for an error status. Throws Component when the status is below 400.
+export fn unavailable(status: http.StatusCode = http.serviceUnavailable): Snapshot {
+    if status < http.badRequest => throw Component "Unavailable components require an error status"
+    return {status: status, components: [], token: "", revision: null}
+}
+
+fn failed(status: http.StatusCode): Page {
+    return {snapshot: unavailable(status), status: status, errors: {}, change: null, reload: false}
+}
+
+fn ready(snapshot: Snapshot, status: http.StatusCode, errors: map): Page {
+    return {snapshot: snapshot, status: status, errors: errors, change: null, reload: false}
+}
+
+fn checkedStatus(snapshot: Snapshot): http.StatusCode {
+    if snapshot.status >= http.badRequest { return snapshot.status }
+    if snapshot.status != http.ok or not validToken(snapshot.token) { return http.serviceUnavailable }
+    if snapshot.revision != null and snapshot.components.length != 1 { return http.serviceUnavailable }
+    return http.ok
+}
+
+/// Only a validated submission exposes a change. Keep the authorized instance
+/// for a stale form or field error so a component document can offer a retry.
+export fn open(request: http.Request, snapshot: Snapshot): Page {
+    if request.status != http.ok { return failed(request.status) }
+    let loaded = checkedStatus(snapshot)
+    if loaded != http.ok { return failed(loaded) }
+    if request.method in [http.Method.GET, http.Method.HEAD] { return ready(snapshot, http.ok, {}) }
+    let event = deliver(request, snapshot.components, snapshot.token, snapshot.revision)
+    if event.input.ok {
+        let change: Change = {
+            id: event.id, state: event.state, action: event.action,
+            values: event.input.values, token: snapshot.token, revision: snapshot.revision
+        }
+        return {snapshot: snapshot, status: http.ok, errors: {}, change: change, reload: false}
+    }
+    let status = event.input.status
+    if snapshot.revision != null and status in [http.conflict, http.unprocessableContent] {
+        return ready(snapshot, status, event.input.errors)
+    }
+    return failed(status)
+}
+
+/// A scoped conflict needs a fresh revision before the user can retry. Never
+/// redispatch the POST during a refresh or render pre-write data as a success.
+export fn saved(self: Page, write: Write): Page {
+    if self.change == null { return failed(http.internalServerError) }
+    if not write.ok or not (write.affected in [0, 1]) { return failed(http.serviceUnavailable) }
+    if write.affected != 1 and self.snapshot.revision == null { return failed(http.conflict) }
+    let status = write.affected == 1 ? http.ok : http.conflict
+    return {snapshot: self.snapshot, status: status, errors: {}, change: null, reload: true}
+}
+
+/// Swaps in a fresh Snapshot after a write.
+/// Fails the page when no reload is pending, the snapshot is invalid, the component changed or the revision did not advance.
+export fn refresh(self: Page, snapshot: Snapshot): Page {
+    if not self.reload { return failed(http.internalServerError) }
+    let loaded = checkedStatus(snapshot)
+    if loaded != http.ok { return failed(loaded) }
+    let previous = self.snapshot
+    if (previous.revision == null) != (snapshot.revision == null) { return failed(http.serviceUnavailable) }
+    if snapshot.revision != null {
+        if previous.components[0].id != snapshot.components[0].id { return failed(http.serviceUnavailable) }
+        if self.status == http.ok and snapshot.revision <= (previous.revision ?? 0) { return failed(http.serviceUnavailable) }
+    }
+    return ready(snapshot, self.status, {})
+}
+
+/// Renders the page as an HTML response.
+/// Answers a bare error while a change or reload is still pending or the page failed.
+export fn reply(self: Page, request: http.Request): web.Response {
+    let ctx: web.Context = {request: request, status: request.status, name: "", params: {}, allow: ""}
+    if self.change != null or self.reload { return ctx->error() }
+    if self.status != http.ok { return ctx->error(self.status) }
+    let snapshot = self.snapshot
+    let suffix = snapshot.revision == null ? "" : ".{snapshot.revision}"
+    return ctx->html(sections(snapshot.components, snapshot.token, suffix))
 }

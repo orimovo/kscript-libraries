@@ -4,8 +4,8 @@ export interface Field { name: string, label: string, value: string, error: stri
 export interface Binding { rule: web.Rule, label: string, value: string, error: string }
 /// A named component action: submit label and its input bindings.
 export interface Action { name: string, submit: string, bindings: list }
-/// A live component: ID, server-side state and actions.
-export interface Component { id: string, state: map, actions: list }
+/// One component instance on a page: ID, server-side state and actions.
+export interface Instance { id: string, state: map, actions: list }
 /// A dispatched action: component ID, state, action name and the validated input.
 export interface Event { id: string, state: map, action: string, input: web.Validation }
 /// A non-negative version number for one component instance.
@@ -25,16 +25,3 @@ export interface Page {
     change: Change?,
     reload: bool
 }
-
-/// A component block (F14). The state of one `live(...) { on(...) }` run.
-export interface Live {
-    context: web.Context,
-    page: Page,
-    component: Component,
-    token: string,
-    revision: Revision?,
-    selected: bool
-}
-
-/// What an action handler receives: the server's instance and validated input.
-export interface Input { id: string, state: map, action: string, values: map }

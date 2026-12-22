@@ -1,7 +1,7 @@
 import "kscript/auth" as auth
 import "kscript/crypto" as crypto
 import "kscript/http" as http
-import "kscript/live" as live
+import "kscript/component" as component
 import "kscript/orm" as orm
 import "kscript/routes" as routes
 import "kscript/web" as web
@@ -87,10 +87,10 @@ fn editor(user: auth.User, request: http.Request): web.Response {
     // Bind the form to this session without exposing the bearer or its stored digest.
     let csrf = crypto.sha256("notebook.edit.v1\n" + (request->header("Authorization") ?? "")->lower())
     if request.method == http.Method.POST {
-        return save(user.subject, live.submit(request, "edit", csrf, notes.fields()), false)
+        return save(user.subject, component.submit(request, "edit", csrf, notes.fields()), false)
     }
-    let field = live.field("body", "Private note", note.body)
-    return routes.html(live.form("edit", csrf, [field], "Save"))
+    let field = component.input("body", "Private note", note.body)
+    return routes.html(component.inputForm("edit", csrf, [field], "Save"))
 }
 
 routes {

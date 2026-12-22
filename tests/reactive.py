@@ -25,12 +25,12 @@ def programs(cli, root):
     app = root / "app"
     app.mkdir()
     deps = {}
-    for name in "html http web middleware live router query sql service".split():
+    for name in "html http view web middleware component router query sql service".split():
         package = "kscript-" + name
         shutil.copytree(ROOT / "libraries" / package, app / package)
         deps["kscript/" + name] = {"path": package}
     counter_model(app, deps)
-    shutil.copyfile(app / "kscript-live/examples/counters.kscript", app / "main.kscript")
+    shutil.copyfile(app / "kscript-component/examples/counters.kscript", app / "main.kscript")
     manifest = app / "kscript.json"
     def write():
         manifest.write_text(json.dumps(dict(schemaVersion=1, dependencies=deps)), encoding="utf-8")
@@ -46,15 +46,15 @@ def programs(cli, root):
     bad_prefixes = ["//evil.invalid", "https://evil.invalid", "/../path", "/live/", "/x%2Fy", "/live?x", "/x#y"]
     bad_frames = ['"bad.id", "title"', '"id", " "'] + [f'"id", "title", "{base}"' for base in bad_prefixes]
     for args in bad_frames:
-        probe.write_text(f'import "kscript/live" as live\necho live.frame({args})\n', encoding="utf-8")
+        probe.write_text(f'import "kscript/component" as component\necho component.frame({args})\n', encoding="utf-8")
         run([cli, "run", probe.name], app, "KS_THROW")
-    probe.write_text('''import "kscript/live" as live
-let frame = live.frame("x", '"><script>bad</script>', "/ui/items")
+    probe.write_text('''import "kscript/component" as component
+let frame = component.frame("x", '"><script>bad</script>', "/ui/items")
 assert(frame->contains('title="&quot;&gt;&lt;script&gt;bad&lt;/script&gt;"'))
 assert(frame->contains('src="/ui/items/x"') and not frame->contains("<script>"))
 ''', encoding="utf-8")
     run([cli, "run", probe.name], app)
-    probe.write_text('import "kscript/live" as live\nlet invalid: live.Revision = -1\n', encoding="utf-8")
+    probe.write_text('import "kscript/component" as component\nlet invalid: component.Revision = -1\n', encoding="utf-8")
     run([cli, "lock", probe.name], app, "KS_REFINEMENT")
     run([cli, "lock", "main.kscript"], app)
     run([cli, "check", "main.kscript", "--locked"], app)

@@ -28,7 +28,8 @@ kscript lib add kscript/policy@rc
 kscript lib add kscript/json@rc
 kscript lib add kscript/routes@rc
 kscript lib add kscript/html
-kscript lib add kscript/live@rc
+kscript lib add kscript/view@rc
+kscript lib add kscript/component@rc
 ```
 
 Add `"service": true` alongside the existing `path` and `pin` in **each** of the `kscript/auth`, `kscript/crypto`, `kscript/sql` and `kscript/orm` dependency records. Retain the pins. Select your own verified provider path.
@@ -58,7 +59,7 @@ Each lock operation selects one application entry. Verify and record each lock i
 | POST | `/editor` | Submit the form's `_action`, `_token` and `body` to update the note |
 | POST | `/logout` | Invalidates the presented bearer token |
 
-Supply `Authorization: Bearer <token>` on **every** private request, including both requests to `/editor`. A client must attach this header itself. The example does not authenticate cookies. The [live form](../../libraries/kscript-live/README.md) uses a session-specific CSRF token derived with SHA-256 from a fixed form label and the verified random credential. The form token can be reused while the session remains valid. Neither the credential nor its stored digest appears in the page. Successful note writes return 204.
+Supply `Authorization: Bearer <token>` on **every** private request, including both requests to `/editor`. A client must attach this header itself. The example does not authenticate cookies. The [input form](../../libraries/kscript-component/README.md) uses a session-specific CSRF token derived with SHA-256 from a fixed form label and the verified random credential. The form token can be reused while the session remains valid. Neither the credential nor its stored digest appears in the page. Successful note writes return 204.
 
 The provider applies [password attempt limits by address](../../services/README.md#limit-password-attempts). Serve behind TLS, apply per-client limits, redact credentials from logs, and verify email ownership before enabling public registration. The example omits account recovery, independent authorization policies and production monitoring. Coordinate backups and restores of both stores. Account subjects are random so starting a new identity store cannot reclaim notes by reusing a row number.
 

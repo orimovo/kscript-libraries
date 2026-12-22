@@ -1,10 +1,10 @@
 import "kscript/http" as http
-import "kscript/live" as live
+import "kscript/component" as component
 import "kscript/sql" as sql
 import "kscript/web" as web
 
 export interface Session { available: bool, signedIn: bool, owner: int, csrf: string, cookie: string }
-export interface Counter { id: string, label: string, count: int, editable: int, revision: live.Revision }
+export interface Counter { id: string, label: string, count: int, editable: int, revision: component.Revision }
 enum Action { increment, rename }
 
 // These disposable fixtures issue one cookie per session. Keep credentials
@@ -22,37 +22,37 @@ export fn session(request: http.Request): Session {
     return {available: true, signedIn: true, owner: row.owner, csrf: row.csrf, cookie: cookie}
 }
 
-export fn counter(state: Counter, error: string = ""): live.Component {
-    var actions = [live.action(Action.increment, "{state.label} — Count is {state.count}")]
+export fn counter(state: Counter, error: string = ""): component.Instance {
+    var actions = [component.action(Action.increment, "{state.label} — Count is {state.count}")]
     if state.editable == 1 {
-        let label = live.bind(web.rule("label", maxLength: 64), "Name", state.label, error)
-        actions = actions->push(live.action(Action.rename, "Rename", [label]))
+        let label = component.bind(web.rule("label", maxLength: 64), "Name", state.label, error)
+        actions = actions->push(component.action(Action.rename, "Rename", [label]))
     }
-    return live.component(state.id, state, actions)
+    return component.instance(state.id, state, actions)
 }
 
 // Recheck the session on reads and writes, including the refresh after a POST.
 fn owned(): string => " WHERE owner = $1 AND EXISTS (SELECT 1 FROM sessions WHERE owner = $1 AND cookie = $2 AND csrf = $3)"
 
-export fn load(self: Session, id: string? = null): live.Snapshot {
+export fn load(self: Session, id: string? = null): component.Snapshot {
     let select = "SELECT id, label, count, editable, revision, csrf FROM counters" + owned()
     let params = [self.owner, self.cookie, self.csrf]
     let rows = id == null ? sql.query(select + " ORDER BY id", params) : sql.query(select + " AND id = $4", params->push(id))
-    if not rows.ok => return live.unavailable()
-    if rows.rows.length == 0 => return live.unavailable(http.forbidden)
+    if not rows.ok => return component.unavailable()
+    if rows.rows.length == 0 => return component.unavailable(http.forbidden)
     var instances = []
     for row in rows.rows {
         let state: Counter = {id: row.id, label: row.label, count: row.count, editable: row.editable, revision: row.revision}
-        let component = counter(state)
-        if id != null => return live.scoped(component, row.csrf, state.revision)
-        instances = instances->push(component)
+        let instance = counter(state)
+        if id != null => return component.scoped(instance, row.csrf, state.revision)
+        instances = instances->push(instance)
     }
-    return live.snapshot(instances, self.csrf)
+    return component.snapshot(instances, self.csrf)
 }
 
 // Update the current database value atomically. A component document also
 // checks its own token and revision in the same statement.
-export fn save(self: Session, change: live.Change): live.Write {
+export fn save(self: Session, change: component.Change): component.Write {
     let action: Action = change.action
     let params = [self.owner, self.cookie, self.csrf, change.id, change.revision, change.token]
     let condition = owned() + " AND id = $4 AND revision < 9223372036854775807" +
