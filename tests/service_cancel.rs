@@ -432,11 +432,25 @@ fn a_cancelled_request_closes_its_connection_and_is_not_sent_again() {
     assert_eq!(slow.load(Ordering::SeqCst), 2);
 }
 
-/// Sessions of this database that run `pg_sleep`, seen from outside.
+/// Sessions of this database busy with a `pg_sleep` statement, seen from
+/// outside. Parsing it counts too, so this proves that none is left, not that
+/// one sleeps.
 fn sleepers(observer: &mut postgres::Client) -> i64 {
-    let query = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
-                 AND pid <> pg_backend_pid() AND state = 'active' AND query LIKE '%pg_sleep%'";
-    observer.query_one(query, &[]).unwrap().get(0)
+    sessions(observer, "state = 'active'")
+}
+
+/// Whether one session is inside `pg_sleep`. Only then has the server all it
+/// needs to go on without the client.
+fn asleep(observer: &mut postgres::Client) -> bool {
+    sessions(observer, "wait_event = 'PgSleep'") == 1
+}
+
+fn sessions(observer: &mut postgres::Client, filter: &str) -> i64 {
+    let query = format!(
+        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
+         AND pid <> pg_backend_pid() AND query LIKE '%pg_sleep%' AND {filter}"
+    );
+    observer.query_one(&query, &[]).unwrap().get(0)
 }
 
 fn eventually(what: &str, mut check: impl FnMut() -> bool) {
@@ -465,7 +479,7 @@ fn cancel_on_postgres(config: impl Fn() -> Config, observer: &str) {
     // The backend is gone as soon as the cancel is acknowledged.
     let first = host.call(&pid).unwrap()[2][1..].to_owned();
     host.send(&[&["within", "1", "5000", "read"], &sleep("t4.5")[..]].concat());
-    eventually("the read must start", || sleepers(&mut observer) == 1);
+    eventually("the read must start", || asleep(&mut observer));
     assert_eq!(host.call(&["cancel", "1"]), Err("cancelled"));
     assert_eq!(host.reply(), Ok(vec![]));
     assert_eq!(sleepers(&mut observer), 0);
@@ -522,7 +536,7 @@ fn cancel_on_postgres(config: impl Fn() -> Config, observer: &str) {
     // A session that cannot roll back is replaced, so a later write works.
     let before = host.call(&pid).unwrap()[2][1..].to_owned();
     host.send(&[&["within", "55", "5000", "read"], &sleep("t4.5")[..]].concat());
-    eventually("the read must start", || sleepers(&mut observer) == 1);
+    eventually("the read must start", || asleep(&mut observer));
     let end = format!("SELECT pg_terminate_backend({before})");
     observer.query_one(&end, &[]).unwrap();
     assert!(host.replies.recv_timeout(SOON).unwrap().is_err());
@@ -551,7 +565,7 @@ fn cancel_on_postgres(config: impl Fn() -> Config, observer: &str) {
         .spawn()
         .unwrap();
     let started = Instant::now();
-    while sleepers(&mut observer) == 0 {
+    while !asleep(&mut observer) {
         assert!(started.elapsed() < SOON * 3);
     }
     worker.kill().unwrap();
@@ -563,7 +577,7 @@ fn cancel_on_postgres(config: impl Fn() -> Config, observer: &str) {
 
     // The host dies: nothing is left asleep.
     host.send(&[&["within", "60", "5000", "read"], &sleep("t4.5")[..]].concat());
-    eventually("the read must start", || sleepers(&mut observer) == 1);
+    eventually("the read must start", || asleep(&mut observer));
     host.input = None;
     eventually("the read must stop", || sleepers(&mut observer) == 0);
     host.ended.recv_timeout(SOON).unwrap();
