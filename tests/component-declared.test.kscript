@@ -1,0 +1,188 @@
+import "kscript/component" as component
+import "kscript/http" as http
+import "kscript/view" as view
+import "kscript/web" as web
+
+// A declared component through open, apply, saved, refresh and reply. No
+// database, service or listener grant is needed.
+type Label with [string] { min: 1, max: 12 }
+
+component Counter {
+    label: string
+    count: int
+    editable: bool
+    key: component.Key
+
+    action increment() => {count: count + 1}
+    action rename(label: Label) => {label: label->toString()}
+    fn reset() => {count: 0}
+
+    ```html
+<h2>{label}</h2>
+<form method="post">{component.fields(key)}<button on={increment}>Count is {count}</button></form>
+<k:if editable><form method="post">{component.fields(key)}<input name="label" value="{label}"><button on={rename}>Rename</button></form></k:if>
+    ```
+}
+
+component Note {
+    text: string
+    action save(text: Label) => {text: text->toString()}
+    ```html
+<input name="text" value="{text}"><button on={save}>Save</button>
+    ```
+}
+
+fn secret(): string => "a"->repeat(64)
+
+fn request(body: string?, site: string = "same-origin"): http.Request {
+    return {
+        status: http.ok, method: body == null ? http.Method.GET : http.Method.POST, path: "/", query: "", body: body ?? "",
+        headers: {"content-type": "application/x-www-form-urlencoded", "sec-fetch-site": site}
+    }
+}
+
+fn at(revision: component.Revision): component.Key => component.key("left", secret(), revision)
+
+// The application's own read: the stored row and the key for its revision.
+fn load(row: Counter, revision: component.Revision = 4): component.Snapshot {
+    let card: Counter = {label: row.label, count: row.count, editable: row.editable, key: at(revision)}
+    let allowed: list<string> = card.editable ? ["increment", "rename"] : ["increment"]
+    return component.declared(at(revision), card, allowed, Counter.view(card))
+}
+
+fn serve(sent: http.Request, card: Counter): web.Response {
+    var page = component.open(sent, load(card))
+    let change = page.change
+    if change != null {
+        let action: Counter.Action = change.action
+        let next: Counter? = Counter.apply(card, action, change.values) catch Validation => null
+        page = next == null ? page->refused() : page->saved({ok: true, affected: 1})->refresh(load(next, 5))
+    }
+    return page->reply(sent)
+}
+
+fn throws(run: fn(): any): bool {
+    let made = run() catch Component => return true
+    return false
+}
+
+let token = secret()
+let card: Counter = {label: "tea", count: 2, editable: true, key: at(4)}
+let hidden = '<input type="hidden" name="_token" value="' + token + '"><input type="hidden" name="_scope" value="left.4">'
+
+// Every form gets the token and scope, and nothing else changes.
+let shown = serve(request(null), card).body
+assert(shown->startsWith('<section id="live-left">') and shown->endsWith("</section>"))
+assert(shown->split(hidden).length == 3 and shown->split("<form").length == 3)
+let plain: string = Counter.view(card)
+assert(shown == '<section id="live-left">' + plain + '</section>')
+
+let base = "_token={token}&_scope=left.4"
+let bumped = serve(request("{base}&_action=increment"), card)
+assert(bumped.status == http.ok and bumped.body->contains("Count is 3") and bumped.body->contains('value="left.5"'))
+assert(serve(request("{base}&_action=rename&label=coffee"), card).body->contains("<h2>coffee</h2>"))
+
+// Refusals. None of them exposes a change or the token.
+for pair in [
+    ["_scope=left.4&_action=increment", http.forbidden],
+    ["_token={"b"->repeat(64)}&_scope=left.4&_action=increment", http.forbidden],
+    ["_token={token}&_action=increment", http.forbidden],
+    ["_token={token}&_action=left.increment.4", http.forbidden],
+    ["_token={token}&_scope=left.4&_action=left.increment.4", http.forbidden],
+    ["_token={token}&_scope=left&_action=increment", http.forbidden],
+    ["_token={token}&_scope=left.&_action=increment", http.forbidden],
+    ["_token={token}&_scope=left.04&_action=increment", http.forbidden],
+    ["_token={token}&_scope=left.-4&_action=increment", http.forbidden],
+    ["_token={token}&_scope=left.4.4&_action=increment", http.forbidden],
+    ["_token={token}&_scope=lef.4&_action=increment", http.forbidden],
+    ["_token={token}&_scope=right.4&_action=increment", http.forbidden],
+    ["_token={token}&_scope=left.3&_action=increment", http.conflict],
+    ["_token={token}&_scope=left.3&_action=reset", http.conflict],
+    ["{base}", http.forbidden],
+    ["{base}&_action=reset", http.forbidden],
+    ["{base}&_action=apply", http.forbidden],
+    ["{base}&_action=Increment", http.forbidden],
+    ["{base}&_action=increment&_scope=left.4", http.badRequest]
+] {
+    let body: string = pair[0]
+    let sent = request(body)
+    assert(component.open(sent, load(card)).change == null)
+    let reply = serve(sent, card)
+    assert(reply.status == pair[1] and not reply.body->contains(token))
+}
+assert(serve(request("{base}&_action=increment", "cross-site"), card).status == http.forbidden)
+
+// The component's own rules refuse these, after the page opened a change.
+for body in ["&_action=rename", "&_action=rename&label=", "&_action=rename&label=x&count=9", "&_action=increment&count=9", "&_action=increment&label=x"] {
+    assert(serve(request(base + body), card).status == http.unprocessableContent)
+}
+// An action this user may not call is refused before the component runs.
+assert(serve(request("{base}&_action=rename&label=x"), {label: "tea", count: 2, editable: false, key: at(4)}).status == http.forbidden)
+
+// A refused change keeps the instance for its document, and only once.
+let pending = component.open(request("{base}&_action=rename&label="), load(card))
+let failed = pending->refused({label: "length"})
+assert(failed.status == http.unprocessableContent and failed.errors == {label: "length"})
+assert(failed.change == null and not failed.reload and failed.snapshot.revision == 4)
+assert(failed->refused().status == http.internalServerError)
+assert(failed->saved({ok: true, affected: 1}).status == http.internalServerError)
+
+// One pair of inputs needs no form of its own. Text that looks like a control
+// stays text.
+let note: Note = {text: "a <form> & \"name=\"_action\" value=\"drop\""}
+let one: string = component.content(component.declared(component.key("note", token, 0), note, ["save"], Note.view(note)))
+assert(one->startsWith('<section id="live-note"><form method="post" accept-charset="UTF-8">') and one->endsWith("</form></section>"))
+assert(one->split("<form").length == 2 and one->contains('name="_scope" value="note.0"'))
+
+// The two kinds of instance never answer for each other.
+let listed = component.scoped(component.instance("left", {}, [component.action("increment", "Add")]), token, 4)
+assert(component.open(request("_token={token}&_action=left.increment.4"), listed).change != null)
+assert(component.open(request("{base}&_action=increment"), listed).status == http.forbidden)
+assert(component.open(request("{base}&_action=left.increment.4"), listed).change == null)
+let posted = component.open(request("{base}&_action=increment"), load(card))->saved({ok: true, affected: 0})
+assert(posted->refresh(load(card, 5)).status == http.conflict)
+let written = component.open(request("{base}&_action=increment"), load(card))->saved({ok: true, affected: 1})
+assert(written->refresh(load(card)).status == http.serviceUnavailable)
+assert(written->refresh(component.declared(component.key("right", token, 5), card, [], Counter.view(card))).status == http.serviceUnavailable)
+assert(written->refresh(component.scoped(component.instance("left", {}, [component.action("increment", "Add")]), token, 5)).status == http.serviceUnavailable)
+// A record built by hand is checked like the factory's.
+let mixed: component.Snapshot = {status: http.ok, components: listed.components, token: token, revision: 4, declared: load(card).declared}
+assert(component.open(request(null), mixed).status == http.serviceUnavailable)
+
+// Without an allowed action there is no form and no token.
+let read: view.Html = view.unsafeRaw("<p>Closed</p>")
+let closed = component.declared(at(5), card, [], read)
+assert(component.open(request(null), closed)->reply(request(null)).body == '<section id="live-left"><p>Closed</p></section>')
+assert(component.open(request("_token={token}&_scope=left.5&_action=increment"), closed).status == http.forbidden)
+assert(component.open(request("{base}&_action=increment"), closed).status == http.conflict)
+
+// A view that offers more than the user may do, or a form the library cannot
+// complete, never renders.
+fn drawn(card: Counter, allowed: list<string>, content: view.Html): fn(): any => fn() => component.content(component.declared(at(4), card, allowed, content))
+assert(throws(drawn(card, [], Counter.view(card))) and throws(drawn(card, ["increment"], Counter.view(card))))
+let button = '<button name="_action" value="increment">x</button>'
+let stale = hidden->replace("left.4", "left.3")
+for markup in [
+    '<form method="post">' + button + '</form>', '<form method="post">' + stale + button + '</form>', '<form method="get">' + hidden + button + '</form>',
+    '<form>' + hidden + button + '</form>', '<FORM method="post">' + hidden + button + '</FORM>', '<form method="post">' + hidden + button + '</form><form method="post"></form>',
+    // A token for another site, and fields or buttons where they cannot work.
+    '<form method="post" action="https://evil.example/x">' + hidden + button + '</form>',
+    '<form method="post" action="//evil.example/x">' + hidden + button + '</form>',
+    '<form method="post" action=\'https://evil.example/x\'>' + hidden + button + '</form>',
+    '<form method="post" class="a" ACTION = "https://evil.example/x">' + hidden + button + '</form>',
+    '<form method="post" action="/x" action="//evil.example">' + hidden + button + '</form>',
+    hidden + button, hidden + '<form method="post">' + hidden + button + '</form>', button + '<form method="post">' + hidden + button + '</form>',
+    '<form method="post">' + hidden + button + '</form>' + button, '<form method="post">' + hidden + button,
+    '<form method="post">' + hidden + hidden + button + '</form><form method="post">' + button + '</form>',
+    '<form method="post">' + hidden + '<button value="drop" name="_action">x</button></form>'
+] {
+    assert(throws(drawn(card, ["increment"], view.unsafeRaw(markup))))
+}
+assert(not throws(drawn(card, ["increment"], view.unsafeRaw('<form method="post" action="/x">' + hidden + button + '</form>'))))
+assert(throws(drawn(card, ["increment", "increment"], view.unsafeRaw(button))) and throws(drawn(card, ["a.b"], view.unsafeRaw("x"))))
+assert(throws(fn() => component.key("a.b", secret(), 0)) and throws(fn() => component.key("left", "short", 0)))
+assert(throws(fn() => component.content(component.unavailable())))
+assert(throws(drawn(card, [], view.unsafeRaw(hidden))))
+let early: component.Snapshot = {status: http.ok, components: [], token: token, revision: null, declared: load(card).declared}
+assert(throws(fn() => component.content(early)))
+echo "declared component passed"

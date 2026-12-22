@@ -60,6 +60,8 @@ assert(not post.pinned.loaded and not post.tags.items[0].posts.loaded)
 // A linked row hides what the model hides and carries no column of the link.
 let first = (Post->with([.tags])->find(1).row ?? {}).tags.items[0]
 assert(first.note->isHidden() and first->keys() == ["id", "name", "note", "posts"])
+fn json(value: any): any => value->toJson()->parseJson()
+assert(json(post) == {id: 1, title: "p1", tags: [{id: 1, name: "t1"}, {id: 2, name: "t2"}]})
 let tag: Tag = Tag->with([.posts])->find(2).row ?? {}
 assert(tag.posts->all()->map(fn(post) => post.id) == [1, 3])
 let page: list<Post> = Post->with([.tags])->page(10).rows

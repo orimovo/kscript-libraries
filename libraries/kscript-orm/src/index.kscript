@@ -47,11 +47,31 @@ export fn model(table: string, fields: map, key: string = "id", nullable: list<s
 /// is built below. tests/orm_sql.py keeps the two in step.
 export const modelSql: string = 'FROM {table}'
 
-/// `model Book(table: "books") { id: int, title: string }` declares the
-/// model and, through the compiler, the record type `Book`. A route handler
-/// may return a `Book` only when the header says `exposed`.
-export fn block(name: string, table: string, key: string = "id", exposed: bool = false): Model {
-    return {table: table, key: key, fields: {}, nullable: [], unique: []}
+// The table of a model without `table:`: its name in snake case, plus "s".
+// A word starts at a capital that follows a small letter or a digit, or that
+// ends a run of capitals (`HTTPLog` is `http_logs`). The compiler splits the
+// words of a many to many table the same way.
+fn defaultTable(name: string): string {
+    let capitals = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let small = "abcdefghijklmnopqrstuvwxyz"
+    let chars = name->chars()
+    var text = ""
+    for i in 0..chars.length {
+        let c = chars[i]
+        if i > 0 and capitals->contains(c) and chars[i - 1] != "_" and (not capitals->contains(chars[i - 1]) or i + 1 < chars.length and small->contains(chars[i + 1])) {
+            text = text + "_"
+        }
+        text = text + c->lower()
+    }
+    return text + "s"
+}
+
+/// `orm Book { id: int, title: string }` declares the model and, through the
+/// compiler, the record type `Book`. Its table is `books`: the name in snake
+/// case plus `s`, unless `table:` names another. A route handler may return a
+/// `Book` only when the header says `exposed`.
+export fn block(name: string, table: string? = null, key: string = "id", exposed: bool = false): Model {
+    return {table: table ?? defaultTable(name), key: key, fields: {}, nullable: [], unique: []}
 }
 
 fn kind(type: FieldType): Field {
@@ -354,8 +374,12 @@ export struct ManyToMany<T> {
     }
 }
 
-// A relation as a row carries it before anything is loaded.
-fn unloaded(kind: string): map => kind == "HasOne" ? {item: null, loaded: false} : {items: [], loaded: false}
+// A relation as a row carries it before anything is loaded. JSON leaves it
+// out. A loaded one is written as its rows alone.
+fn unloaded(kind: string): map {
+    let empty = kind == "HasOne" ? {item: null, loaded: false} : {items: [], loaded: false}
+    return empty->jsonAs(null)
+}
 
 fn partner(relation: Relation): Model {
     let other = relation.model
@@ -482,11 +506,12 @@ fn related(item: Model, rows: list): Page {
         for row in result {
             let own: list = groups->get("{row[item.key]}", [])
             if relation.kind != "HasOne" {
-                filled = filled->push(row->set(name, {items: own, loaded: true}))
+                filled = filled->push(row->set(name, {items: own, loaded: true}->jsonAs("items")))
             } else {
                 // Two rows where the model says one is bad data, not a choice.
                 if own.length > 1 { return {ok: false, code: "schema_mismatch", rows: []} }
-                filled = filled->push(row->set(name, {item: own.length == 0 ? null : own[0], loaded: true}))
+                let one = {item: own.length == 0 ? null : own[0], loaded: true}
+                filled = filled->push(row->set(name, one->jsonAs("item")))
             }
         }
         result = filled

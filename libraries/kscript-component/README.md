@@ -7,6 +7,7 @@ Add the shared packages alongside it: `kscript/html`, `kscript/view` and [the we
 | You have | Use |
 | --- | --- |
 | Actions known when you write the code | [`action` methods](#declared-actions), checked by the compiler |
+| The same, with revisions, conflicts and field errors handled | [A declared component in the page lifecycle](#a-declared-component-in-the-page-lifecycle) |
 | Actions the application picks for each user and row | [An action list built at run time](#instances-built-at-run-time) |
 
 ## Declared actions
@@ -59,6 +60,81 @@ A field cannot be `view.Html` yet. Pass such content to the page's view instead.
 Form values are text. An action parameter can be `string`, a refinement of it or a native text type. Convert the input first for an `int`.
 
 The [issue tracker](../../examples/issues-web/README.md) runs one set of HTTP tests against a hand-written form and a component.
+
+## A declared component in the page lifecycle
+
+`component.declared` puts a `component Name { … }` through the same `open`, `saved`, `refresh` and `reply` as an instance built at run time. The library then checks the origin, form token, instance, revision and allowed action.
+
+````kscript
+import "kscript/component" as component
+import "kscript/http" as http
+import "kscript/view" as view
+import "kscript/web" as web
+
+type Label with [string] { trim, min: 1, max: 64 }
+interface Row { id: string, label: string, count: int, editor: bool, revision: component.Revision, csrf: string }
+
+component CounterCard {
+    label: string
+    count: int
+    editor: bool
+    key: component.Key
+
+    action add() => {count: count + 1}
+    action rename(label: Label) => {label: label->toString()}
+
+    ```html
+    <form method="post">{component.fields(key)}<button on={add}>Count is {count}</button></form>
+    <k:if editor>
+      <form method="post">{component.fields(key)}<input name="label" value="{label}"><button on={rename}>Rename</button></form>
+    </k:if>
+    ```
+}
+
+fn cardOf(row: Row): CounterCard => {label: row.label, count: row.count, editor: row.editor, key: component.key(row.id, row.csrf, row.revision)}
+
+fn present(row: Row): component.Snapshot {
+    let card = cardOf(row)
+    let allowed: list<string> = row.editor ? ["add", "rename"] : ["add"]
+    return component.declared(card.key, row, allowed, CounterCard.view(card))
+}
+
+// `load` and `save` are your own store, scoped to the signed-in user. `save`
+// must check the permission and `row.revision` again in the write itself.
+fn counter(request: http.Request, load: fn(): Row, save: fn(Row, CounterCard): component.Write): web.Response {
+    let row = load()
+    var page = component.open(request, present(row))
+    let change = page.change
+    if change != null {
+        let action: CounterCard.Action = change.action
+        let next: CounterCard? = CounterCard.apply(cardOf(row), action, change.values) catch Validation => null
+        page = next == null ? page->refused({label: "length"}) : page->saved(save(row, next))
+    }
+    if page.reload { page = page->refresh(present(load())) }
+    return page->reply(request)
+}
+````
+
+| Piece | Behaviour |
+| --- | --- |
+| `component.key(id, token, revision)` | What each form carries. Use a CSRF token for this session and component |
+| `component.fields(key)` | The hidden fields. Write it in every `<form method="post">` of the component |
+| `component.declared(key, state, allowed, content)` | A `Snapshot`. `allowed` lists the actions this user may call, from your permission check |
+| `page->refused(errors)` | 422 for input that `Name.apply` refused. Nothing was written |
+| `component.content(snapshot)` | The markup as `view.Html`, to place in your own page |
+
+| Request | Answer |
+| --- | --- |
+| Wrong token, origin, instance, or an action outside `allowed` | 403, before the component runs |
+| An older revision | 409, even when the action is no longer allowed |
+| Input the action does not accept | 422 once you call `refused` |
+
+- A component without a `<form>` gets one around all of it. Pressing a button then sends every input, and `Name.apply` refuses inputs its action does not declare. Give each action its own form when they take different inputs.
+- ⚠️ The revision check here only refuses a page that is already old. Two requests can pass it together, so `save` must update only where the stored revision still matches, and return `affected: 0` otherwise.
+- A form without `component.fields`, one that posts to another site, or a view that offers an action outside `allowed` throws `Component` instead of rendering.
+- One snapshot holds one declared component. For several on a page, give each its own route, as the [declared counter example](examples/declared-counters.kscript) does with frames.
+
+`python3 -B tests/reactive.py` runs one set of HTTP tests against that example and the one built at run time.
 
 ## Instances built at run time
 
