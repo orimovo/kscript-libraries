@@ -192,10 +192,10 @@ if component.asked(request, id) => return component.partial(component.enhanced(s
 - After an answer that confirms a change, the component dispatches `component:saved` with `{id, action, revision}`.
 - An element keeps its identity through `data-key`, `id`, a form's action or a control's name. Give repeated rows a `data-key`. Rows that cannot be told apart are replaced, and their unsaved text is lost.
 - The browser handles these forms itself: a `target`, a file input, another encoding, or a component that holds a frame, a script, a style or another component.
-- ⚠️ When the write is done but the fresh read fails, answer 503, never a 4xx. `page->refresh` keeps the status of the failed read, so check it as the [example](examples/enhanced-counters.kscript) does. The client then reads again instead of reporting a refusal.
+- ⚠️ When the write is done but the fresh read fails, answer 503, never a 4xx. `page->refresh` does this for you. The client then reads again instead of reporting a refusal.
 - ⚠️ Answer the client directly. It treats a redirect as no answer and reads the component again.
 - ⚠️ `script-src 'self'` allows every script on your origin. Never serve users' uploads from it.
-- ⚠️ With `kscript/auth`, a page that holds a form must send `Referrer-Policy: same-origin`, declared under `http.referrerPolicy`. Otherwise the browser posts `Origin: null` and the application answers 403, with or without the client.
+- ⚠️ With `kscript/auth`, a page that holds a form must send `auth.referrerPolicy` (`same-origin`) as `Referrer-Policy`, declared under `http.referrerPolicy`. Otherwise the browser posts `Origin: null` and the application answers 403, with or without the client.
 
 Not built: changes shown before the server confirms them, and checking input while the user types.
 
@@ -227,7 +227,7 @@ The model's `load` method returns a `component.Snapshot`. Use `component.snapsho
 
 - `component.open` leaves `page.change` empty on GET, HEAD and rejected requests. Only a valid POST produces a `component.Change`. It contains the server's ID, state, action, CSRF token and optional revision alongside validated field values.
 - Save atomically with the session, resource, permissions and any revision checked in the write. Return a `component.Write` with `ok` and `affected`. A failed write returns 503. Zero matching rows produce a conflict. A single changed row requires a reload.
-- `refresh` accepts fresh state without dispatching the POST again. A scoped success needs the same instance and a higher revision. A scoped write conflict also requests a reload so the app can show the latest state with status 409.
+- `refresh` accepts fresh state without dispatching the POST again. A scoped success needs the same instance and a higher revision. A scoped write conflict also requests a reload so the app can show the latest state with status 409. After a successful save, a failed or invalid read answers 503 whatever its own status: the change is stored, only the page is missing. After a conflict it keeps its status.
 - `reply` renders the current controls on success and a generic error otherwise. A pending write or reload cannot render a stale success. The [component example](examples/counters.kscript) wraps the controls in a document and shows field errors and conflict messages.
 
 The example applications delegate the service to `example/counters` and `kscript/sql` in their manifests. The model's single-cookie lookup serves disposable test sessions. Use your application's authenticated session in production. The [lifecycle tests](../../tests/component-lifecycle.test.kscript) exercise `kscript/component` without any host grants.

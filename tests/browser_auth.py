@@ -1,8 +1,13 @@
-"""Exercise the browser example and private sender on locked VM and standalone."""
+"""Exercise the browser example and private sender on locked VM and standalone.
+
+Add --browser to sign up, in and out with Chromium (see browser_sign_in.js). It
+needs Node with Playwright on its module path, and openssl for a disposable
+certificate. CHROMIUM_EXECUTABLE_PATH selects a browser.
+"""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 import hashlib
 import http.client
 from http.server import HTTPServer
@@ -12,7 +17,9 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import socket
 import sqlite3
+import ssl
 import subprocess
 import tempfile
 import threading
@@ -40,7 +47,7 @@ def digest(text):
     return hashlib.sha256(text.encode("ascii")).hexdigest()
 
 
-def programs(cli, work, name, source, libraries, delegated, modules=(), listening=""):
+def programs(cli, work, name, source, libraries, delegated, modules=(), listening="", http=None):
     work.mkdir()
     for module in modules:
         shutil.copy(EXAMPLE / module, work)
@@ -61,7 +68,7 @@ def programs(cli, work, name, source, libraries, delegated, modules=(), listenin
             assert result.returncode == 0, result.stdout + result.stderr
 
     def write():
-        manifest.write_text(json.dumps({"schemaVersion": 1, "dependencies": deps}), encoding="utf-8")
+        manifest.write_text(json.dumps({"schemaVersion": 1, "dependencies": deps, **({"http": http} if http else {})}), encoding="utf-8")
 
     for lib in delegated.split():
         write()
@@ -130,7 +137,54 @@ def sender(cli, provider, root, receiver):
     return deliver
 
 
-def exercise(cli, provider, root, receiver):
+@contextmanager
+def tls_front(host, address, folder):
+    """The applications only answer their HTTPS origin, so put TLS in front of one."""
+    key, cert = folder / "key.pem", folder / "cert.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1",
+                    "-subj", "/CN=" + host, "-keyout", key, "-out", cert], check=True, capture_output=True, timeout=30)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def pump(source, target):
+        try:
+            while data := source.recv(65536):
+                target.sendall(data)
+        except OSError:
+            pass
+
+    def relay(plain):
+        try:
+            with context.wrap_socket(plain, server_side=True) as client, socket.create_connection(address, timeout=20) as server:
+                threading.Thread(target=pump, args=(client, server), daemon=True).start()
+                pump(server, client)
+        except OSError:
+            pass
+
+    def accept():
+        while True:
+            try:
+                plain, _ = listener.accept()
+            except OSError:
+                return
+            plain.settimeout(20)
+            threading.Thread(target=relay, args=(plain,), daemon=True).start()
+
+    threading.Thread(target=accept, daemon=True).start()
+    try:
+        yield listener.getsockname()[1]
+    finally:
+        listener.close()
+
+
+def sign_in_with_chromium(host, address, folder, path):
+    with tls_front(host, address, folder) as port:
+        config = dict(origin="https://" + host, host=host, port=port, path=path, password=PASSWORD)
+        subprocess.run(["node", ROOT / "tests/browser_sign_in.js"], input=json.dumps(config).encode(), timeout=120, check=True)
+
+
+def exercise(cli, provider, root, receiver, browser=False):
     deliver = sender(cli, provider, root, receiver)
     work = root / "accounts"
     source = (EXAMPLE / "main.kscript").read_text(encoding="utf-8")
@@ -162,7 +216,7 @@ fn jsonPage(request: http.Request, input: Proof): web.Response {
 routes {
 """)
     commands = programs(cli, work, "accounts", source, "auth service web query router http html middleware policy json routes",
-                        "auth", modules=["forms.kscript"], listening="routes")
+                        "auth", modules=["forms.kscript"], listening="routes", http={"referrerPolicy": ["same-origin"]})
     private = root / "provider"
     outbox = root / "outbox"
     outbox.mkdir(mode=0o700)
@@ -197,6 +251,9 @@ routes {
         assert reply.status in allowed, (path, expected, reply.status)
         assert reply.getheader("Cache-Control") == "no-store"
         assert reply.getheader("X-Frame-Options") == "DENY"
+        # Without this a real browser posts `Origin: null` and is refused.
+        holds = "<form" in text
+        assert reply.getheader("Referrer-Policy") == ("same-origin" if holds else "no-referrer")
         if reply.getheader("Content-Type").startswith("text/html"):
             assert "form-action 'self'" in reply.getheader("Content-Security-Policy")
         assert not any(value in text for value in [PASSWORD, CHANGED, RESET])
@@ -421,6 +478,8 @@ routes {
             assert post("/strict-rotate", signed)[1].endswith("SameSite=Strict")
             current = login(form(), dict(user, password=RESET))
             assert post("/private", current)[0] == "Private page"
+            if browser:
+                sign_in_with_chromium(HOST, address, private, "/")
         output, errors = server.communicate()
         assert not SECRET.search((output + errors).decode()) and PASSWORD.encode() not in output + errors
 
@@ -431,6 +490,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kscript", type=Path)
     parser.add_argument("service", type=Path)
+    parser.add_argument("--browser", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Receiver) as receiver:
         receiver.key = secrets.token_urlsafe(32)
@@ -438,7 +498,7 @@ if __name__ == "__main__":
         thread = threading.Thread(target=receiver.serve_forever, daemon=True)
         thread.start()
         try:
-            exercise(args.kscript.resolve(strict=True), args.service.resolve(strict=True), Path(tmp).resolve(), receiver)
+            exercise(args.kscript.resolve(strict=True), args.service.resolve(strict=True), Path(tmp).resolve(), receiver, args.browser)
         finally:
             receiver.shutdown()
             thread.join()

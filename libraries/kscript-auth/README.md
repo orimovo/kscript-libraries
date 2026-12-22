@@ -45,7 +45,8 @@ The [account example](../../examples/browser-auth/README.md) includes sign-up, l
 1. Dispatch an accepted `http.Request`. Supply the configured public HTTPS origin, including any nondefault port, in lowercase with no trailing slash. Preserve Host and Origin through a trusted TLS proxy. Never derive this setting from a request.
 2. On GET call `auth.browser(request, origin)` once. Check `view.identity->isSignedIn()` or `view.identity->isGuest()`. Reject `State.invalid`. A missing cookie starts a 15-minute anonymous form session. An unknown, expired or revoked session is invalid and returns a clearing cookie. Malformed or duplicate session cookies and mixed Authorization headers are rejected.
 3. Pass `view.setCookie` directly to `http.respond(..., setCookie: view.setCookie)` even when clearing a stale cookie. Only `view.csrf` goes in the hidden form field. Never put the complete view, the cookie or the request into rendered HTML or logs.
-4. On POST use the decoded form body and reject duplicate or unexpected fields. Call one of the helpers below with `request, origin, csrf` followed by the listed arguments. They check the accepted request, Host, exact Origin, same-origin fetch metadata when present, a live cookie and a session-bound CSRF proof. Supply the submitted proof from the form. Do not substitute a fresh server-side value.
+4. Send `auth.referrerPolicy` (`same-origin`) as the `Referrer-Policy` of every page that holds such a form, and declare it in the root manifest. See [Referrer-Policy](#referrer-policy).
+5. On POST use the decoded form body and reject duplicate or unexpected fields. Call one of the helpers below with `request, origin, csrf` followed by the listed arguments. They check the accepted request, Host, exact Origin, same-origin fetch metadata when present, a live cookie and a session-bound CSRF proof. Supply the submitted proof from the form. Do not substitute a fresh server-side value.
 
 | Helper | Additional arguments | Success |
 | --- | --- | --- |
@@ -59,6 +60,20 @@ The [account example](../../examples/browser-auth/README.md) includes sign-up, l
 | `resetPassword` | `code, password` | Clearing cookie. Consumes the recovery code and guest session. |
 
 For failed validation, the cookie helpers return null, the boolean helpers return false and `browserPost` returns an invalid identity. Provider denial and protocol errors stop execution. On success send the returned cookie through `http.respond` and end the request. The `__Host-kscript` cookie is Secure, HttpOnly, SameSite=Lax by default and scoped to the host and root path. The provider hashes its random 256-bit value and checks absolute expiry on every use. Browser and bearer credentials are separate. Both password operations revoke every browser and bearer session and outstanding recovery code for the affected user in the password transaction.
+
+### Referrer-Policy
+
+⚠️ Without this, real browsers get 403 on every form. `kscript/http` sends `no-referrer` by default, and a browser then posts `Origin: null`.
+
+| Where | What |
+| --- | --- |
+| Root `kscript.json` | `"http": {"referrerPolicy": ["same-origin"]}` |
+| Each page with a form | `routes.html(body)->withHeader("Referrer-Policy", auth.referrerPolicy)` |
+
+- `same-origin` sends nothing to other sites. Your own site sees the full URL, so keep secrets out of URLs.
+- Leave the other pages on the default.
+- If the manifest entry is missing, the page does not load: the connection closes without an answer and stderr logs `KS_THROW`. A proxy usually shows that as 502.
+- `auth.referrerPolicy` needs `kscript/auth` 0.1.0-rc.9 or later.
 
 ### SameSite
 

@@ -560,10 +560,11 @@ fn instanceId(snapshot: Snapshot): string {
 
 /// Swaps in a fresh Snapshot after a write.
 /// Fails the page when no reload is pending, the snapshot is invalid, the component changed or the revision did not advance.
+/// After a successful save every failure is 503: the change is stored, so a 4xx would look like a refusal of it.
 export fn refresh(self: Page, snapshot: Snapshot): Page {
     if not self.reload { return failed(http.internalServerError) }
     let loaded = checkedStatus(snapshot)
-    if loaded != http.ok { return failed(loaded) }
+    if loaded != http.ok { return failed(self.status == http.ok ? http.serviceUnavailable : loaded) }
     let previous = self.snapshot
     if (previous.revision == null) != (snapshot.revision == null) { return failed(http.serviceUnavailable) }
     if snapshot.revision != null {

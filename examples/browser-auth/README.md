@@ -12,11 +12,13 @@ Use a matching host-enabled KScript CLI and [service provider](../../services/RE
 python3 -B tests/browser_auth.py /path/to/kscript /path/to/kscript-services
 ```
 
+Add `--browser` to also sign up, in and out with Chromium. It needs Node with Playwright and openssl.
+
 The test locks both applications and exercises the VM and standalone builds on private loopback. It simulates the proxy's HTTPS Host and Origin headers, manages the secure cookie explicitly and uses a local mail receiver. It checks guest and account access, cross-session and cross-origin denials, password attempt limits, expiry, credential rotation, password changes, code replacement and concurrent redemption. No live mailbox, TLS endpoint or external mail API is needed.
 
 ## Serve the account page
 
-Copy [main.kscript](main.kscript) and [forms.kscript](forms.kscript) into the same app directory. Install the matching `kscript/auth`, `kscript/service`, `kscript/html`, `kscript/http`, `kscript/query`, `kscript/router`, `kscript/web`, `kscript/middleware`, `kscript/policy`, `kscript/json` and `kscript/routes` packages. Add `"service": true` to the auth dependency and `"listen": true` to the routes dependency. Replace the fixed `origin` value with the site's public HTTPS origin. Set up a TLS proxy that forwards the exact Host, Origin and fetch metadata headers and passes Set-Cookie unchanged. Keep the HTTP listener private.
+Copy [main.kscript](main.kscript) and [forms.kscript](forms.kscript) into the same app directory. Install the matching `kscript/auth`, `kscript/service`, `kscript/html`, `kscript/http`, `kscript/query`, `kscript/router`, `kscript/web`, `kscript/middleware`, `kscript/policy`, `kscript/json` and `kscript/routes` packages. Add `"service": true` to the auth dependency and `"listen": true` to the routes dependency. Add `"http": {"referrerPolicy": ["same-origin"]}` to the root manifest, or [browsers cannot post the forms](../../libraries/kscript-auth/README.md#referrer-policy). Replace the fixed `origin` value with the site's public HTTPS origin. Set up a TLS proxy that forwards the exact Host, Origin and fetch metadata headers and passes Set-Cookie unchanged. Keep the HTTP listener private.
 
 Place the following settings in the trusted web provider's private `kscript-services.json`. Use absolute locations outside the app's grants. Create the outbox first. Its parent path must stay under trusted control. The provider checks the final directory and rejects symlinks. On Unix use mode 0700 for the directory and 0600 for configuration and messages. On Windows restrict access with ACLs to the service account and administrators. The filesystem must support hard links for exclusive, complete publication.
 
