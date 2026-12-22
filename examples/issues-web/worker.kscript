@@ -1,38 +1,43 @@
+import "kscript/job" as job
 import "kscript/queue" as queue
 import "kscript/sql" as sql
+import "kscript/worker" as worker
 
-const notices: slug = "issue-closed"
+queue Notices(retries: 3, backoff: 30s) {}
+
+// Stable identifiers only. The queue is no place for a title or a session.
+job NotifyClosed(queues: [Notices]) {
+    team: int,
+    issue: int,
+    revision: int
+
+    // The unique team, issue and revision key makes a redelivery a no-op. The
+    // notices table stands in for the application's notification service.
+    fn handle(item: NotifyClosed): bool {
+        return sql.execute("INSERT INTO notices (team, issue, revision) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+            params: [item.team, item.issue, item.revision]).ok
+    }
+}
 
 // Move committed outbox rows to the queue. A crash before the row is marked
-// queues it again, so delivery below must be idempotent.
+// queues it again, so the handler must be idempotent.
 fn dispatch() {
     let pending = sql.query("SELECT team, issue, revision FROM outbox WHERE sent = 0 ORDER BY team, issue, revision LIMIT 100")
     if not pending.ok => throw Outbox "Could not read the outbox"
     for row in pending.rows {
-        let key = "{row.team}:{row.issue}:{row.revision}"
-        let job = queue.enqueue(notices, key, key: key)
+        let id = NotifyClosed->dispatch(team: row.team, issue: row.issue, revision: row.revision,
+            key: "{row.team}:{row.issue}:{row.revision}")
         let marked = sql.execute("UPDATE outbox SET sent = 1 WHERE team = $1 AND issue = $2 AND revision = $3",
             params: [row.team, row.issue, row.revision])
         if not marked.ok => throw Outbox "Could not mark an outbox row"
     }
 }
 
-// The unique team, issue and revision key makes a redelivery a no-op. The
-// notices table stands in for the application's notification service.
-fn deliver(payload: string): bool {
-    let parts = payload->split(":")
-    if parts.length != 3 or parts->count(fn(part) => part != "" and part.length <= 18 and part->containsOnly("0123456789")) != 3 => return false
-    return sql.execute("INSERT INTO notices (team, issue, revision) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
-        params: [parts[0]->toInt(), parts[1]->toInt(), parts[2]->toInt()]).ok
-}
-
 dispatch()
-let worker = queue.worker(notices, maxIdlePolls: 1)
 for turn in 0..100 {
-    let job = worker->next()
-    if job == null => break
-    if not job->finish(deliver(job.payload)) => throw Queue "Could not acknowledge a notification job"
+    let outcome = worker(queue: Notices, jobs: [NotifyClosed], maxIdlePolls: 1) { }
+    if outcome.status == worker.Status.idle => break
 }
 // A job out of attempts stays failed and its outbox row stays sent. Fail the
 // run so that an operator sees it and calls queue.retryFailed.
-if queue.failed(notices) > 0 => throw Outbox "Notifications are waiting in the failed queue"
+if queue.failed("notices") > 0 => throw Outbox "Notifications are waiting in the failed queue"

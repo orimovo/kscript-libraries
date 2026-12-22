@@ -1,0 +1,28 @@
+import "./close.kscript" as closing
+import "./store.kscript" as store
+
+// `closeIssue` with a fake store. A write throws `Wrote`, so a test sees
+// whether the store was asked to write. Run by tests/issues_web.py.
+struct Fake {
+    available: bool
+    record: store.Record?
+    fn find(subject: string, id: int): store.Lookup => {available: this.available, record: this.record}
+    fn close(subject: string, id: int, team: int, expected: int): store.WriteResult {
+        assert(subject == "ann" and id == 7 and team == 4 and expected == 12)
+        throw Wrote "asked to write"
+    }
+}
+
+fn row(editor: bool): store.Record => {issue: {id: 7, title: "Broken link", closed: false}, team: 4, revision: 12, editor: editor}
+
+fn attempt(fake: Fake, closes: bool): string {
+    let result = closing.closeIssue(fake, "ann", 7, 4, 12, fn(record) => closes) catch Wrote => return "wrote"
+    return "{result}"
+}
+
+assert(attempt(Fake(available: false, record: null), true) == "unavailable")
+assert(attempt(Fake(available: true, record: null), true) == "missing")
+assert(attempt(Fake(available: true, record: row(false)), true) == "denied")
+assert(attempt(Fake(available: true, record: row(false)), false) == "denied")
+assert(attempt(Fake(available: true, record: row(true)), false) == "refused")
+assert(attempt(Fake(available: true, record: row(true)), true) == "wrote")
