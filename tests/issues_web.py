@@ -17,15 +17,12 @@ import os
 from pathlib import Path
 import re
 import shutil
-import socket
 import sqlite3
-import ssl
 import subprocess
 import tempfile
-import threading
 from urllib.parse import urlencode
 
-from browser_auth import configure
+from browser_auth import configure, tls_front
 from web import listening
 from webstack import FORM, ROOT, SUFFIX, run
 
@@ -306,44 +303,9 @@ def exercise(request, store, base, action, enhanced=False):
 
 
 def chromium(address, store, folder):
-    """The application only answers its HTTPS origin, so put TLS in front of it."""
-    key, cert = folder / "key.pem", folder / "cert.pem"
-    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1",
-                    "-subj", "/CN=" + HOST, "-keyout", key, "-out", cert], check=True, capture_output=True, timeout=30)
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(cert, key)
-    listener = socket.create_server(("127.0.0.1", 0))
-
-    def pump(source, target):
-        try:
-            while data := source.recv(65536):
-                target.sendall(data)
-        except OSError:
-            pass
-
-    def relay(plain):
-        try:
-            with context.wrap_socket(plain, server_side=True) as client, socket.create_connection(address, timeout=20) as server:
-                threading.Thread(target=pump, args=(client, server), daemon=True).start()
-                pump(server, client)
-        except OSError:
-            pass
-
-    def accept():
-        while True:
-            try:
-                plain, _ = listener.accept()
-            except OSError:
-                return
-            plain.settimeout(20)
-            threading.Thread(target=relay, args=(plain,), daemon=True).start()
-
-    threading.Thread(target=accept, daemon=True).start()
-    try:
-        config = dict(origin=ORIGIN, host=HOST, port=listener.getsockname()[1], backend=address[1], store=store, password=PASSWORD)
+    with tls_front(HOST, address, folder) as port:
+        config = dict(origin=ORIGIN, host=HOST, port=port, backend=address[1], store=store, password=PASSWORD)
         subprocess.run(["node", ROOT / "tests/issues_web.js"], input=json.dumps(config).encode(), env=dict(os.environ), timeout=120, check=True)
-    finally:
-        listener.close()
 
 
 def verify(cli, provider, root, visual=False):

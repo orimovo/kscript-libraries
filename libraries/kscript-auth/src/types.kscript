@@ -4,6 +4,11 @@ export type SessionSeconds with [int] { min: 1, max: 2592000 }
 export const minimumPasswordLength: int = 15
 /// Session lifetime used when none is given, one hour.
 export const defaultSessionSeconds: SessionSeconds = 3600
+/// The `Referrer-Policy` for every page that holds a form for a `browser*` POST.
+/// Under the default `no-referrer` a browser posts `Origin: null`, which those
+/// calls refuse. This value tells only this site where a request came from.
+/// List it under `http.referrerPolicy` in the application's `kscript.json`.
+export const referrerPolicy: string = "same-origin"
 /// An account: numeric id, email address and an opaque 64 digit hex subject.
 export interface User { id: int, address: email, subject: string }
 /// A bearer session: user id, secret token and expiry time.

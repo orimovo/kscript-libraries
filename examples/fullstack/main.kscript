@@ -18,6 +18,9 @@ fn reply(status: http.StatusCode): web.Response => routes.text("", status)
 // A cookie leaves only as the string kscript/auth issued, never from request text.
 fn cookied(response: web.Response, cookie: string): web.Response => cookie == "" ? response : response->withSession(cookie)
 
+// A form page tells this site its origin. kscript/auth refuses a post without it.
+fn formPage(markup: string): web.Response => routes.html(markup)->withHeader("Referrer-Policy", auth.referrerPolicy)
+
 fn language(request: http.Request): string => i18n.pageLanguage(request.path, ["en", "fr"]) ?? "en"
 
 fn proofRule(): web.Rule => web.rule("csrf", maxLength: 64)
@@ -36,12 +39,12 @@ fn shelf(request: http.Request): web.Response {
     let lang = language(request)
     let view = auth.browser(request, origin)
     if view.identity->isGuest() {
-        return cookied(routes.html(page.account(lang, view.csrf, auth.minimumPasswordLength)), view.setCookie)
+        return cookied(formPage(page.account(lang, view.csrf, auth.minimumPasswordLength)), view.setCookie)
     }
     if not view.identity->isSignedIn() => return cookied(reply(http.forbidden), view.setCookie)
     let recent = sql.query("SELECT id, owner, title, pages, days FROM books WHERE owner = $1 ORDER BY id DESC LIMIT 10", [view.identity.user?.subject])
     if not recent.ok => return reply(http.serviceUnavailable)
-    return routes.html(page.shelf(lang, view.csrf, recent.rows))
+    return formPage(page.shelf(lang, view.csrf, recent.rows))
 }
 
 interface Lookup { status: http.StatusCode, book: books.Book? }

@@ -14,6 +14,9 @@ fn reply(status: http.StatusCode): web.Response => routes.text("", status)
 // A cookie leaves only as the string kscript/auth issued, never from request text.
 fn cookied(response: web.Response, cookie: string): web.Response => cookie == "" ? response : response->withSession(cookie)
 
+// A form page tells this site its origin. kscript/auth refuses a post without it.
+fn formPage(markup: string): web.Response => routes.html(markup)->withHeader("Referrer-Policy", auth.referrerPolicy)
+
 fn accepted(ok: bool): web.Response => ok ? routes.html(continueLink, http.accepted) : reply(http.forbidden)
 
 fn issued(cookie: string?): web.Response {
@@ -47,7 +50,7 @@ fn home(request: http.Request): web.Response {
         return cookied(reply(http.forbidden), view.setCookie)
     }
     let body = forms.render(signedIn, view.csrf, auth.minimumPasswordLength, maximumPasswordLength)
-    return cookied(routes.html(body), view.setCookie)
+    return cookied(formPage(body), view.setCookie)
 }
 
 fn register(request: http.Request): web.Response {

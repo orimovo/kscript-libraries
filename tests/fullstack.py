@@ -1,4 +1,7 @@
-"""Exercise the private reading list with the locked developer CLI and standalone builds."""
+"""Exercise the private reading list with the locked developer CLI and standalone builds.
+
+Add --browser to sign up, in and out with Chromium, as in browser_auth.py.
+"""
 
 import argparse
 from contextlib import closing
@@ -12,7 +15,7 @@ import subprocess
 import tempfile
 from urllib.parse import urlencode
 
-from browser_auth import configure
+from browser_auth import configure, sign_in_with_chromium
 from web import listening
 from webstack import FORM, ROOT, SUFFIX, run
 
@@ -79,6 +82,9 @@ def browser(address):
         assert response.status == status, (path, status, response.status)
         assert response.getheader("Cache-Control") == "no-store"
         assert response.getheader("X-Frame-Options") == "DENY"
+        # Without this a real browser posts `Origin: null` and is refused.
+        holds = "<form" in body
+        assert response.getheader("Referrer-Policy") == ("same-origin" if holds else "no-referrer")
         assert "<script>" not in body or path.startswith("/api/books/")
         assert not cookie or cookie.split("=", 1)[1] not in body
         if status < 400:
@@ -149,7 +155,7 @@ def exercise(request, jobs):
     return a, csrf
 
 
-def verify(cli, provider, root):
+def verify(cli, provider, root, visual=False):
     web = root / "web"
     prepare(cli, web)
     workers = root / "workers"
@@ -180,6 +186,8 @@ def verify(cli, provider, root):
                    [cli, "serve", "--port", "0", *flags, "--locked"])
         with listening(command, web) as (_, address):
             cookie, csrf = exercise(browser(address), stores["jobs"])
+            if visual:
+                sign_in_with_chromium(HOST, address, private, "/shelf")
         # Process the queued request with no access to the session store.
         execute(workers, worker, background)
         assert rows(stores["database"], "SELECT title, pages, days FROM books") == [(TITLE, 41, 3)]
@@ -214,7 +222,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
     parser.add_argument("provider", type=Path)
+    parser.add_argument("--browser", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
-        verify(args.cli.resolve(), args.provider.resolve(), Path(directory).resolve())
+        verify(args.cli.resolve(), args.provider.resolve(), Path(directory).resolve(), args.browser)
     print("Reading list passed locked VM, standalone, guards, persistence, worker and package replacement")

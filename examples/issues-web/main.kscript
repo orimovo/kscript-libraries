@@ -16,7 +16,7 @@ fn cookied(response: web.Response, cookie: string): web.Response => cookie == ""
 
 // A page without a referrer makes the browser post its forms with `Origin:
 // null`, which `kscript/auth` refuses. This sends the origin to this site only.
-fn formPage(response: web.Response): web.Response => response->withHeader("Referrer-Policy", "same-origin")
+fn formPage(response: web.Response): web.Response => response->withHeader("Referrer-Policy", auth.referrerPolicy)
 
 fn seeOther(location: string): web.Response => {status: http.seeOther, body: "", contentType: "text/plain", allow: "", location: location}
 
