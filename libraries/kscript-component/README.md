@@ -65,7 +65,7 @@ The [issue tracker](../../examples/issues-web/README.md) runs one set of HTTP te
 
 `component.declared` puts a `component Name { … }` through the same `open`, `saved`, `refresh` and `reply` as an instance built at run time. The library then checks the origin, form token, instance, revision and allowed action.
 
-⚠️ `on:submit`, `int` inputs and `inputErrors` need a compiler newer than 0.13.0.
+⚠️ `on:submit`, `bind`, `computed`, `int` inputs and `inputErrors` need a compiler newer than 0.13.0.
 
 ````kscript
 import "kscript/component" as component
@@ -85,9 +85,9 @@ component CounterCard {
     action rename(label: Label) => {label: label->toString()}
 
     ```html
-    <form on:submit={add}><input name="by" value="1"><button>Count is {count}</button></form>
+    <form on:submit={add}><input bind={by} value="1"><button>Count is {count}</button></form>
     <k:if editor>
-      <form on:submit={rename}><input name="label" value="{label}"><button>Rename</button></form>
+      <form on:submit={rename}><input bind={label} value="{label}"><button>Rename</button></form>
     </k:if>
     ```
 }
@@ -124,6 +124,7 @@ fn counter(request: http.Request, load: fn(): Row, save: fn(Row, CounterCard): c
 | --- | --- |
 | `component.key(id, token, revision)` | What each form carries. Use a CSRF token for this session and component |
 | `<form on:submit={name}>` | A real POST form for one action, with its hidden fields. Then `Name.view(state, key)` takes the key. `on:submit` comes first in the tag |
+| `bind={label}` | Names an input of that form's action, checked by the compiler. It does not write the value |
 | `component.fields(key)` | The same hidden fields for a `<form method="post">` you write yourself. Both are checked the same way |
 | `component.declared(key, state, allowed, content)` | A `Snapshot`. `allowed` lists the actions this user may call, from your permission check |
 | `component.inputErrors(err)` | Which inputs failed, such as `{label: "KS_REFINEMENT"}`, from the caught `Validation` |
@@ -141,7 +142,7 @@ An `int` input accepts the text a form sends: whole decimals such as `12` or `-3
 - A component without a `<form>` gets one around all of it. Pressing a button then sends every input, and `Name.apply` refuses inputs its action does not declare. Give each action its own form when they take different inputs.
 - ⚠️ The revision check here only refuses a page that is already old. Two requests can pass it together, so `save` must update only where the stored revision still matches, and return `affected: 0` otherwise.
 - A form without `component.fields`, one that posts to another site, or a view that offers an action outside `allowed` throws `Component` instead of rendering.
-- A component with actions cannot hold `formaction`, `formmethod` or `<base>`, which is a `KS_VIEW` build error. ⚠️ Markup from `view.unsafeRaw` or another `view` is yours to check.
+- A component cannot hold `formaction`, `formmethod` or `<base>`, which is a `KS_VIEW` build error. ⚠️ Markup from `view.unsafeRaw` or another `view` is yours to check.
 - One snapshot holds one declared component. For several on a page, give each its own route, as the [declared counter example](examples/declared-counters.kscript) does with frames.
 
 `python3 -B tests/reactive.py` runs one set of HTTP tests against that example and the one built at run time.
