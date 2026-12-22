@@ -2,4 +2,6 @@ export interface Result { code: int, output: string, errors: string }
 
 // The caller grants one trusted executable with --exec. Each string is one argument.
 // Returns the exit code and captured UTF-8 streams as code, output and errors.
-export fn run(args: list<string>): Result => hostProcess(args)
+// The program is stopped with KS_PROCESS_TIMEOUT after `timeout`: 5s unless set,
+// at least 1ms and at most 15m. A request or run deadline can stop it sooner.
+export fn run(args: list<string>, timeout: duration = 5s): Result => hostProcess(args, timeout)
