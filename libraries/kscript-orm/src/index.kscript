@@ -337,7 +337,7 @@ fn unfiltered(item: Model): Model {
 }
 
 /// Keeps only the rows whose fields have these values: `Post->where(author: user.id, draft: false)`. A second `where` narrows further, and `null` means the field is null. It holds for `find`, `findBy`, `rows`, `page`, `bind`, `update` and `delete`. The compiler checks each field and value, and every value is a bound parameter.
-export fn where(self: Model, values: Self): Model {
+export fn where(self: Model, values: Self.Partial): Model {
     let item = checked(self)
     if values->isEmpty() => throw ModelError "Name at least one field"
     var pairs = item.match ?? []
@@ -630,7 +630,7 @@ export fn find(self: Model, id: any): Lookup {
 export const findSql: string = 'WHERE id = ?'
 
 /// The one row whose fields have these values, or null: `User->findBy(email: address)`. It is a `User`, so its fields are typed. More than one matching row throws ModelError, so name a unique field. A failed read throws Unavailable.
-export fn findBy(self: Model, values: Self): Self? {
+export fn findBy(self: Model, values: Self.Partial): Self? {
     let item = where(self, values)
     let clause = matching(item, "", [])
     let found = read(item, clause.text + " LIMIT 2", clause.params)

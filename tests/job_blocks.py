@@ -50,9 +50,9 @@ MAIL_ERRORS = [
     ('Welcome->message(to: "nope", name: "Ann")', "KS_EMAIL"),
     ('Welcome->message(to: "ann@books.test", name: 3)', "KS_TYPE"),
     ('Welcome->message(to: "ann@books.test", name: "Ann", cc: "x")', "KS_LABEL"),
+    ('Welcome->message(to: "ann@books.test")', "KS_FIELD"),
+    ('Welcome->message(name: "Ann")', "KS_FIELD"),
 ]
-# Fields the compiler cannot yet require fail when the code runs, never later.
-MAIL_RUNTIME = ['Welcome->message(to: "ann@books.test")', 'Welcome->message(name: "Ann")']
 
 
 def manifest(names, granted):
@@ -116,12 +116,9 @@ def exercise(cli, provider, root):
     for expression, code in JOB_ERRORS:
         source.write_text(HEAD + DECL + "echo " + expression + "\n", encoding="utf-8")
         run([cli, "lock", source], folder, error=code)
-    # A missing field cannot be required by the compiler yet, so the library refuses it.
+    # A missing field is a build error.
     source.write_text(HEAD + DECL + 'echo PlanReading->dispatch(title: "Dune", note: null)\n', encoding="utf-8")
-    run([cli, "lock", source], folder)
-    store = private / "missing.db"
-    config.write_text(json.dumps({"jobs": str(store)}), encoding="utf-8")
-    run([cli, "run", source, "--service", service, "--locked"], folder, error="KS_THROW")
+    run([cli, "lock", source], folder, error="KS_FIELD")
     # A job needs its handler, at least one queue and no repeated queue.
     source.write_text(HEAD + NO_HANDLER, encoding="utf-8")
     run([cli, "lock", source], folder, error="KS_")
@@ -144,10 +141,6 @@ def exercise(cli, provider, root):
     for expression, code in MAIL_ERRORS:
         source.write_text(MAIL_HEAD + "echo " + expression + "\n", encoding="utf-8")
         run([cli, "lock", source], folder, error=code)
-    for expression in MAIL_RUNTIME:
-        source.write_text(MAIL_HEAD + "echo " + expression + "\n", encoding="utf-8")
-        run([cli, "lock", source], folder)
-        run([cli, "run", source, "--locked"], folder, error="KS_THROW")
 
 
 if __name__ == "__main__":
