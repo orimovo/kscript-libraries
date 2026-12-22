@@ -29,8 +29,8 @@ INVENTORY = {
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs server service-plan socket systemd valkey "
        "middleware net policy process query redis router search shared storage style test xml docs-site static-site",
-    2: "ai crypto docker html openapi orm providers release sql view web",
-    3: "http mail migration",
+    2: "ai crypto docker html openapi providers release sql view web",
+    3: "http mail migration orm",
     5: "live queue routes",
 }
 NEEDS_HOST = {
@@ -155,6 +155,16 @@ assert(sql.migrate([sql.migration(1, [
 assert(sql.migrate([sql.migration(1, [
     "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT NOT NULL, price REAL)"
 ], ["DROP TABLE books"])]).ok)
+'''
+    if case == "orm:3":
+        return '''import "kscript/sql" as sql
+assert(sql.migrate([sql.migration(1, [
+    "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)",
+    "CREATE TABLE posts (id INTEGER PRIMARY KEY, author INTEGER NOT NULL, title TEXT NOT NULL)",
+    "CREATE TABLE profiles (id INTEGER PRIMARY KEY, user INTEGER NOT NULL UNIQUE, bio TEXT NOT NULL)",
+    "INSERT INTO users VALUES (1, 'Sam')",
+    "INSERT INTO posts VALUES (1, 1, 'Tea')"
+], ["DROP TABLE profiles", "DROP TABLE posts", "DROP TABLE users"])]).ok)
 '''
     if case == "live:1":
         return f'''import "kscript/sql" as sql

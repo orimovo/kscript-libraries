@@ -56,3 +56,32 @@ When `create` or `update` fails on a constraint, the result is `{ok: false, code
 ## Route-model binding
 
 A routes handler or guard can take a model directly, as in `fn show(book: Book)`. The compiler calls `Book->bind(text)` with the path or query text. `bind` accepts canonical positive decimals for an integer key and text for other keys. Malformed text or a missing row gives `null`, so the route answers 404 without running the handler. A database failure throws `Unavailable` (500).
+
+## Exposed models
+
+Needs a compiler with plan step 19. A route handler may return a `Book` only when the header says `orm Book(table: "books", exposed) { ... }`. ⚠️ In a program that imports this package, a handler whose result is `any`, `map` or an untyped `list` no longer compiles (`KS_EXPOSE`). Declare a struct or `list<Book>`.
+
+## IDs and relations
+
+```kscript
+import "kscript/orm" as orm
+
+orm User(table: "users") { id: orm.Id, name: string, posts: orm.HasMany<Post>, profile: orm.HasOne<Profile> }
+orm Post(table: "posts") { id: orm.Id, author: User.Id, title: string }
+orm Profile(table: "profiles") { id: orm.Id, user: User.Id(unique), bio: string }
+
+let user: User = User->with([.posts])->find(1).row ?? {}
+for post in user.posts->all() => echo post.title
+```
+
+| Rule | Detail |
+| --- | --- |
+| IDs | `orm.Id` is a positive integer. It gives the model its own type, such as `User.Id` |
+| Link | The other model needs exactly one field typed as this model's ID. Index that column in the migration |
+| Loading | Only `with` loads. Each named relation costs one extra query for all the rows together. Reading a property never queries |
+| Not loaded | `loaded` is false. `all()` and `one()` throw `NotLoaded` |
+| Limits | At most `orm.relatedRows` (1000) related rows a read, else `relation_limit`. One level. A second row for a `HasOne` is `schema_mismatch` |
+| Writing | A relation is not a column. `create`, `update` and `schema` ignore it |
+| Authorization | A relation returns every linked row. Check ownership in the application |
+
+Many to many and polymorphic relations are not built. Check: `python3 -B tests/storage.py KSCRIPT SERVICES --entry storage-relations.test.kscript`.
