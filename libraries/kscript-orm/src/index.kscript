@@ -25,7 +25,36 @@ fn checked(item: Model): Model {
         if name == item.key { if not (kind in [Field.integer, Field.text, Field.uuid, Field.slug]) => throw ModelError "Invalid primary key type" }
     }
     for name in item.nullable { if not item.fields->has(name) => throw ModelError "Unknown nullable field" }
+    for name, value in item.targets ?? {} {
+        let models: list<string> = value
+        if not item.fields->has(name) or name == item.key or name in item.nullable or models.length < 2 => throw ModelError "Invalid target field"
+        for column in [name + "_type", name + "_id"] {
+            if not identifier(column) or item.fields->has(column) => throw ModelError "Another field uses this target's column"
+        }
+    }
     return item
+}
+
+fn isTarget(item: Model, name: string): bool => (item.targets ?? {})->has(name)
+fn modelsOf(item: Model, name: string): list<string> => (item.targets ?? {})->get(name, [])
+
+// The columns of a field. One that names one of several models has two: the
+// model and its ID.
+fn columnsOf(item: Model, name: string): list<string> => isTarget(item, name) ? [name + "_type", name + "_id"] : [name]
+
+fn columns(item: Model): list<string> => item.fields->keys()->map(fn(name) => columnsOf(item, name))->flatten()
+
+// Checked values by column.
+fn cells(item: Model, values: map): map {
+    var found = {}
+    for name, value in values {
+        if isTarget(item, name) {
+            found = found->set(name + "_type", value["type"])->set(name + "_id", value["id"])
+        } else {
+            found = found->set(name, value)
+        }
+    }
+    return found
 }
 
 @example {
@@ -79,16 +108,31 @@ export fn field(self: Model, name: string, type: FieldType): Model {
         if relation.model != null and relation.toKey != null and relation.toKey != relation.model.key => throw ModelError "The other model needs its Id as the primary key"
         return self->set("relations", (self.relations ?? {})->set(name, type.relation))
     }
+    if type.targets != null {
+        // Its two columns are unique only together, which `unique` cannot say.
+        if type.unique == true or type.hidden == true => throw ModelError "A field that names one of several models takes no flag"
+        return self->set("fields", self.fields->set(name, kind(type)))->set("targets", (self.targets ?? {})->set(name, type.targets))
+    }
     let nullable = type.nullable ? self.nullable->push(name) : self.nullable
     let unique = type.unique == true ? (self.unique ?? [])->push(name) : (self.unique ?? [])
     // The compiler's value rules as data: [min, max, oneOf, fold, pattern, ...values].
     let rules = type.rule == null ? (self.rules ?? {}) : (self.rules ?? {})->set(name, type.rule)
     let secret = type.hidden == true ? (self.hidden ?? [])->push(name) : (self.hidden ?? [])
-    return {table: self.table, key: self.key, fields: self.fields->set(name, kind(type)), nullable: nullable, unique: unique, rules: rules, hidden: secret, relations: self.relations ?? {}}
+    return {table: self.table, key: self.key, fields: self.fields->set(name, kind(type)), nullable: nullable, unique: unique, rules: rules, hidden: secret, relations: self.relations ?? {}, targets: self.targets ?? {}}
 }
 
 fn valid(item: Model, name: string, value: any): bool {
     if not item.fields->has(name) { return false }
+    if isTarget(item, name) {
+        if value->type() != "map" { return false }
+        let target: map = value
+        if target->keys().length != 2 or not target->has("type") or not target->has("id") { return false }
+        return target["type"]->type() == "string" and target["type"] in modelsOf(item, name) and scalar(item, name, target["id"])
+    }
+    return scalar(item, name, value)
+}
+
+fn scalar(item: Model, name: string, value: any): bool {
     let kind = value->type()
     if kind == "null" { return name in item.nullable }
     let field = item.fields[name]
@@ -216,6 +260,12 @@ export fn schema(self: Model, dialect: string): string {
     for name, value in item.fields {
         let kind: Field = value
         let column = quoted(name)
+        if isTarget(item, name) {
+            let models = modelsOf(item, name)
+            let type = quoted(name + "_type")
+            parts = parts->push(type + " TEXT NOT NULL CHECK (" + type + " IN (" + models->map(sqlText)->join(", ") + "))", quoted(name + "_id") + " " + columnType(kind, dialect) + " NOT NULL")
+            continue
+        }
         var text = column + " " + columnType(kind, dialect)
         if name == item.key { text = text + " PRIMARY KEY" + (kind == Field.integer ? "" : " NOT NULL") }
         if not (name in item.nullable) and name != item.key { text = text + " NOT NULL" }
@@ -237,15 +287,16 @@ export fn create(self: Model, values: map): Mutation {
     if values->keys() != item.fields->keys() { return invalid() }
     let plain = stored(item, values)
     if plain == null { return invalid() }
-    var columns = []
+    var names = []
     var slots = []
-    for name, value in plain {
-        if not valid(item, name, value) { return invalid() }
-        columns = columns->push(quoted(name))
-        slots = slots->push("$" + columns.length->toString())
+    for name, value in plain { if not valid(item, name, value) { return invalid() } }
+    let row = cells(item, plain)
+    for name in row->keys() {
+        names = names->push(quoted(name))
+        slots = slots->push("$" + names.length->toString())
     }
-    let text = "INSERT INTO " + quoted(item.table) + " (" + columns->join(", ") + ") VALUES (" + slots->join(", ") + ")"
-    return labelled(item, sql.execute(text, params: plain->values()), plain, null)
+    let text = "INSERT INTO " + quoted(item.table) + " (" + names->join(", ") + ") VALUES (" + slots->join(", ") + ")"
+    return labelled(item, sql.execute(text, params: row->values()), plain, null)
 }
 
 // The conditions `where` added, after `text` and its `params`. Every verb that
@@ -256,14 +307,17 @@ fn matching(item: Model, text: string, params: list): Clause {
     var bound = params
     for pair in item.match ?? [] {
         let name: string = pair[0]
-        let column = quoted(name)
         if not item.fields->has(name) => throw ModelError "Unknown field"
-        let value: any = pair[1]->isHidden() ? pair[1]->reveal() : pair[1]
-        if value == null {
-            parts = parts->push(column + " IS NULL")
-        } else {
-            bound = bound->push(value)
-            parts = parts->push(column + " = $" + bound.length->toString())
+        let given: any = pair[1]->isHidden() ? pair[1]->reveal() : pair[1]
+        if given != null and not valid(item, name, given) => throw ModelError "Invalid value"
+        let row = given == null ? {}->set(columnsOf(item, name)[0], null) : cells(item, {}->set(name, given))
+        for column, value in row {
+            if value == null {
+                parts = parts->push(quoted(column) + " IS NULL")
+            } else {
+                bound = bound->push(value)
+                parts = parts->push(quoted(column) + " = $" + bound.length->toString())
+            }
         }
     }
     return {text: parts.length == 0 ? "" : " WHERE " + parts->join(" AND "), params: bound}
@@ -303,11 +357,10 @@ export fn update(self: Model, id: any, changes: map): Mutation {
     let plain = stored(item, changes)
     if plain == null { return invalid() }
     var updates = []
-    for name, value in plain {
-        if not valid(item, name, value) { return invalid() }
-        updates = updates->push(quoted(name) + " = $" + (updates.length + 1)->toString())
-    }
-    let clause = byKey(item, id, plain->values())
+    for name, value in plain { if not valid(item, name, value) { return invalid() } }
+    let row = cells(item, plain)
+    for name in row->keys() { updates = updates->push(quoted(name) + " = $" + (updates.length + 1)->toString()) }
+    let clause = byKey(item, id, row->values())
     let text = "UPDATE " + quoted(item.table) + " SET " + updates->join(", ") + clause.text
     return labelled(item, sql.execute(text, params: clause.params), plain, id)
 }
@@ -321,8 +374,7 @@ export fn delete(self: Model, id: any): Mutation {
 }
 
 fn projection(item: Model): string {
-    let columns = item.fields->keys()->map(quoted)
-    return "SELECT " + columns->join(", ") + " FROM " + quoted(item.table)
+    return "SELECT " + columns(item)->map(quoted)->join(", ") + " FROM " + quoted(item.table)
 }
 
 // Revalidate native strings at the database boundary. SQLite exposes
@@ -360,7 +412,7 @@ fn rowsOf(item: Model, text: string, params: list, linked: bool = false): Page {
     for row in result.rows {
         var record = {}
         for name, field in item.fields {
-            let value = hydrate(field, row[name])
+            let value: any = isTarget(item, name) ? {type: row[name + "_type"], id: hydrate(field, row[name + "_id"])} : hydrate(field, row[name])
             if not valid(item, name, value) { return {ok: false, code: "schema_mismatch", rows: []} }
             record = record->set(name, name in (item.hidden ?? []) ? value->hide() : value)
         }
@@ -432,7 +484,7 @@ fn linkTable(owner: Model, relation: Relation): string {
         return name
     }
     let item = checked(link)
-    if not item.fields->has(relation.by) or not item.fields->has(to) => throw ModelError "The link model lacks a linking field"
+    if not item.fields->has(relation.by) or not item.fields->has(to) or isTarget(item, relation.by) or isTarget(item, to) => throw ModelError "The link model lacks a linking field"
     return item.table
 }
 
@@ -488,17 +540,22 @@ export const relatedRows: int = 1000
 
 // The rows that hold one of the bound IDs, one over the limit.
 fn ownedRows(target: Model, relation: Relation, slots: string, ids: list): Page {
-    let by = quoted(relation.by)
-    return read(target, " WHERE " + by + " IN (" + slots + ") ORDER BY " + by + ", " + quoted(target.key) + bound(), ids)
+    // IDs repeat between models, so a shared field is matched with its model.
+    // Reading it without one would return another model's rows.
+    let model = relation.target
+    if isTarget(target, relation.by) != (model != null) or model != null and not (model in modelsOf(target, relation.by)) => throw ModelError "Invalid linking field"
+    let by = quoted(model == null ? relation.by : relation.by + "_id")
+    let same = model == null ? "" : " AND " + quoted(relation.by + "_type") + " = $" + (ids.length + 1)->toString()
+    return read(target, " WHERE " + by + " IN (" + slots + ")" + same + " ORDER BY " + by + ", " + quoted(target.key) + bound(), model == null ? ids : ids->push(model))
 }
 
 // The same through a link table. A link model may hold a pair twice, and a
 // relation is a set of rows.
 fn linkedRows(item: Model, target: Model, relation: Relation, slots: string, ids: list): Page {
     let by = "l." + quoted(relation.by)
-    let columns = target.fields->keys()->map(fn(name) => "t." + quoted(name))->join(", ")
+    let shown = columns(target)->map(fn(name) => "t." + quoted(name))->join(", ")
     let from = " FROM " + quoted(target.table) + " AS t JOIN " + quoted(linkTable(item, relation)) + " AS l ON l." + quoted(relation.to ?? "") + " = t." + quoted(target.key)
-    let text = "SELECT DISTINCT " + by + " AS \"" + ownerColumn() + "\", " + columns + from + " WHERE " + by + " IN (" + slots + ") ORDER BY " + by + ", t." + quoted(target.key) + bound()
+    let text = "SELECT DISTINCT " + by + " AS \"" + ownerColumn() + "\", " + shown + from + " WHERE " + by + " IN (" + slots + ") ORDER BY " + by + ", t." + quoted(target.key) + bound()
     return rowsOf(target, text, ids, linked: true)
 }
 
@@ -526,7 +583,8 @@ fn related(item: Model, rows: list): Page {
         if found.rows.length > relatedRows { return {ok: false, code: "relation_limit", rows: []} }
         var groups = {}
         for row in found.rows {
-            let owner = "{row[ownerName]}"
+            let held: any = row[ownerName]
+            let owner = relation.target == null ? "{held}" : "{held["id"]}"
             let own = linked ? row->remove(ownerColumn()) : row
             groups = groups->set(owner, (groups->get(owner, []))->push(own))
         }

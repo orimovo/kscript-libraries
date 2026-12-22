@@ -1,0 +1,71 @@
+import "kscript/sql" as sql
+import "kscript/orm" as orm
+
+orm Post(table: "posts") { id: orm.Id, title: string, comments: orm.HasMany<Comment> }
+orm Video(table: "videos") { id: orm.Id, comments: orm.HasMany<Comment>, cover: orm.HasOne<Cover> }
+orm Comment(table: "comments") { id: orm.Id, target: Post.Id | Video.Id | Comment.Id, text: string, replies: orm.HasMany<Comment> }
+orm Cover(table: "covers") { id: orm.Id, of: Video.Id | Post.Id }
+
+let dialect = sql.dialect()
+let plan = [sql.migration(1, [Post->schema(dialect), Video->schema(dialect), Comment->schema(dialect), Cover->schema(dialect)], ["DROP TABLE covers", "DROP TABLE comments", "DROP TABLE videos", "DROP TABLE posts"])]
+assert(sql.migrate(plan).ok)
+for id in 1..3 { assert(Post->create({id: id, title: "p{id}"}).affected == 1 and Video->create({id: id}).affected == 1) }
+
+// Post 1 and video 1 have the same ID and different comments.
+assert(Comment->create({id: 1, target: {type: "post", id: 1}, text: "a"}).affected == 1)
+assert(Comment->create({id: 2, target: {type: "video", id: 1}, text: "b"}).affected == 1)
+assert(Comment->create({id: 3, target: {type: "post", id: 2}, text: "c"}).affected == 1)
+assert(Comment->create({id: 4, target: {type: "comment", id: 1}, text: "d"}).affected == 1)
+fn ids(comments: list<Comment>): list => comments->map(fn(comment) => comment.id)
+let post: Post = Post->with([.comments])->find(1).row ?? {}
+let video: Video = Video->with([.comments, .cover])->find(1).row ?? {}
+let first: Comment = Comment->with([.replies])->find(1).row ?? {}
+assert(ids(post.comments->all()) == [1] and ids(video.comments->all()) == [2] and ids(first.replies->all()) == [4])
+assert(video.cover->one() == null)
+let posts: list<Post> = Post->with([.comments])->page(10).rows
+assert(posts->map(fn(post) => post.comments.items.length) == [1, 1])
+
+// The value says its model, so a match gives that model's ID.
+fn about(comment: Comment): string {
+    let target = comment.target
+    return match target {
+        Post.Id => Post->findBy(id: target.id)?.title ?? "gone"
+        Video.Id => "video {target.id}"
+        Comment.Id => "comment {target.id}"
+    }
+}
+assert(Comment->page(10).rows->map(fn(row) => about(row)) == ["p1", "video 1", "p2", "comment 1"])
+assert(first->toJson()->parseJson() == {id: 1, text: "a", target: {type: "post", id: 1}, replies: [{id: 4, text: "d", target: {type: "comment", id: 1}}]})
+
+assert(ids(Comment->where(target: {type: "video", id: 1})->rows(10)) == [2])
+assert(ids(Comment->where(target: {type: "post", id: 1}, text: "z")->rows(10)) == [])
+assert(Comment->update(3, {target: {type: "video", id: 2}, text: "moved"}).affected == 1)
+assert(Comment->findBy(id: 3)?.text == "moved")
+assert(ids(Comment->where(target: {type: "video", id: 2})->rows(10)) == [3])
+
+// Only a listed model with a whole ID is stored.
+for target in [1, null, "post", {type: "post"}, {id: 1}, {type: "user", id: 1}, {type: "post", id: "1"}, {type: "post", id: null}, {type: null, id: 1}, {type: "post", id: 1, extra: 1}] {
+    assert(Comment->create({id: 9, target: target, text: "x"}).code == "invalid_field")
+    assert(Comment->update(1, {target: target}).code == "invalid_field")
+}
+// The database refuses another model too, and a row it let in is not read.
+assert(sql.execute("INSERT INTO comments (id, target_type, target_id, text) VALUES (9, 'user', 1, 'x')").code == "sql_constraint")
+
+// Two fields of one name in the table, and a flag the columns cannot keep.
+export orm Clash(table: "clashes") { id: orm.Id, on: Post.Id | Video.Id, on_id: int }
+export orm Single(table: "singles") { id: orm.Id, on: Post.Id | Video.Id(unique) }
+fn refused(kind: string): bool {
+    let post = {table: "posts", key: "id", fields: {id: orm.Field.integer}, nullable: []}
+    let note = {table: "comments", key: "id", fields: {id: orm.Field.integer, target: orm.Field.integer}, nullable: [], targets: {target: ["post", "video"]}}
+    if kind == "clash" { let done = Clash()->find(1) catch ModelError => return true }
+    if kind == "flag" { let done = Single() catch ModelError => return true }
+    // A relation that does not say its model would read every model's rows.
+    let unsaid = post->set("relations", {notes: {kind: "HasMany", by: "target", model: note}})->set("load", ["notes"])
+    if kind == "unsaid" { let done = orm.find(unsaid, 1) catch ModelError => return true }
+    let wrong = post->set("relations", {notes: {kind: "HasMany", by: "target", target: "user", model: note}})->set("load", ["notes"])
+    if kind == "wrong" { let done = orm.find(wrong, 1) catch ModelError => return true }
+    return false
+}
+for kind in ["clash", "flag", "unsaid", "wrong"] { assert(refused(kind)) }
+assert(sql.rollback(plan).ok)
+echo "storage passed"
