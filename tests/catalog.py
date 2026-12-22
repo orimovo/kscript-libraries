@@ -73,6 +73,33 @@ class Catalog(unittest.TestCase):
         self.assertIn(digest, files["kscript.lock"])
         self.assertNotEqual(files["kscript.json"], (self.libs / "kscript.json").read_bytes().decode())
 
+    def test_the_issues_starter_is_the_tested_example_with_the_client(self):
+        self.assertFalse(any(k.startswith("_starter/") for k in json.loads(self.bundle("stable")[CATALOG])["files"]))
+        shutil.copytree(ROOT / "examples/issues-web", self.root / "examples/issues-web")
+        (self.root / "tests").mkdir(exist_ok=True)
+        shutil.copyfile(ROOT / "tests/issue-contract.test.kscript", self.root / "tests/issue-contract.test.kscript")
+        self.output = self.root / "with starter"
+        files = json.loads(self.bundle("stable")[CATALOG])["files"]
+        client = files["_starter/issues/public/component.js"]
+        self.assertEqual(client, (self.libs / "kscript-component/client/component.js").read_bytes().decode())
+        # Every source of the example ships, and every package it names is here.
+        for path in (ROOT / "examples/issues-web").glob("*.kscript"):
+            self.assertEqual(files["_starter/issues/" + path.name], path.read_bytes().decode())
+        for dep in json.loads(files["_starter/issues/kscript.json"])["dependencies"].values():
+            self.assertIn(dep["path"] + "/src/index.kscript", files)
+        # A missing source is an error, not a smaller starter.
+        (self.root / "examples/issues-web/STARTER.md").unlink()
+        self.output = self.root / "incomplete"
+        self.reject()
+        # Without one of its packages there is no starter at all.
+        shutil.copyfile(ROOT / "examples/issues-web/STARTER.md", self.root / "examples/issues-web/STARTER.md")
+        view = self.libs / "kscript-view/kscript.json"
+        view.write_text(json.dumps(json.loads(view.read_bytes()) | {"kscript": ">=9.0.0"}))
+        self.output = self.root / "without view"
+        self.assertEqual(self.cli("--compiler", "0.5.0").returncode, 0)
+        files = json.loads((self.output / CATALOG).read_bytes())["files"]
+        self.assertFalse(any(k.startswith("_starter/") for k in files))
+
     def test_compiler_range_keeps_only_supported_packages(self):
         graph = self.libs / "kscript-graph/kscript.json"
         graph.write_text(json.dumps(json.loads(graph.read_bytes()) | {"kscript": ">=0.5.0"}))

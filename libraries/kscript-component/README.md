@@ -8,6 +8,7 @@ Add the shared packages alongside it: `kscript/html`, `kscript/view` and [the we
 | --- | --- |
 | Actions known when you write the code | [`action` methods](#declared-actions), checked by the compiler |
 | The same, with revisions, conflicts and field errors handled | [A declared component in the page lifecycle](#a-declared-component-in-the-page-lifecycle) |
+| One component replaced without a page load, when scripts are on | [The optional client](#update-in-place-with-the-optional-client) |
 | Actions the application picks for each user and row | [An action list built at run time](#instances-built-at-run-time) |
 
 ## Declared actions
@@ -147,6 +148,58 @@ An `int` input accepts the text a form sends: whole decimals such as `12` or `-3
 
 `python3 -B tests/reactive.py` runs one set of HTTP tests against that example and the one built at run time.
 
+## Update in place with the optional client
+
+`client/component.js` sends the same forms and replaces one component instead of the page. Nothing depends on it: with scripts off, or if it fails to load, every form still posts.
+
+⚠️ Preview. The [example](examples/enhanced-counters.kscript) uses `bind` and `on:submit`, so it needs a compiler newer than 0.13.0.
+
+| Step | Do this |
+| --- | --- |
+| 1 | Copy `client/component.js` into a folder that you serve with `http.serveFile` and `--public` |
+| 2 | Put `<script type="module" src="/static/component.js"></script>` in the page's `<head>` |
+| 3 | List the text of `component.policy` under `http.contentSecurityPolicy` in the application's `kscript.json`, and send it as the `Content-Security-Policy` of that page only |
+| 4 | Render each component with `component.enhanced(snapshot, url)`. A GET of `url` must answer with that same component |
+| 5 | Give each form its own `action="/path"` after `on:submit` when a page holds several components |
+| 6 | Answer the client with `component.partial(content, status)` when `component.asked(request, id)` is true, else as before |
+
+```text
+// After the same checks, write and fresh read for both.
+if component.asked(request, id) => return component.partial(component.enhanced(shown, url), status)
+```
+
+| Piece | Behaviour |
+| --- | --- |
+| `component.enhanced(snapshot, url, messages?)` | `component.content`, marked for the client |
+| `component.region(id, revision, url, content, messages?)` | The same marks around markup that is not a snapshot, as in the [issue tracker](../../examples/issues-web/README.md) |
+| `component.asked(request, id)` | True when the client asks for this one component. It picks the form of the answer. ⚠️ It proves nothing about the sender |
+| `component.partial(content, status)` | 200, 409 or 422 with the one component |
+| `component.Messages` | The texts for each outcome. Pass your own to translate them |
+
+### What the user sees
+
+| Case | With the client | Without it |
+| --- | --- | --- |
+| Loading | The component is marked busy and announced. A second press is ignored until the answer arrives | The browser's own loading |
+| Saved | The new state, in place. Focus, selection and unsaved text elsewhere stay | A redirect to the page |
+| 409 | The latest state, with the user's text kept. Pressing again tries once more | The page with a message and the latest state |
+| 422 | The first field with `aria-invalid="true"` gets the focus. The text stays | The page with the error |
+| Other 4xx | A message. Nothing else changes | The error page |
+| No answer, 5xx, or an answer the client cannot trust | It reads the current state from `url` once. It never sends the POST again | The browser's error page |
+
+- One change at a time for each component. Others on the page are not held up.
+- It drops an answer with an older revision, another or a repeated ID, a script, a frame or an `on…` attribute.
+- After an answer that confirms a change, the component dispatches `component:saved` with `{id, action, revision}`.
+- An element keeps its identity through `data-key`, `id`, a form's action or a control's name. Give repeated rows a `data-key`.
+- The browser handles these forms itself: a `target`, a file input, another encoding, or a component that holds a frame, a script, a style or another component.
+- ⚠️ When the write is done but the fresh read fails, answer 503, never a 4xx. The client then reads again instead of reporting a refusal.
+- ⚠️ `script-src 'self'` allows every script on your origin. Never serve users' uploads from it.
+- ⚠️ With `kscript/auth`, a page that holds a form must send `Referrer-Policy: same-origin`, declared under `http.referrerPolicy`. Otherwise the browser posts `Origin: null` and the application answers 403, with or without the client.
+
+Not built: changes shown before the server confirms them, and checking input while the user types.
+
+Check: `python3 -B tests/component_client.py CLI SERVICES`, with `--browser` for Chromium.
+
 ## Instances built at run time
 
 `component.instance` takes an ID, server-side state and a list of actions. The library checks the request against that list. It needs no `component Name { … }` block.
@@ -252,7 +305,7 @@ For an editable label, pass `[component.bind(web.rule("label", maxLength: 64), "
 - Pass the same set of authorized instances to render and dispatch. Each ID must be unique on the page and each action name unique within its instance. Use [web field names](../kscript-web/README.md) for both. The library checks declarations and rejects ambiguous names. Each instance needs at least one action. A page can have up to 128 actions.
 - State remains in the application. Only the labels, field values, errors and button text you choose to display reach the page alongside the action key and CSRF token. The library escapes these display strings and never evaluates action names as code.
 - Dispatch accepts POST only and applies the same route, origin, CSRF and input checks as `component.submit`. A token can be replayed while valid. Enforce authorization again when writing and use atomic updates for concurrent clicks.
-- This is a full-page interaction. The library has no client runtime, automatic state store or automatic component discovery.
+- This is a full-page interaction. The library has no automatic state store or component discovery. The [optional client](#update-in-place-with-the-optional-client) only works with declared components.
 
 ### Standalone forms
 

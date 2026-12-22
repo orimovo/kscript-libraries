@@ -1,8 +1,11 @@
 """Close an issue through a plain form and a component, on the VM and standalone.
 
 Run with python3 -B tests/issues_web.py /path/to/kscript /path/to/kscript-services.
-The hand-written form and the component run the same requests. No browser script runs: every request is a form post or a page read over a
-private loopback listener, with disposable SQLite stores.
+The hand-written form and the component run the same requests, as form posts and
+page reads over a private loopback listener, with disposable SQLite stores. The
+component runs them again as the optional client sends them. Add --browser for
+Chromium with scripts on and off (see issues_web.js). It needs Node with
+Playwright on its module path, and openssl for a disposable certificate.
 """
 
 import argparse
@@ -10,11 +13,16 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import http.client
 import json
+import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import sqlite3
+import ssl
+import subprocess
 import tempfile
+import threading
 from urllib.parse import urlencode
 
 from browser_auth import configure
@@ -27,6 +35,7 @@ ORIGIN = "https://" + HOST
 PASSWORD = "Disposable passphrase!"
 TITLE = 'Joë\'s <script>alert("x")</script> & {csrf} $1'
 OTHER = "Team nine issue"
+CLIENT = '<script type="module" src="/static/component.js"></script>'
 WORKER = {"kscript/job", "kscript/queue", "kscript/worker"}
 # (account, team, may edit). The outsider has an account and no membership.
 ACCOUNTS = [("editor", 7, 1), ("reader", 7, 0), ("outsider", None, 0), ("neighbour", 9, 1)]
@@ -34,6 +43,8 @@ ACCOUNTS = [("editor", 7, 1), ("reader", 7, 0), ("outsider", None, 0), ("neighbo
 
 def prepare(cli, app):
     shutil.copytree(ROOT / "examples/issues-web", app)
+    (app / "public").mkdir()
+    shutil.copyfile(ROOT / "libraries/kscript-component/client/component.js", app / "public/component.js")
     manifest = app / "kscript.json"
     original = manifest.read_text(encoding="utf-8")
     spec = json.loads(original)
@@ -130,7 +141,11 @@ def browser(address):
             body = response.read().decode()
         assert response.status in ([status] if isinstance(status, int) else status), (path, status, response.status)
         assert response.getheader("Cache-Control") == "no-store"
-        assert "<script" not in body
+        # Only the component's own page loads the client, and nothing else.
+        assert "<script" not in body.replace(CLIENT, "", 1)
+        # Without this a real browser posts `Origin: null` and is refused.
+        assert "<form" not in body or "<html" not in body or response.getheader("Referrer-Policy") == "same-origin"
+        assert CLIENT not in body or path.startswith("/cards/")
         issued = response.getheader("Set-Cookie", "")
         if issued:
             assert issued.endswith("; Secure; HttpOnly; SameSite=Lax")
@@ -160,7 +175,14 @@ def state(store):
             sql(store, "SELECT team, issue, revision FROM notices ORDER BY team, issue, revision"))
 
 
-def exercise(request, store, base, action):
+def asking(request, key):
+    """The same requests as the optional client sends them."""
+    def ask(path, status=200, cookie=None, data=None, **extra):
+        return request(path, status, cookie, data, **{"X-KScript-Component": key}, **extra)
+    return ask
+
+
+def exercise(request, store, base, action, enhanced=False):
     """The same requests for the form (`/issues`) and the component (`/cards`).
 
     `action` holds what the pressed button adds: nothing for the plain form.
@@ -176,7 +198,8 @@ def exercise(request, store, base, action):
     neighbour, neighbour_csrf = accounts["neighbour"]
 
     page = request(path, cookie=cookie)[0]
-    assert "<script" not in page and "&lt;script&gt;" in page and OTHER not in page
+    assert "&lt;script&gt;" in page and OTHER not in page
+    assert (CLIENT in page) == (base == "/cards" and not enhanced) and ("<html" in page) != enhanced
     assert "Joë&#39;s" in page and "&#123;csrf}" in page
     assert page.count(f'action="{close}"') == 1 and 'name="revision" value="12"' in page
     assert token(page) == csrf
@@ -246,8 +269,10 @@ def exercise(request, store, base, action):
     sql(store, "DELETE FROM outbox")
     assert state(store) == start
 
-    _, _, response = request(close, 303, cookie, fields)
-    assert response.getheader("Location") == path
+    # A page redirects. The client gets the saved card at once.
+    body, _, response = request(close, 200 if enhanced else 303, cookie, fields)
+    assert response.getheader("Location") == (None if enhanced else path)
+    assert not enhanced or 'data-live-revision="13"' in body
     page = request(path, cookie=cookie)[0]
     assert "Closed" in page and "<form" not in page
     closed = state(store)
@@ -258,10 +283,10 @@ def exercise(request, store, base, action):
 
     # Two submissions of one revision make one change and one outbox row.
     def submit(_):
-        return request(close, [303, 409], neighbour, dict(fields, csrf=neighbour_csrf, team=9))[2].status
+        return request(close, [200 if enhanced else 303, 409], neighbour, dict(fields, csrf=neighbour_csrf, team=9))[2].status
 
     with ThreadPoolExecutor(2) as pool:
-        assert sorted(pool.map(submit, range(2))) == [303, 409]
+        assert sorted(pool.map(submit, range(2))) == [200 if enhanced else 303, 409]
     assert state(store)[1] == [(7, 7, 13, 0), (9, 7, 13, 0)]
 
     request("/logout", 403, cookie, dict(csrf=reader_csrf))
@@ -269,7 +294,48 @@ def exercise(request, store, base, action):
     request(path, 403, cookie)
 
 
-def verify(cli, provider, root):
+def chromium(address, store, folder):
+    """The application only answers its HTTPS origin, so put TLS in front of it."""
+    key, cert = folder / "key.pem", folder / "cert.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1",
+                    "-subj", "/CN=" + HOST, "-keyout", key, "-out", cert], check=True, capture_output=True, timeout=30)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def pump(source, target):
+        try:
+            while data := source.recv(65536):
+                target.sendall(data)
+        except OSError:
+            pass
+
+    def relay(plain):
+        try:
+            with context.wrap_socket(plain, server_side=True) as client, socket.create_connection(address, timeout=20) as server:
+                threading.Thread(target=pump, args=(client, server), daemon=True).start()
+                pump(server, client)
+        except OSError:
+            pass
+
+    def accept():
+        while True:
+            try:
+                plain, _ = listener.accept()
+            except OSError:
+                return
+            plain.settimeout(20)
+            threading.Thread(target=relay, args=(plain,), daemon=True).start()
+
+    threading.Thread(target=accept, daemon=True).start()
+    try:
+        config = dict(origin=ORIGIN, host=HOST, port=listener.getsockname()[1], backend=address[1], store=store, password=PASSWORD)
+        subprocess.run(["node", ROOT / "tests/issues_web.js"], input=json.dumps(config).encode(), env=dict(os.environ), timeout=120, check=True)
+    finally:
+        listener.close()
+
+
+def verify(cli, provider, root, visual=False):
     web = root / "web"
     prepare(cli, web)
     # Each entry has its own lock, so each gets its own copy of the application.
@@ -301,16 +367,27 @@ def verify(cli, provider, root):
         execute("refused", service)
         assert state(store) == start
 
-        flags = ["--service", service, "--workers", "2"]
+        flags = ["--service", service, "--workers", "2", "--public", web / "public"]
         command = ([server, "--serve", "--listen", "127.0.0.1:0", *flags] if native else
                    [cli, "serve", "--port", "0", *flags, "--locked"])
         with listening(command, web) as (_, address):
-            for base, action in [("/issues", {}), ("/cards", {"_action": "close"})]:
-                exercise(browser(address), store, base, action)
-                if base == "/issues":
-                    # The component starts from the same rows as the form.
-                    sql(store, "UPDATE issues SET closed = 0, revision = 12, change = ''")
-                    sql(store, "DELETE FROM outbox")
+            def reset():
+                sql(store, "UPDATE issues SET closed = 0, revision = 12, change = ''")
+                sql(store, "DELETE FROM outbox")
+
+            send = browser(address)
+            exercise(send, store, "/issues", {})
+            # The component starts from the same rows as the form.
+            reset()
+            exercise(send, store, "/cards", {"_action": "close"})
+            reset()
+            exercise(asking(send, "issue7"), store, "/cards", {"_action": "close"}, enhanced=True)
+            if visual:
+                reset()
+                chromium(address, store, private)
+                reset()
+                sql(store, "UPDATE issues SET closed = 1, revision = 13")
+                sql(store, "INSERT INTO outbox (team, issue, revision) VALUES (7, 7, 13), (9, 7, 13)")
 
         execute("worker", background)
         delivered = [(7, 7, 13), (9, 7, 13)]
@@ -346,7 +423,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
     parser.add_argument("provider", type=Path)
+    parser.add_argument("--browser", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
-        verify(args.cli.resolve(strict=True), args.provider.resolve(strict=True), Path(directory).resolve())
+        verify(args.cli.resolve(strict=True), args.provider.resolve(strict=True), Path(directory).resolve(), args.browser)
     print("Issue tracker passed for the form and the component: authorised edit, denied edits without effects, outbox delivered once")

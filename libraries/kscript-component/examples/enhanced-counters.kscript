@@ -1,0 +1,142 @@
+import "kscript/component" as component
+import "kscript/http" as http
+import "kscript/middleware" as gate
+import "kscript/view" as view
+import "kscript/web" as web
+import "example/counters" as model
+
+// Two counters on one page, without frames. Every form posts and the page
+// answers with scripts off. With the optional client, only the counter that was
+// used is replaced. The checks, the store and the write are the same.
+type Label with [string] { trim, min: 1, max: 64 }
+
+component CounterCard {
+    id: string
+    label: string
+    count: int
+    editable: bool
+    error: string
+
+    computed caption(): string => "{label} — Count is {count}"
+    action increment() => {count: count + 1}
+    action rename(label: Label) => {label: label->toString()}
+
+    ```html
+<form on:submit={increment} action="/live/{id}">
+  <button>{caption()}</button>
+</form>
+<k:if editable>
+<form on:submit={rename} action="/live/{id}">
+  <label>Name <input bind={label} value="{label}" aria-invalid="{error.length > 0}">
+  <k:if (error != "")><span role="alert">{error}</span></k:if></label>
+  <button>Rename</button>
+</form>
+</k:if>
+    ```
+}
+
+fn cardOf(row: model.Counter, error: string = ""): CounterCard {
+    return {id: row.id, label: row.label, count: row.count, editable: row.editable == 1, error: error}
+}
+
+// The row's own permission decides what may be called, not the markup.
+fn present(row: model.Counter, token: string, error: string = ""): component.Snapshot {
+    let key = component.key(row.id, token, row.revision)
+    let allowed: list<string> = row.editable == 1 ? ["increment", "rename"] : ["increment"]
+    return component.declared(key, row, allowed, CounterCard.view(cardOf(row, error), key))
+}
+
+fn load(session: model.Session, id: string): component.Snapshot {
+    let stored = session->load(id)
+    if stored.status != http.ok => return stored
+    return present(stored.components[0].state, stored.token)
+}
+
+// The component says what the action changes. The store owns the write.
+fn apply(session: model.Session, page: component.Page, change: component.Change): component.Page {
+    let row: model.Counter = change.state
+    let action: CounterCard.Action = change.action
+    let next: CounterCard = CounterCard.apply(cardOf(row), action, change.values) catch Validation => return page->refused(component.inputErrors(err))
+    let write: component.Change = {
+        id: change.id, state: change.state, action: change.action, values: {label: next.label},
+        token: change.token, revision: change.revision
+    }
+    return page->saved(session->save(write))
+}
+
+fn marked(shown: component.Snapshot, id: string): view.Html => component.enhanced(shown, "/live/{id}")
+
+// The whole page. `changed` replaces the counter that was just posted, so its
+// error or its latest state is what the reader sees.
+fn dashboard(ctx: web.Context, session: model.Session, changed: component.Snapshot? = null, id: string = "", status: http.StatusCode = http.ok): web.Response {
+    let stored = session->load()
+    if stored.status != http.ok { return ctx->error(stored.status) }
+    var cards = Cards(null, null)
+    for item in stored.components {
+        let shown = changed != null and item.id == id ? changed : load(session, item.id)
+        if shown.status != http.ok { return ctx->error(shown.status) }
+        cards = Cards(cards, marked(shown, item.id))
+    }
+    let notice = status == http.conflict ? "This counter changed. Review it and try again." : ""
+    let body: string = Dashboard(notice, cards)
+    return {status: status, body: body, contentType: "text/html", allow: "", headers: {"Content-Security-Policy": component.policy}}
+}
+
+view Cards(before: view.Html?, next: view.Html?) { ```html
+{before}{next}
+``` }
+
+view Dashboard(notice: string, cards: view.Html) {
+    ```html
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Counters</title><script type="module" src="/static/component.js"></script></head>
+<body><main>
+  <h1>Counters</h1>
+  <k:if (notice != "")><p role="alert">{notice}</p></k:if>
+  {cards}
+</main></body>
+</html>
+    ```
+}
+
+fn counter(ctx: web.Context, session: model.Session): web.Response {
+    let id: string = ctx.params.id
+    var page = component.open(ctx.request, load(session, id))
+    let change = page.change
+    if change != null { page = apply(session, page, change) }
+    if page.reload { page = page->refresh(load(session, id)) }
+    let status = page.status
+    if not (status in [http.ok, http.conflict] or page.errors->has("label")) { return page->reply(ctx.request) }
+    let row: model.Counter = page.snapshot.declared?.state ?? {}
+    let error = page.errors->has("label") ? "Enter a name from 1 to 64 characters." : ""
+    let shown = present(row, page.snapshot.token, error)
+    // Everything above is the same for both. Only the answer differs.
+    if component.asked(ctx.request, id) => return component.partial(marked(shown, id), status)
+    if status != http.ok => return dashboard(ctx, session, shown, id, status)
+    // A reload of the page must not post again.
+    return {status: http.seeOther, body: "", contentType: "text/plain", allow: "", location: "/"}
+}
+
+fn handle(ctx: web.Context, session: model.Session): web.Response {
+    if not ctx->isReady() { return ctx->error(ctx.status) }
+    if ctx.name == "dashboard" { return dashboard(ctx, session) }
+    return counter(ctx, session)
+}
+
+fn main() {
+    let request = http.receive()
+    if http.serveFile(request) => return
+    let session = model.session(request)
+    let routes = gate.pipeline([
+        gate.group([
+            web.route(http.Method.GET, "/", "dashboard"),
+            web.route(http.Method.GET, "/live/:id", "counter"),
+            web.route(http.Method.POST, "/live/:id", "counter")
+        ], [gate.available(session.available), gate.signedIn(session.signedIn)])
+    ])
+    let context = routes->dispatch(request)
+    let response = context->finish(handle(context, session))
+    if not http.respond(request, response.status, response.body, response.contentType, response.allow,
+        location: response.location ?? "", headers: response.headers ?? {}) => throw HttpWrite "Could not send response"
+}

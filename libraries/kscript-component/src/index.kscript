@@ -217,6 +217,12 @@ fn occurrences(text: string, part: string): int => text->split(part).length - 1
 /// Throws Component when a form lacks its hidden fields or when the view offers
 /// an action outside `allowed`.
 export fn content(snapshot: Snapshot): view.Html {
+    let checked = markupOf(snapshot)
+    return Section(instanceId(snapshot), checked)
+}
+
+// The checked markup of a declared component, before the section around it.
+fn markupOf(snapshot: Snapshot): view.Html {
     let given = snapshot.declared
     if given == null => throw Component "Expected a snapshot from component.declared"
     let card = checkedCard(given)
@@ -239,10 +245,10 @@ export fn content(snapshot: Snapshot): view.Html {
     if pieces[0]->contains(hidden) or (not bare and pieces[0]->contains('name="_action"')) => throw Component "Put component.fields and each action inside a form"
     if bare {
         // Nothing to post means no form and no token either.
-        return Section(card.id, offered.length == 0 ? card.content : Wrapped(fields(key), card.content))
+        return offered.length == 0 ? card.content : Wrapped(fields(key), card.content)
     }
     for piece in pieces->slice(1) { checkForm(piece, hidden) }
-    return Section(card.id, card.content)
+    return card.content
 }
 
 // The lower-case attribute names of one start tag, read as a browser reads them
@@ -577,4 +583,47 @@ export fn reply(self: Page, request: http.Request): web.Response {
     if snapshot.declared != null { return ctx->html(content(snapshot)) }
     let suffix = snapshot.revision == null ? "" : ".{snapshot.revision}"
     return ctx->html(sections(snapshot.components, snapshot.token, suffix))
+}
+
+// The optional browser client. Without it every form below still posts and the
+// page still answers, so nothing here may be needed for a change to work.
+
+/// The Content-Security-Policy for a page that loads the client from this site.
+/// List this exact text under `http.contentSecurityPolicy` in the application's
+/// `kscript.json`, and send it only with pages that load the client. It allows
+/// no inline script, no other site and no frame.
+export const policy: string = "default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
+
+view Region(id: string, revision: Revision, url: string, content: view.Html, messages: Messages) {
+    ```html
+<section id="live-{id}" data-live-key="{id}" data-live-revision="{revision}" data-live-url="{url}" data-live-saving="{messages.saving}" data-live-saved="{messages.saved}" data-live-conflict="{messages.conflict}" data-live-invalid="{messages.invalid}" data-live-refused="{messages.refused}" data-live-uncertain="{messages.uncertain}">{content}<p role="status" data-live-status></p></section>
+    ```
+}
+
+/// Marks `content` so that the optional client may send its forms and replace
+/// it in place. `url` is the path on this site whose GET answers with this same
+/// region. Use `enhanced` for a snapshot from `component.declared`.
+export fn region(id: string, revision: Revision, url: string, content: view.Html, messages?: Messages): view.Html {
+    if not web.fieldName(id) => throw Component "Invalid component ID"
+    if not url->startsWith("/") or url.length > 2048 or not url->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/-._~?=&%") or url->contains("//") => throw Component "A component is read from a path on this site"
+    return Region(id, revision, url, content, messages ?? Messages())
+}
+
+/// `content(snapshot)` marked for the optional client. See `region`.
+export fn enhanced(snapshot: Snapshot, url: string, messages?: Messages): view.Html {
+    let checked = markupOf(snapshot)
+    return region(instanceId(snapshot), snapshot.revision ?? 0, url, checked, messages)
+}
+
+/// True when the optional client asks for this one component instead of a page.
+/// It chooses how to answer and never what is allowed.
+export fn asked(request: http.Request, id: string): bool => request.headers->get("x-kscript-component", "") == id
+
+/// The answer to the optional client: one marked component with the status of
+/// the change. Use it only when `asked` is true, after the same checks and the
+/// same fresh read as for a page.
+export fn partial(content: view.Html, status: http.StatusCode = http.ok): web.Response {
+    if not (status in [http.ok, http.conflict, http.unprocessableContent]) => throw Component "A component answers with 200, 409 or 422"
+    let body: string = content
+    return {status: status, body: body, contentType: "text/html", allow: ""}
 }

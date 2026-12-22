@@ -338,6 +338,7 @@ jobs:
           python3 -B tests/component_form.py "$cli"
           python3 -B tests/webstack.py "$cli" "$service"
           python3 -B tests/reactive.py "$cli" "$service"
+          python3 -B tests/component_client.py "$cli" "$service"
           python3 -B tests/application.py "$cli" "$service"
           python3 -B tests/fullstack.py "$cli" "$service"
           python3 -B tests/issues_web.py "$cli" "$service"

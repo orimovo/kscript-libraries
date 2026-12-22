@@ -35,3 +35,14 @@ export interface Page {
     change: Change?,
     reload: bool
 }
+
+/// What the optional client tells the user after each outcome. `uncertain`
+/// covers no answer and a server error: the change may have been saved.
+export struct Messages {
+    saving: string = "Saving…",
+    saved: string = "Saved.",
+    conflict: string = "Not saved. This changed since you opened it. Check it and try again.",
+    invalid: string = "Not saved. Check what you entered.",
+    refused: string = "You cannot do this now. Reload the page.",
+    uncertain: string = "This may not have been saved. Check it and try again."
+}
