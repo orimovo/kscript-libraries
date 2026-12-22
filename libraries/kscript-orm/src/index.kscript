@@ -28,6 +28,8 @@ fn checked(item: Model): Model {
     for name, value in item.targets ?? {} {
         let models: list<string> = value
         if not item.fields->has(name) or name == item.key or name in item.nullable or models.length < 2 => throw ModelError "Invalid target field"
+        // Two models of one name would read each other's rows.
+        for i in 1..models.length { if models[i] in models->slice(0, i) => throw ModelError "Repeated target model" }
         for column in [name + "_type", name + "_id"] {
             if not identifier(column) or item.fields->has(column) => throw ModelError "Another field uses this target's column"
         }
@@ -110,7 +112,7 @@ export fn field(self: Model, name: string, type: FieldType): Model {
     }
     if type.targets != null {
         // Its two columns are unique only together, which `unique` cannot say.
-        if type.unique == true or type.hidden == true => throw ModelError "A field that names one of several models takes no flag"
+        if type.unique == true or type.hidden == true or type.nullable => throw ModelError "A field that names one of several models takes no flag"
         return self->set("fields", self.fields->set(name, kind(type)))->set("targets", (self.targets ?? {})->set(name, type.targets))
     }
     let nullable = type.nullable ? self.nullable->push(name) : self.nullable
@@ -464,7 +466,8 @@ fn unloaded(kind: string): map {
 fn partner(relation: Relation): Model {
     let other = relation.model
     if other == null => throw ModelError "This relation cannot be used here"
-    return checked(other)
+    // A condition on the other model would be ignored, so it is refused.
+    return unfiltered(other)
 }
 
 // Where a many to many relation keeps its pairs. Without a link model it is
@@ -483,7 +486,7 @@ fn linkTable(owner: Model, relation: Relation): string {
         }
         return name
     }
-    let item = checked(link)
+    let item = unfiltered(link)
     if not item.fields->has(relation.by) or not item.fields->has(to) or isTarget(item, relation.by) or isTarget(item, to) => throw ModelError "The link model lacks a linking field"
     return item.table
 }

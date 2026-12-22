@@ -64,8 +64,13 @@ fn refused(kind: string): bool {
     if kind == "unsaid" { let done = orm.find(unsaid, 1) catch ModelError => return true }
     let wrong = post->set("relations", {notes: {kind: "HasMany", by: "target", target: "user", model: note}})->set("load", ["notes"])
     if kind == "wrong" { let done = orm.find(wrong, 1) catch ModelError => return true }
+    let twice = note->set("targets", {target: ["post", "post"]})
+    if kind == "twice" { let done = orm.find(twice, 1) catch ModelError => return true }
+    let plain = {table: "comments", key: "id", fields: {id: orm.Field.integer, post: orm.Field.integer}, nullable: [], match: [["id", 1]]}
+    let narrowed = post->set("relations", {notes: {kind: "HasMany", by: "post", model: plain}})->set("load", ["notes"])
+    if kind == "narrowed" { let done = orm.find(narrowed, 1) catch ModelError => return true }
     return false
 }
-for kind in ["clash", "flag", "unsaid", "wrong"] { assert(refused(kind)) }
+for kind in ["clash", "flag", "unsaid", "wrong", "twice", "narrowed"] { assert(refused(kind)) }
 assert(sql.rollback(plan).ok)
 echo "storage passed"
