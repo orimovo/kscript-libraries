@@ -117,8 +117,14 @@ echo "reads passed"
     assert build.returncode == 0, build
     native = invoke(standalone, "--connect", address)
     assert native.returncode == 0 and native.stdout == "reads passed\n", native
-    once = ["SET", "PING", "GET", "GET", "EXISTS", "EXISTS", "EXPIRE", "DEL", "GET", "INCR", "DEL"]
-    assert Redis.seen == once * 2, Redis.seen
+    # The reads of the block start together, so only they arrive in any order.
+    block = ["PING", "GET", "GET", "EXISTS", "EXISTS"]
+    after = ["EXPIRE", "DEL", "GET", "INCR", "DEL"]
+    size = 1 + len(block) + len(after)
+    assert len(Redis.seen) == 2 * size, Redis.seen
+    for once in (Redis.seen[:size], Redis.seen[size:]):
+        assert once[0] == "SET" and once[1 + len(block):] == after, Redis.seen
+        assert sorted(once[1:1 + len(block)]) == sorted(block), Redis.seen
     print("Redis reads in parallel blocks passed on locked VM and standalone")
 
 
