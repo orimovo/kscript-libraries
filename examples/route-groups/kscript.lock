@@ -88,10 +88,10 @@
         "parts": {
           "types.kscript": "9bdec124f7796175eb9c7bff0c361d1b8712454124fa7f4c31935ce339832603"
         },
-        "sha256": "71cbeee99d406cc594e8d94329589cd8a8a41a85d68a9675781af74fb9b1c777",
-        "version": "0.1.0-rc.15"
+        "sha256": "e53441d367245bb2fc81c3c7c9c9c96fca63ae9620f543226e96627925988ed9",
+        "version": "0.1.0-rc.16"
       },
-      "sha256": "47effd04808ef927befc5c1e4b4f879c19fe5802203b80b73a5abda3e5b306fd"
+      "sha256": "45cf494aa074af317fb227382cc92716698e14a08edd0ce6a8e106c90d8c4c40"
     },
     "main.kscript": {
       "imports": {

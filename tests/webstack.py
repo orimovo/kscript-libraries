@@ -90,7 +90,8 @@ let ctx: web.Context = {request: request, status: http.ok, name: "save", params:
 def lifecycle(kscript, app):
     # No database, service or listener grant is needed for the lifecycle or
     # a single-instance request.
-    for script, name in (("component-lifecycle.test.kscript", "lifecycle"), ("component-request.test.kscript", "request")):
+    for script, name in (("component-lifecycle.test.kscript", "lifecycle"), ("component-request.test.kscript", "request"),
+                         ("component-declared.test.kscript", "declared")):
         shutil.copyfile(ROOT / "tests" / script, app / script)
         exe = app / (name + SUFFIX)
         run([kscript, "lock", script], app)

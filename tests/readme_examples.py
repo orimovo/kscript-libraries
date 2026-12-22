@@ -31,7 +31,8 @@ INVENTORY = {
        "middleware net policy process query redis router search shared storage style test xml docs-site static-site",
     2: "ai crypto docker html openapi providers release sql view web",
     3: "http mail migration orm",
-    5: "component queue routes",
+    5: "queue routes",
+    6: "component",
 }
 NEEDS_HOST = {
     "ai:2": "user's Ollama server",
@@ -114,7 +115,7 @@ def context(case, code, first):
         return first + code
     if case == "routes:3":
         return 'import "kscript/routes" as routes\n' + code
-    if case == "component:2":
+    if case == "component:3":
         return code + '''
 let ctx: web.Context = {
     request: {status: 200, method: "GET", path: "/counters", query: "", headers: {cookie: "session=fixture"}, body: ""},
@@ -126,9 +127,9 @@ assert(result.status == 200 and result.body->contains("left.increment"))
     return code + {
         "auth:1": 'assert(not canRead({}, null))',
         "html:1": "assert(render('<Sam> & {name}')->contains('&lt;Sam&gt; &amp; {name}'))",
-        "component:3": 'assert(dashboard()->contains("/live/right"))',
-        "component:4": 'assert(page(0, 5, "a"->repeat(64))->contains("left.increment"))',
-        "component:5": 'assert(render("<title>", "b"->repeat(64))->contains("&lt;title&gt;"))',
+        "component:4": 'assert(dashboard()->contains("/live/right"))',
+        "component:5": 'assert(page(0, 5, "a"->repeat(64))->contains("left.increment"))',
+        "component:6": 'assert(render("<title>", "b"->repeat(64))->contains("&lt;title&gt;"))',
         "release:1": 'assert(rollout("stage").attempts == 2)',
         "web:2": 'let request: http.Request = {status: http.ok, method: http.Method.POST, path: "/", query: "", '
                  'headers: {"content-type": "application/x-www-form-urlencoded"}, body: "title=&tag=x"}\n'
@@ -164,7 +165,7 @@ assert(sql.migrate([sql.migration(1, [
     "INSERT INTO posts VALUES (1, 1, 'Tea')"
 ], ["DROP TABLE profiles", "DROP TABLE posts", "DROP TABLE users"])]).ok)
 '''
-    if case == "component:2":
+    if case == "component:3":
         return f'''import "kscript/sql" as sql
 assert(sql.migrate([sql.migration(1, {json.dumps(SCHEMA)}, ["DROP TABLE counters", "DROP TABLE sessions"])]).ok)
 let token = "a"->repeat(64)
@@ -192,13 +193,13 @@ def exercise(cli, service, root, case, code, first):
     entry = "main.kscript"
     if case in {"test:1", "chrome:1"}:
         entry = "math.test.kscript" if case == "test:1" else "chrome.test.kscript"
-    elif case in {"auth:1", "html:1", "component:2", "component:3", "component:4", "component:5", "release:1", "web:2"}:
+    elif case in {"auth:1", "html:1", "component:3", "component:4", "component:5", "component:6", "release:1", "web:2"}:
         # Compile the original excerpt as application code first. Only the
         # generated probe is allowed to include test assertions.
         (app / entry).write_text(code, encoding="utf-8")
         entry = "probe.test.kscript"
     grants = []
-    if case.startswith(("crypto:", "queue:", "shared:", "sql:", "orm:")) or case in ("component:2", "migration:3"):
+    if case.startswith(("crypto:", "queue:", "shared:", "sql:", "orm:")) or case in ("component:3", "migration:3"):
         db = app / "data.sqlite"
         config = {"database": str(db)}
         if case.startswith("crypto:"):

@@ -6,13 +6,20 @@ export interface Binding { rule: web.Rule, label: string, value: string, error: 
 export interface Action { name: string, submit: string, bindings: list }
 /// One component instance on a page: ID, server-side state and actions.
 export interface Instance { id: string, state: map, actions: list }
+/// What each form of a declared component carries: the component ID, the form
+/// token and the revision that was shown.
+export interface Key { id: string, token: string, revision: Revision }
+/// One `component Name { … }` on a page: server-side state, the actions this
+/// user may call and its rendered markup.
+export interface Declared { id: string, state: map, allowed: list<string>, content: view.Html }
 /// A dispatched action: component ID, state, action name and the validated input.
 export interface Event { id: string, state: map, action: string, input: web.Validation }
 /// A non-negative version number for one component instance.
 export type Revision with [int] { min: 0 }
 
 /// A snapshot comes from the application. A revision scopes it to one instance.
-export interface Snapshot { status: http.StatusCode, components: list, token: string, revision?: Revision }
+/// `declared` holds that instance when it is a declared component.
+export interface Snapshot { status: http.StatusCode, components: list, token: string, revision?: Revision, declared?: Declared }
 /// A validated submission: component, action, checked values, form token and revision.
 export interface Change { id: string, state: map, action: string, values: map, token: string, revision?: Revision }
 /// The result of an application write: ok flag and rows affected.
