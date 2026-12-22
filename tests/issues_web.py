@@ -1,7 +1,7 @@
-"""Close an issue through a plain form on the locked VM and standalone builds.
+"""Close an issue through a plain form and a component, on the VM and standalone.
 
 Run with python3 -B tests/issues_web.py /path/to/kscript /path/to/kscript-services.
-No browser script runs: every request is a form post or a page read over a
+The hand-written form and the component run the same requests. No browser script runs: every request is a form post or a page read over a
 private loopback listener, with disposable SQLite stores.
 """
 
@@ -54,6 +54,9 @@ def prepare(cli, app):
     source = views.read_text(encoding="utf-8")
     views.write_text(source.replace("{record.issue.title}</h1>", "{record.issue.titel}</h1>"), encoding="utf-8")
     run([cli, "check"], app, "KS_FIELD")
+    # A page can name only a declared action.
+    views.write_text(source.replace("action close()", "fn close()"), encoding="utf-8")
+    run([cli, "check"], app, "KS_VIEW")
     views.write_text(source, encoding="utf-8")
 
     # Fixtures: accounts, and a direct store call that skips every route check.
@@ -137,9 +140,13 @@ def state(store):
             sql(store, "SELECT team, issue, revision FROM notices ORDER BY team, issue, revision"))
 
 
-def exercise(request, store):
+def exercise(request, store, base, action):
+    """The same requests for the form (`/issues`) and the component (`/cards`).
+
+    `action` holds what the pressed button adds: nothing for the plain form.
+    """
     start = state(store)
-    path = "/issues/7"
+    path = base + "/7"
     close = path + "/close"
     request(path, 403)
     accounts = {name: sign_in(request, name) for name, _, _ in ACCOUNTS}
@@ -151,38 +158,48 @@ def exercise(request, store):
     page = request(path, cookie=cookie)[0]
     assert "<script" not in page and "&lt;script&gt;" in page and OTHER not in page
     assert "Joë&#39;s" in page and "&#123;csrf}" in page
-    assert page.count('action="/issues/7/close"') == 1 and 'name="revision" value="12"' in page
+    assert page.count(f'action="{close}"') == 1 and 'name="revision" value="12"' in page
     assert token(page) == csrf
     assert "<form" not in request(path, cookie=reader)[0]
     other = request(path, cookie=neighbour)[0]
     assert OTHER in other and "Joë" not in other
     assert "Joë" not in request(path, 404, outsider)[0]
-    for missing in ["/issues/8", "/issues/07", "/issues/x", "/issues/9999999999999999999"]:
-        request(missing, 404, cookie)
+    for missing in ["/8", "/07", "/x", "/9999999999999999999"]:
+        request(base + missing, 404, cookie)
 
-    fields = dict(csrf=csrf, team=7, revision=12)
+    # The browser sends the hidden fields and the button that was pressed.
+    sent = dict(re.findall(r'<input type="hidden" name="(\w+)" value="([^"]*)"', page))
+    assert sent == dict(csrf=csrf, team="7", revision="12")
+    button = re.findall(r'<button type="submit"(?: name="(\w+)" value="(\w+)")?>', page)
+    assert button == [next(iter(action.items()), ("", ""))]
+
+    fields = dict(action, csrf=csrf, team=7, revision=12)
     # Every refusal below must leave the store exactly as it was.
     request(close, 403, None, fields)
-    request(close, 403, reader, dict(csrf=reader_csrf, team=7, revision=12))
-    request(close, 404, outsider, dict(csrf=outsider_csrf, team=7, revision=12))
-    request(close, 403, cookie, dict(csrf=reader_csrf, team=7, revision=12))
-    request(close, 403, cookie, dict(csrf="0" * 64, team=7, revision=12))
-    request(close, 422, cookie, dict(team=7, revision=12))
+    request(close, 403, reader, dict(fields, csrf=reader_csrf))
+    request(close, 404, outsider, dict(fields, csrf=outsider_csrf))
+    request(close, 403, cookie, dict(fields, csrf=reader_csrf))
+    request(close, 403, cookie, dict(fields, csrf="0" * 64))
+    for missing in fields:
+        request(close, 422, cookie, {k: v for k, v in fields.items() if k != missing})
+    # Only a declared action is callable, and only under its exact name.
+    for name in ["", "Close", "close ", "view", "apply", "dispatch", "reopen", "7.close"]:
+        request(close, 422, cookie, dict(fields, _action=name))
     request(close, 403, cookie, fields, Origin="https://elsewhere.example.test")
     request(close, 403, cookie, fields, **{"Sec-Fetch-Site": "cross-site"})
     request(close, 403, cookie, fields, Authorization="Bearer " + "0" * 64)
     request(close, 415, cookie, fields, **{"Content-Type": "text/plain"})
     request(close, 400, cookie, [*fields.items(), ("revision", "12")])
-    for extra in [dict(id=8), dict(owner="neighbour"), dict(closed=0)]:
+    for extra in [dict(id=8), dict(owner="neighbour"), dict(closed=0), dict(issue=8), dict(editor="true")]:
         request(close, 422, cookie, dict(fields, **extra))
     for revision in ["", "012", "-1", "12.0", "9" * 40]:
         request(close, 422, cookie, dict(fields, revision=revision))
     for team in ["", "07", "2147483648"]:
         request(close, 422, cookie, dict(fields, team=team))
     request(close, 422, cookie, dict(fields, revision=2147483648))
-    request("/issues/2147483648", 404, cookie)
+    request(base + "/2147483648", 404, cookie)
     request(close, 405, cookie)
-    request("/issues/8/close", 404, cookie, fields)
+    request(base + "/8/close", 404, cookie, fields)
     page = request(close, 409, cookie, dict(fields, revision=11))[0]
     assert 'name="revision" value="12"' in page
     assert state(store) == start
@@ -216,12 +233,12 @@ def exercise(request, store):
     closed = state(store)
     assert closed[0] == [(7, 7, 1, 13), (9, 7, 0, 12)] and closed[1] == [(7, 7, 13, 0)]
     assert "Closed" in request(close, 409, cookie, fields)[0]
-    request(close, 403, reader, dict(csrf=reader_csrf, team=7, revision=13))
+    request(close, 403, reader, dict(fields, csrf=reader_csrf, revision=13))
     assert state(store) == closed
 
     # Two submissions of one revision make one change and one outbox row.
     def submit(_):
-        return request(close, [303, 409], neighbour, dict(csrf=neighbour_csrf, team=9, revision=12))[2].status
+        return request(close, [303, 409], neighbour, dict(fields, csrf=neighbour_csrf, team=9))[2].status
 
     with ThreadPoolExecutor(2) as pool:
         assert sorted(pool.map(submit, range(2))) == [303, 409]
@@ -268,7 +285,12 @@ def verify(cli, provider, root):
         command = ([server, "--serve", "--listen", "127.0.0.1:0", *flags] if native else
                    [cli, "serve", "--port", "0", *flags, "--locked"])
         with listening(command, web) as (_, address):
-            exercise(browser(address), store)
+            for base, action in [("/issues", {}), ("/cards", {"_action": "close"})]:
+                exercise(browser(address), store, base, action)
+                if base == "/issues":
+                    # The component starts from the same rows as the form.
+                    sql(store, "UPDATE issues SET closed = 0, revision = 12, change = ''")
+                    sql(store, "DELETE FROM outbox")
 
         execute("worker", background)
         delivered = [(7, 7, 13), (9, 7, 13)]
@@ -301,4 +323,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
         verify(args.cli.resolve(strict=True), args.provider.resolve(strict=True), Path(directory).resolve())
-    print("Issue tracker passed: authorised form edit, denied edits without effects, outbox delivered once")
+    print("Issue tracker passed for the form and the component: authorised edit, denied edits without effects, outbox delivered once")
