@@ -77,11 +77,39 @@ for post in user.posts->all() => echo post.title
 | Rule | Detail |
 | --- | --- |
 | IDs | `orm.Id` is a positive integer. It gives the model its own type, such as `User.Id` |
-| Link | The other model needs exactly one field typed as this model's ID. Index that column in the migration |
+| Link | The other model needs a field typed as this model's ID. Index that column in the migration. With several, name one: `orm.HasMany<Post>(by: .author)` |
+| Key | The `orm.Id` field must be the primary key. ⚠️ With `key:` naming another field, a model with a relation throws `ModelError`. It loaded wrong rows before |
 | Loading | Only `with` loads. Each named relation costs one extra query for all the rows together. Reading a property never queries |
 | Not loaded | `loaded` is false. `all()` and `one()` throw `NotLoaded` |
 | Limits | At most `orm.relatedRows` (1000) related rows a read, else `relation_limit`. One level. A second row for a `HasOne` is `schema_mismatch` |
 | Writing | A relation is not a column. `create`, `update` and `schema` ignore it |
 | Authorization | A relation returns every linked row. Check ownership in the application |
 
-Many to many and polymorphic relations are not built. Check: `python3 -B tests/storage.py KSCRIPT SERVICES --entry storage-relations.test.kscript`.
+Polymorphic relations are not built. Check: `python3 -B tests/storage.py KSCRIPT SERVICES --entry storage-relations.test.kscript`.
+
+## Many to many
+
+⚠️ Needs the first compiler release after 0.11.0.
+
+```text
+orm Post(table: "posts") { id: orm.Id, title: string, tags: orm.ManyToMany<Tag> }
+orm Tag(table: "tags") { id: orm.Id, name: string, posts: orm.ManyToMany<Post> }
+
+let tables = [Post->schema(dialect), Tag->schema(dialect)]
+let plan = [sql.migration(1, [tables, Post->linkSchema(dialect)]->flatten(), ["DROP TABLE post_tag", "DROP TABLE tags", "DROP TABLE posts"])]
+
+Post->link(1, .tags, 7)
+let post: Post = Post->with([.tags])->find(1).row ?? {}
+```
+
+| Rule | Detail |
+| --- | --- |
+| Hidden table | `post_tag`, at most 63 characters: both model names in lower case with underscores, in alphabetical order. Columns `post` and `tag`. The pair is the primary key, and each side has an index |
+| Creating it | `linkSchema(dialect)` returns the statements for a migration. Take them from **one** side: both sides share the table, and a second `CREATE TABLE` fails. The migration's `down` drops it by name |
+| `link`, `unlink` | Add or remove one pair. `affected` is 0 when a row or the link is missing. An existing link is `sql_constraint` |
+| Your own table | `orm.ManyToMany<Tag>(through: PostTag)`, where `PostTag` is a model with one `Post.Id` and one `Tag.Id` field. It has its own `schema`, and you create its rows. `link`, `unlink` and `linkSchema` do not touch it |
+| One model twice | `following: orm.ManyToMany<User>(through: Follow, by: .follower)` |
+| Loading | One query for each named relation. Each linked row appears once. The same limit and hidden fields as `HasMany` |
+| ⚠️ Deleting | Deleting a post or tag leaves its pairs. They load nothing, but a new row with the same ID gets them back. `unlink` first, or do not reuse IDs |
+
+Check: `python3 -B tests/storage.py KSCRIPT SERVICES --entry storage-many.test.kscript`.

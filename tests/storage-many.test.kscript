@@ -1,0 +1,112 @@
+import "kscript/sql" as sql
+import "kscript/orm" as orm
+
+orm Post(table: "posts") { id: orm.Id, title: string, tags: orm.ManyToMany<Tag>, pinned: orm.ManyToMany<Tag>(through: Pin) }
+orm Tag(table: "tags") { id: orm.Id, name: string, note: hidden string, posts: orm.ManyToMany<Post> }
+orm Pin(table: "pins") { id: orm.Id, tag: Tag.Id, post: Post.Id, reason: string }
+orm User(table: "users") {
+    id: orm.Id,
+    written: orm.HasMany<Letter>(by: .author),
+    received: orm.HasMany<Letter>(by: .reader),
+    following: orm.ManyToMany<User>(through: Follow, by: .follower),
+    followers: orm.ManyToMany<User>(through: Follow, by: .followed)
+}
+orm Letter(table: "letters") { id: orm.Id, author: User.Id, reader: User.Id? }
+orm Follow(table: "follows") { id: orm.Id, follower: User.Id, followed: User.Id }
+
+// Rows are matched by primary key, so it must be the field other models hold.
+export orm Coded(table: "coded", key: "code") { id: orm.Id, code: int, tags: orm.ManyToMany<Label> }
+export orm Label(table: "labels") { id: orm.Id, posts: orm.ManyToMany<Coded> }
+fn misplaced(own: bool): bool {
+    if own { let model = Coded() catch ModelError => return true }
+    let model = Label() catch ModelError => return true
+    return false
+}
+
+// A link model may not take the hidden table's name.
+export orm Song(table: "songs") { id: orm.Id, moods: orm.ManyToMany<Mood>, main: orm.ManyToMany<Mood>(through: Pick) }
+export orm Mood(table: "moods") { id: orm.Id }
+export orm Pick(table: "mood_song") { id: orm.Id, song: Song.Id, mood: Mood.Id }
+fn clashes(): bool {
+    let done = Song()->link(1, .moods, 1) catch ModelError => return true
+    return false
+}
+
+let dialect = sql.dialect()
+assert(clashes())
+assert(misplaced(true) and misplaced(false))
+let tables = [Post->schema(dialect), Tag->schema(dialect), Pin->schema(dialect), User->schema(dialect), Letter->schema(dialect), Follow->schema(dialect)]
+// The hidden table is the same from both sides. A link model has its own schema.
+let links = Post->linkSchema(dialect)
+assert(links.length == 1 and links[0]->contains("\"post_tag\""))
+assert(User->linkSchema(dialect) == [] and Pin->linkSchema(dialect) == [])
+assert(Tag->linkSchema(dialect)[0]->contains("\"post_tag\""))
+let plan = [sql.migration(1, [tables, links]->flatten(), ["DROP TABLE post_tag", "DROP TABLE follows", "DROP TABLE letters", "DROP TABLE users", "DROP TABLE pins", "DROP TABLE tags", "DROP TABLE posts"])]
+assert(sql.migrate(plan).ok)
+
+for id in 1..4 { assert(Post->create({id: id, title: "p{id}"}).affected == 1) }
+for id in 1..4 { assert(Tag->create({id: id, name: "t{id}", note: "n{id}"}).affected == 1) }
+assert(Post->link(1, .tags, 2).affected == 1)
+assert(Post->link(1, .tags, 1).affected == 1)
+// The other side writes the same table.
+assert(Tag->link(2, .posts, 3).affected == 1)
+assert(Post->link(1, .tags, 2).code == "sql_constraint")
+assert(Post->link(1, .tags, 99).affected == 0 and Post->link(99, .tags, 1).affected == 0)
+assert(Post->link("1", .tags, 1).code == "invalid_field" and Post->link(1, .tags, "1 OR 1=1").code == "invalid_field")
+
+let post: Post = Post->with([.tags])->find(1).row ?? {}
+assert(post.tags->all()->map(fn(tag) => tag.id) == [1, 2])
+assert(not post.pinned.loaded and not post.tags.items[0].posts.loaded)
+// A linked row hides what the model hides and carries no column of the link.
+let first = (Post->with([.tags])->find(1).row ?? {}).tags.items[0]
+assert(first.note->isHidden() and first->keys() == ["id", "name", "note", "posts"])
+let tag: Tag = Tag->with([.posts])->find(2).row ?? {}
+assert(tag.posts->all()->map(fn(post) => post.id) == [1, 3])
+let page: list<Post> = Post->with([.tags])->page(10).rows
+assert(page->map(fn(post) => post.tags.items.length) == [2, 0, 1])
+fn unread(post: Post): bool {
+    let rows = post.pinned->all() catch NotLoaded => return true
+    return false
+}
+assert(unread(post))
+
+// A link model may hold a pair twice. The relation holds each row once.
+for id in 1..4 { assert(Pin->create({id: id, tag: id < 3 ? 3 : 1, post: 1, reason: "r"}).affected == 1) }
+let pinned: Post = Post->with([.pinned])->find(1).row ?? {}
+assert(pinned.pinned->all()->map(fn(tag) => tag.id) == [1, 3])
+fn refused(field: string): bool {
+    if field == "pinned" { let done = Post->link(1, .pinned, 1) catch ModelError => return true }
+    if field == "title" { let done = Post->unlink(1, .title, 1) catch ModelError => return true }
+    return false
+}
+assert(refused("pinned") and refused("title"))
+
+assert(Post->unlink(1, .tags, 1).affected == 1 and Post->unlink(1, .tags, 1).affected == 0)
+assert(Tag->find(1).row != null)
+
+// Two fields linking one model, and a model linked to itself.
+for id in 1..4 { assert(User->create({id: id}).affected == 1) }
+assert(Letter->create({id: 1, author: 1, reader: 2}).affected == 1)
+assert(Letter->create({id: 2, author: 1, reader: null}).affected == 1)
+assert(Letter->create({id: 3, author: 2, reader: 1}).affected == 1)
+let user: User = User->with([.written, .received])->find(1).row ?? {}
+assert(user.written->all()->map(fn(letter) => letter.id) == [1, 2])
+assert(user.received->all()->map(fn(letter) => letter.id) == [3])
+assert(Follow->create({id: 1, follower: 1, followed: 2}).affected == 1)
+assert(Follow->create({id: 2, follower: 3, followed: 1}).affected == 1)
+let me: User = User->with([.following, .followers])->find(1).row ?? {}
+assert(me.following->all()->map(fn(user) => user.id) == [2])
+assert(me.followers->all()->map(fn(user) => user.id) == [3])
+
+// One row over the limit fails the read instead of cutting the list short.
+let extra = 100..(100 + orm.relatedRows)
+for part in extra->chunk(200) {
+    let rows = part->map(fn(id) => "({id}, 't', 'n')")->join(", ")
+    assert(sql.execute("INSERT INTO tags (id, name, note) VALUES " + rows).affected == part.length)
+}
+assert(sql.execute("INSERT INTO post_tag (post, tag) SELECT 2, id FROM tags WHERE id >= 100").affected == orm.relatedRows)
+assert(Post->with([.tags])->find(2).ok)
+assert(Post->link(2, .tags, 1).affected == 1)
+assert(Post->with([.tags])->find(2).code == "relation_limit")
+assert(sql.rollback(plan).ok)
+echo "storage passed"
