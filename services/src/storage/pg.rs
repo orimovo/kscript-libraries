@@ -34,6 +34,10 @@ type Cache = HashMap<String, Statement>;
 pub(super) struct Postgres {
     /// None after a cancelled read, until the next request connects again.
     client: Option<Client>,
+    /// At most one, so that short reads cannot pile up connections.
+    attempt: Option<Attempt>,
+    /// An attempt hung. Only a new process gets rid of it.
+    pub(super) lost: bool,
     config: Config,
     tls: Option<MakeRustlsConnect>,
     cache: Cache,
@@ -112,33 +116,46 @@ fn start(config: &Config, tls: Option<MakeRustlsConnect>) -> Result<Client> {
     Ok(client)
 }
 
-/// The connect timeout ends once TCP does. Bound the handshake, authentication
-/// and session setup too.
-fn connect(
-    config: &Config,
-    tls: &Option<MakeRustlsConnect>,
-    flight: Option<&Flight>,
-) -> Result<Client> {
-    let (done, ready) = mpsc::sync_channel(1);
-    let (config, tls) = (config.clone(), tls.clone());
-    // A connection that comes too late is closed when it cannot be sent.
-    thread::spawn(move || {
-        let _ = done.send(start(&config, tls));
-    });
-    let until = Instant::now() + STARTUP;
-    loop {
-        let left = until.saturating_duration_since(Instant::now());
-        let wait = match flight {
-            Some(flight) => {
-                flight.check()?;
-                left.min(POLL)
+/// A connection on its way. The connect timeout ends once TCP does, so the
+/// handshake can hang for good and nothing can end it but this process.
+struct Attempt {
+    ready: mpsc::Receiver<Result<Client>>,
+    until: Instant,
+}
+
+impl Attempt {
+    fn new(config: &Config, tls: &Option<MakeRustlsConnect>) -> Self {
+        let (done, ready) = mpsc::sync_channel(1);
+        let (config, tls) = (config.clone(), tls.clone());
+        thread::spawn(move || {
+            let _ = done.send(start(&config, tls));
+        });
+        Self {
+            ready,
+            until: Instant::now() + STARTUP,
+        }
+    }
+
+    fn left(&self) -> Duration {
+        self.until.saturating_duration_since(Instant::now())
+    }
+
+    /// Fails when the flight ends first. The attempt is then still going.
+    fn wait(&self, flight: Option<&Flight>) -> Result<Option<Result<Client>>> {
+        loop {
+            let left = self.left();
+            let wait = match flight {
+                Some(flight) => {
+                    flight.check()?;
+                    left.min(POLL)
+                }
+                None => left,
+            };
+            match self.ready.recv_timeout(wait) {
+                Ok(client) => return Ok(Some(client)),
+                Err(mpsc::RecvTimeoutError::Timeout) if !left.is_zero() => (),
+                Err(_) => return Ok(None),
             }
-            None => left,
-        };
-        match ready.recv_timeout(wait) {
-            Ok(client) => return client,
-            Err(mpsc::RecvTimeoutError::Timeout) if !left.is_zero() => (),
-            Err(_) => return Err(UNAVAILABLE),
         }
     }
 }
@@ -208,13 +225,27 @@ impl Postgres {
             }
         };
         config.connect_timeout(Duration::from_secs(5));
-        let client = connect(&config, &tls, None)?;
-        Ok(Self {
-            client: Some(client),
+        let mut session = Self {
+            client: None,
+            attempt: None,
+            lost: false,
             config,
             tls,
             cache: Cache::new(),
-        })
+        };
+        session.client = Some(session.connect(None)?);
+        Ok(session)
+    }
+
+    /// A read that ends first leaves the attempt to the next request.
+    fn connect(&mut self, flight: Option<&Flight>) -> Result<Client> {
+        let attempt = self
+            .attempt
+            .get_or_insert_with(|| Attempt::new(&self.config, &self.tls));
+        let result = attempt.wait(flight)?;
+        self.attempt = None;
+        self.lost = result.is_none();
+        result.unwrap_or(Err(UNAVAILABLE))
     }
 
     pub(super) fn run(
@@ -224,8 +255,9 @@ impl Postgres {
     ) -> Result<Vec<String>> {
         let mut client = match self.client.take() {
             Some(client) => client,
-            None => connect(&self.config, &self.tls, flight)?,
+            None => self.connect(flight)?,
         };
+        let mut clean = true;
         let result = if let Some(flight) = flight {
             let over = Arc::new(AtomicBool::new(false));
             let stop = {
@@ -233,7 +265,8 @@ impl Postgres {
                     (client.cancel_token(), self.tls.clone(), Arc::clone(&over));
                 move || cancel(token, tls, over)
             };
-            let done = flight.during(stop, || self.dispatch(&mut client, request, Some(flight)));
+            let work = || self.dispatch(&mut client, request, Some(flight), &mut clean);
+            let done = flight.during(stop, work);
             over.store(true, SeqCst);
             match done {
                 Ok((result, true)) => {
@@ -245,9 +278,12 @@ impl Postgres {
                 Err(code) => Err(code),
             }
         } else {
-            self.dispatch(&mut client, request, None)
+            self.dispatch(&mut client, request, None, &mut clean)
         };
-        self.client = Some(client);
+        // A failed rollback leaves a session that refuses the next request.
+        if clean {
+            self.client = Some(client);
+        }
         // Invalidated result types must not poison future calls on this session.
         if result.is_err() {
             self.cache.clear();
@@ -260,6 +296,7 @@ impl Postgres {
         client: &mut Client,
         request: Request<'_>,
         flight: Option<&Flight>,
+        clean: &mut bool,
     ) -> Result<Vec<String>> {
         if matches!(request, Request::Query(_)) {
             // A SELECT can call functions that write. The database refuses
@@ -275,11 +312,13 @@ impl Postgres {
                     cache: &mut self.cache,
                 })
             });
+            *clean = false;
             tx.rollback().map_err(error)?;
             // Session locks survive a rollback and could block migrations.
             client
                 .batch_execute("SELECT pg_advisory_unlock_all()")
                 .map_err(error)?;
+            *clean = true;
             return reply;
         }
         if !request.atomic() {

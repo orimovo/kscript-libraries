@@ -249,6 +249,9 @@ fn serve(
         .map_err(|_| "io")?;
     for job in next {
         wire::write(&mut output, job?.run(services))?;
+        if services.database.as_ref().is_some_and(|db| db.lost()) {
+            return Err("database_unavailable");
+        }
     }
     Ok(())
 }

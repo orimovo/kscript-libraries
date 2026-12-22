@@ -22,7 +22,9 @@ type Result<T> = std::result::Result<T, &'static str>;
 
 pub struct Client {
     origins: BTreeSet<String>,
-    transport: Option<(Runtime, reqwest::Client)>,
+    /// The client goes after a stopped read. The runtime stays: it limits the
+    /// threads that wait for the resolver.
+    transport: Option<(Runtime, Option<reqwest::Client>)>,
 }
 
 impl Client {
@@ -110,10 +112,13 @@ impl Client {
                 .max_blocking_threads(2)
                 .build()
                 .map_err(|_| "unavailable")?;
-            let client = http_client().build().map_err(|_| "unavailable")?;
-            self.transport = Some((runtime, client));
+            self.transport = Some((runtime, None));
         }
-        let (runtime, client) = self.transport.as_ref().ok_or("unavailable")?;
+        let (runtime, slot) = self.transport.as_mut().ok_or("unavailable")?;
+        if slot.is_none() {
+            *slot = Some(http_client().build().map_err(|_| "unavailable")?);
+        }
+        let client = slot.as_ref().ok_or("unavailable")?;
         let request = client
             .request(method, url)
             .headers(headers)
@@ -147,12 +152,15 @@ impl Client {
         // The task that owns the socket only runs inside `block_on`. Without
         // this the origin would keep an open connection until the next call.
         if stopped || result == Err("timeout") {
-            self.close();
+            *slot = None;
+            runtime.block_on(async { tokio::time::sleep(Duration::from_millis(1)).await });
         }
         result
     }
+}
 
-    fn close(&mut self) {
+impl Drop for Client {
+    fn drop(&mut self) {
         if let Some((runtime, _)) = self.transport.take() {
             // An OS resolver call may outlive its deadline.
             runtime.shutdown_background();
@@ -168,12 +176,6 @@ pub(super) fn http_client() -> reqwest::ClientBuilder {
         .retry(reqwest::retry::never())
         .pool_max_idle_per_host(1)
         .pool_idle_timeout(Duration::from_secs(30))
-}
-
-impl Drop for Client {
-    fn drop(&mut self) {
-        self.close();
-    }
 }
 
 fn number(text: &str, max: usize) -> Result<usize> {

@@ -50,6 +50,11 @@ impl Storage {
         self.run(fields, None)
     }
 
+    /// The process has to end: see `pg::Postgres::lost`.
+    pub fn lost(&self) -> bool {
+        matches!(&self.0, Backend::Postgres(db) if db.lost)
+    }
+
     pub fn run(&mut self, fields: &[String], flight: Option<&Arc<Flight>>) -> Result<Vec<String>> {
         let request = Request::parse(fields)?;
         match &mut self.0 {

@@ -129,7 +129,7 @@ From 0.1.0-rc.16 the host can stop a marked read and keep this process. Every fr
 
 | Store | What a cancel or the deadline does |
 | --- | --- |
-| PostgreSQL | The deadline is the transaction's `statement_timeout`, so the server ends the query even if this process is gone. A cancel sends a CancelRequest until the query ends, then drops the session. The next request connects again |
+| PostgreSQL | The time left is the `statement_timeout` of each statement of the read, so the server ends the query even if this process is gone. A cancel sends a CancelRequest until the query ends, then drops the session. The next request connects again |
 | SQLite | Interrupts the query. Waiting for a writer ends within about 20 ms |
 | HTTP | Drops the request and closes its connection. ⚠️ The origin may still finish what it started |
 
@@ -137,7 +137,7 @@ From 0.1.0-rc.16 the host can stop a marked read and keep this process. Every fr
 - A cancelled read is never sent again. A write cannot be cancelled.
 - When the pipe closes or breaks, the running read is cancelled.
 - A script can send these frames through `hostService`. They grant nothing and cannot put the pipe out of step.
-- The database address stays in memory to connect again.
+- The database address stays in memory to connect again. One connection is attempted at a time. If one hangs for 10 seconds the process ends, as at startup.
 
 Tests: [service_cancel.rs](../tests/service_cancel.rs).
 

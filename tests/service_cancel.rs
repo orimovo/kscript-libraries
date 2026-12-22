@@ -44,6 +44,8 @@ fn code(text: &str) -> &'static str {
         "sql_busy",
         "denied",
         "operation",
+        "sql_error",
+        "database_unavailable",
     ]
     .into_iter()
     .find(|known| *known == text)
@@ -517,12 +519,65 @@ fn cancel_on_postgres(config: impl Fn() -> Config, observer: &str) {
         assert_eq!(host.reply(), one(), "round {round}");
     }
 
+    // A session that cannot roll back is replaced, so a later write works.
+    let before = host.call(&pid).unwrap()[2][1..].to_owned();
+    host.send(&[&["within", "55", "5000", "read"], &sleep("t4.5")[..]].concat());
+    eventually("the read must start", || sleepers(&mut observer) == 1);
+    let end = format!("SELECT pg_terminate_backend({before})");
+    observer.query_one(&end, &[]).unwrap();
+    assert!(host.replies.recv_timeout(SOON).unwrap().is_err());
+    assert_ne!(host.call(&pid).unwrap()[2][1..], before);
+
+    // No deadline is too short for the request after it.
+    let create = "CREATE TABLE IF NOT EXISTS ks_cancel_writes (id INTEGER)";
+    observer.batch_execute(create).unwrap();
+    for _ in 0..200 {
+        host.send(&[&["within", "56", "1", "read"], ONE].concat());
+        let _ = host.replies.recv_timeout(SOON).unwrap();
+        let write = [
+            "sql.execute",
+            "INSERT INTO ks_cancel_writes VALUES (1)",
+            "0",
+        ];
+        assert_eq!(host.call(&write), Ok(vec!["1".into()]));
+    }
+
+    // The process is killed, as the host does without an acknowledgement. The
+    // server still ends the query, long before the sleep is over.
+    let mut worker = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "cancel::a_worker_to_kill"])
+        .env("KS_CANCEL_WORKER", "1")
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let started = Instant::now();
+    while sleepers(&mut observer) == 0 {
+        assert!(started.elapsed() < SOON * 3);
+    }
+    worker.kill().unwrap();
+    worker.wait().unwrap();
+    assert_eq!(sleepers(&mut observer), 1);
+    eventually("the server must stop the read", || {
+        sleepers(&mut observer) == 0
+    });
+
     // The host dies: nothing is left asleep.
     host.send(&[&["within", "60", "5000", "read"], &sleep("t4.5")[..]].concat());
     eventually("the read must start", || sleepers(&mut observer) == 1);
     host.input = None;
     eventually("the read must stop", || sleepers(&mut observer) == 0);
     host.ended.recv_timeout(SOON).unwrap();
+}
+
+/// Not a test of its own: `cancel_on_postgres` starts this and kills it.
+#[test]
+#[ignore = "started by the PostgreSQL cancel tests"]
+fn a_worker_to_kill() {
+    if std::env::var_os("KS_CANCEL_WORKER").is_none() {
+        return;
+    }
+    let mut host = Host::sql(&std::env::var("KSCRIPT_TEST_POSTGRES").unwrap());
+    let _ = host.call(&[&["within", "1", "1500", "read"], &sleep("t30")[..]].concat());
 }
 
 #[test]
