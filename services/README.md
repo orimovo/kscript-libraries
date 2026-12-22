@@ -117,6 +117,30 @@ A frame may start with the field `read` (from 0.1.0-rc.15). The mark asks the pr
 
 An unmarked `sql.query` runs with the same protection. ⚠️ A `READ ONLY` transaction does not stop PostgreSQL administration functions or extensions with their own connections ([limits](../libraries/kscript-sql/README.md#bound-values-and-migrations)). Use a least-privilege role. Tests: [service_reads.rs](../tests/service_reads.rs) and [service_reads.py](../tests/service_reads.py).
 
+## Stop a read
+
+From 0.1.0-rc.16 the host can stop a marked read and keep this process. Every frame gets exactly one reply, in order.
+
+| Frame | Reply |
+| --- | --- |
+| `features` | `within`. An older provider answers with an error, so a host can tell |
+| `within`, id, milliseconds, `read`, operation … | The reply of the read, or `cancelled`. Without the mark: `read_only`. The time is capped at 5 seconds |
+| `cancel`, id | Empty if it stopped the running read with that id, else `not_running`. A malformed one is `input` |
+
+| Store | What a cancel or the deadline does |
+| --- | --- |
+| PostgreSQL | The deadline is the transaction's `statement_timeout`, so the server ends the query even if this process is gone. A cancel sends a CancelRequest until the query ends, then drops the session. The next request connects again |
+| SQLite | Interrupts the query. Waiting for a writer ends within about 20 ms |
+| HTTP | Drops the request and closes its connection. ⚠️ The origin may still finish what it started |
+
+- A host with no other request on the pipe can only stop its own read. Ids are not shared between workers.
+- A cancelled read is never sent again. A write cannot be cancelled.
+- When the pipe closes or breaks, the running read is cancelled.
+- A script can send these frames through `hostService`. They grant nothing and cannot put the pipe out of step.
+- The database address stays in memory to connect again.
+
+Tests: [service_cancel.rs](../tests/service_cancel.rs).
+
 ## Share state between workers
 
 Each connection gets a fresh VM, so [kscript/shared](../libraries/kscript-shared/README.md) keeps cross-request state here. Only `path` is required. The example shows the defaults.

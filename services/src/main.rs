@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 mod client;
 mod desktop;
+mod flight;
 mod identity;
 mod jobs;
 mod oidc;
@@ -13,8 +14,10 @@ mod wire;
 use serde::Deserialize;
 use std::{
     fs,
-    io::{self, Read},
+    io::{self, Read, Write},
     path::Path,
+    sync::{Arc, mpsc},
+    thread,
 };
 
 type Reply = Result<Vec<String>, &'static str>;
@@ -163,7 +166,8 @@ impl Services {
         })
     }
 
-    fn call(&mut self, args: &[String]) -> Reply {
+    /// `flight` is set for a read the host may stop.
+    fn call(&mut self, args: &[String], flight: Option<&Arc<flight::Flight>>) -> Reply {
         let args = match args {
             [mark, rest @ ..] if mark == READ => read(rest)?,
             _ => args,
@@ -182,8 +186,8 @@ impl Services {
             "crypto" if self.crypto => identity::crypto(args),
             "queue" => self.jobs.as_mut().ok_or("denied")?.call(args),
             "shared" => self.shared.as_mut().ok_or("denied")?.call(args),
-            "sql" => self.database.as_mut().ok_or("denied")?.call(args),
-            "http" => self.client.as_mut().ok_or("denied")?.call(args),
+            "sql" => self.database.as_mut().ok_or("denied")?.run(args, flight),
+            "http" => self.client.as_mut().ok_or("denied")?.run(args, flight),
             _ => Err("denied"),
         }
     }
@@ -215,6 +219,40 @@ fn read(fields: &[String]) -> Result<&[String], &'static str> {
     if listed { Ok(fields) } else { Err("read_only") }
 }
 
+/// One reply per frame, in order. A second thread reads the frames, so that a
+/// cancel can arrive while its read runs. It hands over one at a time and
+/// holds at most one more.
+fn serve(
+    mut input: impl Read + Send + 'static,
+    mut output: impl Write,
+    services: &mut Services,
+) -> Result<(), &'static str> {
+    let (jobs, next) = mpsc::sync_channel(0);
+    thread::Builder::new()
+        .spawn(move || {
+            let mut intake = flight::Intake::default();
+            let broken = loop {
+                match wire::read(&mut input) {
+                    Ok(Some(fields)) => {
+                        if jobs.send(Ok(intake.accept(fields))).is_err() {
+                            return;
+                        }
+                    }
+                    Ok(None) => return,
+                    Err(code) => break code,
+                }
+            };
+            // Stop the read first: nobody takes the error while it runs.
+            drop(intake);
+            let _ = jobs.send(Err(broken));
+        })
+        .map_err(|_| "io")?;
+    for job in next {
+        wire::write(&mut output, job?.run(services))?;
+    }
+    Ok(())
+}
+
 fn run() -> Result<(), &'static str> {
     if std::env::args_os().len() != 1 {
         return Err("arguments");
@@ -223,11 +261,7 @@ fn run() -> Result<(), &'static str> {
         .map_err(|_| "configuration")?
         .with_file_name("kscript-services.json");
     let mut services = Services::open(config(&path)?)?;
-    let (mut input, mut output) = (io::stdin().lock(), io::stdout().lock());
-    while let Some(fields) = wire::read(&mut input)? {
-        wire::write(&mut output, services.call(&fields))?;
-    }
-    Ok(())
+    serve(io::stdin(), io::stdout().lock(), &mut services)
 }
 
 fn main() {
@@ -237,6 +271,9 @@ fn main() {
     }
 }
 
+#[cfg(test)]
+#[path = "../../tests/service_cancel.rs"]
+mod cancel;
 #[cfg(test)]
 #[path = "../../tests/service_reads.rs"]
 mod reads;

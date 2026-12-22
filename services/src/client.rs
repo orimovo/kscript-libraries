@@ -1,11 +1,18 @@
 //! Per-worker, origin-scoped HTTP transport. All callers, including raw
 //! service messages, go through the same checks before opening a connection.
+use crate::flight::Flight;
 use reqwest::{
     Method, Url,
     header::{HeaderMap, HeaderName, HeaderValue},
 };
-use std::{collections::BTreeSet, net::IpAddr, time::Duration};
-use tokio::runtime::{Builder, Runtime};
+use std::{
+    collections::BTreeSet, future::poll_fn, net::IpAddr, pin::pin, sync::Arc, task::Poll,
+    time::Duration,
+};
+use tokio::{
+    runtime::{Builder, Runtime},
+    sync::Notify,
+};
 
 const MAX_BODY: usize = 512 * 1024;
 const MAX_HEADERS: usize = 64;
@@ -43,7 +50,12 @@ impl Client {
         })
     }
 
-    pub fn call(&mut self, fields: &[String]) -> Result<Vec<String>> {
+    #[cfg(test)]
+    fn call(&mut self, fields: &[String]) -> Result<Vec<String>> {
+        self.run(fields, None)
+    }
+
+    pub fn run(&mut self, fields: &[String], flight: Option<&Arc<Flight>>) -> Result<Vec<String>> {
         if let [op, body, pointer] = fields
             && op == "http.jsonString"
         {
@@ -106,13 +118,45 @@ impl Client {
             .request(method, url)
             .headers(headers)
             .body(body.clone());
-        runtime.block_on(async {
-            // One timer covers DNS, connect, TLS, upload and every response
-            // chunk. Reading another byte never resets the budget.
+        // One timer covers DNS, connect, TLS, upload and every response
+        // chunk. Reading another byte never resets the budget.
+        let work = |duration| async move {
             tokio::time::timeout(duration, exchange(request, limit))
                 .await
                 .map_err(|_| "timeout")?
-        })
+        };
+        let Some(flight) = flight else {
+            return runtime.block_on(work(duration));
+        };
+        let stop = Arc::new(Notify::new());
+        let wake = Arc::clone(&stop);
+        let (result, stopped) = flight.during(
+            move || wake.notify_one(),
+            || {
+                runtime.block_on(async {
+                    let mut work = pin!(work(duration.min(flight.left())));
+                    let mut stop = pin!(stop.notified());
+                    poll_fn(|cx| match stop.as_mut().poll(cx) {
+                        Poll::Ready(()) => Poll::Ready(Err("cancelled")),
+                        Poll::Pending => work.as_mut().poll(cx),
+                    })
+                    .await
+                })
+            },
+        )?;
+        // The task that owns the socket only runs inside `block_on`. Without
+        // this the origin would keep an open connection until the next call.
+        if stopped || result == Err("timeout") {
+            self.close();
+        }
+        result
+    }
+
+    fn close(&mut self) {
+        if let Some((runtime, _)) = self.transport.take() {
+            // An OS resolver call may outlive its deadline.
+            runtime.shutdown_background();
+        }
     }
 }
 
@@ -128,10 +172,7 @@ pub(super) fn http_client() -> reqwest::ClientBuilder {
 
 impl Drop for Client {
     fn drop(&mut self) {
-        if let Some((runtime, _)) = self.transport.take() {
-            // An OS resolver call may outlive its deadline.
-            runtime.shutdown_background();
-        }
+        self.close();
     }
 }
 

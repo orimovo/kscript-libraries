@@ -1,8 +1,9 @@
 use super::{
     BIND, CACHE_SIZE, Driver, ERROR, INVALID, LIMIT, Request, Result, Rows, UNAVAILABLE, Value,
 };
+use crate::flight::Flight;
 use postgres::{
-    Client, Config, GenericClient, NoTls, Row, Statement,
+    CancelToken, Client, Config, GenericClient, NoTls, Row, Statement, Transaction,
     config::{ChannelBinding, Host, SslMode},
     fallible_iterator::FallibleIterator,
     types::{ToSql, Type},
@@ -18,16 +19,23 @@ use std::{
     io::Read,
     net::IpAddr,
     path::Path,
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::SeqCst},
+        mpsc,
+    },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 type Cache = HashMap<String, Statement>;
 
 pub(super) struct Postgres {
-    client: Client,
+    /// None after a cancelled read, until the next request connects again.
+    client: Option<Client>,
+    config: Config,
+    tls: Option<MakeRustlsConnect>,
     cache: Cache,
 }
 
@@ -38,6 +46,7 @@ struct Session<'a, C> {
 
 const MAX_CA: u64 = 65536;
 const STARTUP: Duration = Duration::from_secs(10);
+const POLL: Duration = Duration::from_millis(25);
 
 /// Trusts only the certificates in the configured file, never the public roots.
 /// The file follows the same ownership rules as the service configuration.
@@ -103,6 +112,52 @@ fn start(config: &Config, tls: Option<MakeRustlsConnect>) -> Result<Client> {
     Ok(client)
 }
 
+/// The connect timeout ends once TCP does. Bound the handshake, authentication
+/// and session setup too.
+fn connect(
+    config: &Config,
+    tls: &Option<MakeRustlsConnect>,
+    flight: Option<&Flight>,
+) -> Result<Client> {
+    let (done, ready) = mpsc::sync_channel(1);
+    let (config, tls) = (config.clone(), tls.clone());
+    // A connection that comes too late is closed when it cannot be sent.
+    thread::spawn(move || {
+        let _ = done.send(start(&config, tls));
+    });
+    let until = Instant::now() + STARTUP;
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        let wait = match flight {
+            Some(flight) => {
+                flight.check()?;
+                left.min(POLL)
+            }
+            None => left,
+        };
+        match ready.recv_timeout(wait) {
+            Ok(client) => return client,
+            Err(mpsc::RecvTimeoutError::Timeout) if !left.is_zero() => (),
+            Err(_) => return Err(UNAVAILABLE),
+        }
+    }
+}
+
+/// Asks the server to cancel until `over`. One request is not enough: it does
+/// nothing between two statements of the read. The session is dropped after
+/// it, so a request that is late finds no other statement.
+fn cancel(token: CancelToken, tls: Option<MakeRustlsConnect>, over: Arc<AtomicBool>) {
+    thread::spawn(move || {
+        while !over.load(SeqCst) {
+            let _ = match &tls {
+                Some(tls) => token.cancel_query(tls.clone()),
+                None => token.cancel_query(NoTls),
+            };
+            thread::sleep(POLL);
+        }
+    });
+}
+
 fn error(e: postgres::Error) -> &'static str {
     match e.code().map(|c| c.code()) {
         Some(code) if code.starts_with("23") => "sql_constraint",
@@ -153,21 +208,46 @@ impl Postgres {
             }
         };
         config.connect_timeout(Duration::from_secs(5));
-        // The connect timeout ends once TCP does. Bound the handshake,
-        // authentication and session setup too.
-        let (done, ready) = mpsc::sync_channel(1);
-        thread::spawn(move || {
-            let _ = done.send(start(&config, tls));
-        });
-        let client = ready.recv_timeout(STARTUP).map_err(|_| UNAVAILABLE)??;
+        let client = connect(&config, &tls, None)?;
         Ok(Self {
-            client,
+            client: Some(client),
+            config,
+            tls,
             cache: Cache::new(),
         })
     }
 
-    pub(super) fn run(&mut self, request: Request<'_>) -> Result<Vec<String>> {
-        let result = self.dispatch(request);
+    pub(super) fn run(
+        &mut self,
+        request: Request<'_>,
+        flight: Option<&Flight>,
+    ) -> Result<Vec<String>> {
+        let mut client = match self.client.take() {
+            Some(client) => client,
+            None => connect(&self.config, &self.tls, flight)?,
+        };
+        let result = if let Some(flight) = flight {
+            let over = Arc::new(AtomicBool::new(false));
+            let stop = {
+                let (token, tls, over) =
+                    (client.cancel_token(), self.tls.clone(), Arc::clone(&over));
+                move || cancel(token, tls, over)
+            };
+            let done = flight.during(stop, || self.dispatch(&mut client, request, Some(flight)));
+            over.store(true, SeqCst);
+            match done {
+                Ok((result, true)) => {
+                    self.cache.clear();
+                    return result;
+                }
+                Ok((result, false)) => result,
+                // Cancelled before anything was sent.
+                Err(code) => Err(code),
+            }
+        } else {
+            self.dispatch(&mut client, request, None)
+        };
+        self.client = Some(client);
         // Invalidated result types must not poison future calls on this session.
         if result.is_err() {
             self.cache.clear();
@@ -175,34 +255,40 @@ impl Postgres {
         result
     }
 
-    fn dispatch(&mut self, request: Request<'_>) -> Result<Vec<String>> {
+    fn dispatch(
+        &mut self,
+        client: &mut Client,
+        request: Request<'_>,
+        flight: Option<&Flight>,
+    ) -> Result<Vec<String>> {
         if matches!(request, Request::Query(_)) {
             // A SELECT can call functions that write. The database refuses
             // them here, and rolling back undoes any session setting.
-            let mut tx = self
-                .client
+            let mut tx = client
                 .build_transaction()
                 .read_only(true)
                 .start()
                 .map_err(error)?;
-            let reply = request.apply(&mut Session {
-                client: &mut tx,
-                cache: &mut self.cache,
+            let reply = limit(&mut tx, flight).and_then(|()| {
+                request.apply(&mut Session {
+                    client: &mut tx,
+                    cache: &mut self.cache,
+                })
             });
             tx.rollback().map_err(error)?;
             // Session locks survive a rollback and could block migrations.
-            self.client
+            client
                 .batch_execute("SELECT pg_advisory_unlock_all()")
                 .map_err(error)?;
             return reply;
         }
         if !request.atomic() {
             return request.apply(&mut Session {
-                client: &mut self.client,
+                client,
                 cache: &mut self.cache,
             });
         }
-        let mut tx = self.client.transaction().map_err(error)?;
+        let mut tx = client.transaction().map_err(error)?;
         let mut temporary = Cache::new();
         let cache = if matches!(request, Request::Migrations(_)) {
             self.cache.clear();
@@ -220,6 +306,19 @@ impl Postgres {
         tx.commit().map_err(error)?;
         Ok(reply)
     }
+}
+
+/// The database stops at the deadline of the read even if this process is gone.
+/// The rollback restores the limit of the session.
+fn limit(tx: &mut Transaction<'_>, flight: Option<&Flight>) -> Result<()> {
+    let Some(flight) = flight else {
+        return Ok(());
+    };
+    flight.check()?;
+    // Rounded up: zero would mean no limit.
+    let left = flight.left().as_millis() + 1;
+    tx.batch_execute(&format!("SET LOCAL statement_timeout = {left}"))
+        .map_err(error)
 }
 
 impl<C: GenericClient> Session<'_, C> {
