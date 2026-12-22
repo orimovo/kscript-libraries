@@ -79,7 +79,7 @@ PostgreSQL `timestamptz` and `bytea` columns are read and written through casts.
 | Write or match bytes | `decode($1, 'hex')` |
 | Read bytes | `encode(hash, 'hex') AS hash` |
 
-A `parallel` entry may call `query` and `dialect`. The compiler refuses the functions that send a write or a migration. Entries still run one after another. This needs the KScript release after 0.11.0 and `kscript-services` 0.1.0-rc.15 or later.
+A `parallel` entry may call `query` and `dialect`. The compiler refuses the functions that send a write or a migration. Entries still run one after another. This needs KScript 0.12.0 or later and `kscript-services` 0.1.0-rc.15 or later.
 
 Use `query` for SELECT, `execute` for INSERT, UPDATE or DELETE without RETURNING, and `executeReturning` for writes that return rows. `query` never accepts a write. PostgreSQL also runs each query in a read-only transaction, rolls it back and releases session locks, so a function such as `nextval` fails, `set_config` does not outlive the query and `SELECT ... FOR UPDATE` is rejected. A read-only transaction does not stop server administration functions such as `pg_terminate_backend`, or extensions that write over their own connections, so use a least-privilege role. The provider rejects statements naming `_kscript_migrations`, including `U&"..."` anywhere in the text. That check prevents accidents and does not stop functions such as `query_to_xml` from reading the history. The provider rejects embedded semicolons, leading comments and transaction control. SQLite also uses a restricted function list and denies extension loading, attachments, PRAGMAs, triggers and virtual tables.
 
