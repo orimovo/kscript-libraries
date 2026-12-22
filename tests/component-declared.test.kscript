@@ -32,6 +32,25 @@ component Note {
     ```
 }
 
+// The same actions with forms the compiler completes.
+component Sheet {
+    label: string
+    count: int
+    editable: bool
+
+    action increment() => {count: count + 1}
+    action rename(label: Label) => {label: label->toString()}
+    action add(by: int) => {count: count + by}
+
+    ```html
+<h2>{label}</h2>
+<form on:submit={increment}><button>Count is {count}</button></form>
+<k:if editable><form on:submit={rename} action="/sheets/left"><input name="label" value="{label}"><button>Rename</button></form></k:if>
+<form on:submit={add}
+    action="/sheets/left"><input name="by" value="1"><button>Add</button></form>
+    ```
+}
+
 fn secret(): string => "a"->repeat(64)
 
 fn request(body: string?, site: string = "same-origin"): http.Request {
@@ -59,6 +78,21 @@ fn serve(sent: http.Request, card: Counter): web.Response {
         page = next == null ? page->refused() : page->saved({ok: true, affected: 1})->refresh(load(next, 5))
     }
     return page->reply(sent)
+}
+
+fn sheet(card: Counter, revision: component.Revision = 4): component.Snapshot {
+    let row: Sheet = {label: card.label, count: card.count, editable: card.editable}
+    let allowed: list<string> = row.editable ? ["increment", "rename", "add"] : ["increment", "add"]
+    return component.declared(at(revision), row, allowed, Sheet.view(row, at(revision)))
+}
+
+fn refusedBy(sent: http.Request, card: Counter): map {
+    let page = component.open(sent, sheet(card))
+    let change: component.Change = page.change ?? throw Missing "Expected a pending change"
+    let row: Sheet = change.state
+    let action: Sheet.Action = change.action
+    let next: Sheet = Sheet.apply(row, action, change.values) catch Validation => return page->refused(component.inputErrors(err)).errors
+    return {count: next.count, label: next.label}
 }
 
 fn throws(run: fn(): any): bool {
@@ -111,6 +145,50 @@ for pair in [
     assert(reply.status == pair[1] and not reply.body->contains(token))
 }
 assert(serve(request("{base}&_action=increment", "cross-site"), card).status == http.forbidden)
+
+// A form the compiler completes carries the same fields and passes the same
+// checks: every request below gets the same answer from both.
+let made: string = component.content(sheet(card))
+assert(made->split(hidden).length == 4 and made->split('<form method="post"').length == 4)
+assert(made->contains('<form method="post" action="/sheets/left">' + hidden + '<input type="hidden" name="_action" value="rename">'))
+for action in ["increment", "rename", "reset", "apply", "Increment", ""] {
+    for scope in ["left.4", "left.3", "left", "left.04", "right.4", ""] {
+        for given in [token, "b"->repeat(64), ""] {
+            for site in ["same-origin", "cross-site"] {
+                for editable in [true, false] {
+                    let sent = request("_token={given}&_scope={scope}&_action={action}", site)
+                    let user: Counter = {label: "tea", count: 2, editable: editable, key: at(4)}
+                    let hand = component.open(sent, load(user))
+                    let generated = component.open(sent, sheet(user))
+                    assert(hand.status == generated.status and (hand.change == null) == (generated.change == null))
+                    assert(hand.change?.action == generated.change?.action)
+                    let valid = given == token and scope == "left.4" and site == "same-origin" and (action == "increment" or (action == "rename" and editable))
+                    assert((generated.change != null) == valid)
+                }
+            }
+        }
+    }
+}
+// Its fields must match the snapshot, like those of a hand-written form.
+let row: Sheet = {label: "tea", count: 2, editable: true}
+assert(throws(fn() => component.content(component.declared(at(5), {}, ["increment", "rename", "add"], Sheet.view({label: "tea", count: 2, editable: true}, at(4))))))
+assert(throws(fn() => component.content(component.declared(at(4), {}, ["increment"], Sheet.view({label: "tea", count: 2, editable: true}, at(4))))))
+
+// Each refused input is named, and an int reads canonical text.
+for pair in [
+    ["add&by=3", {count: 5, label: "tea"}], ["add&by=-3", {count: -1, label: "tea"}], ["add&by=03", {by: "KS_TYPE"}], ["add&by=", {by: "KS_TYPE"}],
+    ["add", {by: "KS_FIELD"}], ["rename&label=", {label: "KS_REFINEMENT"}], ["rename&label=x&count=9", {_request: "KS_FIELD"}]
+] {
+    let body: string = pair[0]
+    assert(refusedBy(request("{base}&_action={body}"), card) == pair[1])
+}
+assert(component.inputErrors({type: "Validation", message: "from the application"}) == {})
+// An application's own failure can have any shape and never ends the run.
+assert(component.inputErrors({type: "Validation", errors: {by: "taken"}}) == {by: "taken"})
+for errors in [null, "x", 4] { assert(component.inputErrors({type: "Validation", errors: errors})->has("_request")) }
+for item in [null, "x", {path: "by", code: null, expected: "int"}, {path: "by", code: "x"}] {
+    assert(component.inputErrors({type: "Validation", errors: [item]}) == {_request: "Validation"})
+}
 
 // The component's own rules refuse these, after the page opened a change.
 for body in ["&_action=rename", "&_action=rename&label=", "&_action=rename&label=x&count=9", "&_action=increment&count=9", "&_action=increment&label=x"] {
@@ -171,6 +249,13 @@ for markup in [
     '<form method="post" action=\'https://evil.example/x\'>' + hidden + button + '</form>',
     '<form method="post" class="a" ACTION = "https://evil.example/x">' + hidden + button + '</form>',
     '<form method="post" action="/x" action="//evil.example">' + hidden + button + '</form>',
+    '<form method="post" title=">" action="https://evil.example/">' + hidden + button + '</form>',
+    '<form method="post" title==\'x action=https://evil.example/ y\'>' + hidden + button + '</form>',
+    '<form method="post" action="/\\evil.example/">' + hidden + button + '</form>',
+    '<form method="post" action="/' + "\t" + '/evil.example/">' + hidden + button + '</form>',
+    '<form method="post" action="/&#47;evil.example/">' + hidden + button + '</form>',
+    '<form method="post" action' + "\u{c}" + '="https://evil.example/">' + hidden + button + '</form>',
+    '<form method="post"/action="https://evil.example/">' + hidden + button + '</form>',
     hidden + button, hidden + '<form method="post">' + hidden + button + '</form>', button + '<form method="post">' + hidden + button + '</form>',
     '<form method="post">' + hidden + button + '</form>' + button, '<form method="post">' + hidden + button,
     '<form method="post">' + hidden + hidden + button + '</form><form method="post">' + button + '</form>',
@@ -179,6 +264,16 @@ for markup in [
     assert(throws(drawn(card, ["increment"], view.unsafeRaw(markup))))
 }
 assert(not throws(drawn(card, ["increment"], view.unsafeRaw('<form method="post" action="/x">' + hidden + button + '</form>'))))
+// A user's own words are not attributes, and a path may hold a query.
+for markup in [
+    '<form method="post" action="/x?a=1&amp;b=2" title="action=a > b">' + hidden + button + '</form>',
+    // A long value of a user, in the tag and in the form.
+    '<form method="post" title="' + "a > b "->repeat(20000) + '">' + hidden + button + '</form>',
+    '<form method="post">' + hidden + '<textarea name="label">' + "text "->repeat(20000) + '</textarea>' + button + '</form>',
+    '<form method="post">' + hidden + '<input name="label" value="formaction=x > formmethod=y">' + button + ' formaction=x </form>'
+] {
+    assert(not throws(drawn(card, ["increment"], view.unsafeRaw(markup))))
+}
 assert(throws(drawn(card, ["increment", "increment"], view.unsafeRaw(button))) and throws(drawn(card, ["a.b"], view.unsafeRaw("x"))))
 assert(throws(fn() => component.key("a.b", secret(), 0)) and throws(fn() => component.key("left", "short", 0)))
 assert(throws(fn() => component.content(component.unavailable())))
