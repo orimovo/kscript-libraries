@@ -47,31 +47,13 @@ export fn model(table: string, fields: map, key: string = "id", nullable: list<s
 /// is built below. tests/orm_sql.py keeps the two in step.
 export const modelSql: string = 'FROM {table}'
 
-// The table of a model without `table:`: its name in snake case, plus "s".
-// A word starts at a capital that follows a small letter or a digit, or that
-// ends a run of capitals (`HTTPLog` is `http_logs`). The compiler splits the
-// words of a many to many table the same way.
-fn defaultTable(name: string): string {
-    let capitals = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-    let small = "abcdefghijklmnopqrstuvwxyz"
-    let chars = name->chars()
-    var text = ""
-    for i in 0..chars.length {
-        let c = chars[i]
-        if i > 0 and capitals->contains(c) and chars[i - 1] != "_" and (not capitals->contains(chars[i - 1]) or i + 1 < chars.length and small->contains(chars[i + 1])) {
-            text = text + "_"
-        }
-        text = text + c->lower()
-    }
-    return text + "s"
-}
-
 /// `orm Book { id: int, title: string }` declares the model and, through the
-/// compiler, the record type `Book`. Its table is `books`: the name in snake
-/// case plus `s`, unless `table:` names another. A route handler may return a
-/// `Book` only when the header says `exposed`.
+/// compiler, the record type `Book`. Without `table:` the compiler names the
+/// table (`books`) and refuses two models that would share one. A route handler
+/// may return a `Book` only when the header says `exposed`.
 export fn block(name: string, table: string? = null, key: string = "id", exposed: bool = false): Model {
-    return {table: table ?? defaultTable(name), key: key, fields: {}, nullable: [], unique: []}
+    if table == null => throw ModelError "This compiler does not name tables. Write table:"
+    return {table: table, key: key, fields: {}, nullable: [], unique: []}
 }
 
 fn kind(type: FieldType): Field {
