@@ -19,6 +19,17 @@ WEB = ("kscript.json", "kscript.lock", "web.kscript",
 # can be the environment library examples resolve against. An older tree has them
 # beside the packages.
 MOVED = ("kscript.json", "kscript.lock")
+# `kscript make app DIR --issues` writes these files, then copies each package
+# that the manifest names. They come from the tested example and from the
+# package that owns the browser client, so no second copy can drift.
+ISSUES = {
+    **{name: f"examples/issues-web/{name}" for name in (
+        "kscript.json", "main.kscript", "close.kscript", "store.kscript",
+        "views.kscript", "migrate.kscript", "worker.kscript")},
+    "README.md": "examples/issues-web/STARTER.md",
+    "close.test.kscript": "tests/issue-contract.test.kscript",
+    "public/component.js": "libraries/kscript-component/client/component.js",
+}
 CATALOG = "kscript-libraries-v1.json"
 EDITOR = "kscript-ide.vsix"
 MAX_CATALOG = 4 * 1024 * 1024
@@ -108,6 +119,17 @@ def build(editor, output, libraries=LIBRARIES, builds=None, tag=None, compiler=N
             if key in files:
                 raise ValueError(f"Duplicate contract in {manifest}")
             files[key] = source(key, folder.parent)
+
+    # An older tree has no such example. A package this compiler cannot use
+    # leaves the starter out too.
+    root = libraries.parent
+    if (root / ISSUES["kscript.json"]).is_file():
+        wanted = json.loads(source(ISSUES["kscript.json"], root))["dependencies"]
+        if all(name.removeprefix("kscript/") in versions for name in wanted):
+            for name, path in ISSUES.items():
+                files[f"_starter/issues/{name}"] = source(path, root)
+        else:
+            print("Excluded the issues starter: a package is not in this catalogue", file=sys.stderr)
 
     vsix = read(editor, MAX_EDITOR)
     with ZipFile(BytesIO(vsix)) as archive:

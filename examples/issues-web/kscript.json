@@ -1,6 +1,10 @@
 {
   "schemaVersion": 1,
   "main": "main.kscript",
+  "http": {
+    "contentSecurityPolicy": ["default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"],
+    "referrerPolicy": ["same-origin"]
+  },
   "dependencies": {
     "kscript/auth": { "path": "kscript-auth", "service": true },
     "kscript/component": { "path": "kscript-component" },

@@ -2,11 +2,12 @@ import "kscript/component" as component
 import "kscript/view" as view
 import "./store.kscript" as store
 
-view Site(title: string, content: view.Html) {
+// `enhanced` loads the optional client. Every page works without it.
+view Site(title: string, content: view.Html, enhanced: bool = false) {
     ```html
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><title>{title}</title></head>
+<head><meta charset="utf-8"><title>{title}</title><k:if enhanced><script type="module" src="/static/component.js"></script></k:if></head>
 <body><main>{content}</main></body>
 </html>
     ```
@@ -62,16 +63,21 @@ export fn changed(record: store.Record, action: string, input: map): store.Issue
     return next.issue
 }
 
-/// The card, inside a form when the caller may act on it.
+/// The card's name on the page. The optional client sends it back.
+export fn cardId(record: store.Record): string => "issue{record.issue.id}"
+
+/// The card, inside a form when the caller may act on it. The region lets the
+/// optional client replace the card alone.
 export fn card(record: store.Record, csrf: string): view.Html {
     let content = IssueCard.view({issue: record.issue, editor: record.editor})
-    if record.issue.closed or not record.editor => return content
-    return component.form("/cards/{record.issue.id}/close", {csrf: csrf, team: record.team, revision: record.revision}, content)
+    let shown = record.issue.closed or not record.editor ? content
+        : component.form("/cards/{record.issue.id}/close", {csrf: csrf, team: record.team, revision: record.revision}, content)
+    return component.region(cardId(record), record.revision, "/cards/{record.issue.id}", shown)
 }
 
 export view CardPage(record: store.Record, card: view.Html, message: string = "") {
     ```html
-<k:layout Site(title: record.issue.title) />
+<k:layout Site(title: record.issue.title, enhanced: true) />
 <k:if (message != "")><p role="alert">{message}</p></k:if>
 {card}
     ```
