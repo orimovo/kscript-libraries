@@ -13,7 +13,7 @@ SOURCE = (Path(__file__).resolve().parents[1] / "libraries/kscript-orm/src/index
 PLAIN = re.compile(r"^[A-Za-z0-9 _,.*()=<>!?]*$")
 PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\??[A-Za-z0-9 _,.*()=<>!?]*\}")
 # Where the runtime builds each clause, by the verb that contributes it.
-EMITS = {"model": "FROM", "find": "WHERE", "page": "LIMIT"}
+EMITS = {"model": "FROM", "where": "WHERE", "find": "WHERE", "findBy": "WHERE", "page": "LIMIT", "rows": "LIMIT"}
 
 
 def templates():
@@ -43,11 +43,13 @@ class TemplateTests(unittest.TestCase):
     def test_placeholders_are_declared_parameters(self):
         for verb, text in templates().items():
             header = body(verb).split("{", 1)[0]
-            for name in PLACEHOLDER.findall(text):
+            # The editor fills `{match}` from the named model fields.
+            for name in set(PLACEHOLDER.findall(text)) - {"match"}:
                 self.assertIn(f"{name}:", header, f"{verb}: {name}")
 
     def test_each_template_starts_with_a_clause_the_verb_emits(self):
-        sources = {"model": SOURCE, "find": SOURCE, "page": body("page")}
+        # `rows` reads through `page`, and conditions are built in one place.
+        sources = dict.fromkeys(EMITS, SOURCE) | {"page": body("page"), "rows": body("page")}
         for verb, text in templates().items():
             keyword = EMITS[verb]
             self.assertTrue(text.startswith(keyword + " "), verb)

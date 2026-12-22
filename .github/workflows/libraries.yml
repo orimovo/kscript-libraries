@@ -317,6 +317,8 @@ jobs:
           python3 -B tests/service_reads.py "$cli" "$service"
           python3 -B tests/storage.py "$cli" "$service" --entry storage-relations.test.kscript
           python3 -B tests/storage.py "$cli" "$service" --entry storage-many.test.kscript
+          python3 -B tests/storage.py "$cli" "$service" --entry storage-where.test.kscript
+          python3 -B tests/orm_queries.py "$cli" "$service"
           python3 -B tests/migration.py "$cli" "$service"
           unset KSCRIPT_TEST_POSTGRES
           python3 -B tests/identity.py "$cli" "$service"
