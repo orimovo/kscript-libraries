@@ -112,10 +112,10 @@ A frame may start with the field `read` (from 0.1.0-rc.15). The mark asks the pr
 | Marked operation | Check |
 | --- | --- |
 | `sql.query` | One SELECT. PostgreSQL runs it in a `READ ONLY` transaction that is always rolled back. SQLite runs it only if the prepared statement is read-only, with a fixed function list |
-| `http.request` with `GET` or `HEAD` | The usual origin, header and size checks |
+| `http.request` with `GET` or `HEAD` | The usual origin, header and size checks. A method override header such as `X-HTTP-Method-Override` is `read_only` |
 | Anything else, including a second mark | `read_only`, before any store or connection is used |
 
-An unmarked `sql.query` runs with the same protection. Tests: [service_reads.rs](../tests/service_reads.rs) and [service_reads.py](../tests/service_reads.py).
+An unmarked `sql.query` runs with the same protection. ⚠️ A `READ ONLY` transaction does not stop PostgreSQL administration functions or extensions with their own connections ([limits](../libraries/kscript-sql/README.md#bound-values-and-migrations)). Use a least-privilege role. Tests: [service_reads.rs](../tests/service_reads.rs) and [service_reads.py](../tests/service_reads.py).
 
 ## Share state between workers
 

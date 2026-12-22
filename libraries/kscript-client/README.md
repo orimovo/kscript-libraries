@@ -31,7 +31,7 @@ if reply.ok { echo reply.body }
 | `timeout`, `network` | Deadline, DNS, TLS or connection failure |
 | `encoding`, `protocol`, `unavailable` | Unsupported content encoding, invalid UTF-8, malformed reply or local client unavailable |
 
-A `parallel` entry may call `get` and `head`, but not `request` (also with `GET`) or `post`. `GET` is a read by convention only: a server that changes state on `GET` still does. This needs the KScript release after 0.11.0 and `kscript-services` 0.1.0-rc.15 or later.
+A `parallel` entry may call `get` and `head`, but not `request` (also with `GET`) or `post`. `GET` is a read by convention only: a server that changes state on `GET` still does. `head` refuses method override headers with `read_only`. This needs the KScript release after 0.11.0 and `kscript-services` 0.1.0-rc.15 or later.
 
 An origin grants the whole host, scheme and port. Configure trusted HTTPS origins without paths, queries, wildcards, credentials or fragments. Plain HTTP requires an explicitly listed numeric loopback origin. The provider checks TLS certificates and hostnames, ignores proxies and returns redirects to the caller. It does not retry requests. A failed write may already have taken effect.
 

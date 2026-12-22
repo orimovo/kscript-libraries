@@ -271,6 +271,15 @@ fn a_marked_request_reaches_the_origin_only_as_get_or_head() {
         // Nothing queued before it, so no refused method was sent.
         let sent = methods.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(sent, method);
+        for name in [
+            "X-HTTP-Method-Override",
+            "x-http-method",
+            "X-Method-Override",
+        ] {
+            let mut other = frame.to_vec();
+            other.extend(["X-Trace", "a", name, "DELETE"]);
+            assert_eq!(call(&mut services, &other), Err("read_only"), "{name}");
+        }
         let body = ["read", "http.request", method, &origin, "3000", "10", "x"];
         assert_eq!(call(&mut services, &body), Err("input"));
     }

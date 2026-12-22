@@ -195,7 +195,17 @@ impl Services {
 fn read(fields: &[String]) -> Result<&[String], &'static str> {
     let listed = match fields {
         [op, ..] if op == "sql.query" => true,
-        [op, method, ..] if op == "http.request" => matches!(method.as_str(), "GET" | "HEAD"),
+        [op, method, rest @ ..] if op == "http.request" => {
+            // After the address, two limits and the body. Some servers run
+            // the method named in one of these headers instead.
+            let mut names = rest.iter().skip(4).step_by(2);
+            matches!(method.as_str(), "GET" | "HEAD")
+                && !names.any(|name| {
+                    ["x-http-method-override", "x-http-method", "x-method-override"]
+                        .iter()
+                        .any(|other| name.eq_ignore_ascii_case(other))
+                })
+        }
         _ => false,
     };
     if listed { Ok(fields) } else { Err("read_only") }
