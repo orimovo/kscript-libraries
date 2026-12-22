@@ -23,12 +23,16 @@ fn misplaced(own: bool): bool {
     return false
 }
 
-// A link model may not take the hidden table's name.
-export orm Song(table: "songs") { id: orm.Id, moods: orm.ManyToMany<Mood>, main: orm.ManyToMany<Mood>(through: Pick) }
-export orm Mood(table: "moods") { id: orm.Id }
-export orm Pick(table: "mood_song") { id: orm.Id, song: Song.Id, mood: Mood.Id }
+// A link model may not take the hidden table's name. The compiler refuses such
+// a model, so this one is built by hand.
 fn clashes(): bool {
-    let done = Song()->link(1, .moods, 1) catch ModelError => return true
+    let song = {table: "songs", key: "id", fields: {id: orm.Field.integer}, nullable: []}
+    let mood = {table: "moods", key: "id", fields: {id: orm.Field.integer}, nullable: []}
+    let pick = {table: "mood_song", key: "id", fields: {id: orm.Field.integer, song: orm.Field.integer, mood: orm.Field.integer}, nullable: []}
+    let hidden = {kind: "ManyToMany", by: "song", to: "mood", model: mood}
+    let linked = song->set("relations", {moods: hidden, main: hidden->set("through", pick)})
+    assert(orm.linkSchema(song->set("relations", {moods: hidden}), "sqlite").length == 1)
+    let done = orm.linkSchema(linked, "sqlite") catch ModelError => return true
     return false
 }
 

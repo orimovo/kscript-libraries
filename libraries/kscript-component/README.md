@@ -57,13 +57,15 @@ Sign-in, the CSRF and origin check, loading the state from its own store, permis
 
 A field cannot be `view.Html` yet. Pass such content to the page's view instead.
 
-Form values are text. An action parameter can be `string`, a refinement of it or a native text type. Convert the input first for an `int`.
+Form values are text. An action parameter can be `string`, a refinement of it, a native text type or an [`int`](#a-declared-component-in-the-page-lifecycle).
 
 The [issue tracker](../../examples/issues-web/README.md) runs one set of HTTP tests against a hand-written form and a component.
 
 ## A declared component in the page lifecycle
 
 `component.declared` puts a `component Name { … }` through the same `open`, `saved`, `refresh` and `reply` as an instance built at run time. The library then checks the origin, form token, instance, revision and allowed action.
+
+⚠️ `on:submit`, `bind`, `computed`, `int` inputs and `inputErrors` need a compiler newer than 0.13.0.
 
 ````kscript
 import "kscript/component" as component
@@ -78,25 +80,29 @@ component CounterCard {
     label: string
     count: int
     editor: bool
-    key: component.Key
 
-    action add() => {count: count + 1}
+    action add(by: int) => {count: count + by}
     action rename(label: Label) => {label: label->toString()}
 
     ```html
-    <form method="post">{component.fields(key)}<button on={add}>Count is {count}</button></form>
+    <form on:submit={add}><input bind={by} value="1"><button>Count is {count}</button></form>
     <k:if editor>
-      <form method="post">{component.fields(key)}<input name="label" value="{label}"><button on={rename}>Rename</button></form>
+      <form on:submit={rename}><input bind={label} value="{label}"><button>Rename</button></form>
     </k:if>
     ```
 }
 
-fn cardOf(row: Row): CounterCard => {label: row.label, count: row.count, editor: row.editor, key: component.key(row.id, row.csrf, row.revision)}
+fn cardOf(row: Row): CounterCard => {label: row.label, count: row.count, editor: row.editor}
 
 fn present(row: Row): component.Snapshot {
-    let card = cardOf(row)
+    let key = component.key(row.id, row.csrf, row.revision)
     let allowed: list<string> = row.editor ? ["add", "rename"] : ["add"]
-    return component.declared(card.key, row, allowed, CounterCard.view(card))
+    return component.declared(key, row, allowed, CounterCard.view(cardOf(row), key))
+}
+
+fn act(page: component.Page, row: Row, action: CounterCard.Action, input: map, save: fn(Row, CounterCard): component.Write): component.Page {
+    let next: CounterCard = CounterCard.apply(cardOf(row), action, input) catch Validation => return page->refused(component.inputErrors(err))
+    return page->saved(save(row, next))
 }
 
 // `load` and `save` are your own store, scoped to the signed-in user. `save`
@@ -107,8 +113,7 @@ fn counter(request: http.Request, load: fn(): Row, save: fn(Row, CounterCard): c
     let change = page.change
     if change != null {
         let action: CounterCard.Action = change.action
-        let next: CounterCard? = CounterCard.apply(cardOf(row), action, change.values) catch Validation => null
-        page = next == null ? page->refused({label: "length"}) : page->saved(save(row, next))
+        page = act(page, row, action, change.values, save)
     }
     if page.reload { page = page->refresh(present(load())) }
     return page->reply(request)
@@ -118,8 +123,11 @@ fn counter(request: http.Request, load: fn(): Row, save: fn(Row, CounterCard): c
 | Piece | Behaviour |
 | --- | --- |
 | `component.key(id, token, revision)` | What each form carries. Use a CSRF token for this session and component |
-| `component.fields(key)` | The hidden fields. Write it in every `<form method="post">` of the component |
+| `<form on:submit={name}>` | A real POST form for one action, with its hidden fields. Then `Name.view(state, key)` takes the key. `on:submit` comes first in the tag |
+| `bind={label}` | Names an input of that form's action, checked by the compiler. It does not write the value |
+| `component.fields(key)` | The same hidden fields for a `<form method="post">` you write yourself. Both are checked the same way |
 | `component.declared(key, state, allowed, content)` | A `Snapshot`. `allowed` lists the actions this user may call, from your permission check |
+| `component.inputErrors(err)` | Which inputs failed, such as `{label: "KS_REFINEMENT"}`, from the caught `Validation` |
 | `page->refused(errors)` | 422 for input that `Name.apply` refused. Nothing was written |
 | `component.content(snapshot)` | The markup as `view.Html`, to place in your own page |
 
@@ -129,9 +137,12 @@ fn counter(request: http.Request, load: fn(): Row, save: fn(Row, CounterCard): c
 | An older revision | 409, even when the action is no longer allowed |
 | Input the action does not accept | 422 once you call `refused` |
 
+An `int` input accepts the text a form sends: whole decimals such as `12` or `-3`, never `012`, `+3`, `3.0` or a space.
+
 - A component without a `<form>` gets one around all of it. Pressing a button then sends every input, and `Name.apply` refuses inputs its action does not declare. Give each action its own form when they take different inputs.
 - ⚠️ The revision check here only refuses a page that is already old. Two requests can pass it together, so `save` must update only where the stored revision still matches, and return `affected: 0` otherwise.
 - A form without `component.fields`, one that posts to another site, or a view that offers an action outside `allowed` throws `Component` instead of rendering.
+- A component cannot hold `formaction`, `formmethod` or `<base>`, which is a `KS_VIEW` build error. ⚠️ Markup from `view.unsafeRaw` or another `view` is yours to check.
 - One snapshot holds one declared component. For several on a page, give each its own route, as the [declared counter example](examples/declared-counters.kscript) does with frames.
 
 `python3 -B tests/reactive.py` runs one set of HTTP tests against that example and the one built at run time.
