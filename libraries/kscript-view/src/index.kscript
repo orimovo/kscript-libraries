@@ -225,6 +225,8 @@ fn stop(text: string): bool {
 fn gradient(text: string): bool {
     if text.length > 1024 or not text->containsOnly(names() + "#-.%, ()") => return false
     let parts = text->split("(")
+    // It would close a bracket the author opened, as in `calc({x})`.
+    if parts[0]->contains(")") => return false
     var depth = 0
     var last = parts[0]
     for pos in 1..parts.length {
