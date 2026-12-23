@@ -33,6 +33,7 @@ TYPES = {
     "woff2": "font/woff2",
     "png": "image/png",
     "webp": "image/webp",
+    "webmanifest": "application/manifest+json; charset=utf-8",
 }
 
 
@@ -87,6 +88,11 @@ def check(address, public, extra):
         status, fields, body = fetch(address, "/static/site.css", headers={"If-None-Match": value})
         assert (status, body) == (304, b""), value
     assert fetch(address, "/static/site.css", headers={"If-None-Match": '"other"'})[0] == 200
+
+    status, fields, body = fetch(address, "/static/site.webmanifest")
+    assert (status, fields["content-type"]) == (200, TYPES["webmanifest"])
+    assert body == (public / "site.webmanifest").read_bytes()
+    assert fields["x-content-type-options"] == "nosniff"
 
     status, fields, body = fetch(address, "/static/site.css", "HEAD")
     assert (status, body, fields["content-length"]) == (200, b"", str(len(css)))
@@ -156,6 +162,7 @@ def main():
         }))
         (root / "secret.txt").write_text("secret")
         (public / "site.css").write_bytes(b"body { color: red }\n" * 10)
+        (public / "site.webmanifest").write_bytes(b'{"name": "x"}')
         (public / "brand" / "big.png").write_bytes(os.urandom(3 * 1024 * 1024 + 7))
         for name in ("empty.txt",):
             (public / name).write_bytes(b"")

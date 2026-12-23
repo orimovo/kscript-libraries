@@ -66,7 +66,7 @@ kscript serve main.kscript --public public --locked
 | Rule | Behaviour |
 | --- | --- |
 | Names | Lowercase letters, digits, `.`, `_` and `-`, up to 8 segments. No leading dot, percent escape or link. |
-| Types | css, js, mjs, svg, txt, woff, woff2, png, webp, jpg, jpeg, gif, avif, ico. Anything else is 404. |
+| Types | css, js, mjs, svg, txt, webmanifest, woff, woff2, png, webp, jpg, jpeg, gif, avif, ico. Anything else is 404. |
 | Size | Up to 16 MiB per file. |
 | `?v=` | 10 or more leading characters of the file's SHA-256 give `public, max-age=31536000, immutable`. Otherwise `no-cache`. |
 | Validation | `ETag` with `If-None-Match` answers 304. HEAD sends headers only. |

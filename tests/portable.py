@@ -100,7 +100,7 @@ def exercise(kscript, root):
         """html.compose('<a href="{{@v}}">', {v: 'javascript:alert(1)'}, {})""",
         """html.compose('<p>{{v}}</p>'->repeat(257), {v: 'text'}, {})""",
         """html.render('{v}'->repeat(257), {v: 'text'})""",
-        'markdown.render("x"->repeat(8193))',
+        'markdown.render("x"->repeat(65537))',
         r'markdown.render("a\u0000b")',
         'search.index()->query("a b c d e f g h i j k l m n o p q")',
         'search.index()->upsert({id: " ", title: "a", body: "b"})',
