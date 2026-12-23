@@ -163,7 +163,7 @@
     "prefix": "html",
     "description": "Render a text component",
     "body": [
-      "html.render(\"<p>Welcome</p>\", {})"
+      "let ${1:page} = html.render(\"<p>Welcome</p>\", {})"
     ]
   }
 }
