@@ -183,7 +183,7 @@ export fn render(self: View): string {
     return (result + literal(self.source->slice(at)))->trim()
 }
 
-// The compiler calls the three escapers below for the slots of a `view`
+// The compiler calls the five escapers below for the slots of a `view`
 // declaration. They return `string`, so calling them makes no `Html`.
 
 /// A value escaped for element text or a quoted attribute. `null` is empty.
@@ -200,6 +200,69 @@ export fn escapeUrl(value: any, attribute: string, next: string): string {
 
 /// A later part of a URL, percent-encoded. It is never empty.
 export fn escapePath(value: any): string => pathPart(value)
+
+/// One name in the literal path of a script or stylesheet, such as `app` in
+/// `/assets/app.js`: letters, digits, `-`, `_` and `.`. It cannot name another
+/// folder, not even percent-encoded, as many servers decode before they look.
+export fn escapeAsset(value: any): string {
+    let text = textOf(value)
+    if text == "" or text.length > 128 or not text->containsOnly(names() + "-_.") or text->startsWith(".") or text->contains("..") => throw ViewError "A view loads a file by its plain name"
+    return text
+}
+
+// One step of a gradient: colours, words and numbers with spaces between.
+fn stop(text: string): bool {
+    for word in text->trim()->split(" ") {
+        if word == "" { continue }
+        let body = word->startsWith("#") ? word->slice(1) : word
+        if body == "" or not body->containsOnly(body == word ? names() + "-.%" : names()) => return false
+    }
+    return not text->isBlank()
+}
+
+// `linear-gradient(90deg, #3D8BFF, rgba(4, 115, 245, 0.7) 60%)`, or a list of
+// such layers and plain colours. Only gradients and colour functions open.
+fn gradient(text: string): bool {
+    if text.length > 1024 or not text->containsOnly(names() + "#-.%, ()") => return false
+    let parts = text->split("(")
+    // It would close a bracket the author opened, as in `calc({x})`.
+    if parts[0]->contains(")") => return false
+    var depth = 0
+    var last = parts[0]
+    for pos in 1..parts.length {
+        let head = last->trim()
+        // The word right before the bracket, after the last space, comma or `)`.
+        let word = head->split(" ")->last()->split(",")->last()->split(")")->last()->lower()
+        if last->endsWith(" ") or last->endsWith(")") => return false
+        let layer = depth == 0 and word in ["linear-gradient", "radial-gradient", "conic-gradient", "repeating-linear-gradient", "repeating-radial-gradient", "repeating-conic-gradient"]
+        if not (layer or depth == 1 and word in ["rgb", "rgba", "hsl", "hsla"]) => return false
+        depth += 1
+        last = parts[pos]
+        depth -= last->countOf(")")
+        if depth < 0 => return false
+    }
+    if depth != 0 => return false
+    for step in text->replace("(", ",")->replace(")", " ")->split(",") {
+        if not stop(step) => return false
+    }
+    return true
+}
+
+/// Text for one value in `style` or a colour attribute: `#8A50FF`, a word such
+/// as `red`, a number such as `1.5em`, or gradients of those. Anything else is
+/// refused, never repaired: no accepted text can end a declaration, open any
+/// other function, a string or a comment, or leave the attribute.
+export fn escapeCss(value: any): string {
+    let text = textOf(value)
+    if text->contains("-gradient(") {
+        if not gradient(text) => throw ViewError "A view style takes one colour, word, number or gradient"
+        return text
+    }
+    let body = text->startsWith("#") ? text->slice(1) : text
+    let allowed = body == text ? names() + "-.%" : names()
+    if body.length == 0 or text.length > 64 or not body->containsOnly(allowed) => throw ViewError "A view style takes one colour, word or number"
+    return text
+}
 
 // Escaped text with the attribute-free formatting tags restored. Anything with
 // an attribute, any other tag and any entity stays text.

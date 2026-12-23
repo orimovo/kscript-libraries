@@ -140,6 +140,13 @@ def verify(data, status, expected=None, mime=b"text/plain; charset=utf-8", head_
     assert body == (b"" if head_only else expected), data[:300]
 
 
+def refuse(data):
+    """The host answers for a program that fails first, and says nothing about it."""
+    head, separator, body = data.partition(b"\r\n\r\n")
+    assert separator and head.startswith(b"HTTP/1.1 500 ") and not body, data[:300]
+    assert b"set-cookie:" not in head.lower(), head
+
+
 def exchange(command, cwd, cases, error=None):
     with listening(command, cwd) as (server, address):
         for request, status in cases:
@@ -170,8 +177,10 @@ def persistent(command, cwd):
         verify(send(address, POST + b"Content-Length: 524288\r\n\r\n" + limit), 200, limit)
         # A second request on the same connection is never dispatched.
         verify(send(address, head + body + OK), 200, body)
-        for incomplete in [b"", GET, GET + b"Host: \xff\r\n\r\n"]:
+        for incomplete in [b"", GET]:
             assert not send(address, incomplete, denied=True)
+        # The host answers a head that is not UTF-8. No program sees it.
+        assert send(address, GET + b"Host: \xff\r\n\r\n", denied=True).startswith(b"HTTP/1.1 400 ")
         for _ in range(10):
             verify(send(address, OK.replace(b"/ ", b"/health ")), 200, b"ok")
         assert server.poll() is None
@@ -208,15 +217,15 @@ def api(command, cwd):
                         value.replace(age + b"; Secure", b"2592001; Secure"),
                         value.replace(age + b"; Secure", b"01; Secure")]:
                 head = b"POST /cookie HTTP/1.1\r\n" + HOST + b"Content-Length: %d\r\n\r\n" % len(bad)
-                assert not send(address, head + bad, denied=True)
+                refuse(send(address, head + bad))
         for route in [b"/invalid-type", b"/invalid-allow", b"/invalid-status", b"/invalid-frames",
                       b"/location-without-redirect"]:
-            assert not send(address, OK.replace(b"/ ", route + b" "), denied=True)
+            refuse(send(address, OK.replace(b"/ ", route + b" ")))
         verify(send(address, OK.replace(b"/ ", b"/next ")), 303, b"", location=b"/done?a=%20")
         # Only a path on this origin may follow Location.
         for index in range(13):
             hostile = b"/invalid-location?%d " % index
-            assert not send(address, OK.replace(b"/ ", hostile), denied=True), index
+            refuse(send(address, OK.replace(b"/ ", hostile)))
         verify(send(address, b"OPTIONS" + target + b"\r\n"), 200, b"ready")
         assert server.poll() is None
 

@@ -2,6 +2,7 @@ import "kscript/markdown" as markdown
 import "kscript/style" as style
 import "kscript/search" as search
 import "kscript/html" as html
+import "kscript/view" as view
 
 let name = '"><img src=x> & {{>child}}'
 let safe = '&quot;&gt;&lt;img src=x&gt; &amp; {{&gt;child}}'
@@ -22,7 +23,7 @@ let note = ```markdown
 - Send **agenda**
 > Bring `draft.txt`
 ```
-assert(note == "<h1>Notes &amp; tasks</h1><ul><li><em>Call</em> Sam</li><li>Send <strong>agenda</strong></li></ul><blockquote>Bring <code>draft.txt</code></blockquote>")
+assert(note == "<h1>Notes &amp; tasks</h1><ul><li><em>Call</em> Sam</li><li>Send <strong>agenda</strong></li></ul><blockquote><p>Bring <code>draft.txt</code></p></blockquote>")
 assert(markdown.render("") == "")
 assert(markdown.render("**&amp;**") == "<p><strong>&amp;amp;</strong></p>")
 assert(markdown.render("**A** & *B*") == "<p><strong>A</strong> &amp; <em>B</em></p>")
@@ -39,7 +40,70 @@ for url in ["//evil", "/\\evil", "javascript:alert", "data:text/html", "https://
 assert(markdown.render('<img src=x onerror="x">') == "<p>&lt;img src=x onerror=&quot;x&quot;&gt;</p>")
 assert(markdown.render("```kscript\nlet html = '</code><script>'\n```") == '<pre><code class="language-kscript"><span class="keyword">let</span> html = &#39;&lt;/code&gt;&lt;script&gt;&#39;' + "\n</code></pre>")
 assert(markdown.render("```z\" onload=x\n</pre>") == "<pre><code>&lt;/pre&gt;\n</code></pre>")
-assert(markdown.render("a"->repeat(8192)).length == 8199)
+assert(markdown.render("a\n"->repeat(9999))->split("<p>").length == 10000)
+assert(markdown.render("a"->repeat(9999)).length == 10006)
+for source in ["\n"->repeat(10000), "a"->repeat(10000), "|"->repeat(10003), "*a"->repeat(10000)] {
+    var refused = false
+    try { let _ = markdown.render(source) } catch MarkdownError { refused = true }
+    assert(refused)
+}
+assert(markdown.render(("`a`[b](#c)**d**|" ->repeat(600) + "\n")->repeat(6))->contains("<code>"))
+
+// Anchors are asked for. Punctuation goes, other scripts stay, repeats number.
+assert(markdown.render("## AI features", headingIds: true) == '<h2 id="ai-features">AI features</h2>')
+assert(markdown.render("## Fonctionnalités d’IA\n## AI 機能\n## **A** & [b](/x)", headingIds: true)->split('id="').length == 4)
+let anchored = markdown.render("# a\n# a\n# a-1\n# a\n# !!\n- x\n\n  ## a", headingIds: true)
+for id in ['id="a"', 'id="a-1"', 'id="a-1-1"', 'id="a-2"', 'id="section"'] { assert(anchored->split(id).length == 2) }
+assert(anchored->contains("<h2>"))
+assert(markdown.render('## Fonctionnalités d’IA', headingIds: true)->contains('id="fonctionnalités-dia"'))
+assert(markdown.render('## AI 機能', headingIds: true)->contains('id="ai-機能"'))
+assert(markdown.render("# a\u000cb", headingIds: true)->contains('id="a-b"'))
+let injected = markdown.render('## "><img src=x onerror=y> <script>', headingIds: true)
+assert(not injected->contains("<img") and not injected->contains("<script") and injected->split('"').length == 3)
+
+assert(markdown.render("[go](mailto:legal@example.org)") == '<p><a href="mailto:legal@example.org">go</a></p>')
+// A browser decodes a fragment before it looks for the anchor.
+assert(markdown.render("[go](#ai-機)") == '<p><a href="#ai-%E6%A9%9F">go</a></p>')
+assert(markdown.render("[go](#dé)") == '<p><a href="#d%C3%A9">go</a></p>')
+for url in ["#a b", '#a"onclick=1', "#<x>", "mailto:", "mailto:a", "mailto:a@b", "mailto:a@b.c?body=x", "mailto:a@b@c.d", "MAILTO:a@b.c", "mailto:a@.", "mailto:a@..", "mailto:a@b..c", "mailto:a@.b.c", "mailto:a@b.c.", "#%22&y"] {
+    assert(not markdown.render("[go](" + url + ")")->contains("href="))
+}
+
+// Tables: a header row, a delimiter row, then pipe rows.
+assert(markdown.render("| a | b |\n|---|:--:|\n| **c** | `d` |\n| e |\nf") == "<table><thead><tr><th>a</th><th>b</th></tr></thead><tbody><tr><td><strong>c</strong></td><td><code>d</code></td></tr><tr><td>e</td></tr></tbody></table><p>f</p>")
+assert(markdown.render("|a|\n|-|\n|b\\|c|d|") == "<table><thead><tr><th>a</th></tr></thead><tbody><tr><td>b|c</td></tr></tbody></table>")
+for source in ["| a |", "| a |\n| b |", "| a | b |\n|---|", "| a |\n|:::|", "|a"->repeat(17) + "|\n" + "|-"->repeat(17) + "|"] {
+    assert(not markdown.render(source)->contains("<table"))
+}
+
+// Lists nest by two spaces. An indented paragraph stays in its item.
+assert(markdown.render("- a\n  - b\n    - c\n\n  d\n- e\n\nf") == "<ul><li><p>a</p><ul><li>b<ul><li>c</li></ul></li></ul><p>d</p></li><li><p>e</p></li></ul><p>f</p>")
+assert(markdown.render("- a\n\n  - b") == "<ul><li><p>a</p><ul><li>b</li></ul></li></ul>")
+
+// A blank line between items, or between two blocks of one, makes a list loose.
+assert(markdown.render("- a\n- b\n\n\n- c\n\nd") == "<ul><li><p>a</p></li><li><p>b</p></li><li><p>c</p></li></ul><p>d</p>")
+assert(markdown.render("- a\n  - b\n\n  - c\n- d") == "<ul><li>a<ul><li><p>b</p></li><li><p>c</p></li></ul></li><li>d</li></ul>")
+assert(markdown.render("- a\n  ```\n  b\n\n  c\n  ```\n- d") == "<ul><li>a<pre><code>b\n\nc\n</code></pre></li><li>d</li></ul>")
+assert(markdown.render("- a\n\nb") == "<ul><li>a</li></ul><p>b</p>")
+
+// Table cells and nested items are escaped and keep the destination rules.
+let hostile = '<img src=x onerror=y> [z](javascript:alert) "\'&'
+for source in ["| {hostile} |\n|---|\n| {hostile} |", "- a\n  - {hostile}\n\n  {hostile}", "| a |\n|---|\n| </td></table><script> |", "- a\n  </li></ul><script>"] {
+    let out = markdown.render(source)
+    assert(not out->contains("<img") and not out->contains("<script") and not out->contains("href="))
+    assert(out->split("</table>").length <= 2 and out->split("</ul>").length <= 3)
+}
+assert(markdown.render("| a |\n|---|\n| [x](https://x/\"onclick=1) |")->contains("href=") == false)
+assert(markdown.render("| --- |\n| <b> |\n")->contains("<b>") == false)
+
+// Nesting stops at a fixed depth, whatever the input asks for.
+var deep = ""
+var indent = ""
+for level in 1..=200 {
+    deep += indent + "- x\n"
+    indent += "  "
+}
+assert(markdown.render(deep)->split("<ul>").length == 8)
 
 let values = {ink: "#123abc", gap: style.rem(24)}
 let sheet = style.compile('.card, #main a:hover { color: $ink; padding: $gap 8px; } p { margin: -2% 0 }', values)
@@ -78,4 +142,53 @@ let current = titles->upsert({id: "c", title: "Café", body: "<script>foo</scrip
 assert(current->query("tea lemon").ids == ["d", "b"])
 assert(current->query("café").ids == ["c"] and current->query("foo").ids == ["c"])
 assert(current->forget("unknown") == current and titles->query("tea").total == 5)
+// Emphasis goes around and inside a link, and around code.
+assert(markdown.render("**[a](/b)** [**c** *d*](/e) **f `**` g**") == '<p><strong><a href="/b">a</a></strong> <a href="/e"><strong>c</strong> <em>d</em></a> <strong>f <code>**</code> g</strong></p>')
+assert(markdown.render("**[a**](/b) 2 * 3 * 4 ** 5 ** 6") == '<p>**<a href="/b">a**</a> 2 * 3 * 4 ** 5 ** 6</p>')
+for source in ["**[a](javascript:b)**", "[**a**](//b)", "**[<img src=x>](/a\"onclick=b)**"] {
+    let out = markdown.render(source)
+    assert(not out->contains("href=") and not out->contains("<a") and not out->contains("<img"))
+}
+let nested = markdown.render("[**<script>** a@b.org](/x)")
+assert(nested == '<p><a href="/x"><strong>&lt;script&gt;</strong> a@b.org</a></p>')
+
+// A bare address is a link, in full or not at all.
+fn mailed(source: string): list<string> => markdown.render(source)->split('href="mailto:')->skip(1)->map(fn(part) => part->before('"'))
+for source in ["legal@example.org", "(legal@example.org)", "legal@example.org.", "**legal@example.org**, x", "メールlegal@example.orgへ", "“legal@example.org.”", "Email:legal@example.org;", "| legal@example.org |\n|---|", "## legal@example.org", "'legal@example.org'", "メール**legal@example.org**へ", "*Email*: legal@example.org", "mail **legal@example.org**.", "mail **legal@example.org**. Then"] {
+    assert(mailed(source) == ["legal@example.org"])
+}
+assert(mailed("a@b.org c.d+e@f-g.co.uk") == ["a@b.org", "c.d+e@f-g.co.uk"])
+for source in ["münchen@example.org", "a@example.orgé", "a@bücher.example.org", "a@example.org_b", "a@b", "a@b.c", "a@1.2.3", "kscript/view@1.2.rc", "a@.b.org", "a@b..org", "a@-b.org", "a@b-.org", "a..b@c.org", "a.@b.org", "a@b.org@c.org", "@b.org", "a@", "a%40b@c.org", "a?x=b@c.org", "a!b@c.org", "https://user:pass@example.org", "https://example.org/a@b.org", "`a@b.org`", "o'brien@x.com", "o’brien@x.com", "o\u0308brien@x.com", "_a@b.org", "-a@b.org", "a*b@x.com", "a`b@x.com", "a@b.co例え.jp", "a@b.com．au", "a@b.com\u00adx.org", "a@b.com\u200b.au", "a@b.co*m.au*", "a@b.co**m**", "**a@b.co**.uk", "**a@b.co**-m.uk", "a@b.co`.uk`", "a@b.co-", "[x](/y)a@b.org", "https://h.com/" + "a"->repeat(70) + ":pw@evil.com", "a@b.例.org", "x"->repeat(65) + "@b.org", "a@" + "b."->repeat(127) + "org"] {
+    assert(mailed(source) == [])
+}
+for source in ["<a@b.org>", "a@b.org\"onclick=x", "a@b.org?body=x", "a@b.org&#13;", "'a@b.org'"] {
+    assert(mailed(source) == ["a@b.org"] and markdown.render(source)->split("<").length == 5)
+}
+
+// A written anchor is a plain name. Anything else stays text.
+assert(markdown.render("## 5. Cookies \{#cookies\}\n## Cookies\n# x \{#cookies\}", headingIds: true) == '<h2 id="cookies">5. Cookies</h2><h2 id="cookies-1">Cookies</h2><h1 id="cookies-2">x</h1>')
+assert(markdown.render("## a \{#b\}") == "<h2>a &#123;#b}</h2>")
+for id in ["", "1a", "a b", "a\"onclick=x", "a>", "é", "a\}\{", "-a", "a.b", "a"->repeat(65)] {
+    let out = markdown.render("## t \{#" + id + "\}", headingIds: true)
+    assert(out->contains("&#123;#") and out->split('"').length >= 3 and not out->contains('id="' + id + '"') and not out->contains("onclick=x\""))
+}
+
+// A written anchor is kept for its heading, wherever that comes.
+let kept = markdown.sections("# a\n# a\n# b \{#a-1\}\n# a\n# c \{#a\}")
+assert(kept->map(fn(item) => item.id) == ["a-2", "a-3", "a-1", "a-4", "a"])
+assert(markdown.render("[Home](/)") == '<p><a href="/">Home</a></p>')
+
+// Options for a page: contents, links that leave the site, wide tables.
+let found = markdown.sections("# A & **b** \{#top\}\n## <i> [c](/d)\n- x\n\n  # no\n## A")
+assert(found->map(fn(item) => "{item.level} {item.id} {item.text}") == ["1 top A & b", "2 i-c <i> c", "2 a A"])
+let policy: view.Html = markdown.html("[a](https://e.org/x) [b](https://e.org.evil.test) [c](/d) [d](https://E.org/)\n|h|\n|-|\n|c|", ownHosts: ["e.org"], tableClass: "wide\"><script>")
+assert("{policy}" == '<p><a href="https://e.org/x">a</a> <a href="https://e.org.evil.test" rel="noopener">b</a> <a href="/d">c</a> <a href="https://E.org/">d</a></p><div class="wide&quot;&gt;&lt;script&gt;"><table><thead><tr><th>h</th></tr></thead><tbody><tr><td>c</td></tr></tbody></table></div>')
+
+// Long hostile lines stay within the limits.
+assert(markdown.render("[@"->repeat(4000) + "](").length < 100000)
+for piece in ["*@", "**@", "a@", "a@b.c", "**a", "*", "[", "[a](", "[a](/b)", "`", "x@y.zz ", "- ", "\{#", "< "] {
+    assert(markdown.render(piece->repeat(9999->divFloor(piece.length))).length < 100000)
+}
+assert(markdown.render("- a\n  - b\n    - c\n      - d\n        - e\n          - f\n            - g\n\n"->repeat(300))->contains("<p>a</p>"))
+
 echo "content"

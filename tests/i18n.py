@@ -18,6 +18,8 @@ INVALID = [
     'i18n.languageRedirect("/", ["en", "fr-//host"], asked: "fr")',
     'i18n.translate({en: "bad"}, "hello", "en")',
     'i18n.translate({en: {hello: 42}}, "hello", "en")',
+    'i18n.plural(1, "pl")',
+    'i18n.longDate("2026-01-01", "cy")',
 ]
 
 

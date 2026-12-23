@@ -36,6 +36,16 @@ echo refused
 echo view.inline("<b>a</b> <i>b</i><br><a href=x>c</a> <img src=x onerror=y> <b class=z>d</b> &lt;script&gt; <script>e</script>")
 echo view.format("<em>\\{who}</em> \\{<i>} \\{gone}", {who: "<b>\\{who}</b>"})
 echo view.unsafeRaw("<hr>")
+fn css(value: any): string => view.escapeCss(value) catch => "refused"
+for value in ["#8A50FF", "#fff", "red", "currentColor", "1.5em", "-2px", "50%", 7, -1.5] { echo css(value) }
+for value in ["", "#", "##fff", "#a-b", "red;x:y", "url(//x)", "url(", "a b", "\\"", "'", "/**/", "\\\\72", "&#59;", "<", "\\}", "\\{", "!important", "a:b", "a,b", "a\\nb", "é", null, [1]] { echo css(value) }
+echo css("a"->repeat(65))
+let layers = "radial-gradient(90% 130% at 100% 100%, rgba(8, 247, 206, 0.6), transparent 60%), linear-gradient(90deg, #3D8BFF, #8A5CF6 35%), #052136"
+echo css(layers) == layers
+for value in ["x) linear-gradient(red, blue)", ") linear-gradient(red)", "red), linear-gradient(red", "red), linear-gradient(red)", "linear-gradient(red)), linear-gradient(red", "linear-gradient(red", "linear-gradient(red))", "linear-gradient()", "linear-gradient(red,)", "linear-gradient(red);x:y", "linear-gradient(url(//x), red)", "linear-gradient(red), url(//x)", "url(//x), linear-gradient(red)", "linear-gradient(var(--x))", "linear-gradient(linear-gradient(red))", "linear-gradient(rgb(rgb(1)))", "linear-gradient (red)", "x-gradient(red)", "image-set(linear-gradient(red))", "linear-gradient(red)(blue)", "linear-gradient(#a-b)", "linear-gradient(red/**/)", "linear-gradient(r\\\\65 d)", "linear-gradient('a')", "linear-gradient(red)\\"", "linear-gradient(red)\\n", "linear-gradient(" + "a"->repeat(1024) + ")"] { echo css(value) }
+fn asset(value: any): string => view.escapeAsset(value) catch => "refused"
+for value in ["app", "site-1.2_a", 7] { echo asset(value) }
+for value in ["", ".", "..", ".env", "a..b", "a/b", "../a", "..%2Fa", "%2e%2e", "\\\\a", "a?b", "a#b", "a:b", "a b", "\\"", "<", "é", null, "a"->repeat(129)] { echo asset(value) }
 '''
 EXPECTED = (
     '<h1 class="b-7" title="it&#39;s">A &lt;b&gt; &amp; &quot;q&quot;</h1>\n'
@@ -45,6 +55,12 @@ EXPECTED = (
     "<b>a</b> <i>b</i><br>&lt;a href=x&gt;c&lt;/a&gt; &lt;img src=x onerror=y&gt; &lt;b class=z&gt;d</b> &amp;lt;script&amp;gt; &lt;script&gt;e&lt;/script&gt;\n"
     "<em>&lt;b&gt;&#123;who}&lt;/b&gt;</em> &#123;<i>} &#123;gone}\n"
     "<hr>\n"
+    "#8A50FF\n#fff\nred\ncurrentColor\n1.5em\n-2px\n50%\n7\n-1.5\n"
+    + "refused\n" * 24
+    + "true\n"
+    + "refused\n" * 27
+    + "app\nsite-1.2_a\n7\n"
+    + "refused\n" * 19
 )
 
 
