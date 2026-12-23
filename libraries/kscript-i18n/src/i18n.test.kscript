@@ -76,3 +76,38 @@ fn testRejectsInvalidInput() {
         assert(failure.message == "Invalid or duplicate locale")
     }
 }
+
+fn testPlural() {
+    for count, form in {"0": "many", "1": "one", "2": "few", "4": "few", "5": "many", "11": "many", "12": "many", "21": "one", "22": "few", "101": "one", "111": "many", "-1": "one", "-3": "few"} {
+        assert(i18n.plural(count->toInt(), "ru") == form)
+    }
+    for code in ["en", "de"] { assert(i18n.plural(1, code) == "one" and i18n.plural(0, code) == "other" and i18n.plural(2, code) == "other") }
+    for code in ["ja", "zh-CN"] { assert(i18n.plural(1, code) == "other") }
+    assert(i18n.plural(0, "fr") == "one" and i18n.plural(0, "pt-BR") == "one" and i18n.plural(0, "pt-PT") == "other" and i18n.plural(0, "es") == "other")
+    assert(i18n.plural(1000000, "es") == "many" and i18n.plural(1000001, "fr") == "other")
+}
+
+fn testLongDate() {
+    assert(i18n.longDate("2026-01-31", "en") == "31 January 2026")
+    assert(i18n.longDate("2026-12-03", "en") == "3 December 2026")
+    assert(i18n.longDate("2026-01-31", "es") == "31 de enero de 2026")
+    assert(i18n.longDate("2026-12-03", "es") == "3 de diciembre de 2026")
+    assert(i18n.longDate("2026-01-31", "fr") == "31 janvier 2026")
+    assert(i18n.longDate("2026-12-03", "fr") == "3 décembre 2026")
+    assert(i18n.longDate("2026-01-31", "de") == "31. Januar 2026")
+    assert(i18n.longDate("2026-12-03", "de") == "3. Dezember 2026")
+    assert(i18n.longDate("2026-01-31", "pt") == "31 de janeiro de 2026")
+    assert(i18n.longDate("2026-12-03", "pt") == "3 de dezembro de 2026")
+    assert(i18n.longDate("2026-01-31", "it") == "31 gennaio 2026")
+    assert(i18n.longDate("2026-12-03", "it") == "3 dicembre 2026")
+    assert(i18n.longDate("2026-01-31", "ru") == "31 января 2026 г.")
+    assert(i18n.longDate("2026-12-03", "ru") == "3 декабря 2026 г.")
+    assert(i18n.longDate("2026-01-31", "ja") == "2026年1月31日")
+    assert(i18n.longDate("2026-12-03", "ja") == "2026年12月3日")
+    assert(i18n.longDate("2026-01-31", "zh") == "2026年1月31日")
+    assert(i18n.longDate("2026-12-03", "zh") == "2026年12月3日")
+    assert(i18n.longDate("2028-02-29", "en") != null and i18n.longDate("2000-02-29", "en-GB") != null)
+    for date in ["2026-02-29", "1900-02-29", "2026-13-01", "2026-00-01", "2026-04-31", "2026-04-00", "26-04-01", "2026-4-01", "2026-04-01T", "abcd-ef-gh", "0000-01-01", ""] {
+        assert(i18n.longDate(date, "en") == null)
+    }
+}
