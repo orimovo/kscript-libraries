@@ -39,7 +39,7 @@ This needs a compiler with F24 view declarations. Run `python3 -B tests/view_ren
 
 ## The document of a page
 
-`<k:page value>` writes the doctype, `<html>`, the head and `<body>` from one `view.Page`. It needs a compiler newer than 0.13.0. The rules of the tag are in the [language reference](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#the-document-of-a-page).
+`<k:page value>` writes the doctype, `<html>`, the head and `<body>` from one `view.Page`. It needs a compiler newer than 0.14.0. The rules of the tag are in the [language reference](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#the-document-of-a-page).
 
 ````text
 view Site(title: string, theme: string?, content: view.Html) {
@@ -66,7 +66,7 @@ view Site(title: string, theme: string?, content: view.Html) {
 | `styles`, `scripts` | Stylesheets, then module scripts after the author's own head tags |
 | `viewportCover` | `viewport-fit=cover` |
 
-An empty field writes nothing. Values are checked as slots are: text with `escapeValue`, addresses with `escapeUrl` (`http`, `https` or relative) and each part of `styles`, `scripts` and `manifest` with `escapeAsset`. Those three start with `/` and take no `?`. An unsafe value throws `ViewError`.
+An empty field writes nothing. The page's own `<head>` takes tags only, no text and no `{html}` slot. Values are checked as slots are: text with `escapeValue`, addresses with `escapeUrl` (`http`, `https` or relative) and each part of `styles`, `scripts` and `manifest` with `escapeAsset`. Those three start with `/` and take no `?`. An unsafe value throws `ViewError`.
 
 `view.page(page, head, body)` is what the compiler calls. [`tests/view_page.py`](../../tests/view_page.py) covers hostile values on the VM and standalone.
 
