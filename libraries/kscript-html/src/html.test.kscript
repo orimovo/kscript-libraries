@@ -8,3 +8,22 @@ fn testRejectsInvalidInput() {
         assert(failure.message == "Missing template value")
     }
 }
+
+fn accepts(tag: string): bool {
+    try {
+        let _ = html.render("<" + tag + ">", {})
+        return true
+    } catch HtmlError => return false
+}
+
+fn testAcceptsOnlyWholeTagNames() {
+    for tag in ["p", "/p", "html", "/html", "br", "/br", 'li class="a" id="b"', "!doctype html"] {
+        assert(accepts(tag))
+    }
+    for tag in [
+        "", "/", " ", "/ ", "//p", "script", "/script", "P", "h", "tml", "br/", "li\t", "\tli",
+        "h1 h2", "/h1 h2", "/ p", "/p ", " p", "h1h2", 'p class="a', 'p onclick="x"', 'p{x}'
+    ] {
+        assert(not accepts(tag))
+    }
+}

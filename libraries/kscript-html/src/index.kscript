@@ -8,10 +8,14 @@ export fn escape(text: string): string {
 fn validTag(tag: string): bool {
     if tag == "!doctype html" { return true }
     if tag->contains('{') or tag->contains('}') { return false }
-    let tags = "html head title meta body main header footer article section aside h1 h2 h3 h4 h5 h6 div p span strong em small code pre ol ul li br"->words()
-    if tag->startsWith("/") { return tag->slice(1) in tags }
+    // One literal with a space around each name, so a check builds no list.
+    let tags = " html head title meta body main header footer article section aside h1 h2 h3 h4 h5 h6 div p span strong em small code pre ol ul li br "
+    if tag->startsWith("/") {
+        let name = tag->slice(1)
+        return not name->contains(" ") and tags->contains(" {name} ")
+    }
     let name = tag->before(" ")
-    if not (name in tags) { return false }
+    if not tags->contains(" {name} ") { return false }
     var attrs = tag->slice(name.length)
     while attrs != "" {
         if not (attrs->before('"') in [" class=", " id=", " lang=", " charset=", " role="]) { return false }

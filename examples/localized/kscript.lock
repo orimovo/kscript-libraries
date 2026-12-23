@@ -15,10 +15,10 @@
       "imports": {},
       "manifest": {
         "name": "kscript/html",
-        "sha256": "2f9210cf62d5efcf5a26ca62ca6eb92a12bfab7ad1da57d5a14643f85b08cebc",
-        "version": "0.2.5"
+        "sha256": "91a327e72f71b94c624802bbadebdf3b51a5772893fa97b09f30863ce9c8212f",
+        "version": "0.2.6"
       },
-      "sha256": "b92fba864b1ffbbe9a73b10d13c28c0d05a63669010fbe0d3a9f6f8294556d90"
+      "sha256": "3f07dccca6570ef1300a6c4734769a8b2902b61f6d11c505e461ef9b1e4b71d9"
     },
     "kscript-http/src/index.kscript": {
       "imports": {},
