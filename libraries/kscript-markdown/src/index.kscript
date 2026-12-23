@@ -99,6 +99,7 @@ fn letters(): string => "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 // Only a literal site path, a fragment, a plain mail address or an HTTPS URL
 // with a simple host can become an href. Never feed substituted text back through the parser.
 fn destination(url: string): bool {
+    if url == "/" => return true
     if url.length < 2 or url.length > 1024 { return false }
     let names = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-"
     // A fragment names a heading in any script.
@@ -123,45 +124,53 @@ fn destination(url: string): bool {
     return host != "" and host->containsOnly(names) and not host->startsWith(".") and not host->contains("..")
 }
 
-// A letter with an upper and a lower case. Chinese and Japanese have none, so
-// an address may touch their text but is never a part of a longer Latin,
-// Greek or Cyrillic word.
-fn cased(char: string): bool => char->lower() != char->upper()
+// Chinese, Japanese and Korean, written without spaces around an address.
+fn eastern(char: string): bool {
+    let lead = char->utf8Bytes()[0]
+    return lead >= 227 and lead <= 237
+}
 
-// How much of the end of `text` can be the name of an address, or -1.
-fn nameLength(text: string, first: bool): int {
+// Whether an address may start after `char` or, `closing`, end before it. A
+// character that is not listed could belong to a longer address.
+fn edge(char: string, closing: bool): bool {
+    if char == "" or char->isBlank() or eastern(char) => return true
+    return (closing ? ")]\}>\"',;:!?/&<|”’»）】，；：！？" : "([<\"':;,>|“‘«（【，；：！？")->contains(char)
+}
+
+// How much of the end of `text` is the name of an address, or -1. `before` is
+// what comes before `text`.
+fn nameLength(text: string, before: string): int {
     let tail = text->slice(text.length > 66 ? text.length - 66 : 0)->chars()
     let allowed = letters() + "0123456789._+-"
     var length = 0
     while length < tail.length and allowed->contains(tail[tail.length - 1 - length]) { length += 1 }
     if length > 64 or length == 0 => return -1
-    // Touching the end of another address or an `@`.
-    if length == text.length and not first => return -1
-    if length < tail.length {
-        let before = tail[tail.length - 1 - length]
-        if cased(before) or "!#$%&/=?^\{|\}~\\"->contains(before) => return -1
-        let word = tail->join("")->split(" ")->last()
-        if word->contains("//") => return -1
-    }
-    while length > 0 and "._+-"->contains(tail[tail.length - length]) { length -= 1 }
+    let previous = length < tail.length ? tail[tail.length - 1 - length] : before
+    if not edge(previous, false) or text->split(" ")->last()->contains("//") => return -1
+    // The apostrophe of `o'brien` is not an opening quote.
+    if previous == "'" and length + 1 < tail.length and not edge(tail[tail.length - 2 - length], false) => return -1
     let name = text->slice(text.length - length)
-    return length == 0 or name->endsWith(".") or name->contains("..") ? -1 : length
+    return "._+-"->contains(name->slice(0, 1)) or name->endsWith(".") or name->contains("..") ? -1 : length
 }
 
-// How much of the start of `text` is a mail host with a dot, or -1.
-fn hostLength(text: string, last: bool): int {
+// How much of the start of `text` is a mail host with a dot, or -1. `after` is
+// the two characters after `text`.
+fn hostLength(text: string, after: string): int {
     let head = text->slice(0, 256)->chars()
     let allowed = letters() + "0123456789.-"
     var length = 0
     while length < head.length and allowed->contains(head[length]) { length += 1 }
-    if length > 253 or length == text.length and not last => return -1
+    if length > 253 => return -1
+    // A full stop after a closing marker ends a sentence, or goes on: `**a@b.co**.uk`.
+    let beyond = after->startsWith(".") ? after->slice(1) : after->slice(0, 1)
+    let next = length < head.length ? head[length] : beyond
+    if not edge(next, true) => return -1
     var end = length
-    while end > 0 and ".-"->contains(head[end - 1]) { end -= 1 }
-    // Text right after it must not be a part of the host that was not read.
-    if length < head.length {
-        let after = head[length]
-        if after == "_" or cased(after) => return -1
-        if end < length and after->utf8Bytes().length > 1 and not "”’»。、…）"->contains(after) => return -1
+    while end > 0 and head[end - 1] == "." { end -= 1 }
+    if next != "" and eastern(next) {
+        // It may go on as a host in that script.
+        let rest = text->slice(length)->split(" ")->first()
+        if end < length or rest->contains(".") and not rest->endsWith(".") => return -1
     }
     let labels = text->slice(0, end)->split(".")
     if labels.length < 2 => return -1
@@ -172,44 +181,62 @@ fn hostLength(text: string, last: bool): int {
     return top.length > 1 and letters()->contains(top->slice(0, 1)) ? end : -1
 }
 
-// Text with each bare mail address as a link.
-fn addresses(raw: string): list<Span> {
-    if not raw->contains("@") => return [Span(kind: "text", text: raw)]
+// Text with each bare mail address as a link. `before` and `after` are the
+// characters around it, past any emphasis marker.
+fn addresses(raw: string, before: string, after: string): list<Span> {
     let parts = raw->split("@")
     var spans: list<Span> = []
     var left = parts[0]
+    var previous = before
     for pos in 1..parts.length {
         let right = parts[pos]
-        let name = nameLength(left, pos == 1)
-        let host = name < 0 ? -1 : hostLength(right, pos == parts.length - 1)
+        let name = nameLength(left, previous)
+        let host = name < 0 ? -1 : hostLength(right, pos + 1 < parts.length ? "@" : after)
         let address = host < 0 ? "" : left->slice(left.length - name) + "@" + right->slice(0, host)
         if host > 0 and destination("mailto:" + address) {
-            spans->push(Span(kind: "text", text: left->slice(0, left.length - name)))
+            if left.length > name { spans->push(Span(kind: "text", text: left->slice(0, left.length - name))) }
             spans->push(Span(kind: "mail", text: address, url: "mailto:" + address))
             left = right->slice(host)
         } else {
             spans->push(Span(kind: "text", text: left + "@"))
             left = right
         }
+        previous = "@"
     }
-    spans->push(Span(kind: "text", text: left))
+    if left != "" { spans->push(Span(kind: "text", text: left)) }
     return spans
 }
 
 fn spaced(left: string, right: string): bool => (left->endsWith(" ") or left->endsWith("\t")) and (right->startsWith(" ") or right->startsWith("\t"))
 
 // Text and the emphasis markers in it. A marker between two spaces is text.
-fn markers(raw: string, mail: bool): list<Span> {
+fn markers(raw: string, mail: bool, before: string, after: string): list<Span> {
     var spans: list<Span> = []
     let strong = raw->split("**")
+    // The same pieces in one row, to look past the markers beside an address.
+    let row = mail and raw->contains("@") ? raw->split("*") : []
+    var at = 0
     for i in 0..strong.length {
-        if i > 0 { spans->push(Span(kind: spaced(strong[i - 1], strong[i]) ? "text" : "**", text: "**")) }
+        if i > 0 {
+            spans->push(Span(kind: spaced(strong[i - 1], strong[i]) ? "text" : "**", text: "**"))
+            at += 1
+        }
         let parts = strong[i]->split("*")
         for j in 0..parts.length {
             if j > 0 { spans->push(Span(kind: spaced(parts[j - 1], parts[j]) ? "text" : "*", text: "*")) }
-            if parts[j] == "" { continue }
-            if mail { for span in addresses(parts[j]) { spans->push(span) } }
-            else { spans->push(Span(kind: "text", text: parts[j])) }
+            let part = parts[j]
+            if mail and part->contains("@") {
+                var from = at - 1
+                while from >= 0 and row[from] == "" { from -= 1 }
+                var to = at + 1
+                while to < row.length and row[to] == "" { to += 1 }
+                let previous: string = from < 0 ? before : row[from]
+                let next: string = to < row.length ? row[to] : after
+                for span in addresses(part, previous->slice(previous.length > 0 ? previous.length - 1 : 0), next->slice(0, 2)) { spans->push(span) }
+            } else if part != "" {
+                spans->push(Span(kind: "text", text: part))
+            }
+            at += 1
         }
     }
     return spans
@@ -239,7 +266,7 @@ fn drawn(spans: list<Span>, strong: bool = true): view.Html {
     return Both(output, strong ? drawn(group, false) : Spans(group))
 }
 
-fn label(text: string): view.Html => drawn(markers(text, false))
+fn label(text: string): view.Html => drawn(markers(text, false, "", ""))
 
 // A checked destination and its label.
 fn anchor(url: string, label: string, options: Options): Span {
@@ -252,24 +279,25 @@ fn anchor(url: string, label: string, options: Options): Span {
     return Span(kind: away ? "away" : "link", url: url, text: label)
 }
 
-fn links(raw: string, options: Options): list<Span> {
-    if not raw->contains("](") => return markers(raw, true)
+fn links(raw: string, options: Options, before: string, after: string): list<Span> {
+    if not raw->contains("](") => return markers(raw, true, before, after)
     let parts = raw->split("[")
-    var spans = markers(parts[0], true)
-    for part in parts->skip(1) {
+    var spans = markers(parts[0], true, before, "[")
+    for pos in 1..parts.length {
+        let part = parts[pos]
         let label = part->before("](")
         let rest = part->after("](")
         let url = rest->before(")")
         let link = label != "" and part->contains("](") and rest->contains(")") and destination(url)
         spans->push(link ? anchor(url, label, options) : Span(kind: "text", text: "["))
-        for span in markers(link ? rest->after(")") : part, true) { spans->push(span) }
+        for span in markers(link ? rest->after(")") : part, true, link ? ")" : "[", pos + 1 < parts.length ? "[" : after) { spans->push(span) }
     }
     return spans
 }
 
 fn inline(raw: string, options: Options): view.Html {
     let parts = raw->split("`")
-    var spans = links(parts[0], options)
+    var spans = links(parts[0], options, "", parts.length > 1 ? "`" : "")
     for pos in 1..parts.length {
         let code = pos % 2 == 1 and pos + 1 < parts.length
         if code {
@@ -277,7 +305,7 @@ fn inline(raw: string, options: Options): view.Html {
             continue
         }
         if pos % 2 == 1 { spans->push(Span(kind: "text", text: "`")) }
-        for span in links(parts[pos], options) { spans->push(span) }
+        for span in links(parts[pos], options, "`", pos + 1 < parts.length ? "`" : "") { spans->push(span) }
     }
     return drawn(spans)
 }
@@ -361,8 +389,17 @@ fn parse(lines: list<string>, depth: int, options: Options): Parsed {
     var recent = Empty()
     var drawnBlocks = 0
     var sections: list<Section> = []
-    // Each anchor taken, with the next suffix to try for it.
+    // The anchors taken, and the next suffix to try for each text. A written
+    // anchor is kept for its own heading, wherever that comes.
     var seen = {}
+    var suffixes = {}
+    var written = {}
+    if options.headingIds {
+        for line in lines {
+            let id = line->startsWith("#") ? customId(line->trim()) : ""
+            if id != "" { written = written->set(id, true) }
+        }
+    }
     var pos = 0
     while pos < lines.length {
         let line = lines[pos]
@@ -431,13 +468,13 @@ fn parse(lines: list<string>, depth: int, options: Options): Parsed {
                     let title = plain(body)
                     let base = custom != "" ? custom : slug(title)
                     var id = base
-                    var next: int = seen->get(base, 1)
-                    while seen->has(id) {
+                    var next: int = suffixes->get(base, 1)
+                    while seen->has(id) or written->has(id) and id != custom {
                         id = "{base}-{next}"
                         next += 1
                     }
-                    seen = seen->set(id, 1)
-                    seen = seen->set(base, next)
+                    seen = seen->set(id, true)
+                    suffixes = suffixes->set(base, next)
                     sections->push(Section(level: level, id: id, text: title))
                     block = Anchored(level, id, body)
                 } else {

@@ -154,11 +154,11 @@ assert(nested == '<p><a href="/x"><strong>&lt;script&gt;</strong> a@b.org</a></p
 
 // A bare address is a link, in full or not at all.
 fn mailed(source: string): list<string> => markdown.render(source)->split('href="mailto:')->skip(1)->map(fn(part) => part->before('"'))
-for source in ["legal@example.org", "(legal@example.org)", "legal@example.org.", "**legal@example.org**, x", "メールlegal@example.orgへ", "“legal@example.org.”", "Email:legal@example.org;", "| legal@example.org |\n|---|", "## legal@example.org"] {
+for source in ["legal@example.org", "(legal@example.org)", "legal@example.org.", "**legal@example.org**, x", "メールlegal@example.orgへ", "“legal@example.org.”", "Email:legal@example.org;", "| legal@example.org |\n|---|", "## legal@example.org", "'legal@example.org'", "メール**legal@example.org**へ", "*Email*: legal@example.org", "mail **legal@example.org**.", "mail **legal@example.org**. Then"] {
     assert(mailed(source) == ["legal@example.org"])
 }
 assert(mailed("a@b.org c.d+e@f-g.co.uk") == ["a@b.org", "c.d+e@f-g.co.uk"])
-for source in ["münchen@example.org", "a@example.orgé", "a@bücher.example.org", "a@example.org_b", "a@b", "a@b.c", "a@1.2.3", "kscript/view@1.2.rc", "a@.b.org", "a@b..org", "a@-b.org", "a@b-.org", "a..b@c.org", "a.@b.org", "a@b.org@c.org", "@b.org", "a@", "a%40b@c.org", "a?x=b@c.org", "a!b@c.org", "https://user:pass@example.org", "https://example.org/a@b.org", "`a@b.org`", "a@b.例.org", "x"->repeat(65) + "@b.org", "a@" + "b."->repeat(127) + "org"] {
+for source in ["münchen@example.org", "a@example.orgé", "a@bücher.example.org", "a@example.org_b", "a@b", "a@b.c", "a@1.2.3", "kscript/view@1.2.rc", "a@.b.org", "a@b..org", "a@-b.org", "a@b-.org", "a..b@c.org", "a.@b.org", "a@b.org@c.org", "@b.org", "a@", "a%40b@c.org", "a?x=b@c.org", "a!b@c.org", "https://user:pass@example.org", "https://example.org/a@b.org", "`a@b.org`", "o'brien@x.com", "o’brien@x.com", "o\u0308brien@x.com", "_a@b.org", "-a@b.org", "a*b@x.com", "a`b@x.com", "a@b.co例え.jp", "a@b.com．au", "a@b.com\u00adx.org", "a@b.com\u200b.au", "a@b.co*m.au*", "a@b.co**m**", "**a@b.co**.uk", "**a@b.co**-m.uk", "a@b.co`.uk`", "a@b.co-", "[x](/y)a@b.org", "https://h.com/" + "a"->repeat(70) + ":pw@evil.com", "a@b.例.org", "x"->repeat(65) + "@b.org", "a@" + "b."->repeat(127) + "org"] {
     assert(mailed(source) == [])
 }
 for source in ["<a@b.org>", "a@b.org\"onclick=x", "a@b.org?body=x", "a@b.org&#13;", "'a@b.org'"] {
@@ -173,6 +173,11 @@ for id in ["", "1a", "a b", "a\"onclick=x", "a>", "é", "a\}\{", "-a", "a.b", "a
     assert(out->contains("&#123;#") and out->split('"').length >= 3 and not out->contains('id="' + id + '"') and not out->contains("onclick=x\""))
 }
 
+// A written anchor is kept for its heading, wherever that comes.
+let kept = markdown.sections("# a\n# a\n# b \{#a-1\}\n# a\n# c \{#a\}")
+assert(kept->map(fn(item) => item.id) == ["a-2", "a-3", "a-1", "a-4", "a"])
+assert(markdown.render("[Home](/)") == '<p><a href="/">Home</a></p>')
+
 // Options for a page: contents, links that leave the site, wide tables.
 let found = markdown.sections("# A & **b** \{#top\}\n## <i> [c](/d)\n- x\n\n  # no\n## A")
 assert(found->map(fn(item) => "{item.level} {item.id} {item.text}") == ["1 top A & b", "2 i-c <i> c", "2 a A"])
@@ -180,7 +185,8 @@ let policy: view.Html = markdown.html("[a](https://e.org/x) [b](https://e.org.ev
 assert("{policy}" == '<p><a href="https://e.org/x">a</a> <a href="https://e.org.evil.test" rel="noopener">b</a> <a href="/d">c</a> <a href="https://E.org/">d</a></p><div class="wide&quot;&gt;&lt;script&gt;"><table><thead><tr><th>h</th></tr></thead><tbody><tr><td>c</td></tr></tbody></table></div>')
 
 // Long hostile lines stay within the limits.
-for piece in ["a@", "a@b.c", "**a", "*", "[", "[a](", "[a](/b)", "`", "x@y.zz ", "- ", "\{#", "< "] {
+assert(markdown.render("[@"->repeat(4000) + "](").length < 100000)
+for piece in ["*@", "**@", "a@", "a@b.c", "**a", "*", "[", "[a](", "[a](/b)", "`", "x@y.zz ", "- ", "\{#", "< "] {
     assert(markdown.render(piece->repeat(9999->divFloor(piece.length))).length < 100000)
 }
 assert(markdown.render("- a\n  - b\n    - c\n      - d\n        - e\n          - f\n            - g\n\n"->repeat(300))->contains("<p>a</p>"))
