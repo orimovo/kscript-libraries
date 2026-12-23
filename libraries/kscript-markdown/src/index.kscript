@@ -1,4 +1,100 @@
-import "kscript/html" as html
+import "kscript/view" as view
+
+// Every tag is written in a view below, so the compiler escapes each value for
+// where it sits and checks each URL a second time. Nothing here joins markup.
+
+/// A heading for a list of contents. `text` is plain text: a view escapes it.
+export struct Section { level: int, id: string, text: string }
+
+// `kind` is `text`, `code`, `keyword`, a link or an emphasis marker.
+struct Span { kind: string, text: string = "", url: string = "" }
+struct Options { headingIds: bool = false, ownHosts: list<string>? = null, tableClass: string? = null }
+struct Parsed { html: view.Html, sections: list<Section> }
+
+view Empty() {
+    ```html
+    ```
+}
+
+view Both(before: view.Html, after: view.Html) {
+    ```html
+    {before}{after}
+    ```
+}
+
+view Spans(spans: list<Span>) {
+    ```html
+    <k:for s in spans><k:match s.kind><k:case "code" /><code>{s.text}</code><k:case "link" /><a href="{s.url}">{label(s.text)}</a><k:case "away" /><a href="{s.url}" rel="noopener">{label(s.text)}</a><k:case "fragment" /><a href="#{s.url}">{label(s.text)}</a><k:case "mail" /><a href="{s.url}">{s.text}</a><k:case "keyword" /><span class="keyword">{s.text}</span><k:else />{s.text}</k:match></k:for>
+    ```
+}
+
+view Strong(body: view.Html) {
+    ```html
+    <strong>{body}</strong>
+    ```
+}
+
+view Emphasis(body: view.Html) {
+    ```html
+    <em>{body}</em>
+    ```
+}
+
+view Heading(level: int, body: view.Html) {
+    ```html
+    <k:match level><k:case 1 /><h1>{body}</h1><k:case 2 /><h2>{body}</h2><k:case 3 /><h3>{body}</h3><k:case 4 /><h4>{body}</h4><k:case 5 /><h5>{body}</h5><k:else /><h6>{body}</h6></k:match>
+    ```
+}
+
+view Anchored(level: int, id: string, body: view.Html) {
+    ```html
+    <k:match level><k:case 1 /><h1 id="{id}">{body}</h1><k:case 2 /><h2 id="{id}">{body}</h2><k:case 3 /><h3 id="{id}">{body}</h3><k:case 4 /><h4 id="{id}">{body}</h4><k:case 5 /><h5 id="{id}">{body}</h5><k:else /><h6 id="{id}">{body}</h6></k:match>
+    ```
+}
+
+view Paragraph(body: view.Html) {
+    ```html
+    <p>{body}</p>
+    ```
+}
+
+view Quote(body: view.Html) {
+    ```html
+    <blockquote><p>{body}</p></blockquote>
+    ```
+}
+
+view Bullets(items: view.Html) {
+    ```html
+    <ul>{items}</ul>
+    ```
+}
+
+view Bullet(text: view.Html, rest: view.Html, loose: bool) {
+    ```html
+    <li><k:if loose><p>{text}</p><k:else />{text}</k:if>{rest}</li>
+    ```
+}
+
+view Table(header: list<string>, rows: list<string>, options: Options) {
+    ```html
+    <table><thead><tr><k:for cell in header><th>{inline(cell, options)}</th></k:for></tr></thead><tbody><k:for row in rows><tr><k:for cell in cells(row)->take(header.length)><td>{inline(cell, options)}</td></k:for></tr></k:for></tbody></table>
+    ```
+}
+
+view Wrapped(class: string, body: view.Html) {
+    ```html
+    <div class="{class}">{body}</div>
+    ```
+}
+
+view Code(lines: list<string>, highlight: bool) {
+    ```html
+    <pre><k:if highlight><code class="language-kscript"><k:for line in lines>{codeLine(line)}</k:for></code><k:else /><code><k:for line in lines>{line + "\n"}</k:for></code></k:if></pre>
+    ```
+}
+
+fn letters(): string => "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 // Only a literal site path, a fragment, a plain mail address or an HTTPS URL
 // with a simple host can become an href. Never feed substituted text back through the parser.
@@ -27,64 +123,183 @@ fn destination(url: string): bool {
     return host != "" and host->containsOnly(names) and not host->startsWith(".") and not host->contains("..")
 }
 
-fn emphasis(raw: string, strong: bool): string {
-    if not raw->contains("*") { return html.escape(raw) }
-    let marker = strong ? "**" : "*"
-    let tag = strong ? "strong" : "em"
-    let parts = raw->split(marker)
-    var output = strong ? emphasis(parts[0], false) : html.escape(parts[0])
-    var pos = 1
-    while pos + 1 < parts.length {
-        let body = strong ? emphasis(parts[pos], false) : html.escape(parts[pos])
-        let rest = strong ? emphasis(parts[pos + 1], false) : html.escape(parts[pos + 1])
-        output += "<{tag}>" + body + "</{tag}>" + rest
-        pos += 2
+// A letter with an upper and a lower case. Chinese and Japanese have none, so
+// an address may touch their text but is never a part of a longer Latin,
+// Greek or Cyrillic word.
+fn cased(char: string): bool => char->lower() != char->upper()
+
+// How much of the end of `text` can be the name of an address, or -1.
+fn nameLength(text: string, first: bool): int {
+    let tail = text->slice(text.length > 66 ? text.length - 66 : 0)->chars()
+    let allowed = letters() + "0123456789._+-"
+    var length = 0
+    while length < tail.length and allowed->contains(tail[tail.length - 1 - length]) { length += 1 }
+    if length > 64 or length == 0 => return -1
+    // Touching the end of another address or an `@`.
+    if length == text.length and not first => return -1
+    if length < tail.length {
+        let before = tail[tail.length - 1 - length]
+        if cased(before) or "!#$%&/=?^\{|\}~\\"->contains(before) => return -1
+        let word = tail->join("")->split(" ")->last()
+        if word->contains("//") => return -1
     }
-    if pos < parts.length { output += marker + html.escape(parts[pos]) }
-    return output
+    while length > 0 and "._+-"->contains(tail[tail.length - length]) { length -= 1 }
+    let name = text->slice(text.length - length)
+    return length == 0 or name->endsWith(".") or name->contains("..") ? -1 : length
 }
 
-fn prose(raw: string): string {
-    return emphasis(raw, raw->contains("**"))
+// How much of the start of `text` is a mail host with a dot, or -1.
+fn hostLength(text: string, last: bool): int {
+    let head = text->slice(0, 256)->chars()
+    let allowed = letters() + "0123456789.-"
+    var length = 0
+    while length < head.length and allowed->contains(head[length]) { length += 1 }
+    if length > 253 or length == text.length and not last => return -1
+    var end = length
+    while end > 0 and ".-"->contains(head[end - 1]) { end -= 1 }
+    // Text right after it must not be a part of the host that was not read.
+    if length < head.length {
+        let after = head[length]
+        if after == "_" or cased(after) => return -1
+        if end < length and after->utf8Bytes().length > 1 and not "”’»。、…）"->contains(after) => return -1
+    }
+    let labels = text->slice(0, end)->split(".")
+    if labels.length < 2 => return -1
+    for label in labels {
+        if label == "" or label->startsWith("-") or label->endsWith("-") => return -1
+    }
+    let top = labels[labels.length - 1]
+    return top.length > 1 and letters()->contains(top->slice(0, 1)) ? end : -1
 }
 
-fn links(raw: string): string {
-    if not raw->contains("](") { return prose(raw) }
-    let parts = raw->split("[")
-    var output = prose(parts[0])
+// Text with each bare mail address as a link.
+fn addresses(raw: string): list<Span> {
+    if not raw->contains("@") => return [Span(kind: "text", text: raw)]
+    let parts = raw->split("@")
+    var spans: list<Span> = []
+    var left = parts[0]
     for pos in 1..parts.length {
-        let part = parts[pos]
+        let right = parts[pos]
+        let name = nameLength(left, pos == 1)
+        let host = name < 0 ? -1 : hostLength(right, pos == parts.length - 1)
+        let address = host < 0 ? "" : left->slice(left.length - name) + "@" + right->slice(0, host)
+        if host > 0 and destination("mailto:" + address) {
+            spans->push(Span(kind: "text", text: left->slice(0, left.length - name)))
+            spans->push(Span(kind: "mail", text: address, url: "mailto:" + address))
+            left = right->slice(host)
+        } else {
+            spans->push(Span(kind: "text", text: left + "@"))
+            left = right
+        }
+    }
+    spans->push(Span(kind: "text", text: left))
+    return spans
+}
+
+fn spaced(left: string, right: string): bool => (left->endsWith(" ") or left->endsWith("\t")) and (right->startsWith(" ") or right->startsWith("\t"))
+
+// Text and the emphasis markers in it. A marker between two spaces is text.
+fn markers(raw: string, mail: bool): list<Span> {
+    var spans: list<Span> = []
+    let strong = raw->split("**")
+    for i in 0..strong.length {
+        if i > 0 { spans->push(Span(kind: spaced(strong[i - 1], strong[i]) ? "text" : "**", text: "**")) }
+        let parts = strong[i]->split("*")
+        for j in 0..parts.length {
+            if j > 0 { spans->push(Span(kind: spaced(parts[j - 1], parts[j]) ? "text" : "*", text: "*")) }
+            if parts[j] == "" { continue }
+            if mail { for span in addresses(parts[j]) { spans->push(span) } }
+            else { spans->push(Span(kind: "text", text: parts[j])) }
+        }
+    }
+    return spans
+}
+
+// Draws spans, with what lies between two markers in one tag. A last odd
+// marker stays text. Bold may hold italics.
+fn drawn(spans: list<Span>, strong: bool = true): view.Html {
+    let marker = strong ? "**" : "*"
+    let count = spans->filter(fn(span) => span.kind == marker).length
+    if count < 2 => return strong ? drawn(spans, false) : Spans(spans)
+    var open = false
+    var left = count - count % 2
+    var output = Empty()
+    var group: list<Span> = []
+    for span in spans {
+        if span.kind != marker or left == 0 {
+            group->push(span)
+            continue
+        }
+        let inside = strong ? drawn(group, false) : Spans(group)
+        output = Both(output, open ? (strong ? Strong(inside) : Emphasis(inside)) : inside)
+        group = []
+        open = not open
+        left -= 1
+    }
+    return Both(output, strong ? drawn(group, false) : Spans(group))
+}
+
+fn label(text: string): view.Html => drawn(markers(text, false))
+
+// A checked destination and its label.
+fn anchor(url: string, label: string, options: Options): Span {
+    // The view percent-encodes a fragment that is not plain ASCII.
+    if url->startsWith("#") and not url->slice(1)->containsOnly(letters() + "0123456789-._~:/?&=+") {
+        return Span(kind: "fragment", url: url->slice(1), text: label)
+    }
+    let host = url->slice(8)->before("/")->before("?")->before("#")->lower()
+    let away = url->startsWith("https://") and options.ownHosts != null and host not in (options.ownHosts ?? [])
+    return Span(kind: away ? "away" : "link", url: url, text: label)
+}
+
+fn links(raw: string, options: Options): list<Span> {
+    if not raw->contains("](") => return markers(raw, true)
+    let parts = raw->split("[")
+    var spans = markers(parts[0], true)
+    for part in parts->skip(1) {
         let label = part->before("](")
         let rest = part->after("](")
         let url = rest->before(")")
-        if label != "" and part->contains("](") and rest->contains(")") and destination(url) {
-            output += '<a href="' + html.escape(url) + '">' + html.escape(label) + "</a>" + prose(rest->after(")"))
+        let link = label != "" and part->contains("](") and rest->contains(")") and destination(url)
+        spans->push(link ? anchor(url, label, options) : Span(kind: "text", text: "["))
+        for span in markers(link ? rest->after(")") : part, true) { spans->push(span) }
+    }
+    return spans
+}
+
+fn inline(raw: string, options: Options): view.Html {
+    let parts = raw->split("`")
+    var spans = links(parts[0], options)
+    for pos in 1..parts.length {
+        let code = pos % 2 == 1 and pos + 1 < parts.length
+        if code {
+            spans->push(Span(kind: "code", text: parts[pos]))
+            continue
+        }
+        if pos % 2 == 1 { spans->push(Span(kind: "text", text: "`")) }
+        for span in links(parts[pos], options) { spans->push(span) }
+    }
+    return drawn(spans)
+}
+
+fn codeLine(line: string): view.Html {
+    let keywords = ["export", "import", "fn", "let", "var", "if", "else", "for", "in", "while", "return", "echo"]
+    var spans: list<Span> = []
+    var text = ""
+    var first = true
+    for word in line->split(" ") {
+        if not first { text += " " }
+        first = false
+        if word in keywords {
+            spans->push(Span(kind: "text", text: text))
+            spans->push(Span(kind: "keyword", text: word))
+            text = ""
         } else {
-            output += "[" + prose(part)
+            text += word
         }
     }
-    return output
-}
-
-fn inline(raw: string): string {
-    if not raw->contains("`") { return links(raw) }
-    let parts = raw->split("`")
-    var output = links(parts[0])
-    var pos = 1
-    while pos + 1 < parts.length {
-        output += "<code>" + html.escape(parts[pos]) + "</code>" + links(parts[pos + 1])
-        pos += 2
-    }
-    if pos < parts.length { output += "`" + links(parts[pos]) }
-    return output
-}
-
-fn codeLine(line: string, highlight: bool): string {
-    if not highlight { return html.escape(line) }
-    let keywords = ["export", "import", "fn", "let", "var", "if", "else", "for", "in", "while", "return", "echo"]
-    return line->split(" ")
-        ->map(fn(word) => word in keywords ? '<span class="keyword">' + word + "</span>" : html.escape(word))
-        ->join(" ")
+    spans->push(Span(kind: "text", text: text + "\n"))
+    return Spans(spans)
 }
 
 // The cells of a pipe row. An escaped pipe stays in its cell. NUL cannot
@@ -107,24 +322,19 @@ fn delimiter(line: string, columns: int): bool {
     return true
 }
 
-fn row(values: list<string>, columns: int, tag: string): string {
-    var output = "<tr>"
-    var column = 0
-    while column < values.length and column < columns {
-        output += "<{tag}>" + inline(values[column]) + "</{tag}>"
-        column += 1
-    }
-    return output + "</tr>"
-}
-
-// The text of a rendered heading as an anchor: lower case, words joined by
-// hyphens, punctuation removed. Letters of every script are kept.
-fn slug(rendered: string): string {
+// A heading's text without its markup.
+fn plain(rendered: string): string {
     let parts = rendered->split("<")
     var text = parts[0]
     for part in parts->skip(1) { text += part->after(">") }
-    for entity in ["&amp;", "&lt;", "&gt;", "&quot;", "&#39;"] { text = text->replace(entity, "") }
-    text = text->lower()->trim()
+    for entity, char in {"&lt;": "<", "&gt;": ">", "&quot;": "\"", "&#39;": "'", "&#123;": "\{", "&amp;": "&"} { text = text->replace(entity, char) }
+    return text
+}
+
+// The text of a heading as an anchor: lower case, words joined by hyphens,
+// punctuation removed. Letters of every script are kept.
+fn slug(title: string): string {
+    var text = title->lower()->trim()
     if text.length > 200 { text = text->slice(0, 200) }
     let removed = '!"#$%&\'()*+,./:;<=>?@[\\]^`{|}~¡¿«»‘’‚“”„‹›–—…·。、・「」『』《》【】（）：；，．！？'
     var id = ""
@@ -135,10 +345,22 @@ fn slug(rendered: string): string {
     return id == "" ? "section" : id
 }
 
-// Renders whole lines. A list item's indented lines are rendered by a nested
-// call, up to a fixed depth.
-fn blocks(lines: list<string>, depth: int, headingIds: bool = false): string {
-    var output = ""
+// The id written as `Title \{#id\}`, or nothing.
+fn customId(text: string): string {
+    if not text->endsWith("\}") or not text->contains(" \{#") => return ""
+    let id = text->split(" \{#")->last()->before("\}")
+    let known = id != "" and id.length <= 64 and id->containsOnly(letters() + "0123456789-_") and letters()->contains(id->slice(0, 1))
+    return known and text->endsWith(" \{#" + id + "\}") ? id : ""
+}
+
+// Draws whole lines. A list item's indented lines are read by a nested call,
+// up to a fixed depth.
+fn parse(lines: list<string>, depth: int, options: Options): Parsed {
+    var output = Empty()
+    // Joined in two steps, so a long page is not copied once for each line.
+    var recent = Empty()
+    var drawnBlocks = 0
+    var sections: list<Section> = []
     // Each anchor taken, with the next suffix to try for it.
     var seen = {}
     var pos = 0
@@ -146,59 +368,68 @@ fn blocks(lines: list<string>, depth: int, headingIds: bool = false): string {
         let line = lines[pos]
         pos += 1
         if line->isBlank() { continue }
+        var block = Empty()
         if line->startsWith("```") {
-            let highlight = line->slice(3)->trim() == "kscript"
-            output += highlight ? '<pre><code class="language-kscript">' : "<pre><code>"
+            var body: list<string> = []
             while pos < lines.length and lines[pos] != "```" {
-                output += codeLine(lines[pos], highlight: highlight) + "\n"
+                body->push(lines[pos])
                 pos += 1
             }
-            output += "</code></pre>"
             pos += 1
+            block = Code(body, line->slice(3)->trim() == "kscript")
         } else if line->startsWith("- ") {
-            output += "<ul>"
-            var item = line
-            while item != "" {
-                output += "<li>" + inline(item->slice(2))
-                var nested: list<string> = []
-                while depth < 6 and pos < lines.length {
-                    if lines[pos]->startsWith("  ") {
-                        nested->push(lines[pos]->slice(2))
-                    } else if lines[pos]->isBlank() and pos + 1 < lines.length and lines[pos + 1]->startsWith("  ") {
+            var items: list<string> = [line->slice(2)]
+            // The indented lines of every item, one after another, and where
+            // each item's end.
+            var ends: list<int> = []
+            var nested: list<string> = []
+            var loose = false
+            while pos < lines.length {
+                var next = pos
+                while next < lines.length and lines[next]->isBlank() { next += 1 }
+                if next == lines.length { break }
+                if depth < 6 and lines[next]->startsWith("  ") {
+                    while pos < next {
                         nested->push("")
-                    } else {
-                        break
+                        pos += 1
                     }
-                    pos += 1
+                    nested->push(lines[pos]->slice(2))
+                } else if lines[next]->startsWith("- ") {
+                    if next > pos { loose = true }
+                    ends->push(nested.length)
+                    items->push(lines[next]->slice(2))
+                    pos = next
+                } else {
+                    break
                 }
-                if nested.length > 0 { output += blocks(nested, depth + 1) }
-                output += "</li>"
-                item = ""
-                if pos < lines.length and lines[pos]->startsWith("- ") {
-                    item = lines[pos]
-                    pos += 1
-                }
+                pos += 1
             }
-            output += "</ul>"
+            ends->push(nested.length)
+            let inner = Options(ownHosts: options.ownHosts, tableClass: options.tableClass)
+            block = Bullets(bullets(items, nested, ends, loose, depth, inner))
         } else if line->startsWith("|") and pos < lines.length and delimiter(lines[pos], cells(line).length) {
-            let header = cells(line)
-            output += "<table><thead>" + row(header, header.length, "th") + "</thead><tbody>"
+            var rows: list<string> = []
             pos += 1
             while pos < lines.length and lines[pos]->startsWith("|") {
-                output += row(cells(lines[pos]), header.length, "td")
+                rows->push(lines[pos])
                 pos += 1
             }
-            output += "</tbody></table>"
+            let table = Table(cells(line), rows, options)
+            let class = options.tableClass
+            block = class == null ? table : Wrapped(class, table)
         } else if line->startsWith("> ") {
-            output += "<blockquote>" + inline(line->slice(2)) + "</blockquote>"
+            block = Quote(inline(line->slice(2), options))
         } else {
             let hashes = line->before(" ")
             if hashes.length in [1, 2, 3, 4, 5, 6] and hashes->containsOnly("#") and line->contains(" ") {
                 let level = hashes.length
-                let body = inline(line->after(" "))
-                var anchor = ""
-                if headingIds {
-                    let base = slug(body)
+                var text = line->after(" ")
+                let custom = options.headingIds ? customId(text->trim()) : ""
+                if custom != "" { text = text->trim()->slice(0, text->trim().length - custom.length - 4) }
+                let body = inline(text, options)
+                if options.headingIds {
+                    let title = plain(body)
+                    let base = custom != "" ? custom : slug(title)
                     var id = base
                     var next: int = seen->get(base, 1)
                     while seen->has(id) {
@@ -207,21 +438,69 @@ fn blocks(lines: list<string>, depth: int, headingIds: bool = false): string {
                     }
                     seen = seen->set(id, 1)
                     seen = seen->set(base, next)
-                    anchor = ' id="' + html.escape(id) + '"'
+                    sections->push(Section(level: level, id: id, text: title))
+                    block = Anchored(level, id, body)
+                } else {
+                    block = Heading(level, body)
                 }
-                output += "<h{level}{anchor}>" + body + "</h{level}>"
             } else {
-                output += "<p>" + inline(line) + "</p>"
+                block = Paragraph(inline(line, options))
             }
         }
+        recent = Both(recent, block)
+        drawnBlocks += 1
+        if drawnBlocks % 100 == 0 {
+            output = Both(output, recent)
+            recent = Empty()
+        }
+    }
+    return Parsed(html: Both(output, recent), sections: sections)
+}
+
+// Whether a blank line parts two blocks in the lines of one item. The items of
+// a list inside it are one block.
+fn parted(lines: list<string>): bool {
+    // The last line that is not indented. The item's own text comes first.
+    var above = "text"
+    var blank = false
+    for line in lines {
+        if line->isBlank() {
+            blank = true
+            continue
+        }
+        if above->startsWith("```") {
+            if line == "```" { above = "text" }
+            blank = false
+            continue
+        }
+        let inside = above->startsWith("- ") and (line->startsWith("  ") or line->startsWith("- "))
+        if blank and not inside => return true
+        blank = false
+        if not line->startsWith("  ") { above = line }
+    }
+    return false
+}
+
+// A list is loose, with each item's text in a paragraph, when a blank line parts
+// two items or two blocks of one item.
+fn bullets(items: list<string>, nested: list<string>, ends: list<int>, spread: bool, depth: int, options: Options): view.Html {
+    var loose = spread
+    var from = 0
+    for end in ends {
+        loose = loose or parted(nested->slice(from, end))
+        from = end
+    }
+    var output = Empty()
+    from = 0
+    for i in 0..items.length {
+        let rest = ends[i] == from ? Empty() : parse(nested->slice(from, ends[i]), depth + 1, options).html
+        output = Both(output, Bullet(inline(items[i], options), rest, loose))
+        from = ends[i]
     }
     return output
 }
 
-/// Renders a small Markdown subset to HTML: headings, paragraphs, nested lists, tables, quotes, code blocks and inline code and links.
-/// Text is HTML-escaped. `headingIds` adds an anchor to each top-level heading.
-/// Throws MarkdownError beyond 65,536 characters, 10,000 lines, 9,999 characters in a line or on NUL.
-export fn render(source: string, headingIds: bool = false): string {
+fn read(source: string, options: Options): Parsed {
     if source.length > 65536 or source->contains("\u0000") => throw MarkdownError "Expected at most 65536 characters without NUL"
     let text = source->replace("\r\n", "\n")->replace("\r", "\n")
     // Checked before splitting: the runtime holds at most 10,000 items in a
@@ -231,8 +510,22 @@ export fn render(source: string, headingIds: bool = false): string {
     for line in lines {
         if line.length > 9999 => throw MarkdownError "Expected at most 9999 characters in a line"
     }
-    return blocks(lines, 0, headingIds: headingIds)
+    return parse(lines, 0, options)
 }
+
+/// Renders a small Markdown subset as markup a view takes: headings, paragraphs, nested lists, tables, quotes, code blocks and inline code, links and mail addresses.
+/// Text is HTML-escaped. `headingIds` adds an anchor to each top-level heading, or takes one written as `## Title \{#id\}`.
+/// `ownHosts` adds `rel="noopener"` to links to any other host. `tableClass` puts each table in a `div` of that class.
+/// Throws MarkdownError beyond 65,536 characters, 10,000 lines, 9,999 characters in a line or on NUL.
+export fn html(source: string, headingIds: bool = false, ownHosts: list<string>? = null, tableClass: string? = null): view.Html {
+    return read(source, Options(headingIds: headingIds, ownHosts: ownHosts, tableClass: tableClass)).html
+}
+
+/// The top-level headings and their anchors, as `html` with `headingIds` writes them.
+export fn sections(source: string): list<Section> => read(source, Options(headingIds: true)).sections
+
+/// The markup of `html` as text, for a page that is not a view.
+export fn render(source: string, headingIds: bool = false): string => html(source, headingIds: headingIds)
 
 /// Renders doc comment text with render.
 export fn docblock(source: string): string => render(source)
