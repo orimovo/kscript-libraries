@@ -183,7 +183,7 @@ export fn render(self: View): string {
     return (result + literal(self.source->slice(at)))->trim()
 }
 
-// The compiler calls the three escapers below for the slots of a `view`
+// The compiler calls the four escapers below for the slots of a `view`
 // declaration. They return `string`, so calling them makes no `Html`.
 
 /// A value escaped for element text or a quoted attribute. `null` is empty.
@@ -200,6 +200,18 @@ export fn escapeUrl(value: any, attribute: string, next: string): string {
 
 /// A later part of a URL, percent-encoded. It is never empty.
 export fn escapePath(value: any): string => pathPart(value)
+
+/// Text for one value in `style` or a colour attribute: `#8A50FF`, a word such
+/// as `red`, or a number such as `1.5em`. Anything else is refused, never
+/// repaired: no accepted character can end a declaration, open a function,
+/// string or comment, or leave the attribute.
+export fn escapeCss(value: any): string {
+    let text = textOf(value)
+    let body = text->startsWith("#") ? text->slice(1) : text
+    let allowed = body == text ? names() + "-.%" : names()
+    if body.length == 0 or text.length > 64 or not body->containsOnly(allowed) => throw ViewError "A view style takes one colour, word or number"
+    return text
+}
 
 // Escaped text with the attribute-free formatting tags restored. Anything with
 // an attribute, any other tag and any entity stays text.
