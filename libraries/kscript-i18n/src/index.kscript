@@ -151,7 +151,7 @@ export fn plural(count: int, locale: string): string {
     }
     if count == 1 or count == -1 { return "one" }
     // French and Brazilian Portuguese count nothing as one.
-    if count == 0 and (language == "fr" or (language == "pt" and locale->lower() != "pt-pt")) { return "one" }
+    if count == 0 and (language == "fr" or (language == "pt" and locale->lower() != "pt-pt" and not locale->lower()->startsWith("pt-pt-"))) { return "one" }
     if language in ["es", "fr", "it", "pt"] and count != 0 and count % 1000000 == 0 { return "many" }
     return "other"
 }

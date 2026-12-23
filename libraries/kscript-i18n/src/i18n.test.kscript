@@ -83,7 +83,7 @@ fn testPlural() {
     }
     for code in ["en", "de"] { assert(i18n.plural(1, code) == "one" and i18n.plural(0, code) == "other" and i18n.plural(2, code) == "other") }
     for code in ["ja", "zh-CN"] { assert(i18n.plural(1, code) == "other") }
-    assert(i18n.plural(0, "fr") == "one" and i18n.plural(0, "pt-BR") == "one" and i18n.plural(0, "pt-PT") == "other" and i18n.plural(0, "es") == "other")
+    assert(i18n.plural(0, "fr") == "one" and i18n.plural(0, "pt-BR") == "one" and i18n.plural(0, "pt-PT") == "other" and i18n.plural(0, "pt-PT-ao1990") == "other" and i18n.plural(0, "es") == "other")
     assert(i18n.plural(1000000, "es") == "many" and i18n.plural(1000001, "fr") == "other")
 }
 
