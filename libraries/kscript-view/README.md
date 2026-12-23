@@ -37,6 +37,39 @@ A [component](../kscript-component/README.md)'s view is `Html` too, with a compi
 
 This needs a compiler with F24 view declarations. Run `python3 -B tests/view_render.py "$(command -v kscript)"` to check the locked VM and standalone.
 
+## The document of a page
+
+`<k:page value>` writes the doctype, `<html>`, the head and `<body>` from one `view.Page`. It needs a compiler newer than 0.14.0. The rules of the tag are in the [language reference](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#the-document-of-a-page).
+
+````text
+view Site(title: string, theme: string?, content: view.Html) {
+    let full = "{title} · Books"
+    ```html
+    <k:page view.Page(title: full, lang: "en", url: "https://e.org/", styles: ["/assets/app.css"])>
+      <head><link rel="stylesheet" href="https://e.org/badge.css"></head>
+      <body class={theme}><main>{content}</main></body>
+    </k:page>
+    ```
+}
+````
+
+| Field of `view.Page` | Writes |
+|---|---|
+| always | Doctype, charset, viewport, `og:type` from `type`, `twitter:card` from `card` |
+| `title`, `lang` (required) | `<title>` and `og:title`, `<html lang>` |
+| `description` | The description and `og:description` |
+| `url`, `image` | The canonical link and `og:url`, `og:image` |
+| `alternates: [view.Alternate(lang: "fr", url: "…", og: "fr_FR")]` | `hreflang` links. The one whose `url` is the page's gives `og:locale`, the others `og:locale:alternate` |
+| `xDefault` | The `x-default` link |
+| `light`, `dark` | A `theme-color` for each and `color-scheme` |
+| `icon`, `touchIcon`, `manifest` | Icons and the web app manifest |
+| `styles`, `scripts` | Stylesheets, then module scripts after the author's own head tags |
+| `viewportCover` | `viewport-fit=cover` |
+
+An empty field writes nothing. The page's own `<head>` takes tags only, no text and no `{html}` slot. Values are checked as slots are: text with `escapeValue`, addresses with `escapeUrl` (`http`, `https` or relative) and each part of `styles`, `scripts` and `manifest` with `escapeAsset`. Those three start with `/` and take no `?`. An unsafe value throws `ViewError`.
+
+`view.page(page, head, body)` is what the compiler calls. [`tests/view_page.py`](../../tests/view_page.py) covers hostile values on the VM and standalone.
+
 ## Serve a view
 
 A handler returns the `Html` (or a `View`). When the program holds this library, the compiler renders a `View` and `kscript/routes` sends it as `text/html` through its `handleHtml` hook (a routes app never imports `kscript/view`). [`tests/fixtures/routes/views.test.kscript`](../../tests/fixtures/routes/views.test.kscript) runs it on the locked VM and standalone from `kscript-routes/tests/plans.py`.
