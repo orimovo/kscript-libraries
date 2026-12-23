@@ -185,11 +185,9 @@ def main():
             for _ in range(6):
                 assert fetch(address, "/static/site.css")[0] == 200
         with listening([kscript, "serve", "main.kscript", "--port", "0", "--locked"], app) as address:
-            try:
-                status = fetch(address, "/static/site.css")[0]
-            except (ConnectionError, IndexError):
-                status = None
-            assert status is None, "no --public grant must not serve a file"
+            # The handler fails, so the host answers with an empty 500.
+            status, _, body = fetch(address, "/static/site.css")
+            assert (status, body) == (500, b""), "no --public grant must not serve a file"
 
         native = root / ("web.exe" if os.name == "nt" else "web")
         run(kscript, "build", "main.kscript", "--out", str(native), "--locked")
