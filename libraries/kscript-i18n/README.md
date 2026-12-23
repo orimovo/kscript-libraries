@@ -34,6 +34,18 @@ Use a path beginning with `/` and up to 2,048 characters. Segments and link frag
 
 Use single-quoted strings for literal `{name}` slots. Missing values leave slots intact. Substituted values are converted to text once and never scanned for further slots. Escape the result for its destination when rendering HTML.
 
+## Plurals and dates
+
+```
+let forms = {one: "{count} приложение", few: "{count} приложения", other: "{count} приложений"}
+let form = i18n.plural(2, "ru")           // "few"
+i18n.longDate("2026-12-03", "de")         // "3. Dezember 2026"
+```
+
+- `plural(count, locale)` returns the CLDR cardinal form of a whole number: `one`, `few`, `many` or `other`. A message map need not hold every form, so fall back to `other`.
+- `longDate(date, locale)` writes a `YYYY-MM-DD` date out. It returns `null` for a date that does not exist.
+- Both know `de`, `en`, `es`, `fr`, `it`, `ja`, `pt`, `ru` and `zh`, with any subtags. Another locale fails with `LocaleError`. Fractions, time zones and other date styles are not covered.
+
 ## Checks
 
 Run the [unit cases](src/i18n.test.kscript) and [locked application checks](../../tests/i18n.py) from the repository root. The standalone build needs Rust and a native linker.
