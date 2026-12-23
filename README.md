@@ -48,6 +48,7 @@ The [notebook walkthrough](examples/notebook/README.md) builds an API with a pri
 | Managed workers, interval schedules, retries and failed jobs | [queue](libraries/kscript-queue/README.md) |
 | Typed jobs, queue blocks and workers, `job Name(queues: [Q]) { fields }` | [job](libraries/kscript-job/README.md), [worker](libraries/kscript-worker/README.md) |
 | Typed HTML views, `view Name(book: Book) { … }` | [view](libraries/kscript-view/README.md) |
+| Head tags: canonical, `hreflang`, Open Graph | [seo](libraries/kscript-seo/README.md) |
 | Server-rendered forms and components: declared `action` methods or a run-time action list | [component](libraries/kscript-component/README.md) |
 | Routing, forms, validation and server-rendered actions | [text routes](libraries/kscript-routes/README.md), [http](libraries/kscript-http/README.md), [web](libraries/kscript-web/README.md), [middleware and guards](libraries/kscript-middleware/README.md) |
 | Outbound HTTP and HTTPS | [client](libraries/kscript-client/README.md) |

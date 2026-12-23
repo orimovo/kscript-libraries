@@ -1,0 +1,23 @@
+import "kscript/view" as view
+
+/// Another language of the page. `locale` is its Open Graph form, such as `en_GB`.
+export struct Alternate { lang: string, url: string, locale: string? = null }
+
+/// What a page says about itself. An empty field is left out of the head.
+export struct Page {
+    title: string,
+    description: string? = null,
+    url: string? = null,
+    image: string? = null,
+    locale: string? = null,
+    alternates: list<Alternate>? = null,
+    xDefault: string? = null,
+    type: string = "website",
+    card: string = "summary_large_image"
+}
+
+/// The canonical link, `hreflang` links, Open Graph tags and `twitter:card` of
+/// a page, for `<head>`.
+export fn head(page: Page) => ```html
+<k:if (page.url != null)><link rel="canonical" href="{page.url}"></k:if><k:for other in page.alternates ?? []><link rel="alternate" hreflang="{other.lang}" href="{other.url}"></k:for><k:if (page.xDefault != null)><link rel="alternate" hreflang="x-default" href="{page.xDefault}"></k:if><meta property="og:type" content="{page.type}"><meta property="og:title" content="{page.title}"><k:if (page.description != null)><meta property="og:description" content="{page.description}"></k:if><k:if (page.url != null)><meta property="og:url" content="{page.url}"></k:if><k:if (page.locale != null)><meta property="og:locale" content="{page.locale}"></k:if><k:for other in page.alternates ?? []><k:if (other.locale != null and other.locale != page.locale)><meta property="og:locale:alternate" content="{other.locale}"></k:if></k:for><k:if (page.image != null)><meta property="og:image" content="{page.image}"></k:if><meta name="twitter:card" content="{page.card}">
+```
