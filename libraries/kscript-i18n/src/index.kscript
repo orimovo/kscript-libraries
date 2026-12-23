@@ -127,3 +127,69 @@ export fn translate(messages: map, key: string, locale: string, fallback: string
     }
     return result
 }
+
+// The primary subtag of a locale this package has rules for.
+fn known(locale: string): string {
+    let language = locale->lower()->before("-")
+    if not validTag(locale) or not (language in ["de", "en", "es", "fr", "it", "ja", "pt", "ru", "zh"]) {
+        throw LocaleError "No plural or date rules for this locale"
+    }
+    return language
+}
+
+/// The CLDR cardinal form of a whole number: "one", "few", "many" or "other".
+/// Knows de, en, es, fr, it, ja, pt, ru and zh. Other locales throw LocaleError.
+export fn plural(count: int, locale: string): string {
+    let language = known(locale)
+    if language == "ja" or language == "zh" { return "other" }
+    if language == "ru" {
+        let last = count % 10
+        let pair = count % 100
+        if (last == 1 and pair != 11) or (last == -1 and pair != -11) { return "one" }
+        if (last in [2, 3, 4] and not (pair in [12, 13, 14])) or (last in [-2, -3, -4] and not (pair in [-12, -13, -14])) { return "few" }
+        return "many"
+    }
+    if count == 1 or count == -1 { return "one" }
+    // French and Brazilian Portuguese count nothing as one.
+    if count == 0 and (language == "fr" or (language == "pt" and locale->lower() != "pt-pt" and not locale->lower()->startsWith("pt-pt-"))) { return "one" }
+    if language in ["es", "fr", "it", "pt"] and count != 0 and count % 1000000 == 0 { return "many" }
+    return "other"
+}
+
+// A run of ASCII digits of one length, or -1.
+fn digits(text: string, length: int): int {
+    if text.length != length or not text->containsOnly("0123456789") { return -1 }
+    return text->toInt()
+}
+
+/// A YYYY-MM-DD date written out in a locale, such as "3 December 2026".
+/// Returns null for a date that does not exist. Knows the plural locales.
+export fn longDate(date: string, locale: string): string? {
+    let language = known(locale)
+    if date.length != 10 { return null }
+    let parts = date->split("-")
+    if parts.length != 3 { return null }
+    let year = digits(parts[0], 4)
+    let month = digits(parts[1], 2)
+    let day = digits(parts[2], 2)
+    if year < 1 or month < 1 or month > 12 or day < 1 { return null }
+    let leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+    var last = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]
+    if month == 2 and leap { last = 29 }
+    if day > last { return null }
+    if language == "ja" or language == "zh" { return "{year}年{month}月{day}日" }
+    let months = {
+        en: ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
+        es: ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"],
+        fr: ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"],
+        de: ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"],
+        pt: ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"],
+        it: ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"],
+        ru: ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"]
+    }
+    let name: string = months->get(language, [])[month - 1]
+    if language == "de" { return "{day}. {name} {year}" }
+    if language == "es" or language == "pt" { return "{day} de {name} de {year}" }
+    if language == "ru" { return "{day} {name} {year}\u202fг." }
+    return "{day} {name} {year}"
+}
