@@ -27,10 +27,10 @@ INVENTORY = {
     0: "debug docs ide job lsp mcp oidc service worker",
     1: "auth backups cache caddy calendar chrome client collections convert csv desktop fly graph i18n io json kubernetes latex "
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
-       "rustfs server service-plan socket systemd valkey "
+       "rustfs service-plan socket systemd valkey "
        "middleware net policy process query router search shared storage style test xml docs-site static-site",
     2: "ai crypto docker html openapi providers redis release sql view web",
-    3: "http mail migration orm",
+    3: "http mail migration orm server",
     5: "queue routes",
     6: "component",
 }

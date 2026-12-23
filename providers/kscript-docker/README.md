@@ -41,6 +41,10 @@ let plan = environment.deploy("staging", site)
 
 Run `kscript deploy --list` and `kscript deploy --env staging --plan` to inspect the registration and the Compose document. Run `kscript deploy --lock` after reviewing the command inputs. For services, dependencies or inherited settings, [supply `setup:`](../../examples/deploy/environments.kscript) with the same name instead of the site options `port`, `restart`, `require` and `health`.
 
+### Networks, volumes and memory
+
+`networks: ["edge"]` and `volumes: {shop_data: "/data"}` join networks and mount volumes that already exist on that Docker host. `memory: "512m"` limits the container and `container: "shop-web"` names it. All four also work in `docker(...)` of a run environment. To build an image, mount a folder or deploy to a server, use [kscript/server](../kscript-server/README.md#build-and-run-a-whole-site).
+
 ### Deploy from a run environment
 
 With a compiler that lowers deployment destinations ([F13](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f13--deploy-inside-the-environment-block)), declare the target inside a [`kscript/run`](../../libraries/kscript-run/README.md) environment: `environment staging { run(as: site, entry: "web.kscript", port: 8080) deploy(to: docker(image: pin)) }`. `docker(...)` lowers to `docker.destination(setup: ..., image: ...)`, which renders the setup built so far. The plan matches a registration with the same settings. A child environment must repeat `deploy`.
