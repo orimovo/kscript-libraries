@@ -170,6 +170,31 @@ assert(setup.plan("staging", ready) == request)
         'staging->deploy(to: destination->set("required", ["LD_PRELOAD"]))',
         'staging->deploy(to: destination->set("args", ["run"]))',
     ]
+    # A provider that builds first gives several commands. Each one is checked like a single one.
+    shell = ('let ssh = {program: "ssh", args: ["-F", "/dev/null", "-o", "StrictHostKeyChecking=yes", "-o", '
+             "'IdentityFile=${file:DEPLOY_KEY}', \"--\", '${host:DEPLOY_HOST}', \"/usr/local/libexec/kscript-server\"], "
+             'input: "x", required: [], values: ["DEPLOY_HOST", "DEPLOY_KEY"], timeout: 60}\n'
+             "let push = {program: \"docker\", args: [\"--config\", '${temp:DOCKER}', \"push\", \"registry.example.org/a/b:1\"], "
+             'input: "", required: []}\n'
+             'let copy = {program: "rsync", args: ["--rsh=/usr/bin/ssh -F /dev/null -o StrictHostKeyChecking=yes", "--", "dist/", "u@h:/srv/x/"], '
+             'input: "", required: []}\n')
+    entry.write_text(example(PACKAGE) + "\n" + shell + '\nlet several = {steps: [push, copy, ssh]}\n'
+                     'assert(environment.plan("staging", staging->deploy(to: several)) == several)\necho "checked"\n', encoding="utf-8")
+    invoke("lock")
+    assert invoke("run")["output"] == "checked"
+    step = "staging->deploy(to: {{steps: [{}]}})".format
+    bad_steps = [
+        step(""), step(", ".join(["ssh"] * 17)), 'staging->deploy(to: {steps: [ssh], required: []})', step('ssh->set("program", "sh")'),
+        step('ssh->set("shell", true)'), step('ssh->set("required", ["LD_PRELOAD"])'), step('ssh->set("args", ["host", "id"])'),
+        step('ssh->set("args", ssh.args->map(fn(arg) => arg == "StrictHostKeyChecking=yes" ? "StrictHostKeyChecking=no" : arg))'),
+        step('ssh->set("args", ssh.args->push("id"))'), step('ssh->set("args", ssh.args->filter(fn(arg) => not arg->startsWith("Identity")))'),
+        step('push->set("args", ["push", "a/b", "c", "d"])'), step("push->set(\"args\", ['--config', '${temp:DOCKER}', 'run', 'x'])"),
+        step('copy->set("args", ["-a", "dist/", "u@h:/srv/x/"])'), step('copy->set("args", copy.args->push("-esh"))'),
+    ]
+    for call in bad_steps:
+        entry.write_text(example(PACKAGE) + "\n" + shell + "\necho " + call + "\n", encoding="utf-8")
+        invoke("run", error="KS_THROW")
+
     entry.write_text(good, encoding="utf-8")
     invoke("lock")
     for call in bad:
@@ -188,7 +213,7 @@ echo "checked"
     assert invoke("run")["output"] == "checked"
     entry.write_text(example(PACKAGE) + '\nhostProcess(["docker"])\n', encoding="utf-8")
     invoke("check", error="KS_CALL")
-    print(f"kscript/run passed VM and standalone, 17 destinations, 8 settings pairs and sidecars, {len(bad)} invalid setups and denied effect")
+    print(f"kscript/run passed VM and standalone, 17 destinations, 8 settings pairs and sidecars, {len(bad) + len(bad_steps)} invalid setups and denied effect")
 
 
 if __name__ == "__main__":

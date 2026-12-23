@@ -52,8 +52,91 @@ For a site, only `127.0.0.1:sitePort` is published on the remote host. The image
 
 The receiver serializes changes and attempts to restore the previous image if activation or health checks fail. On a first failure it attempts to stop the container. Inspect remote state after a timeout or failed recovery. `secrets` lists up to 64 approved variable names, generated once as random hex values in a private `.secret` file. Keep that list stable across releases. The receiver rejects unexpected names in the existing file. Values stay on the server.
 
-Build and publish images separately. This adapter manages one prebuilt worker. It leaves auxiliary services, mounted files and registry credentials to the operator. No local shell, arbitrary remote scripts or upload hooks run. Only grant the trusted absolute SSH executable after reviewing the project, lock, plan, receiver and policy. Test from the repository root with `python3 -B providers/kscript-server/tests/check.py /path/to/kscript --native`. The VM and standalone checks run offline. Linux receiver tests use disposable files and mocked processes.
+A target like the one above manages one prebuilt worker and nothing else. To build the image, join networks, mount folders or run companions, see [below](#build-and-run-a-whole-site). No local shell or arbitrary remote script runs. Only grant the trusted absolute SSH executable after reviewing the project, lock, plan, receiver and policy. Test from the repository root with `python3 -B providers/kscript-server/tests/check.py /path/to/kscript --native`. The VM and standalone checks run offline. Linux receiver tests use disposable files and mocked processes.
+
+## Build and run a whole site
+
+Any setting below turns the target into a container deployment. It needs the compiler release after 0.13.0, and version 2 of the policy on the server.
+
+```kscript
+import "kscript/server" as server
+
+let target = server {
+    name: "shop", folder: "/opt/shop", access: server.Access(),
+    build: server.Build(
+        repository: "ghcr.io/acme/shop", entry: "web.kscript", copy: {"/app/public": "public"},
+        base: "docker.io/library/debian@sha256:" + "a"->repeat(64),
+        compiler: {version: "0.14.0", sha256: "c"->repeat(64)}
+    ),
+    registry: server.Registry(), container: "shop-web", networks: ["edge"],
+    volumes: {data: "/data"}, mounts: {"/srv/files": "files"}, memory: "1g",
+    sitePort: 8080, health: "/health", variables: ["DATABASE_URL"], secrets: ["APP_KEY"]
+}
+let plan = server.deploy("shop", target)
+let policy = server.policy(target)
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `access` | Names of the variables with the host, private key and known hosts: `DEPLOY_HOST`, `DEPLOY_SSH_KEY`, `DEPLOY_KNOWN_HOSTS`. Leave out `host` |
+| `build` | Builds an image from the folder in `DEPLOY_ROOT`, pushes it tagged with `DEPLOY_RELEASE`, and deploys the digest that the registry gave it |
+| `build.entry`, `programs` | A site compiled to `/app/worker`, and programs compiled to `/app/bin/NAME`. `compiler` pins the release archive by SHA-256. Commit the production lock of each entry |
+| `build.copy`, `folders`, `packages` | Files to copy (`{container path: project path}`), writable folders, Debian packages. `.env*` and `.git` never reach the image |
+| `registry` | Names of the login variables, `GHCR_USER` and `GHCR_TOKEN`. The server pulls with its own read-only login in `/etc/kscript/docker`. `pull: true` sends this one instead, for the deployment only. ⚠️ Use that only with a token that cannot push |
+| `services` | Companions: `{front: server.Container(...)}` with an image or a build of its own |
+| `container`, `networks` | A fixed container name, and networks that already exist on the server |
+| `volumes`, `mounts` | `{volume: path}` to write, `{path: folder}` for a read-only folder below `folder` |
+| `publish` | Off. `true` also publishes the port on 127.0.0.1 of the server |
+| `variables` | Values sent with the deployment, only to the application. Kept on the server for a rollback, readable by the account |
+| `setAside` | Containers of an earlier tool that this one replaces. They are stopped and kept as `NAME-before-kscript`, and come back if the deployment fails, also after an interrupted one. One started with `--rm` is refused |
+
+Containers run read-only with a writable `/tmp`, as a user that is not root, with no capabilities. An image needs `curl` for `health`. A compiled image has it.
+
+`action: "rollback"` starts the release before. It needs only `name`, `folder` and the access. ⚠️ It uses the values of the last deployment.
+
+If a deployment fails, the release before comes back with the containers, networks and mounts that it had, also when the policy has changed since. If that fails too, the application is down: look at the server.
+
+### Upload files and run a task
+
+```kscript
+import "kscript/server" as server
+
+let files = server {
+    name: "shop", folder: "/opt/shop", access: server.Access(), action: "upload",
+    upload: server.Upload(source: "dist", to: "files", versionVar: "SHOP_VERSION", task: "index")
+}
+let plan = server.deploy("shop", files)
+```
+
+This puts `dist` in `/opt/shop/files/VERSION` with `rsync`, then runs the task `index`. Other versions stay. Declare the task on the deployed target: `tasks: {index: server.Task(command: ["/app/bin/index"], writes: {"/files": "files"})}`. It runs in the deployed image with no network, as the server account, and can write only those folders. `action: "task", task: "index"` runs it alone.
+
+A key that is tied to the receiver cannot also run `rsync`. Give uploads a second key and set `restricted: true` in `Upload`, for a key limited to the upload folder:
+
+```text
+command="/usr/bin/rrsync -wo -munge /opt/shop/files",restrict ssh-ed25519 …
+```
+
+⚠️ Do not mount a folder below an upload folder, or let a task write there. Whoever holds the upload key could put a link in its place, and Docker follows it at the next start. Mount the upload folder itself.
+
+A task has five minutes. Without `versionVar` the folder is replaced, and files that are not in `source` are deleted, up to `maxDelete`.
+
+### Policy
+
+`server.policy(target)` prints the policy. Review it and install it as root in `/etc/kscript/server/NAME.json`, one file for each application, with the same ownership rules as above. The receiver refuses a request that differs from it in any setting. Policy fields that a request cannot see or change:
+
+| Field | Meaning |
+| --- | --- |
+| `repositories` | Any digest in these repositories may be deployed. Who can push there decides what runs |
+| `approved` | Exact digests, for images that are not built here |
+| `registryLogin` | Whether a deployment may bring a registry login |
+| `setAside`, `prune` | Containers it may move, and whether older images of its `repositories` are removed |
+
+Every key names its application with `--name NAME` in its forced command: `command="/usr/local/libexec/kscript-server --name shop",restrict ssh-ed25519 …`. Such a key cannot use the version 1 policy, and a key without a name can use no other. When an image leaves `approved`, a rollback to it is refused.
+
+⚠️ Whoever can change `mounts`, `networks` or `repositories` in the policy, or push to a repository in it, controls what runs on that server. Give each application its own repository.
+
+Check with `python3 -B providers/kscript-server/tests/stack.py /path/to/kscript` and `python3 -B tests/deploy_steps.py /path/to/kscript`. Both use stand-ins for Docker, rsync and ssh.
 
 ## Deploy from a run environment
 
-Inside a [`kscript/run`](../../libraries/kscript-run/README.md) environment, `deploy(to: server(host: "stage.example.org", folder: "/srv/shop", image: pin))` lowers to `server.destination(setup: ...)` on a compiler with [F13](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f13--deploy-inside-the-environment-block). It takes the same settings as the registration without `name`. The setup supplies the name, and `sitePort` defaults to the site port. The plan matches a registration with the same settings. A child environment must repeat `deploy`.
+Inside a [`kscript/run`](../../libraries/kscript-run/README.md) environment, `deploy(to: server(host: "stage.example.org", folder: "/srv/shop", image: pin))` lowers to `server.destination(setup: ...)` on a compiler with [F13](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f13--deploy-inside-the-environment-block). It takes the same settings as the registration without `name`. The setup supplies the name, or `project:` does when the server knows it by another one, and `sitePort` defaults to the site port. ⚠️ A setup with services, set variables or required variables that the target does not list is refused. They were left out silently before 0.3.0. The plan matches a registration with the same settings. A child environment must repeat `deploy`.

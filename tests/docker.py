@@ -42,6 +42,14 @@ EXPECTED = [
     {"name": "boundary", "services": {"worker": {
         **BASE, "restart": "unless-stopped", "ports": ["127.0.0.1:65535:65535"],
     }}},
+    {"name": "joined", "services": {"worker": {
+        **BASE, "restart": "on-failure", "ports": ["127.0.0.1:8080:8080"],
+        "container_name": "shop-web", "mem_limit": "512m",
+        "networks": ["default", "shared-0", "shared-1"],
+        "volumes": [{"type": "volume", "source": "data-0", "target": "/data"}],
+    }}, "networks": {"default": {}, "shared-0": {"external": True, "name": "edge"},
+                     "shared-1": {"external": True, "name": "db_net"}},
+     "volumes": {"data-0": {"external": True, "name": "shop_data"}}},
 ]
 
 
@@ -107,6 +115,10 @@ let high: docker.Setup = {
     restart: "unless-stopped", services: {}, required: [], health: {}
 }
 echo docker.compose(high, image)
+echo docker.deploy("joined", docker {
+    name: "joined", image: image, networks: ["edge", "db_net"], volumes: {shop_data: "/data"},
+    memory: "512m", container: "shop-web"
+}).input
 """ + "\n".join(checks))
     cli("lock")
     graph = cli("tree", "--why", "kscript/docker")
@@ -155,6 +167,10 @@ echo docker.compose(high, image)
         'docker.compose(plan->merge({kind: "script", health: {}}), image)',
         'docker.compose(plan->merge({kind: "service", port: 0}), image)',
     ])
+    bad.extend(f'docker.deploy("x", docker {{ name: "x", image: image, {setting} }})' for setting in [
+        'networks: ["host"]', 'networks: ["edge", "edge"]', 'networks: ["-x"]', "networks: ['${NET}']",
+        'volumes: {"/etc": "/data"}', 'volumes: {data: "data"}', 'volumes: {data: "/"}', 'volumes: {data: "/a/../b"}',
+        'volumes: {data: "/a:rw"}', 'memory: "0m"', 'memory: "lots"', 'container: "a b"'])
     for index, call in enumerate(bad):
         probe(setup + "echo " + call)
         cli("run", error="KS_THROW")
