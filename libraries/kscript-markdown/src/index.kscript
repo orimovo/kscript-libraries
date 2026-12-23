@@ -7,7 +7,7 @@ fn destination(url: string): bool {
     let names = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-"
     // A fragment names a heading in any script.
     if url->startsWith("#") {
-        for char in [" ", "\t", '"', "'", "<", ">", "\\", "`"] {
+        for char in [" ", "\t", "\u000c", '"', "'", "<", ">", "\\", "`", "%"] {
             if url->contains(char) { return false }
         }
         return true
@@ -17,6 +17,7 @@ fn destination(url: string): bool {
         let address = url->slice(7)
         let host = address->after("@")
         return address->countOf("@") == 1 and address->before("@") != "" and host->contains(".")
+            and not host->startsWith(".") and not host->endsWith(".") and not host->contains("..")
             and address->before("@")->containsOnly(names + "_+") and host->containsOnly(names)
     }
     if not url->containsOnly(names + "_~:/?#=&+") { return false }
@@ -128,7 +129,7 @@ fn slug(rendered: string): string {
     let removed = '!"#$%&\'()*+,./:;<=>?@[\\]^`{|}~¡¿«»‘’‚“”„‹›–—…·。、・「」『』《》【】（）：；，．！？'
     var id = ""
     for char in text->chars() {
-        if char == " " or char == "\t" { id += "-" }
+        if char == " " or char == "\t" or char == "\u000c" { id += "-" }
         else if not removed->contains(char) { id += char }
     }
     return id == "" ? "section" : id

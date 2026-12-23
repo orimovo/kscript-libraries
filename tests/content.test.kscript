@@ -56,13 +56,14 @@ for id in ['id="a"', 'id="a-1"', 'id="a-1-1"', 'id="a-2"', 'id="section"'] { ass
 assert(anchored->contains("<h2>"))
 assert(markdown.render('## Fonctionnalités d’IA', headingIds: true)->contains('id="fonctionnalités-dia"'))
 assert(markdown.render('## AI 機能', headingIds: true)->contains('id="ai-機能"'))
+assert(markdown.render("# a\u000cb", headingIds: true)->contains('id="a-b"'))
 let injected = markdown.render('## "><img src=x onerror=y> <script>', headingIds: true)
 assert(not injected->contains("<img") and not injected->contains("<script") and injected->split('"').length == 3)
 
 for url in ["#ai-機能", "#fonctionnalités-dia", "mailto:legal@example.org"] {
     assert(markdown.render("[go](" + url + ")")->contains('<a href="' + url + '">'))
 }
-for url in ["#a b", '#a"onclick=1', "#<x>", "mailto:", "mailto:a", "mailto:a@b", "mailto:a@b.c?body=x", "mailto:a@b@c.d", "MAILTO:a@b.c"] {
+for url in ["#a b", '#a"onclick=1', "#<x>", "mailto:", "mailto:a", "mailto:a@b", "mailto:a@b.c?body=x", "mailto:a@b@c.d", "MAILTO:a@b.c", "mailto:a@.", "mailto:a@..", "mailto:a@b..c", "mailto:a@.b.c", "mailto:a@b.c.", "#%22&y"] {
     assert(not markdown.render("[go](" + url + ")")->contains("href="))
 }
 
