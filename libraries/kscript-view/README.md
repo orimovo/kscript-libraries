@@ -26,7 +26,7 @@ A `view` declaration returns `view.Html`, markup that is safe to nest. It needs 
 | `view.format(template, values)` | `inline(template)` with `{name}` filled by escaped values |
 | `view.unsafeRaw(text)` | `Html`, unescaped. Application code only (`KS_GRANT` in a library) |
 | `view.control(name)` | What the compiler calls for `on={close}` on a component's button. It returns the `name` and `value` attributes |
-| `view.escapeValue`, `escapeUrl`, `escapePath` | What the compiler calls for slots. They return `string` |
+| `view.escapeValue`, `escapeUrl`, `escapePath`, `escapeCss` | What the compiler calls for slots. They return `string`. `escapeCss` accepts one colour, word or number and throws for anything else |
 
 A [component](../kscript-component/README.md)'s view is `Html` too, with a compiler newer than 0.10.0. `view.View` (`{source, refs, values}`), `declare` and `render` remain for older ones.
 

@@ -36,6 +36,10 @@ echo refused
 echo view.inline("<b>a</b> <i>b</i><br><a href=x>c</a> <img src=x onerror=y> <b class=z>d</b> &lt;script&gt; <script>e</script>")
 echo view.format("<em>\\{who}</em> \\{<i>} \\{gone}", {who: "<b>\\{who}</b>"})
 echo view.unsafeRaw("<hr>")
+fn css(value: any): string => view.escapeCss(value) catch => "refused"
+for value in ["#8A50FF", "#fff", "red", "currentColor", "1.5em", "-2px", "50%", 7, -1.5] { echo css(value) }
+for value in ["", "#", "##fff", "#a-b", "red;x:y", "url(//x)", "url(", "a b", "\\"", "'", "/**/", "\\\\72", "&#59;", "<", "\\}", "\\{", "!important", "a:b", "a,b", "a\\nb", "é", null, [1]] { echo css(value) }
+echo css("a"->repeat(65))
 '''
 EXPECTED = (
     '<h1 class="b-7" title="it&#39;s">A &lt;b&gt; &amp; &quot;q&quot;</h1>\n'
@@ -45,6 +49,8 @@ EXPECTED = (
     "<b>a</b> <i>b</i><br>&lt;a href=x&gt;c&lt;/a&gt; &lt;img src=x onerror=y&gt; &lt;b class=z&gt;d</b> &amp;lt;script&amp;gt; &lt;script&gt;e&lt;/script&gt;\n"
     "<em>&lt;b&gt;&#123;who}&lt;/b&gt;</em> &#123;<i>} &#123;gone}\n"
     "<hr>\n"
+    "#8A50FF\n#fff\nred\ncurrentColor\n1.5em\n-2px\n50%\n7\n-1.5\n"
+    + "refused\n" * 24
 )
 
 
