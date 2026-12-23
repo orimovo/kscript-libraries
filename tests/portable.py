@@ -11,7 +11,7 @@ import tempfile
 
 TESTS = Path(__file__).resolve().parent
 LIBRARIES = TESTS.parent / "libraries"
-PACKAGES = ("markdown", "html", "style", "search", "storage", "cache", "io")
+PACKAGES = ("markdown", "html", "view", "style", "search", "storage", "cache", "io")
 
 
 def exercise(kscript, root):
