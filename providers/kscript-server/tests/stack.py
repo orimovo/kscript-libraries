@@ -70,8 +70,13 @@ let files = server {
     upload: server.Upload(source: "dist", to: "v", versionVar: "SHOP_VERSION", require: "SHA256SUMS", task: "index")
 }
 echo server.deploy("shop", files)->toJson()
+let tied = server {
+    name: "shop", folder: "/opt/shop", access: access, action: "upload",
+    upload: server.Upload(source: "dist", to: "v", versionVar: "SHOP_VERSION", restricted: true)
+}
+echo server.deploy("shop", tied)->toJson()
 ''').splitlines()
-    plan, policy, rollback, upload = map(json.loads, lines)
+    plan, policy, rollback, upload, tied = map(json.loads, lines)
     steps = plan["steps"]
     assert list(plan) == ["steps"]
     assert [(s["program"], s["args"][2] if s["program"] == "docker" else "") for s in steps] == [
@@ -106,6 +111,8 @@ echo server.deploy("shop", files)->toJson()
     assert send["program"] == "rsync" and send["files"] == ["${folder:DEPLOY_ROOT}/dist/SHA256SUMS"]
     assert send["args"][-1] == "ubuntu@${host:SITE_HOST}:/opt/shop/v/${part:SHOP_VERSION}/"
     assert json.loads(after["input"])["task"] == "index"
+    # rrsync puts its own folder before the path.
+    assert tied["steps"][0]["args"][-1] == "ubuntu@${host:SITE_HOST}:./${part:SHOP_VERSION}/"
 
     build = 'server.policy(server {{ name: "shop", folder: "/opt/shop", host: "x.example.org", build: server.Build({}) }})'
     good = 'repository: "ghcr.io/acme/shop", base: base, copy: {"/app": "public"}'
@@ -148,12 +155,17 @@ class Docker:
     def __init__(self, receiver, containers):
         self.receiver, self.containers = receiver, containers
         self.calls, self.documents, self.bad, self.logins, self.stray = [], [], set(), [], []
+        # A call that starts with one of these fails, or takes effect and then runs out of time.
+        self.broken, self.late = [], []
 
     def __call__(self, argv, **options):
         assert argv[0] == "/usr/bin/docker" and options["env"]["PATH"] == "/usr/bin:/bin"
         args, output, code = argv[1:], b"", 0
         self.calls.append(args)
+        if any(args[:len(start)] == start for start in self.broken):
+            raise subprocess.CalledProcessError(1, argv)
         if args[0] == "login":
+            assert "credsStore" not in (Path(options["env"]["DOCKER_CONFIG"]) / "config.json").read_text()
             self.logins.append((args, options["input"], options["env"]["DOCKER_CONFIG"]))
             assert options["input"].decode() not in " ".join(args)
         elif args[:2] == ["container", "ls"]:
@@ -175,14 +187,18 @@ class Docker:
             code = int("up" in args and bool(images & self.bad))
         elif args[0] == "pull":
             code = int(args[2] in self.bad and "missing" in self.bad)
+        elif args[:2] == ["rm", "--force"]:
+            self.containers.pop(args[2], None)
+        if any(args[:len(start)] == start for start in self.late):
+            raise subprocess.TimeoutExpired(argv, 1)
         if code and options.get("check"):
             raise subprocess.CalledProcessError(code, argv)
         return subprocess.CompletedProcess(argv, code, output, b"")
 
 
-def foreign(running=True, restart="always"):
+def foreign(running=True, restart="always", remove=False):
     return {"Config": {"Labels": {"com.docker.compose.project": "older"}}, "State": {"Running": running},
-            "HostConfig": {"RestartPolicy": {"Name": restart, "MaximumRetryCount": 0}}}
+            "HostConfig": {"AutoRemove": remove, "RestartPolicy": {"Name": restart, "MaximumRetryCount": 0}}}
 
 
 def recovery(root, request, policy):
@@ -206,6 +222,9 @@ def recovery(root, request, policy):
         except (ValueError, OSError, KeyError, subprocess.SubprocessError):
             return before
         raise AssertionError((changes, rules))
+
+    def releases():
+        return [item["images"] for item in json.loads((folder / receiver.RELEASES).read_text())]
 
     fake = Docker(receiver, {"shop-old": foreign(), "unrelated": foreign()})
     with patch.object(receiver, "Path", side_effect=lambda p: folder if p == "/opt/shop" else real(p)), \
@@ -257,6 +276,43 @@ def recovery(root, request, policy):
         assert fake.containers == {"shop-old": foreign(), "unrelated": foreign()}
         assert not (folder / receiver.RELEASES).exists() and not (folder / receiver.VALUES).exists()
 
+        # One that Docker removes when it stops cannot be kept, so it is left alone.
+        fake.containers["shop-old"] = foreign(remove=True)
+        fake.bad = set()
+        refused({"images": images("d")})
+        assert fake.containers["shop-old"] == foreign(remove=True)
+        fake.containers["shop-old"] = foreign()
+
+        # The rename takes effect and then runs out of time. It still comes back.
+        fake.late = [["rename", "shop-old", "shop-old-before-kscript"]]
+        refused({"images": images("d")})
+        assert fake.containers == {"shop-old": foreign(), "unrelated": foreign()}
+        fake.late = []
+
+        # Killed right after the old containers moved: the next attempt still knows
+        # how they ran, and brings back each one that it can.
+        two = dict(policy, setAside=["shop-old", "shop-web"])
+        fake.containers["shop-web"] = foreign(running=False, restart="no")
+        with patch.object(receiver, "start", side_effect=KeyboardInterrupt):
+            try:
+                receiver.receive_stack(two, dict(request, images=images("d")))
+                raise AssertionError
+            except KeyboardInterrupt:
+                pass
+        assert "shop-old" not in fake.containers and "shop-web" not in fake.containers
+        fake.bad = {images("d")["worker"]}
+        fake.broken = [["rename", "shop-web-before-kscript"], ["compose", "--project-name", "shop", "--env-file", "/dev/null",
+                                                               "--file", "-", "down"]]
+        refused({"images": images("d")}, {"setAside": two["setAside"]})
+        assert fake.containers["shop-old"] == foreign() and "shop-web" not in fake.containers
+        # What did not come back stays on record for the attempt after that.
+        fake.broken = []
+        refused({"images": images("d")}, {"setAside": two["setAside"]})
+        assert fake.containers == {"shop-old": foreign(), "shop-web": foreign(running=False, restart="no"),
+                                   "unrelated": foreign()}
+        del fake.containers["shop-web"]
+        assert json.loads((folder / receiver.MOVED).read_text()) == []
+
         # It works. The old container is kept, stopped and out of the way.
         fake.documents.clear()
         fake.bad = set()
@@ -291,7 +347,22 @@ def recovery(root, request, policy):
         assert [doc["services"]["shop-worker"]["image"] for _, doc in fake.documents] == [
             images("e")["worker"], images("d")["worker"]]
         assert fake.documents[-1][1]["services"]["shop-worker"]["environment"]["DATABASE_URL"].startswith("postgres")
-        assert json.loads((folder / receiver.RELEASES).read_text()) == [images("d")]
+        assert releases() == [images("d")]
+
+        # New settings fail with the new release: the old one returns with its own
+        # settings, its other containers and the container that just made way.
+        changed = copy.deepcopy(policy["containers"])
+        changed["worker"]["networks"] = ["missing"]
+        del changed["front"]
+        fake.documents.clear()
+        fake.containers["shop-late"] = foreign()
+        refused({"images": {"worker": images("e")["worker"]}, "containers": changed},
+                {"containers": changed, "setAside": ["shop-late"]})
+        failed, recovered = (document for _, document in fake.documents)
+        assert set(failed["services"]) == {"shop-worker"} and "missing" in failed["networks"]
+        assert set(recovered["services"]) == {"shop-worker", "shop-front"} and "missing" not in recovered["networks"]
+        assert fake.containers.pop("shop-late") == foreign()
+        assert releases() == [images("d")]
 
         # An image that cannot be fetched changes nothing.
         fake.documents.clear()
@@ -302,7 +373,13 @@ def recovery(root, request, policy):
         fake.bad = set()
         receiver.receive_stack(policy, dict(request, images=images("e")))
         receiver.receive_stack(policy, dict(short, action="rollback", task=""))
-        assert json.loads((folder / receiver.RELEASES).read_text()) == [images("d"), images("e")]
+        assert releases() == [images("d"), images("e")]
+        # An image that left the policy does not block the next one, and cannot be asked for.
+        narrow = {"repositories": [], "approved": sorted(images("c").values())[:1]}
+        for action in ("rollback", "task"):
+            refused(rules=narrow, base=dict(short, action=action, task="index" if action == "task" else ""))
+        receiver.receive_stack(dict(policy, **narrow), dict(request, images=images("c")))
+        receiver.receive_stack(policy, dict(request, images=images("d")))
 
         # A task: no network, only the folder it names, and as this account.
         fake.calls.clear()
@@ -313,6 +390,10 @@ def recovery(root, request, policy):
             assert call[call.index("--network") + 1] == "none" and "--read-only" in call
             assert call[call.index("--mount") + 1] == f"type=bind,source={folder}/v,target=/data/v"
             assert call[-4:] == [images("d")["worker"], "/app/bin/index", "--write", "/data"]
+            fake.late = [["run"]]
+            refused(base=dict(short, action="task", task="index"))
+            assert fake.calls[-1] == ["rm", "--force", "shop-task-index"]
+            fake.late = []
         (folder / receiver.RELEASES).chmod(0o644)
         refused({"images": images("e")})
 
@@ -321,8 +402,8 @@ def recovery(root, request, policy):
     policies.mkdir()
     with patch.object(receiver, "POLICIES", policies), patch.object(receiver, "receive_stack") as receive, \
             patch.object(receiver, "read_policy", return_value={"name": "shop"}) as read:
-        for arguments, name, ok in [([], "shop", True), (["--name", "shop"], "shop", True), (["--name", "blog"], "shop", False),
-                                    (["--other"], "shop", False), ([], "../shop", False), ([], "blog", False)]:
+        for arguments, name, ok in [([], "shop", False), (["--name", "shop"], "shop", True), (["--name", "blog"], "shop", False),
+                                    (["--other"], "shop", False), (["--name", "../shop"], "../shop", False), (["--name", "blog"], "blog", False)]:
             receive.reset_mock()
             with open(root / "request", "wb") as out:
                 out.write(json.dumps({"version": 2, "name": name}).encode())

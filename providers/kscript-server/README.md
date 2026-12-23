@@ -68,7 +68,7 @@ let target = server {
         base: "docker.io/library/debian@sha256:" + "a"->repeat(64),
         compiler: {version: "0.14.0", sha256: "c"->repeat(64)}
     ),
-    registry: server.Registry(pull: true), container: "shop-web", networks: ["edge"],
+    registry: server.Registry(), container: "shop-web", networks: ["edge"],
     volumes: {data: "/data"}, mounts: {"/srv/files": "files"}, memory: "1g",
     sitePort: 8080, health: "/health", variables: ["DATABASE_URL"], secrets: ["APP_KEY"]
 }
@@ -82,17 +82,19 @@ let policy = server.policy(target)
 | `build` | Builds an image from the folder in `DEPLOY_ROOT`, pushes it tagged with `DEPLOY_RELEASE`, and deploys the digest that the registry gave it |
 | `build.entry`, `programs` | A site compiled to `/app/worker`, and programs compiled to `/app/bin/NAME`. `compiler` pins the release archive by SHA-256. Commit the production lock of each entry |
 | `build.copy`, `folders`, `packages` | Files to copy (`{container path: project path}`), writable folders, Debian packages. `.env*` and `.git` never reach the image |
-| `registry` | Names of the login variables, `GHCR_USER` and `GHCR_TOKEN`. With `pull: true` the server also uses it, for this deployment only |
+| `registry` | Names of the login variables, `GHCR_USER` and `GHCR_TOKEN`. The server pulls with its own read-only login in `/etc/kscript/docker`. `pull: true` sends this one instead, for the deployment only. ⚠️ Use that only with a token that cannot push |
 | `services` | Companions: `{front: server.Container(...)}` with an image or a build of its own |
 | `container`, `networks` | A fixed container name, and networks that already exist on the server |
 | `volumes`, `mounts` | `{volume: path}` to write, `{path: folder}` for a read-only folder below `folder` |
 | `publish` | Off. `true` also publishes the port on 127.0.0.1 of the server |
 | `variables` | Values sent with the deployment, only to the application. Kept on the server for a rollback, readable by the account |
-| `setAside` | Containers of an earlier tool that this one replaces. They are stopped and kept as `NAME-before-kscript`, and come back if the first deployment fails |
+| `setAside` | Containers of an earlier tool that this one replaces. They are stopped and kept as `NAME-before-kscript`, and come back if the deployment fails, also after an interrupted one. One started with `--rm` is refused |
 
 Containers run read-only with a writable `/tmp`, as a user that is not root, with no capabilities. An image needs `curl` for `health`. A compiled image has it.
 
 `action: "rollback"` starts the release before. It needs only `name`, `folder` and the access. ⚠️ It uses the values of the last deployment.
+
+If a deployment fails, the release before comes back with the containers, networks and mounts that it had, also when the policy has changed since. If that fails too, the application is down: look at the server.
 
 ### Upload files and run a task
 
@@ -108,7 +110,15 @@ let plan = server.deploy("shop", files)
 
 This puts `dist` in `/opt/shop/files/VERSION` with `rsync`, then runs the task `index`. Other versions stay. Declare the task on the deployed target: `tasks: {index: server.Task(command: ["/app/bin/index"], writes: {"/files": "files"})}`. It runs in the deployed image with no network, as the server account, and can write only those folders. `action: "task", task: "index"` runs it alone.
 
-A key that is tied to the receiver cannot also run `rsync`. Give uploads a second key, limited with `rrsync` to the upload folder. Without `versionVar` the folder is replaced, and files that are not in `source` are deleted, up to `maxDelete`.
+A key that is tied to the receiver cannot also run `rsync`. Give uploads a second key and set `restricted: true` in `Upload`, for a key limited to the upload folder:
+
+```text
+command="/usr/bin/rrsync -wo -munge /opt/shop/files",restrict ssh-ed25519 …
+```
+
+⚠️ Do not mount a folder below an upload folder, or let a task write there. Whoever holds the upload key could put a link in its place, and Docker follows it at the next start. Mount the upload folder itself.
+
+A task has five minutes. Without `versionVar` the folder is replaced, and files that are not in `source` are deleted, up to `maxDelete`.
 
 ### Policy
 
@@ -121,7 +131,7 @@ A key that is tied to the receiver cannot also run `rsync`. Give uploads a secon
 | `registryLogin` | Whether a deployment may bring a registry login |
 | `setAside`, `prune` | Containers it may move, and whether older images of its `repositories` are removed |
 
-Tie each key to one application with `--name NAME` in its forced command: `command="/usr/local/libexec/kscript-server --name shop",restrict ssh-ed25519 …`. Such a key cannot use the version 1 policy.
+Every key names its application with `--name NAME` in its forced command: `command="/usr/local/libexec/kscript-server --name shop",restrict ssh-ed25519 …`. Such a key cannot use the version 1 policy, and a key without a name can use no other. When an image leaves `approved`, a rollback to it is refused.
 
 ⚠️ Whoever can change `mounts`, `networks` or `repositories` in the policy, or push to a repository in it, controls what runs on that server. Give each application its own repository.
 

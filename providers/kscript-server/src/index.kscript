@@ -34,7 +34,7 @@ export interface Registry { userVar: string = "GHCR_USER", tokenVar: string = "G
 /// A local folder to put below the deployment folder, and a task to run afterwards.
 export interface Upload {
     source: string, to: string, versionVar: string = "", require: string = "index.html", task: string = "",
-    maxDelete: int = 2000, rootVar: string = "DEPLOY_ROOT"
+    maxDelete: int = 2000, rootVar: string = "DEPLOY_ROOT", restricted: bool = false
 }
 /// A fixed command in the deployed image, without a network, that may write only the named folders.
 export interface Task { command: list<string>, container: string = "worker", writes: map? = null }
@@ -540,7 +540,8 @@ fn accessNames(access: Access?): list<string> {
 
 fn send(target: Environment, upload: Upload, access: Access?): map {
     let source = '${folder:' + upload.rootVar + '}/' + upload.source
-    var to = target.folder + "/" + upload.to
+    // rrsync puts its own folder, the `to` of this upload, before every path.
+    var to = upload.restricted ? "." : target.folder + "/" + upload.to
     var values = accessNames(access)->push(upload.rootVar)
     if upload.versionVar != "" {
         to = to + '/${part:' + upload.versionVar + '}'

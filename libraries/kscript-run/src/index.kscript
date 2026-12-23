@@ -442,7 +442,8 @@ export fn steps(self: Setup, before: list? = null, after: list? = null): Setup {
 }
 
 // One command of a plan with several. Values reach it through the host's own
-// markers, so none is named in `required`.
+// markers, so none is named in `required`. It catches a mistaken or unknown
+// provider. The reviewed lock and `--exec` are what limit a plan.
 fn checkedStep(name: string, step: map) {
     for key in step->keys() {
         if not (key in ["args", "digest", "files", "input", "program", "required", "timeout", "values"]) => throw Validation "Unexpected deployment step fields"

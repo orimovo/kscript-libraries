@@ -27,6 +27,7 @@ RULES = {"repositories", "approved", "setAside", "registryLogin", "prune"}
 CONTAINER = {"container", "user", "networks", "volumes", "mounts", "memory", "port", "health", "publish", "restart"}
 RELEASES = ".releases.json"
 VALUES = ".values.json"
+MOVED = ".aside.json"
 OWNER = "org.kscript.server"
 ASIDE = "-before-kscript"
 RESTARTS = ("no", "always", "on-failure", "unless-stopped")
@@ -231,6 +232,24 @@ def mapped(value, limit, key, item):
     return value
 
 
+def validate_containers(containers):
+    require(isinstance(containers, dict) and "worker" in containers and len(containers) <= 8)
+    for name, spec in containers.items():
+        text(name, LABEL)
+        require(isinstance(spec, dict) and set(spec) == CONTAINER)
+        text(spec["container"], rf"({LABEL})?")
+        text(spec["user"], r"[1-9][0-9]{0,5}:[1-9][0-9]{0,5}")
+        for network in listed(spec["networks"], 8, r"[a-z0-9][a-z0-9_-]{0,62}"):
+            require(network not in ("default", "host", "none", "bridge"))
+        mapped(spec["volumes"], 16, LABEL, f"/{RELATIVE}")
+        mapped(spec["mounts"], 16, f"/{RELATIVE}", RELATIVE)
+        text(spec["memory"], r"([1-9][0-9]{0,5}[mg])?")
+        number(spec["port"], 0, 65535)
+        text(spec["health"], r"(/|(/[a-z0-9_-]+)+)?")
+        require(type(spec["publish"]) is bool and spec["restart"] in RESTARTS)
+        require(spec["port"] or not (spec["publish"] or spec["health"]))
+
+
 def validate_stack(policy):
     require(isinstance(policy, dict) and set(policy) == SETTINGS | RULES)
     require(type(policy["version"]) is int and policy["version"] == 2)
@@ -247,21 +266,7 @@ def validate_stack(policy):
     listed(policy["setAside"], 8, LABEL)
     require(type(policy["registryLogin"]) is bool and type(policy["prune"]) is bool)
     containers = policy["containers"]
-    require(isinstance(containers, dict) and "worker" in containers and len(containers) <= 8)
-    for name, spec in containers.items():
-        text(name, LABEL)
-        require(isinstance(spec, dict) and set(spec) == CONTAINER)
-        text(spec["container"], rf"({LABEL})?")
-        text(spec["user"], r"[1-9][0-9]{0,5}:[1-9][0-9]{0,5}")
-        for network in listed(spec["networks"], 8, r"[a-z0-9][a-z0-9_-]{0,62}"):
-            require(network not in ("default", "host", "none", "bridge"))
-        mapped(spec["volumes"], 16, LABEL, f"/{RELATIVE}")
-        mapped(spec["mounts"], 16, f"/{RELATIVE}", RELATIVE)
-        text(spec["memory"], r"([1-9][0-9]{0,5}[mg])?")
-        number(spec["port"], 0, 65535)
-        text(spec["health"], r"(/|(/[a-z0-9_-]+)+)?")
-        require(type(spec["publish"]) is bool and spec["restart"] in RESTARTS)
-        require(spec["port"] or not (spec["publish"] or spec["health"]))
+    validate_containers(containers)
     require(isinstance(policy["tasks"], dict) and len(policy["tasks"]) <= 16)
     for name, task in policy["tasks"].items():
         text(name, LABEL)
@@ -356,6 +361,8 @@ def pull(policy, images, registry):
             docker("pull", "--quiet", image, timeout=300)
         return
     with tempfile.TemporaryDirectory(prefix="kscript-login-") as private:
+        # An entry without a helper keeps the login in this folder, whatever helpers are installed.
+        write(Path(private) / "config.json", json.dumps({"auths": {registry["host"]: {}}}))
         env = dict(ENV, DOCKER_CONFIG=private)
         docker("login", registry["host"], "--username", registry["user"], "--password-stdin",
                timeout=60, content=registry["token"].encode(), env=env)
@@ -378,28 +385,60 @@ def unclaimed(policy):
         require(labels.get(OWNER) == policy["name"])
 
 
-def restore(moved):
-    """Bring back the containers that stood where this application goes."""
-    for name, running, restart in reversed(moved):
-        docker("rename", name + ASIDE, name, timeout=20)
-        docker("update", "--restart", restart, name, timeout=20)
-        if running:
-            docker("start", name, timeout=60)
+def owned(policy, container):
+    return (container["Config"].get("Labels") or {}).get(OWNER) == policy["name"]
 
 
-def set_aside(policy, moved):
+def restore(folder, policy, moved):
+    """Bring back the containers that stood where this application goes. One
+    that fails does not keep the others down, and stays on record."""
+    left = []
+    for item in reversed(moved):
+        name, running, restart = item
+        try:
+            if inspect(name + ASIDE) is not None:
+                current = inspect(name)
+                if current is not None:
+                    require(owned(policy, current))
+                    docker("rm", "--force", name, timeout=60)
+                docker("rename", name + ASIDE, name, timeout=20)
+            docker("update", "--restart", restart, name, timeout=20)
+            if running:
+                docker("start", name, timeout=60)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            left.insert(0, item)
+    write(folder / MOVED, json.dumps(left))
+    require(not left)
+
+
+def aside(folder):
+    """What an interrupted deployment had moved, so that this one can bring it back."""
+    moved = stored(folder / MOVED, [])
+    require(isinstance(moved, list) and len(moved) <= 32)
+    for item in moved:
+        require(isinstance(item, list) and len(item) == 3 and type(item[1]) is bool)
+        text(item[0], LABEL)
+        text(item[2], r"no|always|unless-stopped|on-failure(:[0-9]{1,9})?")
+    return moved
+
+
+def set_aside(folder, policy, moved):
     """Stop and rename containers that another deployment made. They are kept."""
     for name in policy["setAside"]:
         found = inspect(name)
-        if found is None or (found["Config"].get("Labels") or {}).get(OWNER) == policy["name"]:
+        if found is None or owned(policy, found):
             continue
-        require(inspect(name + ASIDE) is None)
-        rule = found["HostConfig"]["RestartPolicy"]
-        restart = rule["Name"] or "no"
-        if restart == "on-failure" and rule.get("MaximumRetryCount"):
-            restart += f":{rule['MaximumRetryCount']}"
+        # Stopping such a container would remove it.
+        require(inspect(name + ASIDE) is None and not found["HostConfig"].get("AutoRemove"))
+        if name not in [item[0] for item in moved]:
+            rule = found["HostConfig"]["RestartPolicy"]
+            restart = rule["Name"] or "no"
+            if restart == "on-failure" and rule.get("MaximumRetryCount"):
+                restart += f":{rule['MaximumRetryCount']}"
+            moved.append([name, found["State"]["Running"], restart])
+            # On disk before anything moves. A crash or a timeout can come at any step.
+            write(folder / MOVED, json.dumps(moved))
         docker("rename", name, name + ASIDE, timeout=20)
-        moved.append((name, found["State"]["Running"], restart))
         docker("update", "--restart", "no", name + ASIDE, timeout=20)
         docker("stop", name + ASIDE, timeout=60)
 
@@ -415,17 +454,24 @@ def stored(path, default):
     return json.loads(data)
 
 
-def history(folder, policy):
+def history(folder):
+    """Releases, newest first: the images and the settings that they ran with. An
+    image in it may have left the policy since. It can only be recovered to, as
+    it ran until then, never asked for."""
     items = stored(folder / RELEASES, [])
     require(isinstance(items, list) and len(items) <= 32)
-    for images in items:
-        require(isinstance(images, dict) and all(allowed(policy, image) for image in images.values()))
+    for item in items:
+        require(isinstance(item, dict) and set(item) == {"images", "containers"})
+        validate_containers(item["containers"])
+        require(isinstance(item["images"], dict) and set(item["images"]) == set(item["containers"]))
+        for image in item["images"].values():
+            text(image, f"{REPOSITORY}@{DIGEST}", 327)
     return items
 
 
 def prune(policy, kept):
     """Remove older images of this application's own repositories. Failure is harmless."""
-    names = {image for images in kept for image in images.values()}
+    names = {image for item in kept for image in item["images"].values()}
     for repository in policy["repositories"]:
         try:
             shown = docker("image", "ls", "--digests", "--format", "{{.Repository}}@{{.Digest}}", repository, timeout=30)
@@ -439,18 +485,24 @@ def prune(policy, kept):
 def run_task(folder, policy, items, name):
     require(isinstance(name, str) and name in policy["tasks"] and items and os.getuid() != 0)
     task = policy["tasks"][name]
-    image = items[0].get(task["container"])
-    require(image is not None)
+    image = items[0]["images"].get(task["container"])
+    require(allowed(policy, image))
     memory = policy["containers"][task["container"]]["memory"]
     command = ["run", "--rm", "--pull", "never", "--network", "none", "--read-only", "--tmpfs", "/tmp",
                "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
                "--user", f"{os.getuid()}:{os.getgid()}", "--env", "KSCRIPT_ENV=prod",
-               "--name", f"{policy['name']}-task-{name}"]
+               "--name", f"{policy['name']}-task-{name}", "--label", f"{OWNER}={policy['name']}"]
     if memory:
         command += ["--memory", memory, "--memory-swap", memory]
     for at, source in task["writes"].items():
         command += ["--mount", f"type=bind,source={shared(folder, source)},target={at}"]
-    docker(*command, image, *task["command"], timeout=300)
+    try:
+        subprocess.run([DOCKER, *command, image, *task["command"]], env=ENV, check=True, timeout=300,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        # Only the client stopped. The container would go on writing.
+        docker("rm", "--force", f"{policy['name']}-task-{name}", timeout=60, check=False)
+        raise
 
 
 def values_of(policy, given):
@@ -486,15 +538,16 @@ def receive_stack(policy, request):
     fd = os.open(folder, os.O_DIRECTORY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        items = history(folder, policy)
+        items = history(folder)
         if action == "task":
             return run_task(folder, policy, items, request["task"])
         known = stored(folder / VALUES, {})
         require(isinstance(known, dict))
         if action == "rollback":
             known = values_of(policy, known)
-            require(len(items) >= 2 and policy["keep"] >= 2 and set(items[1]) == set(policy["containers"]))
-            images, values = items[1], known
+            require(len(items) >= 2 and policy["keep"] >= 2)
+            images, values = items[1]["images"], known
+            require(set(images) == set(policy["containers"]) and all(allowed(policy, image) for image in images.values()))
         # Without generated secrets the file of an earlier deployment stays as it is.
         if policy["secrets"]:
             ensure_secrets(folder / ".secret", policy["secrets"])
@@ -503,24 +556,26 @@ def receive_stack(policy, request):
             # A variable that is new now has no earlier value to go back to.
             known = {key: known.get(key, value) for key, value in values.items()}
         unclaimed(policy)
-        # A release with other containers than the policy has now cannot come back.
-        previous = items[0] if items and set(items[0]) == set(policy["containers"]) else None
-        moved = []
+        # What ran before comes back with the settings that it had, not the new ones.
+        previous = items[0] if items else None
+        moved = aside(folder)
         try:
-            set_aside(policy, moved)
+            set_aside(folder, policy, moved)
             start(folder, policy, images, values)
-            updated = ([images] + [item for item in items if item != images])[:policy["keep"]]
+            release = {"images": images, "containers": policy["containers"]}
+            updated = ([release] + [item for item in items if item["images"] != images])[:policy["keep"]]
             write(folder / VALUES, json.dumps(values))
             write(folder / RELEASES, json.dumps(updated))
+            write(folder / MOVED, "[]")
         except (OSError, subprocess.SubprocessError, ValueError):
-            if previous:
-                start(folder, policy, previous, known)
-                raise
             try:
-                # Volumes stay. The names are free again for what stood here before.
-                stack(folder, policy, images, values, "down", "--timeout", "10", timeout=60)
+                if previous:
+                    start(folder, dict(policy, containers=previous["containers"]), previous["images"], known)
+                else:
+                    # Volumes stay. The names are free again for what stood here before.
+                    stack(folder, policy, images, values, "down", "--timeout", "10", timeout=60)
             finally:
-                restore(moved)
+                restore(folder, policy, moved)
             raise
         if policy["prune"]:
             prune(policy, updated)
@@ -529,7 +584,7 @@ def receive_stack(policy, request):
 
 
 def main(arguments, stream):
-    """`--name NAME` in a forced command ties a key to one application."""
+    """`--name NAME` in a forced command ties a key to one application of version 2."""
     only = None
     if arguments:
         require(len(arguments) == 2 and arguments[0] == "--name")
@@ -538,7 +593,8 @@ def main(arguments, stream):
     require(isinstance(request, dict))
     if request.get("version") == 2:
         name = text(request.get("name"), LABEL)
-        require(only in (None, name))
+        # A key without a name was made for the one application of version 1.
+        require(only == name)
         policy = read_policy(POLICIES / f"{name}.json")
         require(policy.get("name") == name)
         return receive_stack(policy, request)
