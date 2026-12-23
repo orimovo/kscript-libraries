@@ -76,7 +76,7 @@ export fn compile(source: string, variables: map? = null): Sheet {
     let rules = source->split('}')
     if not rules->last()->isBlank() => return fail(Error.rule)
     var output = []
-    for rule in rules->pop() {
+    for rule in rules->take(rules.length - 1) {
         if rule->countOf('{') != 1 => return fail(Error.rule)
         let target = rule->before('{')->trim()
         if not selector(target) => return fail(selector)

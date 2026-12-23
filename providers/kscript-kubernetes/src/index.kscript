@@ -81,7 +81,7 @@ fn checkService(name: string, service: map) {
     }
     if service->has("memory") {
         if service.memory->type() != "string" => throw Deployment "Service memory must be text"
-        memoryLimit(service.memory)
+        let _ = memoryLimit(service.memory)
     }
 }
 
@@ -113,7 +113,7 @@ fn checked(target: Environment): Environment {
         if not (start->contains(key[0]) and key->containsOnly(start + "0123456789")) => throw Deployment "Invalid secret name"
     }
     if target.health != "" { checkPath(target.health) }
-    memoryLimit(target.memory)
+    let _ = memoryLimit(target.memory)
     let cpu = target.cpu
     if cpu != "" { positive(cpu->endsWith("m") ? cpu->slice(0, -1) : cpu) }
     if target.services.length > 32 => throw Deployment "At most 32 companion services are supported"

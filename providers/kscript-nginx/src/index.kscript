@@ -61,7 +61,7 @@ fn checked(target: Environment): Environment {
     checkImage(target.image)
     if not (target.networks.length <= 16 and target.networks->unique() == target.networks) => throw Deployment "Supply at most 16 unique networks"
     for network in target.networks { external(network) }
-    folders(target.serve)
+    let _ = folders(target.serve)
     if target.webroot != "" { external(target.webroot) }
     if target.useImageConfig {
         if not (target.upstream == "app" and target.appPort == 8080 and target.webroot == "") => throw Deployment "Image configuration cannot override upstream or webroot"

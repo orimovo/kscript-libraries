@@ -71,7 +71,7 @@ export fn leaveDown(self: Migration): Migration => self->set("inside", false)->s
 /// Begin a create-table block. The table name is validated and quoted when used.
 export fn create(self: Migration, table: string): Migration {
     top(self, false)
-    quoted(table)
+    let _ = quoted(table)
     return self->set("group", "create")->set("target", table)->set("columns", [])
 }
 /// End the create-table block and record the step. Throws when it has no columns.
@@ -84,7 +84,7 @@ export fn leaveCreate(self: Migration): Migration {
 /// Begin a block that alters an existing table. The table name is validated.
 export fn table(self: Migration, table: string): Migration {
     top(self, false)
-    quoted(table)
+    let _ = quoted(table)
     return self->set("group", "table")->set("target", table)->set("columns", [])
 }
 /// End the table block and record any pending added columns.
@@ -105,36 +105,34 @@ fn altering(self: Migration): Migration {
 
 /// Record a step that drops a column. Only valid inside table().
 export fn dropColumn(self: Migration, column: string): Migration {
-    quoted(column)
+    let _ = quoted(column)
     return record(altering(self), {kind: "dropColumn", table: self.target, column: column})
 }
 
 /// Record a step that renames a column. Only valid inside table().
 export fn renameColumn(self: Migration, from: string, to: string): Migration {
-    quoted(from)
-    quoted(to)
+    for name in [from, to] { let _ = quoted(name) }
     return record(altering(self), {kind: "renameColumn", table: self.target, from: from, to: to})
 }
 
 /// Record a step that drops a table. Not reversible without down().
 export fn drop(self: Migration, table: string): Migration {
     top(self, false)
-    quoted(table)
+    let _ = quoted(table)
     return record(self, {kind: "drop", table: table, exists: false})
 }
 
 /// Record a step that drops a table only when it exists. Not reversible without down().
 export fn dropIfExists(self: Migration, table: string): Migration {
     top(self, false)
-    quoted(table)
+    let _ = quoted(table)
     return record(self, {kind: "drop", table: table, exists: true})
 }
 
 /// Record a step that renames a table.
 export fn rename(self: Migration, from: string, to: string): Migration {
     top(self, false)
-    quoted(from)
-    quoted(to)
+    for name in [from, to] { let _ = quoted(name) }
     return record(self, {kind: "rename", from: from, to: to})
 }
 
@@ -142,7 +140,7 @@ fn add(self: Migration, name: string, kind: string, length: int = 0, references:
     if self.group == "" => throw MigrationError "Expected a column inside create() or table()"
     if kind == "id" and self.group != "create" => throw MigrationError "Expected id() inside create()"
     if self.columns.length >= 64 => throw MigrationError "Expected at most 64 columns"
-    quoted(name)
+    let _ = quoted(name)
     for column in self.columns { if column.name == name => throw MigrationError "Duplicate column" }
     let column = {
         name: name, kind: kind, size: length, references: references, nullable: nullable,
@@ -168,7 +166,7 @@ export fn float(self: Migration, name: string): Migration => add(self, name, "fl
 
 /// Add a column that references the id of another table. Both names are validated.
 export fn foreignId(self: Migration, name: string, references: string): Migration {
-    quoted(references)
+    let _ = quoted(references)
     return add(self, name, "foreign", references: references)
 }
 

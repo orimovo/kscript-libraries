@@ -408,24 +408,24 @@ def run(kscript, root):
     assert cli("run")["output"] == "false"
     for source in [
         'policy Invalid(failure: http.ok) { fn allowed(request: http.Request): bool => true }',
-        'routes.block(with: {allowed: false, failure: req.status}, request: req)',
-        'routes.group(routes.block(request: req), "/", {allowed: false, failure: req.status})',
-        'routes.guardUse(routes.get(routes.block(request: req), "/"), false, req.status)',
-        'routes.guardCan(routes.get(routes.block(request: req), "/"), false, req.status)',
+        'let _ = routes.block(with: {allowed: false, failure: req.status}, request: req)',
+        'let _ = routes.group(routes.block(request: req), "/", {allowed: false, failure: req.status})',
+        'let _ = routes.guardUse(routes.get(routes.block(request: req), "/"), false, req.status)',
+        'let _ = routes.guardCan(routes.get(routes.block(request: req), "/"), false, req.status)',
     ]:
         entry.write_text(imports + request + source, encoding="utf-8")
         cli("lock")
         cli("run", error="KS_REFINEMENT")
     for source in [
-        'routes.group(routes.block(request: req), "relative")',
-        'routes.get(routes.block(request: req), "/:id/:id")',
-        'routes.get(routes.block(request: req), "relative")',
-        'routes.get(routes.block(request: req), "/?query")',
-        'routes.get(routes.block(request: req), "/#fragment")',
-        'routes.get(routes.block(request: req), "/trailing/")',
-        'routes.match(routes.block(request: req), "/", [])',
-        'routes.get(routes.block(request: req), "/a%20b")',
-        'routes.group(routes.block(request: req), "/%61")',
+        'let _ = routes.group(routes.block(request: req), "relative")',
+        'let _ = routes.get(routes.block(request: req), "/:id/:id")',
+        'let _ = routes.get(routes.block(request: req), "relative")',
+        'let _ = routes.get(routes.block(request: req), "/?query")',
+        'let _ = routes.get(routes.block(request: req), "/#fragment")',
+        'let _ = routes.get(routes.block(request: req), "/trailing/")',
+        'let _ = routes.match(routes.block(request: req), "/", [])',
+        'let _ = routes.get(routes.block(request: req), "/a%20b")',
+        'let _ = routes.group(routes.block(request: req), "/%61")',
     ]:
         entry.write_text(imports + request + source, encoding="utf-8")
         cli("lock")

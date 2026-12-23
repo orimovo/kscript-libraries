@@ -22,7 +22,7 @@ fn testRememberDoesNotExtendLease() {
 
 fn testRejectsInvalidInput() {
     try {
-        cache.memory()->put("key", "v", 1, 0ms)
+        let _ = cache.memory()->put("key", "v", 1, 0ms)
         assert(false)
     } catch CacheError as failure {
         assert(failure.message == "Expiry must be positive and at most one year")
