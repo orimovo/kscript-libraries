@@ -30,7 +30,7 @@ export interface Setup {
     destination: map, overrides: map, requirements: list
 }
 
-/// Deployment command produced by a provider: program, arguments, standard input and required variable names. Validated before use; only the host grants execution.
+/// Deployment command produced by a provider: program, arguments, standard input and required variable names. Validated before use; only the host grants execution. A provider that builds or uploads first gives `{steps: [...]}` instead.
 export interface Plan { program: string, args: list, input: string, required: list }
 
 fn label(value: string) {
@@ -441,8 +441,45 @@ export fn steps(self: Setup, before: list? = null, after: list? = null): Setup {
     return self->merge({before: appendSteps(self.before, before ?? []), after: appendSteps(self.after, after ?? [])})
 }
 
+// One command of a plan with several. Values reach it through the host's own
+// markers, so none is named in `required`.
+fn checkedStep(name: string, step: map) {
+    for key in step->keys() {
+        if not (key in ["args", "digest", "files", "input", "program", "required", "timeout", "values"]) => throw Validation "Unexpected deployment step fields"
+    }
+    let command: Plan = {program: step.program, args: step.args, input: step.input, required: step.required}
+    let args = command.args
+    if not (args.length > 0 and args.length <= 128 and command.required == []) => throw Validation "Expected 1 to 128 step arguments and no forwarded variables"
+    for arg in args {
+        if arg->type() != "string" => throw Validation "Deployment arguments must be strings"
+    }
+    if not (command.program in ["docker", "rsync", "ssh"]) => throw Validation "Unsupported deployment program"
+    if command.program == "docker" {
+        // A folder of its own: no login or plugin setting of this machine takes part.
+        if not (args.length >= 4 and args[0] == "--config" and args[1]->startsWith('${temp:')) => throw Validation "Expected Docker with settings of its own"
+        if not (args[2] in ["login", "build", "push", "image"]) => throw Validation "Unsupported Docker step"
+    }
+    if command.program == "rsync" {
+        let shells = args->filter(fn(arg) => arg->startsWith("--rsh=") or arg->startsWith("-e"))
+        if not (shells.length == 1 and shells[0]->startsWith("--rsh=/usr/bin/ssh -F /dev/null ")) => throw Validation "Expected rsync over SSH without ambient configuration"
+        if not shells[0]->contains("StrictHostKeyChecking=yes") => throw Validation "Expected a checked host key"
+    }
+    if command.program == "ssh" {
+        if not (args.length > 2 and args[0] == "-F" and args[1] == "/dev/null" and "StrictHostKeyChecking=yes" in args) => throw Validation "Expected SSH without ambient configuration and with a checked host key"
+        if args->last() != "/usr/local/libexec/kscript-server" => throw Validation "Unknown remote deployment helper"
+        let own = "IdentityFile=/etc/kscript/ssh/" + name + "/identity"
+        if args->filter(fn(arg) => arg == own or arg->startsWith('IdentityFile=${file:')).length != 1 => throw Validation "SSH identity must match the named deployment or come from a variable"
+    }
+}
+
 // The selected provider owns its protocol. Only the host can grant execution.
-fn checked(name: string, destination: Plan): map {
+fn checked(name: string, given: map): map {
+    if given->has("steps") {
+        if not (given->keys() == ["steps"] and given.steps->type() == "list" and given.steps.length > 0 and given.steps.length <= 16) => throw Validation "Expected 1 to 16 deployment steps"
+        for step in given.steps => checkedStep(name, step)
+        return given
+    }
+    let destination: Plan = given
     if destination->keys() != ["args", "input", "program", "required"] => throw Validation "Unexpected deployment plan fields"
     if not (destination.program in ["docker", "kubectl", "flyctl", "ssh"]) => throw Validation "Unsupported deployment program"
     if not (destination.args.length > 0 and destination.args.length <= 128) => throw Validation "Expected 1 to 128 deployment arguments"
@@ -478,7 +515,7 @@ fn checked(name: string, destination: Plan): map {
 }
 
 /// Returns a Setup with a validated provider Plan set as its destination. The plan must match the Setup name and an allowed program; throws Validation otherwise.
-export fn deploy(self: Setup, to: Plan): Setup {
+export fn deploy(self: Setup, to: map): Setup {
     return self->set("destination", checked(self.name, to))
 }
 

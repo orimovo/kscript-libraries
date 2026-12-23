@@ -1,0 +1,346 @@
+"""Container deployments: locked plans, the server's policy and the receiver's recovery.
+
+Run with python3 -B providers/kscript-server/tests/stack.py /path/to/kscript. No SSH, Docker or
+network. The receiver part needs Linux or macOS and uses a fake Docker in a disposable folder."""
+
+import copy
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+from unittest.mock import patch
+
+
+PACKAGE = Path(__file__).resolve().parents[1]
+HEX = {name: name * 64 for name in "abcdef"}
+BASE = "docker.io/library/debian@sha256:" + HEX["a"]
+FRONT = "docker.io/nginxinc/nginx-unprivileged@sha256:" + HEX["b"]
+SETTINGS = '''import "kscript/server" as server
+let base = "docker.io/library/debian@sha256:" + "a"->repeat(64)
+let front = "docker.io/nginxinc/nginx-unprivileged@sha256:" + "b"->repeat(64)
+let access = server.Access(hostVar: "SITE_HOST")
+let app = server.Build(
+    repository: "ghcr.io/acme/shop", base: base, project: "site", entry: "web.kscript",
+    programs: {index: "tools/index.kscript"}, copy: {"/app/public": "public"}, packages: ["tzdata"],
+    compiler: {version: "0.14.0", sha256: "c"->repeat(64)}
+)
+let proxy = server.Container(
+    build: server.Build(repository: "ghcr.io/acme/shop", base: front, copy: {"/etc/nginx/conf.d/default.conf": "site/_deploy/nginx.conf"}),
+    container: "shop-front", networks: ["edge"], mounts: {"/usr/share/nginx/html/v": "v"}, memory: "128m", port: 8080, health: "/healthz"
+)
+let target = server {
+    name: "shop", folder: "/opt/shop", access: access, build: app, sitePort: 8080, health: "/",
+    container: "shop-web", networks: ["edge", "db_net"], volumes: {data: "/data"}, mounts: {"/app/releases": "v"},
+    memory: "1g", services: {front: proxy}, variables: ["DATABASE_URL"], secrets: ["APP_KEY"],
+    tasks: {index: server.Task(command: ["/app/bin/index", "--write", "/data"], writes: {"/data/v": "v"})},
+    registry: server.Registry(pull: true), setAside: ["shop-old"]
+}
+'''
+
+
+def planner(cli, root):
+    shutil.copytree(PACKAGE, root / PACKAGE.name)
+    (root / "kscript.json").write_text(json.dumps(
+        {"schemaVersion": 1, "dependencies": {"kscript/server": {"path": PACKAGE.name}}}))
+    entry = root / "main.test.kscript"
+    env = dict(os.environ, KSCRIPT_ENV="ci", KSCRIPT_HOME=str(root / "home"), DATABASE_URL="never-emit")
+
+    def run(source, error=None):
+        entry.write_text(SETTINGS + source)
+        for command in (["lock", entry.name], ["run", entry.name, "--locked"]):
+            done = subprocess.run([cli, *command], cwd=root, env=env, capture_output=True, timeout=120)
+            assert b"never-emit" not in done.stdout + done.stderr
+            result = json.loads(done.stdout)
+            if done.returncode:
+                assert result["diagnostics"][0]["code"] == error, (result, source)
+                return None
+        assert error is None, source
+        return result["result"]["output"]
+
+    lines = run('''
+echo server.deploy("shop", target)->toJson()
+echo server.policy(target)
+let back = server { name: "shop", folder: "/opt/shop", access: access, action: "rollback" }
+echo server.deploy("shop", back)->toJson()
+let files = server {
+    name: "shop", folder: "/opt/shop", access: access, action: "upload",
+    upload: server.Upload(source: "dist", to: "v", versionVar: "SHOP_VERSION", require: "SHA256SUMS", task: "index")
+}
+echo server.deploy("shop", files)->toJson()
+''').splitlines()
+    plan, policy, rollback, upload = map(json.loads, lines)
+    steps = plan["steps"]
+    assert list(plan) == ["steps"]
+    assert [(s["program"], s["args"][2] if s["program"] == "docker" else "") for s in steps] == [
+        ("docker", "login"), ("docker", "build"), ("docker", "push"), ("docker", "image"),
+        ("docker", "build"), ("docker", "push"), ("docker", "image"), ("ssh", "")]
+    # No Docker command uses a login of the machine, and the token is only ever on stdin.
+    assert all(s["args"][:2] == ["--config", "${temp:DOCKER}"] for s in steps[:-1])
+    assert steps[0]["input"] == "${env:GHCR_TOKEN}"
+    assert not any("GHCR_TOKEN" in arg for s in steps for arg in s["args"])
+    assert [s.get("digest") for s in steps if s.get("digest")] == ["IMAGE_FRONT", "IMAGE_WORKER"]
+    tags = [s["args"][s["args"].index("--tag") + 1] for s in steps if "--tag" in s["args"]]
+    assert tags == ["ghcr.io/acme/shop:${part:DEPLOY_RELEASE}-front", "ghcr.io/acme/shop:${part:DEPLOY_RELEASE}"]
+    front, worker = (s["input"].splitlines() for s in steps if "--tag" in s["args"])
+    assert 'COPY ["site/_deploy/nginx.conf","/stage/etc/nginx/conf.d/default.conf"]' in front
+    assert not any("apt-get" in line or "kscript build" in line for line in front)
+    assert all(line.split()[1] == BASE for line in worker if line.startswith("FROM "))
+    assert any(line.startswith("ADD --checksum=sha256:" + HEX["c"]) for line in worker)
+    assert 'COPY ["site","."]' in worker and worker[-2] == "USER 65532:65532"
+    assert worker[-1] == 'CMD ["/app/worker","--serve","--listen-public","0.0.0.0:8080"]'
+    assert 'RUN ["chown","65532:65532","/data"]' in worker
+    request = json.loads(steps[-1]["input"])
+    assert request["images"] == {"front": "ghcr.io/acme/shop@${digest:IMAGE_FRONT}",
+                                 "worker": "ghcr.io/acme/shop@${digest:IMAGE_WORKER}"}
+    assert request["values"] == {"DATABASE_URL": "${env:DATABASE_URL}"}
+    assert "${host:SITE_HOST}" in steps[-1]["args"] and "IdentityFile=${file:DEPLOY_SSH_KEY}" in steps[-1]["args"]
+    assert set(steps[-1]["values"]) == {"SITE_HOST", "DEPLOY_SSH_KEY", "DEPLOY_KNOWN_HOSTS", "DATABASE_URL",
+                                        "GHCR_USER", "GHCR_TOKEN"}
+    assert [s["program"] for s in rollback["steps"]] == ["ssh"]
+    assert json.loads(rollback["steps"][0]["input"]) == {
+        "version": 2, "name": "shop", "folder": "/opt/shop", "action": "rollback", "task": ""}
+    send, after = upload["steps"]
+    assert send["program"] == "rsync" and send["files"] == ["${folder:DEPLOY_ROOT}/dist/SHA256SUMS"]
+    assert send["args"][-1] == "ubuntu@${host:SITE_HOST}:/opt/shop/v/${part:SHOP_VERSION}/"
+    assert json.loads(after["input"])["task"] == "index"
+
+    build = 'server.policy(server {{ name: "shop", folder: "/opt/shop", host: "x.example.org", build: server.Build({}) }})'
+    good = 'repository: "ghcr.io/acme/shop", base: base, copy: {"/app": "public"}'
+    plain = 'server.policy(server {{ name: "shop", folder: "/opt/shop", host: "x.example.org", image: base, {} }})'
+    bad = [build.format(good.replace('base: base', 'base: "debian:latest"')),
+           build.format(good.replace("ghcr.io/acme/shop", "ghcr.io/acme/shop:latest")),
+           build.format(good.replace('"public"', '"../secrets"')), build.format(good.replace('"public"', '".env"')),
+           build.format(good.replace('"/app"', '"/app/../etc"')), build.format(good.replace(', copy: {"/app": "public"}', "")),
+           build.format(good + ', entry: "web.kscript"'), build.format(good + ', project: "/etc"'),
+           build.format(good + ', packages: ["--allow-unauthenticated"]'), build.format(good + ', packages: ["a;id"]'),
+           build.format(good + ', command: ["a", "b' + "\\nRUN id" + '"]'),
+           build.format(good + ", command: ['${env:GHCR_TOKEN}']"), build.format(good + ', platform: "windows/amd64"'),
+           build.format(good + ', entry: "web.kscript", compiler: {version: "0.14.0", sha256: "latest"}'),
+           build.format(good + ', entry: "web.kscript", compiler: {version: "0.14.0/../../x", sha256: "c"->repeat(64)}')]
+    bad += [plain.format(setting) for setting in [
+        'networks: ["host"]', 'networks: ["edge", "edge"]', 'networks: ["-x"]', 'mounts: {"/x": "../etc"}',
+        'mounts: {"/x": "/etc"}', 'mounts: {"/x": ".secret"}', 'volumes: {data: "/"}', 'volumes: {data: "data"}',
+        'memory: "lots"', 'publish: true', 'container: "a b"', 'variables: ["PATH"]', 'variables: ["A", "A"]',
+        'variables: ["APP_KEY"], secrets: ["APP_KEY"]', 'services: {worker: server.Container(image: base)}', 'services: {x: server.Container(image: "x")}',
+        'services: {x: server.Container(image: base, user: "0:0")}', 'tasks: {x: server.Task(command: ["id"], container: "none")}',
+        'tasks: {x: server.Task(command: ["id"], writes: {"/x": "../y"})}', 'task: "x"', 'setAside: ["a/b"]',
+        'access: access', 'registry: server.Registry(userVar: "X", tokenVar: "X")']]
+    bad += ['server.deploy("shop", server { name: "shop", folder: "/opt", access: access, action: "upload", '
+            f'upload: server.Upload({text}) }})' for text in [
+                'source: "dist", to: "v"', 'source: "../dist", to: "v/x"', 'source: "dist", to: "../../etc/x"',
+                'source: "dist", to: "v/x", versionVar: "lower"', 'source: "dist", to: "v/x", maxDelete: 0']]
+    bad += ['server.deploy("shop", server { name: "shop", folder: "/opt/shop", access: access, action: "upload" })',
+            'server.deploy("shop", server { name: "shop", folder: "/opt/shop", access: access, action: "task" })',
+            'server.deploy("shop", server { name: "shop", folder: "/opt/shop", host: "x.example.org", image: base, action: "task" })',
+            'server.deploy("other", target)']
+    for call in bad:
+        run("echo " + call, error="KS_THROW")
+    print(f"A container deployment planned {len(steps)} steps on the locked VM and refused {len(bad)} invalid settings.")
+    return request, policy
+
+
+class Docker:
+    """Containers by name, and which images start. Nothing real is touched."""
+
+    def __init__(self, receiver, containers):
+        self.receiver, self.containers = receiver, containers
+        self.calls, self.documents, self.bad, self.logins, self.stray = [], [], set(), [], []
+
+    def __call__(self, argv, **options):
+        assert argv[0] == "/usr/bin/docker" and options["env"]["PATH"] == "/usr/bin:/bin"
+        args, output, code = argv[1:], b"", 0
+        self.calls.append(args)
+        if args[0] == "login":
+            self.logins.append((args, options["input"], options["env"]["DOCKER_CONFIG"]))
+            assert options["input"].decode() not in " ".join(args)
+        elif args[:2] == ["container", "ls"]:
+            output = "\n".join(self.stray).encode()
+        elif args[:2] == ["container", "inspect"]:
+            found = self.containers.get(args[2])
+            code, output = (0, json.dumps([found]).encode()) if found else (1, b"[]")
+        elif args[0] == "rename":
+            assert args[2] not in self.containers
+            self.containers[args[2]] = self.containers.pop(args[1])
+        elif args[0] == "update":
+            self.containers[args[3]]["HostConfig"]["RestartPolicy"]["Name"] = args[2]
+        elif args[0] in ("stop", "start"):
+            self.containers[args[1]]["State"]["Running"] = args[0] == "start"
+        elif args[0] == "compose":
+            document = json.loads(options["input"])
+            self.documents.append((args[args.index("-") + 1], document))
+            images = {s["image"] for s in document["services"].values()}
+            code = int("up" in args and bool(images & self.bad))
+        elif args[0] == "pull":
+            code = int(args[2] in self.bad and "missing" in self.bad)
+        if code and options.get("check"):
+            raise subprocess.CalledProcessError(code, argv)
+        return subprocess.CompletedProcess(argv, code, output, b"")
+
+
+def foreign(running=True, restart="always"):
+    return {"Config": {"Labels": {"com.docker.compose.project": "older"}}, "State": {"Running": running},
+            "HostConfig": {"RestartPolicy": {"Name": restart, "MaximumRetryCount": 0}}}
+
+
+def recovery(root, request, policy):
+    sys.path.insert(0, str(PACKAGE / "remote"))
+    import receiver
+
+    folder = root / "shop"
+    folder.mkdir(mode=0o750)
+    # The documented folder is /opt/shop. Only its place differs here.
+    policy, real = dict(policy, keep=2), receiver.Path
+    request = dict(request, keep=2, values={"DATABASE_URL": "postgres://u:p$w@db/x"},
+                   registry={"host": "ghcr.io", "user": "acme-bot", "token": "token-value"})
+
+    def images(letter):
+        return {name: "ghcr.io/acme/shop@sha256:" + HEX[letter] for name in ("front", "worker")}
+
+    def refused(changes=None, rules=None, base=request):
+        before = sorted(path.name for path in folder.iterdir())
+        try:
+            receiver.receive_stack(dict(policy, **(rules or {})), dict(base, **(changes or {})))
+        except (ValueError, OSError, KeyError, subprocess.SubprocessError):
+            return before
+        raise AssertionError((changes, rules))
+
+    fake = Docker(receiver, {"shop-old": foreign(), "unrelated": foreign()})
+    with patch.object(receiver, "Path", side_effect=lambda p: folder if p == "/opt/shop" else real(p)), \
+            patch.object(receiver.subprocess, "run", side_effect=fake):
+        # The policy decides. A request that asks for anything else starts nothing.
+        wider = copy.deepcopy(request["containers"])
+        wider["worker"]["networks"].append("admin")
+        mounted = copy.deepcopy(request["containers"])
+        mounted["worker"]["mounts"]["/etc/host"] = "etc"
+        for changes in [
+            {"containers": wider}, {"containers": mounted}, {"folder": "/"}, {"version": 1}, {"action": "exec"},
+            {"command": "id"}, {"images": images("d") | {"extra": "x"}}, {"images": {"worker": images("d")["worker"]}},
+            {"images": images("d") | {"worker": "ghcr.io/acme/other@sha256:" + HEX["d"]}},
+            {"images": images("d") | {"worker": "ghcr.io/acme/shop:latest"}},
+            {"values": {}}, {"values": {"DATABASE_URL": "x", "LD_PRELOAD": "x"}}, {"values": {"DATABASE_URL": ""}},
+            {"registry": {"host": "evil.example.org", "user": "u", "token": "t"}},
+            {"registry": {"host": "ghcr.io", "user": "--help", "token": "t"}},
+        ]:
+            refused(dict({"images": images("d")}, **changes))
+        refused({"images": images("d")}, {"registryLogin": False})
+        for rules in [
+            {"repositories": ["shop"]}, {"approved": ["ghcr.io/acme/shop:latest"]}, {"keep": True}, {"extra": 1},
+            {"setAside": ["../x"]}, {"folder": "/opt/../etc"}, {"prune": 1}, {"secrets": ["PATH"]},
+        ]:
+            refused({"images": images("d")}, rules)
+        short = {"version": 2, "name": "shop", "folder": "/opt/shop"}
+        refused(base=dict(short, action="rollback", task=""))
+        refused(base=dict(short, action="task", task="index"))
+        assert not fake.calls or all(call[0] == "container" for call in fake.calls), fake.calls
+        fake.calls.clear()
+
+        # A link below the folder never leads out of it.
+        (folder / "v").symlink_to(root)
+        fake.bad = set()
+        refused({"images": images("d")})
+        assert not fake.documents and fake.containers["shop-old"]["State"]["Running"]
+        (folder / "v").unlink()
+
+        # Something else already uses the project name: Compose would remove it.
+        fake.stray = ["unrelated"]
+        refused({"images": images("d")})
+        assert not fake.documents
+        fake.stray = []
+
+        # The first start fails. What ran before comes back as it was.
+        fake.bad = {images("d")["worker"]}
+        refused({"images": images("d")})
+        assert [action for action, _ in fake.documents] == ["up", "down"]
+        assert fake.containers == {"shop-old": foreign(), "unrelated": foreign()}
+        assert not (folder / receiver.RELEASES).exists() and not (folder / receiver.VALUES).exists()
+
+        # It works. The old container is kept, stopped and out of the way.
+        fake.documents.clear()
+        fake.bad = set()
+        receiver.receive_stack(policy, dict(request, images=images("d")))
+        assert set(fake.containers) == {"shop-old-before-kscript", "unrelated"}
+        old = fake.containers["shop-old-before-kscript"]
+        assert not old["State"]["Running"] and old["HostConfig"]["RestartPolicy"]["Name"] == "no"
+        document = fake.documents[-1][1]
+        worker, front = document["services"]["shop-worker"], document["services"]["shop-front"]
+        assert document["networks"] == {"default": {}, "edge": {"name": "edge", "external": True},
+                                        "db_net": {"name": "db_net", "external": True}}
+        assert worker["container_name"] == "shop-web" and worker["networks"] == ["default", "edge", "db_net"]
+        assert worker["mem_limit"] == "1g" and "ports" not in worker and document["volumes"] == {"data": {}}
+        assert {"type": "volume", "source": "data", "target": "/data"} in worker["volumes"]
+        assert {"type": "bind", "source": str(folder / "v"), "target": "/app/releases", "read_only": True,
+                "bind": {"create_host_path": False}} in worker["volumes"]
+        assert worker["environment"] == {"KSCRIPT_ENV": "prod", "DATABASE_URL": "postgres://u:p$$w@db/x"}
+        # Only the application has the values.
+        assert "environment" not in front and "env_file" not in front
+        for service in (worker, front):
+            assert service["read_only"] and service["cap_drop"] == ["ALL"] and service["user"] == "65532:65532"
+        for name in (receiver.RELEASES, receiver.VALUES, ".secret"):
+            assert (folder / name).stat().st_mode & 0o777 == 0o600
+        # The login was in a folder of its own, which is gone.
+        args, token, private = fake.logins[-1]
+        assert token == b"token-value" and private != "/etc/kscript/docker" and not Path(private).exists()
+
+        # A later release fails: the one before starts again, with its own values.
+        fake.documents.clear()
+        fake.bad = {images("e")["worker"]}
+        refused({"images": images("e"), "values": {"DATABASE_URL": "new"}})
+        assert [doc["services"]["shop-worker"]["image"] for _, doc in fake.documents] == [
+            images("e")["worker"], images("d")["worker"]]
+        assert fake.documents[-1][1]["services"]["shop-worker"]["environment"]["DATABASE_URL"].startswith("postgres")
+        assert json.loads((folder / receiver.RELEASES).read_text()) == [images("d")]
+
+        # An image that cannot be fetched changes nothing.
+        fake.documents.clear()
+        fake.bad.add("missing")
+        refused({"images": images("e")})
+        assert not fake.documents
+
+        fake.bad = set()
+        receiver.receive_stack(policy, dict(request, images=images("e")))
+        receiver.receive_stack(policy, dict(short, action="rollback", task=""))
+        assert json.loads((folder / receiver.RELEASES).read_text()) == [images("d"), images("e")]
+
+        # A task: no network, only the folder it names, and as this account.
+        fake.calls.clear()
+        refused(base=dict(short, action="task", task="other"))
+        if os.getuid():
+            receiver.receive_stack(policy, dict(short, action="task", task="index"))
+            call = fake.calls[-1]
+            assert call[call.index("--network") + 1] == "none" and "--read-only" in call
+            assert call[call.index("--mount") + 1] == f"type=bind,source={folder}/v,target=/data/v"
+            assert call[-4:] == [images("d")["worker"], "/app/bin/index", "--write", "/data"]
+        (folder / receiver.RELEASES).chmod(0o644)
+        refused({"images": images("e")})
+
+    # A key that is tied to one application cannot reach another one.
+    policies = root / "policies"
+    policies.mkdir()
+    with patch.object(receiver, "POLICIES", policies), patch.object(receiver, "receive_stack") as receive, \
+            patch.object(receiver, "read_policy", return_value={"name": "shop"}) as read:
+        for arguments, name, ok in [([], "shop", True), (["--name", "shop"], "shop", True), (["--name", "blog"], "shop", False),
+                                    (["--other"], "shop", False), ([], "../shop", False), ([], "blog", False)]:
+            receive.reset_mock()
+            with open(root / "request", "wb") as out:
+                out.write(json.dumps({"version": 2, "name": name}).encode())
+            try:
+                with open(root / "request", "rb") as stream, \
+                        patch.object(receiver, "read_request", side_effect=lambda s: receiver.parse(s.read())):
+                    receiver.main(arguments, stream)
+                assert ok and receive.called and read.call_args.args == (policies / "shop.json",)
+            except ValueError:
+                assert not ok and not receive.called, (arguments, name)
+    print("The receiver passed policy, recovery, set-aside, rollback and task checks with a fake Docker.")
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Run Python with assertions enabled")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        request, policy = planner(Path(sys.argv[1]).resolve(strict=True), root)
+        if os.name == "posix":
+            recovery(root, request, policy)

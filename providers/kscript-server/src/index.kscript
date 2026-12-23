@@ -1,5 +1,5 @@
 // Only reviewed fields are sent to the fixed, operator-installed SSH receiver.
-export enum Action { deploy, rollback }
+export enum Action { deploy, rollback, upload, task }
 export type SitePort with [int] { min: 0, max: 65535 }
 export type Retention with [int] { min: 1, max: 32 }
 export type WaitSeconds with [int] { min: 1, max: 90 }
@@ -7,7 +7,50 @@ export type WaitSeconds with [int] { min: 1, max: 90 }
 export interface Environment {
     name: string, host: string, folder: string, user: string, port: port,
     sitePort: SitePort, health: string, restart: string, secrets: list<string>,
-    keep: Retention, wait: WaitSeconds, action: Action, image: string
+    keep: Retention, wait: WaitSeconds, action: Action, image: string, stack?: Stack
+}
+
+/// Names of the caller's variables that hold the host, the private key and the known-hosts lines.
+export interface Access {
+    hostVar: string = "DEPLOY_HOST", keyVar: string = "DEPLOY_SSH_KEY", knownHostsVar: string = "DEPLOY_KNOWN_HOSTS"
+}
+/// A compiler release: its version and the SHA-256 of its `kscript-linux-*-dev.zip`.
+export interface Compiler { version: string, sha256: string }
+/// An image to build and push before the deployment. `base` is pinned by digest.
+export interface Build {
+    repository: string, base: string, project: string = ".", entry: string = "", programs: map? = null,
+    copy: map? = null, folders: list<string>? = null, packages: list<string>? = null, command: list<string>? = null,
+    compiler: Compiler? = null, platform: string = "linux/amd64",
+    rootVar: string = "DEPLOY_ROOT", releaseVar: string = "DEPLOY_RELEASE"
+}
+/// One container. The application itself is the container `worker`.
+export interface Container {
+    image: string = "", build: Build? = null, container: string = "", user: string = "65532:65532",
+    networks: list<string>? = null, volumes: map? = null, mounts: map? = null, memory: string = "",
+    port: SitePort = 0, health: string = "", publish: bool = false, restart: string = "unless-stopped"
+}
+/// A registry login by variable names. With `pull` the server uses it for this deployment too.
+export interface Registry { userVar: string = "GHCR_USER", tokenVar: string = "GHCR_TOKEN", pull: bool = false }
+/// A local folder to put below the deployment folder, and a task to run afterwards.
+export interface Upload {
+    source: string, to: string, versionVar: string = "", require: string = "index.html", task: string = "",
+    maxDelete: int = 2000, rootVar: string = "DEPLOY_ROOT"
+}
+/// A fixed command in the deployed image, without a network, that may write only the named folders.
+export interface Task { command: list<string>, container: string = "worker", writes: map? = null }
+
+export interface Stack {
+    containers: map, registry: Registry?, access: Access?, upload: Upload?, task: string,
+    tasks: map, variables: list<string>, setAside: list<string>
+}
+
+fn pairs(value: map?): map => value ?? {}
+fn texts(value: list<string>?): list<string> => value ?? []
+
+fn joined(first: list<string>, second: list<string>): list<string> {
+    var all = first
+    for item in second { all = all->push(item) }
+    return all
 }
 
 fn label(text: string) {
@@ -30,6 +73,195 @@ fn path(text: string) {
     }
 }
 
+fn variable(key: string) {
+    if not (key.length > 0 and key.length <= 128 and not (key in ["KSCRIPT_ENV", "HOME", "PATH"])) => throw Deployment "Secret name is reserved or outside the size limit"
+    let first = "ABCDEFGHIJKLMNOPQRSTUVWXYZ_"
+    if not first->contains(key[0]) => throw Deployment "Invalid initial character in secret name"
+    if not key->containsOnly(first + "0123456789") => throw Deployment "Invalid secret name character"
+}
+
+// A variable that the host puts into the plan. The rule for its name is stricter.
+fn checkName(key: string) {
+    if not (key.length <= 64 and not key->startsWith("_")) => throw Deployment "Named values start with a letter and hold at most 64 characters"
+    variable(key)
+}
+
+fn named(key: string): string {
+    checkName(key)
+    return key
+}
+
+fn repository(name: string) {
+    let parts = name->split("/")
+    if not (name.length <= 255 and parts.length >= 2 and parts[0]->contains(".")) => throw Deployment "Include the registry host and repository in the image"
+    for part in parts[0]->split(".") { label(part) }
+    for part in parts->skip(1) { label(part) }
+}
+
+fn network(name: string) {
+    if not (name.length > 0 and name.length <= 63 and name->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-_") and not name->startsWith("-") and not name->startsWith("_")) => throw Deployment "Invalid network name"
+    if name in ["default", "host", "none", "bridge"] => throw Deployment "Join a network that someone made for this purpose"
+}
+
+fn component(part: string) {
+    let start = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+    if not (part.length > 0 and part.length <= 63 and start->contains(part[0])) => throw Deployment "Path components start with a letter, digit or underscore"
+    if not part->containsOnly(start + "-.") => throw Deployment "Invalid path component character"
+}
+
+// Below a root that another setting names. It never climbs and is never hidden.
+fn relative(text: string) {
+    if text.length > 240 => throw Deployment "Use a path of at most 240 characters"
+    for part in text->split("/") { component(part) }
+}
+
+fn inside(text: string) {
+    if not (text->startsWith("/") and text.length <= 240) => throw Deployment "Use an absolute path in the container"
+    relative(text->slice(1))
+}
+
+fn words(items: list<string>) {
+    if items.length > 64 => throw Deployment "A command has at most 64 arguments"
+    for item in items {
+        if not (item.length > 0 and item.length <= 1024 and not item->contains("\n") and not item->contains("\r")) => throw Deployment "Command arguments hold 1 to 1024 characters on one line"
+        // Neither Docker nor the host fills in a value here.
+        if item->contains("$") => throw Deployment "Command arguments cannot hold a dollar sign"
+    }
+}
+
+fn checkMemory(memory: string) {
+    if memory == "" { return }
+    if not (memory.length >= 2 and memory.length <= 7 and not memory->startsWith("0")) => throw Deployment "Invalid memory size"
+    if not (memory->endsWith("m") or memory->endsWith("g")) => throw Deployment "Specify memory in m or g"
+    if not memory->slice(0, -1)->containsOnly("0123456789") => throw Deployment "Expected digits before memory unit"
+}
+
+fn checkBuild(build: Build) {
+    repository(build.repository)
+    checkImage(build.base)
+    if build.project != "." { relative(build.project) }
+    if not (build.platform in ["linux/amd64", "linux/arm64"]) => throw Deployment "Build for linux/amd64 or linux/arm64"
+    if named(build.rootVar) == named(build.releaseVar) => throw Deployment "Use a different variable for the root and the release"
+    if pairs(build.programs).length > 16 or pairs(build.copy).length > 32 or texts(build.folders).length > 16 or texts(build.packages).length > 32 => throw Deployment "Too many programs, copies, folders or packages in a build"
+    var entries = []
+    if build.entry != "" { entries = entries->push(build.entry) }
+    for name, entry in pairs(build.programs) {
+        label(name)
+        entries = entries->push(entry)
+    }
+    for entry in entries {
+        relative(entry)
+        if not entry->endsWith(".kscript") => throw Deployment "Build a .kscript entry"
+    }
+    let compiler = build.compiler
+    if entries.length > 0 {
+        if compiler == null => throw Deployment "Name the compiler release that builds the entry"
+    } else {
+        if pairs(build.copy).length == 0 => throw Deployment "A build needs an entry or files to copy"
+    }
+    if compiler != null {
+        let numbers = compiler.version->split(".")
+        if numbers.length != 3 => throw Deployment "Use a released compiler version such as 0.14.0"
+        for number in numbers {
+            if not (number.length > 0 and number.length <= 5 and number->containsOnly("0123456789")) => throw Deployment "Use a released compiler version such as 0.14.0"
+        }
+        if not (compiler.sha256.length == 64 and compiler.sha256->containsOnly("0123456789abcdef")) => throw Deployment "Pin the compiler archive by SHA-256"
+    }
+    for to, from in pairs(build.copy) {
+        inside(to)
+        relative(from)
+    }
+    for folder in texts(build.folders) { inside(folder) }
+    for name in texts(build.packages) {
+        if not (name.length > 0 and name.length <= 63 and name->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789+-.") and not name->startsWith("-")) => throw Deployment "Invalid package name"
+    }
+    words(texts(build.command))
+}
+
+fn checkContainer(name: string, spec: Container) {
+    label(name)
+    if name.length > 32 => throw Deployment "Container names in a stack hold at most 32 characters"
+    let build = spec.build
+    if build == null {
+        checkImage(spec.image)
+    } else {
+        if spec.image != "" => throw Deployment "Give a container a pinned image or a build, not both"
+        checkBuild(build)
+    }
+    if spec.container != "" { label(spec.container) }
+    let ids = spec.user->split(":")
+    if ids.length != 2 => throw Deployment "Give the user as UID:GID"
+    for id in ids {
+        if not (id.length > 0 and id.length <= 6 and id->containsOnly("0123456789") and not id->startsWith("0")) => throw Deployment "Containers never run as root"
+    }
+    if texts(spec.networks).length > 8 or pairs(spec.volumes).length > 16 or pairs(spec.mounts).length > 16 => throw Deployment "Too many networks, volumes or mounts"
+    if texts(spec.networks)->unique() != texts(spec.networks) => throw Deployment "Name each network once"
+    for name in texts(spec.networks) { network(name) }
+    for volume, at in pairs(spec.volumes) {
+        label(volume)
+        inside(at)
+    }
+    for at, from in pairs(spec.mounts) {
+        inside(at)
+        relative(from)
+    }
+    checkMemory(spec.memory)
+    if not (spec.restart in ["no", "on-failure", "always", "unless-stopped"]) => throw Deployment "Unsupported restart policy"
+    if (spec.health != "" or spec.publish) and spec.port <= 0 => throw Deployment "A health check or a published port requires a port"
+    if spec.health != "" and spec.health != "/" { path(spec.health) }
+}
+
+fn checkedStack(target: Environment, stack: Stack): Environment {
+    if stack.containers.length > 8 or stack.tasks.length > 16 => throw Deployment "Too many containers or tasks"
+    for name, spec in stack.containers { checkContainer(name, spec) }
+    let access = stack.access
+    if access != null {
+        if [named(access.hostVar), named(access.keyVar), named(access.knownHostsVar)]->unique().length != 3 => throw Deployment "Use a different variable for the host, key and known hosts"
+    }
+    let registry = stack.registry
+    if registry != null {
+        if named(registry.userVar) == named(registry.tokenVar) => throw Deployment "Use a different variable for the registry user and token"
+    }
+    for name, task in stack.tasks {
+        label(name)
+        if not stack.containers->has(task.container) => throw Deployment "A task runs in the image of a declared container"
+        if task.command.length == 0 => throw Deployment "A task needs a command"
+        words(task.command)
+        for at, folder in pairs(task.writes) {
+            inside(at)
+            relative(folder)
+        }
+    }
+    if stack.variables->unique() != stack.variables or stack.variables.length > 32 => throw Deployment "Supply at most 32 distinct variables"
+    for key in stack.variables {
+        if (named(key) in target.secrets) => throw Deployment "A variable is either supplied or generated on the server"
+    }
+    if stack.setAside.length > 8 => throw Deployment "At most 8 containers can be set aside"
+    for name in stack.setAside { label(name) }
+    let upload = stack.upload
+    if target.action == "deploy" {
+        if not stack.containers->has("worker") => throw Deployment "A deployment needs an image or a build"
+    } else {
+        if stack.containers.length > 0 => throw Deployment "Only a deployment describes containers"
+    }
+    if target.action == "rollback" and target.keep < 2 => throw Deployment "Rollback requires a prior image"
+    if (target.action == "task") != (stack.task != "") => throw Deployment "Name the task with action task only"
+    if stack.task != "" { label(stack.task) }
+    if (target.action == "upload") != (upload != null) => throw Deployment "Describe the upload with action upload only"
+    if upload != null {
+        relative(upload.source)
+        relative(upload.to)
+        relative(upload.require)
+        checkName(upload.rootVar)
+        if upload.versionVar != "" { checkName(upload.versionVar) }
+        if upload.task != "" { label(upload.task) }
+        // Deletion is on, so the remote folder is one of its own.
+        if (target.folder + "/" + upload.to)->split("/").length < 4 => throw Deployment "Upload to a folder at least three levels deep"
+        if not (upload.maxDelete >= 1 and upload.maxDelete <= 100000) => throw Deployment "maxDelete must be from 1 to 100000"
+    }
+    return target
+}
+
 fn checkImage(image: string) {
     if image.length > 327 => throw Deployment "Image reference exceeds 327 characters"
     let parts = image->split("@sha256:")
@@ -42,14 +274,19 @@ fn checkImage(image: string) {
 }
 
 fn checked(target: Environment): Environment {
-    if target->keys() != [
+    if target->keys()->filter(fn(key) => key != "stack") != [
         "action", "folder", "health", "host", "image", "keep", "name",
         "port", "restart", "secrets", "sitePort", "user", "wait"
     ] => throw Deployment "Unexpected deployment fields"
     label(target.name)
     account(target.user)
-    if target.host.length > 253 => throw Deployment "Host exceeds 253 characters"
-    for part in target.host->split(".") { label(part) }
+    let stack = target.stack
+    if stack != null and stack?.access != null {
+        if target.host != "" => throw Deployment "Give the host or the name of its variable, not both"
+    } else {
+        if target.host.length > 253 => throw Deployment "Host exceeds 253 characters"
+        for part in target.host->split(".") { label(part) }
+    }
     path(target.folder)
     if target.health != "" {
         if target.sitePort <= 0 => throw Deployment "A health check requires a site port"
@@ -57,12 +294,9 @@ fn checked(target: Environment): Environment {
     }
     if not (target.restart in ["no", "on-failure", "always", "unless-stopped"]) => throw Deployment "Unsupported restart policy"
     if not (target.secrets.length <= 64 and target.secrets->unique() == target.secrets) => throw Deployment "Supply at most 64 distinct secret names"
-    for key in target.secrets {
-        if not (key.length > 0 and key.length <= 128 and not (key in ["KSCRIPT_ENV", "HOME", "PATH"])) => throw Deployment "Secret name is reserved or outside the size limit"
-        let first = "ABCDEFGHIJKLMNOPQRSTUVWXYZ_"
-        if not first->contains(key[0]) => throw Deployment "Invalid initial character in secret name"
-        if not key->containsOnly(first + "0123456789") => throw Deployment "Invalid secret name character"
-    }
+    for key in target.secrets { variable(key) }
+    if stack != null => return checkedStack(target, stack)
+    if target.action in ["upload", "task"] => throw Deployment "Uploads and tasks need the settings of a container deployment"
     if target.action == "rollback" {
         if not (target.image == "" and target.keep >= 2) => throw Deployment "Rollback requires a prior image and no replacement"
     } else {
@@ -73,16 +307,256 @@ fn checked(target: Environment): Environment {
 }
 
 export fn block(
-    name: string, host: string, folder: string, image: string = "",
+    name: string, host: string = "", folder: string = "", image: string = "",
     user: string = "ubuntu", port: port = 22, sitePort: port? = null,
     health: string = "", restart: string = "unless-stopped", secrets: list<string>? = null,
-    keep: Retention = 3, wait: WaitSeconds = 60, action: Action = Action.deploy
+    keep: Retention = 3, wait: WaitSeconds = 60, action: Action = Action.deploy,
+    access: Access? = null, build: Build? = null, registry: Registry? = null, container: string? = null,
+    publish: bool? = null, networks: list<string>? = null, volumes: map? = null, mounts: map? = null,
+    memory: string? = null, services: map? = null, variables: list<string>? = null, tasks: map? = null,
+    upload: Upload? = null, task: string? = null, setAside: list<string>? = null
 ): Environment {
+    let extra = [access, build, registry, container, publish, networks, volumes, mounts, memory,
+        services, variables, tasks, upload, task, setAside]->filter(fn(setting) => setting != null)
+    var stack: Stack? = null
+    if extra.length > 0 {
+        var described = {}
+        for key, spec in services ?? {} {
+            if key == "worker" => throw Deployment "The worker service name is reserved"
+            let companion: Container = spec
+            described = described->set(key, companion)
+        }
+        if image != "" or build != null {
+            let worker: Container = Container(
+                image: image, build: build, container: container ?? "", networks: networks ?? [],
+                volumes: volumes ?? {}, mounts: mounts ?? {}, memory: memory ?? "", port: sitePort ?? 0,
+                health: health, publish: publish ?? false, restart: restart
+            )
+            described = described->set("worker", worker)
+        }
+        var commands = {}
+        for key, spec in tasks ?? {} {
+            let command: Task = spec
+            commands = commands->set(key, {command: command.command, container: command.container, writes: pairs(command.writes)})
+        }
+        stack = Stack(
+            containers: described, registry: registry, access: access, upload: upload, task: task ?? "",
+            tasks: commands, variables: variables ?? [], setAside: setAside ?? []
+        )
+    }
     return checked({
         name: name, host: host, folder: folder, user: user, port: port,
         sitePort: sitePort ?? 0, health: health, restart: restart, secrets: secrets ?? [],
-        keep: keep, wait: wait, action: action, image: image
+        keep: keep, wait: wait, action: action, image: image, stack: stack
     })
+}
+
+// What the server must agree with. The image is apart, as it changes with each deployment.
+fn settings(stack: Stack): map {
+    var result = {}
+    for name, spec in stack.containers {
+        result = result->set(name, {
+            container: spec.container, user: spec.user, networks: texts(spec.networks), volumes: pairs(spec.volumes),
+            mounts: pairs(spec.mounts), memory: spec.memory, port: spec.port, health: spec.health,
+            publish: spec.publish, restart: spec.restart
+        })
+    }
+    return result
+}
+
+fn digestName(name: string): string => "IMAGE_" + name->upper()->replace("-", "_")
+
+fn source(spec: Container): string {
+    let build = spec.build
+    if build != null => return build.repository
+    return spec.image
+}
+
+// One login serves one registry, so every image is there.
+fn registryHost(stack: Stack): string {
+    let hosts = stack.containers->values()->map(fn(spec) => source(spec)->split("/")[0])->unique()
+    if hosts.length != 1 => throw Deployment "A registry login serves containers from one registry"
+    return hosts[0]
+}
+
+// The request of a container deployment. The receiver compares every setting with its policy.
+fn stackRequest(target: Environment, stack: Stack): string {
+    if target.action != "deploy" {
+        let upload = stack.upload
+        let task = upload == null ? stack.task : upload.task
+        return {
+            version: 2, name: target.name, folder: target.folder, task: task,
+            action: target.action == "upload" ? "task" : target.action
+        }->toJson()
+    }
+    var pinned = {}
+    for name, spec in stack.containers {
+        pinned = pinned->set(name, spec.build == null ? spec.image : source(spec) + '@${digest:' + digestName(name) + '}')
+    }
+    var values = {}
+    for key in stack.variables { values = values->set(key, '${env:' + key + '}') }
+    let registry = stack.registry
+    var login = {}
+    if registry != null and registry.pull {
+        login = {
+            host: registryHost(stack), user: '${env:' + registry.userVar + '}', token: '${env:' + registry.tokenVar + '}'
+        }
+    }
+    return {
+        version: 2, name: target.name, action: "deploy", folder: target.folder, keep: target.keep, wait: target.wait,
+        secrets: target.secrets, variables: stack.variables, containers: settings(stack), tasks: stack.tasks,
+        images: pinned, values: values, registry: login
+    }->toJson()
+}
+
+/// The server's policy for a deployment, to review and install as root in `/etc/kscript/server/NAME.json`.
+export fn policy(target: Environment): string {
+    let plan = checked(target)
+    let stack = plan.stack
+    if stack == null or plan.action != "deploy" => throw Deployment "Write the policy of a container deployment"
+    var repositories = []
+    var approved = []
+    for name, spec in stack.containers {
+        if spec.build == null { approved = approved->push(spec.image) } else { repositories = repositories->push(source(spec)) }
+    }
+    let registry = stack.registry
+    return {
+        version: 2, name: plan.name, folder: plan.folder, keep: plan.keep, wait: plan.wait,
+        secrets: plan.secrets, variables: stack.variables, containers: settings(stack), tasks: stack.tasks,
+        repositories: repositories->unique(), approved: approved->unique(), setAside: stack.setAside,
+        registryLogin: registry != null and registry.pull, prune: true
+    }->toJson()
+}
+
+fn dockerfile(build: Build, spec: Container): string {
+    let compiler = build.compiler
+    let compiled = build.entry != "" or pairs(build.programs).length > 0
+    let install = "RUN apt-get update && apt-get install -y --no-install-recommends "
+    let clean = " && rm -rf /var/lib/apt/lists/*"
+    let folders = joined(texts(build.folders), pairs(spec.volumes)->values())->unique()
+    var lines = ["FROM " + build.base + " AS files", "USER 0:0", 'RUN ["mkdir", "-p", "/stage/app"]']
+    for to, from in pairs(build.copy) { lines = lines->push("COPY " + [from, "/stage" + to]->toJson()) }
+    for folder in folders { lines = lines->push("RUN " + ["mkdir", "-p", "/stage" + folder]->toJson()) }
+    // Settings and history that lie in a copied folder never reach the image.
+    lines = lines->push('RUN find /stage -depth ( -name ".env*" -o -name .git ) -exec rm -rf {} + && chmod -R a+rX,go-w /stage'->replace("( ", "\\( ")->replace(" )", " \\)"))
+    if compiled and compiler != null {
+        let cpu = build.platform == "linux/amd64" ? "x64" : "arm64"
+        let archive = "https://github.com/orimovo/kscript-lang/releases/download/v" + compiler.version + "/kscript-linux-" + cpu + "-dev.zip"
+        lines = joined(lines, ["FROM " + build.base + " AS build", "USER 0:0", install + "ca-certificates unzip" + clean])
+        lines = lines->push("ADD --checksum=sha256:" + compiler.sha256 + " " + archive + " /tmp/kscript.zip")
+        lines = lines->push('RUN ["unzip", "-q", "/tmp/kscript.zip", "kscript", "-d", "/opt/kscript"]', "WORKDIR /src")
+        lines = lines->push("COPY " + [build.project, "."]->toJson(), 'RUN ["mkdir", "-p", "/app/bin"]')
+        if build.entry != "" { lines = lines->push(compile(build.entry, "/app/worker")) }
+        for name, entry in pairs(build.programs) { lines = lines->push(compile(entry, "/app/bin/" + name)) }
+    }
+    lines = lines->push("FROM " + build.base, "USER 0:0")
+    if compiled or texts(build.packages).length > 0 {
+        lines = lines->push(install + joined(["ca-certificates", "curl"], texts(build.packages))->unique()->join(" ") + clean)
+    }
+    lines = lines->push("COPY --from=files /stage/ /")
+    if compiled { lines = lines->push("COPY --from=build /app/ /app/") }
+    for folder in folders { lines = lines->push("RUN " + ["chown", spec.user, folder]->toJson()) }
+    lines = lines->push("USER " + spec.user)
+    var command = texts(build.command)
+    if command.length == 0 and build.entry != "" {
+        command = ["/app/worker"]
+        if spec.port > 0 { command = joined(command, ["--serve", "--listen-public", "0.0.0.0:" + spec.port->toString()]) }
+    }
+    if command.length > 0 { lines = lines->push("CMD " + command->toJson()) }
+    return lines->join("\n") + "\n"
+}
+
+fn compile(entry: string, out: string): string {
+    return "RUN " + ["/opt/kscript/kscript", "build", entry, "--out", out, "--env", "prod", "--locked"]->toJson()
+}
+
+// Every docker command keeps its settings in a private folder, so it uses no
+// login of this machine and leaves none behind.
+fn docker(args: list<string>, input: string, values: list<string>, timeout: int): map {
+    return {program: "docker", args: joined(["--config", '${temp:DOCKER}'], args), input: input, required: [], values: values, timeout: timeout}
+}
+
+fn publish(stack: Stack): list {
+    var steps = []
+    let registry = stack.registry
+    if registry != null {
+        steps = steps->push(docker(
+            ["login", registryHost(stack), "--username", '${env:' + registry.userVar + '}', "--password-stdin"],
+            '${env:' + registry.tokenVar + '}', [registry.userVar, registry.tokenVar], 60
+        ))
+    }
+    for name, spec in stack.containers {
+        let build = spec.build
+        if build != null {
+            let tag = build.repository + ':${part:' + build.releaseVar + '}' + (name == "worker" ? "" : "-" + name)
+            steps = steps->push(docker(
+                ["build", "--platform", build.platform, "--provenance=false", "--file", "-", "--tag", tag, '${folder:' + build.rootVar + '}'],
+                dockerfile(build, spec), [build.rootVar, build.releaseVar], 900
+            ))
+            steps = steps->push(docker(["push", "--quiet", tag], "", [build.releaseVar], 600))
+            // The digest that the registry gave this image in this repository. Two of
+            // them, or none, is not one digest and ends the deployment.
+            let format = '{{range .RepoDigests}}{{$p := split . "@"}}{{if eq (index $p 0) "' + build.repository + '"}}{{index $p 1}}{{end}}{{end}}'
+            let read = docker(["image", "inspect", "--format", format, tag], "", [build.releaseVar], 60)
+            steps = steps->push(read->set("digest", digestName(name)))
+        }
+    }
+    return steps
+}
+
+fn hostText(target: Environment, access: Access?): string {
+    if access != null => return '${host:' + access.hostVar + '}'
+    return target.host
+}
+
+// `quote` surrounds the two paths for rsync, which splits its --rsh on spaces.
+fn options(name: string, access: Access?, quote: string): list<string> {
+    var identity = "/etc/kscript/ssh/" + name + "/identity"
+    var hosts = "/etc/kscript/ssh/" + name + "/known_hosts"
+    if access != null {
+        identity = '${file:' + access.keyVar + '}'
+        hosts = '${file:' + access.knownHostsVar + '}'
+    }
+    return [
+        "-F", "/dev/null", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+        "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "PreferredAuthentications=publickey",
+        "-o", quote + "IdentityFile=" + identity + quote,
+        "-o", "StrictHostKeyChecking=yes", "-o", "GlobalKnownHostsFile=/dev/null",
+        "-o", quote + "UserKnownHostsFile=" + hosts + quote, "-o", "UpdateHostKeys=no",
+        "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes"
+    ]
+}
+
+fn remote(plan: Environment, access: Access?): list<string> {
+    return joined(options(plan.name, access, ""), [
+        "-p", plan.port->toString(), "-l", plan.user, "--", hostText(plan, access), "/usr/local/libexec/kscript-server"
+    ])
+}
+
+fn accessNames(access: Access?): list<string> {
+    if access == null => return []
+    return [access.hostVar, access.keyVar, access.knownHostsVar]
+}
+
+fn send(target: Environment, upload: Upload, access: Access?): map {
+    let source = '${folder:' + upload.rootVar + '}/' + upload.source
+    var to = target.folder + "/" + upload.to
+    var values = accessNames(access)->push(upload.rootVar)
+    if upload.versionVar != "" {
+        to = to + '/${part:' + upload.versionVar + '}'
+        values = values->push(upload.versionVar)
+    }
+    return {
+        program: "rsync",
+        args: [
+            "--recursive", "--times", "--compress", "--chmod=u=rwX,go=rX",
+            // New files move into place together, then old ones go. Dotfiles stay on both sides.
+            "--delay-updates", "--delete-delay", "--max-delete=" + upload.maxDelete->toString(), "--exclude=.*",
+            "--rsh=/usr/bin/ssh " + options(target.name, access, '"')->join(" ") + " -p " + target.port->toString(), "--",
+            source + "/", target.user + "@" + hostText(target, access) + ":" + to + "/"
+        ],
+        files: [source + "/" + upload.require], input: "", required: [], values: values, timeout: 900
+    }
 }
 
 // All strings have a closed ASCII alphabet. The receiver independently
@@ -106,36 +580,57 @@ fn request(target: Environment): string {
 export fn deploy(name: string, target: Environment): map {
     if not (name === target.name) => throw Deployment "Selected name does not match deployment target"
     let plan = checked(target)
-    let ssh = "/etc/kscript/ssh/" + name
-    return {
-        program: "ssh",
-        args: [
-            "-F", "/dev/null", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
-            "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "PreferredAuthentications=publickey",
-            "-o", "IdentityFile=" + ssh + "/identity",
-            "-o", "StrictHostKeyChecking=yes", "-o", "GlobalKnownHostsFile=/dev/null",
-            "-o", "UserKnownHostsFile=" + ssh + "/known_hosts", "-o", "UpdateHostKeys=no",
-            "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes",
-            "-p", plan.port->toString(), "-l", plan.user, "--", plan.host,
-            "/usr/local/libexec/kscript-server"
-        ],
-        input: request(plan), required: []
+    let stack = plan.stack
+    if stack == null => return {program: "ssh", args: remote(plan, null), input: request(plan), required: []}
+    let access = stack.access
+    let upload = stack.upload
+    let registry = stack.registry
+    var steps = plan.action == "deploy" ? publish(stack) : []
+    if upload != null {
+        steps = steps->push(send(plan, upload, access))
+        if upload.task == "" => return {steps: steps}
     }
+    var values = accessNames(access)
+    if plan.action == "deploy" {
+        values = joined(values, stack.variables)
+        if registry != null and registry.pull { values = values->push(registry.userVar, registry.tokenVar) }
+    }
+    return {steps: steps->push({
+        program: "ssh", args: remote(plan, access), input: stackRequest(plan, stack),
+        required: [], values: values, timeout: 900
+    })}
 }
 
 // In an environment block, `deploy(to: server(...))` lowers to this hook with the setup built so far.
-export interface Source { name: string, kind: string, port: int }
+export interface Source {
+    name: string, kind: string, port: int, health?: map, services?: map, required?: list, variables?: map
+}
 
 export fn destination(
-    setup: Source, host: string, folder: string, image: string = "",
+    setup: Source, host: string = "", folder: string = "", image: string = "",
     user: string = "ubuntu", port: port = 22, sitePort: port? = null,
-    health: string = "", restart: string = "unless-stopped", secrets: list<string>? = null,
-    keep: Retention = 3, wait: WaitSeconds = 60, action: Action = Action.deploy
+    health: string? = null, restart: string = "unless-stopped", secrets: list<string>? = null,
+    keep: Retention = 3, wait: WaitSeconds = 60, action: Action = Action.deploy,
+    access: Access? = null, build: Build? = null, registry: Registry? = null, container: string? = null,
+    publish: bool? = null, networks: list<string>? = null, volumes: map? = null, mounts: map? = null,
+    memory: string? = null, services: map? = null, variables: list<string>? = null, tasks: map? = null,
+    upload: Upload? = null, task: string? = null, setAside: list<string>? = null,
+    project: string? = null
 ): map {
+    // Leaving one of these out would start an application without what it needs.
+    if pairs(setup.services).length > 0 => throw Deployment "Declare companion containers in server(services:)"
+    if pairs(setup.variables).length > 0 => throw Deployment "The server takes variables by name: use env(require:) and server(variables:)"
+    for key in (setup.required ?? []) {
+        if not (key in (variables ?? []) or key in (secrets ?? [])) => throw Deployment "List each required variable in variables: or secrets:"
+    }
     let listen: port? = sitePort ?? (setup.kind == "site" ? setup.port : null)
-    return deploy(setup.name, block(
-        name: setup.name, host: host, folder: folder, image: image, user: user, port: port,
-        sitePort: listen, health: health, restart: restart, secrets: secrets,
-        keep: keep, wait: wait, action: action
+    let name = project ?? setup.name
+    return deploy(name, block(
+        name: name, host: host, folder: folder, image: image, user: user, port: port,
+        sitePort: listen, health: health ?? (pairs(setup.health)->get("path") ?? ""), restart: restart, secrets: secrets,
+        keep: keep, wait: wait, action: action, access: access, build: build, registry: registry,
+        container: container, publish: publish, networks: networks, volumes: volumes, mounts: mounts,
+        memory: memory, services: services, variables: variables, tasks: tasks, upload: upload, task: task,
+        setAside: setAside
     ))
 }

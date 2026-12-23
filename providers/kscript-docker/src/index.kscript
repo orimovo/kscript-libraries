@@ -76,7 +76,66 @@ fn encode(value: any): string {
     return '{' + fields->join(",") + '}'
 }
 
-export fn compose(setup: Setup, image: string): string {
+// What the application needs from this Docker host beyond its image.
+export interface Host {
+    networks: list<string>? = null, volumes: map? = null, memory: string = "", container: string = ""
+}
+
+// The name rule of kscript/nginx for networks and volumes made elsewhere.
+fn external(name: string) {
+    if not (name.length > 0 and name.length <= 128 and name->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-_.")) => throw Deployment "Invalid network or volume name"
+    if not "abcdefghijklmnopqrstuvwxyz0123456789"->contains(name[0]) => throw Deployment "Network and volume names start with a letter or digit"
+}
+
+fn checkMount(path: string) {
+    if not (path.length > 1 and path.length <= 240 and path->startsWith("/")) => throw Deployment "Use an absolute path in the container"
+    for part in path->split("/")->skip(1) {
+        if not (part.length > 0 and not part->startsWith(".") and part->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.")) => throw Deployment "Invalid mount path"
+    }
+}
+
+fn hosted(worker: map, host: Host): map {
+    var result = worker
+    if host.container != "" {
+        checkPart(host.container)
+        result = result->set("container_name", host.container)
+    }
+    let memory = host.memory
+    if memory != "" {
+        if not (memory.length >= 2 and memory.length <= 7 and not memory->startsWith("0") and (memory->endsWith("m") or memory->endsWith("g"))) => throw Deployment "Specify memory in m or g"
+        if not memory->slice(0, -1)->containsOnly("0123456789") => throw Deployment "Expected digits before memory unit"
+        result = result->set("mem_limit", memory)
+    }
+    let networks = host.networks ?? []
+    if networks.length > 16 or networks->unique() != networks => throw Deployment "Join at most 16 distinct networks"
+    if networks.length > 0 {
+        var joined = ["default"]
+        for name in networks {
+            external(name)
+            if name in ["bridge", "host", "none", "default"] => throw Deployment "Join a network that someone made for this purpose"
+            joined = joined->push("shared-" + (joined.length - 1)->toString())
+        }
+        result = result->set("networks", joined)
+    }
+    let volumes = host.volumes ?? {}
+    if volumes.length > 16 => throw Deployment "Mount at most 16 volumes"
+    var mounts = []
+    for name, path in volumes {
+        external(name)
+        checkMount(path)
+        mounts = mounts->push({type: "volume", source: "data-" + mounts.length->toString(), target: path})
+    }
+    if mounts.length > 0 { result = result->set("volumes", mounts) }
+    return result
+}
+
+fn declared(prefix: string, names: list): map {
+    var result = {}
+    for name in names { result = result->set(prefix + result.length->toString(), {external: true, name: name}) }
+    return result
+}
+
+export fn compose(setup: Setup, image: string, host: Host? = null): string {
     checkPart(setup.name)
     checkImage(image)
     let stem = setup.entry->before(".")
@@ -114,7 +173,13 @@ export fn compose(setup: Setup, image: string): string {
         services = services->set(name, {image: service.image, pull_policy: "never"})
     }
     if names.length > 0 { worker = worker->set("depends_on", names) }
-    return encode({name: setup.name, services: services->set("worker", worker)})
+    if host == null => return encode({name: setup.name, services: services->set("worker", worker)})
+    var document = {name: setup.name, services: services->set("worker", hosted(worker, host))}
+    let networks = host.networks ?? []
+    if networks.length > 0 { document = document->set("networks", declared("shared-", networks)->set("default", {})) }
+    let volumes = host.volumes ?? {}
+    if volumes.length > 0 { document = document->set("volumes", declared("data-", volumes->keys())) }
+    return encode(document)
 }
 
 export fn argv(action: string): list {
@@ -125,30 +190,38 @@ export fn argv(action: string): list {
     return args->push(action)
 }
 
-export interface Environment { setup: Setup, image: string }
+export interface Environment { setup: Setup, image: string, host?: Host }
 
-export fn target(setup: Setup, image: string): Environment {
+export fn target(setup: Setup, image: string, host: Host? = null): Environment {
     checkImage(image)
-    return {setup: setup, image: image}
+    return {setup: setup, image: image, host: host}
+}
+
+// Without any of these the plan is what it always was.
+fn described(networks: list<string>?, volumes: map?, memory: string?, container: string?): Host? {
+    if networks == null and volumes == null and memory == null and container == null => return null
+    return Host(networks: networks, volumes: volumes, memory: memory ?? "", container: container ?? "")
 }
 
 // A short site declaration or a complete setup from a separate planner.
 export fn block(
     name: string, image: string, setup: Setup? = null, port: port? = null,
-    restart: string? = null, require: list<string>? = null, health: string? = null
+    restart: string? = null, require: list<string>? = null, health: string? = null,
+    networks: list<string>? = null, volumes: map? = null, memory: string? = null, container: string? = null
 ): Environment {
     checkPart(name)
+    let host = described(networks, volumes, memory, container)
     if setup != null {
         if not (setup?.name === name) => throw Deployment "Setup belongs to a different target"
         if not (port == null and restart == null and require == null and health == null) => throw Deployment "Do not combine setup with individual settings"
-        return target(setup, image)
+        return target(setup, image, host)
     }
     var probe = {}
     if health != null { probe = {path: health, every: 30, timeout: 5, tries: 3} }
     return target({
         name: name, kind: "site", entry: "web.kscript", port: port ?? 8080,
         restart: restart ?? "on-failure", services: {}, required: require ?? [], health: probe
-    }, image)
+    }, image, host)
 }
 
 export fn deploy(name: string, target: Environment): map {
@@ -156,10 +229,13 @@ export fn deploy(name: string, target: Environment): map {
     return {
         program: "docker",
         args: ["compose", "--project-name", name, "--file", "-", "up", "--detach", "--no-build", "--wait"],
-        input: compose(target.setup, target.image),
+        input: compose(target.setup, target.image, target.host),
         required: target.setup.required
     }
 }
 
 // In an environment block, `deploy(to: docker(...))` lowers to this hook with the setup built so far.
-export fn destination(setup: Setup, image: string): map => deploy(setup.name, target(setup, image))
+export fn destination(
+    setup: Setup, image: string,
+    networks: list<string>? = null, volumes: map? = null, memory: string? = null, container: string? = null
+): map => deploy(setup.name, target(setup, image, described(networks, volumes, memory, container)))
