@@ -304,3 +304,99 @@ export fn format(template: string, values: map): Html {
 /// Markup exactly as given, with no escaping. Only application code may call
 /// it. Never pass it text that a user can influence.
 export fn unsafeRaw(text: string): Html => text
+
+/// Another language of a page. `og` is its Open Graph form, such as `en_GB`.
+export interface Alternate { lang: string, url: string, og: string? = null }
+
+/// What a page says about itself, for `<k:page>`. An empty field writes nothing.
+///
+/// `styles`, `scripts` and `manifest` are files of this site, such as
+/// `/assets/app.css`. Put another host's in the page's own `<head>`.
+/// `xDefault` is the address for readers of no listed language.
+export interface Page {
+    title: string,
+    lang: string,
+    description: string? = null,
+    url: string? = null,
+    image: string? = null,
+    alternates: list<Alternate>? = null,
+    xDefault: string? = null,
+    type: string = "website",
+    card: string = "summary_large_image",
+    light: string? = null,
+    dark: string? = null,
+    icon: string? = null,
+    touchIcon: string? = null,
+    manifest: string? = null,
+    styles: list<string>? = null,
+    scripts: list<string>? = null,
+    viewportCover: bool = false
+}
+
+// The tags below check a value as a view's slot in the same tag would. `key`,
+// `name` and `rel` are always literals of this file.
+
+fn metaTag(key: string, name: string, value: string?): string {
+    if value == null => return ""
+    return "<meta " + key + '="' + name + '" content="' + escapeValue(value) + '">'
+}
+
+fn metaUrl(name: string, url: string?): string {
+    if url == null => return ""
+    return '<meta property="' + name + '" content="' + escapeUrl(url, "src", "") + '">'
+}
+
+// `src` takes no `mailto:` or `tel:`, which no page or icon has.
+fn linkTag(rel: string, url: string?, lang: string? = null): string {
+    if url == null => return ""
+    let language = lang == null ? "" : ' hreflang="' + escapeValue(lang) + '"'
+    return '<link rel="' + rel + '"' + language + ' href="' + escapeUrl(url, "src", "") + '">'
+}
+
+// `/assets/css/base.css`: plain names from the root, so never another host.
+fn filePath(path: string): string {
+    if not path->startsWith("/") => throw ViewError "A page loads its own files, such as /assets/app.css"
+    var checked = ""
+    for part in path->slice(1)->split("/") { checked += "/" + escapeAsset(part) }
+    return checked
+}
+
+fn colors(page: Page): string {
+    let light = page.light
+    let dark = page.dark
+    if light == null and dark == null => return ""
+    var tags = metaTag("name", "color-scheme", dark == null ? "light" : light == null ? "dark" : "light dark")
+    if light != null { tags += '<meta name="theme-color" content="' + escapeValue(light) + '" media="(prefers-color-scheme: light)">' }
+    if dark != null { tags += '<meta name="theme-color" content="' + escapeValue(dark) + '" media="(prefers-color-scheme: dark)">' }
+    return tags
+}
+
+// The `hreflang` links, then the Open Graph tags. The language whose address
+// is the page's own is its `og:locale`.
+fn social(page: Page): string {
+    var links = ""
+    var locale = ""
+    var others = ""
+    for other in page.alternates ?? [] {
+        links += linkTag("alternate", other.url, other.lang)
+        if other.url == page.url { locale = metaTag("property", "og:locale", other.og) } else { others += metaTag("property", "og:locale:alternate", other.og) }
+    }
+    links += linkTag("alternate", page.xDefault, "x-default")
+    let text = metaTag("property", "og:type", page.type) + metaTag("property", "og:title", page.title) + metaTag("property", "og:description", page.description)
+    return links + text + metaUrl("og:url", page.url) + locale + others + metaUrl("og:image", page.image) + metaTag("name", "twitter:card", page.card)
+}
+
+/// The document around a `<k:page>`, which the compiler calls with the tags in
+/// the author's `<head>` and the whole `<body>`.
+export fn page(self: Page, head: Html, body: Html): Html {
+    let cover = self.viewportCover ? ", viewport-fit=cover" : ""
+    var result = '<!DOCTYPE html><html lang="' + escapeValue(self.lang) + '"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1' + cover + '"><title>' + escapeValue(self.title) + "</title>"
+    result += metaTag("name", "description", self.description) + colors(self)
+    result += linkTag("icon", self.icon) + linkTag("apple-touch-icon", self.touchIcon)
+    if self.manifest != null { result += '<link rel="manifest" href="' + filePath(self.manifest) + '">' }
+    result += linkTag("canonical", self.url) + social(self)
+    for path in self.styles ?? [] { result += '<link rel="stylesheet" href="' + filePath(path) + '">' }
+    result += head
+    for path in self.scripts ?? [] { result += '<script type="module" src="' + filePath(path) + '"></script>' }
+    return result + "</head>" + body + "</html>"
+}
