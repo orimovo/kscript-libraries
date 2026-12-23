@@ -107,7 +107,7 @@ def check(cli, root):
     assert request["name"] == "shop" and request["images"] == {"worker": "ghcr.io/acme/shop@" + DIGEST}
     assert request["values"] == {"DATABASE_URL": SECRETS["DATABASE_URL"]}
     assert request["registry"] == {"host": "ghcr.io", "user": "acme-bot", "token": SECRETS["GHCR_TOKEN"]}
-    assert "stage.example.org" in ssh["args"]
+    assert ssh["args"][-2] == VALUES["DEPLOY_HOST"]
     assert sorted(content for content, _ in ssh["files"].values()) == sorted([VALUES["DEPLOY_SSH_KEY"], VALUES["DEPLOY_KNOWN_HOSTS"]])
     assert {mode for _, mode in ssh["files"].values()} == {"0o600"} and not any(Path(name).exists() for name in ssh["files"])
     for call in (login, build, push, inspect, ssh):
