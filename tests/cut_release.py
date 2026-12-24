@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -91,6 +92,26 @@ class Workflow(unittest.TestCase):
         self.assertIn("needs: [libraries, view-releases, versions]", tag)
         self.assertIn("inputs.release_sha == github.sha", tag)
         self.assertIn("github.ref == 'refs/heads/main'", tag)
+
+    def test_a_branch_run_tests_what_the_required_run_tests_on_linux(self):
+        required, branch = (" ".join((ROOT / f".github/workflows/{name}.yml").read_text().split())
+                            for name in ("libraries", "branch"))
+        host = set(re.findall(r"cargo (?:test|build) .*?(?= - | \()", required))
+        self.assertEqual(len(host), 2, host)
+        for command in host:
+            self.assertIn(command, branch)
+        for script in ("test_packages", "test_services", "companions"):
+            self.assertIn(f"bash tools/{script}.sh", required)
+            self.assertIn(f"bash tools/{script}.sh", branch)
+
+    def test_only_the_required_run_reports_the_required_check(self):
+        # The queue and GitHub find a check by its name, so a smaller run with a
+        # job of that name could let a hardly tested commit through.
+        for path in (ROOT / ".github/workflows").glob("*.yml"):
+            text = path.read_text()
+            names = re.findall(r"(?m)^  ['\"]?([\w-]+)['\"]? *:", text) + re.findall(r"(?m)^    name: *(.*)$", text)
+            gates = [name for name in names if "ci-ok" in name or path.name != "libraries.yml" and "${{" in name]
+            self.assertEqual(gates, ["ci-ok"] if path.name == "libraries.yml" else [], path.name)
 
 
 if __name__ == "__main__":
