@@ -41,6 +41,7 @@ The [notebook walkthrough](examples/notebook/README.md) builds an API with a pri
 | Database transactions, migrations and typed models | [sql](libraries/kscript-sql/README.md), [migration](libraries/kscript-migration/README.md), [orm](libraries/kscript-orm/README.md) |
 | Browser sessions, account recovery, random tokens and password hashing | [auth](libraries/kscript-auth/README.md), [crypto](libraries/kscript-crypto/README.md), [account forms and separate mail sender](examples/browser-auth/README.md) |
 | API contracts, route listings and JSON strings | [openapi](libraries/kscript-openapi/README.md), [json](libraries/kscript-json/README.md) |
+| Invoices, reports and letters as PDF, HTML, Markdown or plain text | [document](libraries/kscript-document/README.md), [pdf](libraries/kscript-pdf/README.md), from KScript 0.17.0 |
 | Markdown and scoped styles | [markdown](libraries/kscript-markdown/README.md), [style](libraries/kscript-style/README.md) |
 | Offline guide and library reference for `kscript docs` | [docs](libraries/kscript-docs/README.md) |
 | Ranked search, cache entries and disk storage | [search](libraries/kscript-search/README.md), [cache](libraries/kscript-cache/README.md), [storage](libraries/kscript-storage/README.md) |
@@ -202,6 +203,8 @@ It does not change package versions. Bump them in a pull request. The compiler v
 | [kscript/router](libraries/kscript-router/README.md) | Typed routes, groups, path parameters and method selection | None |
 | [kscript/calendar](libraries/kscript-calendar/README.md) | Read, write, move and compare dates, with patterns, UTC offsets and cron schedules | None |
 | [kscript/csv](libraries/kscript-csv/README.md) | CSV reading and writing with quoted fields and a choice of separator | None |
+| [kscript/document](libraries/kscript-document/README.md) | A document from parts, written as HTML, Markdown, LaTeX or text | None |
+| [kscript/pdf](libraries/kscript-pdf/README.md) | A document as the bytes of a PDF file, without another program | None |
 | [kscript/query](libraries/kscript-query/README.md) | UTF-8 query pairs and optional form encoding | None |
 | [kscript/i18n](libraries/kscript-i18n/README.md) | Language selection, local paths, translated messages, and numbers, money and times written for people | None |
 | [kscript/http](libraries/kscript-http/README.md) | `Request`, `Method`, `StatusCode`, `receive`, `respond` | An explicit listener |
@@ -256,7 +259,7 @@ The script runs with Bash from the package root. Write all deliverables under th
 python3 -B tools/builds.py --list
 python3 -B tools/builds.py ide --output target/editor
 python3 -B tests/builds.py
-python3 -B tools/catalog.py --editor target/editor/kscript-ide.vsix --output target/catalog
+python3 -B tools/catalog.py --editor target/editor/kscript-ide.vsix --compiler 0.17.0 --output target/catalog
 python3 -B tests/catalog.py
 ```
 

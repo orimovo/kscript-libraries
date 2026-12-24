@@ -1,0 +1,139 @@
+# kscript/document
+
+A document made of parts: headings, text, tables, pictures. Build it once, with loops and values, and write it as HTML, Markdown, LaTeX, plain text, or [PDF](../kscript-pdf/README.md). It needs no program, no network and no permission. It needs KScript 0.17.0.
+
+```kscript
+import "kscript/document" as document
+
+let birds = [{name: "Owl", seen: 3}, {name: "Rook", seen: 41}]
+
+var doc = document.new(title: "Birds of May", author: "Ann")
+doc->heading("What we saw")
+for bird in birds {
+    if bird.seen < 10 { doc->text(["Few of ", document.bold(bird.name), ": only {bird.seen}."]) }
+}
+doc->table(["Bird", "Seen"], birds->map(fn(bird) => [bird.name, bird.seen]), caption: "All birds")
+
+echo doc->toMarkdown()
+echo doc->toHtml(fragment: true)
+```
+
+One call on a `var` changes it, as above. Write several calls as one value: `doc = doc->heading("Owls")->text("Three.")`.
+
+## Parts
+
+| Call | Adds |
+| --- | --- |
+| `document.new(title:, author:, …)` | A document. Its title, author and date stand at the top. `titleBlock: false` leaves them out |
+| `->heading("Owls", level: 2, id: "owls")` | A heading. Levels start at 1 and none is skipped |
+| `->text("…", align: center)` | A paragraph. A list mixes text with the words below |
+| `->markdown('**{name}** saw it', {name: "Ann"})` | [Markdown](#markdown) with values |
+| `->list(["a", "b"], style: numbers, start: 3)` | A list with `bullets`, `numbers`, `letters` or `roman`. An entry can be a part with its own lists |
+| `->table(head, rows, align:, widths:, caption:, id:)` | A table. Numbers stand on the right without asking |
+| `->picture(data, alt: "An owl", caption:, width: 0.5, id:)` | A PNG or JPEG file from its bytes. `width` is a share of the text width |
+| `->quote("Hoo", by: "An owl")` | A quote |
+| `->code("let a = 1", language: "kscript")` | Code, line by line |
+| `->contents(depth: 2)` | The headings as links. A PDF adds the pages |
+| `->columns([left, right], widths: [2, 1])` | Text or parts side by side |
+| `->add(part, down: 1)` | Everything of another document or part. `down` lowers its headings |
+| `->lines(["a", "b"])`, `->pageBreak()`, `->rule()`, `->space(document.mm(10))` | Lines, a new page, a line across, some room |
+
+| Words inside a text, heading, cell or entry | |
+| --- | --- |
+| `document.bold(…)`, `italic`, `struck`, `mono`, `raised`, `lowered` | How they look. They go in each other |
+| `document.link("the site", "https://example.org")` | A link: `https`, `http`, `mailto`, or `#id` in the document. Another scheme is an error |
+| `document.note("Not yet")` | A footnote. It counts itself |
+| `document.ref("seen")` | The number of the table, picture or heading with that id, as a link |
+
+## Parts of a page, and components
+
+A function that gives a part, and a `look` of a [component](../kscript-component/README.md), both fit in any document.
+
+````kscript
+import "kscript/component" as component
+import "kscript/document" as document
+import "kscript/view" as view
+
+component Finding {
+    title: string
+    count: int
+    ```html
+    <h2>{title}</h2><p>Seen {count} times.</p>
+    ```
+    look document => document.part()->heading(title)->text("Seen {count} times.")
+}
+
+fn signature(name: string): document.Document => document.part()->space(document.mm(15))->rule()->text(name)
+
+let owls: Finding = {title: "Owls", count: 3}
+let doc = document.new(title: "Birds")->heading("Findings")->add(Finding.document(owls), down: 1)->add(signature("Ann"))
+echo doc->toText()
+echo Finding.view(owls)
+````
+
+## Markdown
+
+Longer text is easier to write as [Markdown](../kscript-markdown/README.md). `{name}` takes a value: text, a number, a list such as `["a ", document.bold("b")]`, or the bytes of a picture for `![An owl]({owl})`. Nothing in a value is read as Markdown.
+
+````kscript
+import "kscript/document" as document
+
+let letter = document.new(size: 12)->markdown(```text
+Dear {name},
+
+your order **{number}** is on its way:
+
+- two cups
+- one *very* large teapot
+
+| Item | Price |
+|---|--:|
+| All of it | {price} |
+```, {name: "Ann *Rook*", number: 1042, price: "£ 31.50"})
+echo letter->toText()
+````
+
+One call takes 65,536 characters. `down: 1` lowers its headings. Footnotes, contents and page breaks are calls, not Markdown.
+
+## Formats
+
+| Call | Gives |
+| --- | --- |
+| `pdf.bytes(doc)` from [kscript/pdf](../kscript-pdf/README.md) | A PDF file |
+| `->toHtml()` | One page with its styles and pictures inside. `fragment: true` gives only what goes into a page of yours |
+| `->toMarkdown()` | GitHub Markdown with tables and footnotes. Columns follow one another |
+| `->toText(width: 78)` | Plain text, such as the text part of a mail |
+| `->toLatex()` | A LaTeX file for the usual packages |
+
+Markdown and LaTeX point at a picture by its `path: "owl.png"`. Without one they write its `alt`.
+
+| Setting of `document.new` | |
+| --- | --- |
+| `paper: letter`, `landscape: true`, `paperSize: {width: 300, height: 400}` | `a3`, `a4`, `a5`, `b5`, `letter`, `legal`, or your own in points. `document.mm`, `cm` and `inch` give points |
+| `margin: document.mm(20)`, `margins: {top:, right:, bottom:, left:}` | The room on each side |
+| `font: sans`, `size: 10`, `lineHeight: 1.4`, `align: justify`, `accent: "#1a5fb4"` | How it looks. Fonts are `serif`, `sans` and `mono` |
+| `numbered: true` | Headings count 1, 1.1, 1.1.1 |
+| `header: "Birds"`, `footer: 'Page {page} of {pages}'` | On every page of a PDF and LaTeX. A list has the left, the middle and the right side. `{title}`, `{author}` and `{date}` work too |
+| `labels: {table: "Tabulka", figure: "Obrázek"}` | The words before a number |
+| `language: "cs"`, `date: "2026-05-03"`, `subject:`, `keywords:` | Properties of the file |
+
+## Rules
+
+| Rule | Detail |
+| --- | --- |
+| Text is data | `<b>`, `\section`, `*` and `%` in a text, a cell or a Markdown value print as they are. An address with another scheme, such as `javascript:`, is an error, and in Markdown only its words stay |
+| Same input, same file | There is no clock. Pass `date:` when you want one |
+| Mistakes | A skipped heading level, an unknown id, an id that is there twice and a table row of another length are a `DocumentError`. `part` has the number of the part, and the message says what to do |
+| Size | 1,000,000 bytes with its pictures, 10,000 parts, and 10,000 cells in a table with at most 50 columns. More is `TooLarge` with `limit`, `found` and `unit`: write a second document |
+
+```kscript
+import "kscript/document" as document
+
+try {
+    echo document.new()->text(["See ", document.ref("tabel")])->toText()
+} catch document.DocumentError as err {
+    echo "Part {err.part}: {err.message}"
+}
+```
+
+LaTeX output was read and checked, but not compiled in our tests. Tests: [documents.test.kscript](../../tests/documents.test.kscript) and [documents.py](../../tests/documents.py).

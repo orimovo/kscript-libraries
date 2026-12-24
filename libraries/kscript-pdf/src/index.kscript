@@ -19,8 +19,9 @@ export const MOST_LINES: int = 1500
 export const MOST_WORDS: int = 9000
 
 // A font: the name of its resource, its letters' widths in thousandths of the
-// size, and for a file of its own the number of each shape.
-struct Face { name: string, widths: map, codes: map, wide: bool, fixed: bool, thick: bool }
+// size, and how each letter is written. `shapes` has the number of each letter's
+// shape in a file of your own.
+struct Face { name: string, widths: map, codes: map, wide: bool, fixed: bool, thick: bool, shapes: map }
 
 struct Kit {
     settings: document.Settings, faces: list<Face>, seen: map, missing: string?,
@@ -99,7 +100,7 @@ fn standardFaces(font: document.Font): list<Face> {
     let both = sans ? bold : widthsOf(WESTERN, TIMES_BOLD_ITALIC)
     let text = font == document.Font.mono ? [mono, mono, mono, mono] : [plain, bold, italic, both]
     var faces: list<Face> = []
-    for i in 0..8 { faces->push(Face(name: "F{i + 1}", widths: i < 4 ? text[i] : mono, codes: codes, wide: false, fixed: i > 3 or font == document.Font.mono, thick: false)) }
+    for i in 0..8 { faces->push(Face(name: "F{i + 1}", widths: i < 4 ? text[i] : mono, codes: codes, wide: false, fixed: i > 3 or font == document.Font.mono, thick: false, shapes: {})) }
     var signs: map = {}
     let numbers = SYMBOL_CODES->split(" ")
     var i = 0
@@ -108,7 +109,7 @@ fn standardFaces(font: document.Font): list<Face> {
         signs = signs->set(char, code < 127 and code != 40 and code != 41 and code != 92 ? asciiOf(code) : octal(code))
         i += 1
     }
-    faces->push(Face(name: "F9", widths: widthsOf(SYMBOLS, SYMBOL_WIDTHS), codes: signs, wide: false, fixed: false, thick: false))
+    faces->push(Face(name: "F9", widths: widthsOf(SYMBOLS, SYMBOL_WIDTHS), codes: signs, wide: false, fixed: false, thick: false, shapes: {}))
     return faces
 }
 
@@ -203,8 +204,12 @@ fn bits(word: string, face: int, kit: Kit): list<Bit> {
         text += char
         width += size
     }
-    if missing != "" => throw MissingGlyph "The font has no shape for {missing->slice(0, 200)}. Give pdf.bytes a font file that has them with font: pdf.font(...), or write another character with missing: \"?\"" { characters: missing }
+    if missing != "" { noGlyph(missing) }
     return out
+}
+
+fn noGlyph(characters: string) {
+    throw MissingGlyph "The font has no shape for {characters->slice(0, 200)}. Give pdf.bytes a font file that has them with font: pdf.font(...), or write another character with missing: \"?\"" { characters: characters }
 }
 
 // A text as the font's codes. Nothing in it can end the string it goes into.
@@ -216,7 +221,7 @@ fn coded(text: string, face: Face): string {
     return out
 }
 
-fn shown(text: string, face: Face): string => face.wide ? "<" + coded(text, face) + "> Tj" : "(" + coded(text, face) + ") Tj"
+fn shown(text: string, face: Face): string => "(" + coded(text, face) + ") Tj"
 
 // Words
 
@@ -491,8 +496,10 @@ fn laid(words: Words, broken: Ends, n: int, width: float, align: string, x: floa
                 let part = extra > 0 and face.wide ? spread(text, face, extra * 1000 / ink.size) : shown(text, face)
                 let raised = ink.rise == 0 ? part : "{num(ink.rise)} Ts {part} 0 Ts"
                 body += (body == "" ? "" : " ") + (ink.color == "" ? raised : painted(ink.color, raised))
-                if ink.to != "" { arts->push(Art(kind: "link", x: began, y: y - ink.size * 0.75, w: here - began, h: ink.size, value: ink.to, track: 0)) }
-                if ink.struck { arts->push(Art(kind: "fill", x: began, y: y - ink.size * 0.28, w: here - began, h: ink.size * 0.05, value: ink.color, track: 0)) }
+                // A link or a line through words does not take the space after them.
+                let long = here - began - (text->endsWith(" ") ? ink.space + extra : 0)
+                if ink.to != "" { arts->push(Art(kind: "link", x: began, y: y - ink.size * 0.75, w: long, h: ink.size, value: ink.to, track: 0)) }
+                if ink.struck { arts->push(Art(kind: "fill", x: began, y: y - ink.size * 0.28, w: long, h: ink.size * 0.05, value: ink.color, track: 0)) }
             }
             if ink.note != "" { notes += ink.note + " " }
             if i == to { break }
@@ -509,7 +516,7 @@ fn laid(words: Words, broken: Ends, n: int, width: float, align: string, x: floa
 }
 
 // Fonts of two bytes a letter know no word spacing, so each space is moved.
-fn spread(text: string, face: Face, extra: float): string => "[<" + text->split(" ")->map(fn(word) => coded(word, face))->join(coded(" ", face) + "> {num(0 - extra)} <") + ">] TJ"
+fn spread(text: string, face: Face, extra: float): string => "[(" + text->split(" ")->map(fn(word) => coded(word, face))->join(coded(" ", face) + ") {num(0 - extra)} (") + ")] TJ"
 
 fn baseline(look: Look): float => look.lead / 2 + look.size * 0.25
 
@@ -1139,8 +1146,19 @@ fn common(pages: list<document.Page>, face: Face): map {
 
 fn drawn(self: document.Document, fonts: Fonts?, missing: string?): Drawn {
     let doc = document.settled(self)
+    let faces = fonts == null ? standardFaces(doc.settings.font) : ownFaces(fonts, doc.settings, lettersIn(ASCII + "•–—\u00a0", lettersOf(doc)))
+    try {
+        return drawnWith(doc, faces, fonts, missing)
+    } catch MissingGlyph as err {
+        // The error has the letters of one word. Tell all of the document at once.
+        let all = lettersOf(doc)->filter(fn(char) => swapped(char) != "" and not faces[0].widths->has(char) and not faces[0].widths->has(swapped(char)) and not faces[8].widths->has(swapped(char)))
+        noGlyph(all->join("") + (all->contains(err.characters->slice(0, 1)) ? "" : err.characters))
+        throw err
+    }
+}
+
+fn drawnWith(doc: document.Settled, faces: list<Face>, fonts: Fonts?, missing: string?): Drawn {
     let settings = doc.settings
-    let faces = fonts == null ? standardFaces(settings.font) : ownFaces(fonts, settings, lettersOf(doc))
     if missing != null and missing != "" and wide(missing, faces[0]) < 0 => throw MissingGlyph "The font has no shape for {missing} either. Pass a character it has, such as missing: \"?\"" { characters: missing }
     let around = settings.margins
     let thick = fonts != null and fonts.bold == null
@@ -1576,23 +1594,29 @@ fn imageOf(picture: document.Picture): Image {
     if head.length < 5 => throw PictureError "The PNG file is cut off" { kind: "png" }
     let depth = head[0]
     let type = head[1]
+    if not (depth in [1, 2, 4, 8, 16]) or not (type in [0, 2, 3, 4, 6]) => throw PictureError "The PNG file is damaged" { kind: "png" }
     if type == 4 or type == 6 => throw PictureError "The PNG file has see-through parts, which a PDF cannot take as they are. Save it without transparency, or as JPEG" { kind: "png" }
     if head[4] != 0 => throw PictureError "The PNG file is interlaced. Save it without interlacing" { kind: "png" }
     var body = data->slice(0, 0)
     var palette = ""
     var from = 33
     var more = true
+    var turns = 0
     while more {
+        turns += 1
         let start = document.numbersOf(data->slice(from, from + 8))
         if start.length < 8 => throw PictureError "The PNG file is cut off" { kind: "png" }
         let length = chunkSize(start, 0)
+        if turns > 2000 => throw PictureError "The PNG file is in more than 2000 pieces. Save it again" { kind: "png" }
         let name = start->slice(4, 8)->utf8Text() ?? ""
         if name == "IDAT" { body = body.length == 0 ? data->slice(from + 8, from + 8 + length) : body->join(data->slice(from + 8, from + 8 + length)) }
+        if name == "PLTE" and length > 768 => throw PictureError "The PNG file is damaged" { kind: "png" }
         if name == "PLTE" { palette = document.numbersOf(data->slice(from + 8, from + 8 + length))->map(fn(byte) => hex2(byte))->join("") }
         if name == "tRNS" => throw PictureError "The PNG file has see-through parts, which a PDF cannot take as they are. Save it without transparency, or as JPEG" { kind: "png" }
         more = name != "IEND"
         from += length + 12
     }
+    if body.length == 0 => throw PictureError "The PNG file is cut off" { kind: "png" }
     if type == 3 and palette == "" => throw PictureError "The PNG file has no colours for its palette" { kind: "png" }
     let space = type == 0 ? "/DeviceGray" : type == 2 ? "/DeviceRGB" : "[/Indexed /DeviceRGB {palette.length->divFloor(6) - 1} <{palette}>]"
     return Image(head: size + " /ColorSpace {space} /BitsPerComponent {depth} /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors {type == 2 ? 3 : 1} /BitsPerComponent {depth} /Columns {picture.width} >>", data: body)
@@ -1653,8 +1677,10 @@ fn pictureObjects(pictures: list<document.Picture>): Objects {
 /// - font: letters of your own, from `pdf.font`. Without it the text has Times, Helvetica or Courier, which every reader has
 /// - missing: what stands for a character the font does not have. Without it one throws MissingGlyph
 @example {
-    let file = pdf.bytes(document.new(title: "Birds")->text("Owls fly at night."))
-    assert(file->slice(0, 5)->utf8Text() == "%PDF-" and file == pdf.bytes(document.new(title: "Birds")->text("Owls fly at night.")))
+    import "kscript/document" as document
+
+    let doc = document.new(title: "Birds")->text("Owls fly at night.")
+    assert(pdf.bytes(doc)->slice(0, 5)->utf8Text() == "%PDF-")
 }
 export fn bytes(self: document.Document, font: Fonts? = null, missing: string? = null): bytes {
     let made = drawn(self, font, missing)
@@ -1693,8 +1719,9 @@ export fn bytes(self: document.Document, font: Fonts? = null, missing: string? =
 
     var places: list<int> = []
     var file = ""->toBytes()
-    var text = "%PDF-1.7\n"
-    var size = text.length
+    // Four bytes past 127 in line two tell other programs that the file is no text.
+    var text = "%PDF-1.7\n%éé\n"
+    var size = 15
     for turn in 0..6 {
         let set = turn == 0 ? Objects(bodies: start, data: []) : turn == 1 ? fonts.objects : turn == 2 ? pictureObjects(pictures)
             : turn == 3 ? pageObjects(made.pages, links->map(.length), kit, made.spots, firstLink) : turn == 4 ? Objects(bodies: links->flatten(), data: [])
@@ -1791,6 +1818,7 @@ fn typeface(data: bytes): Typeface {
     let kind = start.length == 0 ? -1 : start[0] * 65536 + start[1]
     if kind == 1330926671 => throw FontError "The font has PostScript outlines (.otf). Use the TrueType file of the same font (.ttf)" { reason: "outlines" }
     if kind != 65536 and kind != 1953658213 => throw FontError "This is not a TrueType font. Use a .ttf file" { reason: "kind" }
+    if start[2] > 100 => throw FontError "The table of contents of this font is damaged. Download it again" { reason: "table" }
     var tables: map = {}
     for i in 0..start[2] {
         let entry = pairs(data, 12 + i * 16, 8)
@@ -1803,13 +1831,14 @@ fn typeface(data: bytes): Typeface {
     if tables->has("OS/2") and pairs(data, tables->get("OS/2") + 8, 1)[0] % 16 == 2 => throw FontError "The maker of this font does not allow it inside a file. Use another font" { reason: "licence" }
     let head = pairs(data, tables->get("head"), 27)
     let lines = pairs(data, tables->get("hhea"), 18)
+    if head[9] == 0 or lines[17] == 0 => throw FontError "The font has letters without a size. Download it again" { reason: "table" }
     let angle = tables->has("post") ? pairs(data, tables->get("post") + 4, 2) : [0, 0]
     // The table for Unicode: format 12 has every character, format 4 most.
     let letters: int = tables->get("cmap")
     let count = pairs(data, letters, 2)[1]
     var found = -1
     var format = 0
-    for i in 0..count {
+    for i in 0..(count > 100 ? 100 : count) {
         let entry = pairs(data, letters + 4 + i * 8, 4)
         let place = letters + entry[2] * 65536 + entry[3]
         let known = entry[0] == 0 or entry[0] == 3 and entry[1] in [1, 10]
@@ -1831,7 +1860,7 @@ fn nameOf(data: bytes, tables: map): string {
     if not tables->has("name") => return "Font"
     let at: int = tables->get("name")
     let start = pairs(data, at, 3)
-    for i in 0..start[1] {
+    for i in 0..(start[1] > 1000 ? 1000 : start[1]) {
         let entry = pairs(data, at + 6 + i * 12, 6)
         if entry[3] != 6 or entry[4] > 200 { continue }
         let from = at + start[2] + entry[5]
@@ -1854,7 +1883,7 @@ export fn font(regular: bytes, bold: bytes? = null, italic: bytes? = null, boldI
 // Every letter of a document once.
 fn lettersOf(doc: document.Settled): list<string> {
     let settings = doc.settings
-    var found = lettersIn(settings.title + settings.author + settings.date + settings.header + settings.footer + settings.labels.table + settings.labels.figure + ASCII + "•–—\u00a0", [])
+    var found = lettersIn(settings.title + settings.author + settings.date + settings.header + settings.footer + settings.labels.table + settings.labels.figure, [])
     for page in doc.pages { found = lettersOfParts(page.parts, found) }
     for note in doc.notes { found = lettersIn(document.said(note.spans), found) }
     return found
@@ -1916,13 +1945,14 @@ fn shapesOf(file: Typeface, points: list<int>): list<int> {
         let groups = count[0] * 65536 + count[1]
         var ends: list<int> = []
         // The last character of each group, for a search by halves.
-        for i in 0..groups > 9999 ? 9999 : groups {
+        for i in 0..(groups > 9999 ? 9999 : groups) {
             let entry = pairs(data, file.letters + 20 + i * 12, 2)
             ends->push(entry[0] * 65536 + entry[1])
         }
         return points->map(fn(point) => shapeIn(data, file.letters + 16 + groupOf(ends, point) * 12, groupOf(ends, point) < ends.length, point))
     }
     let count = pairs(data, file.letters + 6, 1)[0]->divFloor(2)
+    if count == 0 or count > 9000 => throw FontError "The font does not say which letters it has. Use a Unicode font" { reason: "letters" }
     let ends = pairs(data, file.letters + 14, count)
     let starts = pairs(data, file.letters + 16 + count * 2, count)
     let deltas = pairs(data, file.letters + 16 + count * 4, count)
@@ -1964,6 +1994,7 @@ fn faceOf(file: Typeface, name: string, letters: list<string>, thick: bool): Fac
     let shapes = shapesOf(file, letters->map(fn(char) => pointOf(char)))
     var widths: map = {}
     var codes: map = {}
+    var known: map = {}
     for i in 0..letters.length {
         // A no-break space is a space.
         let shape = shapes[i] == 0 and letters[i] == "\u00a0" ? shapes[letters->indexOf(" ")] : shapes[i]
@@ -1971,9 +2002,17 @@ fn faceOf(file: Typeface, name: string, letters: list<string>, thick: bool): Fac
         let place = shape < file.measured ? shape : file.measured - 1
         let size = pairs(file.data, file.advances + place * 4, 1)[0]
         widths = widths->set(letters[i], (size * 1000 / file.units)->round())
-        codes = codes->set(letters[i], hex4(shape))
+        codes = codes->set(letters[i], byteOf(shape->divFloor(256)) + byteOf(shape % 256))
+        known = known->set(letters[i], shape)
     }
-    return Face(name: name, widths: widths, codes: codes, wide: true, fixed: false, thick: thick)
+    return Face(name: name, widths: widths, codes: codes, wide: true, fixed: false, thick: thick, shapes: known)
+}
+
+// A byte inside a string. Those that could end the string, or that a reader or
+// this library reads another way, are written with a backslash.
+fn byteOf(value: int): string {
+    if value < 128 and not (value in [1, 10, 13, 40, 41, 92]) => return [value]->utf8Text() ?? ""
+    return "\\{value->divFloor(64)}{value->divFloor(8) % 8}{value % 8}"
 }
 
 fn ownFaces(fonts: Fonts, settings: document.Settings, letters: list<string>): list<Face> {
@@ -1992,18 +2031,25 @@ fn ownFaces(fonts: Fonts, settings: document.Settings, letters: list<string>): l
     return faces
 }
 
-fn renamed(face: Face, name: string, thick: bool): Face => Face(name: name, widths: face.widths, codes: face.codes, wide: true, fixed: false, thick: thick)
+fn renamed(face: Face, name: string, thick: bool): Face => Face(name: name, widths: face.widths, codes: face.codes, wide: true, fixed: false, thick: thick, shapes: face.shapes)
 
 // A font file takes four objects before its own: the font, its widths, how it
 // looks, and the characters of its shapes, so that text can be copied.
 fn typefaceObjects(file: Typeface, face: Face, first: int): list<string> {
     var widths: list<string> = []
     var names: list<string> = []
-    for char, code in face.codes {
-        let shape = digitsOf(code)
-        widths->push("{shape} [{face.widths->get(char)}]")
+    var points: map = {}
+    for char, shape in face.shapes {
+        // A shape of two characters, such as a space, is copied as the first.
         let point = pointOf(char)
-        names->push("<{code}> <" + (point > 65535 ? hex4(55296 + (point - 65536)->divFloor(1024)) + hex4(56320 + (point - 65536) % 1024) : hex4(point)) + ">")
+        let known = points->get("{shape}", point)
+        points = points->set("{shape}", known < point ? known : point)
+    }
+    for char, shape in face.shapes {
+        let point = pointOf(char)
+        if points->get("{shape}") != point { continue }
+        widths->push("{shape} [{face.widths->get(char)}]")
+        names->push("<{hex4(shape)}> <" + (point > 65535 ? hex4(55296 + (point - 65536)->divFloor(1024)) + hex4(56320 + (point - 65536) % 1024) : hex4(point)) + ">")
     }
     var maps = ""
     for group in names->chunk(100) { maps += "{group.length} beginbfchar\n{group->join("\n")}\nendbfchar\n" }
@@ -2015,10 +2061,4 @@ fn typefaceObjects(file: Typeface, face: Face, first: int): list<string> {
         "<< /Type /FontDescriptor /FontName /{file.name} /Flags 32 /FontBBox [{file.box}] /ItalicAngle {file.angle->round()} /Ascent {(file.ascent * scale)->round()} /Descent {(file.descent * scale)->round()} /CapHeight {(file.ascent * scale * 0.75)->round()} /StemV 80 /FontFile2 {first + 4} 0 R >>",
         "<< /Length {text.length} >>\nstream\n{text}endstream",
     ]
-}
-
-fn digitsOf(code: string): int {
-    var value = 0
-    for char in code->chars() { value = value * 16 + "0123456789ABCDEF"->indexOf(char) }
-    return value
 }

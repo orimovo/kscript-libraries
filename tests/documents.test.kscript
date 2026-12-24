@@ -1,0 +1,95 @@
+import "kscript/document" as document
+
+// The number of the part that an error names, or -1 without an error.
+fn wrong(make: fn(): document.Document): int {
+    try { make() } catch document.DocumentError as err { return err.part }
+    return -1
+}
+
+fn has(text: string, piece: string) {
+    if not text->contains(piece) { echo "Missing: {piece}" }
+    assert(text->contains(piece))
+}
+
+fn written(doc: document.Document): document.Document {
+    document.settled(doc)
+    return doc
+}
+
+fn owls(): document.Document => document.new(numbered: true)->heading("Owls", id: "owls")
+
+let birds = [{name: "Owl", seen: 3}, {name: "Rook", seen: 41}]
+var doc = document.new(title: "Birds <of> prey", author: "A & B", numbered: true)
+doc->contents()
+doc->heading("Owls", id: "owls")
+for bird in birds {
+    if bird.seen < 10 { doc->text(["The ", document.bold(bird.name), document.note("Not *yet*"), ", see ", document.ref("seen"), document.link("x", "https://e.org/\"><script>")]) }
+}
+doc->table(["Bird", "Seen"], birds->map(fn(bird) => [bird.name, bird.seen]), id: "seen", caption: "All birds")
+doc->markdown("# \{who\}\n\n- a\n  - \{who\}\n\n> `code \{who\}`", {who: "Ann *B* <i>"}, down: 1)
+doc->columns(["left", document.part()->text("right")], widths: [2, 1])
+doc->pageBreak()
+doc->code("a <b>\n  **c**", language: "js")
+
+// HTML: text stays text, and numbers and links are worked out.
+let html = doc->toHtml(fragment: true)
+assert(not html->contains("<script") and not html->contains("<i>") and not html->contains("Birds <of>"))
+for piece in [
+    "Birds &lt;of&gt; prey", '<h2 id="owls"><span class="number">1</span> Owls</h2>', "The <strong>Owl</strong>",
+    '<a href="#seen">1</a>', '<a href="#owls">1 Owls</a>', '<a class="note" id="from.1" href="#note.1">1</a>', "Not *yet*",
+    '<span class="number">1.1</span> Ann *B* &lt;i&gt;', "<blockquote>", "a &lt;b&gt;\n  **c**",
+] { has(html, piece) }
+assert(doc->toHtml()->startsWith("<!doctype html>"))
+
+// Markdown, text and LaTeX: a mark in a value is no mark in the file.
+let markdown = doc->toMarkdown()
+for piece in ["\n## 1 Owls\n", "The **Owl**[^1], see 1", "| Owl | 3 |", "### 1.1 Ann \\*B\\* \\<i\\>", "\n  - Ann \\*B\\* \\<i\\>", "[^1]: Not \\*yet\\*", "```js\na <b>\n  **c**\n```"] {
+    has(markdown, piece)
+}
+let text = doc->toText(width: 40)
+assert(text->contains("The Owl[1], see 1") and text->contains("Ann *B* <i>") and text->contains("Rook"))
+let latex = document.new(title: "50% & \\input\{x\}")->text("$x_1$ #\{a\} ~^ \\write18\{ls\}")->code("\\end\{x\} %")->toLatex()
+assert(not latex->contains("\\input\{") and not latex->contains("\\write18") and not latex->contains("$x_1$"))
+assert(latex->contains("50\\%") and latex->contains("\\&") and latex->contains("\\begin\{document\}"))
+
+// The same parts give the same text, and `add` puts them in another document.
+let finding = document.part()->heading("Found")->text("Three.")
+assert(owls()->add(finding, down: 1)->toMarkdown() == owls()->heading("Found", level: 2)->text("Three.")->toMarkdown())
+assert(document.settled(owls()->add(finding, down: 1)->heading("Rooks")).headings->map(.number) == ["1", "1.1", "2"])
+// Two headings of one name get two ids.
+assert(document.settled(document.new()->heading("A")->heading("A")).headings->map(.id) == ["a", "a-1"])
+
+// Each mistake names its part.
+assert(wrong(fn() => owls()->text("a")->table(["a", "b"], [["1"]])) == 3)
+assert(wrong(fn() => owls()->text(document.link("a", "javascript:alert(1)"))) != -1)
+assert(wrong(fn() => owls()->text(document.link("a", "file:///etc/passwd"))) != -1)
+assert(wrong(fn() => owls()->markdown("\{who\}", {name: "Ann"})) == 2)
+// These need the whole document, so they come when it is written.
+assert(wrong(fn() => written(owls()->heading("a", level: 3))) == 2)
+assert(wrong(fn() => written(owls()->text(document.ref("rooks")))) == 2)
+assert(wrong(fn() => written(owls()->text("a")->heading("b", id: "owls"))) == 3)
+// Markdown from elsewhere keeps the words of a link that a document cannot have.
+for url in ["javascript:b", "data:text/html,b", "//e.org/x", "/b"] {
+    assert(document.new()->markdown("[a]({url})")->toHtml(fragment: true) == "<p>a</p>")
+}
+assert(wrong(fn() => owls()->picture("no picture"->toBytes(), alt: "a")) == 2)
+assert(wrong(fn() => document.new(accent: "blue")) == 0)
+assert(wrong(fn() => document.new(title: "a"->repeat(20000))) == 0)
+assert(wrong(owls) == -1)
+
+// Too much is an error that a program can catch, in the document and in each format.
+fn over(make: fn()): string {
+    try { make() } catch document.TooLarge as err {
+        assert(err.found > err.limit and err.limit > 0)
+        return err.unit
+    }
+    return ""
+}
+let half = "a"->repeat(600000)
+assert(over(fn() => owls()->text(half)->text(half)) == "bytes")
+assert(over(fn() => owls()->table(["a", "b"], (0..6000)->map(fn(i) => [i, i]))) == "cells in a table")
+let marks = document.new()->text("&*"->repeat(300000))
+assert(over(fn() => marks->toHtml()) != "" and over(fn() => marks->toLatex()) != "")
+assert(over(fn() => marks->toText()) == "" and over(fn() => marks->toMarkdown()) == "")
+
+echo "documents"

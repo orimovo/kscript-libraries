@@ -1,0 +1,260 @@
+"""Documents and their PDF files: the pages, what a program does with a file, and broken input.
+
+Run with python3 -B tests/documents.py /path/to/kscript. Uses loopback only.
+Add --update after a wanted change of the layout, look at the pages in a PDF
+reader, and read the changes in tests/fixtures/documents/*.txt.
+"""
+
+import argparse
+import base64
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+from document_files import font, jpeg, png
+from local_packages import LIBRARIES, application
+from pdf_reader import Pdf
+from static_files import fetch, listening
+
+TESTS = Path(__file__).resolve().parent
+FIXTURES = TESTS / "fixtures/documents"
+MARKS = ") Tj ET /F1 \\\\ (( >> endobj << /OpenAction 1 0 R >> stream \\\\) %"
+# The same mark wherever a caller can put a text.
+HOSTILE = '''import "kscript/document" as document
+import "kscript/io" as io
+import "kscript/pdf" as pdf
+
+let mark = "MARK"
+let photo = io.readBytes("photo.jpg")
+let part = document.part()->heading(mark)->text([mark, document.bold(mark), document.note(mark), document.link(mark, "https://example.org/)>>/JS(a)")])
+    ->list([mark])->table([mark], [[mark]], caption: mark)->quote(mark, by: mark)->code(mark)
+    ->picture(photo, alt: mark, caption: mark, path: mark)->markdown("\\{a\\}", {a: mark})
+let doc = document.new(title: mark, author: mark, date: mark, subject: mark, keywords: mark, header: mark, footer: mark)->contents(title: mark)->add(part)
+io.replaceBytes("hostile.pdf", pdf.bytes(doc))
+io.replaceBytes("large.pdf", pdf.bytes(document.new()->heading("Many")->contents()->table(["a", "b", "c"], (0..1200)->map(fn(i) => ["Row {i}", i, document.bold("b")]))))
+'''
+SITE = '''import "kscript/document" as document
+import "kscript/pdf" as pdf
+import "kscript/routes" as routes
+import "kscript/web" as web
+
+fn invoice(id: int): web.Response => routes.bytes(pdf.bytes(document.new(title: "Invoice {id}")), "Invoice {id}.pdf")
+fn shown(id: int): web.Response => routes.bytes(pdf.bytes(document.new(title: "Invoice {id}")), "Invoice {id}.pdf", show: true)
+
+routes {
+    get("/invoices/:id", invoice)
+    get("/shown/:id", shown)
+}
+'''
+MAIL = '''import "kscript/document" as document
+import "kscript/mail" as mail
+import "kscript/pdf" as pdf
+
+let made = pdf.bytes(document.new(title: "Invoice 7"))
+let note = mail.compose("shop@books.test", "ann@books.test", "Your invoice", "Hi")->attach("Invoice 7.pdf", made)
+let files = note.attachments ?? []
+echo files.length == 1 and files[0].data == made ? made->toBase64() : ""
+'''
+SAVE = '''import "kscript/document" as document
+import "kscript/io" as io
+import "kscript/pdf" as pdf
+
+let made = pdf.bytes(document.new(title: "New"))
+'''
+# What each broken file is refused for.
+FILES = '''import "kscript/document" as document
+import "kscript/io" as io
+import "kscript/pdf" as pdf
+
+fn told(name: string): string {
+    let data = io.readBytes(name)
+    try {
+        if name->endsWith(".ttf") { return "{pdf.bytes(document.new(title: "Žluť 🦉"), font: pdf.font(data)).length > 0}" }
+        return "{pdf.bytes(document.new()->picture(data, alt: "a")).length > 0}"
+    } catch pdf.FontError as err { return err.reason
+    } catch pdf.PictureError as err { return err.kind
+    } catch pdf.MissingGlyph as err { return err.characters == "🦉" ? "missing" : ""
+    } catch document.DocumentError { return "document" }
+}
+echo io.list().items->map(.name)->filter(fn(name) => name->contains("_"))->map(fn(name) => "{name} " + told(name))->join("\\n")
+'''
+
+
+def broken():
+    whole = font()
+    # The owl of the title is only in the larger table of letters.
+    return {
+        "true_12.ttf": font(12), "missing_4.ttf": whole, "missing_true.ttf": font(kind=b"true"),
+        "outlines_a.ttf": font(kind=b"OTTO"), "kind_a.ttf": font(kind=b"ttcf"), "kind_b.ttf": b"", "short_a.ttf": whole[:300],
+        "licence_a.ttf": font(allowed=2), "table_a.ttf": font(without=("glyf",)), "letters_a.ttf": font().replace(b"\0\1\0\3\0\1", b"\0\1\0\1\0\0"),
+        "missing_a.ttf": font(letters="Žluť ?" + "".join(map(chr, range(32, 127)))),
+        "true_0.png": png(0), "true_2.png": png(2), "true_3.png": png(3), "true_1.jpg": jpeg(), "true_3.jpg": jpeg(3),
+        "png_4.png": png(4), "png_6.png": png(6), "png_i.png": png(interlaced=1), "png_p.png": png(3, palette=bytes(900)), "png_s.png": png()[:45],
+        "jpeg_4.jpg": jpeg(4), "document_a.jpg": jpeg()[:40], "document_b.png": b"GIF89a" + bytes(40), "document_c.png": b"",
+    }
+
+
+class Program:
+    """One file of an application, on the VM and as a standalone program."""
+
+    def __init__(self, kscript, app, entry):
+        self.kscript, self.app, self.entry = kscript, app, entry
+
+    def lock(self):
+        # One lock belongs to one entry of the application.
+        self.cli("lock", self.entry)
+
+    def cli(self, *args, denied=None):
+        done = subprocess.run([self.kscript, *args], cwd=self.app, capture_output=True, timeout=300)
+        assert (done.returncode != 0) == (denied is not None), (args, done.stdout[:3000], done.stderr[:900])
+        answer = json.loads(done.stdout)
+        if denied:
+            assert answer["diagnostics"][0]["code"] == denied, answer
+        return answer.get("result")
+
+    def run(self, *grants, denied=None):
+        self.lock()
+        answer = self.cli("run", self.entry, *grants, "--locked", denied=denied)
+        return None if denied else answer["output"]
+
+    def standalone(self, root, *grants):
+        native = root / (self.entry.partition(".")[0] + (".exe" if os.name == "nt" else ""))
+        self.lock()
+        self.cli("build", self.entry, "--out", str(native), "--locked")
+        done = subprocess.run([str(native), *grants], cwd=root, capture_output=True, timeout=300)
+        assert done.returncode == 0, done
+        return done.stdout.decode()
+
+
+def pages(program, root, update):
+    """The same file from both runtimes, and the pages as they are expected."""
+    files = {"photo.jpg": jpeg(), "chart.png": png(3, size=(120, 80)), "font.ttf": font(), "bold.ttf": font(12, name="Thick")}
+    made = []
+    for name, start in (("vm", program.run), ("native", lambda *grants: program.standalone(root, *grants))):
+        data = root / name
+        data.mkdir()
+        for file, content in files.items():
+            (data / file).write_bytes(content)
+        count = start("--read", str(data), "--edit", str(data))
+        made.append([(data / file).read_bytes() for file in ("sample.pdf", "own-font.pdf")])
+        assert int(count) == len(Pdf(made[-1][0]).pages)
+    assert made[0] == made[1]
+    for name, data in zip(("sample", "own-font"), made[0]):
+        found, path = Pdf(data).outline_of(), FIXTURES / f"{name}.txt"
+        if update:
+            path.write_text(found, encoding="utf-8", newline="\n")
+        expected = path.read_text(encoding="utf-8")
+        differ = [pair for pair in zip(expected.split("\n"), found.split("\n")) if pair[0] != pair[1]]
+        assert found == expected, (name, differ[:3])
+
+
+def hostile(program, data):
+    program.run("--read", str(data), "--edit", str(data))
+    made = Pdf((data / "hostile.pdf").read_bytes())
+    mark = MARKS.replace("\\\\", "\\")
+    # As it was written, everywhere, and as nothing else. Lines may break in it.
+    assert re.sub(r"\s", "", made.words()).count(re.sub(r"\s", "", mark)) == 19 + 2 * len(made.pages), made.words()
+    assert made.title == mark and made.outline[0][0] == mark
+    goals = {link[-1] for page in made.pages for link in page["links"]}
+    assert "https://example.org/%29%3E%3E/JS%28a%29" in goals and not any("OpenAction" in goal for goal in goals), goals
+    large = Pdf((data / "large.pdf").read_bytes())
+    assert len(large.pages) > 9 and all(large.words(page).count("Row") > 9 for page in range(2, len(large.pages))), len(large.pages)
+    # The head of a table is on each of its pages.
+    assert all(len([line for line in page["texts"] if line[2][0][1] == "a"]) == 1 for page in large.pages[1:])
+
+
+def saved(app, kscript, data):
+    """A new file, and the old one again, each with its own permission."""
+    fresh = Program(kscript, app, "fresh.kscript")
+    over = Program(kscript, app, "over.kscript")
+    path = data / "a.pdf"
+    fresh.run(denied="KS_GRANT")
+    assert not path.exists()
+    fresh.run("--write", str(data))
+    first = path.read_bytes()
+    assert Pdf(first).title == "New"
+    path.write_bytes(b"old")
+    fresh.run("--write", str(data), denied="KS_EXISTS")
+    over.run("--write", str(data), denied="KS_EDIT")
+    assert path.read_bytes() == b"old"
+    over.run("--edit", str(data))
+    assert path.read_bytes() == first and [file.name for file in data.iterdir()] == ["a.pdf"]
+
+
+def answered(kscript, app, root):
+    Program(kscript, app, "site.kscript").lock()
+    native = root / ("site.exe" if os.name == "nt" else "site")
+    subprocess.run([kscript, "build", "site.kscript", "--out", str(native), "--locked"], cwd=app, check=True, capture_output=True)
+    for command in ([kscript, "serve", "site.kscript", "--port", "0", "--locked"], [str(native), "--serve", "--listen", "127.0.0.1:0"]):
+        with listening(command, app) as address:
+            status, fields, body = fetch(address, "/invoices/7")
+            assert (status, fields["content-type"]) == (200, "application/pdf") and Pdf(body).title == "Invoice 7"
+            assert fields["content-disposition"] == 'attachment; filename="Invoice-7.pdf"', fields
+            assert fetch(address, "/shown/8")[1]["content-disposition"].startswith("inline;")
+
+
+def readmes(kscript, root):
+    """The examples of both READMEs, which wait for a later release in tests/readme_examples.py."""
+    for package in ("document", "pdf"):
+        text = (LIBRARIES / f"kscript-{package}/README.md").read_text(encoding="utf-8")
+        for number, (_, code) in enumerate(re.findall(r"^(`{3,})kscript\n(.*?)^\1$", text, re.M | re.S), 1):
+            names = re.findall(r'^import "kscript/([^"]+)"', code, re.M)
+            app = application(root / f"{package}-{number}", names, {"main.kscript": code})
+            data = app / "data"
+            (data / "fonts").mkdir(parents=True)
+            for name in ("Regular", "Bold"):
+                (data / f"fonts/{name}.ttf").write_bytes(font(name=name))
+            program = Program(kscript, app, "main.kscript")
+            if "routes {" in code:
+                program.lock()
+                with listening([kscript, "serve", "main.kscript", "--port", "0", "--locked"], app) as address:
+                    assert Pdf(fetch(address, "/invoices/7")[2]).title == "Invoice 7"
+            else:
+                writes = "io.replaceBytes(" in code
+                program.run(*(["--read", str(data), "--edit", str(data)] if writes else []))
+                assert [bool(Pdf(path.read_bytes()).pages) for path in data.glob("*.pdf")] == [True] * writes, code
+
+
+def main():
+    if not __debug__:
+        raise SystemExit("Enable Python assertions")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("kscript", type=Path)
+    parser.add_argument("--update", action="store_true")
+    args = parser.parse_args()
+    kscript = str(args.kscript.resolve(strict=True))
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp).resolve()
+        os.environ.update(KSCRIPT_HOME=str(root / "home"), KSCRIPT_ENV="prod")
+        app = application(root / "app", ("component", "io", "mail", "pdf", "routes"), {
+            "sample.kscript": (FIXTURES / "sample.kscript").read_text(encoding="utf-8"),
+            "hostile.kscript": HOSTILE.replace("MARK", MARKS), "files.kscript": FILES, "site.kscript": SITE, "mail.kscript": MAIL,
+            "fresh.kscript": SAVE + 'io.writeBytes("a.pdf", made)\n', "over.kscript": SAVE + 'io.replaceBytes("a.pdf", made)\n',
+            **{f"{name}.test.kscript": (TESTS / f"{name}.test.kscript").read_text(encoding="utf-8") for name in ("documents", "pdf")},
+        })
+        for name in ("documents", "pdf"):
+            test = Program(kscript, app, f"{name}.test.kscript")
+            assert test.run().strip() == test.standalone(root).strip() == name
+        pages(Program(kscript, app, "sample.kscript"), root, args.update)
+        data = root / "data"
+        data.mkdir()
+        (data / "photo.jpg").write_bytes(jpeg())
+        hostile(Program(kscript, app, "hostile.kscript"), data)
+        for name, content in broken().items():
+            (data / name).write_bytes(content)
+        told = dict(line.split(" ") for line in Program(kscript, app, "files.kscript").run("--read", str(data)).split("\n") if line)
+        assert told == {name: name.partition("_")[0] for name in broken()}, told
+        sent = Program(kscript, app, "mail.kscript").run()
+        assert Pdf(base64.b64decode(sent, validate=False)).title == "Invoice 7"
+        (root / "files").mkdir()
+        saved(app, kscript, root / "files")
+        answered(kscript, app, root)
+        readmes(kscript, root)
+    print("Checked the pages of documents, their files, answers and mails, and broken input")
+
+
+if __name__ == "__main__":
+    main()

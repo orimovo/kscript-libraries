@@ -35,4 +35,4 @@ assert(shape("[a](javascript:b)") == ["0 text [a](javascript:b)"])
 assert(shape("[a](b.html)", anyAddress: true) == ["0 text a[](b.html)"])
 assert(markdown.blocks("") == [])
 
-echo "markdown blocks"
+echo "markdown-blocks"

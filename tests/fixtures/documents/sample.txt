@@ -1,0 +1,212 @@
+title Birds of May
+bookmark 1 What we saw -> page 1 at 399.4
+  bookmark 1.1 Lists -> page 3 at 475.8
+  bookmark Side -> page 3 at 122.7
+page 1 419.53 x 595.28
+  box 51 250.8 317.5 0.8
+  box 51 234.2 317.5 0.5
+  box 51 74.9 95.2 0.4
+  156.5 528.1 [Times-Bold 19] Birds of May|
+  195.8 508.1 [Times-Roman 10.5] A & B|
+  185.3 490.6 [Times-Roman 10.5] 2026-05-03|
+  51 458 [Times-Bold 12] Contents|
+  51 440.9 [Times-Bold 10] 1\u00a0\u00a0What we saw|
+  126 440.9 [Times-Roman 10] . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . |
+  363.5 440.9 [Times-Roman 10] 1|
+  65 427.9 [Times-Roman 10] 1.1\u00a0\u00a0Lists|
+  111 427.9 [Times-Roman 10] . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . |
+  363.5 427.9 [Times-Roman 10] 3|
+  65 414.9 [Times-Roman 10] Side|
+  91 414.9 [Times-Roman 10] . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . |
+  363.5 414.9 [Times-Roman 10] 3|
+  51 383 [Times-Bold 14.5] 1\u00a0\u00a0What we saw|
+  51 362.4 [Times-Roman 10] Few of | [Times-Bold 10] Owl| [Times-Roman 6.8] 1| [Times-Roman 10] , see 1, this page (here) and the start.|
+  51 342.9 [Times-Roman 10] The quick brown fox jumps over the lazy dog and runs away again until the|
+  51 329.9 [Times-Roman 10] evening comes and every owl in the forest wakes up. The quick brown fox|
+  51 316.9 [Times-Roman 10] jumps over the lazy dog and runs away again until the evening comes and|
+  51 303.9 [Times-Roman 10] every owl in the forest wakes up. The quick brown fox jumps over the lazy|
+  51 290.9 [Times-Roman 10] dog and runs away again until the evening comes and every owl in the forest|
+  51 277.9 [Times-Roman 10] wakes up. |
+  51 259.2 [Times-Bold 9.2] Table 1: | [Times-Roman 9.2] All birds|
+  55.5 240.4 [Times-Bold 10] Bird|
+  94.8 240.4 [Times-Bold 10] Seen|
+  123.8 240.4 [Times-Bold 10] Where|
+  55.5 223 [Times-Roman 10] Bird 1|
+  109.8 223 [Times-Roman 10] 3|
+  123.8 223 [Times-Italic 10] field 1|
+  55.5 205.6 [Times-Roman 10] Bird 2|
+  109.8 205.6 [Times-Roman 10] 6|
+  123.8 205.6 [Times-Italic 10] field 2|
+  55.5 188.2 [Times-Roman 10] Bird 3|
+  109.8 188.2 [Times-Roman 10] 9|
+  123.8 188.2 [Times-Italic 10] field 3|
+  55.5 170.8 [Times-Roman 10] Bird 4|
+  104.8 170.8 [Times-Roman 10] 12|
+  123.8 170.8 [Times-Italic 10] field 4|
+  55.5 153.4 [Times-Roman 10] Bird 5|
+  104.8 153.4 [Times-Roman 10] 15|
+  123.8 153.4 [Times-Italic 10] field 5|
+  55.5 136 [Times-Roman 10] Bird 6|
+  104.8 136 [Times-Roman 10] 18|
+  123.8 136 [Times-Roman 10] The quick brown fox jumps over the lazy dog and runs|
+  123.8 123 [Times-Roman 10] away again until the evening comes and every owl in the|
+  123.8 110 [Times-Roman 10] forest wakes up. |
+  55.5 92.6 [Times-Roman 10] Bird 7|
+  104.8 92.6 [Times-Roman 10] 21|
+  123.8 92.6 [Times-Italic 10] field 7|
+  51 65 [Times-Roman 5.58] 1| [Times-Roman 8.2] \u00a0An | [Times-Italic 8.2] owl | [Times-Roman 8.2] is a bird. The quick brown fox jumps over the lazy dog and runs away again until the|
+  51 54.3 [Times-Roman 8.2] evening comes and every owl in the forest wakes up.|
+  51 567.2 [Times-Roman 8.5] Birds of May|
+  328.8 567.2 [Times-Roman 8.5] 2026-05-03|
+  190.5 23 [Times-Roman 8.5] Page 1 of 5|
+  link 51 436.9 368.5 449.9 page 1 at 399.4
+  link 65 423.9 368.5 436.9 page 3 at 475.8
+  link 65 410.9 368.5 423.9 page 3 at 122.7
+  link 123 359.9 128 369.9 page 1 at 271.4
+  link 133 359.9 195.2 369.9 https://example.org/a%28b%29?c=d&e
+  link 214.7 359.9 246.6 369.9 page 1 at 399.4
+page 2 419.53 x 595.28
+  box 51 543.5 317.5 0.8
+  box 51 526.9 317.5 0.5
+  55.5 533 [Times-Bold 10] Bird|
+  94.8 533 [Times-Bold 10] Seen|
+  123.8 533 [Times-Bold 10] Where|
+  55.5 515.6 [Times-Roman 10] Bird 8|
+  104.8 515.6 [Times-Roman 10] 24|
+  123.8 515.6 [Times-Italic 10] field 8|
+  55.5 498.2 [Times-Roman 10] Bird 9|
+  104.8 498.2 [Times-Roman 10] 27|
+  123.8 498.2 [Times-Italic 10] field 9|
+  55.5 480.9 [Times-Roman 10] Bird 10|
+  104.8 480.9 [Times-Roman 10] 30|
+  123.8 480.9 [Times-Italic 10] field 10|
+  55.5 463.5 [Times-Roman 10] Bird 11|
+  104.8 463.5 [Times-Roman 10] 33|
+  123.8 463.5 [Times-Italic 10] field 11|
+  55.5 446.1 [Times-Roman 10] Bird 12|
+  104.8 446.1 [Times-Roman 10] 36|
+  123.8 446.1 [Times-Roman 10] The quick brown fox jumps over the lazy dog and runs|
+  123.8 433.1 [Times-Roman 10] away again until the evening comes and every owl in the|
+  123.8 420.1 [Times-Roman 10] forest wakes up. |
+  55.5 402.7 [Times-Roman 10] Bird 13|
+  104.8 402.7 [Times-Roman 10] 39|
+  123.8 402.7 [Times-Italic 10] field 13|
+  55.5 385.3 [Times-Roman 10] Bird 14|
+  104.8 385.3 [Times-Roman 10] 42|
+  123.8 385.3 [Times-Italic 10] field 14|
+  55.5 367.9 [Times-Roman 10] Bird 15|
+  104.8 367.9 [Times-Roman 10] 45|
+  123.8 367.9 [Times-Italic 10] field 15|
+  55.5 350.5 [Times-Roman 10] Bird 16|
+  104.8 350.5 [Times-Roman 10] 48|
+  123.8 350.5 [Times-Italic 10] field 16|
+  55.5 333.1 [Times-Roman 10] Bird 17|
+  104.8 333.1 [Times-Roman 10] 51|
+  123.8 333.1 [Times-Italic 10] field 17|
+  55.5 315.7 [Times-Roman 10] Bird 18|
+  104.8 315.7 [Times-Roman 10] 54|
+  123.8 315.7 [Times-Roman 10] The quick brown fox jumps over the lazy dog and runs|
+  123.8 302.7 [Times-Roman 10] away again until the evening comes and every owl in the|
+  123.8 289.7 [Times-Roman 10] forest wakes up. |
+  55.5 272.3 [Times-Roman 10] Bird 19|
+  104.8 272.3 [Times-Roman 10] 57|
+  123.8 272.3 [Times-Italic 10] field 19|
+  55.5 254.9 [Times-Roman 10] Bird 20|
+  104.8 254.9 [Times-Roman 10] 60|
+  123.8 254.9 [Times-Italic 10] field 20|
+  55.5 237.5 [Times-Roman 10] Bird 21|
+  104.8 237.5 [Times-Roman 10] 63|
+  123.8 237.5 [Times-Italic 10] field 21|
+  55.5 220.1 [Times-Roman 10] Bird 22|
+  104.8 220.1 [Times-Roman 10] 66|
+  123.8 220.1 [Times-Italic 10] field 22|
+  55.5 202.7 [Times-Roman 10] Bird 23|
+  104.8 202.7 [Times-Roman 10] 69|
+  123.8 202.7 [Times-Italic 10] field 23|
+  55.5 185.3 [Times-Roman 10] Bird 24|
+  104.8 185.3 [Times-Roman 10] 72|
+  123.8 185.3 [Times-Roman 10] The quick brown fox jumps over the lazy dog and runs|
+  123.8 172.3 [Times-Roman 10] away again until the evening comes and every owl in the|
+  123.8 159.3 [Times-Roman 10] forest wakes up. |
+  55.5 141.9 [Times-Roman 10] Bird 25|
+  104.8 141.9 [Times-Roman 10] 75|
+  123.8 141.9 [Times-Italic 10] field 25|
+  55.5 124.5 [Times-Roman 10] Bird 26|
+  104.8 124.5 [Times-Roman 10] 78|
+  123.8 124.5 [Times-Italic 10] field 26|
+  55.5 107.1 [Times-Roman 10] Bird 27|
+  104.8 107.1 [Times-Roman 10] 81|
+  123.8 107.1 [Times-Italic 10] field 27|
+  55.5 89.7 [Times-Roman 10] Bird 28|
+  104.8 89.7 [Times-Roman 10] 84|
+  123.8 89.7 [Times-Italic 10] field 28|
+  55.5 72.3 [Times-Roman 10] Bird 29|
+  104.8 72.3 [Times-Roman 10] 87|
+  123.8 72.3 [Times-Italic 10] field 29|
+  51 567.2 [Times-Roman 8.5] Birds of May|
+  328.8 567.2 [Times-Roman 8.5] 2026-05-03|
+  190.5 23 [Times-Roman 8.5] Page 2 of 5|
+page 3 419.53 x 595.28
+  box 51 543.5 317.5 0.8
+  box 51 526.9 317.5 0.5
+  box 51 483.4 317.5 0.8
+  box 51 363.6 28.6 0.8
+  box 51 347 28.6 0.5
+  box 69.5 338.1 5 0.5
+  box 51 329.6 28.6 0.8
+  box 268 74.5 100.5 0.5
+  picture 162.1 225.3 95.2 95.2 of 8x8
+  picture 51 140.3 90 60 of 120x80
+  picture 362.5 125.2 6 6 of 8x8
+  55.5 533 [Times-Bold 10] Bird|
+  94.8 533 [Times-Bold 10] Seen|
+  123.8 533 [Times-Bold 10] Where|
+  55.5 515.6 [Times-Roman 10] Bird 30|
+  104.8 515.6 [Times-Roman 10] 90|
+  123.8 515.6 [Times-Roman 10] The quick brown fox jumps over the lazy dog and runs|
+  123.8 502.6 [Times-Roman 10] away again until the evening comes and every owl in the|
+  123.8 489.6 [Times-Roman 10] forest wakes up. |
+  51 461.5 [Times-Bold 12] 1.1\u00a0\u00a0Lists|
+  67 441.8 [Times-Roman 10] one|
+  56 441.8 [Times-Roman 10] •|
+  83 425.6 [Times-Roman 10] two|
+  70.5 425.6 [Times-Roman 10] 1.|
+  83 410.6 [Times-Bold 10] three | [Courier 9] four|
+  70.5 410.6 [Times-Roman 10] 2.|
+  67 395.7 [Times-Roman 10] [x] five|
+  56 395.7 [Times-Roman 10] •|
+  67 376.2 [Times-Roman 10] Hoo|
+  58 353.2 [Times-Bold 10] a|
+  69.5 353.2 [Times-Bold 10] b|
+  55.5 335.8 [Times-Roman 10] 1|
+  69.5 335.8 [Times-Roman 10] 2|
+  175.7 213.1 [Times-Bold 9.2] Figure 1: | [Times-Roman 9.2] A photo|
+  51 109.7 [Times-Roman 10] The quick brown fox jumps over the lazy dog and|
+  51 96.7 [Times-Roman 10] runs away again until the evening comes and|
+  51 83.7 [Times-Roman 10] every owl in the forest wakes up. |
+  268 108.5 [Times-Bold 12] Side|
+  268 88.8 [Times-Roman 10] right|
+  51 567.2 [Times-Roman 8.5] Birds of May|
+  328.8 567.2 [Times-Roman 8.5] 2026-05-03|
+  190.5 23 [Times-Roman 8.5] Page 3 of 5|
+page 4 419.53 x 595.28
+  67 535.2 [Times-Roman 10] The quick brown fox jumps over the lazy dog and runs away again|
+  67 522.2 [Times-Roman 10] until the evening comes and every owl in the forest wakes up. |
+  310.3 506.6 [Times-Roman 10] — An owl|
+  51 567.2 [Times-Roman 8.5] Birds of May|
+  328.8 567.2 [Times-Roman 8.5] 2026-05-03|
+  190.5 23 [Times-Roman 8.5] Page 4 of 5|
+page 5 419.53 x 595.28
+  box 51 528.5 317.5 15.8
+  box 51 517.8 317.5 10.8
+  box 51 507 317.5 10.8
+  box 51 491.2 317.5 15.8
+  box 84 463.9 12.8 0.5
+  56 531.2 [Courier 8.6] let a = "\\("|
+  56 520.4 [Courier 8.6]     b(c) // The quick brown fox jumps over the lazy dog and|
+  56 509.7 [Courier 8.6]  runs away again until the evening comes and every owl in t|
+  56 498.9 [Courier 8.6] he forest wakes up. |
+  51 461.6 [Times-Roman 10] H| [Times-Roman 6.8] 2| [Times-Roman 10] O, x| [Times-Roman 6.8] 2 | [Times-Roman 10] old ) Tj ET /F1 \ | [Symbol 10] α ≤ β| [Times-Roman 10] , café – “quoted” €|
+  51 567.2 [Times-Roman 8.5] Birds of May|
+  328.8 567.2 [Times-Roman 8.5] 2026-05-03|
+  190.5 23 [Times-Roman 8.5] Page 5 of 5|
