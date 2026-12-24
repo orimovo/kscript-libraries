@@ -103,8 +103,12 @@ def exercise(cli, provider, root):
     private = root / "provider"
     private.mkdir(mode=0o700)
     service = Path(shutil.copy2(provider, private))
-    # macOS checks a fresh copy at its first start, which can take longer than a host call may.
-    subprocess.run([service], stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+
+    def warm(program):
+        # macOS checks a fresh copy at its first start, which can take longer than a host call may.
+        subprocess.run([program], stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+
+    warm(service)
     config = private / "kscript-services.json"
     config.touch(mode=0o600)
     env = dict(os.environ, PATH="", KSCRIPT_HOME=str(root / "home"), KSCRIPT_ENV="prod")
@@ -153,6 +157,7 @@ def exercise(cli, provider, root):
             relay = folder / "kscript-services"
             relay.write_text(RELAY.replace("PYTHON", sys.executable).replace("SERVICE", repr(str(service))), encoding="utf-8")
             relay.chmod(0o700)
+            warm(relay)
             (folder / "stop").write_text(stop, encoding="utf-8")
             waiting = subprocess.Popen([command, "--service", relay], cwd=cwd, env=env, stdout=subprocess.PIPE)
             try:
