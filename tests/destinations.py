@@ -73,9 +73,9 @@ def allowed(run, project):
     assert request["variables"] == ["DATABASE_URL"], request
 
     # A rollback starts what ran before. It has no place for a value and loses none.
-    for slug, settings in (("kubernetes", SETTINGS["kubernetes"] + ', action: "rollback"'), (
+    for slug, settings in (("kubernetes", SETTINGS["kubernetes"] + ', action: "rollback"'), ("fly", SETTINGS["fly"] + ', action: "rollback"'), (
             "server", 'folder: "/srv/shop", access: target.Access(), action: "rollback"')):
-        assert plan(f"{slug}-rollback", slug, settings, env=f'env(set: {{GREETING: {text(VALUE)}}})')
+        assert plan(f"{slug}-rollback", slug, settings, env=f'env(set: {{GREETING: {text(VALUE)}}}, require: ["OTHER_KEY"])')
 
     def site(version="0.17.0", entry="web.kscript", more="", secrets='["APP_KEY"]'):
         return (f'folder: "/srv/shop", access: target.Access(), health: "/health", secrets: {secrets}, variables: ["DATABASE_URL"], '

@@ -155,7 +155,8 @@ export fn destination(
     for key, _ in setup.variables ?? {} {
         throw Deployment "{key} has a value in env(set:), which this target cannot send. Use config or kscript.json, or name it in variables:"
     }
-    for key in setup.required ?? [] {
+    // A rollback starts what ran before, with what it had.
+    for key in action == "deploy" ? setup.required ?? [] : [] {
         if not (key in (secrets ?? []) or key in (variables ?? [])) => throw Deployment "The app requires {key}. Name it in variables: and give the server its value, or in secrets: if a random key will do"
     }
     let listen: port? = sitePort ?? (setup.kind == "site" ? setup.port : null)

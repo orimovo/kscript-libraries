@@ -313,7 +313,8 @@ export fn destination(
     action: Action = Action.deploy, command: list<string>? = null
 ): map {
     let variables = setup.variables ?? {}
-    for key in setup.required ?? [] {
+    // A rollback starts what ran before, with what it had.
+    for key in action == "deploy" ? setup.required ?? [] : [] {
         if key in (secrets ?? []) or (variables->get(key) ?? "") != "" => continue
         throw Deployment "The app requires {key}. Put it in the Secret of the app and name it in secrets:"
     }

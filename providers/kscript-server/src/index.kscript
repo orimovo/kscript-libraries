@@ -656,7 +656,8 @@ export fn destination(
     for key in given->keys() {
         if containers.length == 0 => throw Deployment "{key} has a value in env(set:), which only a container deployment takes. Give access: or build:"
     }
-    for key in (setup.required ?? []) {
+    // A rollback starts what ran before, with what it had.
+    for key in action == "deploy" ? setup.required ?? [] : [] {
         if not (key in (variables ?? []) or key in (secrets ?? []) or given->has(key)) => throw Deployment "The app requires {key}. Name it in variables:, or in secrets: if a random key will do"
     }
     // The programs of the image hold the values of the environment that deploys them.
