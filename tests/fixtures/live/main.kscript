@@ -2,6 +2,7 @@ import "kscript/component" as component
 import "kscript/http" as http
 import "kscript/routes" as routes
 import "kscript/view" as view
+import "kscript/web" as web
 
 // Own state, twice on one page.
 component Counter {
@@ -35,9 +36,16 @@ component Basket {
     ```
 }
 
-fn basket(request: http.Request): view.Html => ```html
-    <h1>Basket</h1>{Basket(owner: request->header("X-Person") ?? "Bo")}
-```
+view BasketPage(owner: string) {
+    ```html
+    <h1>Basket</h1>{Basket(owner: owner)}
+    ```
+}
+
+// A page with a header of its own.
+fn basket(request: http.Request): web.Response {
+    return routes.html(BasketPage(request->header("X-Person") ?? "Bo"))->withHeader("Referrer-Policy", "no-referrer")
+}
 
 // Live typing, one choice, a tick box, and the page's address.
 enum Sort { newest, name }
