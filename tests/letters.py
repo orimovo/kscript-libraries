@@ -203,9 +203,17 @@ class Application:
         self.config.write_text(json.dumps(settings), encoding="utf-8")
 
     def forget(self):
-        """What the last program left behind. No program runs now."""
+        """What the last program left behind. SQLite may still remove some of it."""
         for path in self.private.glob("*.sqlite*"):
-            path.unlink()
+            path.unlink(missing_ok=True)
+
+    def left(self):
+        """The bytes of every store. Again when SQLite moves some of them meanwhile."""
+        while True:
+            try:
+                return b"".join(path.read_bytes() for path in sorted(self.private.glob("*.sqlite*")))
+            except FileNotFoundError:
+                continue
 
     def run(self, *args, error=None, timeout=120):
         done = subprocess.run([str(arg) for arg in args], cwd=self.folder, env=self.env, capture_output=True, timeout=timeout)

@@ -44,7 +44,7 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `recoveryOutbox` | Optional private directory for [one-time password recovery messages](../examples/browser-auth/README.md). Requires `identity`. Grant access to the trusted sender only and keep the directory outside application file grants. |
 | `mail` | [Mail servers, senders and limits](#send-mail). Without it no mail leaves the machine |
 | `accountMail` | [Links by mail](#mail-links-to-people) to sign in, confirm or change an address, and reset a password. Requires `recoveryOutbox` |
-| `state` | File for what the provider keeps itself, such as mail for a worker. Default: `state.sqlite` beside the executable, made on first use |
+| `state` | File for what the provider keeps itself, such as mail for a worker. Default: `kscript-services-state.sqlite` beside the executable, made on first use |
 | `codes` | How long each mailed code works, in seconds |
 | `tokens` | The [longest life of a named token](#limit-how-long-tokens-last). Requires `identity` |
 | `accounts` | [Powers over every account](#give-an-application-powers-over-accounts) for one application. Requires `identity` |

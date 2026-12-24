@@ -178,8 +178,7 @@ def queued(cli, provider, root):
             assert large.part("plain").startswith("雪 & snow 雪 & snow")
             assert large.files() == {"may.pdf": ("application/pdf", b"%PDF-1.7 \0 end")}
         # A letter that was sent does not stay behind, and the queue never had it.
-        left = b"".join(path.read_bytes() for path in app.private.glob("*.sqlite*"))
-        assert "雪 & snow".encode() not in left
+        assert "雪 & snow".encode() not in app.left()
         app.forget()
 
 

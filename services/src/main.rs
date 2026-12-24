@@ -51,7 +51,7 @@ struct Config {
     account_mail: Option<identity::MailSettings>,
     #[serde(deserialize_with = "object")]
     mail: Option<mail::Settings>,
-    /// Without it `state.sqlite` beside the program.
+    /// Without it `kscript-services-state.sqlite` beside the program.
     state: Option<String>,
     #[serde(deserialize_with = "object")]
     codes: Option<identity::Lifetimes>,
@@ -346,7 +346,7 @@ fn run() -> Result<(), &'static str> {
         .map_err(|_| "configuration")?
         .with_file_name("kscript-services.json");
     let mut settings = config(&path)?;
-    let beside = || path.with_file_name("state.sqlite").display().to_string();
+    let beside = || path.with_file_name("kscript-services-state.sqlite").display().to_string();
     settings.state.get_or_insert_with(beside);
     let mut services = Services::open(settings)?;
     serve(io::stdin(), io::stdout().lock(), &mut services)
