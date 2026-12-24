@@ -6,6 +6,7 @@
 const vscode = require('vscode');
 const { commands, window, workspace } = vscode;
 const { randomBytes } = require('node:crypto');
+const fs = require('node:fs');
 const { snippets, example } = require('./helpers');
 const { range: toRange } = require('./providers');
 
@@ -786,27 +787,7 @@ function registerDocs(context, executable) {
     }));
   }
 
-  // VS Code starts this read-only MCP service on demand. The CLI still
-  // checks the selected tools in each project before serving requests.
-  if (vscode.lm?.registerMcpServerDefinitionProvider && vscode.McpStdioServerDefinition) {
-    const changed = new vscode.EventEmitter();
-    context.subscriptions.push(changed,
-      workspace.onDidChangeWorkspaceFolders(() => changed.fire()),
-      workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('kscript.server.path')) changed.fire(); }),
-      vscode.lm.registerMcpServerDefinitionProvider('kscript.docs', {
-        onDidChangeMcpServerDefinitions: changed.event,
-        provideMcpServerDefinitions() {
-          if (!workspace.isTrusted) return [];
-          const folders = workspace.workspaceFolders || [];
-          return folders.filter(f => f.uri.scheme === 'file').map(folder => {
-            const label = folders.length === 1 ? 'KScript Docs' : 'KScript Docs (' + folder.uri.fsPath + ')';
-            const definition = new vscode.McpStdioServerDefinition(label, executable(), ['mcp', '--env', 'local']);
-            definition.cwd = folder.uri;
-            return definition;
-          });
-        },
-      }));
-  }
+  registerServers(vscode, context, executable);
 
   return {
     connect(server, documents, legend) {
@@ -831,4 +812,62 @@ function registerDocs(context, executable) {
   };
 }
 
-module.exports = { registerDocs };
+/// The MCP server of the CLI, one for each folder. The CLI still checks the
+/// selected tools in each project before it serves requests.
+function registerServers(vscode, context, executable) {
+  const { workspace } = vscode;
+  const cursor = typeof vscode.cursor?.mcp?.registerServer === 'function' ? vscode.cursor.mcp : undefined;
+  const provider = vscode.lm?.registerMcpServerDefinitionProvider && vscode.McpStdioServerDefinition;
+  if (!cursor && !provider) return;
+  const files = () => workspace.isTrusted ? (workspace.workspaceFolders || []).filter(f => f.uri.scheme === 'file') : [];
+  const changed = new vscode.EventEmitter();
+  context.subscriptions.push(changed,
+    workspace.onDidChangeWorkspaceFolders(() => changed.fire()),
+    workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('kscript.server.path')) changed.fire(); }));
+
+  // The CLI takes no link for --dir, but this folder is one the person opened.
+  const real = dir => { try { return fs.realpathSync.native(dir); } catch { return dir; } };
+
+  // Cursor reads no provider. It keeps a server until it is taken away, and
+  // its servers have no folder of their own, so --dir names it.
+  if (cursor) {
+    let names = [];
+    const remove = () => {
+      for (const name of names) {
+        try { cursor.unregisterServer?.(name); } catch { /* Cursor is closing. */ }
+      }
+      names = [];
+    };
+    const register = () => {
+      remove();
+      const folders = files();
+      let command;
+      // Every other command says what is wrong with the setting.
+      try { command = executable(); } catch { return; }
+      folders.forEach((folder, i) => {
+        const name = folders.length === 1 ? 'kscript' : 'kscript-' + (i + 1);
+        const args = ['mcp', '--dir', real(folder.uri.fsPath), '--env', 'local'];
+        cursor.registerServer({ name, server: { command, args, env: {} } });
+        names.push(name);
+      });
+    };
+    context.subscriptions.push(changed.event(register), { dispose: remove });
+    register();
+    return;
+  }
+
+  context.subscriptions.push(vscode.lm.registerMcpServerDefinitionProvider('kscript.docs', {
+    onDidChangeMcpServerDefinitions: changed.event,
+    provideMcpServerDefinitions() {
+      const folders = files();
+      return folders.map(folder => {
+        const label = folders.length === 1 ? 'KScript Docs' : 'KScript Docs (' + folder.uri.fsPath + ')';
+        const definition = new vscode.McpStdioServerDefinition(label, executable(), ['mcp', '--env', 'local']);
+        definition.cwd = folder.uri;
+        return definition;
+      });
+    },
+  }));
+}
+
+module.exports = { registerServers, registerDocs };

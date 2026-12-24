@@ -335,7 +335,76 @@ async function projectNavigation(change) {
   console.log('KScript trusted project provider checks passed');
 }
 
+/// Cursor has a call of its own, and gets one server for each folder.
+function cursorServers() {
+  const { registerServers } = require(path.join(dir, 'docs'));
+  const servers = new Map();
+  const subscriptions = [];
+  let folders, settings, command = cli;
+  const cursor = {
+    registerServer({ name, server }) { assert(!servers.has(name)); servers.set(name, server); },
+    unregisterServer(name) { assert(servers.delete(name)); },
+  };
+  const fake = {
+    cursor: { mcp: cursor },
+    lm: { registerMcpServerDefinitionProvider() { assert.fail('Cursor gets each server once'); } },
+    McpStdioServerDefinition: class {},
+    EventEmitter: class {
+      event = cb => { this.cb = cb; return disposable; };
+      fire() { this.cb?.(); }
+      dispose() {}
+    },
+    workspace: {
+      isTrusted: false, workspaceFolders: [{ uri: fileUri(root) }],
+      onDidChangeWorkspaceFolders(cb) { folders = cb; return disposable; },
+      onDidChangeConfiguration(cb) { settings = () => cb({ affectsConfiguration: () => true }); return disposable; },
+    },
+  };
+  const start = () => registerServers(fake, { subscriptions }, () => {
+    if (!command) throw new Error('No CLI');
+    return command;
+  });
+  start();
+  assert.equal(servers.size, 0);
+  fake.workspace.isTrusted = true;
+  folders();
+  const real = fs.realpathSync.native(root);
+  assert.deepEqual([...servers], [['kscript', { command: cli, args: ['mcp', '--dir', real, '--env', 'local'], env: {} }]]);
+  const other = path.join(root, 'other');
+  fake.workspace.workspaceFolders = [{ uri: fileUri(root) }, { uri: fileUri(other) }, { uri: { scheme: 'vscode-remote', fsPath: '/x' } }];
+  folders();
+  assert.deepEqual([...servers.values()].map(s => s.args[2]), [real, other]);
+  // A folder opened through a link: the CLI would refuse the link itself.
+  if (process.platform !== 'win32') {
+    const link = path.join(root, 'opened-link');
+    fs.symlinkSync(root, link);
+    fake.workspace.workspaceFolders = [{ uri: fileUri(link) }];
+    folders();
+    assert.deepEqual([...servers.values()].map(s => s.args[2]), [real]);
+    fs.unlinkSync(link);
+  }
+  command = '';
+  settings();
+  assert.equal(servers.size, 0);
+  command = cli;
+  settings();
+  fake.workspace.workspaceFolders = undefined;
+  folders();
+  assert.equal(servers.size, 0);
+  fake.workspace.workspaceFolders = [{ uri: fileUri(root) }];
+  folders();
+  subscriptions.forEach(s => s.dispose());
+  assert.equal(servers.size, 0);
+  // Neither editor call: nothing happens.
+  delete fake.lm;
+  fake.cursor = {};
+  subscriptions.length = 0;
+  start();
+  assert.equal(subscriptions.length, 0);
+}
+
 async function exercise() {
+  cursorServers();
   const context = { extensionUri: fileUri(dir), extension: { packageJSON: manifest }, subscriptions: [] };
   await extension.activate(context);
   assert.deepEqual(registered, {});
