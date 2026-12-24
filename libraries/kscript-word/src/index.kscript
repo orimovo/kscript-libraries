@@ -1,0 +1,790 @@
+import "kscript/document" as document
+import "kscript/latex" as latex
+import "kscript/zip" as zip
+
+/// Too much for one Word file. `found` and `limit` count the `unit`, such as `bytes`.
+export error TooLarge { limit: int, found: int, unit: string }
+
+// Stands around what gets its number at the end, such as a link. A document
+// holds no control characters, so no text can look like one.
+@internal
+export const MARK: string = "\u0001"
+// The list that an entry belongs to, until the lists are counted.
+@internal
+export const LIST: string = "\u0002"
+// The namespaces that a part can use.
+@internal
+export const NAMES: string = ' xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+@internal
+export const RELATION: string = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+@internal
+export const CONTENT: string = "application/vnd.openxmlformats-officedocument.wordprocessingml."
+@internal
+export const HEAD: string = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+// What fits into the work of one program, with room for what makes the document.
+@internal
+export const MOST_BYTES: int = 750000
+// Links, lists and ids in 100 parts of a document. One list holds 10,000 items.
+@internal
+export const MOST_MARKS: int = 4900
+
+fn tooLarge(unit: string, found: int, limit: int, fix: string): TooLarge {
+    throw TooLarge "The Word file has {found} {unit}, and at most {limit} fit. {fix}" { limit: limit, found: found, unit: unit }
+}
+
+// What stays the same over the document. Lengths are in twentieths of a point.
+struct Look { settings: document.Settings, size: float, mono: string, headings: list<document.Heading>, numbers: map, pictures: list<document.Picture>, width: int }
+// Where a part stands: the room left and right of it, and the lists around it.
+struct Frame { left: int, right: int, width: int, depth: int, quoted: bool }
+
+// Text
+
+fn escaped(text: string): string => text->replace("&", "&amp;")->replace("<", "&lt;")->replace(">", "&gt;")->replace('"', "&quot;")
+
+fn val(tag: string, value: string): string => "<w:" + tag + ' w:val="' + value + '"/>'
+fn number(tag: string, value: float): string => val(tag, "{value->round()}")
+fn twips(points: float): int => (points * 20)->round()
+
+// Adds up what is made, and stops before the runtime would. A list needs some
+// room for each of its pieces.
+fn fits(bytes: int, more: string): int {
+    let total = bytes + more->toBytes().length + 20
+    if total > 900000 { tooLarge("bytes", total, MOST_BYTES, "Write the rest as a second document.") }
+    return total
+}
+
+fn joined(pieces: list<string>): string {
+    var bytes = 0
+    for piece in pieces { bytes = fits(bytes, piece) }
+    return pieces->join("")
+}
+
+fn run(text: string, look: string = ""): string {
+    var words = escaped(text)
+    // Without the mark a reader can drop these spaces.
+    let open = words->startsWith(" ") or words->endsWith(" ") or words->contains("  ") or words->contains("\n") ? '<w:t xml:space="preserve">' : "<w:t>"
+    if words->contains("\n") { words = words->replace("\n", "</w:t><w:br/>" + open) }
+    return "<w:r>" + (look == "" ? "" : "<w:rPr>" + look + "</w:rPr>") + open + words + "</w:t></w:r>"
+}
+
+fn paragraph(style: string, settings: string, inside: string): string {
+    let about = (style == "" ? "" : val("pStyle", style)) + settings
+    return "<w:p>" + (about == "" ? "" : "<w:pPr>" + about + "</w:pPr>") + inside + "</w:p>"
+}
+
+// Word works out what stands between the marks when a person asks it to.
+fn field(what: string, shown: string, look: string = ""): string {
+    let about = look == "" ? "" : "<w:rPr>" + look + "</w:rPr>"
+    let mark = "<w:r>" + about + '<w:fldChar w:fldCharType="'
+    return mark + 'begin"' + "/></w:r><w:r>" + about + '<w:instrText xml:space="preserve"> ' + what + " </w:instrText></w:r>" + mark + 'separate"/></w:r>' + shown + mark + 'end"/></w:r>'
+}
+
+fn styled(style: string, look: Look, link: bool): string {
+    // The format wants these in this order.
+    return (link ? val("rStyle", "Hyperlink") : "") + (style->contains("m") ? fonts(look.mono) : "") + (style->contains("b") ? "<w:b/>" : "") + (style->contains("i") ? "<w:i/>" : "") + (style->contains("s") ? "<w:strike/>" : "") +
+        (style->contains("m") ? sizes(look.size * 0.9) : "") + (style->contains("^") ? val("vertAlign", "superscript") : style->contains("_") ? val("vertAlign", "subscript") : "")
+}
+
+fn fonts(name: string): string => '<w:rFonts w:ascii="' + escaped(name) + '" w:hAnsi="' + escaped(name) + '" w:cs="' + escaped(name) + '"/>'
+fn sizes(points: float): string => number("sz", points * 2) + number("szCs", points * 2)
+
+fn spanXml(span: document.Span, look: Look): string {
+    if span.style == "n" => return "<w:r><w:rPr>" + val("rStyle", "FootnoteReference") + '</w:rPr><w:footnoteReference w:id="' + escaped(span.text) + '"/></w:r>'
+    let to = document.address(span.to)
+    let id = to->startsWith("#") ? to->slice(1) : ""
+    // The number of a part stays right when a person puts another before it.
+    if id != "" and look.numbers->get(id, "") == span.text and span.text != "" {
+        let kind = look.headings->contains(fn(heading) => heading.id == id) ? " \\r" : ""
+        return field("REF " + MARK + "A" + id + MARK + kind + " \\h", run(span.text, styled(span.style, look, false)))
+    }
+    let words = span.style == "$" ? formula(latex.math(span.text), false) : run(span.text, styled(span.style, look, to != ""))
+    if to == "" => return words
+    return "<w:hyperlink " + (id != "" ? 'w:anchor="' + MARK + "A" + id : 'r:id="' + MARK + "L" + to) + MARK + '" w:history="1">' + words + "</w:hyperlink>"
+}
+
+fn spansXml(spans: list<document.Span>, look: Look): string {
+    if spans.length == 1 => return spanXml(spans[0], look)
+    var out: list<string> = []
+    var bytes = 0
+    for span in spans {
+        let made = spanXml(span, look)
+        bytes = fits(bytes, made)
+        out->push(made)
+    }
+    return out->join("")
+}
+
+// The start and end of what a link leads to.
+fn marked(id: string, inside: string): string => id == "" ? inside : MARK + "S" + id + MARK + inside + MARK + "E" + id + MARK
+
+// Parts
+
+fn alignment(align: string): string => align == "" ? "" : val("jc", align == "justify" ? "both" : align)
+fn sides(left: int, right: int, hanging: int = 0): string => '<w:ind w:left="' + "{left}" + '" w:right="' + "{right}" + '"' + (hanging == 0 ? "" : ' w:hanging="' + "{hanging}" + '"') + "/>"
+fn inset(look: Look): int => twips(look.settings.size * 1.6)
+
+// The style and the place of a plain paragraph.
+fn styleIn(frame: Frame): string => frame.depth > 0 ? "ListParagraph" : frame.quoted ? "Quote" : ""
+fn placeIn(frame: Frame, look: Look): string {
+    let usual = frame.quoted and frame.depth == 0 and frame.left == inset(look) and frame.right == inset(look)
+    return usual or frame.left == 0 and frame.right == 0 ? "" : sides(frame.left, frame.right)
+}
+
+fn headingXml(spans: list<document.Span>, level: int, id: string, number: string, frame: Frame, look: Look): string {
+    let counted = look.settings.numbered and number == "" ? "<w:numPr>" + val("ilvl", "0") + val("numId", "0") + "</w:numPr>" : ""
+    return paragraph("Heading{level}", counted + (counted == "" and placeIn(frame, look) == "" ? "" : sides(frame.left, frame.right)), marked(id, spansXml(spans, look)))
+}
+
+fn itemsXml(items: list<document.Item>, style: document.ListStyle, start: int, frame: Frame, look: Look): string {
+    let deep = frame.depth > 8 ? 8 : frame.depth
+    let letter = match style { bullets => "", letters => "l", roman => "r", any => "d" }
+    let step = inset(look)
+    let left = frame.left + step
+    let inner = Frame(left: left, right: frame.right, width: frame.width - step, depth: frame.depth + 1, quoted: frame.quoted)
+    // The style of the list says this much, unless the list stands in a quote.
+    let place = left == step * (deep + 1) and frame.right == 0 ? "" : sides(left, frame.right, step)
+    let about = "<w:numPr>" + val("ilvl", "{deep}") + val("numId", letter == "" ? "1" : LIST) + "</w:numPr>" + place
+    var out: list<string> = []
+    var bytes = 0
+    for item in items {
+        let made = paragraph("ListParagraph", about, spansXml(item.spans, look)) + partsXml(item.parts, inner, look)
+        bytes = fits(bytes, made)
+        out->push(made)
+    }
+    return letter == "" ? out->join("") : MARK + "N" + letter + "{deep}|{start}" + MARK + out->join("") + MARK + "O" + MARK
+}
+
+fn quoteXml(parts: list<document.Part>, by: list<document.Span>, frame: Frame, look: Look): string {
+    let step = inset(look)
+    let inner = Frame(left: frame.left + step, right: frame.right + step, width: frame.width - step * 2, depth: frame.depth, quoted: true)
+    let who = by.length == 0 ? "" : paragraph(styleIn(inner), placeIn(inner, look) + val("jc", "right"), run("— ") + spansXml(by, look))
+    return partsXml(parts, inner, look) + who
+}
+
+// A caption counts by itself, and its number is what a reference shows.
+fn captionXml(label: string, number: int, words: list<document.Span>, id: string, kind: string, frame: Frame, look: Look, settings: string): string {
+    let start = document.counter(label, number, words)
+    if start == "" and words.length == 0 => return ""
+    let digits = "{number}"
+    let count = start == "" ? marked(id, "") : run(label + " ", "<w:b/>") + marked(id, field("SEQ " + kind + " \\* ARABIC", run(digits, "<w:b/>"), "<w:b/>")) + (words.length == 0 ? "" : run(start->slice(label.length + 1 + digits.length), "<w:b/>"))
+    return paragraph("Caption", settings, count + spansXml(words, look))
+}
+
+// A guess at the widths, which Word changes to what the words need.
+fn columnWidths(table: document.Table, width: int, look: Look): list<int> {
+    if table.widths.length > 0 => return table.widths->map(fn(share) => (share * width)->round())
+    var letters = (0..table.columns)->map(fn(c) => 2)
+    for i in 0..(table.cells.length > table.columns * 200 ? table.columns * 200 : table.cells.length) {
+        let size = table.cells[i].length
+        if size > letters[i % table.columns] { letters[i % table.columns] = size > 60 ? 60 : size }
+    }
+    let sizes = letters->map(fn(count) => (count * look.size * 0.55 + look.size * 1.1) * 20)
+    // Narrow columns keep their width, and the others share the rest.
+    var room: float = width
+    var open = sizes.length
+    var share = 0.0
+    var more = true
+    while more and open > 0 {
+        share = room / open
+        let small = sizes->filter(fn(size) => size <= share)
+        let left = width - small->sum()
+        more = small.length > sizes.length - open
+        open = sizes.length - small.length
+        room = left
+    }
+    let most = open == 0 ? width : room / open
+    return sizes->map(fn(size) => (size > most ? most : size)->floor())
+}
+
+fn grid(widths: list<int>): string => "<w:tblGrid>" + widths->map(fn(width) => '<w:gridCol w:w="' + "{width}" + '"/>')->join("") + "</w:tblGrid>"
+fn cellStart(width: int): string => '<w:tc><w:tcPr><w:tcW w:w="' + "{width}" + '" w:type="dxa"/></w:tcPr>'
+// Some programs do not read the look of a table from its style, so it has that itself.
+fn tableStart(style: string, width: string, frame: Frame, first: bool): string => "<w:tbl><w:tblPr>" + val("tblStyle", style) + width + (frame.left == 0 ? "" : '<w:tblInd w:w="' + "{frame.left}" + '" w:type="dxa"/>') + (first ? "<w:tblBorders>" + border("top", 8) + border("bottom", 8) + "</w:tblBorders><w:tblCellMar>" + padding() + "</w:tblCellMar>" : "") + '<w:tblLook w:val="' + (first ? "0020" : "0000") + '" w:firstRow="' + (first ? "1" : "0") + '" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="1" w:noVBand="1"/></w:tblPr>'
+
+fn tableXml(table: document.Table, frame: Frame, look: Look): string {
+    let widths = columnWidths(table, frame.width, look)
+    let abouts = table.align->chars()->map(fn(side) => side == "r" ? val("jc", "right") : side == "c" ? val("jc", "center") : "")
+    let caption = captionXml(look.settings.labels.table, table.number, table.caption, table.id, "Table", frame, look, "<w:keepNext/>" + placeIn(frame, look))
+    let fixed = table.widths.length > 0
+    let sum: int = widths->sum()
+    var out = [caption, tableStart("ReportTable", '<w:tblW w:w="' + (fixed ? "{sum}" : "0") + '" w:type="' + (fixed ? "dxa" : "auto") + '"/>' , frame, true) + grid(widths)]
+    let columns = table.columns
+    var bytes = 0
+    for row in 0..table.cells.length->divFloor(columns) {
+        var line = row == 0 ? "<w:tr><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>" : "<w:tr>"
+        let edge = row == 0 ? "bottom" : row - 1 == document.aboveFoot(table) ? "top" : ""
+        for c in 0..columns { line += (edge != "" ? cellStart(widths[c])->replace("</w:tcPr>", "<w:tcBorders>" + border(edge, 4) + "</w:tcBorders></w:tcPr>") : fixed ? cellStart(widths[c]) : "<w:tc>") + paragraph(row == 0 ? "TableHead" : "TableText", abouts[c], spansXml(document.cell(table, row, c), look)) + "</w:tc>" }
+        line += "</w:tr>"
+        bytes = fits(bytes, line)
+        out->push(line)
+    }
+    out->push("</w:tbl>")
+    // Two tables without a paragraph between them become one.
+    out->push(gapXml(look.settings.size * 0.8))
+    return joined(out)
+}
+
+fn gapXml(points: float): string => paragraph("", '<w:spacing w:before="0" w:after="0" w:line="' + "{points > 1584 ? 31680 : points < 0.05 ? 1 : twips(points)}" + '" w:lineRule="exact"/>', "")
+
+fn placeOf(pictures: list<document.Picture>, picture: document.Picture): int {
+    for i in 0..pictures.length {
+        if pictures[i].data == picture.data => return i
+    }
+    return -1
+}
+
+fn pictureXml(picture: document.Picture, frame: Frame, look: Look): string {
+    let settings = look.settings
+    // A pixel is 1/96 of an inch, as in a browser and a PDF.
+    var width = picture.share > 0 ? frame.width / 20 * picture.share : picture.width * 0.75
+    if width > frame.width / 20 { width = frame.width / 20 }
+    var height = width * picture.height / picture.width
+    let room = settings.height - settings.margins.top - settings.margins.bottom - (picture.caption.length > 0 or picture.number > 0 ? settings.size * 3 : settings.size)
+    if height > room {
+        width = width * room / height
+        height = room
+    }
+    let size = 'cx="' + "{(width * 12700)->round()}" + '" cy="' + "{(height * 12700)->round()}" + '"/>'
+    let place = placeOf(look.pictures, picture) + 1
+    let drawing = "http://schemas.openxmlformats.org/drawingml/2006/"
+    let image = '<w:r><w:drawing><wp:inline xmlns:wp="' + drawing + 'wordprocessingDrawing" distT="0" distB="0" distL="0" distR="0"><wp:extent ' + size + '<wp:docPr id="' + MARK + "D" + MARK + '" name="Picture ' + "{place}" + '" descr="' + escaped(picture.alt) +
+        '"/><a:graphic xmlns:a="' + drawing + 'main"><a:graphicData uri="' + drawing + 'picture"><pic:pic xmlns:pic="' + drawing + 'picture"><pic:nvPicPr><pic:cNvPr id="0" name="picture' + "{place}.{picture.kind}" + '"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="picture' + "{place}" +
+        '"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext ' + size + '</a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>'
+    let align = val("jc", "{picture.align}")
+    let below = captionXml(settings.labels.figure, picture.number, picture.caption, picture.id, "Figure", frame, look, placeIn(frame, look) + align)
+    return paragraph("Figure", (below == "" ? "" : "<w:keepNext/>") + placeIn(frame, look) + align, below == "" ? marked(picture.id, image) : image) + below
+}
+
+// Room on both sides of a formula, for the number on the right.
+fn formulaXml(source: string, id: string, number: int, frame: Frame, look: Look): string {
+    let made = "<m:oMathPara>" + formula(latex.math(source), true) + "</m:oMathPara>"
+    if number == 0 => return paragraph("Formula", placeIn(frame, look), marked(id, made))
+    let side = (frame.width * 0.12)->round()
+    let widths = [side, frame.width - side * 2, side]
+    let count = run("(") + marked(id, field("SEQ Equation \\* ARABIC", run("{number}"))) + run(")")
+    return tableStart("Plain", '<w:tblW w:w="' + "{frame.width}" + '" w:type="dxa"/>', frame, false) + grid(widths) + "<w:tr><w:trPr><w:cantSplit/></w:trPr>" + cellStart(widths[0]) + paragraph("Formula", "", "") + "</w:tc>" + cellStart(widths[1]) + paragraph("Formula", "", made) + "</w:tc>" +
+        cellStart(widths[2])->replace("</w:tcPr>", val("vAlign", "center") + "</w:tcPr>") + paragraph("Formula", val("jc", "right"), count) + "</w:tc></w:tr></w:tbl>" + gapXml(1)
+}
+
+fn columnsXml(columns: list<document.Column>, frame: Frame, look: Look): string {
+    let room = inset(look)
+    let space = frame.width - room * (columns.length - 1)
+    if space < look.size * 80 * columns.length { tooLarge("columns for the width of the page", columns.length, columns.length - 1, "Use fewer columns, or a wider page.") }
+    var widths: list<int> = []
+    for i in 0..columns.length { widths->push((space * columns[i].share)->floor() + (i < columns.length - 1 ? room : 0)) }
+    let sum: int = widths->sum()
+    var out = [tableStart("Plain", '<w:tblW w:w="' + "{sum}" + '" w:type="dxa"/>', frame, false)->replace("<w:tblLook", '<w:tblLayout w:type="fixed"/><w:tblLook') + grid(widths) + "<w:tr>"]
+    for i in 0..columns.length {
+        let last = i == columns.length - 1
+        let start = last ? cellStart(widths[i]) : cellStart(widths[i])->replace("</w:tcPr>", '<w:tcMar><w:right w:w="' + "{room}" + '" w:type="dxa"/></w:tcMar></w:tcPr>')
+        let inside = partsXml(columns[i].parts, Frame(left: 0, right: 0, width: widths[i] - (last ? 0 : room), depth: 0, quoted: false), look)
+        // A cell has to end with a paragraph.
+        out->push(start + inside + (inside->endsWith("</w:p>") ? "" : gapXml(1)) + "</w:tc>")
+    }
+    out->push("</w:tr></w:tbl>")
+    out->push(gapXml(look.settings.size * 0.6))
+    return joined(out)
+}
+
+// The headings as Word would list them. Only Word knows the pages, and adds
+// them when it opens the file.
+fn contentsXml(title: string, depth: int, look: Look): string {
+    let shown = look.headings->filter(fn(heading) => heading.level <= depth)
+    var out = [title == "" ? "" : paragraph("ContentsTitle", "", run(title))]
+    let begin = '<w:r><w:fldChar w:fldCharType="begin" w:dirty="true"/></w:r><w:r><w:instrText xml:space="preserve"> TOC \\o "1-' + "{depth}" + '" \\h \\z \\u </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+    for i in 0..shown.length {
+        let heading = shown[i]
+        let words = run((heading.number == "" ? "" : heading.number + "  ") + heading.text)
+        let aim = MARK + "A" + heading.id + MARK
+        let page = '<w:fldSimple w:instr=" PAGEREF ' + aim + ' \\h " w:dirty="true"/>'
+        out->push(paragraph("TOC{heading.level}", "", (i == 0 ? begin : "") + '<w:hyperlink w:anchor="' + aim + '" w:history="1">' + words + "<w:r><w:tab/></w:r>" + page + "</w:hyperlink>"))
+    }
+    out->push(paragraph("", '<w:spacing w:after="0"/>', (shown.length == 0 ? begin : "") + '<w:r><w:fldChar w:fldCharType="end"/></w:r>'))
+    return '<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val="Table of Contents"/><w:docPartUnique/></w:docPartObj></w:sdtPr><w:sdtContent>' + joined(out) + "</w:sdtContent></w:sdt>"
+}
+
+fn textXml(spans: list<document.Span>, align: string, frame: Frame, look: Look): string => paragraph(styleIn(frame), placeIn(frame, look) + alignment(align), spansXml(spans, look))
+
+fn partXml(made: document.Part, frame: Frame, look: Look): string => match made {
+    document.Part.heading(spans, level, id, number, any) => headingXml(spans, level, id, number, frame, look),
+    document.Part.text(spans, align) => textXml(spans, align, frame, look),
+    document.Part.items(items, style, start) => itemsXml(items, style, start, frame, look),
+    document.Part.quote(parts, by) => quoteXml(parts, by, frame, look),
+    document.Part.code(text, any) => paragraph("Code", placeIn(frame, look), run(text)),
+    document.Part.table(table) => tableXml(table, frame, look),
+    document.Part.picture(picture) => pictureXml(picture, frame, look),
+    document.Part.formula(source, id, number) => formulaXml(source, id, number, frame, look),
+    document.Part.contents(title, depth) => contentsXml(title, depth, look),
+    document.Part.columns(columns) => columnsXml(columns, frame, look),
+    document.Part.space(points) => gapXml(points),
+    document.Part.rule => paragraph("Rule", placeIn(frame, look), ""),
+    document.Part.pageBreak => paragraph("", '<w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/>', '<w:r><w:br w:type="page"/></w:r>')
+}
+
+fn partsXml(parts: list<document.Part>, frame: Frame, look: Look): string {
+    var out: list<string> = []
+    var bytes = 0
+    for one in parts {
+        let made = partXml(one, frame, look)
+        bytes = fits(bytes, made)
+        out->push(made)
+    }
+    return out->join("")
+}
+
+// Formulas
+
+fn formula(nodes: list<latex.Node>, block: bool): string => "<m:oMath>" + rowXml(nodes, "", block) + "</m:oMath>"
+
+fn part(tag: string, nodes: list<latex.Node>, font: string, block: bool): string => "<m:{tag}>" + rowXml(nodes, font, block) + "</m:{tag}>"
+fn mval(tag: string, value: string): string => "<m:" + tag + ' m:val="' + value + '"/>'
+
+fn letters(text: string, look: string): string => "<m:r>" + (look == "" ? "" : "<m:rPr>" + look + "</m:rPr>") + '<w:rPr><w:rFonts w:ascii="Cambria Math" w:hAnsi="Cambria Math"/></w:rPr><m:t xml:space="preserve">' + escaped(text) + "</m:t></m:r>"
+// Word draws a dotted box where a piece is missing, and nothing for this.
+fn nothing(): string => letters("\u200b", "")
+
+fn lookOf(font: string): string => match font {
+    "rm" => mval("sty", "p"),
+    "bf" => mval("sty", "b"),
+    "it" => mval("sty", "i"),
+    "sf" => mval("scr", "sans-serif") + mval("sty", "p"),
+    "tt" => mval("scr", "monospace") + mval("sty", "p"),
+    "bb" => mval("scr", "double-struck") + mval("sty", "p"),
+    "cal" => mval("scr", "script") + mval("sty", "p"),
+    "frak" => mval("scr", "fraktur") + mval("sty", "p"),
+    any => ""
+}
+
+fn spaceXml(em: float): string => em < 0.1 ? "" : letters(em < 0.2 ? "\u2009" : em < 0.24 ? "\u2005" : em < 0.3 ? "\u2004" : em < 0.4 ? "\u00a0" : em < 0.8 ? "\u2002" : "\u2003"->repeat(em->round()), "")
+
+fn nodeXml(node: latex.Node, font: string, block: bool): string => match node {
+    latex.Node.atom(text, any) => letters(text, "ΓΔΘΛΞΠΣΥΦΨΩ"->contains(text) and font == "" ? mval("sty", "p") : lookOf(font)),
+    latex.Node.words(text, own) => letters(text, "<m:nor/>" + (own == "bf" ? mval("sty", "b") : own == "it" ? mval("sty", "i") : "")),
+    latex.Node.space(em) => spaceXml(em),
+    latex.Node.group(body) => rowXml(body, font, block),
+    latex.Node.styled(own, body) => rowXml(body, own, block),
+    latex.Node.fraction(top, bottom, bar, any) => fractionXml(top, bottom, bar, font),
+    latex.Node.root(body, index) => "<m:rad>" + (index.length == 0 ? "<m:radPr>" + mval("degHide", "1") + "</m:radPr><m:deg/>" : part("deg", index, font, false)) + part("e", body, font, false) + "</m:rad>",
+    latex.Node.scripts(base, below, above) => scriptsXml(base.length == 0 ? nothing() : rowXml(base, font, block), below, above, font, false),
+    latex.Node.operator(text, any, any) => letters(text, mval("sty", "p")),
+    latex.Node.fenced(left, right, body) => fence(left, right, part("e", body, font, block)),
+    latex.Node.matrix(form, sides, cells) => matrixXml(form, sides, cells, font, block),
+    latex.Node.accent(accent, body) => accentXml(accent, body, font)
+}
+
+// One without a line is a binomial, which stands in brackets.
+fn fractionXml(top: list<latex.Node>, bottom: list<latex.Node>, bar: bool, font: string): string {
+    let made = "<m:f>" + (bar ? "" : "<m:fPr>" + mval("type", "noBar") + "</m:fPr>") + part("num", top, font, false) + part("den", bottom, font, false) + "</m:f>"
+    return bar ? made : fence("(", ")", "<m:e>" + made + "</m:e>")
+}
+
+fn fence(left: string, right: string, inside: string): string => "<m:d><m:dPr>" + mval("begChr", escaped(left)) + mval("endChr", escaped(right)) + "</m:dPr>" + inside + "</m:d>"
+
+fn scriptsXml(base: string, below: list<latex.Node>, above: list<latex.Node>, font: string, limits: bool): string {
+    let e = "<m:e>" + base + "</m:e>"
+    if limits {
+        let low = below.length == 0 ? base : "<m:limLow>" + e + part("lim", below, font, false) + "</m:limLow>"
+        return above.length == 0 ? low : "<m:limUpp><m:e>" + low + "</m:e>" + part("lim", above, font, false) + "</m:limUpp>"
+    }
+    if below.length > 0 and above.length > 0 => return "<m:sSubSup>" + e + part("sub", below, font, false) + part("sup", above, font, false) + "</m:sSubSup>"
+    return below.length > 0 ? "<m:sSub>" + e + part("sub", below, font, false) + "</m:sSub>" : "<m:sSup>" + e + part("sup", above, font, false) + "</m:sSup>"
+}
+
+fn accentXml(name: string, body: list<latex.Node>, font: string): string {
+    let e = part("e", body, font, false)
+    if name->endsWith("line") => return "<m:bar><m:barPr>" + mval("pos", name == "overline" ? "top" : "bot") + "</m:barPr>" + e + "</m:bar>"
+    let sign = match name { "vec" => "\u20d7", "bar" => "\u0305", "dot" => "\u0307", "ddot" => "\u0308", "tilde" => "\u0303", "widetilde" => "\u0303", any => "\u0302" }
+    return "<m:acc><m:accPr>" + mval("chr", sign) + "</m:accPr>" + e + "</m:acc>"
+}
+
+fn matrixXml(form: string, sides: string, cells: list<latex.Cell>, font: string, block: bool): string {
+    let columns = sides.length
+    var out = ""
+    if form in ["aligned", "split", "gathered"] {
+        // Every second sign lines up a column, and the others end one.
+        for i in 0..cells.length {
+            let c = i % columns
+            out += (c == 0 ? "<m:e>" : letters("&", "")) + rowXml(cells[i].nodes, font, block) + (c == columns - 1 ? "</m:e>" : "")
+        }
+        return "<m:eqArr>" + out + "</m:eqArr>"
+    }
+    for i in 0..cells.length { out += (i % columns == 0 ? "<m:mr>" : "") + part("e", cells[i].nodes, font, false) + (i % columns == columns - 1 ? "</m:mr>" : "") }
+    let kinds = sides->chars()->map(fn(side) => "<m:mc><m:mcPr>" + mval("count", "1") + mval("mcJc", side == "l" ? "left" : side == "r" ? "right" : "center") + "</m:mcPr></m:mc>")->join("")
+    let made = "<m:m><m:mPr>" + mval("plcHide", "1") + "<m:mcs>" + kinds + "</m:mcs></m:mPr>" + out + "</m:m>"
+    let around = match form { "pmatrix" => "()", "bmatrix" => "[]", "Bmatrix" => "\{\}", "vmatrix" => "||", "Vmatrix" => "‖‖", "cases" => "\{", any => "" }
+    return around == "" ? made : fence(around->slice(0, 1), around->slice(1), "<m:e>" + made + "</m:e>")
+}
+
+// A sum, an integral or a word such as `sin` holds what follows it.
+// `below` and `above` are what stands there.
+struct Sign { text: string, named: bool, limits: bool, below: list<latex.Node>, above: list<latex.Node> }
+
+fn signOf(node: latex.Node): Sign? => match node {
+    latex.Node.operator(text, named, limits) => Sign(text: text, named: named, limits: limits, below: [], above: []),
+    latex.Node.scripts(base, below, above) => base.length == 1 ? withLimits(signOf(base[0]), below, above) : null,
+    any => null
+}
+
+fn withLimits(sign: Sign?, below: list<latex.Node>, above: list<latex.Node>): Sign? => sign == null or sign.below.length + sign.above.length > 0 ? null : Sign(text: sign.text, named: sign.named, limits: sign.limits, below: below, above: above)
+
+// Where the piece after a sign ends: a sum goes on to the next `=`, and a word
+// takes one piece, or what is in the brackets after it.
+fn reach(nodes: list<latex.Node>, from: int, named: bool): int {
+    var at = from
+    var open = 0
+    while at < nodes.length {
+        let kind = latex.mathKind(nodes[at])
+        if open == 0 and kind in ["r", "p", ")"] => return at
+        if kind == "(" { open += 1 } else if kind == ")" { open -= 1 }
+        at += 1
+        if named and open == 0 and kind != "" and kind != "f" => return at
+    }
+    return at
+}
+
+fn signXml(sign: Sign, inside: string, font: string, block: bool): string {
+    let e = "<m:e>" + (inside == "" ? nothing() : inside) + "</m:e>"
+    let limits = sign.limits and block
+    if sign.named {
+        let name = letters(sign.text, mval("sty", "p"))
+        return "<m:func><m:fName>" + (sign.below.length + sign.above.length == 0 ? name : scriptsXml(name, sign.below, sign.above, font, limits)) + "</m:fName>" + e + "</m:func>"
+    }
+    let hidden = (sign.below.length == 0 ? mval("subHide", "1") : "") + (sign.above.length == 0 ? mval("supHide", "1") : "")
+    return "<m:nary><m:naryPr>" + mval("chr", sign.text) + mval("limLoc", limits ? "undOvr" : "subSup") + hidden + "</m:naryPr>" + part("sub", sign.below, font, false) + part("sup", sign.above, font, false) + e + "</m:nary>"
+}
+
+fn rowXml(nodes: list<latex.Node>, font: string, block: bool): string {
+    var out = ""
+    var at = 0
+    while at < nodes.length {
+        let sign = signOf(nodes[at])
+        at += 1
+        if sign == null { out += nodeXml(nodes[at - 1], font, block) } else {
+            let end = reach(nodes, at, sign.named)
+            out += signXml(sign, rowXml(nodes->slice(at, end), font, block), font, block)
+            at = end
+        }
+    }
+    return out
+}
+
+// The numbers that are known at the end
+
+// `urls` are the links in their order, `names` the names of what a link leads
+// to, and `lists` the lists that count. `open` has the lists around a place.
+struct Turn { links: map, urls: list<string>, names: map, lists: list<string>, open: list<int>, count: int }
+
+// A name that Word takes: letters, digits and `_`, at most 40.
+fn named(id: string, at: int): string {
+    let known = document.LETTERS + document.DIGITS
+    return id->slice(0, 30)->chars()->map(fn(char) => known->contains(char) ? char : "_")->join("") + "_{at}"
+}
+
+struct Counted { text: string, turn: Turn }
+
+fn counted(text: string, before: Turn): Counted {
+    let marks = text->countOf(MARK)->divFloor(2)
+    if marks == 0 => return Counted(text: text, turn: before)
+    if marks > MOST_MARKS { tooLarge("links, lists and formulas in 100 parts", marks, MOST_MARKS, "Write the rest as a second document.") }
+    var links = before.links
+    var urls = before.urls
+    var names = before.names
+    var lists = before.lists
+    var open = before.open
+    var count = before.count
+    var out: list<string> = []
+    var inside = false
+    var bytes = 0
+    for piece in text->split(MARK) {
+        if not inside { out->push(open.length == 0 ? piece : piece->replace(LIST, "{open->last()}")) } else {
+            let what = piece->slice(0, 1)
+            let value = piece->slice(1)
+            if what == "L" {
+                if not links->has(value) {
+                    urls->push(value)
+                    links = links->set(value, "link{urls.length}")
+                }
+                out->push(links->get(value))
+            } else if what == "N" {
+                let parts = value->slice(1)->split("|")
+                lists->push('<w:abstractNumId w:val="' + (value->startsWith("l") ? "2" : value->startsWith("r") ? "3" : "1") + '"/><w:lvlOverride w:ilvl="' + parts[0] + '"><w:startOverride w:val="' + parts[1] + '"/></w:lvlOverride>')
+                open->push(lists.length + 2)
+            } else if what == "O" {
+                open = open->take(open.length - 1)
+            } else if what == "D" {
+                count += 1
+                out->push("{count}")
+            } else {
+                if not names->has(value) { names = names->set(value, names.length + 1) }
+                let place: int = names->get(value)
+                let name = named(value, place)
+                out->push(what == "A" ? name : what == "S" ? '<w:bookmarkStart w:id="' + "{place}" + '" w:name="' + name + '"/>' : '<w:bookmarkEnd w:id="' + "{place}" + '"/>')
+            }
+        }
+        if out.length > 0 { bytes = fits(bytes, out->last()) }
+        inside = not inside
+    }
+    return Counted(text: out->join(""), turn: Turn(links: links, urls: urls, names: names, lists: lists, open: open, count: count))
+}
+
+// The other files
+
+fn relations(made: list<string>): string => HEAD + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + made->join("") + "</Relationships>"
+fn relation(id: string, kind: string, target: string): string => '<Relationship Id="' + id + '" Type="' + (kind->contains(":") ? kind : RELATION + kind) + '" Target="' + target + '"/>'
+fn linksOf(urls: list<string>): string {
+    var out: list<string> = []
+    var bytes = 0
+    for i in 0..urls.length {
+        let made = '<Relationship Id="link' + "{i + 1}" + '" Type="' + RELATION + 'hyperlink" Target="' + escaped(urls[i]) + '" TargetMode="External"/>'
+        bytes = fits(bytes, made)
+        out->push(made)
+    }
+    return out->join("")
+}
+
+fn style(id: string, name: string, about: string, look: string, based: string = "Normal", next: string = "", kind: string = "paragraph"): string {
+    return '<w:style w:type="' + kind + '"' + (id in ["Normal", "TableNormal", "DefaultFont"] ? ' w:default="1"' : "") + ' w:styleId="' + id + '">' + val("name", name) + (based == "" ? "" : val("basedOn", based)) + (next == "" ? "" : val("next", next)) + "<w:qFormat/>" + (about == "" ? "" : "<w:pPr>" + about + "</w:pPr>") + (look == "" ? "" : "<w:rPr>" + look + "</w:rPr>") + "</w:style>"
+}
+
+fn spaced(before: float, after: float, lines: float = 0): string => '<w:spacing w:before="' + "{twips(before)}" + '" w:after="' + "{twips(after)}" + '"' + (lines == 0 ? "" : ' w:line="' + "{(lines * 240)->round()}" + '" w:lineRule="auto"') + "/>"
+
+fn margin(side: string, width: int): string => "<w:" + side + ' w:w="' + "{width}" + '" w:type="dxa"/>'
+fn padding(): string => margin("top", 40) + margin("left", 90) + margin("bottom", 40) + margin("right", 90)
+fn border(side: string, width: int): string => "<w:" + side + ' w:val="single" w:sz="' + "{width}" + '" w:space="0" w:color="auto"/>'
+
+fn stylesXml(look: Look, font: string): string {
+    let settings = look.settings
+    let size = settings.size
+    let step = inset(look)
+    let accent = settings.accent == "" ? "" : val("color", settings.accent->slice(1)->upper())
+    let left = val("jc", "left")
+    var out = [
+        HEAD + "<w:styles" + NAMES + "><w:docDefaults><w:rPrDefault><w:rPr>" + fonts(font)->replace("/>", ' w:eastAsia="' + escaped(font) + '"/>') + sizes(size) + '<w:lang w:val="' + settings.language + '"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults>',
+        // A font has some room between its lines already. Not every program reads
+        // the font of the defaults above, so the style has it as well.
+        style("Normal", "Normal", spaced(0, size * 0.55, settings.lineHeight / 1.15) + alignment("{settings.align}"), fonts(font) + sizes(size), based: ""),
+        style("DefaultFont", "Default Paragraph Font", "", "", based: "", kind: "character")->replace("<w:qFormat/>", "<w:semiHidden/>"),
+        '<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:semiHidden/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar>' + margin("top", 0) + margin("left", 108) + margin("bottom", 0) + margin("right", 108) + "</w:tblCellMar></w:tblPr></w:style>",
+        '<w:style w:type="table" w:styleId="ReportTable"><w:name w:val="Report Table"/><w:basedOn w:val="TableNormal"/><w:tblPr><w:tblBorders>' + border("top", 8) + border("bottom", 8) + "</w:tblBorders><w:tblCellMar>" + padding() + '</w:tblCellMar></w:tblPr><w:tblStylePr w:type="firstRow"><w:tcPr><w:tcBorders>' + border("bottom", 4) + "</w:tcBorders></w:tcPr></w:tblStylePr></w:style>",
+        '<w:style w:type="table" w:styleId="Plain"><w:name w:val="Side by Side"/><w:basedOn w:val="TableNormal"/><w:tblPr><w:tblCellMar>' + margin("left", 0) + margin("right", 0) + "</w:tblCellMar></w:tblPr></w:style>",
+        style("Title", "Title", "<w:keepNext/>" + spaced(0, size * 0.4, 1) + val("jc", "center"), "<w:b/>" + accent + sizes(size * 1.9), next: "Subtitle"),
+        style("Subtitle", "Subtitle", "<w:keepNext/>" + spaced(0, size * 0.4) + val("jc", "center"), sizes(size * 1.05), next: "Normal")
+    ]
+    let scales = [1.45, 1.2, 1.05, 1.0, 1.0, 1.0]
+    for level in 1..=6 {
+        let numbers = settings.numbered ? "<w:numPr>" + val("ilvl", "{level - 1}") + val("numId", "2") + "</w:numPr>" : ""
+        out->push(style("Heading{level}", "heading {level}", "<w:keepNext/><w:keepLines/>" + numbers + spaced(size * (level == 1 ? 1.5 : 1.1), size * 0.4, 1) + left + val("outlineLvl", "{level - 1}"), "<w:b/>" + (level > 4 ? "<w:i/>" : "") + accent + sizes(size * scales[level - 1]), next: "Normal"))
+        out->push(style("TOC{level}", "toc {level}", '<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="' + "{look.width}" + '"/></w:tabs>' + spaced(level == 1 ? size * 0.25 : 0, size * 0.1) + '<w:ind w:left="' + "{step * (level - 1)}" + '"/>' + left, level == 1 ? "<w:b/>" : "")->replace("<w:qFormat/>", ""))
+    }
+    out->push(style("ContentsTitle", "Contents Title", "<w:keepNext/>" + spaced(size, size * 0.4) + left, "<w:b/>" + accent + sizes(size * 1.2)))
+    out->push(style("ListParagraph", "List Paragraph", spaced(0, size * 0.2), ""))
+    out->push(style("Quote", "Quote", sides(step, step), ""))
+    out->push(style("Code", "Code", '<w:shd w:val="clear" w:color="auto" w:fill="F4F4F4"/>' + spaced(size * 0.3, size * 0.7, 1) + left, fonts(look.mono) + "<w:noProof/>" + sizes(size * 0.86)))
+    out->push(style("Caption", "caption", spaced(size * 0.4, size * 0.4, 1) + left, sizes(size * 0.92)))
+    out->push(style("Figure", "Figure", spaced(size * 0.6, size * 0.4, 1), ""))
+    out->push(style("Formula", "Formula", spaced(size * 0.3, size * 0.5, 1) + val("jc", "center"), ""))
+    out->push(style("TableText", "Table Text", spaced(0, 0, 1) + left, ""))
+    out->push(style("TableHead", "Table Head", "<w:keepNext/>", "<w:b/>", based: "TableText"))
+    out->push(style("Rule", "Rule", "<w:pBdr>" + '<w:bottom w:val="single" w:sz="4" w:space="1" w:color="auto"/></w:pBdr>' + spaced(0, size * 0.8, 0.5), ""))
+    out->push(style("Header", "header", spaced(0, 0, 1) + left, sizes(size * 0.85) + ""))
+    out->push(style("Footer", "footer", spaced(0, 0, 1) + left, sizes(size * 0.85)))
+    out->push(style("FootnoteText", "footnote text", spaced(0, size * 0.15, 1) + left, sizes(size * 0.82)))
+    out->push(style("FootnoteReference", "footnote reference", "", val("vertAlign", "superscript"), based: "DefaultFont", kind: "character")->replace("<w:qFormat/>", ""))
+    out->push(style("Hyperlink", "Hyperlink", "", (accent == "" ? val("color", "0563C1") : accent) + val("u", "single"), based: "DefaultFont", kind: "character")->replace("<w:qFormat/>", ""))
+    return out->join("") + "</w:styles>"
+}
+
+fn level(at: int, form: string, text: string, step: int, look: string = "", heading: bool = false): string => '<w:lvl w:ilvl="' + "{at}" + '">' + val("start", "1") + val("numFmt", form) + (heading ? val("pStyle", "Heading{at + 1}") : "") + (heading ? val("suff", "space") : "") + val("lvlText", text) + val("lvlJc", "left") + "<w:pPr>" + (heading ? '<w:ind w:left="0" w:firstLine="0"/>' : '<w:ind w:left="' + "{step * (at + 1)}" + '" w:hanging="' + "{step}" + '"/>') + "</w:pPr>" + (look == "" ? "" : "<w:rPr>" + look + "</w:rPr>") + "</w:lvl>"
+
+fn numberingXml(lists: list<string>, look: Look): string {
+    let step = inset(look)
+    let kinds = [
+        (0..9)->map(fn(at) => level(at, "bullet", at % 2 == 0 ? "•" : "–", step))->join(""),
+        (0..9)->map(fn(at) => level(at, "decimal", "%{at + 1}.", step))->join(""),
+        (0..9)->map(fn(at) => level(at, "lowerLetter", "%{at + 1}.", step))->join(""),
+        (0..9)->map(fn(at) => level(at, "lowerRoman", "%{at + 1}.", step))->join(""),
+        look.settings.numbered ? (0..6)->map(fn(at) => level(at, "decimal", (1..=at + 1)->map(fn(n) => "%{n}")->join(".") + " ", step, heading: true))->join("") : ""
+    ]
+    var out = [HEAD + "<w:numbering" + NAMES + ">"]
+    for i in 0..kinds.length {
+        if kinds[i] != "" { out->push('<w:abstractNum w:abstractNumId="' + "{i}" + '">' + val("multiLevelType", "multilevel") + kinds[i] + "</w:abstractNum>") }
+    }
+    out->push('<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>')
+    if look.settings.numbered { out->push('<w:num w:numId="2"><w:abstractNumId w:val="4"/></w:num>') }
+    for i in 0..lists.length { out->push('<w:num w:numId="' + "{i + 3}" + '">' + lists[i] + "</w:num>") }
+    return joined(out) + "</w:numbering>"
+}
+
+// A header or footer: left, middle and right parts between tabs.
+fn runningXml(tag: string, name: string, line: string, look: Look): string {
+    let settings = look.settings
+    let pieces = line->split("\t")
+    var out = ""
+    for i in 0..pieces.length {
+        if i > 0 { out += "<w:r><w:tab/></w:r>" }
+        // One pass over the braces, so a title that holds one stays text.
+        for bit in ("\}" + pieces[i])->split("\{") {
+            let slot = bit->before("\}")
+            if slot == "page" { out += field("PAGE", run("1")) } else if slot == "pages" { out += field("NUMPAGES", run("1")) }
+            let words = (slot == "title" ? settings.title : slot == "author" ? settings.author : slot == "date" ? settings.date : "") + bit->after("\}")
+            if words != "" { out += run(words) }
+        }
+    }
+    let tabs = pieces.length == 1 ? val("jc", "center") : '<w:tabs><w:tab w:val="center" w:pos="' + "{look.width->divFloor(2)}" + '"/><w:tab w:val="right" w:pos="' + "{look.width}" + '"/></w:tabs>'
+    return HEAD + "<w:{tag}" + NAMES + ">" + paragraph(name, tabs, out) + "</w:{tag}>"
+}
+
+fn footnotesXml(notes: list<document.Note>, look: Look): string {
+    let line = fn(id: string, kind: string): string => '<w:footnote w:type="' + kind + '" w:id="' + id + '"><w:p><w:pPr>' + spaced(0, 0, 1) + "</w:pPr><w:r><w:{kind}/></w:r></w:p></w:footnote>"
+    var out = [HEAD + "<w:footnotes" + NAMES + ">" + line("-1", "separator") + line("0", "continuationSeparator")]
+    var bytes = 0
+    for i in 0..notes.length {
+        let made = '<w:footnote w:id="' + "{i + 1}" + '">' + paragraph("FootnoteText", "", "<w:r><w:rPr>" + val("rStyle", "FootnoteReference") + "</w:rPr><w:footnoteRef/></w:r>" + run(" ") + spansXml(notes[i].spans, look)) + "</w:footnote>"
+        bytes = fits(bytes, made)
+        out->push(made)
+    }
+    return joined(out) + "</w:footnotes>"
+}
+
+// A date as the format wants it, or nothing.
+fn dated(date: string): string => date.length == 10 and date->split("-").length == 3 and date->replace("-", "").length == 8 and date->replace("-", "")->containsOnly("0123456789") ? date : ""
+
+fn propertiesXml(settings: document.Settings): string {
+    let dc = 'xmlns:dc="http://purl.org/dc/elements/1.1/"'
+    var out = HEAD + '<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" ' + dc + ' xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
+    for name, words in {"dc:title": settings.title, "dc:creator": settings.author, "dc:subject": settings.subject, "cp:keywords": settings.keywords, "dc:language": settings.language} {
+        if words != "" { out += "<{name}>" + escaped(words) + "</{name}>" }
+    }
+    let day = dated(settings.date)
+    if day != "" { out += '<dcterms:created xsi:type="dcterms:W3CDTF">' + day + 'T00:00:00Z</dcterms:created><dcterms:modified xsi:type="dcterms:W3CDTF">' + day + "T00:00:00Z</dcterms:modified>" }
+    return out + "</cp:coreProperties>"
+}
+
+fn settingsXml(notes: bool): string {
+    let word = "http://schemas.microsoft.com/office/word"
+    return HEAD + "<w:settings" + NAMES + '><w:defaultTabStop w:val="720"/><w:characterSpacingControl w:val="doNotCompress"/>' + (notes ? '<w:footnotePr><w:footnote w:id="-1"/><w:footnote w:id="0"/></w:footnotePr>' : "") + '<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="' + word + '" w:val="15"/></w:compat><m:mathPr><m:mathFont m:val="Cambria Math"/><m:defJc m:val="centerGroup"/></m:mathPr></w:settings>'
+}
+
+// The pictures of some parts, and the numbers that a reference can show.
+struct Seen { pictures: list<document.Picture>, numbers: map }
+
+fn seenIn(parts: list<document.Part>, before: Seen): Seen {
+    var seen = before
+    for made in parts { seen = seenPart(made, seen) }
+    return seen
+}
+
+fn noted(seen: Seen, id: string, number: int): Seen => id == "" or number == 0 ? seen : Seen(pictures: seen.pictures, numbers: seen.numbers->set(id, "{number}"))
+
+fn seenPart(made: document.Part, seen: Seen): Seen => match made {
+    document.Part.table(table) => noted(seen, table.id, table.number),
+    document.Part.formula(any, id, number) => noted(seen, id, number),
+    document.Part.picture(picture) => noted(placeOf(seen.pictures, picture) >= 0 ? seen : Seen(pictures: seen.pictures->push(picture), numbers: seen.numbers), picture.id, picture.number),
+    document.Part.quote(parts, any) => seenIn(parts, seen),
+    document.Part.items(items, any, any) => seenItems(items, seen),
+    document.Part.columns(columns) => seenColumns(columns, seen),
+    any => seen
+}
+
+fn seenItems(items: list<document.Item>, before: Seen): Seen {
+    var seen = before
+    for item in items { seen = seenIn(item.parts, seen) }
+    return seen
+}
+
+fn seenColumns(columns: list<document.Column>, before: Seen): Seen {
+    var seen = before
+    for column in columns { seen = seenIn(column.parts, seen) }
+    return seen
+}
+
+/// The document as a Word file, for `routes.bytes` or `io.replaceBytes`. A person can change everything in it: headings, lists, tables, captions, footnotes and formulas are the real ones of Word.
+/// `font` is the name of a font for the text, which has to be on the computer of the reader.
+/// The same document gives the same bytes. Throws TooLarge when the file would have more than fits, and document.DocumentError.
+@example {
+    import "kscript/document" as document
+
+    let file = word.bytes(document.new(title: "Birds")->text("Three owls."))
+    assert(file->slice(0, 2) == "PK"->toBytes())
+}
+export fn bytes(doc: document.Document, font: string = ""): bytes {
+    let made = document.settled(doc)
+    let settings = made.settings
+    if settings.width > 1584 or settings.height > 1584 { tooLarge("points in the width or height of the paper", (settings.width > settings.height ? settings.width : settings.height)->round(), 1584, "Use a smaller paper.") }
+    var seen = Seen(pictures: [], numbers: {})
+    for page in made.pages { seen = seenIn(page.parts, seen) }
+    var numbers = seen.numbers
+    for heading in made.headings { numbers = numbers->set(heading.id, heading.number == "" ? heading.text : heading.number) }
+    let around = settings.margins
+    let width = twips(settings.width - around.left - around.right)
+    let look = Look(settings: settings, size: settings.size, mono: "Courier New", headings: made.headings, numbers: numbers, pictures: seen.pictures, width: width)
+    let frame = Frame(left: 0, right: 0, width: width, depth: 0, quoted: false)
+
+    var turn = Turn(links: {}, urls: [], names: {}, lists: [], open: [], count: 0)
+    var body: list<string> = []
+    var size = 0
+    if settings.titleBlock and settings.title != "" {
+        if settings.titlePage { body->push(gapXml((settings.height - around.top - around.bottom) * 0.22)) }
+        body->push(paragraph("Title", "", run(settings.title)))
+        for line in settings.under { body->push(paragraph("Subtitle", "", run(line))) }
+        body->push(gapXml(settings.size * 1.2))
+    }
+    for page in made.pages {
+        let done = counted(partsXml(page.parts, frame, look), turn)
+        turn = done.turn
+        size = fits(size, done.text)
+        body->push(done.text)
+    }
+    let notes = counted(made.notes.length == 0 ? "" : footnotesXml(made.notes, look), Turn(links: {}, urls: [], names: turn.names, lists: turn.lists, open: [], count: turn.count))
+    let aims = linksOf(turn.urls)
+    let below = linksOf(notes.turn.urls)
+    // All files stand in one list, which holds as much as one value.
+    let pictures: int = seen.pictures->map(fn(picture) => picture.data.length)->sum()
+    let total = size + [notes.text, aims, below]->map(fn(text) => text->toBytes().length)->sum() + (pictures * 1.5)->round()
+    if total > MOST_BYTES { tooLarge("bytes", total, MOST_BYTES, "A byte of a picture counts as one and a half. Write the rest as a second document, or use smaller pictures.") }
+    var links = [relation("styles", "styles", "styles.xml"), relation("numbering", "numbering", "numbering.xml"), relation("settings", "settings", "settings.xml")]
+    var kinds = ""
+    var files: list<zip.File> = []
+    let add = fn(name: string, content: string|bytes): zip.File => zip.file("word/" + name, content)
+    var refs = ""
+    for tag, line in {header: settings.header, footer: settings.footer} {
+        if line == "" { continue }
+        let short = tag == "header" ? "hdr" : "ftr"
+        files->push(add("{tag}.xml", runningXml(short, tag == "header" ? "Header" : "Footer", line, look)))
+        links->push(relation(tag, tag, "{tag}.xml"))
+        kinds += '<Override PartName="/word/' + tag + '.xml" ContentType="' + CONTENT + tag + '+xml"/>'
+        refs += "<w:{tag}Reference" + ' w:type="default" r:id="' + tag + '"/>'
+    }
+    if notes.text != "" {
+        files->push(add("footnotes.xml", notes.text))
+        links->push(relation("footnotes", "footnotes", "footnotes.xml"))
+        kinds += '<Override PartName="/word/footnotes.xml" ContentType="' + CONTENT + 'footnotes+xml"/>'
+        if notes.turn.urls.length > 0 { files->push(add("_rels/footnotes.xml.rels", relations([below]))) }
+    }
+    for i in 0..seen.pictures.length {
+        let name = "media/picture{i + 1}.{seen.pictures[i].kind}"
+        files->push(add(name, seen.pictures[i].data))
+        links->push(relation("picture{i + 1}", "image", name))
+    }
+    links->push(aims)
+
+    let wide = settings.width > settings.height ? ' w:orient="landscape"' : ""
+    let section = "<w:sectPr>" + refs + '<w:pgSz w:w="' + "{twips(settings.width)}" + '" w:h="' + "{twips(settings.height)}" + '"' + wide + '/><w:pgMar w:top="' + "{twips(around.top)}" + '" w:right="' + "{twips(around.right)}" + '" w:bottom="' + "{twips(around.bottom)}" + '" w:left="' + "{twips(around.left)}" +
+        '" w:header="' + "{twips(around.top * 0.45)}" + '" w:footer="' + "{twips(around.bottom * 0.45)}" + '" w:gutter="0"/>' + (settings.titlePage ? "<w:titlePg/>" : "") + "</w:sectPr>"
+    let main = HEAD + "<w:document" + NAMES + "><w:body>" + joined(body) + section + "</w:body></w:document>"
+    let family = font != "" ? font : match settings.font { sans => "Arial", mono => "Courier New", any => "Times New Roman" }
+    let types = HEAD + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpeg" ContentType="image/jpeg"/><Override PartName="/word/document.xml" ContentType="' + CONTENT + 'document.main+xml"/>' +
+        ["styles", "numbering", "settings"]->map(fn(name) => '<Override PartName="/word/' + name + '.xml" ContentType="' + CONTENT + name + '+xml"/>')->join("") + kinds + '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>'
+    var all = [
+        zip.file("[Content_Types].xml", types),
+        zip.file("_rels/.rels", relations([relation("document", "officeDocument", "word/document.xml"), relation("properties", "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties", "docProps/core.xml")])),
+        zip.file("docProps/core.xml", propertiesXml(settings)),
+        add("document.xml", main),
+        add("_rels/document.xml.rels", relations(links)),
+        add("styles.xml", stylesXml(look, family)),
+        add("numbering.xml", numberingXml(notes.turn.lists, look)),
+        add("settings.xml", settingsXml(notes.text != ""))
+    ]
+    for file in files { all->push(file) }
+    return zip.bytes(all)
+}

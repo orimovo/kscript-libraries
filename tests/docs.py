@@ -66,8 +66,8 @@ def cli_pages(kscript, root, env):
     with ZipFile(editor, "w") as archive:
         archive.writestr("extension/package.json",
                          json.dumps(dict(publisher="orimovo", name="kscript-ide", version=version)))
-    subprocess.run([sys.executable, "-B", catalog, "--editor", editor, "--output", output], check=True,
-                   capture_output=True)
+    subprocess.run([sys.executable, "-B", catalog, "--editor", editor, "--output", output,
+                    "--compiler", doc["result"]["version"]], check=True, capture_output=True)
     env = dict(env, KSCRIPT_CATALOG=str(output / "kscript-libraries-v1.json"))
     site = root / "site"
     proc, doc = run([kscript, "docs", "--export", site, "--env", "dev", "--json"], env=env)
