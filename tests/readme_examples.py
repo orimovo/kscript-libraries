@@ -31,8 +31,8 @@ INVENTORY = {
        "middleware net policy process query router search shared storage style test xml docs-site static-site",
     2: "ai crypto desktop docker html openapi providers redis release sql view convert job auth",
     3: "client i18n migration server terminal web",
-    4: "calendar orm mail io http",
-    5: "",
+    4: "calendar orm io http",
+    5: "mail",
     6: "component queue",
     8: "routes",
 }
@@ -224,7 +224,7 @@ def exercise(cli, service, root, case, code, first):
         (app / entry).write_text(code, encoding="utf-8")
         entry = "probe.test.kscript"
     grants = []
-    if case.startswith(("crypto:", "queue:", "shared:", "sql:", "orm:")) or case in ("component:3", "job:1", "mail:4", "migration:3"):
+    if case.startswith(("crypto:", "queue:", "shared:", "sql:", "orm:")) or case in ("component:3", "job:1", "mail:5", "migration:3"):
         db = app / "data.sqlite"
         config = {"database": str(db)}
         if case.startswith("crypto:"):
@@ -235,6 +235,10 @@ def exercise(cli, service, root, case, code, first):
             config = {"shared": {"path": str(db)}}
         (root / "kscript-services.json").write_text(json.dumps(config), encoding="utf-8")
         grants = ["--service", service]
+    if case == "mail:4":
+        (app / "data").mkdir()
+        (app / "data/invoice.pdf").write_bytes(b"%PDF-1.7\n\xff")
+        grants = ["--read", app / "data"]
     if case in ("io:1", "storage:1"):
         data = app / "data"
         folder = data / "notes" if case == "storage:1" else data

@@ -75,6 +75,28 @@ if result.accepted { echo "Accepted" }
 
 For disposable tests only, `http://127.0.0.1:PORT` with an explicit provider grant supports a local receiver and synthetic keys. The [integration test](../../tests/mail.py) exercises this path, the fake and the queue on the locked VM and standalone runtime. Run `python3 -B tests/mail.py /path/to/kscript /path/to/kscript-services`. No live provider or mailbox is involved.
 
+## Attach files
+
+```kscript
+import "kscript/io" as io
+import "kscript/mail" as mail
+
+let note = mail.compose("shop@books.test", "ann@books.test", "Your invoice", "Hi Ann")
+    ->attach("Invoice May.pdf", io.readBytes("invoice.pdf"))
+echo note.attachments?.length
+```
+
+| Rule | Detail |
+| --- | --- |
+| Size | 716,800 bytes together, at most 8 files. A very long text leaves less room |
+| Name | What the reader sees, up to 128 characters. No path, quote, control character or character that hides the ending |
+| Type | From the end of the name: PDF, pictures, office files, text, csv, ics, zip, mp3, wav, mp4. Anything else is `application/octet-stream` |
+| Where from | Any `bytes`: a file, [another server](../kscript-client/README.md#pictures-and-other-bytes), an [upload](../kscript-routes/README.md#files-in-a-form) with `->bytes()`, or text with `->toBytes()` |
+| A mailable | `Welcome->message(to:, name:)->attach(…)->send(apiKey)` |
+| A queue | ⚠️ `payload` and `prepare` refuse a mail with files, because a queue has room for 65,536 bytes. Store the name of the file, and attach it in the worker |
+
+More than 524,288 bytes in one request need `kscript-services` 0.1.0-rc.17. For a larger file send a link.
+
 ## Send in the background
 
 A request stores the mail in a [queue](../kscript-queue/README.md) and is done. A worker sends it, tries again when that fails and keeps the reason if it never works. Add `kscript/queue` to the manifest with `"service": true`.
@@ -117,4 +139,4 @@ for item in Outbox->failures() { echo "{item.id}: {item.code} {item.message}" }
 
 `note->payload()` and `mail.restore(job.payload)` still work for a worker loop of your own, up to 8,192 characters. See the [worker example](../../tests/mail-send.test.kscript) and the [background test](../../tests/mail-queue.test.kscript).
 
-This package covers single-recipient messages over HTTP. SMTP, CC, BCC, file attachments and mail template discovery remain outside this API.
+This package covers single-recipient messages over HTTP. SMTP, CC, BCC, pictures inside the text and mail template discovery remain outside this API.
