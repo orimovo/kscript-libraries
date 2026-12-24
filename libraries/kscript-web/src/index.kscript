@@ -440,11 +440,18 @@ fn showable(name: string): bool {
     return not name->startsWith("_") and not (plain in ["pass", "pin", "otp"]) and secrets->count(fn(word) => plain->contains(word)) == 0
 }
 
+// A list of a hidden type is not hidden itself, but its items are.
+fn covered(value: any): bool {
+    if value->type() != "list" => return value->isHidden()
+    let items: list = value
+    return items->count(fn(item) => covered(item)) > 0
+}
+
 fn showing(values: map, names: list<string>): map {
     var shown = {}
     for name in names {
         // A value the application marked `hidden` stays out as well.
-        if showable(name) and values->has(name) and not values[name]->isHidden() => shown = shown->set(name, values[name])
+        if showable(name) and values->has(name) and not covered(values[name]) => shown = shown->set(name, values[name])
     }
     return shown
 }
@@ -521,7 +528,7 @@ export fn problem(self: Form, name: string, message: string, input?: map): Form 
     let checked: map = input ?? {}
     let found: Problem = {path: name, expected: "", message: message, code: ""}
     let keep: list<string> = self.keep ?? []
-    return failed(self, self.problems->push(found), keep->filter(fn(key) => checked->has(key) and not checked[key]->isHidden()))
+    return failed(self, self.problems->push(found), keep->filter(fn(key) => checked->has(key) and not covered(checked[key])))
 }
 
 /// Refuses the input from inside a handler, for a rule that no type says:

@@ -275,7 +275,7 @@ routes {
 | The page | Takes one `web.Form`, and may take path segments, `request: http.Request` and values of a provider. It cannot take the body |
 | It returns | Markup of a view, or a `web.Response` for headers of its own. Its status 200 becomes that of the form. Any other status stays |
 | Shown again | Every declared field except `hidden` and `private` ones, uploads and names that read like a secret, [listed here](../kscript-web/README.md#show-a-form-again) |
-| ⚠️ A signed-in form | Call `auth.browserPost` first in the handler, as on any route. The page is not proof of who asks. Its next proof and [Referrer-Policy](../kscript-auth/README.md#referrer-policy) are the page's: return `routes.html(…)->withHeader("Referrer-Policy", auth.referrerPolicy)` |
+| ⚠️ A signed-in form | Call `auth.browserPost` first in the handler, as on any route. Refused input never gets that far, and another site can post it, so the page knows nothing of who asks. Before it shows an account or its next proof, let it take `request: http.Request` and call `auth.browserPost` too, with the proof in `web.body(request).values`. It also sends the [Referrer-Policy](../kscript-auth/README.md#referrer-policy): return `routes.html(…)->withHeader("Referrer-Policy", auth.referrerPolicy)` |
 
 Needs a compiler with `->refused` (after 0.16.0). To read the form yourself, use [`web.form`](../kscript-web/README.md#show-a-form-again).
 

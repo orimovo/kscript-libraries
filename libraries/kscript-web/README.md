@@ -133,7 +133,7 @@ A form sends only text. `NewBook.fromForm(form.values)` reads each field as its 
 
 | Never shown again | Why |
 | --- | --- |
-| A field declared `hidden` or `private`, also when `keep` lists it | The failure and the checked value say which these are |
+| A field declared `hidden` or `private`, or a list of a hidden type, also when `keep` lists it | The failure and the checked value say which these are |
 | A field that `keep` does not list | It may be one the page does not hold |
 | A name that starts with `_`, is `pass`, `pin` or `otp`, or contains `password`, `passwd`, `pwd`, `passphrase`, `passcode`, `secret`, `token`, `csrf`, `apikey`, `cvv`, `cvc` or `onetimecode` | It may hold a secret that nobody declared as one |
 

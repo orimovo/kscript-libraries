@@ -182,6 +182,20 @@ assert(short->message("number") != "" and short->message("name") == "" and short
 assert(short->message("number", "Twelve digits") == "Twelve digits" and short->message("name", "Your name") == "")
 let again = short->again("<p>page</p>")
 assert(again.status == http.unprocessableContent and again.contentType == "text/html" and again.body == "<p>page</p>")
+// A list is held back when its items are of a hidden type, in both directions.
+type Backup with [string] { min: 4, hidden: true }
+struct Recovery { name: string, codes: list<Backup>, notes: list<string> }
+fn recovery(body: string): web.Form {
+    let form = web.form(posted(body), keep: ["name", "codes", "notes"])
+    let input: Recovery = Recovery.fromForm(form.values) catch Type => return form->refused(err)
+    return form->problem("name", "Taken", input)
+}
+for body in ["name=Ada&codes=4711&notes=a", "name=Ada&codes=4711&codes=4712&notes=a", "name=Ada&codes=47&notes=a"] {
+    let sent = recovery(body)
+    assert(sent.shown->keys() == ["name", "notes"] and sent->old("codes") == "" and not sent->chosen("codes", "4711"))
+}
+let backups: Recovery = {name: "Ada", codes: ["4711"], notes: ["a"]}
+assert(web.fill(backups).shown == {name: "Ada", notes: ["a"]})
 // A failure that does not say what may be shown shows nothing.
 assert(web.form(posted("title=a"), keep: ["title"])->refused({path: "title", expected: "Title"}).shown == {})
 let data = web.form(posted("title=a", accept: "*/*"), keep: ["title"])->problem("title", "Taken")->again("<p>page</p>")
