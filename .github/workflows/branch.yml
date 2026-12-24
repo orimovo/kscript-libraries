@@ -17,7 +17,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: branch-${{ github.event_name }}-${{ github.ref }}
+  # Runs by hand on one branch with different compilers must not stop each other.
+  group: branch-${{ github.event_name }}-${{ github.ref }}-${{ inputs.compiler }}
   cancel-in-progress: true
 
 jobs:
