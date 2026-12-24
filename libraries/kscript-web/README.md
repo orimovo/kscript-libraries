@@ -137,12 +137,14 @@ A form sends only text, so the names say how to read it. `web.body(request, …)
 
 ⚠️ List only fields that may be shown in `keep`. Leave out passwords, hidden inputs and `hidden` fields: a posted text does not say that its field is hidden. A name that starts with `_`, is `pass`, `pin` or `otp`, or contains `password`, `passwd`, `pwd`, `passphrase`, `passcode`, `secret`, `token`, `csrf`, `apikey`, `cvv`, `cvc` or `onetimecode` is never kept, even when listed. A handler that takes a typed parameter, such as `input: NewBook`, always answers JSON.
 
+A form with files has `enctype="multipart/form-data"`, and its struct names [`http.Upload`](../kscript-routes/README.md#files-in-a-form). `form->message("photo")` works for it. `form->old("photo")` is empty, because a browser never takes a file back.
+
 With the sign-in of [kscript/auth](../kscript-auth/README.md#browser-sessions), check `auth.browserPost` before you show the page again, and pass the proof it accepted to the page as its own parameter. Send the page with its [Referrer-Policy](../kscript-auth/README.md#referrer-policy), as in `form->again(…)->withHeader("Referrer-Policy", auth.referrerPolicy)`, or the next post is refused.
 
 | Cannot be read | Status |
 | --- | --- |
 | Broken JSON or form text, or a control field such as `_token` sent twice | 400 |
-| A form over 8,192 characters or 128 fields | 413 |
+| A form over 8,192 characters or 128 fields, not counting files | 413 |
 | Another media type or charset | 415 |
 | JSON that is not an object | 422 |
 

@@ -112,10 +112,32 @@ A frame may start with the field `read` (from 0.1.0-rc.15). The mark asks the pr
 | Marked operation | Check |
 | --- | --- |
 | `sql.query` | One SELECT. PostgreSQL runs it in a `READ ONLY` transaction that is always rolled back. SQLite runs it only if the prepared statement is read-only, with a fixed function list |
-| `http.request` with `GET` or `HEAD` | The usual origin, header and size checks. A method override header such as `X-HTTP-Method-Override` is `read_only` |
+| `http.request` or `http.requestBytes` with `GET` or `HEAD` | The usual origin, header and size checks. A method override header such as `X-HTTP-Method-Override` is `read_only` |
 | Anything else, including a second mark | `read_only`, before any store or connection is used |
 
 An unmarked `sql.query` runs with the same protection. ⚠️ A `READ ONLY` transaction does not stop PostgreSQL administration functions or extensions with their own connections ([limits](../libraries/kscript-sql/README.md#bound-values-and-migrations)). Use a least-privilege role. Tests: [service_reads.rs](../tests/service_reads.rs) and [service_reads.py](../tests/service_reads.py).
+
+## Bytes and large answers
+
+From 0.1.0-rc.17 a frame may end with bytes, and an answer may come in parts.
+
+| Frame | Reply |
+| --- | --- |
+| `features` | Also lists `bytes` and `stream` |
+| Fields, then one last field whose length has bit 31 set | That field is bytes and not text. Only `http.requestBytes` takes one |
+| `http.requestBytes`, method, URL, milliseconds, `maxBytes`, an empty field, headers … | Status, an empty field, headers …, and the body as bytes |
+| `stream`, id, milliseconds, `http.download`, URL, `maxBytes`, headers … | Status, an empty field, headers …, and the first part of a 2xx answer |
+| `next`, id | The next part of up to 256 KiB, or no bytes: that was all |
+| `cancel`, id | Drops the download and closes its connection |
+
+| Limit | Value |
+| --- | --- |
+| Frame of text only | 1 MiB, as before |
+| Frame that ends in bytes | 1,114,112 bytes, of which 1 MiB are the bytes |
+| One download | 4 GiB and 15 minutes, one at a time per process |
+| Silence of the other server | 5 seconds, then `timeout` |
+
+An answer that ends before its `Content-Length` is `network`. The host keeps the parts in a file of its own and gives it a name only after the last one. Tests: [service_bytes.rs](../tests/service_bytes.rs) and [client_files.py](../tests/client_files.py).
 
 ## Stop a read
 
@@ -123,7 +145,7 @@ From 0.1.0-rc.16 the host can stop a marked read and keep this process. Every fr
 
 | Frame | Reply |
 | --- | --- |
-| `features` | `within`. An older provider answers with an error, so a host can tell |
+| `features` | `within`, and more in later versions. An older provider answers with an error, so a host can tell |
 | `within`, id, milliseconds, `read`, operation … | The reply of the read, or `cancelled`. Without the mark: `read_only`. The time is capped at 5 seconds |
 | `cancel`, id | Empty if it stopped the running read with that id, else `not_running`. A malformed one is `input` |
 
@@ -186,7 +208,7 @@ kscript tree main.kscript --why kscript/auth --locked
 kscript run main.kscript --service /srv/notebook/bin/kscript-services-linux-x64 --locked
 ```
 
-Each active worker reuses a private subprocess and its database connections. The process receives no command arguments, environment credentials or service path from the script. The runtime passes UTF-8 fields over bounded pipes. A failed exchange retires that connection without replay. Never assume that a timed-out operation rolled back. Use idempotency keys and check persisted state before retrying writes. Monitor the combined memory of the app and its workers, including password hashing, database caches and native dialogs.
+Each active worker reuses a private subprocess and its database connections. The process receives no command arguments, environment credentials or service path from the script. The runtime passes fields over bounded pipes. A failed exchange retires that connection without replay. Never assume that a timed-out operation rolled back. Use idempotency keys and check persisted state before retrying writes. Monitor the combined memory of the app and its workers, including password hashing, database caches and native dialogs.
 
 ## Ed25519 in `crypto`
 

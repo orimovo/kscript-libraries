@@ -183,7 +183,7 @@ routes {
 
 ## Read a request body
 
-A handler parameter typed by an interface, such as `input: NewBook`, takes a URL-encoded form or a JSON object. Both are checked against the interface before the handler runs, and text converts to the declared type in both.
+A handler parameter typed by an interface, such as `input: NewBook`, takes a form or a JSON object. Both are checked against the interface before the handler runs, and text converts to the declared type in both.
 
 ```text
 POST /store  Content-Type: application/json  {"title":"Dune","pages":412}
@@ -196,7 +196,7 @@ POST /store  Content-Type: application/json  {"title":"Dune","pages":412}
 | JSON that does not parse, repeats a key, has a number out of range, or holds over 48 levels, 10,000 items in one list or 100,000 values | 400 with a message |
 | A form over 8,192 characters or 128 fields | 413 with a message |
 | JSON that is not an object, a malformed form, or another media type or charset | 422 with a message |
-| Over 524,288 bytes | 413 |
+| Over 917,504 bytes, or a form with [more than its files may hold](#files-in-a-form) | 413 |
 
 ### Lists in a form
 
@@ -224,9 +224,55 @@ routes {
 | `->form(lists: ["tags"])` | One value or none is a list too. A form cannot say so itself |
 | `->form(numbers: ["related"])` | The values of a list are numbers. A field with one value needs a name here only when it may be left blank, such as `age?: int` |
 | `->form(flags: ["gift"])` | An unchecked box is `false` |
-| `->bodyLimit(4096)` | 413 for a body over that many bytes, form, JSON or other. It can only lower the 524,288 the server reads |
+| `->bodyLimit(4096)` | 413 for a body over that many bytes, form, JSON or other. It can only lower what the server reads |
 
 A typed handler always answers JSON. To show the form again with its messages, use [`web.form`](../kscript-web/README.md#show-a-form-again).
+
+### Files in a form
+
+A field typed `http.Upload`, or a struct of your own with it, takes a file. The page needs `enctype="multipart/form-data"`.
+
+```kscript
+import "kscript/http" as http
+import "kscript/routes" as routes
+import "kscript/web" as web
+
+struct Photo with [http.Upload] {
+    rule size <= 5000000
+    rule type in ["image/png", "image/jpeg", "image/webp"]
+}
+struct NewAlbum { title: string, photo: Photo, more?: list<Photo> }
+
+fn store(album: NewAlbum): web.Response {
+    if not album.photo->save(album.photo.name) => return routes.text("That name is taken", http.conflict)
+    return routes.text("{album.title}: {album.photo.name}, {album.photo.size} bytes", http.created)
+}
+fn show(name: string): web.Response => routes.file(http.file(name), show: true)
+
+routes {
+    post("/albums", store)->form(lists: ["more"])
+    get("/photos/:name", show)
+}
+```
+
+```sh
+kscript serve main.kscript --write photos --read photos --locked
+```
+
+| The visitor sends | Answer |
+| --- | --- |
+| A picture that fits | The handler runs. [`name`, `type`, `size`, `->bytes()` and `->save(name)`](../kscript-http/README.md#take-a-form-with-files) |
+| A PDF called `cat.png`, a picture over 5,000,000 bytes, or none | 422 that names `photo` |
+| More than all the files of the type may hold, and 64 KiB for the rest | 413, before the files are read |
+| Files that the type does not name | They are dropped |
+
+- The largest form follows from the types. A file without a `rule size` line has 1 MiB, and a list has room for 16 files.
+- A form over 1 MiB waits below `--write` in a file without a name. Without that flag it answers 413. The guards of the route run first, so nobody they refuse sends a file. They run a second time when the form is there.
+- At most 8 large forms arrive at a time. One more answers 503 with `Retry-After`. A visitor who sends nothing for 5 seconds, or less than 16 KiB a second, is dropped.
+- In one-shot mode, without `--serve`, a form has the 5 seconds of its request.
+- `web.form` reads such forms too, and puts a message beside the field of a file. It never sends a file back: the visitor chooses it again.
+
+⚠️ `routes` checks no origin for a form with files either. See the note on `auth.browserPost` below.
 
 ### Notes
 
@@ -247,6 +293,31 @@ JSON bodies need a compiler with `text->parseJson()`, newer than 0.5.0.
 ⚠️ Do not call `http.serveFile` inside a handler that also returns a response: the reply is sent twice, and the server logs `KS_STREAM` for every file. A handler can return `routes.Files` with its own `prefix` instead.
 
 ## Return a response
+
+### Bytes and files
+
+```kscript
+import "kscript/http" as http
+import "kscript/routes" as routes
+import "kscript/web" as web
+
+fn sums(): web.Response => routes.bytes("date,sum\n2026-12-24,12\n"->toBytes(), "sums.csv")
+fn film(): web.Response => routes.file(http.file("film.mp4"), show: true)
+fn report(month: slug): web.Response => routes.file(http.file("reports/{month}.pdf"), name: "Report {month}.pdf")
+
+routes {
+    get("/sums.csv", sums)
+    get("/film", film)
+    get("/reports/:month", report)
+}
+```
+
+| Call | Answer |
+| --- | --- |
+| `routes.bytes(data, name, show, status)` | Bytes the handler made. The browser saves them as `name` |
+| `routes.file(http.file(name), name, show)` | A file of any size below `--read`, or 404 |
+
+`withHeader` and `addCookie` work on both. The [types, names and `show`](../kscript-http/README.md#answer-with-bytes-or-a-file) are those of `kscript/http`.
 
 ### Session cookies
 
@@ -273,7 +344,7 @@ JSON bodies need a compiler with `text->parseJson()`, newer than 0.5.0.
 
 Take the cookie from `kscript/auth`. The form is checked, not the id: a handler that builds the id from request text can fix a session. A cookie that `kscript/http` refuses ends the connection with no reply.
 
-A handler that returns text replies 200 with `text/plain`. A handler that returns a `web.Response` chooses the status and content type. The compiler binds each handler by its static result, so both can sit in one block. Build one with `routes.text(body, status)`, `routes.html(markup)` or `routes.json(encoded)`. A record or interface result answers JSON 200, and `routes.Redirect` answers 303. A handler must return text or responses on every path, not both. A server error never sends the handler's body, except one built with `routes.failure`. This needs a compiler with `handleText` selection hooks and kscript/routes 0.3.0-rc.1. Use 0.2.0 with older compilers.
+A handler that returns text replies 200 with `text/plain`. A handler that returns a `web.Response` chooses the status and content type. The compiler binds each handler by its static result, so both can sit in one block. Build one with `routes.text(body, status)`, `routes.html(markup)`, `routes.json(encoded)`, `routes.bytes` or `routes.file`. A record or interface result answers JSON 200, and `routes.Redirect` answers 303. A handler must return text or responses on every path, not both. A server error never sends the handler's body, except one built with `routes.failure`. This needs a compiler with `handleText` selection hooks and kscript/routes 0.3.0-rc.1. Use 0.2.0 with older compilers.
 
 ## Matching and responses
 

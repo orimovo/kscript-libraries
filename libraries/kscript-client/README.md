@@ -1,6 +1,6 @@
 # Bounded HTTP client
 
-`kscript/client` sends UTF-8 requests through the optional `kscript-services` provider. The project declares the adapter, the HTTP types and the library that can invoke the adapter. For sibling package directories, add these entries to the application's `dependencies`.
+`kscript/client` sends HTTP requests through the optional `kscript-services` provider, with text, with [bytes](#pictures-and-other-bytes) or into [a file](#download-into-a-folder). The project declares the adapter, the HTTP types and the library that can invoke the adapter. For sibling package directories, add these entries to the application's `dependencies`.
 
 ```json
 {
@@ -29,15 +29,70 @@ if reply.ok { echo reply.body }
 | `denied` | Origin outside the grant or service disabled |
 | `input`, `limit` | Invalid arguments or exceeded size limit |
 | `timeout`, `network` | Deadline, DNS, TLS or connection failure |
-| `encoding`, `protocol`, `unavailable` | Unsupported content encoding, invalid UTF-8, malformed reply or local client unavailable |
+| `encoding` | A `Content-Encoding`, or text that is not UTF-8. Ask for [bytes](#pictures-and-other-bytes) |
+| `protocol`, `unavailable` | A malformed reply, or a provider that is missing or too old for the call |
 
-A `parallel` entry may call `get` and `head`, but not `request` (also with `GET`) or `post`. `GET` is a read by convention only: a server that changes state on `GET` still does. `head` refuses method override headers with `read_only`. This needs KScript 0.12.0 or later and `kscript-services` 0.1.0-rc.15 or later.
+A `parallel` entry may call `get`, `getBytes` and `head`, but not `request` (also with `GET`), `post` or a download. `GET` is a read by convention only: a server that changes state on `GET` still does. `head` refuses method override headers with `read_only`. This needs KScript 0.12.0 or later and `kscript-services` 0.1.0-rc.15 or later.
 
 An origin grants the whole host, scheme and port. Configure trusted HTTPS origins without paths, queries, wildcards, credentials or fragments. Plain HTTP requires an explicitly listed numeric loopback origin. The provider checks TLS certificates and hostnames, ignores proxies and returns redirects to the caller. It does not retry requests. A failed write may already have taken effect.
 
-One 1–4,000 ms deadline covers DNS through the last body chunk. The enclosing KScript request can expire earlier. Request and response bodies each have a 512 KiB ceiling. The response limit can be lowered with `maxBytes`. URLs use ASCII and at most 8,192 bytes. Both directions allow 64 headers, 8 KiB per name/value pair and 32 KiB total. The client rejects duplicate request headers and reserves framing, connection, encoding negotiation, host and proxy headers. GET and HEAD must have empty request bodies.
+One 1–4,000 ms deadline covers DNS through the last body chunk. The enclosing KScript request can expire earlier. A request body is at most 1 MiB. A response body is at most 524,288 bytes, or what `maxBytes` says, up to 917,504. Over 524,288 bytes either way needs `kscript-services` 0.1.0-rc.17. URLs use ASCII and at most 8,192 bytes. Both directions allow 64 headers, 8 KiB per name/value pair and 32 KiB total. The client rejects duplicate request headers and reserves framing, connection, encoding negotiation, host and proxy headers. GET and HEAD must have empty request bodies.
 
-The [loopback tests](../../tests/webstack.py) cover both KScript backends, origin checks, grants, chunked bodies, timeouts and TLS refusal.
+## Pictures and other bytes
+
+```kscript
+import "kscript/client" as client
+import "kscript/http" as http
+
+let picture = client.getBytes("https://images.example.org/cat.png")
+if not picture.ok => throw Picture "No picture: {picture.code}"
+let sent = client.requestBytes(http.Method.PUT, "https://store.example.org/cat.png", picture.body,
+    headers: [["Content-Type", picture->header("Content-Type") ?? "image/png"]])
+echo "{sent.status}"
+```
+
+`getBytes(url, timeout, maxBytes)` and `requestBytes(method, url, body, headers, timeout, maxBytes)` have the limits of `request`. A `BytesResponse` is a `Response` whose `body` is [`bytes`](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#bytes): `body->utf8Text()` gives text, or null, and `body->toBase64()` text for any contents.
+
+## Download into a folder
+
+A file that is too large for a value goes straight into the folder of `--write`, with at most 256 KiB of it in memory.
+
+```kscript
+import "kscript/client" as client
+
+let film = client.download("https://media.example.org/film.mp4", "film.mp4", timeout: 10m, maxBytes: 2000000000)
+if not film.ok => throw Film "Not downloaded: {film.code}"
+echo "{film.size} bytes, {film.sha256}"
+```
+
+Give the package the right to save, beside the one for the service, and run `kscript lock main.kscript` again.
+
+```json
+{"kscript/client": {"path": "kscript-client", "service": true, "write": true}}
+```
+
+```sh
+kscript run main.kscript --service /absolute/path/to/kscript-services --write files --locked
+```
+
+| Call | A name that is taken | Manifest and flag |
+| --- | --- | --- |
+| `download(url, to, headers, timeout = 5s, maxBytes = 67108864)` | `exists`, and the other server is not asked | `"write": true`, `--write` |
+| `downloadOver(…)`, the same arguments | Replaced once the new file is whole | `"edit": true`, `--edit` |
+
+- A program that calls neither needs neither right.
+- The file has its name only when all of it is there and on disk. Whatever goes wrong before that leaves nothing behind.
+- `ok` is false for a status other than 2xx, with `code` `http`, the `status` and the headers. A redirect is not followed.
+- `sha256` is the digest of what was saved. Compare it with one you got another way when the file matters.
+- `timeout` goes up to 15 minutes, `maxBytes` up to 4 GiB. A server that sends nothing for 5 seconds ends in `timeout` too. In a web request the 5 seconds of the request end it, so download large files in a [job](../kscript-job/README.md).
+- `disk` means that the folder could not take the file, for example because it is full.
+- Nothing continues a download that stopped. A name outside the folder, or a missing flag, stops the program with `KS_GRANT` before the other server is asked.
+
+Bytes and downloads need `kscript-services` 0.1.0-rc.17. An older one answers `unavailable`, and nothing is sent.
+
+## Checks
+
+`python3 -B tests/client_files.py KSCRIPT SERVICE` covers bytes and downloads. The [loopback tests](../../tests/webstack.py) cover both KScript backends, origin checks, grants, chunked bodies, timeouts and TLS refusal.
 
 ## Working with responses
 

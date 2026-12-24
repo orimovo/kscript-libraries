@@ -25,15 +25,16 @@ PACKAGES = {p.name: p for tree in ("libraries", "providers") for p in (ROOT / tr
 # Make a disappeared fence or a new example that needs a fixture visible in CI.
 INVENTORY = {
     0: "debug docs ide lsp mcp oidc service worker",
-    1: "backups cache caddy chrome client collections csv fly graph json kubernetes latex "
+    1: "backups cache caddy chrome collections csv fly graph json kubernetes latex "
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs service-plan socket systemd valkey "
        "middleware net policy process query router search shared storage style test xml docs-site static-site",
     2: "ai crypto desktop docker html openapi providers redis release sql view convert job auth",
-    3: "http i18n migration server terminal web",
-    4: "calendar orm mail io",
+    3: "client i18n migration server terminal web",
+    4: "calendar orm mail io http",
     5: "",
-    6: "component queue routes",
+    6: "component queue",
+    8: "routes",
 }
 # Not UTF-8 text.
 PICTURE = b"\x89PNG\r\n\x1a\n\x00\xff"
@@ -42,6 +43,8 @@ TYPED = {"terminal:1": b"Joan\n2\nyes\n", "terminal:2": b"7\n42\n"}
 NEEDS_HOST = {
     "ai:2": "user's Ollama server",
     "client:1": "external HTTPS origin",
+    "client:2": "external HTTPS origin",
+    "client:3": "external HTTPS origin",
     "desktop:1": "interactive display",
     "desktop:2": "interactive display",
     "mail:3": "mail submission",
@@ -104,6 +107,8 @@ def project(app, sources):
             deps[name]["listen"] = True
         if slug in DELEGATED or name == "example/counters":
             deps[name]["service"] = True
+        if slug == "client" and "client.download(" in sources:
+            deps[name]["write"] = True
         pending.extend(spec["dependencies"])
     manifest = {"schemaVersion": 1, "dependencies": deps}
     (app / "kscript.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -274,6 +279,12 @@ def exercise(cli, service, root, case, code, first):
             (app / "public").mkdir()
             (app / "public" / "site.css").write_bytes(b"body {}")
             public = ["--public", "public"]
+        if case in ("http:4", "routes:7", "routes:8"):
+            data = app / "data"
+            (data / "reports").mkdir(parents=True)
+            (data / "film.mp4").write_bytes(PICTURE * 200000)
+            (data / "reports/may.pdf").write_bytes(b"%PDF-1.7")
+            public = ["--read", data, "--write", data]
         with listening([cli, "serve", entry, "--port", "0", *public, "--locked"], app) as (_, address):
             if case == "routes:1":
                 verify(send(address, b"GET /status HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"ready")
@@ -327,6 +338,26 @@ def exercise(cli, service, root, case, code, first):
                 # A static file has its own cache rules, so only check what was asked.
                 reply = send(address, b"GET /static/site.css HTTP/1.1\r\n" + HOST + b"\r\n")
                 assert reply.startswith(b"HTTP/1.1 200 ") and reply.endswith(b"\r\n\r\nbody {}"), reply
+            elif case == "http:4":
+                film = send(address, b"GET /film HTTP/1.1\r\n" + HOST + b"Range: bytes=-8\r\n\r\n")
+                assert film.startswith(b"HTTP/1.1 206 ") and film.endswith(b"\r\n\r\n" + PICTURE[-8:]), film
+                assert b'filename="sums.csv"' in send(address, b"GET / HTTP/1.1\r\n" + HOST + b"\r\n")
+            elif case == "routes:7":
+                def album(name, photo):
+                    parts = [(b"title", b"", b"Trip"), (b"photo", b'; filename="%s"' % name, photo)]
+                    body = b"".join(b'--x\r\nContent-Disposition: form-data; name="%s"%s\r\n\r\n%s\r\n' % part for part in parts) + b"--x--"
+                    head = b"POST /albums HTTP/1.1\r\n" + HOST + b"Content-Type: multipart/form-data; boundary=x\r\nContent-Length: %d\r\n\r\n" % len(body)
+                    return send(address, head + body)
+                assert album(b"cat.png", PICTURE).startswith(b"HTTP/1.1 201 ")
+                assert album(b"cat.png", PICTURE).startswith(b"HTTP/1.1 409 ")
+                assert album(b"dog.png", b"%PDF-1.7").startswith(b"HTTP/1.1 422 ")
+                photo = send(address, b"GET /photos/cat.png HTTP/1.1\r\n" + HOST + b"\r\n")
+                assert photo.endswith(b"\r\n\r\n" + PICTURE) and b"Content-Type: image/png" in photo, photo
+            elif case == "routes:8":
+                for target, name in ((b"/sums.csv", b"sums.csv"), (b"/film", b"film.mp4"), (b"/reports/may", b"Report-may.pdf")):
+                    reply = send(address, b"GET " + target + b" HTTP/1.1\r\n" + HOST + b"\r\n")
+                    assert reply.startswith(b"HTTP/1.1 200 ") and b'filename="%s"' % name in reply, reply[:900]
+                verify(send(address, b"GET /reports/june HTTP/1.1\r\n" + HOST + b"\r\n"), 404)
             elif case == "http:3":
                 request = b"POST /message HTTP/1.1\r\n" + HOST + b"Content-Length: 3\r\n\r\ntea"
                 verify(send(address, request), 201, b"tea")

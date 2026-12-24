@@ -45,6 +45,8 @@ echo client.getBytes(origin + "/size/524289").code
 echo client.getBytes(origin + "/picture", maxBytes: 917505).code
 let most = client.requestBytes(http.Method.POST, origin + "/echo", "é"->repeat(524288)->toBytes(), maxBytes: 10)
 echo most.code
+let nothing = client.getBytes(origin + "/empty")
+echo "{nothing.ok}/{nothing.body.length}/{client.head(origin + "/size/600000", maxBytes: 700000).status}"
 let both = parallel { one: client.getBytes(origin + "/picture"), two: client.getBytes(origin + "/size/600000", maxBytes: 700000) }
 echo "{both.one.body.length}/{both.two.body.length}"
 
@@ -70,7 +72,7 @@ echo client.getBytes(origin + "/picture").ok
 EXPECTED = [
     "true/200/iVBORw0KGgoA/w==/image/png", "false/encoding/null",
     "false/http/true/true/none", "false/limit/false/0", "true/image/png/10",
-    "true/true", "true/917504", "limit", "limit", "input", "limit", "10/600000",
+    "true/true", "true/917504", "limit", "limit", "input", "limit", "true/0/200", "10/600000",
     f"true//200/{len(BIG)}", hashlib.sha256(BIG).hexdigest(), "/big",
     "false/exists/null/0", "false/http/404/0", "true", "false/limit/null/0", "false/limit/null/0",
     "false/network/null/0", "false/timeout/null/0", "false/denied/null/0", "true//200/0", "true//200/600000",
@@ -150,6 +152,8 @@ class Origin(BaseHTTPRequestHandler):
             self.wfile.write(b"0\r\n\r\n")
         else:
             self.answer(404, b"none")
+
+    do_HEAD = do_GET
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers["Content-Length"]))
