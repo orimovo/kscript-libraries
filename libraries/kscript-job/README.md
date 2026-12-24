@@ -24,7 +24,7 @@ PlanReading->dispatch(title: "Emma", pages: 300, note: null, on: Mail)
 PlanReading->schedule(title: "Weekly", pages: 1, note: null, every: 1h)
 ```
 
-Tested by [job-blocks.test.kscript](../../tests/job-blocks.test.kscript), [job-batch.test.kscript](../../tests/job-batch.test.kscript), [job_blocks.py](../../tests/job_blocks.py) and [queue_insight.py](../../tests/queue_insight.py).
+Tested by [job-blocks.test.kscript](../../tests/job-blocks.test.kscript), [job-batch.test.kscript](../../tests/job-batch.test.kscript), [job_blocks.py](../../tests/job_blocks.py), [queue_insight.py](../../tests/queue_insight.py) and [worker_deaths.py](../../tests/worker_deaths.py), which stops a worker before each call that it makes to the store.
 
 | Piece | Behaviour |
 | --- | --- |
@@ -77,12 +77,13 @@ echo job.forgetBatch("books-june")
 | --- | --- |
 | `job.batch(id, jobs, whenFinished:)` | Queues up to 5,000 prepared jobs under an ID you choose, and returns the progress |
 | `job.progress(id)` | `total`, `waiting`, `done`, `failed`, `percent`, `finished`, or null. `waiting` includes running jobs. Once it has `finished`, the last job is queued |
-| `job.forgetBatch(id)` | Removes the record of a finished batch, so its ID is free again |
+| `job.forgetBatch(id)` | Removes the record of a finished batch, so its ID is free again. A note with its number stays for at least 30 days, so that a job which a dead worker still held is not run again |
 
 | About | Rule |
 | --- | --- |
-| The last job | Is queued once, when the others have succeeded or failed for good. Read `job.progress` in it. To clean up in it, `return job.forgetBatch(item.batch)`: it can run just before the batch is closed, and is then tried again |
-| Interrupted `batch` call | Call it again with the same ID and jobs from one place at a time: it goes on where it stopped. Other jobs under that ID are a `JobError` |
+| The last job | Is queued once, when the others have succeeded or failed for good. Read `job.progress` in it. To clean up, call `job.forgetBatch(item.batch)` in it and return `true` |
+| A worker dies | Its job runs again after the lease, unless the batch has finished: then the next worker only removes it. Until that, `Imports->counts().batch` can be higher than `waiting` |
+| Interrupted `batch` call | Call it again with the same ID and jobs from one place at a time: it goes on where it stopped. A job that ends during that second call can run once more. Other jobs under that ID are a `JobError` |
 | Finished batch | `batch` with its ID is a `JobError` until `forgetBatch`, so nothing is skipped in silence. Put a date in the ID, or check `job.progress(id)` first |
 | Size | At most 5,000 jobs, and about 1 MB for all of them together, which is the language's limit for one value |
 | Order | Batch jobs run when the queue has no other ready job |

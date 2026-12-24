@@ -199,6 +199,7 @@ export fn owns(self: Spec, stored: string): bool => stored->startsWith(prefix(se
 //   ks-batch-<id>   the plan (the jobs' number and digest, the last job), `sent`, and the end
 //   ks-done-<row>   one mark for each finished job. `row` is the plan's ID
 //   ks-lost-<row>   one more mark for each of those that failed
+//   ks-past         the row of each forgotten batch, for at least 30 days
 // The jobs wait in the queue's lane, where a worker from before batches never looks.
 
 /// Most jobs in one batch.
@@ -218,6 +219,7 @@ export enum Standing { open, ended, gone }
 interface Opening { total: int, last: store.Prepared? }
 interface Plan { row: int, total: int, last: store.Prepared?, sent: bool, ended: bool, failed: int }
 
+fn pastName(): slug => "ks-past"
 fn planName(id: slug): slug => "ks-batch-{id}"
 fn doneName(row: int): slug => "ks-done-{row}"
 fn lostName(row: int): slug => "ks-lost-{row}"
@@ -249,18 +251,47 @@ fn readable(id: slug): Plan? {
 
 fn endOf(row: int): string => "end:{row}:"
 
+// A worker that died after it counted its job still holds that job, and the batch can end and be
+// forgotten before the lease is over. This tells whoever gets the job next that it is done.
+fn past(row: int): bool {
+    // The record came after the plan, so older ones need no look.
+    var after = row
+    while true {
+        let page = store.kept(pastName(), after)
+        for each in page {
+            if each.payload == "{row}" => return true
+            after = each.id
+        }
+        if page.length < 100 => return false
+    }
+    return false
+}
+
 fn clearMarks(row: int): int => store.pruneFailed(doneName(row), 0s) + store.pruneFailed(lostName(row), 0s)
+
+// What a slow worker wrote about a batch after it was forgotten. Nobody else would remove it.
+fn sweep(id: slug, row: int) {
+    for each in store.kept(planName(id)) {
+        if each.payload->startsWith(endOf(row)) { let gone = store.forgetFailed(planName(id), each.id) }
+    }
+    let cleared = clearMarks(row)
+}
 
 // When every job has its mark: queue the last job, keep the end, drop the marks. A crash in
 // between repeats all of it. The store queues the last job once, whoever comes first.
 fn finish(id: slug, row: int) {
     let found = readable(id)
-    if found == null or found.row != row => return
+    if found == null or found.row != row {
+        if past(row) { sweep(id, row) }
+        return
+    }
     if not found.ended {
         if store.failed(doneName(row)) < found.total => return
         let last = found.last
         if last != null { let queued = store.schedule(last.queue, "ks-batch-{row}", last.payload, 2592000, last.attempts) }
         let end = store.keep(planName(id), endOf(row) + "{store.failed(lostName(row))}", "end-{row}")
+        // The last job may have forgotten the batch meanwhile.
+        if readable(id)?.row != row { sweep(id, row) }
     }
     let cleared = clearMarks(row)
 }
@@ -355,10 +386,14 @@ export fn progress(id: slug): Progress? {
 }
 
 /// Remove what is kept about a finished batch, so its ID can be used again. False when it has not
-/// finished or does not exist.
+/// finished or does not exist. Its last job can call this: by then the batch has finished.
 export fn forgetBatch(id: slug): bool {
-    let found = plan(id)
+    let state = progress(id)
+    let found = state?.finished == true ? plan(id) : null
     if found == null or not found.ended => return false
+    // First, so that no job of the batch ever finds neither the batch nor this.
+    let noted = store.keep(pastName(), "{found.row}", "{found.row}")
+    let old = store.pruneFailed(pastName(), 30d)
     let cleared = clearMarks(found.row)
     return store.pruneFailed(planName(id), 0s) > 0
 }
@@ -381,11 +416,14 @@ export fn part(text: string): Part? {
     return {batch: id, row: fields[1]->toInt(), number: fields[2]->toInt(), payload: rest}
 }
 
-/// Support for `kscript/worker`.
+/// Support for `kscript/worker`, for a job that it did not get first. It goes on where a dead worker
+/// stopped: a batch whose jobs were all counted ends here, so none of them runs after the last job.
 export fn standing(self: Part): Standing {
+    store.settle(doneName(self.row))
+    finish(self.batch, self.row)
     let found = readable(self.batch)
-    if found == null or found.row != self.row => return Standing.gone
-    return found.ended ? Standing.ended : Standing.open
+    if found != null and found.row == self.row => return found.ended ? Standing.ended : Standing.open
+    return past(self.row) ? Standing.ended : Standing.gone
 }
 
 /// Support for `kscript/worker`. Count a job of a batch as finished. The first outcome stays, so a
