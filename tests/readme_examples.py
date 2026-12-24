@@ -25,13 +25,13 @@ PACKAGES = {p.name: p for tree in ("libraries", "providers") for p in (ROOT / tr
 # Make a disappeared fence or a new example that needs a fixture visible in CI.
 INVENTORY = {
     0: "debug docs ide job lsp mcp oidc service worker",
-    1: "auth backups cache caddy chrome client collections convert csv fly graph json kubernetes latex "
+    1: "auth backups cache caddy chrome client collections csv fly graph json kubernetes latex "
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs service-plan socket systemd valkey "
        "middleware net policy process query router search shared storage style test xml docs-site static-site",
-    2: "ai crypto desktop docker html openapi providers redis release sql view web",
-    3: "http i18n io mail migration orm server terminal",
-    4: "calendar",
+    2: "ai crypto desktop docker html openapi providers redis release sql view web convert",
+    3: "http i18n mail migration server io terminal",
+    4: "calendar orm",
     5: "queue routes",
     6: "component",
 }
@@ -163,12 +163,19 @@ assert(sql.migrate([sql.migration(1, [
     if case == "orm:3":
         return '''import "kscript/sql" as sql
 assert(sql.migrate([sql.migration(1, [
+    "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT NOT NULL, pages INTEGER NOT NULL, price REAL, shelf TEXT NOT NULL)"
+], ["DROP TABLE books"])]).ok)
+'''
+    if case == "orm:4":
+        return '''import "kscript/sql" as sql
+assert(sql.migrate([sql.migration(1, [
     "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)",
     "CREATE TABLE posts (id INTEGER PRIMARY KEY, author INTEGER NOT NULL, title TEXT NOT NULL)",
+    "CREATE TABLE comments (id INTEGER PRIMARY KEY, post INTEGER NOT NULL, text TEXT NOT NULL)",
     "CREATE TABLE profiles (id INTEGER PRIMARY KEY, user INTEGER NOT NULL UNIQUE, bio TEXT NOT NULL)",
     "INSERT INTO users VALUES (1, 'Sam')",
     "INSERT INTO posts VALUES (1, 1, 'Tea')"
-], ["DROP TABLE profiles", "DROP TABLE posts", "DROP TABLE users"])]).ok)
+], ["DROP TABLE profiles", "DROP TABLE comments", "DROP TABLE posts", "DROP TABLE users"])]).ok)
 '''
     if case == "component:3":
         return f'''import "kscript/sql" as sql

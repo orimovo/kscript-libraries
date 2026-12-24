@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -91,6 +92,39 @@ class Workflow(unittest.TestCase):
         self.assertIn("needs: [libraries, view-releases, versions]", tag)
         self.assertIn("inputs.release_sha == github.sha", tag)
         self.assertIn("github.ref == 'refs/heads/main'", tag)
+
+    def test_a_branch_run_tests_what_the_required_run_tests_on_linux(self):
+        required, branch = ((ROOT / f".github/workflows/{name}.yml").read_text() for name in ("libraries", "branch"))
+        jobs = {name: set(re.findall(r"(?m)^  ([\w-]+):$", text.split("\njobs:\n", 1)[1]))
+                for name, text in (("required", required), ("branch", branch))}
+        # The branch run builds the catalogue inside its libraries job. It leaves
+        # out other systems, released compilers and the release itself. Add a new
+        # job to branch.yml or, when it does not belong there, to this list.
+        self.assertEqual(jobs["required"] - jobs["branch"], {
+            "discover", "build", "catalog", "versions", "companions", "view-releases", "relay-release",
+            "ci-ok", "tag", "publish"})
+        for job in ("libraries", "desktop"):
+            section = re.search(rf"(?ms)^  {job}:$(.*?)(?=^  [\w-]+:$|\Z)", re.sub(r"(?m)^ *#.*$", "", required))
+            section = " ".join(section[1].split())
+            commands = set(re.findall(r"(?:cargo (?:test|build|clippy)|bash tools/\w+\.sh) .*?(?= - | \(| \w+: |$)", section))
+            self.assertGreaterEqual(len(commands), 2, job)
+            for command in commands:
+                command = command.replace("target/native/kscript-services-linux-x64", "target/native/release/kscript-services")
+                self.assertTrue(command in " ".join(branch.split()), f"{command}: not in branch.yml")
+        self.assertIn("bash tools/companions.sh", branch)
+
+    def test_only_the_required_run_reports_the_required_check(self):
+        # The queue and GitHub find a check by its name, so a smaller run with a
+        # job of that name could let a hardly tested commit through.
+        # GitHub also runs .yaml files, which this test would not read.
+        self.assertEqual(list((ROOT / ".github/workflows").glob("*.yaml")), [])
+        for path in (ROOT / ".github/workflows").glob("*.yml"):
+            text = path.read_text()
+            names = re.findall(r"(?m)^  ['\"]?([\w-]+)['\"]? *:", text) + re.findall(r"(?m)^    name: *(.*?) *$", text)
+            # A name that is computed, or written on the lines below it, cannot be read here.
+            hidden = lambda name: path.name != "libraries.yml" and ("${{" in name or name[:1] in (">", "|", ""))
+            gates = [name for name in names if "ci-ok" in name or hidden(name)]
+            self.assertEqual(gates, ["ci-ok"] if path.name == "libraries.yml" else [], path.name)
 
 
 if __name__ == "__main__":

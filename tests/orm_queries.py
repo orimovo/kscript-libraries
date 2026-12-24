@@ -1,4 +1,4 @@
-"""Count the queries a relation costs: one each, however many rows are read.
+"""Count the queries a relation or a page costs, however many rows are read.
 
 Run `python3 -B tests/orm_queries.py KSCRIPT SERVICES`. A proxy stands in for
 the service, passes every byte on and keeps a copy, in which the reads are counted.
@@ -30,18 +30,20 @@ MODELS = """import "kscript/sql" as sql
 import "kscript/orm" as orm
 
 orm User(table: "users") { id: orm.Id, posts: orm.HasMany<Post>, profile: orm.HasOne<Profile>, teams: orm.ManyToMany<Team> }
-orm Post(table: "posts") { id: orm.Id, author: User.Id }
+orm Post(table: "posts") { id: orm.Id, author: User.Id, notes: orm.HasMany<Note> }
+orm Note(table: "notes") { id: orm.Id, post: Post.Id }
 orm Profile(table: "profiles") { id: orm.Id, user: User.Id }
 orm Team(table: "teams") { id: orm.Id, users: orm.ManyToMany<User> }
 """
 SETUP = """
 let dialect = sql.dialect()
-let tables = [User->schema(dialect), Post->schema(dialect), Profile->schema(dialect), Team->schema(dialect)]
+let tables = [User->schema(dialect), Post->schema(dialect), Note->schema(dialect), Profile->schema(dialect), Team->schema(dialect)]
 assert(sql.migrate([sql.migration(1, [tables, User->linkSchema(dialect)]->flatten(), ["DROP TABLE users"])]).ok)
 Team->create({id: 1})
 for id in 1..61 {
     User->create({id: id})
     Post->create({id: id, author: id})
+    Note->create({id: id, post: id})
     Profile->create({id: id, user: id})
     User->link(id, .teams, 1)
 }
@@ -87,9 +89,18 @@ def check(cli, provider, work):
         # A relation that was not named costs nothing, and reading its field does not load it.
         bare = f"let page: list<User> = User->with([.posts])->page({size}).rows\nfor user in page {{ assert(not user.teams.loaded) }}\necho page.length"
         assert queries(bare) == (2, str(size)), size
+        # A second level costs one more, not one for each row of the first.
+        deep = f"let page: list<User> = User->with([.posts], from: Post->latest()->with([.notes]))->page({size}).rows\nfor user in page {{ for post in user.posts->all() {{ assert(post.notes->all().length == 1) }} }}\necho page.length"
+        assert queries(deep) == (3, str(size)), size
     assert queries(f"echo {every}->find(1).ok") == (4, "true")
     # No rows, so nothing to look up.
     assert queries(f"echo {every}->find(99).ok") == (1, "true")
+    # The total and the rows. A page after the last reads no rows.
+    assert queries("echo User->paginate(20, page: 3).items.length") == (2, "20")
+    assert queries("echo User->paginate(20, page: 9).items.length") == (1, "0")
+    # A record that breaks a rule never reaches the database.
+    log.unlink()
+    assert run("echo User->create({id: 0}).code", proxy) == "check" and not log.exists()
     print("Each relation costs one query for all rows")
 
 
