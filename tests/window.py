@@ -63,8 +63,21 @@ echo ui.window("Form", Form(), view)->toJson()
 '''
 
 
+STYLED = '''import "kscript/desktop" as ui
+let theme = ```ui
+RULES
+```
+fn view(now: int): ui.Element => ui.box(ui.text("Hi", variant: "title"), variant: "card")
+echo ui.window("Styled", 1, view, styles: theme)
+'''
+
+
 def step(at, of, key=None):
     return {"at": at, "of": of} | ({"key": key} if key else {})
+
+
+class Failed(Exception):
+    """The application stopped, with or without calling the window program."""
 
 
 def play(kscript, source, events):
@@ -89,7 +102,7 @@ def play(kscript, source, events):
         for command in (["lock", "main.kscript"], ["run", "main.kscript", "--service", str(fake)]):
             done = subprocess.run([kscript, *command], cwd=folder, capture_output=True, text=True, timeout=30)
             if done.returncode:
-                raise AssertionError(done.stdout + done.stderr)
+                raise Failed(done.stdout + done.stderr, log.exists())
         calls = [json.loads(line) for line in log.read_text().splitlines()]
         return json.loads(done.stdout)["result"]["output"], calls
 
@@ -124,6 +137,26 @@ def main():
     assert json.loads(output) == {"name": "", "on": True, "size": 7.0, "pick": "b", "ticks": 1, "sent": "Ann"}, output
     opened = json.loads(calls[0][1])
     assert calls[0][0] == "window.open" and opened["title"] == "Form" and "system" not in opened
+    rules = "text.title { font-size: 22px; font-weight: bold; }\n" \
+        "box.card, box.note { background: accent/10; }\nbox.card:hover { background: #b3261e; }"
+    _, calls = play(kscript, STYLED.replace("RULES", rules), [])
+    opened = json.loads(calls[0][1])
+    given = {name: {k: v for k, v in style.items() if v is not None} for name, style in opened["styles"].items()}
+    assert given == {
+        "text.title": {"size": 22.0, "weight": "bold"},
+        "box.card": {"background": "accent/10", "hover": {"background": "#b3261e"}},
+        "box.note": {"background": "accent/10"},
+    }, given
+    assert opened["root"]["variant"] == "card" and opened["root"]["children"][0]["variant"] == "title"
+    for rules in ("text { colr: red; }", "text { color: rde; }", "text { border-radius: big; }",
+                  "text:hoover { color: red; }", "text { color: red;", "text { background: url(x); }",
+                  "text { opacity: -; }", "color: red;"):
+        try:
+            play(kscript, STYLED.replace("RULES", rules), [])
+        except Failed as failed:
+            assert failed.args[1] is False, "a window opened with a broken style"
+        else:
+            raise AssertionError(f"accepted {rules}")
     print("windows ok")
 
 

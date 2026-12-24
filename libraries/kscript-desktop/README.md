@@ -1,6 +1,70 @@
+# Desktop windows and dialogs
+
+`kscript/desktop` opens windows with controls that look like the system they run on: macOS, Windows or GNOME, light or dark, with the accent colour of the system. It also shows short dialogs on Linux.
+
+## Open a window
+
+```kscript
+import "kscript/desktop" as ui
+
+fn counter(count: int): ui.Element => ui.column([
+    ui.text("{count}", size: 32),
+    ui.button("Add one", fn() => count + 1, primary),
+])
+
+echo ui.window("Counter", 0, counter, width: 320, height: 200)
+```
+
+`counter` draws a state. A handler returns the next state, and the window is drawn again. `ui.window` returns the last state when the window closes.
+
+```sh
+kscript run main.kscript --service /absolute/path/to/kscript-desktop
+```
+
+Declare the dependency with `"service": true`, as [below](#grant-a-display). The window program is `desktop/` in this repository: `cargo build --release --manifest-path desktop/Cargo.toml`. It opens no file but the system's own font, and no connection.
+
+| Element | Use |
+| --- | --- |
+| `text`, `button`, `spacer` | `button` takes `primary`, `disabled` and `tooltip` |
+| `field`, `area` | One line or several. `field` takes `onEnter` |
+| `checkbox`, `select`, `slider` | `onChange` takes the new value |
+| `column`, `row`, `grid`, `box` | Layout |
+| `timer` | Runs `onTick` every so many milliseconds. A slow script gets one tick at a time |
+
+Give the rows of a list a `key`, such as `key: item.id`. A click made just before the list changed is then dropped instead of reaching the row that moved up.
+
+## Style it
+
+A `ui` block changes every element of a kind, or a variant of it:
+
+````kscript fragment
+let theme = ```ui
+button { border-radius: 12px; }
+button.danger { background: red; color: white; }
+button.danger:hover { background: #b3261e; }
+box.card { background: accent/10; padding-x: 16; padding-y: 12; }
+```
+
+ui.window("Notes", notes, view, styles: theme)
+ui.button("Delete", remove, variant: "danger")
+ui.text("Notes", style: {size: 22, weight: "bold"})   // one element only
+````
+
+| Part | Accepted |
+| --- | --- |
+| States | `hover`, `pressed`, `focus`, `disabled`, `selected` |
+| Colours | `#rgb`, `#rrggbb`, `#rrggbbaa`, a name, `accent`, or `accent/50` for half strength |
+| Properties | `background`, `background-end`, `color`, `border-color`, `border-width`, `border-radius`, `shadow-color`, `shadow-y`, `shadow-blur`, `outline-color`, `outline-width`, `opacity`, `width`, `height`, `min-width`, `padding-x`, `padding-y`, `margin`, `font-size`, `font-weight` |
+
+What a style leaves out stays the system's. An unknown property, state or colour stops the program before a window opens. `frame:` takes the size limits, `titlebar`, `scheme` and `system`, which previews another system's look.
+
+Not there yet: menus, an application icon, and a packaged application. An application has one `--service` program, so a window and the dialogs below cannot be used together. Windows and Linux are drawn in tests only, not yet tried on a real desktop.
+
+Checks: `python3 -B tests/window.py /path/to/kscript` and `cargo test --manifest-path desktop/Cargo.toml`.
+
 # Short Linux desktop dialogs
 
-`kscript/desktop` provides synchronous plain-text alerts and confirmations through the optional `kscript-services` executable. Each dialog runs on the operator's configured local Linux display. Use the package in a trusted desktop application. Keep it out of web workers.
+The package also provides synchronous plain-text alerts and confirmations through the optional `kscript-services` executable. Each dialog runs on the operator's configured local Linux display. Use the package in a trusted desktop application. Keep it out of web workers.
 
 ## Grant a display
 
