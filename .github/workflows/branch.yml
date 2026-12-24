@@ -30,6 +30,7 @@ jobs:
     timeout-minutes: 3
     outputs:
       run: ${{ steps.pull.outputs.run }}
+      compiler: ${{ steps.compiler.outputs.ref }}
     steps:
       - id: pull
         env:
@@ -55,6 +56,20 @@ jobs:
             sleep 5
           done
           decide true "The pull request has no CI run for this commit. A conflict with main is the usual reason."
+      # A change to the language and its libraries has the same branch name in
+      # both repositories. The half here cannot pass with the compiler of main.
+      - id: compiler
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASKED: ${{ inputs.compiler }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          ref=${ASKED:-main}
+          if [ -z "$ASKED" ] && gh api "repos/orimovo/kscript-lang/git/ref/heads/$BRANCH" --silent; then
+            ref=$BRANCH
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "Compiler: kscript-lang $ref" | tee -a "$GITHUB_STEP_SUMMARY"
 
   # The packages, on the VM and in standalone programs.
   libraries:
@@ -72,7 +87,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: orimovo/kscript-lang
-          ref: ${{ inputs.compiler || 'main' }}
+          ref: ${{ needs.start.outputs.compiler }}
           path: toolchain
           persist-credentials: false
       - name: Say which compiler this tests with
