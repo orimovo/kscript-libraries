@@ -24,7 +24,7 @@ echo calendar.formatDateTime(calendar.toUtc(local)) ?? throw Date "Invalid local
 | Read what people type | `parseDateAs("22 Nov 2026", "d MMM yyyy")`, `parseDateTimeAs(text, pattern)` |
 | Use Unix timestamps | `fromUnix(seconds)`, `toUnix(value)` |
 | Find a week number | `isoWeek(day)` gives `{year, week}` |
-| Follow a cron schedule | `nextCron("0 9 * * mon-fri", now)` |
+| Follow a cron schedule | `nextCron("0 9 * * mon-fri", now)`, `lastCron(…)` |
 
 ## Supported input
 
@@ -120,7 +120,7 @@ echo calendar.formatDateTime(calendar.nextCron("0 9 * * mon-fri", now)) // 2026-
 echo calendar.nextCron("0 25 * * *", now) catch calendar.CronError => err.message
 ```
 
-`nextCron(schedule, after)` gives the next time after a moment, at the same offset. It only calculates. [kscript/queue](../kscript-queue/README.md) runs jobs, on an interval.
+`nextCron(schedule, after)` gives the next time after a moment, at the same offset. `lastCron(schedule, before)` gives the last one, at or before it. They only calculate. [kscript/timezone](../kscript-timezone/README.md) follows summer time, and [kscript/schedule](../kscript-schedule/README.md) runs things at these times.
 
 | Field | Values |
 | --- | --- |

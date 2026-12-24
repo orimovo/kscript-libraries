@@ -1,7 +1,7 @@
 //! Each worker owns a connection and its prepared statements. No database URL,
 //! SQL error text, transaction handle or prepared statement crosses the wire.
 mod migrations;
-mod pg;
+pub(crate) mod pg;
 mod sqlite;
 
 use crate::flight::Flight;
@@ -50,9 +50,9 @@ impl Storage {
         self.run(fields, None)
     }
 
-    /// The process has to end: see `pg::Postgres::lost`.
+    /// The process has to end: see `pg::Target::lost`.
     pub fn lost(&self) -> bool {
-        matches!(&self.0, Backend::Postgres(db) if db.lost)
+        matches!(&self.0, Backend::Postgres(db) if db.target.lost)
     }
 
     pub fn run(&mut self, fields: &[String], flight: Option<&Arc<Flight>>) -> Result<Vec<String>> {
