@@ -395,15 +395,18 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           pattern: native-*
-          path: catalog
+          path: native
           merge-multiple: true
-      - name: Collect the six verified platform pairs
+      - id: collect
+        name: Collect the six verified platform pairs
         working-directory: catalog
         run: |
           set -euo pipefail
           sha256sum --check --strict SHA256SUMS
           for tool in services registry; do
             for platform in linux-{x64,arm64} macos-{x64,arm64} windows-{x64,arm64}.exe; do
+              # By name, so that a native build cannot replace the catalogue before it is signed.
+              mv "../native/kscript-$tool-$platform" .
               sha256sum "kscript-$tool-$platform" >> SHA256SUMS
             done
           done
