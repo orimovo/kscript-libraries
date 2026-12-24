@@ -37,9 +37,12 @@ for mark in ["[", "\\", "<", "a"] {
     assert(markdown.render("a\n" + line + "\nb") == "<p>a\n{shown}\nb</p>")
 }
 
-// Headings with an anchor are read twice, so they have a limit of their own.
-let heading = "# " + "a"->repeat(8192) + "\n"
-assert(not refused(heading->repeat(4), headingIds: true) and not refused(heading->repeat(5)))
-assert(refused(heading->repeat(5), headingIds: true))
+// Emphasis takes the most steps, so a page has a limit of its own for it. Code
+// holds as many marks as it likes.
+let marked = "*_~ "->repeat(1666) + "\n"
+assert(refused(marked->repeat(3)) and refused("# " + marked + "- " + marked + "> " + marked))
+assert(not refused("```\n" + marked->repeat(3) + "```\n*a*") and not refused(("**"->repeat(4998) + "\n")->repeat(2)))
+// Headings are read once more for their anchors.
+assert(refused(("# " + "*a_"->repeat(100) + "\n")->repeat(216), headingIds: true))
 
 echo "markdown-limits"
