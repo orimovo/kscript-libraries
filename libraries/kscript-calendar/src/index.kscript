@@ -598,7 +598,7 @@ fn cronField(schedule: string, field: string, low: int, high: int, names: list<s
             if (value - from) % step == 0 { allowed = allowed->push(value) }
         }
     }
-    return allowed->unique()->sortBy(fn(value: int) => value)
+    return field->contains(",") ? allowed->unique()->sortBy(fn(value: int) => value) : allowed
 }
 
 fn cron(schedule: string): Cron {
@@ -649,9 +649,39 @@ export fn nextCron(schedule: string, after: DateTime?): DateTime? {
             let today = ahead == 0 and day == after.date.day
             if (ahead == 0 and day < after.date.day) or not cronRunsOn(plan, date) => continue
             for hour in plan.hours {
+                if today and hour < after.time.hour => continue
                 for minute in plan.minutes {
                     if not today or hour * 60 + minute > now {
                         return {date: date, time: {hour: hour, minute: minute, second: 0}, offsetMinutes: after.offsetMinutes}
+                    }
+                }
+            }
+        }
+    }
+    return null
+}
+
+/// Returns the last time at or before a moment that a cron schedule ran, at the same offset.
+/// Reads the same schedules as nextCron, and gives null when that does.
+@throws(CronError)
+export fn lastCron(schedule: string, before: DateTime?): DateTime? {
+    let plan = cron(schedule)
+    if before == null or not validDateTime(before) { return null }
+    let now = before.time.hour * 60 + before.time.minute
+    for back in 0..=96 {
+        let first = shiftMonth({year: before.date.year, month: before.date.month, day: 1}, -back)
+        if first == null { return null }
+        if not (first.month in plan.months) => continue
+        let length = monthLength(first.year, first.month)
+        for step in 0..length {
+            let date: Date = {year: first.year, month: first.month, day: length - step}
+            let today = back == 0 and date.day == before.date.day
+            if (back == 0 and date.day > before.date.day) or not cronRunsOn(plan, date) => continue
+            for hour in plan.hours->reverse() {
+                if today and hour > before.time.hour => continue
+                for minute in plan.minutes->reverse() {
+                    if not today or hour * 60 + minute <= now {
+                        return {date: date, time: {hour: hour, minute: minute, second: 0}, offsetMinutes: before.offsetMinutes}
                     }
                 }
             }

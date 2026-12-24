@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "name": "kscript/schedule",
+  "kind": "library",
+  "version": "0.1.0-rc.1",
+  "exports": { ".": "src/index.kscript" },
+  "dependencies": {
+    "kscript/calendar": {"shared": true},
+    "kscript/queue": {"shared": true},
+    "kscript/service": {"shared": true},
+    "kscript/timezone": {"shared": true}
+  },
+  "capabilities": []
+}

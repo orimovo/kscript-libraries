@@ -46,6 +46,7 @@ python3 -B tests/storage.py "$cli" "$service" --entry storage-targets.test.kscri
 python3 -B tests/storage.py "$cli" "$service" --entry storage-everyday.test.kscript
 python3 -B tests/orm_queries.py "$cli" "$service"
 python3 -B tests/migration.py "$cli" "$service"
+postgres=$KSCRIPT_TEST_POSTGRES
 unset KSCRIPT_TEST_POSTGRES
 python3 -B tests/identity.py "$cli" "$service"
 python3 -B tests/browser_auth.py "$cli" "$service"
@@ -55,9 +56,10 @@ python3 -B tests/openapi.py "$cli" "$service"
 python3 -B tests/mail.py "$cli" "$service"
 python3 -B tests/ai.py "$cli" "$service"
 python3 -B tests/queue_ops.py "$cli" "$service"
-python3 -B tests/queue_insight.py "$cli" "$service"
-python3 -B tests/workers.py "$cli" "$service"
-python3 -B tests/shared_state.py "$cli" "$service"
+python3 -B tests/queue_insight.py "$cli" "$service" "$postgres"
+python3 -B tests/workers.py "$cli" "$service" "$postgres"
+python3 -B tests/schedule.py "$cli" "$service" "$postgres"
+python3 -B tests/shared_state.py "$cli" "$service" "$postgres"
 python3 -B tests/job_blocks.py "$cli" "$service"
 python3 -B tests/view_render.py "$cli"
 python3 -B tests/view_page.py "$cli"
