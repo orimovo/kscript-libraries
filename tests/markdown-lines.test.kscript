@@ -1,0 +1,12 @@
+import "kscript/markdown" as markdown
+
+// The longest line there can be, filled with marks that are hard to pair up,
+// is read within the limits of one run.
+assert(markdown.render("[@"->repeat(4000) + "](").length < 100000)
+for piece in ["*@", "**@", "a@", "a@b.c", "**a", "*", "[", "[a](", "[a](/b)", "`", "x@y.zz ", "- ", "\{#", "< ", "~a~", "_*a@b", "![a](/b)", "<https://e.org/x", "https://e.org/x ", "\\"] {
+    let source = piece->repeat(9999->divFloor(piece.length))
+    let out = markdown.render(source)
+    assert(out.length < 100000 and out->startsWith("<") and out->endsWith(">"))
+}
+
+echo "markdown-lines"
