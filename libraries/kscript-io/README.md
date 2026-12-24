@@ -72,7 +72,8 @@ echo io.delete("old", all)
 | `delete(name, all = false)` | Deletes a file or an empty folder, with `all` also a full one. `false` when nothing has the name |
 
 - A listing is sorted. A folder comes before what is in it. In `pattern`, `*` stands for any text and `?` for one character of the last part of a name.
-- A listing holds up to 10,000 files and folders, fewer when their names are long. `more` is true when it ends early. The limit counts what was looked at, not what fits the pattern.
+- A listing holds about 6,000 files and folders, fewer when their names are long. `more` is true when it ends early. The limit counts what was looked at, not what fits the pattern.
+- A name can hold control characters. Print names that others chose with `terminal.text(file.name)` of [kscript/terminal](../kscript-terminal/README.md).
 - `copy` and `move` refuse a name that is taken. Delete it first.
 - `copy` of a folder throws `NotCopied` before it creates anything when the folder holds a link, or more than one listing. When it stops later, such as on a full disk, what it copied stays.
 

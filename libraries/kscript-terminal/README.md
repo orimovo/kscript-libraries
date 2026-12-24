@@ -59,7 +59,8 @@ echo askAge()
 
 | Where | Result |
 | --- | --- |
-| A web server, a worker, a job or a test | `KS_ASK`. Nobody is there to answer |
+| A web server or a test | `KS_ASK`. Nobody is there to answer |
+| The handler of a [job](../kscript-job/README.md) | `KS_GRANT` when you build |
 | A `parallel` block | `KS_PARALLEL` when you build |
 | A package that you import | `KS_GRANT` when you build, unless your `kscript.json` lists `"host": ["ask"]` for it. A package cannot ask for a password in your name |
 
