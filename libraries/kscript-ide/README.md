@@ -8,7 +8,7 @@ The extension looks for `~/.kscript/bin/kscript` (`kscript.exe` on Windows). For
 
 - **KScript: New Script** creates a `.kscript` file with a runnable example. **New Project** runs `kscript make app` with the chosen CLI, API, full-stack or web profile in a new directory. Neither command overwrites an existing file or directory.
 - **Run Script** (Ctrl+F5) saves the active file and runs it as a terminal task. Runtime errors stay in the terminal.
-- **Debug Script** or **Start Debugging** (F5) launches the active file with `kscript debug --env dev`. Choose **KScript** if prompted. The generated launch configuration uses `${file}` and requires a developer CLI with debugger support.
+- **Debug Script** or **Start Debugging** (F5) launches the active file with `kscript debug --env dev`. Choose **KScript** if prompted. See [Debug a program](#debug-a-program).
 - **Check File** saves the active file and checks its dependency graph. Errors appear in Problems. A message about a different file includes its path.
 - **Format Document** formats the current buffer through the developer CLI. Review and save the result normally.
 - **Run Tests** discovers `*.test.kscript` files across the workspace. Use **Run Tests in This File** or select a file in the Testing view. The CLI executes a file at a time. The Testing output lists individual cases, output and failures. A dirty test file is saved before execution.
@@ -19,6 +19,41 @@ The extension looks for `~/.kscript/bin/kscript` (`kscript.exe` on Windows). For
 - The code lens above a named test runs that case with `kscript test --filter`. Make, project discovery and filtered tests need a developer binary containing those commands. The 0.1.5 preview predates these additions.
 
 Set `kscript.codeLens.enabled` to `false` to hide Run, Debug, test and reference actions above the code.
+
+## Debug a program
+
+Click in the margin for a breakpoint and press F5. A program that reads files, connects or answers web requests needs rights. List them in `.vscode/launch.json`:
+
+```json
+{
+  "type": "kscript", "request": "launch", "name": "Shop",
+  "program": "${workspaceFolder}/main.kscript",
+  "grants": ["--read", "data", "--listen", "127.0.0.1:8000"]
+}
+```
+
+A project cannot give itself a right. Before the program starts, the editor lists what it asks for, with full paths:
+
+| Answer | Meaning |
+| --- | --- |
+| **Allow Once** | For this start |
+| **Always for This Folder** | Until a right, the program or the folder changes. Not offered for `--exec`, `--service` and `--edit` |
+| **Cancel** | Nothing starts |
+
+**KScript: Forget Rights Given While Debugging** makes the editor ask again.
+
+| Field | Meaning |
+| --- | --- |
+| `program` | A `.kscript` file of the project, or the open one |
+| `args` | Words for the script's `main` |
+| `stopOnEntry` | Pause at the first statement |
+| `grants` | `--read`, `--write`, `--edit`, `--public`, `--read-env`, `--connect`, `--listen`, `--port`, `--serve`, `--service`, `--exec` |
+| `cwd` | A folder of the project. Without it, the folder of the nearest `kscript.json` |
+| `env` | Values for names that `--read-env` allows |
+| `environment` | `dev` or `local` |
+| `locked` | Stop when the lock differs |
+
+`${env:NAME}` is refused: use `"grants": ["--read-env", "NAME"]`, so that you are asked.
 
 ## Exploring code
 

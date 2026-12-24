@@ -8,6 +8,7 @@ const { execFile: runFile } = require('node:child_process');
 const { registerEditing } = require('./editing');
 const { registerMake } = require('./make');
 const { registerCommands } = require('./commands');
+const { registerDebugger } = require('./debugger');
 const { registerHelpers } = require('./helpers');
 const { client } = require('./lsp');
 const project = require('./project');
@@ -95,47 +96,6 @@ async function activeFile() {
   if (!doc.isClosed && !doc.isDirty && workspace.isTrusted) return doc;
 }
 
-function registerDebugger(context) {
-  const { debug } = vscode;
-  const initial = context.extension.packageJSON.contributes.debuggers[0].initialConfigurations[0];
-  context.subscriptions.push(commands.registerCommand('kscript.debug', async () => {
-    const doc = await activeFile();
-    if (doc) await debug.startDebugging(workspace.getWorkspaceFolder(doc.uri), { ...initial, program: doc.uri.fsPath });
-  }), debug.registerDebugConfigurationProvider('kscript', {
-    resolveDebugConfiguration(_folder, config) {
-      if (!workspace.isTrusted) return null;
-      if (!config.request && !config.name) Object.assign(config, initial);
-      if (config.request !== 'launch' || config.debugServer !== undefined) {
-        window.showErrorMessage('KScript supports launching the active file with the installed CLI.');
-        return null;
-      }
-      return config;
-    },
-    async resolveDebugConfigurationWithSubstitutedVariables(_folder, config) {
-      const doc = await activeFile();
-      if (!doc || typeof config.program !== 'string' || !path.isAbsolute(config.program)
-          || path.relative(doc.uri.fsPath, config.program) !== '') {
-        window.showErrorMessage('Open the .kscript file to debug and use ${file} as the program.');
-        return null;
-      }
-      return config;
-    },
-  }), debug.registerDebugAdapterDescriptorFactory('kscript', {
-    async createDebugAdapterDescriptor(session) {
-      if (!workspace.isTrusted) throw new Error('KScript debugging requires a trusted workspace.');
-      const file = executable();
-      try {
-        await fs.access(file, fs.constants.X_OK);
-      } catch {
-        throw new Error('Install the KScript developer CLI or set kscript.server.path to its executable.');
-      }
-      return new vscode.DebugAdapterExecutable(file, ['debug', '--env', 'dev'], {
-        cwd: session.workspaceFolder?.uri.fsPath || path.dirname(session.configuration.program),
-      });
-    },
-  }));
-}
-
 async function newProject() {
   if (!workspace.isTrusted) return;
   const kind = await window.showQuickPick([
@@ -168,7 +128,7 @@ async function newProject() {
 
 async function activate(context) {
   if (!workspace.isTrusted) return;
-  registerDebugger(context);
+  registerDebugger(context, { executable, activeFile });
   registerCommands(vscode, context, { executable, execFile, activeFile, format });
   async function projectCommand(args, cwd) {
     if (!workspace.isTrusted) throw new Error('KScript requires a trusted workspace.');

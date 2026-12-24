@@ -39,6 +39,10 @@ class Program { constructor(command, args, options) { Object.assign(this, { comm
 let configured = cli;
 let auto;
 const errors = [];
+// What a person is asked before the debugger gives rights, and the answer.
+const questions = [];
+let answer;
+const stored = new Map();
 const registered = {};
 const disposable = { dispose() {} };
 const noop = () => disposable;
@@ -92,6 +96,12 @@ const api = {
   workspace, Position, Range, RelativePattern: class { constructor(base, pattern) { Object.assign(this, { base, pattern }); } }, DebugAdapterExecutable: Program, ProcessExecution: Program,
   window: {
     activeTextEditor: { document: doc }, showErrorMessage: message => errors.push(message),
+    showInformationMessage: noop,
+    showWarningMessage: async (message, { modal, detail }, ...choices) => {
+      assert(modal);
+      questions.push({ message, lines: detail.split('\n').slice(2), choices });
+      return choices.includes(answer) ? answer : undefined;
+    },
     registerWebviewViewProvider: (id, provider) => capture(id === 'kscript.makePane' ? 'makePane' : 'view')(id, provider), onDidChangeTextEditorSelection: cb => { registered.selection = cb; return disposable; },
     createStatusBarItem: () => status, onDidChangeActiveTextEditor: noop,
     createOutputChannel: () => ({ show: noop, info: noop, warn: noop, error: noop }),
@@ -416,7 +426,8 @@ async function projectNavigation(change) {
 }
 
 async function exercise() {
-  const context = { extensionUri: fileUri(dir), extension: { packageJSON: manifest }, subscriptions: [] };
+  const context = { extensionUri: fileUri(dir), extension: { packageJSON: manifest }, subscriptions: [],
+    globalState: { get: (key, other) => stored.get(key) ?? other, update: async (key, value) => { stored.set(key, value); } } };
   await extension.activate(context);
   assert.deepEqual(registered, {});
   workspace.isTrusted = true;
@@ -593,11 +604,18 @@ async function exercise() {
   const resolve = program => launch.resolveDebugConfigurationWithSubstitutedVariables(null, { ...initial, program });
   const configuration = await resolve(file);
   assert.equal(configuration.program, file);
-  const spawn = () => adapter.createDebugAdapterDescriptor({ configuration });
-  assert.deepEqual(await spawn(), new Program(cli, ['debug', '--env', 'dev'], { cwd: root }));
+  const start = async change => {
+    const ready = await launch.resolveDebugConfigurationWithSubstitutedVariables(folder, { ...initial, program: file, ...change });
+    return ready && { ready, adapter: await adapter.createDebugAdapterDescriptor({ configuration: ready }) };
+  };
+  const spawn = async () => (await start()).adapter;
+  const folder = { uri: fileUri(root) };
+  const home = fs.realpathSync(root);
+  assert.deepEqual(await spawn(), new Program(cli, ['debug', '--env', 'dev'], { cwd: home }));
   assert.equal(await resolve('relative.kscript'), null);
   assert.equal(await resolve(file + '.kscript'), null);
   assert.equal(launch.resolveDebugConfiguration(null, { ...initial, debugServer: 9999 }), null);
+  await debugRights({ start, folder, home, launch, adapter, initial });
   configured = 'kscript';
   await assert.rejects(spawn(), /absolute path/);
   configured = path.join(root, 'missing');
@@ -614,8 +632,90 @@ async function exercise() {
   results.length = 0;
   await registered['kscript.runTests']();
   assert.deepEqual(results, []);
-  await assert.rejects(spawn(), /trusted workspace/);
+  assert.equal(await start(), null);
+  await assert.rejects(adapter.createDebugAdapterDescriptor({ configuration }), /trusted workspace/);
   assert.equal(launch.resolveDebugConfiguration(null, {}), null);
+}
+
+async function debugRights({ start, folder, home, launch, adapter, initial }) {
+  api.window.showInformationMessage = noop;
+  assert.deepEqual(questions, []);
+  for (const name of ['data', 'app', 'app/part']) fs.mkdirSync(path.join(home, name), { recursive: true });
+  const outside = fs.realpathSync(path.dirname(home));
+  const program = path.join(home, 'app/part/tool.kscript');
+  fs.writeFileSync(program, 'echo 1\n');
+  // Nothing starts before a person agrees.
+  const reads = { grants: ['--read', 'data'] };
+  answer = undefined;
+  assert.equal(await start(reads), null);
+  assert.deepEqual(questions.pop().lines, ['Read files below ' + path.join(home, 'data')]);
+  answer = 'Allow Once';
+  const args = ['debug', '--env', 'dev', '--read', path.join(home, 'data')];
+  const once = await start(reads);
+  assert.deepEqual(once.adapter, new Program(cli, args, { cwd: home }));
+  assert.equal(once.ready.grants, undefined);
+  // Agreed for one start, and by a person alone.
+  await assert.rejects(adapter.createDebugAdapterDescriptor({ configuration: once.ready }));
+  await assert.rejects(adapter.createDebugAdapterDescriptor({ configuration: { ...once.ready, kscriptSession: 'made up' } }));
+  const claimed = await start({ kscriptSession: once.ready.kscriptSession });
+  assert.deepEqual(claimed.adapter.args, ['debug', '--env', 'dev']);
+  assert.equal(questions.length, 1);
+  // What is remembered is exactly this: any other right asks again.
+  answer = 'Always for This Folder';
+  await start(reads);
+  questions.length = 0;
+  answer = undefined;
+  assert.deepEqual((await start(reads)).adapter.args, args);
+  assert.deepEqual((await start({ grants: ['--read', path.join(home, 'data')] })).adapter.args, args);
+  assert.deepEqual(questions, []);
+  assert.equal(await start({ grants: ['--read', 'app'] }), null);
+  assert.equal(await start({ grants: [...reads.grants, '--connect', '127.0.0.1:5432'] }), null);
+  assert.equal(await start({ grants: ['--read', path.join(home, 'data')], program }), null);
+  assert.equal(questions.length, 3);
+  assert.equal(questions[1].lines[1], 'Connect to 127.0.0.1:5432');
+  await registered['kscript.forgetDebugRights']();
+  assert.equal(await start(reads), null);
+  // What can run programs or change files is asked each time.
+  for (const grants of [['--exec', cli], ['--service', cli], ['--edit', 'data']]) {
+    questions.length = 0;
+    answer = 'Always for This Folder';
+    assert.equal(await start({ grants }), null);
+    answer = 'Allow Once';
+    assert(await start({ grants }));
+    assert(await start({ grants }));
+    assert.equal(questions.length, 3);
+    assert(questions.every(q => q.choices.length === 1));
+  }
+  questions.length = 0;
+  assert(await start({ grants: ['--read', outside, '--read-env', 'TOKEN'], env: { TOKEN: 'x' } }));
+  assert.equal(questions[0].lines.length, 3);
+  assert.match(questions[0].lines[1], /outside/);
+  // Refused without a question.
+  questions.length = 0;
+  const bad = [
+    { grants: '--read data' }, { grants: ['--read'] }, { grants: ['--read', '--write'] }, { grants: ['--read', 'missing'] },
+    { grants: ['--listen-public', '0.0.0.0:80'] }, { grants: ['--workers', '2'] }, { grants: ['toString', 'x'] },
+    { grants: ['--connect', 'a:1\nRead nothing'] }, { grants: ['--connect', 'a:1\u202e'] },
+    { environment: 'prod' }, { environment: 'ci' }, { cwd: '..' }, { cwd: 'missing' }, { cwd: 3 },
+    { program: path.join(outside, 'other.kscript') },
+  ];
+  for (const change of bad) {
+    const before = errors.length;
+    assert.equal(await start(change), null, JSON.stringify(change));
+    assert.equal(errors.length, before + 1);
+  }
+  assert.deepEqual(questions, []);
+  assert.equal(launch.resolveDebugConfiguration(folder, { ...initial, args: ['${env:SECRET}'] }), null);
+  // The folder of the nearest kscript.json, or the one that is named.
+  assert.equal((await start({ program })).adapter.options.cwd, path.join(home, 'app/part'));
+  fs.writeFileSync(path.join(home, 'app/kscript.json'), '{}');
+  const near = await start({ program, environment: 'local', args: ['a'] });
+  assert.equal(near.adapter.options.cwd, path.join(home, 'app'));
+  assert.equal(near.ready.cwd, path.join(home, 'app'));
+  assert.deepEqual(near.adapter.args, ['debug', '--env', 'local']);
+  assert.deepEqual(near.ready.args, ['a']);
+  assert.equal((await start({ program, cwd: 'data' })).adapter.options.cwd, path.join(home, 'data'));
+  fs.rmSync(path.join(home, 'app'), { recursive: true });
 }
 
 exercise().finally(extension.deactivate).catch(error => {
