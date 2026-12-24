@@ -13,7 +13,11 @@ SOURCE = (Path(__file__).resolve().parents[1] / "libraries/kscript-orm/src/index
 PLAIN = re.compile(r"^[A-Za-z0-9 _,.*()=<>!?]*$")
 PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\??[A-Za-z0-9 _,.*()=<>!?]*\}")
 # Where the runtime builds each clause, by the verb that contributes it.
-EMITS = {"model": "FROM", "where": "WHERE", "find": "WHERE", "findBy": "WHERE", "page": "LIMIT", "rows": "LIMIT"}
+EMITS = {"model": "FROM", "where": "WHERE", "find": "WHERE", "findBy": "WHERE", "page": "LIMIT", "rows": "LIMIT",
+         "paginate": "LIMIT", "orderBy": "ORDER BY", "latest": "ORDER BY", "oldest": "ORDER BY",
+         "count": "SELECT", "sum": "SELECT", "average": "SELECT", "min": "SELECT", "max": "SELECT"}
+# The SQL function each figure asks the database for.
+FIGURES = {"count": "COUNT", "sum": "SUM", "average": "AVG", "min": "MIN", "max": "MAX"}
 
 
 def templates():
@@ -45,11 +49,18 @@ class TemplateTests(unittest.TestCase):
             header = body(verb).split("{", 1)[0]
             # The editor fills `{match}` from the named model fields.
             for name in set(PLACEHOLDER.findall(text)) - {"match"}:
-                self.assertIn(f"{name}:", header, f"{verb}: {name}")
+                self.assertRegex(header, rf"\b{name}\??:", f"{verb}: {name}")
+
+    def test_each_figure_names_the_function_it_uses(self):
+        for verb, function in FIGURES.items():
+            line = SOURCE[re.search(rf"^export fn {verb}\(", SOURCE, re.M).start():].split("\n", 1)[0]
+            self.assertIn(function, line, verb)
+            self.assertIn(f"{function}(", templates()[verb], verb)
 
     def test_each_template_starts_with_a_clause_the_verb_emits(self):
-        # `rows` reads through `page`, and conditions are built in one place.
-        sources = dict.fromkeys(EMITS, SOURCE) | {"page": body("page"), "rows": body("page")}
+        # `rows` and `paginate` read through `page`. Conditions, orders and
+        # figures are each built in one place.
+        sources = dict.fromkeys(EMITS, SOURCE) | {"page": body("page"), "rows": body("page"), "paginate": body("page")}
         for verb, text in templates().items():
             keyword = EMITS[verb]
             self.assertTrue(text.startswith(keyword + " "), verb)

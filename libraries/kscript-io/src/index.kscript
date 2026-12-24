@@ -1,3 +1,127 @@
-// The host checks each filename against the caller's read or write grant.
+// The host checks each name against the caller's grants: `--read` to look and
+// read, `--write` to create, and `--edit` to change what is there as well.
+
+/// A file or a folder.
+export struct Info {
+    /// From the granted folder on, such as `reports/may.txt`.
+    name: string
+    folder: bool
+    /// In bytes. 0 for a folder.
+    size: int
+    /// When it last changed, in milliseconds since 1970.
+    changed: int
+}
+
+/// What `list` found, sorted by name. A folder comes before what is in it.
+export struct Listing {
+    items: list<Info>
+    /// The folder holds more than one listing can. `items` is the first part.
+    more: bool
+    /// Links, special files and names that no call accepts. They are left out.
+    skipped: int
+}
+
+/// A folder was not copied, and nothing was created.
+export error NotCopied { name: string }
+
+/// The text of a file.
 export fn readText(name: string): string => hostRead(name)
+
+/// The text of a file, or null when nothing has that name.
+export fn readTextOrNull(name: string): string? => exists(name) ? hostRead(name) : null
+
+/// Creates a file. One that is there stays as it is.
 export fn writeText(name: string, text: string): bool => hostWrite(name, text)
+
+/// Replaces the text of a file in one step, or creates it. Needs `--edit`.
+export fn replaceText(name: string, text: string) { hostReplace(name, text) }
+
+/// Adds text at the end of a file, or creates it. Needs `--edit`.
+export fn appendText(name: string, text: string) { hostAppend(name, text) }
+
+/// Whether a file or a folder has this name.
+export fn exists(name: string): bool => hostStat(name) != null
+
+/// The kind, size and age of what has this name, or null for a free name.
+export fn info(name: string): Info? {
+    let found: Info? = hostStat(name)
+    return found
+}
+
+// Whether `text` starts with `part` at a place. `?` is any one character.
+fn fits(text: list<string>, part: list<string>, at: int): bool {
+    if at + part.length > text.length => return false
+    for index in 0..part.length {
+        if part[index] != "?" and part[index] != text[at + index] => return false
+    }
+    return true
+}
+
+// `*` is any text. The first place for each part leaves the most to the rest,
+// so nothing is tried twice.
+fn matches(name: string, pattern: string): bool {
+    let parts = pattern->split("*")
+    let text = name->chars()
+    let first = parts[0]->chars()
+    if parts.length == 1 => return text.length == first.length and fits(text, first, 0)
+    let last = parts[parts.length - 1]->chars()
+    let end = text.length - last.length
+    if end < first.length or not fits(text, first, 0) or not fits(text, last, end) => return false
+    var at = first.length
+    for index in 1..parts.length - 1 {
+        let part = parts[index]->chars()
+        while at + part.length <= end and not fits(text, part, at) { at += 1 }
+        if at + part.length > end => return false
+        at += part.length
+    }
+    return true
+}
+
+/// What is in a folder, `""` for the granted one. `pattern` is for the last
+/// part of each name: `*` stands for any text and `?` for one character.
+export fn list(folder: string = "", pattern: string = "*", deep: bool = false): Listing {
+    let found: Listing = hostList(folder, deep)
+    if pattern == "*" => return found
+    var items: list<Info> = []
+    for item in found.items {
+        if matches(item.name->split("/")->last(), pattern) { items->push(item) }
+    }
+    return {items: items, more: found.more, skipped: found.skipped}
+}
+
+/// Makes a folder, and those it is in. False when it was there already.
+export fn createFolder(name: string): bool {
+    var path = ""
+    var created = false
+    for part in name->split("/") {
+        path = path == "" ? part : path + "/" + part
+        created = hostCreateFolder(path)
+    }
+    return created
+}
+
+/// Deletes a file or an empty folder, or with `all` a folder and everything in
+/// it. False when nothing has that name. Needs `--edit`.
+export fn delete(name: string, all: bool = false): bool => hostDelete(name, all)
+
+/// Moves or renames a file or a folder. A name that is taken is refused. Needs
+/// `--edit`.
+export fn move(from: string, to: string) { hostMove(from, to) }
+
+/// Copies a file, or a folder with everything in it. A name that is taken is
+/// refused.
+export fn copy(from: string, to: string) {
+    let found: Info? = hostStat(from)
+    if found == null or not found.folder {
+        hostCopy(from, to)
+        return
+    }
+    let inside = list(from, deep: true)
+    if inside.more => throw NotCopied "This folder holds more than one listing" {name: from}
+    if inside.skipped > 0 => throw NotCopied "This folder holds a link or a special file" {name: from}
+    if not createFolder(to) => throw NotCopied "This name is taken" {name: to}
+    for item in inside.items {
+        let target = to + item.name->slice(from.length)
+        if item.folder { hostCreateFolder(target) } else { hostCopy(item.name, target) }
+    }
+}
