@@ -88,6 +88,8 @@ def serve(stream, alert):
         if not chunk or len(request) > 4096:
             raise AssertionError("missing fixture POST body")
         request += chunk
+    if b"\r\nuser-agent: kscript\r\n" not in request.lower():
+        raise AssertionError("the request has no name")
     stream.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok")
 
 
