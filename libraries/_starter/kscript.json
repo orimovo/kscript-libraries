@@ -4,6 +4,7 @@
   "dependencies": {
     "kscript/io": { "path": "kscript-io", "labels": ["io", "web"] },
     "kscript/http": { "path": "kscript-http", "labels": ["http", "web"] },
-    "kscript/html": { "path": "kscript-html", "labels": ["html", "web"] }
+    "kscript/html": { "path": "kscript-html", "labels": ["html", "web"] },
+    "kscript/mcp": { "version": "0.1.0", "labels": ["dev", "local"] }
   }
 }

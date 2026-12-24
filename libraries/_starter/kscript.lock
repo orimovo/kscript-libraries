@@ -7,7 +7,7 @@
       },
       "manifest": {
         "name": null,
-        "sha256": "8e4da2a08133118d6bcb96172f7e4d44878917cb0bbd20df69f332b5219097b6",
+        "sha256": "fb4684589ce32b01c4f4e1db25e0901416dbd8d52e251d9046e34b10955c76b7",
         "version": null
       },
       "sha256": "3f684ccfb14ae0bf166016ac7a30bc19c5972cf22d8b4785b41ac4f6203ac25d"
@@ -18,7 +18,7 @@
       },
       "manifest": {
         "name": null,
-        "sha256": "8e4da2a08133118d6bcb96172f7e4d44878917cb0bbd20df69f332b5219097b6",
+        "sha256": "fb4684589ce32b01c4f4e1db25e0901416dbd8d52e251d9046e34b10955c76b7",
         "version": null
       },
       "sha256": "3f2306464d586ef07d6a1a5fdf1eef23afa1ace59f403fce7b65e30d0e3c3e2a"
@@ -62,7 +62,7 @@
       },
       "manifest": {
         "name": null,
-        "sha256": "8e4da2a08133118d6bcb96172f7e4d44878917cb0bbd20df69f332b5219097b6",
+        "sha256": "fb4684589ce32b01c4f4e1db25e0901416dbd8d52e251d9046e34b10955c76b7",
         "version": null
       }
     }

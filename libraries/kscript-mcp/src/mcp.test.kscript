@@ -1,0 +1,194 @@
+import "./index.kscript" as mcp
+
+fn context(): map => {
+    version: "1.2.3",
+    catalog: '{"calls":[]}',
+    project: true,
+    make: [{type: "mail", path: "mails/\{\{file\}\}.kscript", description: "A mail"}],
+    pages: [
+        {page: "guide/language", title: "Language", group: "Language"},
+        {page: "guide/mail", title: "Mail", group: "Guides"},
+        {page: "lib/mail", title: "kscript/mail", group: "Libraries"}
+    ]
+}
+
+fn mail(): map => {
+    name: "kscript/mail", version: "0.1.0", dependencies: [], types: [], constants: [], addOns: [],
+    functions: [{
+        name: "compose", docs: "Builds a letter.", examples: [], result: "Message",
+        parameters: [
+            {name: "to", type: "email", optional: false, default: false},
+            {name: "html", type: "string", optional: false, default: true}
+        ]
+    }]
+}
+
+/// A host of our own: it answers what it knows and refuses the rest.
+fn host(ask: map): map {
+    if ask.op == "find" {
+        return {value: [
+            {kind: "section", name: "Send a mail", page: "guide/mail", from: 12, text: "compose compose", hits: ask.words->map(fn(w) => 9)},
+            {kind: "function", name: "kscript/mail.compose", page: "lib/mail", from: 1, text: "Builds a letter.", hits: ask.words->map(fn(w) => 0)}
+        ]}
+    }
+    if ask.op == "names" and ask.name == "compose" {
+        return {value: [{kind: "function", name: "kscript/mail.compose", page: "lib/mail", from: 1, text: ""}]}
+    }
+    if ask.op == "names" { return {value: []} }
+    if ask.op == "read" { return {value: {text: "# Page\n", next: ask.from == 1 ? 40 : null}} }
+    if ask.op == "describe" { return {value: mail()} }
+    if ask.op == "check" { return {value: {ok: false, diagnostics: [{code: "KS_TYPE"}]}} }
+    if ask.op == "format" and ask->has("code") { return {value: {ok: true, changed: true, text: "let x = 1\n"}} }
+    if ask.op == "run" and ask.code == "busy" { return {value: {busy: true}} }
+    if ask.op == "run" { return {value: {output: "42\n", cut: false, exitCode: 0, diagnostic: null}} }
+    return {error: {code: "KS_GRANT", message: "no", file: "/home/ann/private"}}
+}
+
+fn send(message: any): any {
+    var answers = []
+    for round in 1..6 {
+        let result = mcp.reply(message, false, context(), answers)
+        if result == null { return null }
+        if result->has("reply") { return result.reply }
+        for ask in result.asks { answers = answers->push({ask: ask}->merge(host(ask))) }
+    }
+    throw Endless "The library never replied"
+}
+
+fn request(method: string, params: any): any => send({jsonrpc: "2.0", id: 1, method: method, params: params})
+
+fn tool(name: string, arguments: map): map {
+    let reply = request("tools/call", {name: name, arguments: arguments})
+    assert(reply.result.content[0].type == "text")
+    return {failed: reply.result->get("isError", false), text: reply.result.content[0].text}
+}
+
+// Each version is answered with itself and an unknown one with the latest.
+fn testEachVersionIsAnsweredWithItself() {
+    for version in ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] {
+        assert(request("initialize", {protocolVersion: version}).result.protocolVersion == version)
+    }
+    for unknown in ["1999-01-01", 5, null] {
+        assert(request("initialize", {protocolVersion: unknown}).result.protocolVersion == "2025-11-25")
+    }
+    let init = request("initialize", {}).result
+    assert(init.instructions->type() == "string" and init.serverInfo.version == "1.2.3")
+    assert(init.capabilities->keys() == ["logging", "resources", "tools"])
+}
+
+// The constant instructions hold nothing of the context.
+fn testTheConstantInstructionsHoldNothingOf() {
+    let init = request("initialize", {}).result
+    let other = mcp.reply({jsonrpc: "2.0", id: 1, method: "initialize"}, false, {version: "9"}, [])
+    assert(other?.reply.result.instructions == init.instructions)
+}
+
+// Search ranks the name itself above text that repeats the word.
+fn testSearchRanksTheNameItselfAbove() {
+    let found = tool("search_docs", {query: "Compose"}).text->parseJson()
+    assert(found.results->map(.name) == ["kscript/mail.compose", "Send a mail"])
+    assert(found.results[1].from == 12)
+    assert(tool("search_docs", {query: "compose", limit: 1}).text->parseJson().results.length == 1)
+    assert(tool("search_docs", {query: " , "}).failed)
+}
+
+// A page is read by its name, library or address and goes on from a line.
+fn testAPageIsReadByIts() {
+    for name in ["lib/mail", "kscript/mail", "kscript://docs/lib/mail"] {
+        let page = tool("read_doc", {page: name})
+        assert(not page.failed and page.text->contains("compose(to: email, html?: string): Message"))
+    }
+    let first = request("tools/call", {name: "read_doc", arguments: {page: "language"}}).result
+    assert(first._meta->get("kscript/next") == 40)
+    assert(not tool("read_doc", {page: "language", from: 40}).text->contains("next"))
+    assert(tool("read_doc", {}).text->parseJson().pages.length == 3)
+    for name in ["", "../guide/language", "guide/none", "file:///etc/hosts"] { assert(tool("read_doc", {page: name}).failed) }
+}
+
+// Lookup gives the parameters, or near names when there is none.
+fn testLookupGivesTheParametersOrNear() {
+    let found = tool("lookup", {name: "compose"}).text->parseJson().found
+    assert(found.length == 1 and found[0]->get("import") == "kscript/mail" and found[0].parameters[0].type == "email")
+    let none = tool("lookup", {name: "kscript/mail.composer"})
+    assert(none.failed and none.text->parseJson().near->contains("kscript/mail.compose"))
+}
+
+// Code goes to the host, and what it refuses names no path.
+fn testCodeGoesToTheHostAnd() {
+    let checked = tool("check_code", {code: "let x: int = 'a'"})
+    assert(not checked.failed and checked.text->parseJson().diagnostics[0].code == "KS_TYPE")
+    assert(tool("format_code", {code: "let x=1"}).text == "let x = 1\n")
+    let refused = tool("format_code", {file: "../a.kscript"})
+    assert(refused.failed and refused.text->parseJson().code == "KS_GRANT" and not refused.text->contains("ann"))
+    assert(tool("run_code", {code: "echo 42"}).text->parseJson().output == "42\n")
+    assert(tool("run_code", {code: "busy"}).failed)
+    for arguments in [{}, {code: "a", file: "b.kscript"}] { assert(tool("check_code", arguments).failed) }
+}
+
+// Arguments outside the schema never reach the host.
+fn testArgumentsOutsideTheSchemaNeverReach() {
+    let cases = [
+        ["search_docs", {}], ["search_docs", {query: 1}], ["search_docs", {query: "a", limit: 0}],
+        ["search_docs", {query: "a", limit: 51}], ["search_docs", {query: "a", limit: "9"}],
+        ["read_doc", {page: "language", from: 0}], ["lookup", {name: "x"->repeat(201)}],
+        ["list_make_commands", {dir: "."}], ["run_code", {code: "a", file: "b"}], ["run_code", {code: null}]
+    ]
+    for case in cases {
+        let reply = mcp.reply({jsonrpc: "2.0", id: 1, method: "tools/call", params: {name: case[0], arguments: case[1]}}, false, context(), [])
+        assert(reply?.reply.result.isError == true)
+    }
+    assert(request("tools/call", {name: "shell", arguments: {}}).error.code == -32602)
+    assert(request("tools/call", {name: "lookup", arguments: []}).result.isError == true)
+}
+
+// Every tool has a closed schema and says that it changes nothing.
+fn testEveryToolHasAClosedSchema() {
+    let tools = request("tools/list", {}).result.tools
+    assert(tools->map(.name) == ["search_docs", "read_doc", "lookup", "check_code", "format_code", "run_code", "list_make_commands"])
+    for item in tools {
+        assert(item.inputSchema.type == "object" and item.inputSchema.additionalProperties == false)
+        assert(item.annotations.readOnlyHint == true and item.annotations.openWorldHint == false)
+    }
+    assert(tool("list_make_commands", {}).text->parseJson().templates[0].type == "mail")
+}
+
+// Each listed resource can be read and no other address.
+fn testEachListedResourceCanBeRead() {
+    let listed = request("resources/list", {}).result.resources->map(.uri)
+    assert(listed.length == 5)
+    for uri in listed { assert(request("resources/read", {uri: uri}).result.contents[0].uri == uri) }
+    let templates = request("resources/templates/list", {}).result.resourceTemplates->map(.uriTemplate)
+    assert(listed->contains(templates[0]->replace("\{page\}", "language")))
+    assert(listed->contains(templates[1]->replace("\{library\}", "mail")))
+    for uri in ["file:///etc/hosts", "kscript://docs/guide/../x", "kscript://docs/lib/none", "kscript://docs/lib", "", 4, null] {
+        assert(request("resources/read", {uri: uri}).error.code == -32002)
+    }
+}
+
+// A batch gets one answer for each request, within its bound.
+fn testABatchGetsOneAnswerFor() {
+    let ping = {jsonrpc: "2.0", id: 1, method: "ping"}
+    let note = {jsonrpc: "2.0", method: "notifications/initialized"}
+    let search = {jsonrpc: "2.0", id: "s", method: "tools/call", params: {name: "search_docs", arguments: {query: "compose"}}}
+    let replies = send([ping, note, search, 5])
+    assert(replies->map(.id) == [1, "s", null] and replies[2].error.code == -32600)
+    assert(send([note]) == null)
+    var many = []
+    for i in 0..32 { many = many->push(ping) }
+    assert(send(many).length == 32)
+    for bad in [many->push(ping), []] { assert(send(bad).error.code == -32600) }
+}
+
+// Malformed messages and unknown methods get their code.
+fn testMalformedMessagesAndUnknownMethodsGet() {
+    assert(mcp.reply(null, true, context(), [])?.reply.error.code == -32700)
+    let bad = [null, "ping", {id: 1, method: "ping"}, {jsonrpc: "2.0", id: 1}, {jsonrpc: "2.0", id: [1], method: "ping"}]
+    for message in bad { assert(send(message).error.code == -32600) }
+    assert(send({jsonrpc: "2.0", id: null, method: "ping"}) == {jsonrpc: "2.0", id: null, result: {}})
+    assert(send({jsonrpc: "2.0", id: 1, result: {}}) == null)
+    assert(request("sampling/createMessage", {}).error.code == -32601)
+    assert(request("tools/call", 5).error.code == -32602)
+    assert(request("prompts/list", {}).result.prompts == [])
+    assert(request("logging/setLevel", {level: "warning"}).result == {})
+    assert(request("logging/setLevel", {level: "loud"}).error.code == -32602)
+}
