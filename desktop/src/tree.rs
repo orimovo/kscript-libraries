@@ -1,7 +1,7 @@
 //! What the script asks for: data only. A handler stays in the script and the
 //! window names the element that was used.
 use crate::style::{Style, System};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 const NODES: usize = 4096;
@@ -9,7 +9,7 @@ const DEPTH: usize = 32;
 const TITLE: usize = 256;
 const SIDE: f32 = 8192.0;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     #[default]
@@ -46,7 +46,8 @@ pub struct Node {
     pub variant: Option<String>,
     pub tooltip: Option<String>,
     pub gap: Option<f32>,
-    pub style: Option<Style>,
+    /// Boxed: a frame can name far more nodes than `check` lets through.
+    pub style: Option<Box<Style>>,
     pub options: Vec<String>,
     pub chosen: Option<usize>,
     pub number: f64,
@@ -121,6 +122,11 @@ impl Default for Window {
     }
 }
 
+/// The system draws the title, and obeys characters that reverse what follows.
+fn misleading(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
 impl Window {
     pub fn parse(text: &str) -> Result<Self, &'static str> {
         let window: Self = serde_json::from_str(text).map_err(|_| "input")?;
@@ -132,7 +138,7 @@ impl Window {
             window.max_height,
         ];
         if window.title.len() > TITLE
-            || window.title.chars().any(char::is_control)
+            || window.title.chars().any(misleading)
             || !side(window.width)
             || !side(window.height)
             || !bounds.into_iter().flatten().all(side)
@@ -161,13 +167,16 @@ impl Node {
             }
             let sound = match node.kind {
                 Kind::Timer => (16..=86_400_000).contains(&node.every),
-                Kind::Slider => node.min < node.max && node.step >= 0.0,
+                Kind::Slider => {
+                    node.min < node.max && (node.max - node.min).is_finite() && node.step >= 0.0
+                }
                 Kind::Grid => (1..=64).contains(&node.columns),
                 Kind::Area => node.rows <= 200,
                 Kind::Select => node.chosen.is_none_or(|at| at < node.options.len()),
                 _ => true,
             };
-            if !sound {
+            let gap = node.gap.is_none_or(|n| (0.0..=SIDE).contains(&n));
+            if !sound || !gap {
                 return Err("input");
             }
             left = left.checked_sub(node.options.len()).ok_or("limit")?;

@@ -15,13 +15,15 @@ fn counter(count: int): ui.Element => ui.column([
 echo ui.window("Counter", 0, counter, width: 320, height: 200)
 ```
 
-`counter` draws a state. A handler returns the next state, and the window is drawn again. `ui.window` returns the last state when the window closes.
+`counter` draws a state. A handler returns the next state, and the window is drawn again. `ui.window` returns the last state when the window closes. When a handler throws, the window closes and the failure is yours to catch.
 
 ```sh
 kscript run main.kscript --service /absolute/path/to/kscript-desktop
 ```
 
-Declare the dependency with `"service": true`, as [below](#grant-a-display). The window program is `desktop/` in this repository: `cargo build --release --manifest-path desktop/Cargo.toml`. It reads the font of the system and makes no network connection.
+Declare the dependency with `"service": true`, as [below](#grant-a-display). The window program is `desktop/` in this repository: `cargo build --release --manifest-path desktop/Cargo.toml`. It reads the font and the colours of the system. It opens no files or links for a script and makes no network connection. It does not reach the clipboard of the system either: copy and paste work inside the window only.
+
+A package that calls `kscript/desktop`, even only to draw, needs `"service": true` too. It can then open windows itself, so grant it as you would the application.
 
 | Element | Use |
 | --- | --- |
@@ -31,7 +33,26 @@ Declare the dependency with `"service": true`, as [below](#grant-a-display). The
 | `column`, `row`, `grid`, `box` | Layout |
 | `timer` | Runs `onTick` every so many milliseconds. A slow script gets one tick at a time |
 
-Give the rows of a list a `key`, such as `key: item.id`. A click made just before the list changed is then dropped instead of reaching the row that moved up.
+## What a click reaches
+
+A person can click or type just before the script draws again. Each event names what was on the screen: the place, the kind and the label of the element. When something else is there by then, or the element is `disabled`, the event is dropped.
+
+| Case | Do this |
+| --- | --- |
+| Rows that look the same, such as a Delete button in each | Give each row a `key`, such as `key: item.id` |
+| One form that shows one record after another | Give the form the `key` of its record |
+| A field or slider whose label changes while it is used | Give it a `key`, or typing and dragging end there |
+
+| Limit | Value |
+| --- | --- |
+| Elements in a window, with the options of each `select` | 4,096, up to 32 levels deep |
+| One drawing, with its text | 1 MiB. ⚠️ A larger one stops the program and cannot be caught |
+| Text a person can type into one element | 100,000 characters |
+| Title | 256 bytes, without control characters or marks that reverse the text |
+
+Anything else out of bounds is a `Desktop` failure, which `catch Desktop` handles.
+
+⚠️ No field hides what is typed yet. A [hidden](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#hidden-fields) value never reaches a window by itself: it is refused until you call `reveal()`, and then shown as plain text.
 
 ## Draw a component
 
@@ -87,7 +108,13 @@ ui.text("Notes", style: {size: 22, weight: "bold"})   // one element only
 
 What a style leaves out stays the system's. An unknown property, state or colour stops the program before a window opens. `frame:` takes the size limits, `titlebar`, `scheme` and `system`, which previews another system's look.
 
-Not there yet: menus, an application icon, and a packaged application. An application has one `--service` program, so a window and the dialogs below cannot be used together. Windows and Linux are drawn in tests only, not yet tried on a real desktop.
+Not there yet: menus, an application icon, and a packaged application. An application has one `--service` program, so a window and the dialogs below cannot be used together.
+
+| System | State |
+| --- | --- |
+| macOS | Works |
+| Windows | Drawn in tests only, not yet tried on a real desktop |
+| Linux | ⚠️ Does not open yet. `kscript` starts the program without `DISPLAY` or `WAYLAND_DISPLAY`, so it cannot find the display. Drawn in tests only |
 
 Checks: `python3 -B tests/window.py /path/to/kscript` and `cargo test --manifest-path desktop/Cargo.toml`.
 

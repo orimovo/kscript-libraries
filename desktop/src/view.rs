@@ -6,26 +6,37 @@ use crate::{
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, Id, Key,
     Margin, Painter, Pos2, Rect, Response, RichText, Role, Sense, Shadow, Stroke, StrokeKind,
-    TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, accesskit, epaint::Mesh, vec2,
+    TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, accesskit, epaint::Mesh, text_edit::TextEditState,
+    vec2,
 };
 use serde::Serialize;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::RandomState},
+    hash::BuildHasher,
     sync::Arc,
 };
 
-/// One step down the tree: which child, of how many, and its key. The script
-/// follows it in the tree it has by then, which can be a newer one. A step that
-/// no longer fits means the element moved, and the event is dropped instead of
-/// reaching the one that took its place.
+/// Characters a person can type into one element. A frame of the host holds one
+/// megabyte, and a script whose event does not fit is stopped.
+const TYPED: usize = 100_000;
+
+/// One step down the tree, from the root on: which element, of how many, and
+/// what the person saw there. The script follows it in the tree it has by then,
+/// which can be a newer one. A step that no longer fits means the element moved
+/// or changed, and the event is dropped instead of reaching another one.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Step {
     pub at: usize,
     pub of: usize,
+    pub kind: Kind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// The label, unless a key says which element it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
+/// A chosen option is named itself, as its place in the list can have changed.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Event {
@@ -33,7 +44,7 @@ pub enum Event {
     Change { path: Vec<Step>, value: String },
     Enter { path: Vec<Step> },
     Toggle { path: Vec<Step>, on: bool },
-    Choose { path: Vec<Step>, chosen: usize },
+    Choose { path: Vec<Step>, value: String },
     Slide { path: Vec<Step>, number: f64 },
     Tick { path: Vec<Step> },
     Closed,
@@ -49,27 +60,35 @@ pub struct Sent {
 
 /// Where an element is, and who it is. A key keeps it the same element when it
 /// moves among its neighbours.
-#[derive(Clone, Default)]
-struct Place {
-    id: String,
-    path: Vec<Step>,
+struct Place<'a> {
+    id: u64,
+    at: usize,
+    of: usize,
+    node: &'a Node,
+    above: Option<&'a Place<'a>>,
 }
 
-impl Place {
-    fn child(&self, at: usize, of: usize, node: &Node) -> Self {
-        let id = match &node.key {
-            Some(key) => format!("{}:{}:{key}", self.id, key.len()),
-            None => format!("{}.{at}", self.id),
-        };
-        let mut path = self.path.clone();
-        let key = node.key.clone();
-        path.push(Step { at, of, key });
-        Self { id, path }
+impl Place<'_> {
+    fn path(&self) -> Vec<Step> {
+        let mut path = self.above.map_or_else(Vec::new, Place::path);
+        let node = self.node;
+        path.push(Step {
+            at: self.at,
+            of: self.of,
+            kind: node.kind,
+            key: node.key.clone(),
+            text: node.key.is_none().then(|| node.text.clone()),
+        });
+        path
     }
 
     fn widget(&self) -> Id {
-        Id::unique(("kscript", &self.id))
+        widget(self.id)
     }
+}
+
+fn widget(id: u64) -> Id {
+    Id::unique(("kscript", id))
 }
 
 /// What a person entered and the script may not have answered yet.
@@ -82,10 +101,14 @@ struct Draft {
 
 #[derive(Default)]
 pub struct View {
-    drafts: HashMap<String, Draft>,
+    /// Its own in each program, so that no two keys can be made to clash.
+    ids: RandomState,
+    drafts: HashMap<u64, Draft>,
     /// When each timer is due. None waits for the script to answer the last tick.
-    timers: HashMap<String, Option<f64>>,
-    alive: HashSet<String>,
+    timers: HashMap<u64, Option<f64>>,
+    alive: HashSet<u64>,
+    /// The element the pointer went down on, until it is let go.
+    pressed: Option<Vec<Step>>,
     sent: u64,
     answered: u64,
     events: Vec<Sent>,
@@ -205,9 +228,62 @@ fn state(response: &Response, disabled: bool, selected: bool) -> State {
 }
 
 impl View {
-    /// The script drew again, after every event up to `answered`.
-    pub fn redrawn(&mut self, answered: u64) {
-        self.answered = answered;
+    /// Puts a new drawing on the screen, and notes the last event it answers.
+    /// A press or a letter in this frame was meant for the drawing a person still
+    /// sees, so that one gets it, and the new one follows in a second pass.
+    pub fn renew(&mut self, ui: &Ui, root: &mut Node, new: &mut Option<(Node, u64)>) {
+        let idle = |event: &egui::Event| {
+            use egui::Event::{MouseMoved, MouseWheel, PointerGone, PointerMoved};
+            matches!(
+                event,
+                PointerMoved(_) | PointerGone | MouseMoved(_) | MouseWheel { .. }
+            )
+        };
+        if new.is_some() && !ui.input(|input| input.events.iter().all(idle)) {
+            ui.ctx().request_discard("a new drawing");
+            ui.ctx().request_repaint();
+        } else if let Some((node, answered)) = new.take() {
+            *root = node;
+            self.answered = answered;
+        }
+    }
+
+    /// The elements inside one. Two with the same key stay two.
+    fn inside<'a>(&self, above: &'a Place<'a>) -> Vec<Place<'a>> {
+        let children = &above.node.children;
+        let mut keys: HashMap<&str, usize> = HashMap::new();
+        let place = |(at, node): (usize, &'a Node)| {
+            let nth = node.key.as_deref().map_or(at, |key| {
+                let same = keys.entry(key).or_default();
+                *same += 1;
+                *same
+            });
+            Place {
+                id: self.id(Some(above.id), node, nth),
+                at,
+                of: children.len(),
+                node,
+                above: Some(above),
+            }
+        };
+        children.iter().enumerate().map(place).collect()
+    }
+
+    /// Typing and dragging go on for a while, so another label ends them too.
+    fn id(&self, above: Option<u64>, node: &Node, nth: usize) -> u64 {
+        let held = matches!(node.kind, Kind::Field | Kind::Area | Kind::Slider);
+        let label = (held && node.key.is_none()).then_some(&node.text);
+        self.ids.hash_one((above, node.kind, &node.key, nth, label))
+    }
+
+    /// Whether an element was pressed. With the button still down another one
+    /// can have taken its place, and that one was not meant.
+    fn clicked(&mut self, response: &Response, place: &Place) -> bool {
+        if response.is_pointer_button_down_on() {
+            self.pressed.get_or_insert_with(|| place.path());
+        }
+        let meant = |began: &Vec<Step>| *began == place.path();
+        response.clicked() && self.pressed.as_ref().is_none_or(meant)
     }
 
     fn send(&mut self, event: Event) -> u64 {
@@ -221,19 +297,25 @@ impl View {
 
     /// Keeps what was just entered until the script answers this event.
     fn entered(&mut self, place: &Place, changed: u64) -> &mut Draft {
-        let draft = self.drafts.entry(place.id.clone()).or_default();
+        let draft = self.drafts.entry(place.id).or_default();
         draft.changed = changed;
         draft
     }
 
     /// What to show: the script's value, or the newer one a person entered.
-    fn draft(&mut self, place: &Place, node: &Node) -> &mut Draft {
-        self.alive.insert(place.id.clone());
+    fn draft(&mut self, ui: &Ui, place: &Place) -> &mut Draft {
+        let node = place.node;
+        self.alive.insert(place.id);
         let answered = self.answered;
-        let draft = self.drafts.entry(place.id.clone()).or_default();
+        let draft = self.drafts.entry(place.id).or_default();
         if draft.changed <= answered {
             if draft.text != node.value {
                 draft.text.clone_from(&node.value);
+                // Undo must not bring back what the script took away, such as a
+                // password it has read.
+                if let Some(mut edit) = TextEditState::load(ui.ctx(), place.widget()) {
+                    edit.clear_undoer();
+                }
             }
             draft.number = node.number;
         }
@@ -258,22 +340,40 @@ impl View {
             window.shape.padding_y.unwrap_or(0.0),
         );
         let inner = ui.max_rect().shrink2(pad);
+        let place = Place {
+            id: self.id(None, root, 0),
+            at: 0,
+            of: 1,
+            node: root,
+            above: None,
+        };
         ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
             egui::ScrollArea::both()
                 .auto_shrink(false)
-                .show(ui, |ui| self.node(ui, look, root, &Place::default()));
+                .show(ui, |ui| self.node(ui, look, &place));
         });
+        if !ui.input(|input| input.pointer.any_down()) {
+            self.pressed = None;
+        }
         let alive = std::mem::take(&mut self.alive);
-        self.drafts.retain(|id, _| alive.contains(id));
+        self.drafts.retain(|id, _| {
+            let kept = alive.contains(id);
+            if !kept {
+                // What was typed goes with its field.
+                ui.data_mut(|data| data.remove::<TextEditState>(widget(*id)));
+            }
+            kept
+        });
         self.timers.retain(|id, _| alive.contains(id));
         std::mem::take(&mut self.events)
     }
 
-    fn node(&mut self, ui: &mut Ui, look: &Look, node: &Node, place: &Place) {
-        let own = node.style.as_ref();
+    fn node(&mut self, ui: &mut Ui, look: &Look, place: &Place) {
+        let node = place.node;
+        let own = node.style.as_deref();
         let variant = node.variant.as_deref();
         let response = match node.kind {
-            Kind::Column | Kind::Row | Kind::Box | Kind::Grid => self.group(ui, look, node, place),
+            Kind::Column | Kind::Row | Kind::Box | Kind::Grid => self.group(ui, look, place),
             Kind::Spacer => {
                 ui.add_space(node.gap.unwrap_or(8.0));
                 None
@@ -314,7 +414,7 @@ impl View {
                 Some(self.slider(ui, look, node, &style, place))
             }
             Kind::Timer => {
-                self.timer(ui, node, place);
+                self.timer(ui, place);
                 None
             }
         };
@@ -323,13 +423,14 @@ impl View {
         }
     }
 
-    fn group(&mut self, ui: &mut Ui, look: &Look, node: &Node, place: &Place) -> Option<Response> {
+    fn group(&mut self, ui: &mut Ui, look: &Look, place: &Place) -> Option<Response> {
+        let node = place.node;
         let control = if node.kind == Kind::Box {
             "box"
         } else {
             "group"
         };
-        let style = look.style(control, node.variant.as_deref(), node.style.as_ref());
+        let style = look.style(control, node.variant.as_deref(), node.style.as_deref());
         let paint = style.paint(State::default());
         let pad = [style.shape.padding_x, style.shape.padding_y]
             .map(|n| n.unwrap_or(0.0).clamp(0.0, 127.0) as i8);
@@ -356,17 +457,17 @@ impl View {
             }
             let gap = node.gap.unwrap_or(8.0);
             ui.spacing_mut().item_spacing = vec2(gap, gap);
-            let of = node.children.len();
+            let children = self.inside(place);
             if node.kind == Kind::Grid {
                 let gaps = gap * (node.columns - 1) as f32;
                 let width = ((ui.available_width() - gaps) / node.columns as f32).max(1.0);
-                egui::Grid::new(("kscript-grid", &place.id))
+                egui::Grid::new(("kscript-grid", place.id))
                     .spacing(vec2(gap, gap))
                     .min_col_width(width)
                     .max_col_width(width)
                     .show(ui, |ui| {
-                        for (at, child) in node.children.iter().enumerate() {
-                            self.node(ui, look, child, &place.child(at, of, child));
+                        for (at, child) in children.iter().enumerate() {
+                            self.node(ui, look, child);
                             if (at + 1) % node.columns == 0 {
                                 ui.end_row();
                             }
@@ -375,8 +476,8 @@ impl View {
                 return;
             }
             let fill = |ui: &mut Ui| {
-                for (at, child) in node.children.iter().enumerate() {
-                    self.node(ui, look, child, &place.child(at, of, child));
+                for child in &children {
+                    self.node(ui, look, child);
                 }
             };
             if node.kind == Kind::Row {
@@ -416,10 +517,9 @@ impl View {
         surface(&painter, rect, &paint, look);
         let at = rect.center() - galley.size() / 2.0;
         painter.galley(at, galley, look.colour(paint.color));
-        if response.clicked() {
-            self.send(Event::Click {
-                path: place.path.clone(),
-            });
+        if self.clicked(&response, place) {
+            let path = place.path();
+            self.send(Event::Click { path });
         }
         response
     }
@@ -472,11 +572,9 @@ impl View {
             rect.center().y - galley.size().y / 2.0,
         );
         painter.galley(at, galley, look.colour(label.color));
-        if response.clicked() {
-            self.send(Event::Toggle {
-                path: place.path.clone(),
-                on: !node.on,
-            });
+        if self.clicked(&response, place) {
+            let path = place.path();
+            self.send(Event::Toggle { path, on: !node.on });
         }
         response
     }
@@ -523,7 +621,7 @@ impl View {
         let inner = rect.shrink2(pad);
         let mut child = ui.new_child(UiBuilder::new().max_rect(inner));
         child.multiply_opacity(paint.opacity.unwrap_or(1.0));
-        let draft = self.draft(place, node);
+        let draft = self.draft(ui, place);
         let edit = if tall {
             TextEdit::multiline(&mut draft.text).desired_rows(rows)
         } else {
@@ -533,6 +631,7 @@ impl View {
         };
         let edit = edit
             .id(field)
+            .char_limit(TYPED)
             .font(style.font())
             .text_color(look.colour(paint.color))
             .hint_text(&node.placeholder)
@@ -554,12 +653,12 @@ impl View {
         }
         if response.changed() {
             let value = draft.text.clone();
-            let path = place.path.clone();
+            let path = place.path();
             let changed = self.send(Event::Change { path, value });
             self.entered(place, changed);
         }
         if !tall && response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
-            let path = place.path.clone();
+            let path = place.path();
             self.send(Event::Enter { path });
             // Ready for the next line, as a list of entries needs.
             response.request_focus();
@@ -637,15 +736,16 @@ impl View {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for (at, option) in node.options.iter().enumerate() {
-                        if item(ui, look, option, node.chosen == Some(at)).clicked() {
-                            picked = Some(at);
+                        let id = place.widget().with((at, option));
+                        if item(ui, look, option, node.chosen == Some(at), id).clicked() {
+                            picked = Some(option.clone());
                         }
                     }
                 });
             });
-        if let Some(chosen) = picked {
-            let path = place.path.clone();
-            self.send(Event::Choose { path, chosen });
+        if let Some(value) = picked {
+            let path = place.path();
+            self.send(Event::Choose { path, value });
         }
         response
     }
@@ -679,7 +779,7 @@ impl View {
         } else {
             span / 100.0
         };
-        let before = self.draft(place, node).number.clamp(node.min, node.max);
+        let before = self.draft(ui, place).number.clamp(node.min, node.max);
         let mut now = before;
         let left = rect.left() + grip.x / 2.0;
         let run = rect.width() - grip.x;
@@ -726,7 +826,7 @@ impl View {
             now = now.clamp(node.min, node.max);
         }
         if now != before {
-            let path = place.path.clone();
+            let path = place.path();
             let changed = self.send(Event::Slide { path, number: now });
             self.entered(place, changed).number = now;
         }
@@ -751,8 +851,9 @@ impl View {
         response
     }
 
-    fn timer(&mut self, ui: &Ui, node: &Node, place: &Place) {
-        self.alive.insert(place.id.clone());
+    fn timer(&mut self, ui: &Ui, place: &Place) {
+        let node = place.node;
+        self.alive.insert(place.id);
         if node.disabled {
             self.timers.remove(&place.id);
             return;
@@ -760,10 +861,7 @@ impl View {
         let now = ui.input(|input| input.time);
         let every = node.every as f64 / 1000.0;
         let idle = self.answered >= self.sent;
-        let due = self
-            .timers
-            .entry(place.id.clone())
-            .or_insert(Some(now + every));
+        let due = self.timers.entry(place.id).or_insert(Some(now + every));
         // A script slower than its timer gets one tick at a time, not a queue.
         let at = match *due {
             Some(at) => at,
@@ -772,7 +870,7 @@ impl View {
         };
         if now >= at {
             *due = None;
-            let path = place.path.clone();
+            let path = place.path();
             self.send(Event::Tick { path });
         } else {
             let wait = std::time::Duration::from_secs_f64(at - now);
@@ -782,7 +880,7 @@ impl View {
 }
 
 /// One line of an open list.
-fn item(ui: &mut Ui, look: &Look, text: &str, chosen: bool) -> Response {
+fn item(ui: &mut Ui, look: &Look, text: &str, chosen: bool, id: Id) -> Response {
     let style = look.style("item", None, None);
     let galley = ui
         .painter()
@@ -793,7 +891,8 @@ fn item(ui: &mut Ui, look: &Look, text: &str, chosen: bool) -> Response {
         (galley.size().x + 2.0 * pad + mark).max(ui.available_width()),
         style.shape.height.unwrap_or(galley.size().y + 8.0),
     );
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let (_, rect) = ui.allocate_space(size);
+    let response = ui.interact(rect, id, Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::MenuItemRadio, true, chosen, text));
     let paint = style.paint(state(&response, false, chosen));
     surface(ui.painter(), rect, &paint, look);

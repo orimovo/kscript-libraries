@@ -63,6 +63,29 @@ echo ui.window("Form", Form(), view)->toJson()
 '''
 
 
+# The first press on Pay changes what is in its place, and the second one came
+# before the person saw that: switched off, another label, or another kind.
+LATE = [('''import "kscript/desktop" as ui
+fn view(now: string): ui.Element => ui.column([now == "" ? ui.button("Pay", fn() => "paid") : AFTER])
+echo ui.window("Pay", "", view)
+'''.replace("AFTER", after), "paid") for after in (
+    'ui.button("Pay", fn() => "paid twice", disabled: true)',
+    'ui.button("Erase disk", fn() => "erased")',
+    'ui.button("Pay", fn() => "paid twice", key: "again")',
+    'ui.timer(1000, fn() => "ticked")',
+)]
+
+FAILING = '''import "kscript/desktop" as ui
+fn go(now: int): int {
+    if now == 0 => throw Broken "no"
+    return now
+}
+fn view(now: int): ui.Element => ui.button("Go", fn() => go(now))
+let first = ui.window("First", 0, view) catch Broken => err.type
+let second = ui.window("Second", 5, view)
+echo "{first},{second}"
+'''
+
 NESTED = '''import "kscript/desktop" as ui
 struct Counter { count: int = 0, name: string = "" }
 fn counter(now: Counter): ui.Element => ui.row([
@@ -92,8 +115,16 @@ echo ui.window("Notes", 0, view, height: 200, frame: {minWidth: 300, scheme: "da
 '''
 
 
-def step(at, of, key=None):
-    return {"at": at, "of": of} | ({"key": key} if key else {})
+def step(at, of, kind, text="", key=None):
+    """One step to an element, as the person saw it. A key stands for its label."""
+    return {"at": at, "of": of, "kind": kind} | ({"key": key} if key else {"text": text})
+
+
+TOP = step(0, 1, "column")
+
+
+def click(n, *path):
+    return {"n": n, "kind": "click", "path": list(path)}
 
 
 class Failed(Exception):
@@ -136,39 +167,57 @@ def main():
 
     # Two quick presses on the first row. The second one was made before the
     # person saw the list without "milk", so it must not delete "tea".
-    first = [{"n": n, "kind": "click", "path": [step(0, 3)]} for n in (1, 2)]
+    first = [click(n, TOP, step(0, 3, "button", "Delete")) for n in (1, 2)]
     output, calls = play(kscript, ROWS.replace("KEY", ""), first)
     assert output == "tea,oats", output
     # Every event is answered, a dropped one included, or typing would stay held.
     assert [call[2] for call in calls if call[0] == "window.draw"] == ["1", "2"]
 
     # The same number of rows, and another one in the place that was pressed.
-    late = [{"n": 1, "kind": "click", "path": [step(1, 3, "bread")]}]
+    late = [click(1, TOP, step(1, 3, "button", key="bread"))]
     assert play(kscript, keyed, late)[0] == "milk,tea,oats"
-    hit = [{"n": 1, "kind": "click", "path": [step(1, 3, "tea")]}]
+    hit = [click(1, TOP, step(1, 3, "button", key="tea"))]
     assert play(kscript, keyed, hit)[0] == "milk,oats"
 
+    # What the first press changed, the second one was not meant for.
+    for source, kept in LATE:
+        assert play(kscript, source, [click(n, TOP, step(0, 1, "button", "Pay")) for n in (1, 2)])[0] == kept, source
+
+    name, pick = step(0, 5, "field", "Name"), step(3, 5, "select", "Pick")
+    size = step(2, 5, "slider", "Size")
     output, calls = play(kscript, FORM, [
-        {"n": 1, "kind": "change", "path": [step(0, 5)], "value": "Ann"},
-        {"n": 2, "kind": "enter", "path": [step(0, 5)]},
-        {"n": 3, "kind": "toggle", "path": [step(1, 5)], "on": True},
+        {"n": 1, "kind": "change", "path": [TOP, name], "value": "Ann"},
+        {"n": 2, "kind": "enter", "path": [TOP, name]},
+        {"n": 3, "kind": "toggle", "path": [TOP, step(1, 5, "check", "On")], "on": True},
         None,
-        {"n": 4, "kind": "slide", "path": [step(2, 5)], "number": 7.0},
-        {"n": 5, "kind": "choose", "path": [step(3, 5)], "chosen": 1},
-        {"n": 6, "kind": "tick", "path": [step(4, 5)]},
+        {"n": 4, "kind": "slide", "path": [TOP, size], "number": 7.0},
+        {"n": 5, "kind": "choose", "path": [TOP, pick], "value": "b"},
+        {"n": 6, "kind": "tick", "path": [TOP, step(4, 5, "timer")]},
+        # From an older drawing: another range, an option that is gone, another
+        # field in the same place, and a list where the field is now.
+        {"n": 7, "kind": "slide", "path": [TOP, size], "number": 70.0},
+        {"n": 8, "kind": "choose", "path": [TOP, pick], "value": "c"},
+        {"n": 9, "kind": "change", "path": [TOP, step(0, 5, "field", "Password")], "value": "hunter2"},
+        {"n": 10, "kind": "change", "path": [TOP, step(0, 5, "area", "Name")], "value": "hunter2"},
     ])
     assert json.loads(output) == {"name": "", "on": True, "size": 7.0, "pick": "b", "ticks": 1, "sent": "Ann"}, output
     opened = json.loads(calls[0][1])
     assert calls[0][0] == "window.open" and opened["title"] == "Form" and "system" not in opened
     # An event deep inside a nested element changes only the state it belongs to.
-    right = [step(1, 2), step(0, 1)]
+    right = [TOP, step(1, 2, "box"), step(0, 1, "row")]
+    add, name = step(0, 2, "button", "+"), step(1, 2, "field", "Name")
     output, _ = play(kscript, NESTED, [
-        {"n": 1, "kind": "click", "path": [step(0, 2), step(0, 2)]},
-        {"n": 2, "kind": "click", "path": [*right, step(0, 2)]},
-        {"n": 3, "kind": "enter", "path": [*right, step(1, 2)]},
-        {"n": 4, "kind": "change", "path": [*right, step(1, 2)], "value": "R"},
+        click(1, TOP, step(0, 2, "row"), add),
+        click(2, *right, add),
+        {"n": 3, "kind": "enter", "path": [*right, name]},
+        {"n": 4, "kind": "change", "path": [*right, name], "value": "R"},
     ])
     assert json.loads(output) == {"left": {"count": 1, "name": ""}, "right": {"count": 0, "name": "R"}}, output
+
+    # A failure closes the window it came from, so the next one can open.
+    output, calls = play(kscript, FAILING, [click(1, step(0, 1, "button", "Go"))])
+    assert output == "Broken,5", output
+    assert [call[0] for call in calls] == ["window.open", "window.next", "window.close", "window.open", "window.next"]
 
     _, calls = play(kscript, FRAMED, [])
     opened = json.loads(calls[0][1])
@@ -190,7 +239,7 @@ def main():
     assert opened["root"]["variant"] == "card" and opened["root"]["children"][0]["variant"] == "title"
     for rules in ("text { colr: red; }", "text { color: rde; }", "text { border-radius: big; }",
                   "text:hoover { color: red; }", "text { color: red;", "text { background: url(x); }",
-                  "text { opacity: -; }", "color: red;"):
+                  "text { opacity: -; }", "color: red;", "button:hover:focus { color: red; }"):
         try:
             play(kscript, STYLED.replace("RULES", rules), [])
         except Failed as failed:

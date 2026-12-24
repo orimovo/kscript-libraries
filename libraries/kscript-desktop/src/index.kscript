@@ -133,17 +133,23 @@ fn tree(element: Element): map {
     return element.shown->set("children", children->map(fn(child) => tree(child)))
 }
 
-// Follows the steps an event names. Null when an element on the way was added,
-// removed or replaced since the person saw the window.
+// Follows the steps an event names, from the root on. Null when an element on
+// the way was added, removed or replaced since the person saw the window, and
+// when the one at the end has been switched off.
 fn find(root: Element, path: list): Element? {
+    var among: list<Element> = [root]
     var found = root
     for step in path {
-        let children = found.children ?? []
-        if children.length != step.of { return null }
-        found = children[step.at]
-        if found.shown->get("key", null) != step->get("key", null) { return null }
+        if among.length != step.of { return null }
+        found = among[step.at]
+        let shown = found.shown
+        if shown.kind != step.kind or shown->get("key", null) != step->get("key", null) { return null }
+        // The label, which is sent for an element without a key.
+        let text = step->get("text", null)
+        if text != null and text != shown->get("text", "") { return null }
+        among = found.children ?? []
     }
-    return found
+    return found.shown->get("disabled", false) ? null : found
 }
 
 fn ask(fields: list<string>): list<string> {
@@ -160,6 +166,7 @@ fn tell(fields: list<string>) {
 /// Opens a window and waits until it is closed. Returns the last state.
 /// `view` draws a state. It runs again after each event. `styles` changes every
 /// element of a kind, such as button, or of a variant, such as button.danger.
+/// When a handler throws, the window closes and the failure is yours to catch.
 export fn window<T>(title: string, state: T, view: fn(T): Element, width: Pixels = 480, height: Pixels = 320, frame?: Frame, styles?: map): T {
     var now = state
     var shown = view(now)
@@ -167,28 +174,39 @@ export fn window<T>(title: string, state: T, view: fn(T): Element, width: Pixels
     let given: map = frame == null ? {} : frame->toJson()->parseJson()
     for name, value in given { if value != null { options = options->set(name, value) } }
     tell(["window.open", options->toJson()])
-    while true {
-        let events = ask(["window.next", "4000"])
-        if events.length > 0 {
-            let event = events[0]->parseJson()
-            if event.kind == "closed" { return now }
-            let used = find(shown, event.path)
-            if used != null {
-                let click = used.onClick
-                let change = used.onChange
-                let enter = used.onEnter
-                if event.kind in ["click", "tick"] and click != null { now = click() }
-                if event.kind == "enter" and enter != null { now = enter() }
-                if change != null {
-                    if event.kind == "change" { now = change(event.value) }
-                    if event.kind == "toggle" { now = change(event.on) }
-                    if event.kind == "slide" { now = change(event.number) }
-                    if event.kind == "choose" { now = change(used.shown.options[event.chosen]) }
+    var open = true
+    try {
+        while true {
+            let events = ask(["window.next", "4000"])
+            if events.length > 0 {
+                let event = events[0]->parseJson()
+                if event.kind == "closed" {
+                    open = false
+                    return now
                 }
+                let used = find(shown, event.path)
+                if used != null {
+                    let click = used.onClick
+                    let change = used.onChange
+                    let enter = used.onEnter
+                    if event.kind in ["click", "tick"] and click != null { now = click() }
+                    if event.kind == "enter" and enter != null { now = enter() }
+                    if change != null {
+                        if event.kind == "change" { now = change(event.value) }
+                        if event.kind == "toggle" { now = change(event.on) }
+                        // The range or the options can be others than the person saw.
+                        if event.kind == "slide" and event.number >= used.shown.min and event.number <= used.shown.max { now = change(event.number) }
+                        if event.kind == "choose" and used.shown.options->contains(event.value) { now = change(event.value) }
+                    }
+                }
+                shown = view(now)
+                tell(["window.draw", tree(shown)->toJson(), "{event.n}"])
             }
-            shown = view(now)
-            tell(["window.draw", tree(shown)->toJson(), "{event.n}"])
         }
+    } finally {
+        // A handler or the view failed. A script that catches this has no use
+        // for a window nobody answers, and it may open another one.
+        if open { service.call(["window.close"]) }
     }
     return now
 }
@@ -237,6 +255,7 @@ export fn docblock(source: string): map {
         if halves.length != 2 => throw Style "Write each rule as name, then its declarations in braces"
         for selector in halves[0]->split(",") {
             let names = selector->trim()->split(":")
+            if names.length > 2 => throw Style "{selector->trim()} names more than one state"
             let known = styles->get(names[0], {})
             let changes = declarations(halves[1], selector->trim())
             var next = known->merge(changes)
