@@ -1,4 +1,4 @@
-"""The queue of a test, kept in a private SQLite file or in a disposable PostgreSQL database."""
+"""The queue or shared state of a test, kept in a private SQLite file or in a disposable PostgreSQL database."""
 
 from contextlib import closing
 import csv
@@ -13,20 +13,25 @@ import uuid
 class Store:
     """`place` is a folder for the file, or the address of a PostgreSQL database."""
 
-    def __init__(self, place):
+    def __init__(self, place, kind="jobs"):
+        self.kind = kind
         self.name = "t" + uuid.uuid4().hex[:12]
         self.url = place if isinstance(place, str) else None
         self.path = None if self.url else place / f"{self.name}.db"
+        self.schema = f"kscript_{kind}_{self.name}"
 
     def write(self, config, **more):
         """Make this the store of the provider with this configuration file."""
-        chosen = {"jobs": self.url, "jobsName": self.name} if self.url else {"jobs": str(self.path)}
+        if self.kind == "shared":
+            chosen = {"shared": {"url": self.url, "name": self.name} if self.url else {"path": str(self.path)}}
+        else:
+            chosen = {"jobs": self.url, "jobsName": self.name} if self.url else {"jobs": str(self.path)}
         config.write_text(json.dumps(chosen | more), encoding="utf-8")
         return self
 
     def exists(self):
         if self.url:
-            return self.rows(f"SELECT 1 FROM pg_class WHERE oid = to_regclass('kscript_jobs_{self.name}.crons')") != []
+            return self.rows(f"SELECT 1 FROM pg_class WHERE oid = to_regclass('{self.schema}.crons')") != []
         if not self.path.exists():
             return False
         return self.rows("SELECT 1 FROM sqlite_schema WHERE name='jobs'") != []
@@ -35,7 +40,7 @@ class Store:
         """What a statement returns, as text. A null is an empty text."""
         if self.url:
             command = [shutil.which("psql"), "-XqAt", "--csv", "-v", "ON_ERROR_STOP=1", self.url,
-                       "-c", f"SET search_path = kscript_jobs_{self.name}, pg_catalog", "-c", sql]
+                       "-c", f"SET search_path = {self.schema}, pg_catalog", "-c", sql]
             done = subprocess.run(command, capture_output=True, timeout=60)
             assert not done.returncode, done.stderr
             return [tuple(row) for row in csv.reader(io.StringIO(done.stdout.decode("utf-8"), newline=""))]
@@ -60,7 +65,7 @@ class Store:
 
     def drop(self):
         if self.url:
-            self.rows(f"DROP SCHEMA IF EXISTS kscript_jobs_{self.name} CASCADE")
+            self.rows(f"DROP SCHEMA IF EXISTS {self.schema} CASCADE")
 
 
 def places(folder, arguments):

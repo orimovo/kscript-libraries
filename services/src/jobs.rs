@@ -214,9 +214,6 @@ impl Jobs {
 
     pub fn open_with(place: Place) -> Result<Self> {
         let name = place.name.as_deref();
-        if name.is_some_and(|name| !slug(name, 32)) {
-            return Err("configuration");
-        }
         if place.url.starts_with("postgres://") || place.url.starts_with("postgresql://") {
             let store = pg::Postgres::open(&place.url, place.ca.as_deref(), name)?;
             return Ok(Self(Box::new(store)));

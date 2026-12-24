@@ -1,98 +1,24 @@
-//! What every store promises, checked on each one there is. SQLite is always
-//! there. Name a disposable PostgreSQL database to check that one too:
-//!   KSCRIPT_TEST_POSTGRES=postgresql://… cargo test --locked jobs::
-use super::{Jobs, Place, Reply, token};
-use crate::storage::pg::Target;
-use rusqlite::Connection;
-use std::{collections::HashSet, path::PathBuf, sync::Barrier, thread, time::Duration};
-
-enum Kind {
-    File(PathBuf),
-    Server(String),
-}
-
-/// Name an authority as well to reach the database over TLS.
-fn authority() -> Option<String> {
-    std::env::var("KSCRIPT_TEST_POSTGRES_CA").ok()
-}
-
-/// One empty store, removed after the test.
-struct Lab {
-    kind: Kind,
-    name: String,
-}
+//! What every store promises, checked on each one there is, see lab.rs.
+use super::{Jobs, Place, Reply};
+use crate::lab::{self, Kind, Lab};
+use std::{collections::HashSet, thread, time::Duration};
 
 impl Lab {
-    fn file() -> Self {
-        let name = token().unwrap()[..12].to_owned();
-        let folder = std::env::temp_dir().canonicalize().unwrap();
-        let folder = folder.join(format!("kscript-jobs-{name}"));
-        std::fs::create_dir(&folder).unwrap();
-        Self {
-            kind: Kind::File(folder),
-            name,
-        }
-    }
-
-    fn server() -> Option<Self> {
-        let name = token().unwrap()[..12].to_owned();
-        let url = std::env::var("KSCRIPT_TEST_POSTGRES").ok()?;
-        Some(Self {
-            kind: Kind::Server(url),
-            name,
-        })
-    }
-
     fn place(&self) -> Place {
-        let (url, name) = match &self.kind {
-            Kind::File(folder) => (folder.join("jobs.db").to_str().unwrap().to_owned(), None),
-            Kind::Server(url) => (url.clone(), Some(self.name.clone())),
+        let (url, name, ca) = match &self.kind {
+            Kind::File(path) => (path.to_str().unwrap().to_owned(), None, None),
+            Kind::Server(url) => (url.clone(), Some(self.name.clone()), Self::authority()),
         };
-        let ca = name.as_ref().and_then(|_| authority());
         Place { url, ca, name }
     }
 
     fn open(&self) -> Jobs {
         Jobs::open_with(self.place()).unwrap()
     }
-
-    fn sql(&self, text: &str) {
-        match &self.kind {
-            Kind::File(folder) => {
-                let db = Connection::open(folder.join("jobs.db")).unwrap();
-                db.execute_batch(text).unwrap();
-            }
-            Kind::Server(url) => {
-                let setup = format!("SET search_path = kscript_jobs_{}", self.name);
-                let mut client = Target::new(url, None, &setup)
-                    .unwrap()
-                    .connect(None)
-                    .unwrap();
-                client.batch_execute(text).unwrap();
-            }
-        }
-    }
-}
-
-impl Drop for Lab {
-    fn drop(&mut self) {
-        match &self.kind {
-            Kind::File(folder) => drop(std::fs::remove_dir_all(folder)),
-            Kind::Server(_) => {
-                self.sql(&format!(
-                    "DROP SCHEMA IF EXISTS kscript_jobs_{} CASCADE",
-                    self.name
-                ));
-            }
-        }
-    }
 }
 
 fn each(test: impl Fn(&Lab)) {
-    test(&Lab::file());
-    if let Some(lab) = Lab::server() {
-        test(&lab);
-    }
+    lab::each("jobs", test);
 }
 
 fn run(jobs: &mut Jobs, fields: &[&str]) -> Reply {
@@ -115,20 +41,7 @@ fn pause(ms: u64) {
 
 /// `work` on eight connections at the same moment.
 fn race<T: Send>(lab: &Lab, work: impl Fn(&mut Jobs, usize) -> T + Sync) -> Vec<T> {
-    let gate = Barrier::new(8);
-    thread::scope(|scope| {
-        let threads: Vec<_> = (0..8)
-            .map(|index| {
-                let mut jobs = lab.open();
-                let (gate, work) = (&gate, &work);
-                scope.spawn(move || {
-                    gate.wait();
-                    work(&mut jobs, index)
-                })
-            })
-            .collect();
-        threads.into_iter().map(|t| t.join().unwrap()).collect()
-    })
+    lab::race(|| lab.open(), work)
 }
 
 #[test]
@@ -672,7 +585,7 @@ fn a_store_is_brought_up_to_date_once_and_works_beside_a_newer_program() {
 /// on first use.
 #[test]
 fn an_older_file_keeps_its_jobs() {
-    let lab = Lab::file();
+    let lab = Lab::file("jobs");
     drop(lab.open());
     lab.sql(
         "DROP TABLE crons; DROP TABLE schedules; PRAGMA user_version=0;
@@ -733,21 +646,22 @@ fn the_queue_has_its_own_role_and_options() {
 
 #[test]
 fn a_schema_of_somebody_else_is_left_alone() {
-    let Some(lab) = Lab::server() else { return };
+    let Some(lab) = Lab::server("jobs") else {
+        return;
+    };
     lab.sql(&format!(
-        "CREATE SCHEMA kscript_jobs_{0}; CREATE TABLE kscript_jobs_{0}.jobs (id int);",
-        lab.name
+        "CREATE SCHEMA {0}; CREATE TABLE {0}.jobs (id int);",
+        lab.schema()
     ));
     assert_eq!(Jobs::open_with(lab.place()).err(), Some("storage"));
 }
 
 #[test]
 fn a_role_without_rights_is_told_so() {
-    let Some(lab) = Lab::server() else { return };
-    let (role, schema) = (
-        format!("r{}", lab.name),
-        format!("kscript_jobs_{}", lab.name),
-    );
+    let Some(lab) = Lab::server("jobs") else {
+        return;
+    };
+    let (role, schema) = (format!("r{}", lab.name), lab.schema());
     lab.sql(&format!("CREATE ROLE {role} LOGIN PASSWORD 'fixture'"));
     let mut place = lab.place();
     let (scheme, rest) = place.url.split_once("://").unwrap();
@@ -768,12 +682,14 @@ fn a_role_without_rights_is_told_so() {
 
 #[test]
 fn a_lost_connection_is_made_again() {
-    let Some(lab) = Lab::server() else { return };
+    let Some(lab) = Lab::server("jobs") else {
+        return;
+    };
     let mut jobs = lab.open();
     add(&mut jobs, "work", "x", "0", "1", "");
     let end = format!(
-        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name='kscript_jobs_{}'",
-        lab.name
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name='{}'",
+        lab.schema()
     );
     lab.sql(&end);
     pause(1100);

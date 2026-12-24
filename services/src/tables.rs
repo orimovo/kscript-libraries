@@ -1,7 +1,7 @@
 //! Tables of the provider in a PostgreSQL schema of their own, made and
-//! changed when a program opens them. The queue uses them. Every statement
-//! reads the clock of the server.
-use crate::storage::pg::Target;
+//! changed when a program opens them. The queue and the shared state use them.
+//! Every statement reads the clock of the server.
+use crate::{jobs::slug, storage::pg::Target};
 use postgres::{Client, Row, Statement, Transaction, types::ToSql};
 use std::{
     collections::HashMap,
@@ -28,6 +28,16 @@ impl From<&'static str> for Fault {
 impl From<postgres::Error> for Fault {
     fn from(error: postgres::Error) -> Self {
         Self::Sql(error)
+    }
+}
+
+/// `kscript_<store>`, with a name `kscript_<store>_<name>`. A slug has no
+/// underscore, so two names never meet in one schema.
+pub(crate) fn schema(store: &str, name: Option<&str>) -> Result<String, &'static str> {
+    match name {
+        Some(name) if !slug(name, 32) => Err("configuration"),
+        Some(name) => Ok(format!("kscript_{store}_{}", name.replace('-', "_"))),
+        None => Ok(format!("kscript_{store}")),
     }
 }
 

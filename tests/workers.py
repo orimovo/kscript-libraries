@@ -15,7 +15,7 @@ import sys
 import tempfile
 import time
 
-from job_store import Store, places
+from provider_store import Store, places
 
 
 LIBRARIES = Path(__file__).resolve().parents[1] / "libraries"

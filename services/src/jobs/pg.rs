@@ -1,7 +1,7 @@
 //! One PostgreSQL database for the workers of many hosts. The rows mean the
 //! same as in the file of one host, see sqlite.rs.
 use super::{New, Result, Store, Taken, Tick, Waiting};
-use crate::tables::{Fault, Step, Tables};
+use crate::tables::{Args, Fault, Step, Tables, schema};
 use postgres::Row;
 
 pub(super) struct Postgres(Tables);
@@ -57,15 +57,10 @@ macro_rules! now {
 
 impl Postgres {
     pub(super) fn open(url: &str, ca: Option<&str>, name: Option<&str>) -> Result<Self> {
-        // A slug has no underscore, so two names never meet in one schema.
-        let schema = match name {
-            Some(name) => format!("kscript_jobs_{}", name.replace('-', "_")),
-            None => "kscript_jobs".to_owned(),
-        };
-        Tables::open(url, ca, &schema, &STEPS).map(Self)
+        Tables::open(url, ca, &schema("jobs", name)?, &STEPS).map(Self)
     }
 
-    fn change(&mut self, sql: &'static str, args: crate::tables::Args<'_>) -> Result<i64> {
+    fn change(&mut self, sql: &'static str, args: Args<'_>) -> Result<i64> {
         self.0.single(|step| step.change(sql, args))
     }
 

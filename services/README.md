@@ -45,7 +45,7 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `oidc` | [Sign-in with an OpenID Connect provider](#sign-in-with-openid-connect). Requires `identity` |
 | `jobs` | [Persistent job queue](../libraries/kscript-queue/README.md) in its own SQLite file or in [PostgreSQL](#where-jobs-are-kept) |
 | `jobsCa`, `jobsName` | Certificate authority for that PostgreSQL server, and a name to keep several queues apart in one database |
-| `shared` | [Cache, locks and limits](#share-state-between-workers) shared by all workers, in its own SQLite file |
+| `shared` | [Cache, locks and limits](#share-state-between-workers) shared by all workers, in its own SQLite file or in PostgreSQL |
 | `origins` | Array of exact [HTTP client origins](../libraries/kscript-client/README.md) |
 | `crypto` | Set to true for [password hashing, random tokens, HMAC-SHA256 and Ed25519](../libraries/kscript-crypto/README.md) |
 | `desktop` | Explicit local [Linux display](../libraries/kscript-desktop/README.md) for short, public dialogs |
@@ -163,7 +163,7 @@ Tests: [service_cancel.rs](../tests/service_cancel.rs).
 | Role | Give it a role of its own. It may create its schema at the first start, or `CREATE SCHEMA kscript_jobs_shop AUTHORIZATION shop_jobs` does it before. `database` with the same user, server and database is refused, as application SQL could then read the jobs |
 | Address and password | Stay in this file. No program, reply, error or log contains them |
 | Encoding | The database must be UTF-8 |
-| Server unreachable or slow | The call fails with `unavailable`, after at most 5 seconds. The next call connects again. Nothing is sent twice |
+| Server unreachable or slow | The call fails with `unavailable`, and the next one connects again. A write whose outcome is unknown is never sent twice |
 
 Every store keeps the same promises. [One set of tests](src/jobs/tests.rs) checks them on each.
 
@@ -194,7 +194,7 @@ There is no tool to move jobs from one store to another. Let the workers finish 
 
 ## Share state between workers
 
-Each connection gets a fresh VM, so [kscript/shared](../libraries/kscript-shared/README.md) keeps cross-request state here. Only `path` is required. The example shows the defaults.
+Each connection gets a fresh VM, so [kscript/shared](../libraries/kscript-shared/README.md) keeps cross-request state here. Name one place, `path` or `url`. The example shows the defaults of the rest.
 
 ```json
 {
@@ -204,15 +204,21 @@ Each connection gets a fresh VM, so [kscript/shared](../libraries/kscript-shared
 
 `maxEntries` and `maxKeys` accept 1 through 1,048,576 and `maxBytes` 1 through 1 GiB.
 
-- Workers and server processes on one host that use the same file share state, which survives restarts. It is not shared between hosts.
-- The cache holds at most `maxEntries` values and `maxBytes` of value data. Expired values go first, then those closest to expiry. A value is at most 1,000,000 bytes. One write evicts at most 8,192 values: a large value that needs more is refused, keeps the space it freed and succeeds on a later try.
+| Place | For | Notes |
+| --- | --- | --- |
+| `"path": "/srv/app/data/shared.sqlite"` | One server | A SQLite file of its own |
+| `"url": "postgresql://user:password@host/database"` | Several servers, from 0.1.0-rc.17 | The rules of a [queue in PostgreSQL](#where-jobs-are-kept): `ca` for any host but loopback, `name` to keep several apart, a role that is not the one of `database`, and a schema of its own, `kscript_shared` or `kscript_shared_shop` |
+
+The same program runs with either. Workers and servers that name the same place share state, which survives restarts. Give all of them the same three limits.
+
+- The cache holds at most `maxEntries` values and `maxBytes` of value data. Expired values go first, then those closest to expiry. A value is at most 1,000,000 bytes. One write evicts a bounded number of values, 8,192 in a file: a large value that needs more is refused, keeps the space it freed and succeeds on a later try.
 - Stored values are cache data and can be evicted at any time. Keep records that must survive in a database. `put` and `forget` ignore locks, so only writers that use `save` are fenced.
 - Locks and limit counters each hold at most `maxKeys` keys. A full table refuses new locks and hits, and a new limit key stays refused until a window ends, up to its `per`. Live leases and counts are never evicted.
 - A lease lasts at most 60 seconds and a wait at most 2 seconds. Waiting polls without holding a database lock and is not first come, first served.
-- Keys and lease tokens are stored as SHA-256 digests. Key digests are unsalted, so addresses and other guessable keys can be recovered. Protect the file. **Values are stored as plain text.** Keep secrets out.
-- Expiry follows the host clock. Stepping it back keeps leases, values and windows alive longer. Stepping it forward ends them early.
+- Keys and lease tokens are stored as SHA-256 digests. Key digests are unsalted, so addresses and other guessable keys can be recovered. Protect the store. **Values are stored as plain text.** Keep secrets out.
+- Expiry follows the clock of the host, or of the PostgreSQL server. Stepping it back keeps leases, values and windows alive longer. Stepping it forward ends them early.
 - Every service-enabled library in the application can read and change every key. Key prefixes are not a boundary.
-- Recent writes can be lost on power failure. The request deadline still applies: a timed-out call may already have counted or taken a lease.
+- Recent writes to a file can be lost on power failure. The request deadline still applies: a timed-out call may already have counted or taken a lease.
 - Anyone who can create many distinct keys can fill a table. Prefer keys for signed-in users and limit clients at the proxy too.
 
 ## Check HTTPS behaviour
