@@ -1,3 +1,8 @@
+/// A dead letter is `kdead1:<JSON>`: the queue, job, code, attempts, error type, message, time,
+/// labels and payload.
+export const deadVersion: string = "kdead1"
+/// Characters kept of a failure's message.
+export const maxMessage: int = 500
 /// Seconds to delay a job, from 0 to 30 days.
 export type DelaySeconds with [int] { min: 0, max: 2592000 }
 /// Seconds a reserved job stays leased, from 1 to 86400.
@@ -19,14 +24,39 @@ export type PollMilliseconds with [int] { min: 10, max: 1000 }
 /// Maximum number of idle polls or ticks, from 1 to 86400.
 export type PollLimit with [int] { min: 1, max: 86400 }
 /// Polling settings for one queue, bound to the queue generation seen when it was created.
+/// `lane` is a second queue to look in when this one has no ready job.
 export interface Worker {
     name: slug, generation: Cursor, leaseSeconds: LeaseSeconds,
-    pollMilliseconds: PollMilliseconds, maxIdlePolls: PollLimit
+    pollMilliseconds: PollMilliseconds, maxIdlePolls: PollLimit, lane?: slug
 }
 /// A leased job: its ID, payload, attempt count, lease token and lease expiry.
 export interface Job { id: int, payload: string, attempts: int, lease: string, expiresAt: int }
-/// A failed job as returned by inspectFailed: ID, payload and attempts.
-export interface Failure { id: JobId, payload: string, attempts: Attempts }
+/// A failed job as returned by inspectFailed: ID, payload and attempts, and why it failed if
+/// that was kept. `at` is the provider's time in milliseconds.
+export interface Failure {
+    id: JobId, payload: string, attempts: Attempts,
+    job?: string, code?: string, error?: string, message?: string, at?: int
+}
+/// One line of `failures`, without the payload. `deadLettered` tells a job that moved to the
+/// dead-letter queue from one kept as failed. `code` is empty and `at` null when no reason was
+/// kept: the worker died during the last attempt, or an older version wrote the job.
+export interface FailedJob {
+    id: JobId, job: string, attempts: Attempts, code: string, error: string, message: string,
+    at: int?, deadLettered: bool
+}
+/// Why an attempt failed: the job's name, a short code, the error type and its message.
+export interface Reason { job: string, code: string, error?: string, message?: string }
+/// What the function given to `work` answers. `code` says why it failed.
+export interface Answer { ok: bool, code: string, error?: string, message?: string }
+/// How one `work` call ended.
+export enum Ended { idle, done, retried, deadLettered }
+/// The outcome of one `work` call, with the job's ID and its failure code.
+export interface Result { status: Ended, id: int, code: string }
+/// A job that is ready to send, as plain data. `send` queues it. A test can look at it instead.
+export interface Prepared {
+    job: string, queue: slug, payload: string, attempts: Attempts,
+    delaySeconds: DelaySeconds, key: string
+}
 /// Where a queue keeps its jobs. `service` is the provider's local store. A Redis driver
 /// needs list commands that `kscript/redis` does not have, so it is not offered.
 export enum Driver { service }
