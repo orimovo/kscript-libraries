@@ -291,6 +291,14 @@ impl Here {
                 let missing = folder.words(&self.app.id, SYSTEM);
                 Stopped::new(format!("{name} could not start"), format!("It needs {missing}, which is not there."))
             })?;
+            // It could change its own rights, for the next time it opens.
+            if flag == "--edit" && self.stands_in(&path) {
+                let place = folder.words(&self.app.id, SYSTEM);
+                return Err(Stopped::new(
+                    format!("Move {name} somewhere else"),
+                    format!("{name} may change the files in {place}, and it is in there itself. Move it out, for one into Applications, and open it again."),
+                ));
+            }
             flags.extend([flag.into(), path.into()]);
         }
         if let Some(tool) = &rights.exec {
@@ -311,6 +319,11 @@ impl Here {
             flags.extend(["--service".into(), path.into()]);
         }
         Ok(flags)
+    }
+
+    fn stands_in(&self, folder: &Path) -> bool {
+        let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        real(&self.inside).starts_with(real(folder))
     }
 
     /// kscript-services reads its settings beside itself. The copy stands outside
@@ -596,6 +609,16 @@ mod tests {
         assert!(Here::find(&exe).is_err());
         fs::remove_dir_all(at.join("app")).unwrap();
         assert!(Here::find(&exe).is_err());
+        // An app that could change itself.
+        let own = Rights {
+            edit: Some(Folder::Documents),
+            ..Rights::default()
+        };
+        let here = Here::find(&laid(&at.join("Documents/tools"), &app(own.clone()))).unwrap();
+        assert!(here.prepare(&places(&at)).is_err());
+        let here = Here::find(&laid(&at.join("tools"), &app(own))).unwrap();
+        assert!(here.prepare(&places(&at)).is_ok());
+        fs::remove_dir_all(at.join("Documents")).unwrap();
         // A right to something that is not here.
         let rights = Rights {
             read: Some(Folder::Documents),
