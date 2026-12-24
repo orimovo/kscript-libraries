@@ -533,7 +533,8 @@ fn takes(then: impl Fn() + Send + 'static) -> (Value, mpsc::Receiver<()>) {
             }
         }
     });
-    let mailer = json!({"transport": "smtp", "host": "127.0.0.1", "port": port, "encryption": "none"});
+    let mailer =
+        json!({"transport": "smtp", "host": "127.0.0.1", "port": port, "encryption": "none"});
     (mailer, told)
 }
 

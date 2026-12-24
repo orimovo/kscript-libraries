@@ -1,0 +1,10 @@
+import "kscript/io" as io
+import "kscript/invoice" as invoice
+import "kscript/word" as word
+import "./orders.kscript" as orders
+
+// Saves the same invoice as a Word file that a person can change.
+let bill = orders.invoiceOf(42)
+if bill == null => throw NoOrder "There is no order 42"
+io.replaceBytes("Invoice-42.docx", word.bytes(bill->document(accent: "#1a5fb4")))
+echo "Saved Invoice-42.docx: {bill->totals().balance} to pay"
