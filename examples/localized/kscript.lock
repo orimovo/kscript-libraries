@@ -37,10 +37,10 @@
       "imports": {},
       "manifest": {
         "name": "kscript/i18n",
-        "sha256": "29fdd52ca7aec0f42c52c14ef8a401a15a640184da074dc17cd378d855f91183",
-        "version": "0.2.0"
+        "sha256": "40d1b935a25c2f32cd41b08aeb35b552549afde822e76643d97c5f9650a22f9b",
+        "version": "0.3.0"
       },
-      "sha256": "da4f3031b1a37c51e30315478c637afbabc4afba3fe4a9f826a0e6ea54020a87"
+      "sha256": "3a626040dff62ece48fef69f337ea9c046de9a46d08219d4e4385fb81280454d"
     },
     "kscript-router/src/index.kscript": {
       "imports": {},
