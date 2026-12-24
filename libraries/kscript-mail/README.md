@@ -95,7 +95,7 @@ echo note.attachments?.length
 | A mailable | `Welcome->message(to:, name:)->attach(…)->send(apiKey)` |
 | A queue | ⚠️ `payload` and `prepare` refuse a mail with files, because a queue has room for 65,536 bytes. Store the name of the file, and attach it in the worker |
 
-More than 524,288 bytes in one request need `kscript-services` 0.1.0-rc.17. For a larger file send a link.
+More than 524,288 bytes in one request need `kscript-services` 0.1.0-rc.20. For a larger file send a link.
 
 ## Send in the background
 

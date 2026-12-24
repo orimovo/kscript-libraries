@@ -24,7 +24,7 @@ export type PollMilliseconds with [int] { min: 10, max: 1000 }
 /// Maximum number of idle polls or ticks, from 1 to 86400.
 export type PollLimit with [int] { min: 1, max: 86400 }
 /// Polling settings for one queue, bound to the queue generation seen when it was created.
-/// `lane` is a second queue to look in when this one has no ready job.
+/// `lane` is a second queue to look in when this one has no ready job. `stop` on the first covers it.
 export interface Worker {
     name: slug, generation: Cursor, leaseSeconds: LeaseSeconds,
     pollMilliseconds: PollMilliseconds, maxIdlePolls: PollLimit, lane?: slug
@@ -44,6 +44,14 @@ export interface FailedJob {
     id: JobId, job: string, attempts: Attempts, code: string, error: string, message: string,
     at: int?, deadLettered: bool
 }
+/// How many jobs a queue has. `running` counts the ones a worker holds. `batch` counts the jobs of a
+/// batch, which wait in a lane of their own, whether ready, delayed or running.
+export interface Counts { ready: int, delayed: int, running: int, batch: int, failed: int }
+/// One line of `waiting`, without the payload. `job` is empty for a payload that is no typed job.
+/// `dueIn` is zero when the job is ready.
+export interface WaitingJob { id: JobId, job: string, attempts: int, dueIn: duration }
+/// A job that waits, as returned by inspectWaiting. `attempts` were made already.
+export interface Waiting { id: JobId, payload: string, attempts: int, maxAttempts: Attempts, dueIn: duration }
 /// Why an attempt failed: the job's name, a short code, the error type and its message.
 export interface Reason { job: string, code: string, error?: string, message?: string }
 /// What the function given to `work` answers. `code` says why it failed.
@@ -57,8 +65,8 @@ export interface Prepared {
     job: string, queue: slug, payload: string, attempts: Attempts,
     delaySeconds: DelaySeconds, key: string
 }
-/// Where a queue keeps its jobs. `service` is the provider's local store. A Redis driver
-/// needs list commands that `kscript/redis` does not have, so it is not offered.
+/// Where a queue keeps its jobs. `service` is the store of the provider. Whoever runs the program
+/// chooses it in the provider's configuration: a file, or a PostgreSQL database for many servers.
 export enum Driver { service }
 /// A queue declared with `queue Reading(retries: 3) { }`. `retries` is the number of attempts
 /// before a job is dead-lettered, or kept as failed when no target is set.

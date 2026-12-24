@@ -37,7 +37,7 @@ kscript build main.kscript --out accounts --locked
 
 Open the HTTPS site at `/`. Sign-up and recovery requests return the same accepted response for new and existing addresses. Sign in to view the protected page, rotate the cookie or change the password. For a forgotten password, request the code and paste it into the reset form. Password changes require a fresh login.
 
-The provider [limits password attempts by address](../../services/README.md#limit-password-attempts) across workers. Add your own email ownership verification, access policies, per-client rate limits and monitoring before accepting public registrations. Keep credentials, form bodies, cookies and delivery messages out of logs.
+The provider [limits password attempts by address](../../services/README.md#limit-password-attempts) across workers. The [accounts example](../accounts/README.md) also confirms addresses. Add access policies, per-client rate limits and monitoring before accepting public registrations. Keep credentials, form bodies, cookies and delivery messages out of logs.
 
 ## Separate delivery worker
 

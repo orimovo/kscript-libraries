@@ -39,7 +39,7 @@ The [notebook walkthrough](examples/notebook/README.md) builds an API with a pri
 | Application need | Packages |
 | --- | --- |
 | Database transactions, migrations and typed models | [sql](libraries/kscript-sql/README.md), [migration](libraries/kscript-migration/README.md), [orm](libraries/kscript-orm/README.md) |
-| Browser sessions, account recovery, random tokens and password hashing | [auth](libraries/kscript-auth/README.md), [crypto](libraries/kscript-crypto/README.md), [account forms and separate mail sender](examples/browser-auth/README.md) |
+| Browser sessions with values, tokens for programs, mailed sign-in links, account recovery and administration, random tokens and password hashing | [auth](libraries/kscript-auth/README.md), [crypto](libraries/kscript-crypto/README.md), [account forms and separate mail sender](examples/browser-auth/README.md), [sign-in links and account settings](examples/accounts/README.md), [a guest's basket and tokens for programs](examples/basket/README.md) |
 | API contracts, route listings and JSON strings | [openapi](libraries/kscript-openapi/README.md), [json](libraries/kscript-json/README.md) |
 | Invoices, reports and letters as PDF, Word, HTML, Markdown or plain text | [document](libraries/kscript-document/README.md), [pdf](libraries/kscript-pdf/README.md), [word](libraries/kscript-word/README.md), [invoice](libraries/kscript-invoice/README.md), from KScript 0.17.0. See [an invoice to download and to save](examples/invoice/README.md) |
 | Markdown and scoped styles | [markdown](libraries/kscript-markdown/README.md), [style](libraries/kscript-style/README.md) |
@@ -47,6 +47,7 @@ The [notebook walkthrough](examples/notebook/README.md) builds an API with a pri
 | Ranked search, cache entries and disk storage | [search](libraries/kscript-search/README.md), [cache](libraries/kscript-cache/README.md), [storage](libraries/kscript-storage/README.md) |
 | Queued mail and chat model adapters | [mail](libraries/kscript-mail/README.md), [ai](libraries/kscript-ai/README.md) |
 | Managed workers, interval schedules, retries, and failed jobs with their reasons | [queue](libraries/kscript-queue/README.md) |
+| Jobs and functions at calendar times in a time zone | [schedule](libraries/kscript-schedule/README.md) |
 | Typed jobs, queue blocks, workers and batches, `job Name(queues: [Q]) { fields }` | [job](libraries/kscript-job/README.md), [worker](libraries/kscript-worker/README.md) |
 | Typed HTML views, `view Name(book: Book) { … }`, and the document around a page | [view](libraries/kscript-view/README.md) |
 | Server-rendered forms and components: declared `action` methods or a run-time action list | [component](libraries/kscript-component/README.md) |
@@ -202,6 +203,7 @@ It does not change package versions. Bump them in a pull request. The compiler v
 | [kscript/routes](libraries/kscript-routes/README.md) | Lazy text handlers and typed guards | Explicit listener delegation and a runtime listener |
 | [kscript/router](libraries/kscript-router/README.md) | Typed routes, groups, path parameters and method selection | None |
 | [kscript/calendar](libraries/kscript-calendar/README.md) | Read, write, move and compare dates, with patterns, UTC offsets and cron schedules | None |
+| [kscript/timezone](libraries/kscript-timezone/README.md) | Offsets of every IANA time zone from 2000 to 2040, and cron lines that follow summer time | None |
 | [kscript/csv](libraries/kscript-csv/README.md) | CSV reading and writing with quoted fields and a choice of separator | None |
 | [kscript/document](libraries/kscript-document/README.md) | A document from parts, written as HTML, Markdown, LaTeX or text | None |
 | [kscript/pdf](libraries/kscript-pdf/README.md) | A document as the bytes of a PDF file, without another program | None |
@@ -211,9 +213,10 @@ It does not change package versions. Bump them in a pull request. The compiler v
 | [kscript/query](libraries/kscript-query/README.md) | UTF-8 query pairs and optional form encoding | None |
 | [kscript/i18n](libraries/kscript-i18n/README.md) | Language selection, local paths, translated messages, and numbers, money and times written for people | None |
 | [kscript/http](libraries/kscript-http/README.md) | `Request`, `Method`, `StatusCode`, `receive`, `respond` | An explicit listener |
-| [kscript/graph](libraries/kscript-graph/README.md) | `Graph`, `Route`, graph literals, traversal and weighted paths | None |
+| [kscript/graph](libraries/kscript-graph/README.md) | Typed graphs from blocks, records or grids: routes, orders, loops, trees, and Mermaid and DOT text | None |
 | [kscript/mask](libraries/kscript-mask/README.md) | `Mask`, `Run`, mask literals, grid matching and captures | None |
 | [kscript/collections](libraries/kscript-collections/README.md) | Fold, find and sort lists, pad and trim text, percent-encode, code points and bit operations | None |
+| [kscript/math](libraries/kscript-math/README.md) | Angles, logarithms, roots, rounding to decimal places, divisors and factorials, with the same digits on every system | None |
 | [kscript/process](libraries/kscript-process/README.md) | `run` returns a `Result` with exit code and UTF-8 streams | One trusted executable with `--exec` |
 | [kscript/net](libraries/kscript-net/README.md) | `line` and `exchange` for bounded text over TCP | One private or loopback IP and port with `--connect` |
 | [kscript/redis](libraries/kscript-redis/README.md) | `get`, `set`, expiry, counters, delete and ping over plaintext RESP2 | Same endpoint grant, trusted network only |
@@ -227,12 +230,12 @@ After `kscript lib add kscript/graph`, save this as `route.test.kscript` and run
 import "kscript/graph" as graph
 
 fn testRoute() {
-    let roads: graph.Graph = ```graph
+    let roads = ```graph
 A -- B (2)
 B -- C (3)
 A -- C (9)
 ```
-    let route: graph.Route? = graph.path(roads, from: "A", to: "C")
+    let route = graph.path(roads, from: "A", to: "C")
     assert(route?.cost == 5)
 }
 ````
