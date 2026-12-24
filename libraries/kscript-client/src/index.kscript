@@ -7,11 +7,20 @@ fn failure(code: string): Response {
 
 fn refused(code: string): Prepared => {code: code, fields: []}
 
-fn prepare(method: http.Method, url: string, body: string, headers: list<list<string>>?, timeout: duration, maxBytes: int): Prepared {
+/// Larger bodies go as bytes: a frame of text has no room for them.
+fn wide(size: int): bool => size > 524288
+
+fn prepare(operation: string, method: http.Method, url: string, body: string, headers: list<list<string>>?, timeout: duration, maxBytes: int): Prepared {
+    if wide(service.byteLength(body)) { return refused("limit") }
+    // One value holds 1 MiB, and an answer is its headers as well.
+    if timeout.ms < 1 or timeout.ms > 4000 or maxBytes < 1 or maxBytes > 917504 { return refused("input") }
+    return complete([operation, method, url, "{timeout.ms}", "{maxBytes}", body], url, headers)
+}
+
+fn complete(start: list<string>, url: string, headers: list<list<string>>?): Prepared {
     let supplied = headers ?? []
-    if supplied.length > 64 or service.byteLength(url) > 8192 or service.byteLength(body) > 524288 { return refused("limit") }
-    if timeout.ms < 1 or timeout.ms > 4000 or maxBytes < 1 or maxBytes > 524288 { return refused("input") }
-    var fields = ["http.request", method, url, "{timeout.ms}", "{maxBytes}", body]
+    if supplied.length > 64 or service.byteLength(url) > 8192 { return refused("limit") }
+    var fields = start
     var total = 0
     for pair in supplied {
         if pair.length != 2 { return refused("input") }
@@ -26,28 +35,103 @@ fn prepare(method: http.Method, url: string, body: string, headers: list<list<st
 // GET and HEAD only. Never share a function that also calls service.call: a
 // parallel entry is refused when anything it can reach may write.
 fn fetch(method: http.Method, url: string, headers: list<list<string>>?, timeout: duration, maxBytes: int): Response {
-    let ready = prepare(method, url, "", headers, timeout, maxBytes)
+    if wide(maxBytes) { return textual(fetchBytes(method, url, headers, timeout, maxBytes)) }
+    let ready = prepare("http.request", method, url, "", headers, timeout, maxBytes)
     if ready.code != "" { return failure(ready.code) }
     return decode(service.read(ready.fields))
 }
 
-/// Sends one HTTP request through the host service and returns a Response. Enforces limits on headers, URL, body, timeout (up to 4 s) and response size (up to 512 KiB); a failure returns ok false with a code instead of throwing.
+fn fetchBytes(method: http.Method, url: string, headers: list<list<string>>?, timeout: duration, maxBytes: int): BytesResponse {
+    let ready = prepare("http.requestBytes", method, url, "", headers, timeout, maxBytes)
+    if ready.code != "" { return failedBytes(ready.code) }
+    return decodeBytes(service.read(ready.fields))
+}
+
+/// Sends one HTTP request through the host service and returns a Response. Enforces limits on headers, URL, body (up to 1 MiB), timeout (up to 4 s) and response size (524,288 bytes unless maxBytes says up to 917,504); a failure returns ok false with a code instead of throwing.
 export fn request(method: http.Method, url: string, body: string = "", headers: list<list<string>>? = null, timeout: duration = 3.5s, maxBytes: int = 524288): Response {
-    let ready = prepare(method, url, body, headers, timeout, maxBytes)
+    if wide(maxBytes) or wide(service.byteLength(body)) { return textual(requestBytes(method, url, body->toBytes(), headers, timeout, maxBytes)) }
+    let ready = prepare("http.request", method, url, body, headers, timeout, maxBytes)
     if ready.code != "" { return failure(ready.code) }
     return decode(service.call(ready.fields))
 }
 
+/// As request, with bytes in both directions, such as a picture or a zip. `body->utf8Text()` is the text of an answer that is text.
+export fn requestBytes(method: http.Method, url: string, body: bytes, headers: list<list<string>>? = null, timeout: duration = 3.5s, maxBytes: int = 524288): BytesResponse {
+    let ready = prepare("http.requestBytes", method, url, "", headers, timeout, maxBytes)
+    if ready.code != "" { return failedBytes(ready.code) }
+    return decodeBytes(service.callBytes(ready.fields, body))
+}
+
+/// Fetches the bytes of a file on another server, up to 917,504 of them. A parallel entry may call it. For a larger one see download.
+export fn getBytes(url: string, timeout: duration = 3.5s, maxBytes: int = 524288): BytesResponse {
+    return fetchBytes(http.Method.GET, url, null, timeout, maxBytes)
+}
+
+/// Fetches a file of up to 4 GiB into the folder of --write, with at most 256 KiB of it in memory. It has its name only once all of it is there. A name that is taken is `exists`. Needs "write" for this package in the application's manifest.
+export fn download(url: string, to: string, headers: list<list<string>>? = null, timeout: duration = 5s, maxBytes: int = 67108864): Download {
+    let ready = wanted(url, headers, timeout, maxBytes)
+    if ready.code != "" { return undone(ready.code) }
+    return kept(service.save(ready.fields, to, timeout))
+}
+
+/// As download, and takes the place of a file that is there, below --edit. Until then the old one stays. Needs "edit" for this package.
+export fn downloadOver(url: string, to: string, headers: list<list<string>>? = null, timeout: duration = 5s, maxBytes: int = 67108864): Download {
+    let ready = wanted(url, headers, timeout, maxBytes)
+    if ready.code != "" { return undone(ready.code) }
+    return kept(service.replace(ready.fields, to, timeout))
+}
+
+fn wanted(url: string, headers: list<list<string>>?, timeout: duration, maxBytes: int): Prepared {
+    if timeout.ms < 1 or timeout.ms > 900000 or maxBytes < 1 or maxBytes > 4294967296 { return refused("input") }
+    return complete(["http.download", url, "{maxBytes}"], url, headers)
+}
+
+fn undone(code: string): Download {
+    return {ok: false, code: code, status: null, headers: [], size: 0, sha256: ""}
+}
+
+fn kept(reply: service.Reply): Download {
+    if not reply.ok { return undone(reply.code) }
+    let status = statusOf(reply.values, 3)
+    if status == null { return undone("protocol") }
+    let success = succeeds(status)
+    return {ok: success, code: success ? "" : "http", status: status, headers: reply.values->skip(3)->chunk(2), size: reply.values[1]->toInt(0), sha256: reply.values[2]}
+}
+
+/// The status of a reply with `first` fields and then the headers, or null when it is malformed.
+fn statusOf(values: list<string>, first: int): int? {
+    if values.length < first or (values.length - first) % 2 != 0 or values.length > first + 128 { return null }
+    if values[0].length != 3 or not values[0]->containsOnly("0123456789") { return null }
+    let status = values[0]->toInt(0)
+    return status < http.ok or status > http.maxStatus ? null : status
+}
+
+fn succeeds(status: int): bool => status >= http.ok and status < http.multipleChoices
+
+fn failedBytes(code: string): BytesResponse {
+    return {ok: false, code: code, status: null, headers: [], body: ""->toBytes()}
+}
+
+fn textual(answer: BytesResponse): Response {
+    let text = answer.body->utf8Text()
+    if text == null { return failure("encoding") }
+    return {ok: answer.ok, code: answer.code, status: answer.status, headers: answer.headers, body: text}
+}
+
 fn decode(reply: service.Reply): Response {
     if not reply.ok { return failure(reply.code) }
-    let values = reply.values
-    if values.length < 2 or values.length % 2 != 0 or values.length > 130 { return failure("protocol") }
-    if values[0].length != 3 or not values[0]->containsOnly("0123456789") { return failure("protocol") }
-    let status = values[0]->toInt(0)
-    if status < http.ok or status > http.maxStatus { return failure("protocol") }
-    let success = status >= http.ok and status < http.multipleChoices
-    let pairs = values->skip(2)->chunk(2)
-    return {ok: success, code: success ? "" : "http", status: status, headers: pairs, body: values[1]}
+    let status = statusOf(reply.values, 2)
+    if status == null { return failure("protocol") }
+    let success = succeeds(status)
+    return {ok: success, code: success ? "" : "http", status: status, headers: reply.values->skip(2)->chunk(2), body: reply.values[1]}
+}
+
+fn decodeBytes(reply: service.Reply): BytesResponse {
+    if not reply.ok { return failedBytes(reply.code) }
+    let status = statusOf(reply.values, 2)
+    if status == null or reply.data == null { return failedBytes("protocol") }
+    let success = succeeds(status)
+    return {ok: success, code: success ? "" : "http", status: status, headers: reply.values->skip(2)->chunk(2), body: reply.data}
 }
 
 /// Sends a bounded GET request. A parallel entry may call it. See request for limits.
@@ -55,14 +139,40 @@ export fn get(url: string, timeout: duration = 3.5s, maxBytes: int = 524288): Re
     return fetch(http.Method.GET, url, null, timeout, maxBytes)
 }
 
-/// Returns the first response header with the given name, matched in lower case, or null if absent.
-export fn header(self: Response, name: string): string? {
+fn named(headers: list<list<string>>, name: string): string? {
     let key = name->lower()
-    for pair in self.headers {
+    for pair in headers {
         if pair[0] == key { return pair[1] }
     }
     return null
 }
+
+fn between(status: int?, from: int, to: int): bool => status != null and status >= from and status < to
+
+/// What an answer has besides its contents. A null status means no complete response. Repeated fields stay separate.
+export struct Answer {
+    ok: bool
+    code: string
+    status: http.StatusCode?
+    headers: list<list<string>>
+
+    /// The first header with this name in any case, or null.
+    fn header(name: string): string? => named(this.headers, name)
+    fn hasResponse(): bool => this.status != null
+    fn hasStatus(other: http.StatusCode): bool => this.status == other
+    fn isRedirect(): bool => between(this.status, http.multipleChoices, http.badRequest)
+    fn isClientError(): bool => between(this.status, http.badRequest, http.internalServerError)
+    fn isServerError(): bool => between(this.status, http.internalServerError, 600)
+}
+
+/// As Response, with the body as it came.
+export struct BytesResponse with [Answer] { body: bytes }
+
+/// `ok` means that the file is there and whole. `size` and `sha256` are those of its contents.
+export struct Download with [Answer] { size: int, sha256: string }
+
+/// Returns the first response header with the given name, matched in lower case, or null if absent.
+export fn header(self: Response, name: string): string? => named(self.headers, name)
 
 /// Sends a bounded POST request with an optional body and headers. See request for limits.
 export fn post(url: string, body: string = "", headers: list<list<string>>? = null, timeout: duration = 3.5s, maxBytes: int = 524288): Response {

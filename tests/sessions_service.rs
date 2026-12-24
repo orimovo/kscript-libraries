@@ -27,7 +27,7 @@ fn get(auth: &mut Identity, secret: &str, key: &str) -> Result<String, &'static 
 
 /// ID, secret and end.
 fn make(auth: &mut Identity, session: &(String, String), name: &str, ttl: &str) -> Vec<String> {
-    post(auth, "auth.token.create", session, &[name, PASSWORD, ttl]).unwrap()
+    post(auth, "auth.token.create", session, &[name, phrase(), ttl]).unwrap()
 }
 
 fn listed(auth: &mut Identity, secret: &str) -> Vec<Vec<String>> {
@@ -105,7 +105,7 @@ fn visitors_who_only_look_leave_no_row() {
             &mut auth,
             "auth.browserLogin",
             &session,
-            &[JO, PASSWORD, "60"],
+            &[JO, phrase(), "60"],
         );
         assert_eq!(login.map(|_| 1), answer);
     }
@@ -125,7 +125,7 @@ fn a_guest_signs_in_once() {
     let mut auth = store.all();
     let user = register(&mut auth, JO);
     let visitor = guest(&mut auth);
-    let args = [JO, PASSWORD, "60", "", "v2"];
+    let args = [JO, phrase(), "60", "", "v2"];
     let opened = post(&mut auth, "auth.browserLogin", &visitor, &args).unwrap();
     // The person comes with the cookie, so a handler can move what a guest made.
     assert_eq!((opened[1].as_str(), &opened[2..]), ("60", &user[..]));
@@ -154,7 +154,7 @@ fn a_guest_signs_in_once() {
 
     // A wrong password spends nothing.
     let visitor = guest(&mut auth);
-    let wrong = [JO, OTHER, "60"];
+    let wrong = [JO, other_phrase(), "60"];
     assert_eq!(
         post(&mut auth, "auth.browserLogin", &visitor, &wrong),
         Err("credentials")
@@ -178,7 +178,7 @@ fn a_guest_signs_in_once() {
     put(&mut auth, &visitor.0, "theme", "dark").unwrap();
     post(&mut auth, "auth.requestRecovery", &visitor, &[JO]).unwrap();
     let code = store.code("password-reset-v1");
-    post(&mut auth, "auth.resetPassword", &visitor, &[&code, OTHER]).unwrap();
+    post(&mut auth, "auth.resetPassword", &visitor, &[&code, other_phrase()]).unwrap();
     assert_eq!(
         call(&mut auth, &["auth.browser", &visitor.0]),
         Err("credentials")
@@ -210,7 +210,7 @@ fn a_guest_from_before_the_upgrade_has_the_same_rights() {
     );
     let visitor = old(now() + 600);
     put(&mut auth, &visitor.0, "theme", "dark").unwrap();
-    let args = [JO, PASSWORD, "60"];
+    let args = [JO, phrase(), "60"];
     let opened = post(&mut auth, "auth.browserLogin", &visitor, &args).unwrap();
     assert_eq!(get(&mut auth, &opened[0], "theme").unwrap(), "dark");
     assert_eq!(
@@ -237,7 +237,7 @@ fn values_stay_with_their_session() {
     assert_eq!(get(&mut auth, &other.0, "theme"), Err("missing"));
 
     // Signing in keeps them, and so does a new secret.
-    let args = [JO, PASSWORD, "3600", "300"];
+    let args = [JO, phrase(), "3600", "300"];
     let opened = post(&mut auth, "auth.browserLogin", &visitor, &args).unwrap();
     assert_eq!(get(&mut auth, &visitor.0, "theme"), Err("credentials"));
     let session = signed(&mut auth, &opened[0]);
@@ -291,7 +291,7 @@ fn values_stay_with_their_session() {
     assert_eq!(store.count("session_values"), 0);
 
     // They end with a quiet session, and reading them counts as a visit.
-    let session = sign_in(&mut auth, JO, PASSWORD, "300");
+    let session = sign_in(&mut auth, JO, phrase(), "300");
     put(&mut auth, &session.0, "note", "x").unwrap();
     for _ in 0..2 {
         store.sql("UPDATE browsers SET seen_at=seen_at-200");
@@ -359,7 +359,7 @@ fn values_have_limits() {
     assert_eq!(put(&mut auth, &late.0, "a", "x"), Err("full"));
     call(&mut auth, &["auth.values.pull", &visitor.0, "a"]).unwrap();
     put(&mut auth, &visitor.0, "a", "still").unwrap();
-    let session = sign_in(&mut auth, JO, PASSWORD, "");
+    let session = sign_in(&mut auth, JO, phrase(), "");
     put(&mut auth, &session.0, "a", "x").unwrap();
     store.sql("UPDATE browsers SET expires_at=1 WHERE digest='guest1'");
     put(&mut auth, &late.0, "a", "x").unwrap();
@@ -371,8 +371,8 @@ fn a_named_token_lasts_until_somebody_revokes_it() {
     let mut auth = store.all();
     let jo = register(&mut auth, JO);
     register(&mut auth, ALEX);
-    let session = sign_in(&mut auth, JO, PASSWORD, "");
-    for password in ["", OTHER] {
+    let session = sign_in(&mut auth, JO, phrase(), "");
+    for password in ["", other_phrase()] {
         let args = ["deploy", password, ""];
         assert_eq!(
             post(&mut auth, "auth.token.create", &session, &args),
@@ -403,7 +403,7 @@ fn a_named_token_lasts_until_somebody_revokes_it() {
         Err("credentials")
     );
     let held = (made[1].clone(), super::super::csrf(&made[1]));
-    let args = ["more", PASSWORD, ""];
+    let args = ["more", phrase(), ""];
     assert_eq!(
         post(&mut auth, "auth.token.create", &held, &args),
         Err("credentials")
@@ -415,7 +415,7 @@ fn a_named_token_lasts_until_somebody_revokes_it() {
             "UPDATE tokens SET last_used_at=last_used_at-{ago}"
         ));
     };
-    let session = sign_in(&mut auth, JO, PASSWORD, "");
+    let session = sign_in(&mut auth, JO, phrase(), "");
     let last = |auth: &mut Identity| listed(auth, &session.0)[0][3].parse::<i64>().unwrap();
     used(50_000);
     let before = last(&mut auth);
@@ -426,7 +426,7 @@ fn a_named_token_lasts_until_somebody_revokes_it() {
     assert!(last(&mut auth) > before);
 
     // Nobody sees or ends the token of someone else.
-    let alex = sign_in(&mut auth, ALEX, PASSWORD, "");
+    let alex = sign_in(&mut auth, ALEX, phrase(), "");
     assert!(listed(&mut auth, &alex.0).is_empty());
     for id in [&made[0], "99"] {
         assert_eq!(
@@ -471,7 +471,7 @@ fn what_ends_named_tokens() {
     let store = Store::new();
     let mut auth = store.all();
     register(&mut auth, ALEX);
-    let alex = sign_in(&mut auth, ALEX, PASSWORD, "");
+    let alex = sign_in(&mut auth, ALEX, phrase(), "");
     let kept = make(&mut auth, &alex, "alex", "");
     let jo = register(&mut auth, JO)[0].clone();
     let token = |auth: &mut Identity, password: &str| {
@@ -479,30 +479,30 @@ fn what_ends_named_tokens() {
     };
     let live = |auth: &mut Identity, token: &str| call(auth, &["auth.user", token]).is_ok();
 
-    let mut held = token(&mut auth, PASSWORD);
-    let session = sign_in(&mut auth, JO, PASSWORD, "");
+    let mut held = token(&mut auth, phrase());
+    let session = sign_in(&mut auth, JO, phrase(), "");
     post(&mut auth, "auth.browserLogout", &session, &["everywhere"]).unwrap();
     app(&store, &mut auth, "signOut", &[&jo]).unwrap();
     assert!(live(&mut auth, &held));
-    let session = sign_in(&mut auth, JO, PASSWORD, "");
+    let session = sign_in(&mut auth, JO, phrase(), "");
     let args = ["everywhere", "tokens"];
     post(&mut auth, "auth.browserLogout", &session, &args).unwrap();
     assert!(!live(&mut auth, &held));
-    held = token(&mut auth, PASSWORD);
+    held = token(&mut auth, phrase());
     app(&store, &mut auth, "signOut", &[&jo, "tokens"]).unwrap();
     assert!(!live(&mut auth, &held));
 
-    held = token(&mut auth, PASSWORD);
-    let session = sign_in(&mut auth, JO, PASSWORD, "");
+    held = token(&mut auth, phrase());
+    let session = sign_in(&mut auth, JO, phrase(), "");
     post(
         &mut auth,
         "auth.changePassword",
         &session,
-        &[PASSWORD, OTHER],
+        &[phrase(), other_phrase()],
     )
     .unwrap();
     assert!(!live(&mut auth, &held));
-    held = token(&mut auth, OTHER);
+    held = token(&mut auth, other_phrase());
     let visitor = guest(&mut auth);
     post(&mut auth, "auth.requestRecovery", &visitor, &[JO]).unwrap();
     let code = store.code("password-reset-v1");
@@ -510,18 +510,18 @@ fn what_ends_named_tokens() {
         &mut auth,
         "auth.resetPassword",
         &visitor,
-        &[&code, PASSWORD],
+        &[&code, phrase()],
     )
     .unwrap();
     assert!(!live(&mut auth, &held));
-    held = token(&mut auth, PASSWORD);
-    app(&store, &mut auth, "setPassword", &[&jo, OTHER]).unwrap();
+    held = token(&mut auth, phrase());
+    app(&store, &mut auth, "setPassword", &[&jo, other_phrase()]).unwrap();
     assert!(!live(&mut auth, &held));
 
     // Somebody signed up with this address before its owner came.
     app(&store, &mut auth, "delete", &[&jo]).unwrap();
     let jo = register(&mut auth, JO)[0].clone();
-    held = token(&mut auth, PASSWORD);
+    held = token(&mut auth, phrase());
     let visitor = guest(&mut auth);
     post(&mut auth, "auth.requestCode", &visitor, &["signIn", JO]).unwrap();
     let code = store.code("sign-in-v1");
@@ -565,7 +565,7 @@ fn tokens_have_limits_and_ends() {
     let store = Store::new();
     let mut auth = store.plain();
     register(&mut auth, JO);
-    let session = sign_in(&mut auth, JO, PASSWORD, "");
+    let session = sign_in(&mut auth, JO, phrase(), "");
     let long = "n".repeat(65);
     for (name, seconds) in [
         ("", ""),
@@ -576,12 +576,12 @@ fn tokens_have_limits_and_ends() {
         ("a", "315360001"),
         ("a", "x"),
     ] {
-        let args = [name, PASSWORD, seconds];
+        let args = [name, phrase(), seconds];
         assert_eq!(
             post(&mut auth, "auth.token.create", &session, &args),
             Err("input")
         );
-        let args = ["auth.token.login", JO, PASSWORD, name, seconds];
+        let args = ["auth.token.login", JO, phrase(), name, seconds];
         assert_eq!(call(&mut auth, &args), Err("input"));
     }
     let life = |auth: &mut Identity, token: &str| call(auth, &["auth.lifetime", token]);
@@ -592,7 +592,7 @@ fn tokens_have_limits_and_ends() {
     assert!(end <= (now() + 3) * 1000 && ["1", "2"].contains(&left[1].as_str()));
     let lasting = make(&mut auth, &session, &"n".repeat(64), "");
     assert_eq!(life(&mut auth, &lasting[1]).unwrap(), ["", ""]);
-    let login = call(&mut auth, &["auth.login", JO, PASSWORD, "60"]).unwrap();
+    let login = call(&mut auth, &["auth.login", JO, phrase(), "60"]).unwrap();
     let left = life(&mut auth, &login[1]).unwrap();
     assert_eq!(left[0], login[2]);
     assert!((58..=60).contains(&left[1].parse::<i64>().unwrap()));
@@ -641,7 +641,7 @@ fn tokens_have_limits_and_ends() {
     let list = listed(&mut auth, &session.0);
     assert_eq!(list.iter().filter(|row| row[5] == "1").count(), 50);
     assert_eq!((list.len(), store.count("tokens")), (100, 100));
-    let args = ["more", PASSWORD, "60"];
+    let args = ["more", phrase(), "60"];
     assert_eq!(
         post(&mut auth, "auth.token.create", &session, &args),
         Err("full")
@@ -667,7 +667,7 @@ fn an_operator_limits_how_long_tokens_last() {
     let mut auth = store.plain().with_tokens(Some(limit)).unwrap();
     register(&mut auth, JO);
     for (asked, most) in [("", 3600), ("7200", 3600), ("600", 600)] {
-        let args = ["auth.token.login", JO, PASSWORD, "cli", asked];
+        let args = ["auth.token.login", JO, phrase(), "cli", asked];
         let made = call(&mut auth, &args).unwrap();
         let left = made[2].parse::<i64>().unwrap() / 1000 - now();
         assert!((most - 3..=most + 1).contains(&left), "{asked}: {left}");
@@ -679,32 +679,32 @@ fn a_token_by_password_is_counted_as_a_sign_in() {
     let store = Store::new();
     let mut auth = store.plain();
     register(&mut auth, JO);
-    let session = sign_in(&mut auth, JO, PASSWORD, "");
+    let session = sign_in(&mut auth, JO, phrase(), "");
     for n in 0..5 {
         let wrong = if n % 2 == 0 {
-            call(&mut auth, &["auth.token.login", JO, OTHER, "cli", ""])
+            call(&mut auth, &["auth.token.login", JO, other_phrase(), "cli", ""])
         } else {
             post(
                 &mut auth,
                 "auth.token.create",
                 &session,
-                &["cli", OTHER, ""],
+                &["cli", other_phrase(), ""],
             )
         };
         assert_eq!(wrong, Err("credentials"));
     }
     // The right one comes too late, on every way in.
     assert_eq!(
-        call(&mut auth, &["auth.token.login", JO, PASSWORD, "cli", ""]),
+        call(&mut auth, &["auth.token.login", JO, phrase(), "cli", ""]),
         Err("credentials")
     );
-    let args = ["cli", PASSWORD, ""];
+    let args = ["cli", phrase(), ""];
     assert_eq!(
         post(&mut auth, "auth.token.create", &session, &args),
         Err("credentials")
     );
     assert_eq!(
-        call(&mut auth, &["auth.login", JO, PASSWORD, "60"]),
+        call(&mut auth, &["auth.login", JO, phrase(), "60"]),
         Err("credentials")
     );
     assert_eq!(store.count("tokens"), 0);

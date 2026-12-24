@@ -25,22 +25,27 @@ PACKAGES = {p.name: p for tree in ("libraries", "providers") for p in (ROOT / tr
 # Make a disappeared fence or a new example that needs a fixture visible in CI.
 INVENTORY = {
     0: "debug docs ide lsp mcp oidc service worker",
-    1: "backups cache caddy chrome client collections csv fly json kubernetes latex "
+    1: "backups cache caddy chrome collections csv fly json kubernetes latex "
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs service-plan socket systemd valkey "
        "middleware net policy process query router search shared storage style test xml docs-site static-site schedule timezone",
-    2: "ai crypto desktop docker html openapi providers redis release sql view web convert job math",
-    3: "http i18n migration server io terminal",
-    4: "calendar graph orm mail",
-    5: "routes",
+    2: "ai crypto desktop docker html openapi providers redis release sql view convert job math",
+    3: "web client i18n migration server terminal",
+    4: "io http calendar graph orm",
+    5: "mail",
     6: "component",
-    7: "auth queue",
+    7: "queue",
+    8: "auth routes",
 }
+# Not UTF-8 text.
+PICTURE = b"\x89PNG\r\n\x1a\n\x00\xff"
 # What a person types.
 TYPED = {"terminal:1": b"Joan\n2\nyes\n", "terminal:2": b"7\n42\n"}
 NEEDS_HOST = {
     "ai:2": "user's Ollama server",
     "client:1": "external HTTPS origin",
+    "client:2": "external HTTPS origin",
+    "client:3": "external HTTPS origin",
     "desktop:1": "interactive display",
     "desktop:2": "interactive display",
     "mail:3": "mail submission",
@@ -103,6 +108,8 @@ def project(app, sources):
             deps[name]["listen"] = True
         if slug in DELEGATED or name == "example/counters":
             deps[name]["service"] = True
+        if slug == "client" and "client.download(" in sources:
+            deps[name]["write"] = True
         pending.extend(spec["dependencies"])
     manifest = {"schemaVersion": 1, "dependencies": deps}
     (app / "kscript.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -187,6 +194,12 @@ assert(sql.execute("INSERT INTO counters VALUES (1,'left','Tea',0,1,0,$1)", [tok
 '''
 
 
+def submit(address, path, form, headers=b""):
+    head = b"POST " + path + b" HTTP/1.1\r\n" + HOST + b"Content-Type: application/x-www-form-urlencoded\r\n" + headers
+    fields, _, body = send(address, head + b"Content-Length: %d\r\n\r\n" % len(form) + form).partition(b"\r\n\r\n")
+    return int(fields.split()[1]), body
+
+
 def exercise(cli, service, root, case, code, first):
     app = root / case.replace(":", "-")
     app.mkdir()
@@ -212,7 +225,7 @@ def exercise(cli, service, root, case, code, first):
         (app / entry).write_text(code, encoding="utf-8")
         entry = "probe.test.kscript"
     grants = []
-    if case.startswith(("crypto:", "queue:", "schedule:", "shared:", "sql:", "orm:")) or case in ("component:3", "job:1", "mail:4", "migration:3"):
+    if case.startswith(("crypto:", "queue:", "schedule:", "shared:", "sql:", "orm:")) or case in ("component:3", "job:1", "mail:5", "migration:3"):
         db = app / "data.sqlite"
         config = {"database": str(db)}
         if case.startswith("crypto:"):
@@ -223,16 +236,22 @@ def exercise(cli, service, root, case, code, first):
             config = {"shared": {"path": str(db)}}
         (root / "kscript-services.json").write_text(json.dumps(config), encoding="utf-8")
         grants = ["--service", service]
+    if case == "mail:4":
+        (app / "data").mkdir()
+        (app / "data/invoice.pdf").write_bytes(b"%PDF-1.7\n\xff")
+        grants = ["--read", app / "data"]
     if case in ("io:1", "storage:1"):
         data = app / "data"
         folder = data / "notes" if case == "storage:1" else data
         folder.mkdir(parents=True)
         (folder / ("first.txt" if case == "storage:1" else "name.txt")).write_text("tea", encoding="utf-8")
         grants = ["--read", data, "--write", data]
-    if case in ("io:2", "io:3"):
+    if case in ("io:2", "io:3", "io:4"):
         data = app / "data"
         (data / "sub").mkdir(parents=True)
         (data / "sub/name.txt").write_text("tea", encoding="utf-8")
+        (data / "cat.png").write_bytes(PICTURE)
+        (data / "film.mp4").write_bytes(PICTURE * 200000)
         grants = ["--read", data, "--edit", data]
     (app / entry).write_text(source, encoding="utf-8")
 
@@ -259,12 +278,18 @@ def exercise(cli, service, root, case, code, first):
         run("test", entry)
     elif case == "web:2":
         run("test", entry)
-    elif case.startswith(("http:", "web:", "routes:")):
+    elif case.startswith(("http:", "web:", "routes:")) or case == "auth:3":
         public = []
         if case == "http:2":
             (app / "public").mkdir()
             (app / "public" / "site.css").write_bytes(b"body {}")
             public = ["--public", "public"]
+        if case in ("http:4", "routes:7", "routes:8"):
+            data = app / "data"
+            (data / "reports").mkdir(parents=True)
+            (data / "film.mp4").write_bytes(PICTURE * 200000)
+            (data / "reports/may.pdf").write_bytes(b"%PDF-1.7")
+            public = ["--read", data, "--write", data]
         with listening([cli, "serve", entry, "--port", "0", *public, "--locked"], app) as (_, address):
             if case == "routes:1":
                 verify(send(address, b"GET /status HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"ready")
@@ -278,7 +303,30 @@ def exercise(cli, service, root, case, code, first):
                 for target, status, body in [(b"/books/7", 200, b"book 7"), (b"/books/x", 404, None),
                                              (b"/tags/rust?page=3", 200, b"rust page 3"),
                                              (b"/tags/rust?page=x", 422, None)]:
-                    verify(send(address, b"GET " + target + b" HTTP/1.1\r\n" + HOST + b"\r\n"), status, body)
+                    reply = send(address, b"GET " + target + b" HTTP/1.1\r\n" + HOST + b"\r\n")
+                    if status == 422:
+                        assert reply.startswith(b"HTTP/1.1 422 ") and json.loads(reply.partition(b"\r\n\r\n")[2])["path"] == "page", reply
+                    else:
+                        verify(reply, status, body)
+            elif case == "auth:3":
+                # Nobody is signed in, so no session service is needed.
+                verify(send(address, b"GET /sign-in HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"Sign in")
+                verify(send(address, b"GET /account HTTP/1.1\r\n" + HOST + b"\r\n"), 403)
+            elif case == "routes:6":
+                for form, tags in ((b"title=Tea&tags=hot&tags=green", ["hot", "green"]), (b"title=Tea&tags=hot", ["hot"]), (b"title=Tea", [])):
+                    status, reply = submit(address, b"/notes", form)
+                    assert status == 200 and json.loads(reply) == {"title": "Tea", "tags": tags, "related": []}, reply
+                assert submit(address, b"/notes", b"title=" + b"a" * 4096)[0] == 413
+            elif case == "web:3":
+                page = send(address, b"GET /books/new HTTP/1.1\r\n" + HOST + b"\r\n")
+                assert page.startswith(b"HTTP/1.1 200 ") and b'name="pages" value="100"' in page, page
+                status, page = submit(address, b"/books", b"title=%3CTea%3E&pages=x&tags=rare", b"Accept: text/html\r\n")
+                assert status == 422 and b'value="&lt;Tea&gt;"' in page and b'value="rare" checked' in page and b'value="old" checked' not in page, page
+                status, reply = submit(address, b"/books", b"title=&pages=x")
+                assert status == 422 and [problem["path"] for problem in json.loads(reply)["problems"]] == ["pages", "title"], reply
+                status, reply = submit(address, b"/books", b"title=Dune&pages=412", b"Accept: text/html\r\n")
+                assert status == 422 and b"That title is taken" in reply, reply
+                assert submit(address, b"/books", b"title=Tea&pages=3&tags=old&lent=on") == (201, b"Saved Tea with 1 tags")
             elif case == "routes:4":
                 for line, user, status, body in [(b"PUT /notes/ann", b"ann", 200, b"edited ann"),
                                                  (b"PUT /notes/ann", b"bob", 403, None),
@@ -295,6 +343,26 @@ def exercise(cli, service, root, case, code, first):
                 # A static file has its own cache rules, so only check what was asked.
                 reply = send(address, b"GET /static/site.css HTTP/1.1\r\n" + HOST + b"\r\n")
                 assert reply.startswith(b"HTTP/1.1 200 ") and reply.endswith(b"\r\n\r\nbody {}"), reply
+            elif case == "http:4":
+                film = send(address, b"GET /film HTTP/1.1\r\n" + HOST + b"Range: bytes=-8\r\n\r\n")
+                assert film.startswith(b"HTTP/1.1 206 ") and film.endswith(b"\r\n\r\n" + PICTURE[-8:]), film
+                assert b'filename="sums.csv"' in send(address, b"GET / HTTP/1.1\r\n" + HOST + b"\r\n")
+            elif case == "routes:7":
+                def album(name, photo):
+                    parts = [(b"title", b"", b"Trip"), (b"photo", b'; filename="%s"' % name, photo)]
+                    body = b"".join(b'--x\r\nContent-Disposition: form-data; name="%s"%s\r\n\r\n%s\r\n' % part for part in parts) + b"--x--"
+                    head = b"POST /albums HTTP/1.1\r\n" + HOST + b"Content-Type: multipart/form-data; boundary=x\r\nContent-Length: %d\r\n\r\n" % len(body)
+                    return send(address, head + body)
+                assert album(b"cat.png", PICTURE).startswith(b"HTTP/1.1 201 ")
+                assert album(b"cat.png", PICTURE).startswith(b"HTTP/1.1 409 ")
+                assert album(b"dog.png", b"%PDF-1.7").startswith(b"HTTP/1.1 422 ")
+                photo = send(address, b"GET /photos/cat.png HTTP/1.1\r\n" + HOST + b"\r\n")
+                assert photo.endswith(b"\r\n\r\n" + PICTURE) and b"Content-Type: image/png" in photo, photo
+            elif case == "routes:8":
+                for target, name in ((b"/sums.csv", b"sums.csv"), (b"/film", b"film.mp4"), (b"/reports/may", b"Report-may.pdf")):
+                    reply = send(address, b"GET " + target + b" HTTP/1.1\r\n" + HOST + b"\r\n")
+                    assert reply.startswith(b"HTTP/1.1 200 ") and b'filename="%s"' % name in reply, reply[:900]
+                verify(send(address, b"GET /reports/june HTTP/1.1\r\n" + HOST + b"\r\n"), 404)
             elif case == "http:3":
                 request = b"POST /message HTTP/1.1\r\n" + HOST + b"Content-Length: 3\r\n\r\ntea"
                 verify(send(address, request), 201, b"tea")
@@ -314,6 +382,8 @@ def exercise(cli, service, root, case, code, first):
         if case == "io:2":
             assert (data / "count.txt").read_text(encoding="utf-8") == "1"
         if case == "io:3":
+            assert (data / "copy.png").read_bytes() == PICTURE and (data / "backup.mp4").read_bytes() == PICTURE * 200000
+        if case == "io:4":
             assert not any(data.rglob("*.txt"))
 
 

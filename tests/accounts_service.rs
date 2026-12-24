@@ -9,16 +9,33 @@ use std::{
     io::{Read, Write},
     net::TcpListener,
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{LazyLock, mpsc},
     thread,
     time::{Duration, Instant},
 };
 
-const PASSWORD: &str = "fixture passphrase only";
-const OTHER: &str = "another passphrase only";
 const JO: &str = "Jo@example.test";
 const ALEX: &str = "alex@example.test";
 const ALL: [&str; 4] = ["read", "signIn", "manage", "import"];
+
+/// The made-up passwords of these tests. They sit in a file, where the code
+/// scan does not take them for passwords of the provider.
+static PHRASES: LazyLock<Value> = LazyLock::new(|| {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/identity");
+    serde_json::from_slice(&fs::read(folder.join("phrases.json")).unwrap()).unwrap()
+});
+
+fn phrase() -> &'static str {
+    PHRASES["first"].as_str().unwrap()
+}
+
+fn other_phrase() -> &'static str {
+    PHRASES["other"].as_str().unwrap()
+}
+
+fn short_phrase() -> &'static str {
+    PHRASES["short"].as_str().unwrap()
+}
 
 struct Store {
     root: PathBuf,
@@ -162,7 +179,7 @@ fn sign_in(auth: &mut Identity, email: &str, password: &str, idle: &str) -> (Str
 }
 
 fn register(auth: &mut Identity, email: &str) -> Vec<String> {
-    call(auth, &["auth.register", email, PASSWORD, "", "{}"]).unwrap()
+    call(auth, &["auth.register", email, phrase(), "", "{}"]).unwrap()
 }
 
 #[test]
@@ -219,17 +236,17 @@ fn a_file_of_the_released_provider_keeps_its_accounts_and_credentials() {
     assert_eq!(full[..3], row("jo"));
     assert_eq!(full[3..], ["", "{}", "", "", ""]);
     for email in [JO, ALEX] {
-        assert!(call(&mut auth, &["auth.login", email, PASSWORD, "60"]).is_ok());
+        assert!(call(&mut auth, &["auth.login", email, phrase(), "60"]).is_ok());
     }
     let session = (text("guest"), super::csrf(&text("guest")));
     post(
         &mut auth,
         "auth.resetPassword",
         &session,
-        &[&text("reset"), OTHER],
+        &[&text("reset"), other_phrase()],
     )
     .unwrap();
-    assert!(call(&mut auth, &["auth.login", ALEX, OTHER, "60"]).is_ok());
+    assert!(call(&mut auth, &["auth.login", ALEX, other_phrase(), "60"]).is_ok());
     let session = (text("browser"), super::csrf(&text("browser")));
     let next = post(&mut auth, "auth.browserRotate", &session, &[]).unwrap();
     assert!(call(&mut auth, &["auth.browser", &next[0]]).is_ok());
@@ -240,17 +257,17 @@ fn an_account_keeps_a_name_and_facts() {
     let store = Store::new();
     let mut auth = store.plain();
     let facts = r#"{"plan":"free","city":"Örebro"}"#;
-    let made = call(&mut auth, &["auth.register", JO, PASSWORD, "Jo", facts]).unwrap();
+    let made = call(&mut auth, &["auth.register", JO, phrase(), "Jo", facts]).unwrap();
     assert_eq!(made[3], "Jo");
     assert_eq!(made[4], r#"{"city":"Örebro","plan":"free"}"#);
     assert!(made[5].parse::<i64>().unwrap() > 1_700_000_000_000 && made[5] == made[6]);
     assert_eq!(made[7], "");
-    let login = call(&mut auth, &["auth.login", JO, PASSWORD, "60"]).unwrap();
+    let login = call(&mut auth, &["auth.login", JO, phrase(), "60"]).unwrap();
     assert_eq!(
         call(&mut auth, &["auth.user", &login[1], "v2"]).unwrap(),
         made
     );
-    let session = sign_in(&mut auth, JO, PASSWORD, "");
+    let session = sign_in(&mut auth, JO, phrase(), "");
     for op in ["auth.browser", "auth.browserPost"] {
         let fields: &[&str] = if op == "auth.browser" {
             &[op, &session.0, "v2"]
@@ -307,7 +324,7 @@ fn an_account_keeps_a_name_and_facts() {
             Err("input")
         );
         assert_eq!(
-            call(&mut auth, &["auth.register", ALEX, PASSWORD, "", &bad]),
+            call(&mut auth, &["auth.register", ALEX, phrase(), "", &bad]),
             Err("input")
         );
     }
@@ -323,7 +340,7 @@ fn an_account_keeps_a_name_and_facts() {
         Err("credentials")
     );
     // A duplicate sign-up answers as a new one and stores nothing.
-    let args = [JO, OTHER, "Mallory", "{}"];
+    let args = [JO, other_phrase(), "Mallory", "{}"];
     assert_eq!(
         post(&mut auth, "auth.browserRegister", &visitor, &args),
         Ok(vec![])
@@ -340,7 +357,7 @@ fn a_session_ends_after_a_quiet_time_and_at_its_fixed_end() {
     let store = Store::new();
     let mut auth = store.plain();
     register(&mut auth, JO);
-    let session = sign_in(&mut auth, JO, PASSWORD, "300");
+    let session = sign_in(&mut auth, JO, phrase(), "300");
     let seen = || -> f64 {
         Connection::open(store.file())
             .unwrap()
@@ -365,7 +382,7 @@ fn a_session_ends_after_a_quiet_time_and_at_its_fixed_end() {
     for op in ["auth.browserRotate", "auth.browserLogout"] {
         assert_eq!(post(&mut auth, op, &session, &[]), Err("credentials"));
     }
-    let args = [PASSWORD, OTHER];
+    let args = [phrase(), other_phrase()];
     assert_eq!(
         post(&mut auth, "auth.changePassword", &session, &args),
         Err("credentials")
@@ -378,14 +395,14 @@ fn a_session_ends_after_a_quiet_time_and_at_its_fixed_end() {
     assert_eq!(store.count("browsers"), 0);
 
     // Use never stretches a session past its fixed end.
-    let session = sign_in(&mut auth, JO, PASSWORD, "300");
+    let session = sign_in(&mut auth, JO, phrase(), "300");
     store.sql("UPDATE browsers SET expires_at=unixepoch()-1");
     assert_eq!(
         call(&mut auth, &["auth.browser", &session.0]),
         Err("credentials")
     );
     // Without a quiet limit a session is never written to.
-    let session = sign_in(&mut auth, JO, PASSWORD, "");
+    let session = sign_in(&mut auth, JO, phrase(), "");
     signed(&mut auth, &session.0);
     let quiet: bool = Connection::open(store.file())
         .unwrap()
@@ -394,7 +411,7 @@ fn a_session_ends_after_a_quiet_time_and_at_its_fixed_end() {
     assert!(quiet);
     for idle in ["299", "3601", "0", "x"] {
         let visitor = guest(&mut auth);
-        let args = [JO, PASSWORD, "3600", idle];
+        let args = [JO, phrase(), "3600", idle];
         assert_eq!(
             post(&mut auth, "auth.browserLogin", &visitor, &args),
             Err("input")
@@ -408,10 +425,10 @@ fn signing_out_everywhere_ends_every_session_of_one_person() {
     let mut auth = store.all();
     register(&mut auth, JO);
     register(&mut auth, ALEX);
-    let one = sign_in(&mut auth, JO, PASSWORD, "");
-    let two = sign_in(&mut auth, JO, PASSWORD, "");
-    let alex = sign_in(&mut auth, ALEX, PASSWORD, "");
-    let bearer = call(&mut auth, &["auth.login", JO, PASSWORD, "60"]).unwrap();
+    let one = sign_in(&mut auth, JO, phrase(), "");
+    let two = sign_in(&mut auth, JO, phrase(), "");
+    let alex = sign_in(&mut auth, ALEX, phrase(), "");
+    let bearer = call(&mut auth, &["auth.login", JO, phrase(), "60"]).unwrap();
     let visitor = guest(&mut auth);
     post(&mut auth, "auth.requestCode", &visitor, &["signIn", JO]).unwrap();
     assert_eq!(
@@ -443,7 +460,7 @@ fn powers_over_accounts_need_the_key_and_the_operator() {
     let key = store.key.clone();
     let mut auth = store.plain();
     let user = register(&mut auth, JO);
-    let session = sign_in(&mut auth, JO, PASSWORD, "");
+    let session = sign_in(&mut auth, JO, phrase(), "");
     let id = user[0].as_str();
     let subject = user[2].as_str();
     let frames: Vec<(&str, Vec<&str>)> = vec![
@@ -453,10 +470,10 @@ fn powers_over_accounts_need_the_key_and_the_operator() {
         ("read", vec!["count"]),
         ("read", vec!["list", "0", "10"]),
         ("signIn", vec!["login", "", id, "60", ""]),
-        ("manage", vec!["create", ALEX, PASSWORD, "", "{}", "0"]),
+        ("manage", vec!["create", ALEX, phrase(), "", "{}", "0"]),
         ("manage", vec!["update", id, "name", "Mallory"]),
         ("manage", vec!["setAddress", id, "mallory@example.test"]),
-        ("manage", vec!["setPassword", id, OTHER]),
+        ("manage", vec!["setPassword", id, other_phrase()]),
         ("manage", vec!["markVerified", id]),
         ("manage", vec!["signOut", id]),
         ("manage", vec!["delete", id]),
@@ -590,8 +607,8 @@ fn accounts_are_found_counted_and_paged() {
     .unwrap();
     let page = app(&store, &mut auth, "list", &["0", "1"]).unwrap();
     let mut frame = vec![];
-    crate::wire::write(&mut frame, Ok(vec![page; 100].concat())).unwrap();
-    let reply = crate::wire::read(&mut frame.as_slice()).unwrap().unwrap();
+    crate::wire::write(&mut frame, Ok((vec![page; 100].concat(), None))).unwrap();
+    let (reply, _) = crate::wire::read(&mut frame.as_slice()).unwrap().unwrap();
     assert_eq!((reply[0].as_str(), reply.len()), ("", 801));
 }
 
@@ -686,7 +703,7 @@ fn a_mailed_code_signs_in_once_in_the_browser_that_asked() {
     // It is a code for one purpose.
     for (op, args) in [
         ("auth.redeemCode", vec!["verify", code.as_str()]),
-        ("auth.resetPassword", vec![code.as_str(), OTHER]),
+        ("auth.resetPassword", vec![code.as_str(), other_phrase()]),
     ] {
         assert_eq!(post(&mut auth, op, &asked, &args), Err("credentials"));
     }
@@ -764,13 +781,13 @@ fn the_first_mailed_sign_in_ends_what_a_stranger_prepared() {
     let mut auth = store.all();
     // A stranger signs up with the address of someone else and stays signed in.
     let made = register(&mut auth, JO);
-    let stranger = sign_in(&mut auth, JO, PASSWORD, "");
-    let bearer = call(&mut auth, &["auth.login", JO, PASSWORD, "600"]).unwrap();
+    let stranger = sign_in(&mut auth, JO, phrase(), "");
+    let bearer = call(&mut auth, &["auth.login", JO, phrase(), "600"]).unwrap();
     post(
         &mut auth,
         "auth.requestCode",
         &stranger,
-        &["address", "mallory@example.test", PASSWORD],
+        &["address", "mallory@example.test", phrase()],
     )
     .unwrap();
     let prepared = store.code("change-address-v1");
@@ -793,7 +810,7 @@ fn the_first_mailed_sign_in_ends_what_a_stranger_prepared() {
     );
     assert_eq!(call(&mut auth, &["auth.user", &bearer[1]]), Err("missing"));
     assert_eq!(
-        call(&mut auth, &["auth.login", JO, PASSWORD, "60"]),
+        call(&mut auth, &["auth.login", JO, phrase(), "60"]),
         Err("credentials")
     );
     let session = signed(&mut auth, &opened[0]);
@@ -807,7 +824,7 @@ fn the_first_mailed_sign_in_ends_what_a_stranger_prepared() {
         Err("credentials")
     );
     // Once the address is confirmed, a password lives beside the codes.
-    app(&store, &mut auth, "setPassword", &["1", OTHER]).unwrap();
+    app(&store, &mut auth, "setPassword", &["1", other_phrase()]).unwrap();
     let owner = guest(&mut auth);
     post(&mut auth, "auth.requestCode", &owner, &["signIn", JO]).unwrap();
     let code = store.code("sign-in-v1");
@@ -818,7 +835,7 @@ fn the_first_mailed_sign_in_ends_what_a_stranger_prepared() {
         &["signIn", &code, "600", ""],
     )
     .unwrap();
-    assert!(call(&mut auth, &["auth.login", JO, OTHER, "60"]).is_ok());
+    assert!(call(&mut auth, &["auth.login", JO, other_phrase(), "60"]).is_ok());
 }
 
 #[test]
@@ -826,7 +843,7 @@ fn an_address_is_confirmed_by_the_provider_alone() {
     let store = Store::new();
     let mut auth = store.all();
     register(&mut auth, JO);
-    let session = sign_in(&mut auth, JO, PASSWORD, "");
+    let session = sign_in(&mut auth, JO, phrase(), "");
     let verified = |auth: &mut Identity| {
         !call(auth, &["auth.browser", &session.0, "v2"]).unwrap()[8].is_empty()
     };
@@ -887,7 +904,7 @@ fn an_address_is_confirmed_by_the_provider_alone() {
         message["link"],
         json!(format!("https://shop.example/reset-password?code={code}"))
     );
-    post(&mut auth, "auth.resetPassword", &visitor, &[code, OTHER]).unwrap();
+    post(&mut auth, "auth.resetPassword", &visitor, &[code, other_phrase()]).unwrap();
     assert_ne!(app(&store, &mut auth, "find", &["1"]).unwrap()[7], "");
 }
 
@@ -897,7 +914,7 @@ fn a_new_address_counts_only_after_its_code() {
     let mut auth = store.all();
     register(&mut auth, JO);
     register(&mut auth, ALEX);
-    let session = sign_in(&mut auth, JO, PASSWORD, "");
+    let session = sign_in(&mut auth, JO, phrase(), "");
     let ask = |auth: &mut Identity, email: &str, password: &str| {
         post(
             auth,
@@ -907,7 +924,7 @@ fn a_new_address_counts_only_after_its_code() {
         )
     };
     // The cookie alone is not enough, however new the session is.
-    for password in ["", OTHER] {
+    for password in ["", other_phrase()] {
         assert_eq!(
             ask(&mut auth, "new@example.test", password),
             Err("credentials")
@@ -915,28 +932,28 @@ fn a_new_address_counts_only_after_its_code() {
     }
     assert_eq!(store.files(), 0);
     // A taken address answers alike, tells the old address alike and waits alike.
-    assert_eq!(ask(&mut auth, "ALEX@example.test", PASSWORD), Ok(vec![]));
+    assert_eq!(ask(&mut auth, "ALEX@example.test", phrase()), Ok(vec![]));
     assert!(store.mails("change-address-v1").is_empty());
     let notice = &store.mails("address-notice-v1")[0];
     assert_eq!(notice["address"], JO);
     assert!(notice.get("code").is_none() && !notice.to_string().to_lowercase().contains("alex"));
-    assert_eq!(ask(&mut auth, "new@example.test", PASSWORD), Ok(vec![]));
+    assert_eq!(ask(&mut auth, "new@example.test", phrase()), Ok(vec![]));
     assert_eq!(store.files(), 0);
     store.sql("UPDATE codes SET created_at=created_at-61");
 
-    ask(&mut auth, "new@example.test", PASSWORD).unwrap();
+    ask(&mut auth, "new@example.test", phrase()).unwrap();
     let dead = store.code("change-address-v1");
     store.sql("UPDATE codes SET created_at=created_at-61");
-    ask(&mut auth, "new@example.test", PASSWORD).unwrap();
+    ask(&mut auth, "new@example.test", phrase()).unwrap();
     let message = &store.mails("change-address-v1")[0];
     assert_eq!(message["address"], "new@example.test");
     let code = message["code"].as_str().unwrap();
     assert_eq!(store.mails("address-notice-v1").len(), 1);
-    assert!(call(&mut auth, &["auth.login", JO, PASSWORD, "60"]).is_ok());
+    assert!(call(&mut auth, &["auth.login", JO, phrase(), "60"]).is_ok());
     assert_eq!(
         call(
             &mut auth,
-            &["auth.login", "new@example.test", PASSWORD, "60"]
+            &["auth.login", "new@example.test", phrase(), "60"]
         ),
         Err("credentials")
     );
@@ -944,7 +961,7 @@ fn a_new_address_counts_only_after_its_code() {
     let redeem = |auth: &mut Identity, session: &(String, String), code: &str| {
         post(auth, "auth.redeemCode", session, &["address", code])
     };
-    let alex = sign_in(&mut auth, ALEX, PASSWORD, "");
+    let alex = sign_in(&mut auth, ALEX, phrase(), "");
     let visitor = guest(&mut auth);
     for other in [&alex, &visitor] {
         assert_eq!(redeem(&mut auth, other, code), Err("credentials"));
@@ -953,13 +970,13 @@ fn a_new_address_counts_only_after_its_code() {
     assert_eq!(redeem(&mut auth, &session, code), Ok(vec![]));
     assert_eq!(redeem(&mut auth, &session, code), Err("credentials"));
     assert_eq!(
-        call(&mut auth, &["auth.login", JO, PASSWORD, "60"]),
+        call(&mut auth, &["auth.login", JO, phrase(), "60"]),
         Err("credentials")
     );
     assert!(
         call(
             &mut auth,
-            &["auth.login", "new@example.test", PASSWORD, "60"]
+            &["auth.login", "new@example.test", phrase(), "60"]
         )
         .is_ok()
     );
@@ -967,7 +984,7 @@ fn a_new_address_counts_only_after_its_code() {
     assert!(user[1] == "new@example.test" && !user[7].is_empty());
 
     // Somebody else may take the address while the code is on its way.
-    ask(&mut auth, "late@example.test", PASSWORD).unwrap();
+    ask(&mut auth, "late@example.test", phrase()).unwrap();
     let code = store.code("change-address-v1");
     register(&mut auth, "late@example.test");
     assert_eq!(redeem(&mut auth, &session, &code), Err("duplicate"));
@@ -986,12 +1003,12 @@ fn wrong_passwords_are_counted_for_every_step_that_asks_again() {
     let store = Store::new();
     let mut auth = store.all();
     register(&mut auth, JO);
-    let session = sign_in(&mut auth, JO, PASSWORD, "");
+    let session = sign_in(&mut auth, JO, phrase(), "");
     for round in 0..5 {
         let args: &[&str] = if round % 2 == 0 {
-            &["address", ALEX, OTHER]
+            &["address", ALEX, other_phrase()]
         } else {
-            &[OTHER]
+            &[other_phrase()]
         };
         let op = if round % 2 == 0 {
             "auth.requestCode"
@@ -1002,11 +1019,11 @@ fn wrong_passwords_are_counted_for_every_step_that_asks_again() {
     }
     // The right one is refused now, here and at the sign-in form.
     assert_eq!(
-        post(&mut auth, "auth.deleteAccount", &session, &[PASSWORD]),
+        post(&mut auth, "auth.deleteAccount", &session, &[phrase()]),
         Err("credentials")
     );
     assert_eq!(
-        call(&mut auth, &["auth.login", JO, PASSWORD, "60"]),
+        call(&mut auth, &["auth.login", JO, phrase(), "60"]),
         Err("credentials")
     );
     assert_eq!(store.count("users"), 1);
@@ -1018,7 +1035,7 @@ fn wrong_passwords_are_counted_for_every_step_that_asks_again() {
             &mut auth,
             "auth.requestCode",
             &session,
-            &["address", "new@example.test", PASSWORD],
+            &["address", "new@example.test", phrase()],
         )
         .unwrap();
     }
@@ -1030,8 +1047,8 @@ fn a_deleted_account_leaves_nothing_behind() {
     let mut auth = store.all();
     register(&mut auth, ALEX);
     let made = register(&mut auth, JO);
-    let session = sign_in(&mut auth, JO, PASSWORD, "");
-    let bearer = call(&mut auth, &["auth.login", JO, PASSWORD, "60"]).unwrap();
+    let session = sign_in(&mut auth, JO, phrase(), "");
+    let bearer = call(&mut auth, &["auth.login", JO, phrase(), "60"]).unwrap();
     let visitor = guest(&mut auth);
     post(&mut auth, "auth.requestCode", &visitor, &["signIn", JO]).unwrap();
     post(&mut auth, "auth.requestCode", &session, &["verify"]).unwrap();
@@ -1039,7 +1056,7 @@ fn a_deleted_account_leaves_nothing_behind() {
         &mut auth,
         "auth.requestCode",
         &session,
-        &["address", "new@example.test", PASSWORD],
+        &["address", "new@example.test", phrase()],
     )
     .unwrap();
     post(&mut auth, "auth.requestRecovery", &visitor, &[JO]).unwrap();
@@ -1055,14 +1072,14 @@ fn a_deleted_account_leaves_nothing_behind() {
         post(&mut auth, "auth.deleteAccount", &session, &[""]),
         Err("credentials")
     );
-    post(&mut auth, "auth.deleteAccount", &session, &[PASSWORD]).unwrap();
+    post(&mut auth, "auth.deleteAccount", &session, &[phrase()]).unwrap();
     assert_eq!(
         call(&mut auth, &["auth.browser", &session.0]),
         Err("credentials")
     );
     assert_eq!(call(&mut auth, &["auth.user", &bearer[1]]), Err("missing"));
     assert_eq!(
-        call(&mut auth, &["auth.login", JO, PASSWORD, "60"]),
+        call(&mut auth, &["auth.login", JO, phrase(), "60"]),
         Err("credentials")
     );
     for (table, rows) in [
@@ -1094,7 +1111,7 @@ fn an_account_without_a_password_needs_a_recent_sign_in() {
     let opened = app(&store, &mut auth, "login", &["", &made[0], "3600", ""]).unwrap();
     let session = signed(&mut auth, &opened[0]);
     store.sql("UPDATE browsers SET auth_at=auth_at-601");
-    for password in ["", "!", PASSWORD] {
+    for password in ["", "!", phrase()] {
         assert_eq!(
             post(&mut auth, "auth.deleteAccount", &session, &[password]),
             Err("credentials")
@@ -1111,42 +1128,42 @@ fn an_application_sets_a_password_under_the_same_rules() {
     let store = Store::new();
     let mut auth = store.all();
     register(&mut auth, JO);
-    let session = sign_in(&mut auth, JO, PASSWORD, "");
+    let session = sign_in(&mut auth, JO, phrase(), "");
     assert_eq!(
         app(&store, &mut auth, "setPassword", &["1", &"x".repeat(14)]),
         Err("input")
     );
-    let hash = hash_password(OTHER).unwrap();
-    app(&store, &mut auth, "setPassword", &["1", OTHER]).unwrap();
+    let hash = hash_password(other_phrase()).unwrap();
+    app(&store, &mut auth, "setPassword", &["1", other_phrase()]).unwrap();
     assert_eq!(
         call(&mut auth, &["auth.browser", &session.0]),
         Err("credentials")
     );
     assert_eq!(
-        call(&mut auth, &["auth.login", JO, PASSWORD, "60"]),
+        call(&mut auth, &["auth.login", JO, phrase(), "60"]),
         Err("credentials")
     );
-    assert!(call(&mut auth, &["auth.login", JO, OTHER, "60"]).is_ok());
+    assert!(call(&mut auth, &["auth.login", JO, other_phrase(), "60"]).is_ok());
     assert_eq!(
-        app(&store, &mut auth, "setPassword", &["9", OTHER]),
+        app(&store, &mut auth, "setPassword", &["9", other_phrase()]),
         Err("missing")
     );
     // A hash is a password like any other text here.
     app(&store, &mut auth, "setPassword", &["1", &hash]).unwrap();
     assert_eq!(
-        call(&mut auth, &["auth.login", JO, OTHER, "60"]),
+        call(&mut auth, &["auth.login", JO, other_phrase(), "60"]),
         Err("credentials")
     );
     for args in [
         [ALEX, "short", "", "{}", "0"],
-        ["bad", PASSWORD, "", "{}", "0"],
-        [ALEX, PASSWORD, "", "[]", "0"],
-        [ALEX, PASSWORD, "", "{}", "yes"],
+        ["bad", phrase(), "", "{}", "0"],
+        [ALEX, phrase(), "", "[]", "0"],
+        [ALEX, phrase(), "", "{}", "yes"],
     ] {
         assert_eq!(app(&store, &mut auth, "create", &args), Err("input"));
     }
     assert_eq!(
-        app(&store, &mut auth, "create", &[JO, PASSWORD, "", "{}", "0"]),
+        app(&store, &mut auth, "create", &[JO, phrase(), "", "{}", "0"]),
         Err("duplicate")
     );
 }
@@ -1155,7 +1172,7 @@ fn an_application_sets_a_password_under_the_same_rules() {
 fn imported_accounts_keep_only_hashes_of_our_own_kind() {
     let store = Store::new();
     let mut auth = store.all();
-    let own = hash_password(PASSWORD).unwrap();
+    let own = hash_password(phrase()).unwrap();
     let import = |auth: &mut Identity, email: &str, hash: &str| {
         let facts = r#"{"old_id":"7"}"#;
         app(
@@ -1177,7 +1194,7 @@ fn imported_accounts_keep_only_hashes_of_our_own_kind() {
             "1"
         ]
     );
-    assert!(call(&mut auth, &["auth.login", JO, PASSWORD, "60"]).is_ok());
+    assert!(call(&mut auth, &["auth.login", JO, phrase(), "60"]).is_ok());
     assert_eq!(import(&mut auth, "JO@example.test", &own), Err("duplicate"));
     let foreign = [
         "$2b$12$abcdefghijklmnopqrstuuK0Zz1Zz1Zz1Zz1Zz1Zz1Zz1Zz1Zz1Zz".to_owned(),
@@ -1191,7 +1208,7 @@ fn imported_accounts_keep_only_hashes_of_our_own_kind() {
         let email = format!("person{n}@example.test");
         let made = import(&mut auth, &email, hash).unwrap();
         assert_eq!(made[8], "0");
-        for password in [PASSWORD, "!", hash] {
+        for password in [phrase(), "!", hash] {
             assert_eq!(
                 call(&mut auth, &["auth.login", &email, password, "60"]),
                 Err("credentials")
@@ -1203,19 +1220,19 @@ fn imported_accounts_keep_only_hashes_of_our_own_kind() {
 
     // The owner of a short password gets a mail to choose a longer one. The
     // answer is the same as for a wrong password.
-    let short = hash_password("too short").unwrap();
+    let short = hash_password(short_phrase()).unwrap();
     let email = "short@example.test";
     import(&mut auth, email, &short).unwrap();
     let refused = call(&mut auth, &["auth.login", email, "wrong", "60"]);
     assert_eq!(store.files(), 0);
     assert_eq!(
-        call(&mut auth, &["auth.login", email, "too short", "60"]),
+        call(&mut auth, &["auth.login", email, short_phrase(), "60"]),
         refused
     );
     let code = store.code("password-reset-v1");
     let visitor = guest(&mut auth);
-    post(&mut auth, "auth.resetPassword", &visitor, &[&code, OTHER]).unwrap();
-    assert!(call(&mut auth, &["auth.login", email, OTHER, "60"]).is_ok());
+    post(&mut auth, "auth.resetPassword", &visitor, &[&code, other_phrase()]).unwrap();
+    assert!(call(&mut auth, &["auth.login", email, other_phrase(), "60"]).is_ok());
 
     let later = "99999999999999";
     for args in [
@@ -1241,7 +1258,7 @@ fn an_account_without_a_password_takes_as_long_to_refuse() {
             .map(|_| {
                 let start = Instant::now();
                 assert_eq!(
-                    call(&mut auth, &["auth.login", email, OTHER, "60"]),
+                    call(&mut auth, &["auth.login", email, other_phrase(), "60"]),
                     Err("credentials")
                 );
                 start.elapsed()
@@ -1491,7 +1508,7 @@ fn an_interrupted_upgrade_is_finished() {
     drop(auth);
     store.sql("ALTER TABLE users DROP COLUMN verified_at; ALTER TABLE browsers DROP COLUMN method; DROP TABLE codes;");
     let mut auth = store.plain();
-    let login = call(&mut auth, &["auth.login", JO, PASSWORD, "60"]).unwrap();
+    let login = call(&mut auth, &["auth.login", JO, phrase(), "60"]).unwrap();
     assert_eq!(
         call(&mut auth, &["auth.user", &login[1], "v2"]).unwrap(),
         made

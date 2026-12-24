@@ -34,10 +34,15 @@ fn https_certificate_validation() {
         .unwrap();
     client.transport = Some((runtime, Some(transport)));
     let valid = client.call(&request);
+    let mut named = request.to_vec();
+    named.extend(["User-Agent", "Shop"].map(String::from));
+    let named = client.call(&named);
     let rejected = ["wrong host", "expired", "future"].map(|case| (case, client.call(&request)));
     assert!(server.wait().unwrap().success(), "TLS fixture failed");
     assert_eq!(untrusted, Err("network"));
-    assert_eq!(&valid.unwrap()[..2], ["200", "ok"]);
+    // A request says who sends it, and a header of the caller wins.
+    assert_eq!(&valid.unwrap()[..2], ["200", "KScript"]);
+    assert_eq!(&named.unwrap()[..2], ["200", "Shop"]);
     for (case, result) in rejected {
         assert_eq!(result, Err("network"), "{case}");
     }
