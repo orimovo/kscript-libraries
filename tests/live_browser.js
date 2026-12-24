@@ -26,7 +26,8 @@ async function open(browser, at, options) {
     page.faults = [];
     page.posts = [];
     page.on("pageerror", error => page.faults.push(String(error)));
-    page.on("console", message => { if (/Content.Security.Policy/i.test(message.text())) page.faults.push(message.text()); });
+    // Firefox asks for an icon by itself, which the policy refuses.
+    page.on("console", message => { if (/Content.Security.Policy/i.test(message.text()) && !message.text().includes("/favicon.ico")) page.faults.push(message.text()); });
     page.on("request", request => { if (request.method() === "POST") page.posts.push(request); });
     await page.goto(origin + at);
     return page;
@@ -260,19 +261,22 @@ async function plain(browser, options) {
 }
 
 (async () => {
+    let failed = false;
     for (const name of (process.env.BROWSERS ?? "chromium").split(",")) {
         const browser = await playwright[name].launch({ executablePath: process.env[name.toUpperCase() + "_EXECUTABLE_PATH"] });
         try {
             const cases = refused ? {} : { presses, lists, typing, forms, files };
+            cases.plain = () => plain(browser, { javaScriptEnabled: refused === true });
+            // One run says everything that fails.
             for (const [what, run] of Object.entries(cases)) {
-                await run(browser, name).catch(error => { error.message = `${name}, ${what}: ${error.message}`; throw error; });
+                await run(browser, name).catch(error => { failed = true; console.error(`${name}, ${what}:`, error); });
             }
-            await plain(browser, { javaScriptEnabled: refused === true });
         } finally {
             await browser.close();
         }
-        console.log(name, "passed");
+        console.log(name, "finished");
     }
+    if (failed) process.exit(1);
 })().catch(error => {
     console.error(error);
     process.exit(1);
