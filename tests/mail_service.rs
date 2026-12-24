@@ -21,6 +21,13 @@ struct Desk {
 }
 
 impl Desk {
+    /// Windows removes no file that is still open.
+    fn end(self) {
+        let dir = self.dir.clone();
+        drop(self);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     fn new(settings: Value) -> Self {
         let dir = lab::folder("mail");
         Self::at(dir, settings)
@@ -255,7 +262,7 @@ fn settings_are_checked_before_anything_is_sent() {
     ] {
         assert_eq!(check(bad.clone()), Err("json"), "{bad}");
     }
-    std::fs::remove_dir_all(dir).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -343,7 +350,7 @@ fn a_letter_is_checked_again_here() {
     let sent = &desk.list("sent", "P7@books.test")[0];
     assert_eq!(sent["to"].as_array().unwrap().len(), 50);
     assert_eq!((&sent["cc"], &sent["bcc"]), (&json!([]), &json!([])));
-    std::fs::remove_dir_all(desk.dir).unwrap();
+    desk.end();
 }
 
 #[test]
@@ -372,7 +379,7 @@ fn without_settings_a_letter_is_shown_and_nothing_is_stored() {
     assert_eq!(desk.send(&note(json!({}))).unwrap()[0], "logged");
     desk.call(&["mail.fake"]).unwrap();
     assert!(desk.list("sent", "").is_empty());
-    std::fs::remove_dir_all(desk.dir).unwrap();
+    desk.end();
 }
 
 #[test]
@@ -418,7 +425,7 @@ fn only_known_senders_leave_and_not_too_many() {
     ] {
         assert_eq!(desk.call(fields), Err("real"));
     }
-    std::fs::remove_dir_all(desk.dir).unwrap();
+    desk.end();
 }
 
 #[test]
@@ -467,7 +474,7 @@ fn a_kept_letter_is_sent_once() {
     desk.sql("UPDATE kept SET at_ms=at_ms-604900000");
     desk.queue("", &letter).unwrap();
     assert_eq!(desk.deliver(&id), Err("gone"));
-    std::fs::remove_dir_all(desk.dir).unwrap();
+    desk.end();
 }
 
 #[test]
@@ -487,7 +494,7 @@ fn a_letter_waits_for_its_turn_and_the_file_has_an_end() {
     desk.sql(&format!("UPDATE slots SET next_ms={}", now_ms() + 1000));
     assert_eq!(desk.deliver(&second).unwrap()[0], "sent");
     assert_eq!(told.iter().count(), 2);
-    std::fs::remove_dir_all(desk.dir).unwrap();
+    desk.end();
 }
 
 #[test]
@@ -532,7 +539,7 @@ fn a_test_sees_what_is_queued_and_what_is_sent() {
     );
     desk.sql("UPDATE caught SET size=67108864 WHERE seq=(SELECT max(seq) FROM caught)");
     assert_eq!(desk.send(&note(json!({}))), Err("full"));
-    std::fs::remove_dir_all(desk.dir).unwrap();
+    desk.end();
 }
 
 #[test]
@@ -591,7 +598,7 @@ fn failures_share_one_letter_in_each_period() {
     }
     assert_eq!(total, 180);
     assert!(lines < 180);
-    std::fs::remove_dir_all(desk.dir).unwrap();
+    desk.end();
 }
 
 #[test]
@@ -614,5 +621,5 @@ fn a_failure_that_could_not_be_mailed_stays() {
             .unwrap()
             .contains("lost?")
     );
-    std::fs::remove_dir_all(desk.dir).unwrap();
+    desk.end();
 }

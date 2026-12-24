@@ -101,6 +101,10 @@ def servers(app, root, program):
         server.answers.append(451)
         assert sent(app, program)["status"] == 451
         assert len(server.letters) == 1
+        # Longer than one call to the provider may take.
+        server.slow = 5
+        assert sent(app, program) == good
+        assert len(server.letters) == 2
 
     with post(tls=here, login=(USER, word)) as server:
         one(app, smtp(server, **known, **login))

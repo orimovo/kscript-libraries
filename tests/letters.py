@@ -12,6 +12,7 @@ import socketserver
 import ssl
 import subprocess
 import threading
+import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -105,6 +106,7 @@ class Connection(socketserver.StreamRequestHandler):
                 data = b""
                 while (line := self.rfile.readline()) != b".\r\n":
                     data += line[1:] if line.startswith(b".") else line
+                time.sleep(server.slow)
                 status = server.answers.pop(0) if server.answers else 250
                 if status == 250:
                     server.letters.append(Letter(sender, people, data, secure, user))
@@ -123,10 +125,11 @@ class Server(socketserver.ThreadingTCPServer):
 
 @contextmanager
 def post(tls=None, wrapped=False, login=None, offers_tls=True):
-    """A mail server that keeps what it gets. `answers` are its next answers to a whole letter."""
+    """A mail server that keeps what it gets. `answers` are its next answers to a whole letter,
+    each after `slow` seconds."""
     with Server(("127.0.0.1", 0), Connection) as server:
         server.tls, server.wrapped, server.login, server.offers_tls = tls, wrapped, login, offers_tls
-        server.letters, server.heard, server.answers, server.refuses = [], [], [], {}
+        server.letters, server.heard, server.answers, server.refuses, server.slow = [], [], [], {}, 0
         server.port = server.server_address[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
