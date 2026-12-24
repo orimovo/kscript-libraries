@@ -1,5 +1,8 @@
 """Run with python3 -B tests/static_files.py /path/to/kscript. Uses loopback only.
 
+The same files are served by a script that calls http.serveFile first, and by a
+routes.files route in the kind of project that `kscript make app` writes.
+
 Pass --public DIR to also check that every servable file in that folder comes
 back byte for byte.
 """
@@ -25,6 +28,36 @@ if not http.serveFile(request) {
     if not http.respond(request, request.status == http.ok ? http.accepted : request.status, "app") => throw HttpWrite "Could not send response"
 }
 """
+# What `kscript make app` writes: a bootstrap entry with its routes in other files.
+PROJECT = {
+    "main.kscript": """import "./guards.kscript" { staff }
+
+bootstrap {
+    routes("routes/web.kscript")
+    routes("routes/team.kscript", prefix: "/team", use: staff)
+}
+""",
+    "guards.kscript": """import "kscript/http" as http
+export fn staff(request: http.Request): bool => request->header("X-Staff") == "1"
+""",
+    "routes/web.kscript": """import "kscript/http" as http
+import "kscript/routes" as routes
+import "kscript/web" as web
+
+fn home(): string => "home"
+fn app(): web.Response => routes.text("app", http.accepted)
+
+routes {
+    get("/", home)
+    get("/static/:rest*", routes.files)
+    get("/site.css", app)
+}
+""",
+    "routes/team.kscript": """import "kscript/routes" as routes
+
+routes { get("/files/:rest*", routes.files) }
+""",
+}
 TYPES = {
     "css": "text/css; charset=utf-8",
     "js": "text/javascript; charset=utf-8",
@@ -38,7 +71,8 @@ TYPES = {
 
 
 @contextmanager
-def listening(command, cwd):
+def listening(command, cwd, failures=0):
+    """Serve, then check that the server logged as many failed requests as expected."""
     with subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as server:
         try:
             line = server.stderr.readline().strip()
@@ -47,6 +81,8 @@ def listening(command, cwd):
             yield ("127.0.0.1", int(match[1]))
         finally:
             server.kill()
+            log = server.stderr.read()
+        assert log.count(b"Request failed") == failures, log
 
 
 def fetch(address, target, method="GET", headers=None):
@@ -63,7 +99,7 @@ def fetch(address, target, method="GET", headers=None):
     return int(first.split()[1]), fields, body
 
 
-def check(address, public, extra):
+def check(address, public, extra, routed=False):
     css = (public / "site.css").read_bytes()
     digest = hashlib.sha256(css).hexdigest()
     status, fields, body = fetch(address, "/static/site.css")
@@ -111,7 +147,9 @@ def check(address, public, extra):
     ]
     for name in refused:
         status, fields, body = fetch(address, "/static/" + name)
-        assert status == 404 and b"secret" not in body, (name, status)
+        # Routes refuse a path with an empty, dot or needlessly escaped part first.
+        expected = (400, 404) if routed else (404,)
+        assert status in expected and b"secret" not in body, (name, status)
     # The parser refuses this target before any file rule.
     assert fetch(address, "/static/brand\\big.png")[0] == 400
     # A request outside the prefix reaches the application.
@@ -140,6 +178,32 @@ def check(address, public, extra):
             assert hashlib.sha256(body).digest() == hashlib.sha256(path.read_bytes()).digest(), name
             served += 1
         print(f"{served} files from {extra} served byte for byte")
+
+
+def project(root, name):
+    """A project laid out like `kscript make app`, with its routes in other files."""
+    app = root / name
+    deps = {}
+    for slug in "http json middleware policy query router routes web".split():
+        shutil.copytree(SOURCE.parent / f"kscript-{slug}", app / f"kscript-{slug}")
+        deps[f"kscript/{slug}"] = {"path": f"kscript-{slug}", **({"listen": True} if slug == "routes" else {})}
+    for path, source in PROJECT.items():
+        (app / path).parent.mkdir(exist_ok=True)
+        (app / path).write_text(source, encoding="utf-8")
+    (app / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "main": "main.kscript", "dependencies": deps}))
+    return app
+
+
+def check_routes(address, public, extra):
+    check(address, public, extra, routed=True)
+    assert fetch(address, "/")[0::2] == (200, b"home")
+    # No file name at all, and an encoded name, are missing files.
+    assert fetch(address, "/static")[0] == 404
+    assert fetch(address, "/static/a%20b.css")[0] == 404
+    # The same route below a prefix, behind the guard of its file.
+    assert fetch(address, "/team/files/site.css")[0] == 403
+    status, fields, body = fetch(address, "/team/files/brand/big.png", headers={"X-Staff": "1"})
+    assert (status, fields["content-type"], body) == (200, TYPES["png"], (public / "brand/big.png").read_bytes())
 
 
 def main():
@@ -173,8 +237,8 @@ def main():
             (public / "linked").symlink_to(public / "brand")
             os.link(root / "secret.txt", public / "hard.txt")
 
-        def run(*command):
-            done = subprocess.run(command, cwd=app, capture_output=True, text=True)
+        def run(*command, cwd=app):
+            done = subprocess.run(command, cwd=cwd, capture_output=True, text=True)
             assert done.returncode == 0, (command, done.stdout, done.stderr)
 
         run(kscript, "lock", "main.kscript")
@@ -184,7 +248,7 @@ def main():
         with listening([*serve[:-1], "--workers", "3", "--locked"], app) as address:
             for _ in range(6):
                 assert fetch(address, "/static/site.css")[0] == 200
-        with listening([kscript, "serve", "main.kscript", "--port", "0", "--locked"], app) as address:
+        with listening([kscript, "serve", "main.kscript", "--port", "0", "--locked"], app, failures=1) as address:
             # The handler fails, so the host answers with an empty 500.
             status, _, body = fetch(address, "/static/site.css")
             assert (status, body) == (500, b""), "no --public grant must not serve a file"
@@ -193,6 +257,15 @@ def main():
         run(kscript, "build", "main.kscript", "--out", str(native), "--locked")
         with listening([str(native), "--serve", "--listen", "127.0.0.1:0", "--public", str(public)], app) as address:
             check(address, public, args.public)
+
+        made = project(root, "made")
+        run(kscript, "lock", "main.kscript", cwd=made)
+        with listening([kscript, "serve", "--port", "0", "--public", str(public), "--locked"], made) as address:
+            check_routes(address, public, args.public)
+        native = root / ("made.exe" if os.name == "nt" else "made-site")
+        run(kscript, "build", "main.kscript", "--out", str(native), "--locked", cwd=made)
+        with listening([str(native), "--serve", "--listen", "127.0.0.1:0", "--public", str(public)], made) as address:
+            check_routes(address, public, args.public)
     print("static files: VM and standalone passed")
 
 

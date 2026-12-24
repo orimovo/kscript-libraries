@@ -29,14 +29,29 @@ let ok = create(context("title=Dune&tag=sci-fi"))
 assert(ok.status == http.created)
 assert(ok.body == "Dune #sci-fi")
 
+// The reply opens with the first problem and lists every one, each with a message.
+interface Problem { path: string, expected: string, message: string }
+interface Refusal { error: string, path: string, expected: string, message: string, problems: list<Problem> }
+fn refusal(reply: web.Response): Refusal {
+    let body: Refusal = reply.body->parseJson()
+    assert(body.message != "" and body.message == body.problems[0].message)
+    assert(body.problems->count(fn(p) => p.message == "") == 0)
+    return body
+}
+
 let blank = create(context("title=&tag=sci-fi"))
 assert(blank.status == http.unprocessableContent)
 assert(blank.contentType == "application/json")
-assert(blank.body == "\{\"error\":\"invalid\",\"path\":\"title\",\"expected\":\"Title\"\}")
+assert(blank.body->startsWith("\{\"error\":\"invalid\",\"path\":\"title\",\"expected\":\"Title\",\"message\":\""))
+assert(refusal(blank).problems->map(.path) == ["title"])
 
 let tag = create(context("title=Dune&tag=Not%20a%20slug"))
 assert(tag.status == http.unprocessableContent)
-assert(tag.body == "\{\"error\":\"invalid\",\"path\":\"tag\",\"expected\":\"slug\"\}")
+assert(refusal(tag).path == "tag" and refusal(tag).expected == "slug")
+
+let both = refusal(create(context("title=&tag=Not%20a%20slug")))
+assert(both.problems->map(.path) == ["tag", "title"])
+assert(both.problems->map(.expected) == ["slug", "Title"])
 
 let missing = create(context("title=Dune"))
 assert(missing.status == http.unprocessableContent)
@@ -57,7 +72,99 @@ assert(book(ctx, {title: "Dune", pages: "412"}).status == http.unprocessableCont
 
 // Only declared names reach the body, even from a hand-made failure.
 let forged = ctx->unprocessable({path: "\"x", expected: "</a>"})
-assert(forged.body == "\{\"error\":\"invalid\",\"path\":\"\",\"expected\":\"\"\}")
+assert(refusal(forged).path == "" and refusal(forged).expected == "")
+assert(not forged.body->contains("</a>"))
+let listed = ctx->unprocessable({path: "a", expected: "A", errors: [{path: "<b>", expected: "hidden Title", code: "</a>", fields: ["ok", "<b>"]}, 7]})
+assert(not listed.body->contains("<b>") and not listed.body->contains("</a>"))
+assert(refusal(listed).expected == "Title")
+
+// Every problem has its own message. A repeated name for a field that takes one value has one too.
+struct Stay { from: int, to: int, mail: email, rooms: list<int>, note?: string, rule from < to }
+fn problems(values: any): list<web.Problem> {
+    let stay: Stay = values catch Type => return web.problems(err)
+    return []
+}
+assert(problems({from: 1, to: 2, mail: "a@example.test", rooms: []}) == [])
+let found = problems({from: 5, to: 2, mail: "a", rooms: [1, "x", "y"], note: ["a", "b"]})
+assert(found->map(.path) == ["mail", "note", "rooms[1]", "rooms[2]", ""])
+assert(found[4].fields == ["from", "to"])
+assert(found->count(fn(p) => p.message == "") == 0)
+assert(problems({mail: "a@example.test"})->map(.path) == ["from", "rooms", "to"])
+
+// A value of the right type that breaks a rule is not told to be of that type.
+struct Room { beds: int with { min: 1 }, code: string with { min: 4 } }
+fn room(values: any): list<string> {
+    let room: Room = values catch Type => return web.problems(err)->map(.message)
+    return []
+}
+let ruled = room({beds: 0, code: "a"})
+let mistyped = room({beds: "x", code: 7})
+assert(ruled.length == 2 and mistyped.length == 2)
+assert(ruled[0] == ruled[1] and not (ruled[0] in mistyped))
+
+// A private field that a request names is refused without its type.
+struct Ledger { owner: string, note?: private string, code: hidden string }
+fn ledger(values: any): list<web.Problem> {
+    let ledger: Ledger = values catch Type => return web.problems(err)
+    return []
+}
+let closed = ledger({owner: "a", note: "x"})
+assert(closed->map(.path) == ["code", "note"])
+assert(closed->map(.expected) == ["string", ""])
+
+// A body is read once, for a form or JSON, and says why it could not be read.
+fn posted(body: string, type: string = "application/x-www-form-urlencoded", accept: string = "text/html"): http.Request {
+    return {status: http.ok, method: http.Method.POST, path: "/", query: "", headers: {"content-type": type, accept: accept}, body: body}
+}
+let read = web.body(posted("a=1&a=2&b=3&c=4&d=05&_token=x"), lists: ["b", "none"], numbers: ["a", "c", "d"])
+assert(read.status == http.ok and read.message == "")
+assert(read.values == {a: [1, 2], b: ["3"], none: [], c: 4, d: "05", _token: "x"})
+for refused in [[posted("a=%zz"), http.badRequest], [posted("a"), http.badRequest], [posted("_token=1&_token=2"), http.badRequest],
+                [posted("a=" + "b"->repeat(8191)), http.contentTooLarge], [posted("a=1", type: "text/plain"), http.unsupportedMediaType],
+                [posted("a=1", type: "application/x-www-form-urlencoded; charset=latin1"), http.unsupportedMediaType],
+                [posted("\{", type: "application/json"), http.badRequest], [posted("[]", type: "application/json"), http.unprocessableContent]] {
+    let result = web.body(refused[0])
+    assert(result.status == refused[1] and result.values == null and result.message != "")
+}
+assert(web.body(posted("\{\"a\":[1]\}", type: "application/json"), lists: ["b"], numbers: ["a"]).values == {a: [1]})
+// A number nobody filled in was not sent. A blank text or item of a list was.
+assert(web.body(posted("a=&b=+&c=&d=&d=1&e="), lists: ["c"], numbers: ["a", "b", "c", "d"]).values == {c: [""], d: ["", 1], e: ""})
+
+// Only named fields are kept to show again, and never one that looks like a secret.
+let form = web.form(posted("title=a&note=b&password=p&newPassword=p&apiToken=t&_token=c&csrf=c&clientSecret=s"),
+                    keep: ["title", "password", "newPassword", "apiToken", "_token", "csrf", "clientSecret"])
+assert(form.browser and form.shown == {title: "a"})
+assert(form.values?.password == "p")
+assert(form->old("title") == "a" and form->old("note") == "" and form->old("password") == "")
+assert(not form->chosen("title", "b") and form->chosen("title", "a"))
+for name in ["userPassword", "db_pwd", "pass-phrase", "API_KEY", "card-cvc", "XCsrf", "_scope", "pass", "PIN", "otp"] { assert(web.fill({n: 1}->set(name, "x")).shown == {n: 1}) }
+assert(web.fill({password: "p", n: 3, on: true, tags: ["a", "b"]}).shown == {n: 3, on: true, tags: ["a", "b"]})
+assert(web.fill({tags: ["a"]})->chosen("tags", "a") and web.fill({n: 3})->old("n") == "3" and web.fill()->old("n") == "")
+assert(web.fill({passenger: "p", spin: 1}).shown == {passenger: "p", spin: 1})
+// A number is shown as it was typed, while the binding gets the number.
+let typed = web.form(posted("price=1.50&seats=07&ids=1.0&ids=2&lent=on"), keep: ["price", "seats", "ids", "lent"], numbers: ["price", "ids"], flags: ["lent"])
+assert(typed.values == {price: 1.5, seats: "07", ids: [1.0, 2], lent: true})
+assert(typed->old("price") == "1.50" and typed->chosen("ids", "1.0") and typed->chosen("lent", "true"))
+// A refused form keeps what may be shown, and nothing else.
+struct Card { number: hidden string with { min: 12 }, name: string with { min: 1 } }
+// An edit page can be filled from a record. Its hidden fields stay out.
+let stored: Card = {number: "411111111111", name: "Ada"}
+assert(web.fill(stored).shown == {name: "Ada"} and web.fill(stored)->old("number") == "")
+fn card(body: string): web.Form {
+    let form = web.form(posted(body), keep: ["name"])
+    let card: Card = form.values catch Type => return form->refused(err)
+    return form
+}
+let short = card("number=4111&name=Ada")
+assert(short.shown == {name: "Ada"} and short.values == null)
+assert(short->message("number") != "" and short->message("name") == "" and short->message() == "")
+assert(short->message("number", "Twelve digits") == "Twelve digits" and short->message("name", "Your name") == "")
+let again = short->again("<p>page</p>")
+assert(again.status == http.unprocessableContent and again.contentType == "text/html" and again.body == "<p>page</p>")
+let data = web.form(posted("title=a", accept: "*/*"), keep: ["title"])->problem("title", "Taken")->again("<p>page</p>")
+assert(data.status == http.unprocessableContent and refusal(data).problems->map(.message) == ["Taken"])
+let unread = web.form(posted("a=%zz", accept: "*/*"))->again("<p>page</p>")
+assert(unread.status == http.badRequest and unread.contentType == "application/json" and unread.body->contains("\"error\":\"unreadable\""))
 
 // A failed dispatch keeps its own status.
 let failed: web.Context = {request: ctx.request, status: http.notFound, name: "", params: {}, allow: ""}

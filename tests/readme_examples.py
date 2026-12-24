@@ -25,15 +25,15 @@ PACKAGES = {p.name: p for tree in ("libraries", "providers") for p in (ROOT / tr
 # Make a disappeared fence or a new example that needs a fixture visible in CI.
 INVENTORY = {
     0: "debug docs ide job lsp mcp oidc service worker",
-    1: "auth backups cache caddy chrome client collections csv fly graph json kubernetes latex "
+    1: "backups cache caddy chrome client collections csv fly graph json kubernetes latex "
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs service-plan socket systemd valkey "
        "middleware net policy process query router search shared storage style test xml docs-site static-site",
-    2: "ai crypto desktop docker html openapi providers redis release sql view web convert",
-    3: "http i18n mail migration server io terminal",
+    2: "ai auth crypto desktop docker html openapi providers redis release sql view convert",
+    3: "http i18n mail migration server io terminal web",
     4: "calendar orm",
-    5: "queue routes",
-    6: "component",
+    5: "queue",
+    6: "component routes",
 }
 # What a person types.
 TYPED = {"terminal:1": b"Joan\n2\nyes\n", "terminal:2": b"7\n42\n"}
@@ -186,6 +186,12 @@ assert(sql.execute("INSERT INTO counters VALUES (1,'left','Tea',0,1,0,$1)", [tok
 '''
 
 
+def submit(address, path, form, headers=b""):
+    head = b"POST " + path + b" HTTP/1.1\r\n" + HOST + b"Content-Type: application/x-www-form-urlencoded\r\n" + headers
+    fields, _, body = send(address, head + b"Content-Length: %d\r\n\r\n" % len(form) + form).partition(b"\r\n\r\n")
+    return int(fields.split()[1]), body
+
+
 def exercise(cli, service, root, case, code, first):
     app = root / case.replace(":", "-")
     app.mkdir()
@@ -258,7 +264,7 @@ def exercise(cli, service, root, case, code, first):
         run("test", entry)
     elif case == "web:2":
         run("test", entry)
-    elif case.startswith(("http:", "web:", "routes:")):
+    elif case.startswith(("http:", "web:", "routes:")) or case == "auth:2":
         public = []
         if case == "http:2":
             (app / "public").mkdir()
@@ -277,7 +283,30 @@ def exercise(cli, service, root, case, code, first):
                 for target, status, body in [(b"/books/7", 200, b"book 7"), (b"/books/x", 404, None),
                                              (b"/tags/rust?page=3", 200, b"rust page 3"),
                                              (b"/tags/rust?page=x", 422, None)]:
-                    verify(send(address, b"GET " + target + b" HTTP/1.1\r\n" + HOST + b"\r\n"), status, body)
+                    reply = send(address, b"GET " + target + b" HTTP/1.1\r\n" + HOST + b"\r\n")
+                    if status == 422:
+                        assert reply.startswith(b"HTTP/1.1 422 ") and json.loads(reply.partition(b"\r\n\r\n")[2])["path"] == "page", reply
+                    else:
+                        verify(reply, status, body)
+            elif case == "auth:2":
+                # Nobody is signed in, so no session service is needed.
+                verify(send(address, b"GET /sign-in HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"Sign in")
+                verify(send(address, b"GET /account HTTP/1.1\r\n" + HOST + b"\r\n"), 403)
+            elif case == "routes:6":
+                for form, tags in ((b"title=Tea&tags=hot&tags=green", ["hot", "green"]), (b"title=Tea&tags=hot", ["hot"]), (b"title=Tea", [])):
+                    status, reply = submit(address, b"/notes", form)
+                    assert status == 200 and json.loads(reply) == {"title": "Tea", "tags": tags, "related": []}, reply
+                assert submit(address, b"/notes", b"title=" + b"a" * 4096)[0] == 413
+            elif case == "web:3":
+                page = send(address, b"GET /books/new HTTP/1.1\r\n" + HOST + b"\r\n")
+                assert page.startswith(b"HTTP/1.1 200 ") and b'name="pages" value="100"' in page, page
+                status, page = submit(address, b"/books", b"title=%3CTea%3E&pages=x&tags=rare", b"Accept: text/html\r\n")
+                assert status == 422 and b'value="&lt;Tea&gt;"' in page and b'value="rare" checked' in page and b'value="old" checked' not in page, page
+                status, reply = submit(address, b"/books", b"title=&pages=x")
+                assert status == 422 and [problem["path"] for problem in json.loads(reply)["problems"]] == ["pages", "title"], reply
+                status, reply = submit(address, b"/books", b"title=Dune&pages=412", b"Accept: text/html\r\n")
+                assert status == 422 and b"That title is taken" in reply, reply
+                assert submit(address, b"/books", b"title=Tea&pages=3&tags=old&lent=on") == (201, b"Saved Tea with 1 tags")
             elif case == "routes:4":
                 for line, user, status, body in [(b"PUT /notes/ann", b"ann", 200, b"edited ann"),
                                                  (b"PUT /notes/ann", b"bob", 403, None),

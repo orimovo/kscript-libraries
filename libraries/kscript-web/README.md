@@ -55,8 +55,99 @@ fn create(ctx: web.Context): web.Response {
 }
 ```
 
-The JSON body is `{"error":"invalid","path":"title","expected":"Title"}`. It names only the declared field and type, never submitted text. A failed dispatch keeps its own status. Form values are text, so an `int` field fails until text parsing for typed parameters lands. Keep `web.Kind.integer` or `positive` for those fields for now. Run `python3 -B tests/typed_input.py /path/to/kscript` for the VM and standalone checks.
+The reply lists every problem, up to 64, and opens with the first one. It names declared fields and types, never submitted text.
+
+```json
+{
+  "error": "invalid", "path": "tag", "expected": "slug", "message": "Use small letters, digits and single hyphens.",
+  "problems": [
+    {"path": "tag", "expected": "slug", "message": "Use small letters, digits and single hyphens."},
+    {"path": "title", "expected": "Title", "message": "This value is too short, too long, out of range or not in the right form."}
+  ]
+}
+```
+
+| Part | Meaning |
+| --- | --- |
+| `path` | The field, such as `lines[2].sku`. Empty for the data as a whole |
+| `expected` | The declared type. Empty for a private field and for a query value |
+| `message` | For a person. The words may change between versions, so test `path` and `expected` |
+| `fields` | Only for a rule that compares fields, such as `["from", "to"]` |
+
+`web.problems(err)` gives the same list to your code. A failed dispatch keeps its own status. Run `python3 -B tests/typed_input.py /path/to/kscript` for the VM and standalone checks.
+
+## Show a form again
+
+`web.form` reads a posted form, and `again` answers one that was refused. A browser that posted the form gets the page, with what was typed and a message beside each field. Anything else gets the JSON above.
+
+````kscript
+import "kscript/http" as http
+import "kscript/routes" as routes
+import "kscript/view" as view
+import "kscript/web" as web
+
+type Title with [string] { min: 1, max: 40 }
+struct NewBook { title: Title, pages: int, tags: list<string>, lent: bool }
+
+view BookPage(form: web.Form) {
+    ```html
+    <form method="post" action="/books">
+      <p>{form->message()}</p>
+      <label>Title <input name="title" value="{form->old("title")}"></label> <p>{form->message("title")}</p>
+      <label>Pages <input name="pages" value="{form->old("pages")}"></label> <p>{form->message("pages")}</p>
+      <label><input type="checkbox" name="tags" value="old" checked={form->chosen("tags", "old")}> Old</label>
+      <label><input type="checkbox" name="tags" value="rare" checked={form->chosen("tags", "rare")}> Rare</label>
+      <label><input type="checkbox" name="lent" checked={form->chosen("lent", "true")}> Lent out</label>
+      <button>Save</button>
+    </form>
+    ```
+}
+
+fn create(): view.Html => BookPage(web.fill({pages: 100}))
+fn page(form: web.Form): web.Response => form->again(BookPage(form))
+
+fn store(request: http.Request): web.Response {
+    let form = web.form(request, keep: ["title", "pages", "tags", "lent"], lists: ["tags"], numbers: ["pages"], flags: ["lent"])
+    let book: NewBook = form.values catch Type => return page(form->refused(err))
+    if book.title == "Dune" => return page(form->problem("title", "That title is taken"))
+    return routes.text("Saved {book.title} with {book.tags.length} tags", http.created)
+}
+
+routes {
+    get("/books/new", create)
+    post("/books", store)
+}
+````
+
+A form sends only text, so the names say how to read it. `web.body(request, …)` takes the same names and only decodes. JSON has its own types and is left as it is.
+
+| Name | Reads as |
+| --- | --- |
+| `lists` | A list, also for one value or none. A name sent twice is always a list |
+| `numbers` | `int` or `float`. A blank one counts as not sent, so it suits `pages?: int` |
+| `flags` | `true` or `false` for a checkbox, `false` when it was not sent |
+| `keep` | Fields the page may show again. Nothing else is |
+
+| Call | Gives |
+| --- | --- |
+| `form->old("title")` | The text to put back in the field, as it was typed |
+| `form->chosen("tags", "old")` | Whether a box or option was chosen |
+| `form->message("title", "Give it a title")` | The message beside a field, in your own words if you pass them. Without a name, the message for the whole form |
+| `form->problem("title", "That title is taken")` | The form with a problem your code found |
+
+⚠️ List only fields that may be shown in `keep`. Leave out passwords, hidden inputs and `hidden` fields: a posted text does not say that its field is hidden. A name that starts with `_`, is `pass`, `pin` or `otp`, or contains `password`, `passwd`, `pwd`, `passphrase`, `passcode`, `secret`, `token`, `csrf`, `apikey`, `cvv`, `cvc` or `onetimecode` is never kept, even when listed. A handler that takes a typed parameter, such as `input: NewBook`, always answers JSON.
+
+With the sign-in of [kscript/auth](../kscript-auth/README.md#browser-sessions), check `auth.browserPost` before you show the page again, and pass the proof it accepted to the page as its own parameter. Send the page with its [Referrer-Policy](../kscript-auth/README.md#referrer-policy), as in `form->again(…)->withHeader("Referrer-Policy", auth.referrerPolicy)`, or the next post is refused.
+
+| Cannot be read | Status |
+| --- | --- |
+| Broken JSON or form text, or a control field such as `_token` sent twice | 400 |
+| A form over 8,192 characters or 128 fields | 413 |
+| Another media type or charset | 415 |
+| JSON that is not an object | 422 |
+
+These answer `{"error":"unreadable","message":"…"}`, or the page with the message for the whole form.
 
 ## Request and response helpers
 
-Use `ctx->isReady()` before handling a route and `ctx->isMethod(http.Method.POST)` to check the method. Return `ctx->accepted()`, `ctx->noContent()`, `ctx->badRequest()`, `ctx->forbidden()`, `ctx->notFound()`, `ctx->conflict()` or `ctx->serviceUnavailable()` for common empty responses. A rejected context preserves its original status and Allow header. `web.Response` has an optional `location` field. Omit it, except in a redirect, the only status that sends it. `web.invalidInput(err)` is the 422 body that `ctx->unprocessable(err)` sends. See the [account guard example](../../examples/notebook/main.kscript).
+Use `ctx->isReady()` before handling a route and `ctx->isMethod(http.Method.POST)` to check the method. Return `ctx->accepted()`, `ctx->noContent()`, `ctx->badRequest()`, `ctx->forbidden()`, `ctx->notFound()`, `ctx->conflict()` or `ctx->serviceUnavailable()` for common empty responses. A rejected context preserves its original status and Allow header. `web.Response` has an optional `location` field. Omit it, except in a redirect, the only status that sends it. `web.invalidInput(err)` is the 422 body that `ctx->unprocessable(err)` sends, and `web.unreadable(message)` the one for a body that could not be read. See the [account guard example](../../examples/notebook/main.kscript).
