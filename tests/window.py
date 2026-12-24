@@ -5,6 +5,8 @@ python3 -B tests/window.py /path/to/kscript
 
 The stand-in speaks the provider frames and plays events a person could cause,
 late ones included. It needs no display."""
+import atexit
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -16,9 +18,10 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 FAKE = '''#!%s -I
-import json, struct, sys
-events = json.loads(%r)
-log = open(%r, "a")
+import json, os, struct, sys
+os.chdir(os.path.dirname(__file__))
+events = json.load(open("events"))
+log = open("calls", "a")
 def read():
     size = sys.stdin.buffer.read(4)
     if len(size) < 4: sys.exit()
@@ -131,6 +134,21 @@ class Failed(Exception):
     """The application stopped, with or without calling the window program."""
 
 
+@cache
+def program():
+    """The stand-in, one file for every run. macOS can hold a new program for
+    seconds before its first start, which is more than the host waits for."""
+    folder = Path(tempfile.mkdtemp()).resolve()
+    atexit.register(shutil.rmtree, folder)
+    fake = folder / "window-program"
+    fake.write_text(FAKE % sys.executable)
+    fake.chmod(0o700)
+    (folder / "events").write_text("[]")
+    # It ends without any input.
+    subprocess.run([fake], stdin=subprocess.DEVNULL, check=True, timeout=60)
+    return fake
+
+
 def play(kscript, source, events):
     """Run an application against the stand-in. Returns its output and the calls."""
     with tempfile.TemporaryDirectory() as folder:
@@ -146,10 +164,10 @@ def play(kscript, source, events):
             },
         }))
         (folder / "main.kscript").write_text(source)
-        fake, log = folder / "window-program", folder / "calls"
-        fake.write_text(FAKE % (sys.executable, json.dumps(events), str(log)))
-        fake.chmod(0o700)
-        os.chmod(folder, 0o700)
+        fake = program()
+        log = fake.with_name("calls")
+        log.unlink(missing_ok=True)
+        fake.with_name("events").write_text(json.dumps(events))
         for command in (["lock", "main.kscript"], ["run", "main.kscript", "--service", str(fake)]):
             done = subprocess.run([kscript, *command], cwd=folder, capture_output=True, text=True, timeout=30)
             if done.returncode:

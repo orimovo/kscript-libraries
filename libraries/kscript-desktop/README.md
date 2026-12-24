@@ -41,7 +41,7 @@ A person can click or type just before the script draws again. Each event names 
 | --- | --- |
 | Rows that look the same, such as a Delete button in each | Give each row a `key`, such as `key: item.id` |
 | One form that shows one record after another | Give the form the `key` of its record |
-| A field or slider whose label changes while it is used | Give it a `key`, or typing and dragging end there |
+| A label that changes while the element is used, such as one with a count in it | Give it a `key`. Without one, typing and dragging end there, and a second press made before the new label showed is dropped |
 
 | Limit | Value |
 | --- | --- |
@@ -112,7 +112,7 @@ Not there yet: menus, an application icon, and a packaged application. An applic
 
 | System | State |
 | --- | --- |
-| macOS | Works |
+| macOS | Works. A scan of the new program can delay its first start past the five seconds `kscript` waits, which stops the script with `KS_TIMEOUT`. Run it again. After Quit in the menu, `ui.window` returns its state, and no other window can open in that run |
 | Windows | Drawn in tests only, not yet tried on a real desktop |
 | Linux | ⚠️ Does not open yet. `kscript` starts the program without `DISPLAY` or `WAYLAND_DISPLAY`, so it cannot find the display. Drawn in tests only |
 
