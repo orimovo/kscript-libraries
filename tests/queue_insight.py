@@ -1,22 +1,22 @@
 """Run job batches, failed jobs and their reasons on the VM and standalone, then with workers
 that are killed at any moment.
 
-Run with python3 -B tests/queue_insight.py /path/to/kscript /path/to/kscript-services.
-The queue is a private SQLite file.
+Run with python3 -B tests/queue_insight.py /path/to/kscript /path/to/kscript-services [postgresql://...].
+The queue is a private SQLite file, then the disposable PostgreSQL database.
 """
 
 from collections import Counter
-from contextlib import closing
 import json
 import os
 from pathlib import Path
 import random
 import shutil
-import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
+
+from job_store import Store, places
 
 
 LIBS = Path(__file__).resolve().parents[1] / "libraries"
@@ -99,7 +99,7 @@ while request := frame(sys.stdin.buffer):
 '''
 
 
-def exercise(cli, provider, root):
+def exercise(cli, provider, root, place):
     private = root / "provider"
     private.mkdir(mode=0o700)
     service = Path(shutil.copy2(provider, private))
@@ -136,18 +136,18 @@ def exercise(cli, provider, root):
         run([cli, "build", source, "--out", binary, "--locked"], folder)
         return folder, source, binary
 
-    def store(name):
-        path = private / name
-        config.write_text(json.dumps({"jobs": str(path)}), encoding="utf-8")
-        return path
+    def store():
+        used.append(Store(place or private).write(config))
+        return used[-1]
 
-    for name in ("queue-insight", "job-batch"):
+    used = []
+    for name in ("queue-insight", "queue-waiting", "job-batch"):
         folder, source, binary = program(name, (TESTS / f"{name}.test.kscript").read_text(encoding="utf-8"))
         for native, command in enumerate(([cli, "run", source], [binary])):
             flags = [] if native else ["--locked"]
-            path = store(f"{name}{native}.db")
+            made = store()
             run(command + flags, folder, error="KS_GRANT")
-            assert not path.exists()
+            assert not made.exists()
             run(command + ["--service", service] + flags, folder)
 
     if os.name != "nt":
@@ -173,7 +173,7 @@ def exercise(cli, provider, root):
             return answer.decode("utf-8").split()
 
         # The batch ends, and its marks go, between two looks of one `progress` call.
-        path = store("ending.db")
+        db = store()
         folder, _, begin = program("begin", BEGIN)
         _, _, step = program("step", STEP)
         _, _, ask = program("ask", ASK)
@@ -184,32 +184,27 @@ def exercise(cli, provider, root):
 
         # Somebody deletes a failed job while all are run again. The others still are.
         folder, _, failing = program("failing", FAILING)
-        with closing(sqlite3.connect(path)) as db:
-            db.execute("DELETE FROM jobs")
-            db.executemany("INSERT INTO jobs(id,name,payload,available_at,attempts,max_attempts) VALUES (?,'single','x',0,1,1)", [(id,) for id in range(1, 151)])
-            db.commit()
+        db.rows("DELETE FROM jobs")
+        db.add("single", "x", 150, attempts=1)
 
-            def delete():
-                db.execute("DELETE FROM jobs WHERE id = 50")
-                db.commit()
+        def delete():
+            db.rows("DELETE FROM jobs WHERE id = (SELECT id FROM jobs ORDER BY id LIMIT 1 OFFSET 49)")
 
-            answer = meanwhile(failing, folder, "queue.inspectFailed single", delete)
-            assert answer == ["149"], answer
-            assert db.execute("SELECT count(*), sum(attempts) FROM jobs WHERE name = 'single'").fetchone() == (149, 0)
+        answer = meanwhile(failing, folder, "queue.inspectFailed single", delete)
+        assert answer == ["149"], answer
+        assert db.rows("SELECT count(*), sum(attempts) FROM jobs WHERE name = 'single'") == [("149", "0")]
 
     # Every letter is listed, however many there are.
-    path = store("many.db")
+    db = store()
     folder, _, many = program("many", MANY)
     assert run([many, "--service", service], folder).split() == ["0", "0"]
     letter = json.dumps({"queue": "imports", "job": "Import", "code": "threw", "attempts": 3, "error": "", "payload": "x"})
-    with closing(sqlite3.connect(path)) as db:
-        db.executemany("INSERT INTO jobs(name,payload,available_at,max_attempts) VALUES ('letters',?,0,1)", [("kdead1:" + letter,)] * 10001)
-        db.commit()
+    db.add("letters", "kdead1:" + letter, 10001)
     assert run([many, "--service", service], folder).split() == ["1", "10001"]
 
     # Kill senders and workers at random moments. Nothing is lost, nothing is counted twice, the
     # last job is queued once, and every failed job is there with its reason.
-    path = store("crashes.db")
+    db = store()
     folder, _, send = program("send", SEND)
     _, _, work = program("work", WORK)
     _, _, check = program("check", CHECK)
@@ -241,28 +236,30 @@ def exercise(cli, provider, root):
             each.wait()
     failed, letters = map(int, run([check, "--service", service], folder).split())
     assert failed == letters
-    with closing(sqlite3.connect(path)) as db:
-        ran = Counter(text for (text,) in db.execute("SELECT payload FROM jobs WHERE name='ran'"))
-        reasons = Counter()
-        for (text,) in db.execute("SELECT payload FROM jobs WHERE name='letters'"):
-            letter = json.loads(text.removeprefix("kdead1:"))
-            file = json.loads(letter["payload"].split(":", 2)[2])["file"]
-            assert reasons[file] == 0, "one letter for each failed job"
-            reasons[file] += 1
-            assert letter["code"] in ("threw", "lost") and letter["attempts"] == 3, letter
-            assert letter["code"] == "lost" or file % 10 == 0, letter
-        left = dict(db.execute("SELECT name, count(*) FROM jobs WHERE name LIKE 'ks-%' OR name IN ('imports','reports') GROUP BY name"))
-        reported = db.execute("SELECT count(*) FROM schedules").fetchone()[0]
+    ran = Counter(text for (text,) in db.rows("SELECT payload FROM jobs WHERE name='ran'"))
+    reasons = Counter()
+    for (text,) in db.rows("SELECT payload FROM jobs WHERE name='letters'"):
+        letter = json.loads(text.removeprefix("kdead1:"))
+        file = json.loads(letter["payload"].split(":", 2)[2])["file"]
+        assert reasons[file] == 0, "one letter for each failed job"
+        reasons[file] += 1
+        assert letter["code"] in ("threw", "lost") and letter["attempts"] == 3, letter
+        assert letter["code"] == "lost" or file % 10 == 0, letter
+    left = dict(db.rows("SELECT name, count(*) FROM jobs WHERE name LIKE 'ks-%' OR name IN ('imports','reports') GROUP BY name"))
+    reported = db.rows("SELECT count(*) FROM schedules")
     assert set(ran) == {str(file) for file in range(JOBS)}, "every job ran"
     assert set(range(0, JOBS, 10)) <= set(reasons), "every failing job is kept"
     # The plan, the mark that all jobs were sent, and the end. No job and no mark is left behind.
-    assert left == {"ks-batch-crashes": 3}, left
-    assert reported == 1
-    print(f"Batches, failed jobs and reasons passed on the VM and standalone, with {kills['sender']} senders and {kills['worker']} workers killed")
+    assert left == {"ks-batch-crashes": "3"}, left
+    assert reported == [("1",)]
+    for each in used:
+        each.drop()
+    print(f"Batches, waiting and failed jobs and reasons passed in {'PostgreSQL' if place else 'SQLite'} on the VM and standalone, with {kills['sender']} senders and {kills['worker']} workers killed")
 
 
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Run Python with assertions enabled")
-    with tempfile.TemporaryDirectory() as directory:
-        exercise(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(directory).resolve())
+    for place in places(None, sys.argv[3:]):
+        with tempfile.TemporaryDirectory() as directory:
+            exercise(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(directory).resolve(), place)

@@ -6,7 +6,8 @@ import "kscript/service" as service
 //   ks-lane-<queue>  jobs of a batch, which only workers that know batches look at
 //   ks-why-<job>     why a job failed that stays in its own queue
 //   ks-move-<job>    who queues a dead letter again, one process at a time
-//   ks-clock         one short-lived job, to ask the store for the time
+//   ks-clock         one short-lived job, to ask an older store for the time
+//   ks-schedule      no job. `kscript/schedule` stops its loops and keeps its functions here
 interface Letter {
     queue: string, job: string, code: string, attempts: int, error: string, payload: string,
     message?: string, at?: int, retries?: int, id?: int
@@ -166,9 +167,13 @@ fn letterOf(text: string): Letter? {
     }
 }
 
-// The store's clock in milliseconds. Only a reservation tells it, so this makes one job for
-// itself. Another process may take that job, and then reads the same clock.
+// The store's clock in milliseconds.
 fn now(): int {
+    let reply = service.call(["queue.now"])
+    if reply.ok and reply.values.length == 1 => return reply.values[0]->toInt()
+    if reply.code != "operation" => throw QueueError "Could not read the store's clock"
+    // An older kscript-services only tells it with a reservation, so this makes one job for itself.
+    // Another process may take that job, and then reads the same clock.
     let name: slug = "ks-clock"
     let left = counted(["queue.pruneFailed", "{name}", "0"])
     for turn in 0..100 {
@@ -539,13 +544,93 @@ export fn forgetAll(self: Queue, olderThan: duration = 0s): int {
 }
 
 /// Removes the jobs that are ready to run and returns how many. Delayed, running and failed
-/// jobs stay, as do the jobs of a batch.
+/// jobs stay, as do the jobs of a batch. `Q->clear()` also deletes the delayed ones.
 export fn clearReady(name: slug): int {
     var count = 0
     while true {
         let held = reserve(name)
         if held == null => return count
         if ack(held) { count += 1 }
+    }
+    return count
+}
+
+// ---- Jobs that wait ----
+
+// A call that kscript-services has since 0.1.0-rc.17.
+fn asked(fields: list<string>): service.Reply {
+    let reply = service.call(fields)
+    if not reply.ok and reply.code == "operation" => throw QueueError "This kscript-services is too old for this call" { needs: "0.1.0-rc.17" }
+    return reply
+}
+
+fn tally(name: slug): list<int> {
+    let reply = asked(["queue.waiting", "{name}"])
+    let counts = reply.values->map(fn(field) => field->toInt(-1))
+    if not reply.ok or counts.length != 3 or counts->count(fn(count) => count < 0) > 0 => throw QueueError "Invalid job counts"
+    return counts
+}
+
+/// How many jobs of a queue block are ready, delayed, running and failed, by the store's clock.
+/// Letters that nobody listed yet count as ready in their dead-letter queue.
+export fn counts(self: Queue): Counts {
+    let own = tally(self.name)
+    let batch = internal(self.name) or "{self.name}".length > 119 ? 0 : tally(lane(self.name))->sum()
+    return {ready: own[0], delayed: own[1], running: own[2], batch: batch, failed: failed(self.name)}
+}
+
+/// How many jobs have not finished yet: ready, delayed, running and those of a batch.
+export fn size(self: Queue): int {
+    let all = counts(self)
+    return all.ready + all.delayed + all.running + all.batch
+}
+
+/// Returns a job that waits, ready or delayed, with its payload. Null when there is none with this
+/// ID, also when a worker has it or it failed. Treat the payload as sensitive.
+export fn inspectWaiting(name: slug, id: JobId): Waiting? {
+    let reply = asked(["queue.inspectWaiting", "{name}", "{id}"])
+    if not reply.ok and reply.code == "missing" => return null
+    if not reply.ok or reply.values.length != 4 => throw QueueError "Invalid waiting job response"
+    return {
+        id: id, payload: reply.values[0], attempts: reply.values[1]->toInt(0), maxAttempts: reply.values[2]->toInt(0),
+        dueIn: 1ms * reply.values[3]->toInt(0)
+    }
+}
+
+/// The jobs of a queue block that wait, ready or delayed, by rising ID and without the payload. Pass
+/// the last ID as `after` for the next page. Jobs of a batch are not listed.
+export fn waiting(self: Queue, after: Cursor = 0, limit: PageSize = 20): list<WaitingJob> {
+    var found = []
+    var cursor = after
+    // A worker can take one of them meanwhile. Fewer than `limit` means there are no more.
+    while true {
+        let reply = asked(["queue.waitingIds", "{self.name}", "{cursor}", "{limit}"])
+        if not reply.ok or reply.values.length > limit => throw QueueError "Invalid page of waiting jobs"
+        for field in reply.values {
+            let id = field->toInt(0)
+            if id <= cursor => throw QueueError "Expected increasing job IDs"
+            cursor = id
+            let row: Waiting? = found.length < limit ? inspectWaiting(self.name, id) : null
+            if row != null {
+                let head = row.payload->startsWith("kjob1:") ? row.payload->slice(6, 107) : ""
+                found = found->push({id: id, job: head->contains(":") ? tidy(head->before(":"), 100) : "", attempts: row.attempts, dueIn: row.dueIn})
+            }
+        }
+        if found.length == limit or reply.values.length < limit => return found
+    }
+    return found
+}
+
+/// Deletes every job of a queue block that waits, ready or delayed, and returns how many. Their
+/// keys can be used again. Jobs that a worker holds, failed jobs and the jobs of a batch stay.
+export fn clear(self: Queue): int {
+    var count = 0
+    while true {
+        let reply = asked(["queue.clear", "{self.name}"])
+        if not reply.ok or reply.values.length != 1 => throw QueueError "Expected a job count"
+        let gone = reply.values[0]->toInt(0)
+        count += gone
+        if gone < 1000 => return count
     }
     return count
 }
