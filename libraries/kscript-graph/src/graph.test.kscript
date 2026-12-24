@@ -1,5 +1,20 @@
 import "./index.kscript" as graph
 
+struct Road { from: string, to: string, distance: int, toll: bool }
+
+fn roads(): list<Road> {
+    return [
+        {from: "London", to: "Oxford", distance: 57, toll: false}, {from: "Oxford", to: "Bath", distance: 70, toll: false},
+        {from: "London", to: "Reading", distance: 40, toll: true}, {from: "Reading", to: "Bath", distance: 73, toll: false}
+    ]
+}
+
+// The line, node, closest node and loop of the GraphError a call throws.
+fn failure(call: fn(): any): any {
+    try { let result = call() } catch graph.GraphError as error { return {line: error.line, node: error.node, closest: error.closest, loop: error.loop} }
+    return null
+}
+
 fn testTowns() {
     let roads = ```graph
 London -- Oxford (57)
@@ -9,7 +24,7 @@ Reading -- Bath (73)
 ```
     assert(roads.directed == false)
     assert(roads.nodes == ["London", "Oxford", "Bath", "Reading"])
-    assert(roads.edges.length == 4)
+    assert(graph.edges(roads).length == 4)
     assert(graph.neighbours(roads, of: "London") == ["Oxford", "Reading"])
     assert(graph.edge(roads, "Bath", "Oxford") == {from: "Bath", to: "Oxford", weight: 70})
     assert(graph.edge(roads, "London", "Bath") == null)
@@ -39,7 +54,7 @@ fn testRoutes() {
     assert(back.edges[0] == {from: "Bath", to: "Reading", weight: 73})
     assert(back.edges[1].to == "London")
     let stay = graph.path(roads, "Bath", "Bath")
-    assert(stay == {cost: 0, steps: 0, nodes: ["Bath"], edges: []})
+    assert(stay?.nodes == ["Bath"] and stay?.edges == [] and stay?.steps == 0 and stay?.cost == 0)
 }
 
 fn testZeroCostAndFewest() {
@@ -72,7 +87,7 @@ fn testLabelsAndComments() {
 
 fn testRepeatedEdgesAndLoops() {
     let g = graph.fromEdges([[5, [7, 6, 2]], [7, 5, 4], [7, 7], [7, 8]])
-    assert(g.edges.length == 5)
+    assert(graph.edges(g).length == 5)
     assert(graph.neighbours(g, 5) == [7, 6, 2])
     assert(graph.neighbours(g, 7) == [5, 7, 8])
     assert(graph.edge(g, 5, 7)?.weight == 4)
@@ -106,11 +121,345 @@ test -> deploy
     assert(graph.components(graph.docblock("")) == [])
 }
 
-fn testRejectsInvalidInput() {
-    try {
-        graph.docblock("a -> b\nb -- c")
-        assert(false)
-    } catch GraphError as failure {
-        assert(failure.message == "Expected consistent edge operators")
+fn testNamedValuesInABlock() {
+    let net = ```graph
+London -> Oxford: distance 57, toll
+Oxford -> Bath (2): distance 70, by 'the A420, west', closed false // notes
+Bath -> London
+London -> Whitby: not toll, distance -1.5
+```
+    assert(graph.edge(net, "London", "Oxford") == {from: "London", to: "Oxford", weight: 1, distance: 57, toll: true, closed: false})
+    let west = graph.edge(net, "Oxford", "Bath")
+    assert(west?.weight == 2 and west?.by == "the A420, west")
+    // A flag that some edge names is false on the others, so that a rule can ask any edge.
+    assert(west?.toll == false and graph.edge(net, "Bath", "London")?.toll == false)
+    assert(graph.edges(net, where: .toll)->map(.to) == ["Oxford"])
+    let route = graph.path(net, "London", "Bath", by: fn(edge) => edge->get("distance") ?? 0) ?? throw "No route"
+    assert(route.cost == 127 and route.edges->map(.distance) == [57, 70])
+}
+
+fn testTwoWayEdgesReadFromEitherEnd() {
+    let net = graph.docblock("a -- b (3): toll\nb -- c: lanes 2")
+    assert(graph.edge(net, "b", "a") == {from: "b", to: "a", weight: 3, toll: true})
+    assert(graph.edge(net, "c", "b")?.lanes == 2)
+    // The later line replaces the edge and all it carried, from whichever end it is written.
+    let again = graph.docblock("a -- b (3): toll\nb -- c\nb -- a (4)")
+    assert(graph.edge(again, "a", "b")?.weight == 4 and graph.edges(again).length == 2)
+    assert(graph.edges(again)[0].toll == false)
+}
+
+fn testMalformedBlocksGiveTheLine() {
+    let cases = [
+        ["a -> b\n\n// note\nb -- c", 4], ["a ->", 1], ["-> b", 1], ["a b", 1], ["a -> b c", 1], ["a -> b (x)", 1],
+        ["a -> b\nc -> d (1", 2], ["a -> b:", 1], ["a -> b: 3", 1], ["a -> b: x 1 2", 1], ["a -> b: x 1,", 1],
+        ["a -> b: from 1", 1], ["a -> b: to", 1], ["a -> b: x, x", 1], ["a -> b (1): weight 2", 1], ["a -> b: weight x", 1],
+        ["a -> b: not", 1], ["a -> b: not x 1", 1], ["a: x", 1], ["a\n'b\nc'", 2], ["a\r\nb\rc -> ''", 3],
+        ["a -> b (99999999999999999999)", 1], ["99999999999999999999", 1], ["a -> b\nc -> 'd\\", 2], ["a \"b\"", 1]
+    ]
+    for item in cases {
+        assert(failure(fn() => graph.docblock(item[0]))?.line == item[1])
     }
+}
+
+fn testRowsCarryNamedValues() {
+    let net = graph.fromEdges([["a", "b", {distance: 4, toll: true}], ["b", "c", {weight: 2.5}], ["c", ["d", "e"]], ["f"]], directed)
+    assert(graph.edge(net, "a", "b") == {from: "a", to: "b", weight: 1, distance: 4, toll: true})
+    assert(graph.edge(net, "b", "c")?.weight == 2.5 and graph.edge(net, "c", "e")?.toll == false)
+    assert(net.nodes == ["a", "b", "c", "d", "e", "f"])
+    let bad = [
+        [1], [[]], [[1, 2, 3, 4]], [[1, 2, "3"]], [[1, 2, true]], [["a", "b", {weight: "1"}]], [["a", "b", {from: "c"}]],
+        [[null]], [[""]], [[["a"], "b", 1]]
+    ]
+    for rows in bad {
+        assert(failure(fn() => graph.fromEdges([["x", "y"]]->push(rows[0])))?.line == 2)
+    }
+}
+
+fn testRecordsKeepTheirType() {
+    let net = graph.fromRecords(roads())
+    let route = graph.path(net, "London", "Bath", by: .distance) ?? throw "No route"
+    let first: Road = route.edges[0]
+    assert(route.cost == 113 and first.distance == 40 and first.toll)
+    // Read from the other end, the record names its ends that way round.
+    let back = graph.path(net, "Bath", "London", by: .distance, where: fn(road) => not road.toll) ?? throw "No route"
+    assert(back.edges->map(.from) == ["Bath", "Oxford"] and back.cost == 127)
+    assert(graph.edge(net, "Bath", "Reading") == {from: "Bath", to: "Reading", distance: 73, toll: false})
+    assert(failure(fn() => graph.fromRecords([{from: "a", to: "b"}, {from: "a"}]))?.line == 2)
+    // Without `by` a record without a weight costs 1.
+    assert(graph.path(net, "London", "Bath")?.cost == 2)
+}
+
+fn testRecordsWithNodes() {
+    let names: list<string> = ["Whitby", "Bath"]
+    var net = graph.fromRecords(roads(), nodes: names, directed)
+    assert(net.nodes == ["Whitby", "Bath", "London", "Oxford", "Reading"])
+    net->connect("Bath", "Whitby", {distance: 300, toll: false})
+    assert(graph.path(net, "London", "Whitby", by: .distance)?.cost == 413)
+    net->extend([Road(from: "Whitby", to: "York", distance: 47, toll: false)])
+    assert(graph.edges(net, to: "York")->map(.distance) == [47])
+    assert(failure(fn() => graph.connect(net, "Bath", "York", 3)) != null)
+}
+
+fn testNodesOfAnyKind() {
+    let net = graph.fromEdges([[{row: 0, column: 1}, 1.5], [1.5, true], [true, 1], [1, 1.0], [1.0, "1"], [{name: "x", tags: [1]}, "1"]])
+    assert(net.nodes.length == 7)
+    assert(graph.path(net, {column: 1, row: 0}, "1")?.steps == 5)
+    assert(graph.reachable(net, {tags: [1], name: "x"}, 1.0))
+    assert(graph.edge(net, 1, "1") == null and graph.edge(net, 1.0, "1") != null)
+}
+
+fn testLargerThanTheOldLimits() {
+    // 3,001 nodes in a line, and a hub joined to every node.
+    let line = graph.fromEdges((0..3000)->map(fn(i) => [i, i + 1]), directed)
+    assert(line.nodes.length == 3001 and graph.path(line, 0, 3000)?.steps == 3000)
+    assert(graph.order(line) == (0..3001) and graph.walk(line, 0, depth).length == 3001)
+    let hub = graph.connect(graph.extend(line, [[0, 2..3001]]), 3000, 0)
+    assert(graph.path(hub, 0, 3000)?.steps == 1 and graph.components(hub, strong).length == 1)
+    let text = (0..2000)->map(fn(i) => "node{i} -- node{i + 1} (2)")->join("\n")
+    assert(text.length > 8192 and graph.distances(graph.docblock(text), "node0")["node2000"] == 4000)
+    let long = "x"->repeat(20000)
+    assert(graph.docblock("a -- b\na -- {long}\n// {long}").nodes[2] == long)
+    assert(failure(fn() => graph.docblock("a -- b\na -- {long}: toll"))?.line == 2)
+}
+
+fn testChangingAGraph() {
+    var net = graph.fromEdges([["a", "b", 2], ["b", "c", {toll: true}], ["c", "a"], ["d"]])
+    let first = net
+    net->add("e")
+    net->add("a")
+    net->connect("e", "a", 7)
+    net->connect("a", "b")
+    assert(net.nodes == ["a", "b", "c", "d", "e"] and graph.edge(net, "a", "b")?.weight == 1)
+    assert(graph.neighbours(net, "a") == ["b", "c", "e"])
+    net->disconnect("b", "a")
+    net->disconnect("b", "d")
+    assert(graph.edge(net, "a", "b") == null and graph.edge(net, "c", "b")?.toll == true)
+    assert(graph.without(net, ["c"]).nodes == ["a", "b", "d", "e"])
+    assert(graph.edges(graph.without(net, ["c"]))->map(.weight) == [7])
+    let part = graph.only(net, ["e", "a", "c"])
+    assert(part.nodes == ["a", "c", "e"] and graph.neighbours(part, "a") == ["c", "e"])
+    // The graph it came from is as it was.
+    assert(first.nodes.length == 4 and graph.edge(first, "a", "b")?.weight == 2)
+}
+
+fn testReverse() {
+    let net = graph.docblock("a -> b (2): toll\na -> c\nc -> c")
+    let turned = graph.reverse(net)
+    assert(graph.edge(turned, "b", "a") == {from: "b", to: "a", weight: 2, toll: true} and graph.edge(turned, "a", "b") == null)
+    assert(graph.neighbours(turned, "c") == ["a", "c"] and turned.nodes == net.nodes)
+    let records = graph.reverse(graph.fromRecords(roads(), directed))
+    assert(graph.edge(records, "Bath", "Oxford") == {from: "Bath", to: "Oxford", distance: 70, toll: false})
+    let both = graph.docblock("a -- b")
+    assert(graph.edges(graph.reverse(both)) == graph.edges(both))
+}
+
+fn testEdgesByEnd() {
+    let net = graph.docblock("c -> a\na -> b (3)\na -> c\na -> a")
+    assert(graph.edges(net)->map(fn(edge) => edge.from + edge.to) == ["ca", "ab", "ac", "aa"])
+    assert(graph.edges(net, from: "a")->map(.to) == ["b", "c", "a"])
+    assert(graph.edges(net, to: "a")->map(.from) == ["c", "a"])
+    assert(graph.edges(net, from: "a", to: "b", where: fn(edge) => edge.weight == 3).length == 1)
+    assert(graph.edges(net, from: "b", to: "a") == [])
+}
+
+fn testRoutesThroughNodesAndWithinABudget() {
+    let net = graph.docblock("a -- b (1)\nb -- c (1)\na -- d (5)\nd -- c (5)")
+    assert(graph.path(net, "a", "c", via: ["d"])?.nodes == ["a", "d", "c"])
+    assert(graph.path(net, "a", "b", via: ["d"])?.nodes == ["a", "d", "a", "b"])
+    assert(graph.path(net, "a", "c", via: ["c", "a"])?.steps == 6)
+    assert(graph.path(net, "a", "c", via: ["d"], avoid: ["d"]) == null)
+    assert(graph.path(net, "a", "c", within: 2)?.cost == 2 and graph.path(net, "a", "c", within: 1) == null)
+    assert(graph.path(net, "a", "c", where: fn(edge) => edge.weight > 1)?.cost == 10)
+    assert(graph.path(net, "a", "c", fewest, avoid: ["b"])?.cost == 2)
+    assert(failure(fn() => graph.path(net, "a", "c", fewest, by: .weight)) != null)
+    assert(failure(fn() => graph.path(net, "a", "c", by: fn(edge) => "far"))?.node == "a")
+}
+
+fn testLongestRoute() {
+    let jobs = graph.docblock("plan -> buy (2)\nplan -> draw (1)\nbuy -> test (3)\ndraw -> test (3)\ntest -> ship (7)\nother")
+    let critical = graph.path(jobs, "plan", "ship", longest) ?? throw "No route"
+    assert(critical.nodes == ["plan", "buy", "test", "ship"] and critical.cost == 12)
+    assert(graph.path(jobs, "plan", "other", longest) == null)
+    assert(graph.path(jobs, "plan", "ship", longest, avoid: ["buy"])?.cost == 11)
+    assert(failure(fn() => graph.path(graph.docblock("a -> b\nb -> c\nc -> b"), "a", "c", longest))?.loop == ["b", "c", "b"])
+    assert(failure(fn() => graph.path(graph.docblock("a -- b"), "a", "b", longest)) != null)
+}
+
+fn testCostsBelowZero() {
+    let net = graph.docblock("a -> b (4)\na -> c (6)\nc -> b (-3)\nb -> d (1)")
+    let route = graph.path(net, "a", "d") ?? throw "No route"
+    assert(route.nodes == ["a", "c", "b", "d"] and route.cost == 4)
+    assert(graph.distances(net, "a") == {a: 0, b: 3, c: 6, d: 4})
+    assert(graph.paths(net, "a", "d")->map(.cost) == [4, 5])
+    // A loop that gets cheaper each time round leaves no cheapest route, unless it is out of reach.
+    let endless = graph.connect(net, "b", "a", -5)
+    assert(failure(fn() => graph.path(endless, "a", "d"))?.loop?.length == 4)
+    assert(graph.path(graph.connect(net, "x", "x", -1), "a", "d")?.cost == 4)
+    assert(failure(fn() => graph.distances(graph.docblock("a -- b (-1)"), "a"))?.loop?.length == 3)
+}
+
+fn testGuessFindsTheSameRoute() {
+    let field = graph.fromGrid(["....#....", ".##.#.##.", ".#..#..#.", ".#.....#.", "....#...."], open: ".")
+    let from = graph.cell(0, 0)
+    let to = graph.cell(0, 8)
+    let route = graph.path(field, from, to, guess: fn(at) => (at.row - to.row)->abs() + (at.column - to.column)->abs())
+    assert(route?.steps == graph.path(field, from, to)?.steps and route?.steps == 14)
+    assert(failure(fn() => graph.path(field, from, to, guess: fn(at) => null)) != null)
+}
+
+fn testEveryRoute() {
+    let net = graph.docblock("a -- b (1)\na -- c (1)\nb -- d (1)\nc -- d (1)\na -- d (2)\nb -- c (9)\ne")
+    let all = graph.paths(net, "a", "d")
+    assert(all->map(.cost) == [2, 2, 2, 11, 11] and all->map(fn(route) => route.nodes->join(""))->unique().length == 5)
+    assert(graph.paths(net, "a", "d", limit: 2)->map(.nodes) == all->take(2)->map(.nodes))
+    assert(graph.paths(net, "a", "d", within: 5).length == 3 and graph.paths(net, "a", "d", within: 1) == [])
+    assert(graph.paths(net, "a", "d", avoid: ["b"])->map(.cost) == [2, 2])
+    assert(graph.paths(net, "a", "d", fewest)[0].steps == 1)
+    assert(graph.paths(net, "a", "e") == [] and graph.paths(net, "a", "a")->map(.steps) == [0])
+    assert(failure(fn() => graph.paths(net, "a", "d", limit: 0)) != null)
+    // Far too many routes to list, but the first few are quick.
+    let field = graph.fromGrid((0..12)->map(fn(row) => ".............."))
+    assert(graph.paths(field, graph.cell(0, 0), graph.cell(11, 13), limit: 5)->map(.steps) == [24, 24, 24, 24, 24])
+}
+
+fn testLoops() {
+    let net = graph.docblock("a -> b (2)\nb -> a (3)\nb -> c\nc -> a\nd -> d (4)\nd -> a")
+    let loops = graph.cycles(net)
+    assert(loops->map(.nodes) == [["d", "d"], ["a", "b", "a"], ["a", "b", "c", "a"]])
+    assert(loops->map(.cost) == [4, 5, 4] and loops[2].edges->map(.to) == ["b", "c", "a"])
+    assert(graph.cycles(net, limit: 1).length == 1 and graph.cycles(graph.docblock("a -> b")) == [])
+    // Two ways, along an edge and back is no loop, and each loop is given once.
+    let square = graph.docblock("a -- b\nb -- c\nc -- d\nd -- a\na -- c\nd -- e")
+    assert(graph.cycles(square)->map(.steps)->sortBy(fn(steps) => steps) == [3, 3, 4])
+    assert(graph.cycles(graph.docblock("a -- b\nb -- c")) == [])
+}
+
+fn testTree() {
+    let net = graph.docblock("a -- b (4): lane\nb -- c (8)\na -- c (1)\nc -- d (2)\nx -- y (3)\nz")
+    let tree = graph.tree(net)
+    assert(tree.nodes == net.nodes and graph.edges(tree)->map(.weight)->sortBy(fn(cost) => cost) == [1, 2, 3, 4])
+    assert(graph.edge(tree, "b", "a")?.lane == true and graph.edge(tree, "b", "c") == null)
+    assert(graph.edges(graph.tree(net, most))->map(.weight)->sortBy(fn(cost) => cost) == [2, 3, 4, 8])
+    assert(graph.edges(graph.tree(graph.fromRecords(roads()), by: .distance))->map(.distance)->sum() == 167)
+    assert(graph.tree(graph.docblock("")).nodes == [])
+    assert(failure(fn() => graph.tree(graph.docblock("a -> b"))) != null)
+}
+
+fn testMiddle() {
+    let line = graph.docblock("a -- b\nb -- c\nc -- d")
+    assert(graph.middle(line) == ["b", "c"] and graph.middle(line, total) == ["b", "c"] and graph.middle(line, between) == ["b", "c"])
+    let road = graph.docblock("a -- b (9)\nb -- c (1)\nc -- d (1)")
+    assert(graph.middle(road) == ["b"] and graph.middle(road, by: fn(edge) => 1) == ["b", "c"])
+    assert(graph.middle(graph.docblock("")) == [] and graph.middle(graph.docblock("a")) == ["a"])
+    assert(graph.middle(graph.docblock("a -> b\nb -> c\nc -> a")) == ["a", "b", "c"])
+    assert(failure(fn() => graph.middle(graph.docblock("a -- b\nc")))?.node == "c")
+    assert(failure(fn() => graph.middle(graph.docblock("a -- b (0)"), between)) != null)
+}
+
+fn testWalkByDepthAndUntil() {
+    let net = graph.fromEdges([[1, [2, 3]], [2, [4]], [3, [5]], [4, [1]]], directed)
+    assert(graph.walk(net, 1) == [1, 2, 3, 4, 5] and graph.walk(net, 1, depth) == [1, 2, 4, 3, 5])
+    assert(graph.walk(net, 1, until: fn(node) => node == 3) == [1, 2, 3])
+    assert(graph.walk(net, 1, where: fn(edge) => edge.to != 3) == [1, 2, 4])
+    assert(graph.walk(net, 5) == [5])
+}
+
+fn testUnknownNodesAreNamed() {
+    let net = graph.docblock("London -- Oxford\nOxford -- Bath\n1 -- '2'")
+    let wrong = failure(fn() => graph.path(net, "Londn", "Bath"))
+    assert(wrong?.node == "Londn" and wrong?.closest == "London")
+    let far = failure(fn() => graph.neighbours(net, "Edinburgh"))
+    assert(far?.node == "Edinburgh" and far?.closest == null)
+    // The number 2 is not the text '2', which is what the caller most likely means.
+    assert(failure(fn() => graph.edge(net, 1, 2))?.closest == "2")
+    for call in [
+        fn() => graph.path(net, "London", "Bath", avoid: ["bath"]), fn() => graph.path(net, "London", "Bath", via: ["bath"]),
+        fn() => graph.without(net, ["bath"]), fn() => graph.only(net, ["bath"]), fn() => graph.disconnect(net, "bath", "London"),
+        fn() => graph.edges(net, to: "bath"), fn() => graph.walk(net, "bath"), fn() => graph.paths(net, "bath", "bath")
+    ] {
+        assert(failure(call)?.closest == "Bath")
+    }
+}
+
+fn testAnOrderNamesItsLoop() {
+    let jobs = graph.docblock("start -> a\na -> b\nb -> c\nc -> a\nc -> end")
+    assert(failure(fn() => graph.order(jobs))?.loop == ["a", "b", "c", "a"])
+    assert(failure(fn() => graph.order(graph.docblock("a -> a")))?.loop == ["a", "a"])
+    assert(failure(fn() => graph.order(graph.docblock("a -- b"))) != null)
+    // Jobs that could go either way keep the order they were added in.
+    assert(graph.order(graph.docblock("z -> y\nx -> w\nz -> w\nq")) == ["z", "y", "x", "w", "q"])
+}
+
+fn testGrid() {
+    let field = graph.fromGrid(["S.#", "..#", "#.G"], open: ["S", ".", "G"])
+    assert(field.nodes.length == 6 and field.nodes[0] == {row: 0, column: 0})
+    assert(graph.path(field, graph.cell(0, 0), graph.cell(2, 2))?.steps == 4)
+    let corners = graph.fromGrid(["S.#", "..#", "#.G"], open: ["S", ".", "G"], diagonal, by: fn(from, to) => from.row == to.row or from.column == to.column ? 2 : 3)
+    let route = graph.path(corners, graph.cell(0, 0), graph.cell(2, 2)) ?? throw "No route"
+    assert(route.cost == 6 and route.nodes->map(.column) == [0, 1, 2])
+    // Rows of values work as text does, and may differ in length.
+    let heights = [[1, 2, 9], [1], [1, 1, 1]]
+    let hill = graph.fromGrid(heights, by: fn(from, to) => (heights[from.row][from.column] - heights[to.row][to.column])->abs())
+    assert(hill.nodes.length == 7 and graph.distances(hill, graph.cell(0, 2))["\{column: 2, row: 2}"] == 8)
+    assert(graph.fromGrid([]).nodes == [] and graph.fromGrid(["##"], open: ".").nodes == [])
+    assert(failure(fn() => graph.fromGrid(["..", 3]))?.line == 2)
+    assert(failure(fn() => graph.fromGrid([".."], by: fn(from, to) => null)) != null)
+}
+
+// The text between the double quotes that open and close a label, which nothing inside may end early.
+fn labels(text: string, open: string, close: string): list {
+    return text->split("\n")->filter(fn(line) => line->contains(open) and line->endsWith(close))->map(fn(line) => (line->after(open) ?? "")->slice(0, (line->after(open) ?? "").length - close.length))
+}
+
+fn testDiagramsQuoteNames() {
+    let odd = "a \"b\" [c] --> d | \{e} \\ <i> #35; `f` %%\nnext\ttab\rend"
+    let net = graph.fromEdges([[odd, "end", {say: "\"]\n; x"}], ["lone"]], directed)
+    let chart = graph.text(net, mermaid)->split("\n")
+    // One line for the heading, each node and each edge, whatever the names hold.
+    assert(chart.length == 5 and chart[0] == "graph LR")
+    for line in chart->skip(1) {
+        // Quotes only where the diagram opens and closes a label, and every # as part of a code.
+        assert(line->split('"').length <= 3 and not line->contains("<i>") and not line->contains("%%") and not line->contains("`"))
+        assert(line->split("#")->skip(1)->filter(fn(code) => not code->slice(0, 2)->isNumeric() or code->slice(2, 3) != ";") == [])
+    }
+    let lines = graph.text(net, dot)->split("\n")
+    assert(lines.length == 6 and lines[0] == 'digraph {' and lines[5] == '}')
+    for line in lines->slice(1, 5) {
+        // Without escaped characters, a line has the two quotes of its label.
+        assert(line->replace("\\\\", "")->replace("\\\"", "")->split('"').length == (line->contains("[") ? 3 : 1))
+    }
+    assert(graph.text(graph.docblock("a -- b"), dot)->contains("n0 -- n1") and graph.text(graph.docblock("a -- b"), mermaid)->contains("n0 --- n1"))
+    assert(graph.text(graph.docblock(""), mermaid) == "graph LR")
+}
+
+fn testBlockTextReadsBack() {
+    let blocks = [
+        "", "a", "b -> b", "a -> b (2.5): toll, lanes 3, not open, by 'M4, west'\nc\nb -> a\nd -> c", "3 -- 1\n'3' -- 1.5 (0)\n-2",
+        "'it\\'s' -- \"a \\\"b\\\" // c\\nnext \\\\ (x): y\"", "z\ny\nx -- z\ny -- x", "'true' -> 'not': is 'false', so '12'"
+    ]
+    for block in blocks {
+        let net = graph.docblock(block)
+        let again = graph.docblock(graph.text(net))
+        assert(again.nodes == net.nodes and graph.edges(again) == graph.edges(net))
+    }
+    let typed = graph.docblock(graph.text(graph.fromRecords(roads())))
+    assert(graph.edge(typed, "London", "Reading") == {from: "London", to: "Reading", weight: 1, distance: 40, toll: true})
+    assert(failure(fn() => graph.text(graph.fromGrid([".."]))) != null)
+    assert(failure(fn() => graph.text(graph.fromEdges([["a", "b", {"two words": 1}]]))) != null)
+}
+
+fn testEmptyAndSingleNode() {
+    let none = graph.fromEdges([])
+    assert(graph.edges(none) == [] and graph.cycles(none) == [] and graph.text(none) == "" and graph.reverse(none).nodes == [])
+    assert(graph.without(none, []).nodes == [] and graph.only(none, []).nodes == [])
+    let one = graph.docblock("a")
+    assert(graph.walk(one, "a", depth) == ["a"] and graph.paths(one, "a", "a").length == 1 and graph.distances(one, "a") == {a: 0})
+    assert(graph.tree(one).nodes == ["a"] and graph.without(one, ["a"]).nodes == [])
+    let self = graph.docblock("a -> a (5)")
+    assert(graph.path(self, "a", "a")?.cost == 0 and graph.cycles(self)->map(.cost) == [5] and graph.neighbours(self, "a", incoming) == ["a"])
+}
+
+fn testRejectsInvalidInput() {
+    assert(failure(fn() => graph.docblock("a -> b\nb -- c"))?.line == 2)
+    assert(failure(fn() => graph.distances(graph.docblock("1 -- '1'"), 1))?.node == "1")
 }

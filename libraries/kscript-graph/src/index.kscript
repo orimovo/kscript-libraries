@@ -1,370 +1,1678 @@
-/// A graph with a directed flag, nodes, edges and adjacency lists in both directions.
-export interface Graph { directed: bool, nodes: list, edges: list, outgoing: list, incoming: list }
-/// A found route: nodes, edges, step count and total cost.
-export interface Route { nodes: list, edges: list, steps: int, cost: int|float }
+/// What the library refuses: malformed text or rows, a node the graph does not have, or a question with no answer.
+/// `node` is the node the message is about and `closest` the node with the most similar name. `loop` is a loop that
+/// stops an order, from its first node back to it. `line` counts the lines of a block, or the rows of a list, from 1.
+export error GraphError { node: any, closest: any, loop: list?, line: int? }
 
-// The two sentinels let the scanner look ahead for an operator or a comment.
-fn skip(chars: list, start: int): int {
-    var pos = start
-    while chars[pos] in [" ", "\t"] { pos += 1 }
-    if chars[pos] == "/" and chars[pos + 1] == "/" { return chars.length - 2 }
-    return pos
+/// How `text` writes a graph: the lines of a graph block, a Mermaid flowchart or Graphviz DOT.
+export enum Format { block, mermaid, dot }
+
+/// What `middle` compares: the cost to the farthest node, the total cost to every node, or the best routes that pass between.
+export enum Measure { farthest, total, between }
+
+/// A node of a graph made by `fromGrid`. Rows and columns count from 0.
+export struct Cell { row: int, column: int }
+
+/// Nodes joined by edges. `Node` is the type of a node and `Edge` the type of an edge read back.
+/// A block or `fromEdges` gives a `Graph<any, map>`, and `fromRecords` keeps the type of your own records.
+export struct Graph<Node, Edge> {
+    directed: private set bool
+    /// The nodes in the order they were added.
+    nodes: private set list<Node>
+    /// How the nodes are joined, kept for this library. Read edges with `edges`, `edge` and `neighbours`.
+    index: private set map
 }
 
-fn readNode(chars: list, start: int): map {
-    let quote = chars[start]
-    var pos = start
-    if quote in ["'", '"'] {
-        pos += 1
-        var text = ""
-        while chars[pos] != quote {
-            if chars[pos] == "\\" { pos += 1 }
-            if not (chars[pos] >= " " or chars[pos] == "\t") => throw GraphError "Invalid control character in label"
-            text += chars[pos]
-            pos += 1
-            if text.length > 256 => throw GraphError "Label exceeds 256 characters"
-        }
-        return {node: text, next: skip(chars, pos + 1)}
+/// A route: the nodes from first to last, the edges between them, how many edges there are and what they cost.
+export struct Route<Node, Edge> { nodes: list<Node>, edges: list<Edge>, steps: int, cost: int|float }
+
+// The index of a graph. A slot is a node's place in `nodes`.
+//   slots  {shard: {key: slot}}. Shards keep the copy small when a graph gains a node.
+//   links  For each slot, the slots its edges lead to, in the order they were added. A two-way edge is in both lists.
+//   costs  Beside links, what each edge costs. Empty for a slot whose edges all cost 1.
+//   data   Beside links, what each edge carries: named values, or the caller's whole record. Empty for a slot with none.
+//          A two-way edge has it on the side it was written from, and null on the other.
+//   flags  Names that are true or false on some edge, read as false on the edges without them.
+//   plain  Whether edges are {from, to, weight} maps and not the caller's records.
+//   unit   Whether every edge has cost 1 so far. low is the lowest cost so far.
+// links, costs and data are cut into chunks of 100 slots, so a change copies one chunk and not every node.
+fn empty<N, E>(nodes: list<N>, records: list<E>, directed: bool, plain: bool): Graph<N, E> {
+    return Graph(directed: directed, nodes: nodes->take(0), index: {
+        slots: {}, links: [], costs: [], data: [], flags: {}, plain: plain, unit: true, bare: true, low: 1
+    })
+}
+
+fn refuse(message: string, line: int? = null, node: any = null, closest: any = null, loop: list? = null): any {
+    throw GraphError(message: message, node: node, closest: closest, loop: loop, line: line)
+}
+
+// A node as an error names it. Quotes tell the text '1' from the number 1.
+fn named(node: any): string {
+    let shown = node->toString()
+    let short = shown.length > 60 ? shown->slice(0, 60) + "..." : shown
+    return node->type() == "string" ? "'" + short + "'" : short
+}
+
+fn isNumber(value: any): bool => value->type() == "int" or value->type() == "float"
+
+// Two nodes are the same node when their keys match. A quote marks text, so 1 and '1' differ.
+fn keyOf(node: any, line: int? = null): string {
+    let kind = node->type()
+    if kind == "string" {
+        if node == "" { refuse("A node needs a name", line: line, node: node) }
+        return "'" + node
     }
-    while chars[pos] > " " and not (chars[pos] in ["(", ")"]) {
-        if chars[pos] == "-" and chars[pos + 1] in ["-", ">"] { break }
-        if chars[pos] == "/" and chars[pos + 1] == "/" { break }
-        if (chars[pos] in ["'", '"', "<", ">"]) => throw GraphError "Unexpected quote or angle bracket"
-        pos += 1
+    if kind == "int" or kind == "float" or kind == "bool" { return node->toString() }
+    if kind == "map" {
+        // A short key for the cell of a grid saves a fifth of the room a large grid takes.
+        if node.length == 2 and node->get("row")->type() == "int" and node->get("column")->type() == "int" { return "{node.row},{node.column}" }
+        return node->toJson()
     }
-    if pos <= start or pos - start > 256 => throw GraphError "Expected a label of 1 to 256 characters"
-    let word = chars->slice(start, pos)->join("")
-    let node = word->isNumeric() ? word->toNumber() : word
-    return {node: node, next: skip(chars, pos)}
+    if kind in ["null", "list", "function", "bytes"] { refuse("A node cannot be a {kind}", line: line, node: node) }
+    return "'" + node->toString()
 }
 
-/// Parses a text graph with one node or edge per line, written as a -- b or a -> b with an optional weight in parentheses.
-/// Throws GraphError beyond 8192 characters or 1024 rows, or for invalid syntax.
-export fn docblock(source: string): Graph {
-    if source.length > 8192 => throw GraphError "Source exceeds 8192 characters"
-    var rows = []
-    var operator = ""
-    for line in source->replace("\r\n", "\n")->replace("\r", "\n")->lines() {
-        let chars = line->chars()->push("", "")
-        let start = skip(chars, 0)
-        if chars[start] == "" { continue }
-        if rows.length >= 1024 => throw GraphError "Graph exceeds 1024 rows"
-        let left = readNode(chars, start)
-        if chars[left.next] == "" {
-            rows = rows->push([left.node])
-            continue
+fn shardOf(key: string): string => key.length < 2 ? key : "{key.length}" + key->slice(key.length - 2)
+
+// Adds rows to a graph: [node], [from, to], [from, to, value] or [from, [to, ...]]. Everything it changes is a local
+// variable, so ten thousand rows change the lists in place. `first` is the line number of the first row.
+fn join<N, E>(self: Graph<N, E>, rows: list, first: int = 1): Graph<N, E> {
+    let directed = self.directed
+    let plain: bool = self.index.plain
+    var nodes: list = self.nodes
+    var slots: map = self.index.slots
+    var links: list = self.index.links
+    var costs: list = self.index.costs
+    var data: list = self.index.data
+    var flags: map = self.index.flags
+    var unit: bool = self.index.unit
+    var bare: bool = self.index.bare
+    var low: any = self.index.low
+    // Names seen in this call, which saves making their keys again.
+    var seen: map = {}
+
+    fn place(node: any, line: int): int {
+        let isName = node->type() == "string"
+        if isName {
+            let hit = seen->get(node)
+            if hit != null { return hit }
         }
-        let op = chars[left.next] + chars[left.next + 1]
-        if not (op in ["--", "->"] and (operator == "" or operator == op)) => throw GraphError "Expected consistent edge operators"
-        operator = op
-        let right = readNode(chars, skip(chars, left.next + 2))
-        var pos = right.next
-        if chars[pos] == "" {
-            rows = rows->push([left.node, right.node])
-        } else {
-            if chars[pos] != "(" => throw GraphError "Expected weight in parentheses"
-            let first = pos + 1
-            while chars[pos] != "" and chars[pos] != ")" { pos += 1 }
-            if not (chars[pos] == ")" and chars[skip(chars, pos + 1)] == "") => throw GraphError "Unexpected text after edge weight"
-            let weight = chars->slice(first, pos)->join("")
-            if not weight->isNumeric() => throw GraphError "Invalid numeric weight"
-            rows = rows->push([left.node, right.node, weight->toNumber()])
+        let key = keyOf(node, line)
+        let shard = shardOf(key)
+        if not slots->has(shard) { slots[shard] = {} }
+        var slot = slots[shard]->get(key)
+        if slot == null {
+            slot = nodes.length
+            slots[shard][key] = slot
+            nodes->push(node)
+            if slot % 100 == 0 {
+                links->push([])
+                costs->push([])
+                data->push([])
+            }
+            let chunk = slot->divFloor(100)
+            links[chunk][slot % 100] = []
+            costs[chunk][slot % 100] = []
+            data[chunk][slot % 100] = []
         }
+        if isName { seen[node] = slot }
+        return slot
     }
-    return fromEdges(rows, operator == "->")
-}
 
-fn checkNode(node: any) {
-    if not (node->type() in ["int", "string"]) => throw GraphError "Expected an integer or string node"
-    if node->type() == "string" { if node.length <= 0 or node.length > 256 => throw GraphError "Expected a node name of 1 to 256 characters" }
-}
-
-fn checkWeight(weight: any) {
-    if not (weight->type() in ["int", "float"]) or weight < 0 => throw GraphError "Expected nonnegative numeric weight"
-}
-
-// Each link stores the peer's slot and the position of the shared edge.
-// Replacing an edge preserves the order of both endpoints' links.
-fn link(index: list, slot: int, peer: int, edge: int): list {
-    return index->replaceAt(slot, index[slot]->push({peer: peer, edge: edge}))
-}
-
-/// Builds a Graph from rows of a node, an edge or an edge with weight.
-/// Limits are 1024 rows, 512 nodes and 1024 edges. A repeated edge replaces the earlier one.
-export fn fromEdges(rows: list, directed: bool = false): Graph {
-    if rows.length > 1024 => throw GraphError "Graph exceeds 1024 rows"
-    var nodes = []
-    var edges = []
-    var outgoing = []
-    var incoming = []
-    var positions = {}
-    var count = 0
-    for row in rows {
-        if row->type() != "list" or not (row.length in [1, 2, 3]) => throw GraphError "Expected a node or edge with optional weight"
-        let from = row[0]
-        checkNode(from)
-        var a = nodes->indexOf(from)
-        if a < 0 {
-            if nodes.length >= 512 => throw GraphError "Graph exceeds 512 nodes"
-            a = nodes.length
-            nodes = nodes->push(from)
-            outgoing = outgoing->push([])
-            incoming = incoming->push([])
-        }
+    for number in 0..rows.length {
+        let row = rows[number]
+        let line = first + number
+        if row->type() != "list" { refuse("Row {line} is not a list", line: line) }
+        if row.length < 1 or row.length > 3 { refuse("Row {line} needs a node, or two nodes and what the edge carries", line: line) }
+        let a = place(row[0], line)
         if row.length == 1 { continue }
-        let weight = row.length == 3 ? row[2] : 1
-        checkWeight(weight)
-        let targets = row.length == 2 and row[1]->type() == "list" ? row[1] : [row[1]]
-        count += targets.length
-        if count > 1024 => throw GraphError "Graph exceeds 1024 edges"
-        for to in targets {
-            checkNode(to)
-            var b = nodes->indexOf(to)
-            if b < 0 {
-                if nodes.length >= 512 => throw GraphError "Graph exceeds 512 nodes"
-                b = nodes.length
-                nodes = nodes->push(to)
-                outgoing = outgoing->push([])
-                incoming = incoming->push([])
-            }
-            let key = directed or a <= b ? "{a}:{b}" : "{b}:{a}"
-            let edge = {from: from, to: to, weight: weight}
-            if positions->has(key) {
-                edges = edges->replaceAt(positions[key], edge)
-                continue
-            }
-            let index = edges.length
-            positions = positions->set(key, index)
-            edges = edges->push(edge)
-            outgoing = link(outgoing, a, b, index)
-            if directed {
-                incoming = link(incoming, b, a, index)
-            } else if a != b {
-                outgoing = link(outgoing, b, a, index)
-            }
-        }
-    }
-    return {directed: directed, nodes: nodes, edges: edges, outgoing: outgoing, incoming: directed ? incoming : outgoing}
-}
-
-fn checkShape(g: Graph) {
-    if g->get("directed")->type() != "bool" => throw GraphError "Expected a boolean directed flag"
-    for key in ["nodes", "edges", "incoming", "outgoing"] {
-        if g->get(key)->type() != "list" => throw GraphError "Missing graph list"
-    }
-    if g.nodes.length > 512 or g.edges.length > 1024 => throw GraphError "Graph exceeds 512 nodes or 1024 edges"
-    if g.incoming.length != g.nodes.length or g.outgoing.length != g.nodes.length => throw GraphError "Adjacency size differs from node count"
-}
-
-fn slot(g: Graph, node: int|string): int {
-    checkShape(g)
-    let index = g.nodes->indexOf(node)
-    if index < 0 => throw GraphError "Unknown node"
-    return index
-}
-
-/// Lists the nodes directly reachable from a node, or those pointing to it when incoming is true. Throws GraphError for an unknown node.
-export fn neighbours(g: Graph, of: int|string, incoming: bool = false): list {
-    let links = incoming ? g.incoming : g.outgoing
-    return links[slot(g, of)]->map(fn(arc) => g.nodes[arc.peer])
-}
-
-fn orient(g: Graph, from: int, arc: map): map {
-    return {from: g.nodes[from], to: g.nodes[arc.peer], weight: g.edges[arc.edge].weight}
-}
-
-/// Returns the edge from one node to another, or null when none exists. Throws GraphError for an unknown node.
-export fn edge(g: Graph, from: int|string, to: int|string): map? {
-    let a = slot(g, from)
-    let b = slot(g, to)
-    for arc in g.outgoing[a] {
-        if arc.peer == b { return orient(g, a, arc) }
-    }
-    return null
-}
-
-// A queue with a moving head preserves discovery order. Component searches
-// share the assignment map so that each slot is queued at most once.
-fn flood(g: Graph, root: int, owners: map, mode: string): map {
-    var queue = [root]
-    var seen = owners->set("{root}", root)
-    var head = 0
-    while head < queue.length {
-        let at = queue[head]
-        head += 1
-        let links = mode == "reverse" ? g.incoming[at] : g.outgoing[at]
-        let buckets = mode == "weak" and g.directed ? [links, g.incoming[at]] : [links]
-        for bucket in buckets {
-            for arc in bucket {
-                let key = "{arc.peer}"
-                if not seen->has(key) {
-                    seen = seen->set(key, root)
-                    queue = queue->push(arc.peer)
+        var cost: any = 1
+        var extra: any = null
+        if row.length == 3 {
+            let value = row[2]
+            if isNumber(value) and plain {
+                cost = value
+            } else {
+                if value->type() != "map" { refuse("Row {line} needs a number or named values for its edge", line: line) }
+                cost = value->get("weight") ?? 1
+                if not isNumber(cost) { refuse("Row {line} has a weight that is not a number", line: line) }
+                extra = value
+                if plain {
+                    if value->has("from") or value->has("to") { refuse("Row {line} names a value from or to, which are the ends of the edge", line: line) }
+                    if value->has("weight") { extra = value->remove("weight") }
+                    for name, held in extra {
+                        if held->type() == "bool" and not flags->has(name) { flags[name] = false }
+                    }
+                    if extra.length == 0 { extra = null }
                 }
             }
+            if cost !== 1 { unit = false }
+            if cost < low { low = cost }
+            if cost !== 1 or extra != null { bare = false }
         }
-    }
-    return {slots: queue, owners: seen}
-}
-
-fn labels(g: Graph, slots: list): list {
-    return slots->map(fn(index) => g.nodes[index])
-}
-
-/// Returns the nodes reachable from a node in breadth-first discovery order, including the start.
-export fn walk(g: Graph, from: int|string): list {
-    return labels(g, flood(g, slot(g, from), {}, "forward").slots)
-}
-
-/// True when the target node can be reached from the start node.
-export fn reachable(g: Graph, from: int|string, to: int|string): bool {
-    let target = slot(g, to)
-    return target in flood(g, slot(g, from), {}, "forward").slots
-}
-
-// Kosaraju's first pass. A negative slot marks the point where DFS leaves
-// its corresponding node, so long chains need no recursive calls.
-fn finishOrder(g: Graph): list {
-    var seen = {}
-    var result = []
-    for root in 0..g.nodes.length {
-        var stack = [root]
-        while stack.length > 0 {
-            let at = stack->last()
-            stack = stack->take(stack.length - 1)
+        // Hold the lists of `a` in local variables for the whole row, and write them back after it.
+        let chunk = a->divFloor(100)
+        let slot = a % 100
+        var peers: list = links[chunk][slot]
+        var prices: list = costs[chunk][slot]
+        var extras: list = data[chunk][slot]
+        links[chunk][slot] = 0
+        let targets = row.length == 2 and row[1]->type() == "list" ? row[1] : [row[1]]
+        for to in targets {
+            let known = nodes.length
+            let b = place(to, line)
+            let two = not directed and a != b
+            let far = b->divFloor(100)
+            let spot = b % 100
+            // Look for a repeated edge from the end with fewer edges. The leaves of a hub then cost it nothing.
+            var at = -1
+            if b < known and (not two or peers.length <= links[far][spot].length or a in links[far][spot]) { at = peers->indexOf(b) }
+            var back = -1
             if at < 0 {
-                result = result->push(-1 - at)
-            } else if not seen->has("{at}") {
-                seen = seen->set("{at}", true)
-                stack = stack->push(-1 - at)
-                for arc in g.outgoing[at] { stack = stack->push(arc.peer) }
+                at = peers.length
+                peers->push(b)
+                if two {
+                    back = links[far][spot].length
+                    links[far][spot] = links[far][spot]->push(a)
+                }
+            }
+            if bare { continue }
+            if cost !== 1 or prices.length > 0 {
+                if prices.length == 0 { prices = peers->map(fn(peer) => 1) }
+                prices[at] = cost
+            }
+            if extra != null or extras.length > 0 {
+                if extras.length == 0 { extras = peers->map(fn(peer) => null) }
+                extras[at] = extra
+            }
+            if two {
+                if back < 0 { back = links[far][spot]->indexOf(a) }
+                if cost !== 1 or costs[far][spot].length > 0 {
+                    if costs[far][spot].length == 0 { costs[far][spot] = links[far][spot]->map(fn(peer) => 1) }
+                    costs[far][spot][back] = cost
+                }
+                if data[far][spot].length > 0 { data[far][spot][back] = null }
             }
         }
-    }
-    return result->reverse()
-}
-
-/// Groups nodes into connected components, or strongly connected ones when strong is true on a directed graph.
-export fn components(g: Graph, strong: bool = false): list {
-    checkShape(g)
-    let reverse = strong and g.directed
-    let roots = reverse ? finishOrder(g) : (0..g.nodes.length)
-    var owners = {}
-    for root in roots {
-        if not owners->has("{root}") {
-            owners = flood(g, root, owners, reverse ? "reverse" : "weak").owners
+        links[chunk][slot] = peers
+        if not bare {
+            costs[chunk][slot] = prices
+            data[chunk][slot] = extras
         }
     }
-    // Both groups and their members follow the order of the input nodes.
-    var groups = {}
-    var keys = []
-    for i in 0..g.nodes.length {
-        let key = owners["{i}"]->toString()
-        if not groups->has(key) { keys = keys->push(key) }
-        groups = groups->set(key, groups->get(key, [])->push(g.nodes[i]))
-    }
-    var result = []
-    for key in keys { result = result->push(groups[key]) }
-    return result
+    return Graph(directed: directed, nodes: nodes, index: {
+        slots: slots, links: links, costs: costs, data: data, flags: flags, plain: plain, unit: unit, bare: bare, low: low
+    })
 }
 
-/// Kahn's algorithm. Nodes become ready after their last prerequisite.
-export fn topologicalOrder(g: Graph): list? {
-    checkShape(g)
-    if not g.directed => throw GraphError "Ordering requires a directed graph"
-    var queue = []
-    var remaining = []
-    for i in 0..g.nodes.length {
-        let count = g.incoming[i].length
-        remaining = remaining->push(count)
-        if count == 0 { queue = queue->push(i) }
-    }
-    var head = 0
-    while head < queue.length {
-        for arc in g.outgoing[queue[head]] {
-            let count = remaining[arc.peer] - 1
-            remaining = remaining->replaceAt(arc.peer, count)
-            if count == 0 { queue = queue->push(arc.peer) }
-        }
-        head += 1
-    }
-    if head < g.nodes.length { return null }
-    return labels(g, queue)
+/// Builds a graph from rows of `[node]`, `[from, to]`, `[from, to, value]` or `[from, [to, ...]]`. A value is the
+/// weight of the edge or a map of named values such as `{distance: 12, toll: true}`. A repeated edge replaces the earlier one.
+export fn fromEdges(rows: list, directed: bool = false): Graph<any, map> {
+    let none: list<map> = []
+    return join(empty([], none, directed: directed, plain: true), rows)
 }
 
-/// Returns a topological order. Throws GraphError when the graph has a cycle or is not directed.
-export fn order(g: Graph): list {
-    let result = topologicalOrder(g)
-    if result == null => throw GraphError "Graph contains a cycle"
-    return result
+// Checks records and names their ends, so that join takes them.
+fn ends(records: list): list {
+    var rows: list = []
+    for record in records {
+        if record->type() != "map" or not record->has("from") or not record->has("to") { refuse("Record {rows.length + 1} needs the fields from and to", line: rows.length + 1) }
+        rows->push([record.from, record.to, record])
+    }
+    return rows
 }
 
-// Dijkstra keeps one tentative cost and predecessor per slot. Compare only
-// discovered, unsettled nodes. The first discovery wins ties.
-fn search(g: Graph, start: int, goal: int, fewest: bool, avoid: list): list {
-    if avoid.length > 512 => throw GraphError "Avoid list exceeds 512 nodes"
-    for node in avoid { checkNode(node) }
-    var best = []
-    for node in g.nodes { best = best->push(null) }
-    if g.nodes[start] in avoid { return best }
-    best = best->replaceAt(start, {cost: 0})
-    var pending = [start]
-    while pending.length > 0 {
-        var at = pending[0]
-        for i in pending {
-            if best[i].cost < best[at].cost { at = i }
-        }
-        if at == goal { break }
-        pending = pending->remove(at)
-        for arc in g.outgoing[at] {
-            let next = arc.peer
-            if g.nodes[next] in avoid { continue }
-            let weight = fewest ? 1 : g.edges[arc.edge].weight
-            checkWeight(weight)
-            // Avoid overflowing on a return edge that cannot improve a route.
-            if best[next] != null and best[next].cost <= best[at].cost { continue }
-            let cost = best[at].cost + weight
-            if best[next] == null {
-                pending = pending->push(next)
-            } else if best[next].cost <= cost {
-                continue
+/// Builds a graph from your own records. Each needs the fields `from` and `to`, and is read back whole, as in
+/// `route.edges`. A number in a field named `weight` is the cost, or choose another with `by` when you ask for a route.
+/// Pass `nodes` for nodes without edges, to set the order, or to give the graph a node type.
+export fn fromRecords<N, E>(records: list<E>, nodes?: list<N>, directed: bool = false): Graph<N, E> {
+    let start = empty(nodes ?? [], records, directed: directed, plain: false)
+    return join(join(start, (nodes ?? [])->map(fn(node) => [node])), ends(records))
+}
+
+/// Adds many rows at once: rows like those of `fromEdges`, or records for a graph made by `fromRecords`.
+/// A list holds 10,000 items, so a larger graph is built from several lists.
+export fn extend<N, E>(self: Graph<N, E>, rows: list): Graph<N, E> => join(self, self.index.plain ? rows : ends(rows))
+
+/// Adds a node with no edges. A node the graph already has changes nothing.
+export fn add<N, E>(self: Graph<N, E>, node: N): Graph<N, E> => join(self, [[node]])
+
+/// Adds an edge, and either node when it is new. `value` is a weight or a map of named values, or the other fields of
+/// the record in a graph made by `fromRecords`. Joining the same two nodes again replaces their edge.
+export fn connect<N, E>(self: Graph<N, E>, from: N, to: N, value: any = null): Graph<N, E> {
+    if self.index.plain { return join(self, [value == null ? [from, to] : [from, to, value]]) }
+    let fields = value ?? {}
+    if fields->type() != "map" { refuse("The edges of this graph are records, so pass the fields of one") }
+    return join(self, [[from, to, fields->set("from", from)->set("to", to)]])
+}
+
+// The place of a node in the graph, or an error that names it and the closest name there is.
+fn slotOf<N, E>(self: Graph<N, E>, node: any): int {
+    let key = keyOf(node)
+    let slot = self.index.slots->get(shardOf(key), {})->get(key)
+    if slot != null { return slot }
+    let near = closest(node, self.nodes)
+    refuse("Unknown node " + named(node) + (near == null ? "" : ". Did you mean {named(near)}?"), node: node, closest: near)
+    return -1
+}
+
+// The node whose text needs the fewest edits, when that is at most a third of its letters.
+fn closest(node: any, nodes: list): any {
+    let wanted = node->toString()->lower()->chars()
+    if wanted.length > 60 { return null }
+    var best: any = null
+    var fewest = (wanted.length + 2)->divFloor(3) + 1
+    for other in nodes {
+        let text = other->toString()
+        if text.length - wanted.length >= fewest or wanted.length - text.length >= fewest { continue }
+        let letters = text->lower()->chars()
+        var above = (0..=wanted.length)->map(fn(i) => i)
+        for i in 0..letters.length {
+            var row: list = [i + 1]
+            for j in 0..wanted.length {
+                let swap = above[j] + (letters[i] == wanted[j] ? 0 : 1)
+                row->push(swap->min(row[j] + 1)->min(above[j + 1] + 1))
             }
-            best = best->replaceAt(next, {cost: cost, parent: at, arc: arc})
+            above = row
+        }
+        if above[wanted.length] < fewest {
+            fewest = above[wanted.length]
+            best = other
         }
     }
     return best
 }
 
-/// Finds the cheapest route between two nodes, or the one with fewest steps when fewest is true.
-/// Nodes in avoid are skipped. Returns null when no route exists.
-export fn path(g: Graph, from: int|string, to: int|string, fewest: bool = false, avoid: list? = null): Route? {
-    let start = slot(g, from)
-    let goal = slot(g, to)
-    let best = search(g, start, goal, fewest: fewest, avoid: avoid ?? [])
-    if best[goal] == null { return null }
-    var nodes = [to]
-    var edges = []
-    var at = goal
-    while at != start {
-        let step = best[at]
-        at = step.parent
-        edges = edges->push(orient(g, at, step.arc))
-        nodes = nodes->push(g.nodes[at])
-    }
-    return {nodes: nodes->reverse(), edges: edges->reverse(), steps: edges.length, cost: best[goal].cost}
+// Reading an edge
+
+// What the edge at place `at` of slot `a` carries, and whether it was written from the other end.
+fn extraAt<N, E>(self: Graph<N, E>, a: int, at: int): list {
+    if self.index.bare { return [null, false] }
+    let extras = self.index.data[a->divFloor(100)][a % 100]
+    let extra: any = extras.length == 0 ? null : extras[at]
+    if extra != null or self.directed { return [extra, false] }
+    let b = peersOf(self, a)[at]
+    let far = self.index.data[b->divFloor(100)][b % 100]
+    return far.length == 0 ? [null, false] : [far[peersOf(self, b)->indexOf(a)], true]
 }
 
-/// Returns the lowest cost from a node to every reachable node, keyed by node text.
-export fn distances(g: Graph, from: int|string): map {
-    let best = search(g, slot(g, from), -1, false, [])
-    var result = {}
-    for i in 0..best.length {
-        if best[i] != null {
-            let key = g.nodes[i]->toString()
-            // A string-keyed map cannot represent both integer 1 and text "1".
-            if result->has(key) => throw GraphError "Duplicate graph key"
-            result = result->set(key, best[i].cost)
+fn costAt<N, E>(self: Graph<N, E>, a: int, at: int): any {
+    let costs = self.index.costs[a->divFloor(100)][a % 100]
+    return costs.length == 0 ? 1 : costs[at]
+}
+
+// The edge at place `at` of slot `a`, read from that end.
+fn orient<N, E>(self: Graph<N, E>, a: int, at: int): any {
+    let held = extraAt(self, a, at)
+    let from = self.nodes[a]
+    let to = self.nodes[peersOf(self, a)[at]]
+    if not self.index.plain { return held[1] ? held[0]->set("from", from)->set("to", to) : held[0] }
+    let edge = {from: from, to: to, weight: costAt(self, a, at)}
+    if held[0] == null and self.index.flags.length == 0 { return edge }
+    return self.index.flags->merge(held[0] ?? {})->merge(edge)
+}
+
+fn peersOf<N, E>(self: Graph<N, E>, a: int): list => self.index.links[a->divFloor(100)][a % 100]
+
+/// The nodes an edge leads to from `of`, in the order the edges were added. Pass `incoming` for the nodes with an edge
+/// to it. That reads every edge of a one-way graph, so to ask it of many nodes turn the graph with `reverse` first.
+export fn neighbours<N, E>(self: Graph<N, E>, of: N, incoming: bool = false): list<N> {
+    let slot = slotOf(self, of)
+    if incoming and self.directed { return arriving(self, slot)->map(fn(a) => self.nodes[a]) }
+    return peersOf(self, slot)->map(fn(b) => self.nodes[b])
+}
+
+fn arriving<N, E>(self: Graph<N, E>, slot: int): list {
+    let links = self.index.links->flatten()
+    return (0..links.length)->filter(fn(a) => slot in links[a])
+}
+
+/// The edge from one node to another, read from that end, or null when there is none.
+export fn edge<N, E>(self: Graph<N, E>, from: N, to: N): E? {
+    let a = slotOf(self, from)
+    let at = peersOf(self, a)->indexOf(slotOf(self, to))
+    return at < 0 ? null : orient(self, a, at)
+}
+
+/// The edges, or those that leave `from`, arrive at `to` or make `where` true. Edges come in the order of the nodes they
+/// leave, and a two-way edge once, read from the node added first. A list holds 10,000 edges, so read a larger graph by node.
+export fn edges<N, E>(self: Graph<N, E>, from?: N, to?: N, where?: fn(E): bool): list<E> {
+    var found: list = []
+    if from != null and to != null {
+        let one = edge(self, from, to)
+        if one != null { found = [one] }
+    } else if from != null {
+        let a = slotOf(self, from)
+        found = (0..peersOf(self, a).length)->map(fn(at) => orient(self, a, at))
+    } else if to != null {
+        let b = slotOf(self, to)
+        let sources = self.directed ? arriving(self, b) : peersOf(self, b)
+        found = sources->map(fn(a) => orient(self, a, peersOf(self, a)->indexOf(b)))
+    } else {
+        for a in 0..self.nodes.length {
+            let peers = peersOf(self, a)
+            for at in 0..peers.length {
+                if not self.directed and peers[at] < a { continue }
+                let one = orient(self, a, at)
+                if where == null { found->push(one) } else if where(one) { found->push(one) }
+            }
+        }
+        return found
+    }
+    return where == null ? found : found->filter(where)
+}
+
+// Searching
+
+// What a search reads: links and costs without chunks, after the rules of the question. An empty cost list means 1 each.
+fn view<N, E>(self: Graph<N, E>, fewest: bool, by?: fn(E): any, where?: fn(E): bool): map {
+    let index = self.index
+    var links: list = index.links->flatten()
+    let count = links.length
+    let nothing = (0..count)->map(fn(a) => [])
+    let blank = (0..count)->map(fn(a) => -1)
+    if by != null and fewest { refuse("fewest counts edges, so it cannot be used with by") }
+    if by == null and where == null {
+        if fewest or index.unit { return {count: count, links: links, costs: nothing, blank: blank, unit: true, low: 1} }
+        let held: list = index.costs->flatten()
+        var least: any = index.low
+        // The graph remembers the lowest cost it ever had, so make sure of one that would rule something out.
+        if least <= 0 {
+            least = 1
+            for prices in held { for cost in prices { if cost < least { least = cost } } }
+        }
+        return {count: count, links: links, costs: held, blank: blank, unit: false, low: least}
+    }
+    let stored = index.costs->flatten()
+    var costs: list = nothing
+    var low: any = 1
+    for a in 0..count {
+        let peers = links[a]
+        var kept: list = []
+        var prices: list = []
+        for at in 0..peers.length {
+            let one = orient(self, a, at)
+            if where != null { if not where(one) { continue } }
+            var cost: any = fewest or stored[a].length == 0 ? 1 : stored[a][at]
+            if by != null {
+                cost = by(one)
+                if not isNumber(cost) { refuse("by gave no number for the edge from {named(self.nodes[a])} to {named(self.nodes[peers[at]])}", node: self.nodes[a]) }
+            }
+            if cost < low { low = cost }
+            kept->push(peers[at])
+            prices->push(cost)
+        }
+        links[a] = kept
+        costs[a] = prices
+    }
+    return {count: count, links: links, costs: costs, blank: blank, unit: false, low: low}
+}
+
+// Turns every edge of a view round.
+fn turn(net: map): map {
+    let links = net.links
+    let costs = net.costs
+    var back: list = (0..net.count)->map(fn(a) => [])
+    var prices: list = back
+    for a in 0..net.count {
+        let peers = links[a]
+        let held = costs[a]
+        for at in 0..peers.length {
+            let b = peers[at]
+            back[b] = back[b]->push(a)
+            if not net.unit { prices[b] = prices[b]->push(held.length == 0 ? 1 : held[at]) }
+        }
+    }
+    return net->merge({links: back, costs: prices})
+}
+
+// The best way from slot `start` to every slot, or until `goal` is settled. The result gives the best cost and the slot
+// before it, the order in which slots were settled, and `spot`: -1 never reached, -2 settled, -3 shut by the caller, and
+// otherwise a place in the heap. Equal costs settle in the order nodes were added, and the first way found stays.
+//   left   A lower guess of the cost left from each slot, or null where the goal cannot be reached (A*).
+//   first  Replaces the edges of `start`, as a pair of links and costs.
+//   tree   Count each edge alone and start again in every piece, which grows a cheapest tree (Prim).
+fn search(net: map, start: int, goal: int, shut: list, left: list? = null, first: list? = null, tree: bool = false): map {
+    if net.low < 0 and left == null and not tree { return relax(net, start, shut) }
+    let links = net.links
+    let costs = net.costs
+    var best: list = net.blank
+    var from: list = net.blank
+    var spot: list = shut
+    var order: list = []
+    if spot[start] == -3 { return {best: best, from: from, spot: spot, order: order} }
+    best[start] = 0
+    if net.unit and left == null and first == null and not tree {
+        // Every edge costs 1, so the slots settle in the order they are found.
+        spot[start] = -2
+        order->push(start)
+        var head = 0
+        while head < order.length {
+            let at = order[head]
+            head += 1
+            if at == goal { break }
+            let total = best[at] + 1
+            for next in links[at] {
+                if spot[next] != -1 { continue }
+                spot[next] = -2
+                best[next] = total
+                from[next] = at
+                order->push(next)
+            }
+        }
+        return {best: best, from: from, spot: spot, order: order}
+    }
+    // The heap: slots, and beside them what each is sorted by. `spot` finds a slot in it, so a better cost moves the
+    // entry and the heap never holds more than one entry a node.
+    var heap: list = [start]
+    var keys: list = [left == null ? 0 : left[start] ?? 0]
+    var root = 0
+    spot[start] = 0
+    while true {
+        if heap.length == 0 {
+            if not tree { break }
+            while root < net.count and spot[root] != -1 { root += 1 }
+            if root == net.count { break }
+            best[root] = 0
+            spot[root] = 0
+            heap->push(root)
+            keys->push(0)
+        }
+        let at = heap[0]
+        let last = heap->pop()
+        let key = keys->pop()
+        let size = heap.length
+        if size > 0 {
+            var hole = 0
+            var child = 1
+            while child < size {
+                let right = child + 1
+                if right < size and (keys[right] < keys[child] or keys[right] == keys[child] and heap[right] < heap[child]) { child = right }
+                if key < keys[child] or key == keys[child] and last < heap[child] { break }
+                let moved = heap[child]
+                heap[hole] = moved
+                keys[hole] = keys[child]
+                spot[moved] = hole
+                hole = child
+                child = 2 * hole + 1
+            }
+            heap[hole] = last
+            keys[hole] = key
+            spot[last] = hole
+        }
+        spot[at] = -2
+        order->push(at)
+        if at == goal { break }
+        let so = tree ? 0 : best[at]
+        var peers: list = links[at]
+        var prices: list = costs[at]
+        if first != null { if at == start {
+            peers = first[0]
+            prices = first[1]
+        } }
+        let priced = prices.length > 0
+        for i in 0..peers.length {
+            let next = peers[i]
+            var place = spot[next]
+            if place < -1 {
+                // A guess may settle a slot too early. Take it up again when a better way turns up.
+                if left == null or place == -3 or tree { continue }
+                if best[next] <= so + (priced ? prices[i] : 1) { continue }
+                place = -1
+            }
+            let total = priced ? so + prices[i] : so + 1
+            if place >= 0 { if best[next] <= total { continue } }
+            var sort: any = total
+            if left != null {
+                if left[next] == null { continue }
+                sort = total + left[next]
+            }
+            best[next] = total
+            from[next] = at
+            if place < 0 {
+                place = heap.length
+                heap->push(next)
+                keys->push(sort)
+            }
+            while place > 0 {
+                let up = (place - 1)->divFloor(2)
+                if keys[up] < sort or keys[up] == sort and heap[up] < next { break }
+                let moved = heap[up]
+                heap[place] = moved
+                keys[place] = keys[up]
+                spot[moved] = place
+                place = up
+            }
+            heap[place] = next
+            keys[place] = sort
+            spot[next] = place
+        }
+    }
+    return {best: best, from: from, spot: spot, order: order}
+}
+
+// The same answer when an edge costs less than nothing: go on improving costs until none improves (Bellman and Ford).
+// A cost that still improves after as many rounds as there are slots goes round a loop that gets cheaper each time.
+fn relax(net: map, start: int, shut: list): map {
+    var best: list = net.blank
+    var from: list = net.blank
+    var spot: list = shut
+    if spot[start] == -3 { return {best: best, from: from, spot: spot, order: []} }
+    best[start] = 0
+    spot[start] = -2
+    var now: list = [start]
+    var rounds = 0
+    while now.length > 0 {
+        rounds += 1
+        var next: list = []
+        var waits: list = net.blank
+        for at in now {
+            let peers = net.links[at]
+            let prices = net.costs[at]
+            for i in 0..peers.length {
+                let to = peers[i]
+                if spot[to] == -3 { continue }
+                let total = best[at] + (prices.length == 0 ? 1 : prices[i])
+                if spot[to] == -2 and best[to] <= total { continue }
+                spot[to] = -2
+                best[to] = total
+                from[to] = at
+                if waits[to] == -1 {
+                    waits[to] = 1
+                    next->push(to)
+                }
+            }
+        }
+        if rounds > net.count and next.length > 0 {
+            var on = next[0]
+            for i in 0..net.count { on = from[on] }
+            var loop: list = [on]
+            var at = from[on]
+            while at != on {
+                loop->push(at)
+                at = from[at]
+            }
+            loop->push(on)
+            return {loop: loop->reverse()}
+        }
+        now = next
+    }
+    return {best: best, from: from, spot: spot, order: []}
+}
+
+fn loopError<N, E>(self: Graph<N, E>, message: string, loop: list) {
+    let nodes = loop->map(fn(slot) => self.nodes[slot])
+    let shown = nodes->take(8)->map(fn(node) => named(node))->join(" -> ") + (nodes.length > 8 ? " -> ..." : "")
+    refuse("{message}: {shown}", node: nodes[0], loop: nodes)
+}
+
+// A search that stops with an error when a loop has no cheapest way round it.
+fn settle<N, E>(self: Graph<N, E>, net: map, start: int, goal: int, shut: list, left: list? = null): map {
+    let found = search(net, start, goal, shut, left: left)
+    if found->has("loop") { loopError(self, "There is no cheapest route, because a loop costs less than nothing", found.loop) }
+    return found
+}
+
+// The slots from the start of a search to `goal`, or null when it was not reached.
+fn trace(found: map, goal: int): list? {
+    if found.spot[goal] != -2 { return null }
+    var slots: list = [goal]
+    var at = found.from[goal]
+    while at != -1 {
+        slots->push(at)
+        at = found.from[at]
+    }
+    return slots->reverse()
+}
+
+fn route<N, E>(self: Graph<N, E>, slots: list, cost: any): Route<N, E> {
+    let steps = slots.length - 1
+    return Route(
+        nodes: slots->map(fn(slot) => self.nodes[slot]),
+        edges: (0..steps)->map(fn(i) => orient(self, slots[i], peersOf(self, slots[i])->indexOf(slots[i + 1]))),
+        steps: steps, cost: cost
+    )
+}
+
+// Marks the slots a route may not pass.
+fn shutting<N, E>(self: Graph<N, E>, net: map, avoid: list): list {
+    var shut: list = net.blank
+    for node in avoid { shut[slotOf(self, node)] = -3 }
+    return shut
+}
+
+/// The cheapest route between two nodes, or null when there is none. Costs are weights, and an edge without one costs 1.
+/// `fewest` counts edges instead, and `by` takes the cost from the edge, as in `by: .distance`. `where` keeps only some
+/// edges, `avoid` leaves nodes out, `via` passes through nodes in order, and `within` gives null for a route that costs
+/// more. `longest` finds the most costly route of a one-way graph without loops. `guess` is a cost left from a node that
+/// is never too high, which finds the same route sooner on a large map.
+export fn path<N, E>(
+    self: Graph<N, E>, from: N, to: N, fewest: bool = false, avoid: list? = null, by?: fn(E): any, where?: fn(E): bool,
+    via: list? = null, within?: int|float, longest: bool = false, guess?: fn(N): any
+): Route<N, E>? {
+    if longest and fewest { refuse("fewest and longest ask for opposite routes") }
+    if longest and guess != null { refuse("guess finds a cheapest route sooner, so it cannot be used with longest") }
+    let stops = [[slotOf(self, from)], (via ?? [])->map(fn(node) => slotOf(self, node)), [slotOf(self, to)]]->flatten()
+    let net = view(self, fewest, by: by, where: where)
+    let shut = shutting(self, net, avoid ?? [])
+    let left = guess == null or net.low < 0 ? null : guesses(self, guess)
+    let sorted = longest ? costly(self, net) : []
+    var slots: list = [stops[0]]
+    var cost: any = 0
+    for i in 0..stops.length - 1 {
+        // A guess is about `to`, so it helps on the last part only.
+        let found = longest ? furthest(net, sorted, stops[i], shut) : settle(self, net, stops[i], stops[i + 1], shut, left: i == stops.length - 2 ? left : null)
+        let leg = trace(found, stops[i + 1])
+        if leg == null { return null }
+        slots = [slots, leg->skip(1)]->flatten()
+        cost += found.best[stops[i + 1]]
+    }
+    if within != null { if cost > within { return null } }
+    return route(self, slots, cost)
+}
+
+fn guesses<N, E>(self: Graph<N, E>, guess: fn(N): any): list {
+    let left: list = self.nodes->map(fn(node) => guess(node))
+    for i in 0..left.length {
+        if not isNumber(left[i]) { refuse("guess gave no number for " + named(self.nodes[i]), node: self.nodes[i]) }
+    }
+    return left
+}
+
+// The order of a one-way graph for a longest route, which has no answer round a loop.
+fn costly<N, E>(self: Graph<N, E>, net: map): list {
+    if not self.directed { refuse("longest needs a one-way graph") }
+    let sorted = sequence(net)
+    if sorted.loop.length > 0 { loopError(self, "longest needs a graph without loops", sorted.loop) }
+    return sorted.order
+}
+
+// The most costly way to every slot. In dependency order each slot is final before its edges are read.
+fn furthest(net: map, sorted: list, start: int, shut: list): map {
+    var best: list = net.blank
+    var from: list = net.blank
+    var spot: list = shut
+    if spot[start] != -3 {
+        best[start] = 0
+        spot[start] = -2
+    }
+    for at in sorted {
+        if spot[at] != -2 { continue }
+        let peers = net.links[at]
+        let prices = net.costs[at]
+        for i in 0..peers.length {
+            let next = peers[i]
+            if spot[next] == -3 { continue }
+            let total = best[at] + (prices.length == 0 ? 1 : prices[i])
+            if spot[next] == -2 and best[next] >= total { continue }
+            spot[next] = -2
+            best[next] = total
+            from[next] = at
+        }
+    }
+    return {best: best, from: from, spot: spot}
+}
+
+/// Every route between two nodes that passes no node twice, cheapest first, up to `limit`. The number of routes grows
+/// fast with the graph, so give a `limit` or a `within`. The other options are those of `path`.
+export fn paths<N, E>(
+    self: Graph<N, E>, from: N, to: N, limit?: int, fewest: bool = false, avoid: list? = null, by?: fn(E): any,
+    where?: fn(E): bool, within?: int|float
+): list<Route<N, E>> {
+    // Yen's method. Each further route leaves an earlier one at some node and takes the cheapest way on from there.
+    let most = limit ?? 10000
+    if most < 1 { refuse("limit must be 1 or more") }
+    let start = slotOf(self, from)
+    let goal = slotOf(self, to)
+    let net = view(self, fewest, by: by, where: where)
+    let shut = shutting(self, net, avoid ?? [])
+    // The exact cost left from every slot, found once from the far end, leads each search straight to the goal.
+    let far = settle(self, self.directed or by != null or where != null ? turn(net) : net, goal, -1, shut)
+    if far.spot[start] != -2 { return [] }
+    let left = (0..net.count)->map(fn(i) => far.spot[i] == -2 ? far.best[i] : null)
+    var found: list = []
+    // Routes not yet given, the most costly first, each with the place where it left its parent.
+    var waiting: list = [{cost: far.best[start], slots: (trace(far, start) ?? [])->reverse(), left: 0}]
+    if within != null { if far.best[start] > within { waiting = [] } }
+    while found.length < most and waiting.length > 0 {
+        let taken = waiting->pop()
+        found->push(taken)
+        if found.length == most { break }
+        let slots: list = taken.slots
+        // Costs of the way so far, to every slot of this route.
+        var so: list = [0]
+        var closed: list = shut
+        for i in 0..slots.length - 1 {
+            let peers = net.links[slots[i]]
+            let prices = net.costs[slots[i]]
+            so->push(so[i] + (prices.length == 0 ? 1 : prices[peers->indexOf(slots[i + 1])]))
+            if i >= taken.left {
+                // Leave out the next step of every route that begins the same way.
+                let head = slots->take(i + 1)
+                let used = found->filter(fn(other) => other.slots.length > i + 1 and other.slots->take(i + 1) == head)->map(fn(other) => other.slots[i + 1])
+                let open = (0..peers.length)->filter(fn(at) => not (peers[at] in used))
+                let first = [open->map(fn(at) => peers[at]), open->map(fn(at) => prices.length == 0 ? 1 : prices[at])]
+                let on = search(net, slots[i], goal, closed, left: left, first: first)
+                let rest = trace(on, goal)
+                if rest != null {
+                    let cost = so[i] + on.best[goal]
+                    // Each search has the ways to itself that no other one may take, so no route turns up twice.
+                    let fits = within == null ? true : cost <= within
+                    if fits {
+                        var low = 0
+                        var high = waiting.length
+                        while low < high {
+                            let mid = (low + high)->divFloor(2)
+                            if waiting[mid].cost > cost { low = mid + 1 } else { high = mid }
+                        }
+                        waiting->insert(low, {cost: cost, slots: [head->take(i), rest]->flatten(), left: i})
+                        // Only as many as are still wanted can ever be given.
+                        if waiting.length > most - found.length { waiting->removeAt(0) }
+                    }
+                }
+            }
+            closed[slots[i]] = -3
+        }
+    }
+    if limit == null and waiting.length > 0 { refuse("There are more than {most} routes, so give a limit") }
+    return found->map(fn(one) => route(self, one.slots, one.cost))
+}
+
+/// The lowest cost from a node to every node it reaches, as a map keyed by the text of the nodes. `by`, `where` and
+/// `within` work as for `path`.
+export fn distances<N, E>(self: Graph<N, E>, from: N, by?: fn(E): any, where?: fn(E): bool, within?: int|float): map {
+    let start = slotOf(self, from)
+    let net = view(self, false, by: by, where: where)
+    let found = settle(self, net, start, -1, net.blank)
+    var result: map = {}
+    for i in 0..net.count {
+        if found.spot[i] != -2 { continue }
+        if within != null { if found.best[i] > within { continue } }
+        let key = self.nodes[i]->toString()
+        // A map with text keys cannot hold both the number 1 and the text '1'.
+        if result->has(key) { refuse("Two nodes are both written {key}, so distances cannot name them apart", node: self.nodes[i]) }
+        result[key] = found.best[i]
+    }
+    return result
+}
+
+/// The nodes reached from a node, itself first: the nearest first, or with `depth` each way to its end before the next.
+/// `until` stops at the first node it is true for, which is the last one given. `where` keeps only some edges.
+export fn walk<N, E>(self: Graph<N, E>, from: N, depth: bool = false, until?: fn(N): bool, where?: fn(E): bool): list<N> {
+    let start = slotOf(self, from)
+    let net = view(self, true, where: where)
+    let order = depth ? deepen(net, start).before : search(net, start, -1, net.blank).order
+    let nodes: list = order->map(fn(slot) => self.nodes[slot])
+    if until == null { return nodes }
+    for i in 0..nodes.length {
+        if until(nodes[i]) { return nodes->take(i + 1) }
+    }
+    return nodes
+}
+
+// Depth first without nested calls: `before` lists slots as they are met, and `after` as they are left. `seen` holds a
+// slot's next edge, or -1 while it is new, so passing it on continues over several starts.
+fn deepen(net: map, start: int, seen: list? = null): map {
+    var turn: list = seen ?? net.blank
+    var before: list = [start]
+    var after: list = []
+    var stack: list = [start]
+    turn[start] = 0
+    while stack.length > 0 {
+        let at = stack[stack.length - 1]
+        let peers = net.links[at]
+        var i = turn[at]
+        while i < peers.length and turn[peers[i]] != -1 { i += 1 }
+        turn[at] = i + 1
+        if i < peers.length {
+            let next = peers[i]
+            turn[next] = 0
+            before->push(next)
+            stack->push(next)
+        } else {
+            after->push(at)
+            stack->removeAt(stack.length - 1)
+        }
+    }
+    return {before: before, after: after, seen: turn}
+}
+
+/// True when a route leads from one node to another. A node reaches itself.
+export fn reachable<N, E>(self: Graph<N, E>, from: N, to: N): bool {
+    let goal = slotOf(self, to)
+    let net = view(self, true)
+    return search(net, slotOf(self, from), goal, net.blank).spot[goal] == -2
+}
+
+// Puts every slot in a group with those it reaches, taking the starts in the order given. A slot in no group is -1.
+fn flood(net: map, starts: list, groups: list): list {
+    var group: list = groups
+    var count = 0
+    for start in starts {
+        if group[start] != -1 { continue }
+        group[start] = count
+        var queue: list = [start]
+        var head = 0
+        while head < queue.length {
+            let at = queue[head]
+            head += 1
+            for next in net.links[at] {
+                if group[next] != -1 { continue }
+                group[next] = count
+                queue->push(next)
+            }
+        }
+        count += 1
+    }
+    return group
+}
+
+// The groups of `slots` in which each reaches every other (Kosaraju).
+fn mutual(net: map, slots: list): list {
+    var seen: list = net.blank
+    var after: list = []
+    for slot in slots {
+        if seen[slot] != -1 { continue }
+        let found = deepen(net, slot, seen)
+        seen = found.seen
+        for left in found.after { after->push(left) }
+    }
+    return flood(turn(net), after->reverse(), net.blank)
+}
+
+/// Splits the nodes into groups that are joined, whichever way the edges point. With `strong`, a group of a one-way
+/// graph holds nodes that all reach each other, so a group of two or more is a loop.
+export fn components<N, E>(self: Graph<N, E>, strong: bool = false): list<list<N>> {
+    let net = view(self, true)
+    var group: list = []
+    if strong and self.directed {
+        group = mutual(net, 0..net.count)
+    } else if self.directed {
+        let back = turn(net).links
+        group = flood(net->merge({links: (0..net.count)->map(fn(a) => [net.links[a], back[a]]->flatten())}), 0..net.count, net.blank)
+    } else {
+        group = flood(net, 0..net.count, net.blank)
+    }
+    // Groups and their members keep the order of the nodes.
+    var place: list = net.blank
+    var result: list = []
+    for a in 0..net.count {
+        let id = group[a]
+        if place[id] == -1 {
+            place[id] = result.length
+            result->push([])
+        }
+        result[place[id]] = result[place[id]]->push(self.nodes[a])
+    }
+    return result
+}
+
+// Every slot after those that lead to it. Among slots that are ready the first added goes next. `loop` holds the slots
+// of a loop when there is one, with its first slot again at the end.
+fn sequence(net: map): map {
+    let links = net.links
+    var waits: list = (0..net.count)->map(fn(a) => 0)
+    for a in 0..net.count {
+        for b in links[a] { waits[b] += 1 }
+    }
+    // Ready slots, the last added first, so the next one is taken from the end.
+    var ready: list = (0..net.count)->filter(fn(a) => waits[a] == 0)->reverse()
+    var order: list = []
+    while ready.length > 0 {
+        let at = ready->pop()
+        order->push(at)
+        for next in links[at] {
+            waits[next] -= 1
+            if waits[next] > 0 { continue }
+            var low = 0
+            var high = ready.length
+            while low < high {
+                let mid = (low + high)->divFloor(2)
+                if ready[mid] > next { low = mid + 1 } else { high = mid }
+            }
+            ready->insert(low, next)
+        }
+    }
+    if order.length == net.count { return {order: order, loop: []} }
+    // Every slot left waits for another one left, so going back from any of them comes round.
+    var before: list = net.blank
+    for a in 0..net.count {
+        if waits[a] <= 0 { continue }
+        for b in links[a] { if waits[b] > 0 and before[b] == -1 { before[b] = a } }
+    }
+    var at = (0..net.count)->filter(fn(a) => waits[a] > 0)[0]
+    var seen: list = net.blank
+    while seen[at] == -1 {
+        seen[at] = 1
+        at = before[at]
+    }
+    var loop: list = [at]
+    var on = before[at]
+    while on != at {
+        loop->push(on)
+        on = before[on]
+    }
+    loop->push(at)
+    return {order: order, loop: loop->reverse()}
+}
+
+/// The nodes of a one-way graph in an order where each comes after the nodes with an edge to it, or null when a loop
+/// leaves no such order. Nodes that could go either way keep the order they were added in.
+export fn topologicalOrder<N, E>(self: Graph<N, E>): list<N>? {
+    if not self.directed { refuse("An order needs a one-way graph") }
+    let sorted = sequence(view(self, true))
+    return sorted.loop.length > 0 ? null : sorted.order->map(fn(slot) => self.nodes[slot])
+}
+
+/// The same order as `topologicalOrder`. A loop is a GraphError that names its nodes.
+export fn order<N, E>(self: Graph<N, E>): list<N> {
+    if not self.directed { refuse("An order needs a one-way graph") }
+    let sorted = sequence(view(self, true))
+    if sorted.loop.length > 0 { loopError(self, "These nodes wait for each other", sorted.loop) }
+    return sorted.order->map(fn(slot) => self.nodes[slot])
+}
+
+/// Every loop as a route that ends where it starts, up to `limit`. An edge from a node to itself is a loop. In a two-way
+/// graph going along an edge and back is not, and each loop is given once. Give a `limit` for a graph with many edges.
+export fn cycles<N, E>(self: Graph<N, E>, limit?: int): list<Route<N, E>> {
+    let most = limit ?? 10000
+    if most < 1 { refuse("limit must be 1 or more") }
+    let net = view(self, false)
+    let links = net.links
+    var found: list = []
+    for a in 0..net.count {
+        if found.length < most and a in links[a] { found->push([a, a]) }
+    }
+    // Johnson's method. Each start gives the loops through it, then leaves its piece.
+    var pieces: list = knots(self.directed, links, 0..net.count)->reverse()
+    while pieces.length > 0 and found.length < most {
+        let piece = pieces->pop()
+        for loop in rings(self.directed, piece.links, most - found.length) {
+            found->push(loop->map(fn(slot) => piece.names[slot]))
+        }
+        let rest = piece.links->skip(1)->map(fn(peers) => peers->filter(fn(b) => b != 0)->map(fn(b) => b - 1))
+        for smaller in knots(self.directed, rest, piece.names->skip(1))->reverse() { pieces->push(smaller) }
+    }
+    if limit == null and found.length == most { refuse("There are {most} loops or more, so give a limit") }
+    return found->map(fn(slots) => route(self, slots, costOf(net, slots)))
+}
+
+// Cuts a graph into the pieces that hold every loop, each with its links numbered from 0 again. One way, the slots of a
+// piece all reach each other. Two ways, loose ends are taken off until each slot has two edges.
+fn knots(directed: bool, links: list, names: list): list {
+    let count = links.length
+    let blank = (0..count)->map(fn(a) => -1)
+    var group: list = blank
+    if directed {
+        group = mutual({count: count, links: links, costs: links, blank: blank, unit: true}, 0..count)
+    } else {
+        var ties: list = (0..count)->map(fn(a) => links[a].length - (a in links[a] ? 1 : 0))
+        var loose: list = (0..count)->filter(fn(a) => ties[a] < 2)
+        while loose.length > 0 {
+            let at = loose->pop()
+            group[at] = -2
+            for b in links[at] {
+                ties[b] -= 1
+                if ties[b] == 1 { loose->push(b) }
+            }
+        }
+        group = flood({links: links}, (0..count)->filter(fn(a) => group[a] == -1), group)
+    }
+    var members: list = blank->map(fn(a) => [])
+    for a in 0..count { if group[a] >= 0 { members[group[a]] = members[group[a]]->push(a) } }
+    var place: list = blank
+    var pieces: list = []
+    for slots in members->filter(fn(slots) => slots.length > (directed ? 1 : 2))->sortBy(fn(slots) => slots[0]) {
+        let id = group[slots[0]]
+        for i in 0..slots.length { place[slots[i]] = i }
+        pieces->push({
+            names: slots->map(fn(a) => names[a]),
+            links: slots->map(fn(a) => links[a]->filter(fn(b) => b != a and group[b] == id)->map(fn(b) => place[b]))
+        })
+    }
+    return pieces
+}
+
+// The loops through slot 0 of a piece. A slot is held while it is on the way, and stays held when no loop was found
+// through it, until one of the slots it leads to is let go.
+fn rings(directed: bool, links: list, most: int): list {
+    let blank = links->map(fn(peers) => -1)
+    var next: list = blank
+    var held: list = blank
+    var closed: list = blank
+    var frees: list = links->map(fn(peers) => [])
+    var way: list = [0]
+    var found: list = []
+    held[0] = 1
+    next[0] = 0
+    while way.length > 0 and found.length < most {
+        let at = way[way.length - 1]
+        let peers = links[at]
+        let i = next[at]
+        if i < peers.length {
+            next[at] = i + 1
+            let to = peers[i]
+            if to == 0 {
+                // Two ways, going straight back is no loop, and each loop turns up in both directions.
+                if directed or way.length > 2 and way[1] < at { found->push(way->push(0)) }
+                for slot in way { closed[slot] = 1 }
+            } else if held[to] == -1 {
+                way->push(to)
+                held[to] = 1
+                closed[to] = -1
+                next[to] = 0
+            }
+            continue
+        }
+        if closed[at] == 1 {
+            var open: list = [at]
+            while open.length > 0 {
+                let slot = open->pop()
+                if held[slot] == -1 { continue }
+                held[slot] = -1
+                for freed in frees[slot] { open->push(freed) }
+                frees[slot] = []
+            }
+        } else {
+            for to in peers { if not (at in frees[to]) { frees[to] = frees[to]->push(at) } }
+        }
+        way->removeAt(way.length - 1)
+    }
+    return found
+}
+
+fn costOf(net: map, slots: list): any {
+    var cost: any = 0
+    for i in 0..slots.length - 1 {
+        let prices = net.costs[slots[i]]
+        cost += prices.length == 0 ? 1 : prices[net.links[slots[i]]->indexOf(slots[i + 1])]
+    }
+    return cost
+}
+
+/// The cheapest edges that still join every node of a two-way graph, as a graph of the same nodes. `most` keeps the most
+/// costly edges instead. A graph in pieces gives a tree for each, and `by` takes the cost from the edge.
+export fn tree<N, E>(self: Graph<N, E>, by?: fn(E): any, most: bool = false): Graph<N, E> {
+    if self.directed { refuse("A tree needs a two-way graph") }
+    if self.nodes.length == 0 { return self }
+    let net = view(self, false, by: by)
+    let costs = most ? (0..net.count)->map(fn(a) => net.costs[a].length == 0 ? net.links[a]->map(fn(b) => -1) : net.costs[a]->map(fn(cost) => -cost)) : net.costs
+    let from = search(net->merge({costs: costs}), 0, -1, net.blank, tree: true).from
+    return keep(self, net.blank, from)
+}
+
+// A copy with only the slots that `gone` holds as -1. With `from`, only the edges between a slot and the one before it stay.
+fn keep<N, E>(self: Graph<N, E>, gone: list, from: list? = null): Graph<N, E> {
+    let links = self.index.links->flatten()
+    let costs = self.index.costs->flatten()
+    let data = self.index.data->flatten()
+    var place: list = gone
+    var nodes: list = []
+    for a in 0..links.length {
+        if gone[a] != -1 { continue }
+        place[a] = nodes.length
+        nodes->push(self.nodes[a])
+    }
+    var slots: map = {}
+    var newLinks: list = []
+    var newCosts: list = []
+    var newData: list = []
+    for a in 0..links.length {
+        if gone[a] != -1 { continue }
+        let key = keyOf(self.nodes[a])
+        let shard = shardOf(key)
+        if not slots->has(shard) { slots[shard] = {} }
+        slots[shard][key] = place[a]
+        let peers = links[a]
+        let kept = (0..peers.length)->filter(fn(at) => gone[peers[at]] == -1 and (from == null ? true : from[a] == peers[at] or from[peers[at]] == a))
+        newLinks->push(kept->map(fn(at) => place[peers[at]]))
+        newCosts->push(costs[a].length == 0 ? [] : kept->map(fn(at) => costs[a][at]))
+        newData->push(data[a].length == 0 ? [] : kept->map(fn(at) => data[a][at]))
+    }
+    return Graph(directed: self.directed, nodes: nodes, index: self.index->merge({
+        slots: slots, links: newLinks->chunk(100), costs: newCosts->chunk(100), data: newData->chunk(100)
+    }))
+}
+
+/// The nodes in the middle of the graph, in the order they were added when several tie. `farthest` finds the nodes whose
+/// farthest node is nearest, `total` those with the lowest total cost to every node, and `between` those that most of
+/// the cheapest routes between other nodes pass through. `by` and `where` work as for `path`.
+export fn middle<N, E>(self: Graph<N, E>, measure: Measure = farthest, by?: fn(E): any, where?: fn(E): bool): list<N> {
+    let net = view(self, false, by: by, where: where)
+    if net.count == 0 { return [] }
+    if net.low < 0 or net.low == 0 and measure == Measure.between { refuse("The {measure} measure needs costs of {measure == Measure.between ? "more than" : "at least"} zero") }
+    if measure == Measure.between { return tied(self, crossings(net)) }
+    let first = search(net, 0, -1, net.blank)
+    // A rule may answer differently from each end, so only a plain two-way graph reads the same turned round.
+    let same = not self.directed and by == null and where == null
+    let back = same ? net : turn(net)
+    // When the first node reaches every other and every other reaches it, all of them reach each other.
+    for found in [first, search(back, 0, -1, net.blank)] {
+        if found.order.length == net.count { continue }
+        let cut = self.nodes[found.spot->indexOf(-1)]
+        refuse("No route joins " + named(self.nodes[0]) + " and " + named(cut) + ", so no node is in the middle of all. Ask each of the components", node: cut)
+    }
+    if measure == Measure.total {
+        return tied(self, (0..net.count)->map(fn(a) => -search(net, a, -1, net.blank).best->sum()))
+    }
+    // The farthest cost of a node is at least what it takes to reach a node already measured, and at least that node's
+    // own farthest cost less the way to it. Only nodes that could still be the best are searched from.
+    var least: list = (0..net.count)->map(fn(a) => 0)
+    var score: list = net.blank
+    var best: any = null
+    while true {
+        var at = -1
+        for a in 0..net.count {
+            if score[a] != -1 { continue }
+            if best != null { if least[a] > best and not alike(least[a], best) { continue } }
+            if at == -1 or least[a] < least[at] { at = a }
+        }
+        if at == -1 { break }
+        let there = search(net, at, -1, net.blank).best
+        let here = same ? there : search(back, at, -1, net.blank).best
+        var far: any = 0
+        for cost in there { if cost > far { far = cost } }
+        score[at] = far
+        if best == null { best = far } else if far < best { best = far }
+        for a in 0..net.count {
+            if here[a] > least[a] { least[a] = here[a] }
+            if far - there[a] > least[a] { least[a] = far - there[a] }
+        }
+    }
+    return tied(self, score->map(fn(cost) => cost == -1 ? null : -cost))
+}
+
+// Whether two costs are the same. The same floats added in another order can differ in the last places.
+fn alike(a: any, b: any): bool {
+    if a == b or a->type() == "int" and b->type() == "int" { return a == b }
+    return (a - b)->abs() <= 0.000000001 * (a->abs() + b->abs())
+}
+
+// The nodes with the highest score.
+fn tied<N, E>(self: Graph<N, E>, scores: list): list<N> {
+    var top: any = null
+    for score in scores {
+        if score == null { continue }
+        if top == null { top = score } else if score > top { top = score }
+    }
+    return (0..scores.length)->filter(fn(a) => scores[a] == null ? false : alike(scores[a], top))->map(fn(a) => self.nodes[a])
+}
+
+// How many of the cheapest routes between other slots pass through each slot, shared out when several tie (Brandes).
+fn crossings(net: map): list {
+    let zeros = net.blank->map(fn(a) => 0.0)
+    let links = net.links
+    let costs = net.costs
+    var score: list = zeros
+    for start in 0..net.count {
+        let found = search(net, start, -1, net.blank)
+        let best = found.best
+        // How many cheapest routes lead to each slot, then the share of the routes beyond it that come through it.
+        var ways: list = zeros
+        var on: list = net.blank
+        ways[start] = 1.0
+        for at in found.order {
+            let so = best[at]
+            let prices = costs[at]
+            let many = ways[at]
+            var next: list = links[at]
+            if net.unit {
+                next = next->filter(fn(b) => best[b] > so)
+            } else {
+                let peers = next
+                next = (0..peers.length)->filter(fn(i) => alike(so + (prices.length == 0 ? 1 : prices[i]), best[peers[i]]))->map(fn(i) => peers[i])
+            }
+            on[at] = next
+            for b in next { ways[b] += many }
+        }
+        var share: list = zeros
+        for at in found.order->reverse() {
+            var sum = 0.0
+            for b in on[at] { sum += (1.0 + share[b]) / ways[b] }
+            share[at] = sum * ways[at]
+            if at != start { score[at] += share[at] }
+        }
+    }
+    return score
+}
+
+// Changing a graph
+
+// The table without the item at place `at` of a slot, when the slot has any.
+fn cut(table: list, slot: int, at: int): list {
+    var next: list = table
+    let held: list = next[slot->divFloor(100)][slot % 100]
+    if held.length > 0 { next[slot->divFloor(100)][slot % 100] = held->removeAt(at) }
+    return next
+}
+
+/// Takes away the edge from one node to another. Both nodes stay, and without such an edge nothing changes.
+export fn disconnect<N, E>(self: Graph<N, E>, from: N, to: N): Graph<N, E> {
+    let a = slotOf(self, from)
+    let b = slotOf(self, to)
+    let index = self.index
+    let at = peersOf(self, a)->indexOf(b)
+    if at < 0 { return self }
+    var links = cut(index.links, a, at)
+    var costs = cut(index.costs, a, at)
+    var data = cut(index.data, a, at)
+    if not self.directed and a != b {
+        let back = peersOf(self, b)->indexOf(a)
+        links = cut(links, b, back)
+        costs = cut(costs, b, back)
+        data = cut(data, b, back)
+    }
+    return Graph(directed: self.directed, nodes: self.nodes, index: index->merge({links: links, costs: costs, data: data}))
+}
+
+/// Takes away nodes and every edge that touches them.
+export fn without<N, E>(self: Graph<N, E>, nodes: list): Graph<N, E> {
+    var gone: list = self.nodes->map(fn(node) => -1)
+    for node in nodes { gone[slotOf(self, node)] = -3 }
+    return keep(self, gone)
+}
+
+/// Keeps only these nodes and the edges between them. The nodes keep their order.
+export fn only<N, E>(self: Graph<N, E>, nodes: list): Graph<N, E> {
+    var gone: list = self.nodes->map(fn(node) => -3)
+    for node in nodes { gone[slotOf(self, node)] = -1 }
+    return keep(self, gone)
+}
+
+/// Turns every edge of a one-way graph round. A two-way graph stays as it is.
+export fn reverse<N, E>(self: Graph<N, E>): Graph<N, E> {
+    if not self.directed { return self }
+    let links = self.index.links->flatten()
+    let costs = self.index.costs->flatten()
+    let data = self.index.data->flatten()
+    let none: list = links->map(fn(peers) => [])
+    var newLinks: list = none
+    var newCosts: list = none
+    var newData: list = none
+    for a in 0..links.length {
+        for at in 0..links[a].length {
+            let b = links[a][at]
+            newLinks[b] = newLinks[b]->push(a)
+            if self.index.bare { continue }
+            newCosts[b] = newCosts[b]->push(costs[a].length == 0 ? 1 : costs[a][at])
+            var extra: any = data[a].length == 0 ? null : data[a][at]
+            if not self.index.plain { extra = extra->set("from", self.nodes[b])->set("to", self.nodes[a]) }
+            newData[b] = newData[b]->push(extra)
+        }
+    }
+    return Graph(directed: true, nodes: self.nodes, index: self.index->merge({
+        links: newLinks->chunk(100),
+        costs: newCosts->map(fn(list) => list->filter(fn(cost) => cost !== 1).length == 0 ? [] : list)->chunk(100),
+        data: newData->map(fn(list) => list->filter(fn(extra) => extra != null).length == 0 ? [] : list)->chunk(100)
+    }))
+}
+
+/// Names a cell of a grid, as in `graph.path(maze, graph.cell(0, 0), graph.cell(4, 7))`.
+export fn cell(row: int, column: int): Cell => Cell(row: row, column: column)
+
+/// Joins the open cells of a grid, given as rows of cells or as lines of text, to the open cells beside them. `open` is
+/// the cell to stand on, or a list of them, and every cell is open without it. `diagonal` joins corners too, and `by`
+/// gives what a move costs from the cells at its ends.
+export fn fromGrid(grid: list, open: any = null, diagonal: bool = false, by?: fn(Cell, Cell): any): Graph<Cell, map> {
+    let kinds = open == null ? [] : open->type() == "list" ? open : [open]
+    var cells: list = []
+    // The slot of each cell, or -1 for one that is not open.
+    var places: list = []
+    for row in grid {
+        let kind = row->type()
+        if kind != "string" and kind != "list" { refuse("Row {places.length + 1} of the grid is not a list or text", line: places.length + 1) }
+        var held: list = []
+        for value in kind == "string" ? row->chars() : row {
+            if open != null and not (value in kinds) {
+                held->push(-1)
+                continue
+            }
+            cells->push([Cell(row: places.length, column: held.length)])
+            held->push(cells.length - 1)
+        }
+        places->push(held)
+    }
+    let nodes: list<Cell> = []
+    let none: list<map> = []
+    let start = join(empty(nodes, none, directed: false, plain: true), cells)
+    var links: list = cells->map(fn(cell) => [])
+    var costs: list = links
+    var low: any = 1
+    let steps = diagonal ? [[0, 1], [1, -1], [1, 0], [1, 1]] : [[0, 1], [1, 0]]
+    for a in 0..cells.length {
+        let from = start.nodes[a]
+        for step in steps {
+            let down = from.row + step[0]
+            let across: list = down < places.length ? places[down] : []
+            let along = from.column + step[1]
+            if along < 0 or along >= across.length { continue }
+            let b = across[along]
+            if b < 0 { continue }
+            links[a] = links[a]->push(b)
+            links[b] = links[b]->push(a)
+            if by == null { continue }
+            let cost = by(from, start.nodes[b])
+            if not isNumber(cost) { refuse("by gave no number for the move from {named(from)} to {named(start.nodes[b])}", node: from) }
+            if cost < low { low = cost }
+            costs[a] = costs[a]->push(cost)
+            costs[b] = costs[b]->push(cost)
+        }
+    }
+    return Graph(directed: false, nodes: start.nodes, index: start.index->merge({
+        links: links->chunk(100), costs: costs->chunk(100), unit: by == null, bare: by == null, low: low
+    }))
+}
+
+// Reading and writing text
+
+// The two empty items after a line let the scanner look ahead for an operator or a comment.
+fn skip(chars: list, start: int): int {
+    var pos = start
+    while chars[pos] == " " or chars[pos] == "\t" { pos += 1 }
+    if chars[pos] == "/" and chars[pos + 1] == "/" { return chars.length - 2 }
+    return pos
+}
+
+fn malformed(line: int, problem: string): any => refuse("Line {line}: {problem}", line: line)
+
+// Reads quoted text. A backslash keeps the next character as it is, and \n is a line break.
+fn quoted(chars: list, start: int, line: int): list {
+    let quote = chars[start]
+    var pos = start + 1
+    var text = ""
+    while chars[pos] != quote {
+        let escaped = chars[pos] == "\\"
+        if escaped { pos += 1 }
+        if chars[pos] == "" { malformed(line, "a quoted name has no closing quote") }
+        if chars[pos] < " " and chars[pos] != "\t" { malformed(line, "a name holds a control character") }
+        text += escaped and chars[pos] == "n" ? "\n" : chars[pos]
+        pos += 1
+    }
+    return [text, skip(chars, pos + 1)]
+}
+
+// A whole number that does not fit is an error here, not a stop of the program.
+fn numberOf(word: string, line: int): any {
+    if word->containsOnly("+-0123456789") {
+        let digits = word->replace("-", "")->replace("+", "")
+        if digits.length > 19 or digits.length == 19 and digits > "9223372036854775807" { malformed(line, "the number {word} is too large, so put it in quotes to make it a name") }
+    }
+    return word->toNumber()
+}
+
+// A node ends at a space, a bracket, an operator, a comment, or a colon before a space.
+fn readNode(chars: list, start: int, line: int): list {
+    let first = chars[start]
+    if first == "'" or first == '"' {
+        let read = quoted(chars, start, line)
+        if read[0] == "" { malformed(line, "a node needs a name") }
+        return read
+    }
+    var pos = start
+    while chars[pos] > " " {
+        let next = chars[pos + 1]
+        if chars[pos] in ["-", "/", ":", "(", ")", "'", '"', "<", ">"] {
+            if chars[pos] == "(" or chars[pos] == ")" { break }
+            if chars[pos] == "-" and (next == "-" or next == ">") { break }
+            if chars[pos] == "/" and next == "/" { break }
+            if chars[pos] == ":" and next <= " " { break }
+            if chars[pos] in ["'", '"', "<", ">"] { malformed(line, "a name with {chars[pos]} needs quotes") }
+        }
+        pos += 1
+    }
+    if pos == start { malformed(line, "expected a node") }
+    let word = chars->slice(start, pos)->join("")
+    return [word->isNumeric() ? numberOf(word, line) : word, skip(chars, pos)]
+}
+
+fn readWord(chars: list, start: int): list {
+    var pos = start
+    while chars[pos] > " " and not (chars[pos] in [",", "'", '"', "(", ")", ":"]) and not (chars[pos] == "/" and chars[pos + 1] == "/") { pos += 1 }
+    return [chars->slice(start, pos)->join(""), skip(chars, pos)]
+}
+
+fn isLabel(word: string): bool => word != "" and word != "not" and not (word->first() ?? "0")->isNumeric() and word->lower()->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789_")
+
+// Reads `distance 12, toll, not open, kind 'dual carriageway'` into a map.
+fn readValues(chars: list, start: int, line: int, held: map): map {
+    var values = held
+    var pos = start
+    while true {
+        var word = readWord(chars, pos)
+        var name: string = word[0]
+        var value: any = true
+        pos = word[1]
+        if name == "not" {
+            word = readWord(chars, pos)
+            name = word[0]
+            value = false
+            pos = word[1]
+        }
+        if not isLabel(name) { malformed(line, name == "" ? "expected the name of a value" : "'{name}' is not a name for a value") }
+        if name == "from" or name == "to" { malformed(line, "{name} is an end of the edge, so choose another name") }
+        if values->has(name) { malformed(line, "{name} is given twice") }
+        if value and chars[pos] != "," and chars[pos] != "" {
+            if chars[pos] == "'" or chars[pos] == '"' {
+                word = quoted(chars, pos, line)
+                value = word[0]
+            } else {
+                word = readWord(chars, pos)
+                if word[0] == "" { malformed(line, "unexpected {chars[pos]} after {name}") }
+                value = word[0]->isNumeric() ? numberOf(word[0], line) : word[0] == "true" ? true : word[0] == "false" ? false : word[0]
+            }
+            pos = word[1]
+        }
+        if name == "weight" and not isNumber(value) { malformed(line, "a weight is a number") }
+        values[name] = value
+        if chars[pos] == "" { return values }
+        if chars[pos] != "," { malformed(line, "expected a comma after {name}") }
+        pos = skip(chars, pos + 1)
+    }
+    return values
+}
+
+// Splits a line such as `a -> b (12)` without looking at each letter, as most lines of a large block are like it.
+// Any other line gives null and goes to the scanner, which also says what is wrong with it.
+fn readPlain(text: string, operator: string, line: int): list? {
+    let parts = text->split(operator)
+    if parts.length != 2 or text->contains(operator == "->" ? "--" : "->") { return null }
+    let from = parts[0]->trim()
+    var to = parts[1]->trim()
+    var row: list = []
+    if to->endsWith(")") {
+        let open = to->indexOf("(")
+        let weight = to->slice(open + 1, to.length - 1)->trim()
+        if open < 1 or not weight->isNumeric() { return null }
+        to = to->slice(0, open)->trim()
+        row = [from, to, numberOf(weight, line)]
+    } else {
+        row = [from, to]
+    }
+    for end in 0..2 {
+        let name = row[end]
+        if name == "" or name->contains(" ") or name->contains("(") or name->contains(")") or name->contains(">") { return null }
+        if name->isNumeric() { row[end] = numberOf(name, line) }
+    }
+    return row
+}
+
+/// Reads a graph block. Each line is a node or an edge: `a -- b` goes both ways and `a -> b` one way. An edge may give
+/// a weight in brackets, then named values and flags after a colon: `a -> b (12): toll, lanes 3`.
+/// Malformed text is a GraphError with the number of its line.
+export fn docblock(source: string): Graph<any, map> {
+    let text = source->replace("\r\n", "\n")->replace("\r", "\n")
+    let none: list<map> = []
+    var result = empty([], none, directed: false, plain: true)
+    var operator = ""
+    var rows: list = []
+    var line = 0
+    var at = 0
+    // A list holds 10,000 items, so long text is split a window at a time, each ending at a line break.
+    while at <= text.length {
+        var window = text->slice(at, at + 9000)
+        if at + window.length < text.length {
+            var stop = window->indexOf("\n", last)
+            var size = 9000
+            while stop < 0 and at + size < text.length {
+                size *= 2
+                window = text->slice(at, at + size)
+                stop = window->indexOf("\n")
+            }
+            if stop >= 0 { window = window->slice(0, stop) }
+        }
+        at += window.length + 1
+        let simple = window->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-.>(),+#&=@!?*\n")
+        for written in window->split("\n") {
+            line += 1
+            if simple and operator != "" {
+                let row = readPlain(written, operator, line)
+                if row != null {
+                    rows->push(row)
+                    continue
+                }
+            }
+            if written->trim()->startsWith("//") { continue }
+            // The scanner reads a line as a list of characters, and a list holds 10,000 items.
+            if written.length > 9998 { malformed(line, "a line with quotes, values or a comment holds at most 9,998 characters") }
+            let chars = written->chars()->push("", "")
+            let start = skip(chars, 0)
+            if chars[start] == "" { continue }
+            let left = readNode(chars, start, line)
+            var pos: int = left[1]
+            if chars[pos] == "" {
+                rows->push([left[0]])
+                continue
+            }
+            if chars[pos] == ":" { malformed(line, "only an edge carries values") }
+            let found = chars[pos] + chars[pos + 1]
+            if found != "--" and found != "->" { malformed(line, "expected -- or -> after {named(left[0])}") }
+            if operator != "" and operator != found { malformed(line, "a block has -- or -> throughout, not both") }
+            operator = found
+            let right = readNode(chars, skip(chars, pos + 2), line)
+            var value: any = null
+            pos = right[1]
+            if chars[pos] == "(" {
+                let end = chars->indexOf(")")
+                let weight = end < 0 ? "" : chars->slice(pos + 1, end)->join("")->trim()
+                if not weight->isNumeric() { malformed(line, "expected a number in the brackets") }
+                value = numberOf(weight, line)
+                pos = skip(chars, end + 1)
+            }
+            if chars[pos] == ":" {
+                value = readValues(chars, skip(chars, pos + 1), line, value == null ? {} : {weight: value})
+            } else if chars[pos] != "" {
+                malformed(line, "unexpected {chars[pos]} after the edge")
+            }
+            rows->push(value == null ? [left[0], right[0]] : [left[0], right[0], value])
+        }
+        // Adding many rows at once copies the graph less often. A window adds fewer than 5,000.
+        if rows.length >= 5000 or at > text.length {
+            result = join(Graph(directed: operator == "->", nodes: result.nodes, index: result.index), rows)
+            rows = []
         }
     }
     return result
+}
+
+// The name of a node or the text of a value as a block has it, in quotes unless it is a plain word.
+fn written(value: any): string {
+    let kind = value->type()
+    if kind == "int" or kind == "float" { return value->toString() }
+    if kind != "string" { refuse("A graph block holds names and numbers, so it cannot write " + named(value), node: value) }
+    if isLabel(value) and not (value in ["true", "false"]) { return value }
+    let escaped = value->replace("\\", "\\\\")->replace("'", "\\'")->replace("\n", "\\n")
+    if escaped->chars()->count(fn(char) => char < " " and char != "\t") > 0 { refuse("A graph block cannot write the control character in " + named(value), node: value) }
+    return "'" + escaped + "'"
+}
+
+// What an edge carries, as a block writes it. Diagrams also show values that a block cannot hold.
+fn carried(cost: any, extra: any, loose: bool): list {
+    var parts: list = []
+    for name, value in extra ?? {} {
+        if name == "from" or name == "to" or name == "weight" or value == null { continue }
+        if value->type() == "bool" {
+            parts->push(value ? name : "not " + name)
+        } else {
+            parts->push(name + " " + (loose ? value->toString() : written(value)))
+        }
+        if not loose and not isLabel(name) { refuse("A graph block cannot write a value named '{name}'") }
+    }
+    return [cost === 1 ? "" : cost->toString(), parts->join(", ")]
+}
+
+// Text inside double quotes of a Mermaid flowchart. Codes keep a name from ending the quotes, adding markup or
+// starting a directive.
+fn mermaidText(value: string): string {
+    var out = value->replace("#", "#35;")
+    for pair in [["&", "#38;"], ['"', "#34;"], ["<", "#60;"], [">", "#62;"], ["`", "#96;"], ["%", "#37;"], ["\\", "#92;"], ["\r\n", "\n"], ["\r", "\n"]] { out = out->replace(pair[0], pair[1]) }
+    return blanked(out)->replace("\n", "<br>")
+}
+
+// Text inside double quotes of a DOT file. Two backslashes keep Graphviz from reading an escape such as \N.
+fn dotText(value: string): string {
+    return blanked(value->replace("\\", "\\\\")->replace('"', '\\"')->replace("\r\n", "\n")->replace("\r", "\n"))->replace("\n", "\\n")
+}
+
+fn blanked(value: string): string => value->chars()->map(fn(char) => char < " " and char != "\n" ? " " : char)->join("")
+
+/// Writes the graph as text: the lines of a graph block, which `docblock` reads back, a Mermaid flowchart or Graphviz
+/// DOT. Names and values are escaped for each, so data cannot change the diagram.
+export fn text<N, E>(self: Graph<N, E>, as: Format = block): string {
+    if as == Format.block { return blockText(self) }
+    let mermaid = as == Format.mermaid
+    var out = mermaid ? "graph LR" : self.directed ? 'digraph {' : 'graph {'
+    for a in 0..self.nodes.length {
+        let label = self.nodes[a]->toString()
+        out += mermaid ? "\n  n{a}[\"{mermaidText(label)}\"]" : "\n  n{a} [label=\"{dotText(label)}\"]"
+    }
+    let arrow = mermaid ? (self.directed ? "-->" : "---") : self.directed ? "->" : "--"
+    for a in 0..self.nodes.length {
+        let peers = peersOf(self, a)
+        for at in 0..peers.length {
+            if not self.directed and peers[at] < a { continue }
+            let label = carried(costAt(self, a, at), extraAt(self, a, at)[0], true)->filter(fn(part) => part != "")->join(": ")
+            if label == "" {
+                out += "\n  n{a} {arrow} n{peers[at]}"
+            } else {
+                out += mermaid ? "\n  n{a} {arrow}|\"{mermaidText(label)}\"| n{peers[at]}" : "\n  n{a} {arrow} n{peers[at]} [label=\"{dotText(label)}\"]"
+            }
+        }
+    }
+    return mermaid ? out : out + "\n" + '}'
+}
+
+// Writes each edge as soon as both its nodes are due, so that the lines read back give the nodes in the same order.
+fn blockText<N, E>(self: Graph<N, E>): string {
+    let back = self.directed ? turn(view(self, true)).links : self.index.links->flatten()
+    let arrow = self.directed ? " -> " : " -- "
+    var out = ""
+    // The one node that may still wait for a line to name it. The next line does so when it begins with that node.
+    var due = -1
+    for a in 0..self.nodes.length {
+        var lines = ""
+        for b in back[a] {
+            if b > a { continue }
+            if due != -1 and due != b { out += written(self.nodes[due]) + "\n" }
+            due = -1
+            lines += edgeText(self, b, a, arrow)
+        }
+        for b in self.directed ? peersOf(self, a) : [] {
+            if b >= a { continue }
+            if due != -1 { out += written(self.nodes[due]) + "\n" }
+            due = -1
+            lines += edgeText(self, a, b, arrow)
+        }
+        if lines == "" {
+            if due != -1 { out += written(self.nodes[due]) + "\n" }
+            due = a
+        }
+        out += lines
+    }
+    if due != -1 { out += written(self.nodes[due]) + "\n" }
+    return out == "" ? "" : out->slice(0, out.length - 1)
+}
+
+fn edgeText<N, E>(self: Graph<N, E>, a: int, b: int, arrow: string): string {
+    let at = peersOf(self, a)->indexOf(b)
+    let parts = carried(costAt(self, a, at), extraAt(self, a, at)[0], false)
+    return written(self.nodes[a]) + arrow + written(self.nodes[b]) + (parts[0] == "" ? "" : " ({parts[0]})") + (parts[1] == "" ? "" : ": {parts[1]}") + "\n"
 }
