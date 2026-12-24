@@ -192,7 +192,12 @@ fn resolved(self: Setup): Setup {
             required = required->push(password)
         }
         if name == mailpit {
-            settings = settings->set("mail", {driver: "smtp", host: address, port: 1025, encryption: "none"})
+            // The `mail` settings of kscript-services.
+            var mailer = {transport: "smtp", host: address, port: 1025, encryption: "none"}
+            if self.runtime == docker { mailer = mailer->set("plain", true) }
+            settings = settings->set("mail", {
+                default: "mailpit", from: {email: "app@example.test"}, mailers: {mailpit: mailer}
+            })
         }
         if name == meilisearch {
             settings = settings->set("search", {
