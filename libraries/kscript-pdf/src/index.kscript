@@ -19,7 +19,7 @@ struct Face { name: string, widths: map, codes: map, wide: bool, fixed: bool, th
 
 struct Kit {
     settings: document.Settings, faces: list<Face>, seen: map, missing: string?,
-    size: float, lead: float, width: float, height: float, headings: list<document.Heading>, ink: string, link: string, usual: map, thick: bool
+    size: float, lead: float, width: float, height: float, headings: list<document.Heading>, ink: string, link: string, usual: map, thick: bool, pictures: list<document.Picture>
 }
 
 // How the words of a paragraph look before their own marks.
@@ -889,7 +889,7 @@ fn pictureBlocks(picture: document.Picture, frame: Frame, kit: Kit): list<Block>
         height = room
     }
     let x = frame.x + (picture.align == document.Align.right ? frame.width - width : picture.align == document.Align.left ? 0 : (frame.width - width) / 2)
-    var arts = [Art(kind: "image", x: x, y: 0, w: width, h: height, value: keyOf(picture), track: 0)]
+    var arts = [Art(kind: "image", x: x, y: 0, w: width, h: height, value: "/I{placeOf(kit.pictures, picture) + 1}", track: 0)]
     if picture.id != "" { arts->push(Art(kind: "spot", x: 0, y: 0, w: 0, h: 0, value: picture.id, track: 0)) }
     let image = Block(height: height, before: 0, keep: true, lines: [], arts: arts, kind: "")
     let made = beside([grown([image], below)], 0, 0, gapOf(frame, kit) + kit.lead * 0.2, [])
@@ -897,7 +897,22 @@ fn pictureBlocks(picture: document.Picture, frame: Frame, kit: Kit): list<Block>
 }
 
 // The same bytes are kept once, however often a picture is used.
-fn keyOf(picture: document.Picture): string => "{picture.kind} {picture.width} {picture.height} {picture.data.length} " + picture.data->slice(-24)->toBase64() + picture.data->slice(0, 60)->toBase64()
+fn placeOf(pictures: list<document.Picture>, picture: document.Picture): int {
+    for i in 0..pictures.length {
+        if pictures[i].data == picture.data => return i
+    }
+    return -1
+}
+
+fn different(pages: list<document.Page>): list<document.Picture> {
+    var pictures: list<document.Picture> = []
+    for page in pages {
+        for picture in picturesIn(page.parts) {
+            if placeOf(pictures, picture) < 0 { pictures->push(picture) }
+        }
+    }
+    return pictures
+}
 
 fn columnBlocks(columns: list<document.Column>, frame: Frame, kit: Kit): list<Block> {
     let gap = kit.size * 1.6
@@ -1002,7 +1017,7 @@ fn cut(block: Block, room: float): list<Block> {
 }
 
 struct Spot { page: int, y: float }
-struct Drawn { pages: list<string>, links: list<string>, spots: map, pictures: map, kit: Kit }
+struct Drawn { pages: list<string>, links: list<string>, spots: map, kit: Kit }
 
 fn noteBlocks(notes: list<document.Note>, numbers: string, kit: Kit): list<Block> {
     var blocks: list<Block> = []
@@ -1039,7 +1054,7 @@ fn common(pages: list<document.Page>, face: Face): map {
                 if span.style != "" or span.text->countOf(" ") > MOST_WORDS or seen.length > MOST_WORDS { continue }
                 let words = span.text->replace("\n", " ")->split(" ")->unique()
                 for i in 0..words.length {
-                    if not seen->has(words[i]) and seen.length < MOST_WORDS { seen = seen->set(words[i], wide(words[i], face)) }
+                    if not seen->has(words[i]) and seen.length < MOST_WORDS and not words[i]->contains("-") and not words[i]->contains("\u00ad") { seen = seen->set(words[i], wide(words[i], face)) }
                 }
             }
         }
@@ -1059,7 +1074,7 @@ fn drawn(self: document.Document, fonts: Fonts?, missing: string?): Drawn {
     let bare = Kit(
         settings: settings, faces: faces, seen: common(doc.pages, faces[0]), missing: missing, size: settings.size, lead: settings.size * settings.lineHeight,
         width: settings.width - around.left - around.right, height: settings.height - around.top - around.bottom, headings: doc.headings,
-        ink: ink == "" ? "" : ink + " rg" + (thick ? " " + ink + " RG" : ""), link: away + " rg" + (thick ? " " + away + " RG" : ""), usual: {}, thick: thick
+        ink: ink == "" ? "" : ink + " rg" + (thick ? " " + ink + " RG" : ""), link: away + " rg" + (thick ? " " + away + " RG" : ""), usual: {}, thick: thick, pictures: different(doc.pages)
     )
     var usual: map = {}
     for style in ["", "b", "i", "m", "^", "_", "s"] { usual = usual->set(style, inkOf(plainSpan("", style), lookOf(bare), bare)) }
@@ -1068,7 +1083,6 @@ fn drawn(self: document.Document, fonts: Fonts?, missing: string?): Drawn {
     var pages: list<string> = []
     var links: list<string> = []
     var spots: map = {}
-    var pictures: map = {}
     var bytes = 0
     var steps = 0
     // The page so far. `x` and `z` are the last place of the text in
@@ -1114,7 +1128,7 @@ fn drawn(self: document.Document, fonts: Fonts?, missing: string?): Drawn {
             if item.kind == "fill" {
                 art += (item.value == "" ? "0 g " : item.value + " ") + "{num(left)} {num(up)} {num(item.w)} {num(item.h)} re f\n"
             } else if item.kind == "image" {
-                art += "q {num(item.w)} 0 0 {num(item.h)} {num(left)} {num(up)} cm /I{pictures->get(item.value)} Do Q\n"
+                art += "q {num(item.w)} 0 0 {num(item.h)} {num(left)} {num(up)} cm {item.value} Do Q\n"
             } else if item.kind == "link" {
                 link += "{num(left)} {num(up)} {num(left + item.w)} {num(up + item.h)} {item.value}\n"
             } else {
@@ -1130,11 +1144,6 @@ fn drawn(self: document.Document, fonts: Fonts?, missing: string?): Drawn {
         for made in end ? [document.Part.pageBreak] : doc.pages[p].parts {
             var from = 0
             var plan: list<float> = []
-            let picture = pictureIn(made)
-            for item in picture {
-                let key = keyOf(item)
-                if not pictures->has(key) { pictures = pictures->set(key, pictures.length + 1) }
-            }
             if not titled {
                 held = titleBlocks(kit)
                 titled = true
@@ -1151,18 +1160,26 @@ fn drawn(self: document.Document, fonts: Fonts?, missing: string?): Drawn {
                     let chain = held
                     held = []
                     var need = 0.0
-                    for block in chain { need += block.before + block.height }
+                    var marks = ""
+                    for block in chain {
+                        need += block.before + block.height
+                        if noted {
+                            for line in block.lines { marks += line.notes }
+                        }
+                    }
+                    // A heading waits for the footnotes of the text below it too.
+                    if marks != "" and chain.length > 1 { need += noteBlocks(doc.notes, marks, kit)->map(.height)->sum() + (foot.length == 0 ? kit.lead * 0.6 : 0) }
                     var i = 0
                     var block = chain[0]
                     var part = false
                     while i < chain.length {
                         if again and banner != null {
-                            // The head of a table that goes on.
+                            // The head of a table that goes on. The page still counts as empty,
+                            // so a row that is taller than it can be cut.
                             let top: Block = banner
                             emit(top, y)
                             y += top.height
                             again = false
-                            fresh = false
                             continue
                         }
                         again = false
@@ -1179,11 +1196,11 @@ fn drawn(self: document.Document, fonts: Fonts?, missing: string?): Drawn {
                         let before = fresh ? 0 : block.before
                         let room = most - y - low
                         if block.kind == "turn" {
-                            turn = not fresh or end and pages.length == 0
+                            turn = not fresh or foot.length > 0 or end and pages.length == 0
                             i += 1
                             if i < chain.length { block = chain[i] }
                             if not turn { continue }
-                        } else if not fresh and (i == 0 and not part and need > room and need <= most or before + block.height + tall > room) {
+                        } else if not fresh and not (block.height > most and room > kit.lead * 4) and (i == 0 and not part and need > room and need <= most or before + block.height + tall > room) {
                             turn = true
                         } else {
                             var now = block
@@ -1201,7 +1218,8 @@ fn drawn(self: document.Document, fonts: Fonts?, missing: string?): Drawn {
                             if notes.length > 0 {
                                 for note in notes { foot->push(note) }
                             }
-                            low += tall
+                            // Notes that are longer than the page go on at the foot of the next.
+                            low = low + tall > most - y ? most - y : low + tall
                             if split { turn = true } else {
                                 i += 1
                                 part = false
@@ -1212,14 +1230,18 @@ fn drawn(self: document.Document, fonts: Fonts?, missing: string?): Drawn {
                             if foot.length > 0 {
                                 var at = most - low + kit.lead * 0.6
                                 art += "0 g {num(around.left)} {num(settings.height - around.top - at + kit.lead * 0.2)} {num(kit.width * 0.3)} .4 re f\n"
+                                var over: list<Block> = []
                                 for note in foot {
-                                    emit(note, at)
-                                    at += note.height
+                                    if over.length > 0 or at + note.height > most + 0.1 and at > most - low + kit.lead { over->push(note) } else {
+                                        emit(note, at)
+                                        at += note.height
+                                    }
                                 }
+                                foot = over
                             }
                             bytes += art.length + words.length + link.length * 2 + 300
                             if bytes > MOST_BYTES { tooLarge("bytes", bytes, MOST_BYTES, "Write the rest as a second document.") }
-                            pages->push(art + (words == "" ? "" : "BT\n{words}ET\n"))
+                            pages->push(art + (words == "" ? "" : "0 g BT\n{words}ET\n"))
                             links->push(link)
                             art = ""
                             words = ""
@@ -1230,9 +1252,13 @@ fn drawn(self: document.Document, fonts: Fonts?, missing: string?): Drawn {
                             font = ""
                             gap = 0
                             fresh = true
-                            foot = []
-                            low = 0
+                            low = foot.length == 0 ? 0 : foot->map(.height)->sum() + kit.lead * 0.6
+                            if low > most * 0.6 { low = most * 0.6 }
                             again = banner != null
+                            if end and foot.length > 0 {
+                                i = chain.length - 1
+                                block = chain[i]
+                            }
                         }
                     }
                 }
@@ -1241,7 +1267,7 @@ fn drawn(self: document.Document, fonts: Fonts?, missing: string?): Drawn {
             again = false
         }
     }
-    return Drawn(pages: pages, links: links, spots: spots, pictures: pictures, kit: kit)
+    return Drawn(pages: pages, links: links, spots: spots, kit: kit)
 }
 
 fn num4(value: float): string => "{(value * 10000)->round() / 10000}"
@@ -1518,21 +1544,12 @@ export fn bytes(self: document.Document, font: Fonts? = null, missing: string? =
     let kit = made.kit
     let settings = kit.settings
     let count = made.pages.length
-    let whole = made.pages->join("")
+    let whole = made.pages->join("") + running(settings.header, 0, 1, 1, kit) + running(settings.footer, 0, 1, 1, kit)
     var used: list<int> = []
     for i in 0..kit.faces.length {
         if i == 0 or whole->contains("/" + kit.faces[i].name + " ") { used->push(i) }
     }
-    // Each picture once, in the order the pages number them.
-    var pictures: list<document.Picture> = []
-    var seen: map = {}
-    for page in made.pictures.length > 0 ? self.pages : [] {
-        for picture in picturesIn(page.parts) {
-            let key = keyOf(picture)
-            if not seen->has(key) { pictures->push(picture) }
-            seen = seen->set(key, true)
-        }
-    }
+    let pictures = kit.pictures
     // Objects 1 to 4 are the catalogue, the pages, the properties and what the
     // pages use. The fonts and pictures come next, then two for each page.
     let fonts = fontObjects(used, font, settings.font, kit, 5)

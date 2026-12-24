@@ -174,17 +174,27 @@ fn sheet(paper: Paper): Size => match paper {
     legal => Size(width: 612, height: 1008)
 }
 
-/// The placeholders of a header or footer, and nothing else in braces.
-fn running(text: string): string {
-    for piece in text->split("\{")->skip(1) {
-        if not (piece->before("\}") in ["page", "pages", "title", "author", "date"]) or not piece->contains("\}") {
-            let name = piece->before("\}")
-            wrong(0, "a header or footer takes \{page\}, \{pages\}, \{title\}, \{author\} and \{date\}, not '\{{name}\}'")
+// One line, or a list with the left, the middle and the right side. A name in
+// braces is a placeholder, and there is nothing else in braces.
+fn running(line: string|list): string {
+    let sides: list = line->type() == "string" ? [line] : line
+    if sides.length > 3 { wrong(0, "a header or footer has at most three sides: left, middle and right") }
+    var texts: list<string> = []
+    for side in sides {
+        let text = scalar(side)
+        if text == null {
+            wrong(0, "each side of a header or footer has to be text")
+        } else {
+            for piece in text->split("\{")->skip(1) {
+                let name = piece->before("\}")
+                if not (name in ["page", "pages", "title", "author", "date"]) or not piece->contains("\}") {
+                    wrong(0, "a header or footer takes \{page\}, \{pages\}, \{title\}, \{author\} and \{date\}, not '\{{name}\}'")
+                }
+            }
+            texts->push(plain(text)->replace("\t", " ")->replace("\n", " "))
         }
     }
-    let line = text->replace("\t", "\u0001")
-    if line->countOf("\u0001") > 2 { wrong(0, "a header or footer has at most two tabs, between its left, middle and right") }
-    return line->split("\u0001")->map(fn(side) => plain(side)->replace("\n", " "))->join("\t")
+    return texts.length == 1 ? texts[0] : texts->join("\t")
 }
 
 /// Starts a document. Each function below adds a part, and a writer such as `toHtml` or `pdf.bytes` makes the file.
@@ -195,7 +205,7 @@ fn running(text: string): string {
 /// - margin: the space on every side, in points: `document.mm(20)`. `margins` sets each side
 /// - accent: the colour of headings and links, such as `#1a5fb4`
 /// - numbered: headings count 1, 1.1, 1.1.1
-/// - header: text at the top of each page, with \{page\}, \{pages\}, \{title\}, \{author\} or \{date\}. Tabs part left, middle and right
+/// - header: text at the top of each page, with \{page\}, \{pages\}, \{title\}, \{author\} or \{date\}. A list has the left, the middle and the right side
 /// - footer: the same at the foot of each page
 /// - labels: the words before the number of a table and a picture
 @example {
@@ -207,7 +217,7 @@ export fn new(
     title: string = "", author: string = "", date: string = "", subject: string = "", keywords: string = "", language: string = "en", titleBlock: bool = true,
     paper: Paper = a4, landscape: bool = false, paperSize: Size? = null, margin: float? = null, margins: Margins? = null,
     font: Font = serif, size: float = 11.0, lineHeight: float = 1.3, align: Align = left, accent: string = "", numbered: bool = false,
-    header: string = "", footer: string = "", labels: Labels? = null
+    header: string|list = "", footer: string|list = "", labels: Labels? = null
 ): Document {
     let own = paperSize ?? sheet(paper)
     let width = landscape ? own.height : own.width
