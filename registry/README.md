@@ -4,7 +4,7 @@
 
 **Trust setup is explicit.** Obtain the verifier through a trusted software distribution or check its SHA-256 against an independently authenticated pin **before** running it. Provision the publisher's Ed25519 public key and the expected channel and release tag through your trusted release policy. Neither a checksum from the same download nor an unverified copy of the verifier establishes that trust. There is no built-in production key.
 
-The default KScript installers check `SHA256SUMS` and compatibility. They do not call this verifier or enforce its rollback protection. An unsigned preview can still use that installer. The command below rejects any release without a valid signature.
+The KScript installers do not call this command. A released developer CLI carries the public key and checks the same signature itself: it refuses an unsigned catalogue, and setup refuses a lower signed tag than the installed one. Releases before signing began have no signature, and this command rejects them.
 
 ## Check a download
 
@@ -41,8 +41,28 @@ kscript-registry sign ./release "$CHANNEL" "$TAG" "$KSCRIPT_REGISTRY_PUBLIC_KEY"
 kscript-registry verify ./release "$CHANNEL" "$TAG" "$KSCRIPT_REGISTRY_PUBLIC_KEY" "$RUNNER_TEMP/registry-state"
 ```
 
-Publish both new files alongside the verified release. The signature is 64 raw Ed25519 bytes over the exact compact UTF-8 index, including the repository identity, schema version, channel, tag and sorted map of filenames to SHA-256 digests. The existing installer checksum list stays separate. The signer refuses to replace existing outputs. Keep unsigned previews clearly identified when no key has been provisioned.
+Publish both new files alongside the verified release. The signature is 64 raw Ed25519 bytes over the exact compact UTF-8 index, including the repository identity, schema version, channel, tag and sorted map of filenames to SHA-256 digests. The existing installer checksum list stays separate. The signer refuses to replace existing outputs.
 
-**Stable releases require a verified signature**, including manual stable editor updates. Protect the `registry-release` GitHub environment and scope the `KSCRIPT_REGISTRY_SIGNING_KEY` secret to it. Set `KSCRIPT_REGISTRY_PUBLIC_KEY` to the approved public pin. Set `KSCRIPT_REGISTRY_SIGNER_TAG` and `KSCRIPT_REGISTRY_SIGNER_SHA256` to an independently approved earlier catalogue tag and Linux x64 signer digest. Restrict write access to these variables, the secret and the workflow.
+**Every release requires a verified signature**, previews and manual stable editor updates included. Without a key the publishing job stops and nothing is published.
 
-CI checks the channel, current branch head and signer digest before passing the seed to the pinned signer. The binary being shipped never receives the seed. A separate step verifies the complete index against the public pin, channel, tag and staged assets before publication. Partial configuration, mismatched keys or failed verification stop both channels. Only a prerelease with all four signing settings absent can ship as an **unsigned preview**. Signed and unsigned previews both stay off the latest stable channel.
+### Create or replace the key
+
+An administrator of both repositories runs this once, signed in with `gh`:
+
+```sh
+bash tools/publisher_key.sh --1password Private
+```
+
+`--1password VAULT` keeps a copy in that vault. It is saved and read back before GitHub changes. Leave it out to keep no copy. With several 1Password accounts, set `OP_ACCOUNT` to the right one.
+
+Every run makes a new key, so a run that stopped can leave an unused copy. Keep the one whose name ends with the value of `KSCRIPT_REGISTRY_PUBLIC_KEY`.
+
+| Setting | Where |
+| --- | --- |
+| Secret `KSCRIPT_REGISTRY_SIGNING_KEY` | `registry-release` environment of this repository. Only `main` can use it |
+| `KSCRIPT_REGISTRY_PUBLIC_KEY`, `KSCRIPT_REGISTRY_SIGNER_TAG`, `KSCRIPT_REGISTRY_SIGNER_SHA256` | Variables of this repository |
+| `KSCRIPT_CATALOGUE_PUBLIC_KEY` | Variable of kscript-lang. Its releases accept only this publisher |
+
+The private key goes straight from memory to 1Password and GitHub. It is never shown or written to a file, and nobody can read it back from GitHub. It is stored there last: if the command stops halfway, nothing can be signed, and the same command repairs it. If it is lost or leaked, run the command with `--replace`, publish a catalogue, raise `catalogue.json` in kscript-lang to it and release KScript. An installed KScript keeps the catalogue it has, and the update brings the new key and catalogue together. A leaked key can sign for older installations until they update. One that took a higher tag from the leaked key refuses the update as a rollback: uninstall it first.
+
+Restrict write access to the variables, the secret and the workflow. CI checks the channel, current branch head and signer digest before passing the seed to the pinned signer. The binary being shipped never receives the seed. The native builds add only their twelve programs, so they cannot replace the catalogue before it is signed. A separate step verifies the complete index against the public pin, channel, tag and staged assets before publication. Missing or partial configuration, mismatched keys or failed verification stop both channels. Previews stay off the latest stable channel.
