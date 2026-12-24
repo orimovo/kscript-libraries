@@ -379,17 +379,19 @@ def check(kscript, app):
         digest.update(struct.pack(f">{len(found)}d", *found))
         count += len(found)
         exact, other = globals()[name], getattr(math, {"log_base": "log"}.get(name, name), None)
-        worst = python = 0
+        worst, python = 0, []
         for x, result in zip(given, found):
             x = x if type(x) is list else [x]
             real = exact(*x)
             away = error(result, real)
             assert away <= ERROR[name], (name, x, result, away)
             worst = max(worst, away)
-            python = max(python, error(other(*x), real)) if other else math.nan
-        # Both are close to the exact value, so a slip in `exact` would show.
-        assert not python > 8, (name, python)
-        print(f"{name:10}{len(found):8}{worst:8.3f}{python:8.3f}")
+            python.append((error(other(*x), real) if other else 0, x))
+        # A slip in `exact` would show here. The system behind Python may be far
+        # off for a few of the hardest values.
+        far = [pair for pair in python if pair[0] > 4]
+        assert len(far) < 20, (name, far[:3])
+        print(f"{name:10}{len(found):8}{worst:8.3f}{max(python)[0]:8.3f}", *max(far, default=["", [""]])[1])
     print(f"{len(names)} cases passed on the VM and standalone. {count} values measured, in units in the last place.")
     assert digest.hexdigest() == DIGEST, digest.hexdigest()
 
