@@ -27,6 +27,7 @@ fi
 "$runner" -B tests/xml.py "$cli"
 "$runner" -B tests/window.py "$cli"
 "$runner" -B tests/terminal.py "$cli"
+"$runner" -B tests/io_files.py "$cli"
 "$runner" -B tests/providers.py "$cli"
 "$runner" -B tests/docker.py "$cli"
 "$runner" -B tests/latex.py "$cli"

@@ -9,4 +9,4 @@ export import "kscript/routes" as routes
 /// Requests, status codes and methods.
 export import "kscript/http" as http
 /// Responses, contexts, headers and form input.
-export import "kscript/web" as web
+export import "kscript/web" as app

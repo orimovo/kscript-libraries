@@ -18,8 +18,9 @@ from web import HOST, listening, send, verify
 ROOT = Path(__file__).resolve().parents[1]
 LIBRARIES = ROOT / "libraries"
 BUNDLE = "kscript/website"
-MEMBERS = {"component", "html", "http", "routes", "view", "web"}
-INSTALLED = {f"kscript/{name}" for name in MEMBERS | {"middleware", "policy", "query", "router"}}
+# kscript/web is called app, because most people name the whole import web.
+MEMBERS = {name: f"kscript/{name}" for name in ("component", "html", "http", "routes", "view")} | {"app": "kscript/web"}
+INSTALLED = {*MEMBERS.values(), *(f"kscript/{name}" for name in ("middleware", "policy", "query", "router"))}
 LINE = re.compile(r'export import "([^"]+)" as (\w+)')
 # Uses each member once: words written bare, types, functions and constants.
 SOURCE = '''import "kscript/website" as web
@@ -40,8 +41,8 @@ fn home(request: web.http.Request): web.view.Html {
     let badge: Badge = {text: "new <1>"}
     return Home("world", web.component.form("/clear", {csrf: "token"}, Badge.view(badge)))
 }
-fn health(): web.web.Response => web.routes.json('{"ok":true}')
-fn plain(): web.web.Response => web.routes.html(web.html.escape("<b>"), web.http.created)
+fn health(): web.app.Response => web.routes.json('{"ok":true}')
+fn plain(): web.app.Response => web.routes.html(web.html.escape("<b>"), web.http.created)
 
 routes {
     get("/", home)->name(home)
@@ -64,9 +65,9 @@ def check_contents():
     for doc, line in zip(lines[::2], lines[1::2], strict=True):
         assert doc.startswith("/// "), doc
         target, name = LINE.fullmatch(line).groups()
-        assert target == f"kscript/{name}" and name not in members, line
+        assert name not in members, line
         members[name] = target
-    assert set(members) == MEMBERS, members
+    assert members == MEMBERS, members
     assert data["dependencies"] == {target: {"shared": True} for target in members.values()}, data
     closure, pending = set(), list(members.values())
     while pending:
@@ -108,7 +109,7 @@ def check_project(kscript, root):
     app.mkdir()
     added = cli("lib", "add", BUNDLE, "--json", cwd=app)
     assert {p["package"] for p in added["installed"]} == INSTALLED | {BUNDLE}, added
-    assert added_members(added) == {n: f"kscript/{n}" for n in MEMBERS}, added
+    assert added_members(added) == MEMBERS, added
     # One library needs one permission, and nothing was granted.
     assert [(n["package"], n["needs"]) for n in added["needs"]] == [("kscript/routes", ["listen"])], added
     path = app / "kscript.json"

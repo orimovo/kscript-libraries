@@ -5,7 +5,7 @@ Render a note as an HTML fragment. Declare `"kscript/markdown": {"path": "kscrip
 ```kscript
 import "kscript/markdown" as md
 
-let note = md.render("# Today\n- Read [the guide](/guide)\n- **Send** notes")
+let note = md.render("# Today\n\n1. Read [the guide](/guide)\n2. **Send** notes\n   - [x] to Sam")
 echo note
 ```
 
@@ -27,14 +27,74 @@ Save as `main.kscript`, run `kscript lock main.kscript`, review the graph and ru
 
 Every tag is written in a typed view, so the compiler escapes each value and `kscript/view` checks each URL again.
 
-## Rendering rules
+## What it reads
 
-* Each ordinary nonblank line becomes a paragraph. One to six leading hashes followed by a space start a heading. `- ` lines form a list. A blank line between two items, or between two blocks of one, makes it loose: each item's text becomes a paragraph. Lines indented two spaces belong to the item above them: a nested list or a further paragraph, up to six levels. A `> ` line gives a block quote with one paragraph.
-* `render(source, headingIds: true)` gives each top-level heading an `id`: lower case, spaces as hyphens, punctuation removed, letters of every script kept, repeats numbered `-1`, `-2`. `## Title {#id}` sets it: a letter, then up to 63 letters, digits, `-` and `_`. Anything else in the braces stays text. A written anchor is never given to another heading. Ids come from the text, so leave this off for untrusted input on a page where an id could collide with your own.
-* A table is a `|` header row, then a `|---|` row with one mark per column, then `|` rows. Up to 16 columns; a wider header stays text. Write `\\|` for a pipe inside a cell. Alignment colons are accepted and ignored, extra cells are dropped and short rows are not padded.
-* Use paired asterisks for emphasis, double asterisks for bold and single backticks for inline code. Emphasis may hold links and code, and a link label may hold emphasis. A marker between two spaces is text. A bare mail address becomes a `mailto:` link when it stands alone: between spaces, brackets, quotes, punctuation or Chinese, Japanese and Korean text. Anything else beside it, such as `o'` in `o'brien@…`, could be a part of the address, so it stays text. Destinations accept site paths starting with a single slash, fragments in any script, `mailto:` addresses without a query and simple HTTPS URLs, each up to 1,024 characters. A fragment outside plain ASCII is percent-encoded, which browsers decode. Whitespace, quotes, backslashes, percent escapes and user information are excluded. Unsupported links stay text. Check allowed domains separately when needed.
-* Three backticks at the start of a line open a code block. A line of three backticks closes it. Otherwise the block continues to the end. The `kscript` fence highlights selected space-delimited keywords using `span.keyword`, including words in quoted text. Other language labels are ignored.
-* The renderer escapes input once, including raw HTML and existing entities. Only insert its output into an HTML body where block elements are allowed. It is unsuitable for attributes, scripts, styles or URL construction.
-* This subset omits ordered lists, general delimiter nesting, images and arbitrary HTML. Input over 65,536 Unicode characters, 10,000 lines or 9,999 characters in one line, or containing NUL, fails with `MarkdownError`.
+[CommonMark](https://spec.commonmark.org/0.31.2/), with the tables, task lists and strikethrough of GitHub.
+
+| Write | Get |
+| --- | --- |
+| `# Title` to `###### Title`, or a line of `=` or `-` under the text | A heading |
+| Lines without a blank line between them | One paragraph. The line ends stay in it, where a browser shows a space |
+| Two spaces or `\` at the end of a line | A line break |
+| `- a`, `* a` or `+ a` | A list |
+| `1. a` or `1) a` | A numbered list. It starts at the first number |
+| `- [ ] a`, `- [x] a` | A task with a tick box that cannot be changed |
+| `> a` | A quote |
+| Three or more backticks or `~`, or four spaces | Code. A label such as `js` becomes `class="language-js"` |
+| A header row, then a row such as `--- \| ---` | A table |
+| `---` on its own | A line across the page |
+| `*a*` or `_a_`, `**a**` or `__a__`, `~~a~~` | Emphasis, bold, struck out |
+| `[a](/b "Title")`, `![a](/b.png "Title")` | A link, a picture |
+| `https://example.org/a`, `me@example.org`, `<https://example.org/a>` | A link |
+| `\*` | The mark itself |
+
+Items, quotes and lists hold blocks of any kind, each indented as far as the text of its item. A blank line between two items, or between two blocks of one, puts the text of each item of that list in a paragraph.
+
+## Differences from CommonMark
+
+| Text | Result |
+| --- | --- |
+| HTML and entities such as `&copy;` | Shown as typed. Everything is escaped once |
+| `[a][b]` with `[b]: /c`, footnotes | Shown as typed |
+| Link with an address outside the rules below | Shown as typed |
+| Emphasis beside Chinese, Japanese or Korean text | Needs no space around it |
+| `kscript` code | Selected words sit in `span.keyword`, also in quoted text |
+| Lists and quotes inside each other | Up to seven lists or 13 quotes deep. What is deeper is text |
+| Marks and links inside each other | Up to twelve deep. Deeper ones show their text only |
+| A paragraph of more than 9,999 characters | Read in parts of whole lines. A mark that closes in a later part is text |
+| Tables | Up to 16 columns; a wider header stays text. Both first rows need a `\|`. Write `\\|` for one inside a cell. Alignment is ignored, extra cells are dropped and short rows stay short |
+
+## Addresses
+
+| Address | Link | Picture |
+| --- | --- | --- |
+| Site path such as `/guide` | Yes | Yes |
+| `https://` with a plain host | Yes | Yes |
+| `#name`, in any script | Yes | No |
+| `mailto:` with one plain address | Yes | No |
+| `http://`, `//host`, `javascript:`, `data:`, relative paths and all others | No | No |
+
+* An address has up to 1,024 characters. White space, quotes, backslashes, brackets, `%` and user names are refused. A fragment outside plain ASCII is percent-encoded, which browsers decode.
+* A bare address is linked in full or not at all, so it stays text beside anything that could be a part of it: `o'brien@example.org`, `https://example.org/a_(b)`, `https://example.org/1,234`.
+* A picture loads as soon as the page opens, so its host sees each reader. For text from strangers, limit hosts with the `img-src` rule of the page's content security policy. Check allowed domains separately when needed.
+
+## Anchors
+
+`headingIds: true` makes an id from the text of a heading: lower case, spaces as hyphens, punctuation removed, letters of every script kept, repeats numbered `-1`, `-2`. `## Title {#id}` sets it: a letter, then up to 63 letters, digits, `-` and `_`. Anything else in the braces stays text. A written anchor is never given to another heading. Leave this off for untrusted text on a page where an id could collide with your own.
+
+## Limits
+
+`MarkdownError` is thrown for NUL, and beyond any of these:
+
+| Part | Limit |
+| --- | --- |
+| Whole text | 65,536 characters and 10,000 lines |
+| One line | 9,999 characters |
+| Blocks | 10,000. Each list, item, quote and paragraph is one, so the longest list has 4,999 items |
+| Marks of emphasis | 10,000 outside code blocks. `*`, `**`, `_`, `__`, `~` and `~~` are one each |
+
+Marks take time. The hardest text of full size takes about 35 million of the 50 million steps that one run has, which took 0.7 seconds in a request on a Mac. One of 8,000 characters takes at most 7 million steps. Set such a limit for text from strangers, above all where a page shows several.
+
+Insert the output only where an HTML body takes block elements, never into an attribute, script, style or URL.
 
 Run `python3 -B tests/portable.py /path/to/kscript` at the repository root for locked VM and standalone checks.

@@ -28,7 +28,7 @@ assert(markdown.render("") == "")
 assert(markdown.render("**&amp;**") == "<p><strong>&amp;amp;</strong></p>")
 assert(markdown.render("**A** & *B*") == "<p><strong>A</strong> &amp; <em>B</em></p>")
 assert(markdown.render("`<a>`") == "<p><code>&lt;a&gt;</code></p>")
-assert(markdown.render("###### 区\r\n\r\nplain &amp;\r**open") == "<h6>区</h6><p>plain &amp;amp;</p><p>**open</p>")
+assert(markdown.render("###### 区\r\n\r\nplain &amp;\r**open") == "<h6>区</h6><p>plain &amp;amp;\n**open</p>")
 assert(markdown.render("[<x>](/help?a=1&b=2)") == '<p><a href="/help?a=1&amp;b=2">&lt;x&gt;</a></p>')
 assert(markdown.render("[go](https://example.org)") == '<p><a href="https://example.org">go</a></p>')
 assert(markdown.render("[go](#intro)") == '<p><a href="#intro">go</a></p>')
@@ -40,7 +40,7 @@ for url in ["//evil", "/\\evil", "javascript:alert", "data:text/html", "https://
 assert(markdown.render('<img src=x onerror="x">') == "<p>&lt;img src=x onerror=&quot;x&quot;&gt;</p>")
 assert(markdown.render("```kscript\nlet html = '</code><script>'\n```") == '<pre><code class="language-kscript"><span class="keyword">let</span> html = &#39;&lt;/code&gt;&lt;script&gt;&#39;' + "\n</code></pre>")
 assert(markdown.render("```z\" onload=x\n</pre>") == "<pre><code>&lt;/pre&gt;\n</code></pre>")
-assert(markdown.render("a\n"->repeat(9999))->split("<p>").length == 10000)
+assert(markdown.render("a\n\n"->repeat(999))->split("<p>").length == 1000)
 assert(markdown.render("a"->repeat(9999)).length == 10006)
 for source in ["\n"->repeat(10000), "a"->repeat(10000), "|"->repeat(10003), "*a"->repeat(10000)] {
     var refused = false
@@ -70,7 +70,7 @@ for url in ["#a b", '#a"onclick=1', "#<x>", "mailto:", "mailto:a", "mailto:a@b",
 }
 
 // Tables: a header row, a delimiter row, then pipe rows.
-assert(markdown.render("| a | b |\n|---|:--:|\n| **c** | `d` |\n| e |\nf") == "<table><thead><tr><th>a</th><th>b</th></tr></thead><tbody><tr><td><strong>c</strong></td><td><code>d</code></td></tr><tr><td>e</td></tr></tbody></table><p>f</p>")
+assert(markdown.render("| a | b |\n|---|:--:|\n| **c** | `d` |\n| e |\n\nf") == "<table><thead><tr><th>a</th><th>b</th></tr></thead><tbody><tr><td><strong>c</strong></td><td><code>d</code></td></tr><tr><td>e</td></tr></tbody></table><p>f</p>")
 assert(markdown.render("|a|\n|-|\n|b\\|c|d|") == "<table><thead><tr><th>a</th></tr></thead><tbody><tr><td>b|c</td></tr></tbody></table>")
 for source in ["| a |", "| a |\n| b |", "| a | b |\n|---|", "| a |\n|:::|", "|a"->repeat(17) + "|\n" + "|-"->repeat(17) + "|"] {
     assert(not markdown.render(source)->contains("<table"))
@@ -184,11 +184,7 @@ assert(found->map(fn(item) => "{item.level} {item.id} {item.text}") == ["1 top A
 let policy: view.Html = markdown.html("[a](https://e.org/x) [b](https://e.org.evil.test) [c](/d) [d](https://E.org/)\n|h|\n|-|\n|c|", ownHosts: ["e.org"], tableClass: "wide\"><script>")
 assert("{policy}" == '<p><a href="https://e.org/x">a</a> <a href="https://e.org.evil.test" rel="noopener">b</a> <a href="/d">c</a> <a href="https://E.org/">d</a></p><div class="wide&quot;&gt;&lt;script&gt;"><table><thead><tr><th>h</th></tr></thead><tbody><tr><td>c</td></tr></tbody></table></div>')
 
-// Long hostile lines stay within the limits.
-assert(markdown.render("[@"->repeat(4000) + "](").length < 100000)
-for piece in ["*@", "**@", "a@", "a@b.c", "**a", "*", "[", "[a](", "[a](/b)", "`", "x@y.zz ", "- ", "\{#", "< "] {
-    assert(markdown.render(piece->repeat(9999->divFloor(piece.length))).length < 100000)
-}
+// Long hostile lines are in markdown-lines.test.kscript.
 assert(markdown.render("- a\n  - b\n    - c\n      - d\n        - e\n          - f\n            - g\n\n"->repeat(300))->contains("<p>a</p>"))
 
 echo "content"

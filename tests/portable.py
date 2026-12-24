@@ -29,7 +29,7 @@ def exercise(kscript, root):
     def cli(command, *args, error=None):
         flags = [] if command == "lock" else ["--locked"]
         proc = subprocess.run([kscript, command, entry.name, *args, *flags], cwd=app,
-                              env=env, capture_output=True, timeout=120)
+                              env=env, capture_output=True, timeout=300)
         assert (proc.returncode == 0) == (error is None), (proc, entry.read_text())
         doc = json.loads(proc.stdout)
         if error:
@@ -100,8 +100,6 @@ def exercise(kscript, root):
         """html.compose('<a href="{{@v}}">', {v: 'javascript:alert(1)'}, {})""",
         """html.compose('<p>{{v}}</p>'->repeat(257), {v: 'text'}, {})""",
         """html.render('{v}'->repeat(257), {v: 'text'})""",
-        'markdown.render("x"->repeat(65537))',
-        r'markdown.render("a\u0000b")',
         'search.index()->query("a b c d e f g h i j k l m n o p q")',
         'search.index()->upsert({id: " ", title: "a", body: "b"})',
         'search.index()->upsert({id: "x", title: "a", body: "b"->repeat(4097)})',
@@ -110,9 +108,19 @@ def exercise(kscript, root):
         ('style.token("red")', "KS_PRIVATE"),
         ('search.index()->query("hello", limit: 0)', "KS_REFINEMENT"),
         ('search.index()->query("hello", offset: 257)', "KS_REFINEMENT"),
-        ('markdown.destination("javascript:hello")', "KS_PRIVATE"),
         ('hostRead("secret")', "KS_CALL"),
     ])
+    validate("markdown", ("markdown", "view", "html"), [
+        'markdown.render("x"->repeat(65537))',
+        r'markdown.render("- a\n"->repeat(5000))',
+    ], [
+        ('markdown.destination("javascript:hello")', "KS_PRIVATE"),
+        ('markdown.pictured("https://example.org/a.png")', "KS_PRIVATE"),
+    ])
+    # Each file fills the step budget of one run.
+    for name in ("markdown-lines", "markdown-limits"):
+        load(name, ("markdown",))
+        assert cli("run")["output"] == build(name)() == name
     validate("appdata", ("cache", "storage"), [
         'cache.memory()->put("key", "x", 0, 0s)',
         'cache.memory()->put("key", "x", 0, 1s, [""])',

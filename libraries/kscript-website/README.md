@@ -24,7 +24,7 @@ view Home(name: string) {
 }
 
 fn home(request: web.http.Request): web.view.Html => Home("world")
-fn health(): web.web.Response => web.routes.json('{"ok":true}')
+fn health(): web.app.Response => web.routes.json('{"ok":true}')
 
 routes {
     get("/", home)->name(home)
@@ -41,7 +41,7 @@ Run `kscript lock main.kscript`, then `kscript serve`.
 | `web.component` | [kscript/component](../kscript-component/README.md) | `component Card { ... }` |
 | `web.routes` | [kscript/routes](../kscript-routes/README.md) | `routes { ... }`, `web.routes.json(text)` |
 | `web.http` | [kscript/http](../kscript-http/README.md) | `web.http.Request`, `web.http.notFound` |
-| `web.web` | [kscript/web](../kscript-web/README.md) | `web.web.Context`, `web.web.Response` |
+| `web.app` | [kscript/web](../kscript-web/README.md) | `web.app.Context`, `web.app.Response` |
 
 `view`, `component` and `routes` are written bare. A member that no file names is not compiled or locked. To use another library for one of them, import it with that name: `import "acme/view" as view`.
 
