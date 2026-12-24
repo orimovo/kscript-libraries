@@ -57,7 +57,7 @@ import "kscript/mail" as mail
 import "kscript/pdf" as pdf
 
 let invoice = document.new(title: "Invoice 7")->text("Thank you.")
-let note = mail.compose("shop@books.test", "ann@books.test", "Your invoice", "Hi Ann")
+let note = mail.compose(to: "ann@books.test", subject: "Your invoice", text: "Hi Ann")
     ->attach("Invoice 7.pdf", pdf.bytes(invoice))
 echo note.files.length
 ```
