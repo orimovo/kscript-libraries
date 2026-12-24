@@ -23,8 +23,10 @@ ROOT = Path(__file__).resolve().parents[1]
 FIRST, LAST = 946684800, 2240611200
 STEADY = ["Europe/London", "Europe/Paris", "America/New_York", "America/Los_Angeles", "Australia/Sydney",
           "Australia/Lord_Howe", "Asia/Tokyo", "Asia/Kolkata", "Pacific/Auckland", "Asia/Kathmandu"]
-OFFSETS = '''import "kscript/timezone" as timezone
+OFFSETS = '''import "kscript/calendar" as calendar
+import "kscript/timezone" as timezone
 fn all(zone: string, moments: string): string => moments->split(" ")->map(fn(at) => timezone.offsetAt(zone, at->toInt()))->join(" ")
+fn summers(zone: string, moments: string): string => moments->split(" ")->map(fn(at) => timezone.isSummerTime(zone, calendar.fromUnix(at->toInt()) ?? throw Bad "A moment"))->join(" ")
 '''
 LINES = '''import "kscript/timezone" as timezone
 fn ticks(cron: string, zone: string, from: int, until: int): string {
@@ -127,6 +129,13 @@ def exercise(cli, root):
         expected = [" ".join(str(offset(ZoneInfo(name), at)) for at in moments[name]) for name in zones]
         for output in outputs("offsets", text):
             assert output.split("\n")[:len(zones)] == expected
+        # Zones without a rule of their own for what the winter or the summer is.
+        steady = [name for name in STEADY if name in known]
+        text = OFFSETS + "".join(f'echo summers("{name}", "{" ".join(map(str, moments[name]))}")\n' for name in steady)
+        expected = [" ".join("true" if datetime.fromtimestamp(at, ZoneInfo(name)).dst() else "false" for at in moments[name])
+                    for name in steady]
+        for output in outputs("summers", text):
+            assert output.split("\n")[:len(steady)] == expected, (output, expected)
 
     # Around the changes of four zones, and at any other time.
     cases = []

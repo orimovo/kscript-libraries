@@ -1,66 +1,50 @@
 # kscript/calendar
 
-Read and write dates, move them, measure between them and convert fixed UTC offsets with [pure KScript](src/index.kscript). The package has no dependencies or host permissions. It has no clock: the caller supplies the date and offset. It is tested with KScript 0.16.0.
+Months, periods, weeks, patterns and cron lines for the [`date` and `datetime`](https://github.com/orimovo/kscript-lang/blob/main/docs/native-types.md#dates-and-times) of the language, in [pure KScript](src/index.kscript). The package has no dependencies and needs no host permission: where a moment is left out, your own file reads the clock.
 
 ```kscript
 import "kscript/calendar" as calendar
 
-let issued: calendar.Date? = calendar.parseDate("2024-01-31")
-let due = calendar.addMonths(issued, 1)
-echo calendar.formatDate(due) ?? throw Date "Invalid due date"
-echo calendar.daysBetween(issued, due)
-
-let local = calendar.parseDateTime("2024-03-01T00:15:00+05:30")
-echo calendar.formatDateTime(calendar.toUtc(local)) ?? throw Date "Invalid local time"
+let issued: date = "2024-01-31"
+echo calendar.addMonths(issued, 1)                     // 2024-02-29
+echo calendar.firstDay(month, "2026-11-19")            // 2026-11-01
+echo calendar.yearsBetween("1990-12-01", "2026-11-19") // 35
+echo calendar.formatDateAs(issued, calendar.longDate)  // 31 January 2024
 ```
 
 | I want to | Write |
 | --- | --- |
-| Move a time | `add(meeting, 1h30m)`, `add(meeting, -2h)` |
-| Move a date | `addDays(day, 7)`, `addMonths(day, 1)`, a year is `addMonths(day, 12)` |
-| Measure | `timeBetween`, `daysBetween`, `monthsBetween`, `yearsBetween`, each `(start, end)` |
-| Find the ends of a period | `firstDay(day, month)`, `lastDay(day, quarter)`, `startOf(now, week)`, `endOf(now, year)` |
-| Write for people | `formatDateAs(day, "ddd d MMM yyyy")`, `formatDateTimeAs(now, "HH:mm")` |
+| Move a date or a time | `day + 7d`, `meeting - 2h`: the language does it. Months: `calendar.addMonths(day, 1)` |
+| Measure | `end - start` is a duration. `daysBetween`, `monthsBetween`, `yearsBetween`, each `(start, end)`, count whole ones |
+| An age | `yearsBetween(birthday)`. The end is today when left out |
+| Find the ends of a period | `firstDay(month)`, `lastDay(quarter, day)`, `startOf(week)`, `endOf(year, at)` |
+| Write for people | `formatDateAs(day, "ddd d MMM yyyy")`, `formatDateTimeAs(at, "HH:mm")` |
 | Read what people type | `parseDateAs("22 Nov 2026", "d MMM yyyy")`, `parseDateTimeAs(text, pattern)` |
-| Use Unix timestamps | `fromUnix(seconds)`, `toUnix(value)` |
-| Find a week number | `isoWeek(day)` gives `{year, week}` |
-| Follow a cron schedule | `nextCron("0 9 * * mon-fri", now)`, `lastCron(…)` |
+| Read a date that may be wrong | `parseDate(text)`, `parseDateTime(text)`: null when it is no date |
+| Use Unix timestamps | `fromUnix(seconds)`, `toUnix(at)` |
+| Find a week or a weekday | `isoWeek(day)` gives `{year, week}`, `dayOfWeek(day)` gives 1 (Monday) to 7 |
+| Follow a cron schedule | `nextCron("0 9 * * mon-fri")`, `lastCron(…)` |
 
-## Supported input
-
-The parser accepts a strict ISO 8601 subset. Use ASCII digits, the exact widths and separators below, uppercase `T` and `Z`, and no surrounding whitespace.
-
-| Parser and formatter | Value | Accepted text |
-| --- | --- | --- |
-| `parseDate`, `formatDate` | `Date` with integer `year`, `month`, `day` | `YYYY-MM-DD` from `0001-01-01` through `9999-12-31` in the proleptic Gregorian calendar |
-| `parseTime`, `formatTime` | `Time` with integer `hour`, `minute`, `second` | `HH:MM:SS` from `00:00:00` through `23:59:59`, whole seconds only |
-| `parseOffset`, `formatOffset` | Signed integer minutes east of UTC | `Z` or `±HH:MM` through ±14:00 inclusive. Minutes range from 00 to 59. Zero accepts `Z` or `+00:00` and formats as `Z`. The unknown offset `-00:00` is rejected. |
-| `parseDateTime`, `formatDateTime` | `DateTime` with `date: Date`, `time: Time`, `offsetMinutes: int` | `YYYY-MM-DDTHH:MM:SS` immediately followed by a required offset |
-
-Invalid text, impossible field values and out-of-range results return `null`. Formatters validate fields even for records constructed by hand. Passing a failed parse to a formatter or date operation propagates `null`. KScript checks field names and types at the interface boundary.
-
-## Arithmetic
-
-- `isLeapYear(year)` applies the Gregorian rule throughout the range and returns false for unsupported years. `daysInMonth(year, month)` returns 28 to 31 or `null` for an invalid year or month.
-- `dayOfWeek(date)` returns Monday as 1 through Sunday as 7. `daysBetween(start, end)` returns the signed difference `end - start` in calendar days.
-- `addDays(date, days)` and `addMonths(date, months)` accept signed integer deltas. Month shifts clamp the day to the last day of the destination month when needed.
-- `add(value, by)` moves a `DateTime` by a duration and keeps its offset. A time holds whole seconds, so the result drops any part of a second.
-- `timeBetween(start, end)` is an exact duration and takes offsets into account. `monthsBetween` and `yearsBetween` count whole ones the way a birthday does: 31 January to 28 February is 0 months. All are negative when `end` is earlier.
-- `atOffset(value, offsetMinutes)` preserves the instant and adjusts the date and time. `toUtc(value)` selects zero minutes. Parsing checks the local date, so `0001-01-01T00:00:00+00:01` parses successfully but converting it to UTC returns `null`. There are no named zones, daylight saving rules or leap seconds.
+| About | Rule |
+| --- | --- |
+| Years | 1 to 9999. `addMonths` and `fromUnix` give null outside, and a week that crosses the edge fails with `KS_DATE` |
+| Months | A day the month does not have becomes its last day |
+| Whole months and years | Counted as a birthday is: 31 January to 28 February is 0 months. Negative when the end is earlier |
+| `isLeapYear(year)`, `daysInMonth(year, month)` | `false` and `null` for a year or month that does not exist |
 
 ## Periods
 
 ```kscript
 import "kscript/calendar" as calendar
 
-let now = calendar.parseDateTime("2026-11-19T14:30:00Z")
-echo calendar.formatDateTime(calendar.startOf(now, month)) // 2026-11-01T00:00:00Z
-echo calendar.formatDateTime(calendar.endOf(now, month)) // 2026-11-30T23:59:59Z
-echo calendar.formatDate(calendar.firstDay(now?.date, week, weekStart: 7)) // 2026-11-15
-echo calendar.isoWeek(now?.date)?.week // 47
+let at: datetime = "2026-11-19T14:30:00Z"
+echo calendar.startOf(month, at) // 2026-11-01T00:00:00Z
+echo calendar.endOf(month, at) // 2026-11-30T23:59:59.999Z
+echo calendar.firstDay(week, at.date, weekStart: 7) // 2026-11-15
+echo calendar.isoWeek(at.date).week // 47
 ```
 
-A period is `day`, `week`, `month`, `quarter` or `year`. `firstDay` and `lastDay` take and return a `Date`. `startOf` and `endOf` do the same for a `DateTime`, at 00:00:00 and 23:59:59. A week starts on Monday unless `weekStart` gives another day from 1 (Monday) to 7 (Sunday). If a variable has a period's name, write `calendar.Period.month`.
+A period is `day`, `week`, `month`, `quarter` or `year`. `firstDay` and `lastDay` give a `date`. `startOf` and `endOf` give a `datetime` at the same offset, at 00:00:00 and 23:59:59.999. Left out, the day is today and the moment is now. A week starts on Monday unless `weekStart` gives another day from 1 (Monday) to 7 (Sunday). If a variable has a period's name, write `calendar.Period.month`.
 
 ## Patterns
 
@@ -68,8 +52,7 @@ A period is `day`, `week`, `month`, `quarter` or `year`. `firstDay` and `lastDay
 import "kscript/calendar" as calendar
 
 let meeting = calendar.parseDateTimeAs("22/11/2026 16:30", "dd/MM/yyyy HH:mm") ?? throw Date "Not a date"
-let later = calendar.add(meeting, 1h30m)
-echo calendar.formatDateTimeAs(later, "ddd d MMM yyyy HH:mm") // Sun 22 Nov 2026 18:00
+echo calendar.formatDateTimeAs(meeting + 1h30m, "ddd d MMM yyyy HH:mm") // Sun 22 Nov 2026 18:00
 echo calendar.formatDateAs(meeting.date, calendar.longDate) // 22 November 2026
 echo calendar.parseDateAs("31 Feb 2026", calendar.mediumDate) // null
 echo calendar.formatDateAs(meeting.date, "DD/MM/YYYY") catch calendar.PatternError => err.message
@@ -85,7 +68,7 @@ echo calendar.formatDateAs(meeting.date, "DD/MM/YYYY") catch calendar.PatternErr
 | `h` `hh` | Hour, 1 to 12. Reading needs `tt` too | 2, 02 |
 | `m` `mm`, `s` `ss` | Minute, second | 5, 05, 9, 09 |
 | `t` `tt` | Morning or afternoon | P, PM |
-| `f` to `fffffff` | Part of a second. Written as zeros and dropped when read | 0 |
+| `f` to `fffffff` | Part of a second. Milliseconds are kept, finer digits are zero or dropped | 0 |
 | `K` `zzz` | Offset. `K` writes zero as `Z`, `zzz` as `+00:00` | Z, +00:00 |
 | `'at'` `"at"` `\a` | Text to copy. `T`, `Z`, spaces and punctuation need no quotes | at |
 
@@ -101,7 +84,7 @@ A name is ordinary text, so `calendar.longDate + ", HH:mm"` adds the time.
 | Case | Result |
 | --- | --- |
 | Text that does not match, a day that does not exist or the wrong weekday | `null` |
-| A letter or run not listed, an open quote, a time letter for a `Date` or more than 100 characters | Throws `PatternError` |
+| A letter or run not listed, an open quote, a time letter for a `date` or more than 100 characters | Throws `PatternError` |
 | One letter alone, such as `d` | Throws `PatternError`. Write `%d` |
 | Reading without a year | Throws `PatternError` |
 | Reading without a month, day, time or offset | January, the 1st, 00:00:00 and UTC |
@@ -115,12 +98,11 @@ To check a pattern a person typed, write a date with it and catch `PatternError`
 ```kscript
 import "kscript/calendar" as calendar
 
-let now = calendar.parseDateTime("2026-11-21T10:00:00Z")
-echo calendar.formatDateTime(calendar.nextCron("0 9 * * mon-fri", now)) // 2026-11-23T09:00:00Z
-echo calendar.nextCron("0 25 * * *", now) catch calendar.CronError => err.message
+echo calendar.nextCron("0 9 * * mon-fri", "2026-11-21T10:00:00Z") // 2026-11-23T09:00:00Z
+echo calendar.nextCron("0 25 * * *") catch calendar.CronError => err.message
 ```
 
-`nextCron(schedule, after)` gives the next time after a moment, at the same offset. `lastCron(schedule, before)` gives the last one, at or before it. They only calculate. [kscript/timezone](../kscript-timezone/README.md) follows summer time, and [kscript/schedule](../kscript-schedule/README.md) runs things at these times.
+`nextCron(schedule, after)` gives the next time after a moment, at the same offset. `lastCron(schedule, before)` gives the last one, at or before it. The moment is now when left out. They only calculate. [kscript/timezone](../kscript-timezone/README.md) follows summer time, and [kscript/schedule](../kscript-schedule/README.md) runs things at these times.
 
 | Field | Values |
 | --- | --- |

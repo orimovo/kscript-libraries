@@ -58,24 +58,47 @@ export fn spanAt(zone: string, at: int): Span {
 @throws(ZoneError)
 export fn offsetAt(zone: string, at: int): int => spanAt(zone, at).offset
 
-/// The date and time in a zone at a moment in seconds since 1970, with its offset.
+fn moment(at: int): datetime => calendar.fromUnix(at) ?? throw ZoneError "The moment is outside the calendar" { zone: "" }
+
+/// The date and time in a zone at a moment, now when it is left out: the same moment with that
+/// zone's offset.
 @throws(ZoneError)
-export fn local(zone: string, at: int): calendar.DateTime {
-    return calendar.atOffset(calendar.fromUnix(at), offsetAt(zone, at)) ?? throw ZoneError "The moment is outside the calendar" { zone: zone }
+export fn local(zone: string, at: datetime = datetime.now()): datetime {
+    return at->withOffset(1m * offsetAt(zone, calendar.toUnix(at)))
 }
 
-/// The moments in seconds since 1970 at which clocks in a zone show this date and time: one, none
-/// when the clocks skip it, or two when they are set back over it.
+/// The date and time in a zone now. `at` is there because the caller reads the clock, not this package.
 @throws(ZoneError)
-export fn instantsOf(zone: string, date: calendar.Date, time: calendar.Time): list<int> {
-    let shown = calendar.toUnix({date: date, time: time, offsetMinutes: 0})
-    if shown == null => return []
+export fn now(zone: string, at: datetime = datetime.now()): datetime => local(zone, at)
+
+/// The date in a zone now, which can be yesterday or tomorrow here.
+@throws(ZoneError)
+export fn today(zone: string, at: datetime = datetime.now()): date => local(zone, at).date
+
+/// Whether clocks in a zone are set forward for the summer at a moment, now when it is left out.
+@throws(ZoneError)
+export fn isSummerTime(zone: string, at: datetime = datetime.now()): bool {
+    let span = spanAt(zone, calendar.toUnix(at))
+    // Ahead of the time around it, and not for good: no zone keeps summer time for ten months.
+    let from = span.from ?? 946684800
+    let until = span.until ?? 2240611200
+    let least = span.offset->min(span.before ?? span.offset)->min(span.after ?? span.offset)
+    let most = (span.before ?? least)->max(span.after ?? least)
+    return span.offset > most and until - from < 300 * 86400
+}
+
+/// The moments at which clocks in a zone show this date and time: one, none when the clocks skip
+/// it, or two when they are set back over it.
+@throws(ZoneError)
+export fn momentsOf(zone: string, day: date, hour: int, minute: int = 0, second: int = 0): list<datetime> {
+    let midnight: datetime = "{day}T00:00:00Z"
+    let shown = calendar.toUnix(midnight + 1h * hour + 1m * minute + 1s * second)
     var found: list<int> = []
     for offset in [offsetAt(zone, shown - 86400), offsetAt(zone, shown + 86400)] {
         let at = shown - offset * 60
         if offsetAt(zone, at) == offset and not (at in found) { found = found->push(at) }
     }
-    return found->sortBy(fn(at: int) => at)
+    return found->sortBy(fn(at: int) => at)->map(fn(at: int) => local(zone, moment(at)))
 }
 
 // ---- Cron lines ----
@@ -95,10 +118,11 @@ fn namesHours(cron: string): bool {
     return not line->split(" ")[1]->startsWith("*")
 }
 
-fn shown(at: int, offset: int): calendar.DateTime? => calendar.atOffset(calendar.fromUnix(at), offset)
+fn shown(at: int, offset: int): datetime => moment(at)->withOffset(1m * offset)
+fn seconds(at: datetime?): int? => at == null ? null : calendar.toUnix(at)
 
-fn before(cron: string, at: int, offset: int): int? => calendar.toUnix(calendar.lastCron(cron, shown(at, offset)))
-fn after(cron: string, at: int, offset: int): int? => calendar.toUnix(calendar.nextCron(cron, shown(at, offset)))
+fn before(cron: string, at: int, offset: int): int? => seconds(calendar.lastCron(cron, shown(at, offset)))
+fn after(cron: string, at: int, offset: int): int? => seconds(calendar.nextCron(cron, shown(at, offset)))
 
 // Whether the line names a time that the clocks skipped when they jumped at this moment.
 fn skipped(cron: string, jump: int, old: int, new: int): bool {

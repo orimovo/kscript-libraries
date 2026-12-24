@@ -1,29 +1,34 @@
 import "kscript/cache" as cache
 import "kscript/storage" as storage
 
+fn at(ms: int): datetime {
+    let start: datetime = "2026-01-01T00:00:00Z"
+    return start + 1ms * ms
+}
+
 let empty = cache.memory(3)
-let first = empty->put("feed:1", "first", 100, 1s, ["posts", "one", "posts"])
-let next = first->put("feed:2", "", 100, 2s, ["posts"])->put("feed", "public", 100, 3s)
-assert(empty->lookup("feed:1", 100) == null and first->lookup("feed:2", 101) == null)
-assert(next->lookup("feed:1", 1099) == "first" and next->lookup("feed:1", 1100) == null)
-assert(next->lookup("feed:2", 1100) == "" and next->lookup("feed:2", 2100) == null)
-assert(next->remember("feed:2", "override", 1100, 1h, ["other"]) == next)
-let updated = next->remember("feed:1", "new", 1100, 1m, ["private"])
-assert(updated->lookup("feed:1", 1100) == "new")
+let first = empty->put("feed:1", "first", 1s, ["posts", "one", "posts"], now: at(100))
+let next = first->put("feed:2", "", 2s, ["posts"], now: at(100))->put("feed", "public", 3s, now: at(100))
+assert(empty->lookup("feed:1", at(100)) == null and first->lookup("feed:2", at(101)) == null)
+assert(next->lookup("feed:1", at(1099)) == "first" and next->lookup("feed:1", at(1100)) == null)
+assert(next->lookup("feed:2", at(1100)) == "" and next->lookup("feed:2", at(2100)) == null)
+assert(next->remember("feed:2", "override", 1h, ["other"], now: at(1100)) == next)
+let updated = next->remember("feed:1", "new", 1m, ["private"], now: at(1100))
+assert(updated->lookup("feed:1", at(1100)) == "new")
 assert(updated->invalidate("one") == updated)
 let invalidated = updated->invalidate("posts")
-assert(invalidated->lookup("feed:2", 1100) == null)
-assert(invalidated->lookup("feed:1", 1100) == "new")
-assert(invalidated->lookup("feed", 1100) == "public")
+assert(invalidated->lookup("feed:2", at(1100)) == null)
+assert(invalidated->lookup("feed:1", at(1100)) == "new")
+assert(invalidated->lookup("feed", at(1100)) == "public")
 assert(next->invalidate("posts")->forget("feed") == empty)
-assert(next->purge(2100) == empty->put("feed", "public", 100, 3s))
-assert(next->purge(3100) == empty)
-let full = next->put("feed:3", "third", 400, 1s)
-assert(full->lookup("feed:1", 400) == null and full->lookup("feed:2", 400) == "")
-assert(full->lookup("feed:3", 400) == "third")
+assert(next->purge(at(2100)) == empty->put("feed", "public", 3s, now: at(100)))
+assert(next->purge(at(3100)) == empty)
+let full = next->put("feed:3", "third", 1s, now: at(400))
+assert(full->lookup("feed:1", at(400)) == null and full->lookup("feed:2", at(400)) == "")
+assert(full->lookup("feed:3", at(400)) == "third")
 assert(full->forget("missing") == full)
-let scoped = cache.memory()->put("feed", "private", 100, 1h)
-assert(scoped->lookup("feed", 101) != full->lookup("feed", 101))
+let scoped = cache.memory()->put("feed", "private", 1h, now: at(100))
+assert(scoped->lookup("feed", at(101)) != full->lookup("feed", at(101)))
 
 let files = storage.disk("notes")
 assert(files->path("2026/my_note-1.txt") == "notes/2026/my_note-1.txt")

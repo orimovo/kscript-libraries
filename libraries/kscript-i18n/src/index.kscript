@@ -176,27 +176,12 @@ export fn plural(count: int, locale: string): string {
     return "other"
 }
 
-// A run of ASCII digits of one length, or -1.
-fn digits(text: string, length: int): int {
-    if text.length != length or not text->containsOnly("0123456789") { return -1 }
-    return text->toInt()
-}
-
-/// A YYYY-MM-DD date written out in a locale, such as "3 December 2026".
-/// Returns null for a date that does not exist. Knows the plural locales.
-export fn longDate(date: string, locale: string): string? {
+/// A date written out in a locale, such as "3 December 2026". Knows the plural locales.
+export fn longDate(at: date, locale: string): string {
     let language = known(locale)
-    if date.length != 10 { return null }
-    let parts = date->split("-")
-    if parts.length != 3 { return null }
-    let year = digits(parts[0], 4)
-    let month = digits(parts[1], 2)
-    let day = digits(parts[2], 2)
-    if year < 1 or month < 1 or month > 12 or day < 1 { return null }
-    let leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
-    var last = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]
-    if month == 2 and leap { last = 29 }
-    if day > last { return null }
+    let year = at.year
+    let month = at.month
+    let day = at.day
     if language == "ja" or language == "zh" { return "{year}年{month}月{day}日" }
     let months = {
         en: ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],

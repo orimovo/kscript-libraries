@@ -1,9 +1,3 @@
-/// A calendar date: year, month and day.
-export interface Date { year: int, month: int, day: int }
-/// A time of day: hour, minute and second.
-export interface Time { hour: int, minute: int, second: int }
-/// A date and time with a UTC offset in minutes.
-export interface DateTime { date: Date, time: Time, offsetMinutes: int }
 /// An ISO 8601 week. The first days of January can belong to the last week of the year before.
 export interface Week { year: int, week: int }
 /// A stretch of the calendar with a first and a last day.
@@ -23,6 +17,12 @@ export const longDate = "d MMMM yyyy"
 /// The pattern for Sunday, 22 November 2026.
 export const fullDate = "dddd, d MMMM yyyy"
 
+/// The day a week starts on, from 1 (Monday) to 7 (Sunday).
+export type WeekStart with [int] {
+    min: 1, "A week starts on a day from 1 (Monday) to 7 (Sunday)"
+    max: 7, "A week starts on a day from 1 (Monday) to 7 (Sunday)"
+}
+
 fn validYear(year: int): bool => year >= 1 and year <= 9999
 
 /// True for a leap year in the Gregorian calendar. Years outside 1 to 9999 are never leap years.
@@ -41,90 +41,49 @@ export fn daysInMonth(year: int, month: int): int? {
     return monthLength(year, month)
 }
 
-fn validDate(date: Date): bool {
-    let limit = daysInMonth(date.year, date.month) ?? 0
-    return date.day >= 1 and date.day <= limit
-}
+fn pad(value: int, width: int = 2): string => ("0000" + value->toString())->slice(-width)
 
-fn validTime(time: Time): bool {
-    return time.hour >= 0 and time.hour < 24 and time.minute >= 0 and time.minute < 60
-        and time.second >= 0 and time.second < 60
-}
-
-fn validOffset(minutes: int): bool => minutes >= -840 and minutes <= 840
+fn dateOf(year: int, month: int, day: int): date => "{pad(year, 4)}-{pad(month)}-{pad(day)}"
 
 // Day zero is Monday 0001-01-01.
-fn dayIndex(date: Date): int {
-    let years = date.year - 1
-    let leapDays = years->divFloor(4) - years->divFloor(100) + years->divFloor(400)
-    let starts = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
-    let extra = date.month > 2 and isLeapYear(date.year) ? 1 : 0
-    return years * 365 + leapDays + starts[date.month - 1] + extra + date.day - 1
+fn dayIndex(day: date): int {
+    let first: date = "0001-01-01"
+    return (day - first).ms->divFloor(86400000)
 }
 
-fn fromDayIndex(index: int): Date {
-    // Split into whole Gregorian cycles. A cycle's extra final leap day
-    // belongs to its fourth century or year, never to a fifth.
-    let cycles = index->divFloor(146097)
-    let withinCycle = index % 146097
-    let centuries = withinCycle == 146096 ? 3 : withinCycle->divFloor(36524)
-    let withinCentury = withinCycle - centuries * 36524
-    let groups = withinCentury->divFloor(1461)
-    let withinGroup = withinCentury % 1461
-    let years = withinGroup == 1460 ? 3 : withinGroup->divFloor(365)
-    let year = cycles * 400 + centuries * 100 + groups * 4 + years + 1
-    var day = withinGroup - years * 365 + 1
-    var month = 1
-    while day > monthLength(year, month) {
-        day -= monthLength(year, month)
-        month += 1
-    }
-    return {year: year, month: month, day: day}
+/// Reads a date such as 2026-11-22, or gives null for any other text and for a day that does not exist.
+/// Where a wrong date is a mistake, write `let day: date = text` instead.
+export fn parseDate(text: string): date? {
+    let day: date = text catch Type => return null
+    return day
 }
 
-/// Returns the weekday from 1 (Monday) to 7 (Sunday), or null for a null or invalid date.
-export fn dayOfWeek(date: Date?): int? {
-    if date == null or not validDate(date) { return null }
-    return dayIndex(date) % 7 + 1
+/// Reads a date and time such as 2026-11-22T16:30:00Z, or gives null for any other text.
+export fn parseDateTime(text: string): datetime? {
+    let at: datetime = text catch Type => return null
+    return at
 }
 
-/// Returns the signed number of days from start to end, or null when either date is null or invalid.
-export fn daysBetween(start: Date?, end: Date?): int? {
-    if start == null or end == null or not validDate(start) or not validDate(end) { return null }
-    return dayIndex(end) - dayIndex(start)
-}
+/// Returns the weekday from 1 (Monday) to 7 (Sunday).
+export fn dayOfWeek(day: date): int => dayIndex(day) % 7 + 1
 
-/// Adds days, which may be negative, to a date.
-/// Returns null for a null or invalid date or a result outside years 1 to 9999.
-export fn addDays(date: Date?, days: int): Date? {
-    if date == null or not validDate(date) { return null }
-    let index = dayIndex(date)
-    // Bound the delta before addition, even for the largest signed integer.
-    if days < -index or days > 3652058 - index { return null }
-    return fromDayIndex(index + days)
-}
+/// Returns the number of days from start to end, negative when end is earlier. The end is today when left out.
+export fn daysBetween(start: date, end: date = date.today()): int => dayIndex(end) - dayIndex(start)
 
-fn shiftMonth(date: Date, months: int): Date? {
-    let index = (date.year - 1) * 12 + date.month - 1
+/// Adds months, which may be negative. A day the month does not have becomes its last day.
+/// Returns null for a result outside years 1 to 9999.
+export fn addMonths(day: date, months: int): date? {
+    let index = (day.year - 1) * 12 + day.month - 1
     if months < -index or months >= 9999 * 12 - index { return null }
     let target = index + months
     let year = target->divFloor(12) + 1
     let month = target % 12 + 1
-    let limit = monthLength(year, month)
-    return {year: year, month: month, day: date.day > limit ? limit : date.day}
-}
-
-/// Adds months to a date, clamping the day to the target month length.
-/// Returns null for a null or invalid date or a result outside years 1 to 9999.
-export fn addMonths(date: Date?, months: int): Date? {
-    if date == null or not validDate(date) { return null }
-    return shiftMonth(date, months)
+    return dateOf(year, month, day.day->min(monthLength(year, month)))
 }
 
 /// Counts whole months from start to end the way a birthday does, so 31 January to 28 February is 0.
-/// Negative when end is earlier. Returns null when either date is null or invalid.
-export fn monthsBetween(start: Date?, end: Date?): int? {
-    if start == null or end == null or not validDate(start) or not validDate(end) { return null }
+/// Negative when end is earlier. The end is today when left out.
+export fn monthsBetween(start: date, end: date = date.today()): int {
     let months = (end.year - start.year) * 12 + end.month - start.month
     if months > 0 and end.day < start.day { return months - 1 }
     if months < 0 and end.day > start.day { return months + 1 }
@@ -133,211 +92,76 @@ export fn monthsBetween(start: Date?, end: Date?): int? {
 
 /// Counts whole years from start to end, such as an age. In a year without a 29 February,
 /// someone born on that day turns a year older on 1 March.
-/// Negative when end is earlier. Returns null when either date is null or invalid.
-export fn yearsBetween(start: Date?, end: Date?): int? {
+/// Negative when end is earlier. The end is today when left out.
+export fn yearsBetween(start: date, end: date = date.today()): int {
     let months = monthsBetween(start, end)
-    if months == null { return null }
     return (months - months % 12)->divFloor(12)
 }
 
 /// Returns the ISO 8601 week a date is in, with its year: 1 January 2027 is in week 53 of 2026.
-/// Returns null for a null or invalid date.
-export fn isoWeek(date: Date?): Week? {
-    if date == null or not validDate(date) { return null }
+export fn isoWeek(day: date): Week {
     // A week belongs to the year that holds its Thursday.
-    let monday = dayIndex(date) - dayIndex(date) % 7
-    let year = fromDayIndex(monday + 3).year
-    let first = dayIndex({year: year, month: 1, day: 1})
-    return {year: year, week: (monday + 3 - first)->divFloor(7) + 1}
+    let thursday = day + 1d * (3 - dayIndex(day) % 7)
+    return {year: thursday.year, week: daysBetween(dateOf(thursday.year, 1, 1), thursday)->divFloor(7) + 1}
 }
 
-/// Returns the first day of the day, week, month, quarter or year a date is in.
-/// Returns null for a null or invalid date or a week that starts before year 1.
+/// Returns the first day of the day, week, month, quarter or year a date is in. The date is today when left out.
+/// Fails with KS_DATE for a week that starts before year 1.
 /// - weekStart: the day a week starts on, from 1 (Monday) to 7 (Sunday)
-export fn firstDay(date: Date?, period: Period, weekStart: int = 1): Date? {
-    if date == null or not validDate(date) or weekStart < 1 or weekStart > 7 { return null }
+export fn firstDay(period: Period, day: date = date.today(), weekStart: WeekStart = 1): date {
     return match period {
-        Period.day => date
-        Period.week => addDays(date, -((dayIndex(date) + 8 - weekStart) % 7))
-        Period.month => {year: date.year, month: date.month, day: 1}
-        Period.quarter => {year: date.year, month: date.month - (date.month - 1) % 3, day: 1}
-        Period.year => {year: date.year, month: 1, day: 1}
+        Period.day => day
+        Period.week => day - 1d * ((dayIndex(day) + 8 - weekStart) % 7)
+        Period.month => dateOf(day.year, day.month, 1)
+        Period.quarter => dateOf(day.year, day.month - (day.month - 1) % 3, 1)
+        Period.year => dateOf(day.year, 1, 1)
     }
 }
 
-/// Returns the last day of the day, week, month, quarter or year a date is in.
-/// Returns null for a null or invalid date or a week that crosses the edge of the supported years.
+/// Returns the last day of the day, week, month, quarter or year a date is in. The date is today when left out.
+/// Fails with KS_DATE for a week that crosses the edge of the supported years.
 /// - weekStart: the day a week starts on, from 1 (Monday) to 7 (Sunday)
-export fn lastDay(date: Date?, period: Period, weekStart: int = 1): Date? {
-    let first = firstDay(date, period, weekStart)
-    if first == null { return null }
+export fn lastDay(period: Period, day: date = date.today(), weekStart: WeekStart = 1): date {
+    let first = firstDay(period, day, weekStart)
     let months = match period {
-        Period.day => 0
-        Period.week => 0
+        Period.day, Period.week => 0
         Period.month => 1
         Period.quarter => 3
         Period.year => 12
     }
-    if months == 0 { return addDays(first, period == Period.week ? 6 : 0) }
+    if months == 0 { return period == Period.week ? first + 6d : first }
     let month = first.month + months - 1
-    return {year: first.year, month: month, day: monthLength(first.year, month)}
+    return dateOf(first.year, month, monthLength(first.year, month))
 }
 
-// Call only after checking exact widths. Reject signs, whitespace and non-ASCII digits.
-fn digits(text: string, start: int, end: int): int {
-    let part = text->slice(start, end)
-    return part->containsOnly("0123456789") ? part->toInt() : -1
-}
-
-/// Parses YYYY-MM-DD with ASCII digits only. Returns null for any other text or an invalid date.
-export fn parseDate(text: string): Date? {
-    if text.length != 10 or text->slice(4, 5) != "-" or text->slice(7, 8) != "-" { return null }
-    let date: Date = {year: digits(text, 0, 4), month: digits(text, 5, 7), day: digits(text, 8, 10)}
-    return validDate(date) ? date : null
-}
-
-/// Parses HH:MM:SS with ASCII digits only. Returns null for any other text or an out-of-range value.
-export fn parseTime(text: string): Time? {
-    if text.length != 8 or text->slice(2, 3) != ":" or text->slice(5, 6) != ":" { return null }
-    let time: Time = {hour: digits(text, 0, 2), minute: digits(text, 3, 5), second: digits(text, 6, 8)}
-    return validTime(time) ? time : null
-}
-
-/// Parses Z or a signed hh:mm offset within 14 hours, returning minutes. Returns null for anything else, including -00:00.
-export fn parseOffset(text: string): int? {
-    if text == "Z" { return 0 }
-    if text.length != 6 or text->slice(3, 4) != ":" or text == "-00:00" { return null }
-    let sign = text->first()
-    if sign != "+" and sign != "-" { return null }
-    let hours = digits(text, 1, 3)
-    let minutes = digits(text, 4, 6)
-    if hours < 0 or minutes < 0 or minutes >= 60 { return null }
-    let total = hours * 60 + minutes
-    if not validOffset(total) { return null }
-    return sign == "-" ? -total : total
-}
-
-/// Parses an RFC 3339 style YYYY-MM-DDTHH:MM:SS value with a Z or hh:mm offset.
-/// Returns null for any other text.
-export fn parseDateTime(text: string): DateTime? {
-    if not (text.length in [20, 25]) or text->slice(10, 11) != "T" { return null }
-    let date = parseDate(text->slice(0, 10))
-    let time = parseTime(text->slice(11, 19))
-    let offset = parseOffset(text->slice(19))
-    if date == null or time == null or offset == null { return null }
-    return {date: date, time: time, offsetMinutes: offset}
-}
-
-fn pad(value: int, width: int = 2): string => ("0000" + value->toString())->slice(-width)
-
-fn dateText(date: Date): string => "{pad(date.year, 4)}-{pad(date.month)}-{pad(date.day)}"
-fn timeText(time: Time): string => "{pad(time.hour)}:{pad(time.minute)}:{pad(time.second)}"
-
-/// Formats a date as YYYY-MM-DD, or null for a null or invalid date.
-export fn formatDate(date: Date?): string? {
-    if date == null or not validDate(date) { return null }
-    return dateText(date)
-}
-
-/// Formats a time as HH:MM:SS, or null for a null or invalid time.
-export fn formatTime(time: Time?): string? {
-    if time == null or not validTime(time) { return null }
-    return timeText(time)
-}
-
-fn offsetText(minutes: int): string {
-    if minutes == 0 { return "Z" }
-    let sign = minutes < 0 ? "-" : "+"
-    let amount = minutes->abs()
-    return "{sign}{pad(amount->divFloor(60))}:{pad(amount % 60)}"
-}
-
-/// Formats an offset in minutes as Z or a signed hh:mm, or null when null or beyond 14 hours.
-export fn formatOffset(minutes: int?): string? {
-    if minutes == null or not validOffset(minutes) { return null }
-    return offsetText(minutes)
-}
-
-fn validDateTime(value: DateTime): bool {
-    return validDate(value.date) and validTime(value.time) and validOffset(value.offsetMinutes)
-}
-
-fn dateTimeText(value: DateTime): string {
-    return "{dateText(value.date)}T{timeText(value.time)}{offsetText(value.offsetMinutes)}"
-}
-
-/// Formats a date and time as YYYY-MM-DDTHH:MM:SS plus the offset, or null when null or invalid.
-export fn formatDateTime(value: DateTime?): string? {
-    if value == null or not validDateTime(value) { return null }
-    return dateTimeText(value)
-}
-
-fn secondOfDay(time: Time): int => time.hour * 3600 + time.minute * 60 + time.second
-
-// The moment a number of seconds after midnight. Whole days, forward or back, carry into the date.
-fn afterMidnight(date: Date, seconds: int, offsetMinutes: int): DateTime? {
-    let day = addDays(date, seconds->divFloor(86400))
-    if day == null { return null }
-    let left = seconds->modFloor(86400)
-    let time: Time = {hour: left->divFloor(3600), minute: left->divFloor(60) % 60, second: left % 60}
-    return {date: day, time: time, offsetMinutes: offsetMinutes}
-}
-
-/// Returns the same instant expressed at another offset in minutes.
-/// Returns null for a null or invalid input, an invalid offset or a date out of range.
-export fn atOffset(value: DateTime?, offsetMinutes: int?): DateTime? {
-    if value == null or offsetMinutes == null or not validDateTime(value) or not validOffset(offsetMinutes) { return null }
-    let seconds = secondOfDay(value.time) + (offsetMinutes - value.offsetMinutes) * 60
-    return afterMidnight(value.date, seconds, offsetMinutes)
-}
-
-/// Returns the same instant at offset zero, or null for a null or invalid value.
-export fn toUtc(value: DateTime?): DateTime? => atOffset(value, 0)
-
-/// Moves a date and time by a duration, back when it is negative. The offset stays the same.
-/// The result drops any part of a second. Returns null for a null or invalid value or a result outside years 1 to 9999.
-export fn add(value: DateTime?, by: duration): DateTime? {
-    if value == null or not validDateTime(value) { return null }
-    return afterMidnight(value.date, secondOfDay(value.time) + by.ms->divFloor(1000), value.offsetMinutes)
-}
-
-/// Returns the seconds since 1970-01-01T00:00:00Z, or null for a null or invalid value.
-export fn toUnix(value: DateTime?): int? {
-    if value == null or not validDateTime(value) { return null }
-    let days = dayIndex(value.date) - dayIndex({year: 1970, month: 1, day: 1})
-    return days * 86400 + secondOfDay(value.time) - value.offsetMinutes * 60
+/// Returns the seconds since 1970-01-01T00:00:00Z. Part of a second is dropped.
+export fn toUnix(at: datetime): int {
+    let start: datetime = "1970-01-01T00:00:00Z"
+    return (at - start).ms->divFloor(1000)
 }
 
 /// Returns the UTC date and time a number of seconds after 1970-01-01T00:00:00Z, or null outside years 1 to 9999.
-export fn fromUnix(seconds: int): DateTime? => afterMidnight({year: 1970, month: 1, day: 1}, seconds, 0)
-
-/// Returns the exact time from start to end, negative when end is earlier.
-/// Offsets are taken into account. Returns null when either value is null or invalid.
-export fn timeBetween(start: DateTime?, end: DateTime?): duration? {
-    let from = toUnix(start)
-    let to = toUnix(end)
-    if from == null or to == null { return null }
-    return 1s * (to - from)
+export fn fromUnix(seconds: int): datetime? {
+    if seconds < -62135596800 or seconds > 253402300799 { return null }
+    let start: datetime = "1970-01-01T00:00:00Z"
+    return start + 1s * seconds
 }
 
-/// Returns the first moment, at midnight, of the day, week, month, quarter or year a value is in.
-/// The offset stays the same. Returns null for a null or invalid value.
+// Midnight of the same day at the same offset. Every other moment of a day is counted from it.
+fn midnight(at: datetime): datetime => at - 1h * at.hour - 1m * at.minute - 1s * at.second - 1ms * at.millisecond
+
+/// Returns the first moment, at midnight, of the day, week, month, quarter or year a moment is in.
+/// The offset stays the same. The moment is now when left out.
 /// - weekStart: the day a week starts on, from 1 (Monday) to 7 (Sunday)
-export fn startOf(value: DateTime?, period: Period, weekStart: int = 1): DateTime? {
-    if value == null or not validDateTime(value) { return null }
-    let date = firstDay(value.date, period, weekStart)
-    if date == null { return null }
-    return {date: date, time: {hour: 0, minute: 0, second: 0}, offsetMinutes: value.offsetMinutes}
+export fn startOf(period: Period, at: datetime = datetime.now(), weekStart: WeekStart = 1): datetime {
+    return midnight(at) - (at.date - firstDay(period, at.date, weekStart))
 }
 
-/// Returns the last second, 23:59:59, of the day, week, month, quarter or year a value is in.
-/// The offset stays the same. Returns null for a null or invalid value.
+/// Returns the last millisecond, 23:59:59.999, of the day, week, month, quarter or year a moment is in.
+/// The offset stays the same. The moment is now when left out.
 /// - weekStart: the day a week starts on, from 1 (Monday) to 7 (Sunday)
-export fn endOf(value: DateTime?, period: Period, weekStart: int = 1): DateTime? {
-    if value == null or not validDateTime(value) { return null }
-    let date = lastDay(value.date, period, weekStart)
-    if date == null { return null }
-    return {date: date, time: {hour: 23, minute: 59, second: 59}, offsetMinutes: value.offsetMinutes}
+export fn endOf(period: Period, at: datetime = datetime.now(), weekStart: WeekStart = 1): datetime {
+    return midnight(at) + (lastDay(period, at.date, weekStart) - at.date) + 23h59m59s + 999ms
 }
 
 fn monthNames(): list<string> => ["January", "February", "March", "April", "May", "June", "July",
@@ -401,59 +225,71 @@ fn datePieces(pattern: string): list<Piece> {
     return found
 }
 
-fn writePart(part: string, value: DateTime): string {
-    let date = value.date
-    let time = value.time
-    let hour = (time.hour + 11) % 12 + 1
-    let half = time.hour < 12 ? "AM" : "PM"
+fn offsetText(offset: duration, zero: string): string {
+    if offset == 0s { return zero }
+    let minutes = offset.ms->divFloor(60000)->abs()
+    return "{offset < 0s ? "-" : "+"}{pad(minutes->divFloor(60))}:{pad(minutes % 60)}"
+}
+
+fn writePart(part: string, at: datetime): string {
+    let day = at.date
+    let hour = (at.hour + 11) % 12 + 1
+    let half = at.hour < 12 ? "AM" : "PM"
     return match part {
-        "d" => "{date.day}"
-        "dd" => pad(date.day)
-        "ddd" => weekdayNames()[dayIndex(date) % 7]->slice(0, 3)
-        "dddd" => weekdayNames()[dayIndex(date) % 7]
-        "M" => "{date.month}"
-        "MM" => pad(date.month)
-        "MMM" => monthNames()[date.month - 1]->slice(0, 3)
-        "MMMM" => monthNames()[date.month - 1]
-        "yy" => pad(date.year % 100)
-        "yyyy" => pad(date.year, 4)
-        "H" => "{time.hour}"
-        "HH" => pad(time.hour)
+        "d" => "{at.day}"
+        "dd" => pad(at.day)
+        "ddd" => weekdayNames()[dayIndex(day) % 7]->slice(0, 3)
+        "dddd" => weekdayNames()[dayIndex(day) % 7]
+        "M" => "{at.month}"
+        "MM" => pad(at.month)
+        "MMM" => monthNames()[at.month - 1]->slice(0, 3)
+        "MMMM" => monthNames()[at.month - 1]
+        "yy" => pad(at.year % 100)
+        "yyyy" => pad(at.year, 4)
+        "H" => "{at.hour}"
+        "HH" => pad(at.hour)
         "h" => "{hour}"
         "hh" => pad(hour)
-        "m" => "{time.minute}"
-        "mm" => pad(time.minute)
-        "s" => "{time.second}"
-        "ss" => pad(time.second)
+        "m" => "{at.minute}"
+        "mm" => pad(at.minute)
+        "s" => "{at.second}"
+        "ss" => pad(at.second)
         "t" => half->first()
         "tt" => half
-        "K" => offsetText(value.offsetMinutes)
-        "zzz" => value.offsetMinutes == 0 ? "+00:00" : offsetText(value.offsetMinutes)
-        // A time holds whole seconds, so every fraction is zero.
-        any => "0"->repeat(part.length)
+        "K" => offsetText(at.offset, "Z")
+        "zzz" => offsetText(at.offset, "+00:00")
+        any => (pad(at.millisecond, 3) + "0000")->slice(0, part.length)
     }
 }
 
-fn write(found: list<Piece>, value: DateTime): string {
-    return found->map(fn(piece: Piece) => piece.part ? writePart(piece.text, value) : piece.text)->join("")
+fn write(found: list<Piece>, at: datetime): string {
+    return found->map(fn(piece: Piece) => piece.part ? writePart(piece.text, at) : piece.text)->join("")
 }
 
 /// Writes a date the way a pattern says, such as ddd d MMM yyyy, or a named one such as calendar.longDate.
-/// Returns null for a null or invalid date. Names are in English.
+/// Names are in English.
 @throws(PatternError)
-export fn formatDateAs(date: Date?, pattern: string): string? {
-    let found = datePieces(pattern)
-    if date == null or not validDate(date) { return null }
-    return write(found, {date: date, time: {hour: 0, minute: 0, second: 0}, offsetMinutes: 0})
+export fn formatDateAs(day: date, pattern: string): string => write(datePieces(pattern), "{day}T00:00:00Z")
+
+/// Writes a date and time the way a pattern says, such as d MMM yyyy, HH:mm. Names are in English.
+@throws(PatternError)
+export fn formatDateTimeAs(at: datetime, pattern: string): string => write(pieces(pattern), at)
+
+// Call only after checking exact widths. Reject signs, whitespace and non-ASCII digits.
+fn digits(text: string, start: int, end: int): int {
+    let part = text->slice(start, end)
+    return part->containsOnly("0123456789") ? part->toInt() : -1
 }
 
-/// Writes a date and time the way a pattern says, such as d MMM yyyy, HH:mm.
-/// Returns null for a null or invalid value. Names are in English.
-@throws(PatternError)
-export fn formatDateTimeAs(value: DateTime?, pattern: string): string? {
-    let found = pieces(pattern)
-    if value == null or not validDateTime(value) { return null }
-    return write(found, value)
+// Minutes of Z or a signed hh:mm, or null. The date and time read with it checks how far it may go.
+fn readOffset(text: string): int? {
+    if text == "Z" { return 0 }
+    if text.length != 6 or text->slice(3, 4) != ":" or text == "-00:00" { return null }
+    let sign = text->first()
+    let hours = digits(text, 1, 3)
+    let minutes = digits(text, 4, 6)
+    if not (sign in ["+", "-"]) or hours < 0 or minutes < 0 or minutes >= 60 { return null }
+    return (hours * 60 + minutes) * (sign == "-" ? -1 : 1)
 }
 
 // What a part read from the start of some text: which field, its value and how many characters it took.
@@ -484,10 +320,15 @@ fn readPart(part: string, text: string): Reading? {
     if letter == "d" and size > 2 { return readName("weekday", weekdayNames(), size == 3, text) }
     if letter == "M" and size > 2 { return readName("month", monthNames(), size == 3, text) }
     if letter == "t" { return readName("half", size == 1 ? ["A", "P"] : ["AM", "PM"], false, text) }
-    if letter == "f" { return readNumber("fraction", size, size, text) }
+    if letter == "f" {
+        let part = text.length < size ? -1 : digits(text, 0, size)
+        // Milliseconds are kept, and what is finer is dropped.
+        if part < 0 { return null }
+        return {field: "fraction", value: (text->slice(0, size) + "00")->slice(0, 3)->toInt(), length: size}
+    }
     if letter in ["K", "z"] {
         let length = letter == "K" and text->startsWith("Z") ? 1 : 6
-        let offset = text.length < length ? null : parseOffset(text->slice(0, length))
+        let offset = text.length < length ? null : readOffset(text->slice(0, length))
         if offset == null { return null }
         return {field: "offset", value: offset, length: length}
     }
@@ -516,7 +357,7 @@ fn checkReadable(pattern: string, found: list<Piece>) {
     }
 }
 
-fn read(text: string, found: list<Piece>): DateTime? {
+fn read(text: string, found: list<Piece>): datetime? {
     // No pattern can match longer text.
     if text.length > 1000 { return null }
     var rest = text
@@ -540,13 +381,11 @@ fn read(text: string, found: list<Piece>): DateTime? {
     let hour: int = fields->get("hour", clock % 12 + (afternoon ? 12 : 0))
     let told = fields->has("half") or fields->has("clock")
     if (told and (hour >= 12) != afternoon) or (fields->has("clock") and hour % 12 != clock % 12) { return null }
-    let value: DateTime = {
-        date: {year: fields->get("year"), month: fields->get("month", 1), day: fields->get("day", 1)},
-        time: {hour: hour, minute: fields->get("minute", 0), second: fields->get("second", 0)},
-        offsetMinutes: fields->get("offset", 0)
-    }
-    if not validDateTime(value) { return null }
-    let weekday = dayIndex(value.date) % 7 + 1
+    let day = "{pad(fields->get("year"), 4)}-{pad(fields->get("month", 1))}-{pad(fields->get("day", 1))}"
+    let time = "{pad(hour)}:{pad(fields->get("minute", 0))}:{pad(fields->get("second", 0))}.{pad(fields->get("fraction", 0), 3)}"
+    let value = parseDateTime("{day}T{time}{offsetText(1m * fields->get("offset", 0), "Z")}")
+    if value == null { return null }
+    let weekday = dayOfWeek(value.date)
     return fields->get("weekday", weekday) == weekday ? value : null
 }
 
@@ -554,7 +393,7 @@ fn read(text: string, found: list<Piece>): DateTime? {
 /// The pattern needs a year. A missing month or day is the first.
 /// Returns null for text that does not match or a day that does not exist.
 @throws(PatternError)
-export fn parseDateAs(text: string, pattern: string): Date? {
+export fn parseDateAs(text: string, pattern: string): date? {
     let found = datePieces(pattern)
     checkReadable(pattern, found)
     return read(text, found)?.date
@@ -564,7 +403,7 @@ export fn parseDateAs(text: string, pattern: string): Date? {
 /// The pattern needs a year. Other missing parts take their first value, and a missing offset is zero.
 /// Returns null for text that does not match or a moment that does not exist.
 @throws(PatternError)
-export fn parseDateTimeAs(text: string, pattern: string): DateTime? {
+export fn parseDateTimeAs(text: string, pattern: string): datetime? {
     let found = pieces(pattern)
     checkReadable(pattern, found)
     return read(text, found)
@@ -622,9 +461,9 @@ fn cron(schedule: string): Cron {
     }
 }
 
-fn cronRunsOn(plan: Cron, date: Date): bool {
-    let weekday = (dayIndex(date) + 1) % 7
-    let onDay = date.day in plan.days
+fn cronRunsOn(plan: Cron, day: date): bool {
+    let weekday = (dayIndex(day) + 1) % 7
+    let onDay = day.day in plan.days
     let onWeekday = weekday in plan.weekdays or (weekday == 0 and 7 in plan.weekdays)
     // When both fields are given either one is enough. Only a plain * counts as not given, so */2 does.
     if plan.everyDay or plan.everyWeekday { return onDay and onWeekday }
@@ -633,26 +472,26 @@ fn cronRunsOn(plan: Cron, date: Date): bool {
 
 /// Returns the next time after a moment that a cron schedule such as 0 9 * * mon-fri runs, at the same offset.
 /// A schedule has five fields, minute hour day month weekday, or is @hourly, @daily, @weekly, @monthly or @yearly.
-/// Returns null for a null or invalid moment or a schedule that never runs, such as 31 February.
+/// The moment is now when left out. Returns null for a schedule that never runs, such as 31 February.
 @throws(CronError)
-export fn nextCron(schedule: string, after: DateTime?): DateTime? {
+export fn nextCron(schedule: string, after: datetime = datetime.now()): datetime? {
     let plan = cron(schedule)
-    if after == null or not validDateTime(after) { return null }
-    let now = after.time.hour * 60 + after.time.minute
+    let now = after.hour * 60 + after.minute
+    let start = midnight(after)
     // 29 February can be eight years away.
     for ahead in 0..=96 {
-        let first = shiftMonth({year: after.date.year, month: after.date.month, day: 1}, ahead)
+        let first = addMonths(firstDay(Period.month, after.date), ahead)
         if first == null { return null }
         if not (first.month in plan.months) => continue
-        for day in 1..=monthLength(first.year, first.month) {
-            let date: Date = {year: first.year, month: first.month, day: day}
-            let today = ahead == 0 and day == after.date.day
-            if (ahead == 0 and day < after.date.day) or not cronRunsOn(plan, date) => continue
+        for step in 0..monthLength(first.year, first.month) {
+            let day = first + 1d * step
+            let today = day == after.date
+            if day < after.date or not cronRunsOn(plan, day) => continue
             for hour in plan.hours {
-                if today and hour < after.time.hour => continue
+                if today and hour < after.hour => continue
                 for minute in plan.minutes {
                     if not today or hour * 60 + minute > now {
-                        return {date: date, time: {hour: hour, minute: minute, second: 0}, offsetMinutes: after.offsetMinutes}
+                        return start + (day - after.date) + 1h * hour + 1m * minute
                     }
                 }
             }
@@ -662,26 +501,26 @@ export fn nextCron(schedule: string, after: DateTime?): DateTime? {
 }
 
 /// Returns the last time at or before a moment that a cron schedule ran, at the same offset.
-/// Reads the same schedules as nextCron, and gives null when that does.
+/// Reads the same schedules as nextCron. The moment is now when left out.
 @throws(CronError)
-export fn lastCron(schedule: string, before: DateTime?): DateTime? {
+export fn lastCron(schedule: string, before: datetime = datetime.now()): datetime? {
     let plan = cron(schedule)
-    if before == null or not validDateTime(before) { return null }
-    let now = before.time.hour * 60 + before.time.minute
+    let now = before.hour * 60 + before.minute
+    let start = midnight(before)
     for back in 0..=96 {
-        let first = shiftMonth({year: before.date.year, month: before.date.month, day: 1}, -back)
+        let first = addMonths(firstDay(Period.month, before.date), -back)
         if first == null { return null }
         if not (first.month in plan.months) => continue
         let length = monthLength(first.year, first.month)
-        for step in 0..length {
-            let date: Date = {year: first.year, month: first.month, day: length - step}
-            let today = back == 0 and date.day == before.date.day
-            if (back == 0 and date.day > before.date.day) or not cronRunsOn(plan, date) => continue
+        for step in 1..=length {
+            let day = first + 1d * (length - step)
+            let today = day == before.date
+            if day > before.date or not cronRunsOn(plan, day) => continue
             for hour in plan.hours->reverse() {
-                if today and hour > before.time.hour => continue
+                if today and hour > before.hour => continue
                 for minute in plan.minutes->reverse() {
                     if not today or hour * 60 + minute <= now {
-                        return {date: date, time: {hour: hour, minute: minute, second: 0}, offsetMinutes: before.offsetMinutes}
+                        return start + (day - before.date) + 1h * hour + 1m * minute
                     }
                 }
             }

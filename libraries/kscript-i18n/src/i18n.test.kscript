@@ -106,10 +106,6 @@ fn testLongDate() {
     assert(i18n.longDate("2026-12-03", "ja") == "2026年12月3日")
     assert(i18n.longDate("2026-01-31", "zh") == "2026年1月31日")
     assert(i18n.longDate("2026-12-03", "zh") == "2026年12月3日")
-    assert(i18n.longDate("2028-02-29", "en") != null and i18n.longDate("2000-02-29", "en-GB") != null)
-    for date in ["2026-02-29", "1900-02-29", "2026-13-01", "2026-00-01", "2026-04-31", "2026-04-00", "26-04-01", "2026-4-01", "2026-04-01T", "abcd-ef-gh", "0000-01-01", ""] {
-        assert(i18n.longDate(date, "en") == null)
-    }
 }
 
 fn testNumber() {

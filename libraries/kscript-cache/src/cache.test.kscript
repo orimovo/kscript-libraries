@@ -1,30 +1,44 @@
 import "./index.kscript" as cache
 
+fn at(ms: int): datetime {
+    let start: datetime = "2026-01-01T00:00:00Z"
+    return start + 1ms * ms
+}
+
 fn testCapacityAndExpiryTies() {
     var store = cache.memory(256)
     for i in 0..256 {
-        store = store->put("key-{i}", "v", 0, 10s, ["all"])
+        store = store->put("key-{i}", "v", 10s, ["all"], now: at(0))
     }
-    let replaced = store->put("key-1", "replacement", 0, 5s, ["other"])
-    assert(replaced->lookup("key-0", 1) == "v")
-    assert(replaced->invalidate("all")->lookup("key-1", 1) == "replacement")
-    assert(replaced->put("extra", "v", 0, 1s)->lookup("key-1", 1) == null)
-    assert(store->put("extra", "v", 0, 1s)->lookup("key-0", 1) == null)
-    assert(store->purge(10000) == cache.memory(256))
+    let replaced = store->put("key-1", "replacement", 5s, ["other"], now: at(0))
+    assert(replaced->lookup("key-0", at(1)) == "v")
+    assert(replaced->invalidate("all")->lookup("key-1", at(1)) == "replacement")
+    assert(replaced->put("extra", "v", 1s, now: at(0))->lookup("key-1", at(1)) == null)
+    assert(store->put("extra", "v", 1s, now: at(0))->lookup("key-0", at(1)) == null)
+    assert(store->purge(at(10000)) == cache.memory(256))
 }
 
 fn testRememberDoesNotExtendLease() {
-    let first = cache.memory()->remember("a", "", 1, 10ms, ["one"])
-    let hit = first->remember("a", "new", 10, 10m, ["other"])
-    assert(first == hit and hit->lookup("a", 11) == null)
-    assert(hit->remember("a", "new", 11, 10m)->lookup("a", 12) == "new")
+    let first = cache.memory()->remember("a", "", 10ms, ["one"], now: at(1))
+    let hit = first->remember("a", "new", 10m, ["other"], now: at(10))
+    assert(first == hit and hit->lookup("a", at(11)) == null)
+    assert(hit->remember("a", "new", 10m, now: at(11))->lookup("a", at(12)) == "new")
 }
 
 fn testRejectsInvalidInput() {
     try {
-        let _ = cache.memory()->put("key", "v", 1, 0ms)
+        let _ = cache.memory()->put("key", "v", 0ms, now: at(1))
         assert(false)
     } catch CacheError as failure {
         assert(failure.message == "Expiry must be positive and at most one year")
     }
+}
+
+fn testNowIsLeftOut() {
+    datetime.fix("2026-12-24T09:00:00Z")
+    let store = cache.memory()->put("rates", "1.08", 1h)
+    datetime.advance(59m)
+    assert(store->lookup("rates") == "1.08")
+    datetime.advance(1m)
+    assert(store->lookup("rates") == null and store->purge() == cache.memory())
 }

@@ -122,16 +122,16 @@ def exercise(kscript, root):
         load(name, ("markdown",))
         assert cli("run")["output"] == build(name)() == name
     validate("appdata", ("cache", "storage"), [
-        'cache.memory()->put("key", "x", 0, 0s)',
-        'cache.memory()->put("key", "x", 0, 1s, [""])',
-        'cache.memory()->put("key", "x", 0, 1s, ["x"->repeat(65)])',
+        'cache.memory()->put("key", "x", 0s)',
+        'cache.memory()->put("key", "x", 1s, [""])',
+        'cache.memory()->put("key", "x", 1s, ["x"->repeat(65)])',
         'storage.disk("..")',
         'storage.disk("notes")->create("../outside", "write")',
         'storage.path({folder: "../outside"}, "file")',
     ], [
         ('cache.memory(0)', "KS_REFINEMENT"),
-        ('cache.memory()->lookup("", 1)', "KS_REFINEMENT"),
-        ('cache.memory()->lookup("x", -1)', "KS_REFINEMENT"),
+        ('cache.memory()->lookup("")', "KS_REFINEMENT"),
+        ('cache.memory()->lookup("x", "yesterday")', "KS_DATE"),
         ('storage.segment("secret")', "KS_PRIVATE"),
         ('hostWrite("secret", "value")', "KS_CALL"),
     ])

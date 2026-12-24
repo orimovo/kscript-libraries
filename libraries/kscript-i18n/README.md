@@ -82,7 +82,7 @@ echo i18n.longDate("2026-12-03", "de")        // "3. Dezember 2026"
 | `timeAgo(age, locale)` | `age` is the time now less the time it happened, so a time ahead is negative. Rounds to one unit: `now` below 45 seconds, hours from 45 minutes, days from 22 hours, weeks from 7 days, months from 28 days, years from 320 days |
 | `longDuration(span, locale)` | Days, hours, minutes and seconds, to the nearest second |
 | `fileSize(bytes, locale, binary)` | Steps of 1,000, or 1,024 with `binary`. One decimal below 10. A negative size fails with `LocaleError` |
-| `longDate(date, locale)` | A `YYYY-MM-DD` date, or `null` when it does not exist |
+| `longDate(at, locale)` | Takes a `date`, such as `date.today()` |
 
 - A half rounds away from zero, on the digits the number prints. Money is never turned into a float, so no amount loses a penny.
 - A value that shows as zero has no minus.

@@ -5,10 +5,10 @@
       "imports": {},
       "manifest": {
         "name": "kscript/calendar",
-        "sha256": "9de041d332a1045cc83f5fd1a2bac73fda70c84814e50117f6495c1e7c96d4a0",
-        "version": "0.1.0-rc.5"
+        "sha256": "933c4129fcf6a6f7b4a87f4cfcbbc1050c237750b927d1a9e02cc9c0de030c81",
+        "version": "0.2.0-rc.1"
       },
-      "sha256": "48fb4d7ea909e407e30a196e481fbd14e5e17f0e02013a77b484b68b4c8d5e9b"
+      "sha256": "4cf356190b737165eaf223d1383e807e2e74c04ed6514bbb044472298621d52a"
     },
     "main.kscript": {
       "imports": {

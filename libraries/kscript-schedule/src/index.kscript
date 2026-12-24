@@ -64,7 +64,7 @@ fn take(fields: list<string>): Taken {
 // Refuses a line or a zone before the store hears of it.
 fn planned(cron: string, zone: string): string {
     // Any moment will do: no line first runs after more than eight years.
-    let next = calendar.nextCron(cron, calendar.fromUnix(946684800))
+    let next = calendar.nextCron(cron, "2000-01-01T00:00:00Z")
     if next == null => throw ScheduleError "This cron line never runs"
     if zone != "UTC" { let offset = timezone.offsetAt(zone, 946684800) }
     return cron

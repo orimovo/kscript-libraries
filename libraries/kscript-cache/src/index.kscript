@@ -1,6 +1,3 @@
-/// Snapshots are immutable. Supply the same monotonic millisecond clock
-/// throughout a store's lifetime. Expiry is exclusive.
-export type Time with [int] { min: 0, max: 253402300799999 }
 /// Cache key, 1 to 256 characters.
 export type Key with [string] { min: 1, max: 256 }
 /// Invalidation tag, 1 to 64 characters.
@@ -9,14 +6,14 @@ export type Tag with [string] { min: 1, max: 64 }
 export type Capacity with [int] { min: 1, max: 256 }
 /// An immutable in-memory cache with a capacity.
 export interface Store { entries: map, capacity: Capacity }
-/// A cached value with its expiry time and tags.
-export interface Entry { value: string, expires: int, tags: list<string> }
+/// A cached value with its tags. It is gone at the moment `expires`.
+export interface Entry { value: string, expires: datetime, tags: list<string> }
 
 /// Create an empty in-memory store.
 export fn memory(capacity: Capacity = 128): Store => {entries: {}, capacity: capacity}
 
-/// The value for a key, or null when missing or expired.
-export fn lookup(self: Store, key: Key, now: Time): string? {
+/// The value for a key, or null when missing or expired. `now` is the present when left out.
+export fn lookup(self: Store, key: Key, now: datetime = datetime.now()): string? {
     if not self.entries->has(key) { return null }
     let entry: Entry = self.entries[key]
     return now < entry.expires ? entry.value : null
@@ -37,7 +34,7 @@ export fn invalidate(self: Store, tag: Tag): Store {
 }
 
 /// A store without expired entries.
-export fn purge(self: Store, now: Time): Store {
+export fn purge(self: Store, now: datetime = datetime.now()): Store {
     var entries = self.entries
     for key, entry in self.entries {
         if now >= entry.expires { entries = entries->remove(key) }
@@ -46,7 +43,7 @@ export fn purge(self: Store, now: Time): Store {
 }
 
 /// A store with the value added. The lifetime must be positive and at most one year, with at most 16 tags. At capacity the entry expiring soonest is evicted.
-export fn put(self: Store, key: Key, value: string, now: Time, ttl: duration, tags: list<string>? = null): Store {
+export fn put(self: Store, key: Key, value: string, ttl: duration, tags: list<string>? = null, now: datetime = datetime.now()): Store {
     let labels = tags ?? []
     if ttl.ms <= 0 or ttl.ms > 31536000000 => throw CacheError "Expiry must be positive and at most one year"
     if labels.length > 16 => throw CacheError "Use at most 16 tags"
@@ -62,13 +59,13 @@ export fn put(self: Store, key: Key, value: string, now: Time, ttl: duration, ta
         }
         entries = entries->remove(first)
     }
-    let entry: Entry = {value: value, expires: now + ttl.ms, tags: labels->unique()}
+    let entry: Entry = {value: value, expires: now + ttl, tags: labels->unique()}
     return {entries: entries->set(key, entry), capacity: self.capacity}
 }
 
 /// Read before computing an expensive fallback. This eager alternative
 /// preserves the original value, lifetime and tags on a hit.
-export fn remember(self: Store, key: Key, value: string, now: Time, ttl: duration, tags: list<string>? = null): Store {
+export fn remember(self: Store, key: Key, value: string, ttl: duration, tags: list<string>? = null, now: datetime = datetime.now()): Store {
     if lookup(self, key, now) != null { return self }
-    return put(self, key, value, now, ttl, tags)
+    return put(self, key, value, ttl, tags, now)
 }

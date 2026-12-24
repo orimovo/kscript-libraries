@@ -1,6 +1,6 @@
 # Count transit days in UTC
 
-[The itinerary](main.kscript) converts a departure to UTC before adding calendar days. The local departure on 1 March is still 29 February in UTC. The function returns a typed `Itinerary` on success and `null` for an invalid timestamp, a negative transit time or a date outside the [calendar range](../../libraries/kscript-calendar/README.md).
+[The itinerary](main.kscript) converts a departure to UTC before adding calendar days. The local departure on 1 March is still 29 February in UTC. The function returns a typed `Itinerary`, or `null` for a negative transit time. A timestamp that does not exist never reaches it: `datetime` refuses it.
 
 From the repository root, stage the package beside the example and use its checked-in lock.
 
