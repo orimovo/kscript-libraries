@@ -1,0 +1,55 @@
+import "kscript/job" as job
+import "kscript/queue" as queue
+import "kscript/worker" as worker
+
+queue Mail(retries: 2, backoff: 0s) {}
+queue Other {}
+job Letter(queues: [Mail]) {
+    to: string
+    fn handle(item: Letter): bool => item.to != "nobody"
+}
+
+assert(Mail->counts() == {ready: 0, delayed: 0, running: 0, batch: 0, failed: 0})
+assert(Mail->size() == 0 and Mail->waiting() == [] and Mail->clear() == 0)
+
+// One failed, one running and one that will be tried again.
+let failing = Letter->dispatch(to: "nobody")
+for turn in 0..2 { let outcome = worker(queue: Mail, jobs: [Letter], maxIdlePolls: 1) { } }
+let running = Letter->dispatch(to: "ann")
+let held = queue.reserve(Mail.name) ?? throw Bad "A job"
+assert(held.id == running)
+let again = Letter->dispatch(to: "nobody")
+let outcome = worker(queue: Mail, jobs: [Letter], maxIdlePolls: 1) { }
+assert(outcome.id == again)
+
+let later = Letter->dispatch(to: "bo", delay: 1h, key: "bo")
+let raw = queue.enqueue(Mail.name, "just text")
+let odd = queue.enqueue(Mail.name, "kjob1:Two\nlines:x")
+let other = queue.enqueue(Other.name, "x")
+let batch = job.batch("many", [Letter->prepare(to: "a"), Letter->prepare(to: "b", delay: 1h)])
+assert(batch.waiting == 2)
+
+assert(Mail->counts() == {ready: 3, delayed: 1, running: 1, batch: 2, failed: 1})
+assert(Mail->size() == 7)
+
+let rows = Mail->waiting()
+assert(rows->map(fn(row) => row.id) == [again, later, raw, odd])
+assert(rows->map(fn(row) => row.job) == ["Letter", "Letter", "", "Two lines"])
+assert(rows->map(fn(row) => row.attempts) == [1, 0, 0, 0])
+assert(rows[0].dueIn == 0s and rows[1].dueIn > 59m and rows[1].dueIn <= 1h)
+
+// Pages by rising ID.
+assert(Mail->waiting(limit: 2)->map(fn(row) => row.id) == [again, later])
+assert(Mail->waiting(after: later, limit: 2)->map(fn(row) => row.id) == [raw, odd])
+assert(Mail->waiting(after: odd) == [])
+
+let seen = queue.inspectWaiting(Mail.name, later) ?? throw Bad "A job"
+assert(Letter->decode(seen.payload) == {to: "bo"} and seen.attempts == 0 and seen.maxAttempts == 2)
+for id in [failing, running, other] { assert(queue.inspectWaiting(Mail.name, id) == null) }
+
+// The delayed ones go too, and give their keys back. The rest stays.
+assert(Mail->clear() == 4)
+assert(Mail->counts() == {ready: 0, delayed: 0, running: 1, batch: 2, failed: 1})
+assert(Other->size() == 1)
+assert(Letter->dispatch(to: "else", delay: 1h, key: "bo") > odd)
+assert(queue.ack(held))
