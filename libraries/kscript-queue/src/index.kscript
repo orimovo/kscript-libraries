@@ -1,5 +1,16 @@
 import "kscript/service" as service
 
+// Queue names that start with `ks-` belong to the libraries. They hold records that are never
+// run: each has one attempt, already used, so the store lists and counts them as failed.
+//   ks-dead-<queue>  jobs of a batch that failed and have no dead-letter queue
+//   ks-lane-<queue>  jobs of a batch, which only workers that know batches look at
+//   ks-why-<job>     why a job failed that stays in its own queue
+//   ks-clock         one short-lived job, to ask the store for the time
+interface Letter {
+    queue: string, job: string, code: string, attempts: int, error: string, payload: string,
+    message?: string, at?: int, retries?: int, id?: int
+}
+
 /// The queue name a block name stands for: `DeadLetters` is `dead-letters`.
 export fn slugOf(name: string): slug {
     var out = ""
@@ -25,13 +36,27 @@ export fn block(name: string, driver: Driver = service, retries: Attempts = 3, b
     return {name: slugged, driver: driver, retries: retries, backoff: backoff, lease: lease, deadLetter: deadLetter?.name, labels: labels}
 }
 
-/// Adds a job to the named queue and returns its ID. Delay, attempt limit and lease values are range-checked types; a nonempty key is passed to the provider. Throws QueueError on an invalid receipt.
-export fn enqueue(name: slug, payload: string, delaySeconds: DelaySeconds = 0, maxAttempts: Attempts = 3, key: string = ""): int {
-    let reply = service.call(["queue.enqueue", "{name}", payload, "{delaySeconds}", "{maxAttempts}", key])
+fn receipt(reply: service.Reply): int {
     if not reply.ok or reply.values.length != 1 => throw QueueError "Expected an enqueue receipt"
     let id = reply.values[0]->toInt(0)
     if id <= 0 => throw QueueError "Invalid enqueued job ID"
     return id
+}
+
+/// Adds a job to the named queue and returns its ID. Delay, attempt limit and lease values are range-checked types; a nonempty key is passed to the provider. Throws QueueError on an invalid receipt.
+export fn enqueue(name: slug, payload: string, delaySeconds: DelaySeconds = 0, maxAttempts: Attempts = 3, key: string = ""): int {
+    return receipt(service.call(["queue.enqueue", "{name}", payload, "{delaySeconds}", "{maxAttempts}", key]))
+}
+
+/// Queues a prepared job and returns its ID. With a key, sending it again while the first is
+/// still queued adds nothing.
+export fn send(self: Prepared): int => enqueue(self.queue, self.payload, self.delaySeconds, self.attempts, self.key)
+
+// Null when the key already holds another payload.
+fn offer(name: slug, payload: string, maxAttempts: Attempts, key: string): int? {
+    let reply = service.call(["queue.enqueue", "{name}", payload, "0", "{maxAttempts}", key])
+    if not reply.ok and reply.code == "conflict" => return null
+    return receipt(reply)
 }
 
 fn reservation(reply: service.Reply): Job? {
@@ -64,17 +89,23 @@ export fn retry(self: Job, delaySeconds: DelaySeconds = 0): bool {
     return changed(["queue.retry", "{self.id}", self.lease, "{delaySeconds}"])
 }
 
-/// Returns how many jobs are in the failed state for the named queue. Throws QueueError on an invalid count.
-export fn failed(name: slug): int {
-    let reply = service.call(["queue.failed", "{name}"])
-    if not reply.ok or reply.values.length != 1 => throw QueueError "Failed to fetch failure count"
+fn counted(fields: list<string>): int {
+    let reply = service.call(fields)
+    if not reply.ok or reply.values.length != 1 => throw QueueError "Expected a job count"
     let count = reply.values[0]->toInt(-1)
-    if count < 0 => throw QueueError "Invalid failure count"
+    if count < 0 => throw QueueError "Invalid job count"
     return count
 }
 
-/// List IDs separately so a page never contains 100 full-size payloads.
-export fn failedIds(name: slug, after: Cursor = 0, limit: PageSize = 20): list<int> {
+fn internal(name: slug): bool => name->startsWith("ks-")
+
+// Where the failed jobs of a queue are. A name too long for the prefix has no batches.
+fn places(name: slug): list<slug> {
+    if internal(name) or "{name}".length > 119 => return [name]
+    return [name, "ks-lane-{name}", "ks-dead-{name}"]
+}
+
+fn idsIn(name: slug, after: Cursor, limit: PageSize): list<int> {
     let reply = service.call(["queue.failedIds", "{name}", "{after}", "{limit}"])
     if not reply.ok or reply.values.length > limit => throw QueueError "Invalid failure page"
     var ids = []
@@ -88,35 +119,406 @@ export fn failedIds(name: slug, after: Cursor = 0, limit: PageSize = 20): list<i
     return ids
 }
 
-/// Returns the payload and attempt count of a failed job, or null if no such failed job exists.
-export fn inspectFailed(name: slug, id: JobId): Failure? {
+fn peek(name: slug, id: JobId): Failure? {
     let reply = service.call(["queue.inspectFailed", "{name}", "{id}"])
     if not reply.ok and reply.code == "missing" { return null }
     if not reply.ok or reply.values.length != 2 => throw QueueError "Invalid failed job response"
     return {id: id, payload: reply.values[0], attempts: reply.values[1]->toInt(0)}
 }
 
+/// Returns how many jobs are in the failed state for the named queue. Throws QueueError on an invalid count.
+export fn failed(name: slug): int => places(name)->map(fn(place) => counted(["queue.failed", "{place}"]))->sum()
+
+/// List IDs separately so a page never contains 100 full-size payloads.
+export fn failedIds(name: slug, after: Cursor = 0, limit: PageSize = 20): list<int> {
+    var ids = []
+    for place in places(name) { for id in idsIn(place, after, limit) { ids = ids->push(id) } }
+    return ids->sortBy(fn(id) => id)->take(limit)
+}
+
+// ---- Why a job failed ----
+
+// One line of plain text: no control, line or direction characters, and no longer than asked.
+fn tidy(text: string, limit: int): string {
+    var out = ""
+    for char in text->slice(0, limit)->chars() {
+        let odd = char < " " or (char >= "\u007f" and char <= "\u009f") or (char in ["\u200e", "\u200f", "\u2028", "\u2029", "\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\u2066", "\u2067", "\u2068", "\u2069"])
+        out = out + (odd ? " " : char)
+    }
+    return out
+}
+
+fn within(value: int, low: int, high: int): int => value->max(low)->min(high)
+
+// The store's text is not trusted: whatever does not have this exact shape is not a letter, and
+// what is shown of it is cut to length again. The payload stays as it is, to run it again.
+fn letterOf(text: string): Letter? {
+    let head = deadVersion + ":"
+    if not text->startsWith(head) => return null
+    let found: Letter = text->slice(head.length)->parseJson() catch => return null
+    let at = found.at ?? 0
+    return {
+        queue: found.queue, job: tidy(found.job, 100), code: tidy(found.code, 32),
+        attempts: within(found.attempts, 1, 100), error: tidy(found.error, 100), payload: found.payload,
+        message: tidy(found.message ?? "", maxMessage), at: at > 0 ? at : null,
+        retries: within(found.retries ?? 3, 1, 100), id: (found.id ?? 0)->max(0)
+    }
+}
+
+// The store's clock in milliseconds. Only a reservation tells it, so this makes one job for
+// itself. Another process may take that job, and then reads the same clock.
+fn now(): int {
+    let name: slug = "ks-clock"
+    let left = counted(["queue.pruneFailed", "{name}", "0"])
+    for turn in 0..100 {
+        let id = enqueue(name, "", maxAttempts: 1)
+        let held = reserve(name, 1)
+        if held != null {
+            let done = ack(held)
+            return held.expiresAt - 1000
+        }
+    }
+    throw QueueError "Could not read the store's clock"
+}
+
+fn letter(self: Queue, held: Job, reason: Reason, payload: string): string {
+    var labels = {}
+    for key, value in self.labels ?? {} { labels = labels->set(key, "{value}") }
+    let record = {
+        queue: "{self.name}", job: tidy(reason.job, 100), code: tidy(reason.code, 32), attempts: held.attempts,
+        error: tidy(reason.error ?? "", 100), message: tidy(reason.message ?? "", maxMessage),
+        at: now(), retries: self.retries, id: held.id, labels: labels, payload: payload
+    }
+    return deadVersion + ":" + record->toJson()
+}
+
+/// Support for `kscript/job`. Keeps a record that is never run, at most once for each key, and
+/// returns when the store counts it. Null when the key holds another text. Safe to repeat. Its
+/// age, for `pruneFailed`, starts after `delaySeconds`.
+export fn keep(name: slug, text: string, key: string, delaySeconds: DelaySeconds = 0): int? {
+    let id = offer(name, text, 1, key)
+    if id == null => return null
+    // Another process can hold the record for one second. After that it is counted, or somebody
+    // removed it.
+    for turn in 0..150 {
+        settle(name, delaySeconds)
+        if idsIn(name, id - 1, 1) == [id] => return id
+        wait(10)
+    }
+    return id
+}
+
+/// Support for `kscript/job`. Uses up the one attempt of each record that waits in this queue.
+export fn settle(name: slug, delaySeconds: DelaySeconds = 0) {
+    for turn in 0..10000 {
+        let held = reserve(name, 1)
+        if held == null => return
+        let released = retry(held, delaySeconds)
+    }
+}
+
+/// Support for `kscript/job`. The kept records, oldest first. Read them as untrusted text.
+export fn kept(name: slug, after: Cursor = 0, limit: PageSize = 100): list<Failure> {
+    var rows = []
+    for id in idsIn(name, after, limit) {
+        let row = peek(name, id)
+        if row != null { rows = rows->push(row) }
+    }
+    return rows
+}
+
+fn whyName(id: JobId): slug => "ks-why-{id}"
+
+fn dropReason(id: JobId): bool {
+    let name = whyName(id)
+    return idsIn(name, 0, 100)->map(fn(row) => changed(["queue.forgetFailed", "{name}", "{row}"])).length > 0
+}
+
+fn reasonOf(id: JobId): Letter? {
+    let rows = kept(whyName(id))
+    return rows.length == 0 ? null : letterOf(rows[rows.length - 1].payload)
+}
+
+/// Support for `kscript/job`. The queue where a queue's batch jobs wait.
+export fn lane(name: slug): slug {
+    if "{name}".length > 119 => throw QueueError "Queue name is too long for a batch"
+    return "ks-lane-{name}"
+}
+
+/// Support for `kscript/worker`. Moves a job's payload to the dead-letter queue with the reason,
+/// or keeps it among the failed jobs of its own queue when there is none. The caller then
+/// acknowledges the job, so a crash in between leaves the job and repeats this step. False when
+/// the store has no room for the record.
+export fn bury(self: Queue, held: Job, reason: Reason): bool {
+    let text = letter(self, held, reason, held.payload)
+    if service.byteLength(text) > 65536 => return false
+    // The key makes a repeat a no-op. A repeat with another reason meets the first letter,
+    // which has the same payload.
+    let key = "dead-{self.name}-{held.id}"
+    let target = self.deadLetter
+    let id = target == null ? keep("ks-dead-{self.name}", text, key) : offer(target, text, 1, key)
+    return true
+}
+
+/// Records a failed attempt of a job you reserved. The job is retried after the queue's
+/// `backoff`. After its last attempt it moves to the queue's dead-letter queue, or stays failed
+/// in its own queue when there is none, and the reason is kept with it.
+export fn fail(self: Queue, held: Job, reason: Reason): Ended {
+    if self.deadLetter != null and held.attempts >= self.retries and bury(self, held, reason) {
+        // With the lease gone the job may already count as failed. The letter replaces it.
+        if ack(held) or changed(["queue.forgetFailed", "{self.name}", "{held.id}"]) => return Ended.deadLettered
+        return Ended.retried
+    }
+    let delay = seconds(self.backoff)
+    let released = retry(held, delay)
+    // The job's own limit decides whether that was its last attempt, so ask the store.
+    if idsIn(self.name, held.id - 1, 1) == [held.id] {
+        let dropped = dropReason(held.id)
+        // The same delay gives the reason the same age as its job.
+        let id = keep(whyName(held.id), letter(self, held, reason, ""), "why", delay)
+    }
+    return Ended.retried
+}
+
+// Every text inside a hidden value of a thrown error.
+fn withheld(value: any, hidden: bool, depth: int): list<string> {
+    if depth > 4 => return []
+    if value->isHidden() => return withheld(value->reveal(), true, depth + 1)
+    var found = []
+    if value->type() == "map" { for key, item in value { found = found->push(withheld(item, hidden, depth + 1)) } }
+    else if value->type() == "list" { for item in value { found = found->push(withheld(item, hidden, depth + 1)) } }
+    else if hidden and value != null { found = [["{value}"]] }
+    return found->flatten()->filter(fn(text) => text != "")
+}
+
+/// Turns a caught error into a failed answer with its type and message. The language already
+/// refuses hidden values in a message. If the code revealed one that is also a field of the
+/// error, it is taken out here.
+export fn thrown(err: any): Answer {
+    let whole = "{err.message}"
+    var message = whole->slice(0, 20000)
+    // The longest first, so no part of one stays behind when another lies inside it.
+    let secrets = withheld(err, false, 0)->sortBy(fn(text) => 0 - text.length)
+    for secret in secrets { message = message->replace(secret, "[hidden]")->slice(0, 200000) }
+    // A cut may have left the start of a secret at the end.
+    if secrets.length > 0 and whole.length > 20000 { message = message->slice(0, (message.length - secrets[0].length)->max(0)) }
+    return {ok: false, code: "threw", error: tidy("{err.type}", 100), message: tidy(message, maxMessage)}
+}
+
+/// Returns the payload and attempt count of a failed job, with the reason if it was kept, or null if no such failed job exists.
+export fn inspectFailed(name: slug, id: JobId): Failure? {
+    for place in places(name) {
+        let row = peek(place, id)
+        if row != null {
+            let own = letterOf(row.payload)
+            let why = own ?? reasonOf(id)
+            if why == null => return row
+            let inner = place != name and own != null
+            return {
+                id: id, payload: inner ? why.payload : row.payload, attempts: inner ? why.attempts : row.attempts,
+                job: why.job, code: why.code, error: why.error, message: why.message, at: why.at
+            }
+        }
+    }
+    return null
+}
+
+// Queue a letter's payload again, then remove the letter. The key covers a crash in between:
+// the repeat finds the job that is already there.
+fn resend(name: slug, from: slug, id: JobId, found: Letter, attempts: Attempts): bool {
+    if offer(name, found.payload, attempts, "again-{id}") == null => return false
+    return changed(["queue.forgetFailed", "{from}", "{id}"])
+}
+
 /// Moves a failed job back onto the queue. Returns true if a job changed.
 export fn retryFailed(name: slug, id: JobId): bool {
-    return changed(["queue.retryFailed", "{name}", "{id}"])
+    for place in places(name) {
+        let row = peek(place, id)
+        if row != null {
+            let own = place == name ? null : letterOf(row.payload)
+            if own != null => return resend(name, place, id, own, own.retries ?? 3)
+            let dropped = dropReason(id)
+            return changed(["queue.retryFailed", "{place}", "{id}"])
+        }
+    }
+    return false
 }
 
 /// Discards a failed job. Returns true if a job was removed.
 export fn forgetFailed(name: slug, id: JobId): bool {
-    return changed(["queue.forgetFailed", "{name}", "{id}"])
+    for place in places(name) {
+        if changed(["queue.forgetFailed", "{place}", "{id}"]) {
+            let dropped = dropReason(id)
+            return true
+        }
+    }
+    return false
+}
+
+fn wholeSeconds(olderThan: duration): PruneSeconds {
+    if olderThan < 0s => throw QueueError "A prune age cannot be negative"
+    // Round up, so a job is never removed younger than asked.
+    return seconds(olderThan)
 }
 
 /// Discards the failed jobs of one queue whose last attempt is at least `olderThan` old, and
 /// releases their keys. Ages run from that attempt's lease deadline or retry time, so a job is
 /// kept at least this long. Returns how many were removed.
 export fn pruneFailed(name: slug, olderThan: duration): int {
-    if olderThan < 0s => throw QueueError "A prune age cannot be negative"
-    // Round up, so a job is never removed younger than asked.
-    let age: PruneSeconds = (olderThan / 1s)->ceil()
-    let reply = service.call(["queue.pruneFailed", "{name}", "{age}"])
-    if not reply.ok or reply.values.length != 1 => throw QueueError "Failed to prune failed jobs"
-    let count = reply.values[0]->toInt(-1)
-    if count < 0 => throw QueueError "Invalid prune count"
+    let age = wholeSeconds(olderThan)
+    // A reason is written right after its job failed, so one this old belongs to a job that goes.
+    // Take it first: without its job nothing would point to it.
+    var after = 0
+    var more = not internal(name)
+    while more {
+        let ids = idsIn(name, after, 100)
+        more = ids.length == 100
+        for id in ids {
+            let pruned = counted(["queue.pruneFailed", "{whyName(id)}", "{age}"])
+            after = id
+        }
+    }
+    return places(name)->map(fn(place) => counted(["queue.pruneFailed", "{place}", "{age}"]))->sum()
+}
+
+// ---- Failed jobs of a queue block, wherever they are ----
+
+// The store can only list failed jobs. A letter that waits in the dead-letter queue has one
+// attempt, which this uses up, so it is listed from then on and no worker takes it.
+fn file(self: Queue) {
+    let from = self.deadLetter
+    if from == null => return
+    for turn in 0..10000 {
+        let held = reserve(from, 1)
+        if held == null => return
+        let released = retry(held, 0)
+        if not held.payload->startsWith(deadVersion + ":") => throw QueueError "The dead-letter queue also holds other jobs"
+        finishMove(held.payload)
+    }
+}
+
+fn slugged(text: string): slug? {
+    let name: slug = text catch => return null
+    return name
+}
+
+// A worker that died between the letter and the acknowledgement leaves the job failed as well.
+// The letter has the same payload, so the job can go.
+fn finishMove(text: string) {
+    let found = letterOf(text)
+    if found == null => return
+    let id = found.id ?? 0
+    let name = slugged(found.queue)
+    if name == null => return
+    let row = id == 0 ? null : peek(name, id)
+    if row != null and row.payload == found.payload { let gone = forgetFailed(name, id) }
+}
+
+// The letter with this ID, if it came from this queue.
+fn ours(self: Queue, id: JobId): Letter? {
+    let from = self.deadLetter
+    let row = from == null ? null : peek(from, id)
+    let found = row == null ? null : letterOf(row.payload)
+    return found == null or found.queue != "{self.name}" ? null : found
+}
+
+fn shown(id: JobId, found: Letter, moved: bool): FailedJob {
+    return {
+        id: id, job: found.job, attempts: found.attempts, code: found.code, error: found.error,
+        message: found.message ?? "", at: found.at, deadLettered: moved
+    }
+}
+
+fn listed(self: Queue, after: Cursor, limit: PageSize): list<FailedJob> {
+    var found = []
+    for id in failedIds(self.name, after, limit) {
+        let row = inspectFailed(self.name, id)
+        if row != null {
+            found = found->push({
+                id: id, job: row.job ?? "", attempts: row.attempts, code: row.code ?? "", error: row.error ?? "",
+                message: row.message ?? "", at: row.at, deadLettered: false
+            })
+        }
+    }
+    var cursor = after
+    var letters = 0
+    var more = self.deadLetter != null
+    while more and letters < limit {
+        let ids = idsIn(self.deadLetter ?? self.name, cursor, 100)
+        more = ids.length == 100
+        for id in ids {
+            let own = letters < limit ? ours(self, id) : null
+            if own != null {
+                found = found->push(shown(id, own, true))
+                letters += 1
+            }
+            cursor = id
+        }
+    }
+    return found->sortBy(fn(item) => item.id)->take(limit)
+}
+
+/// The failed jobs of a queue block, oldest first: those kept in its own queue and those in its
+/// dead-letter queue, with the reason and without the payload. Pass the last ID as `after` for
+/// the next page. Letters listed once are no longer handed to a worker of the dead-letter queue.
+export fn failures(self: Queue, after: Cursor = 0, limit: PageSize = 20): list<FailedJob> {
+    file(self)
+    return listed(self, after, limit)
+}
+
+/// Runs one failed job again, with fresh attempts. False when it is no longer there.
+export fn rerun(self: Queue, id: JobId): bool {
+    if retryFailed(self.name, id) => return true
+    let found = ours(self, id)
+    if found == null => return false
+    return resend(self.name, self.deadLetter ?? self.name, id, found, self.retries)
+}
+
+/// Removes one failed job for good. False when it is no longer there.
+export fn forget(self: Queue, id: JobId): bool {
+    if forgetFailed(self.name, id) => return true
+    if ours(self, id) == null => return false
+    return changed(["queue.forgetFailed", "{self.deadLetter ?? self.name}", "{id}"])
+}
+
+// Each failed job once, by rising ID. One that fails again meanwhile is not visited twice.
+fn each(self: Queue, act: fn(FailedJob): bool): int {
+    file(self)
+    var after = 0
+    var count = 0
+    while true {
+        let page = listed(self, after, 100)
+        for item in page {
+            if act(item) { count += 1 }
+            after = item.id
+        }
+        if page.length < 100 => return count
+    }
+    return count
+}
+
+/// Runs every failed job of the queue again, and returns how many.
+export fn rerunAll(self: Queue): int => each(self, fn(item) => rerun(self, item.id))
+
+/// Removes the failed jobs of the queue that failed at least `olderThan` ago, and returns how
+/// many. A letter without a time, from an older version, only goes when no age is given.
+export fn forgetAll(self: Queue, olderThan: duration = 0s): int {
+    let age = wholeSeconds(olderThan)
+    if age == 0 => return each(self, fn(item) => forget(self, item.id))
+    let removed = pruneFailed(self.name, olderThan)
+    let limit = now() - age * 1000
+    return removed + each(self, fn(item) => item.deadLettered and (item.at ?? limit + 1) <= limit and forget(self, item.id))
+}
+
+/// Removes the jobs that are ready to run and returns how many. Delayed, running and failed
+/// jobs stay, as do the jobs of a batch.
+export fn clearReady(name: slug): int {
+    var count = 0
+    while true {
+        let held = reserve(name)
+        if held == null => return count
+        if ack(held) { count += 1 }
+    }
     return count
 }
 
@@ -150,8 +552,8 @@ export fn stop(name: slug): bool => changed(["queue.stop", "{name}"])
 export fn resume(name: slug): bool => changed(["queue.resume", "{name}"])
 
 /// Creates a Worker bound to the queue's current generation, with its lease and polling limits.
-export fn worker(name: slug, leaseSeconds: LeaseSeconds = 60, pollMilliseconds: PollMilliseconds = 250, maxIdlePolls: PollLimit = 240): Worker {
-    return {name: name, generation: generation(name), leaseSeconds: leaseSeconds, pollMilliseconds: pollMilliseconds, maxIdlePolls: maxIdlePolls}
+export fn worker(name: slug, leaseSeconds: LeaseSeconds = 60, pollMilliseconds: PollMilliseconds = 250, maxIdlePolls: PollLimit = 240, lane: slug? = null): Worker {
+    return {name: name, generation: generation(name), leaseSeconds: leaseSeconds, pollMilliseconds: pollMilliseconds, maxIdlePolls: maxIdlePolls, lane: lane}
 }
 
 /// Drain ready work immediately. Back off only between unsuccessful probes.
@@ -161,8 +563,33 @@ export fn next(self: Worker): Job? {
         let reply = service.call(["queue.poll", "{self.name}", "{self.leaseSeconds}", "{self.generation}"])
         if not reply.ok and reply.code == "stopped" { return null }
         if reply.ok or reply.code != "empty" { return reservation(reply) }
+        let lane = self.lane
+        let extra = lane == null ? null : reserve(lane, self.leaseSeconds)
+        if extra != null { return extra }
     }
     return null
+}
+
+fn seconds(span: duration): int => (span / 1s)->ceil()
+
+fn answered(run: fn(string): Answer, payload: string): Answer {
+    try { return run(payload) } catch err { return thrown(err) }
+}
+
+/// Takes one job of a queue block, runs `run` on its payload and settles it: done, tried again
+/// after the `backoff`, or failed for good with its reason. An error in `run` fails the attempt.
+/// Use it for payloads that are no typed job. A crash can run a payload twice, so `run` must be
+/// safe to repeat.
+export fn work(self: Queue, run: fn(string): Answer, pollMilliseconds: PollMilliseconds = 250, maxIdlePolls: PollLimit = 240): Result {
+    let held = next(worker(self.name, seconds(self.lease), pollMilliseconds, maxIdlePolls))
+    if held == null => return {status: Ended.idle, id: 0, code: ""}
+    let answer = answered(run, held.payload)
+    if answer.ok {
+        // A lease that ran out means another worker may already have the job.
+        return {status: ack(held) ? Ended.done : Ended.retried, id: held.id, code: ""}
+    }
+    let status = fail(self, held, {job: "", code: answer.code, error: answer.error, message: answer.message})
+    return {status: status, id: held.id, code: tidy(answer.code, 32)}
 }
 
 /// Acknowledges the job when success is true; otherwise schedules a retry after retrySeconds. Returns whether the job changed.

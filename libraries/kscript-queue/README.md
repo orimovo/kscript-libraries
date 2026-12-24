@@ -15,10 +15,10 @@ queue Reading(driver: service, retries: 3, backoff: 30s, lease: 60s, deadLetter:
 | `driver` | `service`, the provider's local store. Redis needs list commands that `kscript/redis` lacks, so it is not offered |
 | `retries` | Attempts (1 to 100, default 3) before a job is dead-lettered, or kept as failed without a target |
 | `backoff`, `lease` | Delay before a retry, and how long a reserved job stays leased |
-| `deadLetter` | Another queue block. It receives the payload with the failure code, attempts and error type |
+| `deadLetter` | Another queue block. It receives the payload with [why it failed](#failed-jobs-and-why) |
 | `labels` | An object of up to eight entries, copied into the dead-letter record |
 
-[Jobs](../kscript-job/README.md) list the queues they may run on, `job Digest(queues: [Reading, Mail])`, and [workers](../kscript-worker/README.md) serve one. The string functions below stay the transport and work without blocks.
+[Jobs](../kscript-job/README.md) list the queues they may run on, `job Digest(queues: [Reading, Mail])`, and [workers](../kscript-worker/README.md) serve one. The string functions below stay the transport and work without blocks. Queue names that start with `ks-` belong to these libraries.
 
 Declare `kscript/service` and `kscript/queue` in the application with `"service": true` on the queue dependency. Set `"jobs"` in the provider's private `kscript-services.json` to an absolute path to a new SQLite database, separate from identity and application SQL. Run the producer and workers with `--service /absolute/path/to/kscript-services` against the same local store.
 
@@ -90,6 +90,54 @@ These controls coordinate managed runs. Producers, direct `reserve` and `schedul
 
 Run `python3 -B tests/workers.py /path/to/kscript /path/to/kscript-services` from the repository root for the [locked VM and standalone tests](../../tests/workers.py).
 
+## Failed jobs, and why
+
+`work` runs one job of a queue block with your function. It tries again after `backoff` and keeps the reason when the attempts are used up. For typed jobs use [kscript/worker](../kscript-worker/README.md), which keeps the same reasons.
+
+```kscript
+import "kscript/queue" as queue
+
+queue Letters {}
+queue Exports(retries: 2, backoff: 0s, deadLetter: Letters) {}
+
+fn build(text: string): queue.Answer {
+    if text == "" => return {ok: false, code: "empty", message: "No name to export"}
+    return {ok: true, code: ""}
+}
+
+let id = queue.enqueue(Exports.name, "", maxAttempts: Exports.retries)
+for turn in 0..10 {
+    let result = queue.work(Exports, build, maxIdlePolls: 1)
+    if result.status == queue.Ended.idle => break
+}
+for item in Exports->failures() {
+    echo "{item.id}: {item.code} {item.error} {item.message} after {item.attempts} attempts"
+}
+echo "Running {Exports->rerunAll()} again"
+```
+
+| Call on a queue block | What it does |
+| --- | --- |
+| `Exports->failures(after: 0, limit: 20)` | Failed jobs, oldest first, up to 100 a page: `id`, `job`, `attempts`, `code`, `error`, `message`, `at`, `deadLettered`. No payload |
+| `Exports->rerun(id)`, `Exports->rerunAll()` | Queues one or all again with fresh attempts |
+| `Exports->forget(id)`, `Exports->forgetAll()` | Deletes one or all for good |
+| `Exports->forgetAll(olderThan: 7d)` | Deletes those that failed at least that long ago |
+| `queue.fail(Exports, held, {job: "", code: "http"})` | Records a failed attempt of a job you reserved yourself |
+
+They cover the jobs kept in the queue and those in its dead-letter queue. Letters of other queues are left alone.
+
+| About | Rule |
+| --- | --- |
+| Reason | `code`, the error's type and its message, cut to 32, 100 and 500 characters and without control characters. `at` is the store's time in milliseconds |
+| Hidden values | A `hidden` value cannot be put in a message. If your code reveals one that is also a field of the error, it is replaced by `[hidden]` |
+| No reason | `code` is empty when the worker died in its last attempt, or an older version wrote the job |
+| Dead-letter queue | ⚠️ Listing takes the letters out of reach of a worker on that queue. Use these calls or your own worker there, not both. Keep other jobs out of it, or the calls throw `QueueError` |
+| Safe to repeat | A process that dies halfway never loses a job. At worst it runs twice, so make the work idempotent |
+
+`queue.clearReady("exports")` deletes the jobs that are ready to run and returns how many. Delayed, running and failed jobs and the jobs of a [batch](../kscript-job/README.md#many-jobs-at-once) stay.
+
+Tests: [queue-insight.test.kscript](../../tests/queue-insight.test.kscript), and [queue_insight.py](../../tests/queue_insight.py), which kills workers at random.
+
 ## Inspect and recover failures
 
 Use the matching `0.1.0-rc.2` or newer provider for failure management and interval scheduling. Enabling `jobs` gives a trusted application all operations on that store. Keep operator actions out of untrusted request handlers and use separate providers for unrelated applications.
@@ -108,7 +156,7 @@ for id in ids {
 ```
 
 - `failedIds(name, after: 0, limit: 20)` lists failed IDs in ascending order. Request 1 to 100 per page and use the last ID as the next exclusive cursor. A running scan can miss an earlier job that fails later. Restart at zero to refresh.
-- `inspectFailed(name, id)` returns the ID, payload and attempt count, or null if the job is no longer failed in this queue. Treat payloads as sensitive. Inspection never returns a lease, lease digest or deduplication key.
+- `inspectFailed(name, id)` returns the ID, payload and attempt count, with `job`, `code`, `error`, `message` and `at` when a [reason](#failed-jobs-and-why) was kept, or null if the job is no longer failed in this queue. Treat payloads as sensitive. Inspection never returns a lease, lease digest or deduplication key.
 - After reviewing the failure, call `retryFailed(name, id)` to reset the attempt count and make the same job ready. The key, ID, payload and attempt limit are preserved. A new reservation issues a fresh lease. Call `forgetFailed(name, id)` to permanently delete the failure and release its key.
 - Both mutations return false for an absent job, another queue, an active lease or a job with attempts remaining. Each checks eligibility and writes atomically. A failure can change between inspection and a mutation.
 - `pruneFailed(name, olderThan: 7d)` permanently deletes this queue's failures at least that old and returns the count. A job's age runs from its last lease deadline or scheduled retry time, rounded up to whole seconds. It needs `kscript-services` `0.1.0-rc.10` or newer. Pruning a failed scheduled job unblocks its schedule. Nothing prunes on its own, so call it from the worker or a periodic task.
@@ -125,5 +173,11 @@ if scheduled != null { echo "Queued {scheduled}" }
 Run this script periodically with an external timer. On the first call, the provider enqueues one job immediately. Later calls return null until the interval has elapsed **and** the previous job has been acknowledged or its failure explicitly discarded or pruned. Queued, leased, delayed and failed jobs all block another submission. Use a stable task slug of up to 128 bytes. Each queue and task pair has an independent, persistent record. An interval is 1 to 2592000 seconds. The next deadline uses the provider's clock and the interval at successful enqueue. A late call submits just one occurrence. Changing the interval takes effect at the next successful submission.
 
 Concurrent calls share one database transaction for the job and deadline. An expired lease can still cause redelivery of the **same** job. Make its work idempotent. The scheduler accepts intervals in seconds. Cron expressions are unsupported.
+
+## Not yet
+
+| Wanted | Waits for |
+| --- | --- |
+| Count and list the jobs that wait, and delete the delayed ones too | New calls in `kscript-services`: it only counts, lists and deletes failed jobs |
 
 See the [public types](src/types.kscript) and [concurrency tests](../../tests/identity_service.rs). From the repository root with a matching catalogue, run `python3 -B tests/queue_ops.py /path/to/kscript /path/to/kscript-services` to [kill and recover workers](../../tests/queue_ops.py) on the locked VM and standalone executable.
