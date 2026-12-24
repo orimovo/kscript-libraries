@@ -68,8 +68,11 @@ kscript build schedule.kscript --out scheduler
 [Service]
 ExecStart=/srv/app/scheduler --service /srv/app/kscript-services
 Restart=always
+RestartSec=10
 SuccessExitStatus=75
 ```
+
+Keep `RestartSec`: systemd gives up on a service that starts five times in ten seconds, as this one would while its store is away or stopped.
 
 | Exit code of `schedule.run` | Meaning |
 | --- | --- |
@@ -79,6 +82,8 @@ SuccessExitStatus=75
 | 75 | Its round is over: start it again |
 
 ⚠️ With `Restart=always` systemd also starts it again after `schedule.stop()`. The store still says stop, so it ends each time until `schedule.resume()`.
+
+⚠️ Ctrl-C and a stop by systemd end it at once, also in the middle of a function. That function runs again after its `lease`. `schedule.stop()` lets it finish first.
 
 ## When a task runs
 

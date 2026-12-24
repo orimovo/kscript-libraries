@@ -317,6 +317,12 @@ fn an_address_says_where_and_who() {
             "rediss://shop:x@cache.example.com:1",
             found("cache.example.com", 1, "shop", "x", 0, true),
         ),
+        // As the makers of Valkey write them.
+        ("valkey://127.0.0.1", found(local, 6379, "", "", 0, false)),
+        (
+            "valkeys://:x@cache.example.com",
+            found("cache.example.com", 6379, "", "x", 0, true),
+        ),
         (
             "rediss://203.0.113.4",
             found("203.0.113.4", 6379, "", "", 0, true),
@@ -348,6 +354,7 @@ fn an_address_says_where_and_who() {
         // A password must not cross a network in the open.
         "redis://cache.example.com",
         "redis://redis",
+        "valkey://redis",
         "redis://10.0.0.1",
         "redis://203.0.113.4",
         "redis://169.254.1.1",
@@ -514,7 +521,10 @@ fn a_reply_is_read_by_its_lengths() {
         ("*9999999\r\n", "limit"),
         ("*1\r\n*1\r\n*1\r\n*1\r\n*1\r\n:1\r\n", UNAVAILABLE),
         ("HTTP/1.1 400 Bad Request\r\n\r\n", UNAVAILABLE),
-        ("\u{15}\u{3}\u{3}\0\u{2}\u{2}F\r\n", "tls"),
+        // The alert of a server that expects TLS.
+        ("\u{15}\u{3}\u{3}\0\u{2}\u{2}F", "tls"),
+        // The rest would be the answer to the next command.
+        ("+a\r\n+b\r\n", UNAVAILABLE),
         ("\r\n", UNAVAILABLE),
     ] {
         let (port, _) = play(move |_, _| reply.into());
@@ -524,6 +534,16 @@ fn a_reply_is_read_by_its_lengths() {
         assert_eq!(client.ask(&[b"X"]), Err(code), "{reply:?}");
         assert!(client.link.is_none());
     }
+}
+
+/// Lines count towards the size of a reply as much as texts with a length do.
+#[test]
+fn a_reply_of_many_lines_has_a_limit_too() {
+    let line = format!("+{}\r\n", "a".repeat(MAX_LINE - 10));
+    let reply = format!("*100\r\n{}", line.repeat(100));
+    assert!(reply.len() > 5 * MAX_REPLY);
+    let (port, _) = play(move |_, _| reply.clone());
+    assert_eq!(ask(&mut redis(port), "X").map(drop), Err("limit"));
 }
 
 /// What the server says can hold a value, a user or an address.
@@ -564,6 +584,23 @@ fn an_error_of_the_server_becomes_a_code() {
             UNAVAILABLE,
         ),
         ("ERR max number of clients reached", UNAVAILABLE),
+        // Inside a script, first as Redis 6.2 says it.
+        (
+            "ERR Error running script (call to f_1): @user_script:9: @user_script: 9: -READONLY You can't write against a read only replica.",
+            UNAVAILABLE,
+        ),
+        (
+            "ERR Error running script (call to f_1): @user_script:9: @user_script: 9: -OOM command not allowed when used memory > 'maxmemory'.",
+            "full",
+        ),
+        (
+            "ERR Error running script (call to f_1): @user_script:9: @user_script: 9: The user executing the script can't run this command or subcommand",
+            "permission",
+        ),
+        (
+            "ERR ACL failure in script: User shop has no permissions to run the 'time' command script: f_1, on @user_script:9.",
+            "permission",
+        ),
         ("ERR something new", "refused"),
     ] {
         let (port, _) = play(move |_, _| format!("-{line}\r\n"));
@@ -646,6 +683,31 @@ fn nothing_takes_longer_than_the_host_waits() {
     let mut client = redis(port);
     let started = Instant::now();
     assert_eq!(ask(&mut client, "PING"), Err(UNAVAILABLE));
+    assert!(started.elapsed() < Duration::from_millis(4_600));
+}
+
+/// The wait for a lock and the last try for it are one operation of the host.
+#[test]
+fn a_wait_for_a_lock_leaves_no_time_for_a_silent_server() {
+    let begun = Instant::now();
+    let (port, _) = play(move |_, command| {
+        let info = "redis_version:7.0.0\r\nmaxmemory_policy:noeviction\r\n";
+        match command[0].as_str() {
+            "INFO" => format!("${}\r\n{info}\r\n", info.len()),
+            "HGET" => "$1\r\n1\r\n".into(),
+            _ => {
+                if begun.elapsed() > Duration::from_millis(1_500) {
+                    thread::sleep(Duration::from_secs(9));
+                }
+                "*2\r\n$0\r\n\r\n$-1\r\n".into()
+            }
+        }
+    });
+    let config = format!(r#"{{"shared":{{"url":"redis://127.0.0.1:{port}"}}}}"#);
+    let mut services = Services::open(serde_json::from_str(&config).unwrap()).unwrap();
+    let fields = ["shared.lock", "k", "1000", "2000"].map(String::from);
+    let started = Instant::now();
+    assert_eq!(services.call(&fields, None).err(), Some(UNAVAILABLE));
     assert!(started.elapsed() < Duration::from_millis(4_600));
 }
 

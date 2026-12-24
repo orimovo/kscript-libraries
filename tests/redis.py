@@ -77,6 +77,20 @@ QUEUED = '''import "kscript/queue" as queue
 let id = queue.enqueue("work", "x") catch QueueError => err.code
 echo id
 '''
+# What still has to work when the server has no memory left: whoever takes jobs away makes room.
+DRAIN = '''import "kscript/queue" as queue
+import "kscript/shared" as shared
+let first = queue.reserve("work")
+let back = first != null and first->retry()
+let stopped = queue.stop("work") and queue.resume("work")
+var done = 0
+while true {
+    let work = queue.reserve("work")
+    if work == null { break }
+    if work->ack() { done += 1 }
+}
+echo "{back} {stopped} {done}"
+'''
 SHARED = '''import "kscript/shared" as shared
 echo shared.put("k", "v", ttl: 1m) catch SharedError => "refused"
 '''
@@ -147,7 +161,7 @@ def exercise(cli, provider, root, server):
         return done.stdout.decode("utf-8")
 
     for name, text in {"everyday": EVERYDAY, "keep": KEEP, "ask": ASK, "loud": LOUD, "own": OWN, "count": COUNT, "race": RACE,
-                       "steady": STEADY, "queued": QUEUED, "shared": SHARED}.items():
+                       "steady": STEADY, "queued": QUEUED, "drain": DRAIN, "shared": SHARED}.items():
         folder = root / name
         folder.mkdir()
         for lib in NAMES:
@@ -276,6 +290,15 @@ def exercise(cli, provider, root, server):
         admin.ask("ACL", "SETUSER", "stores", "-info")
         assert look()["jobs"] == "store_info"
         admin.ask("ACL", "SETUSER", "stores", "+info")
+        # A right that only the script misses is found by a call, and it says so.
+        admin.ask("ACL", "SETUSER", "stores", "-time")
+        assert look() == {"jobs": "permission", "shared": "permission", "redis": "ok"}
+        admin.ask("ACL", "SETUSER", "stores", "+time")
+        waiting = admin.ask("HLEN", "{kscript_jobs}:jobs")
+        admin.ask("CONFIG", "SET", "maxmemory", "1")
+        assert ask("queued", native) == "store_full"
+        assert waiting > 1 and ask("drain", native) == f"true true {waiting}"
+        admin.ask("CONFIG", "SET", "maxmemory", "0")
         admin.ask("HSET", "{kscript_jobs}:meta", "format", "2")
         assert ask("queued", native) == "store_format"
         admin.ask("FLUSHALL")

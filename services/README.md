@@ -276,7 +276,7 @@ Tests: [service_cancel.rs](../tests/service_cancel.rs).
 | --- | --- | --- |
 | An absolute path | One server | A SQLite file of its own |
 | `postgresql://user:password@host/database` | Several servers, from 0.1.0-rc.17 | Any host but loopback needs TLS, as for [`database`](../libraries/kscript-sql/README.md) |
-| `rediss://user:password@host:6380` | Several servers, from 0.1.0-rc.21 | [Redis 6.2 or newer, or Valkey](#redis-or-valkey) |
+| `rediss://user:password@host:6380`, or `valkeys://` | Several servers, from 0.1.0-rc.21 | [Redis 6.2 or newer, or Valkey](#redis-or-valkey) |
 
 ```json
 {
@@ -345,6 +345,7 @@ This connects to each of them and says what to change. The service itself connec
 | Version | Redis 6.2 or newer, or Valkey, without cluster mode. A hosted cluster works when its endpoint hides it |
 | Failover | Use one name that follows the primary. Sentinel is not asked |
 | Memory | `maxmemory-policy noeviction` for jobs and shared state. An `allkeys-…` policy is refused, as the server could drop jobs and locks |
+| No memory left | New jobs and values are refused with `store_full`. Workers still take, retry and finish jobs, which makes room |
 | Persistence | `appendonly yes`, or a restart empties the queue |
 | Keys | Everything is below `{kscript_jobs}:` and `{kscript_shared}:`, or `{kscript_jobs_shop}:` with a name. kscript/redis cannot open these |
 | Pauses | One operation removes at most 1,000 jobs or values at a time, so others wait for a few milliseconds at most |
@@ -373,7 +374,7 @@ The first is for `jobs` and `shared`, the second for `redis` with keys that begi
 
 | `check` or a call says | Change |
 | --- | --- |
-| `unavailable` | The server does not run, or the host or port is wrong |
+| `unavailable` | The server does not run, or the host or port is wrong. Some servers also just hang up or stay silent when only one side uses TLS |
 | `login` | User or password |
 | `permission` | The rights above |
 | `tls` | `rediss://` for a server with TLS and `redis://` for one without, a certificate that fits the name, or `ca` |
@@ -403,7 +404,7 @@ Each connection gets a fresh VM, so [kscript/shared](../libraries/kscript-shared
 
 The same program runs with either. Workers and servers that name the same place share state, which survives restarts. Give all of them the same three limits.
 
-- The cache holds at most `maxEntries` values and `maxBytes` of value data. Expired values go first, then those closest to expiry. A value is at most 1,000,000 bytes. One write evicts a bounded number of values, 8,192 in a file: a large value that needs more is refused, keeps the space it freed and succeeds on a later try.
+- The cache holds at most `maxEntries` values and `maxBytes` of value data. Expired values go first, then those closest to expiry. A value is at most 1,000,000 bytes. One write evicts a bounded number of values, 8,192 in a file and 8,000 in Redis: a large value that needs more is refused, keeps the space it freed and succeeds on a later try.
 - Stored values are cache data and can be evicted at any time. Keep records that must survive in a database. `put` and `forget` ignore locks, so only writers that use `save` are fenced.
 - Locks and limit counters each hold at most `maxKeys` keys. A full table refuses new locks and hits, and a new limit key stays refused until a window ends, up to its `per`. Live leases and counts are never evicted.
 - A lease lasts at most 60 seconds and a wait at most 2 seconds. Waiting polls without holding a database lock and is not first come, first served.

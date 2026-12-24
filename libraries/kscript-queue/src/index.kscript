@@ -38,9 +38,15 @@ export fn block(name: string, driver: Driver = service, retries: Attempts = 3, b
     return {name: slugged, driver: driver, retries: retries, backoff: backoff, lease: lease, deadLetter: deadLetter?.name, labels: labels}
 }
 
-// `code` says why, and `kscript-services check` how to put it right.
+// What to do about a code of the service.
+fn trouble(code: string): string {
+    if code == "denied" => return "Set `jobs` in kscript-services.json"
+    if code == "conflict" => return "This key belongs to another job that is not done"
+    return "The queue did not do this: {code}. Run kscript-services check, which says what to change"
+}
+
 fn need(reply: service.Reply) {
-    if not reply.ok => throw QueueError "The queue did not do this: {reply.code}" { code: reply.code }
+    if not reply.ok => throw QueueError(message: trouble(reply.code), code: reply.code)
 }
 
 fn receipt(reply: service.Reply): int {

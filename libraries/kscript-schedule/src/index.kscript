@@ -41,9 +41,10 @@ fn asked(fields: list<string>): service.Reply {
     return reply
 }
 
-// `code` says why, and `kscript-services check` how to put it right.
 fn need(reply: service.Reply) {
-    if not reply.ok => throw ScheduleError "The store did not do this: {reply.code}" { code: reply.code }
+    if reply.ok => return
+    let why = reply.code == "denied" ? "Set `jobs` in kscript-services.json" : "The store did not do this: {reply.code}. Run kscript-services check, which says what to change"
+    throw ScheduleError(message: why, code: reply.code)
 }
 
 fn numbers(fields: list<string>, count: int): list<int> {

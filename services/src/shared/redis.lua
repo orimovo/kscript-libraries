@@ -116,6 +116,8 @@ end
 
 function run.extend(key, lease, ttl)
   if not holds(key, lease) then return {'', 0} end
+  -- A full server refuses a first write that could need memory. This one needs none.
+  call('ZREM', lockEnds, key)
   call('ZADD', lockEnds, later(ttl), key)
   return {'', 1}
 end

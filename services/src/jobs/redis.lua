@@ -14,6 +14,11 @@ local millis = math.floor(now / 1000)
 -- A number as text of its own would lose digits.
 local function whole(number) return string.format('%.0f', number) end
 
+-- A full server refuses the first write of a script if it could need memory,
+-- and then allows all or none. After one that needs none the rest may go on:
+-- without this nobody could take the jobs that fill it.
+local function anyway() call('HDEL', meta, '') end
+
 local function find(id)
   local row = call('HGET', jobs, id)
   if not row then return nil end
@@ -133,6 +138,7 @@ function run.reserve(ttl, lease, owner, generation)
   if not id then return {'empty'} end
   local job, ends = find(id), whole(now + ttl * 1000000)
   local payload = call('HGET', payloads, id)
+  anyway()
   job.attempts, job.lease = job.attempts + 1, lease
   keep(id, job)
   if job.attempts < job.most then
@@ -157,6 +163,7 @@ function run.retry(id, lease, delay)
   local job = holding(id, lease)
   if not job then return {'', 0} end
   local left = job.attempts < job.most
+  anyway()
   job.lease = '-'
   keep(id, job)
   call('ZREM', left and openHeld or spentHeld, id)
@@ -239,6 +246,7 @@ function run.generation(name) return {'', (control(name))} end
 function run.switch(name, stop)
   local generation, stopped = control(name)
   if stopped == (stop == '1') then return {'', 0} end
+  anyway()
   call('HSET', controls, name, whole(generation + 1) .. ' ' .. stop)
   return {'', 1}
 end
@@ -281,6 +289,7 @@ end
 function run.cronDone(field, hold, at)
   local task = cron(field)
   if not task or task.hold ~= hold or tonumber(task.cursor) >= tonumber(at) or tonumber(at) > millis then return {'', 0} end
+  anyway()
   task.cursor, task.hold, task.held = at, '-', '0'
   mark(field, task)
   return {'', 1}

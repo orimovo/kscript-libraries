@@ -48,7 +48,9 @@ pub(crate) struct Place<'a> {
 }
 
 pub(crate) fn named(url: &str) -> bool {
-    url.starts_with("redis://") || url.starts_with("rediss://")
+    ["redis://", "rediss://", "valkey://", "valkeys://"]
+        .iter()
+        .any(|scheme| url.starts_with(scheme))
 }
 
 enum Host {
@@ -130,7 +132,7 @@ impl Target {
         if port == 0 || password.is_none() && place.url.contains('@') {
             return Err(BAD);
         }
-        let tls = if url.scheme() == "rediss" {
+        let tls = if matches!(url.scheme(), "rediss" | "valkeys") {
             let config = match place.ca {
                 Some(path) => authority(path).map_err(|_| BAD)?,
                 None => {
@@ -277,6 +279,10 @@ impl Link {
     fn line(&mut self) -> Result<String> {
         loop {
             let rest = &self.buffer[self.at..];
+            // The alert of a server that expects TLS, which has no line end.
+            if rest.first() == Some(&0x15) {
+                return Err("tls");
+            }
             if let Some(end) = rest.windows(2).position(|pair| pair == b"\r\n") {
                 let line = String::from_utf8_lossy(&rest[..end]).into_owned();
                 self.at += end + 2;
@@ -305,10 +311,6 @@ impl Link {
     /// `left` counts the bytes that this reply may still have.
     fn receive(&mut self, depth: usize, left: &mut usize) -> Result<Value> {
         let line = self.line()?;
-        // The alert of a server that expects TLS.
-        if line.starts_with('\u{15}') {
-            return Err("tls");
-        }
         let kind = line.chars().next().ok_or(UNAVAILABLE)?;
         let text = line.get(1..).ok_or(UNAVAILABLE)?;
         let number = || text.parse::<i64>().map_err(|_| UNAVAILABLE);
@@ -316,6 +318,9 @@ impl Link {
             *left = left.checked_sub(count).ok_or("limit")?;
             Ok(())
         };
+        if matches!(kind, '+' | '-') {
+            spend(text.len())?;
+        }
         match kind {
             '+' => Ok(Value::Text(text.as_bytes().to_vec())),
             '-' => Ok(Value::Fault(text.to_owned())),
@@ -340,16 +345,23 @@ impl Link {
 }
 
 /// The code for what a server refused. A script passes on the errors of its
-/// commands, some versions with words in front of them.
+/// commands with words in front of them, and Redis 6.2 some with a dash too.
 fn refusal(text: &str) -> &'static str {
     let says = |words: &[&str]| {
-        words
-            .iter()
-            .any(|word| text.starts_with(word) || text.contains(&format!(" {word} ")))
+        words.iter().any(|word| {
+            text.starts_with(word)
+                || [" ", " -"]
+                    .iter()
+                    .any(|gap| text.contains(&format!("{gap}{word} ")))
+        })
     };
     if says(&["NOAUTH", "WRONGPASS", "DENIED"]) {
         "login"
-    } else if says(&["NOPERM"]) {
+    } else if says(&[
+        "NOPERM",
+        "ACL failure in script:",
+        "The user executing the script can't",
+    ]) {
         "permission"
     } else if says(&["MOVED", "ASK", "CROSSSLOT", "CLUSTERDOWN"]) {
         "cluster"
@@ -381,7 +393,7 @@ fn refusal(text: &str) -> &'static str {
 pub(crate) fn advice(code: &str) -> &'static str {
     match code {
         UNAVAILABLE => {
-            "Check that the server runs, and the host and port of its address. A server without TLS may also stay silent when the address begins with rediss://."
+            "Check that the server runs, and the host and port of its address. A server also says nothing when only one side uses TLS: rediss:// is with TLS, redis:// without."
         }
         "login" => "Check the user and password in the address.",
         "permission" => "Let this user run the commands and keys that services/README.md lists.",
@@ -435,7 +447,12 @@ impl Redis {
 
     /// Before each operation, which can be several commands.
     pub(crate) fn begin(&mut self) {
-        self.until = Instant::now() + WHOLE;
+        self.begin_at(Instant::now());
+    }
+
+    /// For one that has run since then, such as a wait for a lock.
+    pub(crate) fn begin_at(&mut self, since: Instant) {
+        self.until = since + WHOLE;
     }
 
     /// True while there is time for another step of a long operation.
@@ -518,11 +535,16 @@ impl Redis {
     }
 
     /// One command and its reply. After an error the connection is out of step.
+    /// So it is when the server says more: the rest would answer the next one.
     fn exchange(link: &mut Link, until: Instant, parts: &[&[u8]]) -> Result<Value> {
         link.stream.timed().until = until;
         link.send(parts)?;
         let mut left = MAX_REPLY;
-        link.receive(0, &mut left)
+        let value = link.receive(0, &mut left)?;
+        if link.at < link.buffer.len() {
+            return Err(UNAVAILABLE);
+        }
+        Ok(value)
     }
 
     fn greet(&self, link: &mut Link) -> Result<()> {
@@ -575,12 +597,17 @@ impl Redis {
         }
         let meta = guard.meta.as_bytes();
         let first = FORMAT.to_string();
-        match ask(&[b"HSETNX", meta, b"format", first.as_bytes()])? {
-            Value::Fault(text) => return Err(store(refusal(&text))),
-            Value::Number(1) => return Ok(()),
-            _ => {}
+        let mut found = ask(&[b"HGET", meta, b"format"])?;
+        // Only an empty store is written to: a full server lets nobody write,
+        // and whoever makes room there has to come in.
+        if found == Value::Nothing {
+            found = match ask(&[b"HSETNX", meta, b"format", first.as_bytes()])? {
+                Value::Number(1) => return Ok(()),
+                Value::Fault(text) => Value::Fault(text),
+                _ => ask(&[b"HGET", meta, b"format"])?,
+            };
         }
-        match ask(&[b"HGET", meta, b"format"])? {
+        match found {
             Value::Text(text) if text == first.as_bytes() => Ok(()),
             Value::Fault(text) => Err(store(refusal(&text))),
             _ => Err("store_format"),
@@ -681,6 +708,10 @@ impl Tables {
 
     pub(crate) fn begin(&mut self) {
         self.redis.begin();
+    }
+
+    pub(crate) fn begin_at(&mut self, since: Instant) {
+        self.redis.begin_at(since);
     }
 
     pub(crate) fn early(&self) -> bool {

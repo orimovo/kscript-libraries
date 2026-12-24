@@ -12,7 +12,7 @@
 //! wrong, so all three stores keep the same bounds.
 use super::{Allowance, Entry, Limits, Result, Store};
 use crate::redis::{Place, Row, Tables};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SCRIPT: &str = include_str!("redis.lua");
 const KEYS: [&str; 8] = [
@@ -105,9 +105,17 @@ impl Store for Redis {
         self.change(&["forget", key])
     }
 
-    fn acquire(&mut self, key: &str, lease: &str, ttl: i64, _: Duration) -> Result<Option<i64>> {
+    fn acquire(
+        &mut self,
+        key: &str,
+        lease: &str,
+        ttl: i64,
+        _: Duration,
+        since: Instant,
+    ) -> Result<Option<i64>> {
         let (ttl, most) = (ttl.to_string(), self.max.keys.to_string());
-        self.run(&["acquire", key, lease, &ttl, &most])?.end()
+        self.tables.begin_at(since);
+        self.step(&["acquire", key, lease, &ttl, &most])?.end()
     }
 
     fn unlock(&mut self, key: &str, lease: &str) -> Result<bool> {

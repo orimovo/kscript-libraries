@@ -92,9 +92,16 @@ trait Store: Send {
     /// With `keep`, a live value wins and is returned.
     fn put(&mut self, entry: &Entry<'_>, keep: bool) -> Result<Option<String>>;
     fn forget(&mut self, key: &str) -> Result<bool>;
-    /// When the lease ends, or None while somebody else has the lock. Takes
-    /// about `left` at most.
-    fn acquire(&mut self, key: &str, lease: &str, ttl: i64, left: Duration) -> Result<Option<i64>>;
+    /// When the lease ends, or None while somebody else has the lock. May wait
+    /// for `left`. The caller began at `since`, and the host counts from there.
+    fn acquire(
+        &mut self,
+        key: &str,
+        lease: &str,
+        ttl: i64,
+        left: Duration,
+        since: Instant,
+    ) -> Result<Option<i64>>;
     fn unlock(&mut self, key: &str, lease: &str) -> Result<bool>;
     fn extend(&mut self, key: &str, lease: &str, ttl: i64) -> Result<bool>;
     /// Stores the entry in one step with the check that the lease holds.
@@ -224,11 +231,13 @@ impl Shared {
 
     fn lock(&mut self, name: &str, ttl: i64, wait: i64) -> Reply {
         let lease = token()?;
-        let until = Instant::now() + Duration::from_millis(wait as u64);
+        let since = Instant::now();
+        let until = since + Duration::from_millis(wait as u64);
         let left = || until.saturating_duration_since(Instant::now());
         let mut pause = Duration::from_millis(2);
         loop {
-            if let Some(expires) = self.0.acquire(name, &digest(&lease), ttl, left())? {
+            let found = self.0.acquire(name, &digest(&lease), ttl, left(), since)?;
+            if let Some(expires) = found {
                 return Ok(vec![lease, expires.to_string()]);
             }
             let left = left();

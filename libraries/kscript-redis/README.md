@@ -72,7 +72,7 @@ No message holds the address, the user, the password or words of the server.
 
 | `redis` in `kscript-services.json` | For |
 | --- | --- |
-| `"redis://127.0.0.1:6379"` | A server on this machine |
+| `"redis://127.0.0.1:6379"` | A server on this machine. `valkey://` and `valkeys://` mean the same as `redis://` and `rediss://` |
 | `"rediss://user:PASSWORD@host:6380/1"` | Any other server, with TLS. `/1` is the database. A character such as `@` in a password is written `%40` |
 | `{"url": "rediss://…", "ca": "/srv/app/ca.pem"}` | A certificate of your own authority. Without `ca` the public ones are trusted |
 | `{"url": "…", "name": "shop"}` | Puts `shop:` in front of every key |
