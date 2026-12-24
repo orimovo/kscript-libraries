@@ -1,0 +1,27 @@
+import "kscript/document" as document
+import "kscript/pdf" as pdf
+
+// Runs as a program from tests/documents.py. Without a check of its own, each of
+// these would end the program at a limit of the runtime, which nothing catches.
+fn over(make: fn()): string {
+    try { make() } catch document.TooLarge as err { return err.unit } catch pdf.TooLarge as err { return err.unit }
+    return ""
+}
+
+// Letters of several bytes in the cells of two tables.
+let row = (0..10)->map(fn(i) => "猫"->repeat(290))
+let rows = (0..100)->map(fn(i) => row)
+assert(over(fn() => document.new()->table(row, rows)->table(row, rows)) == "bytes")
+
+// Formulas, each a small text and much to draw.
+assert(over(fn() {
+    var doc = document.new()
+    for i in 0..2000 { doc->formula('\begin{pmatrix} a & b \\\\ c & d \end{pmatrix}') }
+    return doc
+}) == "bytes")
+assert(over(fn() => pdf.bytes(document.new()->text((0..4500)->map(fn(i) => document.math("x"))))) != "")
+
+// More footnotes than one list holds.
+assert(over(fn() => document.new()->markdown(("^[a]"->repeat(2400) + "\n\n")->repeat(6))) == "bytes")
+
+echo "documents-limits"

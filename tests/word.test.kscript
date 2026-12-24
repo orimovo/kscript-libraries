@@ -1,0 +1,26 @@
+import "kscript/document" as document
+import "kscript/word" as word
+
+// Runs as a program from tests/office.py, on the VM and standalone. That
+// file reads the parts of the files that it leaves.
+fn over(doc: document.Document): string {
+    try { return "{word.bytes(doc).length > 0}" } catch word.TooLarge as err { return err.found > err.limit ? err.unit : "" }
+}
+
+let doc = document.new(title: "a")->text("b")
+assert(word.bytes(doc) == word.bytes(doc) and word.bytes(doc) != word.bytes(doc, font: "Georgia"))
+assert(over(doc) == "true")
+assert(over(document.new()) == "true")
+assert(over(document.new(paperSize: {width: 2000, height: 400})) != "true")
+
+// Too much of anything is an error that a program can catch.
+var long = document.new()
+for i in 0..90 { long->text("The quick brown fox jumps over the lazy dog. "->repeat(220)) }
+assert(over(long) == "bytes")
+var links = document.new()
+for i in 0..60 { links->text((0..100)->map(fn(n) => document.link("a", "#b"))) }
+links->heading("b", id: "b")
+assert(over(links) != "true")
+assert(over(document.new(paperSize: {width: 200, height: 400})->columns((0..6)->map(fn(i) => "a"))) != "true")
+
+echo "word"

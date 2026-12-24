@@ -1,0 +1,36 @@
+import "kscript/zip" as zip
+
+// Runs as a program from tests/office.py, on the VM and standalone.
+fn refused(name: string): bool {
+    try { return zip.file(name, "").name == "" } catch zip.ZipError as err { return err.name == name }
+}
+
+fn over(files: list<zip.File>): string {
+    try { return "{zip.bytes(files).length}" } catch zip.TooLarge as err { return err.found > err.limit ? err.unit : "" }
+}
+
+// A name stays inside the folder that a person opens the archive in.
+for name in ["", "/a", "a/", "a//b", "../a", "a/../b", "./a", "c:a", "a\\b", "a\nb", "a\u0000", "a"->repeat(256)] { assert(refused(name)) }
+for name in ["a", "a/b.txt", "[Content_Types].xml", ".hidden", "Kůň..txt"] { assert(not refused(name)) }
+
+// A name comes once.
+var found = ""
+try { let made = zip.bytes([zip.file("a", "1"), zip.file("A", "2")]).length } catch zip.ZipError as err { found = err.name }
+assert(found == "A")
+
+// The same files give the same bytes, and a date comes from the caller.
+let files = [zip.file("a", "1"), zip.file("b", "2")]
+assert(zip.bytes(files) == zip.bytes(files) and zip.bytes(files) != zip.bytes(files, date: "2026-05-03"))
+for date in ["1979-12-31", "2026-13-01", "2026-5-3", "soon", "2026-05-032"] {
+    var failed = false
+    try { let made = zip.bytes(files, date: date).length } catch zip.ZipError { failed = true }
+    assert(failed)
+}
+
+// Too much is an error that a program can catch.
+assert(over([zip.file("a", "a"->repeat(851000))]) == "bytes")
+assert(over((0..1001)->map(fn(i) => zip.file("{i}", ""))) == "files")
+// A byte that is no text takes more work.
+assert(over([zip.file("a", "//79"->repeat(190000)->fromBase64() ?? "")]) == "bytes")
+
+echo "zip"
