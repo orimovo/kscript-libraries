@@ -320,7 +320,8 @@ routes {
         assert visit("/mine/page", signed[0], site="cross-site") == (200, "mine ", ["/mine/page"])
         assert visit(asked, signed[0], site="same-site") == (200, "mine ", [asked, "/mine/page"])
         assert visit("/mine/page", None, **key) == (200, "mine ", [])
-        assert visit("/mine/page", None, Authorization="Bearer bad", Accept="*/*") == (401, "", [])
+        bad = visit("/mine/page", None, Authorization="Bearer bad", Accept="*/*")
+        assert bad == (401, "401 Unauthorized", []), bad
 
     def ready_guards(guest, signed, account_id):
         ours = {"Origin": ORIGIN, "Sec-Fetch-Site": "same-origin"}
