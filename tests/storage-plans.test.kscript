@@ -1,5 +1,6 @@
 import "kscript/orm" as orm
 import "kscript/migration" as migration
+import "kscript/sql" as sql
 
 // A database remembers a checksum of each statement it ran. So a migration
 // that is written with these calls must give the same text for ever.
@@ -58,7 +59,7 @@ fn statements(dialect: string, migrations: list): list<string> {
     return found
 }
 
-assert(statements("sqlite", migrations) == [
+let sqlite = [
     "CREATE TABLE \"authors\" (\"id\" INTEGER PRIMARY KEY CHECK (\"id\" >= 1), \"mail\" TEXT, \"name\" TEXT NOT NULL UNIQUE CHECK (length(\"name\") >= 1 AND length(\"name\") <= 60))",
     "CREATE TABLE \"posts\" (\"author\" INTEGER NOT NULL CHECK (\"author\" >= 1), \"code\" TEXT NOT NULL CHECK (length(\"code\") <= 8 AND \"code\" NOT IN ('it''s', 'root')), \"id\" INTEGER PRIMARY KEY CHECK (\"id\" >= 1), \"label\" TEXT NOT NULL, \"live\" BOOLEAN NOT NULL, \"price\" DOUBLE PRECISION NOT NULL, \"ref\" TEXT NOT NULL, \"secret\" TEXT NOT NULL, \"side\" TEXT NOT NULL CHECK (\"side\" IN ('left', 'right')), \"stars\" INTEGER CHECK (\"stars\" >= 1 AND \"stars\" <= 5), \"state\" TEXT NOT NULL CHECK (\"state\" IN ('draft', 'live')), \"title\" TEXT NOT NULL CHECK (length(\"title\") >= 1 AND length(\"title\") <= 60))",
     "CREATE TABLE \"labels\" (\"name\" TEXT NOT NULL, \"tag_id\" INTEGER PRIMARY KEY CHECK (\"tag_id\" >= 1))",
@@ -82,8 +83,9 @@ assert(statements("sqlite", migrations) == [
     "ALTER TABLE \"authors\" RENAME COLUMN \"address\" TO \"mail\"",
     "DROP INDEX \"authors_age_index\"",
     "ALTER TABLE \"authors\" DROP COLUMN \"age\""
-])
-assert(statements("postgres", migrations) == [
+]
+assert(statements("sqlite", migrations) == sqlite)
+let postgres = [
     "CREATE TABLE \"authors\" (\"id\" BIGINT PRIMARY KEY CHECK (\"id\" >= 1), \"mail\" TEXT, \"name\" TEXT NOT NULL UNIQUE CHECK (char_length(\"name\") >= 1 AND char_length(\"name\") <= 60))",
     "CREATE TABLE \"posts\" (\"author\" BIGINT NOT NULL CHECK (\"author\" >= 1), \"code\" TEXT NOT NULL CHECK (char_length(\"code\") <= 8 AND \"code\" NOT IN ('it''s', 'root')), \"id\" BIGINT PRIMARY KEY CHECK (\"id\" >= 1), \"label\" TEXT NOT NULL, \"live\" BOOLEAN NOT NULL, \"price\" DOUBLE PRECISION NOT NULL, \"ref\" TEXT NOT NULL, \"secret\" TEXT NOT NULL, \"side\" TEXT NOT NULL CHECK (\"side\" IN ('left', 'right')), \"stars\" BIGINT CHECK (\"stars\" >= 1 AND \"stars\" <= 5), \"state\" TEXT NOT NULL CHECK (\"state\" IN ('draft', 'live')), \"title\" TEXT NOT NULL CHECK (char_length(\"title\") >= 1 AND char_length(\"title\") <= 60))",
     "CREATE TABLE \"labels\" (\"name\" TEXT NOT NULL, \"tag_id\" BIGINT PRIMARY KEY CHECK (\"tag_id\" >= 1))",
@@ -107,5 +109,18 @@ assert(statements("postgres", migrations) == [
     "ALTER TABLE \"authors\" RENAME COLUMN \"address\" TO \"mail\"",
     "DROP INDEX \"authors_age_index\"",
     "ALTER TABLE \"authors\" DROP COLUMN \"age\""
-])
+]
+assert(statements("postgres", migrations) == postgres)
+
+// A database that ran the old text takes these calls as done and goes on.
+let dialect = sql.dialect()
+let old = dialect == "sqlite" ? sqlite : postgres
+let plan = migration.plan(migrations, dialect)
+fn authors(text: string): sql.Migration => sql.migration(1, [text], ["DROP TABLE authors"])
+assert(sql.migrate([authors(old[0]), sql.migration(2, old->slice(6, 9), [old[9]])]).version == 2)
+let after = [authors(Author->schema(dialect)), sql.migration(2, plan[0].up, plan[0].down), sql.migration(3, plan[2].up, plan[2].down)]
+assert(sql.migrate(after).version == 3 and sql.verify(after).ok)
+sql.execute("INSERT INTO authors (id, name, address) VALUES (1, 'Ada', 'ada@example.com')")
+assert(sql.query("SELECT address, age FROM authors").rows == [{address: "ada@example.com", age: null}])
+for left in [3, 2, 1] { assert(sql.rollback(after->slice(0, left)).ok) }
 echo "storage passed"

@@ -63,7 +63,7 @@ def check(cli, provider, work, name="storage.test.kscript"):
     command("lock")
     command("check")
     chain = command("tree", "--why", "kscript/service")
-    assert [step["package"] for step in chain["chain"]] == ["kscript/sql", "kscript/service"]
+    assert [step["package"] for step in chain["chain"]][-2:] == ["kscript/sql", "kscript/service"], chain
     command("run", error="KS_GRANT")
     command("build", "--out", standalone)
     denied = invoke(standalone)

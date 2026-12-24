@@ -223,12 +223,13 @@ def exercise(cli, version, ahead, service, root, case, code, first):
     def run(*args, denied=None):
         proc = subprocess.run([cli, *args], cwd=app, input=TYPED.get(case, b""), capture_output=True, timeout=30)
         if denied:
-            assert proc.returncode and json.loads(proc.stdout)["diagnostics"][0]["code"] == denied, (case, proc)
+            assert proc.returncode and json.loads(proc.stdout)["diagnostics"][0]["code"] in denied, (case, proc)
         else:
             assert proc.returncode == 0, (case, proc)
 
     if waits(app, version):
-        run("lock", entry, denied="KS_PACKAGE_VERSION")
+        # An example may be written in syntax that this KScript does not have yet.
+        run("lock", entry, denied=("KS_PACKAGE_VERSION", "KS_SYNTAX"))
         print(f"Checked that {case} is refused before the KScript release it needs")
         return False
     if entry == "probe.test.kscript":
@@ -241,7 +242,7 @@ def exercise(cli, version, ahead, service, root, case, code, first):
     run("lock", entry)
     run("check", entry, "--locked")
     if case in NEEDS_HOST:
-        run("run", entry, "--locked", denied="KS_GRANT")
+        run("run", entry, "--locked", denied=("KS_GRANT",))
         print(f"Checked {case} and verified grant denial ({NEEDS_HOST[case]})")
     elif case in {"test:1", "chrome:1"}:
         run("test", entry)
