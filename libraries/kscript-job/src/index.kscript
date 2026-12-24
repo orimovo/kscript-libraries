@@ -207,7 +207,8 @@ export const maxBatch: int = 5000
 export const batchVersion: string = "kbatch1"
 
 /// How far a batch is. `waiting` counts the jobs that have not finished, also those running or
-/// waiting for another try. `done` succeeded and `failed` used up their attempts.
+/// waiting for another try. `done` succeeded and `failed` used up their attempts. When a batch has
+/// `finished`, its last job is in the queue.
 export interface Progress { id: slug, total: int, waiting: int, done: int, failed: int, percent: int, finished: bool }
 /// Support for `kscript/worker`: one job of a batch, as its lane holds it.
 export interface Part { batch: slug, row: int, number: int, payload: string }
@@ -341,6 +342,9 @@ export fn progress(id: slug): Progress? {
     if found.ended {
         marks = found.total
         failed = found.failed
+    } else if marks >= found.total and (found.sent or found.total > 0) {
+        // The worker that counted the last mark may have died before it queued the last job.
+        finish(id, found.row)
     }
     marks = marks->min(found.total)
     failed = failed->min(marks)

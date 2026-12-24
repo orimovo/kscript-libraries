@@ -76,7 +76,7 @@ echo job.forgetBatch("books-june")
 | Call | Result |
 | --- | --- |
 | `job.batch(id, jobs, whenFinished:)` | Queues up to 5,000 prepared jobs under an ID you choose, and returns the progress |
-| `job.progress(id)` | `total`, `waiting`, `done`, `failed`, `percent`, `finished`, or null. `waiting` includes running jobs |
+| `job.progress(id)` | `total`, `waiting`, `done`, `failed`, `percent`, `finished`, or null. `waiting` includes running jobs. Once it has `finished`, the last job is queued |
 | `job.forgetBatch(id)` | Removes the record of a finished batch, so its ID is free again |
 
 | About | Rule |

@@ -54,9 +54,12 @@ echo state.total
 WORK = HEAD + '''
 while true {
     let imported = worker(queue: Imports, jobs: [Import], pollMilliseconds: 50, maxIdlePolls: 1) { }
-    let reported = worker(queue: Reports, jobs: [Report], maxIdlePolls: 1) { }
     let state = job.progress("crashes")
-    if state != null and state.finished and reported.status == worker.Status.idle => break
+    if state != null and state.finished {
+        // Longer than the lease, so the last job of a killed worker is taken over.
+        let reported = worker(queue: Reports, jobs: [Report], pollMilliseconds: 250, maxIdlePolls: 12) { }
+        if reported.status == worker.Status.idle => break
+    }
 }
 '''
 CHECK = HEAD + f'''
@@ -76,6 +79,8 @@ job Refuse(queues: [Single]) {
 BEGIN = ENDING + 'echo job.batch("ending", [Refuse->prepare(n: 1), Refuse->prepare(n: 2)]).waiting'
 STEP = ENDING + 'echo worker(queue: Single, jobs: [Refuse], maxIdlePolls: 1) { }.code'
 ASK = ENDING + 'let state = job.progress("ending")\necho "{state?.waiting} {state?.done} {state?.failed}"'
+CLOSING = ENDING + 'echo job.batch("closing", [Refuse->prepare(n: 1)], whenFinished: Refuse->prepare(n: 2)).waiting'
+CLOSED = ENDING + 'let state = job.progress("closing")\necho "{state?.finished} {state?.failed}"'
 MANY = HEAD + 'echo "{Imports->failures(limit: 1).length} {queue.failed("letters")}"'
 FAILING = ENDING + 'echo Single->rerunAll()'
 # A provider that stops at the first call with these texts until the test says go.
@@ -181,6 +186,26 @@ def exercise(cli, provider, root):
         assert run([step, "--service", service], folder).strip() == "failed"
         answer = meanwhile(ask, folder, "queue.failed ks-lost-", lambda: run([step, "--service", service], folder))
         assert answer == ["0", "0", "2"], answer
+
+        # A worker stops between the last mark and the last job of the batch. Whoever hears that the
+        # batch has finished can count on that job, even when no worker comes back.
+        path = store("closing.db")
+        folder, _, begin = program("closing", CLOSING)
+        _, _, ask = program("closed", CLOSED)
+        assert run([begin, "--service", service], folder).strip() == "1"
+
+        def last():
+            with closing(sqlite3.connect(path)) as db:
+                return db.execute("SELECT count(*) FROM jobs WHERE name = 'single'").fetchone()[0]
+
+        def look():
+            assert last() == 0
+            assert run([ask, "--service", service], folder).split() == ["true", "1"]
+            assert last() == 1, "a finished batch without its last job"
+
+        meanwhile(step, folder, "queue.schedule ks-batch-", look)
+        assert run([ask, "--service", service], folder).split() == ["true", "1"]
+        assert last() == 1, "the last job is queued once"
 
         # Somebody deletes a failed job while all are run again. The others still are.
         folder, _, failing = program("failing", FAILING)
