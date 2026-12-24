@@ -1,0 +1,77 @@
+/// A document that cannot be made as asked. The message names the part and says what to change.
+/// `part` counts the parts from 1, and is 0 for a setting.
+export error DocumentError { part: int }
+
+/// Too much for one document. `found` and `limit` count the `unit`, such as `parts` or `bytes`.
+export error TooLarge { limit: int, found: int, unit: string }
+
+/// Words of one look. `style` has a letter for each mark: `b` bold, `i` italic, `s` struck out, `m` fixed width, `^` raised, `_` lowered.
+/// `to` is an address, or `#` and the id of a part.
+/// In a document from `settled`, a footnote's mark has the style `n`, its number as text and the same number in `to`.
+export struct Span { text: string, style: string, to: string, note?: list<Span> }
+
+export enum Align { left, center, right, justify }
+export enum Paper { a3, a4, a5, b5, letter, legal }
+export enum Font { serif, sans, mono }
+export enum ListStyle { bullets, numbers, letters, roman }
+
+/// Points, as `document.mm(25)` gives them.
+export struct Margins { top: float, right: float, bottom: float, left: float }
+/// The width and height of a paper of your own, in points.
+export struct Size { width: float, height: float }
+/// The words before the number of a table and a figure, in the language of the document.
+export struct Labels { table: string = "Table", figure: string = "Figure" }
+
+/// How a document looks. All lengths are in points.
+export struct Settings {
+    title: string, author: string, date: string, subject: string, keywords: string, language: string, titleBlock: bool,
+    paper: Paper, width: float, height: float, margins: Margins,
+    font: Font, size: float, lineHeight: float, align: Align, accent: string, numbered: bool,
+    header: string, footer: string, labels: Labels
+}
+
+/// One entry of a list: its words, then the parts below them.
+export struct Item { spans: list<Span>, parts: list<Part> }
+/// A column of `columns`. `share` is its part of the text width, up to 1.
+export struct Column { share: float, parts: list<Part> }
+/// The cells row by row, with the head first. `marked` has the words of a cell with a look or link, by its place in `cells`.
+/// `align` has `l`, `c` or `r` for each column. `widths` are shares of the text width, or nothing when the cells decide.
+export struct Table { columns: int, cells: list<string>, marked: map, align: string, widths: list<float>, caption: list<Span>, id: string, number: int }
+/// `kind` is `png` or `jpeg`, `width` and `height` are in pixels. `share` is a part of the text width, or 0 for the size of the picture.
+export struct Picture { data: bytes, kind: string, width: int, height: int, alt: string, caption: list<Span>, share: float, path: string, align: Align, id: string, number: int }
+
+/// A part of a document. `number` is empty or 0 until `settled` counts it.
+export enum Part {
+    heading(spans: list<Span>, level: int, id: string, number: string, counted: bool)
+    text(spans: list<Span>, align: string)
+    items(items: list<Item>, style: ListStyle, start: int)
+    quote(parts: list<Part>, by: list<Span>)
+    code(text: string, language: string)
+    table(table: Table)
+    picture(picture: Picture)
+    contents(title: string, depth: int)
+    columns(columns: list<Column>)
+    space(points: float)
+    rule
+    pageBreak
+}
+
+/// Parts in the order of the document, up to 100 together.
+export struct Page { parts: list<Part> }
+
+/// A document, or a part of one. Its functions give a new one with the part added.
+export struct Document {
+    pages: private set list<Page>,
+    place: private set int,
+    count: private set int,
+    bytes: private set int,
+    levels: private set int,
+    settings: private set Settings
+}
+
+/// A heading as the contents show it.
+export struct Heading { text: string, level: int, number: string, id: string }
+/// A footnote's words.
+export struct Note { spans: list<Span> }
+/// A document with its numbers, references and footnotes worked out, for a library that writes a format.
+export struct Settled { settings: Settings, pages: list<Page>, headings: list<Heading>, notes: list<Note> }
