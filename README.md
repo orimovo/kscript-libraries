@@ -44,7 +44,8 @@ The [notebook walkthrough](examples/notebook/README.md) builds an API with a pri
 | Markdown and scoped styles | [markdown](libraries/kscript-markdown/README.md), [style](libraries/kscript-style/README.md) |
 | Offline guide and library reference for `kscript docs` | [docs](libraries/kscript-docs/README.md) |
 | Ranked search, cache entries and disk storage | [search](libraries/kscript-search/README.md), [cache](libraries/kscript-cache/README.md), [storage](libraries/kscript-storage/README.md) |
-| Queued mail and chat model adapters | [mail](libraries/kscript-mail/README.md), [ai](libraries/kscript-ai/README.md) |
+| Mail through SMTP or SendGrid, from a queue, with files, caught in tests, and failures by mail | [mail](libraries/kscript-mail/README.md) |
+| Chat model adapters | [ai](libraries/kscript-ai/README.md) |
 | Managed workers, interval schedules, retries, and failed jobs with their reasons | [queue](libraries/kscript-queue/README.md) |
 | Jobs and functions at calendar times in a time zone | [schedule](libraries/kscript-schedule/README.md) |
 | Typed jobs, queue blocks, workers and batches, `job Name(queues: [Q]) { fields }` | [job](libraries/kscript-job/README.md), [worker](libraries/kscript-worker/README.md) |

@@ -1,83 +1,83 @@
 # kscript/mail
 
-Compose a message for one recipient, inspect it in a test, queue it, or submit it through the [SendGrid v3 Mail Send API](https://www.twilio.com/docs/sendgrid/api-reference/mail-send/mail-send).
-
-## Try the fake
-
-Copy each package below into your application and save this `kscript.json`. The application explicitly delegates service access to both the mail package and [HTTP client](../kscript-client/README.md). The fake runs without a runtime `--service` grant.
-
-```json
-{
-  "schemaVersion": 1,
-  "dependencies": {
-    "kscript/mail": {"path": "kscript-mail", "service": true},
-    "kscript/client": {"path": "kscript-client", "service": true},
-    "kscript/csv": {"path": "kscript-csv"},
-    "kscript/http": {"path": "kscript-http"},
-    "kscript/json": {"path": "kscript-json"},
-    "kscript/service": {"path": "kscript-service"}
-  }
-}
-```
-
-Save this as `main.kscript`. Run `kscript lock main.kscript`, review the lock, then run `kscript run main.kscript --locked`.
+Write a mail, send it now or from a queue, and look at it in a test. The program says what the mail is. The [provider](../../services/README.md#send-mail) knows the mail server, the password and who may be the sender.
 
 ```kscript
 import "kscript/mail" as mail
 
-let note: mail.Message = mail.compose("hello@example.test", "jo@example.test", "Welcome", "Hi Jo")
-let outbox = mail.fake()->record(note, queued: true)
-echo outbox->hasSent("jo@example.test")
-echo outbox.sent == [note] and outbox.queued == [note]
-echo mail.restore(note->payload()) // note
+let sent = mail.compose(to: "joan@shop.test", subject: "Welcome", text: "Hi Joan")->send()
+if not sent.accepted { echo sent.code }
 ```
 
-`compose` takes native ASCII `email` values for `from`, `to` and optional `replyTo`. Provide a nonblank single-line subject up to 256 characters and a nonblank plain-text body. Optional `html` adds a second body. Render and escape untrusted values in HTML before composing. Both bodies together may contain up to 65,536 characters and cannot contain NUL. Invalid records fail before recording, queuing or sending.
+| `mail.default` in the provider's settings | What `send` does | `sent.via` |
+| --- | --- | --- |
+| `log`, or no settings | Prints who, the subject and 2,000 characters of the text on standard error | `log` |
+| `fake` | Keeps the mail for the test | `fake` |
+| The name of a mailer, such as `shop` | Sends it | `shop` |
 
-`fake()` creates an empty outbox. `record` returns a new outbox with the message in `sent`, and also in `queued` if requested. A fake does not intercept calls to `send`. Keep tests on the explicit fake path.
-
-## Declare a mailable
-
-A `mail` block declares a typed message. Fields fill the `{field}` placeholders of single-quoted templates. `to` is required and must be an `email`. Values are escaped in `html` only.
+## People and files
 
 ```kscript
 import "kscript/mail" as mail
 
-mail Welcome(from: "hello@books.test", subject: 'Welcome, {name}', text: 'Hi {name}, thanks for joining.', html: '<p>Hi {name}</p>') {
+let sent = mail.compose(to: "ann@shop.test", name: "Ann", subject: "Your invoice", html: "<p>Thank you, Ann.</p>")
+    ->from("billing@shop.test", name: "The Shop")
+    ->cc("bo@shop.test", name: "Bo")
+    ->bcc("archive@shop.test")
+    ->replyTo("help@shop.test")
+    ->attach("may.txt", "Tea 4.00"->toBytes())
+    ->send(mailer: "bulk", timeout: 10s)
+echo sent.accepted
+```
+
+| Part | Rule |
+| --- | --- |
+| `text`, `html` | One is enough. From HTML alone the provider makes the text. Escape what people typed, or use a [`mail` block](#a-mail-with-a-name) |
+| `from` | Optional when the settings name a sender. Any other sender must be in `mail.allowFrom` |
+| `to`, `cc`, `bcc` | 50 people together. The same address twice counts once. Nobody sees `bcc` |
+| `attach(name, data)` | 8 files, 716,800 bytes together. The end of the name gives the type. ⚠️ For a larger file, send a link |
+| Whole mail | 1,000,000 bytes, with files as base64 |
+
+A mail that breaks a rule throws `MailError` before anything is sent. A server that says no does not throw:
+
+| `sent.code` | Meaning |
+| --- | --- |
+| Empty | Accepted. That does not say that it arrived |
+| `refused` | The server said no, with its number in `sent.status`. Nobody got it, also when it refused one reader |
+| `mailer`, `sender` | The settings have no such mailer, or do not allow this sender |
+| `limit`, `busy` | More than `mail.maxPerMinute`, or eight sends at once. Try later |
+| `tls`, `auth`, `network` | No safe connection, a wrong password, or no server. Nothing was sent |
+| `timeout` | Nothing was sent in time |
+| `unknown` | The connection ended after the mail and before the answer. ⚠️ It can have been sent |
+
+## A mail with a name
+
+Fields fill the `{field}` places of single-quoted templates. A missing or mistyped field is a compile error.
+
+```kscript
+import "kscript/mail" as mail
+
+mail Welcome(subject: 'Welcome, {name}', html: '<p>Hi {name}, <a href="{link}">start here</a>.</p>') {
     to: email,
-    name: string
+    name: string,
+    link: string
 }
 
-let note = Welcome->message(to: "ann@books.test", name: "Ann <b>")
-let outbox = Welcome->capture(mail.fake(), to: "bo@books.test", name: "Bo")
-echo note.html
-echo outbox->hasSent("bo@books.test")
+echo Welcome->send(to: "ann@shop.test", name: "Ann", link: "https://shop.test/start").accepted
+echo Welcome->message(to: "bo@shop.test", name: "Bo <b>", link: "/start").html
 ```
 
 | Call | Result |
 | --- | --- |
-| `Welcome->message(to:, name:)` | A checked `Message`. A bad email is `KS_EMAIL`, a wrong type `KS_TYPE`, an unknown label `KS_LABEL` |
-| `Welcome->capture(fake, …)` | Records it in a fake, with `queued: true` for the queued list |
-| `Welcome->deliver(…, apiKey, origin)` | Builds and submits it as `send` does |
+| `Welcome->send(…)` | Sends it, with `mailer:` and `timeout:` as above |
+| `Welcome->queue(…, on: Outbox)` | Stores it for a [worker](#from-a-queue) |
+| `Welcome->message(…)` | The mail itself, to add people or files |
 
-HTML escaping is text-only, so a `{field}` that opens an attribute (`href="{url}"`) must be an `http(s):`, `mailto:` or relative target; anything else (`javascript:`, `data:`, `//host`) fails with `KS_THROW`. Subjects also refuse bidirectional control characters. An unknown placeholder, a missing field or a header-breaking newline fails with `KS_THROW` before anything is recorded or sent. To send it later, see [Send in the background](#send-in-the-background). A `view:` template waits for typed in-block methods. Tested in [mail-blocks.test.kscript](../../tests/mail-blocks.test.kscript).
+Values are escaped in `html`. A value that starts an attribute, such as `href="{link}"`, must be an `http(s):`, `mailto:` or relative target.
 
-## Submit a message
+## From a queue
 
-Configure one trusted origin, `https://api.sendgrid.com` or `https://api.eu.sendgrid.com`, in the [provider configuration](../kscript-client/README.md). Run the application with `--service /absolute/path/to/kscript-services`. Pass the API key from protected runtime configuration. Keep it out of scripts, logs, queued messages and command arguments.
-
-```kscript
-let result: mail.Delivery = note->send(apiKey, origin)
-if result.accepted { echo "Accepted" }
-```
-
-`send` defaults to the global origin. It posts to `/v3/mail/send` and reports `accepted` only for HTTP 202. Final delivery is asynchronous. Other completed responses return `code == "http"` with their numeric status. A failed transfer has a null status and the client's failure code. The result omits response bodies and headers. The library never retries automatically. A timeout can leave the outcome unknown.
-
-For disposable tests only, `http://127.0.0.1:PORT` with an explicit provider grant supports a local receiver and synthetic keys. The [integration test](../../tests/mail.py) exercises this path, the fake and the queue on the locked VM and standalone runtime. Run `python3 -B tests/mail.py /path/to/kscript /path/to/kscript-services`. No live provider or mailbox is involved.
-
-## Send in the background
-
-A request stores the mail in a [queue](../kscript-queue/README.md) and is done. A worker sends it, tries again when that fails and keeps the reason if it never works. Add `kscript/queue` to the manifest with `"service": true`.
+A page stores the mail and is done. A worker sends it, tries again when that fails and keeps the reason. This needs [kscript/queue](../kscript-queue/README.md) and `jobs` in the provider's settings.
 
 ```kscript
 import "kscript/mail" as mail
@@ -86,35 +86,65 @@ import "kscript/queue" as queue
 queue Letters {}
 queue Outbox(retries: 5, backoff: 1m, deadLetter: Letters) {}
 
-mail Welcome(from: "hello@books.test", subject: 'Welcome, {name}', text: 'Hi {name}') {
-    to: email,
-    name: string
-}
+let note = mail.compose(to: "ann@shop.test", subject: "Your order", text: "Thank you, Ann.")
+echo note->queue(on: Outbox, key: "order-42")
 
-let note = Welcome->message(to: "ann@books.test", name: "Ann")
-let id = queue.send(note->prepare(Outbox, key: "welcome-42"))
-echo "Stored mail {id}"
+// In the worker, a program of its own.
+let result = queue.work(Outbox, fn(job) => mail.deliver(job), maxIdlePolls: 1)
+echo result.status
 ```
 
-The worker is a program of its own, which has the API key and the origin.
-
-```kscript fragment
-for turn in 0..100 {
-    let result = queue.work(Outbox, fn(text) => mail.sendQueued(text, apiKey, origin))
-    if result.status == queue.Ended.idle => break
-}
-for item in Outbox->failures() { echo "{item.id}: {item.code} {item.message}" }
-```
-
-| Piece | Behaviour |
+| Question | Answer |
 | --- | --- |
-| `note->prepare(Outbox, delay:, key:)` | The mail as data for `queue.send`. A test can read it with `mail.restore(ready.payload)`. With a `key`, storing it again while it waits adds nothing |
-| `mail.sendQueued(text, apiKey, origin)` | One try. `code` is `http` with the status as `message`, a failure code of the [client](../kscript-client/README.md), or `rejected` for text that is no mail |
-| `Outbox->rerunAll()` | Sends the [failed mails](../kscript-queue/README.md#failed-jobs-and-why) again |
-| Sent twice | Possible when a worker dies after the mail service accepted it, or when a timeout hides the answer |
-| What is stored | The addresses and the text, in plain form, up to 65,536 bytes. Restrict access to the queue. Never the key |
-| Upgrade | ⚠️ Mails over 8,192 characters use a second format, `mail-v2`. Update the workers before the programs that queue |
+| Where is the mail? | In the provider's `state` file, with its files. The queue has only its name, so the payload stays small |
+| How long? | Until it was sent, or `mail.keepDays` (7). A job for an older one fails with `gone` |
+| With a `key`? | The same mail again adds nothing while the first waits |
+| Can it come twice? | Only when the connection ended before the answer |
+| Failed? | [`Outbox->failures()`](../kscript-queue/README.md#failed-jobs-and-why) has the code and the server's number. `Outbox->rerunAll()` tries again |
+| Workers on several servers? | ⚠️ Not yet. The worker needs the same `state` file |
 
-`note->payload()` and `mail.restore(job.payload)` still work for a worker loop of your own, up to 8,192 characters. See the [worker example](../../tests/mail-send.test.kscript) and the [background test](../../tests/mail-queue.test.kscript).
+A [job](../kscript-job/README.md) can also call `Welcome->send(…)` in its `handle`.
 
-This package covers single-recipient messages over HTTP. SMTP, CC, BCC, file attachments and mail template discovery remain outside this API.
+## In a test
+
+```kscript
+import "kscript/mail" as mail
+
+mail.fake()
+let sent = mail.compose(to: "ann@shop.test", subject: "Hi", text: "Hi Ann")->send()
+assert(mail.hasSent("ann@shop.test"))
+assert(mail.sent()[0].subject == "Hi" and mail.queued().length == 0)
+```
+
+`mail.fake()` starts over with no mail. It also catches what a site sends that uses the same provider. It throws where real mail is sent, so a test cannot run there by mistake.
+
+## Failures by mail
+
+```kscript
+import "kscript/mail" as mail { reported }
+
+fn checkout(order: int): string->reported("checkout") {
+    if order < 1 => throw Payment "No such order"
+    return "Paid"
+}
+echo checkout(7)
+```
+
+`->reported()` mails a failure of the function and passes it on. `mail.report(err, where: "checkout")` does the same for an error that you caught. Only the settings say who gets it (`mail.errors`). The first failure is mailed at once. Later ones share one mail for each period, and the same one is only counted. Hidden values stay out.
+
+## Set it up
+
+```json
+{
+  "schemaVersion": 1,
+  "dependencies": {
+    "kscript/mail": {"path": "kscript-mail", "service": true},
+    "kscript/service": {"path": "kscript-service"},
+    "kscript/terminal": {"path": "kscript-terminal"}
+  }
+}
+```
+
+Run the program with `--service /absolute/path/to/kscript-services`. The [provider's settings](../../services/README.md#send-mail) list every option and an example for a local inbox.
+
+Not here: pictures inside the HTML (`cid:`), DKIM, sign-in with OAuth, and news about delivery. Tests: [mail.py](../../tests/mail.py), [mail_modes.py](../../tests/mail_modes.py) and [mail_smtp.py](../../tests/mail_smtp.py).

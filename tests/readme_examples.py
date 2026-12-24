@@ -31,9 +31,9 @@ INVENTORY = {
        "middleware net policy process query router search shared storage style test xml docs-site static-site schedule timezone",
     2: "ai crypto desktop docker html openapi providers redis release sql view web convert job math",
     3: "http i18n migration server io terminal",
-    4: "calendar graph orm mail",
+    4: "calendar graph orm",
     5: "routes",
-    6: "component",
+    6: "component mail",
     7: "auth queue",
 }
 # What a person types.
@@ -43,7 +43,6 @@ NEEDS_HOST = {
     "client:1": "external HTTPS origin",
     "desktop:1": "interactive display",
     "desktop:2": "interactive display",
-    "mail:3": "mail submission",
     "net:1": "TCP echo service",
     "openapi:2": "client origin",
     "process:1": "trusted executable",
@@ -113,8 +112,6 @@ def context(case, code, first):
     # example text intact, including the replacement line in the AI guide.
     if case == "ai:2":
         return first.split("let reply =")[0] + code
-    if case == "mail:3":
-        return first + 'let apiKey = "fixture"\nlet origin = "https://api.sendgrid.com"\n' + code
     if case == "openapi:2":
         return 'import "kscript/client" as client\n' + first + 'let origin = "https://example.test"\n' + code
     if case in ("sql:2", "view:2"):
@@ -206,19 +203,24 @@ def exercise(cli, service, root, case, code, first):
     entry = "main.kscript"
     if case in {"test:1", "chrome:1"}:
         entry = "math.test.kscript" if case == "test:1" else "chrome.test.kscript"
+    elif case == "mail:5":
+        entry = "mail.test.kscript"
     elif case in {"auth:1", "html:1", "component:3", "component:4", "component:5", "component:6", "release:1", "web:2"}:
         # Compile the original excerpt as application code first. Only the
         # generated probe is allowed to include test assertions.
         (app / entry).write_text(code, encoding="utf-8")
         entry = "probe.test.kscript"
     grants = []
-    if case.startswith(("crypto:", "queue:", "schedule:", "shared:", "sql:", "orm:")) or case in ("component:3", "job:1", "mail:4", "migration:3"):
+    if case.startswith(("crypto:", "queue:", "schedule:", "shared:", "sql:", "orm:", "mail:")) or case in ("component:3", "job:1", "migration:3"):
         db = app / "data.sqlite"
         config = {"database": str(db)}
         if case.startswith("crypto:"):
             config = {"crypto": True}
         if case.startswith(("queue:", "job:", "mail:", "schedule:")):
             config = {"jobs": str(db)}
+        if case.startswith("mail:"):
+            config["mail"] = {"from": {"email": "shop@shop.test"}, "allowFrom": ["billing@shop.test"],
+                              "mailers": {"bulk": {"transport": "smtp", "host": "127.0.0.1", "encryption": "none"}}}
         if case.startswith("shared:"):
             config = {"shared": {"path": str(db)}}
         (root / "kscript-services.json").write_text(json.dumps(config), encoding="utf-8")

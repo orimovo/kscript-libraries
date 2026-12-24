@@ -12,6 +12,6 @@ let settings = environment.settings(target)
 
 Use Mailpit to capture development messages. The default SMTP `port` is 1025 and the inbox `inboxPort` is 8025. Choose distinct ports. The image must support `/mailpit readyz`. The ephemeral inbox has a 64 MiB memory limit and retains `keep` messages (default 500, range 1–1000000). Avoid sensitive messages. Local processes can read the inbox.
 
-`settings` returns the unencrypted SMTP connection. Optional `from` text sets the application sender and stays out of the Compose document. It accepts up to 254 characters without ASCII control characters. Validate the mailbox before use.
+`settings` returns the [`mail` settings](../../services/README.md#send-mail) of the provider, as `echo settings->toJson()` writes them for `kscript-services.json`. Then every mail of [kscript/mail](../../libraries/kscript-mail/README.md) ends in this inbox, without a password. `from: "shop@shop.test"` names the usual sender. Use `settings(target, local: false)` when the provider runs in the same container network.
 
 `deploy` checks the selected name and returns the Docker Compose arguments and input. No credentials are read and no process runs. For automatic discovery, copy the import and bare `environment { ... }` block to `environments/staging.kscript`. Omit `let target =` and the calls after the block. See the [shared contract](../../libraries/kscript-service-plan/README.md) for grants, loopback ports, network settings and test commands.
