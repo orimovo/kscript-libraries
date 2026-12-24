@@ -40,8 +40,8 @@ fn visitor(headers: map): string {
 fn local(headers: map): bool {
     let site: string = headers->get("sec-fetch-site", "")
     if site != "" => return site in ["same-origin", "none"]
-    let origin: string = headers->get("origin", "null")
-    return origin == "null" or origin->after("://") == headers->get("host", "")
+    let origin = headers->get("origin", null)
+    return origin == null or "{origin}"->after("://") == headers->get("host", "")
 }
 
 fn address(path: string, query: string): string {
@@ -103,6 +103,8 @@ export fn arrive(request: http.Request): http.Request {
     let marks = pairs->filter(fn(pair) => pair->startsWith("_live="))
     let query = marks.length == 0 ? request.query : pairs->filter(fn(pair) => not pair->startsWith("_live="))->join("&")
     let parts = request.headers->has("x-kscript-component")
+    // The host may run this once more when all of a large form has arrived.
+    for name, value in {counts: {}, above: [], parts: "", again: false, script: false} { keep(name, value) }
     keep("page", {path: request.path, address: address(request.path, query), visitor: visitor(request.headers), parts: parts})
     if marks.length == 0 or request.method != http.Method.POST => return request
     let headers = request.headers->remove("content-type")->remove("content-length")
@@ -110,6 +112,7 @@ export fn arrive(request: http.Request): http.Request {
     let id = marks[0]->after("=")
     if not local(request.headers) => return shown(http.forbidden)
     if request.waiting != null {
+        // The page says how much its form takes, so it is drawn first.
         keep("waiting", request)
         keep("press", {id: id, fields: {}, waits: request.waiting})
         return shown(http.ok)
@@ -254,9 +257,13 @@ fn target(live: Live): string {
 
 /// The start tag of a form that runs an action.
 @internal
-export fn open(live: Live?, call: string, files: bool): map {
-    let shape = {method: "post", "data-live-form": call, enctype: files ? "multipart/form-data" : null}
+export fn open(live: Live?, call: string, files: int): map {
+    let shape = {method: "post", "data-live-form": call, enctype: files > 0 ? "multipart/form-data" : null}
     if live == null => return shape
+    if live.pressed and files > (note("room") ?? 0) {
+        keep("room", files)
+        keep("room for", {id: live.id, call: call})
+    }
     offered(live, call, false)
     return shape->set("action", target(live))
 }
@@ -312,6 +319,7 @@ fn offers(call: string, name: string, kind: string, choice: any) {
 @internal
 export fn input(live: Live?, call: string, name: string, kind: string, value: any, choice: any, disabled: bool, words: string): map {
     let current = shown(live, call, name, value)
+    if live != null and live.pressed and kind in ["file", "files"] and note("waiting") != null and note("too large") == null { keep("too large", name) }
     if live != null and live.pressed and not disabled {
         let press: map = note("press")
         if call == "" or text(press.fields, "_call") == call {
@@ -357,7 +365,8 @@ export fn problem(live: Live?, call: string, name: string): view.Html {
 /// offers exactly that button or form.
 @internal
 export fn wanted(live: Live): bool {
-    if not live.pressed or note("press")?.id != live.id => return false
+    let press = note("press") ?? false
+    if not live.pressed or press == false or press.id != live.id or press.waits > 0 => return false
     // Drawing again with what was typed is always allowed.
     if note("offered") == true or call() == "" => return true
     keep("press", false)
@@ -433,6 +442,8 @@ export fn inputs(live: Live): map {
     return values
 }
 
+fn tooLarge(): string => "This file is too large or of another kind. Choose another one."
+
 fn checks(): list<string> => text((note("press"))->get("fields"), "_check")->split(" ")->filter(fn(name) => name != "")
 
 /// Whether the action runs. Leaving an input only checks what was typed.
@@ -490,7 +501,7 @@ export fn refused(live: Live, err: map) {
         let value = outside ? set->get(name, null) : typed->get(name, null)
         // Nobody filled it in, whatever its type says of blank text.
         let blank = value != null and value->type() == "string" and value->isBlank() and item.code->startsWith("KS_")
-        let message = file ? "This file is too large or of another kind. Choose another one." : blank ? web.problems({path: name, code: "KS_FIELD"})[0].message : item.message
+        let message = file ? tooLarge() : blank ? web.problems({path: name, code: "KS_FIELD"})[0].message : item.message
         problems = problems->set(key, message)
     }
     over(asked.length > 0 ? http.ok : http.unprocessableContent, next->set("problems", problems))
@@ -530,6 +541,38 @@ export fn finish(live: Live, content: view.Html): view.Html {
         keep("parts", before + more)
     }
     return written
+}
+
+/// The request whose files wait, once this person may see the page and the page
+/// has a form for as many. The one who takes requests reads it and gives it to
+/// `received`.
+@internal
+export fn awaited(): http.Request? {
+    let press = note("press") ?? false
+    if press == false or press.waits == 0 => return null
+    let room: int = note("room") ?? 0
+    if room > 0 and press.waits <= room + 65536 => return note("waiting")
+    if room == 0 { outdated() } else { unreceived(http.contentTooLarge) }
+    return null
+}
+
+fn unreceived(status: http.StatusCode) {
+    let form = note("room for")
+    let name: string = note("too large") ?? ""
+    over(status, {id: form.id, kept: {}, call: form.call, typed: {}, set: {}, problems: {}->set(name, tooLarge())})
+}
+
+/// The page is drawn again with that request, as for any other press.
+@internal
+export fn received(whole: http.Request) {
+    let fields = whole.status == http.ok ? posted(whole) : null
+    if fields == null {
+        unreceived(whole.status == http.ok ? http.contentTooLarge : whole.status)
+        return
+    }
+    keep("sent", fields)
+    keep("press", (note("press"))->set("fields", fields)->set("waits", 0))
+    keep("again", true)
 }
 
 /// True once after a press: the page is drawn again.

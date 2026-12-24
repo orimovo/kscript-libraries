@@ -1,0 +1,306 @@
+"""Live components: own state, calls with values, typing, fields and files.
+
+Run with python3 -B tests/live.py /path/to/kscript. The same requests go to the
+locked VM and to a standalone program. Add --browser for tests/live_browser.js
+with scripts on, off and refused by the page's policy. It needs Node with
+Playwright on its module path; BROWSERS picks from chromium, firefox and webkit.
+"""
+
+import argparse
+from contextlib import closing
+import html
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from urllib.parse import urlencode
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from live_client import small, written
+from web import listening
+from webstack import FORM, ROOT, SUFFIX, run
+
+PACKAGE = ROOT / "libraries/kscript-component"
+POLICY = re.search(r'const policy: string = "([^"]+)"', (PACKAGE / "src/index.kscript").read_text())[1]
+CACHE = "public, max-age=31536000, immutable"
+PNG = b"\x89PNG\r\n\x1a\n"
+SECRET = "a key for this test and nothing else"
+
+
+def project(root, name, policy=True):
+    app = root / name
+    shutil.copytree(ROOT / "tests/fixtures/live", app)
+    deps = {}
+    for package in "component html http middleware policy query router routes view web".split():
+        shutil.copytree(ROOT / f"libraries/kscript-{package}", app / f"kscript-{package}")
+        deps["kscript/" + package] = {"path": "kscript-" + package}
+    deps["kscript/routes"]["listen"] = True
+    spec = dict(schemaVersion=1, main="main.kscript", dependencies=deps)
+    if policy:
+        spec["http"] = dict(contentSecurityPolicy=[POLICY], cacheControl=[CACHE])
+    (app / "kscript.json").write_text(json.dumps(spec), encoding="utf-8")
+    return app
+
+
+class Site:
+    def __init__(self, address):
+        self.address = address
+
+    def ask(self, path, body=None, method=None, **headers):
+        headers = {name.replace("_", "-"): value for name, value in headers.items()}
+        if isinstance(body, (dict, list)):
+            body = urlencode(body, doseq=True)
+            headers.setdefault("Content-Type", FORM)
+        if body is not None:
+            headers.setdefault("Sec-Fetch-Site", "same-origin")
+        headers = {name: value for name, value in headers.items() if value is not None}
+        with closing(http.client.HTTPConnection(*self.address, timeout=20)) as client:
+            client.request(method or ("GET" if body is None else "POST"), path, body, headers)
+            reply = client.getresponse()
+            return reply.status, reply.headers, reply.read().decode()
+
+    def press(self, page, name, call="", fields=(), path="/", **headers):
+        """Press as the browser does, from the seals in `page`."""
+        body = [("_seal", seal(page, name)), ("_call", call), *(fields.items() if isinstance(fields, dict) else fields)]
+        body += [(f"_seal.{other}", seal(page, other)) for other in ids(page) if other != name]
+        joined = path + ("&" if "?" in path else "?") + "_live=" + name
+        return self.ask(joined, body, **headers)
+
+
+def ids(page):
+    return re.findall(r'<section id="live-[^"]+" data-live="([^"]+)"', page)
+
+
+def seal(page, name):
+    return re.search(rf'id="live-{name}-f".*?name="_seal" value="([^"]*)"', page)[1]
+
+
+def calls(page):
+    return [html.unescape(call) for call in re.findall(r'name="_call" value="([^"]+)"', page)]
+
+
+def counts(page):
+    return re.findall(r"Count is (\d+)", page)
+
+
+def shown(page, name):
+    return html.unescape(re.search(rf'<(\w+) id="{name}"[^>]*>(.*?)</\1>', page, re.S)[2])
+
+
+def refused(page):
+    """The inputs that carry a message, as a screen reader finds them."""
+    found = []
+    for tag in re.findall(r"<(?:input|select|textarea)[^>]*aria-invalid[^>]*>", page):
+        described = re.search(r'aria-describedby="([^"]+)"', tag)[1]
+        assert re.search(rf'<span id="{described}"[^>]*>[^<]+</span>', page), tag
+        found.append(re.search(r' name="([^"]+)"', tag)[1])
+    return found
+
+
+def own_state(site):
+    status, headers, page = site.ask("/")
+    assert status == 200 and headers["Content-Security-Policy"] == POLICY
+    assert ids(page) == ["counter-1", "counter-2"] and counts(page) == ["0", "5"]
+    assert page.count("<script") == 1 and not re.search(r"<script[^>]*>[^<]|\son\w+=|<style", page)
+    for count in ("1", "2", "3"):
+        status, _, page = site.press(page, "counter-1", "add")
+        assert status == 200 and counts(page) == [count, "5"]
+    # A script gets the components alone, each as it was.
+    status, _, parts = site.press(page, "counter-2", "add", X_KScript_Component="1")
+    assert status == 200 and counts(parts) == ["3", "6"] and "<h1" not in parts and "<script" not in parts
+    # The client is one file whose address names its contents.
+    path = re.search(r'src="(/_live/[^"]+)"', page)[1]
+    status, headers, text = site.ask(path)
+    assert status == 200 and headers["Content-Type"].startswith("text/javascript") and headers["Cache-Control"] == CACHE
+    assert text == small((PACKAGE / "client/component.js").read_text(encoding="utf-8"))
+    assert site.ask("/_live/component.0.js")[0] == 404 and site.ask("/text")[2] == "plain"
+    return page
+
+
+def seals(site):
+    page = own_state(site)
+    good = seal(page, "counter-1")
+    version, time, payload, mac = good.split(".")
+
+    def answer(sent, status, path="/", name="counter-1", **headers):
+        got, _, again = site.ask(f"{path}?_live={name}", {"_seal": sent, "_call": "add"}, **headers)
+        assert got == status, (sent, headers, got)
+        assert not again or "Count is 4" not in again
+        return again
+
+    for bad in ("", "x", good[:-1] + ("0" if good[-1] != "0" else "1"), f"2.{time}.{payload}.{mac}", f"{version}.{int(time) + 1}.{payload}.{mac}",
+                f"{version}.{time}.eyJjb3VudCI6OTl9.{mac}", f"{version}.{int(time) - 50000}.{payload}.{mac}", good + "." + mac):
+        # The answer is a fresh page, from which the next press works.
+        fresh = answer(bad, 409)
+        assert counts(site.press(fresh, "counter-1", "add")[2])[0] == "1"
+    answer(good, 409, name="counter-2")
+    # Another visitor, and another page.
+    answer(good, 409, Cookie="__Host-session=somebody")
+    answer(good, 409, Authorization="Bearer somebody")
+    answer(good, 409, path="/members", X_Person="Ada")
+    # Another site cannot press, whatever it knows.
+    answer(good, 403, Sec_Fetch_Site="cross-site")
+    answer(good, 403, Sec_Fetch_Site="same-site")
+    answer(good, 403, Sec_Fetch_Site=None, Origin="https://elsewhere.test")
+    answer(good, 403, Sec_Fetch_Site=None, Origin="null")
+    # The guard of the page is the guard of the press.
+    answer(good, 403, path="/members")
+    answer(good, 409, name="nobody-1")
+    assert site.ask("/text?_live=counter-1", {"_seal": good, "_call": "add"})[2] == "plain"
+    assert site.ask("/nowhere?_live=counter-1", {"_seal": good, "_call": "add"})[0] == 404
+    for call in ("remove", "add {}", "add ", "Add", 'add {"count":7}', "@patch:add", "view"):
+        status, _, again = site.press(page, "counter-1", call)
+        assert status == 403 and counts(again) == ["3", "5"], call
+    status, _, again = site.press(page, "counter-1", "add", {"count": "9"})
+    assert status == 403 and counts(again) == ["3", "5"]
+
+
+def values(site):
+    ada = {"X_Person": "Ada"}
+    page = site.ask("/basket", **ada)[2]
+    first = calls(page)[0]
+    assert json.loads(first.removeprefix("remove ")) == {"id": 1, "name": 'Apple & "pear"'}
+    status, _, page = site.press(page, "basket-1", first, path="/basket", **ada)
+    assert status == 200 and shown(page, "last") == 'Apple & "pear" of Ada'
+    # The page passes the owner in, so it never travels. Only changes do.
+    assert set(state(page, "basket-1")) == {"gone", "last"}
+    # A value that no button holds, a button that is off and one of somebody else.
+    for call, who in ((first, ada), (calls(page)[0].replace("2", "9"), ada), ('remove {"id":99,"name":"everything"}', {})):
+        assert site.press(page, "basket-1", call, path="/basket", **who)[0] == 403
+    assert site.press(site.ask("/basket")[2], "basket-1", "restore", path="/basket")[0] == 403
+    status, _, page = site.press(page, "basket-1", "restore", path="/basket")
+    assert status == 200 and state(page, "basket-1")["gone"] == []
+
+
+def state(page, name):
+    import base64
+    payload = seal(page, name).split(".")[2]
+    return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+
+
+def typing(site):
+    status, _, page = site.ask("/search?query=che")
+    assert shown(page, "count") == "1 found" and 'value="che"' in page
+    where = dict(path="/search?query=che")
+    sent = {"_set": "query sort exact", "_set.query": "br", "_set.sort": "name"}
+    status, _, page = site.press(page, "search-1", "", sent, **where)
+    assert status == 200 and shown(page, "count") == "1 found" and shown(page, "sort") == "name false"
+    status, _, page = site.press(page, "search-1", "draw", {**sent, "_set.exact": "on"}, **where)
+    assert status == 200 and shown(page, "count") == "0 found" and shown(page, "sort") == "name true"
+    # `_set` says that an empty tick box was there.
+    status, _, page = site.press(page, "search-1", "", {**sent, "_set.query": ""}, **where)
+    assert status == 200 and shown(page, "count") == "3 found" and shown(page, "sort") == "name false"
+    for bad in ({"_set.sort": "size"}, {"_set.found": "1"}, {"query": "x"}):
+        assert site.press(page, "search-1", "", bad, **where)[0] == 403, bad
+
+
+GOOD = dict(title="Tea", seats="3", price="", notes="\r\none <b>\r\ntwo", size="large", tags=["a", "c"], colours="blue")
+
+
+def fields(site):
+    page = site.ask("/order")[2]
+
+    def send(status, page=page, **changes):
+        sent = {name: value for name, value in {**GOOD, **changes}.items() if value is not None}
+        got, _, answer = site.press(page, "order-1", "add", sent, path="/order")
+        assert got == status, (changes, got, refused(answer))
+        return answer
+
+    done = send(200)
+    assert shown(done, "saved") == "Tea|3|null|\r\none <b>\r\ntwo|false|large|a+c|blue" and refused(done) == []
+    assert 'name="title" value=""' in done
+    many = send(200, gift="on", price="2.5", tags=None, colours=["red", "blue"])
+    assert shown(many, "saved") == "Tea|3|2.5|\r\none <b>\r\ntwo|true|large||red+blue"
+    # What was typed stays, each with its own message, and nothing ran.
+    kept = send(422, title="T", seats="", price="x", size=None, gift="on", page=done)
+    assert refused(kept) == ["title", "seats", "price", "size", "size"] and shown(kept, "saved") == shown(done, "saved")
+    assert 'name="title" value="T"' in kept and 'name="price" value="x"' in kept and "one &lt;b&gt;" in kept
+    assert len(re.findall(r"<(?:input|option)[^>]* (?:checked|selected)[^>]*>", kept)) == 4
+    for bad in (dict(size="medium"), dict(tags="z"), dict(colours=["red", "green"]), dict(saved="x"), dict(nope="1")):
+        send(403, **bad)
+    refusal = send(403, title="Closed")
+    assert "No more orders" not in refusal and 'name="title" value="Closed"' in refusal
+    # Leaving a field checks that field and runs nothing.
+    checked = send(200, title="T", seats="", _check="title")
+    assert refused(checked) == ["title"] and shown(checked, "saved") == ""
+
+
+def files(site, folder):
+    page = site.ask("/photos")[2]
+    assert 'enctype="multipart/form-data"' in page
+
+    def send(data, name, sealed=None):
+        mark = "mark" * 4
+        texts = {"_seal": sealed or seal(page, "photos-1"), "_call": "add", "caption": "Sea"}
+        body = b"".join(f'--{mark}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{text}\r\n'.encode() for key, text in texts.items())
+        body += f'--{mark}\r\nContent-Disposition: form-data; name="photo"; filename="{name}"\r\nContent-Type: image/png\r\n\r\n'.encode()
+        body += data + f"\r\n--{mark}--\r\n".encode()
+        status, _, answer = site.ask("/photos?_live=photos-1", body, Content_Type=f"multipart/form-data; boundary={mark}")
+        return status, shown(answer, "last"), refused(answer)
+
+    # A small one, and one that waits in a file while the page is asked first.
+    for size in (100, 2_500_000):
+        assert send(PNG + bytes(size), f"p{size}.png") == (200, f"Sea image/png {size + len(PNG)} true", [])
+        assert (folder / f"p{size}.png").stat().st_size == size + len(PNG)
+    for data, name, status in ((b"", "", 422), (PNG + bytes(3_010_000), "over.png", 422), (PNG + bytes(3_500_000), "far.png", 413)):
+        assert send(data, name) == (status, "", ["photo"]), name
+    assert send(PNG + bytes(2_500_000), "old.png", sealed="1.1.e30.0")[0] == 409
+    assert sorted(path.name for path in folder.iterdir()) == ["p100.png", "p2500000.png"]
+
+
+def without_policy(site):
+    """No line in kscript.json: the default policy, and every press still works."""
+    _, headers, page = site.ask("/")
+    assert "script-src" not in headers["Content-Security-Policy"]
+    assert counts(site.press(page, "counter-1", "add")[2]) == ["1", "5"]
+
+
+def browser(address, folder):
+    given = json.dumps(dict(origin="http://%s:%d" % address, folder=str(folder)))
+    script = Path(__file__).with_name("live_browser.js")
+    subprocess.run(["node", script], input=given.encode(), check=True, timeout=600)
+
+
+def main():
+    options = argparse.ArgumentParser()
+    options.add_argument("kscript", type=Path)
+    options.add_argument("--browser", action="store_true")
+    options = options.parse_args()
+    cli = options.kscript.resolve()
+    assert (PACKAGE / "src/client.kscript").read_text(encoding="utf-8") == written(
+        (PACKAGE / "client/component.js").read_text(encoding="utf-8")), "Run python3 -B tools/live_client.py"
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder).resolve()
+        app = project(root, "app")
+        run([cli, "lock", "main.kscript"], app)
+        run([cli, "check", "main.kscript", "--locked"], app)
+        exe = root / ("live" + SUFFIX)
+        run([cli, "build", "main.kscript", "--out", exe, "--locked"], app)
+        for kind, command, cwd, last in (("vm", [cli, "serve", "main.kscript", "--port", "0"], app, ["--locked"]),
+                                         ("built", [exe, "--serve", "--listen", "127.0.0.1:0"], root, [])):
+            kept = root / ("files-" + kind)
+            kept.mkdir()
+            with listening([*command, "--write", kept, *last], cwd) as (_, address):
+                site = Site(address)
+                seals(site)
+                values(site)
+                typing(site)
+                fields(site)
+                files(site, kept)
+                if options.browser:
+                    browser(address, kept)
+            print(kind, "passed")
+        plain = project(root, "plain", policy=False)
+        run([cli, "lock", "main.kscript"], plain)
+        with listening([cli, "serve", "main.kscript", "--port", "0", "--locked"], plain) as (_, address):
+            without_policy(Site(address))
+    print("live components passed")
+
+
+if __name__ == "__main__":
+    main()

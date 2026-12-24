@@ -266,6 +266,18 @@ async function send(press) {
     const html = answer?.getResponseHeader("content-type")?.startsWith("text/html");
     const parts = html ? [...new DOMParser().parseFromString(answer.responseText, "text/html").querySelectorAll(REGION)] : [];
     const { status } = answer ?? {};
+    if (status === 413 && node) {
+        // Nobody read what came with it, so the answer knows only what is wrong.
+        for (const next of parts.flatMap(part => [...select(part, "[aria-invalid]")])) {
+            const id = attribute(next, "aria-describedby");
+            const shown = document.getElementById(id);
+            const control = controls(node).find(part => part.form === shown?.closest("form") && part.name === next.name);
+            if (!control) continue;
+            shown.textContent = next.ownerDocument.getElementById(id).textContent;
+            for (const name of ["aria-invalid", "aria-describedby"]) setAttribute(control, name, attribute(next, name));
+        }
+        parts.length = 0;
+    }
     const taken = status === 200 && !press.check ? press.sent : new Map();
     for (const next of parts) {
         const now = region(attribute(next, "data-live"));
@@ -273,12 +285,11 @@ async function send(press) {
     }
     if (!node?.isConnected) return;
     removeAttribute(node, "aria-busy");
-    show(node, id, call, parts.length && [200, 409, 422].includes(status) ? "" : "failed");
+    show(node, id, call, status === 413 || (parts.length && [200, 409, 422].includes(status)) ? "" : "failed");
     for (const bar of bars) removeAttribute(bar, "value");
-    if (!parts.length) return;
     if (status === 200) writeAddress();
-    remember();
-    if (status === 422 && node.contains(document.activeElement)) {
+    if (parts.length) remember();
+    if ([413, 422].includes(status) && node.contains(document.activeElement)) {
         [...select(node, "[aria-invalid=true]")].find(control => own(control, id))?.focus();
     }
     node.dispatchEvent(new CustomEvent("live:drawn", { bubbles: true, detail: { id, call, status } }));

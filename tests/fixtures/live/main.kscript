@@ -1,0 +1,130 @@
+import "kscript/component" as component
+import "kscript/http" as http
+import "kscript/routes" as routes
+import "kscript/view" as view
+
+// Own state, twice on one page.
+component Counter {
+    count: int = 0
+    action add() => {count: count + 1}
+    ```html
+    <button on:click={add}>Count is {count}</button>
+    ```
+}
+
+fn counters(): view.Html => ```html
+    <h1>Counters</h1>{Counter()}{Counter(count: 5)}
+```
+
+// Actions with values.
+interface Item { id: int, name: string }
+fn stock(): list<Item> => [{id: 1, name: "Apple & \"pear\""}, {id: 2, name: "Bread"}, {id: 3, name: "Cheese"}]
+
+component Basket {
+    owner: string
+    gone: list<int> = []
+    last: string = ""
+    computed items(): list<Item> => stock()->filter(fn(item) => not (item.id in gone))
+    action remove(id: int, name: string) => {gone: gone->push(id), last: "{name} of {owner}"}
+    action restore() => {gone: []}
+    ```html
+    <ul><k:for item in items()><li data-key="{item.id}">{item.name} <button on:click={remove(item.id, name: item.name)}>Remove {item.name}</button></li></k:for></ul>
+    <button on:click={restore} disabled={gone.length == 0}>Put back</button>
+    <k:if (owner == "Ada")><p>Only Ada sees this <button on:click={remove(99, "everything")}>Clear</button></p></k:if>
+    <p id="last">{last}</p>
+    ```
+}
+
+fn basket(request: http.Request): view.Html => ```html
+    <h1>Basket</h1>{Basket(owner: request->header("X-Person") ?? "Bo")}
+```
+
+// Live typing, one choice, a tick box, and the page's address.
+enum Sort { newest, name }
+
+component Search {
+    query: string = ""
+    sort: Sort = Sort.newest
+    exact: bool = false
+    computed found(): list<Item> => stock()->filter(fn(item) => exact ? item.name == query : item.name->lower()->contains(query->lower()))
+    ```html
+    <label>Search <input type="search" bind.live={query} bind.address></label>
+    <label>Sort <select bind.live={sort}><option value="newest">Newest</option><option value="name">Name</option></select></label>
+    <label><input type="checkbox" bind.live={exact}> Exact</label>
+    <button on:click={draw}>Search now</button>
+    <p id="count" role="status">{found().length} found</p>
+    <ul><k:for item in found()><li>{item.name}</li></k:for></ul><p id="sort">{sort} {exact}</p>
+    ```
+}
+
+fn search(query: string = ""): view.Html => ```html
+    <h1>Search</h1>{Search(query: query)}
+```
+
+// A typed form with every kind of control.
+type Title with [string] { min: 3, max: 20 }
+type Seats with [int] { min: 1, max: 10 }
+enum Size { small, medium, large }
+
+component Order {
+    saved: string = ""
+    action add(title: Title, seats: Seats, price: float?, notes: string, gift: bool, size: Size, tags: list<string>, colours: list<string>) {
+        if title == "Closed" { throw Forbidden "No more orders" }
+        return {saved: "{title}|{seats}|{price}|{notes}|{gift}|{size}|{tags->join("+")}|{colours->join("+")}"}
+    }
+    ```html
+    <form on:submit={add}>
+    <p><label>Title <input bind.blur={title}></label> {error(title)}</p>
+    <p><label>Seats <input type="number" bind={seats}></label> {error(seats)}</p>
+    <p><label>Price <input type="number" step="any" bind={price}></label> {error(price)}</p>
+    <p><label>Notes <textarea bind={notes}></textarea></label></p>
+    <p><label><input type="checkbox" bind={gift}> Gift</label></p>
+    <fieldset><legend>Size</legend><label><input type="radio" value="small" bind={size}> Small</label> <label><input type="radio" value="large" bind={size}> Large</label> {error(size)}</fieldset>
+    <p><label>Tags <select multiple bind={tags}><option value="a">A</option><option value="b">B</option><option value="c">C</option></select></label></p>
+    <fieldset><legend>Colours</legend><label><input type="checkbox" value="red" bind={colours}> Red</label> <label><input type="checkbox" value="blue" bind={colours}> Blue</label></fieldset>
+    <button>Save</button> <span hidden data-show="busy">Saving</span>
+    </form>
+    <output id="saved">{saved}</output>
+    ```
+}
+
+fn order(): view.Html => ```html
+    <h1>Order</h1>{Order()}
+```
+
+// Files, with progress.
+struct Photo with [http.Upload] { rule size <= 3000000 }
+
+component Photos {
+    last: string = ""
+    action add(caption: string, photo: Photo) {
+        let kept = photo->save(photo.name)
+        return {last: "{caption} {photo.type} {photo.size} {kept}"}
+    }
+    ```html
+    <form on:submit={add} data-drop>
+    <p><label>Caption <input bind={caption}></label></p>
+    <p><label>Photo <input type="file" bind={photo} accept="image/*"></label> {error(photo)}</p>
+    <button>Send</button> <progress hidden data-show="busy" data-progress max="100" aria-label="Sent"></progress>
+    </form>
+    <output id="last">{last}</output>
+    ```
+}
+
+fn photos(): view.Html => ```html
+    <h1>Photos</h1>{Photos()}
+```
+
+fn member(request: http.Request): bool => request->header("X-Person") != null
+
+routes {
+    get("/", counters)
+    get("/basket", basket)
+    get("/search", search)
+    get("/order", order)
+    get("/photos", photos)
+    get("/members", counters)->use(member)
+    get("/text", counted)
+}
+
+fn counted(): string => "plain"

@@ -395,7 +395,13 @@ export fn handleHtml(self: Scope, value: string): bool {
 /// Whether a component in the page changed while it was drawn. The compiler
 /// then runs the handler again, for a page with fresh data.
 @internal
-export fn redraws(self: Scope): bool => matches(self) and component.again()
+export fn redraws(self: Scope): bool {
+    if not matches(self) => return false
+    // Files wait until this person may see the page that takes them.
+    let waiting = component.awaited()
+    if waiting != null { component.received(http.accept(waiting)) }
+    return component.again()
+}
 
 // A page with live components, under the policy that lets their client run.
 // Null when the application's `kscript.json` does not list that policy: the
