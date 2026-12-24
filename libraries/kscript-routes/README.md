@@ -303,7 +303,8 @@ struct Signup {
 // Who may ask, and how often. The proxy in front of the app sets this header.
 fn budget(request: http.Request): bool {
     let who = request->header("X-Real-IP") ?? "unknown"
-    return shared.take("asks:{who}", limit: 20, per: 1m).allowed
+    // One address first, then everyone together.
+    return shared.take("asks:{who}", limit: 20, per: 1m).allowed and shared.take("asks", limit: 600, per: 1m).allowed
 }
 
 fn signup(input: Signup): string {
@@ -331,6 +332,8 @@ routes {
 | Who else may ask | Nobody. Guards and the policy of the handler come first |
 | Editing | With `fn update(user: User, input: Profile)` on `/users/:user`, `free` leaves out that user. Put a guard on the route: a caller could otherwise learn whether a value belongs to the record in the path |
 | Give each budget its own key | Two routes that share `"asks:{who}"` share the tries |
+| ⚠️ Count everyone too | A guest can have many addresses, and an IPv6 customer has a whole /64. The second `take` stops them together. Set it well above a busy minute: while it is spent, nobody can send the form. Count the address first, so that one without tries takes none from the others |
+| ⚠️ Count what the client cannot choose | Without a proxy that sets `X-Real-IP`, the client writes it. If the proxy does not send it, all guests are `unknown` and share 20 tries |
 
 The lines are in the [language reference](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#ask-a-model-about-a-field). `routes` gets no access to the database: the application asks. Needs a compiler with `ask` lines (after 0.16.0). Check: `python3 -B tests/form_asks.py KSCRIPT SERVICES`.
 

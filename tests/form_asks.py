@@ -143,6 +143,14 @@ def exercise(app, stop, once):
     assert found == 429 and '<p class="all"></p>' not in page and "last@example.test" in page and LONG not in page, page
     assert app.call("/users", {**good, **fine}, "e")[0] == 201
 
+    # A guest with many addresses. Everyone together has a limit too, and an
+    # address that has no tries left takes none of it.
+    news = {"email": "ann@example.test"}
+    assert [app.call("/news", news, "g")[0] for _ in range(25)] == [422] * 20 + [429] * 5
+    answers = [app.call("/news", news, f"many{number}") for number in range(15)]
+    assert [status for status, _, _ in answers] == [422] * 10 + [429] * 5, answers
+    assert [counts["sql.query"] for _, _, counts in answers] == [1] * 10 + [0] * 5, answers
+
     # A database that cannot answer is a failure of the server: no body, no
     # handler and no word about the value.
     once("teardown.test.kscript")
