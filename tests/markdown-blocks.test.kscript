@@ -38,4 +38,21 @@ assert(shape("[a](javascript:b)") == ["0 text [a](javascript:b)"])
 assert(shape("[a](b.html)", anyAddress: true) == ["0 text a[](b.html)"])
 assert(markdown.blocks("") == [])
 
+// Formulas and footnotes, and only with `extras`.
+fn more(source: string): list<string> {
+    return markdown.blocks(source, extras: true)->map(fn(block) => "{block.label}:{block.text}" + block.spans->map(fn(span) => span->get("note", null) == null ? "{span.text}[{span.style}]({span.url})" : "note(" + said(span.note ?? []) + ")[{span.style}]")->join("|"))
+}
+
+assert(more('a $x_1 * y_1$, **$\\alpha$** and $$b \\$ c$$') == [':a []()|x_1 * y_1[$]()|, []()|\\alpha[b$]()| and []()|b \\$ c[$$]()'])
+for plain in ["$5 and $6", "a $ b $ c", "$20,000$5", "1$", "\\$x$", "$$", "$$ $$", "`$x$`[c", "x^2 ^[a", "a^]"] {
+    assert(markdown.blocks(plain, extras: true)[0].spans->filter(fn(span) => span.style->contains("$") or span->get("note", null) != null).length == 0)
+}
+assert(more("a\n\n$$\nx\n+ y\n$$\nb") == [":a[]()", "$$:x\n+ y\n", ":b[]()"])
+assert(more("$$ a = b\n$$") == [":a = b[$$]()"])
+assert(more("a^[b **c** [d](https://e.org) $x$] f") == [":a[]()|note(b |c[b]()| |d[](https://e.org)| |x[$]())[]| f[]()"])
+assert(more("**a^[b]**^[]") == [":a[b]()|note(b)[b]|note()[]"])
+assert(shape("$x$ a^[b]") == ["0 text $x$ a^[b]"])
+let many = "^["->repeat(1500) + "$"->repeat(1501) + "$x"->repeat(1500)
+assert(markdown.blocks(many, extras: true).length == 1)
+
 echo "markdown-blocks"
