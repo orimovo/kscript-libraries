@@ -1,0 +1,47 @@
+import "kscript/calendar" as calendar
+import "kscript/job" as job
+import "kscript/queue" as queue
+import "kscript/schedule" as schedule
+import "kscript/timezone" as timezone
+
+// What a task is, and what is refused before the store hears of it.
+queue Digests(retries: 4) {}
+queue Mail {}
+job Digest(queues: [Digests, Mail]) {
+    kind: string
+    fn handle(item: Digest): bool { return true }
+}
+fn cleanUp() { }
+
+let daily = schedule.job(Digest->prepare(kind: "daily"), cron: "0 7 * * mon-fri", zone: "Europe/London")
+assert(daily.name == "digest" and daily.queue == "digests" and daily.attempts == 4)
+assert(daily.zone == "Europe/London" and daily.lateSeconds == 3600 and not daily.overlap)
+let hourly = schedule.job(Digest->prepare(kind: "hourly", on: Mail), every: 1h, name: "hourly")
+assert(hourly.name == "hourly" and hourly.queue == "mail" and hourly.everySeconds == 3600)
+let clean = schedule.call("clean-up", cleanUp, cron: "@hourly", late: 0s, lease: 10m)
+assert(clean.leaseSeconds == 600 and clean.lateSeconds == 0 and clean.zone == "UTC")
+
+fn refusal(make: fn(): any): string {
+    try { let made = make() } catch err { return err.type }
+    return ""
+}
+for line in ["* * * * * *", "0 7 * *", "0 25 * * *", "L * * * *", "0 0 ? * *", "0 0 1W * *", "0 0 * * 1#2", "@reboot", "@every 5m", ""] {
+    assert(refusal(fn() => schedule.job(Digest->prepare(kind: ""), cron: line)) == "CronError")
+    assert(refusal(fn() => schedule.call("clean-up", cleanUp, cron: line)) == "CronError")
+}
+assert(refusal(fn() => schedule.call("clean-up", cleanUp, cron: "0 0 31 2 *")) == "ScheduleError")
+for zone in ["", "Mars/Base", "london", "+01:00"] {
+    assert(refusal(fn() => schedule.job(Digest->prepare(kind: ""), cron: "0 7 * * *", zone: zone)) == "ZoneError")
+}
+assert(refusal(fn() => schedule.job(Digest->prepare(kind: "", key: "one"), every: 1h)) == "ScheduleError")
+assert(refusal(fn() => schedule.job(Digest->prepare(kind: "", delay: 1s), every: 1h)) == "ScheduleError")
+for every in [0s, -1s, 31d] { assert(refusal(fn() => schedule.job(Digest->prepare(kind: ""), every: every)) == "ScheduleError") }
+for late in [-1s, 31d] { assert(refusal(fn() => schedule.job(Digest->prepare(kind: ""), cron: "@daily", late: late)) == "ScheduleError") }
+assert(refusal(fn() => schedule.call("clean-up", cleanUp, cron: "@daily", lease: 0s)) == "ScheduleError")
+
+// Before anything fires: this provider has no store.
+assert(refusal(fn() => schedule.runDue([daily, daily])) == "ScheduleError")
+assert(refusal(fn() => schedule.runDue([])) == "ScheduleError")
+var many: list<schedule.Task> = []
+for n in 0..65 { many = many->push(schedule.call("task-{n}", cleanUp, cron: "@daily")) }
+assert(refusal(fn() => schedule.work(many)) == "ScheduleError")

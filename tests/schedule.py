@@ -1,0 +1,227 @@
+"""Run scheduled jobs and functions on the VM and standalone, from many processes at once.
+
+Run with python3 -B tests/schedule.py /path/to/kscript /path/to/kscript-services [postgresql://...].
+The store is a private SQLite file, then the disposable PostgreSQL database.
+"""
+
+from contextlib import ExitStack
+from datetime import datetime, timedelta, timezone
+from itertools import product
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+from job_store import Store, places
+
+
+ROOT = Path(__file__).resolve().parents[1]
+NAMES = ("calendar", "convert", "csv", "job", "json", "queue", "schedule", "service", "timezone")
+GRANTED = ("job", "queue", "schedule")
+HEAD = '''import "kscript/job" as job
+import "kscript/queue" as queue
+import "kscript/schedule" as schedule
+queue Digests {}
+job Digest(queues: [Digests]) {
+    n: int
+    fn handle(item: Digest): bool { return true }
+}
+fn clean() { let id = queue.enqueue("cleaned", "x") }
+fn breaks() { throw Broken "It broke" }
+let minutely = "* * * * *"
+'''
+TASKS = '''let tasks = [
+    schedule.job(Digest->prepare(n: 1), cron: minutely),
+    schedule.job(Digest->prepare(n: 2), cron: minutely, overlap: true, name: "often"),
+    schedule.job(Digest->prepare(n: 3), every: 1h, name: "hourly"),
+    schedule.job(Digest->prepare(n: 4), cron: "EARLIER * * *", late: 1h, name: "missed"),
+    schedule.job(Digest->prepare(n: 5), cron: "EARLIER * * *", late: 4h, name: "late"),
+    schedule.call("clean", clean, cron: minutely),
+    schedule.call("breaks", breaks, cron: minutely, lease: 1s)
+]
+'''
+DUE = 'for line in schedule.runDue(tasks) { echo "{line.name} {line.reason} {line.id != null} {line.error}" }\n'
+LOOP = '''fn say(line: schedule.Line) { let id = queue.enqueue("said", "{line.name} {line.reason}") }
+echo schedule.work([schedule.job(Digest->prepare(n: 1), cron: minutely), schedule.call("clean", clean, cron: minutely)], say, pollMilliseconds: 50, maxTicks: 86400)
+'''
+SWITCH = '''if queue.stop(Digests.name) { echo "stopped" } else { echo queue.resume(Digests.name) }
+'''
+STOP = 'echo "{schedule.stop()} {schedule.stop()}"\n'
+RESUME = 'echo "{schedule.resume()} {schedule.resume()}"\n'
+CLEAR = 'echo Digests->clear()\n'
+# With a provider that lacks the calls of 0.1.0-rc.17.
+OLD = '''fn needs(run: fn(): any): string {
+    try { let result = run() } catch err { return "{err.type} {err.needs}" }
+    return "ran"
+}
+echo needs(fn() => schedule.runDue([schedule.job(Digest->prepare(n: 1), every: 1h)]))
+echo needs(fn() => schedule.runDue([schedule.job(Digest->prepare(n: 1), cron: minutely)]))
+echo needs(fn() => Digests->size())
+echo needs(fn() => Digests->waiting())
+echo needs(fn() => Digests->clear())
+// The time of a failure still comes from the store.
+queue Solo(retries: 1) {}
+let id = queue.enqueue(Solo.name, "x", maxAttempts: 1)
+let held = queue.reserve(Solo.name) ?? throw Bad "A job"
+let ended = queue.fail(Solo, held, {job: "", code: "failed"})
+echo (Solo->failures()[0].at ?? 0) > 1700000000000
+'''
+RELAY = '''#!PYTHON -IS
+import struct, subprocess, sys
+real = subprocess.Popen([SERVICE], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+def frame(source):
+    size = source.read(4)
+    return size + source.read(struct.unpack("<I", size)[0]) if size else b""
+while request := frame(sys.stdin.buffer):
+    for new in (b"queue.now", b"queue.waiting", b"queue.clear", b"queue.cron"):
+        request = request.replace(new, new[:-1] + b"_")
+    real.stdin.write(request)
+    real.stdin.flush()
+    sys.stdout.buffer.write(frame(real.stdout))
+    sys.stdout.buffer.flush()
+'''
+
+
+def exercise(cli, provider, root, addresses):
+    private = root / "provider"
+    private.mkdir(mode=0o700)
+    service = Path(shutil.copy2(provider, private))
+    subprocess.run([service], stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    config = private / "kscript-services.json"
+    config.touch(mode=0o600)
+    env = dict(os.environ, PATH="", KSCRIPT_HOME=str(root / "home"), KSCRIPT_ENV="prod")
+    commands = {}
+
+    def run(args):
+        done = subprocess.run(args, cwd=root, env=env, capture_output=True, timeout=300)
+        assert not done.returncode, (args, done)
+        return done.stdout.decode("utf-8")
+
+    def program(name, text):
+        folder = root / name
+        folder.mkdir()
+        for lib in NAMES:
+            shutil.copytree(ROOT / "libraries" / f"kscript-{lib}", folder / f"kscript-{lib}")
+        (folder / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "dependencies": {
+            f"kscript/{lib}": {"path": f"kscript-{lib}", **({"service": True} if lib in GRANTED else {})} for lib in NAMES}}), encoding="utf-8")
+        source = folder / "main.test.kscript"
+        source.write_text(text, encoding="utf-8")
+        binary = folder / ("run.exe" if os.name == "nt" else "run")
+        run([cli, "lock", source])
+        run([cli, "build", source, "--out", binary, "--locked"])
+        commands[name] = ([cli, "run", source], [binary])
+
+    def command(name, native, using=service):
+        return [*commands[name][native], "--service", using, *([] if native else ["--locked"])]
+
+    def ask(name, native, using=service):
+        text = run(command(name, native, using))
+        return (text if native else json.loads(text)["result"]["output"]).strip().split("\n")
+
+    earlier = datetime.now(timezone.utc) - timedelta(hours=3)
+    tasks = HEAD + TASKS.replace("EARLIER", f"{earlier.minute} {earlier.hour}")
+    program("refusals", (ROOT / "tests/schedule.test.kscript").read_text(encoding="utf-8"))
+    for name, text in (("due", tasks + DUE), ("loop", HEAD + LOOP), ("stop", HEAD + STOP), ("resume", HEAD + RESUME),
+                       ("switch", HEAD + SWITCH), ("clear", HEAD + CLEAR), ("old", HEAD + OLD)):
+        program(name, text)
+    config.write_text("{}", encoding="utf-8")
+    for native in (False, True):
+        assert ask("refusals", native) == [""]
+
+    def quiet(seconds=20):
+        """No new minute begins during the next steps."""
+        left = 60 - time.time() % 60
+        if left < seconds:
+            time.sleep(left + 0.1)
+
+    for place, native in product(places(private, addresses), (False, True)):
+        # A loop runs through real minutes meanwhile, with a provider of its own.
+        aside = Path(tempfile.mkdtemp(dir=root))
+        other = Path(shutil.copy2(service, aside))
+        looped = Store(place if isinstance(place, str) else aside).write(aside / "kscript-services.json")
+        (aside / "kscript-services.json").chmod(0o600)
+        with ExitStack() as stack:
+            loop = stack.enter_context(subprocess.Popen(command("loop", native, other), cwd=root, env=env, stdout=subprocess.PIPE))
+            stack.callback(loop.kill)
+            begun = time.time()
+
+            store = Store(place).write(config)
+
+            def due(expected):
+                lines = dict(line.split(" ", 1) for line in ask("due", native))
+                for name, wanted in expected.items():
+                    assert lines[name].strip() in (wanted if isinstance(wanted, tuple) else (wanted,)), (name, lines)
+
+            def used(queue):
+                return sorted(text for (text,) in store.rows(f"SELECT payload FROM jobs WHERE name='{queue}'"))
+
+            # Nothing from before the first look is due, except an interval.
+            quiet()
+            due({"digest": "idle false", "often": "idle false", "hourly": "none true", "missed": "idle false",
+                 "late": "idle false", "clean": "idle false", "breaks": "idle false"})
+            # Five hours without a scheduler: the newest tick runs once, if it is not too late for it.
+            store.rewind(300)
+            due({"digest": "none true", "often": "none true", "hourly": "idle false", "missed": "idle false",
+                 "late": "none true", "clean": "none false", "breaks": "threw false Broken"})
+            assert used("digests") == [f'kjob1:Digest:{{"n":{n}}}' for n in (1, 2, 3, 5)]
+            quiet()
+            due({"digest": ("idle false", "overlap false"), "clean": ("idle false", "none false"), "late": "idle false",
+                 "breaks": ("taken false", "threw false Broken")})
+            # The last job still waits, so its tick is left out.
+            store.rewind(3, "digest", "often", "clean")
+            due({"digest": "overlap false", "often": "none true", "clean": "none false"})
+            time.sleep(1.1)
+            due({"digest": ("idle false", "overlap false"), "breaks": "threw false Broken"})
+
+            # A stopped queue keeps its ticks for later. Functions go on.
+            assert ask("switch", native) == ["stopped"]
+            store.rewind(3, "digest", "often", "clean")
+            due({"digest": "stopped false", "often": "stopped false", "hourly": "stopped false", "clean": "none false"})
+            assert int(ask("clear", native)[0]) >= 5
+            assert ask("switch", native) == ["true"]
+            due({"digest": "none true", "often": "none true", "hourly": ("none true", "idle false")})
+
+            # Many servers at once.
+            assert int(ask("clear", native)[0]) >= 2
+            store.rows("DELETE FROM jobs WHERE name='cleaned'")
+            quiet(30)
+            store.rewind(3, "digest", "often", "clean")
+            racing = [subprocess.Popen(command("due", native), cwd=root, env=env, stdout=subprocess.DEVNULL) for _ in range(8)]
+            assert [each.wait(timeout=60) for each in racing] == [0] * 8
+            assert used("cleaned") == ["x"]
+            assert [text for text in used("digests") if '"n":3' not in text] == [f'kjob1:Digest:{{"n":{n}}}' for n in (1, 2)]
+            store.drop()
+
+            # The loop has seen a minute begin, does each thing once and ends when it is told to.
+            while time.time() < begun - begun % 60 + 63:
+                time.sleep(0.1)
+            assert loop.poll() is None
+            assert set(looped.rows("SELECT payload FROM jobs WHERE name='said'")) >= {("clean none",), ("digest none",)}
+            assert ask("stop", native, other) == ["true false"]
+            fired = loop.communicate(timeout=20)[0].decode("utf-8")
+            fired = int(fired if native else json.loads(fired)["result"]["output"])
+            minutes = int(looped.rows("SELECT count(*) FROM jobs WHERE name='cleaned'")[0][0])
+            assert fired == minutes + 1 and minutes <= (time.time() - begun) // 60 + 1
+            assert ask("loop", native, other) == ["0"]
+            assert ask("resume", native, other) == ["true false"]
+            looped.drop()
+
+    if os.name != "nt":
+        relay = private / "older"
+        relay.write_text(RELAY.replace("PYTHON", sys.executable).replace("SERVICE", repr(str(service))), encoding="utf-8")
+        relay.chmod(0o700)
+        subprocess.run([relay], stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+        store = Store(private).write(config)
+        assert ask("old", True, relay) == ["ran", "ScheduleError 0.1.0-rc.17"] + ["QueueError 0.1.0-rc.17"] * 3 + ["true"]
+    print("Calendar times, intervals, functions, stops and the loop passed on the VM and standalone")
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Run Python with assertions enabled")
+    with tempfile.TemporaryDirectory() as directory:
+        exercise(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(directory).resolve(), sys.argv[3:])

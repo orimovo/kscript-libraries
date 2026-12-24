@@ -381,3 +381,26 @@ fn testCron() {
         assert(refuses(fn() => calendar.nextCron(schedule, null)))
     }
 }
+
+fn testLastCron() {
+    for row in [["0 9 * * mon-fri", "2026-11-22T10:00:00Z", "2026-11-20T09:00:00Z"],
+                ["*/15 * * * *", "2026-11-21T10:15:59Z", "2026-11-21T10:15:00Z"],
+                ["*/15 * * * *", "2027-01-01T00:00:00+02:00", "2027-01-01T00:00:00+02:00"],
+                ["50 23 * * *", "2027-01-01T00:10:00+02:00", "2026-12-31T23:50:00+02:00"],
+                ["0 0 31 * *", "2026-07-30T00:00:00Z", "2026-05-31T00:00:00Z"],
+                ["0 0 29 2 *", "2104-02-28T00:00:00Z", "2096-02-29T00:00:00Z"],
+                ["0 0 13 * fri", "2026-11-19T00:00:00Z", "2026-11-13T00:00:00Z"],
+                ["@yearly", "2026-12-31T23:59:59Z", "2026-01-01T00:00:00Z"]] {
+        let found = calendar.lastCron(row[0], calendar.parseDateTime(row[1]))
+        assert(calendar.formatDateTime(found) == row[2])
+        // Nothing ran since, and the next one after the minute before is the same one.
+        let since = calendar.toUnix(calendar.nextCron(row[0], found)) ?? 0
+        assert(since > (calendar.toUnix(calendar.parseDateTime(row[1])) ?? 0))
+        assert(calendar.nextCron(row[0], calendar.add(found, -1m)) == found)
+    }
+    assert(calendar.lastCron("0 0 31 2 *", calendar.parseDateTime("2026-01-01T00:00:00Z")) == null)
+    assert(calendar.lastCron("0 0 1 1 *", calendar.parseDateTime("0001-01-01T00:00:00Z")) != null)
+    assert(calendar.lastCron("0 1 * * *", calendar.parseDateTime("0001-01-01T00:00:00Z")) == null)
+    assert(calendar.lastCron("@daily", null) == null)
+    assert(refuses(fn() => calendar.lastCron("60 * * * *", null)))
+}
