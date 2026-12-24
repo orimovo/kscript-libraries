@@ -31,9 +31,10 @@ INVENTORY = {
        "middleware net policy process query router search shared storage style test xml docs-site static-site",
     2: "ai crypto desktop docker html openapi providers redis release sql view web convert job",
     3: "http i18n migration server io terminal",
-    4: "auth calendar orm mail",
+    4: "calendar orm mail",
     5: "routes",
     6: "component queue",
+    7: "auth",
 }
 # What a person types.
 TYPED = {"terminal:1": b"Joan\n2\nyes\n", "terminal:2": b"7\n42\n"}

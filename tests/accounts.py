@@ -67,9 +67,9 @@ def project(cli, work, entry, sources, libraries):
     for lib in libraries.split():
         shutil.copytree(ROOT / "libraries" / ("kscript-" + lib), work / ("kscript-" + lib))
         deps["kscript/" + lib] = {"path": "kscript-" + lib}
-    deps["kscript/auth"]["service"] = True
-    if "kscript/routes" in deps:
-        deps["kscript/routes"]["listen"] = True
+    for lib, grant in (("auth", "service"), ("sql", "service"), ("routes", "listen")):
+        if "kscript/" + lib in deps:
+            deps["kscript/" + lib][grant] = True
     (work / "kscript.json").write_text(json.dumps({
         "schemaVersion": 1, "http": {"referrerPolicy": ["same-origin"]}, "dependencies": deps}), encoding="utf-8")
     exe = work / ("program" + SUFFIX)

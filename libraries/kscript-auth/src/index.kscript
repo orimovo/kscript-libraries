@@ -53,18 +53,50 @@ export fn login(address: email, password: string, ttlSeconds: SessionSeconds = d
     return {userId: id, token: token, expiresAt: expiresAt}
 }
 
-/// Look up the user for a session token. Returns null when the token is unknown.
+/// Look up the user for a bearer token, from `login` or a named one. Returns null when the token is unknown.
 export fn user(token: string): User? {
     let reply = service.call(["auth.user", token, "v2"])
     if not reply.ok and reply.code == "missing" { return null }
     return readUser(reply)
 }
 
-/// End the session for a token. Returns whether a session was removed.
+/// End a bearer token, from `login` or a named one. Returns whether it was live.
 export fn logout(token: string): bool {
     let reply = service.call(["auth.logout", token])
     if not reply.ok or reply.values.length != 1 or not (reply.values[0] in ["0", "1"]) => throw AuthService "Invalid logout result"
     return reply.values[0] == "1"
+}
+
+/// When a bearer token ends, by the clock of the provider. Null for a token that is unknown, ended or revoked.
+export fn lifetime(token: string): Lifetime? {
+    let reply = service.call(["auth.lifetime", token])
+    if not reply.ok and reply.code == "missing" { return null }
+    if not reply.ok or reply.values.length != 2 => throw AuthService "Expected the life of a token"
+    return {expiresAt: time(reply.values[0]), secondsLeft: time(reply.values[1])}
+}
+
+fn newToken(reply: service.Reply): NewToken? {
+    if not reply.ok { return null }
+    if reply.values.length != 3 or not isHex256(reply.values[1]) => throw AuthService "Expected a new token"
+    return {id: reply.values[0]->toInt(0), token: reply.values[1], expiresAt: time(reply.values[2])}
+}
+
+fn tokenList(reply: service.Reply): list<Token> {
+    var found: list<Token> = []
+    if not reply.ok { return found }
+    if reply.values.length % 6 != 0 => throw AuthService "Expected a list of tokens"
+    for row in reply.values->chunk(6) {
+        found = found->push({id: row[0]->toInt(0), name: row[1], createdAt: row[2]->toInt(0),
+                             lastUsedAt: time(row[3]), expiresAt: time(row[4]), ended: row[5] == "1"})
+    }
+    return found
+}
+
+/// Make a named token for a program that has the address and the password. It works as `login` does, and lasts until it is revoked unless `ttlSeconds` says otherwise. Null for wrong credentials, a name that is empty or over 64 characters, or 50 live tokens.
+export fn token(address: email, password: string, name: string, ttlSeconds: TokenSeconds? = null): NewToken? {
+    let reply = service.call(["auth.token.login", "{address}", password, name, seconds(ttlSeconds)])
+    if not reply.ok and not (reply.code in ["credentials", "input", "full"]) => throw AuthService "Expected a new token"
+    return newToken(reply)
 }
 
 fn bearer(authorization: string): string? {
@@ -87,19 +119,48 @@ export fn authenticate(authorization: string?): Identity {
 }
 
 /// The signed-in user of a request, for a handler or guard that asks for one:
-/// `fn store(user: auth.User, input: NewBook)`. `null` for a missing, malformed
-/// or unknown bearer token, so a handler that needs a user answers 401 before
-/// it runs. The routes library never sees this package.
+/// `fn store(user: auth.User, input: NewBook)`. It takes a bearer token on any
+/// request, and the session cookie on GET and HEAD. `null` for anything else, so
+/// a handler that needs a user answers 401 before it runs. A cookie on a write
+/// needs the origin and the proof of the form: call `identify` there.
 // Reads the header map directly: calling kscript/http would require its host
 // delegations here, and this library needs none.
 export fn provide(request: http.Request): User? {
-    return authenticate(request.headers->get("authorization", null)).user
+    if request.headers->has("authorization") or reads(request) {
+        // The site is not known here. The browser says whether the request comes from it.
+        let host: string = request.headers->get("host", "")
+        return identify(request, "https://" + host->lower()).user
+    }
+    return null
+}
+
+/// Who sent a request: a bearer token, or else the session cookie. One handler
+/// serves both. With a cookie, anything but GET and HEAD also needs the exact
+/// `origin` and the `csrf` proof of the form. Both credentials at once are invalid.
+export fn identify(request: BrowserRequest, origin: string, csrf: string = ""): Identity {
+    let headers = request.headers
+    let cookies: string = headers->get("cookie", "")
+    if headers->has("authorization") {
+        return cookies->lower()->contains("__host-kscript=") ? invalidBrowser().identity : authenticate(headers.authorization)
+    }
+    let secret = browserSecret(headers)
+    if secret == "" { return {state: State.guest, user: null} }
+    if secret == null or not sameOrigin(request, origin) { return invalidBrowser().identity }
+    if reads(request) { return readBrowser(service.call(["auth.browser", secret, "v2"]), false).identity }
+    if not isHex256(csrf) { return invalidBrowser().identity }
+    return readBrowser(service.call(["auth.browserPost", secret, csrf, "v2"]), false).identity
 }
 
 /// Guards for `group(use: auth.signedIn)` and `->use(auth.guest)`.
 export fn signedIn(user: User?): bool => user != null
-/// Anonymous means no credential. A malformed or unknown token is not a guest.
-export fn guest(request: http.Request): bool => isGuest(authenticate(request.headers->get("authorization", null)))
+/// Anonymous means no credential. A malformed or unknown token is not a guest,
+/// and neither is a person with a live session cookie.
+export fn guest(request: http.Request): bool {
+    if request.headers->has("authorization") { return false }
+    let secret = browserSecret(request.headers) ?? ""
+    // A cookie that ended must not keep anybody from the sign-in page.
+    return secret == "" or not isSignedIn(readBrowser(service.call(["auth.browser", secret, "v2"]), false).identity)
+}
 /// The person showed that the address is theirs: `group(use: auth.verified)`, or
 /// `auth.verified(view.identity.user)` for a browser. Only the provider sets it.
 export fn verified(user: User?): bool => user != null and user.verifiedAt != null
@@ -155,7 +216,9 @@ fn browserSecret(headers: map): string? {
 }
 
 // Keep bearer-only applications independent of the listener package.
-enum BrowserMethod { GET, POST }
+enum BrowserMethod { GET, HEAD, POST }
+
+fn reads(request: BrowserRequest): bool => request.method in [BrowserMethod.GET, BrowserMethod.HEAD]
 
 fn sameOrigin(request: BrowserRequest, origin: string): bool {
     const acceptedStatus = 200
@@ -164,10 +227,8 @@ fn sameOrigin(request: BrowserRequest, origin: string): bool {
     let host: string = headers->get("host", "")
     if host == "" or "https://" + host->lower() !== origin { return false }
     let site = headers->get("sec-fetch-site", "same-origin")
-    if request.method == BrowserMethod.POST {
-        return site === "same-origin" and headers->get("origin", "") === origin
-    }
-    return request.method == BrowserMethod.GET and site in ["none", "same-origin"] and headers->get("origin", origin) === origin
+    if not reads(request) { return site === "same-origin" and headers->get("origin", "") === origin }
+    return site in ["none", "same-origin"] and headers->get("origin", origin) === origin
 }
 
 fn invalidBrowser(setCookie: string = ""): Browser {
@@ -185,12 +246,13 @@ fn readBrowser(reply: service.Reply, clear: bool, sameSite: http.SameSite = http
 }
 
 /// Read or begin a browser session for a same-origin GET over HTTPS. Returns an invalid identity for cross-site, malformed or ambiguous cookies, and sets a Secure HttpOnly cookie only when a new guest session starts. The cookie is SameSite=Lax unless `sameSite` or the app's `http.sessionSameSite` says Strict.
-export fn browser(request: BrowserRequest, origin: string, sameSite: http.SameSite = http.SameSite.Lax): Browser {
+/// A guest is not stored. `guestSeconds` is how long a new one lasts, for example to keep a basket.
+export fn browser(request: BrowserRequest, origin: string, sameSite: http.SameSite = http.SameSite.Lax, guestSeconds: GuestSeconds = defaultGuestSeconds): Browser {
     if request.method != BrowserMethod.GET or not sameOrigin(request, origin) { return invalidBrowser() }
     let secret = browserSecret(request.headers)
     if secret == null { return invalidBrowser() }
     if secret != "" { return readBrowser(service.call(["auth.browser", secret, "v2"]), true, sameSite) }
-    let reply = service.call(["auth.beginBrowser"])
+    let reply = service.call(["auth.beginBrowser", "{guestSeconds}"])
     if not reply.ok or reply.values.length != 3 or not isHex256(reply.values[2]) => throw AuthService "Invalid browser session handshake"
     let field = cookie(reply.values[0], reply.values[1]->toInt(0), sameSite)
     return {identity: {state: State.guest, user: null}, csrf: reply.values[2], setCookie: field}
@@ -215,7 +277,7 @@ fn post(request: BrowserRequest, origin: string, csrf: string, operation: string
     var fields = [operation, secret, csrf]
     for arg in args { fields = fields->push(arg) }
     let reply = service.call(fields)
-    if not reply.ok and not (reply.code in ["credentials", "input", "duplicate"]) => throw AuthService "Browser operation failed"
+    if not reply.ok and not (reply.code in ["credentials", "input", "duplicate", "missing", "full"]) => throw AuthService "Browser operation failed"
     return reply
 }
 
@@ -237,6 +299,12 @@ fn issued(reply: service.Reply, sameSite: http.SameSite): string? {
     if not reply.ok { return null }
     if reply.values.length != 2 => throw AuthService "Expected a session secret and its lifetime"
     return cookie(reply.values[0], reply.values[1]->toInt(0), sameSite)
+}
+
+fn signIn(reply: service.Reply, sameSite: http.SameSite): SignIn? {
+    if not reply.ok { return null }
+    if reply.values.length != 10 => throw AuthService "Expected a session and its user"
+    return {user: record(reply.values->slice(2)), setCookie: cookie(reply.values[0], reply.values[1]->toInt(0), sameSite)}
 }
 
 /// Register an account from a validated same-origin POST. The CSRF proof and session cookie are checked by the service.
@@ -262,6 +330,11 @@ export fn browserLogin(request: BrowserRequest, origin: string, csrf: string, ad
     return issued(post(request, origin, csrf, "auth.browserLogin", ["{address}", password, "{ttlSeconds}", seconds(idleSeconds)]), sameSite)
 }
 
+/// `browserLogin` that also gives the person, so that the same handler can move what a guest made to the account.
+export fn attempt(request: BrowserRequest, origin: string, csrf: string, address: email, password: string, ttlSeconds: SessionSeconds = defaultSessionSeconds, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): SignIn? {
+    return signIn(post(request, origin, csrf, "auth.browserLogin", ["{address}", password, "{ttlSeconds}", seconds(idleSeconds), "v2"]), sameSite)
+}
+
 /// Mail a link that signs a guest in, in this browser only. True for every address, so the page can say no more than "look in your mailbox".
 export fn requestLogin(request: BrowserRequest, origin: string, csrf: string, address: email): bool {
     return accepted(post(request, origin, csrf, "auth.requestCode", ["signIn", "{address}"]))
@@ -272,15 +345,21 @@ export fn loginWithCode(request: BrowserRequest, origin: string, csrf: string, c
     return issued(post(request, origin, csrf, "auth.redeemCode", ["signIn", code, "{ttlSeconds}", seconds(idleSeconds)]), sameSite)
 }
 
+/// `loginWithCode` that also gives the person.
+export fn attemptCode(request: BrowserRequest, origin: string, csrf: string, code: string, ttlSeconds: SessionSeconds = defaultSessionSeconds, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): SignIn? {
+    return signIn(post(request, origin, csrf, "auth.redeemCode", ["signIn", code, "{ttlSeconds}", seconds(idleSeconds), "v2"]), sameSite)
+}
+
 /// Replace the browser session secret after a validated POST. Returns the new cookie header, or null.
 export fn browserRotate(request: BrowserRequest, origin: string, csrf: string, sameSite: http.SameSite = http.SameSite.Lax): string? {
     return issued(post(request, origin, csrf, "auth.browserRotate", []), sameSite)
 }
 
 /// End the browser session after a validated POST. Returns a cookie header that clears it, or null.
-/// `everywhere` ends every session, bearer login and unused code of the person.
-export fn browserLogout(request: BrowserRequest, origin: string, csrf: string, everywhere: bool = false): string? {
-    let args = everywhere ? ["everywhere"] : []
+/// `everywhere` ends every session, bearer login and unused code of the person. With `tokens` it ends the named tokens too.
+export fn browserLogout(request: BrowserRequest, origin: string, csrf: string, everywhere: bool = false, tokens: bool = false): string? {
+    // Tokens alone would sign nobody out, so asking for them means everywhere.
+    let args = tokens ? ["everywhere", "tokens"] : everywhere ? ["everywhere"] : []
     return accepted(post(request, origin, csrf, "auth.browserLogout", args)) ? cookie("", 0) : null
 }
 
@@ -323,6 +402,111 @@ export fn changeAddress(request: BrowserRequest, origin: string, csrf: string, c
 export fn deleteAccount(request: BrowserRequest, origin: string, csrf: string, password: string = ""): string? {
     return accepted(post(request, origin, csrf, "auth.deleteAccount", [password])) ? cookie("", 0) : null
 }
+
+/// Make a named token for a program, from the page of the signed-in person. Show it once: nothing gives it back. An account with a password must give it, and without one the person must have signed in within ten minutes. Null when that fails, for a name that is empty or over 64 characters, or 50 live tokens.
+export fn createToken(request: BrowserRequest, origin: string, csrf: string, name: string, password: string = "", ttlSeconds: TokenSeconds? = null): NewToken? {
+    return newToken(post(request, origin, csrf, "auth.token.create", [name, password, seconds(ttlSeconds)]))
+}
+
+/// The named tokens of the signed-in person, on a GET. A token that ended by itself stays for a week.
+export fn tokens(request: BrowserRequest, origin: string): list<Token> {
+    let secret = own(request, origin)
+    if secret == "" { return [] }
+    let reply = service.call(["auth.token.list", secret])
+    if not reply.ok and reply.code != "credentials" => throw AuthService "Expected a list of tokens"
+    return tokenList(reply)
+}
+
+/// End a named token of the signed-in person by its `id`.
+export fn revokeToken(request: BrowserRequest, origin: string, csrf: string, id: int): bool {
+    return accepted(post(request, origin, csrf, "auth.token.revoke", ["{id}"]))
+}
+
+// The session secret of a request from this site, or an empty text.
+fn own(request: BrowserRequest, origin: string): string {
+    return sameOrigin(request, origin) ? browserSecret(request.headers) ?? "" : ""
+}
+
+/// The values kept with this browser's session: a theme, a basket, a form in steps. A guest's values come along when the person signs in. They end with the session.
+/// `setCookie` is for a cookie that you only just got, on a visitor's first page or right after a sign-in: pass the one that you send.
+export fn session(request: BrowserRequest, origin: string, setCookie: string = ""): SessionValues {
+    let fresh = setCookie->after("=")->before(";")
+    let sent = own(request, origin)
+    return SessionValues(secret: isHex256(fresh) and sameOrigin(request, origin) ? fresh : sent)
+}
+
+fn kept(secret: string, operation: string, args: list<string>): service.Reply {
+    if secret == "" { return {ok: false, code: "credentials", values: []} }
+    var fields = ["auth.values." + operation, secret]
+    for arg in args { fields = fields->push(arg) }
+    let reply = service.call(fields)
+    if not reply.ok and not (reply.code in ["credentials", "input", "missing", "full"]) => throw AuthService "Session operation failed"
+    return reply
+}
+
+fn count(reply: service.Reply): int => reply.ok ? reply.values[0]->toInt(0) : 0
+
+export struct SessionValues {
+    secret: private string
+
+    // Not `get` and `has`: on a type from a package those call the methods of a map.
+    /// The value, or `fallback` when there is none.
+    fn value(key: string, fallback: string = ""): string {
+        let reply = kept(this.secret->reveal(), "get", [key])
+        return reply.ok ? reply.values[0] : fallback
+    }
+
+    /// The value, which is then removed.
+    fn pull(key: string, fallback: string = ""): string {
+        let reply = kept(this.secret->reveal(), "pull", [key])
+        return reply.ok ? reply.values[0] : fallback
+    }
+
+    /// Keep a text under a name of 1 to 64 characters from `a-z`, `A-Z`, `0-9`, `_`, `-` and `.` that starts with no `_`. False without a session, or over a limit: 32 values, 4,096 bytes each, 16 KiB together.
+    fn put(key: string, value: string): bool => kept(this.secret->reveal(), "put", [key, value]).ok
+
+    /// Keep a text until it is read once, such as a message to show after a redirect.
+    fn flash(key: string, value: string): bool => kept(this.secret->reveal(), "flash", [key, value]).ok
+
+    fn exists(key: string): bool => count(kept(this.secret->reveal(), "has", [key])) == 1
+
+    /// Remove a value. True when it was there.
+    fn forget(key: string): bool => count(kept(this.secret->reveal(), "forget", [key])) == 1
+
+    /// Every value by its name.
+    fn all(): map {
+        var found: map = {}
+        for pair in kept(this.secret->reveal(), "all", []).values->chunk(2) { found = found->set(pair[0], pair[1]) }
+        return found
+    }
+
+    /// Remove every value and stay signed in. Returns how many there were.
+    fn flush(): int => count(kept(this.secret->reveal(), "flush", []))
+}
+
+fn guestCookie(value: string, seconds: http.CookieAge): http.Cookie {
+    return {name: "__Host-guest", value: value, maxAge: seconds, sameSite: http.SameSite.Lax}
+}
+
+/// An id for this browser that lasts a year, signed in or not. Keep it with what a guest makes. When `cookie` is there, send it with the response: `->addCookie(guest.cookie)`. Call it once for a request.
+export fn guestId(request: BrowserRequest): Guest {
+    var held: list<string> = []
+    for part in "{request.headers->get("cookie", "")}"->split(";") {
+        let entry = part->trim()
+        if entry->before("=") === "__Host-guest" { held = held->push(entry->after("=")) }
+    }
+    let known = held.length == 1 and isHex256(held[0])
+    let reply = service.call(known ? ["auth.guest", held[0]] : ["auth.guest"])
+    if not reply.ok or reply.values.length != (known ? 1 : 2) or not isHex256(reply.values[0]) => throw AuthService "Expected a guest id"
+    // A browser keeps the cookie back from a form on another site. Setting a new
+    // one then would take the old id away.
+    let elsewhere = not reads(request) and not (request.headers->get("sec-fetch-site", "none") in ["none", "same-origin"])
+    if known or elsewhere { return {id: reply.values[0]} }
+    return {id: reply.values[0], cookie: guestCookie(reply.values[1], 31536000)}
+}
+
+/// A cookie that ends the lasting id of `guestId` in this browser.
+export fn forgetGuest(): http.Cookie => guestCookie("", 0)
 
 /// Powers over every account, for an application that the operator gave a key.
 /// `key` is 64 hex digits from a private file. The provider holds its digest
@@ -372,7 +556,7 @@ export struct Accounts {
 
     /// Open a browser session for a person that your code identified. Returns the session cookie header, or null for an unknown account or a request from another site.
     fn login(request: BrowserRequest, origin: string, id: int, ttlSeconds: SessionSeconds = defaultSessionSeconds, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): string? {
-        if not sameOrigin(request, origin) { return null }
+        if not (request.method in [BrowserMethod.GET, BrowserMethod.POST]) or not sameOrigin(request, origin) { return null }
         let secret = browserSecret(request.headers)
         if secret == null { return null }
         return issued(owned(this.key->reveal(), "login", [secret, "{id}", "{ttlSeconds}", seconds(idleSeconds)]), sameSite)
@@ -407,8 +591,13 @@ export struct Accounts {
 
     fn markVerified(id: int): bool => owned(this.key->reveal(), "markVerified", ["{id}"]).ok
 
-    /// End every session, bearer login and unused code of the person.
-    fn signOut(id: int): bool => owned(this.key->reveal(), "signOut", ["{id}"]).ok
+    /// End every session, bearer login and unused code of the person. With `tokens` it ends the named tokens too.
+    fn signOut(id: int, tokens: bool = false): bool => owned(this.key->reveal(), "signOut", tokens ? ["{id}", "tokens"] : ["{id}"]).ok
+
+    /// The named tokens of the account.
+    fn tokens(id: int): list<Token> => tokenList(owned(this.key->reveal(), "tokens", ["{id}"]))
+
+    fn revokeToken(id: int, tokenId: int): bool => owned(this.key->reveal(), "revokeToken", ["{id}", "{tokenId}"]).ok
 
     /// Delete the account. Returns its last record, so that you can remove rows of your own by `subject`.
     fn delete(id: int): User? => one(owned(this.key->reveal(), "delete", ["{id}"]))

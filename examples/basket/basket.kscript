@@ -1,0 +1,23 @@
+import "kscript/sql" as sql
+
+export fn plan(): list => [{
+    version: 1,
+    up: ["CREATE TABLE items (id INTEGER PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL)", "CREATE INDEX item_owner ON items(owner)"],
+    down: ["DROP TABLE items"]
+}]
+
+// `owner` is the subject of an account, or the lasting id of a guest. Both are
+// 64 hex digits that nobody can choose.
+export fn add(owner: string, name: string) {
+    if not sql.execute("INSERT INTO items(owner,name) VALUES($1,$2)", params: [owner, name]).ok => throw Basket "Could not add the item"
+}
+
+export fn items(owner: string): list<string> {
+    let found = sql.query("SELECT name FROM items WHERE owner=$1 ORDER BY id LIMIT 100", params: [owner])
+    if not found.ok => throw Basket "Could not read the basket"
+    return found.rows->map(fn(row) => row.name)
+}
+
+export fn move(guest: string, person: string) {
+    if not sql.execute("UPDATE items SET owner=$2 WHERE owner=$1", params: [guest, person]).ok => throw Basket "Could not move the basket"
+}

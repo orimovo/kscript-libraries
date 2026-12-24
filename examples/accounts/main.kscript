@@ -9,6 +9,8 @@ export const origin = "https://accounts.example.test"
 // Signed in for up to 30 days, and out after two days without a visit.
 export const ttlSeconds = 2592000
 export const idleSeconds = 172800
+// A guest's session outlives a mailed link, which works for 15 minutes to an hour.
+export const guestSeconds = 3600
 
 fn reply(status: http.StatusCode): web.Response => routes.text("", status)
 
@@ -44,7 +46,7 @@ fn cityRule(): web.Rule => web.rule("city", required: false, maxLength: 200)
 fn passwordRule(required: bool = true): web.Rule => web.rule("password", required: required, maxLength: 1024)
 
 fn home(request: http.Request): web.Response {
-    let view = auth.browser(request, origin)
+    let view = auth.browser(request, origin, guestSeconds: guestSeconds)
     let user = view.identity.user
     if user != null => return page(pages.account(user, view.csrf, auth.verified(user)))
     if not view.identity->isGuest() => return cookied(reply(http.forbidden), view.setCookie)
@@ -55,7 +57,7 @@ fn home(request: http.Request): web.Response {
 // they do not press buttons.
 fn landing(request: http.Request, path: string, code: string): web.Response {
     if auth.fromLink(request, origin) => return page(pages.again(path, code))
-    let view = auth.browser(request, origin)
+    let view = auth.browser(request, origin, guestSeconds: guestSeconds)
     if view.identity.state == auth.State.invalid => return cookied(reply(http.forbidden), view.setCookie)
     return cookied(page(pages.confirm(path, code, view.csrf)), view.setCookie)
 }
