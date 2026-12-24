@@ -1,0 +1,174 @@
+"""Run job batches, failed jobs and their reasons on the VM and standalone, then with workers
+that are killed at any moment.
+
+Run with python3 -B tests/queue_insight.py /path/to/kscript /path/to/kscript-services.
+The queue is a private SQLite file.
+"""
+
+from collections import Counter
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import random
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+
+
+LIBS = Path(__file__).resolve().parents[1] / "libraries"
+TESTS = Path(__file__).resolve().parent
+NAMES = ("job", "worker", "queue", "convert", "json", "csv", "service")
+GRANTED = ("job", "worker", "queue")
+JOBS = 40
+HEAD = '''import "kscript/job" as job
+import "kscript/queue" as queue
+import "kscript/worker" as worker
+queue Letters {}
+queue Imports(retries: 3, backoff: 0s, lease: 2s, deadLetter: Letters) {}
+queue Reports(retries: 100, backoff: 0s, lease: 2s) {}
+job Import(queues: [Imports]) {
+    file: int
+    fn handle(item: Import): bool {
+        let trace = queue.enqueue("ran", "{item.file}")
+        // Give the test time to kill the worker inside a job.
+        let rest = queue.next(queue.worker("nothing", pollMilliseconds: 20, maxIdlePolls: 2))
+        if item.file % 10 == 0 => throw Broken "file {item.file}"
+        return true
+    }
+}
+job Report(queues: [Reports]) {
+    batch: string
+    fn handle(item: Report): bool { return queue.enqueue("reported", item.batch) > 0 }
+}
+'''
+SEND = HEAD + f'''
+var jobs = []
+for file in 0..{JOBS} {{ jobs = jobs->push(Import->prepare(file: file)) }}
+let state = job.batch("crashes", jobs, whenFinished: Report->prepare(batch: "crashes"))
+echo state.total
+'''
+WORK = HEAD + '''
+while true {
+    let imported = worker(queue: Imports, jobs: [Import], pollMilliseconds: 50, maxIdlePolls: 1) { }
+    let reported = worker(queue: Reports, jobs: [Report], maxIdlePolls: 1) { }
+    let state = job.progress("crashes")
+    if state != null and state.finished and reported.status == worker.Status.idle => break
+}
+'''
+CHECK = HEAD + f'''
+let state = job.progress("crashes")
+assert(state?.total == {JOBS} and state?.waiting == 0 and state?.finished == true)
+echo "{{state?.failed}} {{Imports->failures(limit: 100).length}}"
+'''
+
+
+def exercise(cli, provider, root):
+    private = root / "provider"
+    private.mkdir(mode=0o700)
+    service = Path(shutil.copy2(provider, private))
+    # macOS checks a fresh copy at its first start, which can take longer than a host call may.
+    subprocess.run([service], stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    config = private / "kscript-services.json"
+    config.touch(mode=0o600)
+    env = dict(os.environ, PATH="", KSCRIPT_HOME=str(root / "home"), KSCRIPT_ENV="prod")
+
+    def run(args, cwd, error=None):
+        result = subprocess.run(args, cwd=cwd, env=env, capture_output=True, timeout=300)
+        if error:
+            assert result.returncode and error.encode() in result.stdout + result.stderr, (args, result)
+        else:
+            assert not result.returncode, (args, result)
+        return result.stdout.decode("utf-8")
+
+    def program(name, text):
+        folder = root / name
+        folder.mkdir()
+        deps = {}
+        for lib in NAMES:
+            shutil.copytree(LIBS / f"kscript-{lib}", folder / f"kscript-{lib}")
+            deps["kscript/" + lib] = {"path": "kscript-" + lib, **({"service": True} if lib in GRANTED else {})}
+        (folder / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "dependencies": deps}), encoding="utf-8")
+        source = folder / "main.test.kscript"
+        source.write_text(text, encoding="utf-8")
+        run([cli, "lock", source], folder)
+        binary = folder / ("run.exe" if os.name == "nt" else "run")
+        run([cli, "build", source, "--out", binary, "--locked"], folder)
+        return folder, source, binary
+
+    def store(name):
+        path = private / name
+        config.write_text(json.dumps({"jobs": str(path)}), encoding="utf-8")
+        return path
+
+    for name in ("queue-insight", "job-batch"):
+        folder, source, binary = program(name, (TESTS / f"{name}.test.kscript").read_text(encoding="utf-8"))
+        for native, command in enumerate(([cli, "run", source], [binary])):
+            flags = [] if native else ["--locked"]
+            path = store(f"{name}{native}.db")
+            run(command + flags, folder, error="KS_GRANT")
+            assert not path.exists()
+            run(command + ["--service", service] + flags, folder)
+
+    # Kill senders and workers at random moments. Nothing is lost, nothing is counted twice, the
+    # last job is queued once, and every failed job is there with its reason.
+    path = store("crashes.db")
+    folder, _, send = program("send", SEND)
+    _, _, work = program("work", WORK)
+    _, _, check = program("check", CHECK)
+    chance = random.Random(7)
+    kills = Counter()
+    for part in range(3):
+        sender = subprocess.Popen([send, "--service", service], cwd=folder, env=env, stdout=subprocess.DEVNULL)
+        time.sleep(chance.uniform(0.02, 0.08))
+        kills["sender"] += sender.poll() is None
+        sender.kill()
+        sender.wait()
+    assert run([send, "--service", service], folder).strip() == str(JOBS)
+    workers = []
+    try:
+        for _ in range(3):
+            workers.append(subprocess.Popen([work, "--service", service], cwd=folder, env=env))
+        for _ in range(12):
+            time.sleep(chance.uniform(0.1, 0.4))
+            victim = chance.randrange(3)
+            kills["worker"] += workers[victim].poll() is None
+            workers[victim].kill()
+            workers[victim].wait()
+            workers[victim] = subprocess.Popen([work, "--service", service], cwd=folder, env=env)
+        for each in workers:
+            assert each.wait(timeout=120) == 0
+    finally:
+        for each in workers:
+            each.kill()
+            each.wait()
+    failed, letters = map(int, run([check, "--service", service], folder).split())
+    assert failed == letters
+    with closing(sqlite3.connect(path)) as db:
+        ran = Counter(text for (text,) in db.execute("SELECT payload FROM jobs WHERE name='ran'"))
+        reasons = Counter()
+        for (text,) in db.execute("SELECT payload FROM jobs WHERE name='letters'"):
+            letter = json.loads(text.removeprefix("kdead1:"))
+            file = json.loads(letter["payload"].split(":", 2)[2])["file"]
+            assert reasons[file] == 0, "one letter for each failed job"
+            reasons[file] += 1
+            assert letter["code"] in ("threw", "lost") and letter["attempts"] == 3, letter
+            assert letter["code"] == "lost" or file % 10 == 0, letter
+        left = dict(db.execute("SELECT name, count(*) FROM jobs WHERE name LIKE 'ks-%' OR name IN ('imports','reports') GROUP BY name"))
+        reported = db.execute("SELECT count(*) FROM schedules").fetchone()[0]
+    assert set(ran) == {str(file) for file in range(JOBS)}, "every job ran"
+    assert set(range(0, JOBS, 10)) <= set(reasons), "every failing job is kept"
+    # The plan, the mark that all jobs were sent, and the end. No job and no mark is left behind.
+    assert left == {"ks-batch-crashes": 3}, left
+    assert reported == 1
+    print(f"Batches, failed jobs and reasons passed on the VM and standalone, with {kills['sender']} senders and {kills['worker']} workers killed")
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Run Python with assertions enabled")
+    with tempfile.TemporaryDirectory() as directory:
+        exercise(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(directory).resolve())

@@ -1,40 +1,42 @@
 import "kscript/job" as kjob
-import "kscript/json" as json
 import "kscript/queue" as store
 
 export enum Status { idle, done, retried, deadLettered, unknown }
 /// What one `worker(…)` run did with the job it reserved. `code` is why it failed:
 /// `rejected` (the payload broke its declaration), `failed` (the handler answered false),
-/// `threw` (the handler threw) or `unclaimed` (no listed job owns the payload).
+/// `threw` (the handler threw), `unclaimed` (no listed job owns the payload) or `lost` (a worker
+/// died during the last attempt of a batch's job).
 export interface Outcome { status: Status, id: int, code: string? }
 
-// A dead-letter record is `kdead1:<JSON>`. It holds data only, never an error message.
+// The dead-letter record. `kscript/queue` writes it and describes its fields.
 export const deadVersion: string = "kdead1"
 
 fn seconds(span: duration): int => (span / 1s)->ceil()
 
-fn envelope(queue: store.Queue, name: string, held: store.Job, code: string, error: string): string {
-    let labels = queue.labels ?? {}
-    var text = '{"queue":' + json.quote(queue.name) + ',"job":' + json.quote(name)
-    text = text + ',"code":' + json.quote(code) + ',"attempts":' + "{held.attempts}" + ',"error":' + json.quote(error)
-    text = text + ',"labels":{'
-    var items = []
-    for key, value in labels { items = items->push(json.quote(key) + ":" + json.quote("{value}")) }
-    return deadVersion + ":" + text + items->join(",") + '},"payload":' + json.quote(held.payload) + "}"
+// After the queue's last attempt the payload moves to its dead-letter queue with the reason.
+// Without a target the queue keeps the job as failed. The reason has the error's message, this
+// outcome does not, so a worker's log stays free of it.
+fn failed(queue: store.Queue, held: store.Job, reason: store.Reason): Outcome {
+    let ended = store.fail(queue, held, reason)
+    return {status: ended == store.Ended.deadLettered ? Status.deadLettered : Status.retried, id: held.id, code: reason.code}
 }
 
-// After the queue's last attempt the payload moves to its dead-letter queue, with the
-// failure code, the attempts used and the error type. Without a target the queue keeps
-// the job as failed, as before. A repeat of this move is a no-op, so a lost lease cannot
-// duplicate the record.
-fn failed(queue: store.Queue, held: store.Job, name: string, code: string, error: string): Outcome {
-    let target = queue.deadLetter
-    if target != null and held.attempts >= queue.retries {
-        let sent = store.enqueue(target, envelope(queue, name, held, code, error), 0, 1, "dead-{queue.name}-{held.id}")
-        if sent > 0 and store.ack(held) => return {status: Status.deadLettered, id: held.id, code: code}
+// A batch waits for each of its jobs, so the worker counts the attempts and not the store. That
+// leaves spare turns to settle a job whose worker died in its last attempt.
+fn tries(queue: store.Queue): int => queue.retries->min(90)
+
+// Keep the failed job first, then count it, then acknowledge it. A crash in between repeats
+// steps that change nothing the second time.
+fn failedPart(queue: store.Queue, held: store.Job, item: kjob.Part, counts: bool, reason: store.Reason): Outcome {
+    if held.attempts < tries(queue) {
+        let released = store.retry(held, seconds(queue.backoff))
+        return {status: Status.retried, id: held.id, code: reason.code}
     }
-    store.retry(held, seconds(queue.backoff))
-    return {status: Status.retried, id: held.id, code: code}
+    let inner = {id: held.id, payload: item.payload, attempts: held.attempts->min(tries(queue)), lease: held.lease, expiresAt: held.expiresAt}
+    if not store.bury(queue, inner, reason) => throw WorkerError "No room for a failed job"
+    if counts { kjob.mark(item, false) }
+    let done = store.ack(held)
+    return {status: queue.deadLetter == null ? Status.retried : Status.deadLettered, id: held.id, code: reason.code}
 }
 
 fn listed(queue: store.Queue, spec: kjob.Spec): bool {
@@ -60,21 +62,57 @@ export fn block(queue: store.Queue, jobs: list<kjob.Spec>, pollMilliseconds: sto
     for spec in jobs {
         if not listed(queue, spec) => throw WorkerError "Job does not list this queue"
     }
-    let source = store.worker(queue.name, seconds(queue.lease), pollMilliseconds, maxIdlePolls)
+    let lane = "{queue.name}".length > 119 ? null : store.lane(queue.name)
+    let source = store.worker(queue.name, seconds(queue.lease), pollMilliseconds, maxIdlePolls, lane)
     let held = store.next(source)
     if held == null => return {status: Status.idle, id: 0, code: null}
     return serve(queue, jobs, held ?? throw WorkerError "No job")
 }
 
 fn serve(queue: store.Queue, jobs: list<kjob.Spec>, held: store.Job): Outcome {
+    let item = kjob.part(held.payload)
+    if item != null => return servePart(queue, jobs, held, item)
+    let ran = attempt(jobs, held.payload)
+    return ran.ok ? settled(held) : failed(queue, held, ran.reason)
+}
+
+// The work is done. When the lease is gone, another worker may already have the job again.
+fn settled(held: store.Job): Outcome {
+    if store.ack(held) => return {status: Status.done, id: held.id, code: null}
+    return {status: Status.retried, id: held.id, code: ""}
+}
+
+interface Ran { ok: bool, reason: store.Reason }
+
+fn attempt(jobs: list<kjob.Spec>, payload: string): Ran {
     for spec in jobs {
-        if spec->owns(held.payload) {
-            let data = spec->decode(held.payload)
-            if data == null => return failed(queue, held, spec.name, "rejected", "")
-            let attempt = spec->perform(data)
-            if attempt.ok and store.ack(held) => return {status: Status.done, id: held.id, code: null}
-            return failed(queue, held, spec.name, attempt.code, attempt.error)
+        if spec->owns(payload) {
+            let data = spec->decode(payload)
+            if data == null => return {ok: false, reason: {job: spec.name, code: "rejected"}}
+            let result = spec->perform(data)
+            return {ok: result.ok, reason: {job: spec.name, code: result.code, error: result.error, message: result.message}}
         }
     }
-    return failed(queue, held, "", "unclaimed", "")
+    return {ok: false, reason: {job: "", code: "unclaimed"}}
+}
+
+fn servePart(queue: store.Queue, jobs: list<kjob.Spec>, held: store.Job, item: kjob.Part): Outcome {
+    var counts = true
+    if held.attempts > 1 {
+        // A batch ends only when this job is counted, so a worker died before acknowledging it.
+        let standing = kjob.standing(item)
+        if standing == kjob.Standing.ended => return settled(held)
+        // Without its batch it is still a job.
+        counts = standing == kjob.Standing.open
+    }
+    if held.attempts > tries(queue) => return failedPart(queue, held, item, counts, {job: owner(jobs, item.payload), code: "lost"})
+    let ran = attempt(jobs, item.payload)
+    if not ran.ok => return failedPart(queue, held, item, counts, ran.reason)
+    if counts { kjob.mark(item, true) }
+    return settled(held)
+}
+
+fn owner(jobs: list<kjob.Spec>, payload: string): string {
+    for spec in jobs { if spec->owns(payload) => return spec.name }
+    return ""
 }
