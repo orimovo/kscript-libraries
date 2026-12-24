@@ -1,0 +1,67 @@
+import "kscript/settings" as settings
+
+enum Level { quiet, loud }
+interface Mail { from: string, wait: duration = 30s }
+interface Shop { name: string = "Tea", floors: int? }
+
+settings App {
+    port: int = 8080
+    level: Level = Level.quiet
+    token: hidden string?
+    mail: Mail?
+    shop: Shop
+}
+
+settings Second(prefix: "second") {
+    port: int = 1
+}
+
+fn from(field: string): string {
+    for each in settings.sources(App) {
+        if each.field == field => return each.from
+    }
+    return "?"
+}
+
+fn testDefaults() {
+    assert(App.port == 8080)
+    assert(App.level == Level.quiet)
+    assert(App.token == null)
+    assert(App.mail == null)
+    assert(App.shop.name == "Tea" and App.shop.floors == null)
+    assert(Second.port == 1)
+    assert(settings.environment() == "test")
+}
+
+fn testAnotherValueForOneTest() {
+    settings.override(App, {port: 9000, token: "other", mail: {from: "a"}})
+    assert(App.port == 9000)
+    assert(App.token != null)
+    let mail = App.mail
+    assert(mail != null and mail.from == "a" and mail.wait == 30s)
+    assert(from("port") == "test")
+    assert(Second.port == 1)
+}
+
+fn testTheNextTestHasTheOldValue() {
+    assert(App.port == 8080)
+    assert(App.mail == null)
+    assert(from("port") == "default")
+}
+
+fn testAMissingValueIsAnErrorWithAName() {
+    settings.override(App, {mail: {wait: "5s"}})
+    var missing: list<string> = []
+    try { echo App.port } catch settings.Invalid as error {
+        missing = error.problems->map(fn(each) => "{each.field} {each.variable} {each.reason}")
+    }
+    assert(missing == ["mail.from MAIL_FROM missing"])
+}
+
+fn testSourcesHaveNames() {
+    let all = settings.sources(App)
+    assert(all[0].field == "port" and all[0].variable == "PORT")
+    let mail = all->filter(fn(each) => each.field == "mail.from")
+    assert(mail[0].variable == "MAIL_FROM")
+    assert(settings.sources(Second)[0].variable == "SECOND_PORT")
+}

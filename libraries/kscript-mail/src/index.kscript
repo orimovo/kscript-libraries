@@ -185,10 +185,11 @@ fn allowed(origin: string): bool {
 
 /// Return only the submission result. A server can echo credentials or
 /// message contents in its response, even when it rejects the request.
-export fn send(self: Message, apiKey: string, origin: string = "https://api.sendgrid.com"): Delivery {
+export fn send(self: Message, apiKey: hidden string, origin: string = "https://api.sendgrid.com"): Delivery {
     if not allowed(origin) => throw MailError "Unapproved mail origin"
-    if apiKey == "" or apiKey.length > 256 or not apiKey->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_") => throw MailError "Invalid mail API key"
-    let headers = [["Authorization", "Bearer " + apiKey], ["Content-Type", "application/json"]]
+    let key = apiKey->reveal()
+    if key == "" or key.length > 256 or not key->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_") => throw MailError "Invalid mail API key"
+    let headers = [["Authorization", "Bearer " + key], ["Content-Type", "application/json"]]
     let reply = client.post(origin + "/v3/mail/send", body(checked(self)), headers, timeout: 4s, maxBytes: 8192)
     let accepted = reply.status == http.accepted
     let code = accepted ? "" : (reply.status == null ? reply.code : "http")
@@ -220,7 +221,7 @@ export fn prepare(self: Message, on: Outbox, delay: duration = 0s, key: string =
 
 /// Submits a stored mail once. Give it to `queue.work`, which tries again and keeps the reason.
 /// The key and origin stay with the worker.
-export fn sendQueued(data: string, apiKey: string, origin: string = "https://api.sendgrid.com"): Attempt {
+export fn sendQueued(data: string, apiKey: hidden string, origin: string = "https://api.sendgrid.com"): Attempt {
     let item = restore(data) catch MailError => return {ok: false, code: "rejected", error: "MailError", message: ""}
     let sent = send(item, apiKey, origin)
     return {ok: sent.accepted, code: sent.code, error: "", message: sent.status == null ? "" : "{sent.status}"}
@@ -293,7 +294,7 @@ fn built(self: Mailable, values: map): Message {
 export fn message(self: Mailable, values: Self): Message => built(self, values)
 
 /// Build and submit the message in one step. Delivery settings stay with the caller.
-export fn deliver(self: Mailable, values: Self, apiKey: string, origin: string = "https://api.sendgrid.com"): Delivery {
+export fn deliver(self: Mailable, values: Self, apiKey: hidden string, origin: string = "https://api.sendgrid.com"): Delivery {
     return send(built(self, values), apiKey, origin)
 }
 

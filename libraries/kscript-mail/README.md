@@ -64,7 +64,7 @@ HTML escaping is text-only, so a `{field}` that opens an attribute (`href="{url}
 
 ## Submit a message
 
-Configure one trusted origin, `https://api.sendgrid.com` or `https://api.eu.sendgrid.com`, in the [provider configuration](../kscript-client/README.md). Run the application with `--service /absolute/path/to/kscript-services`. Pass the API key from protected runtime configuration. Keep it out of scripts, logs, queued messages and command arguments.
+Configure one trusted origin, `https://api.sendgrid.com` or `https://api.eu.sendgrid.com`, in the [provider configuration](../kscript-client/README.md). Run the application with `--service /absolute/path/to/kscript-services`. Pass the API key as a [setting](../kscript-settings/README.md) that is `hidden string`: `note->send(App.mailKey, origin)`. Keep it out of scripts, logs, queued messages and command arguments.
 
 ```kscript
 let result: mail.Delivery = note->send(apiKey, origin)
