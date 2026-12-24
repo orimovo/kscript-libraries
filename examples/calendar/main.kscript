@@ -15,4 +15,5 @@ fn main() {
     let trip: Itinerary = itinerary("2024-03-01T00:15:00+05:30", transitDays: 2) ?? throw Itinerary "The departure or arrival is outside the calendar range"
     echo calendar.formatDateTime(trip.departure)
     echo calendar.formatDate(trip.arrival)
+    echo calendar.formatDateAs(trip.arrival, calendar.fullDate)
 }
