@@ -8,6 +8,10 @@ on:
     # main has libraries.yml. Mergify and releases make the others.
     branches-ignore: [main, 'mergify/**', 'release/**']
   workflow_dispatch:
+    inputs:
+      compiler:
+        description: 'A kscript-lang branch or commit to test with, such as an unmerged language change'
+        default: main
 
 permissions:
   contents: read
@@ -51,7 +55,7 @@ jobs:
           done
           decide true "The pull request has no CI run for this commit. A conflict with main is the usual reason."
 
-  # The packages, on the VM and in standalone programs, with kscript-lang main.
+  # The packages, on the VM and in standalone programs.
   libraries:
     needs: start
     if: needs.start.outputs.run == 'true'
@@ -67,9 +71,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: orimovo/kscript-lang
-          ref: main
+          ref: ${{ inputs.compiler || 'main' }}
           path: toolchain
           persist-credentials: false
+      - name: Say which compiler this tests with
+        run: git -C toolchain log -1 --format='kscript-lang %h, %s' | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Check the packages, their versions and the workflows
         run: |
           test -z "$(git ls-files '*.vsix')"
