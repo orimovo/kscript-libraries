@@ -21,7 +21,7 @@ echo ui.window("Counter", 0, counter, width: 320, height: 200)
 kscript run main.kscript --service /absolute/path/to/kscript-desktop
 ```
 
-Declare the dependency with `"service": true`, as [below](#grant-a-display). The window program is `desktop/` in this repository: `cargo build --release --manifest-path desktop/Cargo.toml`. It opens no file but the system's own font, and no connection.
+Declare the dependency with `"service": true`, as [below](#grant-a-display). The window program is `desktop/` in this repository: `cargo build --release --manifest-path desktop/Cargo.toml`. It reads the font of the system and makes no network connection.
 
 | Element | Use |
 | --- | --- |
