@@ -204,7 +204,10 @@ fn readDoc(context: map, arguments: map, answers: list): map {
     if page == null { return refused("There is no such page. Call read_doc without a page for the list") }
     let found = readPage(page.page, page.title, arguments->get("from", 1), pageBytes(), answers)
     if found->has("asks") { return found }
-    if found->has("error") { return problem(found.error) }
+    if found->has("error") {
+        // The page is there, so only the line can be wrong.
+        return found.error.code == "KS_DOCS_PAGE" ? refused("The page has fewer lines") : problem(found.error)
+    }
     if found.next == null { return text(found.text) }
     return text(found.text + "\n[next: " + found.next->toString() + "]")
         ->merge({_meta: {"kscript/next": found.next}})
@@ -320,7 +323,7 @@ fn tools(): list {
             "Run a small script without any grant: no files, network, environment, programs or questions. It has 5 seconds and 64 MB. Only libraries of the installed catalogue can be imported.",
             shape({code: code}, ["code"])),
         tool("list_make_commands", "List the make templates",
-            "List what kscript make can create in a project, with the path of each file.",
+            "List what kscript make can create in a project, with the path of each file, and the commands that start a new project.",
             shape({}, []))
     ]
 }
@@ -352,7 +355,14 @@ fn callTool(name: string, arguments: map, context: map, answers: list): map {
     if name == "check_code" { return onCode("check", arguments, answers) }
     if name == "format_code" { return onCode("format", arguments, answers) }
     if name == "run_code" { return onCode("run", arguments, answers) }
-    return text({templates: context.make}->toJson())
+    return text({templates: context.make, projects: projects(context)}->toJson())
+}
+
+/// The commands that start a new project.
+fn projects(context: map): list {
+    var commands = ["kscript make app DIR"]
+    for profile in context->get("profiles", []) { commands->push("kscript make app DIR --" + profile) }
+    return commands
 }
 
 fn call(id: any, params: map, context: map, answers: list): map {

@@ -368,11 +368,21 @@ function cursorServers() {
   assert.equal(servers.size, 0);
   fake.workspace.isTrusted = true;
   folders();
-  assert.deepEqual([...servers], [['kscript', { command: cli, args: ['mcp', '--dir', root, '--env', 'local'], env: {} }]]);
+  const real = fs.realpathSync.native(root);
+  assert.deepEqual([...servers], [['kscript', { command: cli, args: ['mcp', '--dir', real, '--env', 'local'], env: {} }]]);
   const other = path.join(root, 'other');
   fake.workspace.workspaceFolders = [{ uri: fileUri(root) }, { uri: fileUri(other) }, { uri: { scheme: 'vscode-remote', fsPath: '/x' } }];
   folders();
-  assert.deepEqual([...servers.values()].map(s => s.args[2]), [root, other]);
+  assert.deepEqual([...servers.values()].map(s => s.args[2]), [real, other]);
+  // A folder opened through a link: the CLI would refuse the link itself.
+  if (process.platform !== 'win32') {
+    const link = path.join(root, 'opened-link');
+    fs.symlinkSync(root, link);
+    fake.workspace.workspaceFolders = [{ uri: fileUri(link) }];
+    folders();
+    assert.deepEqual([...servers.values()].map(s => s.args[2]), [real]);
+    fs.unlinkSync(link);
+  }
   command = '';
   settings();
   assert.equal(servers.size, 0);

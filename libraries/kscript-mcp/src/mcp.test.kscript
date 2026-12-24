@@ -5,6 +5,7 @@ fn context(): map => {
     catalog: '{"calls":[]}',
     project: true,
     make: [{type: "mail", path: "mails/\{\{file\}\}.kscript", description: "A mail"}],
+    profiles: ["web", "api"],
     pages: [
         {page: "guide/language", title: "Language", group: "Language"},
         {page: "guide/mail", title: "Mail", group: "Guides"},
@@ -35,6 +36,7 @@ fn host(ask: map): map {
         return {value: [{kind: "function", name: "kscript/mail.compose", page: "lib/mail", from: 1, text: ""}]}
     }
     if ask.op == "names" { return {value: []} }
+    if ask.op == "read" and ask.from > 1000 { return {error: {code: "KS_DOCS_PAGE", help: "Update the docs library"}} }
     if ask.op == "read" { return {value: {text: "# Page\n", next: ask.from == 1 ? 40 : null}} }
     if ask.op == "describe" { return {value: mail()} }
     if ask.op == "check" { return {value: {ok: false, diagnostics: [{code: "KS_TYPE"}]}} }
@@ -103,6 +105,11 @@ fn testAPageIsReadByIts() {
     assert(not tool("read_doc", {page: "language", from: 40}).text->contains("next"))
     assert(tool("read_doc", {}).text->parseJson().pages.length == 3)
     for name in ["", "../guide/language", "guide/none", "file:///etc/hosts"] { assert(tool("read_doc", {page: name}).failed) }
+    // The code is about a broken docs library, so its help would mislead here.
+    for name in ["language", "lib/mail"] {
+        let past = tool("read_doc", {page: name, from: 5000})
+        assert(past.failed and not past.text->contains("KS_DOCS_PAGE"))
+    }
 }
 
 // Lookup gives the parameters, or near names when there is none.
@@ -149,7 +156,9 @@ fn testEveryToolHasAClosedSchema() {
         assert(item.inputSchema.type == "object" and item.inputSchema.additionalProperties == false)
         assert(item.annotations.readOnlyHint == true and item.annotations.openWorldHint == false)
     }
-    assert(tool("list_make_commands", {}).text->parseJson().templates[0].type == "mail")
+    let made = tool("list_make_commands", {}).text->parseJson()
+    assert(made.templates[0].type == "mail")
+    assert(made.projects == ["kscript make app DIR", "kscript make app DIR --web", "kscript make app DIR --api"])
 }
 
 // Each listed resource can be read and no other address.

@@ -6,6 +6,7 @@
 const vscode = require('vscode');
 const { commands, window, workspace } = vscode;
 const { randomBytes } = require('node:crypto');
+const fs = require('node:fs');
 const { snippets, example } = require('./helpers');
 const { range: toRange } = require('./providers');
 
@@ -824,6 +825,9 @@ function registerServers(vscode, context, executable) {
     workspace.onDidChangeWorkspaceFolders(() => changed.fire()),
     workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('kscript.server.path')) changed.fire(); }));
 
+  // The CLI takes no link for --dir, but this folder is one the person opened.
+  const real = dir => { try { return fs.realpathSync.native(dir); } catch { return dir; } };
+
   // Cursor reads no provider. It keeps a server until it is taken away, and
   // its servers have no folder of their own, so --dir names it.
   if (cursor) {
@@ -842,7 +846,7 @@ function registerServers(vscode, context, executable) {
       try { command = executable(); } catch { return; }
       folders.forEach((folder, i) => {
         const name = folders.length === 1 ? 'kscript' : 'kscript-' + (i + 1);
-        const args = ['mcp', '--dir', folder.uri.fsPath, '--env', 'local'];
+        const args = ['mcp', '--dir', real(folder.uri.fsPath), '--env', 'local'];
         cursor.registerServer({ name, server: { command, args, env: {} } });
         names.push(name);
       });
