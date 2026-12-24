@@ -1,0 +1,2249 @@
+import "kscript/latex" as latex
+import "kscript/markdown" as md
+
+@internal
+export const LETTERS: string = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+@internal
+export const DIGITS: string = "0123456789"
+// The runtime stops a program, past any catch, at a value of 1,048,576 bytes or
+// a list of 10,000 items. A document says so before.
+@internal
+export const MOST_BYTES: int = 1000000
+@internal
+export const MOST_LINES: int = 9000
+@internal
+export const MOST_PARTS: int = 10000
+@internal
+export const MOST_CELLS: int = 10000
+@internal
+export const MOST_LEVELS: int = 6
+// Reading a formula and writing it takes about 1,000 steps a letter.
+@internal
+export const MOST_FORMULAS: int = 40000
+
+// Lengths
+
+/// Points in a number of millimetres.
+@example {
+    let page = document.new(margin: document.mm(20))
+    assert(page.settings.margins.left == document.cm(2))
+}
+export fn mm(length: float): float => length * 72 / 25.4
+/// Points in a number of centimetres.
+export fn cm(length: float): float => mm(length * 10)
+/// Points in a number of inches.
+export fn inch(length: float): float => length * 72
+
+// Text
+
+fn tooLarge(unit: string, found: int, limit: int, fix: string): TooLarge {
+    throw TooLarge "The document has {found} {unit}, and at most {limit} fit. {fix}" { limit: limit, found: found, unit: unit }
+}
+
+// An accent of its own, then each letter before it and the one letter the two
+// make. Names of files on a Mac come in pieces, and a font often has no shape for
+// them. The lines stand in the order of several accents on one letter, and common
+// letters come first.
+fn accents(): list<string> => [
+    "\u031boơuưOƠUƯ",
+    "\u0327nņcçsşrŗlļtţgģkķCÇGĢKĶLĻNŅRŖSŞTŢ",
+    "\u0326sștțSȘTȚ",
+    "\u0328eęaąiįuųAĄEĘIĮUŲ",
+    "\u0323eẹaạiịoọuụyỵơợưựAẠEẸIỊOỌUỤYỴƠỢƯỰ",
+    "\u0306eĕaăiĭoŏuŭgğаӑеӗжӂийуўạặAĂEĔGĞIĬOŎUŬАӐЕӖЖӁИЙУЎẠẶ",
+    "\u0302eêaâiîoôuûyŷcĉsŝgĝhĥjĵwŵạậẹệọộAÂCĈEÊGĜHĤIÎJĴOÔSŜUÛWŴYŶẠẬẸỆỌỘ",
+    "\u0308eëaäiïoöuüyÿιϊυϋаӓеёжӝзӟиӥоӧуӱчӵыӹэӭіїәӛөӫAÄEËIÏOÖUÜYŸΙΪΥΫІЇАӒЕЁЖӜЗӞИӤОӦУӰЧӴЫӸЭӬӘӚӨӪ",
+    "\u0307eėcċzżgġCĊEĖGĠIİZŻ",
+    "\u030aaåuůAÅUŮ",
+    "\u030boőuűуӳOŐUŰУӲ",
+    "\u030ceěnňcčsšzžrřlľtťdďCČDĎEĚLĽNŇRŘSŠTŤZŽ",
+    "\u0304eēaāiīoōuūиӣуӯAĀEĒIĪOŌUŪИӢУӮ",
+    "\u0300eèaàiìoòuùyỳơờưừâầêềôồăằеѐиѝAÀEÈIÌOÒUÙYỲÂẦÊỀÔỒĂẰƠỜƯỪЕЀИЍ",
+    "\u0301eéaáiíoóuúyýnńcćsśzźrŕlĺơớưứâấêếôốăắϊΐϋΰαάεέηήιίοόυύωώгѓкќAÁCĆEÉIÍLĹNŃOÓRŔSŚUÚYÝZŹÂẤÊẾÔỐĂẮƠỚƯỨΑΆΕΈΗΉΙΊΟΌΥΎΩΏГЃКЌ",
+    "\u0309eẻaảiỉoỏuủyỷơởưửâẩêểôổăẳAẢEẺIỈOỎUỦYỶÂẨÊỂÔỔĂẲƠỞƯỬ",
+    "\u0303eẽaãiĩoõuũyỹnñơỡưữâẫêễôỗăẵAÃEẼIĨNÑOÕUŨYỸÂẪÊỄÔỖĂẴƠỠƯỮ"
+]
+
+fn composed(text: string): string {
+    var whole = text
+    for line in accents() {
+        let mark = line->slice(0, 1)
+        var at = 1
+        while at < line.length and whole->contains(mark) {
+            whole = whole->replace(line->slice(at, at + 1) + mark, line->slice(at + 1, at + 2))
+            at += 2
+        }
+    }
+    return whole
+}
+
+// Line ends become "\n" and other control characters go: no format can hold them.
+fn plain(text: string): string {
+    if text->containsOnly(" abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,:;-()'\"/%&+=?!#@*_\n–—’‘“”€£éèêáàâäöüóôíîçñžščřýůďťňěúß") { return text }
+    var clean = composed(text)->replace("\r\n", "\n")->replace("\r", "\n")->replace("\u2028", "\n")->replace("\u2029", "\n")->replace("\t", " ")
+    for char in ["\u0000", "\u0001", "\u0002", "\u0003", "\u0004", "\u0005", "\u0006", "\u0007", "\u0008", "\u000b", "\u000c", "\u000e", "\u000f", "\u0010", "\u0011", "\u0012", "\u0013", "\u0014", "\u0015", "\u0016", "\u0017", "\u0018", "\u0019", "\u001a", "\u001b", "\u001c", "\u001d", "\u001e", "\u001f", "\u007f", "\ufffe", "\uffff"] {
+        clean = clean->replace(char, "")
+    }
+    return clean
+}
+
+fn hex(byte: int): string => "0123456789ABCDEF"->slice(byte->divFloor(16), byte->divFloor(16) + 1) + "0123456789ABCDEF"->slice(byte % 16, byte % 16 + 1)
+
+/// An address in the form every format takes: any character that could end it is percent-encoded. Nothing when a document refuses it.
+/// It takes `https://`, `http://`, `mailto:` and `#` with the id of a part.
+@example {
+    assert(document.address("https://e.org/a b") == "https://e.org/a%20b")
+    assert(document.address("javascript:alert(1)") == "")
+}
+export fn address(url: string): string {
+    if url->startsWith("#") => return known(url->slice(1)) ? url : ""
+    let start = url->startsWith("https://") ? 8 : url->startsWith("http://") or url->startsWith("mailto:") ? 7 : 0
+    if start == 0 or url.length == start or url.length > 2048 => return ""
+    let safe = LETTERS + DIGITS + "-._~:/?#@!$&'*+,;=%"
+    if url->containsOnly(safe) => return url
+    var out = ""
+    for char in url->chars() {
+        if safe->contains(char) {
+            out += char
+        } else {
+            for byte in char->utf8Bytes() { out += "%" + hex(byte) }
+        }
+    }
+    return out
+}
+
+fn known(id: string): bool => id != "" and id.length <= 64 and id->containsOnly(LETTERS + DIGITS + "-_.") and LETTERS->contains(id->slice(0, 1))
+
+fn whereIs(part: int): string => part == 0 ? "The settings" : "Part {part}"
+
+fn wrong(part: int, problem: string): string {
+    throw DocumentError "{whereIs(part)}: {problem}" { part: part }
+}
+
+fn idOf(id: string, part: int): string {
+    if id != "" and (not known(id) or id->contains(".")) { wrong(part, "the id '{id}' needs a letter first, then at most 63 letters, digits, - or _") }
+    return id
+}
+
+fn scalar(value: any): string? {
+    let type = value->type()
+    return type == "string" ? value : type in ["int", "float", "money", "email", "handle", "uuid", "duration"] ? value->toString() : null
+}
+
+// A span as it was made here, or by hand: its address is checked again.
+fn spanOf(value: map, style: string, to: string, part: int): Span {
+    if [value->get("text", null), value->get("style", null), value->get("to", null)]->filter(fn(field) => field->type() == "string").length < 3 { wrong(part, "a piece of text has to be text, a number, or made with document.bold and its like") }
+    let own: string = value->get("style")
+    var marks = style
+    for mark in (own == "$" ? "" : own)->chars() {
+        if not "bism^_"->contains(mark) { wrong(part, "the style '{own}' is not one of b, i, s, m, ^ and _") }
+        if not marks->contains(mark) { marks += mark }
+    }
+    let url: string = value->get("to")
+    let target = url == "" ? to : address(url)
+    if url != "" and target == "" { wrong(part, "the link '{url}' has to start with https://, http://, mailto: or #") }
+    let words: string = value->get("text")
+    if own == "$" => return spanFrom(formulaOf(words, part), "$", target)
+    if value->get("note", null) != null {
+        let span: Span = {text: "", style: marks, to: "", note: spansOf(value->get("note"), "", "", part)}
+        return span
+    }
+    return spanFrom(plain(words), marks, target)
+}
+
+// A formula written again from what was read, so nothing else can be in it.
+fn formulaOf(source: string, part: int): string {
+    var found = ""
+    try { found = latex.mathSource(latex.math(source)) } catch latex.MathError as err { wrong(part, "the formula '{source->slice(0, 80)}' cannot be read. {err.message}") }
+    // Every format reads it again, and spaces and braces can make it longer.
+    if found.length > 2000 { wrong(part, "the formula '{source->slice(0, 80)}' has {found.length} characters with its spaces, and at most 2000 fit. Write it as several") }
+    return found
+}
+
+// A piece without a `note` key, which every one of them would otherwise carry.
+fn spanFrom(text: string, style: string, to: string): Span {
+    let span: Span = {text: text, style: style, to: to}
+    return span
+}
+
+// The words of a text, number, span or list of them.
+fn spansOf(value: any, style: string = "", to: string = "", part: int = 0): list<Span> {
+    let words = scalar(value)
+    if words != null {
+        return words == "" ? [] : [spanFrom(plain(words), style, to)]
+    }
+    if value->type() == "map" => return [spanOf(value, style, to, part)]
+    if value->type() != "list" { wrong(part, "a value of the type {value->type()} is not text. Write it as text, or leave it out") }
+    var spans: list<Span> = []
+    for piece in value {
+        for span in spansOf(piece, style, to, part) { spans->push(span) }
+    }
+    return spans
+}
+
+/// Bold text. It takes text or a list of text and other pieces, and so do the functions below.
+@example {
+    let page = document.new()->text(["The ", document.bold("oldest"), " bird"])
+    assert(page->toText() == "The oldest bird\n")
+}
+export fn bold(text: string|list): list<Span> => spansOf(text, "b")
+/// Text in italics.
+export fn italic(text: string|list): list<Span> => spansOf(text, "i")
+/// Struck out text.
+export fn struck(text: string|list): list<Span> => spansOf(text, "s")
+/// Text of a fixed width, for a name in a program.
+export fn mono(text: string|list): list<Span> => spansOf(text, "m")
+/// Raised text: `["20 m", document.raised("2")]`.
+export fn raised(text: string|list): list<Span> => spansOf(text, "^")
+/// Lowered text: `["CO", document.lowered("2")]`.
+export fn lowered(text: string|list): list<Span> => spansOf(text, "_")
+/// Text with a link to an address, or to a part: `document.link("the table", "#birds")`.
+/// Throws DocumentError for another scheme than `https`, `http` and `mailto`.
+export fn link(text: string|list, url: string): list<Span> {
+    let to = address(url)
+    if to == "" { wrong(0, "the link '{url}' has to start with https://, http://, mailto: or #") }
+    return spansOf(text, "", to)
+}
+/// A formula in a line, as LaTeX in single quotes: `['The area is ', document.math('\pi r^2')]`. The function `formula` puts one on its own line.
+/// Throws DocumentError for a command that a formula cannot have. The README of kscript/latex has the list.
+@example {
+    assert(document.new()->text(["Where ", document.math('x^{2}>0')])->toMarkdown() == "Where $x^2 > 0$\n")
+}
+export fn math(source: string): list<Span> => [spanFrom(formulaOf(source, 0), "$", "")]
+/// The number of the heading, table, picture or formula with this id, as a link. A heading without a number gives its words.
+export fn ref(id: string): list<Span> => [spanFrom("", "", "#" + idOf(id, 0))]
+/// A footnote. Its number stands here, and its words at the end of the page.
+export fn note(text: string|list): list<Span> {
+    let span: Span = {text: "", style: "", to: "", note: spansOf(text)}
+    return [span]
+}
+
+/// What the words say, without their look.
+@internal
+export fn said(spans: list<Span>): string => spans->map(.text)->join("")
+
+// Settings
+
+fn sheet(paper: Paper): Size => match paper {
+    a3 => Size(width: mm(297), height: mm(420)),
+    a4 => Size(width: mm(210), height: mm(297)),
+    a5 => Size(width: mm(148), height: mm(210)),
+    b5 => Size(width: mm(176), height: mm(250)),
+    letter => Size(width: 612, height: 792),
+    legal => Size(width: 612, height: 1008)
+}
+
+// One line, or a list with the left, the middle and the right side. A name in
+// braces is a placeholder, and there is nothing else in braces.
+fn running(line: string|list): string {
+    let sides: list = line->type() == "string" ? [line] : line
+    if sides.length > 3 { wrong(0, "a header or footer has at most three sides: left, middle and right") }
+    var texts: list<string> = []
+    for side in sides {
+        let text = scalar(side)
+        if text == null {
+            wrong(0, "each side of a header or footer has to be text")
+        } else {
+            for piece in text->split("\{")->skip(1) {
+                let name = piece->before("\}")
+                if not (name in ["page", "pages", "title", "author", "date"]) or not piece->contains("\}") {
+                    wrong(0, "a header or footer takes \{page\}, \{pages\}, \{title\}, \{author\} and \{date\}, not '\{{name}\}'")
+                }
+            }
+            texts->push(plain(text)->replace("\t", " ")->replace("\n", " "))
+        }
+    }
+    return texts.length == 1 ? texts[0] : texts->join("\t")
+}
+
+/// Starts a document. Each function below adds a part, and a writer such as `toHtml` or `pdf.bytes` makes the file.
+/// - title: drawn at the top with the author and date, and kept as a property of the file. `titleBlock: false` only keeps it
+/// - subtitle, authors: more lines below the title. `authors` takes `document.Author` values with an affiliation and email, in place of `author`
+/// - abstract: what it is about, below the title. The keywords stand under it. A blank line starts a new paragraph
+/// - titlePage: the title and the abstract get a page of their own, without header and footer
+/// - chapters: each heading of level 1 starts a page
+/// - date: written as you give it, so the same input gives the same file
+/// - language: a code such as `en-GB` or `cs`
+/// - paperSize: a size of your own, in place of `paper`
+/// - margin: the space on every side, in points: `document.mm(20)`. `margins` sets each side
+/// - accent: the colour of headings and links, such as `#1a5fb4`
+/// - numbered: headings count 1, 1.1, 1.1.1
+/// - header: text at the top of each page, with \{page\}, \{pages\}, \{title\}, \{author\} or \{date\}. A list has the left, the middle and the right side
+/// - footer: the same at the foot of each page
+/// - labels: the words before the number of a table and a picture
+@example {
+    var doc = document.new(title: "Birds", footer: "Page \{page\} of \{pages\}")
+    for bird in ["Owl", "Rook"] { doc->text(bird) }
+    assert(doc->toText() == "Birds\n=====\n\nOwl\n\nRook\n")
+}
+export fn new(
+    title: string = "", author: string = "", date: string = "", subject: string = "", keywords: string = "", language: string = "en", titleBlock: bool = true,
+    paper: Paper = a4, landscape: bool = false, paperSize: Size? = null, margin: float? = null, margins: Margins? = null,
+    font: Font = serif, size: float = 11.0, lineHeight: float = 1.3, align: Align = left, accent: string = "", numbered: bool = false,
+    header: string|list = "", footer: string|list = "", labels: Labels? = null,
+    subtitle: string = "", authors: list<Author>? = null, abstract: string = "", titlePage: bool = false, chapters: bool = false
+): Document {
+    let own = paperSize ?? sheet(paper)
+    let width = landscape ? own.height : own.width
+    let height = landscape ? own.width : own.height
+    let side = margin ?? mm(25)
+    let around = margins ?? Margins(top: side, right: side, bottom: side, left: side)
+    if size < 4 or size > 72 { wrong(0, "the size {size} has to be from 4 to 72 points") }
+    if lineHeight < 1 or lineHeight > 4 { wrong(0, "the line height {lineHeight} has to be from 1 to 4") }
+    if width > 14400 or height > 14400 { wrong(0, "a paper is at most 14400 points wide and high") }
+    if around.left < 0 or around.right < 0 or around.top < 0 or around.bottom < 0 { wrong(0, "a margin cannot be less than 0") }
+    if width - around.left - around.right < size * 4 or height - around.top - around.bottom < size * 6 { wrong(0, "the margins leave no room for text. Make them smaller, or the paper larger") }
+    if accent != "" and not (accent.length == 7 and accent->startsWith("#") and accent->slice(1)->lower()->containsOnly("0123456789abcdef")) { wrong(0, "the colour '{accent}' has to be written as #1a5fb4") }
+    if language == "" or language.length > 35 or not language->containsOnly(LETTERS + DIGITS + "-") { wrong(0, "the language '{language}' has to be a code such as en or en-GB") }
+    let several = authors ?? []
+    if author != "" and several.length > 0 { wrong(0, "there is an author and a list of authors. Put all of them into authors") }
+    if titlePage and (title == "" or not titleBlock) { wrong(0, "a title page needs a title") }
+    if several.length > 50 { wrong(0, "there are {several.length} authors, and at most 50 fit") }
+    let names = author != "" ? author : several->map(fn(one) => one.name)->join(", ")
+    var under = [subtitle, author]
+    for one in several { under->push([one.name, one.affiliation, one.email]->filter(fn(word) => word != "")->join(", ")) }
+    under->push(date)
+    for name, line in {title: title, author: names, date: date, subject: subject, keywords: keywords, subtitle: subtitle, abstract: abstract} {
+        if line.length > 10000 { wrong(0, "the {name} has {line.length} letters, and at most 10000 fit") }
+    }
+    let words = labels ?? Labels()
+    return Document(pages: [], place: 0, count: 0, bytes: 0, levels: 0, settings: Settings(
+        title: plain(title)->replace("\n", " ")->trim(), author: plain(names)->replace("\n", " "), date: plain(date)->replace("\n", " "), subject: plain(subject)->replace("\n", " "),
+        keywords: plain(keywords)->replace("\n", " "), language: language, titleBlock: titleBlock,
+        paper: paper, width: width, height: height, margins: around,
+        font: font, size: size, lineHeight: lineHeight, align: align, accent: accent->lower(), numbered: numbered,
+        header: running(header), footer: running(footer), labels: Labels(table: plain(words.table), figure: plain(words.figure), abstract: plain(words.abstract), keywords: plain(words.keywords)),
+        under: under->map(fn(line) => plain(line)->replace("\n", " ")->trim())->filter(fn(line) => line != ""), abstract: plain(abstract)->trim(), titlePage: titlePage, chapters: chapters
+    ))
+}
+
+/// A look for a paper: numbered headings, lines of one width, the number of the page below. It is `new` with those settings, and takes parts in the same way.
+@example {
+    let doc = document.article(title: "Gliders", author: "Ada", abstract: "They move.")->heading("Rules")->text("Four.")
+    assert(doc->toText()->contains("1 Rules"))
+}
+export fn article(
+    title: string, subtitle: string = "", author: string = "", authors: list<Author>? = null, date: string = "", abstract: string = "", keywords: string = "", subject: string = "",
+    language: string = "en", paper: Paper = a4, font: Font = serif, size: float = 10.0, accent: string = "", header: string|list = "", footer: list? = null, labels: Labels? = null
+): Document => new(
+    title: title, subtitle: subtitle, author: author, authors: authors, date: date, abstract: abstract, keywords: keywords, subject: subject,
+    language: language, paper: paper, font: font, size: size, accent: accent, header: header, footer: footer ?? ["", "\{page\}"], labels: labels, numbered: true, align: justify
+)
+
+/// A look for a report: a title page, the contents, coloured headings with numbers, and a page for each chapter. It is `new` with those settings.
+/// - contents: the words above the contents. `contents: ""` leaves them out
+@example {
+    let doc = document.report(title: "Birds", author: "Ann")->heading("Owls")->text("Three.")
+    assert(doc->toText()->contains("Contents"))
+}
+export fn report(
+    title: string, subtitle: string = "", author: string = "", authors: list<Author>? = null, date: string = "", abstract: string = "", keywords: string = "", subject: string = "",
+    language: string = "en", paper: Paper = a4, font: Font = sans, size: float = 11.0, accent: string = "#1f4e79", contents: string = "Contents",
+    header: string = "\{title\}", footer: list? = null, labels: Labels? = null
+): Document {
+    let doc = new(
+        title: title, subtitle: subtitle, author: author, authors: authors, date: date, abstract: abstract, keywords: keywords, subject: subject,
+        language: language, paper: paper, font: font, size: size, accent: accent, header: header, footer: footer ?? ["\{author\}", "", "\{page\} / \{pages\}"], labels: labels, numbered: true, titlePage: true, chapters: true
+    )
+    return contents == "" ? doc : put(doc, Part.contents(title: plain(contents)->replace("\n", " "), depth: 3), weight(contents) + 40)
+}
+
+/// A letter: the sender on the right, then the address, the date, the subject, the greeting, the text, and the name below some room to sign.
+/// - body: the text. A blank line starts a new paragraph. A list takes texts and parts: `["Thank you.", document.part()->list(items)]`
+/// - signature: the bytes of a PNG or JPEG with the written name
+@example {
+    let doc = document.letter(from: "Ann", to: "Joe", date: "3 May 2026", greeting: "Dear Joe,", body: "It is done.", closing: "Kind regards,")
+    assert(doc->toText()->endsWith("Kind regards,\n\nAnn\n"))
+}
+export fn letter(
+    from: string, to: string, body: string|list, date: string = "", subject: string = "", greeting: string = "", closing: string = "", name: string = "", signature: bytes? = null,
+    language: string = "en", paper: Paper = a4, font: Font = serif, size: float = 11.0, accent: string = ""
+): Document {
+    let sender = from->before("\n")
+    var doc = new(title: subject == "" ? to->before("\n") : subject, titleBlock: false, author: name == "" ? sender : name, date: date, language: language, paper: paper, font: font, size: size, accent: accent)
+    doc = text(doc, from->contains("\n") ? [bold(sender), "\n" + from->after("\n")] : [bold(from)], align: right)
+    doc = space(doc, mm(8))
+    doc = text(doc, to)
+    if date != "" { doc = text(doc, date, align: right) }
+    if subject != "" { doc = text(doc, bold(subject)) }
+    if greeting != "" { doc = text(doc, greeting) }
+    let parts: list = body->type() == "string" ? [body] : body
+    for made in parts {
+        if made->type() == "string" {
+            for words in plain(made)->split("\n\n") {
+                if words->trim() != "" { doc = text(doc, words->trim()) }
+            }
+        } else {
+            doc = add(doc, made)
+        }
+    }
+    if closing != "" { doc = text(doc, closing) }
+    if signature == null { doc = space(doc, mm(12)) } else { doc = picture(doc, signature, alt: name == "" ? sender : name, width: 0.3) }
+    doc = text(doc, name == "" ? sender : name)
+    return doc
+}
+
+/// Starts a part to use in a document, a list, a quote or a column.
+@example {
+    let birds = document.part()->text("Birds")->list(["Owl", "Rook"])
+    assert(document.new()->list([birds, "Fish"])->toText() == "- Birds\n  - Owl\n  - Rook\n- Fish\n")
+}
+export fn part(): Document => new()
+
+// Lets a component have a `document` look: `look document => document.part()->text(...)`.
+@internal
+export fn look(value: Document): Document => value
+
+// Parts
+
+// The bytes a value takes, as the runtime counts them.
+fn weight(value: any): int => "{value}"->toBytes().length
+
+// What a formula and a footnote take on top of their letters, so that no more
+// than MOST_FORMULAS letters and 10,000 footnotes fit.
+fn extra(spans: list<Span>): int {
+    var bytes = 0
+    for span in spans {
+        if span.style == "$" { bytes += span.text.length * MOST_BYTES->divFloor(MOST_FORMULAS) }
+        let inner = span->get("note", null)
+        if inner != null { bytes += extra(inner) + 60 }
+    }
+    return bytes
+}
+
+// The number that the next part gets, for a message.
+fn next(self: Document): int => self.place + 1
+
+fn put(self: Document, made: Part, bytes: int, levels: int = 0, inside: int = 0): Document {
+    let count = self.count + 1 + inside
+    if count > MOST_PARTS { tooLarge("parts", count, MOST_PARTS, "Write the rest as a second document.") }
+    let total = self.bytes + bytes + 24
+    if total > MOST_BYTES { tooLarge("bytes", total, MOST_BYTES, "Write the rest as a second document, or use smaller pictures.") }
+    if levels > MOST_LEVELS { tooLarge("levels of parts in parts", levels, MOST_LEVELS, "Take one level out.") }
+    var pages = self.pages
+    if pages.length > 0 and pages->last().parts.length < 100 {
+        let parts = pages->last().parts->push(made)
+        pages[pages.length - 1] = Page(parts: parts)
+    } else {
+        pages->push(Page(parts: [made]))
+    }
+    return Document(pages: pages, place: self.place + 1, count: count, bytes: total, levels: levels > self.levels ? levels : self.levels, settings: self.settings)
+}
+
+/// All parts of a document in one list.
+@internal
+export fn partsOf(doc: Document): list<Part> {
+    if doc.pages.length == 1 => return doc.pages[0].parts
+    var parts: list<Part> = []
+    for page in doc.pages {
+        for item in page.parts { parts->push(item) }
+    }
+    return parts
+}
+
+/// A heading, from level 1 to 6. `id` is for `document.ref` and links. `numbered: false` leaves it out of the count.
+export fn heading(self: Document, text: string|list, level: int = 1, id: string = "", numbered: bool = true): Document {
+    let at = next(self)
+    if level < 1 or level > 6 { wrong(at, "a heading has a level from 1 to 6, not {level}") }
+    let spans = spansOf(text, "", "", at)
+    if said(spans)->isBlank() { wrong(at, "a heading needs text") }
+    return put(self, Part.heading(spans: spans, level: level, id: idOf(id, at), number: "", counted: numbered), weight(spans) + extra(spans) + weight(said(spans)) * 2 + 240)
+}
+
+/// A paragraph: text, or a list of text and pieces such as `document.bold("now")`. A line end in it stays a line end.
+export fn text(self: Document, text: string|list, align: Align? = null): Document {
+    let spans = spansOf(text, "", "", next(self))
+    return put(self, Part.text(spans: spans, align: align == null ? "" : "{align}"), weight(spans) + extra(spans) + 40)
+}
+
+/// Lines under each other, such as those of a postal address.
+export fn lines(self: Document, lines: list, align: Align? = null): Document {
+    var spans: list = []
+    for line in lines {
+        if spans.length > 0 { spans->push("\n") }
+        spans->push(spansOf(line, "", "", next(self)))
+    }
+    return text(self, spans, align)
+}
+
+// Whether a value is a document and not other data that has pages.
+fn whole(value: any): bool => value->type() == "map" and value->has("pages") and value->has("settings") and value->has("levels")
+
+fn itemOf(value: any, at: int): Item {
+    if not whole(value) => return Item(spans: spansOf(value, "", "", at), parts: [])
+    let parts = partsOf(value)
+    if parts.length == 0 => return Item(spans: [], parts: [])
+    let first = match parts[0] {
+        Part.text(spans, any) => spans,
+        any => null
+    }
+    return first == null ? Item(spans: [], parts: parts) : Item(spans: first, parts: parts->skip(1))
+}
+
+fn weightOf(value: any): int => whole(value) ? value->get("bytes") : 0
+fn levelsOf(value: any): int => whole(value) ? value->get("levels") + 1 : 0
+fn countOf(value: any): int => whole(value) ? value->get("count") : 0
+
+/// A list. Each item is text, a list of pieces, or a `document.part()` whose first text is the item and whose other parts sit below it.
+/// - style: `bullets`, `numbers`, `letters` or `roman`
+/// - start: the first number
+export fn list(self: Document, items: list, style: ListStyle = bullets, start: int = 1): Document {
+    let at = next(self)
+    if start < 0 or start > 100000 { wrong(at, "a list starts at a number from 0 to 100000, not {start}") }
+    var found: list<Item> = []
+    var bytes = 60
+    var levels = 1
+    var count = 0
+    for item in items {
+        let made = held(item, at, self.bytes + bytes)
+        found->push(made.item)
+        bytes += made.bytes
+        if made.levels > levels { levels = made.levels }
+        count += made.count
+    }
+    return put(self, Part.items(items: found, style: style, start: start), bytes, levels, count)
+}
+
+// An item of a list, and what it adds to a document that has `before` bytes.
+struct Held { item: Item, bytes: int, levels: int, count: int }
+
+fn held(item: any, at: int, before: int): Held {
+    let made = itemOf(item, at)
+    let bytes = weight(made.spans) + extra(made.spans) + weightOf(item) + 30
+    if before + bytes > MOST_BYTES { tooLarge("bytes", before + bytes, MOST_BYTES, "Write the rest as a second document.") }
+    return Held(item: made, bytes: bytes, levels: levelsOf(item), count: countOf(item))
+}
+
+/// A quotation: text, a list of pieces or a `document.part()`. `by` says who said it.
+export fn quote(self: Document, text: string|list|map, by: string|list = ""): Document {
+    let at = next(self)
+    let made = whole(text)
+    let parts = made ? partsOf(text) : [Part.text(spans: spansOf(text, "", "", at), align: "")]
+    let who = spansOf(by, "", "", at)
+    return put(self, Part.quote(parts: parts, by: who), (made ? weightOf(text) : weight(text) + 80) + weight(who) + 40, made ? levelsOf(text) : 1, countOf(text))
+}
+
+/// Code, kept as written. `language` is a name such as `js`.
+export fn code(self: Document, text: string, language: string = ""): Document {
+    let at = next(self)
+    if language.length > 32 or not language->containsOnly(LETTERS + DIGITS + "+#._-") { wrong(at, "the language '{language}' of the code has to be a name such as js") }
+    let clean = plain(text->replace("\t", "    "))
+    let lines = clean->endsWith("\n") ? clean->slice(0, clean.length - 1) : clean
+    return put(self, Part.code(text: lines, language: language), weight(lines) + 40)
+}
+
+fn amount(value: any): bool => value->type() in ["int", "float", "money"]
+
+/// A table: the words of the head, then a list for each row. Every row has as many cells as the head.
+/// A cell is text, a number, money or a list of pieces. A column of numbers stands to the right.
+/// - align: `["left", "right"]` for each column, in place of that
+/// - widths: a share for each column: `[3, 1, 1]`
+/// - foot: how many of the last rows stand below a line, such as a total
+/// - caption: text above the table, after its number
+/// - id: for `document.ref`
+@example {
+    let doc = document.new()->table(["Bird", "Seen"], [["Owl", 3], ["Rook", 41]])
+    assert(doc->toMarkdown() == "| Bird | Seen |\n| --- | --: |\n| Owl | 3 |\n| Rook | 41 |\n")
+}
+export fn table(self: Document, head: list, rows: list, align: list<Align>? = null, widths: list<float>? = null, caption: string|list = "", id: string = "", foot: int = 0): Document {
+    let at = next(self)
+    let columns = head.length
+    if columns == 0 or columns > 50 { wrong(at, "a table has from 1 to 50 columns, not {columns}") }
+    let size = (rows.length + 1) * columns
+    if size > MOST_CELLS { tooLarge("cells in a table", size, MOST_CELLS, "Make a table of each part of the rows.") }
+    if foot < 0 or foot > rows.length { wrong(at, "foot is {foot}, and the table has {rows.length} rows. It counts the last rows, which stand below a line") }
+    if align != null and align.length != columns { wrong(at, "align has {align.length} sides for {columns} columns. Give one for each") }
+    if widths != null and widths.length != columns { wrong(at, "widths has {widths.length} numbers for {columns} columns. Give one for each") }
+    var cells: list<string> = []
+    var marked: map = {}
+    var bytes = 160
+    // Whether each column holds nothing but numbers so far, and one at least.
+    var numbers: list<bool> = head->map(fn(name) => true)
+    var filled: list<bool> = head->map(fn(name) => false)
+    for r in 0..=rows.length {
+        let row = r == 0 ? head : rows[r - 1]
+        if row->type() != "list" { wrong(at, "row {r} of the table has to be a list of cells") }
+        if row.length != columns { wrong(at, "row {r} of the table has {row.length} cells and the head has {columns}. Give each row {columns}, with \"\" for an empty one") }
+        for c in 0..columns {
+            let value = row[c]
+            let words = scalar(value)
+            if words != null {
+                let clean = plain(words)
+                cells->push(clean)
+                bytes += weight(clean) + 4
+                if r > 0 and words != "" {
+                    if amount(value) { filled[c] = true } else { numbers[c] = false }
+                }
+            } else {
+                let spans = spansOf(value, "", "", at)
+                marked = marked->set("{cells.length}", spans)
+                cells->push(said(spans))
+                bytes += weight(spans) * 2 + extra(spans) + 16
+                if r > 0 { numbers[c] = false }
+            }
+        }
+        if self.bytes + bytes > MOST_BYTES { tooLarge("bytes", self.bytes + bytes, MOST_BYTES, "Write the rest as a second document.") }
+    }
+    var sides = ""
+    var shares: list<float> = []
+    var sum = 0.0
+    for c in 0..columns {
+        sides += align != null ? (align[c] == Align.right ? "r" : align[c] == Align.center ? "c" : "l") : numbers[c] and filled[c] ? "r" : "l"
+        let share: float = widths == null ? 0 : widths[c]
+        if widths != null and share <= 0 { wrong(at, "a column needs a width above 0") }
+        sum += share
+    }
+    if widths != null { shares = widths->map(fn(share) => share / sum) }
+    let above = spansOf(caption, "", "", at)
+    return put(self, Part.table(table: Table(columns: columns, cells: cells, marked: marked, align: sides, widths: shares, caption: above, id: idOf(id, at), number: 0, foot: foot)), bytes + weight(above))
+}
+
+/// The words of one cell. The head is row 0.
+@internal
+export fn cell(table: Table, row: int, column: int): list<Span> {
+    let at = row * table.columns + column
+    let marked: list<Span>? = table.marked->get("{at}", null)
+    let words = table.cells[at]
+    return marked ?? (words == "" ? [] : [spanFrom(words, "", "")])
+}
+
+/// The value of up to 7,500 bytes, one number each.
+@internal
+export fn numbersOf(data: bytes): list<int> {
+    let digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    var out: list<int> = []
+    var held = 0
+    var count = 0
+    for char in data->toBase64()->replace("=", "")->chars() {
+        held = held * 64 + digits->indexOf(char)
+        count += 1
+        if count == 4 {
+            out->push(held->divFloor(65536))
+            out->push(held->divFloor(256) % 256)
+            out->push(held % 256)
+            held = 0
+            count = 0
+        }
+    }
+    if count == 3 {
+        out->push(held->divFloor(1024))
+        out->push(held->divFloor(4) % 256)
+    } else if count == 2 {
+        out->push(held->divFloor(16))
+    }
+    return out
+}
+
+struct Found { kind: string, width: int, height: int }
+
+fn measured(data: bytes, at: int): Found {
+    let head = numbersOf(data->slice(0, 24))
+    if head.length == 24 and head->slice(0, 8) == [137, 80, 78, 71, 13, 10, 26, 10] {
+        return Found(kind: "png", width: ((head[16] * 256 + head[17]) * 256 + head[18]) * 256 + head[19], height: ((head[20] * 256 + head[21]) * 256 + head[22]) * 256 + head[23])
+    }
+    if head.length < 4 or head[0] != 255 or head[1] != 216 { wrong(at, "a picture has to be the bytes of a PNG or JPEG file") }
+    // The size stands in the frame header, after other segments.
+    var from = 2
+    for step in 0..200 {
+        let segment = numbersOf(data->slice(from, from + 9))
+        if segment.length < 9 or segment[0] != 255 { break }
+        let mark = segment[1]
+        if mark == 255 {
+            from += 1
+        } else if mark >= 192 and mark <= 207 and mark != 196 and mark != 200 and mark != 204 {
+            return Found(kind: "jpeg", width: segment[7] * 256 + segment[8], height: segment[5] * 256 + segment[6])
+        } else {
+            from += 2 + segment[2] * 256 + segment[3]
+        }
+    }
+    wrong(at, "the JPEG file has no size in it. It may be cut off")
+    return Found(kind: "", width: 0, height: 0)
+}
+
+/// A picture from the bytes of a PNG or JPEG file.
+/// - alt: what the picture shows, for a person who cannot see it
+/// - caption: text below the picture, after its number
+/// - width: a share of the text width, up to 1. Without it the picture has its own size, at most the full width
+/// - path: where the file is, for the formats that point at it: Markdown and LaTeX
+/// - id: for `document.ref`
+export fn picture(self: Document, data: bytes, alt: string, caption: string|list = "", width: float = 0.0, path: string = "", align: Align = center, id: string = ""): Document {
+    let at = next(self)
+    if width < 0 or width > 1 { wrong(at, "the width {width} of a picture has to be a share of the text width, up to 1") }
+    let found = measured(data, at)
+    if found.width < 1 or found.height < 1 or found.width > 30000 or found.height > 30000 { wrong(at, "a picture is from 1 to 30000 pixels wide and high") }
+    // A small file can hold a picture that fills the memory of whoever opens the document.
+    if found.width * found.height > 200000000 { wrong(at, "the picture has {found.width} by {found.height} pixels, and at most 200 million fit. Make it smaller") }
+    let below = spansOf(caption, "", "", at)
+    let made = Picture(data: data, kind: found.kind, width: found.width, height: found.height, alt: plain(alt)->replace("\n", " "), caption: below, share: width, path: plain(path)->replace("\n", ""), align: align, id: idOf(id, at), number: 0)
+    return put(self, Part.picture(picture: made), data.length + weight(below) + weight(alt) + weight(path) + 220)
+}
+
+/// A formula on its own line, as LaTeX in single quotes, or in lines of a text block. With an `id` it gets a number, for `document.ref`.
+@example {
+    let doc = document.new()->formula('E = mc^2', id: "energy")->text(["By ", document.ref("energy")])
+    assert(doc->toText() == "    E = mc^2    (1)\n\nBy 1\n")
+}
+export fn formula(self: Document, source: string, id: string = ""): Document {
+    let at = next(self)
+    let clean = formulaOf(source, at)
+    return put(self, Part.formula(source: clean, id: idOf(id, at), number: 0), clean.length * (MOST_BYTES->divFloor(MOST_FORMULAS) + 2) + id.length * 2 + 160)
+}
+
+/// The contents: every heading down to the level `depth`, with its page in a PDF.
+export fn contents(self: Document, title: string = "Contents", depth: int = 3): Document {
+    if depth < 1 or depth > 6 { wrong(next(self), "the contents go down to a level from 1 to 6, not {depth}") }
+    return put(self, Part.contents(title: plain(title)->replace("\n", " "), depth: depth), weight(title) + 40)
+}
+
+/// Text or parts side by side. `widths` are shares for each: `[2, 1]`.
+export fn columns(self: Document, parts: list, widths: list<float>? = null): Document {
+    let at = next(self)
+    if parts.length < 1 or parts.length > 6 { wrong(at, "there can be from 1 to 6 columns, not {parts.length}") }
+    if widths != null and widths.length != parts.length { wrong(at, "widths has {widths.length} numbers for {parts.length} columns. Give one for each") }
+    let shares = widths ?? parts->map(fn(part) => 1.0)
+    let sum: float = shares->sum()
+    var found: list<Column> = []
+    var bytes = 40
+    var levels = 1
+    var count = 0
+    for c in 0..parts.length {
+        let value = parts[c]
+        if shares[c] <= 0 { wrong(at, "a column needs a width above 0") }
+        let made = whole(value)
+        found->push(Column(share: shares[c] / sum, parts: made ? partsOf(value) : [Part.text(spans: spansOf(value, "", "", at), align: "")]))
+        bytes += (made ? weightOf(value) : weight(value) + 100) + 40
+        let deep = levelsOf(value)
+        if deep > levels { levels = deep }
+        count += countOf(value)
+    }
+    return put(self, Part.columns(columns: found), bytes, levels, count)
+}
+
+/// A new page.
+export fn pageBreak(self: Document): Document => put(self, Part.pageBreak, 20)
+/// A line across the text.
+export fn rule(self: Document): Document => put(self, Part.rule, 20)
+/// A gap of this many points, such as `document.mm(20)`.
+export fn space(self: Document, points: float): Document {
+    if points < 0 or points > 14400 { wrong(next(self), "a space is from 0 to 14400 points, not {points}") }
+    return put(self, Part.space(points: points), 20)
+}
+
+/// Every part of another document. `down` lowers its headings by that many levels.
+@example {
+    let birds = document.part()->heading("Birds")->text("Owls fly at night.")
+    let doc = document.new()->heading("Animals")->add(birds, down: 1)
+    assert(doc->toMarkdown() == "# Animals\n\n## Birds\n\nOwls fly at night.\n")
+}
+export fn add(self: Document, part: Document, down: int = 0): Document {
+    let bytes = self.bytes + part.bytes
+    let count = self.count + part.count
+    if count > MOST_PARTS { tooLarge("parts", count, MOST_PARTS, "Write the rest as a second document.") }
+    if bytes > MOST_BYTES { tooLarge("bytes", bytes, MOST_BYTES, "Write the rest as a second document, or use smaller pictures.") }
+    var pages = self.pages
+    for page in part.pages {
+        pages->push(down == 0 ? page : Page(parts: page.parts->map(fn(made) => shifted(made, down, next(self)))))
+    }
+    return Document(pages: pages, place: self.place + part.place, count: count, bytes: bytes, levels: part.levels > self.levels ? part.levels : self.levels, settings: self.settings)
+}
+
+fn lowerHeading(spans: list<Span>, level: int, id: string, counted: bool, down: int, at: int): Part {
+    if level + down > 6 or level + down < 1 { wrong(at, "a heading has a level from 1 to 6, not {level + down}") }
+    return Part.heading(spans: spans, level: level + down, id: id, number: "", counted: counted)
+}
+
+fn shifted(made: Part, down: int, at: int): Part => match made {
+    Part.heading(spans, level, id, any, counted) => lowerHeading(spans, level, id, counted, down, at),
+    any => made
+}
+
+// Markdown
+
+// The values of a text's slots, and the marks that stand for `\\{` and `\\}` in it.
+struct Slots { values: map?, open: string, close: string, at: int }
+
+fn slotName(name: string): bool => name != "" and name->containsOnly(LETTERS + DIGITS + "_") and LETTERS->contains(name->slice(0, 1))
+
+fn slot(slots: Slots, name: string): any {
+    let values = slots.values ?? {}
+    if not values->has(name) { wrong(slots.at, "the text has \{{name}\} and no value of that name. Pass one, or write \\\{{name}\} for the word in braces") }
+    return values->get(name)
+}
+
+// Braces that were written with a backslash, as the text shows them.
+fn braces(text: string, slots: Slots, code: bool): string {
+    if slots.values == null => return text
+    return text->replace(slots.open, code ? "\\\{" : "\{")->replace(slots.close, code ? "\\\}" : "\}")
+}
+
+// Text as written, with `[#id]` as a reference.
+fn wordsIn(text: string, style: string, to: string, slots: Slots): list<Span> {
+    let whole = braces(text, slots, false)
+    if to != "" or not whole->contains("[#") => return whole == "" ? [] : [spanFrom(whole, style, to)]
+    let pieces = whole->split("[#")
+    var spans: list<Span> = pieces[0] == "" ? [] : [spanFrom(pieces[0], style, "")]
+    for piece in pieces->skip(1) {
+        let id = piece->before("]")
+        let named = piece->contains("]") and known(id)
+        if named { spans->push(spanFrom("", style, "#" + id)) }
+        let rest = named ? piece->after("]") : "[#" + piece
+        if rest != "" { spans->push(spanFrom(rest, style, "")) }
+    }
+    return spans
+}
+
+fn filled(text: string, style: string, to: string, slots: Slots): list<Span> {
+    if slots.values == null or not text->contains("\{") => return wordsIn(text, style, to, slots)
+    let pieces = text->split("\{")
+    var spans = wordsIn(pieces[0], style, to, slots)
+    for piece in pieces->skip(1) {
+        let name = piece->before("\}")
+        let named = piece->contains("\}") and slotName(name)
+        if named {
+            // The value is data: nothing in it is read as Markdown.
+            for span in spansOf(slot(slots, name), style, to, slots.at) { spans->push(span) }
+        }
+        for span in wordsIn(named ? piece->after("\}") : "\{" + piece, style, to, slots) { spans->push(span) }
+    }
+    return spans
+}
+
+// A value inside an address cannot add a part to it. A value that is the whole
+// address is checked like any other.
+fn addressIn(url: string, slots: Slots): string {
+    if slots.values == null or not url->contains("\{") => return address(braces(url, slots, false))
+    let pieces = url->split("\{")
+    var out = pieces[0]
+    for piece in pieces->skip(1) {
+        let name = piece->before("\}")
+        if not piece->contains("\}") or not slotName(name) {
+            out += "\{" + piece
+            continue
+        }
+        let value = scalar(slot(slots, name)) ?? ""
+        if url == "\{" + name + "\}" => return address(value)
+        for char in value->chars() {
+            if (LETTERS + DIGITS + "-._~")->contains(char) { out += char } else {
+                for byte in char->utf8Bytes() { out += "%" + hex(byte) }
+            }
+        }
+        out += piece->after("\}")
+    }
+    return address(braces(out, slots, false))
+}
+
+fn written(spans: list<md.Span>, slots: Slots): list<Span> {
+    var out: list<Span> = []
+    for span in spans {
+        let inner = span->get("note", null)
+        if inner != null {
+            let note: Span = {text: "", style: "", to: "", note: written(inner, slots)}
+            out->push(note)
+        } else if span.style->contains("$") {
+            // Braces belong to the formula, so it holds no value.
+            out->push(spanFrom(formulaOf(braces(span.text, slots, true), slots.at), "$", addressIn(span.url, slots)))
+        } else if span.style->contains("c") {
+            out->push(spanFrom(plain(braces(span.text, slots, true)), span.style->replace("c", "m"), addressIn(span.url, slots)))
+        } else {
+            let style = span.style->replace("p", "")
+            // The words of a link stay when its address is refused, or is that of a picture.
+            let to = span.url == "" or style != span.style ? "" : addressIn(span.url, slots)
+            for piece in filled(plain(span.text), style, to, slots) { out->push(piece) }
+        }
+    }
+    return out
+}
+
+// The name of the slot whose value is the picture that this paragraph is.
+fn pictured(spans: list<md.Span>, slots: Slots): string {
+    if slots.values == null or spans.length != 1 or not spans[0].style->contains("p") => return ""
+    let url = spans[0].url
+    let name = url->slice(1)->before("\}")
+    return url == "\{" + name + "\}" and slotName(name) and slot(slots, name)->type() == "bytes" ? name : ""
+}
+
+// A formula on its own line. It can end with `\label\{id\}`, and a `\tag` gives way
+// to the number that the document counts.
+fn shown(self: Document, source: string, slots: Slots): Document {
+    var text = braces(source, slots, true)->trim()
+    var id = ""
+    for mark in ["\\label\{", "\\tag\{", "\\label\{"] {
+        if text->endsWith("\}") and text->contains(mark) and text->split(mark)->last()->countOf("\}") == 1 {
+            let last = text->split(mark)->last()
+            if mark->startsWith("\\label") { id = last->before("\}") }
+            text = text->slice(0, text.length - last.length - mark.length)->trim()
+        }
+    }
+    return formula(self, text, id: id)
+}
+
+fn paragraph(self: Document, block: md.Block, slots: Slots): Document {
+    let name = pictured(block.spans, slots)
+    if name != "" => return picture(self, slot(slots, name), alt: braces(block.spans[0].text, slots, false))
+    if block.spans.length == 1 and block.spans[0].style == "$$" => return shown(self, block.spans[0].text, slots)
+    let box = block.label == "done" ? "[x] " : block.label == "open" ? "[ ] " : ""
+    return text(self, [box, written(block.spans, slots)])
+}
+
+fn listed(self: Document, blocks: list<md.Block>, at: int, end: int, slots: Slots): Document {
+    // Each item is a document while it is read, with its settings. Only its parts are kept.
+    var found: list<Item> = []
+    var bytes = 60
+    var levels = 1
+    var count = 0
+    var from = at + 1
+    while from < end {
+        var to = from + 1
+        while to < end and blocks[to].depth > blocks[from].depth { to += 1 }
+        let made = held(converted(within(self), blocks, from + 1, to, slots), next(self), self.bytes + bytes)
+        found->push(made.item)
+        bytes += made.bytes
+        if made.levels > levels { levels = made.levels }
+        count += made.count
+        from = to
+    }
+    let first = end > at + 1 ? blocks[at + 1].level : 0
+    if first > 100000 { wrong(next(self), "a list starts at a number from 0 to 100000, not {first}") }
+    return put(self, Part.items(items: found, style: blocks[at].kind == md.Kind.numbers ? ListStyle.numbers : ListStyle.bullets, start: first == 0 ? 1 : first), bytes, levels, count)
+}
+
+fn tabled(self: Document, block: md.Block, slots: Slots): Document {
+    let columns = block.rows[0].cells.length
+    let rows = block.rows->map(fn(row) => cellsOf(row, columns, slots))
+    return table(self, rows[0], rows->skip(1), align: block.label->chars()->map(fn(side) => side == "r" ? Align.right : side == "c" ? Align.center : Align.left))
+}
+
+fn cellsOf(row: md.Row, columns: int, slots: Slots): list {
+    var cells: list = []
+    for cell in row.cells {
+        let spans = written(cell.spans, slots)
+        cells->push(spans.length == 1 and spans[0].style == "" and spans[0].to == "" and spans[0]->get("note", null) == null ? spans[0].text : spans)
+    }
+    while cells.length < columns { cells->push("") }
+    return cells
+}
+
+fn within(self: Document): Document => Document(pages: [], place: 0, count: 0, bytes: 0, levels: 0, settings: self.settings)
+
+fn placed(self: Document, blocks: list<md.Block>, at: int, end: int, slots: Slots): Document => match blocks[at].kind {
+    md.Kind.heading => heading(self, written(blocks[at].spans, slots), level: blocks[at].level, id: blocks[at].id),
+    md.Kind.text => paragraph(self, blocks[at], slots),
+    md.Kind.bullets => listed(self, blocks, at, end, slots),
+    md.Kind.numbers => listed(self, blocks, at, end, slots),
+    md.Kind.quote => quote(self, converted(within(self), blocks, at + 1, end, slots)),
+    md.Kind.code => blocks[at].label == "$$" ? shown(self, blocks[at].text, slots) : code(self, braces(blocks[at].text, slots, true), language: blocks[at].label),
+    md.Kind.rule => rule(self),
+    md.Kind.table => tabled(self, blocks[at], slots),
+    any => self
+}
+
+fn converted(self: Document, blocks: list<md.Block>, from: int, to: int, slots: Slots): Document {
+    var doc = self
+    var at = from
+    while at < to {
+        var end = at + 1
+        while end < to and blocks[end].depth > blocks[at].depth { end += 1 }
+        doc = placed(doc, blocks, at, end, slots)
+        at = end
+    }
+    return doc
+}
+
+fn inFormulas(spans: list<md.Span>): int => spans->filter(fn(span) => span.style->contains("$"))->map(fn(span) => span.text.length)->sum()
+
+/// Markdown as parts. `\{name\}` in it takes the value `name`: text, a number, a list of pieces, or for a picture its bytes.
+/// A value is data: nothing in it is read as Markdown. Without `values`, braces are plain text.
+/// `[#id]` is a reference to the part with that id, `^[words]` a footnote and `$x^2$` a formula. `$$` around one puts it on its own line, where `\label\{id\}` at the end gives it a number. `down` lowers the headings by that many levels.
+@example {
+    let doc = document.new()->markdown("**\{who\}** saw \{count\} owls.", {who: "Ann *B*", count: 3})
+    assert(doc->toMarkdown() == "**Ann \\*B\\*** saw 3 owls.\n")
+}
+export fn markdown(self: Document, source: string, values: map? = null, down: int = 0): Document {
+    let at = next(self)
+    for name in (values ?? {})->keys() {
+        if not source->contains("\{" + name + "\}") { wrong(at, "the text has no place for the value '{name}'. Write \{{name}\} where it goes, or leave it out") }
+    }
+    var spare: list<string> = []
+    for char in ["\ue000", "\ue001", "\ue002", "\ue003", "\ue004", "\ue005", "\ue006", "\ue007", "\ue008", "\ue009"] {
+        if not source->contains(char) { spare->push(char) }
+    }
+    if spare.length < 3 { wrong(at, "the text has too many characters for private use. Take them out") }
+    let slots = Slots(values: values, open: spare[0], close: spare[1], at: at)
+    let ready = values == null ? source : source->replace("\\\\", spare[2])->replace("\\\{", spare[0])->replace("\\\}", spare[1])->replace(spare[2], "\\\\")
+    var blocks: list<md.Block> = []
+    try { blocks = md.blocks(ready, anyAddress: true, extras: true) } catch problem { wrong(at, problem.message) }
+    let letters = blocks->map(fn(block) => block.label == "$$" ? block.text.length : inFormulas(block.spans) + block.rows->map(fn(row) => row.cells->map(fn(cell) => inFormulas(cell.spans))->sum())->sum())->sum()
+    if letters > MOST_FORMULAS { tooLarge("letters in formulas", letters, MOST_FORMULAS, "Write the rest as a second document.") }
+    if down == 0 => return converted(self, blocks, 0, blocks.length, slots)
+    return add(self, converted(within(self), blocks, 0, blocks.length, slots), down: down)
+}
+
+// Numbers, references and footnotes
+
+// The headings, tables, pictures and formulas of some parts, in the order of the page.
+fn gathered(parts: list<Part>): list<Part> {
+    var found: list<Part> = []
+    for made in parts {
+        let inner: list<Part>? = match made {
+            Part.heading(any, any, any, any, any) => [made],
+            Part.table(any) => [made],
+            Part.picture(any) => [made],
+            Part.formula(any, any, any) => [made],
+            Part.quote(parts, any) => gathered(parts),
+            Part.items(items, any, any) => ofItems(items),
+            Part.columns(columns) => ofColumns(columns),
+            any => null
+        }
+        if inner != null {
+            for item in inner { found->push(item) }
+        }
+    }
+    return found
+}
+
+fn ofItems(items: list<Item>): list<Part> {
+    var found: list<Part> = []
+    for item in items {
+        if item.parts.length > 0 {
+            for made in gathered(item.parts) { found->push(made) }
+        }
+    }
+    return found
+}
+
+fn ofColumns(columns: list<Column>): list<Part> {
+    var found: list<Part> = []
+    for column in columns {
+        for made in gathered(column.parts) { found->push(made) }
+    }
+    return found
+}
+
+fn slug(title: string): string {
+    var id = ""
+    for char in title->slice(0, 60)->lower()->chars() {
+        if (LETTERS + DIGITS)->contains(char) { id += char } else if char == " " and id != "" and not id->endsWith("-") { id += "-" }
+    }
+    let name = id->endsWith("-") ? id->slice(0, id.length - 1) : id
+    return name == "" or not LETTERS->contains(name->slice(0, 1)) ? "section" + (name == "" ? "" : "-" + name) : name
+}
+
+// What stands for a heading, table, picture or formula in the count: `kind` is h, t, p or f.
+struct Mark { kind: string, id: string, level: int, counted: bool, text: string }
+
+fn markOf(made: Part): Mark => match made {
+    Part.heading(spans, level, id, any, counted) => Mark(kind: "h", id: id, level: level, counted: counted, text: said(spans)->replace("\n", " ")),
+    Part.table(table) => Mark(kind: "t", id: table.id, level: 0, counted: table.id != "" or table.caption.length > 0, text: ""),
+    Part.picture(picture) => Mark(kind: "p", id: picture.id, level: 0, counted: picture.id != "" or picture.caption.length > 0, text: ""),
+    Part.formula(any, id, any) => Mark(kind: "f", id: id, level: 0, counted: id != "", text: ""),
+    any => Mark(kind: "", id: "", level: 0, counted: false, text: "")
+}
+
+// The next part to give a number to, and how many notes came before.
+struct Turn { headings: list<Heading>, targets: map, heading: int, tables: int, pictures: int, formulas: int, notes: int }
+struct Done { made: Part, turn: Turn, notes: list<Note> }
+
+fn aims(spans: list<Span>): bool {
+    for span in spans {
+        if span.to->startsWith("#") or span->get("note", null) != null => return true
+    }
+    return false
+}
+
+fn aimed(span: Span, targets: map, at: int): Span {
+    if not span.to->startsWith("#") => return span
+    let id = span.to->slice(1)
+    if not targets->has(id) { wrong(at, "nothing has the id '{id}'. Give it to a heading, table, picture or formula, or change the reference") }
+    return span.text != "" ? span : spanFrom(targets->get(id), span.style, span.to)
+}
+
+struct Words { spans: list<Span>, notes: list<Note> }
+
+fn wordsOf(spans: list<Span>, turn: Turn, at: int): Words {
+    var out: list<Span> = []
+    var notes: list<Note> = []
+    for span in spans {
+        if span->get("note", null) != null {
+            let number = "{turn.notes + notes.length + 1}"
+            let inner: list<Span> = span->get("note")
+            for piece in inner {
+                if piece->get("note", null) != null { wrong(at, "a footnote cannot hold a footnote. Put its words into the first one") }
+            }
+            notes->push(Note(spans: inner->map(fn(piece) => aimed(piece, turn.targets, at))))
+            out->push(spanFrom(number, "n", number))
+        } else {
+            out->push(aimed(span, turn.targets, at))
+        }
+    }
+    return Words(spans: out, notes: notes)
+}
+
+fn noted(turn: Turn, count: int): Turn => count == 0 ? turn : Turn(headings: turn.headings, targets: turn.targets, heading: turn.heading, tables: turn.tables, pictures: turn.pictures, formulas: turn.formulas, notes: turn.notes + count)
+
+fn doneHeading(made: Part, spans: list<Span>, turn: Turn, at: int): Done {
+    let heading = turn.headings[turn.heading]
+    let words = wordsOf(spans, turn, at)
+    let next = Turn(headings: turn.headings, targets: turn.targets, heading: turn.heading + 1, tables: turn.tables, pictures: turn.pictures, formulas: turn.formulas, notes: turn.notes + words.notes.length)
+    return Done(made: Part.heading(spans: words.spans, level: heading.level, id: heading.id, number: heading.number, counted: heading.number != ""), turn: next, notes: words.notes)
+}
+
+fn doneText(made: Part, spans: list<Span>, align: string, turn: Turn, at: int): Done {
+    if not aims(spans) => return Done(made: made, turn: turn, notes: [])
+    let words = wordsOf(spans, turn, at)
+    return Done(made: Part.text(spans: words.spans, align: align), turn: noted(turn, words.notes.length), notes: words.notes)
+}
+
+fn doneItems(items: list<Item>, style: ListStyle, start: int, turn: Turn, at: int): Done {
+    var now = turn
+    var notes: list<Note> = []
+    var out: list<Item> = []
+    for item in items {
+        var spans = item.spans
+        if aims(spans) {
+            let words = wordsOf(spans, now, at)
+            spans = words.spans
+            now = noted(now, words.notes.length)
+            for note in words.notes { notes->push(note) }
+        }
+        var parts = item.parts
+        if parts.length > 0 {
+            let inner = donePart(parts, now, at)
+            parts = inner.parts
+            now = inner.turn
+            for note in inner.notes { notes->push(note) }
+        }
+        out->push(Item(spans: spans, parts: parts))
+    }
+    return Done(made: Part.items(items: out, style: style, start: start), turn: now, notes: notes)
+}
+
+struct Several { parts: list<Part>, turn: Turn, notes: list<Note> }
+
+fn donePart(parts: list<Part>, turn: Turn, at: int): Several {
+    var now = turn
+    var notes: list<Note> = []
+    var out: list<Part> = []
+    for made in parts {
+        let done = settledPart(made, now, at)
+        out->push(done.made)
+        now = done.turn
+        for note in done.notes { notes->push(note) }
+    }
+    return Several(parts: out, turn: now, notes: notes)
+}
+
+fn doneQuote(parts: list<Part>, by: list<Span>, turn: Turn, at: int): Done {
+    let inner = donePart(parts, turn, at)
+    let words = wordsOf(by, inner.turn, at)
+    var notes = inner.notes
+    for note in words.notes { notes->push(note) }
+    return Done(made: Part.quote(parts: inner.parts, by: words.spans), turn: noted(inner.turn, words.notes.length), notes: notes)
+}
+
+fn doneColumns(columns: list<Column>, turn: Turn, at: int): Done {
+    var now = turn
+    var notes: list<Note> = []
+    var out: list<Column> = []
+    for column in columns {
+        let inner = donePart(column.parts, now, at)
+        out->push(Column(share: column.share, parts: inner.parts))
+        now = inner.turn
+        for note in inner.notes { notes->push(note) }
+    }
+    return Done(made: Part.columns(columns: out), turn: now, notes: notes)
+}
+
+fn doneTable(table: Table, turn: Turn, at: int): Done {
+    let counted = table.id != "" or table.caption.length > 0
+    let above = wordsOf(table.caption, turn, at)
+    var notes = above.notes
+    var now = noted(turn, notes.length)
+    var marked = table.marked
+    // By place, so notes count along the rows. A map keeps its keys as text.
+    if marked.length > 0 {
+        for place in 0..table.cells.length {
+            let spans: list<Span>? = marked->get("{place}", null)
+            if spans == null or not aims(spans) { continue }
+            let words = wordsOf(spans, now, at)
+            marked = marked->set("{place}", words.spans)
+            now = noted(now, words.notes.length)
+            for note in words.notes { notes->push(note) }
+        }
+    }
+    let next = Turn(headings: now.headings, targets: now.targets, heading: now.heading, tables: now.tables + (counted ? 1 : 0), pictures: now.pictures, formulas: now.formulas, notes: now.notes)
+    return Done(made: Part.table(table: Table(columns: table.columns, cells: table.cells, marked: marked, align: table.align, widths: table.widths, caption: above.spans, id: table.id, number: counted ? now.tables + 1 : 0, foot: table.foot)), turn: next, notes: notes)
+}
+
+fn donePicture(picture: Picture, turn: Turn, at: int): Done {
+    let counted = picture.id != "" or picture.caption.length > 0
+    let below = wordsOf(picture.caption, turn, at)
+    let next = Turn(headings: turn.headings, targets: turn.targets, heading: turn.heading, tables: turn.tables, pictures: turn.pictures + (counted ? 1 : 0), formulas: turn.formulas, notes: turn.notes + below.notes.length)
+    return Done(made: Part.picture(picture: Picture(data: picture.data, kind: picture.kind, width: picture.width, height: picture.height, alt: picture.alt, caption: below.spans, share: picture.share, path: picture.path, align: picture.align, id: picture.id, number: counted ? turn.pictures + 1 : 0)), turn: next, notes: below.notes)
+}
+
+fn doneFormula(source: string, id: string, turn: Turn): Done {
+    let next = Turn(headings: turn.headings, targets: turn.targets, heading: turn.heading, tables: turn.tables, pictures: turn.pictures, formulas: turn.formulas + (id == "" ? 0 : 1), notes: turn.notes)
+    return Done(made: Part.formula(source: source, id: id, number: id == "" ? 0 : turn.formulas + 1), turn: next, notes: [])
+}
+
+fn settledPart(made: Part, turn: Turn, at: int): Done => match made {
+    Part.heading(spans, any, any, any, any) => doneHeading(made, spans, turn, at),
+    Part.text(spans, align) => doneText(made, spans, align, turn, at),
+    Part.items(items, style, start) => doneItems(items, style, start, turn, at),
+    Part.quote(parts, by) => doneQuote(parts, by, turn, at),
+    Part.columns(columns) => doneColumns(columns, turn, at),
+    Part.table(table) => doneTable(table, turn, at),
+    Part.picture(picture) => donePicture(picture, turn, at),
+    Part.formula(source, id, any) => doneFormula(source, id, turn),
+    any => Done(made: made, turn: turn, notes: [])
+}
+
+// What stands below the title, before the first part.
+fn frontOf(settings: Settings): list<Part> {
+    var parts: list<Part> = []
+    if settings.abstract != "" {
+        var words = [Part.text(spans: [spanFrom(settings.labels.abstract, "b", "")], align: "center")]
+        for text in settings.abstract->split("\n\n") {
+            if text->trim() != "" { words->push(Part.text(spans: [spanFrom(text->trim(), "", "")], align: "")) }
+        }
+        if settings.keywords != "" { words->push(Part.text(spans: [spanFrom(settings.labels.keywords + ": ", "b", ""), spanFrom(settings.keywords, "", "")], align: "")) }
+        parts->push(Part.quote(parts: words, by: []))
+    }
+    if settings.titlePage { parts->push(Part.pageBreak) }
+    return parts
+}
+
+// Whether a part is a heading of the first level, or a page break.
+fn turnOf(made: Part): string => match made {
+    Part.heading(any, level, any, any, any) => level == 1 ? "chapter" : "",
+    Part.pageBreak => "break",
+    any => ""
+}
+
+/// The document with each number, reference and footnote worked out, for a library that writes a format.
+/// Throws DocumentError for a skipped heading level, an id used twice and a reference to an id that is not there.
+export fn settled(doc: Document): Settled {
+    let settings = doc.settings
+    var marks: list<Mark> = []
+    var places: list<int> = []
+    var at = 0
+    for page in doc.pages {
+        for made in page.parts {
+            at += 1
+            for found in gathered([made]) {
+                marks->push(markOf(found))
+                places->push(at)
+            }
+        }
+    }
+    var targets: map = {}
+    for i in 0..marks.length {
+        let id = marks[i].id
+        if id == "" { continue }
+        if targets->has(id) { wrong(places[i], "the id '{id}' is used twice. Give one of the two another") }
+        targets = targets->set(id, "")
+    }
+    var headings: list<Heading> = []
+    var counts = [0, 0, 0, 0, 0, 0]
+    var before = 0
+    var tables = 0
+    var pictures = 0
+    var formulas = 0
+    // Headings below one without a number have none either.
+    var silent = 7
+    var used: map = {}
+    for i in 0..marks.length {
+        let mark = marks[i]
+        if mark.kind == "h" {
+            let level = mark.level
+            if level > before + 1 { wrong(places[i], "the heading '{mark.text}' has level {level} after level {before}. Use level {before + 1}") }
+            before = level
+            if level <= silent { silent = mark.counted ? 7 : level }
+            var number = ""
+            if settings.numbered and silent == 7 {
+                counts[level - 1] += 1
+                for deeper in level..6 { counts[deeper] = 0 }
+                number = counts->take(level)->join(".")
+            }
+            var id = mark.id
+            if id == "" {
+                // Many headings can have the same words, so the last number is kept.
+                let base = slug(mark.text)
+                id = base
+                var more: int = used->get(base, 0)
+                while targets->has(id) {
+                    more += 1
+                    id = "{base}-{more}"
+                }
+                used = used->set(base, more)
+            }
+            targets = targets->set(id, number == "" ? mark.text : number)
+            headings->push(Heading(text: mark.text, level: level, number: number, id: id))
+        } else if mark.counted {
+            if mark.kind == "t" { tables += 1 } else if mark.kind == "p" { pictures += 1 } else { formulas += 1 }
+            if mark.id != "" { targets = targets->set(mark.id, "{mark.kind == "t" ? tables : mark.kind == "p" ? pictures : formulas}") }
+        }
+    }
+    var turn = Turn(headings: headings, targets: targets, heading: 0, tables: 0, pictures: 0, formulas: 0, notes: 0)
+    let front = frontOf(settings)
+    var pages: list<Page> = front.length == 0 ? [] : [Page(parts: front)]
+    var notes: list<Note> = []
+    var last = settings.titlePage or not settings.titleBlock or settings.title == "" ? "break" : ""
+    at = 0
+    for page in doc.pages {
+        var parts: list<Part> = []
+        for made in page.parts {
+            at += 1
+            let done = settledPart(made, turn, at)
+            if settings.chapters {
+                let kind = turnOf(made)
+                if kind == "chapter" and last != "break" { parts->push(Part.pageBreak) }
+                last = kind
+            }
+            parts->push(done.made)
+            turn = done.turn
+            for note in done.notes { notes->push(note) }
+        }
+        pages->push(Page(parts: parts))
+    }
+    return Settled(settings: settings, pages: pages, headings: headings, notes: notes)
+}
+
+/// The row that has a line below it because the foot of the table starts there, or -1.
+@internal
+export fn aboveFoot(table: Table): int => table.foot == 0 ? -1 : table.cells.length->divFloor(table.columns) - 1 - table.foot
+
+/// The words before a caption: `Table 2: `, or nothing without a number.
+@internal
+export fn counter(label: string, number: int, caption: list<Span>): string => number == 0 ? "" : label + " {number}" + (caption.length == 0 ? "" : ": ")
+
+/// The number or letter of an entry of a list.
+@internal
+export fn ordinal(style: ListStyle, number: int): string => match style {
+    letters => lettered(number),
+    roman => romanOf(number),
+    any => "{number}"
+}
+
+fn lettered(number: int): string {
+    if number < 1 => return "{number}"
+    var left = number
+    var out = ""
+    while left > 0 {
+        out = LETTERS->slice((left - 1) % 26, (left - 1) % 26 + 1) + out
+        left = (left - 1)->divFloor(26)
+    }
+    return out
+}
+
+fn romanOf(number: int): string {
+    if number < 1 or number > 3999 => return "{number}"
+    let values = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1]
+    let names = ["m", "cm", "d", "cd", "c", "xc", "l", "xl", "x", "ix", "v", "iv", "i"]
+    var left = number
+    var out = ""
+    for i in 0..13 {
+        while left >= values[i] {
+            out += names[i]
+            left -= values[i]
+        }
+    }
+    return out
+}
+
+// Writers
+
+// Adds up what a writer makes, and stops before the runtime would.
+fn fits(bytes: int, more: string): int {
+    let total = bytes + more->toBytes().length
+    if total > MOST_BYTES { tooLarge("bytes in this format", total, MOST_BYTES, "Write the rest as a second document, or use smaller pictures.") }
+    return total
+}
+
+fn joined(pieces: list<string>, between: string = ""): string {
+    var bytes = 0
+    for piece in pieces { bytes = fits(bytes, piece) + between.length }
+    return pieces->join(between)
+}
+
+// A long text is escaped only once its size is known to fit.
+fn room(text: string, marks: list<string>, most: int): string {
+    if text.length > 100000 {
+        var size = text->toBytes().length
+        for mark in marks { size += text->countOf(mark) * most }
+        if size > MOST_BYTES { tooLarge("bytes in this format", size, MOST_BYTES, "Write the rest as a second document.") }
+    }
+    return text
+}
+
+// HTML
+
+fn escaped(text: string): string => room(text, ["&", "<", ">", '"', "'"], 5)->replace("&", "&amp;")->replace("<", "&lt;")->replace(">", "&gt;")->replace('"', "&quot;")->replace("'", "&#39;")
+
+fn spanHtml(span: Span): string {
+    if span.style == "$" => return linkHtml(span.to, latex.mathml(span.text))
+    if span.style == "n" => return '<sup><a class="note" id="from.' + span.to + '" href="#note.' + span.to + '">' + span.to + "</a></sup>"
+    var html = room(escaped(span.text), ["\n"], 3)->replace("\n", "<br>")
+    for mark in span.style->chars() {
+        let tag = mark == "m" ? "code" : mark == "b" ? "strong" : mark == "i" ? "em" : mark == "s" ? "s" : mark == "^" ? "sup" : "sub"
+        html = "<{tag}>{html}</{tag}>"
+    }
+    return linkHtml(span.to, html)
+}
+
+fn linkHtml(url: string, html: string): string {
+    let to = address(url)
+    return to == "" ? html : '<a href="' + escaped(to) + '">' + html + "</a>"
+}
+
+fn formulaHtml(source: string, id: string, number: int): string => '<div class="formula"' + idHtml(id) + ">" + latex.mathml(source, block: true) + (number == 0 ? "" : '<span class="number">(' + "{number}" + ")</span>") + "</div>"
+
+fn spansHtml(spans: list<Span>): string {
+    var out: list<string> = []
+    var bytes = 0
+    for span in spans {
+        let text = spanHtml(span)
+        bytes = fits(bytes, text)
+        out->push(text)
+    }
+    return out->join("")
+}
+
+// `down` lowers the headings below the title. `anchors` has the place of each id in Markdown.
+struct Look { settings: Settings, headings: list<Heading>, notes: list<Note>, down: int, anchors: map }
+
+fn idHtml(id: string): string => id == "" ? "" : ' id="' + escaped(id) + '"'
+fn classHtml(align: string): string => align == "" ? "" : ' class="' + align + '"'
+
+fn headingHtml(spans: list<Span>, level: int, id: string, number: string, look: Look): string {
+    let tag = level + look.down > 6 ? "h6" : "h{level + look.down}"
+    return "<{tag}{idHtml(id)}>" + (number == "" ? "" : '<span class="number">' + number + "</span> ") + spansHtml(spans) + "</{tag}>"
+}
+
+fn itemsHtml(items: list<Item>, style: ListStyle, start: int, look: Look): string {
+    let tag = style == ListStyle.bullets ? "ul" : "ol"
+    let kind = style == ListStyle.letters ? ' type="a"' : style == ListStyle.roman ? ' type="i"' : ""
+    let first = tag == "ol" and start != 1 ? ' start="' + "{start}" + '"' : ""
+    var out: list<string> = []
+    var bytes = 0
+    for item in items {
+        let text = "<li>" + spansHtml(item.spans) + partsHtml(item.parts, look) + "</li>"
+        bytes = fits(bytes, text)
+        out->push(text)
+    }
+    return "<{tag}{kind}{first}>" + out->join("") + "</{tag}>"
+}
+
+fn tableHtml(table: Table, look: Look): string {
+    let sides = table.align->chars()->map(fn(side) => side == "r" ? ' class="right"' : side == "c" ? ' class="center"' : "")
+    var out: list<string> = []
+    var bytes = 0
+    let rows = table.cells.length->divFloor(table.columns)
+    let last = aboveFoot(table)
+    for row in 0..rows {
+        var line = row == 0 ? "<thead><tr>" : "<tr>"
+        for column in 0..table.columns {
+            let tag = row == 0 ? "th" : "td"
+            line += "<{tag}{sides[column]}>" + spansHtml(cell(table, row, column)) + "</{tag}>"
+        }
+        line += row == 0 ? "</tr></thead><{last == 0 ? "tfoot" : "tbody"}>" : row == last ? "</tr></tbody><tfoot>" : "</tr>"
+        bytes = fits(bytes, line)
+        out->push(line)
+    }
+    let words = counter(look.settings.labels.table, table.number, table.caption)
+    let caption = words == "" ? "" : "<caption>{escaped(words)}{spansHtml(table.caption)}</caption>"
+    let widths = table.widths.length == 0 ? "" : "<colgroup>" + table.widths->map(fn(share) => '<col style="width: ' + "{(share * 10000)->round() / 100}" + '%">')->join("") + "</colgroup>"
+    return "<table{idHtml(table.id)}>{caption}{widths}{out->join("")}</{table.foot > 0 ? "tfoot" : "tbody"}></table>"
+}
+
+fn pictureHtml(picture: Picture, look: Look): string {
+    if picture.data.length > 740000 { tooLarge("bytes in this format", picture.data.length * 4->divFloor(3), MOST_BYTES, "Use a smaller picture: a page holds its pictures as text, a third larger.") }
+    let size = picture.share == 0 ? "" : ' style="width: ' + "{(picture.share * 10000)->round() / 100}" + '%"'
+    let image = '<img src="data:image/' + picture.kind + ";base64," + picture.data->toBase64() + '" width="' + "{picture.width}" + '" height="' + "{picture.height}" + '" alt="' + escaped(picture.alt) + '"' + size + ">"
+    let words = counter(look.settings.labels.figure, picture.number, picture.caption)
+    return "<figure{idHtml(picture.id)}{classHtml("{picture.align}")}>{image}" + (words == "" ? "" : "<figcaption>{escaped(words)}{spansHtml(picture.caption)}</figcaption>") + "</figure>"
+}
+
+// The headings nest by their level, one list in another.
+fn contentsHtml(title: string, depth: int, look: Look): string {
+    var out = ['<nav class="contents">' + (title == "" ? "" : '<p class="title">' + escaped(title) + "</p>")]
+    var bytes = 0
+    var level = 0
+    for heading in look.headings {
+        if heading.level > depth { continue }
+        var text = heading.level > level ? "<ul><li>"->repeat(heading.level - level) : "</li></ul>"->repeat(level - heading.level) + "</li><li>"
+        level = heading.level
+        text += '<a href="#' + escaped(heading.id) + '">' + (heading.number == "" ? "" : heading.number + " ") + escaped(heading.text) + "</a>"
+        bytes = fits(bytes, text)
+        out->push(text)
+    }
+    return out->join("") + "</li></ul>"->repeat(level) + "</nav>"
+}
+
+fn quoteHtml(parts: list<Part>, by: list<Span>, look: Look): string => "<blockquote>" + partsHtml(parts, look) + (by.length == 0 ? "" : "<footer>" + spansHtml(by) + "</footer>") + "</blockquote>"
+
+fn columnsHtml(columns: list<Column>, look: Look): string {
+    var out: list<string> = []
+    var bytes = 0
+    for column in columns {
+        let text = '<div style="flex: ' + "{(column.share * 10000)->round() / 100}" + ' 1 0">' + partsHtml(column.parts, look) + "</div>"
+        bytes = fits(bytes, text)
+        out->push(text)
+    }
+    return '<div class="columns">' + out->join("") + "</div>"
+}
+
+fn partHtml(made: Part, look: Look): string => match made {
+    Part.heading(spans, level, id, number, any) => headingHtml(spans, level, id, number, look),
+    Part.text(spans, align) => "<p{classHtml(align)}>" + spansHtml(spans) + "</p>",
+    Part.items(items, style, start) => itemsHtml(items, style, start, look),
+    Part.quote(parts, by) => quoteHtml(parts, by, look),
+    Part.code(text, language) => "<pre><code" + (language == "" ? "" : ' class="language-' + escaped(language) + '"') + ">" + escaped(text) + "</code></pre>",
+    Part.table(table) => tableHtml(table, look),
+    Part.picture(picture) => pictureHtml(picture, look),
+    Part.formula(source, id, number) => formulaHtml(source, id, number),
+    Part.contents(title, depth) => contentsHtml(title, depth, look),
+    Part.columns(columns) => columnsHtml(columns, look),
+    Part.space(points) => '<div style="height: ' + "{(points * 100)->round() / 100}" + 'pt"></div>',
+    Part.rule => "<hr>",
+    Part.pageBreak => '<div class="break"></div>'
+}
+
+fn partsHtml(parts: list<Part>, look: Look): string {
+    var out: list<string> = []
+    var bytes = 0
+    for made in parts {
+        let text = partHtml(made, look)
+        bytes = fits(bytes, text)
+        out->push(text)
+    }
+    return out->join("")
+}
+
+fn points(length: float): string => "{(length * 100)->round() / 100}pt"
+
+fn styleOf(settings: Settings): string {
+    let family = match settings.font {
+        sans => "Helvetica, Arial, sans-serif",
+        mono => "'Courier New', Courier, monospace",
+        any => "'Times New Roman', Times, serif"
+    }
+    let around = settings.margins
+    let accent = settings.accent == "" ? "" : "h1, h2, h3, h4, h5, h6, a \{ color: {settings.accent} \}\n"
+    return "@page \{ size: {points(settings.width)} {points(settings.height)}; margin: {points(around.top)} {points(around.right)} {points(around.bottom)} {points(around.left)} \}\n" +
+        "body \{ font: {points(settings.size)}/{settings.lineHeight} {family}; text-align: {settings.align}; max-width: {points(settings.width - around.left - around.right)}; margin: 0 auto; padding: 0 1em \}\n" + accent +
+        "h1, h2, h3, h4, h5, h6 \{ line-height: 1.2; text-align: left; break-after: avoid \}\n" +
+        ".top \{ text-align: center; margin: 2em 0 \} .top h1 \{ text-align: center; margin: 0 0 .3em \}\n" +
+        "table \{ border-collapse: collapse; margin: 1em 0; border-top: 1px solid; border-bottom: 1px solid \} thead \{ border-bottom: 1px solid \} tfoot \{ border-top: 1px solid; display: table-row-group \} th, td \{ padding: .2em .6em; text-align: left; vertical-align: top \} caption \{ text-align: left; padding: .3em 0 \}\n" +
+        ".left \{ text-align: left \} .right, th.right, td.right \{ text-align: right \} .center, th.center, td.center \{ text-align: center \} .justify \{ text-align: justify \}\n" +
+        "figure \{ margin: 1em 0 \} img \{ max-width: 100%; height: auto \} pre \{ background: #f4f4f4; padding: .6em; overflow: auto \} code \{ font-family: 'Courier New', Courier, monospace; font-size: .9em \}\n" +
+        ".formula \{ position: relative; margin: 1em 0; overflow-x: auto; overflow-y: hidden \} .formula .number \{ position: absolute; right: 0; top: 50%; transform: translateY(-50%) \}\n" +
+        "blockquote footer::before \{ content: '— ' \} .columns \{ display: flex; gap: 1.5em \} .break \{ break-before: page \} .contents ul \{ list-style: none; padding-left: 1.2em \} .title \{ font-weight: bold \} .notes \{ border-top: 1px solid; margin-top: 2em; font-size: .85em \}\n"
+}
+
+/// The document as one HTML page, with its styles and pictures inside. `fragment: true` gives what goes into a page of your own.
+/// Throws TooLarge over 1,000,000 bytes.
+@example {
+    let html = document.new()->text("Tea & <b>coffee</b>")->toHtml(fragment: true)
+    assert(html == "<p>Tea &amp; &lt;b&gt;coffee&lt;/b&gt;</p>")
+}
+export fn toHtml(self: Document, fragment: bool = false): string {
+    let doc = settled(self)
+    let settings = doc.settings
+    let block = settings.titleBlock and settings.title != ""
+    let look = Look(settings: settings, headings: doc.headings, notes: doc.notes, down: block ? 1 : 0, anchors: {})
+    var out: list<string> = []
+    if not fragment {
+        out->push("<!doctype html>\n" + '<html lang="' + escaped(settings.language) + '"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>' + escaped(settings.title) + "</title>")
+        for name, words in {author: settings.author, description: settings.subject, keywords: settings.keywords} {
+            if words != "" { out->push('<meta name="' + name + '" content="' + escaped(words) + '">') }
+        }
+        out->push("<style>\n" + styleOf(settings) + "</style></head><body>")
+    }
+    if block {
+        out->push('<header class="top"><h1>' + escaped(settings.title) + "</h1>" + settings.under->map(fn(line) => "<p>{escaped(line)}</p>")->join("") + "</header>")
+    }
+    var bytes = 0
+    for page in doc.pages {
+        let text = partsHtml(page.parts, look)
+        bytes = fits(bytes, text)
+        out->push(text)
+    }
+    if doc.notes.length > 0 {
+        var notes: list<string> = []
+        for i in 0..doc.notes.length {
+            let text = '<li id="note.' + "{i + 1}" + '">' + spansHtml(doc.notes[i].spans) + ' <a href="#from.' + "{i + 1}" + '">↩</a></li>'
+            bytes = fits(bytes, text)
+            notes->push(text)
+        }
+        out->push('<section class="notes"><ol>' + joined(notes) + "</ol></section>")
+    }
+    if not fragment { out->push("</body></html>\n") }
+    return joined(out)
+}
+
+// Markdown and plain text
+
+fn indented(text: string, first: string, rest: string): string => first + room(text, ["\n"], rest.length)->replace("\n", "\n" + rest)->replace("\n" + rest + "\n", "\n\n")
+
+// A mark at the start of a line would begin a list or a heading.
+fn marksOut(text: string): string => startOut(insideOut(text))
+
+fn insideOut(text: string): string {
+    if text->containsOnly(LETTERS + DIGITS + " \n.,:;-()'\"/%+=?!") => return text
+    var out = room(text, ["\\", "`", "*", "_", "[", "]", "<", ">", "~", "|", "#"], 1)
+    for mark in ["\\", "`", "*", "_", "[", "]", "<", ">", "~", "|", "#"] { out = out->replace(mark, "\\" + mark) }
+    if out->contains("&") and out->contains(";") { out = room(out, ["&"], 1)->replace("&", "\\&") }
+    // Two of them hold a formula, and the other can be in the next piece.
+    return out->contains("$") ? room(out, ["$"], 1)->replace("$", "\\$") : out
+}
+
+// A sign or a number that would start a list or underline a heading.
+fn startOut(out: string): string {
+    let first = out->slice(0, 1)
+    if first in ["-", "+", "="] => return "\\" + out
+    if first == "" or not DIGITS->contains(first) => return out
+    let digits = out->before(".")->before(")")
+    return digits != "" and digits.length < 10 and digits->containsOnly(DIGITS) and digits.length < out.length ? digits + "\\" + out->slice(digits.length) : out
+}
+
+// The anchor GitHub and kscript/markdown give each heading, by its id.
+fn anchorsOf(headings: list<Heading>, title: string): map {
+    var anchors: map = {}
+    var taken: map = {}
+    if title != "" { taken = taken->set(anchor(title), true) }
+    for heading in headings {
+        let base = anchor((heading.number == "" ? "" : heading.number + " ") + heading.text)
+        var name = base
+        var more = 1
+        while taken->has(name) {
+            name = "{base}-{more}"
+            more += 1
+        }
+        taken = taken->set(name, true)
+        anchors = anchors->set(heading.id, "#" + name)
+    }
+    return anchors
+}
+
+fn anchor(title: string): string {
+    var id = ""
+    for char in title->lower()->trim()->slice(0, 200)->chars() {
+        if char == " " { id += "-" } else if not '!"#$%&\'()*+,./:;<=>?@[\\]^`{|}~¡¿«»‘’‚“”„‹›–—…·'->contains(char) { id += char }
+    }
+    return id == "" ? "section" : id
+}
+
+fn ticksAround(text: string): string {
+    var ticks = "`"
+    while text->contains(ticks) { ticks += "`" }
+    let gap = text->startsWith("`") or text->endsWith("`") ? " " : ""
+    return ticks + gap + text + gap + ticks
+}
+
+// The lines of a paragraph. One list holds 10,000.
+fn linesOf(text: string): list<string> {
+    let found = text->countOf("\n") + 1
+    if found > MOST_LINES { tooLarge("lines in one part", found, MOST_LINES, "Make several parts of it.") }
+    return text->split("\n")
+}
+
+fn spanMd(span: Span, breaks: string, look: Look): string {
+    if span.style == "n" => return "[^" + span.to + "]"
+    if span.style == "$" => return linkMd(span.to, "$" + formulaMd(span.text) + "$", look)
+    // Every mark in the text gets a backslash.
+    let mono = span.style->contains("m")
+    let lines = linesOf(mono ? span.text : insideOut(span.text))
+    var out: list<string> = []
+    for line in lines {
+        let text = line->trim()
+        if text == "" {
+            out->push(line == "" ? "" : " ")
+            continue
+        }
+        // A mark has to stand against its word.
+        let head = line->startsWith(" ") ? " " : ""
+        let tail = line->endsWith(" ") ? " " : ""
+        var words = mono ? ticksAround(text) : startOut(text)
+        for mark in span.style->replace("m", "")->chars() {
+            let sign = mark == "b" ? "**" : mark == "i" ? "*" : mark == "s" ? "~~" : ""
+            words = sign != "" ? sign + words + sign : mark == "^" ? "<sup>{words}</sup>" : "<sub>{words}</sub>"
+        }
+        out->push(head + linkMd(span.to, words, look) + tail)
+    }
+    return out->join(breaks)
+}
+
+fn linkMd(url: string, words: string, look: Look): string {
+    let to = url->startsWith("#") ? look.anchors->get(url->slice(1), "") : address(url)
+    return to == "" ? words : "[" + words + "](" + to->replace("(", "%28")->replace(")", "%29") + ")"
+}
+
+// These two would end a cell of a table or start a tag.
+fn formulaMd(source: string): string => source->replace("|", "\\vert ")->replace("< ", "\\lt ")->replace("<", "\\lt ")->trim()
+
+fn spansMd(spans: list<Span>, look: Look, breaks: string = "\\\n"): string {
+    var out: list<string> = []
+    var bytes = 0
+    for span in spans {
+        let text = spanMd(span, breaks, look)
+        bytes = fits(bytes, text)
+        out->push(text)
+    }
+    var line = out->join("")
+    // A line end at the start or the end would leave its mark there.
+    while line->startsWith(breaks) { line = line->slice(breaks.length) }
+    while line->endsWith(breaks) { line = line->slice(0, line.length - breaks.length) }
+    return line->trim()
+}
+
+fn itemsMd(items: list<Item>, style: ListStyle, start: int, look: Look): string {
+    var out: list<string> = []
+    var number = start
+    var deep = false
+    var bytes = 0
+    for item in items {
+        let mark = style == ListStyle.bullets ? "- " : "{number}. "
+        let inner = item.parts.length == 0 ? "" : partsMd(item.parts, look)
+        // Only a list that starts at 1 and with a word may follow the words of an item without a blank line.
+        let between = item.parts.length == 1 and aList(item.parts[0]) ? "\n" : "\n\n"
+        if between == "\n\n" and inner != "" { deep = true }
+        let text = indented(spansMd(item.spans, look) + (inner == "" ? "" : between + inner), mark, " "->repeat(mark.length))
+        bytes = fits(bytes, text)
+        out->push(text)
+        number += 1
+    }
+    return joined(out, deep ? "\n\n" : "\n")
+}
+
+fn aList(made: Part): bool => match made {
+    Part.items(items, style, start) => (start == 1 or style == ListStyle.bullets) and items.length > 0 and not said(items[0].spans)->isBlank(),
+    any => false
+}
+
+// A bar ends a cell, in code as well.
+fn inCell(span: Span): Span => span.style->contains("m") ? span->set("text", span.text->replace("|", "\\|")) : span
+
+fn tableMd(table: Table, look: Look): string {
+    let words = counter(look.settings.labels.table, table.number, table.caption)
+    var out: list<string> = words == "" ? [] : ["{marksOut(words)}{spansMd(table.caption, look, " ")}", ""]
+    var bytes = 0
+    for row in 0..table.cells.length->divFloor(table.columns) {
+        var line = "|"
+        for column in 0..table.columns { line += " " + spansMd(cell(table, row, column)->map(inCell), look, " ") + " |" }
+        bytes = fits(bytes, line)
+        out->push(line->replace("|  |", "| |"))
+        if row == 0 { out->push("|" + table.align->chars()->map(fn(side) => side == "r" ? " --: |" : side == "c" ? " :-: |" : " --- |")->join("")) }
+    }
+    return joined(out, "\n")
+}
+
+fn pictureMd(picture: Picture, look: Look): string {
+    let words = counter(look.settings.labels.figure, picture.number, picture.caption)
+    let image = picture.path == "" ? marksOut(picture.alt) : "![" + marksOut(picture.alt) + "](" + pathMd(picture.path) + ")"
+    return image + (words == "" ? "" : (image == "" ? "" : "\n\n") + "{marksOut(words)}{spansMd(picture.caption, look, " ")}")
+}
+
+// A path is no address: what could end it or start a scheme is encoded.
+fn pathMd(path: string): string {
+    var out = room(path, ["%", " ", "(", ")", "<", ">", "\\", "\"", ":", "#", "?", "&"], 2)->replace("%", "%25")
+    for char, code in {"&": "%26", " ": "%20", "(": "%28", ")": "%29", "<": "%3C", ">": "%3E", "\\": "%5C", "\"": "%22", ":": "%3A", "#": "%23", "?": "%3F"} {
+        out = out->replace(char, code)
+    }
+    return out
+}
+
+fn contentsMd(title: string, depth: int, look: Look): string {
+    var out: list<string> = title == "" ? [] : ["**" + marksOut(title) + "**", ""]
+    var bytes = 0
+    for heading in look.headings {
+        if heading.level > depth { continue }
+        let text = "  "->repeat(heading.level - 1) + "- [" + (heading.number == "" ? "" : heading.number + " ") + marksOut(heading.text) + "](" + look.anchors->get(heading.id, "#" + heading.id) + ")"
+        bytes = fits(bytes, text)
+        out->push(text)
+    }
+    return joined(out, "\n")
+}
+
+fn fenced(text: string, language: string): string {
+    var fence = "```"
+    while text->contains(fence) { fence += "`" }
+    return fence + language + "\n" + text + (text == "" ? "" : "\n") + fence
+}
+
+fn quoteMd(parts: list<Part>, by: list<Span>, look: Look): string => ("> " + room(partsMd(parts, look) + (by.length == 0 ? "" : "\n\n— " + spansMd(by, look, " ")), ["\n"], 2)->replace("\n", "\n> "))->replace("> \n", ">\n")
+
+fn headingMd(spans: list<Span>, level: int, id: string, number: string, look: Look): string {
+    let marks = "#"->repeat(level + look.down > 6 ? 6 : level + look.down)
+    return "{marks} " + (number == "" ? "" : number + " ") + spansMd(spans, look, " ")
+}
+
+fn partMd(made: Part, look: Look): string => match made {
+    Part.heading(spans, level, id, number, any) => headingMd(spans, level, id, number, look),
+    Part.text(spans, any) => spansMd(spans, look),
+    Part.items(items, style, start) => itemsMd(items, style, start, look),
+    Part.quote(parts, by) => quoteMd(parts, by, look),
+    Part.code(text, language) => fenced(text, language),
+    Part.table(table) => tableMd(table, look),
+    Part.picture(picture) => pictureMd(picture, look),
+    Part.formula(source, any, number) => "$$\n" + formulaMd(source) + (number == 0 ? "" : " \\tag\{{number}\}") + "\n$$",
+    Part.contents(title, depth) => contentsMd(title, depth, look),
+    Part.columns(columns) => columnsMd(columns, look),
+    Part.rule => "---",
+    any => ""
+}
+
+fn partsMd(parts: list<Part>, look: Look): string {
+    var out: list<string> = []
+    var bytes = 0
+    for made in parts {
+        let text = partMd(made, look)
+        if text == "" { continue }
+        bytes = fits(bytes, text) + 2
+        out->push(text)
+    }
+    return out->join("\n\n")
+}
+
+fn columnsMd(columns: list<Column>, look: Look): string {
+    var out: list<string> = []
+    var bytes = 0
+    for column in columns {
+        let text = partsMd(column.parts, look)
+        if text == "" { continue }
+        bytes = fits(bytes, text) + 2
+        out->push(text)
+    }
+    return out->join("\n\n")
+}
+
+/// The document as Markdown, with GitHub tables and footnotes. Columns come one after another, and a picture is its `path`, or else what it shows.
+export fn toMarkdown(self: Document): string {
+    let doc = settled(self)
+    let settings = doc.settings
+    let block = settings.titleBlock and settings.title != ""
+    let look = Look(settings: settings, headings: doc.headings, notes: doc.notes, down: block ? 1 : 0, anchors: anchorsOf(doc.headings, block ? settings.title : ""))
+    var out: list<string> = block ? ["# " + marksOut(settings.title)] : []
+    let who = settings.under->map(fn(line) => marksOut(line))->join("\n\n")
+    if block and who != "" { out->push(who) }
+    var bytes = 0
+    for page in doc.pages {
+        let text = partsMd(page.parts, look)
+        bytes = fits(bytes, text)
+        if text != "" { out->push(text) }
+    }
+    for i in 0..doc.notes.length {
+        let text = "[^{i + 1}]: " + spansMd(doc.notes[i].spans, look, " ")
+        bytes = fits(bytes, text)
+        out->push(text)
+    }
+    return joined(out, "\n\n") + "\n"
+}
+
+fn wrapped(text: string, width: int): list<string> {
+    var out: list<string> = []
+    let words = text->countOf(" ") + text->countOf("\n") + 1
+    if words > MOST_LINES { tooLarge("words in one paragraph", words, MOST_LINES, "Make several paragraphs of it.") }
+    for part in text->split("\n") {
+        var line = ""
+        for word in part->split(" ") {
+            if line != "" and line.length + word.length + 1 > width {
+                out->push(line)
+                line = ""
+            }
+            line = line == "" ? word : line + " " + word
+        }
+        out->push(line)
+    }
+    return out
+}
+
+fn spanText(span: Span): string {
+    if span.style == "n" => return "[" + span.to + "]"
+    return span.to == "" or span.to->startsWith("#") or span.text == span.to or "mailto:" + span.text == span.to ? span.text : span.text + " (" + span.to + ")"
+}
+
+fn spansText(spans: list<Span>): string {
+    var out: list<string> = []
+    var bytes = 0
+    for span in spans {
+        let text = spanText(span)
+        bytes = fits(bytes, text)
+        out->push(text)
+    }
+    return out->join("")->trim()
+}
+
+fn underlined(text: string, mark: string): string => text + "\n" + mark->repeat(text.length)
+
+fn itemsText(items: list<Item>, style: ListStyle, start: int, look: Look, width: int): string {
+    var out: list<string> = []
+    var bytes = 0
+    var number = start
+    for item in items {
+        let mark = style == ListStyle.bullets ? "- " : ordinal(style, number) + ". "
+        let inner = item.parts.length == 0 ? "" : partsText(item.parts, look, width - mark.length)
+        let between = item.parts.length > 0 and aList(item.parts[0]) ? "\n" : "\n\n"
+        let text = indented(wrapped(spansText(item.spans), width - mark.length)->join("\n") + (inner == "" ? "" : between + inner), mark, " "->repeat(mark.length))
+        bytes = fits(bytes, text)
+        out->push(text)
+        number += 1
+    }
+    return joined(out, "\n")
+}
+
+fn tableText(table: Table, look: Look, width: int): string {
+    let rows = table.cells.length->divFloor(table.columns)
+    var cells: list<string> = []
+    var widths: list<int> = table.align->chars()->map(fn(side) => 1)
+    for row in 0..rows {
+        for column in 0..table.columns {
+            let words = spansText(cell(table, row, column))->replace("\n", " ")
+            cells->push(words)
+            if words.length > widths[column] { widths[column] = words.length }
+        }
+    }
+    let last = aboveFoot(table)
+    // Every row is as long as the longest cells.
+    let size = rows * (widths->sum() + table.columns * 2)
+    if size > MOST_BYTES { tooLarge("letters in a table as text", size, MOST_BYTES, "Make the cells shorter, or make a table of each part of the rows.") }
+    let words = counter(look.settings.labels.table, table.number, table.caption)
+    var out: list<string> = words == "" ? [] : wrapped(words + spansText(table.caption), width)
+    if words != "" { out->push("") }
+    var bytes = 0
+    for row in 0..rows {
+        var line = ""
+        for column in 0..table.columns {
+            let text = cells[row * table.columns + column]
+            let gap = widths[column] - text.length
+            let side = table.align->slice(column, column + 1)
+            let left = side == "r" ? gap : side == "c" ? gap->divFloor(2) : 0
+            line += (column == 0 ? "" : "  ") + " "->repeat(left) + text + " "->repeat(gap - left)
+        }
+        // No spaces at the end of a line.
+        line = ("|" + line)->trim()->slice(1)
+        bytes = fits(bytes, line)
+        out->push(line)
+        if row == 0 or row == last { out->push(widths->map(fn(size) => "-"->repeat(size))->join("  ")) }
+    }
+    return joined(out, "\n")
+}
+
+fn pictureText(picture: Picture, look: Look, width: int): string {
+    let words = counter(look.settings.labels.figure, picture.number, picture.caption)
+    let shown = picture.alt == "" ? "" : "[{picture.alt}]"
+    return wrapped(shown + (words == "" ? "" : (shown == "" ? "" : "\n") + words + spansText(picture.caption)), width)->join("\n")
+}
+
+fn contentsText(title: string, depth: int, look: Look): string {
+    var bytes = 0
+    var out: list<string> = title == "" ? [] : [title, ""]
+    for heading in look.headings {
+        if heading.level > depth { continue }
+        let text = "  "->repeat(heading.level - 1) + (heading.number == "" ? "" : heading.number + " ") + heading.text
+        bytes = fits(bytes, text)
+        out->push(text)
+    }
+    return joined(out, "\n")
+}
+
+fn headingText(spans: list<Span>, level: int, number: string, width: int): string {
+    let text = wrapped((number == "" ? "" : number + " ") + spansText(spans)->replace("\n", " "), width)->join("\n")
+    return level > 2 ? text : text + "\n" + (level == 1 ? "=" : "-")->repeat(text->split("\n")->last().length)
+}
+
+fn quoteText(parts: list<Part>, by: list<Span>, look: Look, width: int): string => indented(partsText(parts, look, width - 4) + (by.length == 0 ? "" : "\n\n— " + spansText(by)), "    ", "    ")
+
+fn partText(made: Part, look: Look, width: int): string => match made {
+    Part.heading(spans, level, any, number, any) => headingText(spans, level + look.down, number, width),
+    Part.text(spans, any) => wrapped(spansText(spans), width)->join("\n"),
+    Part.items(items, style, start) => itemsText(items, style, start, look, width),
+    Part.quote(parts, by) => quoteText(parts, by, look, width),
+    Part.code(text, any) => indented(text, "    ", "    "),
+    Part.table(table) => tableText(table, look, width),
+    Part.picture(picture) => pictureText(picture, look, width),
+    Part.formula(source, any, number) => "    " + source + (number == 0 ? "" : "    ({number})"),
+    Part.contents(title, depth) => contentsText(title, depth, look),
+    Part.columns(columns) => columnsText(columns, look, width),
+    Part.rule => "-"->repeat(width),
+    any => ""
+}
+
+fn partsText(parts: list<Part>, look: Look, width: int): string {
+    var out: list<string> = []
+    var bytes = 0
+    for made in parts {
+        let text = partText(made, look, width < 20 ? 20 : width)
+        if text == "" { continue }
+        bytes = fits(bytes, text) + 2
+        out->push(text)
+    }
+    return out->join("\n\n")
+}
+
+fn columnsText(columns: list<Column>, look: Look, width: int): string {
+    var out: list<string> = []
+    var bytes = 0
+    for column in columns {
+        let text = partsText(column.parts, look, width)
+        if text == "" { continue }
+        bytes = fits(bytes, text) + 2
+        out->push(text)
+    }
+    return out->join("\n\n")
+}
+
+/// The document as plain text in lines of up to `width` characters, such as the text part of a mail. A longer word or table row stays whole.
+export fn toText(self: Document, width: int = 78): string {
+    if width < 20 or width > 1000 { wrong(0, "the width of plain text is from 20 to 1000 characters, not {width}") }
+    let doc = settled(self)
+    let settings = doc.settings
+    let block = settings.titleBlock and settings.title != ""
+    let look = Look(settings: settings, headings: doc.headings, notes: doc.notes, down: block ? 1 : 0, anchors: {})
+    var out: list<string> = []
+    if block {
+        let who = settings.under->join("\n")
+        out->push(underlined(settings.title, "=") + (who == "" ? "" : "\n" + who))
+    }
+    var bytes = 0
+    for page in doc.pages {
+        let text = partsText(page.parts, look, width)
+        bytes = fits(bytes, text)
+        if text != "" { out->push(text) }
+    }
+    for i in 0..doc.notes.length {
+        let text = indented(wrapped(spansText(doc.notes[i].spans), width - 6)->join("\n"), "[{i + 1}] ", "    ")
+        bytes = fits(bytes, text)
+        out->push(text)
+    }
+    return joined(out, "\n\n") + "\n"
+}
+
+// LaTeX
+
+// Every character TeX gives a meaning becomes one that prints itself.
+fn texOf(text: string): string {
+    var out = room(text, ["\\", "\{", "\}", "$", "&", "#", "%", "_", "^", "~", "<", ">", '"', "`", "'", "-"], 18)
+    // A NUL cannot be in the text, so it holds the place of a backslash until
+    // the braces are done.
+    out = out->replace("\\", "\u0000")->replace("\{", "\\\{")->replace("\}", "\\\}")->replace("\u0000", "\\textbackslash\{\}")
+    for char in ["$", "&", "#", "%", "_"] { out = out->replace(char, "\\" + char) }
+    for char, name in {"^": "asciicircum", "~": "asciitilde", "<": "less", ">": "greater", "\"": "quotedbl"} { out = out->replace(char, "\\text" + name + "\{\}") }
+    // Two of these in a row would join into another character.
+    return out->replace("--", "-\{\}-\{\}")->replace("``", "`\{\}`\{\}")->replace("''", "'\{\}'\{\}")->replace("?`", "?\{\}`")->replace("!`", "!\{\}`")->replace(",,", ",\{\},\{\}")
+}
+
+// An address inside a command: TeX reads a percent sign and a hash otherwise.
+fn texUrl(url: string): string => url->replace("\\", "%5C")->replace("\{", "%7B")->replace("\}", "%7D")->replace("%", "\\%")->replace("#", "\\#")->replace("&", "\\&")->replace("~", "\\~\{\}")->replace("_", "\\_")->replace("^", "%5E")
+
+fn spanTex(span: Span, look: Look): string {
+    if span.style == "n" => return "\\footnote\{" + spansTex(look.notes[span.to->toInt() - 1].spans, look) + "\}"
+    if span.style == "$" => return linkTex(span.to, "\\(" + span.text + "\\)")
+    // The braces keep a `[` on the next line from being read as a length.
+    var out = room(texOf(span.text), ["\n"], 3)->replace("\n", "\\\\\{\}")
+    for mark in span.style->chars() {
+        let name = mark == "m" ? "texttt" : mark == "b" ? "textbf" : mark == "i" ? "emph" : mark == "s" ? "sout" : mark == "^" ? "textsuperscript" : "textsubscript"
+        out = "\\" + name + "\{" + out + "\}"
+    }
+    return linkTex(span.to, out)
+}
+
+fn linkTex(url: string, out: string): string {
+    let to = address(url)
+    if to == "" => return out
+    return to->startsWith("#") ? "\\hyperref[" + to->slice(1) + "]\{" + out + "\}" : "\\href\{" + texUrl(to) + "\}\{" + out + "\}"
+}
+
+fn spansTex(spans: list<Span>, look: Look): string {
+    var out: list<string> = []
+    var bytes = 0
+    for span in spans {
+        let text = spanTex(span, look)
+        bytes = fits(bytes, text)
+        out->push(text)
+    }
+    let line = out->join("")
+    // LaTeX ends no line before the first word.
+    return line->startsWith("\\\\") ? "\\mbox\{\}" + line : line
+}
+
+fn flatTex(spans: list<Span>, look: Look): string => spansTex(spans, look)->replace("\\\\\{\}", " ")
+
+fn environment(name: string, body: string): string => "\\begin\{" + name + "\}\n" + body + "\n\\end\{" + name + "\}"
+
+fn headingTex(spans: list<Span>, level: int, id: string, number: string, look: Look): string {
+    let names = ["section", "subsection", "subsubsection", "paragraph", "subparagraph", "subparagraph"]
+    let words = flatTex(spans, look)
+    // The contents have the words without their footnotes.
+    let short = flatTex(spans->filter(fn(span) => span.style != "n"), look)
+    // LaTeX counts the headings itself, in the same way.
+    let line = "\\" + names[level - 1] + (number == "" ? "*" : short == words ? "" : "[\{" + short + "\}]") + "\{" + words + "\}"
+    let listed = number == "" ? "\\addcontentsline\{toc\}\{" + names[level - 1] + "\}\{" + short + "\}" : ""
+    return line + listed + "\\label\{" + id + "\}"
+}
+
+fn itemsTex(items: list<Item>, style: ListStyle, start: int, look: Look): string {
+    var out: list<string> = []
+    var bytes = 0
+    var number = start
+    // LaTeX takes no list without items.
+    if items.length == 0 => return ""
+    for item in items {
+        let inner = item.parts.length == 0 ? "" : "\n" + partsTex(item.parts, look)
+        // The mark is written out, so a list of any depth and start keeps it.
+        let text = "\\item[" + (style == ListStyle.bullets ? "\\textbullet" : "\{" + ordinal(style, number) + ".\}") + "] " + spansTex(item.spans, look) + inner
+        bytes = fits(bytes, text)
+        out->push(text)
+        number += 1
+    }
+    return environment("itemize", joined(out, "\n"))
+}
+
+fn tableTex(table: Table, look: Look): string {
+    let sides = table.align->chars()
+    var form = ""
+    for column in 0..table.columns {
+        if table.widths.length == 0 { form += sides[column] } else {
+            let ragged = sides[column] == "r" ? "\\raggedleft" : sides[column] == "c" ? "\\centering" : "\\raggedright"
+            form += ">\{" + ragged + "\\arraybackslash\}p\{" + "{(table.widths[column] * 9000)->round() / 10000}" + "\\linewidth\}"
+        }
+    }
+    let words = counter(look.settings.labels.table, table.number, table.caption)
+    let label = table.id == "" ? "" : "\\label\{" + table.id + "\}"
+    var out = [words == "" ? "\\toprule" : "\\caption*\{" + texOf(words) + flatTex(table.caption, look) + label + "\}\\\\\n\\toprule"]
+    var bytes = 0
+    let rows = table.cells.length->divFloor(table.columns)
+    let last = aboveFoot(table)
+    for row in 0..rows {
+        var cells: list<string> = []
+        for column in 0..table.columns { cells->push((row == 0 ? "\\bfseries " : "\{\}") + flatTex(cell(table, row, column), look)) }
+        let line = cells->join(" & ") + " \\\\" + (row == 0 ? "\n\\midrule\\endhead" : row == last ? "\n\\midrule" : "")
+        bytes = fits(bytes, line)
+        out->push(line)
+    }
+    out->push("\\bottomrule")
+    return "\\begin\{longtable\}\{" + form + "\}\n" + joined(out, "\n") + "\n\\end\{longtable\}"
+}
+
+fn pictureTex(picture: Picture, look: Look): string {
+    // A path goes in only when TeX reads none of it as a command.
+    let known = picture.path != "" and picture.path->containsOnly(LETTERS + DIGITS + "/._- ")
+    let width = picture.share == 0 ? "width=\\ifdim\\width>\\linewidth\\linewidth\\else\\width\\fi" : "width={(picture.share * 10000)->round() / 10000}\\linewidth"
+    let image = known ? "\\includegraphics[" + width + "]\{" + picture.path + "\}" : texOf(picture.alt)
+    let words = counter(look.settings.labels.figure, picture.number, picture.caption)
+    let label = picture.id == "" ? "" : "\\label\{" + picture.id + "\}"
+    let place = picture.align == Align.left ? "flushleft" : picture.align == Align.right ? "flushright" : "center"
+    return environment(place, image + (words == "" ? "" : "\\\\\n" + texOf(words) + flatTex(picture.caption, look)) + label)
+}
+
+// Each line stands on its own, as a verbatim block could be ended from inside.
+fn codeTex(text: string): string {
+    var out: list<string> = []
+    var bytes = 0
+    for line in linesOf(text) {
+        let text = "\\mbox\{\}" + room(texOf(line), [" "], 1)->replace(" ", "\\ ")
+        bytes = fits(bytes, text) + 3
+        out->push(text)
+    }
+    return "\{\\ttfamily\\small\\raggedright\\noindent\n" + out->join("\\\\\n") + "\\par\}"
+}
+
+fn columnsTex(columns: list<Column>, look: Look): string {
+    var boxes: list<string> = []
+    var bytes = 0
+    for column in columns {
+        let text = environment("minipage", "[t]\{" + "{(column.share * 9600)->round() / 10000}" + "\\linewidth\}\n" + partsTex(column.parts, look))
+        bytes = fits(bytes, text)
+        boxes->push(text)
+    }
+    return "\\noindent\n" + boxes->join("\\hfill\n")->replace("\\begin\{minipage\}\n", "\\begin\{minipage\}")
+}
+
+fn textTex(spans: list<Span>, align: string, look: Look): string {
+    let words = spansTex(spans, look)
+    let place = align == "center" ? "center" : align == "right" ? "flushright" : align == "left" ? "flushleft" : ""
+    return place == "" ? words : environment(place, words)
+}
+
+fn partTex(made: Part, look: Look): string => match made {
+    Part.heading(spans, level, id, number, any) => headingTex(spans, level, id, number, look),
+    Part.text(spans, align) => textTex(spans, align, look),
+    Part.items(items, style, start) => itemsTex(items, style, start, look),
+    Part.quote(parts, by) => environment("quote", partsTex(parts, look) + (by.length == 0 ? "" : "\n\n--- " + flatTex(by, look))),
+    Part.code(text, any) => codeTex(text),
+    Part.table(table) => tableTex(table, look),
+    Part.picture(picture) => pictureTex(picture, look),
+    Part.formula(source, id, any) => id == "" ? "\\[" + source + "\\]" : environment("equation", "\\label\{" + id + "\}" + source),
+    Part.contents(title, depth) => "\{\\setcounter\{tocdepth\}\{{depth}\}\\renewcommand\{\\contentsname\}\{" + texOf(title) + "\}\\tableofcontents\}",
+    Part.columns(columns) => columnsTex(columns, look),
+    Part.space(gap) => "\\vspace*\{" + points(gap) + "\}",
+    Part.rule => "\\noindent\\rule\{\\linewidth\}\{0.4pt\}",
+    Part.pageBreak => "\\newpage"
+}
+
+fn partsTex(parts: list<Part>, look: Look): string {
+    var out: list<string> = []
+    var bytes = 0
+    for made in parts {
+        let text = partTex(made, look)
+        if text == "" { continue }
+        bytes = fits(bytes, text) + 2
+        out->push(text)
+    }
+    return out->join("\n\n")
+}
+
+fn runningTex(line: string, foot: bool, settings: Settings): string {
+    if line == "" => return ""
+    let sides = line->split("\t")
+    let places = sides.length == 1 ? ["C"] : sides.length == 2 ? ["L", "C"] : ["L", "C", "R"]
+    var out = ""
+    for i in 0..sides.length {
+        // One pass over the braces, so a title that holds one stays text.
+        var words = ""
+        for bit in ("\}" + sides[i])->split("\{") {
+            let name = bit->before("\}")
+            let value = name == "page" ? "\\thepage" : name == "pages" ? "\\pageref*\{LastPage\}" : name == "title" ? texOf(settings.title) : name == "author" ? texOf(settings.author) : name == "date" ? texOf(settings.date) : ""
+            words += value + texOf(bit->after("\}"))
+        }
+        out += "\\" + (foot ? "fancyfoot" : "fancyhead") + "[" + places[i] + "]\{" + words + "\}\n"
+    }
+    return out
+}
+
+/// The document as a LaTeX file that needs only common packages. A picture is its `path`, or else what it shows.
+export fn toLatex(self: Document): string {
+    let doc = settled(self)
+    let settings = doc.settings
+    let look = Look(settings: settings, headings: doc.headings, notes: doc.notes, down: 0, anchors: {})
+    let around = settings.margins
+    var out = [
+        "\\documentclass\{article\}", "\\usepackage[T1]\{fontenc\}", "\\usepackage[utf8]\{inputenc\}", "\\usepackage\{textcomp\}",
+        "\\usepackage[paperwidth={points(settings.width)},paperheight={points(settings.height)},top={points(around.top)},right={points(around.right)},bottom={points(around.bottom)},left={points(around.left)}]\{geometry\}",
+        "\\usepackage\{amsmath,amssymb,mathtools,graphicx,array,booktabs,longtable,caption,fancyhdr,lastpage,xcolor\}", "\\usepackage[normalem]\{ulem\}", "\\usepackage\{hyperref\}",
+        "\\definecolor\{accent\}\{HTML\}\{" + (settings.accent == "" ? "000000" : settings.accent->slice(1)->upper()) + "\}",
+        "\\hypersetup\{colorlinks=true,allcolors=accent,pdftitle=\{" + texOf(settings.title) + "\},pdfauthor=\{" + texOf(settings.author) + "\},pdfsubject=\{" + texOf(settings.subject) + "\},pdfkeywords=\{" + texOf(settings.keywords) + "\},pdflang=\{" + settings.language + "\}\}",
+        "\\setcounter\{secnumdepth\}\{5\}", "\\setlength\{\\parindent\}\{0pt\}", "\\setlength\{\\parskip\}\{0.5\\baselineskip\}", "\\pagestyle\{fancy\}\\fancyhf\{\}\\renewcommand\{\\headrulewidth\}\{0pt\}",
+    ]
+    if settings.font != Font.serif { out->push("\\renewcommand\{\\familydefault\}\{" + (settings.font == Font.sans ? "\\sfdefault" : "\\ttdefault") + "\}") }
+    let lines = runningTex(settings.header, false, settings) + runningTex(settings.footer, true, settings)
+    if lines != "" { out->push(lines->trim()) }
+    out->push("\\begin\{document\}")
+    out->push("\\fontsize\{" + points(settings.size) + "\}\{" + points(settings.size * settings.lineHeight) + "\}\\selectfont")
+    if settings.titleBlock and settings.title != "" {
+        let who = settings.under->map(fn(line) => "\\\\[4pt] " + texOf(line))->join("")
+        if settings.titlePage { out->push("\\thispagestyle\{empty\}\\vspace*\{0.2\\textheight\}") }
+        out->push(environment("center", "\{\\LARGE\\bfseries " + texOf(settings.title) + "\}" + who))
+    }
+    if settings.align == Align.left { out->push("\\raggedright") }
+    if settings.align == Align.center { out->push("\\centering") }
+    if settings.align == Align.right { out->push("\\raggedleft") }
+    var bytes = 0
+    for page in doc.pages {
+        let text = partsTex(page.parts, look)
+        bytes = fits(bytes, text)
+        out->push(text)
+    }
+    out->push("\\end\{document\}")
+    return joined(out, "\n") + "\n"
+}
