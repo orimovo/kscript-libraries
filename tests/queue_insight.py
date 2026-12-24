@@ -77,7 +77,8 @@ BEGIN = ENDING + 'echo job.batch("ending", [Refuse->prepare(n: 1), Refuse->prepa
 STEP = ENDING + 'echo worker(queue: Single, jobs: [Refuse], maxIdlePolls: 1) { }.code'
 ASK = ENDING + 'let state = job.progress("ending")\necho "{state?.waiting} {state?.done} {state?.failed}"'
 MANY = HEAD + 'echo "{Imports->failures(limit: 1).length} {queue.failed("letters")}"'
-# A provider that stops before the count of failed marks until the test says go.
+FAILING = ENDING + 'echo Single->rerunAll()'
+# A provider that stops at the first call with these texts until the test says go.
 RELAY = '''#!PYTHON -IS
 from pathlib import Path
 import struct, subprocess, sys, time
@@ -87,7 +88,7 @@ def frame(source):
     size = source.read(4)
     return size + source.read(struct.unpack("<I", size)[0]) if size else b""
 while request := frame(sys.stdin.buffer):
-    if b"queue.failed" in request and b"ks-lost-" in request:
+    if all(text in request for text in (here / "stop").read_bytes().split()):
         (here / "reached").touch()
         while not (here / "go").exists():
             time.sleep(0.01)
@@ -145,29 +146,51 @@ def exercise(cli, provider, root):
             assert not path.exists()
             run(command + ["--service", service] + flags, folder)
 
-    # The batch ends, and its marks go, between two looks of one `progress` call.
     if os.name != "nt":
-        store("ending.db")
+        def meanwhile(command, cwd, stop, change):
+            """Run a program, and `change` while it waits for its first call that has the texts in `stop`."""
+            folder = Path(tempfile.mkdtemp(dir=root))
+            relay = folder / "kscript-services"
+            relay.write_text(RELAY.replace("PYTHON", sys.executable).replace("SERVICE", repr(str(service))), encoding="utf-8")
+            relay.chmod(0o700)
+            (folder / "stop").write_text(stop, encoding="utf-8")
+            waiting = subprocess.Popen([command, "--service", relay], cwd=cwd, env=env, stdout=subprocess.PIPE)
+            try:
+                limit = time.monotonic() + 30
+                while not (folder / "reached").exists():
+                    assert waiting.poll() is None and time.monotonic() < limit
+                    time.sleep(0.01)
+                change()
+            finally:
+                (folder / "go").touch()
+                answer = waiting.communicate(timeout=60)[0]
+            assert waiting.returncode == 0
+            return answer.decode("utf-8").split()
+
+        # The batch ends, and its marks go, between two looks of one `progress` call.
+        path = store("ending.db")
         folder, _, begin = program("begin", BEGIN)
         _, _, step = program("step", STEP)
         _, _, ask = program("ask", ASK)
-        relay = root / "relay" / "kscript-services"
-        relay.parent.mkdir(mode=0o700)
-        relay.write_text(RELAY.replace("PYTHON", sys.executable).replace("SERVICE", repr(str(service))), encoding="utf-8")
-        relay.chmod(0o700)
         assert run([begin, "--service", service], folder).strip() == "2"
         assert run([step, "--service", service], folder).strip() == "failed"
-        asking = subprocess.Popen([ask, "--service", relay], cwd=folder, env=env, stdout=subprocess.PIPE)
-        try:
-            limit = time.monotonic() + 30
-            while not (relay.parent / "reached").exists():
-                assert asking.poll() is None and time.monotonic() < limit
-                time.sleep(0.01)
-            assert run([step, "--service", service], folder).strip() == "failed"
-        finally:
-            (relay.parent / "go").touch()
-            answer = asking.communicate(timeout=60)[0]
-        assert answer.decode("utf-8").split() == ["0", "0", "2"], answer
+        answer = meanwhile(ask, folder, "queue.failed ks-lost-", lambda: run([step, "--service", service], folder))
+        assert answer == ["0", "0", "2"], answer
+
+        # Somebody deletes a failed job while all are run again. The others still are.
+        folder, _, failing = program("failing", FAILING)
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("DELETE FROM jobs")
+            db.executemany("INSERT INTO jobs(id,name,payload,available_at,attempts,max_attempts) VALUES (?,'single','x',0,1,1)", [(id,) for id in range(1, 151)])
+            db.commit()
+
+            def delete():
+                db.execute("DELETE FROM jobs WHERE id = 50")
+                db.commit()
+
+            answer = meanwhile(failing, folder, "queue.inspectFailed single", delete)
+            assert answer == ["149"], answer
+            assert db.execute("SELECT count(*), sum(attempts) FROM jobs WHERE name = 'single'").fetchone() == (149, 0)
 
     # Every letter is listed, however many there are.
     path = store("many.db")

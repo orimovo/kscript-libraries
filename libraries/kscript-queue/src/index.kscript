@@ -448,20 +448,28 @@ fn shown(id: JobId, found: Letter, moved: bool): FailedJob {
     }
 }
 
+// Fewer than `limit` means there are no more. Another process can take one of them meanwhile.
 fn listed(self: Queue, after: Cursor, limit: PageSize): list<FailedJob> {
     var found = []
-    for id in failedIds(self.name, after, limit) {
-        let row = inspectFailed(self.name, id)
-        if row != null {
-            found = found->push({
-                id: id, job: row.job ?? "", attempts: row.attempts, code: row.code ?? "", error: row.error ?? "",
-                message: row.message ?? "", at: row.at, deadLettered: false
-            })
+    var cursor = after
+    var more = true
+    while more and found.length < limit {
+        let ids = failedIds(self.name, cursor, limit)
+        more = ids.length == limit
+        for id in ids {
+            let row: Failure? = found.length < limit ? inspectFailed(self.name, id) : null
+            if row != null {
+                found = found->push({
+                    id: id, job: row.job ?? "", attempts: row.attempts, code: row.code ?? "", error: row.error ?? "",
+                    message: row.message ?? "", at: row.at, deadLettered: false
+                })
+            }
+            cursor = id
         }
     }
-    var cursor = after
+    cursor = after
     var letters = 0
-    var more = self.deadLetter != null
+    more = self.deadLetter != null
     while more and letters < limit {
         let ids = idsIn(self.deadLetter ?? self.name, cursor, 100)
         more = ids.length == 100
