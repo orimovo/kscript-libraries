@@ -128,7 +128,7 @@ People make [named tokens](../libraries/kscript-auth/README.md#tokens-for-progra
 
 ## Send mail
 
-From 0.1.0-rc.21 the provider sends the mail of [kscript/mail](../libraries/kscript-mail/README.md). A program can name a mailer. It never sees a server, a password or a key.
+From 0.1.0-rc.22 the provider sends the mail of [kscript/mail](../libraries/kscript-mail/README.md). A program can name a mailer. It never sees a server, a password or a key.
 
 ```json
 {
@@ -182,7 +182,7 @@ A mailer with `sendgrid` takes `key`, `keyFile` or `keyEnv`, and `origin` for an
 
 ## Ask a model
 
-From 0.1.0-rc.21 the provider asks the models of [kscript/ai](../libraries/kscript-ai/README.md). A program names an entry, such as `using: "fast"`. It never sees a server or a key.
+From 0.1.0-rc.22 the provider asks the models of [kscript/ai](../libraries/kscript-ai/README.md). A program names an entry, such as `using: "fast"`. It never sees a server or a key.
 
 ```json
 {
