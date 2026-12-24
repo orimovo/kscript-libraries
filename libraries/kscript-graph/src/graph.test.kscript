@@ -488,6 +488,7 @@ fn testDiagramsQuoteNames() {
     }
     assert(graph.text(graph.docblock("a -- b"), dot)->contains("n0 -- n1") and graph.text(graph.docblock("a -- b"), mermaid)->contains("n0 --- n1"))
     assert(graph.text(graph.docblock(""), mermaid) == "graph LR")
+    assert(graph.text(graph.fromEdges([["style:a<b"]]), mermaid)->contains('"style#58;a#60;b"'))
     // Graphviz reads &lt; as <, so a name that holds one needs its & written as a code.
     assert(graph.text(graph.fromEdges([["&lt;"]]), dot)->contains('"&amp;lt;"'))
 }

@@ -1680,7 +1680,8 @@ fn carried(cost: any, extra: any, loose: bool): list {
 fn mermaidText(value: string): string {
     var out = value->replace("#", "#35;")
     for pair in [["&", "#38;"], ['"', "#34;"], ["<", "#60;"], [">", "#62;"], ["`", "#96;"], ["%", "#37;"], ["\\", "#92;"], ["\r\n", "\n"], ["\r", "\n"]] { out = out->replace(pair[0], pair[1]) }
-    return blanked(out)->replace("\n", "<br>")
+    // Mermaid drops the end of a code on a line such as style:a#60;, as it takes that for a rule of its own.
+    return blanked(out->replace(":", "#58;")->replace("#58; ", ": "))->replace("\n", "<br>")
 }
 
 // Text inside double quotes of a DOT file. Two backslashes keep Graphviz from reading an escape such as \N, and &amp; from
