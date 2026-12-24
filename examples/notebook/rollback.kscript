@@ -1,8 +1,9 @@
+import "kscript/migration" as migration
 import "kscript/sql" as sql
 import "./schema.kscript" as schema
 
 // This reverses the initial migration and deletes all notes.
-let plan = schema.plan()
+let plan = migration.plan(schema.migrations(), sql.dialect())
 if not sql.verify(plan).ok => throw Migration "Verify the notebook schema before rollback"
 let reverted = sql.rollback(plan)
 if not reverted.ok or reverted.version != 0 => throw Migration "Notebook rollback did not restore version zero"

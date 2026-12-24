@@ -22,6 +22,7 @@ use std::{
     path::Path,
     sync::{Arc, mpsc},
     thread,
+    time::Instant,
 };
 
 type Reply = Result<Vec<String>, &'static str>;
@@ -32,6 +33,11 @@ type Answer = Result<wire::Frame, &'static str>;
 /// a `parallel` entry can write. Any script can send it too: it is a request
 /// to refuse writes, never evidence that there are none.
 const READ: &str = "read";
+
+/// A host sends this field before `sql.begin`, to say that it sends `done`
+/// when the run is over. Without it a run that is stopped would leave its
+/// transaction to the next one.
+const HELD: &str = "held";
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields, default)]
@@ -265,12 +271,30 @@ impl Services {
     fn call(&mut self, args: &[String], flight: Option<&Arc<flight::Flight>>) -> Reply {
         let args = match args {
             [mark, rest @ ..] if mark == READ => read(rest)?,
+            [mark, rest @ ..] if mark == HELD => match rest.first() {
+                Some(op) if op == "sql.begin" => rest,
+                _ => return Err("operation"),
+            },
+            [op, ..] if op == "sql.begin" => return Err("host_version"),
+            [op] if op == "done" => {
+                if let Some(db) = &mut self.database {
+                    db.done();
+                }
+                return Ok(vec![]);
+            }
             _ => args,
         };
         let (domain, _) = args
             .first()
             .and_then(|s| s.split_once('.'))
             .ok_or("operation")?;
+        // No rollback takes these back. A digest and JSON change nothing.
+        if !matches!(domain, "sql" | "crypto")
+            && args[0] != "http.jsonString"
+            && self.database.as_mut().is_some_and(|db| db.refuses(&args[0]))
+        {
+            return Err(storage::OPEN);
+        }
         match domain {
             "desktop" => self.desktop.as_ref().ok_or("denied")?.call(args),
             "auth" => self.identity.as_mut().ok_or("denied")?.call(args),
@@ -343,7 +367,25 @@ fn serve(
             let _ = jobs.send(Err(broken));
         })
         .map_err(|_| "io")?;
-    for job in next {
+    loop {
+        // An open transaction holds locks that others wait for.
+        let database = services.database.as_mut();
+        let job = match database.as_ref().and_then(|db| db.deadline()) {
+            None => match next.recv() {
+                Ok(job) => job,
+                Err(_) => break,
+            },
+            Some(until) => {
+                match next.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                    Ok(job) => job,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        database.into_iter().for_each(storage::Storage::expire);
+                        continue;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        };
         wire::write(&mut output, job?.run(services))?;
         if services.database.as_ref().is_some_and(|db| db.lost())
             || services.jobs.as_ref().is_some_and(|jobs| jobs.lost())

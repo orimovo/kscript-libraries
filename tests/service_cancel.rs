@@ -46,6 +46,9 @@ fn code(text: &str) -> &'static str {
         "operation",
         "sql_error",
         "database_unavailable",
+        "host_version",
+        "transaction_open",
+        "transaction_expired",
     ]
     .into_iter()
     .find(|known| *known == text)
@@ -619,4 +622,57 @@ fn postgres_cancel_over_tls() {
         ..Config::default()
     };
     cancel_on_postgres(config, &observer);
+}
+
+const PUT: &[&str] = &["sql.execute", "INSERT INTO ks_cancel VALUES (7)", "0"];
+const COUNT: &[&str] = &["sql.query", "SELECT count(*) AS n FROM ks_cancel", "0"];
+const BEGIN: &[&str] = &["held", "sql.begin", "5000"];
+
+fn rows(host: &mut Host) -> String {
+    host.call(COUNT).unwrap()[2].clone()
+}
+
+#[test]
+fn a_transaction_ends_with_the_run_that_began_it() {
+    let scratch = Scratch::new("held");
+    let mut host = Host::new(Config {
+        database: Some(scratch.file()),
+        jobs: Some(scratch.0.join("jobs.db").to_str().unwrap().into()),
+        crypto: true,
+        ..Config::default()
+    });
+    host.call(TABLE).unwrap();
+    // A host that never says `done` would leave it to the next request.
+    assert_eq!(host.call(&BEGIN[1..]), Err("host_version"));
+    assert_eq!(host.call(&["held", "sql.query"]), Err("operation"));
+    assert_eq!(host.call(&["held"]), Err("operation"));
+    assert_eq!(host.call(&["done"]), Ok(vec![]));
+
+    host.call(BEGIN).unwrap();
+    host.call(PUT).unwrap();
+    // No rollback takes a job back. Random bytes need none.
+    let job = ["queue.enqueue", "mail", "{}", "0", "3", ""];
+    assert_eq!(host.call(&job), Err("transaction_open"));
+    assert_ne!(host.call(&["crypto.token"]), Err("transaction_open"));
+    assert_eq!(host.call(&["done"]), Ok(vec![]));
+    assert_ne!(host.call(&job), Err("transaction_open"));
+    assert_eq!(rows(&mut host), "i0");
+
+    // Nobody asks for anything, and the locks still go at the deadline.
+    host.call(&["held", "sql.begin", "300"]).unwrap();
+    host.call(PUT).unwrap();
+    let mut other = Host::sql(&scratch.file());
+    let start = Instant::now();
+    assert_eq!(other.call(PUT), Ok(vec!["1".into()]));
+    assert!(start.elapsed() < SOON);
+    assert_eq!(host.call(PUT), Err("transaction_expired"));
+    host.call(&["done"]).unwrap();
+    assert_eq!(rows(&mut host), "i1");
+
+    // The host is gone.
+    host.call(BEGIN).unwrap();
+    host.call(PUT).unwrap();
+    drop(host);
+    assert_eq!(other.call(PUT), Ok(vec!["1".into()]));
+    assert_eq!(rows(&mut other), "i2");
 }

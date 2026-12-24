@@ -4,7 +4,6 @@ import "kscript/i18n" as i18n
 import "kscript/orm" as orm
 import "kscript/queue" as queue
 import "kscript/routes" as routes
-import "kscript/sql" as sql
 import "kscript/web" as web
 import "./books.kscript" as books
 import "./policies.kscript" as policies
@@ -42,30 +41,18 @@ fn shelf(request: http.Request): web.Response {
         return cookied(formPage(page.account(lang, view.csrf, auth.minimumPasswordLength)), view.setCookie)
     }
     if not view.identity->isSignedIn() => return cookied(reply(http.forbidden), view.setCookie)
-    let recent = sql.query("SELECT id, owner, title, pages, days FROM books WHERE owner = $1 ORDER BY id DESC LIMIT 10", [view.identity.user?.subject])
-    if not recent.ok => return reply(http.serviceUnavailable)
-    return formPage(page.shelf(lang, view.csrf, recent.rows))
+    return formPage(page.shelf(lang, view.csrf, books.Book()->where(owner: owner(view.identity))->latest()->rows(10)))
 }
 
-interface Lookup { status: http.StatusCode, book: books.Book? }
+fn owner(identity: auth.Identity): string => identity.user?.subject ?? ""
 
 // A foreign book and a missing one both answer 404.
-fn find(identity: auth.Identity, id: int): Lookup {
-    let model = orm.model("books", {
-        id: orm.Field.integer, owner: orm.Field.text, title: orm.Field.text,
-        pages: orm.Field.integer, days: orm.Field.integer
-    })
-    let found = model->find(id)
-    if not found.ok => return {status: http.serviceUnavailable, book: null}
-    if found.row == null => return {status: http.notFound, book: null}
-    let book: books.Book = found.row ?? {}
-    return identity->owns(book.owner) ? {status: http.ok, book: book} : {status: http.notFound, book: null}
+fn find(identity: auth.Identity, id: int): books.Book {
+    return books.Book()->where(owner: owner(identity))->find(id) ?? throw NotFound "No such book"
 }
 
 fn plan(identity: auth.Identity, id: int): web.Response {
-    let found = find(identity, id)
-    if found.status != http.ok => return reply(found.status)
-    let key = id->toString()
+    let key = find(identity, id).id->toString()
     let job = queue.enqueue(books.planQueue, key, key: key)
     return routes.html(page.back(), http.accepted)
 }
@@ -75,10 +62,7 @@ fn show(request: http.Request, id: string): web.Response {
     if not view.identity->isSignedIn() => return cookied(reply(http.forbidden), view.setCookie)
     let valid = id->containsOnly("0123456789") and not id->startsWith("0") and id.length <= 18
     if not valid => return reply(http.notFound)
-    let found = find(view.identity, id->toInt())
-    if found.status != http.ok => return reply(found.status)
-    let book: books.Book = found.book ?? throw Missing "A found book must have a row"
-    return routes.json(book->encode())
+    return routes.json(find(view.identity, id->toInt())->encode())
 }
 
 fn register(request: http.Request): web.Response {
@@ -117,10 +101,7 @@ fn create(request: http.Request): web.Response {
     let identity = auth.browserPost(request, origin, csrf)
     if not identity->isSignedIn() => return reply(http.forbidden)
     if input.values.pages > books.maxPages => return reply(http.unprocessableContent)
-    let pages: books.Pages = input.values.pages
-    let saved = sql.execute("INSERT INTO books (owner, title, pages) VALUES ($1, $2, $3)",
-        [identity.user?.subject, input.values.title, pages])
-    if not saved.ok => return reply(http.serviceUnavailable)
+    let saved = books.Book()->create(owner: owner(identity), title: input.values.title, pages: input.values.pages)
     return routes.html(page.back(), http.created)
 }
 

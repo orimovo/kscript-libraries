@@ -5,7 +5,7 @@ import './tables.kscript' { plan }
 
 if sql.verify(plan()).ok { assert(sql.rollback(plan()).ok) }
 assert(sql.migrate(plan()).ok)
-Team->create({id: 7, slug: "red"})->orRefuse()
-Team->create({id: 8, slug: "blue"})->orRefuse()
-User->create({id: 1, email: "ann@example.test", team: 7, password: "a long enough secret"})->orRefuse()
-User->create({id: 2, email: "bob@example.test", team: 7, password: "a long enough secret"})->orRefuse()
+Team->create({id: 7, slug: "red"})
+Team->create({id: 8, slug: "blue"})
+User->create({id: 1, email: "ann@example.test", team: 7, password: "a long enough secret"})
+User->create({id: 2, email: "bob@example.test", team: 7, password: "a long enough secret"})

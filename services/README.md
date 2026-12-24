@@ -56,7 +56,7 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `crypto` | Set to true for [password hashing, random tokens, HMAC-SHA256 and Ed25519](../libraries/kscript-crypto/README.md) |
 | `desktop` | Explicit local [Linux display](../libraries/kscript-desktop/README.md) for short, public dialogs |
 
-The service rejects unknown configuration fields, disabled operations and nonempty untagged SQLite databases. Protect PostgreSQL with a dedicated least-privilege role.
+The service rejects unknown configuration fields, disabled operations and SQLite files with tables that it did not make, until [`kscript db adopt`](../libraries/kscript-database/README.md#start-with-a-database-that-has-tables) takes one over. Protect PostgreSQL with a dedicated least-privilege role.
 
 ## Sign in with OpenID Connect
 
@@ -245,6 +245,33 @@ From 0.1.0-rc.20 a frame may end with bytes, and an answer may come in parts.
 | Silence of the other server | 5 seconds, then `timeout` |
 
 An answer that ends before its `Content-Length` is `network`. The host keeps the parts in a file of its own and gives it a name only after the last one. Tests: [service_bytes.rs](../tests/service_bytes.rs) and [client_files.py](../tests/client_files.py).
+## Transactions that stay open
+
+From 0.1.0-rc.20. Only the host writes the mark `held`, for the functions of `kscript/sql` that [`atomic`](../libraries/kscript-sql/README.md#read-decide-and-write-as-one-change) uses, so it always knows that something is open.
+
+| Frame | Reply |
+| --- | --- |
+| `held`, `sql.begin`, milliseconds (1 to 30000) | The depth. Inside another one it is a savepoint, up to 8. Without the mark: `host_version` |
+| `sql.commit`, depth | The depth that is left |
+| `sql.undo`, depth | The depth that is left, why it ended by itself, and the operation that was refused |
+| `done` | Rolls back what is open. The host sends it when a run or a request ends |
+
+While one is open, everything but `sql.*`, `crypto.*` and `http.jsonString` is refused with `transaction_open`, migrations too. It ends by itself at its time limit and when the pipe closes. Tests: [atomic.py](../tests/atomic.py).
+
+## Migrations
+
+From 0.1.0-rc.20. A plan is the version, the up statements and the down statements of each migration, as for `sql.migrate`.
+
+| Operation | Does |
+| --- | --- |
+| `sql.status`, plan | Dialect, `local` or `remote`, `new`, `same` or `changed`, the number of tables, and for each version that ran its place in the plan, or 0 |
+| `sql.change`, action, dry, from, take, losses, plan | `up`, `down`, `fresh` or `baseline` in one transaction, for up to 15 minutes. A loss is a version and a SELECT: when it finds a row, nothing is saved. `from` is the version the losses are for: `down` needs exactly this one and `up` at least. PostgreSQL ends it within a second after this process is gone |
+| `sql.adopt`, ending | Copies a SQLite file that another program made and marks it. It checks the file first |
+| `sql.describe` | Each table, column, index and reference of a SQLite file |
+
+On SQLite, a run that makes a table again or drops one looks at every foreign key once at the end (`sql_reference`), not at each statement. `REBUILD note,age` stands before the statements of such a copy and names the columns it leaves out. A column that is missing and not named stops it (`sql_column`), and the other indexes are made again.
+
+SQLite does not read `"note"` as a text when there is no such column, except in a migration. A text with the character `\u0000` is refused (`sql_bind`). Tests: [tests_change.rs](src/storage/tests_change.rs) and [database_command.py](../tests/database_command.py).
 
 ## Stop a read
 
