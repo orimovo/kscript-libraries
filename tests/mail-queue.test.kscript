@@ -1,72 +1,43 @@
-import "kscript/io" as io
 import "kscript/mail" as mail
 import "kscript/queue" as queue
 
+// Runs against a mail server that refuses the third letter twice, see mail_smtp.py.
 queue Letters {}
 queue Outbox(retries: 2, backoff: 0s, deadLetter: Letters) {}
 
-mail Welcome(from: "hello@books.test", subject: '{subject}', text: 'Hi {name}', html: '<p>{name}</p>') {
-    to: email, subject: string, name: string
-}
+fn note(subject: string): mail.Message => mail.compose(to: "ann@books.test", subject: subject, text: "Hi Ann")
+fn work(): queue.Result => queue.work(Outbox, fn(job) => mail.deliver(job), maxIdlePolls: 1)
 
-let key = io.readText("mail.key")
-let origin = "http://127.0.0.1:TEST_PORT"
-fn note(subject: string, name: string = "Ann"): mail.Message {
-    return mail.compose("hello@books.test", "ann@books.test", subject, "Hi " + name, html: name)
-}
+// The queue has the name of a letter, never the letter.
+let page = "<p>" + "雪 & snow "->repeat(50000) + "</p>"
+let first = mail.compose(to: "ann@books.test", subject: "Large", html: page)->bcc("bo@books.test")->attach("may.pdf", "%PDF-1.7 \u0000 end"->toBytes())
+let id = first->queue(on: Outbox, key: "large-1")
+assert(first->queue(on: Outbox, key: "large-1") == id)
+let waiting = queue.inspectWaiting("outbox", id)
+assert(waiting?.payload->startsWith("mail:") and waiting?.payload.length < 100 and waiting?.maxAttempts == 2)
+let taken = note("Other")->queue(on: Outbox, key: "large-1") catch MailError => null
+assert(taken == null and Outbox->counts().ready == 1)
+assert(note("Later")->queue(on: Outbox, delay: 90s) > id and Outbox->counts().delayed == 1)
 
-// The request only stores the mail. The payload has no key and no address of the mail service.
-let first = Welcome->message(to: "ann@books.test", subject: "Recovers", name: "Ann")->prepare(Outbox, key: "welcome-1")
-assert(first.queue == "outbox" and first.attempts == 2 and mail.restore(first.payload).subject == "Recovers")
-assert(not "{first}"->contains(key) and not "{first}"->contains(origin))
-let id = queue.send(first)
-assert(queue.send(first) == id)
+assert(work().status == queue.Ended.done)
+assert(work().status == queue.Ended.idle)
 
-// The worker tries it again when the server is down, and sends it once.
-let failed = queue.work(Outbox, fn(text) => mail.sendQueued(text, key, origin), maxIdlePolls: 1)
-assert(failed.status == queue.Ended.retried and failed.id == id and failed.code == "http")
-assert(queue.work(Outbox, fn(text) => mail.sendQueued(text, key, origin), maxIdlePolls: 1).status == queue.Ended.done)
-assert(queue.work(Outbox, fn(text) => mail.sendQueued(text, key, origin), maxIdlePolls: 1).status == queue.Ended.idle)
+// The same letter from the queue twice is sent once.
+let twice = note("Once")->queue(on: Outbox)
+let payload = queue.inspectWaiting("outbox", twice)?.payload ?? ""
+assert(mail.deliver(payload).ok and work().status == queue.Ended.done)
 
-// After the last attempt the reason has the status, never the key. An operator sends it again.
-assert(note("Busy")->prepare(Outbox).key == "")
-assert(queue.send(note("Busy")->prepare(Outbox)) > id)
-for turn in 0..2 { let tried = queue.work(Outbox, fn(text) => mail.sendQueued(text, key, origin), maxIdlePolls: 1) }
-let gone = Outbox->failures()
-assert(gone.length == 1 and gone[0].code == "http" and gone[0].message == "503" and gone[0].attempts == 2)
-assert(Outbox->rerunAll() == 1)
-for turn in 0..2 { let tried = queue.work(Outbox, fn(text) => mail.sendQueued(text, key, origin), maxIdlePolls: 1) }
-assert(Outbox->failures().length == 1 and Outbox->forgetAll() == 1)
+// A server that refuses: tried again, then kept with its status until an operator sends it again.
+let refused = note("Refused")->queue(on: Outbox, mailer: "shop")
+assert(work().status == queue.Ended.retried and work().status == queue.Ended.deadLettered)
+let failed = Outbox->failures()
+assert(failed.length == 1 and failed[0].code == "refused" and failed[0].message == "550" and failed[0].attempts == 2)
+assert(Outbox->rerunAll() == 1 and work().status == queue.Ended.done and Outbox->failures().length == 0)
 
-// A mail too long for the first format uses the second. Both come back as the same message.
-let large = note("Large", "x"->repeat(20000))
-let stored = large->prepare(Outbox)
-assert(mail.restore(stored.payload) == large and stored.payload->startsWith("mail-v2:"))
-assert(queue.send(stored) > 0)
-assert(queue.work(Outbox, fn(text) => mail.sendQueued(text, key, origin), maxIdlePolls: 1).status == queue.Ended.done)
-
-// A payload queued by an older version, and a delayed one.
-assert(queue.enqueue("outbox", note("Once")->payload()) > 0)
-assert(note("Later")->prepare(Outbox, delay: 90s).delaySeconds == 90)
-assert(queue.work(Outbox, fn(text) => mail.sendQueued(text, key, origin), maxIdlePolls: 1).status == queue.Ended.done)
-
-// Stored text that is no mail is never sent, and does not stop the worker.
-let bad = [
-    "nope", "mail-v1", "mail-v2:", 'mail-v2:{', "mail-v2:[]", "mail-v2:null",
-    note("Once")->payload()->replace("ann@books.test", "not-an-address"),
-    stored.payload->replace("ann@books.test", "not-an-address"),
-    stored.payload->replace("Large", "a\\r\\nBcc: x@example.test"),
-    stored.payload + " "
-]
-for text in bad {
-    let refused = mail.restore(text) catch MailError => null
-    assert(refused == null)
-    assert(mail.sendQueued(text, key, origin).code == "rejected")
-}
-assert(queue.enqueue("outbox", bad[7], maxAttempts: 1) > 0)
-assert(queue.work(Outbox, fn(text) => mail.sendQueued(text, key, origin), maxIdlePolls: 1).code == "rejected")
-assert(Outbox->failures()[0].code == "rejected" and Outbox->forgetAll() == 1)
-// A key that cannot be one is a failure of the attempt, not of the mail.
-assert(queue.send(note("Never")->prepare(Outbox)) > 0)
-assert(queue.work(Outbox, fn(text) => mail.sendQueued(text, "bad key", origin), maxIdlePolls: 1).code == "threw")
-assert(queue.clearReady("outbox") == 1)
+// Text that is no letter is never sent, and does not stop the worker.
+for text in ["nope", "mail-v1", "", "mail:"] { assert(not mail.deliver(text).ok) }
+assert(mail.deliver("nope").code == "rejected" and mail.deliver("mail:unknown").code == "gone")
+let real = mail.compose(to: "ann@books.test", subject: "Fake", text: "x")
+try { mail.fake() throw Missed "caught where real mail is sent" } catch MailError {}
+let shown = mail.sent() catch MailError => null
+assert(shown == null)

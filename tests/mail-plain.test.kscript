@@ -1,0 +1,31 @@
+import "kscript/mail" as mail
+
+mail.fake()
+let html = '<style>p { color: red }</style><h1>Hello&nbsp;Ann</h1><p>Your order <b>7</b> &amp; more:</p>
+<ul><li>Tea</li><li>Milk</li></ul><p><a href="https://books.test/orders/7">See it</a></p><script>bad()</script>'
+assert(mail.compose(to: "ann@books.test", subject: "Order", html: html)->send().accepted)
+let text = mail.sent()[0].text
+for part in ["Ann", "7 & more", "Tea", "Milk", "https://books.test/orders/7"] { assert(text->contains(part)) }
+for part in ["<", "color", "bad()", "&amp;"] { assert(not text->contains(part)) }
+assert(mail.sent()[0].html == html)
+
+// A text of your own stays as it is, and one of the two is needed.
+assert(mail.compose(to: "ann@books.test", subject: "Order", text: "My own", html: html)->send().accepted)
+assert(mail.sent()[1].text == "My own")
+let empty = mail.compose(to: "ann@books.test", subject: "Order", text: " ", html: "\n") catch MailError => null
+assert(empty == null)
+
+// A blank, long or broken subject, and a NUL in the text.
+for subject in [" ", "a"->repeat(257), "Hi\r\nBcc: spy@books.test", "Hi\u0000", "Hi\u2028there", "Hi\u202e"] {
+    let refused = mail.compose(to: "ann@books.test", subject: subject, text: "x") catch MailError => null
+    assert(refused == null)
+}
+let broken = mail.compose(to: "ann@books.test", subject: "Hi", text: "Tea\u0000") catch MailError => null
+assert(broken == null)
+
+// The largest mail, and one that is larger.
+let long = "\""->repeat(990000)
+assert(mail.compose(to: "ann@books.test", subject: "Long", text: long)->send().accepted)
+assert(mail.sent()[2].text.length == 990000)
+let large = mail.compose(to: "ann@books.test", subject: "Long", text: long, html: "x"->repeat(10000))->send() catch MailError => null
+assert(large == null and mail.sent().length == 3)

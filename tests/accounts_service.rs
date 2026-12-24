@@ -2,6 +2,10 @@
 //! own frames. Run with
 //! cargo test --locked --manifest-path services/Cargo.toml accounts_tests
 use super::{Access, Identity, Lifetimes, MailSettings, digest, hash_password, token};
+use crate::{
+    mail::{self, Mailer},
+    state::State,
+};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::{
@@ -9,7 +13,7 @@ use std::{
     io::{Read, Write},
     net::TcpListener,
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{Arc, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -62,6 +66,15 @@ impl Store {
     }
 
     fn open(&self, allow: &[&str], mail: Value) -> Result<Identity, &'static str> {
+        self.open_with(allow, mail, None)
+    }
+
+    fn open_with(
+        &self,
+        allow: &[&str],
+        mail: Value,
+        mailer: Option<Arc<Mailer>>,
+    ) -> Result<Identity, &'static str> {
         let access: Access = serde_json::from_value(json!({
             "keyDigest": digest(&self.key), "allow": allow
         }))
@@ -70,7 +83,10 @@ impl Store {
             .with_recovery_outbox(self.outbox().to_str())?
             .with_accounts(
                 Some(access),
-                Some(serde_json::from_value::<MailSettings>(mail).map_err(|_| "json")?),
+                Some((
+                    serde_json::from_value::<MailSettings>(mail).map_err(|_| "json")?,
+                    mailer,
+                )),
                 None,
             )
     }
@@ -1304,21 +1320,12 @@ fn mail_settings_are_checked_before_anything_is_sent() {
     );
     assert!(with(&|m| m["from"] = json!("nobody")).is_err());
     assert!(with(&|m| m["other"] = json!(1)).is_err());
-    let api = |origin: &str, key: &str| json!({"origin": origin, "key": key});
-    for bad in [
-        api("http://mail.example", "k"),
-        api("https://mail.example/v3", "k"),
-        api("https://mail.example", ""),
-        api("https://mail.example", "a\r\nb"),
-    ] {
-        assert!(with(&|m| m["sendgrid"] = bad.clone()).is_err(), "{bad}");
-    }
     // A link needs the outbox, and the times have limits.
     let settings = || serde_json::from_value::<MailSettings>(mail()).unwrap();
     assert!(
         store
             .plain()
-            .with_accounts(None, Some(settings()), None)
+            .with_accounts(None, Some((settings(), None)), None)
             .is_err()
     );
     for (seconds, ok) in [(299, false), (300, true), (3600, true), (3601, false)] {
@@ -1328,7 +1335,7 @@ fn mail_settings_are_checked_before_anything_is_sent() {
             ok
         );
     }
-    // Without `mail` there is no code to ask for, whoever asks.
+    // Without `accountMail` there is no code to ask for, whoever asks.
     let mut auth = store
         .plain()
         .with_recovery_outbox(store.outbox().to_str())
@@ -1389,6 +1396,26 @@ fn receiver(answers: Vec<u16>) -> (String, mpsc::Receiver<(String, Value)>) {
     (origin, received)
 }
 
+/// `shop` as the settings of `mail` have it, with `default` for the others.
+fn mailer(store: &Store, default: &str, origin: &str) -> Option<Arc<Mailer>> {
+    let settings = json!({
+        "default": default, "from": {"email": "shop@shop.example"},
+        "mailers": {"shop": {"transport": "sendgrid", "origin": origin, "key": "SG.fixture"}}
+    });
+    let state = State::new(store.root.join("state.sqlite"));
+    let mail = mail::Mail::open(Some(serde_json::from_value(settings).unwrap()), state).unwrap();
+    assert!(mail.sender("other").is_err());
+    mail.sender("shop").unwrap()
+}
+
+#[test]
+fn no_link_leaves_where_no_letter_does() {
+    let store = Store::new();
+    for default in ["log", "fake"] {
+        assert!(mailer(&store, default, "http://127.0.0.1:9").is_none());
+    }
+}
+
 fn until(what: &str, ready: impl Fn() -> bool) {
     let start = Instant::now();
     while !ready() {
@@ -1401,9 +1428,9 @@ fn until(what: &str, ready: impl Fn() -> bool) {
 fn the_provider_sends_and_tries_again() {
     let store = Store::new();
     let (origin, received) = receiver(vec![500, 202, 202]);
-    let mut settings = mail();
-    settings["sendgrid"] = json!({"origin": origin, "key": "SG.fixture"});
-    let mut auth = store.open(&ALL, settings).unwrap();
+    let mut auth = store
+        .open_with(&ALL, mail(), mailer(&store, "shop", &origin))
+        .unwrap();
     register(&mut auth, JO);
     let wait = Duration::from_secs(20);
     let visitor = guest(&mut auth);
