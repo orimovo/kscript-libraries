@@ -14,6 +14,8 @@ export const minimumPasswordLength: int = 15
 export const defaultSessionSeconds: SessionSeconds = 3600
 /// Life of a guest's form session when none is given, 15 minutes.
 export const defaultGuestSeconds: GuestSeconds = 900
+/// The most bytes of JSON that one value of `auth.session` holds.
+export const largestSessionValue: int = 4096
 /// The `Referrer-Policy` for every page that holds a form for a `browser*` POST.
 /// Under the default `no-referrer` a browser posts `Origin: null`, which those
 /// calls refuse. This value tells only this site where a request came from.
@@ -44,7 +46,9 @@ export enum State { guest, authenticated, invalid }
 export interface Identity { state: State, user?: User }
 
 /// Structural subset of an accepted kscript/http request. The auth package
-/// itself needs no listener grant or dependency on the HTTP adapter.
-export interface BrowserRequest { status: int, method: string, headers: map }
+/// itself needs no listener grant or dependency on the HTTP adapter. `site` is
+/// what kscript/http found: the `http.origin` of kscript.json, or an empty text
+/// for a request to another host.
+export interface BrowserRequest { status: int, method: string, headers: map, site?: string }
 /// Outcome of reading a browser request: the identity, a CSRF token and any Set-Cookie value to send.
 export interface Browser { identity: Identity, csrf: string, setCookie: string }

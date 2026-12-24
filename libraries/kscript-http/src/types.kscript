@@ -20,5 +20,8 @@ export interface Part { name: string, text?: string, file?: Upload }
 /// `body` is text. Contents that are not text, such as a picture sent on its
 /// own, are in `bytes`, and a form with files is in `parts`: `body` is then
 /// empty. `waiting` is the size of a form that is not read yet.
+/// `site` is the `http.origin` of kscript.json when the request came to it, and
+/// an empty text when it came to another host. It is not there without that key.
+/// While you develop with `--env dev` or `local` it can be `http://localhost:8000`.
 // A rejected request can carry an unknown method or an empty token.
-export interface Request { status: StatusCode, method: string, path: string, query: string, headers: map, body: string, bytes?: bytes, parts?: list<Part>, waiting?: int }
+export interface Request { status: StatusCode, method: string, path: string, query: string, headers: map, body: string, bytes?: bytes, parts?: list<Part>, waiting?: int, site?: string }

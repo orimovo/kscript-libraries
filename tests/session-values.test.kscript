@@ -1,0 +1,107 @@
+import "kscript/auth" as auth
+import "kscript/http" as http
+
+// Every kind of value that a session keeps, and what it refuses.
+enum Size { Small, Large }
+enum Pay { card(last4: string), cash }
+interface Line { id: int, count: int }
+struct Basket { items: list<int>, note?: string }
+struct Card { name: string, pin: hidden string }
+struct Maybe { name: string, pin?: hidden string }
+struct Wallet { cards: list<Card>, spare?: Card }
+struct Safe { name: string, code: private string = "s3cret-value" }
+
+fn request(cookie: string = ""): http.Request {
+    let headers: map = {host: "shop.example.test", "sec-fetch-site": "same-origin"}
+    return {status: 200, method: "GET", path: "/", query: "", body: "", site: "https://shop.example.test",
+            headers: cookie == "" ? headers : headers->set("cookie", cookie)}
+}
+
+let first = auth.browser(request())
+let session = auth.session(request(first.setCookie->before(";")))
+
+// Each kind comes back as the type of the fallback.
+let none = Basket(items: [])
+assert(session->put("basket", Basket(items: [7, 9], note: "fragile")))
+let basket: Basket = session->value("basket", none)
+assert(basket.items == [7, 9] and basket.note == "fragile")
+assert(session->put("count", 3) and session->value("count", 0) + 1 == 4)
+assert(session->put("price", 2.0) and session->value("price", 0.5) == 2.0)
+assert(session->put("open", true) and session->value("open", false))
+assert(session->put("nothing", null) and session->exists("nothing"))
+assert(session->put("size", Size.Large) and session->value("size", Size.Small) == Size.Large)
+assert(session->put("pay", Pay.card("4242")))
+assert(match session->value("pay", Pay.cash) { Pay.card(last4) => last4 == "4242", Pay.cash => false })
+let lines: list<Line> = [{id: 1, count: 2}]
+assert(session->put("lines", lines) and session->value("lines", lines)[0].count == 2)
+let address: email = "jo@example.test"
+assert(session->put("address", address) and session->value("address", address) == address)
+assert(session->flash("saved", true) and session->value("saved", false) and not session->value("saved", false))
+
+// What does not fit is the fallback, never an error, and "5" is no number.
+assert(session->put("five", "5") and session->value("five", 0) == 0 and session->value("five", "") == "5")
+assert(session->value("count", "none") == "none" and session->value("count", none).items == [])
+assert(session->value("count", Size.Small) == Size.Small and session->value("size", "") == "Large")
+assert(session->put("size", "Huge") and session->value("size", Size.Small) == Size.Small)
+assert(session->put("pay", {last4: "4242"}) and session->value("pay", Pay.cash) == Pay.cash)
+assert(session->put("basket", {items: ["x"]}) and session->value("basket", none).items == [])
+assert(session->put("lines", [{id: "x", count: 1}]) and session->value("lines", lines)[0].id == 1)
+assert(session->value("nothing", "none") == "none" and session->value("missing", 7) == 7)
+let maybe: string? = "given"
+assert(session->value("nothing", maybe) == null and session->value("missing", maybe) == "given")
+assert(session->pull("count", "none") == "none" and not session->exists("count"))
+assert(session->put("count", 3) and session->pull("count", 0) == 3 and session->pull("count", 0) == 0)
+
+// Odd names and values, and just over each limit.
+assert(session->put("empty", "") and session->value("empty", "x") == "")
+assert(session->put("empty", []) and session->value("empty", [1])->isEmpty() and session->put("empty", {}))
+assert(session->put("odd", "säv\"\\\n(x) 😀") and session->value("odd", "") == "säv\"\\\n(x) 😀")
+assert(session->put("least", -9007199254740991) and session->value("least", 0) == -9007199254740991)
+assert(not session->put("", 1) and not session->put("_own", 1) and not session->put("a"->repeat(65), 1) and session->put("a"->repeat(64), 1))
+assert(session->put("long", "x"->repeat(4094)) and not session->put("long", "x"->repeat(4095)) and not session->put("long", "é"->repeat(2048)))
+assert(session->value("long", "").length == 4094)
+assert(not session->put("long", "\n"->repeat(2048)) and not session->put("long", "x"->repeat(1000000)))
+var many: list<int> = []
+for n in 0..3000 { many = many->push(n) }
+assert(not session->put("many", many) and not session->exists("many"))
+var deep: any = 1
+for n in 0..40 { deep = [deep] }
+assert(session->put("deep", deep) and session->exists("deep"))
+assert(session->flush() > 10 and session->all()->keys()->isEmpty())
+for n in 0..32 { assert(session->put("k{n}", n)) }
+assert(not session->put("k32", 1) and session->put("k31", 2))
+assert(session->all().k7 == 7 and session->all()->keys().length == 32)
+session->flush()
+for n in 0..4 { assert(session->put("k{n}", "x"->repeat(4000))) }
+assert(not session->put("k4", "x"->repeat(4000)))
+session->flush()
+
+// A hidden value stops the call by the name of its field, and keeps nothing.
+let card = Card(name: "a", pin: "s3cret-value")
+let key: hidden string = "s3cret-value"
+fn refused(session: auth.SessionValues, value: any, field: string) {
+    for call in ["put", "flash"] {
+        let said = (call == "put" ? "{session->put("held", value)}" : "{session->flash("held", value)}") catch AuthValue => err.message
+        assert(said->contains(field) and not said->contains("s3cret"))
+    }
+    assert(session->all()->keys()->isEmpty())
+}
+refused(session, key, "held")
+refused(session, card, "held.pin")
+refused(session, [1, [card]], "held[1][0].pin")
+refused(session, {a: {b: key}}, "held.a.b")
+refused(session, Wallet(cards: [card]), "held.cards[0].pin")
+refused(session, Wallet(cards: [], spare: card), "held.spare.pin")
+refused(session, Maybe(name: "a", pin: "s3cret-value"), "held.pin")
+refused(session, Safe(name: "a"), "held.code")
+refused(session, fn(x: int): int => x, "held")
+refused(session, [fn(x: int): int => x], "held[0]")
+// Also without a session, so that a mistake shows on the first try.
+let without = auth.session(request())
+assert(("{without->put("held", card)}" catch AuthValue => "refused") == "refused" and not without->put("count", 1))
+// Null holds nothing that is hidden.
+assert(session->put("held", Maybe(name: "a")) and session->value("held", Maybe(name: "b")).name == "a")
+// A map that says itself how it is written keeps its hidden field too.
+assert(("{session->put("held", {a: 1, b: key}->jsonAs("a"))}" catch AuthValue => "refused") == "refused")
+echo session->all()
+echo "session values passed"

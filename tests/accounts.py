@@ -58,7 +58,7 @@ class Receiver(BaseHTTPRequestHandler):
             self.server.received.append(message)
 
 
-def project(cli, work, entry, sources, libraries):
+def project(cli, work, entry, sources, libraries, origin=None):
     """Locks and builds a program. Returns the commands for the VM and the executable."""
     work.mkdir()
     for name, text in sources.items():
@@ -71,7 +71,8 @@ def project(cli, work, entry, sources, libraries):
         if "kscript/" + lib in deps:
             deps["kscript/" + lib][grant] = True
     (work / "kscript.json").write_text(json.dumps({
-        "schemaVersion": 1, "http": {"referrerPolicy": ["same-origin"]}, "dependencies": deps}), encoding="utf-8")
+        "schemaVersion": 1, "http": {"referrerPolicy": ["same-origin"], **({"origin": origin} if origin else {})},
+        "dependencies": deps}), encoding="utf-8")
     exe = work / ("program" + SUFFIX)
     for args in (["lock", entry], ["check", entry, "--locked"], ["build", entry, "--out", exe, "--locked"]):
         result = subprocess.run([cli, *args], cwd=work, capture_output=True, timeout=120)
@@ -175,7 +176,7 @@ def exercise(cli, provider, root, chromium):
     # The shortest quiet time that the provider takes.
     assert sources["main.kscript"].count("idleSeconds = 172800") == 1
     sources["main.kscript"] = sources["main.kscript"].replace("idleSeconds = 172800", "idleSeconds = 300")
-    commands = project(cli, root / "accounts", "main.kscript", sources, WEB)
+    commands = project(cli, root / "accounts", "main.kscript", sources, WEB, ORIGIN)
     for index, command in enumerate(commands):
         receiver = HTTPServer(("127.0.0.1", 0), Receiver)
         receiver.key, receiver.received, receiver.failures = "SG.fixture", [], 0

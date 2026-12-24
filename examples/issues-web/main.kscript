@@ -7,9 +7,6 @@ import "./close.kscript" as closing
 import "./store.kscript" as store
 import "./views.kscript" as views
 
-// The public TLS endpoint is configuration. Never infer it from a request.
-export const origin: string = "https://issues.example.test"
-
 fn reply(status: http.StatusCode): web.Response => routes.text("", status: status)
 
 fn cookied(response: web.Response, cookie: string): web.Response => cookie == "" ? response : response->withSession(cookie)
@@ -37,9 +34,9 @@ fn login(request: http.Request): web.Response {
     if not input.ok => return reply(input.status)
     if not only(input.values, ["csrf", "address", "password"]) => return reply(http.unprocessableContent)
     let csrf: string = input.values.csrf
-    if not auth.browserPost(request, origin, csrf)->isGuest() => return reply(http.forbidden)
+    if not auth.browserPost(request, csrf)->isGuest() => return reply(http.forbidden)
     let address: email = input.values.address catch Type => return reply(http.unprocessableContent)
-    let cookie = auth.browserLogin(request, origin, csrf, address, input.values.password)
+    let cookie = auth.browserLogin(request, csrf, address, input.values.password)
     if cookie == null => return reply(http.forbidden)
     return seeOther("/login")->withSession(cookie)
 }
@@ -49,13 +46,13 @@ fn logout(request: http.Request): web.Response {
     if not input.ok => return reply(input.status)
     if not only(input.values, ["csrf"]) => return reply(http.unprocessableContent)
     let csrf: string = input.values.csrf
-    let cookie = auth.browserLogout(request, origin, csrf)
+    let cookie = auth.browserLogout(request, csrf)
     if cookie == null => return reply(http.forbidden)
     return seeOther("/login")->withSession(cookie)
 }
 
 fn signIn(request: http.Request): web.Response {
-    let view = auth.browser(request, origin)
+    let view = auth.browser(request)
     if view.identity->isGuest() => return cookied(formPage(routes.html(views.SignIn(view.csrf))), view.setCookie)
     if view.identity->isSignedIn() => return formPage(routes.html(views.SignedIn(view.csrf)))
     return cookied(reply(http.forbidden), view.setCookie)
@@ -73,7 +70,7 @@ fn page(request: http.Request, record: store.Record, csrf: string, asCard: bool,
 }
 
 fn read(request: http.Request, id: string, asCard: bool): web.Response {
-    let view = auth.browser(request, origin)
+    let view = auth.browser(request)
     if not view.identity->isSignedIn() => return cookied(reply(http.forbidden), view.setCookie)
     let key = number(id)
     if key == null => return reply(http.notFound)
@@ -127,7 +124,7 @@ fn closed(request: http.Request, issues: store.Database, subject: string, key: i
 // Both forms pass the same checks and reach the same write.
 fn write(request: http.Request, id: string, controls: map, sent: component.Submission?): web.Response {
     let csrf: string = controls.csrf
-    let identity = auth.browserPost(request, origin, csrf)
+    let identity = auth.browserPost(request, csrf)
     if not identity->isSignedIn() => return reply(http.forbidden)
     let expected = number(controls.revision)
     // Compared with the membership's team below, never used to choose it.

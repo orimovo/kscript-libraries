@@ -141,7 +141,7 @@ From 0.1.0-rc.18 the provider writes and sends the messages of [kscript/auth](..
 
 | Property | Rule |
 | --- | --- |
-| `site` | The public HTTPS origin of the application, with no trailing slash |
+| `site` | The public HTTPS origin of the application, with no trailing slash. Without `sendgrid` it can be `http://localhost:8000`, `http://127.0.0.1:8000` or `http://[::1]:8000`, with any port, to develop on one computer |
 | `from` | The sender's address |
 | `paths` | The page of each link: `reset`, `signIn`, `verify`, `address`. Defaults: `/reset-password`, `/sign-in`, `/verify-address`, `/change-address` |
 | `texts` | Your own words: `reset`, `signIn`, `verify`, `address`, `notice`, each with `subject` and `text`. `{site}`, `{minutes}` and `{link}` are filled in. `{link}` must be in each text except `notice` |

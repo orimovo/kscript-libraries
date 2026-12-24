@@ -1,0 +1,355 @@
+"""Exercise `user: auth.User`, `http.origin` and http://localhost on locked VM and standalone.
+
+    python3 -B tests/signed_in.py KSCRIPT SERVICE
+
+Loopback only, with made-up people and an SQLite file of its own.
+"""
+
+import argparse
+from contextlib import contextmanager
+import http.client
+import json
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import tempfile
+import time
+from urllib.parse import urlencode
+
+from browser_auth import configure
+
+
+ROOT = Path(__file__).resolve().parents[1]
+LIBRARIES = "auth service web query router http html middleware policy json routes"
+SITE, STAGING = "https://shop.example", "https://staging.shop.example"
+PASSWORD = "fixture passphrase only"
+FORM = "application/x-www-form-urlencoded"
+SESSION = "__Host-kscript"
+
+
+@contextmanager
+def served(command, work, errors):
+    """The address of a running program, and how many lines it wrote to stderr."""
+    with subprocess.Popen(command, cwd=work, stdout=errors, stderr=errors) as server:
+        def lines():
+            return Path(errors.name).read_text(encoding="utf-8").splitlines()
+        try:
+            end = time.monotonic() + 20
+            while not (port := [m[1] for line in lines() if (m := re.fullmatch(r"LISTENING 127\.0\.0\.1:(\d+)", line))]):
+                assert server.poll() is None and time.monotonic() < end, lines()
+                time.sleep(0.02)
+            yield ("127.0.0.1", int(port[0])), lines
+        finally:
+            server.kill()
+
+
+class Project:
+    def __init__(self, cli, work, settings):
+        self.cli, self.work = cli, work
+        work.mkdir()
+        deps = {}
+        for lib in LIBRARIES.split():
+            shutil.copytree(ROOT / "libraries" / ("kscript-" + lib), work / ("kscript-" + lib))
+            deps["kscript/" + lib] = {"path": "kscript-" + lib}
+        deps["kscript/auth"]["service"] = deps["kscript/routes"]["listen"] = True
+        shutil.copy(Path(__file__).with_suffix(".kscript"), work / "main.kscript")
+        self.manifest = {"schemaVersion": 1, "dependencies": deps, **settings}
+        self.save()
+
+    def save(self):
+        (self.work / "kscript.json").write_text(json.dumps(self.manifest), encoding="utf-8")
+
+    def lock(self):
+        for env in (None, *self.manifest["environments"]):
+            self.tool("lock", "main.kscript", *(["--env", env] if env else []))
+
+    def tool(self, *args, code=None):
+        result = subprocess.run([self.cli, *args], cwd=self.work, capture_output=True, timeout=120)
+        if code is None:
+            assert result.returncode == 0, result.stdout + result.stderr
+        else:
+            assert result.returncode and json.loads(result.stdout)["diagnostics"][0]["code"] == code, result.stdout
+        return result
+
+    def vm(self, env=None):
+        return [self.cli, "run", "main.kscript", *(["--env", env] if env else [])]
+
+    def built(self, env=None):
+        exe = self.work / f"program-{env}"
+        self.tool("build", "main.kscript", "--out", exe, "--locked", *(["--env", env] if env else []))
+        return [exe]
+
+
+class Client:
+    """A cookie jar and the headers of one page of `site`."""
+
+    def __init__(self, address, site, host=None):
+        self.address, self.site, self.jar = address, site, {}
+        self.host = host or site.split("//")[1]
+
+    def send(self, path, expected=200, method="GET", body=None, **headers):
+        sent = {"Host": self.host, "Sec-Fetch-Site": "same-origin"}
+        if method not in ("GET", "HEAD"):
+            sent["Origin"] = self.site
+        if self.jar:
+            sent["Cookie"] = "; ".join(f"{name}={value}" for name, value in self.jar.items())
+        if body is not None:
+            sent["Content-Type"] = FORM
+        sent.update({name.replace("_", "-"): value for name, value in headers.items()})
+        client = http.client.HTTPConnection(*self.address, timeout=20)
+        client.request(method, path, body, {k: v for k, v in sent.items() if v is not None})
+        reply = client.getresponse()
+        text = reply.read().decode()
+        client.close()
+        assert reply.status == expected, (path, expected, reply.status, headers, text[:200])
+        self.cookies = reply.headers.get_all("Set-Cookie", [])
+        # The host of a request is compared and never copied into an answer.
+        assert "evil" not in text + str(reply.headers), reply.headers
+        return text
+
+    def keep(self):
+        for line in self.cookies:
+            name, value = line.split(";")[0].split("=", 1)
+            self.jar[name] = value
+
+    def sign_in(self, address):
+        view = json.loads(self.send("/"))
+        assert view["state"] == "guest"
+        self.keep()
+        self.send("/sign-in", method="POST", body=urlencode({"address": address, "password": PASSWORD}), X_CSRF_Token=view["csrf"])
+        self.keep()
+        self.csrf = json.loads(self.send("/"))["csrf"]
+        return self
+
+
+def multipart(*fields):
+    lines = "".join(f'--xx\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n' for name, value in fields)
+    return {"body": lines + "--xx--\r\n", "Content_Type": "multipart/form-data; boundary=xx"}
+
+
+def on_the_site(address, site, token):
+    """A person on the configured address, and everybody who pretends."""
+    jo = Client(address, site).sign_in("jo@example.test")
+    assert set(jo.jar) == {SESSION} and all("; Secure" in line for line in jo.cookies)
+    seen = json.loads(jo.send("/seen"))
+    assert seen == {"site": site, "cookies": [SESSION]}
+    assert len(jo.cookies) == 2 and all("; Secure" in line for line in jo.cookies)
+
+    assert jo.send("/me") == "Hello Jo" and jo.send("/member") == "member"
+    jo.send("/me", method="HEAD")
+    for fetch in ("none", None):
+        jo.send("/me", Sec_Fetch_Site=fetch)
+    for wrong in ({"Sec_Fetch_Site": "cross-site"}, {"Sec_Fetch_Site": "same-site"}, {"Origin": "https://evil.example"}):
+        jo.send("/me", 401, **wrong)
+        jo.send("/member", 403, **wrong)
+
+    # A write: the proof in one field, in the header, or in both when they agree.
+    proof, other = jo.csrf, "0" * 64
+    sound = urlencode({"name": "Al", "csrf": proof})
+    for method in ("POST", "DELETE"):
+        assert jo.send("/me", method=method, body=sound).endswith("is now Al")
+    jo.send("/me", method="POST", body=sound, X_CSRF_Token=proof)
+    jo.send("/me", method="POST", body="name=Al", X_CSRF_Token=proof)
+    jo.send("/me", method="POST", body='{"name":"Al"}', Content_Type="application/json", X_CSRF_Token=proof)
+    jo.send("/me", method="POST", **multipart(("name", "Al"), ("csrf", proof)))
+    for body in ("name=Al", f"name=Al&csrf={other}", f"name=Al&csrf=&csrf={proof}", f"{sound}&csrf={proof}", f"name=Al&csrf={proof[:63]}",
+                 f"name=Al&csrf={proof.upper()}", f"name=Al&CSRF={proof}", f"name=Al&%63srf={proof}", f"{sound}{'&a=1' * 1001}"):
+        jo.send("/me", 401, method="POST", body=body)
+    jo.send("/me", 401, method="POST", body=sound, X_CSRF_Token=other)
+    jo.send("/me", 401, method="POST", body=sound, Content_Type="text/plain")
+    jo.send("/me", 401, method="POST", **multipart(("name", "Al"), ("csrf", proof), ("csrf", proof)))
+    for wrong in ({"Origin": None}, {"Origin": "null"}, {"Origin": "https://evil.example"}, {"Origin": site + ":443"},
+                  {"Origin": site.replace("https", "http")}, {"Sec_Fetch_Site": "cross-site"}, {"Sec_Fetch_Site": "none"}):
+        jo.send("/me", 401, method="POST", body=sound, **wrong)
+
+    # Another name of the same program is not the site, whatever a proxy adds.
+    host = site.split("//")[1]
+    for wrong in ("evil.example", "localhost", "127.0.0.1", host + ":443", host.upper(), "x." + host, host + ".evil.example"):
+        for headers in ({"Host": wrong}, {"Host": wrong, "X_Forwarded_Host": host, "X_Forwarded_Proto": "https"}):
+            jo.send("/me", 401, **headers)
+            jo.send("/me", 401, method="POST", body=sound, **headers)
+            jo.send("/member", 403, **headers)
+            jo.send("/visitor", 403, **headers)
+            assert json.loads(jo.send("/seen", **headers))["site"] == ""
+            assert json.loads(jo.send("/", **headers))["state"] == "invalid" and not jo.cookies
+    jo.send("/me", 400, Host=host + ".")
+    # The other way round the header changes nothing.
+    assert json.loads(jo.send("/seen", X_Forwarded_Host="evil.example"))["site"] == site
+
+    # Both credentials at once are nobody. A token alone works on any name.
+    bearer = {"Authorization": "Bearer " + token}
+    jo.send("/me", 401, **bearer)
+    jo.send("/me", 401, method="POST", body=sound, **bearer)
+    program = Client(address, site, host="10.0.0.1")
+    program.send("/me", Sec_Fetch_Site=None, **bearer)
+    program.send("/me", method="POST", body="name=Al", Origin=None, Sec_Fetch_Site=None, **bearer)
+    program.send("/me", 401)
+    program.send("/me", 401, method="POST", body="name=Al")
+    program.send("/me", 401, Authorization="Bearer " + other)
+    return jo
+
+
+def on_localhost(address):
+    """http://localhost, 127.0.0.1 and [::1] while a person develops."""
+    port = address[1]
+    for number, name in enumerate(("localhost", "127.0.0.1", "[::1]")):
+        site = f"http://{name}:{port}"
+        jo = Client(address, site).sign_in(f"local{number}@example.test")
+        mark = f"local-{port}-"
+        assert set(jo.jar) == {mark + "kscript"}
+        assert json.loads(jo.send("/seen"))["site"] == site
+        assert [line.split("=")[0] for line in jo.cookies] == ["theme", mark + "mine"]
+        assert not any("Secure" in line for line in jo.cookies) and all("; HttpOnly" in line for line in jo.cookies)
+        assert jo.send("/me") == "Hello Jo" and jo.send("/member") == "member"
+        jo.send("/me", method="POST", body=urlencode({"name": "Al", "csrf": jo.csrf}))
+        jo.send("/me", 401, method="POST", body="name=Al")
+        jo.send("/me", 401, method="POST", body=urlencode({"name": "Al", "csrf": jo.csrf}), Origin=f"http://{name}:1")
+
+        # The program sees one name. Another port, or the public name, is dropped.
+        value = jo.jar[mark + "kscript"]
+        def names(cookie):
+            return json.loads(jo.send("/seen", Cookie=cookie))["cookies"]
+        assert names(f"theme=a; {mark}kscript={value}") == ["theme", SESSION]
+        for wrong in (f"{SESSION}={value}", f"__host-kscript={value}", f"local-1-kscript={value}", f"local-{port}1-kscript={value}"):
+            assert names(wrong) == [""] and names("theme=a; " + wrong) == ["theme"]
+            jo.send("/me", 401, Cookie=wrong)
+        jo.send("/me", 401, Cookie=f"{mark}kscript={value}; {mark}kscript={value}")
+
+        # Somebody else is in between, or another name was asked for.
+        for headers in ({"X_Forwarded_For": "127.0.0.1"}, {"Forwarded": "for=127.0.0.1"}, {"Via": "1.1 x"}, {"X_Real_IP": "127.0.0.1"},
+                        {"X_Forwarded_Host": f"localhost:{port}"}, {"X_Forwarded_Proto": "http"}):
+            jo.send("/me", 401, **headers)
+            assert json.loads(jo.send("/seen", **headers))["site"] in ("", "none")
+        for wrong in ("localhost.evil.example", "evil.example", "LOCALHOST", "127.0.0.2", "127.1", "0.0.0.0"):
+            jo.send("/me", 401, Host=f"{wrong}:{port}")
+        for wrong in ("localhost.", "[::2]", "[::1", "[::1]x", "[::1]:", "[::1]:x"):
+            jo.send("/me", 400, Host=wrong)
+        for headers in ({"Origin": "http://evil.example"}, {"Sec_Fetch_Site": "cross-site"}):
+            jo.send("/me", 401, **headers)
+    # Without a port in the address the browser used port 80.
+    bare = Client(address, "http://localhost").sign_in("bare@example.test")
+    assert set(bare.jar) == {"local-80-kscript"}
+
+
+def without_a_site(address, logged):
+    """No origin and not on localhost: nobody signs in, and nobody fills the log."""
+    port = address[1]
+    for host in (f"localhost:{port}", f"127.0.0.1:{port}", "shop.example"):
+        for site in ("http://" + host, "https://" + host):
+            stranger = Client(address, site)
+            stranger.send("/", 500)
+            assert json.loads(stranger.send("/seen"))["site"] == "none"
+            assert all("; Secure" in line for line in stranger.cookies)
+            for name in (SESSION, f"local-{port}-kscript"):
+                stranger.jar = {name: "a" * 64}
+                before = len(logged())
+                for _ in range(5):
+                    stranger.send("/me", 401)
+                    stranger.send("/me", 401, method="POST", body="name=Al&csrf=" + "b" * 64)
+                assert len(logged()) == before
+
+
+def main(cli, provider, root):
+    database = root / "identity.sqlite"
+    service = configure(provider, root / "provider", {"identity": str(database)})
+    grants = ["--service", service, "--listen", "127.0.0.1:0", "--serve", "--workers", "2"]
+    token = json.loads(subprocess.run([cli, "run", "token.kscript", "--service", service], cwd=tokens(cli, root),
+                                      check=True, capture_output=True, timeout=60).stdout)["result"]["output"]
+
+    def serve(command, project, check):
+        with (root / "errors").open("w+b") as errors:
+            with served([*command, *grants, *(["--locked"] if command[0] == cli else [])], project.work, errors) as (address, lines):
+                check(address, lines)
+
+    environments = {name: {} for name in ("local", "dev", "ci", "prod")}
+    environments["staging"] = {"origin": STAGING}
+    shop = Project(cli, root / "shop", {"http": {"origin": SITE}, "environments": environments})
+    shop.lock()
+    lock = (shop.work / "kscript.lock").read_text(encoding="utf-8")
+    assert SITE in lock and STAGING in lock
+    for command, site in ((shop.vm(), SITE), (shop.built(), SITE), (shop.vm("staging"), STAGING), (shop.built("staging"), STAGING),
+                          (shop.built("local"), SITE)):
+        serve(command, shop, lambda address, _: on_the_site(address, site, token))
+    # The public address and localhost together, for a look before a release.
+    serve(shop.vm("local"), shop, lambda address, _: on_localhost(address))
+
+    # A changed address is a changed right.
+    shop.manifest["http"]["origin"] = "https://other.example"
+    shop.save()
+    shop.tool("check", "main.kscript", "--locked", code="KS_LOCK_DRIFT")
+
+    plain = Project(cli, root / "plain", {"environments": environments})
+    plain.lock()
+    for env in ("local", "dev"):
+        serve(plain.vm(env), plain, lambda address, _: on_localhost(address))
+    by_mail(cli, provider, root, plain)
+    # Never in a build, and in no other environment.
+    for command in (plain.vm(), plain.vm("ci"), plain.vm("prod"), plain.built(), plain.built("local"), plain.built("dev")):
+        serve(command, plain, without_a_site)
+
+
+def by_mail(cli, provider, root, project):
+    """Sign up and sign in with a link on localhost, without a key and without a mail service."""
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    outbox = root / "outbox"
+    outbox.mkdir(mode=0o700)
+    mail = {"from": "site@example.test"}
+    settings = {"identity": str(root / "mailed.sqlite"), "recoveryOutbox": str(outbox)}
+
+    def started(site, **more):
+        service = configure(provider, root / "mailed", {**settings, "mail": {**mail, "site": site, **more}})
+        return subprocess.run([cli, "run", "token.kscript", "--service", service], cwd=root / "tokens",
+                              capture_output=True, timeout=60).returncode == 0
+
+    for wrong in ("http://localhost.example", "http://evil.example", "http://localhost:0", "http://localhost:080", "http://localhost:8000/",
+                  "http://a@localhost", "http://LOCALHOST", "http://[::1", "http://127.0.0.2", "http://localhost:99999", "HTTP://localhost"):
+        assert not started(wrong), wrong
+    # A mail service would send this link to somebody's other computer.
+    assert not started("http://localhost", sendgrid={"key": "none", "origin": "http://127.0.0.1:1"})
+    site = f"http://localhost:{port}"
+    service = configure(provider, root / "mailed", {**settings, "mail": {**mail, "site": site}})
+    with (root / "errors").open("w+b") as errors, served(
+            [*project.vm("local"), "--service", service, "--listen", f"127.0.0.1:{port}", "--serve", "--locked"], project.work, errors) as (address, _):
+        jo = Client(address, site).sign_in("jo@example.test")
+        jo = Client(address, site)
+        view = json.loads(jo.send("/"))
+        jo.keep()
+        assert jo.send("/ask", method="POST", body="address=jo%40example.test", X_CSRF_Token=view["csrf"]) == "true"
+        (message,) = [json.loads(file.read_text(encoding="utf-8")) for file in outbox.glob("ks-sign-in-*.json")]
+        assert message["address"] == "jo@example.test" and message["link"].startswith(site + "/sign-in?code=")
+        assert message["link"] in message["text"] and "http://" not in message["subject"]
+        jo.send("/me", 401)
+        jo.send("/redeem", method="POST", body="code=" + message["link"].split("=")[1], X_CSRF_Token=view["csrf"])
+        jo.keep()
+        assert jo.send("/me") == "Hello Jo"
+
+
+def tokens(cli, root):
+    """A person with a bearer token."""
+    work = root / "tokens"
+    work.mkdir()
+    for lib in ("auth", "service", "http"):
+        shutil.copytree(ROOT / "libraries" / ("kscript-" + lib), work / ("kscript-" + lib))
+    deps = {f"kscript/{lib}": {"path": "kscript-" + lib} for lib in ("auth", "service", "http")}
+    deps["kscript/auth"]["service"] = True
+    (work / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "dependencies": deps}), encoding="utf-8")
+    (work / "token.kscript").write_text(f'''import "kscript/auth" as auth
+auth.register("bot@example.test", "{PASSWORD}", "Bot")
+echo auth.login("bot@example.test", "{PASSWORD}")?.token ?? ""
+''', encoding="utf-8")
+    subprocess.run([cli, "lock", "token.kscript"], cwd=work, check=True, capture_output=True, timeout=60)
+    return work
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("cli", type=Path)
+    parser.add_argument("provider", type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as directory:
+        main(args.cli.resolve(), args.provider.resolve(), Path(directory).resolve())
+    print("signed_in passed")

@@ -1,0 +1,63 @@
+import "kscript/auth" as auth
+import "kscript/http" as http
+import "kscript/routes" as routes
+import "kscript/web" as web
+
+// The program of signed_in.py: who is signed in, on the site and on localhost.
+interface Rename { name: string }
+interface Ask { address: email }
+interface Redeem { code: string }
+interface Credentials { address: email, password: string }
+
+fn show(request: http.Request): web.Response {
+    let view = auth.browser(request)
+    let body = {state: "{view.identity.state}", csrf: view.csrf}->toJson()
+    let response = routes.json(body)
+    return view.setCookie == "" ? response : response->withSession(view.setCookie)
+}
+
+fn signIn(request: http.Request, input: Credentials): web.Response {
+    auth.register(input.address, input.password, "Jo")
+    let cookie = auth.browserLogin(request, request->header("X-CSRF-Token") ?? "", input.address, input.password)
+    return cookie == null ? routes.text("", http.forbidden) : routes.text("in")->withSession(cookie)
+}
+
+// The link comes from the outbox of the provider.
+fn ask(request: http.Request, input: Ask): string {
+    return "{auth.requestLogin(request, request->header("X-CSRF-Token") ?? "", input.address)}"
+}
+
+fn redeem(request: http.Request, input: Redeem): web.Response {
+    let cookie = auth.loginWithCode(request, request->header("X-CSRF-Token") ?? "", input.code)
+    return cookie == null ? routes.text("", http.forbidden) : routes.text("in")->withSession(cookie)
+}
+
+fn me(user: auth.User): string => "Hello {user.name}"
+
+fn rename(user: auth.User, input: Rename): string {
+    echo "handled"
+    return "{user.name} is now {input.name}"
+}
+
+// What the program sees, never what another host made up.
+fn seen(request: http.Request): web.Response {
+    let names = "{request.headers->get("cookie", "")}"->split("; ")->map(fn(part) => part->before("="))
+    return routes.json({site: request.site ?? "none", cookies: names}->toJson())
+        ->addCookie({name: "theme", value: "dark", maxAge: 60})->addCookie({name: "__Host-mine", value: "1", maxAge: 60})
+}
+
+fn member(): string => "member"
+fn visitor(): string => "visitor"
+
+routes {
+    get("/", show)
+    post("/sign-in", signIn)
+    post("/ask", ask)
+    post("/redeem", redeem)
+    get("/me", me)
+    post("/me", rename)
+    delete("/me", rename)
+    get("/seen", seen)
+    get("/member", member)->use(auth.member)
+    get("/visitor", visitor)->use(auth.visitor)
+}

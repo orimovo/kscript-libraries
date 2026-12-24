@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "main": "main.kscript",
-  "http": { "referrerPolicy": ["same-origin"] },
+  "http": { "origin": "https://books.example.test", "referrerPolicy": ["same-origin"] },
   "dependencies": {
     "example/book-card": { "path": "card" },
     "kscript/auth": { "path": "kscript-auth", "service": true },

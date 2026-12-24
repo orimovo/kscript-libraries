@@ -120,24 +120,49 @@ export fn authenticate(authorization: string?): Identity {
 
 /// The signed-in user of a request, for a handler or guard that asks for one:
 /// `fn store(user: auth.User, input: NewBook)`. It takes a bearer token on any
-/// request, and the session cookie on GET and HEAD. `null` for anything else, so
-/// a handler that needs a user answers 401 before it runs. A cookie on a write
-/// needs the origin and the proof of the form: call `identify` there.
+/// request, and the session cookie of `browser`. A cookie counts on the
+/// `http.origin` of kscript.json only, and on anything but GET and HEAD also
+/// needs the proof of the form: one field `csrf`, or the header `X-CSRF-Token`.
+/// `null` for anything else, so a handler that needs a user answers 401 before
+/// it runs. A form with files over 1 MiB is not read yet here: send the header.
 // Reads the header map directly: calling kscript/http would require its host
 // delegations here, and this library needs none.
 export fn provide(request: http.Request): User? {
-    if request.headers->has("authorization") or reads(request) {
-        // The site is not known here. The browser says whether the request comes from it.
-        let host: string = request.headers->get("host", "")
-        return identify(request, "https://" + host->lower()).user
+    let headers = request.headers
+    // Without a credential there is nobody to ask for, and no body to read.
+    if not headers->has("authorization") and not headers->has("cookie") { return null }
+    return identify(request, reads(request) or headers->has("authorization") ? "" : proof(request)).user
+}
+
+// The proof that came with a write. Two of them are none.
+fn proof(request: http.Request): string {
+    let sent: string = request.headers->get("x-csrf-token", "")
+    let held = proofs(request)
+    if held.length > 1 or (held.length == 1 and sent != "" and held[0] !== sent) { return "" }
+    return held.length == 1 ? held[0] : sent
+}
+
+fn proofs(request: http.Request): list<string> {
+    var found: list<string> = []
+    for part in request.parts ?? [] {
+        if part.name === "csrf" { found = found->push(part.text ?? "") }
     }
-    return null
+    let kind: string = request.headers->get("content-type", "")
+    if kind->before(";")->trim()->lower() != "application/x-www-form-urlencoded" { return found }
+    let body = request.body
+    // A form has fewer fields. Splitting more would only cost memory.
+    if body.length - body->replace("&", "").length > 1000 { return found }
+    for field in body->split("&") {
+        if field->startsWith("csrf=") { found = found->push(field->slice(5)) }
+    }
+    return found
 }
 
 /// Who sent a request: a bearer token, or else the session cookie. One handler
-/// serves both. With a cookie, anything but GET and HEAD also needs the exact
-/// `origin` and the `csrf` proof of the form. Both credentials at once are invalid.
-export fn identify(request: BrowserRequest, origin: string, csrf: string = ""): Identity {
+/// serves both. A cookie counts on the `http.origin` of kscript.json only, and on
+/// anything but GET and HEAD also needs the `csrf` proof of the form. Both
+/// credentials at once are invalid.
+export fn identify(request: BrowserRequest, csrf: string = ""): Identity {
     let headers = request.headers
     let cookies: string = headers->get("cookie", "")
     if headers->has("authorization") {
@@ -145,7 +170,7 @@ export fn identify(request: BrowserRequest, origin: string, csrf: string = ""): 
     }
     let secret = browserSecret(headers)
     if secret == "" { return {state: State.guest, user: null} }
-    if secret == null or not sameOrigin(request, origin) { return invalidBrowser().identity }
+    if secret == null or not sameOrigin(request) { return invalidBrowser().identity }
     if reads(request) { return readBrowser(service.call(["auth.browser", secret, "v2"]), false).identity }
     if not isHex256(csrf) { return invalidBrowser().identity }
     return readBrowser(service.call(["auth.browserPost", secret, csrf, "v2"]), false).identity
@@ -222,15 +247,21 @@ enum BrowserMethod { GET, HEAD, POST }
 
 fn reads(request: BrowserRequest): bool => request.method in [BrowserMethod.GET, BrowserMethod.HEAD]
 
-fn sameOrigin(request: BrowserRequest, origin: string): bool {
+fn sameOrigin(request: BrowserRequest): bool {
     const acceptedStatus = 200
     let headers = request.headers
-    if request.status != acceptedStatus or not origin->startsWith("https://") { return false }
-    let host: string = headers->get("host", "")
-    if host == "" or "https://" + host->lower() !== origin { return false }
-    let site = headers->get("sec-fetch-site", "same-origin")
-    if not reads(request) { return site === "same-origin" and headers->get("origin", "") === origin }
-    return site in ["none", "same-origin"] and headers->get("origin", origin) === origin
+    // kscript/http compared the host already. Nothing here reads that header.
+    let own = request.site ?? ""
+    if request.status != acceptedStatus or own == "" { return false }
+    let from = headers->get("sec-fetch-site", "same-origin")
+    if not reads(request) { return from === "same-origin" and headers->get("origin", "") === own }
+    return from in ["none", "same-origin"] and headers->get("origin", own) === own
+}
+
+// Sessions in a browser belong to one site, which a visitor must not choose.
+fn known(request: BrowserRequest) {
+    if request.site != null { return }
+    throw AuthService 'Accounts in a browser need the address of your site. Add "http": {"origin": "https://shop.example"} to kscript.json and run kscript lock. To develop, start with --env local and open http://localhost on this computer. A container or a forwarded port counts as another computer.'
 }
 
 fn invalidBrowser(setCookie: string = ""): Browser {
@@ -247,23 +278,24 @@ fn readBrowser(reply: service.Reply, clear: bool, sameSite: http.SameSite = http
     return {identity: {state: State.authenticated, user: record(values->slice(1))}, csrf: values[0], setCookie: ""}
 }
 
-// Who the request is, by token or by session cookie. It starts no session,
-// changes nothing and needs no configured origin: the session cookie belongs
-// to the host the browser named, so that host is the origin to compare with.
+// Who the request is, by token or by session cookie. It starts no session and
+// changes nothing.
 fn caller(request: http.Request): Identity {
     let nobody: Identity = {state: State.invalid, user: null}
     let headers = request.headers
     let secret = sessionSecret(headers)
     if secret == null { return nobody }
     if headers->has("authorization") { return secret == "" ? authenticate(headers.authorization) : nobody }
-    let site: string = headers->get("sec-fetch-site", "same-origin")
-    let host: string = headers->get("host", "")
-    let own = "https://" + host->lower()
+    let from: string = headers->get("sec-fetch-site", "same-origin")
+    // Without `http.origin` there is no site to compare with, so a cookie says
+    // nothing and only a request without an Origin header can be a visitor's.
+    let own = request.site
+    if own == "" or (own == null and secret != "") { return nobody }
     // A browser may leave the cookie out of a request from another site, so
     // such a request is neither signed in nor a visitor. Only a cookie makes a
     // write need its origin: a program without one sends none.
-    let origin: string = headers->get("origin", reads(request) or secret == "" ? own : "")
-    if host == "" or origin !== own or not (site === "same-origin" or (reads(request) and site === "none")) { return nobody }
+    let origin: string? = headers->get("origin", reads(request) or secret == "" ? own : "")
+    if origin !== own or not (from === "same-origin" or (reads(request) and from === "none")) { return nobody }
     if secret == "" { return {state: State.guest, user: null} }
     let reply = service.call(["auth.browser", secret, "v2"])
     // A session that ended is worth as much as none.
@@ -283,10 +315,11 @@ export fn member(request: http.Request): bool => isSignedIn(caller(request))
 /// visitor. A bad token, a malformed cookie or another site is not.
 export fn visitor(request: http.Request): bool => isGuest(caller(request))
 
-/// Read or begin a browser session for a same-origin GET over HTTPS. Returns an invalid identity for cross-site, malformed or ambiguous cookies, and sets a Secure HttpOnly cookie only when a new guest session starts. The cookie is SameSite=Lax unless `sameSite` or the app's `http.sessionSameSite` says Strict.
+/// Read or begin a browser session for a same-origin GET on the `http.origin` of kscript.json. Returns an invalid identity for cross-site, malformed or ambiguous cookies, and sets a Secure HttpOnly cookie only when a new guest session starts. The cookie is SameSite=Lax unless `sameSite` or the app's `http.sessionSameSite` says Strict.
 /// A guest is not stored. `guestSeconds` is how long a new one lasts, for example to keep a basket.
-export fn browser(request: BrowserRequest, origin: string, sameSite: http.SameSite = http.SameSite.Lax, guestSeconds: GuestSeconds = defaultGuestSeconds): Browser {
-    if request.method != BrowserMethod.GET or not sameOrigin(request, origin) { return invalidBrowser() }
+export fn browser(request: BrowserRequest, sameSite: http.SameSite = http.SameSite.Lax, guestSeconds: GuestSeconds = defaultGuestSeconds): Browser {
+    known(request)
+    if request.method != BrowserMethod.GET or not sameOrigin(request) { return invalidBrowser() }
     let secret = browserSecret(request.headers)
     if secret == null { return invalidBrowser() }
     if secret != "" { return readBrowser(service.call(["auth.browser", secret, "v2"]), true, sameSite) }
@@ -299,17 +332,19 @@ export fn browser(request: BrowserRequest, origin: string, sameSite: http.SameSi
 /// True when a link on another site, such as webmail, opened this page. `browser`
 /// refuses that request, and a browser keeps a Strict cookie back from it. Answer
 /// with a page that opens the same address again. That visit comes from your site.
-export fn fromLink(request: BrowserRequest, origin: string): bool {
+export fn fromLink(request: BrowserRequest): bool {
+    known(request)
     let headers = request.headers
     let own = headers->set("sec-fetch-site", "same-origin")
-    return sameOrigin({status: request.status, method: request.method, headers: own}, origin) and
+    return sameOrigin({status: request.status, method: request.method, headers: own, site: request.site}) and
         headers->get("sec-fetch-site", "") in ["cross-site", "same-site"] and
         headers->get("sec-fetch-mode", "") == "navigate" and headers->get("sec-fetch-dest", "") == "document"
 }
 
-fn post(request: BrowserRequest, origin: string, csrf: string, operation: string, args: list<string>): service.Reply {
+fn post(request: BrowserRequest, csrf: string, operation: string, args: list<string>): service.Reply {
+    known(request)
     let denied: service.Reply = {ok: false, code: "credentials", values: []}
-    if request.method != BrowserMethod.POST or not sameOrigin(request, origin) or not isHex256(csrf) { return denied }
+    if request.method != BrowserMethod.POST or not sameOrigin(request) or not isHex256(csrf) { return denied }
     let secret = browserSecret(request.headers)
     if secret == null or secret == "" { return denied }
     var fields = [operation, secret, csrf]
@@ -323,8 +358,8 @@ fn post(request: BrowserRequest, origin: string, csrf: string, operation: string
 // credential and the CSRF proof inside the service for every operation.
 /// A validated application POST. Account mutations below also check the
 /// credential and the CSRF proof inside the service for every operation.
-export fn browserPost(request: BrowserRequest, origin: string, csrf: string): Identity {
-    let reply = post(request, origin, csrf, "auth.browserPost", ["v2"])
+export fn browserPost(request: BrowserRequest, csrf: string): Identity {
+    let reply = post(request, csrf, "auth.browserPost", ["v2"])
     return readBrowser(reply, false).identity
 }
 
@@ -346,13 +381,13 @@ fn signIn(reply: service.Reply, sameSite: http.SameSite): SignIn? {
 }
 
 /// Register an account from a validated same-origin POST. The CSRF proof and session cookie are checked by the service.
-export fn browserRegister(request: BrowserRequest, origin: string, csrf: string, address: email, password: string, name: string = "", facts: map? = null): bool {
-    return accepted(post(request, origin, csrf, "auth.browserRegister", ["{address}", password, name, json(facts)]))
+export fn browserRegister(request: BrowserRequest, csrf: string, address: email, password: string, name: string = "", facts: map? = null): bool {
+    return accepted(post(request, csrf, "auth.browserRegister", ["{address}", password, name, json(facts)]))
 }
 
 /// Change the name or the facts of the signed-in person. What is left out stays, and `facts` replaces all of them.
-export fn update(request: BrowserRequest, origin: string, csrf: string, name: string? = null, facts: map? = null): bool {
-    return accepted(post(request, origin, csrf, "auth.update", changes(name, facts)))
+export fn update(request: BrowserRequest, csrf: string, name: string? = null, facts: map? = null): bool {
+    return accepted(post(request, csrf, "auth.update", changes(name, facts)))
 }
 
 fn changes(name: string?, facts: map?): list<string> {
@@ -364,91 +399,91 @@ fn changes(name: string?, facts: map?): list<string> {
 
 /// Log in from a validated same-origin POST. Returns the new session cookie header, or null when rejected.
 /// With `idleSeconds` the session also ends after that long without a visit.
-export fn browserLogin(request: BrowserRequest, origin: string, csrf: string, address: email, password: string, ttlSeconds: SessionSeconds = defaultSessionSeconds, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): string? {
-    return issued(post(request, origin, csrf, "auth.browserLogin", ["{address}", password, "{ttlSeconds}", seconds(idleSeconds)]), sameSite)
+export fn browserLogin(request: BrowserRequest, csrf: string, address: email, password: string, ttlSeconds: SessionSeconds = defaultSessionSeconds, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): string? {
+    return issued(post(request, csrf, "auth.browserLogin", ["{address}", password, "{ttlSeconds}", seconds(idleSeconds)]), sameSite)
 }
 
 /// `browserLogin` that also gives the person, so that the same handler can move what a guest made to the account.
-export fn attempt(request: BrowserRequest, origin: string, csrf: string, address: email, password: string, ttlSeconds: SessionSeconds = defaultSessionSeconds, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): SignIn? {
-    return signIn(post(request, origin, csrf, "auth.browserLogin", ["{address}", password, "{ttlSeconds}", seconds(idleSeconds), "v2"]), sameSite)
+export fn attempt(request: BrowserRequest, csrf: string, address: email, password: string, ttlSeconds: SessionSeconds = defaultSessionSeconds, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): SignIn? {
+    return signIn(post(request, csrf, "auth.browserLogin", ["{address}", password, "{ttlSeconds}", seconds(idleSeconds), "v2"]), sameSite)
 }
 
 /// Mail a link that signs a guest in, in this browser only. True for every address, so the page can say no more than "look in your mailbox".
-export fn requestLogin(request: BrowserRequest, origin: string, csrf: string, address: email): bool {
-    return accepted(post(request, origin, csrf, "auth.requestCode", ["signIn", "{address}"]))
+export fn requestLogin(request: BrowserRequest, csrf: string, address: email): bool {
+    return accepted(post(request, csrf, "auth.requestCode", ["signIn", "{address}"]))
 }
 
 /// Sign in with the code from the mailed link. Returns the new session cookie header, or null for a code that is wrong, used, too old or from another browser.
-export fn loginWithCode(request: BrowserRequest, origin: string, csrf: string, code: string, ttlSeconds: SessionSeconds = defaultSessionSeconds, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): string? {
-    return issued(post(request, origin, csrf, "auth.redeemCode", ["signIn", code, "{ttlSeconds}", seconds(idleSeconds)]), sameSite)
+export fn loginWithCode(request: BrowserRequest, csrf: string, code: string, ttlSeconds: SessionSeconds = defaultSessionSeconds, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): string? {
+    return issued(post(request, csrf, "auth.redeemCode", ["signIn", code, "{ttlSeconds}", seconds(idleSeconds)]), sameSite)
 }
 
 /// `loginWithCode` that also gives the person.
-export fn attemptCode(request: BrowserRequest, origin: string, csrf: string, code: string, ttlSeconds: SessionSeconds = defaultSessionSeconds, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): SignIn? {
-    return signIn(post(request, origin, csrf, "auth.redeemCode", ["signIn", code, "{ttlSeconds}", seconds(idleSeconds), "v2"]), sameSite)
+export fn attemptCode(request: BrowserRequest, csrf: string, code: string, ttlSeconds: SessionSeconds = defaultSessionSeconds, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): SignIn? {
+    return signIn(post(request, csrf, "auth.redeemCode", ["signIn", code, "{ttlSeconds}", seconds(idleSeconds), "v2"]), sameSite)
 }
 
 /// Replace the browser session secret after a validated POST. Returns the new cookie header, or null.
-export fn browserRotate(request: BrowserRequest, origin: string, csrf: string, sameSite: http.SameSite = http.SameSite.Lax): string? {
-    return issued(post(request, origin, csrf, "auth.browserRotate", []), sameSite)
+export fn browserRotate(request: BrowserRequest, csrf: string, sameSite: http.SameSite = http.SameSite.Lax): string? {
+    return issued(post(request, csrf, "auth.browserRotate", []), sameSite)
 }
 
 /// End the browser session after a validated POST. Returns a cookie header that clears it, or null.
 /// `everywhere` ends every session, bearer login and unused code of the person. With `tokens` it ends the named tokens too.
-export fn browserLogout(request: BrowserRequest, origin: string, csrf: string, everywhere: bool = false, tokens: bool = false): string? {
+export fn browserLogout(request: BrowserRequest, csrf: string, everywhere: bool = false, tokens: bool = false): string? {
     // Tokens alone would sign nobody out, so asking for them means everywhere.
     let args = tokens ? ["everywhere", "tokens"] : everywhere ? ["everywhere"] : []
-    return accepted(post(request, origin, csrf, "auth.browserLogout", args)) ? cookie("", 0) : null
+    return accepted(post(request, csrf, "auth.browserLogout", args)) ? cookie("", 0) : null
 }
 
 /// Change the password after a validated POST that supplies the current one. Returns a cookie header that clears the session, or null.
-export fn changePassword(request: BrowserRequest, origin: string, csrf: string, current: string, password: string): string? {
-    return accepted(post(request, origin, csrf, "auth.changePassword", [current, password])) ? cookie("", 0) : null
+export fn changePassword(request: BrowserRequest, csrf: string, current: string, password: string): string? {
+    return accepted(post(request, csrf, "auth.changePassword", [current, password])) ? cookie("", 0) : null
 }
 
 /// Ask for a password recovery code after a validated POST. Returns whether the service accepted the request.
-export fn requestRecovery(request: BrowserRequest, origin: string, csrf: string, address: email): bool {
-    return accepted(post(request, origin, csrf, "auth.requestRecovery", ["{address}"]))
+export fn requestRecovery(request: BrowserRequest, csrf: string, address: email): bool {
+    return accepted(post(request, csrf, "auth.requestRecovery", ["{address}"]))
 }
 
 /// Reset the password with a recovery code after a validated POST. Returns a cookie header that clears the session, or null.
-export fn resetPassword(request: BrowserRequest, origin: string, csrf: string, code: string, password: string): string? {
-    return accepted(post(request, origin, csrf, "auth.resetPassword", [code, password])) ? cookie("", 0) : null
+export fn resetPassword(request: BrowserRequest, csrf: string, code: string, password: string): string? {
+    return accepted(post(request, csrf, "auth.resetPassword", [code, password])) ? cookie("", 0) : null
 }
 
 /// Mail the signed-in person a link that confirms the address of the account. True also when it is confirmed already.
-export fn requestVerification(request: BrowserRequest, origin: string, csrf: string): bool {
-    return accepted(post(request, origin, csrf, "auth.requestCode", ["verify"]))
+export fn requestVerification(request: BrowserRequest, csrf: string): bool {
+    return accepted(post(request, csrf, "auth.requestCode", ["verify"]))
 }
 
 /// Confirm an address with the code from the link and the same person signed in, on any device. The user then has `verifiedAt`.
-export fn verifyAddress(request: BrowserRequest, origin: string, csrf: string, code: string): bool {
-    return accepted(post(request, origin, csrf, "auth.redeemCode", ["verify", code]))
+export fn verifyAddress(request: BrowserRequest, csrf: string, code: string): bool {
+    return accepted(post(request, csrf, "auth.redeemCode", ["verify", code]))
 }
 
 /// Mail a link to a new address, and a notice to the old one. True also when another account has it. An account with a password must give it.
-export fn requestAddress(request: BrowserRequest, origin: string, csrf: string, address: email, password: string = ""): bool {
-    return accepted(post(request, origin, csrf, "auth.requestCode", ["address", "{address}", password]))
+export fn requestAddress(request: BrowserRequest, csrf: string, address: email, password: string = ""): bool {
+    return accepted(post(request, csrf, "auth.requestCode", ["address", "{address}", password]))
 }
 
 /// Use the new address, with the code from the link and the same person signed in.
-export fn changeAddress(request: BrowserRequest, origin: string, csrf: string, code: string): bool {
-    return accepted(post(request, origin, csrf, "auth.redeemCode", ["address", code]))
+export fn changeAddress(request: BrowserRequest, csrf: string, code: string): bool {
+    return accepted(post(request, csrf, "auth.redeemCode", ["address", code]))
 }
 
 /// Delete the account of the signed-in person with its sessions and codes. Returns a cookie header that clears the session, or null. An account with a password must give it. Without one the person must have signed in within ten minutes.
-export fn deleteAccount(request: BrowserRequest, origin: string, csrf: string, password: string = ""): string? {
-    return accepted(post(request, origin, csrf, "auth.deleteAccount", [password])) ? cookie("", 0) : null
+export fn deleteAccount(request: BrowserRequest, csrf: string, password: string = ""): string? {
+    return accepted(post(request, csrf, "auth.deleteAccount", [password])) ? cookie("", 0) : null
 }
 
 /// Make a named token for a program, from the page of the signed-in person. Show it once: nothing gives it back. An account with a password must give it, and without one the person must have signed in within ten minutes. Null when that fails, for a name that is empty or over 64 characters, or 50 live tokens.
-export fn createToken(request: BrowserRequest, origin: string, csrf: string, name: string, password: string = "", ttlSeconds: TokenSeconds? = null): NewToken? {
-    return newToken(post(request, origin, csrf, "auth.token.create", [name, password, seconds(ttlSeconds)]))
+export fn createToken(request: BrowserRequest, csrf: string, name: string, password: string = "", ttlSeconds: TokenSeconds? = null): NewToken? {
+    return newToken(post(request, csrf, "auth.token.create", [name, password, seconds(ttlSeconds)]))
 }
 
 /// The named tokens of the signed-in person, on a GET. A token that ended by itself stays for a week.
-export fn tokens(request: BrowserRequest, origin: string): list<Token> {
-    let secret = own(request, origin)
+export fn tokens(request: BrowserRequest): list<Token> {
+    let secret = own(request)
     if secret == "" { return [] }
     let reply = service.call(["auth.token.list", secret])
     if not reply.ok and reply.code != "credentials" => throw AuthService "Expected a list of tokens"
@@ -456,21 +491,22 @@ export fn tokens(request: BrowserRequest, origin: string): list<Token> {
 }
 
 /// End a named token of the signed-in person by its `id`.
-export fn revokeToken(request: BrowserRequest, origin: string, csrf: string, id: int): bool {
-    return accepted(post(request, origin, csrf, "auth.token.revoke", ["{id}"]))
+export fn revokeToken(request: BrowserRequest, csrf: string, id: int): bool {
+    return accepted(post(request, csrf, "auth.token.revoke", ["{id}"]))
 }
 
 // The session secret of a request from this site, or an empty text.
-fn own(request: BrowserRequest, origin: string): string {
-    return sameOrigin(request, origin) ? browserSecret(request.headers) ?? "" : ""
+fn own(request: BrowserRequest): string {
+    known(request)
+    return sameOrigin(request) ? browserSecret(request.headers) ?? "" : ""
 }
 
 /// The values kept with this browser's session: a theme, a basket, a form in steps. A guest's values come along when the person signs in. They end with the session.
 /// `setCookie` is for a cookie that you only just got, on a visitor's first page or right after a sign-in: pass the one that you send.
-export fn session(request: BrowserRequest, origin: string, setCookie: string = ""): SessionValues {
+export fn session(request: BrowserRequest, setCookie: string = ""): SessionValues {
     let fresh = setCookie->after("=")->before(";")
-    let sent = own(request, origin)
-    return SessionValues(secret: isHex256(fresh) and sameOrigin(request, origin) ? fresh : sent)
+    let sent = own(request)
+    return SessionValues(secret: isHex256(fresh) and sameOrigin(request) ? fresh : sent)
 }
 
 fn kept(secret: string, operation: string, args: list<string>): service.Reply {
@@ -484,37 +520,80 @@ fn kept(secret: string, operation: string, args: list<string>): service.Reply {
 
 fn count(reply: service.Reply): int => reply.ok ? reply.values[0]->toInt(0) : 0
 
+// What a value weighs, in characters, up to just over what fits. A hidden value
+// must not leave the program, so its field stops the call before anything is kept.
+fn weigh(value: any, name: string, depth: int = 0): int {
+    let kind = value->type()
+    if kind == "hidden" => throw AuthValue "A session keeps no hidden value: {name}"
+    if kind == "list" {
+        let items: list = value
+        var size = 2
+        var at = 0
+        for item in items {
+            size += 1 + weigh(item, "{name}[{at}]", depth + 1)
+            if size > largestSessionValue { return size }
+            at += 1
+        }
+        return size
+    }
+    if kind == "map" {
+        let fields: map = value
+        var size = 2
+        for field in fields->keys() {
+            size += 3 + field.length + weigh(fields[field], "{name}.{field}", depth + 1)
+            if size > largestSessionValue { return size }
+        }
+        return size
+    }
+    if kind == "string" { return "{value}".length }
+    if not (kind in ["int", "float", "bool", "null", "money", "duration", "email", "handle", "uuid", "filePath"]) => throw AuthValue "A session keeps plain data only: {name}"
+    return 1
+}
+
+// JSON, or null for more than one value may hold.
+fn written(value: any, key: string): string? {
+    return weigh(value, key) > largestSessionValue ? null : value->toJson()
+}
+
 export struct SessionValues {
     secret: private string
 
     // Not `get` and `has`: on a type from a package those call the methods of a map.
-    /// The value, or `fallback` when there is none.
-    fn value(key: string, fallback: string = ""): string {
+    /// The value, as the type of `fallback`. `fallback` when there is none, or when what is kept does not fit that type.
+    fn value<T>(key: string, fallback: T): T catch fallback {
         let reply = kept(this.secret->reveal(), "get", [key])
-        return reply.ok ? reply.values[0] : fallback
+        if not reply.ok { return fallback }
+        return reply.values[0]->parseJson() catch Type => fallback
     }
 
-    /// The value, which is then removed.
-    fn pull(key: string, fallback: string = ""): string {
+    /// The same as `value`, and the value is then removed, also when it does not fit.
+    fn pull<T>(key: string, fallback: T): T catch fallback {
         let reply = kept(this.secret->reveal(), "pull", [key])
-        return reply.ok ? reply.values[0] : fallback
+        if not reply.ok { return fallback }
+        return reply.values[0]->parseJson() catch Type => fallback
     }
 
-    /// Keep a text under a name of 1 to 64 characters from `a-z`, `A-Z`, `0-9`, `_`, `-` and `.` that starts with no `_`. False without a session, or over a limit: 32 values, 4,096 bytes each, 16 KiB together.
-    fn put(key: string, value: string): bool => kept(this.secret->reveal(), "put", [key, value]).ok
+    /// Keep text, a number, a bool, null, an enum, a list, a map or a struct under a name of 1 to 64 characters from `a-z`, `A-Z`, `0-9`, `_`, `-` and `.` that starts with no `_`. False without a session, or over a limit: 32 values, 4,096 bytes of JSON each, 16 KiB together. A hidden value anywhere in it throws `AuthValue`.
+    fn put(key: string, value: any): bool {
+        let text = written(value, key)
+        return text != null and kept(this.secret->reveal(), "put", [key, text]).ok
+    }
 
-    /// Keep a text until it is read once, such as a message to show after a redirect.
-    fn flash(key: string, value: string): bool => kept(this.secret->reveal(), "flash", [key, value]).ok
+    /// Keep a value until it is read once, such as a message to show after a redirect. The same rules as `put`.
+    fn flash(key: string, value: any): bool {
+        let text = written(value, key)
+        return text != null and kept(this.secret->reveal(), "flash", [key, text]).ok
+    }
 
     fn exists(key: string): bool => count(kept(this.secret->reveal(), "has", [key])) == 1
 
     /// Remove a value. True when it was there.
     fn forget(key: string): bool => count(kept(this.secret->reveal(), "forget", [key])) == 1
 
-    /// Every value by its name.
+    /// Every value by its name, as plain data.
     fn all(): map {
         var found: map = {}
-        for pair in kept(this.secret->reveal(), "all", []).values->chunk(2) { found = found->set(pair[0], pair[1]) }
+        for pair in kept(this.secret->reveal(), "all", []).values->chunk(2) { found = found->set(pair[0], pair[1]->parseJson() catch Type => null) }
         return found
     }
 
@@ -593,8 +672,9 @@ export struct Accounts {
     }
 
     /// Open a browser session for a person that your code identified. Returns the session cookie header, or null for an unknown account or a request from another site.
-    fn login(request: BrowserRequest, origin: string, id: int, ttlSeconds: SessionSeconds = defaultSessionSeconds, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): string? {
-        if not (request.method in [BrowserMethod.GET, BrowserMethod.POST]) or not sameOrigin(request, origin) { return null }
+    fn login(request: BrowserRequest, id: int, ttlSeconds: SessionSeconds = defaultSessionSeconds, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): string? {
+        known(request)
+        if not (request.method in [BrowserMethod.GET, BrowserMethod.POST]) or not sameOrigin(request) { return null }
         let secret = browserSecret(request.headers)
         if secret == null { return null }
         return issued(owned(this.key->reveal(), "login", [secret, "{id}", "{ttlSeconds}", seconds(idleSeconds)]), sameSite)

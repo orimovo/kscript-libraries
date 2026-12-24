@@ -58,20 +58,22 @@ assert(accounts->setPassword(id, "another passphrase only"))
 assert(auth.login(jo, password) == null and auth.login(jo, "another passphrase only") != null)
 
 // A session for a person that this code identified, for example by single sign-on.
-let origin = "https://accounts.example.test"
 let headers = {host: "accounts.example.test", "sec-fetch-site": "same-origin"}
-fn visit(headers: map): auth.BrowserRequest => {status: 200, method: "GET", headers: headers}
-let cookie = accounts->login(visit(headers), origin, id, ttlSeconds: 600, idleSeconds: 300) ?? ""
+fn visit(headers: map): auth.BrowserRequest {
+    // What kscript/http finds out: this site, or another host.
+    return {status: 200, method: "GET", headers: headers, site: headers.host == "accounts.example.test" ? "https://accounts.example.test" : ""}
+}
+let cookie = accounts->login(visit(headers), id, ttlSeconds: 600, idleSeconds: 300) ?? ""
 assert(cookie->startsWith("__Host-kscript=") and cookie->contains("Max-Age=600; Secure; HttpOnly; SameSite=Lax"))
-let strict = accounts->login(visit(headers), origin, id, sameSite: http.SameSite.Strict) ?? ""
+let strict = accounts->login(visit(headers), id, sameSite: http.SameSite.Strict) ?? ""
 assert(strict->endsWith("SameSite=Strict"))
-let signed = auth.browser(visit(headers->set("cookie", cookie->before(";"))), origin)
+let signed = auth.browser(visit(headers->set("cookie", cookie->before(";"))))
 assert(signed.identity->owns(subject) and signed.identity.user?.name == "Jo B")
-assert(accounts->login(visit(headers), origin, 99) == null)
+assert(accounts->login(visit(headers), 99) == null)
 for wrong in [
     headers->set("sec-fetch-site", "cross-site"), headers->set("host", "other.example.test"),
     headers->set("authorization", "Bearer {bearer}"), headers->set("cookie", "__Host-kscript=bad")
-] { assert(accounts->login(visit(wrong), origin, id) == null) }
+] { assert(accounts->login(visit(wrong), id) == null) }
 
 let imported = accounts->importAccount(none, "$2b$12$not-our-kind-of-hash", "Old", {old_id: "7"}, createdAt: 1600000000000)
 assert(imported?.hasPassword == false and imported?.user?.createdAt == 1600000000000)
@@ -82,7 +84,7 @@ assert(kept?.hasPassword == true)
 
 let gone = accounts->delete(id)
 assert(gone?.subject == subject and accounts->find(id) == null and accounts->delete(id) == null)
-assert(not auth.browser(visit(headers->set("cookie", cookie->before(";"))), origin).identity->isSignedIn())
+assert(not auth.browser(visit(headers->set("cookie", cookie->before(";")))).identity->isSignedIn())
 let again = auth.register(jo, password, "Jo", {plan: "free"})
 assert(again?.subject != subject and again?.id != id and again?.facts?.plan == "free")
 echo "accounts passed"

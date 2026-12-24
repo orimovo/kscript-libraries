@@ -110,8 +110,10 @@ impl Settings {
             })
         };
         let (paths, texts) = (&self.paths, &self.texts);
-        let sound = self.site.starts_with("https://")
-            && origin(&self.site)
+        // A person who develops has no certificate and mails nobody.
+        let site = self.site.starts_with("https://") && origin(&self.site)
+            || self.sendgrid.is_none() && on_this_computer(&self.site);
+        let sound = site
             && address(&self.from).is_ok()
             && [&paths.reset, &paths.sign_in, &paths.verify, &paths.address]
                 .into_iter()
@@ -127,6 +129,22 @@ impl Settings {
             });
         if sound { Ok(()) } else { Err("configuration") }
     }
+}
+
+/// `http://localhost:8000`, `http://127.0.0.1:8000` or `http://[::1]:8000`.
+fn on_this_computer(site: &str) -> bool {
+    let Some(host) = site.strip_prefix("http://") else {
+        return false;
+    };
+    ["localhost", "127.0.0.1", "[::1]"].iter().any(|name| {
+        host.strip_prefix(name).is_some_and(|rest| {
+            rest.is_empty()
+                || rest.strip_prefix(':').is_some_and(|port| {
+                    port.parse::<u16>()
+                        .is_ok_and(|number| number != 0 && number.to_string() == port)
+                })
+        })
+    })
 }
 
 pub(super) struct Mail {
@@ -226,7 +244,9 @@ pub(super) fn compose(
             Purpose::Notice => None,
         }
         .map(|path| format!("{site}{path}?code={carries}"));
-        let host = site.trim_start_matches("https://");
+        let host = site
+            .trim_start_matches("https://")
+            .trim_start_matches("http://");
         let fill = |text: &str| {
             text.replace("{site}", host)
                 .replace("{minutes}", &(seconds / 60).to_string())

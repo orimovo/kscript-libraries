@@ -34,9 +34,11 @@ PASSWORD = "fixture passphrase only"
 WEB = "auth service sql web query router http html middleware policy json routes"
 
 
-def library(cli, provider, root):
-    """sessions.test.kscript with an account key."""
-    source = Path(__file__).with_suffix(".test.kscript").read_text(encoding="utf-8")
+def library(cli, provider, root, name="sessions"):
+    """NAME.test.kscript with an account key."""
+    root = root / name
+    root.mkdir()
+    source = Path(__file__).with_name(name + ".test.kscript").read_text(encoding="utf-8")
     commands = project(cli, root / "library", "main.test.kscript", {"main.test.kscript": source}, "auth service http io")
     for index, command in enumerate(commands):
         key = secrets.token_hex(32)
@@ -51,9 +53,9 @@ def library(cli, provider, root):
                                 cwd=root / "library", capture_output=True, timeout=120)
         output = (result.stdout + result.stderr).decode()
         assert result.returncode == 0, output
-        assert PASSWORD not in output and not re.search("[0-9a-f]{64}", output)
+        assert PASSWORD not in output and "s3cret" not in output and not re.search("[0-9a-f]{64}", output)
         text = output if index else json.loads(result.stdout)["result"]["output"]
-        assert text.splitlines()[-1] == "sessions passed"
+        assert text.splitlines()[-1] == name.replace("-", " ") + " passed"
 
 
 class Browser:
@@ -100,7 +102,7 @@ def shop(cli, provider, root):
     sources = {name.name: name.read_text(encoding="utf-8") for name in EXAMPLE.glob("*.kscript")}
     migrate = {name: sources[name] for name in ("basket.kscript", "migrate.kscript")}
     migrations = project(cli, root / "migrate", "migrate.kscript", migrate, "sql service")
-    commands = project(cli, root / "shop", "main.kscript", sources, WEB)
+    commands = project(cli, root / "shop", "main.kscript", sources, WEB, ORIGIN)
     for index, command in enumerate(commands):
         identity, database = root / f"identity-{index}.sqlite", root / f"shop-{index}.sqlite"
         flags = [] if index else ["--locked"]
@@ -192,7 +194,7 @@ def shop(cli, provider, root):
             assert len(json.loads(jo.send("/api/basket"))) == 3
             for headers in ({}, {"X_CSRF_Token": "0" * 64}, {"X_CSRF_Token": proof, "Origin": "https://elsewhere.test"},
                             {"X_CSRF_Token": proof, "Sec_Fetch_Site": "cross-site"}, {"X_CSRF_Token": proof, "Origin": None}):
-                jo.send("/api/basket", {"item": "x"}, 403, **headers)
+                jo.send("/api/basket", {"item": "x"}, 401, **headers)
             for headers in ({"Sec_Fetch_Site": "cross-site"}, bearer):
                 jo.send("/api/basket", expected=401, **headers)
             program.send("/api/basket", expected=401, Authorization="Bearer " + "0" * 64)
@@ -236,5 +238,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory).resolve()
         library(args.cli.resolve(), args.provider.resolve(), root)
+        library(args.cli.resolve(), args.provider.resolve(), root, "session-values")
         shop(args.cli.resolve(), args.provider.resolve(), root)
     print("sessions passed")
