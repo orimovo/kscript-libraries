@@ -19,6 +19,7 @@ for package in server systemd; do
 done
 python3 -B providers/kscript-server/tests/stack.py "$cli"
 python3 -B tests/deploy_steps.py "$cli"
+python3 -B tests/destinations.py "$cli"
 python3 -B providers/kscript-docs-site/tests/check.py "$cli"
 python3 -B providers/kscript-static-site/tests/check.py "$cli"
 for package in fly kubernetes backups; do
