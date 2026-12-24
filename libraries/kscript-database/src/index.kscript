@@ -110,7 +110,7 @@ fn nameOf(files: list<map>, at: int): string => at < files.length ? files[at].fi
 fn inspected(list: list): sql.Status {
     let dialect = sql.status([])
     // An older service does not know the question.
-    if dialect.code == "invalid_sql" => throw {type: "MigrationError", message: "This needs kscript-services 0.1.0-rc.17 or later", code: "services"}
+    if dialect.code == "invalid_sql" => throw {type: "MigrationError", message: "This needs kscript-services 0.1.0-rc.20 or later", code: "services"}
     if not dialect.ok => throw problem(dialect.code)
     let now = list->isEmpty() ? dialect : sql.status(migration.plan(list, dialect.dialect))
     if not now.ok => throw problem(now.code)
@@ -342,7 +342,10 @@ fn compared(options: map): map {
     for name in work.state->keys() {
         if name in names { continue }
         if name in options.drop { work = taken(work, {kind: "drop", table: name, exists: false}) }
-        else { work = work->set("notes", work.notes->push("{name}: no model uses this table. It stays. To delete it: --drop {name}")) }
+        else {
+            let moved = fresh->isEmpty() ? "" : ". If a model got a new name, delete the new file and start again with --rename {name}={fresh[0].name}"
+            work = work->set("notes", work.notes->push("{name}: no model uses this table. It stays. To delete it: --drop {name}{moved}"))
+        }
     }
     return work
 }

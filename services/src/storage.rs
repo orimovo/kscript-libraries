@@ -3,7 +3,7 @@
 mod adopt;
 mod migrations;
 mod open;
-mod pg;
+pub(crate) mod pg;
 mod sqlite;
 
 use crate::flight::Flight;
@@ -74,9 +74,9 @@ impl Storage {
         self.run(fields, None)
     }
 
-    /// The process has to end: see `pg::Postgres::lost`.
+    /// The process has to end: see `pg::Target::lost`.
     pub fn lost(&self) -> bool {
-        matches!(&self.backend, Backend::Postgres(db) if db.lost)
+        matches!(&self.backend, Backend::Postgres(db) if db.target.lost)
     }
 
     /// When an open transaction ends by itself.
@@ -161,7 +161,7 @@ impl Storage {
             }
             Backend::Postgres(db) => (
                 db.run(request, flight.map(Arc::as_ref), None),
-                ["postgres", if db.local { "local" } else { "remote" }],
+                ["postgres", if db.target.local { "local" } else { "remote" }],
             ),
         };
         if !status {

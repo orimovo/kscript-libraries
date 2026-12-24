@@ -122,7 +122,7 @@ Everything the function reads and writes is one change, models included. It is s
 | `Conflict` with code `sql_busy` | Others kept changing the same rows, after all retries |
 | `Unavailable` with a code | `transaction_expired`: over its limit. `transaction_lost`: no connection. `unknown_outcome`: the connection broke while it was saving, so look before you do it again |
 
-SQLite lets one writer in at a time. PostgreSQL uses `SERIALIZABLE`. Needs KScript 0.17.0 and `kscript-services` 0.1.0-rc.17.
+SQLite lets one writer in at a time. PostgreSQL uses `SERIALIZABLE`. Needs KScript 0.17.0 and `kscript-services` 0.1.0-rc.20.
 
 ## Migrations
 

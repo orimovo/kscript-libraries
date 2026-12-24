@@ -6,9 +6,12 @@ mod desktop;
 mod flight;
 mod identity;
 mod jobs;
+#[cfg(test)]
+mod lab;
 mod oidc;
 mod shared;
 mod storage;
+mod tables;
 mod wire;
 
 use serde::Deserialize;
@@ -44,7 +47,19 @@ struct Config {
     auth_throttle: Option<identity::AuthThrottle>,
     #[serde(rename = "recoveryOutbox")]
     recovery_outbox: Option<String>,
+    #[serde(deserialize_with = "object")]
+    accounts: Option<identity::Access>,
+    #[serde(deserialize_with = "object")]
+    mail: Option<identity::MailSettings>,
+    #[serde(deserialize_with = "object")]
+    codes: Option<identity::Lifetimes>,
+    #[serde(deserialize_with = "object")]
+    tokens: Option<identity::TokenLimits>,
     jobs: Option<String>,
+    #[serde(rename = "jobsCa")]
+    jobs_ca: Option<String>,
+    #[serde(rename = "jobsName")]
+    jobs_name: Option<String>,
     #[serde(deserialize_with = "shared::config")]
     shared: Option<shared::Config>,
     crypto: bool,
@@ -69,6 +84,16 @@ fn auth_throttle<'de, D: serde::Deserializer<'de>>(
         }
     }
     input.deserialize_map(Policy).map(Some)
+}
+
+/// As `auth_throttle`, for settings that turn something on: only an object.
+fn object<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
+    input: D,
+) -> Result<Option<T>, D::Error> {
+    let fields = serde_json::Map::deserialize(input)?;
+    serde_json::from_value(serde_json::Value::Object(fields))
+        .map(Some)
+        .map_err(serde::de::Error::custom)
 }
 
 struct Services {
@@ -113,20 +138,39 @@ fn config(path: &Path) -> Result<Config, &'static str> {
 
 impl Services {
     fn open(c: Config) -> Result<Self, &'static str> {
-        if (c.recovery_outbox.is_some() || c.auth_throttle.is_some()) && c.identity.is_none() {
+        let accounts = c.recovery_outbox.is_some()
+            || c.auth_throttle.is_some()
+            || c.accounts.is_some()
+            || c.mail.is_some()
+            || c.codes.is_some()
+            || c.tokens.is_some();
+        if accounts && c.identity.is_none() {
             return Err("configuration");
         }
         if c.database_ca.is_some() && c.database.is_none() {
             return Err("configuration");
         }
+        if (c.jobs_ca.is_some() || c.jobs_name.is_some()) && c.jobs.is_none() {
+            return Err("configuration");
+        }
+        // Application SQL of the same user could read and change what the
+        // provider keeps for itself.
+        let shared = c.shared.as_ref();
+        if let Some(database) = &c.database
+            && [c.jobs.as_ref(), shared.and_then(|s| s.url.as_ref())]
+                .into_iter()
+                .flatten()
+                .any(|own| storage::pg::same(own, database))
+        {
+            return Err("configuration");
+        }
         // Never share a session or worker database with application SQL.
         let mut paths = std::collections::HashSet::new();
-        let state = c.shared.as_ref().map(|s| &s.path);
         for file in [
             c.identity.as_ref(),
             c.jobs.as_ref(),
             c.database.as_ref(),
-            state,
+            shared.and_then(|s| s.path.as_ref()),
         ]
         .into_iter()
         .flatten()
@@ -143,7 +187,9 @@ impl Services {
             .as_deref()
             .map(|path| {
                 identity::Identity::open(path, c.auth_throttle.unwrap_or_default())?
-                    .with_recovery_outbox(c.recovery_outbox.as_deref())
+                    .with_recovery_outbox(c.recovery_outbox.as_deref())?
+                    .with_accounts(c.accounts, c.mail, c.codes)?
+                    .with_tokens(c.tokens)
             })
             .transpose()?;
         let oidc = match (c.oidc, &identity) {
@@ -155,7 +201,16 @@ impl Services {
         Ok(Self {
             identity,
             oidc,
-            jobs: c.jobs.as_deref().map(jobs::Jobs::open).transpose()?,
+            jobs: c
+                .jobs
+                .map(|url| {
+                    jobs::Jobs::open_with(jobs::Place {
+                        url,
+                        ca: c.jobs_ca,
+                        name: c.jobs_name,
+                    })
+                })
+                .transpose()?,
             shared: c.shared.map(shared::Shared::open).transpose()?,
             database: c
                 .database
@@ -291,7 +346,10 @@ fn serve(
             }
         };
         wire::write(&mut output, job?.run(services))?;
-        if services.database.as_ref().is_some_and(|db| db.lost()) {
+        if services.database.as_ref().is_some_and(|db| db.lost())
+            || services.jobs.as_ref().is_some_and(|jobs| jobs.lost())
+            || services.shared.as_ref().is_some_and(|state| state.lost())
+        {
             return Err("database_unavailable");
         }
     }

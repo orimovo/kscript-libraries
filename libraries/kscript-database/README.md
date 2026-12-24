@@ -50,6 +50,7 @@ It writes nothing until it knows what you mean.
 | --- | --- |
 | Renamed `note` to `text` | `--rename books.note=books.text`, or `--drop books.note` when it is another field |
 | Added a required field without a default | `--fill authors.born=1900`, the value for the rows that are there |
+| Gave a model another name | Nothing. It makes a new empty table and says how to say `--rename books=novels` |
 | Took a model away | Nothing. The table stays until you say `--drop notes` |
 
 | It cannot write | Do this |
@@ -141,4 +142,4 @@ PostgreSQL has no `adopt`. Write the first migration by hand and use it for new 
 | Time | `kscript db` waits up to 15 minutes for one run, or `--deadline SECONDS`. ⚠️ `database.migrate()` in a program gets 5 seconds, so run a change of a very large table with the command |
 | Folder | `database/migrations`, in the order of the names. Another one: `"paths": {"migrations": "sql/changes"}` in `kscript.json` |
 
-Give the program service access to `kscript/sql`, `kscript/orm` and `kscript/database`. Needs KScript 0.17.0 and `kscript-services` 0.1.0-rc.17. Tested with [database_command.py](../../tests/database_command.py) on both databases, with rows in the tables before, after, undone and stopped halfway.
+Give the program service access to `kscript/sql`, `kscript/orm` and `kscript/database`. Needs KScript 0.17.0 and `kscript-services` 0.1.0-rc.20. Tested with [database_command.py](../../tests/database_command.py) on both databases, with rows in the tables before, after, undone and stopped halfway.

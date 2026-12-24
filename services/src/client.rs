@@ -171,6 +171,8 @@ impl Drop for Client {
 pub(super) fn http_client() -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .http1_only()
+        // Some servers refuse a request without a name. A caller's own header wins.
+        .user_agent("KScript")
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())

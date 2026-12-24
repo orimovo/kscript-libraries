@@ -183,7 +183,7 @@ fn failed(code: string): map {
         transaction_depth: "Atomic functions call each other more than 8 deep",
         unknown_outcome: "The connection broke while saving. Read the rows before you try again: they may be there",
         host_version: "->atomic() needs KScript 0.17 or later",
-        operation: "->atomic() needs kscript-services 0.1.0-rc.17 or later",
+        operation: "->atomic() needs kscript-services 0.1.0-rc.20 or later",
         denied: "This program may not use the database. Name the service with --service"
     }
     return {type: "Unavailable", message: reasons->get(code, "The database did not answer"), code: code}

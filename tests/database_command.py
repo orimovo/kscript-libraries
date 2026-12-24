@@ -223,10 +223,21 @@ def migrations(project, postgres):
     project.db("rollback")
     project.db("migrate")
 
+    # A table with a new name keeps its rows.
+    held = project.run("echo Tag->rows(9)->toJson()")
+    assert held != "[]"
+    project.models(project.source.replace("Tag", "Label"))
+    project.db("make", "named", "--rename", "tags=labels", service=False)
+    project.db("migrate")
+    assert project.run("echo Label->rows(9)->toJson()") == held
+    project.db("rollback")
+    project.db("migrate")
+    project.db("check")
+
     # One that a row stops leaves everything as it was, and says which.
-    (project.files / "0004_checked.kscript").write_text('import "kscript/migration" as migration\nexport migration checked { table("books") { bigInteger("pages")->check("pages > 5")->change() } }\n')
+    (project.files / "0005_checked.kscript").write_text('import "kscript/migration" as migration\nexport migration checked { table("books") { bigInteger("pages")->check("pages > 5")->change() } }\n')
     failed = project.db("migrate", code=1)
-    assert "0004_checked" in failed["text"]
+    assert "0005_checked" in failed["text"]
     project.db("status")
     assert project.run("echo Book->count()") == "2"
     project.run('Book->update(2, pages: 6)')
@@ -239,7 +250,7 @@ def migrations(project, postgres):
     project.db("fresh", "--lose", "all")
     assert project.run("echo Book->count()") == "0"
     project.db("rollback", "--steps", "9", code=1)
-    project.db("rollback", "--steps", "4")
+    project.db("rollback", "--steps", "5")
     project.db("unknown", code=2)
     project.db("migrate", "--unknown", code=2)
 

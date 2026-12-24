@@ -30,15 +30,16 @@ PACKAGES = {p.name: p for tree in ("libraries", "providers") for p in (ROOT / tr
 # Make a disappeared fence or a new example that needs a fixture visible in CI.
 INVENTORY = {
     0: "debug docs ide lsp mcp oidc service worker",
-    1: "auth backups cache caddy chrome client collections csv fly json kubernetes latex "
+    1: "backups cache caddy chrome client collections csv fly json kubernetes latex "
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs service-plan socket systemd valkey "
-       "middleware net policy process query router search shared storage style test xml docs-site static-site",
+       "middleware net policy process query router search shared storage style test xml docs-site static-site schedule timezone",
     2: "ai crypto desktop docker html openapi providers redis release view web convert job math",
     3: "http i18n server io terminal database sql",
     4: "calendar graph orm mail",
     5: "routes migration",
-    6: "component queue",
+    6: "component",
+    7: "auth queue",
 }
 # What a person types.
 TYPED = {"terminal:1": b"Joan\n2\nyes\n", "terminal:2": b"7\n42\n"}
@@ -56,7 +57,7 @@ NEEDS_HOST = {
     "release:2": "deployed health endpoint",
     "socket:1": "upgraded WebSocket connection",
 }
-DELEGATED = set("ai auth client crypto database desktop job mail migration oidc orm queue shared sql worker".split())
+DELEGATED = set("ai auth client crypto database desktop job mail migration oidc orm queue schedule shared sql worker".split())
 
 
 def inventory():
@@ -197,12 +198,12 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         entry = "probe.test.kscript"
     grants = []
     # A file of kscript db is no program: it asks for nothing.
-    if case.startswith(("crypto:", "queue:", "shared:", "sql:", "orm:", "database:2", "database:3")) or case in ("component:3", "job:1", "mail:4", "migration:5"):
+    if case.startswith(("crypto:", "queue:", "schedule:", "shared:", "sql:", "orm:", "database:2", "database:3")) or case in ("component:3", "job:1", "mail:4", "migration:5"):
         db = app / "data.sqlite"
         config = {"database": str(db)}
         if case.startswith("crypto:"):
             config = {"crypto": True}
-        if case.startswith(("queue:", "job:", "mail:")):
+        if case.startswith(("queue:", "job:", "mail:", "schedule:")):
             config = {"jobs": str(db)}
         if case.startswith("shared:"):
             config = {"shared": {"path": str(db)}}

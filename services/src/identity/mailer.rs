@@ -1,0 +1,489 @@
+//! The outbox and the thread that sends from it. The link, the sender and the
+//! text come from the operator's configuration, never from a call: an imported
+//! package must not be able to mail a code that leads to a server of its own.
+use super::{Purpose, address, digest, is_token, private_directory};
+use crate::client;
+use rusqlite::{Connection, OpenFlags};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    sync::mpsc,
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+const POLL: Duration = Duration::from_secs(5);
+/// How long one try keeps a message to itself. A failed or interrupted try is
+/// repeated after that, until the code ends.
+const CLAIM_SECONDS: u64 = 30;
+const SEND_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_MESSAGE: u64 = 64 * 1024;
+/// Nobody writes one message for so long.
+const UNFINISHED: Duration = Duration::from_secs(60);
+const ERROR_FILE: &str = "ks-mail-error.json";
+
+/// `mail` in the configuration.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    site: String,
+    from: String,
+    #[serde(default)]
+    paths: Paths,
+    #[serde(default)]
+    texts: Texts,
+    sendgrid: Option<Sendgrid>,
+}
+
+/// The page of the site that each link opens.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+struct Paths {
+    reset: String,
+    sign_in: String,
+    verify: String,
+    address: String,
+}
+
+impl Default for Paths {
+    fn default() -> Self {
+        Self {
+            reset: "/reset-password".into(),
+            sign_in: "/sign-in".into(),
+            verify: "/verify-address".into(),
+            address: "/change-address".into(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Text {
+    subject: String,
+    text: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+struct Texts {
+    reset: Option<Text>,
+    sign_in: Option<Text>,
+    verify: Option<Text>,
+    address: Option<Text>,
+    notice: Option<Text>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sendgrid {
+    #[serde(default = "sendgrid")]
+    origin: String,
+    key: String,
+}
+
+fn sendgrid() -> String {
+    "https://api.sendgrid.com".into()
+}
+
+impl Settings {
+    fn check(&self) -> Result<(), &'static str> {
+        let origin = |text: &str| {
+            client::address(text).is_ok_and(|url| url.origin().ascii_serialization() == text)
+        };
+        let path = |text: &String| {
+            text.len() <= 512
+                && text.starts_with('/')
+                && !text.starts_with("//")
+                && text.bytes().all(|b| b.is_ascii_graphic())
+                && !text.contains(['?', '#', '\\', '%'])
+        };
+        let text = |text: &Option<Text>, link: bool| {
+            text.as_ref().is_none_or(|t| {
+                (1..=256).contains(&t.subject.len())
+                    && !t.subject.chars().any(char::is_control)
+                    && (1..=8192).contains(&t.text.len())
+                    && !t.text.contains('\0')
+                    && t.text.contains("{link}") == link
+            })
+        };
+        let (paths, texts) = (&self.paths, &self.texts);
+        let sound = self.site.starts_with("https://")
+            && origin(&self.site)
+            && address(&self.from).is_ok()
+            && [&paths.reset, &paths.sign_in, &paths.verify, &paths.address]
+                .into_iter()
+                .all(path)
+            && [&texts.reset, &texts.sign_in, &texts.verify, &texts.address]
+                .into_iter()
+                .all(|t| text(t, true))
+            && text(&texts.notice, false)
+            && self.sendgrid.as_ref().is_none_or(|sendgrid| {
+                origin(&sendgrid.origin)
+                    && (1..=256).contains(&sendgrid.key.len())
+                    && sendgrid.key.bytes().all(|b| b.is_ascii_graphic())
+            });
+        if sound { Ok(()) } else { Err("configuration") }
+    }
+}
+
+pub(super) struct Mail {
+    settings: Settings,
+    sender: Option<mpsc::Sender<()>>,
+}
+
+impl Mail {
+    pub fn open(mut settings: Settings, dir: &Path, database: &Path) -> Result<Self, &'static str> {
+        settings.check()?;
+        let sender = settings
+            .sendgrid
+            .take()
+            .map(|sendgrid| {
+                let sender = Sender {
+                    dir: dir.to_owned(),
+                    database: database.to_owned(),
+                    sendgrid,
+                };
+                let (wake, woken) = mpsc::channel();
+                thread::Builder::new()
+                    .spawn(move || sender.run(&woken))
+                    .map_err(|_| "unavailable")?;
+                Ok::<_, &'static str>(wake)
+            })
+            .transpose()?;
+        Ok(Self { settings, sender })
+    }
+
+    fn words(&self, purpose: Purpose) -> (&str, &str) {
+        let texts = &self.settings.texts;
+        let (own, subject, text) = match purpose {
+            Purpose::Reset => (
+                &texts.reset,
+                "Choose a new password for {site}",
+                "Open this link to choose a new password for {site}:\n\n{link}\n\nIt works once, for {minutes} minutes. If you did not ask for it, ignore this message.",
+            ),
+            Purpose::SignIn => (
+                &texts.sign_in,
+                "Sign in to {site}",
+                "Open this link in the browser where you asked for it to sign in to {site}:\n\n{link}\n\nIt works once, for {minutes} minutes. If you did not ask for it, ignore this message.",
+            ),
+            Purpose::Verify => (
+                &texts.verify,
+                "Confirm your address for {site}",
+                "Open this link where you are signed in to {site}, to confirm that this address is yours:\n\n{link}\n\nIt works once, for {minutes} minutes. If you have no account there, ignore this message.",
+            ),
+            Purpose::Address => (
+                &texts.address,
+                "Confirm your new address for {site}",
+                "Open this link where you are signed in to {site}, to use this address for your account:\n\n{link}\n\nIt works once, for {minutes} minutes. If you did not ask for it, ignore this message.",
+            ),
+            Purpose::Notice => (
+                &texts.notice,
+                "Your address at {site}",
+                "Someone who is signed in to your account at {site} asked to use another address for it. The change happens when they confirm the new address. If this was not you, choose a new password now.",
+            ),
+        };
+        own.as_ref()
+            .map_or((subject, text), |own| (&own.subject, &own.text))
+    }
+}
+
+/// The file for the outbox. `carries` is the code, or the account's subject in
+/// a notice. Times are in seconds. Without `mail` there is only the code.
+pub(super) fn compose(
+    mail: Option<&Mail>,
+    purpose: Purpose,
+    to: &str,
+    carries: &str,
+    now: i64,
+    seconds: i64,
+) -> String {
+    let kind = match purpose {
+        Purpose::Reset => "password-reset-v1",
+        Purpose::SignIn => "sign-in-v1",
+        Purpose::Verify => "verify-address-v1",
+        Purpose::Address => "change-address-v1",
+        Purpose::Notice => "address-notice-v1",
+    };
+    let carried = if purpose == Purpose::Notice {
+        "account"
+    } else {
+        "code"
+    };
+    let mut message = json!({
+        "kind": kind, "address": to, carried: carries, "expiresAt": (now + seconds) * 1000
+    });
+    if let Some(mail) = mail {
+        let site = &mail.settings.site;
+        let paths = &mail.settings.paths;
+        let link = match purpose {
+            Purpose::Reset => Some(&paths.reset),
+            Purpose::SignIn => Some(&paths.sign_in),
+            Purpose::Verify => Some(&paths.verify),
+            Purpose::Address => Some(&paths.address),
+            Purpose::Notice => None,
+        }
+        .map(|path| format!("{site}{path}?code={carries}"));
+        let host = site.trim_start_matches("https://");
+        let fill = |text: &str| {
+            text.replace("{site}", host)
+                .replace("{minutes}", &(seconds / 60).to_string())
+                .replace("{link}", link.as_deref().unwrap_or(""))
+        };
+        let (subject, text) = mail.words(purpose);
+        message["from"] = json!(mail.settings.from);
+        message["subject"] = json!(fill(subject));
+        message["text"] = json!(fill(text));
+        if let Some(link) = &link {
+            message["link"] = json!(link);
+        }
+    }
+    message.to_string()
+}
+
+/// One name for the notice of an account, so that it can be found again.
+pub(super) fn notice_key(subject: &str) -> String {
+    digest(&format!("kscript.auth.notice.v1\0{subject}"))
+}
+
+pub(super) fn wake(mail: Option<&Mail>) {
+    if let Some(wake) = mail.and_then(|mail| mail.sender.as_ref()) {
+        let _ = wake.send(());
+    }
+}
+
+fn file(dir: &Path, purpose: Purpose, key: &str, end: &str) -> PathBuf {
+    dir.join(format!("ks-{}-{key}.{end}", purpose.name()))
+}
+
+fn create(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+pub(super) fn publish(
+    dir: &Path,
+    purpose: Purpose,
+    key: &str,
+    message: &str,
+) -> std::io::Result<()> {
+    // The operator owns a dedicated directory outside all application file
+    // grants. Publish the complete, synced file without overwriting a name.
+    let pending = file(dir, purpose, key, "pending");
+    let mut output = create(&pending)?;
+    let result = output
+        .write_all(message.as_bytes())
+        .and_then(|()| output.sync_all());
+    drop(output);
+    let result = result.and_then(|()| fs::hard_link(&pending, file(dir, purpose, key, "json")));
+    let _ = fs::remove_file(pending);
+    result
+}
+
+/// Takes messages out of the outbox, also while a sender retries them.
+pub(super) fn remove(dir: Option<&Path>, messages: &[(Purpose, String)]) {
+    let Some(dir) = dir.filter(|dir| !messages.is_empty() && private_directory(dir).is_ok()) else {
+        return;
+    };
+    for (purpose, key) in messages.iter().filter(|(_, key)| is_token(key)) {
+        let _ = fs::remove_file(file(dir, *purpose, key, "json"));
+    }
+    for (path, purpose, key, claimed) in files(dir) {
+        if claimed.is_some() && messages.iter().any(|(p, k)| *p == purpose && *k == key) {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// Removes what a crash left behind: messages that ended and unfinished ones.
+/// Another application may use the same directory, so the rest stays.
+pub(super) fn tidy(dir: &Path) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let unfinished = path
+            .file_name()
+            .and_then(|name| name.to_str()?.strip_suffix(".pending")?.strip_prefix("ks-"))
+            .and_then(|name| name.rsplit_once('-'))
+            .is_some_and(|(purpose, key)| Purpose::parse(purpose).is_some() && is_token(key));
+        let old = || {
+            let written = entry.metadata().and_then(|data| data.modified()).ok();
+            written.is_some_and(|at| at.elapsed().is_ok_and(|age| age > UNFINISHED))
+        };
+        if unfinished && old() {
+            let _ = fs::remove_file(path);
+        }
+    }
+    for (path, ..) in files(dir) {
+        let ended = read(&path)
+            .and_then(|message| message["expiresAt"].as_u64())
+            .is_some_and(|at| at <= seconds() * 1000);
+        if ended {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// Published and claimed messages: path, purpose, key and when it was claimed.
+fn files(dir: &Path) -> Vec<(PathBuf, Purpose, String, Option<u64>)> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return vec![];
+    };
+    entries
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            let (name, end) = path.file_name()?.to_str()?.split_once('.')?;
+            let (purpose, key) = name.strip_prefix("ks-")?.rsplit_once('-')?;
+            let claimed = match end.strip_suffix(".claim") {
+                Some(at) => Some(at.parse().ok()?),
+                None if end == "json" => None,
+                None => return None,
+            };
+            let (purpose, key) = (Purpose::parse(purpose)?, key.to_owned());
+            is_token(&key).then_some((path, purpose, key, claimed))
+        })
+        .collect()
+}
+
+fn seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs())
+}
+
+fn read(path: &Path) -> Option<Value> {
+    if !path.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    fs::File::open(path)
+        .ok()?
+        .take(MAX_MESSAGE)
+        .read_to_string(&mut text)
+        .ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Sends apart from the request, so that nobody can read from the time of an
+/// answer whether a mail went out. Every worker has one. A rename decides who
+/// sends a message.
+struct Sender {
+    dir: PathBuf,
+    database: PathBuf,
+    sendgrid: Sendgrid,
+}
+
+impl Sender {
+    fn run(&self, woken: &mpsc::Receiver<()>) {
+        loop {
+            self.pass();
+            match woken.recv_timeout(POLL) {
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                _ => while woken.try_recv().is_ok() {},
+            }
+        }
+    }
+
+    fn pass(&self) {
+        let mut open = None;
+        for (path, purpose, key, claimed) in files(&self.dir) {
+            // Read again for each message: sending the one before took time.
+            let now = seconds();
+            if claimed.is_some_and(|at| at <= now && at + CLAIM_SECONDS > now) {
+                continue;
+            }
+            let Some(message) = read(&path) else { continue };
+            if message["expiresAt"].as_u64().unwrap_or(0) <= now * 1000 {
+                let _ = fs::remove_file(path);
+                continue;
+            }
+            if open.is_none() {
+                let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+                open = Connection::open_with_flags(&self.database, flags).ok();
+            }
+            let Some(live) = open
+                .as_ref()
+                .and_then(|db| live(db, purpose, &key, &message))
+            else {
+                return;
+            };
+            if !live {
+                // A new file can be ahead of its transaction. After a while
+                // the code was used, replaced or never kept.
+                let old = path
+                    .metadata()
+                    .and_then(|info| info.modified())
+                    .is_ok_and(|at| at.elapsed().is_ok_and(|age| age.as_secs() > CLAIM_SECONDS));
+                if old {
+                    let _ = fs::remove_file(path);
+                }
+                continue;
+            }
+            let mine = file(&self.dir, purpose, &key, &format!("{now}.claim"));
+            if fs::rename(&path, &mine).is_err() {
+                continue;
+            }
+            let status = self.submit(&message);
+            let error = self.dir.join(ERROR_FILE);
+            let _ = fs::remove_file(&error);
+            if status == Some(202) {
+                let _ = fs::remove_file(mine);
+            } else if let Ok(mut file) = create(&error) {
+                // The host reads no output of this process, so the operator
+                // finds the last refusal here. It names nobody.
+                let _ = write!(file, "{}", json!({"status": status, "at": now * 1000}));
+            }
+        }
+    }
+
+    fn submit(&self, message: &Value) -> Option<u16> {
+        let body = json!({
+            "personalizations": [{"to": [{"email": message["address"]}]}],
+            "from": {"email": message["from"]},
+            "subject": message["subject"],
+            "content": [{"type": "text/plain", "value": message["text"]}]
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(2)
+            .build()
+            .ok()?;
+        let client = client::http_client().timeout(SEND_TIMEOUT).build().ok()?;
+        let request = client
+            .post(format!("{}/v3/mail/send", self.sendgrid.origin))
+            .bearer_auth(&self.sendgrid.key)
+            .header("content-type", "application/json")
+            .body(body.to_string());
+        let status = runtime
+            .block_on(async { request.send().await })
+            .ok()
+            .map(|reply| reply.status().as_u16());
+        runtime.shutdown_background();
+        status
+    }
+}
+
+fn live(db: &Connection, purpose: Purpose, key: &str, message: &Value) -> Option<bool> {
+    let (sql, value) = match purpose {
+        Purpose::Reset => (
+            "SELECT EXISTS(SELECT 1 FROM password_resets WHERE digest=?1 AND expires_at>unixepoch())",
+            key,
+        ),
+        Purpose::Notice => (
+            "SELECT EXISTS(SELECT 1 FROM users WHERE subject=?1)",
+            message["account"].as_str()?,
+        ),
+        _ => (
+            "SELECT EXISTS(SELECT 1 FROM codes WHERE digest=?1 AND expires_at>unixepoch())",
+            key,
+        ),
+    };
+    db.query_row(sql, [value], |row| row.get(0)).ok()
+}
