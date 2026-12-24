@@ -1,6 +1,9 @@
 use super::{BIND, INVALID, Storage};
 use std::path::PathBuf;
 
+#[path = "tests_atomic.rs"]
+mod atomic;
+
 struct Scratch(PathBuf);
 
 impl Scratch {

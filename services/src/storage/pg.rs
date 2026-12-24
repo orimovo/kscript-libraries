@@ -1,3 +1,4 @@
+use super::open::{Levels, UNKNOWN};
 use super::{
     BIND, CACHE_SIZE, Driver, ERROR, INVALID, LIMIT, Request, Result, Rows, UNAVAILABLE, Value,
 };
@@ -51,6 +52,7 @@ struct Session<'a, C> {
 const MAX_CA: u64 = 65536;
 const STARTUP: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(25);
+const STATEMENT: Duration = Duration::from_secs(5);
 
 /// Trusts only the certificates in the configured file, never the public roots.
 /// The file follows the same ownership rules as the service configuration.
@@ -252,9 +254,12 @@ impl Postgres {
         &mut self,
         request: Request<'_>,
         flight: Option<&Flight>,
+        open: Option<Instant>,
     ) -> Result<Vec<String>> {
         let mut client = match self.client.take() {
             Some(client) => client,
+            // A new session would not have the transaction.
+            None if open.is_some() => return Err(UNAVAILABLE),
             None => self.connect(flight)?,
         };
         let mut clean = true;
@@ -265,7 +270,7 @@ impl Postgres {
                     (client.cancel_token(), self.tls.clone(), Arc::clone(&over));
                 move || cancel(token, tls, over)
             };
-            let work = || self.dispatch(&mut client, request, Some(flight), &mut clean);
+            let work = || self.dispatch(&mut client, request, Some(flight), open, &mut clean);
             let done = flight.during(stop, work);
             over.store(true, SeqCst);
             match done {
@@ -278,7 +283,7 @@ impl Postgres {
                 Err(code) => Err(code),
             }
         } else {
-            self.dispatch(&mut client, request, None, &mut clean)
+            self.dispatch(&mut client, request, None, open, &mut clean)
         };
         // A failed rollback leaves a session that refuses the next request.
         if clean {
@@ -296,8 +301,12 @@ impl Postgres {
         client: &mut Client,
         request: Request<'_>,
         flight: Option<&Flight>,
+        open: Option<Instant>,
         clean: &mut bool,
     ) -> Result<Vec<String>> {
+        if let Some(until) = open {
+            return self.inside(client, request, flight, until, clean);
+        }
         if matches!(request, Request::Query(_)) {
             // A SELECT can call functions that write. The database refuses
             // them here, and rolling back undoes any session setting.
@@ -344,6 +353,110 @@ impl Postgres {
         })?;
         tx.commit().map_err(error)?;
         Ok(reply)
+    }
+}
+
+impl Postgres {
+    /// A request in the open transaction. PostgreSQL gives up on the whole of
+    /// it after one failure, so each request can be undone by itself.
+    fn inside(
+        &mut self,
+        client: &mut Client,
+        request: Request<'_>,
+        flight: Option<&Flight>,
+        until: Instant,
+        clean: &mut bool,
+    ) -> Result<Vec<String>> {
+        let query = matches!(request, Request::Query(_));
+        let mut left = until
+            .saturating_duration_since(Instant::now())
+            .min(STATEMENT);
+        if let Some(flight) = flight {
+            flight.check()?;
+            left = left.min(flight.left());
+        }
+        let left = left.as_millis() + 1;
+        // A SELECT can call functions that write. Undoing the savepoint gives
+        // the setting back.
+        let only = if query {
+            "SET LOCAL transaction_read_only = on;"
+        } else {
+            ""
+        };
+        *clean = false;
+        client
+            .batch_execute(&format!(
+                "SAVEPOINT _kscript; {only} SET LOCAL statement_timeout = {left}"
+            ))
+            .map_err(error)?;
+        let result = request.apply(&mut Session {
+            client,
+            cache: &mut self.cache,
+        });
+        let end = if query || result.is_err() {
+            "ROLLBACK TO _kscript; RELEASE _kscript"
+        } else {
+            "RELEASE _kscript"
+        };
+        let ended = client.batch_execute(end).map_err(error);
+        *clean = ended.is_ok();
+        result.and_then(|reply| ended.map(|()| reply))
+    }
+
+    fn control(&mut self, text: &str) -> Result<()> {
+        let client = self.client.as_mut().ok_or(UNAVAILABLE)?;
+        let result = client.batch_execute(text).map_err(error);
+        if result.is_err() {
+            self.client = None;
+            self.cache.clear();
+        }
+        result
+    }
+}
+
+impl Levels for Postgres {
+    fn begin(&mut self, limit: Duration) -> Result<()> {
+        if self.client.is_none() {
+            self.client = Some(self.connect(None)?);
+        }
+        // The server ends it too, should this process be stopped.
+        self.control(&format!(
+            "BEGIN ISOLATION LEVEL SERIALIZABLE; \
+             SET LOCAL idle_in_transaction_session_timeout = {}",
+            limit.as_millis() + 1000
+        ))
+    }
+
+    fn commit(&mut self) -> Result<()> {
+        let result = self.control("COMMIT");
+        // Session locks survive it and could block migrations.
+        let _ = self.control("SELECT pg_advisory_unlock_all()");
+        result.map_err(|code| if code == UNAVAILABLE { UNKNOWN } else { code })
+    }
+
+    fn abandon(&mut self) {
+        self.cache.clear();
+        if self.control("ROLLBACK").is_ok() {
+            let _ = self.control("SELECT pg_advisory_unlock_all()");
+        }
+    }
+
+    fn mark(&mut self, level: usize) -> Result<()> {
+        self.control(&format!("SAVEPOINT _kscript{level}"))
+    }
+
+    fn keep(&mut self, level: usize) -> Result<()> {
+        self.control(&format!("RELEASE _kscript{level}"))
+    }
+
+    fn forget(&mut self, level: usize) -> Result<()> {
+        self.control(&format!(
+            "ROLLBACK TO _kscript{level}; RELEASE _kscript{level}"
+        ))
+    }
+
+    fn alive(&self) -> bool {
+        self.client.is_some()
     }
 }
 

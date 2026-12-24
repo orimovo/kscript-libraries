@@ -1,0 +1,101 @@
+import "kscript/sql" as sql { atomic }
+import "kscript/orm" as orm
+import "kscript/migration" as migration
+import "kscript/database" as database
+
+type Coins with [int] { min: 0 }
+export orm Purse { id: orm.Id, name: string(unique), coins: Coins = 0 }
+export orm Entry { id: orm.Id, purse: Purse.Id, coins: int }
+
+fn plan(): list<migration.Migration> => [database.tables([Purse(), Entry()])]
+assert(database.migrate(plan()) == 1)
+
+fn coins(): list<int> => Purse->orderBy(.id)->rows(10)->map(fn(p) => p.coins)
+fn pay(purse: int, amount: int): Purse {
+    let found = Purse->find(purse) ?? throw Missing "No such purse"
+    Entry->create(purse: found.id, coins: amount)
+    return Purse->update(found.id, coins: found.coins + amount)
+}
+// Reads, decides and writes in one go. What it calls takes part.
+fn move(from: int, to: int, amount: int): Purse->atomic() {
+    let target = pay(to, amount)
+    let source = Purse->find(from) ?? throw Missing "No such purse"
+    if source.coins < amount => throw Short "Not enough coins"
+    return pay(source.id, 0 - amount)
+}
+
+Purse->create(name: "Ada", coins: 100)
+Purse->create(name: "Bob")
+assert(move(1, 2, 30).coins == 70 and coins() == [70, 30] and Entry->count() == 2)
+
+fn why(run: string): string {
+    try {
+        if run == "short" { move(1, 2, 500) }
+        if run == "missing" { move(9, 1, 5) }
+        if run == "late" { slow() }
+        if run == "job" { told() }
+        if run == "hidden" { hushed() }
+        if run == "deep" { return "{deep(9)}" }
+        if run == "limit" { endless() }
+        if run == "raw" { statements() }
+    } catch failure { return failure.type }
+    return "saved"
+}
+assert(why("short") == "Short" and why("missing") == "Missing")
+assert(coins() == [70, 30] and Entry->count() == 2)
+
+// An inner one that fails and is caught loses its own writes only.
+fn try30(): int->atomic() {
+    Purse->create(name: "Cid")
+    let before = coins()
+    try { move(1, 2, 500) } catch Short { assert(coins() == before) }
+    move(1, 2, 10)
+    return coins().length
+}
+assert(try30() == 3 and coins() == [60, 40, 0])
+
+// An early return saves too, and a refused write takes nothing else with it.
+fn early(name: string): bool->atomic() {
+    Purse->update(3, coins: 5)
+    try { Purse->create(name: name) } catch Validation { return false }
+    return true
+}
+assert(not early("Ada") and coins() == [60, 40, 5])
+assert(early("Dot") and coins() == [60, 40, 5, 0])
+
+// Too slow: undone, and said so.
+fn slow(): int->atomic(limit: 50ms) {
+    Purse->update(3, coins: 1)
+    var seen = 0
+    while true { seen = seen + Purse->count() }
+    return seen
+}
+assert(why("late") == "Unavailable" and coins() == [60, 40, 5, 0])
+
+// What nothing can undo is refused, also when the function hides that.
+fn told(): int->atomic() { return database.migrate(plan()) }
+fn hushed(): int->atomic() {
+    Purse->update(3, coins: 2)
+    try { database.migrate(plan()) } catch MigrationError { return 0 }
+    return 1
+}
+assert(why("job") == "InTransaction")
+assert(why("hidden") == "InTransaction" and coins() == [60, 40, 5, 0])
+
+fn deep(more: int): int->atomic() => more == 0 ? 0 : deep(more - 1)
+assert(why("deep") == "Unavailable" and deep(7) == 0)
+fn endless(): int->atomic(limit: 1h) => 1
+assert(why("limit") == "SqlError")
+
+// Statements of your own take part. One that fails says so in its answer.
+fn statements(): int->atomic() {
+    let changed = sql.execute("UPDATE purses SET coins = coins + $1 WHERE id = $2", params: [1, 3])
+    let found = sql.query("SELECT coins FROM purses WHERE id = $1", params: [3])
+    assert(changed.affected == 1 and found.rows[0].coins == 6)
+    assert(sql.execute("UPDATE purses SET coins = $1 WHERE id = $2", params: [0 - 1, 3]).code == "sql_constraint")
+    assert(sql.query("SELECT coins FROM purses WHERE id = $1", params: [3]).rows[0].coins == 6)
+    throw Stopped "Undo it"
+}
+assert(why("raw") == "Stopped" and coins() == [60, 40, 5, 0])
+assert(sql.rollback(migration.plan(plan(), sql.dialect())).ok)
+echo "storage passed"

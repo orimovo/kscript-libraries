@@ -1,25 +1,34 @@
 //! Each worker owns a connection and its prepared statements. No database URL,
 //! SQL error text, transaction handle or prepared statement crosses the wire.
 mod migrations;
+mod open;
 mod pg;
 mod sqlite;
 
 use crate::flight::Flight;
+use open::{Control, Open};
 use std::path::Path;
 use std::slice::Iter;
 use std::sync::Arc;
+use std::time::Instant;
 
 const INVALID: &str = "invalid_sql";
 const BIND: &str = "sql_bind";
 const LIMIT: &str = "sql_limit";
 const ERROR: &str = "sql_error";
 const UNAVAILABLE: &str = "database_unavailable";
+/// Refused until the open transaction is over: nothing could undo it.
+pub const OPEN: &str = "transaction_open";
 const MAX_PARAMS: usize = 256;
 const MAX_SQL: usize = 65536;
 const CACHE_SIZE: usize = 64;
 type Result<T> = std::result::Result<T, &'static str>;
 
-pub struct Storage(Backend);
+pub struct Storage {
+    backend: Backend,
+    /// `atomic` in kscript/sql began it and nothing has ended it yet.
+    open: Option<Open>,
+}
 
 enum Backend {
     Sqlite(sqlite::Sqlite),
@@ -34,15 +43,17 @@ impl Storage {
 
     /// `ca` names the only authority to trust for a PostgreSQL TLS connection.
     pub fn open_with(url: &str, ca: Option<&str>) -> Result<Self> {
-        if url.starts_with("postgres://") || url.starts_with("postgresql://") {
-            Ok(Self(Backend::Postgres(Box::new(pg::Postgres::open(
-                url, ca,
-            )?))))
+        let backend = if url.starts_with("postgres://") || url.starts_with("postgresql://") {
+            Backend::Postgres(Box::new(pg::Postgres::open(url, ca)?))
         } else if ca.is_none() && Path::new(url).is_absolute() {
-            Ok(Self(Backend::Sqlite(sqlite::Sqlite::open(url)?)))
+            Backend::Sqlite(sqlite::Sqlite::open(url)?)
         } else {
-            Err("invalid_database")
-        }
+            return Err("invalid_database");
+        };
+        Ok(Self {
+            backend,
+            open: None,
+        })
     }
 
     #[cfg(test)]
@@ -52,17 +63,70 @@ impl Storage {
 
     /// The process has to end: see `pg::Postgres::lost`.
     pub fn lost(&self) -> bool {
-        matches!(&self.0, Backend::Postgres(db) if db.lost)
+        matches!(&self.backend, Backend::Postgres(db) if db.lost)
+    }
+
+    /// When an open transaction ends by itself.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.open.as_ref().and_then(Open::waiting)
+    }
+
+    /// Whether `op` has to wait until the open transaction is over.
+    pub fn refuses(&mut self, op: &str) -> bool {
+        self.open.as_mut().map(|open| open.refuse(op)).is_some()
+    }
+
+    /// The deadline passed and nobody asked for anything.
+    pub fn expire(&mut self) {
+        if let Some(open) = &mut self.open {
+            match &mut self.backend {
+                Backend::Sqlite(db) => open.end(db, open::EXPIRED),
+                Backend::Postgres(db) => open.end(&mut **db, open::EXPIRED),
+            }
+        }
+    }
+
+    /// The run or request that used this worker is over.
+    pub fn done(&mut self) {
+        self.expire();
+        self.open = None;
     }
 
     pub fn run(&mut self, fields: &[String], flight: Option<&Arc<Flight>>) -> Result<Vec<String>> {
-        let request = Request::parse(fields)?;
-        match &mut self.0 {
+        let request = match Request::parse(fields)? {
+            Request::Control(step) => {
+                return match &mut self.backend {
+                    Backend::Sqlite(db) => Open::control(&mut self.open, db, step),
+                    Backend::Postgres(db) => Open::control(&mut self.open, &mut **db, step),
+                };
+            }
+            request => request,
+        };
+        if let Some(open) = &mut self.open {
+            // Its own history belongs to no other transaction.
+            if matches!(request, Request::Migrations(_)) {
+                open.refuse(&fields[0]);
+                return Err(OPEN);
+            }
+            return match &mut self.backend {
+                Backend::Sqlite(db) => {
+                    open.check(db)?;
+                    let result = db.inside(request, flight, open.until);
+                    open.settle(db, result)
+                }
+                Backend::Postgres(db) => {
+                    open.check(&mut **db)?;
+                    let result = db.run(request, flight.map(Arc::as_ref), Some(open.until));
+                    open.settle(&mut **db, result)
+                }
+            };
+        }
+        match &mut self.backend {
             Backend::Sqlite(db) => match flight {
                 Some(flight) => db.read(request, flight),
                 None => db.run(request),
             },
-            Backend::Postgres(db) => db.run(request, flight.map(Arc::as_ref)),
+            Backend::Postgres(db) => db.run(request, flight.map(Arc::as_ref), None),
         }
     }
 }
@@ -178,6 +242,7 @@ enum Request<'a> {
     Returning(Statement<'a>),
     Transaction(Vec<Statement<'a>>),
     Migrations(migrations::Plan<'a>),
+    Control(Control),
 }
 
 fn count(fields: &mut Iter<'_, String>, max: usize) -> Result<usize> {
@@ -241,6 +306,9 @@ impl<'a> Request<'a> {
                 }
                 Self::Transaction(batch)
             }
+            "sql.begin" | "sql.commit" | "sql.undo" => {
+                Self::Control(Control::parse(op, fields.next().ok_or(INVALID)?)?)
+            }
             "sql.migrate" | "sql.rollback" | "sql.verify" => {
                 Self::Migrations(migrations::Plan::parse(op, &mut fields)?)
             }
@@ -279,6 +347,7 @@ impl<'a> Request<'a> {
                 total
             }
             Self::Migrations(plan) => plan.apply(db)?,
+            Self::Control(_) => return Err(INVALID),
         };
         Ok(vec![affected.to_string()])
     }

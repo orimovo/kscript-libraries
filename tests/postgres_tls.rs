@@ -164,7 +164,7 @@ fn short_reads_share_one_attempt_to_connect_again() {
         let flight = super::Flight::new(id, std::time::Duration::from_millis(30));
         let fields = ["sql.query", "SELECT 1 AS n", "0"].map(String::from);
         let request = super::Request::parse(&fields).unwrap();
-        db.run(request, Some(&flight))
+        db.run(request, Some(&flight), None)
     };
     for id in 0..20 {
         assert_eq!(read(&mut db, id), Err("timeout"));
