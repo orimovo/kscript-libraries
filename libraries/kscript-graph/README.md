@@ -72,7 +72,7 @@ let listed: list<Road> = [
     {from: "Oxford", to: "Bath", distance: 70, toll: false},
     {from: "London", to: "Bath", distance: 180, toll: false}
 ]
-let roads = graph.fromRecords(listed)
+let roads: graph.Graph<string, Road> = graph.fromRecords(listed)
 let route = graph.path(roads, "London", "Bath", by: .distance) ?? throw "No route"
 for road in route.edges { echo "{road.from} to {road.to}: {road.distance}" }
 echo graph.path(roads, "London", "Bath", by: .distance, where: fn(road) => not road.toll)?.cost // 180
@@ -86,7 +86,15 @@ echo graph.path(roads, "London", "Bath", by: .distance, where: fn(road) => not r
 
 All of them build two-way graphs. Pass `directed` to `fromEdges` and `fromRecords` for one-way edges. A node is text, a number, a boolean or a record. Two records with the same fields are the same node.
 
-A graph from rows or a block has the type `graph.Graph<any, map>`, and one from records `graph.Graph<any, Road>`. A variable needs neither.
+A variable needs no type. Written out, the first type is that of the nodes and the second that of the edges.
+
+| Graph from | Type |
+| --- | --- |
+| Rows or a block | `graph.Graph<any, map>` |
+| Records | `graph.Graph<any, Road>`, or `graph.Graph<string, Road>` on a variable to check the nodes too |
+| A grid | `graph.Graph<graph.Cell, map>` |
+
+To type a block, read its edges as records: `let listed: list<Road> = graph.edges(graph.docblock(text))`.
 
 ## Routes
 

@@ -200,6 +200,14 @@ fn testRecordsWithNodes() {
     assert(failure(fn() => graph.connect(net, "Bath", "York", 3)) != null)
 }
 
+fn testTypedNodesAndBlocks() {
+    // The edges of a block become records that are checked, and the variable gives the nodes their type.
+    let listed: list<Road> = graph.edges(graph.docblock("a -> b: distance 3, toll\nb -> c: distance 4"))
+    let net: graph.Graph<string, Road> = graph.fromRecords(listed, directed)
+    assert(net.nodes->map(fn(node) => node->upper()) == ["A", "B", "C"])
+    assert(graph.path(net, "a", "c", by: .distance)?.edges?.length == 2)
+}
+
 fn testNodesOfAnyKind() {
     let net = graph.fromEdges([[{row: 0, column: 1}, 1.5], [1.5, true], [true, 1], [1, 1.0], [1.0, "1"], [{name: "x", tags: [1]}, "1"]])
     assert(net.nodes.length == 7)

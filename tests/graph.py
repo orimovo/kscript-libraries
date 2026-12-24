@@ -144,6 +144,8 @@ def check(kscript, root):
         (TYPED.format('echo graph.path(roads, "a", "b", by: .distanc)'), "KS_FIELD"),
         (TYPED.format('echo graph.edges(roads, where: fn(road) => road.toll)'), "KS_FIELD"),
         (TYPED.format('for road in graph.edges(roads) { echo road.distanc }'), "KS_FIELD"),
+        (TYPED.format('let net: graph.Graph<string, Road> = roads'), "KS_TYPE"),
+        ("let net: graph.Graph = graph.docblock('a')", "KS_TYPE"),
         (TYPED.format('echo graph.edge(roads, "a", "b")?.distanc'), "KS_FIELD"),
         ("echo graph.docblock(42)", "KS_TYPE"),
         ("let text: string = ```graph\na--b\n```", "KS_TYPE"),
