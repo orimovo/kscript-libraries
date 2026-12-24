@@ -111,6 +111,7 @@ struct Services {
     crypto: bool,
     desktop: Option<desktop::Desktop>,
     client: Option<client::Client>,
+    later: client::Later,
     oidc: Option<oidc::Oidc>,
     mail: mail::Mail,
     ai: ai::Ai,
@@ -195,6 +196,7 @@ impl Services {
         }
         let state = state::State::new(c.state.unwrap_or_default().into());
         let ai = ai::Ai::open(c.ai, state.clone())?;
+        let later = client::Later::new(state.clone());
         let mail = mail::Mail::open(c.mail, state)?;
         let account_mail = match c.account_mail {
             None => None,
@@ -225,6 +227,7 @@ impl Services {
             oidc,
             mail,
             ai,
+            later,
             tasks: tasks::Tasks::default(),
             jobs: c
                 .jobs
@@ -252,7 +255,7 @@ impl Services {
         })
     }
 
-    /// Any frame. Only `http.requestBytes` takes and returns bytes.
+    /// Any frame. Only requests to other servers take and return bytes.
     fn answer(
         &mut self,
         args: &[String],
@@ -263,12 +266,23 @@ impl Services {
             [mark, rest @ ..] if mark == READ => read(rest)?,
             _ => args,
         };
-        if named.first().is_some_and(|op| op == "http.requestBytes") {
-            return self.client.as_mut().ok_or("denied")?.bytes(
-                named,
-                data.unwrap_or_default(),
-                flight,
-            );
+        match named.first().map(String::as_str) {
+            Some("http.requestBytes") => {
+                return self.client.as_mut().ok_or("denied")?.bytes(
+                    named,
+                    data.unwrap_or_default(),
+                    flight,
+                );
+            }
+            Some("http.start") => {
+                let client = self.client.as_ref().ok_or("denied")?;
+                return self.later.start(client, named, data.unwrap_or_default());
+            }
+            Some("http.wait") if data.is_none() => {
+                self.client.as_ref().ok_or("denied")?;
+                return self.later.wait(named, flight);
+            }
+            _ => {}
         }
         if data.is_some() {
             return Err("input");
@@ -311,8 +325,10 @@ impl Services {
 /// an unmarked frame still follow.
 fn read(fields: &[String]) -> Result<&[String], &'static str> {
     let listed = match fields {
-        [op, ..] if op == "sql.query" => true,
-        [op, method, rest @ ..] if op == "http.request" || op == "http.requestBytes" => {
+        [op, ..] if op == "sql.query" || op == "http.wait" => true,
+        [op, method, rest @ ..]
+            if ["http.request", "http.requestBytes", "http.start"].contains(&op.as_str()) =>
+        {
             // After the address, two limits and the body. Some servers run
             // the method named in one of these headers instead.
             let mut names = rest.iter().skip(4).step_by(2);
