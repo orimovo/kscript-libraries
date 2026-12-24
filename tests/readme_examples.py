@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 from web import HOST, listening, send, verify
@@ -21,6 +22,9 @@ from webstack import SCHEMA
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+from compiler_range import satisfies
+
 PACKAGES = {p.name: p for tree in ("libraries", "providers") for p in (ROOT / tree).glob("kscript-*")}
 # Make a disappeared fence or a new example that needs a fixture visible in CI.
 INVENTORY = {
@@ -185,7 +189,14 @@ assert(sql.execute("INSERT INTO counters VALUES (1,'left','Tea',0,1,0,$1)", [tok
 '''
 
 
-def exercise(cli, service, root, case, code, first):
+def waits(app, version):
+    """Whether a package of the application needs a later KScript than this one."""
+    specs = [json.loads(path.read_text(encoding="utf-8")) for path in app.glob("*/kscript.json")]
+    return any("kscript" in spec and not satisfies(version, spec["kscript"]) for spec in specs)
+
+
+def exercise(cli, version, service, root, case, code, first):
+    """Returns False for an example that this KScript is too old for."""
     app = root / case.replace(":", "-")
     app.mkdir()
     source = context(case, code, first)
@@ -229,13 +240,17 @@ def exercise(cli, service, root, case, code, first):
         grants = ["--read", data, "--write", data]
     (app / entry).write_text(source, encoding="utf-8")
 
-    def run(*args, denied=False):
+    def run(*args, denied=None):
         proc = subprocess.run([cli, *args], cwd=app, capture_output=True, timeout=30)
         if denied:
-            assert proc.returncode and json.loads(proc.stdout)["diagnostics"][0]["code"] == "KS_GRANT", (case, proc)
+            assert proc.returncode and json.loads(proc.stdout)["diagnostics"][0]["code"] == denied, (case, proc)
         else:
             assert proc.returncode == 0, (case, proc)
 
+    if waits(app, version):
+        run("lock", entry, denied="KS_PACKAGE_VERSION")
+        print(f"Checked that {case} is refused before the KScript release it needs")
+        return False
     if entry == "probe.test.kscript":
         run("check", "main.kscript")
     setup = prepare(case)
@@ -246,7 +261,7 @@ def exercise(cli, service, root, case, code, first):
     run("lock", entry)
     run("check", entry, "--locked")
     if case in NEEDS_HOST:
-        run("run", entry, "--locked", denied=True)
+        run("run", entry, "--locked", denied="KS_GRANT")
         print(f"Checked {case} and verified grant denial ({NEEDS_HOST[case]})")
     elif case in {"test:1", "chrome:1"}:
         run("test", entry)
@@ -309,6 +324,7 @@ def exercise(cli, service, root, case, code, first):
         if case in ("io:1", "storage:1"):
             name, expected = ("reply.txt", "Copied tea") if case == "storage:1" else ("copy.txt", "tea")
             assert (folder / name).read_text(encoding="utf-8") == expected
+    return True
 
 
 if __name__ == "__main__":
@@ -324,7 +340,8 @@ if __name__ == "__main__":
         service = shutil.copy2(args.provider, root)
         (root / "kscript-services.json").touch(mode=0o600)
         cases = list(inventory())
-        for case, code, first in cases:
-            exercise(args.kscript.resolve(strict=True), service, root, case, code, first)
-        print(f"Checked {len(cases)} KScript examples, ran {len(cases) - len(NEEDS_HOST)} to completion, "
+        cli = args.kscript.resolve(strict=True)
+        version = json.loads(subprocess.check_output([cli, "context", "--json"]))["result"]["version"]
+        checked = sum(exercise(cli, version, service, root, case, code, first) for case, code, first in cases)
+        print(f"Checked {checked} of {len(cases)} KScript examples, ran {checked - len(NEEDS_HOST)} to completion, "
               f"verified {len(NEEDS_HOST)} grant denials")
