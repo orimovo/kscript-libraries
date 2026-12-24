@@ -15,6 +15,7 @@ fi
 "$runner" -B tests/middleware.py "$cli"
 "$runner" -B tests/typed_input.py "$cli"
 "$runner" -B tests/router.py "$cli"
+"$runner" -B tests/website.py "$cli"
 "$runner" -B tests/i18n.py "$cli"
 "$runner" -B tests/localized.py "$cli"
 "$runner" -B examples/calendar/check.py "$cli"

@@ -278,6 +278,7 @@ jobs:
         shell: bash
         env:
           STABLE_EDITOR: ${{ inputs.stable_editor }}
+          COMPILER_VERSION: ${{ needs.discover.outputs.version }}
         run: bash tools/test_services.sh toolchain/target/release/kscript target/native/kscript-services-linux-x64
 
   # Typed views in this tree must still render on released compilers, not only

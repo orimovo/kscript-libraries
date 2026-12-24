@@ -38,6 +38,7 @@ The [notebook walkthrough](examples/notebook/README.md) builds an API with a pri
 
 | Application need | Packages |
 | --- | --- |
+| One import for a normal page: views, components, routes, requests and responses | [website](libraries/kscript-website/README.md), from KScript 0.17.0 |
 | Database transactions, migrations and typed models | [sql](libraries/kscript-sql/README.md), [migration](libraries/kscript-migration/README.md), [orm](libraries/kscript-orm/README.md) |
 | Browser sessions, account recovery, random tokens and password hashing | [auth](libraries/kscript-auth/README.md), [crypto](libraries/kscript-crypto/README.md), [account forms and separate mail sender](examples/browser-auth/README.md) |
 | API contracts, route listings and JSON strings | [openapi](libraries/kscript-openapi/README.md), [json](libraries/kscript-json/README.md) |
@@ -254,7 +255,7 @@ The script runs with Bash from the package root. Write all deliverables under th
 python3 -B tools/builds.py --list
 python3 -B tools/builds.py ide --output target/editor
 python3 -B tests/builds.py
-python3 -B tools/catalog.py --editor target/editor/kscript-ide.vsix --output target/catalog
+python3 -B tools/catalog.py --editor target/editor/kscript-ide.vsix --compiler 0.17.0 --output target/catalog
 python3 -B tests/catalog.py
 ```
 

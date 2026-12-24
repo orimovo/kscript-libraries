@@ -28,7 +28,8 @@ INVENTORY = {
     1: "auth backups cache caddy chrome client collections csv fly graph io json kubernetes latex "
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs service-plan socket systemd valkey "
-       "middleware net policy process query router search shared storage style terminal test xml docs-site static-site",
+       "middleware net policy process query router search shared storage style terminal test website xml docs-site "
+       "static-site",
     2: "ai crypto desktop docker html openapi providers redis release sql view web convert",
     3: "http i18n mail migration server",
     4: "calendar orm",
@@ -251,7 +252,7 @@ def exercise(cli, service, root, case, code, first):
         run("test", entry)
     elif case == "web:2":
         run("test", entry)
-    elif case.startswith(("http:", "web:", "routes:")):
+    elif case.startswith(("http:", "web:", "website:", "routes:")):
         public = []
         if case == "http:2":
             (app / "public").mkdir()
@@ -291,6 +292,11 @@ def exercise(cli, service, root, case, code, first):
                 request = b"POST /message HTTP/1.1\r\n" + HOST + b"Content-Length: 3\r\n\r\ntea"
                 verify(send(address, request), 201, b"tea")
                 verify(send(address, b"POST /message HTTP/1.1\r\n" + HOST + b"\r\n"), 422, b"A message is required")
+            elif case == "website:1":
+                page = send(address, b"GET / HTTP/1.1\r\n" + HOST + b"\r\n")
+                assert page.startswith(b"HTTP/1.1 200 ") and b"<h1>Hello, world!</h1>" in page, page
+                verify(send(address, b"GET /health HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b'{"ok":true}',
+                       mime=b"application/json")
             elif case == "web:1":
                 for query, status, body in [(b"", 200, b"Note 7, page 1"), (b"?page=2", 200, b"Note 7, page 2"),
                                             (b"?page=0", 422, None)]:
