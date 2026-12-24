@@ -1,326 +1,343 @@
-//! One row per outstanding job. While leased, available_at is the deadline.
-//! The final expired attempt remains visible as a failure even after a crash.
-use crate::identity::{bound, database, digest, token};
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+//! The persistent queue. This front checks every field, makes the leases and
+//! shapes the replies. A store keeps the rows, owns the clock and does each
+//! operation in one step. README.md, "What a queue store promises", is the
+//! contract that jobs/tests.rs checks on every store.
+mod pg;
+mod sqlite;
+#[cfg(test)]
+mod tests;
 
-type Reply = Result<Vec<String>, &'static str>;
+use crate::identity::{bound, digest, token};
 
-pub struct Jobs(Connection);
+type Result<T> = std::result::Result<T, &'static str>;
+type Reply = Result<Vec<String>>;
 
-// A final attempt still being processed belongs exclusively to its worker.
-// Every operator operation checks the same condition in the statement itself.
-const FAILED: &str = "name=?1 AND attempts>=max_attempts
-                     AND (lease_hash IS NULL OR available_at<=unixepoch('subsec'))";
+const MAX_PAYLOAD: usize = 65_536;
+const MAX_KEY: usize = 256;
+const MONTH: i64 = 2_592_000;
+const MINUTE: i64 = 60_000;
+/// Rows one `queue.clear` removes, so that no write takes long.
+const CLEAR: i64 = 1_000;
 
-fn queue(name: &str) -> Result<&str, &'static str> {
-    if name.len() > 128
-        || !name.split('-').all(|word| {
-            !word.is_empty()
-                && word
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        })
-    {
+struct New<'a> {
+    name: &'a str,
+    payload: &'a str,
+    max: i64,
+}
+
+struct Taken {
+    id: i64,
+    payload: String,
+    attempts: i64,
+    deadline_ms: i64,
+}
+
+struct Waiting {
+    payload: String,
+    attempts: i64,
+    max: i64,
+    due_in_ms: i64,
+}
+
+/// One tick of a task. It counts only while the stored cursor is `cursor`.
+struct Tick<'a> {
+    name: &'a str,
+    task: &'a str,
+    cursor: i64,
+    at: i64,
+}
+
+/// Times that arrive are spans in seconds, except for cron ticks, and times
+/// that leave are the store's own clock in milliseconds. `generation` refuses
+/// with `stopped` in the same step as the write.
+trait Store: Send {
+    /// The process has to end to be rid of a connection that hangs.
+    fn lost(&self) -> bool {
+        false
+    }
+    fn now(&mut self) -> Result<i64>;
+    /// `conflict` when the key holds another job.
+    fn enqueue(&mut self, job: New<'_>, delay: i64, key: &str) -> Result<i64>;
+    /// `empty` when no job is due.
+    fn reserve(
+        &mut self,
+        name: &str,
+        ttl: i64,
+        lease: &str,
+        generation: Option<i64>,
+    ) -> Result<Taken>;
+    fn ack(&mut self, id: i64, lease: &str) -> Result<bool>;
+    fn retry(&mut self, id: i64, lease: &str, delay: i64) -> Result<bool>;
+
+    fn failed(&mut self, name: &str) -> Result<i64>;
+    fn failed_ids(&mut self, name: &str, after: i64, limit: i64) -> Result<Vec<i64>>;
+    fn inspect_failed(&mut self, name: &str, id: i64) -> Result<Option<(String, i64)>>;
+    fn prune_failed(&mut self, name: &str, age: i64) -> Result<i64>;
+    fn retry_failed(&mut self, name: &str, id: i64) -> Result<bool>;
+    fn forget_failed(&mut self, name: &str, id: i64) -> Result<bool>;
+
+    /// Ready, delayed and running.
+    fn waiting(&mut self, name: &str) -> Result<[i64; 3]>;
+    fn waiting_ids(&mut self, name: &str, after: i64, limit: i64) -> Result<Vec<i64>>;
+    fn inspect_waiting(&mut self, name: &str, id: i64) -> Result<Option<Waiting>>;
+    fn clear(&mut self, name: &str, limit: i64) -> Result<i64>;
+
+    /// `skipped` before the interval is over or while the last job is there.
+    fn schedule(
+        &mut self,
+        task: &str,
+        job: New<'_>,
+        interval: i64,
+        generation: Option<i64>,
+    ) -> Result<i64>;
+    fn generation(&mut self, name: &str) -> Result<i64>;
+    fn switch(&mut self, name: &str, stopped: bool) -> Result<bool>;
+
+    /// Now, the cursor, and how long a hold still lasts. The first call sets
+    /// the cursor to now.
+    fn cron_state(&mut self, name: &str, task: &str) -> Result<[i64; 3]>;
+    /// `skipped` for another cursor or during a hold, `input` for a tick in
+    /// the future. `None` when the last job has not finished: the tick is used.
+    fn cron_fire(
+        &mut self,
+        tick: Tick<'_>,
+        payload: &str,
+        max: i64,
+        overlap: bool,
+        generation: Option<i64>,
+    ) -> Result<Option<i64>>;
+    fn cron_hold(
+        &mut self,
+        tick: Tick<'_>,
+        seconds: i64,
+        hold: &str,
+        generation: Option<i64>,
+    ) -> Result<()>;
+    /// Valid for as long as nobody else took the tick.
+    fn cron_done(&mut self, name: &str, task: &str, hold: &str, at: i64) -> Result<bool>;
+
+    /// Moves every cursor back, so that a test need not wait for a minute.
+    #[cfg(test)]
+    fn rewind(&mut self, millis: i64);
+}
+
+pub struct Jobs(Box<dyn Store>);
+
+/// Where the queue is kept. The scheme of `url` decides.
+pub struct Place {
+    pub url: String,
+    pub ca: Option<String>,
+    pub name: Option<String>,
+}
+
+fn queue(name: &str) -> Result<&str> {
+    if !slug(name, 128) {
         return Err("input");
     }
     Ok(name)
 }
 
+pub fn slug(name: &str, max: usize) -> bool {
+    name.len() <= max
+        && name.split('-').all(|word| {
+            !word.is_empty()
+                && word
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
+}
+
+// PostgreSQL text cannot hold NUL, so no store takes it.
+fn text(value: &str, max: usize) -> Result<&str> {
+    if value.len() > max || value.contains('\0') {
+        return Err("input");
+    }
+    Ok(value)
+}
+
+fn job<'a>(name: &'a str, payload: &'a str, max: &str) -> Result<New<'a>> {
+    Ok(New {
+        name: queue(name)?,
+        payload: text(payload, MAX_PAYLOAD)?,
+        max: bound(max, 1, 100)?,
+    })
+}
+
+fn tick<'a>(name: &'a str, task: &'a str, cursor: &str, at: &str) -> Result<Tick<'a>> {
+    let cursor = bound(cursor, 0, i64::MAX)?;
+    let at = bound(at, 1, i64::MAX)?;
+    if at <= cursor || at % MINUTE != 0 {
+        return Err("input");
+    }
+    Ok(Tick {
+        name: queue(name)?,
+        task: queue(task)?,
+        cursor,
+        at,
+    })
+}
+
+// The last field of an operation that a stop can refuse.
+fn generation(rest: &[String]) -> Result<Option<i64>> {
+    match rest {
+        [] => Ok(None),
+        [generation] => bound(generation, 0, i64::MAX).map(Some),
+        _ => Err("operation"),
+    }
+}
+
+fn id(value: &str) -> Result<i64> {
+    bound(value, 1, i64::MAX)
+}
+
+fn flag(changed: bool) -> Reply {
+    one(u8::from(changed))
+}
+
+fn one(value: impl ToString) -> Reply {
+    Ok(vec![value.to_string()])
+}
+
+fn all(values: impl IntoIterator<Item = i64>) -> Reply {
+    Ok(values.into_iter().map(|v| v.to_string()).collect())
+}
+
 impl Jobs {
-    pub fn open(path: &str) -> Result<Self, &'static str> {
-        let db = database(
-            path,
-            i32::from_be_bytes(*b"KSJB"),
-            "
-            CREATE TABLE jobs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL,
-                dedup_key TEXT,
-                payload TEXT NOT NULL,
-                available_at REAL NOT NULL,
-                attempts INTEGER NOT NULL DEFAULT 0,
-                max_attempts INTEGER NOT NULL,
-                lease_hash TEXT,
-                UNIQUE(name, dedup_key)
-            ) STRICT;
-            CREATE INDEX ready_jobs ON jobs(name,available_at,id) WHERE attempts<max_attempts;
-        ",
-        )?;
-        // Existing stores need no job or schedule rewrites. A queue with no
-        // control record is running at generation zero.
-        db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS queue_controls (
-                name TEXT PRIMARY KEY, generation INTEGER NOT NULL, stopped INTEGER NOT NULL
-            ) STRICT",
-        )
-        .map_err(|_| "storage")?;
-        Ok(Self(db))
+    #[cfg(test)]
+    pub fn open(path: &str) -> Result<Self> {
+        Self::open_with(Place {
+            url: path.to_owned(),
+            ca: None,
+            name: None,
+        })
     }
 
-    fn state(db: &Connection, name: &str) -> Result<(i64, bool), &'static str> {
-        db.query_row(
-            "SELECT generation, stopped FROM queue_controls WHERE name=?1",
-            [name],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .map(|state| state.unwrap_or((0, false)))
-        .map_err(|_| "storage")
-    }
-
-    // Check under the same write lock as the claim or scheduled enqueue.
-    // Even a stop followed by an immediate resume retires the old workers.
-    fn begin(
-        &mut self,
-        name: &str,
-        generation: Option<i64>,
-    ) -> Result<rusqlite::Transaction<'_>, &'static str> {
-        let tx = self
-            .0
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|_| "storage")?;
-        if let Some(expected) = generation
-            && Self::state(&tx, name)? != (expected, false)
-        {
-            return Err("stopped");
+    pub fn open_with(place: Place) -> Result<Self> {
+        let name = place.name.as_deref();
+        if name.is_some_and(|name| !slug(name, 32)) {
+            return Err("configuration");
         }
-        Ok(tx)
+        if place.url.starts_with("postgres://") || place.url.starts_with("postgresql://") {
+            let store = pg::Postgres::open(&place.url, place.ca.as_deref(), name)?;
+            return Ok(Self(Box::new(store)));
+        }
+        if place.ca.is_some() || name.is_some() || place.url.contains("://") {
+            return Err("configuration");
+        }
+        Ok(Self(Box::new(sqlite::Sqlite::open(&place.url)?)))
+    }
+
+    pub fn lost(&self) -> bool {
+        self.0.lost()
     }
 
     pub fn call(&mut self, fields: &[String]) -> Reply {
-        match fields {
-            [op, name, data, delay, max, key] if op == "queue.enqueue" => self.enqueue(
-                queue(name)?,
-                data,
-                bound(delay, 0, 2_592_000)?,
-                bound(max, 1, 100)?,
-                key,
-            ),
-            [op, name, ttl] if op == "queue.reserve" => {
-                self.reserve(queue(name)?, bound(ttl, 1, 86_400)?, None)
-            }
-            [op, name] if op == "queue.generation" => {
-                Ok(vec![Self::state(&self.0, queue(name)?)?.0.to_string()])
-            }
-            [op, name] if op == "queue.stop" || op == "queue.resume" => {
-                let sql = if op == "queue.stop" {
-                    "INSERT INTO queue_controls(name,generation,stopped) VALUES (?1,1,1)
-                     ON CONFLICT(name) DO UPDATE SET generation=generation+1, stopped=1 WHERE stopped=0"
-                } else {
-                    "UPDATE queue_controls SET generation=generation+1, stopped=0 WHERE name=?1 AND stopped=1"
-                };
-                let changed = self.0.execute(sql, [queue(name)?]).map_err(|_| "storage")?;
-                Ok(vec![changed.to_string()])
-            }
-            [op, millis] if op == "queue.wait" => {
-                // Never hold a database lock during an idle wait.
+        let (op, rest) = fields.split_first().ok_or("operation")?;
+        let store = &mut self.0;
+        match (op.strip_prefix("queue.").ok_or("operation")?, rest) {
+            ("now", []) => one(store.now()?),
+            ("wait", [millis]) => {
+                // Never hold a lock or a transaction during an idle wait.
                 let millis = bound(millis, 10, 1000)?;
                 std::thread::sleep(std::time::Duration::from_millis(millis as u64));
                 Ok(vec![])
             }
-            [op, name, ttl, generation] if op == "queue.poll" => self.reserve(
-                queue(name)?,
-                bound(ttl, 1, 86_400)?,
-                Some(bound(generation, 0, i64::MAX)?),
-            ),
-            [op, name, task, data, interval, max] if op == "queue.schedule" => self.schedule(
-                queue(name)?,
+            ("enqueue", [name, data, delay, max, key]) => {
+                let delay = bound(delay, 0, MONTH)?;
+                one(store.enqueue(job(name, data, max)?, delay, text(key, MAX_KEY)?)?)
+            }
+            ("reserve", [name, ttl]) => self.reserve(name, ttl, None),
+            ("poll", [name, ttl, rest]) => self.reserve(name, ttl, Some(bound(rest, 0, i64::MAX)?)),
+            ("ack", [job, lease]) => flag(store.ack(id(job)?, &digest(lease))?),
+            // A failed final attempt is terminal even if the caller asks for a delay.
+            ("retry", [job, lease, delay]) => {
+                flag(store.retry(id(job)?, &digest(lease), bound(delay, 0, MONTH)?)?)
+            }
+
+            ("failed", [name]) => one(store.failed(queue(name)?)?),
+            ("failedIds", [name, after, limit]) => {
+                let (after, limit) = (bound(after, 0, i64::MAX)?, bound(limit, 1, 100)?);
+                all(store.failed_ids(queue(name)?, after, limit)?)
+            }
+            ("inspectFailed", [name, job]) => {
+                let (payload, attempts) = store
+                    .inspect_failed(queue(name)?, id(job)?)?
+                    .ok_or("missing")?;
+                Ok(vec![payload, attempts.to_string()])
+            }
+            // Age counts from the last lease deadline or retry time.
+            ("pruneFailed", [name, age]) => {
+                one(store.prune_failed(queue(name)?, bound(age, 0, 31_536_000)?)?)
+            }
+            ("retryFailed", [name, job]) => flag(store.retry_failed(queue(name)?, id(job)?)?),
+            ("forgetFailed", [name, job]) => flag(store.forget_failed(queue(name)?, id(job)?)?),
+
+            ("waiting", [name]) => all(store.waiting(queue(name)?)?),
+            ("waitingIds", [name, after, limit]) => {
+                let (after, limit) = (bound(after, 0, i64::MAX)?, bound(limit, 1, 100)?);
+                all(store.waiting_ids(queue(name)?, after, limit)?)
+            }
+            ("inspectWaiting", [name, job]) => {
+                let found = store
+                    .inspect_waiting(queue(name)?, id(job)?)?
+                    .ok_or("missing")?;
+                let rest = [found.attempts, found.max, found.due_in_ms.max(0)];
+                Ok(std::iter::once(found.payload)
+                    .chain(rest.map(|v| v.to_string()))
+                    .collect())
+            }
+            ("clear", [name]) => one(store.clear(queue(name)?, CLEAR)?),
+
+            ("schedule", [name, task, data, interval, max]) => one(store.schedule(
                 queue(task)?,
-                data,
-                bound(interval, 1, 2_592_000)?,
-                bound(max, 1, 100)?,
+                job(name, data, max)?,
+                bound(interval, 1, MONTH)?,
                 None,
-            ),
-            [op, name, task, data, interval, max, generation] if op == "queue.tick" => self
-                .schedule(
-                    queue(name)?,
-                    queue(task)?,
-                    data,
-                    bound(interval, 1, 2_592_000)?,
-                    bound(max, 1, 100)?,
-                    Some(bound(generation, 0, i64::MAX)?),
-                ),
-            [op, id, lease] if op == "queue.ack" => {
-                let count = self.0.execute(
-                    "DELETE FROM jobs WHERE id=?1 AND lease_hash=?2 AND available_at>unixepoch('subsec')",
-                    params![bound(id, 1, i64::MAX)?, digest(lease)],
-                ).map_err(|_| "storage")?;
-                Ok(vec![count.to_string()])
+            )?),
+            ("tick", [name, task, data, interval, max, rest]) => one(store.schedule(
+                queue(task)?,
+                job(name, data, max)?,
+                bound(interval, 1, MONTH)?,
+                Some(bound(rest, 0, i64::MAX)?),
+            )?),
+            ("generation", [name]) => one(store.generation(queue(name)?)?),
+            ("stop", [name]) => flag(store.switch(queue(name)?, true)?),
+            ("resume", [name]) => flag(store.switch(queue(name)?, false)?),
+
+            ("cronState", [name, task]) => all(store.cron_state(queue(name)?, queue(task)?)?),
+            ("cronFire", [name, task, data, max, cursor, at, overlap, rest @ ..]) => {
+                let (tick, job) = (tick(name, task, cursor, at)?, job(name, data, max)?);
+                let overlap = bound(overlap, 0, 1)? == 1;
+                let rest = generation(rest)?;
+                one(store
+                    .cron_fire(tick, job.payload, job.max, overlap, rest)?
+                    .ok_or("overlap")?)
             }
-            [op, id, lease, delay] if op == "queue.retry" => {
-                // A failed final attempt is terminal even if the caller asks for a delay.
-                let count = self
-                    .0
-                    .execute(
-                        "UPDATE jobs SET lease_hash=NULL, available_at=unixepoch('subsec')+?3
-                     WHERE id=?1 AND lease_hash=?2 AND available_at>unixepoch('subsec')",
-                        params![
-                            bound(id, 1, i64::MAX)?,
-                            digest(lease),
-                            bound(delay, 0, 2_592_000)?
-                        ],
-                    )
-                    .map_err(|_| "storage")?;
-                Ok(vec![count.to_string()])
+            ("cronHold", [name, task, cursor, at, seconds, rest @ ..]) => {
+                let tick = tick(name, task, cursor, at)?;
+                let (seconds, rest) = (bound(seconds, 1, 86_400)?, generation(rest)?);
+                let hold = token()?;
+                store.cron_hold(tick, seconds, &digest(&hold), rest)?;
+                Ok(vec![hold])
             }
-            [op, name] if op == "queue.failed" => {
-                let count: i64 = self
-                    .0
-                    .query_row(
-                        &format!("SELECT count(*) FROM jobs WHERE {FAILED}"),
-                        [queue(name)?],
-                        |row| row.get(0),
-                    )
-                    .map_err(|_| "storage")?;
-                Ok(vec![count.to_string()])
-            }
-            [op, name, after, limit] if op == "queue.failedIds" => {
-                let mut query = self
-                    .0
-                    .prepare_cached(&format!(
-                        "SELECT id FROM jobs WHERE {FAILED} AND id>?2 ORDER BY id LIMIT ?3"
-                    ))
-                    .map_err(|_| "storage")?;
-                query
-                    .query_map(
-                        params![
-                            queue(name)?,
-                            bound(after, 0, i64::MAX)?,
-                            bound(limit, 1, 100)?
-                        ],
-                        |row| Ok(row.get::<_, i64>(0)?.to_string()),
-                    )
-                    .map_err(|_| "storage")?
-                    .collect::<Result<_, _>>()
-                    .map_err(|_| "storage")
-            }
-            [op, name, id] if op == "queue.inspectFailed" => self
-                .0
-                .query_row(
-                    &format!("SELECT payload, attempts FROM jobs WHERE {FAILED} AND id=?2"),
-                    params![queue(name)?, bound(id, 1, i64::MAX)?],
-                    |row| Ok(vec![row.get(0)?, row.get::<_, i64>(1)?.to_string()]),
-                )
-                .optional()
-                .map_err(|_| "storage")?
-                .ok_or("missing"),
-            // Age counts from the last lease deadline or retry time, both kept in available_at.
-            [op, name, age] if op == "queue.pruneFailed" => {
-                let count = self
-                    .0
-                    .execute(
-                        &format!(
-                            "DELETE FROM jobs WHERE {FAILED} AND available_at<=unixepoch('subsec')-?2"
-                        ),
-                        params![queue(name)?, bound(age, 0, 31_536_000)?],
-                    )
-                    .map_err(|_| "storage")?;
-                Ok(vec![count.to_string()])
-            }
-            [op, name, id] if op == "queue.retryFailed" || op == "queue.forgetFailed" => {
-                let action = if op == "queue.retryFailed" {
-                    "UPDATE jobs SET attempts=0,lease_hash=NULL,available_at=unixepoch('subsec')"
-                } else {
-                    "DELETE FROM jobs"
-                };
-                let count = self
-                    .0
-                    .execute(
-                        &format!("{action} WHERE {FAILED} AND id=?2"),
-                        params![queue(name)?, bound(id, 1, i64::MAX)?],
-                    )
-                    .map_err(|_| "storage")?;
-                Ok(vec![count.to_string()])
+            ("cronDone", [name, task, hold, at]) => {
+                let tick = tick(name, task, "0", at)?;
+                flag(store.cron_done(tick.name, tick.task, &digest(hold), tick.at)?)
             }
             _ => Err("operation"),
         }
     }
 
-    fn schedule(
-        &mut self,
-        name: &str,
-        task: &str,
-        data: &str,
-        interval: i64,
-        max: i64,
-        generation: Option<i64>,
-    ) -> Reply {
-        if data.len() > 65_536 {
-            return Err("input");
-        }
-        // The cursor survives acknowledgement and service restarts. Do not
-        // reuse producer deduplication keys, which are released on ack.
-        let tx = self.begin(name, generation)?;
-        tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS schedules (
-                name TEXT NOT NULL, task TEXT NOT NULL,
-                job_id INTEGER NOT NULL, next_at REAL NOT NULL,
-                PRIMARY KEY (name, task)
-            ) STRICT",
-        )
-        .map_err(|_| "storage")?;
-        let id: Option<i64> = tx.query_row(
-            "INSERT INTO jobs(name,payload,available_at,max_attempts)
-             SELECT ?1,?3,unixepoch('subsec'),?4 WHERE NOT EXISTS (
-                 SELECT 1 FROM schedules WHERE name=?1 AND task=?2
-                 AND (next_at>unixepoch('subsec') OR EXISTS (SELECT 1 FROM jobs WHERE id=schedules.job_id))
-             ) RETURNING id",
-            params![name, task, data, max],
-            |row| row.get(0),
-        ).optional().map_err(|_| "storage")?;
-        let Some(id) = id else { return Err("skipped") };
-        tx.execute(
-            "INSERT INTO schedules(name,task,job_id,next_at) VALUES (?1,?2,?3,unixepoch('subsec')+?4)
-             ON CONFLICT(name,task) DO UPDATE SET job_id=excluded.job_id,next_at=excluded.next_at",
-            params![name, task, id, interval],
-        ).map_err(|_| "storage")?;
-        tx.commit().map_err(|_| "storage")?;
-        Ok(vec![id.to_string()])
-    }
-
-    fn enqueue(&mut self, name: &str, data: &str, delay: i64, max: i64, key: &str) -> Reply {
-        if data.len() > 65_536 || key.len() > 256 {
-            return Err("input");
-        }
-        // An omitted key becomes NULL so every enqueue is independent.
-        // Never overwrite an existing job or silently drop a different payload.
-        let tx = self.0.transaction().map_err(|_| "storage")?;
-        let id: i64 = tx
-            .query_row(
-                "INSERT INTO jobs(name,payload,available_at,max_attempts,dedup_key)
-             VALUES(?1,?2,unixepoch('subsec')+?3,?4,NULLIF(?5,''))
-             ON CONFLICT(name,dedup_key) DO UPDATE SET dedup_key=excluded.dedup_key
-             WHERE jobs.payload=excluded.payload AND jobs.max_attempts=excluded.max_attempts
-             RETURNING id",
-                params![name, data, delay, max, key],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|_| "storage")?
-            .ok_or("conflict")?;
-        tx.commit().map_err(|_| "storage")?;
-        Ok(vec![id.to_string()])
-    }
-
-    fn reserve(&mut self, name: &str, ttl: i64, generation: Option<i64>) -> Reply {
+    fn reserve(&mut self, name: &str, ttl: &str, generation: Option<i64>) -> Reply {
+        let (name, ttl) = (queue(name)?, bound(ttl, 1, 86_400)?);
         let lease = token()?;
-        // Selection, attempt counting and leasing are one write. The SQL clock
-        // advances while waiting for other workers to release the write lock.
-        let tx = self.begin(name, generation)?;
-        let job = tx.prepare_cached(
-            "UPDATE jobs SET attempts=attempts+1, lease_hash=?2, available_at=unixepoch('subsec')+?3
-             WHERE id=(SELECT id FROM jobs
-                       WHERE name=?1 AND available_at<=unixepoch('subsec') AND attempts<max_attempts
-                       ORDER BY available_at,id LIMIT 1)
-             RETURNING id,payload,attempts,CAST(round(available_at*1000) AS INTEGER)",
-        ).map_err(|_| "storage")?.query_row(
-            params![name, digest(&lease), ttl],
-            |row| Ok(vec![
-                row.get::<_, i64>(0)?.to_string(), row.get(1)?,
-                row.get::<_, i64>(2)?.to_string(), lease, row.get::<_, i64>(3)?.to_string(),
-            ]),
-        ).optional().map_err(|_| "storage")?.ok_or("empty")?;
-        tx.commit().map_err(|_| "storage")?;
-        Ok(job)
+        let job = self.0.reserve(name, ttl, &digest(&lease), generation)?;
+        Ok(vec![
+            job.id.to_string(),
+            job.payload,
+            job.attempts.to_string(),
+            lease,
+            job.deadline_ms.to_string(),
+        ])
     }
 }

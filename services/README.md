@@ -43,7 +43,8 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `authThrottle` | Optional [password attempt limits](#limit-password-attempts) shared by all workers using the same `identity` database |
 | `recoveryOutbox` | Optional private directory for [one-time password recovery messages](../examples/browser-auth/README.md). Requires `identity`. Grant access to the trusted sender only and keep the directory outside application file grants. |
 | `oidc` | [Sign-in with an OpenID Connect provider](#sign-in-with-openid-connect). Requires `identity` |
-| `jobs` | [Persistent job queue](../libraries/kscript-queue/README.md) in its own SQLite file |
+| `jobs` | [Persistent job queue](../libraries/kscript-queue/README.md) in its own SQLite file or in [PostgreSQL](#where-jobs-are-kept) |
+| `jobsCa`, `jobsName` | Certificate authority for that PostgreSQL server, and a name to keep several queues apart in one database |
 | `shared` | [Cache, locks and limits](#share-state-between-workers) shared by all workers, in its own SQLite file |
 | `origins` | Array of exact [HTTP client origins](../libraries/kscript-client/README.md) |
 | `crypto` | Set to true for [password hashing, random tokens, HMAC-SHA256 and Ed25519](../libraries/kscript-crypto/README.md) |
@@ -140,6 +141,56 @@ From 0.1.0-rc.16 the host can stop a marked read and keep this process. Every fr
 - The database address stays in memory to connect again. One connection is attempted at a time. If one hangs for 10 seconds the process ends, as at startup.
 
 Tests: [service_cancel.rs](../tests/service_cancel.rs).
+
+## Where jobs are kept
+
+| `jobs` | For | Notes |
+| --- | --- | --- |
+| An absolute path | One server | A SQLite file of its own |
+| `postgresql://user:password@host/database` | Several servers, from 0.1.0-rc.17 | Any host but loopback needs TLS, as for [`database`](../libraries/kscript-sql/README.md) |
+
+```json
+{
+  "jobs": "postgresql://shop_jobs:replace-me@db.example.org/shop",
+  "jobsCa": "/srv/shop/ca.pem",
+  "jobsName": "shop"
+}
+```
+
+| PostgreSQL | Rule |
+| --- | --- |
+| Tables | In a schema of their own, `kscript_jobs`, or `kscript_jobs_shop` with a `jobsName` (letters, digits and single hyphens, up to 32). Never in `public`. Tables that somebody else made there are left alone |
+| Role | Give it a role of its own. It may create its schema at the first start, or `CREATE SCHEMA kscript_jobs_shop AUTHORIZATION shop_jobs` does it before. `database` with the same user, server and database is refused, as application SQL could then read the jobs |
+| Address and password | Stay in this file. No program, reply, error or log contains them |
+| Encoding | The database must be UTF-8 |
+| Server unreachable or slow | The call fails with `unavailable`, after at most 5 seconds. The next call connects again. Nothing is sent twice |
+
+Every store keeps the same promises. [One set of tests](src/jobs/tests.rs) checks them on each.
+
+| About | Promise |
+| --- | --- |
+| Delivery | At least once. Two workers never hold one job, unless the lease of the first ran out |
+| Time | The store's clock decides about delays, leases and schedules. Servers need no common clock |
+| Order | The job that is due first, then the lower ID. IDs rise and are never used again |
+| Keys | One outstanding job for each queue and key, failed ones included |
+| Stop | Once `stop` has returned, no worker or scheduler gets another job until `resume` |
+| Schedules | One server queues a tick, however many ask |
+
+| Start says | Meaning |
+| --- | --- |
+| `configuration` | A malformed address, a missing `jobsCa`, a bad `jobsName`, or a role that is also the one of `database` |
+| `store_schema` | The role may not create its schema or tables |
+| `store_format` | A newer version changed the tables in a way this one cannot work with |
+| `storage` | Not UTF-8, or tables that are no job store |
+| `unavailable` | No connection |
+
+| Versions | Rule |
+| --- | --- |
+| Upgrade | The first new program adds what is missing. Older ones go on with the same store, so upgrade one server after the other |
+| An older provider with new libraries | Counting, listing and clearing waiting jobs and calendar times need 0.1.0-rc.17. They fail with an error whose `needs` says so. All else works |
+| ⚠️ Text | From 0.1.0-rc.17 a payload or key with the character U+0000 is refused with `input`, in every store, as PostgreSQL cannot hold it |
+
+There is no tool to move jobs from one store to another. Let the workers finish the old store first.
 
 ## Share state between workers
 

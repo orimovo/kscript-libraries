@@ -9,6 +9,7 @@ mod jobs;
 mod oidc;
 mod shared;
 mod storage;
+mod tables;
 mod wire;
 
 use serde::Deserialize;
@@ -39,6 +40,10 @@ struct Config {
     #[serde(rename = "recoveryOutbox")]
     recovery_outbox: Option<String>,
     jobs: Option<String>,
+    #[serde(rename = "jobsCa")]
+    jobs_ca: Option<String>,
+    #[serde(rename = "jobsName")]
+    jobs_name: Option<String>,
     #[serde(deserialize_with = "shared::config")]
     shared: Option<shared::Config>,
     crypto: bool,
@@ -113,6 +118,15 @@ impl Services {
         if c.database_ca.is_some() && c.database.is_none() {
             return Err("configuration");
         }
+        if (c.jobs_ca.is_some() || c.jobs_name.is_some()) && c.jobs.is_none() {
+            return Err("configuration");
+        }
+        // Application SQL of the same user could read the rows of the queue.
+        if let (Some(jobs), Some(database)) = (&c.jobs, &c.database)
+            && storage::pg::same(jobs, database)
+        {
+            return Err("configuration");
+        }
         // Never share a session or worker database with application SQL.
         let mut paths = std::collections::HashSet::new();
         let state = c.shared.as_ref().map(|s| &s.path);
@@ -149,7 +163,16 @@ impl Services {
         Ok(Self {
             identity,
             oidc,
-            jobs: c.jobs.as_deref().map(jobs::Jobs::open).transpose()?,
+            jobs: c
+                .jobs
+                .map(|url| {
+                    jobs::Jobs::open_with(jobs::Place {
+                        url,
+                        ca: c.jobs_ca,
+                        name: c.jobs_name,
+                    })
+                })
+                .transpose()?,
             shared: c.shared.map(shared::Shared::open).transpose()?,
             database: c
                 .database
@@ -249,7 +272,9 @@ fn serve(
         .map_err(|_| "io")?;
     for job in next {
         wire::write(&mut output, job?.run(services))?;
-        if services.database.as_ref().is_some_and(|db| db.lost()) {
+        if services.database.as_ref().is_some_and(|db| db.lost())
+            || services.jobs.as_ref().is_some_and(|jobs| jobs.lost())
+        {
             return Err("database_unavailable");
         }
     }

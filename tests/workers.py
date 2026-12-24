@@ -1,16 +1,21 @@
-"""Run a locked handler, scheduler and operator against a private queue."""
+"""Run a locked handler, scheduler and operator against a private queue.
 
-from contextlib import ExitStack, closing
+Run with python3 -B tests/workers.py /path/to/kscript /path/to/kscript-services [postgresql://...].
+"""
+
+from contextlib import ExitStack
+from itertools import product
 import json
 import os
 from pathlib import Path
 import re
 import shutil
-import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
+
+from job_store import Store, places
 
 
 LIBRARIES = Path(__file__).resolve().parents[1] / "libraries"
@@ -92,7 +97,7 @@ assert(service.call(["queue.tick", "x", "task", "x", "1", "1"]).code == "operati
 '''
 
 
-def exercise(cli, provider, root):
+def exercise(cli, provider, root, addresses):
     private = root / "provider"
     private.mkdir(mode=0o700)
     service = Path(shutil.copy2(provider, private))
@@ -144,8 +149,15 @@ def exercise(cli, provider, root):
         run([cli, "build", source, "--out", binary, "--locked"])
         commands[name] = ([cli, "run", source], [binary])
 
-    for native in (False, True):
-        store = private / ("native.db" if native else "vm.db")
+    # A bad or unreachable address ends the call and is shown to nobody.
+    for address in ("postgresql://jobs:hush-hush@ss@127.0.0.1:9/app", "postgresql://jobs:hush-hush@127.0.0.1:9/app"):
+        config.write_text(json.dumps({"jobs": address}), encoding="utf-8")
+        for native in (False, True):
+            result = run(commands["produce"][native] + ["--service", service], error="KS_")
+            assert b"hush" not in result.stdout + result.stderr, result
+
+    for place, native in product(places(private, addresses), (False, True)):
+        store = Store(place)
 
         def command(name, granted=True):
             return commands[name][native] + (["--service", service] if granted else []) + ([] if native else ["--locked"])
@@ -155,7 +167,7 @@ def exercise(cli, provider, root):
             run(command(name, granted=False), error="KS_GRANT")
             run(command(name), error="KS_THROW")
         assert not store.exists()
-        config.write_text(json.dumps({"jobs": str(store)}), encoding="utf-8")
+        store.write(config)
 
         with ExitStack() as stack:
             def start(name):
@@ -169,11 +181,8 @@ def exercise(cli, provider, root):
                 while time.monotonic() < until:
                     if process.poll() is not None:
                         raise AssertionError(("early exit", process.communicate()))
-                    if store.exists():
-                        with closing(sqlite3.connect(store)) as db:
-                            if db.execute("SELECT 1 FROM sqlite_schema WHERE name='jobs'").fetchone():
-                                if db.execute("SELECT count(*) FROM jobs WHERE name=?", [queue]).fetchone() == (count,):
-                                    return
+                    if store.exists() and store.rows(f"SELECT count(*) FROM jobs WHERE name='{queue}'") == [(str(count),)]:
+                        return
                     time.sleep(0.01)
                 raise AssertionError(("missing deliveries", queue, count))
 
@@ -182,27 +191,26 @@ def exercise(cli, provider, root):
             run(command("produce"))
             scheduler = start("scheduler")
             wait_for(worker, "handled", 2)
-            with closing(sqlite3.connect(store)) as db:
-                assert db.execute("SELECT attempts FROM jobs WHERE lease_hash IS NOT NULL").fetchall() == [(2,)]
-                assert db.execute("SELECT payload FROM jobs WHERE name='handled'").fetchall() == [
-                    ('$(echo "data") ; queue.stop("reports") 雪',)] * 2
+            assert store.rows("SELECT attempts FROM jobs WHERE lease_hash IS NOT NULL") == [("2",)]
+            assert store.rows("SELECT payload FROM jobs WHERE name='handled'") == [
+                ('$(echo "data") ; queue.stop("reports") 雪',)] * 2
             run(command("stop"))
             for process, expected in ((worker, "finished"), (scheduler, "2")):
                 out, err = process.communicate(timeout=5)
                 assert not process.returncode and not re.search(rb"[a-f0-9]{64}", out + err), (out, err)
                 assert (out.decode().strip() if native else json.loads(out)["result"]["output"]) == expected
 
-        with closing(sqlite3.connect(store)) as db:
-            assert db.execute("SELECT payload,attempts,lease_hash FROM jobs WHERE name='reports' ORDER BY id").fetchall() == [
-                ("fail", 2, None), ("pending", 0, None)]
+        assert store.rows("SELECT payload,attempts,lease_hash FROM jobs WHERE name='reports' ORDER BY id") == [
+            ("fail", "2", ""), ("pending", "0", "")]
         start_time = time.monotonic()
         run(command("check"))
         assert time.monotonic() - start_time >= 0.1
+        store.drop()
 
 
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Run Python with assertions enabled")
     with tempfile.TemporaryDirectory() as directory:
-        exercise(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(directory).resolve())
+        exercise(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(directory).resolve(), sys.argv[3:])
     print("Locked VM and standalone workers passed polling, retries, scheduling, graceful stop and grant checks")

@@ -363,7 +363,7 @@ fn claim_retry_and_ack_survive_restart() {
     let temp = Temp::new();
     let path = temp.path("jobs.db");
     let mut jobs = Jobs::open(&path).unwrap();
-    let payload = "one\nline\0é";
+    let payload = "one\nline é";
     let enqueue = args(&["queue.enqueue", "letters", payload, "0", "3", "event-1"]);
     let id = jobs.call(&enqueue).unwrap();
     assert_eq!(jobs.call(&enqueue).unwrap(), id);
