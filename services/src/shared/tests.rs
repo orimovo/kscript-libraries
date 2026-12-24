@@ -1,7 +1,7 @@
 //! What every store promises, checked on each one there is, see lab.rs.
 use super::*;
 use crate::lab::{self, Kind, Lab};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 impl Lab {
     fn settings(&self, mut limits: serde_json::Value) -> Config {
@@ -91,29 +91,31 @@ fn values_expire_and_add_keeps_the_winner() {
 }
 
 /// The value of a rival can end at any point of an `add`. Whoever is told that
-/// its own value counts must have stored it, or two callers win.
+/// its own value counts must have stored it, or two callers win. A busy store
+/// may refuse a call, which says nothing about who won.
 #[test]
 fn an_add_that_wins_is_stored() {
     each(|lab| {
-        let done = AtomicBool::new(false);
+        let mut s = lab.shared(none());
+        let end = Instant::now() + Duration::from_secs(3);
         let mut lost = 0;
         std::thread::scope(|scope| {
             for ttl in [1, 2, 3] {
-                let (mut rival, done) = (lab.shared(none()), &done);
+                let mut rival = lab.shared(none());
                 scope.spawn(move || {
-                    while !done.load(Ordering::Relaxed) {
+                    while Instant::now() < end {
                         let _ = ask(&mut rival, &format!("shared.add k rival {ttl}"));
                     }
                 });
             }
-            let mut s = lab.shared(none());
-            let end = Instant::now() + Duration::from_secs(3);
             while Instant::now() < end {
-                if ask(&mut s, "shared.add k mine 60000") == Ok(vec!["mine".into()]) {
-                    lost += i32::from(ask(&mut s, "shared.forget k").unwrap() == ["0"]);
+                if ask(&mut s, "shared.add k mine 60000") == Ok(vec!["mine".into()])
+                    && let Ok(found) = ask(&mut s, "shared.get k")
+                {
+                    lost += i32::from(found != ["mine"]);
+                    let _ = ask(&mut s, "shared.forget k");
                 }
             }
-            done.store(true, Ordering::Relaxed);
         });
         assert_eq!(lost, 0);
     });
