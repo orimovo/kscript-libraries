@@ -35,7 +35,7 @@ echo reply.text
 
 ## Send a request
 
-Use a [configured provider](../../services/README.md) version 0.1.0-rc.3 or later. Grant only the exact server origin. Keep the endpoint under application control and never commit bearer credentials. Replace the fake call with the following line to use an Ollama server on loopback.
+Use a [configured provider](../../services/README.md) version 0.1.0-rc.3 or later. Grant only the exact server origin. Keep the endpoint under application control and never commit bearer credentials. Pass a key as a [setting](../kscript-settings/README.md) that is `hidden string`: `token: App.aiKey`. Replace the fake call with the following line to use an Ollama server on loopback.
 
 ```kscript
 let reply = ai.chat("http://127.0.0.1:11434/api/chat", "my-model", turns, ai.Adapter.ollama, limit: 128)

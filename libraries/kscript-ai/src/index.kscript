@@ -29,12 +29,13 @@ export fn fake(messages: list, answer: string): Reply {
 
 /// Sends a non-streamed chat request and returns the reply text, or a failed Reply with a short code.
 /// Checks message count and size, model, and token characters first. The token is only sent as a Bearer header and is never echoed.
-export fn chat(endpoint: string, model: string, messages: list, adapter: Adapter = Adapter.completions, token: string = "", limit: OutputLimit = defaultLimit): Reply {
+export fn chat(endpoint: string, model: string, messages: list, adapter: Adapter = Adapter.completions, token: hidden string = "", limit: OutputLimit = defaultLimit): Reply {
     if model.length > 128 or model->trim() == "" or not valid(messages) { return failure("input") }
     var headers = [["Content-Type", "application/json"], ["Accept", "application/json"]]
-    if token != "" {
-        if token.length > 4096 or not token->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~+/=") { return failure("input") }
-        headers = headers->push(["Authorization", "Bearer " + token])
+    let key = token->reveal()
+    if key != "" {
+        if key.length > 4096 or not key->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~+/=") { return failure("input") }
+        headers = headers->push(["Authorization", "Bearer " + key])
     }
     let turns = messages->map(fn(item) => '{"role":' + json.quote(item.role) + ',"content":' + json.quote(item.content) + '}')
     let budget = adapter == Adapter.ollama ? '"options":{"num_predict":' + limit->toString() + '}' : '"max_tokens":' + limit->toString()
