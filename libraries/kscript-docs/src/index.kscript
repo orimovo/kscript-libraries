@@ -534,7 +534,7 @@ fn layout(site: map, path: string, title: string, body: string, contents: string
 <body>
   <a class="skip" href="#content">Skip to content</a>
   <header class="top">
-    <button type="button" class="icon menu-toggle" aria-label="Menu" aria-expanded="false">Menu</button>
+    <button type="button" class="icon menu-toggle" aria-label="Menu" aria-expanded="false"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M3 6h18M3 12h18M3 18h18" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path></svg></button>
     <a class="brand" href="{{@home}}"><img src="{{@icon}}" alt="" width="24" height="24"><span>KScript</span> <span class="brand-docs">docs</span></a>
     <a class="version" href="{{@home}}" aria-label="Documentation home">{{version}}</a>
     {{>picker}}

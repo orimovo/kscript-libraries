@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "kscript/job",
   "kind": "library",
-  "version": "0.2.0-rc.3",
+  "version": "0.2.0-rc.4",
   "exports": {
     ".": "src/index.kscript"
   },
