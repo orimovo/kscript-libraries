@@ -1,0 +1,171 @@
+name: Branch tests
+# The quick answer while working: every check that runs on Linux, for each push
+# to a branch that has no pull request yet. It gates nothing. libraries.yml does
+# that, and also tests Windows, macOS, ARM64 and released compilers:
+#   gh workflow run libraries.yml --ref BRANCH
+on:
+  push:
+    # main has libraries.yml. Mergify and releases make the others.
+    branches-ignore: [main, 'mergify/**', 'release/**']
+  workflow_dispatch:
+    inputs:
+      compiler:
+        description: 'A kscript-lang branch or commit to test with, such as an unmerged language change'
+        default: main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: branch-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Never test a commit twice: a push to a branch with a pull request already
+  # starts libraries.yml. Without an answer from GitHub the tests run.
+  # The same step is in kscript-lang's branch.yml.
+  start:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      run: ${{ steps.pull.outputs.run }}
+    steps:
+      - id: pull
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          BRANCH: ${{ github.ref_name }}
+          CI: libraries.yml
+        run: |
+          decide() { echo "run=$1" >> "$GITHUB_OUTPUT"; echo "$2" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; }
+          count() {
+            local n
+            n=$(gh api -X GET "repos/$GITHUB_REPOSITORY/$1" "${@:3}" --jq "$2") || n=
+            [[ "$n" =~ ^[0-9]+$ ]] && echo "$n" || echo 0
+          }
+          [ "$EVENT" = push ] || decide true "Started by hand."
+          [ "$(count pulls length -f "head=$GITHUB_REPOSITORY_OWNER:$BRANCH" -f state=open)" != 0 ] ||
+            decide true "No pull request is open for this branch, so this run tests it."
+          # GitHub starts no run for a pull request that conflicts with its
+          # target, so look for the run and not only for the pull request.
+          for _ in 1 2 3 4 5 6; do
+            [ "$(count "actions/workflows/$CI/runs" .total_count -f event=pull_request -f "head_sha=$GITHUB_SHA")" = 0 ] ||
+              decide false "The CI run of the pull request tests this commit, so this run stops here."
+            sleep 5
+          done
+          decide true "The pull request has no CI run for this commit. A conflict with main is the usual reason."
+
+  # The packages, on the VM and in standalone programs.
+  libraries:
+    needs: start
+    if: needs.start.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: orimovo/kscript-lang
+          ref: ${{ inputs.compiler || 'main' }}
+          path: toolchain
+          persist-credentials: false
+      - name: Say which compiler this tests with
+        run: git -C toolchain log -1 --format='kscript-lang %h, %s' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Check the packages, their versions and the workflows
+        run: |
+          test -z "$(git ls-files '*.vsix')"
+          for check in builds catalog compiler_range orm_sql releases cut_release; do
+            python3 -B "tests/$check.py"
+          done
+          python3 -B tools/releases.py
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: libraries
+          workspaces: toolchain -> target
+          save-if: false
+      # After rust-cache: a partial cache restore empties target/.
+      - name: Build the catalogue
+        run: |
+          set -euo pipefail
+          for library in $(python3 -B tools/builds.py --list | jq -r '.[]'); do
+            python3 -B tools/builds.py "$library" --output "target/builds/library-$library"
+          done
+          python3 -B tools/catalog.py --editor target/builds/library-ide/kscript-ide.vsix --builds target/builds \
+            --tag "catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" --output target/catalog \
+            --compiler "$(python3 -c 'import tomllib; print(tomllib.load(open("toolchain/Cargo.toml","rb"))["package"]["version"])')"
+      - name: Test candidate services against the compiler hosts
+        working-directory: toolchain
+        run: >-
+          cargo test --locked --features host,mcp,lsp,debug --test it --
+          debug:: mcp:: lsp:: process:: connect:: io::
+      # Side by side: each spends much of its time in one last link.
+      - name: Build the host and the native service
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/native
+        run: |
+          set -euo pipefail
+          (
+            cd toolchain
+            unset CARGO_TARGET_DIR
+            cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
+          ) & host=$!
+          rustup toolchain install 1.91.1 --profile minimal
+          cargo +1.91.1 build --locked --release --manifest-path services/Cargo.toml
+          wait "$host"
+      - name: Test packages on VM and standalone executables
+        env:
+          PYTHONUTF8: "1"
+        run: bash tools/test_packages.sh toolchain/target/release/kscript
+      - name: Test the packaged service and an application with a private PostgreSQL socket
+        run: bash tools/test_services.sh toolchain/target/release/kscript target/native/release/kscript-services
+
+  # The native tools' own tests. This job and `desktop` have the names of the
+  # jobs in libraries.yml, because they read their caches.
+  companion-linux:
+    needs: start
+    if: needs.start.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      PLATFORM: linux-x64
+      RUSTUP_TOOLCHAIN: 1.91.1
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/native
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.91.1 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: linux-x64
+          workspaces: |
+            services -> ../target/native
+            registry -> ../target/native
+          save-if: false
+      - name: Compile and test the optional tools
+        run: bash tools/companions.sh
+
+  # The window program. Its toolkit needs a newer compiler than the services.
+  desktop:
+    needs: start
+    if: needs.start.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      RUSTUP_TOOLCHAIN: 1.95.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.95.0 --profile minimal --component clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop
+          save-if: false
+      - run: cargo clippy --locked --all-targets --manifest-path desktop/Cargo.toml -- -D warnings
+      - run: cargo test --locked --manifest-path desktop/Cargo.toml

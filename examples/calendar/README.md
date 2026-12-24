@@ -10,11 +10,12 @@ cp -R examples/calendar/. libraries/kscript-calendar "$app/"
 (cd "$app" && kscript run --locked)
 ```
 
-Expect two lines.
+Expect three lines.
 
 ```text
 2024-02-29T18:45:00Z
 2024-03-02
+Saturday, 2 March 2024
 ```
 
 Run `python3 -B examples/calendar/check.py "$(command -v kscript)"` to check the example, date boundaries and package tests on the locked VM and standalone. The standalone build needs Rust and a native linker.

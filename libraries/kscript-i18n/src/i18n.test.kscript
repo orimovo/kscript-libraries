@@ -111,3 +111,194 @@ fn testLongDate() {
         assert(i18n.longDate(date, "en") == null)
     }
 }
+
+fn testNumber() {
+    for code, text in {en: "1,234.5", "en-GB": "1,234.5", de: "1.234,5", "de-AT": "1\u00a0234,5", "de-CH": "1'234.5", fr: "1\u202f234,5", "fr-CA": "1\u00a0234,5", ru: "1\u00a0234,5", ja: "1,234.5", zh: "1,234.5", pt: "1.234,5", "es-MX": "1,234.5", "es-AR": "1.234,5"} {
+        assert(i18n.number(1234.5, code) == text)
+    }
+    // Four digits stay together in these, and five do not.
+    for code, text in {es: "12.345", it: "12.345", "pt-PT": "12\u00a0345"} {
+        assert(i18n.number(1234, code) == "1234" and i18n.number(12345, code) == text)
+    }
+    assert(i18n.number(12345678, "en-IN") == "1,23,45,678" and i18n.number(-1234, "en-IN") == "-1,234")
+    assert(i18n.number(0, "de") == "0" and i18n.number(0.0, "de") == "0" and i18n.number(999, "en") == "999")
+    assert(i18n.number(2.0, "en") == "2" and i18n.number(-1234.5, "de") == "-1.234,5")
+    assert(i18n.number(0.1 + 0.2, "en") == "0.3")
+}
+
+fn testDecimals() {
+    assert(i18n.number(1234.5, "en", decimals: 2) == "1,234.50" and i18n.number(1234, "de", decimals: 2) == "1.234,00")
+    assert(i18n.number(2.5, "en", decimals: 0) == "3" and i18n.number(-2.5, "en", decimals: 0) == "-3" and i18n.number(2.49, "en", decimals: 0) == "2")
+    assert(i18n.number(1.005, "en", decimals: 2) == "1.01" and i18n.number(0.05, "fr", decimals: 1) == "0,1")
+    // A rounded digit can reach the group before it.
+    assert(i18n.number(999.995, "en", decimals: 2) == "1,000.00" and i18n.number(999999.5, "de", decimals: 0) == "1.000.000" and i18n.number(0.99, "en", decimals: 1) == "1.0")
+    // An amount that shows as nothing has no minus.
+    assert(i18n.number(-0.004, "en", decimals: 2) == "0.00" and i18n.number(-0.0, "en") == "0" and i18n.number(-0.005, "en", decimals: 2) == "-0.01")
+    assert(i18n.number(1.0, "en", decimals: 15) == "1.000000000000000")
+}
+
+fn testLargeNumbers() {
+    assert(i18n.number(9223372036854775807, "en") == "9,223,372,036,854,775,807")
+    assert(i18n.number(-9223372036854775807 - 1, "de") == "-9.223.372.036.854.775.808")
+    assert(i18n.number(9223372036854775807, "en", decimals: 2) == "9,223,372,036,854,775,807.00")
+    assert(i18n.number(1e21, "en") == "1,000,000,000,000,000,000,000")
+}
+
+fn testPercent() {
+    for code, text in {en: "26%", de: "26\u00a0%", es: "26\u00a0%", "es-MX": "26%", fr: "26\u00a0%", it: "26%", ja: "26%", pt: "26%", ru: "26\u00a0%", zh: "26%", "de-CH": "26%"} {
+        assert(i18n.percent(0.256, code) == text)
+    }
+    assert(i18n.percent(0.125, "en") == "13%" and i18n.percent(0.125, "de", decimals: 1) == "12,5\u00a0%")
+    assert(i18n.percent(0, "en") == "0%" and i18n.percent(1, "en") == "100%" and i18n.percent(12.345, "en") == "1,235%")
+    assert(i18n.percent(-0.25, "en") == "-25%" and i18n.percent(-0.001, "en") == "0%" and i18n.percent(0.005, "en", decimals: 1) == "0.5%")
+    assert(i18n.percent(9223372036854775807, "en") == "922,337,203,685,477,580,700%")
+}
+
+fn testMoney() {
+    for code, text in {en: "£1,234.50", de: "1.234,50\u00a0£", "de-AT": "£\u00a01.234,50", "de-CH": "£\u00a01'234.50", es: "1234,50\u00a0GBP", fr: "1\u202f234,50\u00a0£GB", "fr-CA": "1\u00a0234,50\u00a0£", "fr-CH": "1'234.50\u00a0£GB", it: "1234,50\u00a0£", ja: "£1,234.50", pt: "£\u00a01.234,50", "pt-PT": "1234,50\u00a0£", ru: "1\u00a0234,50\u00a0£", zh: "£1,234.50"} {
+        assert(i18n.money(GBP1234.5, code) == text)
+    }
+    assert(i18n.money(EUR9.5, "de") == "9,50\u00a0€" and i18n.money(EUR9.5, "fr") == "9,50\u00a0€" and i18n.money(EUR9.5, "en") == "€9.50")
+    assert(i18n.money(CHF12.5, "en") == "CHF\u00a012.50" and i18n.money(INR1234567, "en-IN") == "₹12,34,567.00")
+}
+
+fn testCurrencyDecimals() {
+    assert(i18n.money(JPY1235, "en") == "¥1,235" and i18n.money(JPY1235, "ja") == "￥1,235" and i18n.money(JPY1235, "de") == "1.235\u00a0¥")
+    assert(i18n.money(KWD1234.5, "en") == "KWD\u00a01,234.500" and i18n.money(KWD0.005, "fr") == "0,005\u00a0KWD")
+    assert(i18n.money(JPY0, "en") == "¥0" and i18n.money(GBP0, "en") == "£0.00")
+}
+
+fn testMoneyKeepsEveryPenny() {
+    let most: money = "GBP 92233720368547758.07"
+    let least: money = "GBP -92233720368547758.08"
+    assert(i18n.money(most, "en") == "£92,233,720,368,547,758.07" and i18n.money(least, "de") == "-92.233.720.368.547.758,08\u00a0£")
+    let dinar: money = "KWD 9223372036854775.807"
+    assert(i18n.money(dinar, "en") == "KWD\u00a09,223,372,036,854,775.807")
+    assert(i18n.money(GBP0 - GBP0.01, "en") == "-£0.01" and i18n.money(EUR0 - EUR1234.5, "de") == "-1.234,50\u00a0€")
+    assert(i18n.money(CHF0 - CHF1.5, "de-CH") == "CHF-1.50" and i18n.money(BRL0 - BRL1.5, "pt-BR") == "-R$\u00a01,50")
+}
+
+fn testDollars() {
+    for code, text in {en: "$5.00", "en-US": "$5.00", "en-GB": "US$5.00", "en-CA": "US$5.00", "en-AU": "USD\u00a05.00", fr: "5,00\u00a0$US", "fr-CA": "5,00\u00a0$\u00a0US", pt: "US$\u00a05,00", "es-US": "$5.00", "es-MX": "USD\u00a05.00"} {
+        assert(i18n.money(USD5, code) == text)
+    }
+    assert(i18n.money(CAD5, "en") == "CA$5.00" and i18n.money(CAD5, "en-CA") == "$5.00" and i18n.money(AUD5, "en-AU") == "$5.00" and i18n.money(MXN5, "es-MX") == "$5.00")
+}
+
+// "¥" is the yen to a reader of traditional characters and the yuan to one of simplified.
+fn testYenAndYuan() {
+    for code in ["zh-Hant", "zh-HK", "zh-Hant-US", "zh-Hant-CN"] {
+        assert(i18n.money(JPY5, code) == "¥5" and i18n.money(CNY5, code) == "CN¥5.00")
+    }
+    for code in ["zh-Hans-HK", "zh-SG"] {
+        assert(i18n.money(JPY5, code) == "JP¥5" and i18n.money(CNY5, code) == "CN¥5.00")
+    }
+    for code in ["zh", "zh-CN", "zh-Hans"] {
+        assert(i18n.money(JPY5, code) == "JP¥5" and i18n.money(CNY5, code) == "¥5.00")
+    }
+}
+
+fn testOrdinal() {
+    for value, text in {"1": "1st", "2": "2nd", "3": "3rd", "4": "4th", "11": "11th", "12": "12th", "13": "13th", "21": "21st", "23": "23rd", "101": "101st", "111": "111th", "1000": "1,000th", "0": "0th", "-1": "-1st", "-12": "-12th"} {
+        assert(i18n.ordinal(value->toInt(), "en") == text)
+    }
+    assert(i18n.ordinal(1, "fr") == "1er" and i18n.ordinal(2, "fr") == "2e" and i18n.ordinal(21, "fr") == "21e")
+    for code, text in {de: "3.", es: "3.º", it: "3º", ja: "第3", pt: "3º", ru: "3-й", zh: "第3"} {
+        assert(i18n.ordinal(3, code) == text)
+    }
+}
+
+fn testList() {
+    assert(i18n.list([], "en") == "" and i18n.list(["a"], "en") == "a" and i18n.list(["a", "b"], "en") == "a and b")
+    for code, text in {en: "a, b and c", de: "a, b und c", es: "a, b y c", fr: "a, b et c", it: "a, b e c", ja: "a、b、c", pt: "a, b e c", ru: "a, b и c", zh: "a、b和c"} {
+        assert(i18n.list(["a", "b", "c"], code) == text)
+    }
+    for code, text in {en: "a, b or c", de: "a, b oder c", es: "a, b o c", fr: "a, b ou c", it: "a, b o c", ja: "a、b、またはc", pt: "a, b ou c", ru: "a, b или c", zh: "a、b或c"} {
+        assert(i18n.list(["a", "b", "c"], code, either) == text)
+    }
+    assert(i18n.list(["a", "b"], "ja", either) == "aまたはb")
+    for name, text in {"Inés": "Ana e Inés", hijo: "Ana e hijo", hielo: "Ana y hielo", Yolanda: "Ana y Yolanda"} {
+        assert(i18n.list(["Ana", name], "es") == text)
+    }
+    for name, text in {ocho: "7 u ocho", "8": "7 u 8", hora: "7 u hora", "9": "7 o 9", "110": "7 o 110"} {
+        assert(i18n.list(["7", name], "es", either) == text)
+    }
+}
+
+fn testTimeAgo() {
+    for code, text in {en: "3 hours ago", de: "vor 3 Stunden", es: "hace 3 horas", fr: "il y a 3 heures", it: "3 ore fa", ja: "3 時間前", pt: "há 3 horas", ru: "3 часа назад", zh: "3小时前", "zh-TW": "3 小時前"} {
+        assert(i18n.timeAgo(3h, code) == text)
+    }
+    for code, text in {en: "in 2 days", de: "in 2 Tagen", es: "dentro de 2 días", fr: "dans 2 jours", it: "tra 2 giorni", ja: "2 日後", pt: "em 2 dias", "pt-PT": "dentro de 2 dias", ru: "через 2 дня", zh: "2天后", "zh-Hant": "2 天後"} {
+        assert(i18n.timeAgo(-2d, code) == text)
+    }
+    assert(i18n.timeAgo(1m, "ru") == "1 минуту назад" and i18n.timeAgo(7d, "ru") == "1 неделю назад" and i18n.timeAgo(5h, "ru") == "5 часов назад")
+}
+
+fn testTimeAgoUnits() {
+    assert(i18n.timeAgo(0s, "en") == "now" and i18n.timeAgo(44.999s, "en") == "now" and i18n.timeAgo(-44s, "en") == "now")
+    for age, text in {"45s": "1 minute", "44m": "44 minutes", "45m": "1 hour", "21h": "21 hours", "22h": "1 day", "6d": "6 days", "7d": "1 week", "27d": "4 weeks", "28d": "1 month", "319d": "10 months", "320d": "1 year", "730d": "2 years"} {
+        let span: duration = age
+        assert(i18n.timeAgo(span, "en") == text + " ago")
+    }
+    let most: duration = "9223372036854775807ms"
+    assert(i18n.timeAgo(most, "en") == "292,271,023 years ago" and i18n.timeAgo(0s - most, "en") == "in 292,271,023 years")
+}
+
+fn testLongDuration() {
+    for code, text in {en: "1 hour, 30 minutes", de: "1 Stunde, 30 Minuten", es: "1 hora y 30 minutos", fr: "1 heure et 30 minutes", it: "1 ora e 30 minuti", ja: "1 時間 30 分", pt: "1 hora e 30 minutos", ru: "1 час 30 минут", zh: "1小时30分钟", "zh-TW": "1 小時 30 分鐘"} {
+        assert(i18n.longDuration(1h30m, code) == text)
+    }
+    assert(i18n.longDuration(2d + 1h + 30m + 1s, "de") == "2 Tage, 1 Stunde, 30 Minuten und 1 Sekunde")
+    assert(i18n.longDuration(0s, "en") == "0 seconds" and i18n.longDuration(0s, "fr") == "0 seconde" and i18n.longDuration(499ms, "en") == "0 seconds")
+    assert(i18n.longDuration(59.5s, "en") == "1 minute" and i18n.longDuration(-90m, "en") == "-1 hour, 30 minutes" and i18n.longDuration(1w, "en") == "7 days")
+    let least: duration = "-9223372036854775807ms"
+    assert(i18n.longDuration(least - 1ms, "en") == "-106,751,991,167 days, 7 hours, 12 minutes, 56 seconds")
+}
+
+fn testFileSize() {
+    for code, text in {en: "1.4 MB", de: "1,4 MB", fr: "1,4\u202fMo", "fr-CA": "1,4\u00a0Mo", ja: "1.4 MB", ru: "1,4 МБ"} {
+        assert(i18n.fileSize(1400000, code) == text)
+    }
+    for bytes, text in {"0": "0 B", "1": "1 B", "999": "999 B", "1000": "1 kB", "1049": "1 kB", "1050": "1.1 kB", "9949": "9.9 kB", "9950": "10 kB", "999499": "999 kB", "999500": "1 MB", "9223372036854775807": "9,223 PB"} {
+        assert(i18n.fileSize(bytes->toInt(), "en") == text)
+    }
+    assert(i18n.fileSize(1023, "en", binary) == "1,023 B" and i18n.fileSize(1024, "en", binary) == "1 KiB" and i18n.fileSize(1400000, "en", binary) == "1.3 MiB")
+    assert(i18n.fileSize(1400000, "fr", binary) == "1,3\u202fMio" and i18n.fileSize(1400000, "ru", binary) == "1,3 МиБ" and i18n.fileSize(1048575, "en", binary) == "1 MiB")
+}
+
+// Past the limits on list length, which a script cannot catch.
+fn testLongMessages() {
+    let text = '{x} '->repeat(10001)
+    assert(i18n.translate({en: {long: text}}, "long", "en") == text)
+    let key = "."->repeat(20000)
+    assert(i18n.translate({en: {title: "x"}}, key, "en") == key)
+}
+
+fn testCount() {
+    let messages = {
+        en: {files: {one: '{count} file', other: '{count} files'}, cart: {title: "Basket", items: {other: '{count} items for {name}'}}, "cart.note": "Flat"},
+        ru: {files: {one: '{count} файл', few: '{count} файла', many: '{count} файлов'}},
+        de: {cart: {title: "Korb"}, files: 'Dateien: {count}'}
+    }
+    assert(i18n.translate(messages, "files", "en", count: 1) == "1 file" and i18n.translate(messages, "files", "en", count: 1234) == "1,234 files")
+    assert(i18n.translate(messages, "files", "ru", count: 3) == "3 файла" and i18n.translate(messages, "files", "ru", count: 25) == "25 файлов")
+    assert(i18n.translate(messages, "files", "de", count: 1234) == "Dateien: 1.234")
+    // The fallback message follows its own language.
+    assert(i18n.translate(messages, "cart.items", "de", count: 1234, values: {name: "Jo"}) == "1,234 items for Jo")
+    assert(i18n.translate(messages, "files", "en", count: 2, values: {count: "two"}) == "two files")
+    assert(i18n.translate(messages, "cart.title", "de") == "Korb" and i18n.translate(messages, "cart.title", "ru") == "Basket")
+    assert(i18n.translate(messages, "cart.note", "en") == "Flat" and i18n.translate(messages, "cart.title.more", "en") == "cart.title.more")
+}
+
+fn testUnknownLanguage() {
+    for code in ["", "cy", "pl", "e", "en--GB", "english", "en_GB", "../en"] {
+        for call in [
+            fn() => i18n.number(1, code), fn() => i18n.percent(1, code), fn() => i18n.money(GBP1, code), fn() => i18n.ordinal(1, code),
+            fn() => i18n.list([], code), fn() => i18n.timeAgo(1h, code), fn() => i18n.longDuration(1h, code), fn() => i18n.fileSize(1, code)
+        ] {
+            let answer = call() catch LocaleError => "refused"
+            assert(answer == "refused")
+        }
+    }
+}
