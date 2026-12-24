@@ -1,0 +1,6 @@
+import "kscript/sql" as sql
+import "./basket.kscript" as basket
+
+let applied = sql.migrate(basket.plan())
+if not applied.ok => throw Migration "Could not make the basket table"
+echo applied.version
