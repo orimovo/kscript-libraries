@@ -68,6 +68,11 @@ class Store:
             numbers, now = f"(WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<{count}) SELECT i FROM n)", "0"
         self.rows(f"INSERT INTO jobs(name,payload,available_at,attempts,max_attempts) SELECT '{name}','{text}',{now},{attempts},1 FROM {numbers}")
 
+    def hold(self, name):
+        """Lease every job of this queue to a worker that has died since. `release` ends that."""
+        later = "clock_timestamp() + interval '1 day'" if self.url else "unixepoch('subsec') + 86400"
+        self.rows(f"UPDATE jobs SET attempts = attempts + 1, lease_hash = 'gone', available_at = {later} WHERE name = '{name}'")
+
     def release(self):
         """Let the lease of every job run out now, as if its worker had died long ago."""
         ago = "interval '1 day'" if self.url else "86400"
@@ -148,6 +153,20 @@ class RedisStore(Store):
                      ["HSET", self.key("payloads"), *(part for each in some for part in (each, payload))],
                      ["ZADD", self.key(f"{place}:{name}"), *(part for each in some for part in (1, each))],
                      ["ZADD", self.key(f"{place}Ids:{name}"), *(part for each in some for part in (each, each))])
+
+    def lease(self, change):
+        """Change when the lease of every job that a worker holds ends, in microseconds."""
+        for part in ("open", "spent"):
+            for held in self.ask(["KEYS", self.key(f"{part}Held:*")])[0]:
+                name = held.decode().removeprefix(self.key(f"{part}Held:"))
+                for number, _ in zip(*[iter(self.ask(["ZRANGE", held, 0, -1, "WITHSCORES"])[0])] * 2):
+                    self.ask(*(["ZINCRBY", self.key(f"{place}:{name}"), change, number] for place in (part, f"{part}Held")))
+
+    def die(self, name):
+        raise NotImplementedError("worker_deaths.py runs on the other two stores")
+
+    def release(self):
+        self.lease(-86_400_000_000)
 
     def rewind(self, minutes, *tasks):
         self.tables().close()

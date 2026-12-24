@@ -140,6 +140,14 @@ def exercise(cli, provider, root, addresses):
         text = text if native else json.loads(text)["result"]["output"]
         return done.returncode, [name for name in ("digest", "hourly", "clean", "breaks") if re.search(rf"(^| ){name}[: ]", text, re.M)]
 
+    def hourly(native):
+        """When `list` says that the interval is over. Nothing when it is due now."""
+        args = [*commands["words"][native], "list", "--service", service, *([] if native else ["--locked"])]
+        text = run(args)
+        [line] = [line for line in (text if native else json.loads(text)["result"]["output"]).split("\n") if line.startswith("hourly ")]
+        found = re.search(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d", line)
+        return datetime.fromisoformat(found[0]).replace(tzinfo=timezone.utc) if found else None
+
     earlier = datetime.now(timezone.utc) - timedelta(hours=3)
     tasks = HEAD + TASKS.replace("EARLIER", f"{earlier.minute} {earlier.hour}")
     program("refusals", (ROOT / "tests/schedule.test.kscript").read_text(encoding="utf-8"))
@@ -217,7 +225,7 @@ def exercise(cli, provider, root, addresses):
             # What `kscript schedule` and a program from `kscript build` do with their words.
             store = Store(place).write(config)
             everything = ["digest", "hourly", "clean", "breaks"]
-            assert words(native, "list") == (0, everything)
+            assert words(native, "list") == (0, everything) and hourly(native) is None
             assert store.rows("SELECT (SELECT count(*) FROM jobs), (SELECT count(*) FROM crons)") == [("0", "0")]
             assert words(native, "run", "digest") == (0, ["digest"]) and used("digests") == ['kjob1:Digest:{"n":1}']
             assert words(native, "run", "clean") == (0, ["clean"]) and used("cleaned") == ["x"]
@@ -228,6 +236,7 @@ def exercise(cli, provider, root, addresses):
             assert len(used("digests")) == 1
             quiet()
             assert words(native, "once") == (0, ["hourly"])
+            assert 3500 < (hourly(native) - datetime.now(timezone.utc)).total_seconds() <= 3601
             store.rewind(3)
             assert words(native, "once") == (1, ["digest", "clean", "breaks"])
             time.sleep(1.1)

@@ -201,12 +201,11 @@ def jobs(app, workers):
         lost = int(app.run("add")[0])
         assert "KS_GRANT" in "".join(app.call(*worker, "once", code=3, read=False))
         assert app.counts()["reading"][2] == 1
-        if app.store.url is None:
-            app.store.release()
-            # Its queue tries a job once, so it is among the failed ones when the lease is over.
-            assert app.work_once(worker) == [] and app.queue("failed", "Reading")["jobs"][-1]["id"] == lost
-            app.queue("retry", lost)
-            assert app.work_once(worker) == [("Resize", lost, 1, "done", "")]
+        app.store.release()
+        # Its queue tries a job once, so it is among the failed ones when the lease is over.
+        assert app.work_once(worker) == [] and app.queue("failed", "Reading")["jobs"][-1]["id"] == lost
+        app.queue("retry", lost)
+        assert app.work_once(worker) == [("Resize", lost, 1, "done", "")]
         # A stored job that this program does not have any more.
         app.fresh()
         app.store.add("reading", "kjob1:Gone:{}", 1)

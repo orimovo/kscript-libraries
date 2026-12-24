@@ -142,7 +142,7 @@ They cover the jobs kept in the queue and those in its dead-letter queue. Letter
 | Hidden values | A `hidden` value cannot be put in a message. If your code reveals one that is also a field of the error, it is replaced by `[hidden]`. Text made from it, such as a part or its capitals, is not found |
 | No reason | `code` is empty when the worker died in its last attempt, or an older version wrote the job |
 | Dead-letter queue | ⚠️ Listing takes the letters out of reach of a worker on that queue. Use these calls or your own worker there, not both. Keep other jobs out of it, or the calls throw `QueueError` |
-| Safe to repeat | A process that dies halfway never loses a job. At worst it runs twice, so make the work idempotent. A `rerun` that died can be repeated after 30 seconds. When a worker died right after it wrote a letter, the job also counts as failed in its own queue, from the end of its lease until somebody lists the failed jobs |
+| Safe to repeat | A process that dies halfway never loses a job. At worst it runs twice, so make the work idempotent. A `rerun` that died can be repeated after 30 seconds. When a worker died right after it wrote a letter, the job also counts as failed in its own queue, from the end of its lease until somebody lists the failed jobs. If somebody ran or removed the letter before that lease ended, the job is listed again, without a reason |
 
 Tests: [queue-insight.test.kscript](../../tests/queue-insight.test.kscript), and [queue_insight.py](../../tests/queue_insight.py), which kills workers at random, and [worker_deaths.py](../../tests/worker_deaths.py), which kills them at each call.
 
