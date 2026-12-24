@@ -39,7 +39,7 @@ The [notebook walkthrough](examples/notebook/README.md) builds an API with a pri
 | Application need | Packages |
 | --- | --- |
 | Database transactions, migrations and typed models | [sql](libraries/kscript-sql/README.md), [migration](libraries/kscript-migration/README.md), [orm](libraries/kscript-orm/README.md) |
-| Browser sessions, account recovery, random tokens and password hashing | [auth](libraries/kscript-auth/README.md), [crypto](libraries/kscript-crypto/README.md), [account forms and separate mail sender](examples/browser-auth/README.md) |
+| Browser sessions, mailed sign-in links, account recovery and administration, random tokens and password hashing | [auth](libraries/kscript-auth/README.md), [crypto](libraries/kscript-crypto/README.md), [account forms and separate mail sender](examples/browser-auth/README.md), [sign-in links and account settings](examples/accounts/README.md) |
 | API contracts, route listings and JSON strings | [openapi](libraries/kscript-openapi/README.md), [json](libraries/kscript-json/README.md) |
 | Markdown and scoped styles | [markdown](libraries/kscript-markdown/README.md), [style](libraries/kscript-style/README.md) |
 | Offline guide and library reference for `kscript docs` | [docs](libraries/kscript-docs/README.md) |

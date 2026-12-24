@@ -1,0 +1,164 @@
+import "kscript/auth" as auth
+import "kscript/http" as http
+import "kscript/routes" as routes
+import "kscript/web" as web
+import "./pages.kscript" as pages
+
+// The public HTTPS origin, as in `mail.site` of the provider's configuration.
+export const origin = "https://accounts.example.test"
+// Signed in for up to 30 days, and out after two days without a visit.
+export const ttlSeconds = 2592000
+export const idleSeconds = 172800
+
+fn reply(status: http.StatusCode): web.Response => routes.text("", status)
+
+fn page(body: string, status: http.StatusCode = http.ok): web.Response => routes.html(body, status)->withHeader("Referrer-Policy", auth.referrerPolicy)
+
+fn cookied(response: web.Response, cookie: string): web.Response => cookie == "" ? response : response->withSession(cookie)
+
+// The same words for every address, so nobody learns who has an account.
+fn sent(ok: bool): web.Response => ok ? page(pages.note("Look in your mailbox."), http.accepted) : reply(http.forbidden)
+
+fn done(ok: bool): web.Response => ok ? page(pages.note("Done.")) : reply(http.forbidden)
+
+fn issued(cookie: string?): web.Response {
+    if cookie == null => return reply(http.forbidden)
+    return page(pages.note("Done."))->withSession(cookie)
+}
+
+// Runs `act` with the proof and the values of a sound form.
+fn form(request: http.Request, rules: list, act: fn(string, map): web.Response): web.Response {
+    let data = web.read(request)
+    if not data.ok => return reply(data.status)
+    let input = web.check(data.values, rules->push(web.rule("csrf", maxLength: 64)))
+    if not input.ok => return reply(input.status)
+    return act(input.values.csrf, input.values)
+}
+
+fn optional(input: map, name: string): string => input->get(name, "")
+
+fn addressRule(): web.Rule => web.rule("address", web.Kind.email)
+fn codeRule(): web.Rule => web.rule("code", maxLength: 64)
+fn nameRule(): web.Rule => web.rule("name", required: false, maxLength: 200)
+fn cityRule(): web.Rule => web.rule("city", required: false, maxLength: 200)
+fn passwordRule(required: bool = true): web.Rule => web.rule("password", required: required, maxLength: 1024)
+
+fn home(request: http.Request): web.Response {
+    let view = auth.browser(request, origin)
+    let user = view.identity.user
+    if user != null => return page(pages.account(user, view.csrf, auth.verified(user)))
+    if not view.identity->isGuest() => return cookied(reply(http.forbidden), view.setCookie)
+    return cookied(page(pages.guest(view.csrf)), view.setCookie)
+}
+
+// A mailed link opens a page with a button. Mail scanners open links too, and
+// they do not press buttons.
+fn landing(request: http.Request, path: string, code: string): web.Response {
+    if auth.fromLink(request, origin) => return page(pages.again(path, code))
+    let view = auth.browser(request, origin)
+    if view.identity.state == auth.State.invalid => return cookied(reply(http.forbidden), view.setCookie)
+    return cookied(page(pages.confirm(path, code, view.csrf)), view.setCookie)
+}
+
+fn openSignIn(request: http.Request, code: string = ""): web.Response => landing(request, "/sign-in", code)
+fn openVerify(request: http.Request, code: string = ""): web.Response => landing(request, "/verify-address", code)
+fn openAddress(request: http.Request, code: string = ""): web.Response => landing(request, "/change-address", code)
+fn openReset(request: http.Request, code: string = ""): web.Response => landing(request, "/reset-password", code)
+
+fn register(request: http.Request): web.Response {
+    return form(request, [addressRule(), passwordRule(), nameRule(), cityRule()], fn(csrf, input) {
+        return sent(auth.browserRegister(request, origin, csrf, input.address, input.password, optional(input, "name"), {city: optional(input, "city")}))
+    })
+}
+
+fn login(request: http.Request): web.Response {
+    return form(request, [addressRule(), passwordRule()], fn(csrf, input) {
+        return issued(auth.browserLogin(request, origin, csrf, input.address, input.password, ttlSeconds, idleSeconds: idleSeconds))
+    })
+}
+
+fn mailLogin(request: http.Request): web.Response {
+    return form(request, [addressRule()], fn(csrf, input) => sent(auth.requestLogin(request, origin, csrf, input.address)))
+}
+
+fn signIn(request: http.Request): web.Response {
+    return form(request, [codeRule()], fn(csrf, input) {
+        return issued(auth.loginWithCode(request, origin, csrf, input.code, ttlSeconds, idleSeconds: idleSeconds))
+    })
+}
+
+fn recover(request: http.Request): web.Response {
+    return form(request, [addressRule()], fn(csrf, input) => sent(auth.requestRecovery(request, origin, csrf, input.address)))
+}
+
+fn reset(request: http.Request): web.Response {
+    return form(request, [codeRule(), passwordRule()], fn(csrf, input) {
+        return issued(auth.resetPassword(request, origin, csrf, input.code, input.password))
+    })
+}
+
+fn profile(request: http.Request): web.Response {
+    return form(request, [nameRule(), cityRule()], fn(csrf, input) {
+        return done(auth.update(request, origin, csrf, name: optional(input, "name"), facts: {city: optional(input, "city")}))
+    })
+}
+
+fn askVerify(request: http.Request): web.Response {
+    return form(request, [], fn(csrf, input) => sent(auth.requestVerification(request, origin, csrf)))
+}
+
+fn verify(request: http.Request): web.Response {
+    return form(request, [codeRule()], fn(csrf, input) => done(auth.verifyAddress(request, origin, csrf, input.code)))
+}
+
+fn askAddress(request: http.Request): web.Response {
+    return form(request, [addressRule(), passwordRule(false)], fn(csrf, input) {
+        return sent(auth.requestAddress(request, origin, csrf, input.address, optional(input, "password")))
+    })
+}
+
+fn changeAddress(request: http.Request): web.Response {
+    return form(request, [codeRule()], fn(csrf, input) => done(auth.changeAddress(request, origin, csrf, input.code)))
+}
+
+fn logout(request: http.Request): web.Response {
+    return form(request, [], fn(csrf, input) => issued(auth.browserLogout(request, origin, csrf)))
+}
+
+fn logoutEverywhere(request: http.Request): web.Response {
+    return form(request, [], fn(csrf, input) => issued(auth.browserLogout(request, origin, csrf, everywhere)))
+}
+
+fn delete(request: http.Request): web.Response {
+    return form(request, [passwordRule(false)], fn(csrf, input) {
+        return issued(auth.deleteAccount(request, origin, csrf, optional(input, "password")))
+    })
+}
+
+// Only for a person whose address is confirmed.
+fn members(request: http.Request): web.Response {
+    return auth.verified(auth.browser(request, origin).identity.user) ? routes.text("Members") : reply(http.forbidden)
+}
+
+routes {
+    get("/", home)
+    get("/sign-in", openSignIn)
+    get("/verify-address", openVerify)
+    get("/change-address", openAddress)
+    get("/reset-password", openReset)
+    get("/members", members)
+    post("/register", register)
+    post("/login", login)
+    post("/mail-login", mailLogin)
+    post("/sign-in", signIn)
+    post("/recover", recover)
+    post("/reset-password", reset)
+    post("/profile", profile)
+    post("/ask-verify", askVerify)
+    post("/verify-address", verify)
+    post("/ask-address", askAddress)
+    post("/change-address", changeAddress)
+    post("/logout", logout)
+    post("/logout-everywhere", logoutEverywhere)
+    post("/delete", delete)
+}

@@ -1,0 +1,87 @@
+import "kscript/auth" as auth
+import "kscript/http" as http
+import "kscript/io" as io
+
+// Every power of an application over accounts. accounts.py makes the key.
+// Synthetic credentials only.
+let accounts = auth.accounts(io.readText("accounts.key"))
+let password = "fixture passphrase only"
+let jo: email = "Jo@example.test"
+let sam: email = "sam@example.test"
+let none: email = "nobody@example.test"
+
+assert(accounts->count() == 0 and accounts->list()->isEmpty())
+let made = accounts->create(jo, password, "Jo", {plan: "free"})
+assert(made?.name == "Jo" and made?.facts?.plan == "free" and made?.verifiedAt == null)
+assert(made?.createdAt != null and made?.createdAt == made?.updatedAt)
+let id = made?.id ?? 0
+let subject = made?.subject ?? ""
+assert(accounts->create(jo, password) == null and accounts->create(sam, "short") == null)
+
+assert(accounts->find(id)?.subject == subject)
+assert(accounts->findAddress("JO@EXAMPLE.test")?.id == id)
+assert(accounts->findSubject(subject)?.id == id)
+assert(accounts->find(99) == null and accounts->findAddress(none) == null and accounts->findSubject("x") == null)
+
+let guest = accounts->create(sam, name: "Sam", verified: true)
+let other = guest?.id ?? 0
+assert(auth.verified(guest) and not auth.verified(made) and not auth.verified(null))
+assert(auth.login(sam, "") == null and auth.login(sam, "!") == null)
+assert(accounts->count() == 2)
+let first = accounts->list(limit: 1)
+assert(first.length == 1 and first[0].id == id)
+let rest = accounts->list(after: first[0].id)
+assert(rest.length == 1 and rest[0].name == "Sam")
+assert(accounts->list(after: other)->isEmpty())
+// A record carries no hash, session or code.
+assert(not "{accounts->list()}"->contains("$argon2"))
+// Printing the value hides the key. accounts.py looks for it in the output.
+echo accounts
+
+assert(accounts->update(id, name: "Jo B") and accounts->find(id)?.facts?.plan == "free")
+assert(accounts->update(id, facts: {plan: "pro", city: "Örebro"}))
+let now = accounts->find(id)
+assert(now?.name == "Jo B" and now?.facts?.plan == "pro" and now?.facts?.city == "Örebro")
+assert(not accounts->update(id, facts: {"Not allowed": "x"}) and not accounts->update(99, name: "x"))
+
+assert(accounts->markVerified(id) and auth.verified(accounts->find(id)))
+assert(not accounts->setAddress(id, sam))
+assert(accounts->setAddress(id, none) and not auth.verified(accounts->find(id)))
+assert(accounts->setAddress(id, jo) and not accounts->setAddress(99, none))
+
+let bearer = auth.login(jo, password)?.token ?? ""
+assert(auth.user(bearer)?.name == "Jo B" and auth.user(bearer)?.facts?.plan == "pro")
+assert(accounts->signOut(id) and auth.user(bearer) == null and not accounts->signOut(99))
+assert(not accounts->setPassword(id, "short") and not accounts->setPassword(99, password))
+assert(accounts->setPassword(id, "another passphrase only"))
+assert(auth.login(jo, password) == null and auth.login(jo, "another passphrase only") != null)
+
+// A session for a person that this code identified, for example by single sign-on.
+let origin = "https://accounts.example.test"
+let headers = {host: "accounts.example.test", "sec-fetch-site": "same-origin"}
+fn visit(headers: map): auth.BrowserRequest => {status: 200, method: "GET", headers: headers}
+let cookie = accounts->login(visit(headers), origin, id, ttlSeconds: 600, idleSeconds: 300) ?? ""
+assert(cookie->startsWith("__Host-kscript=") and cookie->contains("Max-Age=600; Secure; HttpOnly; SameSite=Lax"))
+let strict = accounts->login(visit(headers), origin, id, sameSite: http.SameSite.Strict) ?? ""
+assert(strict->endsWith("SameSite=Strict"))
+let signed = auth.browser(visit(headers->set("cookie", cookie->before(";"))), origin)
+assert(signed.identity->owns(subject) and signed.identity.user?.name == "Jo B")
+assert(accounts->login(visit(headers), origin, 99) == null)
+for wrong in [
+    headers->set("sec-fetch-site", "cross-site"), headers->set("host", "other.example.test"),
+    headers->set("authorization", "Bearer {bearer}"), headers->set("cookie", "__Host-kscript=bad")
+] { assert(accounts->login(visit(wrong), origin, id) == null) }
+
+let imported = accounts->importAccount(none, "$2b$12$not-our-kind-of-hash", "Old", {old_id: "7"}, createdAt: 1600000000000)
+assert(imported?.hasPassword == false and imported?.user?.createdAt == 1600000000000)
+assert(imported?.user?.facts?.old_id == "7" and accounts->importAccount(none) == null)
+let hash = "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHRzb21lc2FsdA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+let kept = accounts->importAccount("kept@example.test", hash)
+assert(kept?.hasPassword == true)
+
+let gone = accounts->delete(id)
+assert(gone?.subject == subject and accounts->find(id) == null and accounts->delete(id) == null)
+assert(not auth.browser(visit(headers->set("cookie", cookie->before(";"))), origin).identity->isSignedIn())
+let again = auth.register(jo, password, "Jo", {plan: "free"})
+assert(again?.subject != subject and again?.id != id and again?.facts?.plan == "free")
+echo "accounts passed"

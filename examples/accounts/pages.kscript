@@ -1,0 +1,94 @@
+import "kscript/auth" as auth
+import "kscript/html" as html
+
+fn document(body: string, values: map, csrf: string = ""): string {
+    let page = ```html
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Your account</title></head>
+<body><main>{{>body}}</main></body>
+</html>
+```
+    let proof = html.compose('<input type="hidden" name="csrf" value="{{@csrf}}">', {csrf: csrf}, {})
+    return html.compose(page, {}, {body: html.compose(body, values, body->contains('{{>proof}}') ? {proof: proof} : {})})
+}
+
+export fn note(text: string): string => document('<p>{{text}}</p><a href="/">Continue</a>', {text: text})
+
+export fn guest(csrf: string): string {
+    return document(```html
+<h1>Sign in</h1>
+<form method="post" action="/mail-login">
+  {{>proof}}
+  <label>Email <input type="email" name="address" autocomplete="username" required></label>
+  <button type="submit">Mail me a link</button>
+</form>
+<form method="post" action="/login">
+  {{>proof}}
+  <label>Email <input type="email" name="address" autocomplete="username" required></label>
+  <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
+  <button type="submit">Sign in</button>
+</form>
+<h2>Create an account</h2>
+<form method="post" action="/register">
+  {{>proof}}
+  <label>Email <input type="email" name="address" autocomplete="username" required></label>
+  <label>Name <input name="name" autocomplete="name" maxlength="200"></label>
+  <label>City <input name="city" maxlength="200"></label>
+  <label>New password <input type="password" name="password" autocomplete="new-password" minlength="15" maxlength="1024" required></label>
+  <button type="submit">Register</button>
+</form>
+<h2>Forgot your password?</h2>
+<form method="post" action="/recover">
+  {{>proof}}
+  <label>Email <input type="email" name="address" autocomplete="username" required></label>
+  <button type="submit">Mail me a reset link</button>
+</form>
+```, {}, csrf)
+}
+
+export fn account(user: auth.User, csrf: string, verified: bool): string {
+    let values = {
+        address: "{user.address}", name: user.name, city: user.facts->get("city", ""),
+        state: verified ? "confirmed" : "not confirmed"
+    }
+    return document(```html
+<h1>Hello {{name}}</h1>
+<p id="address">{{address}}</p>
+<p id="state">{{state}}</p>
+<form method="post" action="/ask-verify">{{>proof}}<button type="submit">Confirm my address</button></form>
+<form method="post" action="/profile">
+  {{>proof}}
+  <label>Name <input name="name" value="{{@name}}" maxlength="200"></label>
+  <label>City <input name="city" value="{{@city}}" maxlength="200"></label>
+  <button type="submit">Save</button>
+</form>
+<h2>Change address</h2>
+<form method="post" action="/ask-address">
+  {{>proof}}
+  <label>New email <input type="email" name="address" autocomplete="email" required></label>
+  <label>Password <input type="password" name="password" autocomplete="current-password"></label>
+  <button type="submit">Change address</button>
+</form>
+<form method="post" action="/logout">{{>proof}}<button type="submit">Sign out</button></form>
+<form method="post" action="/logout-everywhere">{{>proof}}<button type="submit">Sign out everywhere</button></form>
+<h2>Delete account</h2>
+<form method="post" action="/delete">
+  {{>proof}}
+  <label>Password <input type="password" name="password" autocomplete="current-password"></label>
+  <button type="submit">Delete my account</button>
+</form>
+```, values, csrf)
+}
+
+// `path` is a literal of main.kscript, so it may go in a template.
+
+// The answer to a link in webmail. This form opens the same page from this site.
+export fn again(path: string, code: string): string {
+    return document('<form action="' + path + '"><input type="hidden" name="code" value="{{@code}}"><button type="submit">Continue</button></form>', {code: code})
+}
+
+export fn confirm(path: string, code: string, csrf: string): string {
+    let password = path == "/reset-password" ? '<label>New password <input type="password" name="password" autocomplete="new-password" minlength="15" maxlength="1024" required></label>' : ""
+    return document('<form method="post" action="' + path + '">{{>proof}}<input type="hidden" name="code" value="{{@code}}">' + password + '<button type="submit">Confirm</button></form>', {code: code}, csrf)
+}

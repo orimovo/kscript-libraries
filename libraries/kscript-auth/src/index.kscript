@@ -5,17 +5,38 @@ fn isHex256(value: string): bool {
     return value.length == 64 and value->containsOnly("0123456789abcdef")
 }
 
-fn readUser(reply: service.Reply): User {
-    if not reply.ok or reply.values.length != 3 => throw AuthService "Expected a user record"
-    let id = reply.values[0]->toInt(0)
-    let address: email = reply.values[1]
-    if id <= 0 or not isHex256(reply.values[2]) => throw AuthService "Invalid user identity"
-    return {id: id, address: address, subject: reply.values[2]}
+fn time(value: string): int? => value == "" ? null : value->toInt(0)
+
+fn readFacts(text: string): map {
+    if text == '{}' { return {} }
+    let found: map = text->parseJson() catch => throw AuthService "Expected the facts of an account"
+    return found
 }
 
+// The provider answers with this record only when a call asks for "v2". An older
+// provider refuses such a call, so half an account never looks like a whole one.
+fn record(values: list<string>): User {
+    if values.length != 8 => throw AuthService "Expected a user record"
+    let id = values[0]->toInt(0)
+    let address: email = values[1]
+    if id <= 0 or not isHex256(values[2]) => throw AuthService "Invalid user identity"
+    return {id: id, address: address, subject: values[2], name: values[3], facts: readFacts(values[4]),
+            createdAt: time(values[5]), updatedAt: time(values[6]), verifiedAt: time(values[7])}
+}
+
+fn readUser(reply: service.Reply): User {
+    if not reply.ok => throw AuthService "Expected a user record"
+    return record(reply.values)
+}
+
+fn json(facts: map?): string => (facts ?? {})->toJson()
+
+fn seconds(value: int?): string => value == null ? "" : "{value}"
+
 /// Create an account through the auth service. Returns null for a duplicate or invalid input.
-export fn register(address: email, password: string): User? {
-    let reply = service.call(["auth.register", "{address}", password])
+/// `name` and `facts` stay with the account and come back with every lookup.
+export fn register(address: email, password: string, name: string = "", facts: map? = null): User? {
+    let reply = service.call(["auth.register", "{address}", password, name, json(facts)])
     if not reply.ok and reply.code in ["duplicate", "input"] { return null }
     return readUser(reply)
 }
@@ -34,7 +55,7 @@ export fn login(address: email, password: string, ttlSeconds: SessionSeconds = d
 
 /// Look up the user for a session token. Returns null when the token is unknown.
 export fn user(token: string): User? {
-    let reply = service.call(["auth.user", token])
+    let reply = service.call(["auth.user", token, "v2"])
     if not reply.ok and reply.code == "missing" { return null }
     return readUser(reply)
 }
@@ -79,6 +100,9 @@ export fn provide(request: http.Request): User? {
 export fn signedIn(user: User?): bool => user != null
 /// Anonymous means no credential. A malformed or unknown token is not a guest.
 export fn guest(request: http.Request): bool => isGuest(authenticate(request.headers->get("authorization", null)))
+/// The person showed that the address is theirs: `group(use: auth.verified)`, or
+/// `auth.verified(view.identity.user)` for a browser. Only the provider sets it.
+export fn verified(user: User?): bool => user != null and user.verifiedAt != null
 
 /// True only for an authenticated identity with a valid user id and subject.
 export fn isSignedIn(self: Identity): bool {
@@ -153,15 +177,11 @@ fn invalidBrowser(setCookie: string = ""): Browser {
 fn readBrowser(reply: service.Reply, clear: bool, sameSite: http.SameSite = http.SameSite.Lax): Browser {
     if not reply.ok and reply.code == "credentials" { return invalidBrowser(clear ? cookie("", 0, sameSite) : "") }
     let values = reply.values
-    if not reply.ok or not (values.length in [1, 4]) or not isHex256(values[0]) => throw AuthService "Invalid browser session"
+    if not reply.ok or not (values.length in [1, 9]) or not isHex256(values[0]) => throw AuthService "Invalid browser session"
     if values.length == 1 {
         return {identity: {state: State.guest, user: null}, csrf: values[0], setCookie: ""}
     }
-    let id = values[1]->toInt(0)
-    let address: email = values[2]
-    if id <= 0 or not isHex256(values[3]) => throw AuthService "Invalid browser identity"
-    let account: User = {id: id, address: address, subject: values[3]}
-    return {identity: {state: State.authenticated, user: account}, csrf: values[0], setCookie: ""}
+    return {identity: {state: State.authenticated, user: record(values->slice(1))}, csrf: values[0], setCookie: ""}
 }
 
 /// Read or begin a browser session for a same-origin GET over HTTPS. Returns an invalid identity for cross-site, malformed or ambiguous cookies, and sets a Secure HttpOnly cookie only when a new guest session starts. The cookie is SameSite=Lax unless `sameSite` or the app's `http.sessionSameSite` says Strict.
@@ -169,11 +189,22 @@ export fn browser(request: BrowserRequest, origin: string, sameSite: http.SameSi
     if request.method != BrowserMethod.GET or not sameOrigin(request, origin) { return invalidBrowser() }
     let secret = browserSecret(request.headers)
     if secret == null { return invalidBrowser() }
-    if secret != "" { return readBrowser(service.call(["auth.browser", secret]), true, sameSite) }
+    if secret != "" { return readBrowser(service.call(["auth.browser", secret, "v2"]), true, sameSite) }
     let reply = service.call(["auth.beginBrowser"])
     if not reply.ok or reply.values.length != 3 or not isHex256(reply.values[2]) => throw AuthService "Invalid browser session handshake"
     let field = cookie(reply.values[0], reply.values[1]->toInt(0), sameSite)
     return {identity: {state: State.guest, user: null}, csrf: reply.values[2], setCookie: field}
+}
+
+/// True when a link on another site, such as webmail, opened this page. `browser`
+/// refuses that request, and a browser keeps a Strict cookie back from it. Answer
+/// with a page that opens the same address again. That visit comes from your site.
+export fn fromLink(request: BrowserRequest, origin: string): bool {
+    let headers = request.headers
+    let own = headers->set("sec-fetch-site", "same-origin")
+    return sameOrigin({status: request.status, method: request.method, headers: own}, origin) and
+        headers->get("sec-fetch-site", "") in ["cross-site", "same-site"] and
+        headers->get("sec-fetch-mode", "") == "navigate" and headers->get("sec-fetch-dest", "") == "document"
 }
 
 fn post(request: BrowserRequest, origin: string, csrf: string, operation: string, args: list<string>): service.Reply {
@@ -184,7 +215,7 @@ fn post(request: BrowserRequest, origin: string, csrf: string, operation: string
     var fields = [operation, secret, csrf]
     for arg in args { fields = fields->push(arg) }
     let reply = service.call(fields)
-    if not reply.ok and not (reply.code in ["credentials", "input"]) => throw AuthService "Browser operation failed"
+    if not reply.ok and not (reply.code in ["credentials", "input", "duplicate"]) => throw AuthService "Browser operation failed"
     return reply
 }
 
@@ -193,7 +224,7 @@ fn post(request: BrowserRequest, origin: string, csrf: string, operation: string
 /// A validated application POST. Account mutations below also check the
 /// credential and the CSRF proof inside the service for every operation.
 export fn browserPost(request: BrowserRequest, origin: string, csrf: string): Identity {
-    let reply = post(request, origin, csrf, "auth.browserPost", [])
+    let reply = post(request, origin, csrf, "auth.browserPost", ["v2"])
     return readBrowser(reply, false).identity
 }
 
@@ -209,13 +240,36 @@ fn issued(reply: service.Reply, sameSite: http.SameSite): string? {
 }
 
 /// Register an account from a validated same-origin POST. The CSRF proof and session cookie are checked by the service.
-export fn browserRegister(request: BrowserRequest, origin: string, csrf: string, address: email, password: string): bool {
-    return accepted(post(request, origin, csrf, "auth.browserRegister", ["{address}", password]))
+export fn browserRegister(request: BrowserRequest, origin: string, csrf: string, address: email, password: string, name: string = "", facts: map? = null): bool {
+    return accepted(post(request, origin, csrf, "auth.browserRegister", ["{address}", password, name, json(facts)]))
+}
+
+/// Change the name or the facts of the signed-in person. What is left out stays, and `facts` replaces all of them.
+export fn update(request: BrowserRequest, origin: string, csrf: string, name: string? = null, facts: map? = null): bool {
+    return accepted(post(request, origin, csrf, "auth.update", changes(name, facts)))
+}
+
+fn changes(name: string?, facts: map?): list<string> {
+    var fields: list<string> = []
+    if name != null { fields = fields->push("name")->push(name) }
+    if facts != null { fields = fields->push("facts")->push(facts->toJson()) }
+    return fields
 }
 
 /// Log in from a validated same-origin POST. Returns the new session cookie header, or null when rejected.
-export fn browserLogin(request: BrowserRequest, origin: string, csrf: string, address: email, password: string, ttlSeconds: SessionSeconds = defaultSessionSeconds, sameSite: http.SameSite = http.SameSite.Lax): string? {
-    return issued(post(request, origin, csrf, "auth.browserLogin", ["{address}", password, "{ttlSeconds}"]), sameSite)
+/// With `idleSeconds` the session also ends after that long without a visit.
+export fn browserLogin(request: BrowserRequest, origin: string, csrf: string, address: email, password: string, ttlSeconds: SessionSeconds = defaultSessionSeconds, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): string? {
+    return issued(post(request, origin, csrf, "auth.browserLogin", ["{address}", password, "{ttlSeconds}", seconds(idleSeconds)]), sameSite)
+}
+
+/// Mail a link that signs a guest in, in this browser only. True for every address, so the page can say no more than "look in your mailbox".
+export fn requestLogin(request: BrowserRequest, origin: string, csrf: string, address: email): bool {
+    return accepted(post(request, origin, csrf, "auth.requestCode", ["signIn", "{address}"]))
+}
+
+/// Sign in with the code from the mailed link. Returns the new session cookie header, or null for a code that is wrong, used, too old or from another browser.
+export fn loginWithCode(request: BrowserRequest, origin: string, csrf: string, code: string, ttlSeconds: SessionSeconds = defaultSessionSeconds, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): string? {
+    return issued(post(request, origin, csrf, "auth.redeemCode", ["signIn", code, "{ttlSeconds}", seconds(idleSeconds)]), sameSite)
 }
 
 /// Replace the browser session secret after a validated POST. Returns the new cookie header, or null.
@@ -224,8 +278,10 @@ export fn browserRotate(request: BrowserRequest, origin: string, csrf: string, s
 }
 
 /// End the browser session after a validated POST. Returns a cookie header that clears it, or null.
-export fn browserLogout(request: BrowserRequest, origin: string, csrf: string): string? {
-    return accepted(post(request, origin, csrf, "auth.browserLogout", [])) ? cookie("", 0) : null
+/// `everywhere` ends every session, bearer login and unused code of the person.
+export fn browserLogout(request: BrowserRequest, origin: string, csrf: string, everywhere: bool = false): string? {
+    let args = everywhere ? ["everywhere"] : []
+    return accepted(post(request, origin, csrf, "auth.browserLogout", args)) ? cookie("", 0) : null
 }
 
 /// Change the password after a validated POST that supplies the current one. Returns a cookie header that clears the session, or null.
@@ -241,4 +297,117 @@ export fn requestRecovery(request: BrowserRequest, origin: string, csrf: string,
 /// Reset the password with a recovery code after a validated POST. Returns a cookie header that clears the session, or null.
 export fn resetPassword(request: BrowserRequest, origin: string, csrf: string, code: string, password: string): string? {
     return accepted(post(request, origin, csrf, "auth.resetPassword", [code, password])) ? cookie("", 0) : null
+}
+
+/// Mail the signed-in person a link that confirms the address of the account. True also when it is confirmed already.
+export fn requestVerification(request: BrowserRequest, origin: string, csrf: string): bool {
+    return accepted(post(request, origin, csrf, "auth.requestCode", ["verify"]))
+}
+
+/// Confirm an address with the code from the link, in any browser. The user then has `verifiedAt`.
+export fn verifyAddress(request: BrowserRequest, origin: string, csrf: string, code: string): bool {
+    return accepted(post(request, origin, csrf, "auth.redeemCode", ["verify", code]))
+}
+
+/// Mail a link to a new address, and a notice to the old one. True also when another account has it. An account with a password must give it.
+export fn requestAddress(request: BrowserRequest, origin: string, csrf: string, address: email, password: string = ""): bool {
+    return accepted(post(request, origin, csrf, "auth.requestCode", ["address", "{address}", password]))
+}
+
+/// Use the new address, with the code from the link and the same person signed in.
+export fn changeAddress(request: BrowserRequest, origin: string, csrf: string, code: string): bool {
+    return accepted(post(request, origin, csrf, "auth.redeemCode", ["address", code]))
+}
+
+/// Delete the account of the signed-in person with its sessions and codes. Returns a cookie header that clears the session, or null. An account with a password must give it. Without one the person must have signed in within ten minutes.
+export fn deleteAccount(request: BrowserRequest, origin: string, csrf: string, password: string = ""): string? {
+    return accepted(post(request, origin, csrf, "auth.deleteAccount", [password])) ? cookie("", 0) : null
+}
+
+/// Powers over every account, for an application that the operator gave a key.
+/// `key` is 64 hex digits from a private file. The provider holds its digest
+/// and lists what it may do. Hand this value only to code that you trust.
+export fn accounts(key: string): Accounts {
+    let secret = key->trim()
+    if not isHex256(secret) => throw AuthService "Expected an account key of 64 hex digits"
+    return Accounts(key: secret)
+}
+
+/// What an import made. Without a password the person signs in with a mailed link, or resets it.
+export interface Imported { user: User, hasPassword: bool }
+
+// Every operation checks the key and the power in the provider. A refusal there
+// is a mistake in the setup, so it stops the program.
+fn owned(key: string, operation: string, args: list<string>): service.Reply {
+    var fields = ["auth.accounts." + operation, key]
+    for arg in args { fields = fields->push(arg) }
+    let reply = service.call(fields)
+    if not reply.ok and not (reply.code in ["missing", "input", "duplicate"]) => throw AuthService "Account operation refused: {reply.code}"
+    return reply
+}
+
+fn one(reply: service.Reply): User? => reply.ok ? record(reply.values) : null
+
+export struct Accounts {
+    key: private string
+
+    /// The account with this number.
+    fn find(id: int): User? => one(owned(this.key->reveal(), "find", ["{id}"]))
+
+    /// The account with this address, in any letter case.
+    fn findAddress(address: email): User? => one(owned(this.key->reveal(), "findAddress", ["{address}"]))
+
+    fn findSubject(subject: string): User? => one(owned(this.key->reveal(), "findSubject", [subject]))
+
+    fn count(): int => owned(this.key->reveal(), "count", []).values[0]->toInt()
+
+    /// Up to `limit` accounts, oldest first. For the next page pass the last `id` as `after`.
+    fn list(after: int = 0, limit: PageSize = 50): list<User> {
+        let reply = owned(this.key->reveal(), "list", ["{after}", "{limit}"])
+        if not reply.ok => throw AuthService "Expected a page of accounts"
+        var found: list<User> = []
+        for row in reply.values->chunk(8) { found = found->push(record(row)) }
+        return found
+    }
+
+    /// Open a browser session for a person that your code identified. Returns the session cookie header, or null for an unknown account or a request from another site.
+    fn login(request: BrowserRequest, origin: string, id: int, ttlSeconds: SessionSeconds = defaultSessionSeconds, sameSite: http.SameSite = http.SameSite.Lax, idleSeconds: IdleSeconds? = null): string? {
+        if not sameOrigin(request, origin) { return null }
+        let secret = browserSecret(request.headers)
+        if secret == null { return null }
+        return issued(owned(this.key->reveal(), "login", [secret, "{id}", "{ttlSeconds}", seconds(idleSeconds)]), sameSite)
+    }
+
+    /// Make an account outside the sign-up form. Without a password the person signs in with a mailed link. Null when the address is taken or a value is not allowed.
+    fn create(address: email, password: string = "", name: string = "", facts: map? = null, verified: bool = false): User? {
+        return one(owned(this.key->reveal(), "create", ["{address}", password, name, json(facts), verified ? "1" : "0"]))
+    }
+
+    /// Bring in an account with its Argon2id hash. Another kind of hash is not kept. Times are in milliseconds.
+    fn importAccount(address: email, passwordHash: string? = null, name: string = "", facts: map? = null, createdAt: int? = null, verifiedAt: int? = null): Imported? {
+        let reply = owned(this.key->reveal(), "import", ["{address}", passwordHash ?? "", name, json(facts), seconds(createdAt), seconds(verifiedAt)])
+        if not reply.ok { return null }
+        if reply.values.length != 9 => throw AuthService "Expected an imported account"
+        return {user: record(reply.values->slice(0, 8)), hasPassword: reply.values[8] == "1"}
+    }
+
+    /// Change the name or the facts. What is left out stays, and `facts` replaces all of them.
+    fn update(id: int, name: string? = null, facts: map? = null): bool {
+        let args = changes(name, facts)->prepend("{id}")
+        return owned(this.key->reveal(), "update", args).ok
+    }
+
+    /// Set the address at once. It counts as unconfirmed. False when it is taken.
+    fn setAddress(id: int, address: email): bool => owned(this.key->reveal(), "setAddress", ["{id}", "{address}"]).ok
+
+    /// Set a password under the usual rules. It ends every session and code of the person.
+    fn setPassword(id: int, password: string): bool => owned(this.key->reveal(), "setPassword", ["{id}", password]).ok
+
+    fn markVerified(id: int): bool => owned(this.key->reveal(), "markVerified", ["{id}"]).ok
+
+    /// End every session, bearer login and unused code of the person.
+    fn signOut(id: int): bool => owned(this.key->reveal(), "signOut", ["{id}"]).ok
+
+    /// Delete the account. Returns its last record, so that you can remove rows of your own by `subject`.
+    fn delete(id: int): User? => one(owned(this.key->reveal(), "delete", ["{id}"]))
 }

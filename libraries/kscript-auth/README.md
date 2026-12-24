@@ -1,6 +1,6 @@
 # kscript/auth
 
-Register accounts and authenticate with browser cookies or opaque bearer tokens. The [public types](src/types.kscript) use KScript's native `email` boundary. User IDs and session expiry come from the provider.
+Accounts for an application: sign-up, sign-in with a password or a mailed link, browser sessions and bearer tokens. The [public types](src/types.kscript) use KScript's native `email` boundary. User IDs and session expiry come from the provider.
 
 Use a host-enabled KScript build. Declare both `kscript/auth` and `kscript/service` in the application. Add `"service": true` alongside the auth dependency's path. Configure `"identity"` with an absolute path to a new private SQLite file in `kscript-services.json` beside the trusted executable. Run the locked app with `--service /absolute/path/to/kscript-services`. Keep the provider, configuration and all database files outside the application's file grants. The provider creates mode 0600 databases on Unix. Identity, jobs and application SQL each require a distinct database.
 
@@ -18,9 +18,36 @@ fn canRead(headers: map, storedOwner: string?): bool {
 }
 ```
 
-- `register(address, password)` returns a user or null for a duplicate or invalid registration. Addresses match without ASCII case distinctions. Registration accepts at least `auth.minimumPasswordLength` (15) Unicode characters and at most 1024 UTF-8 bytes. It uses the [Argon2id profile](../kscript-crypto/README.md) internally without granting general crypto access.
+- `register(address, password, name, facts)` returns a user or null for a duplicate or invalid registration. `name` and `facts` are [optional](#what-an-account-holds). Addresses match without ASCII case distinctions. Registration accepts at least `auth.minimumPasswordLength` (15) Unicode characters and at most 1024 UTF-8 bytes. It uses the [Argon2id profile](../kscript-crypto/README.md) internally without granting general crypto access.
 - `login(address, password)` returns null for invalid credentials. A successful login issues a new independent session. The default lifetime is `auth.defaultSessionSeconds` (3600 seconds), with a range of 1 to 2592000 seconds. `expiresAt` is a Unix timestamp in milliseconds.
 - `user(token)` returns the current user or null. The service checks expiration on every lookup. `logout(token)` revokes that session and returns true only when it was active. The database stores a SHA-256 digest of each random 256-bit token. Failed service operations stop execution.
+
+## What an account holds
+
+| Field of `auth.User` | Meaning |
+| --- | --- |
+| `id`, `address` | The number in this identity file, and the address |
+| `subject` | 64 hex digits that never change and are never used again. Key your own rows on it |
+| `name` | Up to 200 characters, for display |
+| `facts` | A map of up to 16 short texts that your application keeps with the person |
+| `createdAt`, `updatedAt` | Unix milliseconds. `createdAt` is null for an account from before `kscript-services` 0.1.0-rc.18 |
+| `verifiedAt` | When the person [confirmed the address](#links-by-mail), or null. Only the provider sets it |
+
+```kscript
+import "kscript/auth" as auth
+
+fn signUp(address: email, password: string): auth.User? {
+    return auth.register(address, password, name: "Jo", facts: {plan: "free"})
+}
+
+fn canPost(request: auth.BrowserRequest, origin: string): bool {
+    return auth.verified(auth.browser(request, origin).identity.user)
+}
+```
+
+- The key of a fact has 1 to 32 characters from `a-z0-9_`. A value has up to 1,024 bytes, and all facts of an account up to 8 KiB together.
+- Facts are what your application wrote. Never write what a form says about rights, such as `admin`.
+- With bearer tokens, `group(use: auth.verified)` guards routes for confirmed addresses.
 
 ## Request guards
 
@@ -51,15 +78,29 @@ The [account example](../../examples/browser-auth/README.md) includes sign-up, l
 | Helper | Additional arguments | Success |
 | --- | --- | --- |
 | `browserPost` | None | A request-scoped `Identity`. Check sign-in and ownership before application writes. |
-| `browserRegister` | `address, password` | True for both new and duplicate registrations. Guest only. |
-| `browserLogin` | `address, password, ttlSeconds` | New cookie. Consumes the anonymous session. The lifetime defaults to 3600 seconds. |
+| `browserRegister` | `address, password, name, facts` | True for both new and duplicate registrations. Guest only. |
+| `browserLogin` | `address, password, ttlSeconds, sameSite, idleSeconds` | New cookie. Consumes the anonymous session. The lifetime defaults to 3600 seconds. |
 | `browserRotate` | None | New signed-in cookie and CSRF proof on the next GET. Preserves the original expiry. |
-| `browserLogout` | None | Clearing cookie. Revokes the current signed-in browser session. |
+| `browserLogout` | `everywhere` | Clearing cookie. Ends this session, or with `everywhere` [all of them](#when-a-session-ends). |
+| `update` | `name, facts` | True. What is left out stays, and `facts` replaces all of them. |
+| `deleteAccount` | `password` | Clearing cookie. Deletes the account, its sessions, codes and unsent mail. |
 | `changePassword` | `current, password` | Clearing cookie after checking the signed-in user's current password. |
 | `requestRecovery` | `address` | Same true result for known, unknown and throttled addresses. Guest only. |
 | `resetPassword` | `code, password` | Clearing cookie. Consumes the recovery code and guest session. |
 
-For failed validation, the cookie helpers return null, the boolean helpers return false and `browserPost` returns an invalid identity. Provider denial and protocol errors stop execution. On success send the returned cookie through `http.respond` and end the request. The `__Host-kscript` cookie is Secure, HttpOnly, SameSite=Lax by default and scoped to the host and root path. The provider hashes its random 256-bit value and checks absolute expiry on every use. Browser and bearer credentials are separate. Both password operations revoke every browser and bearer session and outstanding recovery code for the affected user in the password transaction.
+The helpers for [mailed links](#links-by-mail) work in the same way.
+
+For failed validation, the cookie helpers return null, the boolean helpers return false and `browserPost` returns an invalid identity. Provider denial and protocol errors stop execution. On success send the returned cookie through `http.respond` and end the request. The `__Host-kscript` cookie is Secure, HttpOnly, SameSite=Lax by default and scoped to the host and root path. The provider hashes its random 256-bit value and checks the end of the session on every use. Browser and bearer credentials are separate. Both password operations revoke every browser and bearer session and outstanding recovery code for the affected user in the password transaction.
+
+### When a session ends
+
+| Setting | The session ends |
+| --- | --- |
+| `ttlSeconds` | At a fixed time after the sign-in, whatever happens |
+| `idleSeconds: 172800` | Also after two days without a visit. At least 300, and no more than `ttlSeconds` |
+| `browserLogout(…, everywhere)` | Now, with every other session, bearer login and unused code of the person |
+
+`browserRotate` keeps both limits. The provider writes a visit down at most once a minute. A session that ended gives `State.invalid` and a clearing cookie.
 
 ### Referrer-Policy
 
@@ -87,14 +128,96 @@ Both need `kscript/http` 0.3.0-rc.3 or later, and the manifest key needs a `kscr
 
 Under `Lax` a top-level link from another site carries the cookie. Never change state in a `GET` handler. `browser` still refuses a cross-site `GET`, and every `browser*` POST still checks the origin, `Sec-Fetch-Site` and CSRF token.
 
-### Recovery delivery
+## Links by mail
 
-Recovery is disabled by default. Configure an absolute `recoveryOutbox` path alongside `identity` in `kscript-services.json`. Use a dedicated private directory outside the project, static files and application grants. The [sender setup](../../examples/browser-auth/README.md#separate-delivery-worker) describes its format, permissions and cleanup. The application cannot select the destination path, override the stored recipient or retrieve a recovery code through the service API.
+The provider makes the code, stores only its digest and writes the message. No answer to your application holds a code. It sees one only when the person opens the link. Set [`mail`](../../services/README.md#mail-links-to-people) in the provider's configuration first.
 
-Each code has 256 random bits, expires in 15 minutes and can be redeemed once. The database holds only its SHA-256 digest. A request within 60 seconds keeps the existing code. After that window a successful replacement invalidates the prior code. A failed outbox write rolls back issuance. An accepted request does not indicate mail delivery. Responses use a common minimum delay to reduce timing differences. Slow storage and contention can still affect latency. Rate-limit public endpoints and monitor outbox processing separately.
+| To | Ask with | The link opens | Use the code with |
+| --- | --- | --- | --- |
+| Sign in | `requestLogin(…, address)` | `/sign-in` | `loginWithCode(…, code, ttlSeconds, sameSite, idleSeconds)` |
+| Confirm the address | `requestVerification(…)` | `/verify-address` | `verifyAddress(…, code)` |
+| Change the address | `requestAddress(…, address, password)` | `/change-address` | `changeAddress(…, code)` |
+| Choose a new password | `requestRecovery(…, address)` | `/reset-password` | `resetPassword(…, code, password)` |
+
+Each call starts with `request, origin, csrf`, as the other POST helpers. The page of a link shows a button. The POST of that button uses the code. Mail scanners open links, but they press no buttons.
+
+```kscript
+import "kscript/auth" as auth
+import "kscript/web" as web
+
+fn mailMe(request: auth.BrowserRequest, origin: string, csrf: string, address: email): bool {
+    return auth.requestLogin(request, origin, csrf, address)
+}
+
+fn signIn(request: auth.BrowserRequest, origin: string, input: web.Validation): string? {
+    return auth.loginWithCode(request, origin, input.values.csrf, input.values.code)
+}
+```
+
+The [accounts example](../../examples/accounts/README.md) has all of these pages.
+
+| Rule | Why |
+| --- | --- |
+| A request for a sign-in or a reset is true for every address, and takes as long | Nobody learns who has an account |
+| A sign-in link works only in the browser that asked for it, while its 15-minute form session lives | A stolen or forwarded link opens nothing |
+| A code works once, for 15 minutes (sign-in, reset) or an hour | The operator can set 5 to 60 minutes |
+| One code a minute for each browser, and five live sign-in links for each account | Nobody can flood a mailbox. Someone can use up the five and hold up a mailed sign-in for 15 minutes |
+| ⚠️ The first sign-in by link on an unconfirmed address removes the password and ends all other sessions | Someone else may have signed up with that address before its owner did |
+| `requestAddress` needs the password. The old address gets a notice, and the new one counts only after its code | A stolen cookie is not enough to take an account |
+| `requestAddress` is also true for an address of another account, and sends it nothing | As the first rule |
+
+An account can have no password, for example after an import. `requestAddress` and `deleteAccount` then need a sign-in of at most ten minutes ago. `requestRecovery` gives such an account a password.
+
+### A link from webmail
+
+`browser` refuses a page that another site opened, and a `Strict` cookie stays home on such a visit. So check `fromLink` first on the page of a link. Answer with a page that holds one button to the same address. That second visit comes from your own site.
+
+| Visit | `auth.fromLink(request, origin)` |
+| --- | --- |
+| A link in webmail | True |
+| A link in a mail program, a bookmark, your own page | False |
+| A frame, a script or a POST from another site | False |
+
+### Send the mail yourself
+
+Without `mail`, only the reset works, and the provider leaves the code in `recoveryOutbox` for [a sender of your own](../../examples/browser-auth/README.md#separate-delivery-worker). The other links then throw. A request within 60 seconds keeps the existing reset code. A failed outbox write keeps it too. True does not say that the mail arrived. Slow storage can still affect how long an answer takes, so limit public endpoints and watch the outbox.
+
+## Reach every account
+
+`auth.accounts(key)` is for your own code: an admin page, a clean-up job, a move from another system, or sign-in through another service. It is off until the operator [turns it on](../../services/README.md#give-an-application-powers-over-accounts).
+
+```kscript
+import "kscript/auth" as auth
+import "kscript/io" as io
+
+fn show() {
+    let accounts = auth.accounts(io.readText("accounts.key"))
+    echo "{accounts->count()} accounts"
+    for user in accounts->list(limit: 100) {
+        echo "{user.id}: {user.name}, confirmed: {auth.verified(user)}"
+    }
+}
+```
+
+| Power | Call | Answer |
+| --- | --- | --- |
+| `read` | `find(id)`, `findAddress(address)`, `findSubject(subject)` | The user, or null |
+| | `count()`, `list(after, limit)` | `list` gives up to 100, oldest first. Pass the last `id` as `after` |
+| `signIn` | `login(request, origin, id, ttlSeconds, sameSite, idleSeconds)` | A session cookie for a person you identified, or null |
+| `manage` | `create(address, password, name, facts, verified)` | The user, or null when the address is taken |
+| | `update(id, name, facts)`, `setAddress(id, address)`, `setPassword(id, password)`, `markVerified(id)`, `signOut(id)` | False when it did not happen |
+| | `delete(id)` | The last record, so you can remove rows of your own by `subject` |
+| `import` | `importAccount(address, passwordHash, name, facts, createdAt, verifiedAt)` | `{user, hasPassword}`, or null when the address is taken |
+
+- ⚠️ Whoever has the key has these powers. Read it from a private file, and give the value only to code you trust. Printing it shows no key.
+- A missing power or a wrong key throws. No answer holds a password hash, a session or a code.
+- Before `login` for an address from another service, check that `verifiedAt` is set. Someone may have signed up with that address without owning it. `subject` is safer to link on.
+- `login` takes a GET or POST that comes from your own site. A return from another service needs one more step on your site first.
+- `setAddress` counts as unconfirmed. `setPassword` keeps the 15 characters.
+- `importAccount` keeps an Argon2id hash with this provider's settings (`m=19456,t=2,p=1`). A bcrypt or other hash is dropped, and the person signs in by link or resets the password. A person with a correct but too short password is refused and gets a reset mail.
 
 ## Application responsibilities
 
-Passwords and tokens are ordinary KScript strings. Keep them out of logs, source, debug sessions and URLs. Use TLS and apply rate limits. Verify email ownership and check application permissions separately. See [OWASP session guidance](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html) and the [locked integration test](../../tests/identity.test.kscript).
+Passwords and tokens are ordinary KScript strings. Keep them out of logs, source, debug sessions and URLs. Use TLS and apply rate limits. Check `verifiedAt` where it matters who owns the address, and check application permissions separately. See [OWASP session guidance](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html) and the [locked integration test](../../tests/identity.test.kscript).
 
-Use the stable `User.subject` for resource ownership across stores. The provider generates a random 256-bit value for each registration. The numeric `id` is local to a single identity database. Back up and restore the stores together. A replacement identity database cannot recover links to the old subjects.
+Use the stable `User.subject` for resource ownership across stores. The provider generates a random 256-bit value for each registration. The numeric `id` is local to a single identity database, and a deleted one is not used again. Back up and restore the stores together. A replacement identity database cannot recover links to the old subjects.
