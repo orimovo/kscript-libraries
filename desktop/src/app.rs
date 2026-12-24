@@ -544,9 +544,10 @@ pub fn launcher(app: &App, from: Option<&Path>) -> String {
             )
         }
         None => {
-            let find = "exec \"$(dirname \"$1\")/$2\"";
+            // Some programs give nothing for %k. Then it is the folder they are in.
+            let find = "exec \"$(dirname \"$2\")/$1\"";
             (
-                format!("sh -c {} sh %k {}", quoted(find), quoted(name)),
+                format!("sh -c {} sh {} %k", quoted(find), quoted(name)),
                 app.id.clone(),
             )
         }

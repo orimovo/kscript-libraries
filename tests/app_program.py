@@ -218,11 +218,20 @@ def opened(path, env, data):
         os.environ.update(env)
         os.startfile(start_of(path)[0])
     else:
-        ok(["gio", "launch", path / "Test Notes.desktop"], env=env)
         entry = Path(ok([start_of(path)[0], "--add-launcher"], env=env).strip())
         ok(["desktop-file-validate", entry])
+        # From the menu of the desktop, and from the folder of the app.
+        for file, folder in ((entry, path.parent), (path / "Test Notes.desktop", path)):
+            (data / "ran-5.txt").unlink(missing_ok=True)
+            ok(["gio", "launch", file], env=env, cwd=folder)
+            ran(data)
         ok([start_of(path)[0], "--remove-launcher"], env=env)
         assert not entry.exists()
+        return
+    ran(data)
+
+
+def ran(data):
     until = time.monotonic() + 60
     while not (data / "ran-5.txt").exists():
         assert time.monotonic() < until, "the app did not run"
