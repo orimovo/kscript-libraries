@@ -15,10 +15,12 @@ export interface Redirect { location: string, status: http.StatusCode, setCookie
 /// another handler or confuse a guard's 404 with an unmatched route.
 export interface Scope {
     request: http.Request, status: http.StatusCode, selected: bool, allow: list<string>,
-    prefix: string, parents: list, params: map, limit?: BodyLimit, fields?: map
+    prefix: string, parents: list, params: map, limit?: BodyLimit, fields?: map, files?: int
 }
-/// The most bytes one route reads, for `->bodyLimit(4096)`. It can only lower the 524,288 bytes the server allows.
-export type BodyLimit with [int] { min: 1, max: 524288 }
+/// The most bytes one route reads, for `->bodyLimit(4096)`. It can only lower
+/// what the route reads without it: 917,504 bytes, or what the files of its
+/// typed handler may hold.
+export type BodyLimit with [int] { min: 1, max: 1073741824 }
 /// Files of the `--public` folder, for a handler that returns them. `prefix` is
 /// the start of the request path that is not part of the file name.
 export interface Files { prefix: string }
@@ -32,7 +34,9 @@ fn apply(status: http.StatusCode, policy: gate.Guard?): http.StatusCode {
 
 /// Starts a Scope for the incoming request, or the given one. An optional guard is evaluated first and can set a failure status before any route is selected.
 export fn block(with: gate.Guard? = null, request: http.Request? = null): Scope {
-    let received: http.Request = request ?? http.receive()
+    let given: http.Request = request ?? http.receive()
+    // Only the selected route says whether it takes a form of this size.
+    let received: http.Request = given.waiting == null ? given : adding(given, "status", http.ok)
     // A path that does not decode answers 400 before any route or guard.
     let incoming: http.Request = received.status == http.ok and codec.pathSegments(received.path) == null ? refused(received) : received
     return {request: incoming, status: apply(incoming.status, with), selected: false, allow: [],
@@ -156,7 +160,7 @@ fn select(self: Scope, methods: list<http.Method>, path: string): Scope {
     }
     if selected {
         return {request: self.request, status: self.status, selected: true, allow: [],
-                prefix: self.prefix, parents: self.parents, params: params}
+                prefix: self.prefix, parents: self.parents, params: params, files: self.files}
     }
     return {request: self.request, status: self.status, selected: false, allow: allow,
             prefix: self.prefix, parents: self.parents, params: {}}
@@ -287,11 +291,30 @@ export fn url(name: RouteName, values?: map): string {
 }
 
 /// True when a route was selected and neither the guard status nor the request status is a failure.
-export fn matches(self: Scope): bool => self.selected and self.status == http.ok and self.request.status == http.ok
+export fn matches(self: Scope): bool => self.selected and self.status == http.ok and self.request.status == http.ok and (self.request.waiting == null or self.files != null)
 
 /// The raw request, for `fn show(request: http.Request)`. Handlers take only
 /// what they use. The compiler supplies each parameter by its kind.
 export fn request(self: Scope): http.Request => self.request
+
+/// Before a route whose handler takes files. The compiler gives the most that
+/// they may hold together, from the `rule size` lines of their types. The form
+/// around them has 64 KiB more. A route chosen before this one keeps its own
+/// limit.
+@internal
+export fn expectFiles(self: Scope, bytes: int): Scope {
+    let size = self.request.waiting
+    return size == null or self.selected or size > bytes + 65536 ? self : adding(self, "files", bytes)
+}
+
+/// Reads such a form after the guards of the route, so nobody they refuse
+/// sends a file. A route that was not chosen leaves nothing to the next.
+@internal
+export fn takeFiles(self: Scope): Scope {
+    if self.files == null or self.request.waiting == null { return self }
+    if not self.selected { return adding(self, "files", null) }
+    return matches(self) ? adding(self, "request", http.accept(self.request)) : self
+}
 
 /// `->bodyLimit(4096)` refuses a larger body with 413 before the handler runs. It counts bytes, for any kind of body.
 @internal
@@ -320,8 +343,8 @@ fn read(self: Scope): web.Body {
 }
 
 /// The decoded request body, for a handler parameter typed by an interface
-/// such as `input: NewBook`. A URL-encoded form or a JSON object in UTF-8 is
-/// read. A form field sent more than once is a list, so a field declared as
+/// such as `input: NewBook`. A form or a JSON object in UTF-8 is read. A field
+/// typed `http.Upload` takes a file of a `multipart/form-data` form. A form field sent more than once is a list, so a field declared as
 /// one value refuses it. A body that cannot be read gives `null`, which the
 /// compiler turns into `reject`. The compiler converts the text of each
 /// declared field and checks the interface before the handler runs.
@@ -525,7 +548,10 @@ export fn finish(self: Scope): bool {
     if request.status == http.methodNotAllowed {
         return http.respond(request, request.status, allow: "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
     }
-    if request.status != http.ok { return http.respond(request, request.status) }
+    if request.status != http.ok {
+        return http.respond(request, request.status, headers: request.status == http.serviceUnavailable ? {"Retry-After": "5"} : {})
+    }
+    if request.waiting != null and self.status == http.ok and self.files == null { return http.respond(request, http.contentTooLarge) }
     let limit = self.limit
     if self.selected and limit != null {
         let body = "\{\"error\":\"too_large\",\"message\":\"This body is larger than this address reads.\",\"limit\":{limit}\}"

@@ -29,6 +29,7 @@ fi
 "$runner" -B tests/io_files.py "$cli"
 "$runner" -B tests/static_files.py "$cli"
 "$runner" -B tests/file_answers.py "$cli"
+"$runner" -B tests/file_uploads.py "$cli"
 "$runner" -B tests/providers.py "$cli"
 "$runner" -B tests/docker.py "$cli"
 "$runner" -B tests/latex.py "$cli"

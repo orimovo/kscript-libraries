@@ -43,7 +43,191 @@ fn rejected(status: StatusCode, method: string = ""): Request {
     return {status: status, method: method, path: "", query: "", headers: {}, body: ""}
 }
 
-export fn receive(): Request {
+/// A file that came with a form. Name one in the type a handler takes, or a
+/// struct of your own with its limits:
+/// `struct Photo with [http.Upload] { rule size <= 5000000 }`. Only this
+/// library makes one, so JSON that looks like a file is refused.
+export struct Upload {
+    /// Safe in a folder, with the ending that goes with `type`. The page chose
+    /// it, so two files can share one.
+    name: private set string
+    /// What the contents are, such as `image/png`, whatever the browser said.
+    type: private set string
+    /// In bytes.
+    size: private set int
+    part: private set int
+    /// All of it, up to 1 MiB.
+    fn bytes(): bytes => hostBodyBytes(this.part, 0, this.size)
+    /// Keeps it as a new file below the `--write` folder. False when the name
+    /// is taken. Nobody sees half a file.
+    fn save(name: string): bool => hostBodySave(this.part, name)
+}
+
+// The boundary of a posted form, an empty text for any other body, or null.
+fn boundary(headers: map): string? {
+    let mime: string = headers->get("content-type", "")
+    if mime->before(";")->trim()->lower() != "multipart/form-data" { return "" }
+    for item in mime->split(";")->slice(1) {
+        if item->before("=")->trim()->lower() != "boundary" { continue }
+        let raw = item->after("=")->trim()
+        let mark = raw.length > 2 and raw->startsWith("\"") and raw->endsWith("\"") ? raw->slice(1, raw.length - 1) : raw
+        if mark == "" or mark.length > 70 or not mark->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'()+_,-./:=?") { return null }
+        return mark
+    }
+    return null
+}
+
+// Text by its type. What such a body holds must be UTF-8.
+fn textual(headers: map): bool {
+    let media = headers->get("content-type", "")->before(";")->trim()->lower()
+    return media->startsWith("text/") or media->endsWith("+json") or media->endsWith("+xml") or media in ["application/json", "application/xml", "application/x-www-form-urlencoded"]
+}
+
+// The parameters after `form-data`, or null when they are not whole. Browsers
+// write a quote inside as %22 and others as `\"`.
+fn parameters(line: string): map? {
+    if not line->lower()->startsWith("form-data;") { return null }
+    var rest = line->after(";")->trim()
+    var found = {}
+    while rest != "" {
+        if not rest->contains("=") { return null }
+        let key = rest->before("=")->trim()->lower()
+        rest = rest->after("=")
+        var value = ""
+        if rest->startsWith("\"") {
+            rest = rest->slice(1)
+            var open = true
+            while open {
+                if not rest->contains("\"") { return null }
+                let text = rest->before("\"")
+                rest = rest->after("\"")
+                if text->endsWith("\\") and rest->contains("\"") {
+                    value += text->slice(0, text.length - 1) + "\""
+                } else {
+                    value += text
+                    open = false
+                }
+            }
+            rest = rest->trim()
+            if rest != "" and not rest->startsWith(";") { return null }
+        } else {
+            value = rest->before(";")->trim()
+        }
+        rest = rest->contains(";") ? rest->after(";")->trim() : ""
+        if key == "" or found->has(key) { return null }
+        found = found->set(key, value)
+    }
+    return found
+}
+
+// The field of a part and the name of its file, or null.
+fn disposition(head: string): map? {
+    var found: map? = null
+    for line in head->split("\r\n") {
+        if not line->contains(":") { return null }
+        let key = line->before(":")->lower()
+        let value = line->after(":")->trim()
+        // Contents arrive as they are. The old mail encodings have no place here.
+        if key == "content-transfer-encoding" and not (value->lower() in ["binary", "8bit", "7bit"]) { return null }
+        if key == "content-disposition" {
+            if found != null { return null }
+            found = parameters(value)
+            if found == null { return null }
+        }
+    }
+    if found == null { return null }
+    let fields: map = found
+    if fields->get("name", "") == "" or (fields->has("filename*") and not fields->has("filename")) { return null }
+    return fields
+}
+
+fn reads(head: bytes, from: int, to: int): string => head->slice(from, to)->utf8Text() ?? ""
+
+// The ending for contents by their first bytes. An ending the visitor chose
+// only tells apart what the contents cannot: kinds of text and of zip files.
+fn ending(name: string, head: bytes, text: bool): string {
+    let own = extension(name)
+    if text { return own in ["csv", "json", "md"] ? own : "txt" }
+    let start = head->toBase64()
+    if start->startsWith("iVBORw0KGg") { return "png" }
+    if start->startsWith("/9j/") { return "jpg" }
+    if start->startsWith("UEsDB") or start->startsWith("UEsFB") { return own in ["docx", "xlsx", "pptx", "odt", "ods", "odp"] ? own : "zip" }
+    if start->startsWith("0M8R4KGxGu") { return own in ["doc", "xls", "ppt"] ? own : "bin" }
+    if start->startsWith("H4s") { return "gz" }
+    let sound = head->slice(0, 2)->toBase64()
+    if sound in ["//s=", "//M=", "//I=", "//o="] or reads(head, 0, 3) == "ID3" { return "mp3" }
+    if reads(head, 0, 5) == "%PDF-" { return "pdf" }
+    if reads(head, 0, 6) in ["GIF87a", "GIF89a"] { return "gif" }
+    let four = reads(head, 0, 4)
+    if four == "OggS" { return "ogg" }
+    if four == "fLaC" { return "flac" }
+    if four == "RIFF" {
+        let kind = reads(head, 8, 12)
+        return kind == "WEBP" ? "webp" : (kind == "WAVE" ? "wav" : "bin")
+    }
+    if reads(head, 4, 8) == "ftyp" {
+        let brand = reads(head, 8, 12)
+        if brand in ["avif", "avis"] { return "avif" }
+        if brand in ["heic", "heix", "mif1", "msf1"] { return "heic" }
+        return brand == "qt  " ? "mov" : (brand == "M4A " ? "m4a" : "mp4")
+    }
+    if start->startsWith("GkXfo") {
+        for at in 4..60 { if reads(head, at, at + 4) == "webm" { return "webm" } }
+    }
+    return "bin"
+}
+
+// The parts that the host found. Null for a form that is not well made.
+fn parted(found: list): list<Part>? {
+    var parts: list<Part> = []
+    for index in 0..found.length {
+        let item: map = found[index]
+        let fields = disposition(item.head)
+        if fields == null { return null }
+        let name: string = fields->get("name", "")
+        if fields->has("filename") {
+            let given: string = fields->get("filename", "")
+            // What a browser sends for a field where nobody chose a file.
+            if given == "" and item.size == 0 { continue }
+            let kind = ending(given, hostBodyBytes(index, 0, 64), item.text)
+            let type = mediaType("a." + kind)->before(";")
+            parts = parts->push({name: name, file: Upload(name: cleanName(given, kind), type: type, size: item.size, part: index)})
+        } else if not item.text {
+            return null
+        } else if item.size > 32768 {
+            parts = parts->push({name: name})
+        } else {
+            parts = parts->push({name: name, text: hostBodyBytes(index, 0, item.size)->utf8Text()})
+        }
+    }
+    return parts
+}
+
+fn ended(request: Request, status: StatusCode): Request {
+    return {status: status, method: request.method, path: request.path, query: request.query, headers: request.headers, body: ""}
+}
+
+/// Reads the form that `waiting` tells of. `receive(largest)` and `routes` do
+/// this themselves. It needs `--write DIR`, where the form waits without a
+/// name until its request ends. Under `--serve` the program begins again once
+/// all of it is there, so what runs before this runs twice. The answer is a
+/// request whose status is 413 without that folder, or 503 when too many
+/// forms wait already.
+export fn accept(request: Request): Request {
+    let size = request.waiting
+    if size == null { return request }
+    let mark = boundary(request.headers) ?? ""
+    let here = hostBodyAccept(size, mark)
+    if here != true { return ended(request, here == null ? serviceUnavailable : contentTooLarge) }
+    let found = hostBodyParts(mark)
+    let parts = found->type() == "list" ? parted(found) : null
+    if parts == null { return ended(request, badRequest) }
+    return {status: ok, method: request.method, path: request.path, query: request.query, headers: request.headers, body: "", parts: parts}
+}
+
+/// Takes one request. A form with files that is larger than 1 MiB is refused
+/// with 413 unless it holds at most `largest` bytes: see `accept`.
+export fn receive(largest: int = 0): Request {
     let head = hostReceive("\r\n\r\n")
     if head->countOf("\r\n") > 102 { return rejected(requestHeaderFieldsTooLarge) }
     let lines = head->split("\r\n")
@@ -74,21 +258,43 @@ export fn receive(): Request {
     let length = headers->get("content-length", null)
     if length != null {
         if not decimal(length) { return rejected(badRequest, method) }
-        if length.length > 6 { return rejected(contentTooLarge, method) }
+        if length.length > 10 { return rejected(contentTooLarge, method) }
         size = length->toInt()
-        if size > 524288 { return rejected(contentTooLarge, method) }
         if size > 0 and (method == Method.GET or method == Method.HEAD) { return rejected(badRequest, method) }
     }
     if not supported { return rejected(methodNotAllowed, method) }
-    let body = hostReceiveBytes(size)
-    if body == null { return rejected(badRequest, method) }
     var path = target
     var query = ""
     if target->contains("?") {
         path = target->before("?")
         query = target->after("?")
     }
-    return {status: ok, method: method, path: path, query: query, headers: headers, body: body}
+    let mark = size == 0 ? "" : boundary(headers)
+    if mark == null { return rejected(badRequest, method) }
+    if size > 1048576 {
+        if mark == "" or size > 1073741824 { return rejected(contentTooLarge, method) }
+        let form: Request = {status: contentTooLarge, method: method, path: path, query: query, headers: headers, body: "", waiting: size}
+        // It is there when the program begins again.
+        return size <= largest or hostBodyParts(mark) != false ? accept(form) : form
+    }
+    // One value holds 1 MiB, and a request is its head as well.
+    if mark == "" and size > 917504 { return rejected(contentTooLarge, method) }
+    if mark == "" and (size == 0 or textual(headers)) {
+        let body = hostReceiveBytes(size)
+        if body == null { return rejected(badRequest, method) }
+        return {status: ok, method: method, path: path, query: query, headers: headers, body: body}
+    }
+    let raw = hostReceiveRaw(size)
+    if raw == null { return rejected(badRequest, method) }
+    if mark != "" {
+        let found = hostBodyParts(mark)
+        let parts = found->type() == "list" ? parted(found) : null
+        if parts == null { return rejected(badRequest, method) }
+        return {status: ok, method: method, path: path, query: query, headers: headers, body: "", parts: parts}
+    }
+    let text = raw->utf8Text()
+    if text == null { return {status: ok, method: method, path: path, query: query, headers: headers, body: "", bytes: raw} }
+    return {status: ok, method: method, path: path, query: query, headers: headers, body: text}
 }
 
 fn reason(status: int): string {
@@ -354,7 +560,7 @@ export fn respond(request: Request, status: StatusCode, body: string = "", conte
 /// `may.pdf`. The list is closed. Anything else is `application/octet-stream`.
 export fn mediaType(name: string): string {
     let types = {
-        png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif",
+        png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif", heic: "image/heic",
         ico: "image/x-icon", svg: "image/svg+xml; charset=utf-8", pdf: "application/pdf",
         mp3: "audio/mpeg", m4a: "audio/mp4", ogg: "audio/ogg", wav: "audio/wav", flac: "audio/flac",
         mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime",

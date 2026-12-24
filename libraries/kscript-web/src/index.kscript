@@ -379,9 +379,10 @@ fn number(raw: string): any {
     return raw->toNumber()
 }
 
-/// Decodes one request body, a URL-encoded form or a JSON object in UTF-8, for
-/// a typed binding. JSON may be as large as the server reads. A form holds at
-/// most 8192 characters and 128 fields.
+/// Decodes one request body, a form or a JSON object in UTF-8, for a typed
+/// binding. JSON may be as large as the server reads. A form holds at most
+/// 8192 characters and 128 fields, and files beside them when it is sent as
+/// `multipart/form-data`. Each file is an `http.Upload`.
 ///
 /// A form sends only text and says nothing about types. A name it sent more
 /// than once is a list. Name the rest: `lists` is always a list, of one value
@@ -401,45 +402,80 @@ export fn body(request: http.Request, lists?: list<string>, numbers?: list<strin
     let mime = request.headers->get("content-type", "")->lower()
     let media = mime->before(";")->trim()
     let charset = mime->contains(";") ? mime->after(";")->trim() : "charset=utf-8"
-    let known = media in ["application/json", "application/x-www-form-urlencoded"] and charset == "charset=utf-8"
-    if not known or request.method in [http.Method.GET, http.Method.HEAD] => return unread(http.unsupportedMediaType, "Send application/json or application/x-www-form-urlencoded in UTF-8.")
+    let mixed = media == "multipart/form-data"
+    let known = mixed or (media in ["application/json", "application/x-www-form-urlencoded"] and charset == "charset=utf-8")
+    if not known or request.method in [http.Method.GET, http.Method.HEAD] => return unread(http.unsupportedMediaType, "Send application/json, application/x-www-form-urlencoded in UTF-8 or multipart/form-data.")
     if media == "application/json" {
         let value = request.body->parseJson() catch Type => return unread(http.badRequest, "This is not valid JSON, has a name twice or a number out of range, or holds too much: at most 10000 items in one list or object, 100000 values and 48 levels.")
         if value->type() != "map" => return unread(http.unprocessableContent, "Send one JSON object.")
         return {status: http.ok, values: value, message: ""}
     }
-    let decoded = codec.decode(request.body, form: true)
-    if decoded.error == codec.Error.limit => return unread(http.contentTooLarge, "This form is too large: at most 8192 characters and 128 fields. Send JSON for more.")
-    if decoded.error != null => return unread(http.badRequest, "This form is not URL-encoded UTF-8.")
+    let large = "This form is too large: at most 8192 characters and 128 fields. Send JSON for more."
+    var pairs: list = []
+    if mixed {
+        let parts = request.parts
+        if parts == null => return unread(http.badRequest, "This form is not multipart/form-data.")
+        let read = fields(parts)
+        if read == null => return unread(http.contentTooLarge, large)
+        pairs = read
+    } else {
+        let decoded = codec.decode(request.body, form: true)
+        if decoded.error == codec.Error.limit => return unread(http.contentTooLarge, large)
+        if decoded.error != null or decoded.pairs->count(fn(pair) => pair[1]->contains("\u0000")) > 0 => return unread(http.badRequest, "This form is not URL-encoded UTF-8.")
+        pairs = decoded.pairs
+    }
     var sent = {}
-    for pair in decoded.pairs {
-        let key = pair[0]
-        if pair[1]->contains("\u0000") => return unread(http.badRequest, "This form is not URL-encoded UTF-8.")
-        let values: list<string> = sent->get(key, [])
+    for pair in pairs {
+        let key: string = pair[0]
+        let values: list = sent->get(key, [])
         // A control field such as `_token` has one meaning, so it is never a list.
         if values.length > 0 and key->startsWith("_") => return unread(http.badRequest, "A control field was sent more than once.")
         sent = sent->set(key, values->push(pair[1]))
     }
     let many = lists ?? []
     let numeric = numbers ?? []
-    var fields = {}
+    var taken = {}
     for key, values in sent {
         let single = values.length == 1 and not (key in many)
-        let typed = key in numeric ? values->map(fn(raw) => number(raw)) : values
+        let typed = key in numeric ? values->map(fn(raw) => filed(raw) ? raw : number(raw)) : values
         // A browser sends an empty text for a number nobody filled in.
-        if not (single and key in numeric and values[0]->isBlank()) => fields = fields->set(key, single ? typed[0] : typed)
+        let blank = single and key in numeric and not filed(values[0]) and values[0]->isBlank()
+        if not blank => taken = taken->set(key, single ? typed[0] : typed)
     }
-    for key in many { if not fields->has(key) => fields = fields->set(key, []) }
+    for key in many { if not taken->has(key) => taken = taken->set(key, []) }
     for key in flags ?? [] {
-        let raw = fields->get(key, "off")
+        let raw = taken->get(key, "off")
         if raw in ["on", "true", "1"] {
-            fields = fields->set(key, true)
+            taken = taken->set(key, true)
         } else if raw in ["off", "false", "0"] {
-            fields = fields->set(key, false)
+            taken = taken->set(key, false)
         }
     }
-    return {status: http.ok, values: fields, message: ""}
+    return {status: http.ok, values: taken, message: ""}
 }
+
+// The name and the text or file of each part, or null for too much text.
+fn fields(parts: list<http.Part>): list? {
+    var pairs: list = []
+    var characters = 0
+    var texts = 0
+    for part in parts {
+        if part.file != null {
+            pairs = pairs->push([part.name, part.file])
+        } else {
+            let text = part.text
+            if text == null => return null
+            characters += part.name.length + text.length
+            texts += 1
+            if characters > 8192 or texts > 128 => return null
+            pairs = pairs->push([part.name, text])
+        }
+    }
+    return pairs
+}
+
+// Whether a form sent files here. A page never gets one back.
+fn filed(value: any): bool => value->type() == "map" or (value->type() == "list" and value->count(fn(item) => item->type() == "map") > 0)
 
 // A name that may hold a secret is never shown again, whatever a caller lists.
 fn showable(name: string): bool {
@@ -452,7 +488,7 @@ fn showing(values: map, names: list<string>): map {
     var shown = {}
     for name in names {
         // A value the application marked `hidden` stays out as well.
-        if showable(name) and values->has(name) and not values[name]->isHidden() => shown = shown->set(name, values[name])
+        if showable(name) and values->has(name) and not values[name]->isHidden() and not filed(values[name]) => shown = shown->set(name, values[name])
     }
     return shown
 }
@@ -483,7 +519,7 @@ fn showing(values: map, names: list<string>): map {
 export fn form(request: http.Request, keep?: list<string>, lists?: list<string>, numbers?: list<string>, flags?: list<string>): Form {
     let read = body(request, lists: lists, numbers: numbers, flags: flags)
     let headers = request.headers
-    let posted = headers->get("content-type", "")->lower()->before(";")->trim() == "application/x-www-form-urlencoded"
+    let posted = headers->get("content-type", "")->lower()->before(";")->trim() in ["application/x-www-form-urlencoded", "multipart/form-data"]
     let browser = posted and headers->get("accept", "")->lower()->contains("text/html")
     if read.values == null {
         let reason: Problem = {path: "", expected: "", message: read.message, code: "unreadable"}

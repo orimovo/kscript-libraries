@@ -61,8 +61,8 @@ def exercise(command, cwd, fixture):
             check(b"POST /echo", 422)
             check(b"HEAD /echo", 405, allow=b"POST")
             check(b"POST /missing", 404)
-            check(b"POST /echo", 400, payload=b"\xff")
-            check(b"POST /echo", 413, headers=b"Content-Length: 524289\r\n")
+            check(b"POST /echo", 400, headers=b"Content-Type: text/plain\r\n", payload=b"\xff")
+            check(b"POST /echo", 413, headers=b"Content-Length: 917505\r\n")
         elif fixture == "route-groups":
             version = b"X-API-Version: 1\r\n"
             check(b"GET /ping", 200, b"pong")
@@ -235,8 +235,8 @@ def exercise(command, cwd, fixture):
             invalid(b'{"title":"T","pages":0}', b"pages", b"Pages")
             invalid(b'{"title":"T"}', b"pages", b"Pages")
             check(b"PUT /books/7", 200, b"7 T 3", headers=kind, payload=book)
-            # A body works up to the 524,288 bytes the server reads, whatever a character weighs.
-            for size, letter in ((9000, "a"), (524288 - 24, "a"), ((524288 - 24) // 2, "\u00e9")):
+            # A body works up to the 917,504 bytes the server reads, whatever a character weighs.
+            for size, letter in ((9000, "a"), (917504 - 24, "a"), ((917504 - 24) // 2, "\u00e9")):
                 body(303, ('{"title":"%s","pages":3}' % (letter * size)).encode(), expected=b"", location=b"/books/3")
             # Not strict JSON, or more values than one body may hold: 400 with a reason, before the handler.
             deep = b'{"title":"T","pages":3,"x":' + b"[" * 60 + b"]" * 60 + b"}"
@@ -254,7 +254,7 @@ def exercise(command, cwd, fixture):
                             b"Content-Type: application/problem+json\r\n"):
                 refusal(address, b"/store", book, headers, error="unreadable")
                 refusal(address, b"/store", b"{", headers, error="unreadable")
-            check(b"POST /store", 413, headers=kind + b"Content-Length: 524289\r\n")
+            check(b"POST /store", 413, headers=kind + b"Content-Length: 917505\r\n")
             # A lazy guard decides before the body is read, and no preflight grants another origin.
             foreign = kind + b"Origin: https://evil.example\r\n"
             body(403, book, path=b"/guarded", headers=foreign)

@@ -14,5 +14,11 @@ export struct File {
     /// When it last changed, in milliseconds since 1970.
     changed: private set int
 }
+/// One field of a posted `multipart/form-data` form: a text or a file.
+/// Neither when the text is too long for a form.
+export interface Part { name: string, text?: string, file?: Upload }
+/// `body` is text. Contents that are not text, such as a picture sent on its
+/// own, are in `bytes`, and a form with files is in `parts`: `body` is then
+/// empty. `waiting` is the size of a form that is not read yet.
 // A rejected request can carry an unknown method or an empty token.
-export interface Request { status: StatusCode, method: string, path: string, query: string, headers: map, body: string }
+export interface Request { status: StatusCode, method: string, path: string, query: string, headers: map, body: string, bytes?: bytes, parts?: list<Part>, waiting?: int }
