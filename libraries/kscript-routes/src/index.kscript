@@ -16,7 +16,7 @@ export interface Redirect { location: string, status: http.StatusCode, setCookie
 export interface Scope {
     request: http.Request, status: http.StatusCode, selected: bool, allow: list<string>,
     prefix: string, parents: list, params: map, limit?: BodyLimit, files?: int, paused?: bool,
-    anySite?: bool, to?: string, location?: string
+    anySite?: bool, to?: string, location?: string, again?: bool
 }
 /// The most bytes one route reads, for `->bodyLimit(4096)`. It can only lower
 /// what the route reads without it: 917,504 bytes, or what the files of its
@@ -114,7 +114,8 @@ fn restrict(self: Scope, guard: gate.Guard): Scope {
 /// `to: signIn` sends a browser that asks for a page to that route, with this
 /// page as `next`. Anything else gets `failure`: 403, or 401 with `to`. The
 /// compiler writes the path of the route, and `back: false` on a page that
-/// others are sent to.
+/// others are sent to. A link on another site opens the page once more, because
+/// `auth.member` does not count a cookie on such a request.
 @internal
 export fn guardUse(self: Scope, allowed: bool, failure: gate.FailureStatus? = null, to?: string, back: bool = true): Scope {
     if not matches(self) { return self }
@@ -122,17 +123,33 @@ export fn guardUse(self: Scope, allowed: bool, failure: gate.FailureStatus? = nu
     let usual = back and to != null ? http.unauthorized : http.forbidden
     let refused = restrict(self, gate.guard(false, failure ?? usual))
     if to == null or not asksPage(self.request) { return refused }
+    if fromLink(self.request) { return adding(refused, "again", true) }
     return adding(refused, "location", back ? signIn(self.request, to) : wanted(self.request, to))
 }
 
 // Whether a browser asks for a page, so that a redirect helps.
 fn asksPage(request: http.Request): bool {
-    return request.method in [http.Method.GET, http.Method.HEAD] and request.headers->get("accept", "")->lower()->contains("text/html")
+    let headers = request.headers
+    return request.method in [http.Method.GET, http.Method.HEAD] and headers->get("accept", "")->lower()->contains("text/html") and
+        headers->get("sec-fetch-dest", "document") == "document"
+}
+
+// Whether another site opened the page. The browser says so after a redirect too.
+fn fromLink(request: http.Request): bool {
+    return request.headers->get("sec-fetch-site", "") in ["cross-site", "same-site"] and http.isLocalPath(address(request))
+}
+
+fn address(request: http.Request): string => request.query == "" ? request.path : request.path + "?" + request.query
+
+// Opens the same address again. That visit comes from this site.
+fn openAgain(request: http.Request): web.Response {
+    let to = address(request)->replace("&", "&amp;")->replace("\"", "&quot;")->replace("<", "&lt;")->replace(">", "&gt;")
+    return reply("<!doctype html><title>...</title><meta http-equiv=\"refresh\" content=\"0;url={to}\"><a href=\"{to}\">{to}</a>", "text/html", http.ok)
 }
 
 // The page to go to, and this one to come back to.
 fn signIn(request: http.Request, to: string): string {
-    let page = to + "?next=" + encode(request.query == "" ? request.path : request.path + "?" + request.query)
+    let page = to + "?next=" + encode(address(request))
     return page.length > 2048 ? to : page
 }
 
@@ -672,6 +689,7 @@ export fn finish(self: Scope): web.Response {
     let limit = self.limit
     if self.selected and limit != null => return reply("\{\"error\":\"too_large\",\"message\":\"This body is larger than this address reads.\",\"limit\":{limit}\}", "application/json", self.status)
     if self.selected {
+        if self.again == true => return openAgain(request)
         let location = self.location
         return location == null ? status(self.status) : adding(status(http.seeOther), "location", location)
     }
@@ -774,5 +792,6 @@ export fn invalid(self: Scope, err: map): web.Response {
 export fn unauthorized(self: Scope, name: string): web.Response {
     let to = self.to
     if to == null or not asksPage(self.request) => return status(http.unauthorized)
+    if fromLink(self.request) => return openAgain(self.request)
     return adding(status(http.seeOther), "location", signIn(self.request, to))
 }

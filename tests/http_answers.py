@@ -197,6 +197,13 @@ def sign_in(address):
     assert go("/account", method="HEAD")[0] == 303
     assert go("/account", {}) == (401, None) and go("/account/save", method="POST") == (401, None)
     assert go("/account", member) == (200, None) and go("/account/shut", member) == (403, None)
+    # A link on another site opens the page once more, now from this site.
+    for guest_or_member in (PAGE, member):
+        link = ask(address, "/account/list?a=%22&b=1", headers={**guest_or_member, "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Dest": "document"})
+        assert (link.status, link.get("location")) == ((200, None)), link
+        if guest_or_member is PAGE:
+            assert b'content="0;url=/account/list?a=%22&amp;b=1"' in link.body, link
+    assert go("/account", {**PAGE, "Sec-Fetch-Dest": "iframe"}) == (401, None)
     assert go("/plain") == (403, None)
     assert go("/sign-in") == (200, None) and go("/sign-in", member) == (303, "/")
     assert go("/sign-in", {"X-Member": "1"}) == (403, None)
