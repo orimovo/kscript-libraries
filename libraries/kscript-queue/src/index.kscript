@@ -77,6 +77,7 @@ export fn send(self: Prepared): int => enqueue(self.queue, self.payload, self.de
 
 /// Support for `kscript/job`. Queues a job once for its key. Null when the key holds another payload.
 export fn offer(name: slug, payload: string, maxAttempts: Attempts, key: string, delaySeconds: DelaySeconds = 0): int? {
+    stores()
     let reply = service.call(["queue.enqueue", "{name}", payload, "{delaySeconds}", "{maxAttempts}", key])
     if not reply.ok and reply.code == "conflict" => return null
     return receipt(reply)
@@ -231,7 +232,6 @@ fn letter(self: Queue, held: Job, reason: Reason, payload: string): string {
 /// returns when the store counts it. Null when the key holds another text. Safe to repeat. Its
 /// age, for `pruneFailed`, starts after `delaySeconds`.
 export fn keep(name: slug, text: string, key: string, delaySeconds: DelaySeconds = 0): int? {
-    stores()
     let id = offer(name, text, 1, key)
     if id == null {
         // Whoever wrote the other text may have died before the store counted it.
@@ -259,6 +259,7 @@ export fn settle(name: slug, delaySeconds: DelaySeconds = 0) {
 
 /// Support for `kscript/job`. The kept records, oldest first. Read them as untrusted text.
 export fn kept(name: slug, after: Cursor = 0, limit: PageSize = 100): list<Failure> {
+    stores()
     var rows = []
     for id in idsIn(name, after, limit) {
         let row = peek(name, id)

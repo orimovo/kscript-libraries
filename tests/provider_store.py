@@ -162,8 +162,18 @@ class RedisStore(Store):
                 for number, _ in zip(*[iter(self.ask(["ZRANGE", held, 0, -1, "WITHSCORES"])[0])] * 2):
                     self.ask(*(["ZINCRBY", self.key(f"{place}:{name}"), change, number] for place in (part, f"{part}Held")))
 
-    def die(self, name):
-        raise NotImplementedError("worker_deaths.py runs on the other two stores")
+    def hold(self, name):
+        later = int(self.ask(["TIME"])[0][0]) * 1_000_000 + 86_400_000_000
+        rows = self.ask(["HGETALL", self.key("jobs")])[0]
+        for number, row in zip(rows[::2], rows[1::2]):
+            queue, attempts, most, _, key = row.decode().split(" ", 4)
+            if queue != name:
+                continue
+            attempts = int(attempts) + 1
+            sets = [self.key(f"{{}}:{name}").format(part) for part in ("open", "openIds", "openHeld", "spent", "spentIds", "spentHeld")]
+            place = sets[:3] if attempts < int(most) else sets[3:]
+            self.ask(["HSET", self.key("jobs"), number, f"{queue} {attempts} {most} gone {key}"], *(["ZREM", each, number] for each in sets),
+                     ["ZADD", place[0], later, number], ["ZADD", place[1], number, number], ["ZADD", place[2], later, number])
 
     def release(self):
         self.lease(-86_400_000_000)
