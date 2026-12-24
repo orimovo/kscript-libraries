@@ -121,7 +121,10 @@ const vscode = {
 };
 
 async function format(doc) {
-  const args = ['fmt', doc.uri.fsPath, '--env', 'dev', '--json'];
+  // A newer CLI writes the file it is given, so give it a copy.
+  const copy = path.join(root, 'buffer.kscript');
+  fs.writeFileSync(copy, doc.getText());
+  const args = ['fmt', copy, '--env', 'dev', '--json'];
   const { stdout } = await execFile(cli, args, { cwd, timeout: 5000 });
   afterFormat?.(doc);
   return [{ range: new Range(0, doc.getText().length), newText: JSON.parse(stdout).result.formatted }];

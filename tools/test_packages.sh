@@ -9,6 +9,7 @@ if [[ "$RUNNER_OS" == Windows ]]; then
   runner=python
   cli=$cli.exe
 fi
+"$runner" -B tests/package_tests.py "$cli"
 "$runner" -B tests/web.py "$cli"
 "$runner" -B tests/http_policy.py "$cli"
 "$runner" -B tests/socket_server.py "$cli"
