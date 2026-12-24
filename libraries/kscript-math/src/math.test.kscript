@@ -32,6 +32,10 @@ fn testAngles() {
     assert(math.sin(1e300) == -0.8178819121159085)
     assert(math.cos(-1e300) == -0.5753861119575491)
     assert(math.sin(5e-324) == 5e-324)
+    // Zero keeps its sign, as in every other odd function.
+    for zero in [math.sin(-0.0), math.tan(-0.0), math.asin(-0.0), math.atan(-0.0), math.cbrt(-0.0)] {
+        assert(zero->toString() == "-0.0")
+    }
 }
 
 fn testInverses() {
@@ -84,6 +88,11 @@ fn testRound() {
     assert(math.round(9.995, 2) == 10.0 and math.round(0.05, 1) == 0.1 and math.round(0.04, 1) == 0.0)
     assert(math.round(0.0000001234, 9) == 0.000000123 and math.round(5e-324, 400) == 5e-324)
     assert(math.round(1e300, 2) == 1e300 and math.round(1.5, 9223372036854775807) == 1.5)
+    // Whole floats whose digits do not fit in an int.
+    for large in [9007199254740992.0, 9223372036854775808.0, 1e19, 1.7976931348623157e308] {
+        assert(math.round(large) == large and math.round(-large) == -large and math.round(large, 1) == large)
+    }
+    assert(math.round(4503599627370497.5) == 4503599627370498.0)
     // No minus on a zero.
     assert(math.round(-0.4)->toString() == "0.0")
 }

@@ -21,13 +21,22 @@ IMPORT = 'import "kscript/math" as math\n'
 LARGEST = sys.float_info.max
 
 # The largest error that the README states, in units in the last place. No float
-# can be nearer than 0.5 for every value.
-ERROR = {"sin": 0.77, "cos": 0.77, "tan": 0.82, "asin": 0.65, "acos": 0.6, "atan": 0.82,
-         "degrees": 0.52, "radians": 0.75, "log": 0.54, "log2": 0.54, "log10": 0.54, "log_base": 0.54,
+# can be nearer than 0.5 for every value. TINY is for a result with fewer digits
+# than others have, below the smallest normal float.
+ERROR = {"sin": 0.86, "cos": 0.86, "tan": 0.86, "asin": 0.75, "acos": 0.75, "atan": 0.86,
+         "degrees": 0.51, "radians": 0.51, "log": 0.6, "log2": 0.6, "log10": 0.6, "log_base": 0.6,
          "sqrt": 0.5, "cbrt": 0.51, "hypot": 0.51}
+TINY = 0.75
+# The worst value found for each, so that the table cannot say less than is known.
+# The first nine come from 14 million values each, tried with the same steps in C.
+WORST = {"sin": 0.806971511821994, "cos": 3.8504321842070355, "tan": 5.6244973827818576, "asin": 0.51087074123433529,
+         "acos": 0.54074441668288453, "atan": 0.68991483678808552, "log": 0.70164846056728714, "log2": 1.4016631487708475,
+         "log10": 1.3330609273527483, "log_base": [0.7504379287685562, 1.3617460271752417],
+         "degrees": 3.08399796834403e-310, "radians": -6.6763596842291684e-307,
+         "hypot": [-5.226128922346477e-309, 1.7991847952122633e-308]}
 # All the results together, in the order of `values`. A system that gives another
 # last digit anywhere has another digest.
-DIGEST = "4ecacb68b996487f4b29512f448f024e9027cb8526a436714052c0b37cf8df64"
+DIGEST = "b702017e3df7fb6407e7df475b223dfbe8b56c6f1024fb05c0c1e52f04f4d541"
 
 
 # Exact values, as (whole number, bits): number / 2 ** bits.
@@ -243,12 +252,13 @@ def values():
     sides = [[sign(size), sign(size * draw.random())] for size in many(1200, lambda: any_size() / 1.5, between(0, 100))]
     bases = [pair for pair in zip(many(500, any_size, near_one, between(0, 1000)), many(500, between(1, 20), any_size, near_one))
              if pair[1] != 1]
-    return {
+    given = {
         "sin": angles, "cos": angles, "tan": angles, "asin": ratios, "acos": ratios, "atan": either,
         "degrees": [x for x in either if abs(x) < 3e306], "radians": either,
         "log": numbers, "log2": numbers, "log10": numbers, "log_base": [list(pair) for pair in bases],
         "sqrt": numbers, "cbrt": either, "hypot": sides,
     }
+    return {name: xs + [WORST[name]] if name in WORST else xs for name, xs in given.items()}
 
 
 def hardest():
@@ -271,10 +281,11 @@ def roundings():
     """Numbers and decimal places, with many halves."""
     draw = random.Random(2675)
     pairs = []
-    for index in range(3000):
+    for index in range(4000):
         digits = draw.getrandbits(22) * 10 + 5
         x = [digits / 10 ** (draw.getrandbits(3) + 1), 2000 * draw.random() - 1000,
-             math.ldexp(draw.getrandbits(53), -53 - draw.getrandbits(10))][index % 3]
+             math.ldexp(draw.getrandbits(53), -53 - draw.getrandbits(10)),
+             math.ldexp(draw.getrandbits(53) | 1 << 52, draw.getrandbits(10) % 973 - 2)][index % 4]
         pairs.append([-x if draw.getrandbits(1) else x, [0, 1, 2, 3, 4, 6, 15, 320][draw.getrandbits(3)]])
     return pairs
 
@@ -384,7 +395,7 @@ def check(kscript, app):
             x = x if type(x) is list else [x]
             real = exact(*x)
             away = error(result, real)
-            assert away <= ERROR[name], (name, x, result, away)
+            assert away <= (ERROR[name] if abs(result) >= sys.float_info.min else TINY), (name, x, result, away)
             worst = max(worst, away)
             python.append((error(other(*x), real) if other else 0, x))
         # A slip in `exact` would show here. Not every system is this close for

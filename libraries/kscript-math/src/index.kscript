@@ -154,6 +154,7 @@ export fn cos(x: float): float => wave(x, 1)
 
 /// The tangent of an angle in radians.
 export fn tan(x: float): float {
+    if x == 0 => return x
     let angle = turned(x)
     let turnedBack = angle.quarters % 2 != 0
     let mirrored = angle.high->abs() >= 0.67434
@@ -230,6 +231,7 @@ export fn acos(x: float): float {
 
 /// The angle in radians, from -pi/2 to pi/2, whose tangent is `x`.
 export fn atan(x: float): float {
+    if x == 0 => return x
     let size = x->abs()
     var near = x
     var angle = Pair(high: 0.0, low: 0.0)
@@ -458,7 +460,8 @@ fn diagonal(long: float, short: float): float {
 /// digits that the number prints, so 2.675 gives 2.68. A whole number stays one.
 export fn round<T: int|float>(x: T, places: int = 0): T {
     if places < 0 => throw MathError "A number has 0 decimal places or more" { argument: "places" }
-    if x->type() == "int" => return x
+    // A float from 2^53 up is whole, and its digits may not fit in an int.
+    if x->type() == "int" or x->abs() >= 9007199254740992.0 => return x
     let digits = x->abs()->toString()
     let point = digits->indexOf(".") + 1
     if x == 0 => return 0.0

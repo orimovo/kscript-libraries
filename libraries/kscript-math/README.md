@@ -77,16 +77,13 @@ The error is in units in the last place: the distance between a float and the ne
 | Calls | Largest error found |
 | --- | --- |
 | `sqrt` | 0.5, always the nearest float |
-| `cbrt`, `hypot` | 0.51 |
-| `degrees`, `radians` | 0.52, and 0.75 for `radians` below 2.3e-308 |
-| `log`, `log2`, `log10`, also with `base` | 0.54 |
-| `acos` | 0.6 |
-| `asin` | 0.65 |
-| `sin`, `cos` | 0.77 |
-| `tan`, `atan` | 0.82 |
+| `cbrt`, `hypot`, `degrees`, `radians` | 0.51, and 0.75 for a result below 2.3e-308 |
+| `log`, `log2`, `log10`, also with `base` | 0.6 |
+| `asin`, `acos` | 0.75 |
+| `sin`, `cos`, `tan`, `atan` | 0.86 |
 
-- Measured on 1.7 million values against exact whole-number arithmetic: tiny, huge, negative and next to a multiple of pi/2.
-- The [test](../../tests/math_functions.py) measures 48,000 on each run, with the angle that is hardest to reduce for each power of two. It prints the error of Python's `math` beside them. For one of those angles, `tan` in Python on Ubuntu is 143,000 units off.
+- Measured on 1.4 million values against exact arithmetic: tiny, huge, negative and next to a multiple of pi/2. The same steps in C were tried on 126 million values of ordinary size. None was off by more than 1.
+- The [test](../../tests/math_functions.py) measures 48,000 on each run, with the worst values found and, for each power of two, the angle that is hardest to reduce. It prints the error of Python's `math` beside them. For one of those angles, `tan` in Python on Ubuntu is 143,000 units off.
 - A whole logarithm is whole: `math.log10(1000)` is `3.0`, and so is each of 548 powers in bases 2 to 39.
 - `math.sin(math.pi)` is `0.00000000000000012246467991473532`, not 0. That is right, because `math.pi` is not quite pi.
 - Every system gives the same digits. Only `+`, `-`, `*` and `/` decide a result. The test compares all results with one digest on Linux and Windows x64 and on macOS arm64.
