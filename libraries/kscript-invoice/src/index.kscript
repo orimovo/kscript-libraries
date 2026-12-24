@@ -145,6 +145,17 @@ fn percent(rate: float, locale: string): string {
 // An address with its first line in bold.
 fn addressed(text: string): list => text->contains("\n") ? [docs.bold(text->before("\n")), "\n" + text->after("\n")] : [docs.bold(text)]
 
+// How much room a column needs for its longest text, in letters. Long text goes over some lines.
+fn room(texts: list<string>): float {
+    var most = 4
+    for text in texts {
+        for part in text.length <= 24 ? [text] : text->split(" ") {
+            if part.length > most { most = part.length }
+        }
+    }
+    return (most > 32 ? 32 : most) + 3.0
+}
+
 /// The invoice as a document, for `pdf.bytes`, `word.bytes`, `->toHtml()` and the other formats of kscript/document.
 /// Add to it, or put it into another document with `->add`.
 ///
@@ -170,32 +181,46 @@ export fn document(self: Invoice, accent: string = "", logo: bytes? = null, font
     // A column for the tax only where the lines differ in it.
     let several = sums.taxes.length > 1 or sums.taxes.length == 1 and self.lines->filter(fn(line) => line.rate < 0).length > 0
     var rows: list = []
+    var counts = [words.quantity]
+    var amounts = [words.amount]
     for i in 0..self.lines.length {
         let line = self.lines[i]
         let count = line.thousandths % 1000 == 0 ? i18n.number(line.thousandths->divFloor(1000), self.locale) : i18n.number(line.thousandths / 1000, self.locale)
+        counts->push(count)
+        amounts->push(shown(sums.lines[i]))
         let start = [line.description, count, shown(line.price)]
-        rows->push((several ? start->push(line.rate < 0 ? "–" : percent(line.rate / 100, self.locale)) : start)->push(shown(sums.lines[i])))
+        rows->push((several ? start->push(line.rate < 0 ? "–" : percent(line.rate / 100, self.locale)) : start)->push(amounts->last() ?? ""))
     }
     let gap = several ? ["", "", ""] : ["", ""]
-    var foot: list = []
+    var foot: list<list<string>> = []
     if sums.taxes.length > 0 {
         foot->push([words.subtotal, shown(sums.subtotal)])
         for one in sums.taxes { foot->push([words.tax + " " + percent(one.rate, self.locale), shown(one.tax)]) }
     }
-    foot->push([docs.bold(words.total), docs.bold(shown(sums.total))])
+    let total = foot.length
+    foot->push([words.total, shown(sums.total)])
     if self.payments.length > 0 {
         foot->push([words.paid, shown(sums.paid)])
-        foot->push([docs.bold(words.balance), docs.bold(shown(sums.balance))])
+        foot->push([words.balance, shown(sums.balance)])
     }
-    for row in foot {
+    for i in 0..foot.length {
+        let row = foot[i]
         var line: list = gap
-        for cell in row { line->push(cell) }
+        for cell in row { line->push(i == total or i == total + 2 ? docs.bold(cell) : cell) }
         rows->push(line)
+        amounts->push(row[1])
     }
+    // The words of the sums stand in the column before the amounts, so it has to hold both.
+    let names = foot->map(fn(row) => row[0])
+    let prices = self.lines->map(fn(line) => shown(line.price))->push(words.price)
+    let needs = several ? [room(counts), room(prices), room(names->push(words.tax)), room(amounts)] : [room(counts), room(prices->union(names)), room(amounts)]
+    let left = 88 - needs->sum()
+    var widths = [left < 24 ? 24.0 : left]
+    for need in needs { widths->push(need) }
     let head = (several ? [words.description, words.quantity, words.price, words.tax] : [words.description, words.quantity, words.price])->push(words.amount)
     let sides = (0..head.length)->map(fn(c) => c == 0 ? docs.Align.left : docs.Align.right)
     doc->space(docs.mm(3))
-    doc->table(head, rows, align: sides, widths: several ? [4.4, 1.2, 1.9, 1.9, 1.9] : [5, 1.3, 2.2, 2.1], foot: foot.length)
+    doc->table(head, rows, align: sides, widths: widths, foot: foot.length)
     if self.notes != "" { doc->text(self.notes) }
     return doc
 }

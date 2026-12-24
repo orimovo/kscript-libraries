@@ -32,6 +32,19 @@ files->push(zip.file("chart.png", photo))
 files->push(zip.file("cut.png", photo->slice(0, photo.length - 1)))
 io.replaceBytes("a.zip", zip.bytes(files, date: "2026-05-03"))
 '''
+# The words of the sums and their amounts have to stand on one line, whatever their length.
+BILLS = '''import "kscript/invoice" as invoice
+import "kscript/io" as io
+import "kscript/pdf" as pdf
+
+for locale in ["de-DE", "fr-FR", "en-GB"] {
+    var bill = invoice.new(number: "7", date: "2026-05-03", from: "Ann", to: "Joe", tax: 19, locale: locale)
+    bill = bill->item("Shelf " + "of old oak "->repeat(20), GBP1234567.89, quantity: 1234.5)->item("Book", GBP100, tax: 5.5)->paid(GBP1)
+    io.replaceBytes("{locale}.pdf", pdf.bytes(bill->document()))
+}
+let one = invoice.new(number: "8", date: "2026-05-03", from: "Ann", to: "Joe", tax: 5)->item("Tea", GBP2)
+io.replaceBytes("words.pdf", pdf.bytes(one->document(labels: invoice.Labels(subtotal: "Sum of all the lines above without the tax of the state"))))
+'''
 OWN = '''import "kscript/document" as document
 import "kscript/io" as io
 import "kscript/word" as word
@@ -144,7 +157,7 @@ def main():
         add = lambda text: text.replace('import "kscript/io" as io\n', 'import "kscript/io" as io\nimport "kscript/word" as word\n', 1)
         sample = (FIXTURES / "sample.kscript").read_text(encoding="utf-8").partition("let doc = sample(")[0]
         app = application(root / "app", ("invoice", "io", "pdf", "word"), {
-            "archive.kscript": ARCHIVE, "own.kscript": OWN,
+            "archive.kscript": ARCHIVE, "own.kscript": OWN, "bills.kscript": BILLS,
             "sample.kscript": add(sample) + 'io.replaceBytes("sample.docx", word.bytes(sample(io.readBytes("photo.jpg"), io.readBytes("chart.png"))))\n',
             "hostile.kscript": add(HOSTILE.replace("MARK", MARKS)).partition('io.replaceBytes("hostile')[0] + 'io.replaceBytes("hostile.docx", word.bytes(doc))\n',
             "formats.kscript": add(FORMATS.replace("MARK", json.dumps(MARKUP).replace("{", "\\{")).partition("    io.replaceText(")[0]) + '    io.replaceBytes(name + ".docx", word.bytes(doc))\n}\n',
@@ -161,6 +174,11 @@ def main():
         sample = Docx(made["sample"])
         assert sample.files["word/media/picture1.jpeg"] == files["photo.jpg"] and sum("media" in name for name in sample.files) == 2
         hostile(made["hostile"], *start("formats", "plain.docx", "marked.docx"))
+        bills = [Pdf(data).words().split("\n") for data in start("bills", "de-DE.pdf", "fr-FR.pdf", "en-GB.pdf", "words.pdf")]
+        for name, lines in zip(("Zwischensumme", "Sous-total", "Subtotal"), bills):
+            assert name in lines and sum(line.count("\u20ac") + line.count("\xa3") == 1 for line in lines) == 10, lines
+        # Long words of your own go over some lines, and leave room for the description.
+        assert "Description" in bills[3]
         example(kscript, root)
         opened = lambda data: zipfile.ZipFile(io.BytesIO(data)).testzip() is None
         readmes(kscript, root, ("invoice", "word", "zip"), {"docx": lambda data: Docx(data).notes is not None, "zip": opened})
