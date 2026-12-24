@@ -1,0 +1,4 @@
+import "kscript/sql" as sql
+import './tables.kscript' { plan }
+
+assert(sql.rollback(plan()).ok)

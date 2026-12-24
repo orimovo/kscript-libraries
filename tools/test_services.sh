@@ -45,6 +45,7 @@ python3 -B tests/storage.py "$cli" "$service" --entry storage-where.test.kscript
 python3 -B tests/storage.py "$cli" "$service" --entry storage-targets.test.kscript
 python3 -B tests/storage.py "$cli" "$service" --entry storage-everyday.test.kscript
 python3 -B tests/orm_queries.py "$cli" "$service"
+python3 -B tests/form_asks.py "$cli" "$service"
 python3 -B tests/migration.py "$cli" "$service"
 postgres=$KSCRIPT_TEST_POSTGRES
 unset KSCRIPT_TEST_POSTGRES

@@ -51,6 +51,15 @@ component Sheet {
     ```
 }
 
+// Inputs of every kind a form can send.
+component Board {
+    summary: string
+    action sort(tags: list<string>, ids: list<int>, live: bool, price: float) => {summary: "{tags->join("+")} {ids->sum()} {live} {price}"}
+    ```html
+<form on:submit={sort}><input name="tags" value="a"><input name="tags" value="b"><input type="checkbox" name="live"><input name="price"><button>{summary}</button></form>
+    ```
+}
+
 fn secret(): string => "a"->repeat(64)
 
 fn request(body: string?, site: string = "same-origin"): http.Request {
@@ -182,6 +191,19 @@ for pair in [
     let body: string = pair[0]
     assert(refusedBy(request("{base}&_action={body}"), card) == pair[1])
 }
+fn sorted(sent: string): any {
+    let board: Board = {summary: ""}
+    let page = component.open(request("_token={secret()}&_scope=left.4&_action=sort&{sent}"), component.declared(at(4), board, ["sort"], Board.view(board, at(4))))
+    let change = page.change
+    if change == null => return page.status
+    let action: Board.Action = change.action
+    let next: Board = Board.apply(board, action, change.values) catch Validation => return component.inputErrors(err)
+    return next.summary
+}
+assert(sorted("tags=a&tags=b&ids=1&ids=2&live=on&price=1.50") == "a+b 3 true 1.5")
+assert(sorted("tags=a&price=2") == "a 0 false 2.0" and sorted("price=2") == " 0 false 2.0")
+assert(sorted("ids=1&ids=02&live=maybe&price=1&price=2") == {ids: "KS_TYPE", live: "KS_TYPE", price: "KS_TYPE"})
+assert(sorted("price=2&bad.name=1") == http.badRequest and sorted("price=2&_token={token}") == http.badRequest)
 assert(component.inputErrors({type: "Validation", message: "from the application"}) == {})
 // An application's own failure can have any shape and never ends the run.
 assert(component.inputErrors({type: "Validation", errors: {by: "taken"}}) == {by: "taken"})

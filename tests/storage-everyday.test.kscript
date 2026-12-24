@@ -69,6 +69,29 @@ assert(Book->create(id: 9, shelf: 1, title: "x", pages: 1).field == "price")
 assert(Shelf->create(id: 3, name: " Maps ").field == "name" and Shelf->create(id: 3, name: "Maps").code == "unique")
 assert(Shelf->create({id: 3, name: " root"}).code == "check" and Shelf->create({id: 3, name: "far too long"}).code == "check")
 assert(Book->count() == 2 and Shelf->count() == 2)
+// orRefuse: the field a write names is the input's fault. Anything else is not.
+fn refusal(saved: orm.Mutation): any {
+    let rows = saved->orRefuse() catch => return [err.type, err->get("errors", null)]
+    return rows
+}
+assert(refusal(Shelf->update(1, name: "Fiction")) == 1 and refusal(Shelf->update(99, name: "Nobody")) == 0)
+assert(refusal(Shelf->create({id: 3, name: "Maps"})) == ["Validation", [{code: "unique", path: "name", expected: ""}]])
+assert(refusal(Shelf->create({id: 3, name: " root"})) == ["Validation", [{code: "check", path: "name", expected: ""}]])
+assert(refusal(Shelf->create({id: 1, name: "Other"})) == ["Unavailable", null])
+// What the `ask` lines of a typed form call: a value is asked as its column holds it.
+assert(not Shelf->askFree(.name, [" Fiction "], null) and Shelf->askFree(.name, ["New"], null))
+assert(Shelf->askFree(.name, ["Fiction"], 1) and not Shelf->askFree(.name, ["Fiction"], 2))
+assert(not Shelf->askFree(null, [1], null) and Shelf->askFree(null, [9], null))
+assert(Shelf->askExists(null, [1, 2, 1], null) and not Shelf->askExists(null, [1, 9], null))
+assert(Book->askExists(.code, [" NEW ", "ab1", "AB1"], null) and not Book->askExists(.code, ["new", "!"], null))
+// Only an index can keep a value free, and a hidden column answers nothing.
+fn unasked(ask: fn(): bool): string {
+    let answer = ask() catch => return err.type
+    return "{answer}"
+}
+assert(unasked(fn() => Book->askFree(.title, ["Emma"], null)) == "ModelError")
+assert(unasked(fn() => Book->askExists(.cost, [5], null)) == "ModelError")
+assert(refusal(Shelf->create({id: 3})) == ["Unavailable", null])
 
 // update: the same checks on the fields it names.
 assert(Book->update(2, title: "Emma", code: " Q2 ").affected == 1 and Book->find(2).row?.code == "q2")

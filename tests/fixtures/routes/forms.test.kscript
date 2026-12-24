@@ -8,6 +8,7 @@ enum Color { red, green, blue }
 type Title with [string] { min: 1, max: 40 }
 type Seats with [int] { min: 1, max: 8 }
 struct Choices { title: Title, tags: list<string>, colors?: list<Color>, ids?: list<int> }
+struct Boxes { title: Title, tags: list<string>, colors: list<Color>, ids: list<int>, gift: bool, by?: int, mail?: email }
 struct Booking {
     title: Title
     seats: Seats
@@ -15,10 +16,12 @@ struct Booking {
     from: int
     to: int
     password: hidden string
+    card?: hidden string
     rule from < to
 }
 
 fn choose(input: Choices): Choices => input
+fn box(input: Boxes): Boxes => input
 policy Tagged(failure: http.notFound) { fn allowed(request: http.Request): bool => request.headers->get("x-tagged", "") == "1" }
 fn raw(): string => "raw"
 fn paged(page: int = 1): string => "page {page}"
@@ -35,6 +38,7 @@ view BookingPage(form: web.Form) {
       <input type="checkbox" name="tags" value="late" checked={form->chosen("tags", "late")}>
       <input name="from" value="{form->old("from")}"><p class="from">{form->message("from")}</p>
       <input name="to" value="{form->old("to")}">
+      <input name="card" value="{form->old("card")}">
       <input type="password" name="password" value="{form->old("password")}"><p class="password">{form->message("password")}</p>
       <input type="hidden" name="_token" value="{form->old("_token")}">
     </form>
@@ -46,21 +50,39 @@ fn create(): view.Html => BookingPage(web.fill({title: "New", seats: 2, tags: ["
 fn page(form: web.Form): web.Response => form->again(BookingPage(form))
 
 fn book(request: http.Request): web.Response {
-    let form = web.form(request, keep: ["title", "seats", "tags", "from", "to", "password", "_token"], lists: ["tags"], numbers: ["seats", "from", "to"])
-    let input: Booking = form.values catch Type => return page(form->refused(err))
-    if input.title == "Taken" => return page(form->problem("title", "Pick another title"))
-    return routes.text("booked {input.seats} {input.tags->join("+")}", http.created)
+    let form = web.form(request, keep: ["title", "seats", "tags", "from", "to", "password", "card", "_token"])
+    let input: Booking = Booking.fromForm(form.values) catch Type => return page(form->refused(err))
+    if input.title == "Taken" => return page(form->problem("title", "Pick another title", input))
+    return booked(input)
 }
+fn booked(input: Booking): web.Response => routes.text("booked {input.seats} {input.tags->join("+")}", http.created)
+
+// The same form with a typed handler. It names no field twice.
+fn reserve(input: Booking): web.Response {
+    if input.title == "Taken" => web.refuse("title", "Pick another title")
+    if input.title == "Typed" { let wrong: int = "x"->toInt() }
+    if input.title == "Bare" => throw Validation "Not today"
+    return booked(input)
+}
+// The page may answer with its own headers.
+fn waiting(form: web.Form, kind: string): web.Response => routes.html(BookingPage(form))->withHeader("Retry-After", "30")
+fn busy(form: web.Form): web.Response => routes.failure("\{\"error\":\"busy\"\}")
 
 routes {
     post("/plain", choose)
-    post("/choices", choose)->form(lists: ["tags", "colors", "ids"], numbers: ["ids"])
-    post("/closed", choose)->use(never)->form(lists: ["tags"])
-    post("/required", choose)->form(lists: ["tags"])->require(Tagged)
+    post("/choices", choose)
+    post("/boxes", box)
+    post("/closed", choose)->use(never)
+    post("/required", choose)->require(Tagged)
     post("/closed/small", choose)->use(never)->bodyLimit(1)
     post("/small", choose)->bodyLimit(200)
     post("/small/raw", raw)->bodyLimit(20)
     get("/paged", paged)
     get("/book", create)
     post("/book", book)
+    post("/reserve", reserve)->refused(BookingPage)
+    post("/reserve/closed", reserve)->use(never)->refused(BookingPage)
+    post("/reserve/busy", reserve)->refused(busy)
+    post("/reserve/:kind", reserve)->refused(waiting)
+    post("/reserve/plain/json", reserve)
 }

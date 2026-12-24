@@ -31,11 +31,12 @@ INVENTORY = {
        "middleware net policy process query router search shared storage style test xml docs-site static-site schedule timezone",
     2: "ai crypto desktop docker html openapi providers redis release sql view convert job math",
     3: "web client i18n migration server terminal",
-    4: "io http calendar graph orm",
-    5: "mail",
+    4: "io http calendar graph",
+    5: "mail orm",
     6: "component",
     7: "queue",
-    8: "auth routes",
+    8: "auth",
+    10: "routes",
 }
 # Not UTF-8 text.
 PICTURE = b"\x89PNG\r\n\x1a\n\x00\xff"
@@ -174,7 +175,7 @@ assert(sql.migrate([sql.migration(1, [
     "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT NOT NULL, pages INTEGER NOT NULL, price REAL, shelf TEXT NOT NULL)"
 ], ["DROP TABLE books"])]).ok)
 '''
-    if case == "orm:4":
+    if case == "orm:5":
         return '''import "kscript/sql" as sql
 assert(sql.migrate([sql.migration(1, [
     "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)",
@@ -184,6 +185,15 @@ assert(sql.migrate([sql.migration(1, [
     "INSERT INTO users VALUES (1, 'Sam')",
     "INSERT INTO posts VALUES (1, 1, 'Tea')"
 ], ["DROP TABLE profiles", "DROP TABLE comments", "DROP TABLE posts", "DROP TABLE users"])]).ok)
+'''
+    if case == "routes:8":
+        return '''import "kscript/sql" as sql
+assert(sql.migrate([sql.migration(1, [
+    "CREATE TABLE teams (id INTEGER PRIMARY KEY, name TEXT NOT NULL)",
+    "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, team INTEGER NOT NULL)",
+    "INSERT INTO teams VALUES (7, 'Red')",
+    "INSERT INTO users VALUES (1, 'ann@example.test', 7)"
+], ["DROP TABLE users", "DROP TABLE teams"])]).ok)
 '''
     if case == "component:3":
         return f'''import "kscript/sql" as sql
@@ -225,7 +235,7 @@ def exercise(cli, service, root, case, code, first):
         (app / entry).write_text(code, encoding="utf-8")
         entry = "probe.test.kscript"
     grants = []
-    if case.startswith(("crypto:", "queue:", "schedule:", "shared:", "sql:", "orm:")) or case in ("component:3", "job:1", "mail:5", "migration:3"):
+    if case.startswith(("crypto:", "queue:", "schedule:", "shared:", "sql:", "orm:")) or case in ("component:3", "job:1", "mail:5", "migration:3", "routes:8"):
         db = app / "data.sqlite"
         config = {"database": str(db)}
         if case.startswith("crypto:"):
@@ -234,6 +244,8 @@ def exercise(cli, service, root, case, code, first):
             config = {"jobs": str(db)}
         if case.startswith("shared:"):
             config = {"shared": {"path": str(db)}}
+        if case == "routes:8":
+            config["shared"] = {"path": str(app / "shared.sqlite")}
         (root / "kscript-services.json").write_text(json.dumps(config), encoding="utf-8")
         grants = ["--service", service]
     if case == "mail:4":
@@ -284,13 +296,13 @@ def exercise(cli, service, root, case, code, first):
             (app / "public").mkdir()
             (app / "public" / "site.css").write_bytes(b"body {}")
             public = ["--public", "public"]
-        if case in ("http:4", "routes:7", "routes:8"):
+        if case in ("http:4", "routes:9", "routes:10"):
             data = app / "data"
             (data / "reports").mkdir(parents=True)
             (data / "film.mp4").write_bytes(PICTURE * 200000)
             (data / "reports/may.pdf").write_bytes(b"%PDF-1.7")
             public = ["--read", data, "--write", data]
-        with listening([cli, "serve", entry, "--port", "0", *public, "--locked"], app) as (_, address):
+        with listening([cli, "serve", entry, "--port", "0", *public, *grants, "--locked"], app) as (_, address):
             if case == "routes:1":
                 verify(send(address, b"GET /status HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"ready")
                 request = b"POST /echo HTTP/1.1\r\n" + HOST
@@ -313,10 +325,29 @@ def exercise(cli, service, root, case, code, first):
                 verify(send(address, b"GET /sign-in HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"Sign in")
                 verify(send(address, b"GET /account HTTP/1.1\r\n" + HOST + b"\r\n"), 403)
             elif case == "routes:6":
-                for form, tags in ((b"title=Tea&tags=hot&tags=green", ["hot", "green"]), (b"title=Tea&tags=hot", ["hot"]), (b"title=Tea", [])):
-                    status, reply = submit(address, b"/notes", form)
-                    assert status == 200 and json.loads(reply) == {"title": "Tea", "tags": tags, "related": []}, reply
+                empty = {"title": "Tea", "tags": [], "related": [], "pinned": False}
+                for form, sent in ((b"&tags=hot&tags=green&remind=5", {"tags": ["hot", "green"], "remind": 5}),
+                                   (b"&tags=hot&related=7&pinned=on", {"tags": ["hot"], "related": [7], "pinned": True}), (b"&remind=", {})):
+                    status, reply = submit(address, b"/notes", b"title=Tea" + form)
+                    assert status == 200 and json.loads(reply) == {**empty, **sent}, reply
                 assert submit(address, b"/notes", b"title=" + b"a" * 4096)[0] == 413
+            elif case == "routes:7":
+                page = send(address, b"GET /books/new HTTP/1.1\r\n" + HOST + b"\r\n")
+                assert page.startswith(b"HTTP/1.1 200 ") and b'name="pages" value="100"' in page, page
+                status, page = submit(address, b"/books", b"title=%3CTea%3E&pages=x&tags=old&code=4711", b"Accept: text/html\r\n")
+                assert status == 422 and b'value="&lt;Tea&gt;"' in page and b'value="old" checked' in page and b"4711" not in page, page
+                status, reply = submit(address, b"/books", b"title=&pages=x&code=4711")
+                assert status == 422 and [problem["path"] for problem in json.loads(reply)["problems"]] == ["pages", "title"], reply
+                status, page = submit(address, b"/books", b"title=Dune&pages=412&code=4711", b"Accept: text/html\r\n")
+                assert status == 422 and b"That title is taken" in page and b"4711" not in page, page
+                assert submit(address, b"/books", b"title=Tea&pages=3&code=4711") == (200, b"Saved Tea")
+            elif case == "routes:8":
+                status, reply = submit(address, b"/users", b"id=2&email=ann%40example.test&team=99")
+                assert status == 422 and [problem["path"] for problem in json.loads(reply)["problems"]] == ["email", "team"], reply
+                for _ in range(18):
+                    assert submit(address, b"/users", b"id=2&email=bob%40example.test&team=99")[0] == 422
+                assert submit(address, b"/users", b"id=2&email=bob%40example.test&team=7") == (200, b"Saved bob@example.test")
+                assert submit(address, b"/users", b"id=3&email=eve%40example.test&team=7")[0] == 429
             elif case == "web:3":
                 page = send(address, b"GET /books/new HTTP/1.1\r\n" + HOST + b"\r\n")
                 assert page.startswith(b"HTTP/1.1 200 ") and b'name="pages" value="100"' in page, page
@@ -347,7 +378,7 @@ def exercise(cli, service, root, case, code, first):
                 film = send(address, b"GET /film HTTP/1.1\r\n" + HOST + b"Range: bytes=-8\r\n\r\n")
                 assert film.startswith(b"HTTP/1.1 206 ") and film.endswith(b"\r\n\r\n" + PICTURE[-8:]), film
                 assert b'filename="sums.csv"' in send(address, b"GET / HTTP/1.1\r\n" + HOST + b"\r\n")
-            elif case == "routes:7":
+            elif case == "routes:9":
                 def album(name, photo):
                     parts = [(b"title", b"", b"Trip"), (b"photo", b'; filename="%s"' % name, photo)]
                     body = b"".join(b'--x\r\nContent-Disposition: form-data; name="%s"%s\r\n\r\n%s\r\n' % part for part in parts) + b"--x--"
@@ -358,7 +389,7 @@ def exercise(cli, service, root, case, code, first):
                 assert album(b"dog.png", b"%PDF-1.7").startswith(b"HTTP/1.1 422 ")
                 photo = send(address, b"GET /photos/cat.png HTTP/1.1\r\n" + HOST + b"\r\n")
                 assert photo.endswith(b"\r\n\r\n" + PICTURE) and b"Content-Type: image/png" in photo, photo
-            elif case == "routes:8":
+            elif case == "routes:10":
                 for target, name in ((b"/sums.csv", b"sums.csv"), (b"/film", b"film.mp4"), (b"/reports/may", b"Report-may.pdf")):
                     reply = send(address, b"GET " + target + b" HTTP/1.1\r\n" + HOST + b"\r\n")
                     assert reply.startswith(b"HTTP/1.1 200 ") and b'filename="%s"' % name in reply, reply[:900]

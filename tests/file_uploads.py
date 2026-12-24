@@ -47,8 +47,8 @@ fn outside(input: Single): string => "{input.file->save("../out.bin")}"
 fn raw(request: http.Request): string => "{request.body}/{request.bytes?.length}/{request.parts?.length}"
 fn page(form: web.Form): web.Response => form->again("<p>{form->message("photo")}</p><i>{form->old("title")}</i><b>{form->old("photo")}</b>")
 fn shown(request: http.Request): web.Response {
-    let form = web.form(request, keep: ["title", "photo"], lists: ["more"])
-    let album: Album = form.values catch Type => return page(form->refused(err))
+    let form = web.form(request, keep: ["title", "photo"])
+    let album: Album = Album.fromForm(form.values) catch Type => return page(form->refused(err))
     return routes.text(album.title)
 }
 fn several(input: Several): string => "{input.files.length}"
@@ -62,7 +62,7 @@ fn keyed(request: http.Request): bool => request->header("X-Key") == "1"
 
 routes {
     get("/", home)
-    post("/albums", add)->form(lists: ["more"])
+    post("/albums", add)
     post("/single", single)
     post("/whole", whole)
     post("/outside", outside)
@@ -70,7 +70,7 @@ routes {
     post("/shown", shown)
     post("/keyed", add)->use(keyed)
     post("/lower", add)->bodyLimit(2000)
-    post("/several", several)->form(lists: ["files"])
+    post("/several", several)
     post("/mine/:id", mine)
     post("/policed", policed)
     post("/broken", add)->use(broken)

@@ -1,0 +1,8 @@
+import "kscript/sql" as sql
+import "kscript/orm" as orm
+import './models.kscript' { Team, User }
+
+export fn plan(): list {
+    let dialect = sql.dialect()
+    return [sql.migration(1, [Team->schema(dialect), User->schema(dialect)], ["DROP TABLE users", "DROP TABLE teams"])]
+}

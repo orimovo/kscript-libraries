@@ -119,12 +119,25 @@ fn accepts(token: string, supplied: string): bool {
     return matches == 64
 }
 
-fn posted(request: http.Request, token: string): web.Validation {
+// The fields of an action with declared inputs. A name sent twice is a list of
+// texts, which only an input declared as a list accepts. A control field is
+// never one.
+fn typed(request: http.Request): web.Validation {
+    let form = web.form(request)
+    let fields = form.values
+    if fields == null { return web.invalid(form.status, "encoding") }
+    for name in fields->keys() {
+        if not web.fieldName(name) and not (name in ["_action", "_token", "_scope"]) { return web.invalid(http.badRequest, "name") }
+    }
+    return {ok: true, status: http.ok, values: fields, errors: {}}
+}
+
+fn posted(request: http.Request, token: string, declared: bool = false): web.Validation {
     if request.status != http.ok { return web.invalid(request.status, "route") }
     if request.method != http.Method.POST { return web.invalid(http.forbidden, "action") }
     let site = request.headers->get("sec-fetch-site", "")
     if not (site in ["", "same-origin", "none"]) { return web.invalid(http.forbidden, "origin") }
-    let data = web.read(request)
+    let data = declared ? typed(request) : web.read(request)
     if not data.ok { return data }
     let fields = data.values
     if not accepts(token, fields->get("_token", "")) {
@@ -404,7 +417,7 @@ fn validRevision(value: string): bool {
 // `Name.apply` refuses one that is missing, mistyped or not declared.
 fn deliverDeclared(request: http.Request, given: Declared, token: string, revision: Revision): Event {
     let card = checkedCard(given)
-    let data = posted(request, token)
+    let data = posted(request, token, declared: true)
     if not data.ok { return rejected(data) }
     let denied = rejected(web.invalid(http.forbidden, "action"))
     let scope: string = data.values->get("_scope", "")
