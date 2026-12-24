@@ -1,0 +1,184 @@
+/// A file that cannot go into an archive. The message says what to change.
+export error ZipError { name: string }
+/// Too much for one archive. `found` and `limit` count the `unit`: `bytes` or `files`.
+export error TooLarge { limit: int, found: int, unit: string }
+
+/// One file of an archive.
+export struct File { name: string, data: bytes }
+
+// The runtime stops a program, past any catch, at 50 million steps. The checksum
+// takes about 40 of them for a byte of text, and 61 for a byte of anything else.
+@internal export const MOST_BYTES: int = 850000
+@internal export const MOST_FILES: int = 1000
+
+@internal export const DIGITS: string = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+// CRC-32 of each byte, as four tables of bytes: KScript has no operator for
+// "exclusive or", so it works on bytes, whose results fit a table.
+@internal export const PLANES: string = "0 150 44 186 25 143 53 163 50 164 30 136 43 189 7 145 100 242 72 222 125 235 81 199 86 192 122 236 79 217 99 245 200 94 228 114 209 71 253 107 250 108 214 64 227 117 207 89 172 58 128 22 181 35 153 15 158 8 178 36 135 17 171 61 144 6 188 42 137 31 165 51 162 52 142 24 187 45 151 1 244 98 216 78 237 123 193 87 198 80 234 124 223 73 243 101 88 206 116 226 65 215 109 251 106 252 70 208 115 229 95 201 60 170 16 134 37 179 9 159 14 152 34 180 23 129 59 173 32 182 12 154 57 175 21 131 18 132 62 168 11 157 39 177 68 210 104 254 93 203 113 231 118 224 90 204 111 249 67 213 232 126 196 82 241 103 221 75 218 76 246 96 195 85 239 121 140 26 160 54 149 3 185 47 190 40 146 4 167 49 139 29 176 38 156 10 169 63 133 19 130 20 174 56 155 13 183 33 212 66 248 110 205 91 225 119 230 112 202 92 255 105 211 69 120 238 84 194 97 247 77 219 74 220 102 240 83 197 127 233 28 138 48 166 5 147 41 191 46 184 2 148 55 161 27 141|0 48 97 81 196 244 165 149 136 184 233 217 76 124 45 29 16 32 113 65 212 228 181 133 152 168 249 201 92 108 61 13 32 16 65 113 228 212 133 181 168 152 201 249 108 92 13 61 48 0 81 97 244 196 149 165 184 136 217 233 124 76 29 45 65 113 32 16 133 181 228 212 201 249 168 152 13 61 108 92 81 97 48 0 149 165 244 196 217 233 184 136 29 45 124 76 97 81 0 48 165 149 196 244 233 217 136 184 45 29 76 124 113 65 16 32 181 133 212 228 249 201 152 168 61 13 92 108 131 179 226 210 71 119 38 22 11 59 106 90 207 255 174 158 147 163 242 194 87 103 54 6 27 43 122 74 223 239 190 142 163 147 194 242 103 87 6 54 43 27 74 122 239 223 142 190 179 131 210 226 119 71 22 38 59 11 90 106 255 207 158 174 194 242 163 147 6 54 103 87 74 122 43 27 142 190 239 223 210 226 179 131 22 38 119 71 90 106 59 11 158 174 255 207 226 210 131 179 38 22 71 119 106 90 11 59 174 158 207 255 242 194 147 163 54 6 87 103 122 74 27 43 190 142 223 239|0 7 14 9 109 106 99 100 219 220 213 210 182 177 184 191 183 176 185 190 218 221 212 211 108 107 98 101 1 6 15 8 110 105 96 103 3 4 13 10 181 178 187 188 216 223 214 209 217 222 215 208 180 179 186 189 2 5 12 11 111 104 97 102 220 219 210 213 177 182 191 184 7 0 9 14 106 109 100 99 107 108 101 98 6 1 8 15 176 183 190 185 221 218 211 212 178 181 188 187 223 216 209 214 105 110 103 96 4 3 10 13 5 2 11 12 104 111 102 97 222 217 208 215 179 180 189 186 184 191 182 177 213 210 219 220 99 100 109 106 14 9 0 7 15 8 1 6 98 101 108 107 212 211 218 221 185 190 183 176 214 209 216 223 187 188 181 178 13 10 3 4 96 103 110 105 97 102 111 104 12 11 2 5 186 189 180 179 215 208 217 222 100 99 106 109 9 14 7 0 191 184 177 182 210 213 220 219 211 212 221 218 190 185 176 183 8 15 6 1 101 98 107 108 10 13 4 3 103 96 105 110 209 214 223 216 188 187 178 181 189 186 179 180 208 215 222 217 102 97 104 111 11 12 5 2|0 119 238 153 7 112 233 158 14 121 224 151 9 126 231 144 29 106 243 132 26 109 244 131 19 100 253 138 20 99 250 141 59 76 213 162 60 75 210 165 53 66 219 172 50 69 220 171 38 81 200 191 33 86 207 184 40 95 198 177 47 88 193 182 118 1 152 239 113 6 159 232 120 15 150 225 127 8 145 230 107 28 133 242 108 27 130 245 101 18 139 252 98 21 140 251 77 58 163 212 74 61 164 211 67 52 173 218 68 51 170 221 80 39 190 201 87 32 185 206 94 41 176 199 89 46 183 192 237 154 3 116 234 157 4 115 227 148 13 122 228 147 10 125 240 135 30 105 247 128 25 110 254 137 16 103 249 142 23 96 214 161 56 79 209 166 63 72 216 175 54 65 223 168 49 70 203 188 37 82 204 187 34 85 197 178 43 92 194 181 44 91 155 236 117 2 156 235 114 5 149 226 123 12 146 229 124 11 134 241 104 31 129 246 111 24 136 255 102 17 143 248 97 22 160 215 78 57 167 208 73 62 174 217 64 55 169 222 71 48 189 202 83 36 186 205 84 35 179 196 93 42 180 195 90 45"
+
+/// A file for `zip.bytes`: its name in the archive, and its text or bytes. Folders come from the name: `images/owl.png`.
+/// Throws ZipError for a name that is empty, over 255 characters, starts with `/`, or has `..`, `\\`, `:` or a control character.
+export fn file(name: string, content: string|bytes): File {
+    let parts = name->split("/")
+    let safe = name != "" and name.length <= 255 and not parts->contains("") and not parts->contains("..") and not parts->contains(".") and not name->contains("\\") and not name->contains(":")
+    let control = name->chars()->filter(fn(char) => char < " " or char == "\u007f").length > 0
+    if not safe or control => throw ZipError "The name '{name->slice(0, 80)}' cannot be in an archive. Write it as folder/file.txt, without .. or a / at the start" { name: name }
+    let data: bytes = content->type() == "bytes" ? content : content->toBytes()
+    return File(name: name, data: data)
+}
+
+fn planes(): list<list<int>> => PLANES->split("|")->map(fn(plane) => plane->split(" ")->map(->toInt()))
+
+// "Exclusive or" of every two bytes: 256 rows of 256. Each round doubles the
+// table: the same again, and once more with the next bit set.
+fn crossed(): list<list<int>> {
+    var rows: list<list<int>> = [[0]]
+    for bit in [1, 2, 4, 8, 16, 32, 64, 128] {
+        var next: list<list<int>> = []
+        for row in rows { next->push(row->union(row->map(fn(value) => value + bit))) }
+        for row in rows { next->push(row->map(fn(value) => value + bit)->union(row)) }
+        rows = next
+    }
+    return rows
+}
+
+// The value of each letter of base64, by its number as a byte.
+fn digits(): list<int> {
+    var values = (0..123)->map(fn(i) => 0)
+    var n = 0
+    for code in DIGITS->utf8Bytes() {
+        values[code] = n
+        n += 1
+    }
+    return values
+}
+
+// Up to 6,000 bytes as numbers. The way from other bytes than text to numbers is base64.
+fn numbers(data: bytes, values: list<int>): list<int> {
+    let text = data->utf8Text()
+    if text != null => return text->utf8Bytes()
+    var out: list<int> = []
+    for four in data->toBase64()->utf8Bytes()->chunk(4) {
+        let whole = values[four[0]] * 262144 + values[four[1]] * 4096 + values[four[2]] * 64 + values[four[3]]
+        out->push(whole->divFloor(65536))
+        out->push(whole->divFloor(256) % 256)
+        out->push(whole % 256)
+    }
+    return out->take(data.length)
+}
+
+// `x` is the table of "exclusive or". `a`, `b` and `c` are its rows in the
+// order of three of the planes, which saves a step for each byte. The four are
+// apart because one value cannot hold them all.
+fn checksum(data: bytes, x: list<list<int>>, a: list<list<int>>, b: list<list<int>>, c: list<list<int>>, d: list<int>, values: list<int>): int {
+    var c0 = 255
+    var c1 = 255
+    var c2 = 255
+    var c3 = 255
+    var from = 0
+    while from < data.length {
+        // A piece of text that ends between two letters is read three times faster.
+        var size = 6000
+        for less in 1..4 {
+            if from + size < data.length and data->slice(from, from + size)->utf8Text() == null { size = 6000 - less }
+        }
+        for byte in numbers(data->slice(from, from + size), values) {
+            let i = x[c0][byte]
+            c0 = a[i][c1]
+            c1 = b[i][c2]
+            c2 = c[i][c3]
+            c3 = d[i]
+        }
+        from += size
+    }
+    return (255 - c0) + ((255 - c1) + ((255 - c2) + (255 - c3) * 256) * 256) * 256
+}
+
+// A number as `count` bytes, the lowest first.
+fn low(value: int, count: int): list<int> {
+    var left = value
+    var out: list<int> = []
+    for i in 0..count {
+        out->push(left % 256)
+        left = left->divFloor(256)
+    }
+    return out
+}
+
+// Numbers from 0 to 255 as bytes. The way from numbers to bytes is base64.
+fn packed(values: list<int>): bytes {
+    var text = ""
+    for group in values->chunk(3) {
+        let whole = group[0] * 65536 + (group.length > 1 ? group[1] : 0) * 256 + (group.length > 2 ? group[2] : 0)
+        for place in [262144, 4096, 64, 1]->take(group.length + 1) {
+            let digit = whole->divFloor(place) % 64
+            text += DIGITS->slice(digit, digit + 1)
+        }
+        text += "="->repeat(3 - group.length)
+    }
+    return text->fromBase64() ?? ""->toBytes()
+}
+
+// A date as the archive keeps it. Its years start at 1980.
+fn stamp(date: string): int {
+    if date == "" => return 33
+    let parts = date->split("-")
+    let known = parts.length == 3 and date.length == 10 and date->replace("-", "").length == 8 and date->replace("-", "")->containsOnly("0123456789")
+    let year = known ? parts[0]->toInt() : 0
+    let month = known ? parts[1]->toInt() : 0
+    let day = known ? parts[2]->toInt() : 0
+    if year < 1980 or year > 2107 or month < 1 or month > 12 or day < 1 or day > 31 => throw ZipError "The date '{date->slice(0, 40)}' has to be written as 2026-05-03, from the year 1980 on" { name: "" }
+    return ((year - 1980) * 16 + month) * 32 + day
+}
+
+/// An archive of some files, in their order. They are stored as they are, without compression.
+/// The same files give the same bytes: each one has the date 1980-01-01, or the `date` that you pass as `2026-05-03`.
+/// Throws ZipError for a name that comes twice, and TooLarge over 850,000 bytes or 1,000 files. A byte that is no text counts as one and a half.
+@example {
+    let made = zip.bytes([zip.file("notes/may.txt", "An owl")])
+    assert(made->slice(0, 2) == "PK"->toBytes())
+}
+export fn bytes(files: list<File>, date: string = ""): bytes {
+    if files.length > MOST_FILES => throw TooLarge "The archive has {files.length} files, and at most {MOST_FILES} fit. Make several archives" { limit: MOST_FILES, found: files.length, unit: "files" }
+    let day = low(stamp(date), 2)
+    let empty = ""->toBytes()
+    var seen: map = {}
+    var size = 22
+    for one in files {
+        // The name could be made by hand, past `file`.
+        let checked = file(one.name, one.data)
+        let key = checked.name->lower()
+        if seen->has(key) => throw ZipError "The name '{one.name}' comes twice. Give one of the two another" { name: one.name }
+        seen = seen->set(key, true)
+        size += (one.data->utf8Text() == null ? (one.data.length * 3 + 1)->divFloor(2) : one.data.length) + one.name->toBytes().length * 2 + 76
+    }
+    if size > MOST_BYTES => throw TooLarge "The files count as {size} bytes, and at most {MOST_BYTES} fit. A byte of a picture or another file that is no text counts as one and a half. Take files out, or use smaller ones" { limit: MOST_BYTES, found: size, unit: "bytes" }
+    let x = crossed()
+    let plane = planes()
+    let values = digits()
+    let a = plane[0]->map(fn(at) => x[at])
+    let b = plane[1]->map(fn(at) => x[at])
+    let c = plane[2]->map(fn(at) => x[at])
+    var out = empty
+    var list = empty
+    for one in files {
+        let name = one.name->toBytes()
+        // Version, flags, method, time, date, checksum, both sizes, lengths of the name and the rest.
+        var head = [20, 0, 0, name.length == one.name.length ? 0 : 8, 0, 0, 0, 0]
+        for value in [day, low(checksum(one.data, x, a, b, c, plane[3], values), 4), low(one.data.length, 4), low(one.data.length, 4), low(name.length, 2), [0, 0]] {
+            for byte in value { head->push(byte) }
+        }
+        var entry = [80, 75, 1, 2, 20, 0]
+        for byte in head { entry->push(byte) }
+        for byte in [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] { entry->push(byte) }
+        for byte in low(out.length, 4) { entry->push(byte) }
+        list = list->join(packed(entry))->join(name)
+        out = out->join("PK\u0003\u0004"->toBytes())->join(packed(head))->join(name)->join(one.data)
+    }
+    var end = [80, 75, 5, 6, 0, 0, 0, 0]
+    for value in [low(files.length, 2), low(files.length, 2), low(list.length, 4), low(out.length, 4), [0, 0]] {
+        for byte in value { end->push(byte) }
+    }
+    return out->join(list)->join(packed(end))
+}

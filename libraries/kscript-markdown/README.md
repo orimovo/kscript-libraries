@@ -18,12 +18,15 @@ Save as `main.kscript`, run `kscript lock main.kscript`, review the graph and ru
 | `md.html(text, headingIds, ownHosts, tableClass)` | `view.Html`, for a slot of a view. No `unsafeRaw` needed |
 | `md.sections(text)` | The top-level headings as `{level, id, text}`, with the anchors `headingIds: true` writes. `text` is plain |
 | `md.render(text, headingIds)` | The same markup as a `string` |
+| `md.blocks(text, anyAddress, extras)` | The text as values, for a program that draws it itself: `list<Block>` |
 
 | Option | Effect |
 | --- | --- |
 | `headingIds: true` | Each top-level heading gets an `id` |
 | `ownHosts: ["example.org"]` | Links to any other host get `rel="noopener"` |
 | `tableClass: "wide"` | Each table sits in `<div class="wide">` |
+
+A `Block` has a `kind` (`heading`, `text`, `bullets`, `numbers`, `item`, `quote`, `code`, `rule` or `table`) and a `depth`: what a list, item or quote holds comes right after it, one deeper. Its words are `spans`, each with a `text`, a `style` (`b`, `i`, `s`, `c`, or `p` for a picture) and a `url`. A table has `rows` of `cells`, and the side of each column in `label`. [kscript/document](../kscript-document/README.md) is made with it. `anyAddress: true` keeps every address, so check each `url` yourself then. `extras: true` reads formulas and footnotes too: `$x$` is a span with the style `$`, `$$x$$` one with `$$` or, on its own lines, a `code` block with that label, and `^[a note]` a span whose words are in `note`.
 
 Every tag is written in a typed view, so the compiler escapes each value and `kscript/view` checks each URL again.
 
@@ -62,7 +65,7 @@ Items, quotes and lists hold blocks of any kind, each indented as far as the tex
 | Lists and quotes inside each other | Up to seven lists or 13 quotes deep. What is deeper is text |
 | Marks and links inside each other | Up to twelve deep. Deeper ones show their text only |
 | A paragraph of more than 9,999 characters | Read in parts of whole lines. A mark that closes in a later part is text |
-| Tables | Up to 16 columns; a wider header stays text. Both first rows need a `\|`. Write `\\|` for one inside a cell. Alignment is ignored, extra cells are dropped and short rows stay short |
+| Tables | Up to 16 columns; a wider header stays text. Both first rows need a `\|`. Write `\\|` for one inside a cell. A `:` in the second row puts its column on the left, in the middle or on the right, as `align="right"`. Extra cells are dropped and short rows stay short |
 
 ## Addresses
 
@@ -91,6 +94,7 @@ Items, quotes and lists hold blocks of any kind, each indented as far as the tex
 | Whole text | 65,536 characters and 10,000 lines |
 | One line | 9,999 characters |
 | Blocks | 10,000. Each list, item, quote and paragraph is one, so the longest list has 4,999 items |
+| The values of `blocks` | 1,040,000 bytes. A block takes about 90 on top of its words, and a change of the look or address about 30 |
 | Marks of emphasis | 10,000 outside code blocks. `*`, `**`, `_`, `__`, `~` and `~~` are one each |
 
 Marks take time. The hardest text of full size takes about 35 million of the 50 million steps that one run has, which took 0.7 seconds in a request on a Mac. One of 8,000 characters takes at most 7 million steps. Set such a limit for text from strangers, above all where a page shows several.
