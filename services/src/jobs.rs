@@ -14,7 +14,7 @@ type Reply = Result<Vec<String>>;
 
 const MAX_PAYLOAD: usize = 65_536;
 const MAX_KEY: usize = 256;
-const MONTH: i64 = 2_592_000;
+pub(crate) const MONTH: i64 = 2_592_000;
 const MINUTE: i64 = 60_000;
 /// Rows one `queue.clear` removes, so that no write takes long.
 const CLEAR: i64 = 1_000;

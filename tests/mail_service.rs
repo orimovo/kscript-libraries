@@ -478,6 +478,89 @@ fn a_kept_letter_is_sent_once() {
 }
 
 #[test]
+fn a_letter_for_much_later_is_still_there() {
+    let (mailer, told) = receiver(vec![202]);
+    let mut settings = real(mailer);
+    settings["keepDays"] = json!(1);
+    let mut desk = Desk::new(settings);
+    let letter = fields(&note(json!({})));
+    let mut all = vec!["mail.queue", "", "outbox", "172800", "3", ""];
+    all.extend(letter.iter().map(String::as_str));
+    let job = desk.call(&all).unwrap();
+    let ask = ["queue.inspectWaiting", "outbox", &job[0]].map(str::to_owned);
+    let payload = desk.jobs.call(&ask).unwrap()[0].clone();
+    // Two days later, when another one comes.
+    desk.sql("UPDATE kept SET at_ms=at_ms-172800000");
+    desk.queue("", &note(json!({}))).unwrap();
+    let id = payload.strip_prefix("mail:").unwrap();
+    assert_eq!(desk.deliver(id).unwrap(), ["sent", "shop"]);
+    drop(told);
+    for bad in ["-1", "2592001", "x"] {
+        all[3] = bad;
+        assert_eq!(desk.call(&all), Err("input"));
+    }
+    desk.end();
+}
+
+/// A mail server on loopback. With the end of a letter it does `then`, and
+/// takes the letter.
+fn takes(then: impl Fn() + Send + 'static) -> (Value, mpsc::Receiver<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tell, told) = mpsc::channel();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let _ = stream.write_all(b"220 here\r\n");
+            let (mut got, mut byte) = (String::new(), [0]);
+            let mut letter = false;
+            while stream.read(&mut byte).is_ok_and(|n| n == 1) {
+                got.push(byte[0].into());
+                if !got.ends_with("\r\n") {
+                    continue;
+                }
+                let line = std::mem::take(&mut got);
+                if letter && line != ".\r\n" {
+                    continue;
+                }
+                if letter {
+                    then();
+                    tell.send(()).unwrap();
+                }
+                letter = line == "DATA\r\n";
+                let reply: &[u8] = if letter { b"354 go\r\n" } else { b"250 ok\r\n" };
+                let _ = stream.write_all(reply);
+            }
+        }
+    });
+    let mailer = json!({"transport": "smtp", "host": "127.0.0.1", "port": port, "encryption": "none"});
+    (mailer, told)
+}
+
+#[test]
+fn a_full_disk_does_not_send_a_letter_twice() {
+    let dir = lab::folder("mail");
+    let file = dir.join("state.sqlite");
+    // From the moment the server has the letter, nothing can be written.
+    let (mailer, told) = takes(move || {
+        let db = Connection::open(&file).unwrap();
+        db.busy_timeout(Duration::from_secs(5)).unwrap();
+        db.execute_batch(
+            "CREATE TRIGGER full BEFORE UPDATE ON kept BEGIN SELECT RAISE(FAIL, 'full'); END;",
+        )
+        .unwrap();
+    });
+    let mut desk = Desk::at(dir, real(mailer));
+    let id = desk.queue("", &note(json!({}))).unwrap().1;
+    // Told as a failure, the queue would try it again.
+    assert_eq!(desk.deliver(&id).unwrap(), ["sent", "shop"]);
+    // And whoever asks again meanwhile finds it held.
+    assert_eq!(desk.deliver(&id), Err("busy"));
+    assert_eq!(told.try_iter().count(), 1);
+    desk.end();
+}
+
+#[test]
 fn a_letter_waits_for_its_turn_and_the_file_has_an_end() {
     let (mailer, told) = receiver(vec![202, 202]);
     let mut settings = real(mailer);

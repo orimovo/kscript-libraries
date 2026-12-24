@@ -98,6 +98,20 @@ impl Text {
         self.out.push(c);
     }
 
+    /// After the label of a link, where it leads.
+    fn leads(&mut self, link: Option<(String, usize)>) {
+        let Some((address, start)) = link else {
+            return;
+        };
+        let label = self.out[start.min(self.out.len())..].trim();
+        if label.is_empty() {
+            self.words(&address);
+        } else if label != address {
+            self.space = true;
+            self.words(&format!("({address})"));
+        }
+    }
+
     fn words(&mut self, text: &str) {
         for c in text.chars() {
             if c.is_whitespace() {
@@ -156,15 +170,7 @@ pub(super) fn text(html: &str) -> String {
             "td" | "th" => text.space = true,
             "img" => text.words(&tag.value("alt").unwrap_or_default()),
             "a" => {
-                if let Some((address, start)) = link.take() {
-                    let label = text.out[start.min(text.out.len())..].trim();
-                    if !label.is_empty() && label != address {
-                        text.space = true;
-                        text.words(&format!("({address})"));
-                    } else if label.is_empty() {
-                        text.words(&address);
-                    }
-                }
+                text.leads(link.take());
                 if !tag.closes
                     && let Some(address) = tag.value("href").and_then(|to| readable(&to))
                 {
@@ -178,6 +184,8 @@ pub(super) fn text(html: &str) -> String {
             }
         }
     }
+    // One that nobody closed leads there too.
+    text.leads(link);
     text.out
 }
 
@@ -383,6 +391,10 @@ mod tests {
                 "ab x > y 1 < 2",
             ),
             ("<p title='</p>'>In</p>", "In"),
+            (
+                "<a href='https://b.test'>https://a.test",
+                "https://a.test (https://b.test)",
+            ),
             ("&#8238;evil&#0;", "evil"),
             ("", ""),
             ("<p> </p><style>", ""),

@@ -384,7 +384,9 @@ fn escaped(value: string): string {
 
 // A value placed at the start of an attribute must be a plain web, mail or relative target.
 fn safeTarget(value: string): bool {
-    let flat = value->trim()->lower()->replace("\t", "")->replace("\n", "")->replace("\r", "")->replace(" ", "")
+    // A browser skips a control character in front and reads a backslash as a slash.
+    let flat = value->trim()->lower()->replace("\t", "")->replace("\n", "")->replace("\r", "")->replace(" ", "")->replace("\\", "/")
+    if flat != "" and flat < " " => return false
     if flat->startsWith("//") => return false
     if flat->startsWith("http://") or flat->startsWith("https://") or flat->startsWith("mailto:") => return true
     return not flat->contains(":")

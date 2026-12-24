@@ -9,11 +9,14 @@ import json
 import os
 from pathlib import Path
 import secrets
+import socket
 import ssl
 import subprocess
 import tempfile
+import threading
+import time
 
-from letters import QUEUE, Application, interface, post
+from letters import MAIL, QUEUE, Application, interface, post
 
 
 TESTS = Path(__file__).resolve().parent
@@ -24,6 +27,16 @@ let note = mail.compose(to: "ann@books.test", name: "Ann Räder", subject: "Tea 
     ->to("bo@books.test")->cc("cy@books.test")->bcc("dee@books.test")->replyTo("help@books.test")
     ->attach("Rechnung März.pdf", "%PDF \\u0000\\r\\n.\\r\\n end"->toBytes())
 echo note->send()->toJson()
+'''
+# The first server only drips, and the second one takes six seconds.
+SLOW = '''import "kscript/mail" as mail
+let note = mail.compose(to: "ann@books.test", subject: "Hi", text: "Hi Ann")
+echo [note->send(timeout: 1s).code, note->send(mailer: "kind").code]->toJson()
+'''
+# A file from the folder that whoever runs the program allows.
+FROM_FOLDER = '''import "kscript/io" as io
+import "kscript/mail" as mail
+echo mail.compose(to: "ann@books.test", subject: "Hi", text: "Hi Ann")->attach("may.pdf", io.readBytes("may.pdf"))->send().accepted
 '''
 FILE = b"%PDF \0\r\n.\r\n end"
 
@@ -137,6 +150,61 @@ def servers(app, root, program):
         check(*server.letters)
     # Nobody listens any more.
     assert sent(app, program)["code"] == "network"
+    return here
+
+
+def dripping(tls, closed):
+    """A server that gives its greeting as one byte of a TLS record at a time, each within any
+    limit. Puts the seconds until the client went away into `closed`."""
+    def serve(listener):
+        with listener, listener.accept()[0] as line:
+            start = time.monotonic()
+            line.settimeout(20)
+            into, out = ssl.MemoryBIO(), ssl.MemoryBIO()
+            talk = tls.wrap_bio(into, out, server_side=True)
+            while True:
+                try:
+                    talk.do_handshake()
+                    break
+                except ssl.SSLWantReadError:
+                    line.sendall(out.read())
+                    into.write(line.recv(65536))
+            line.sendall(out.read())
+            talk.write(b"220 " + b"x" * 400 + b"\r\n")
+            line.settimeout(0.1)
+            try:
+                for byte in out.read():
+                    line.sendall(bytes([byte]))
+                    try:
+                        if not line.recv(65536):
+                            break
+                    except TimeoutError:
+                        pass
+            except OSError:
+                pass
+            closed.append(time.monotonic() - start)
+
+    listener = socket.create_server(("127.0.0.1", 0))
+    thread = threading.Thread(target=serve, args=(listener,), daemon=True)
+    thread.start()
+    return listener.getsockname()[1], thread
+
+
+def slow(app, tls):
+    """The time of a send is its end, also inside the provider: while the program goes on, no
+    thread stays with a server that only drips."""
+    ca = str(app.private / "ca.pem")
+    for program in app.programs("slow", SLOW):
+        closed = []
+        with post() as server:
+            port, thread = dripping(tls, closed)
+            shop = {"transport": "smtp", "host": "127.0.0.1", "port": port, "encryption": "tls", "ca": ca}
+            app.configure({"mail": {"default": "shop", "from": SHOP,
+                                    "mailers": {"shop": shop, "kind": smtp(server, encryption="none")}}})
+            server.slow = 6
+            assert sent(app, program) == ["timeout", ""]
+            thread.join(30)
+        assert closed and closed[0] < 4, closed
 
 
 def sendgrid(app, program):
@@ -182,6 +250,26 @@ def queued(cli, provider, root):
         app.forget()
 
 
+def attached(cli, provider, root):
+    app = Application(cli, provider, root / "attached", (*MAIL, "io"))
+    folder = root / "attached" / "invoices"
+    folder.mkdir()
+    pdf = b"%PDF-1.7\n" + bytes(range(256)) * 2000
+    with post() as server:
+        one(app, smtp(server, encryption="none"))
+        for program in app.programs("attached", FROM_FOLDER):
+            (folder / "may.pdf").write_bytes(pdf)
+            assert app.start(program, "--read", folder) == "true"
+            assert server.letters.pop().files() == {"may.pdf": ("application/pdf", pdf)}
+            app.start(program, error="KS_GRANT")
+            if os.name != "nt":
+                (folder / "may.pdf").unlink()
+                (folder / "may.pdf").symlink_to(app.config)
+                app.start(program, "--read", folder, error="KS_")
+                (folder / "may.pdf").unlink()
+        assert not server.letters
+
+
 def settings(app):
     """The provider does not start with a setting that would send a password or a letter in the open."""
     def starts(mailer, **mail):
@@ -220,10 +308,12 @@ def exercise(cli, provider, root):
     for number, program in enumerate(app.programs("send", SEND)):
         folder = root / f"certificates-{number}"
         folder.mkdir()
-        servers(app, folder, program)
+        tls = servers(app, folder, program)
         sendgrid(app, program)
+    slow(app, tls)
     settings(app)
     queued(cli, provider, root)
+    attached(cli, provider, root)
 
 
 if __name__ == "__main__":
