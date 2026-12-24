@@ -49,10 +49,10 @@
       "imports": {},
       "manifest": {
         "name": "kscript/io",
-        "sha256": "ba874a4c7aaddff99f361ba6b7b413f7cbf97c246db065a5ec1c4a88e5e1c2e0",
-        "version": "0.1.1"
+        "sha256": "25089513a888fa5fc89e70356047d9ab5a64f3edaeee1cce8d70081dc8064b56",
+        "version": "0.2.0"
       },
-      "sha256": "dcc7f7df6518a2bb2eb853d1b62ca09441eeabf8c9c9324f03818c07dfa153a7"
+      "sha256": "94076a7220ef74fc26a48cb7adf5c86eb7f3e37269102b09de94e656331d157a"
     },
     "web.kscript": {
       "imports": {

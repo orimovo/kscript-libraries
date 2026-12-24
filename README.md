@@ -107,9 +107,11 @@ echo book.attributes.id
 echo xml.write(book)
 ```
 
-## Terminal text
+## Terminal and files
 
-[kscript/terminal](libraries/kscript-terminal/README.md) prints coloured text and removes control characters from data. It needs no permission.
+[kscript/terminal](libraries/kscript-terminal/README.md) asks for text, numbers, passwords and choices, and prints coloured text. A script you run yourself needs no flag for it.
+
+[kscript/io](libraries/kscript-io/README.md) reads, creates, changes, lists, copies, moves and deletes files. Each folder needs `--read`, `--write` or `--edit`.
 
 ## Verify a change
 
