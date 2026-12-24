@@ -1,0 +1,670 @@
+//! The account record, what a person changes on it, and the powers over other
+//! people's accounts that an operator can give to one application.
+use super::{
+    Identity, MAX_SESSION, NO_PASSWORD, Purpose, Reply, address, attempt_key, bound, digest,
+    hash_password, is_token, lifetime, mailer, own_profile, replace_password, revoke, token,
+    validate_new_password, verify_password,
+};
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use serde::Deserialize;
+use serde_json::{Map, Value};
+
+const VERSION: i32 = 1;
+const FRESH_SECONDS: i64 = 600;
+const MAX_NAME: usize = 200;
+const MAX_FACTS: usize = 16;
+const MAX_FACT: usize = 1024;
+/// All facts of an account, so that a page of 100 accounts fits in one frame.
+const MAX_FACTS_BYTES: usize = 8192;
+const MAX_PAGE: i64 = 100;
+
+/// Milliseconds, as the times that a library sees.
+macro_rules! now {
+    () => {
+        "CAST(unixepoch('subsec')*1000 AS INTEGER)"
+    };
+}
+macro_rules! columns {
+    () => {
+        "u.id,u.address,u.subject,u.name,u.facts,u.created_at,u.updated_at,u.verified_at"
+    };
+}
+pub(super) use {columns, now};
+
+pub(super) fn record(row: &Row<'_>, at: usize) -> rusqlite::Result<Vec<String>> {
+    let time = |n: usize| -> rusqlite::Result<String> {
+        Ok(row
+            .get::<_, Option<i64>>(at + n)?
+            .map_or(String::new(), |t| t.to_string()))
+    };
+    Ok(vec![
+        row.get::<_, i64>(at)?.to_string(),
+        row.get(at + 1)?,
+        row.get(at + 2)?,
+        row.get(at + 3)?,
+        row.get(at + 4)?,
+        time(5)?,
+        time(6)?,
+        time(7)?,
+    ])
+}
+
+/// Adds what an older file lacks and drops nothing, so the older provider can
+/// still open it. Each column is checked on its own, as in `oidc.rs`.
+pub(super) fn migrate(db: &mut Connection) -> Result<(), &'static str> {
+    let run = |db: &mut Connection| -> rusqlite::Result<()> {
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for (table, name, definition) in [
+            ("users", "name", "TEXT NOT NULL DEFAULT ''"),
+            ("users", "facts", "TEXT NOT NULL DEFAULT '{}'"),
+            ("users", "created_at", "INTEGER"),
+            ("users", "updated_at", "INTEGER"),
+            ("users", "verified_at", "INTEGER"),
+            ("browsers", "idle_seconds", "INTEGER"),
+            ("browsers", "seen_at", "REAL"),
+            ("browsers", "auth_at", "REAL"),
+            ("browsers", "method", "TEXT NOT NULL DEFAULT 'password'"),
+        ] {
+            let found: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+                [table, name],
+                |row| row.get(0),
+            )?;
+            if !found {
+                tx.execute_batch(&format!(
+                    "ALTER TABLE {table} ADD COLUMN {name} {definition}"
+                ))?;
+            }
+        }
+        tx.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS codes (
+                digest TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                purpose TEXT NOT NULL,
+                address TEXT NOT NULL,
+                bound TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                UNIQUE(user_id,purpose,bound)
+            ) STRICT;
+            CREATE INDEX IF NOT EXISTS code_expiry ON codes(expires_at);
+            CREATE TABLE IF NOT EXISTS settings (
+                name TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            ) STRICT;
+        ",
+        )?;
+        let version: i32 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version < VERSION {
+            tx.pragma_update(None, "user_version", VERSION)?;
+        }
+        tx.commit()
+    };
+    run(db).map_err(|_| "storage")
+}
+
+/// What an application keeps with an account. The provider shows it and never
+/// decides anything by it.
+pub(super) struct Profile {
+    name: String,
+    facts: String,
+}
+
+impl Default for Profile {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            facts: "{}".into(),
+        }
+    }
+}
+
+pub(super) fn profile(fields: &[String]) -> Result<Profile, &'static str> {
+    match fields {
+        [] => Ok(Profile::default()),
+        [name, facts] => Ok(Profile {
+            name: checked_name(name)?,
+            facts: checked_facts(facts)?,
+        }),
+        _ => Err("operation"),
+    }
+}
+
+fn checked_name(name: &str) -> Result<String, &'static str> {
+    if name.chars().count() > MAX_NAME || name.chars().any(char::is_control) {
+        return Err("input");
+    }
+    Ok(name.to_owned())
+}
+
+fn checked_facts(text: &str) -> Result<String, &'static str> {
+    if text.len() > 8 * MAX_FACTS_BYTES {
+        return Err("input");
+    }
+    let facts: Map<String, Value> = serde_json::from_str(text).map_err(|_| "input")?;
+    let sound = facts.len() <= MAX_FACTS
+        && facts.iter().all(|(key, value)| {
+            (1..=32).contains(&key.len())
+                && key
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                && value.as_str().is_some_and(|value| value.len() <= MAX_FACT)
+        });
+    let text = Value::Object(facts).to_string();
+    if !sound || text.len() > MAX_FACTS_BYTES {
+        return Err("input");
+    }
+    Ok(text)
+}
+
+/// `name`, value, `facts`, value: each at most once, and what is left out stays.
+fn changes(fields: &[String]) -> Result<(Option<String>, Option<String>), &'static str> {
+    let (mut name, mut facts) = (None, None);
+    for pair in fields.chunks(2) {
+        match pair {
+            [field, value] if field == "name" && name.is_none() => {
+                name = Some(checked_name(value)?);
+            }
+            [field, value] if field == "facts" && facts.is_none() => {
+                facts = Some(checked_facts(value)?);
+            }
+            _ => return Err("operation"),
+        }
+    }
+    Ok((name, facts))
+}
+
+fn update(db: &Connection, user: i64, fields: &[String]) -> Result<(), &'static str> {
+    let (name, facts) = changes(fields)?;
+    let changed = db
+        .execute(
+            concat!(
+                "UPDATE users SET name=coalesce(?2,name),facts=coalesce(?3,facts),updated_at=",
+                now!(),
+                " WHERE id=?1"
+            ),
+            params![user, name, facts],
+        )
+        .map_err(|_| "storage")?;
+    if changed == 0 { Err("missing") } else { Ok(()) }
+}
+
+fn find(db: &Connection, user: i64) -> Reply {
+    db.query_row(
+        concat!("SELECT ", columns!(), " FROM users u WHERE u.id=?1"),
+        [user],
+        |row| record(row, 0),
+    )
+    .optional()
+    .map_err(|_| "storage")?
+    .ok_or("missing")
+}
+
+/// Gives nothing when the address is taken.
+pub(super) fn insert(
+    db: &Connection,
+    address: &str,
+    hash: &str,
+    profile: &Profile,
+) -> Result<Option<Vec<String>>, &'static str> {
+    // An identity store may be replaced independently of application data.
+    // Never recycle the public owner key, even when rowids start over. The
+    // number of a deleted account is not used again either: an application
+    // may have kept it with its own rows.
+    let subject = token()?;
+    let user: Option<i64> = db
+        .query_row(
+            concat!(
+                "INSERT INTO users(id,address,password_hash,subject,name,facts,created_at,updated_at)
+                 VALUES(1+max(coalesce((SELECT max(id) FROM users),0),
+                              coalesce((SELECT CAST(value AS INTEGER) FROM settings
+                                        WHERE name='last_deleted_user'),0)),
+                        ?1,?2,?3,?4,?5,",
+                now!(),
+                ",",
+                now!(),
+                ") ON CONFLICT(address) DO NOTHING RETURNING id"
+            ),
+            params![address, hash, subject, profile.name, profile.facts],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| "storage")?;
+    user.map(|user| find(db, user)).transpose()
+}
+
+pub(super) fn mark_verified(db: &Connection, user: i64) -> Result<(), &'static str> {
+    let changed = db
+        .execute(
+            concat!(
+                "UPDATE users SET verified_at=coalesce(verified_at,",
+                now!(),
+                "),updated_at=",
+                now!(),
+                " WHERE id=?1"
+            ),
+            [user],
+        )
+        .map_err(|_| "storage")?;
+    if changed == 0 { Err("missing") } else { Ok(()) }
+}
+
+/// A code or a link goes to an address, so a new address ends the open ones.
+pub(super) fn set_address(
+    db: &Connection,
+    user: i64,
+    address: &str,
+    verified: bool,
+) -> Result<Vec<(Purpose, String)>, &'static str> {
+    let taken: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM users WHERE address=?2 AND id<>?1)",
+            params![user, address],
+            |row| row.get(0),
+        )
+        .map_err(|_| "storage")?;
+    if taken {
+        return Err("duplicate");
+    }
+    let changed = db
+        .execute(
+            concat!(
+                "UPDATE users SET updated_at=",
+                now!(),
+                ",verified_at=CASE WHEN ?3 THEN ",
+                now!(),
+                " WHEN address=?2 THEN verified_at END,address=?2 WHERE id=?1"
+            ),
+            params![user, address, verified],
+        )
+        .map_err(|_| "storage")?;
+    if changed == 0 {
+        return Err("missing");
+    }
+    super::codes::drop_all(db, user)
+}
+
+/// Opens a browser session with a secret that no request has carried before.
+pub(super) fn open_browser(
+    db: &Connection,
+    secret: &str,
+    user: i64,
+    ttl: i64,
+    idle: Option<i64>,
+    method: &str,
+) -> Result<(), &'static str> {
+    db.execute(
+        "INSERT INTO browsers(digest,user_id,expires_at,idle_seconds,seen_at,auth_at,method)
+         VALUES(?1,?2,unixepoch('subsec')+?3,?4,iif(?4 IS NULL,NULL,unixepoch('subsec')),
+                unixepoch('subsec'),?5)",
+        params![digest(secret), user, ttl, idle, method],
+    )
+    .map_err(|_| "storage")?;
+    Ok(())
+}
+
+pub(super) fn signed_in(db: &Connection, secret: &str) -> Result<i64, &'static str> {
+    db.query_row(
+        concat!(
+            "SELECT user_id FROM browsers WHERE digest=?1 AND user_id IS NOT NULL AND ",
+            live!()
+        ),
+        [digest(secret)],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(|_| "storage")?
+    .ok_or("credentials")
+}
+
+/// Someone who proved again that the account is theirs. A cookie alone must
+/// not move an account to another address or delete it.
+pub(super) struct Confirmed {
+    pub user: i64,
+    pub address: String,
+    hash: String,
+    attempt: Option<i64>,
+}
+
+impl Confirmed {
+    /// Call it under the write lock: another worker may have ended the session
+    /// or changed the password while this one was hashing.
+    pub fn check(&self, db: &Connection, secret: &str) -> Result<(), &'static str> {
+        let unchanged: bool = db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM users WHERE id=?1 AND password_hash=?2)",
+                params![self.user, self.hash],
+                |row| row.get(0),
+            )
+            .map_err(|_| "storage")?;
+        if !unchanged || signed_in(db, secret)? != self.user {
+            return Err("credentials");
+        }
+        if let Some(attempt) = self.attempt {
+            db.execute(
+                "DELETE FROM auth_attempts WHERE digest=?1 AND id<=?2",
+                params![attempt_key("verify", &self.address), attempt],
+            )
+            .map_err(|_| "storage")?;
+        }
+        Ok(())
+    }
+}
+
+/// Removes everything the store has of an account. Gives its last record.
+fn remove(
+    db: &Connection,
+    user: i64,
+) -> Result<(Vec<String>, Vec<(Purpose, String)>), &'static str> {
+    let account = find(db, user)?;
+    let mut messages = revoke(db, user)?;
+    messages.push((Purpose::Notice, mailer::notice_key(&account[2])));
+    for scope in ["verify", "register"] {
+        db.execute(
+            "DELETE FROM auth_attempts WHERE digest=?1",
+            [attempt_key(scope, &account[1])],
+        )
+        .map_err(|_| "storage")?;
+    }
+    db.execute("DELETE FROM users WHERE id=?1", [user])
+        .and_then(|_| {
+            db.execute(
+                "INSERT INTO settings(name,value) VALUES('last_deleted_user',?1)
+                 ON CONFLICT(name) DO UPDATE
+                 SET value=max(CAST(value AS INTEGER),CAST(excluded.value AS INTEGER))",
+                [user.to_string()],
+            )
+        })
+        .map_err(|_| "storage")?;
+    Ok((account, messages))
+}
+
+impl Identity {
+    pub(super) fn confirm(
+        &mut self,
+        secret: &str,
+        password: &str,
+    ) -> Result<Confirmed, &'static str> {
+        let (user, hash, address, fresh): (i64, String, String, bool) = self
+            .db
+            .query_row(
+                concat!(
+                    "SELECT u.id,u.password_hash,u.address,
+                            coalesce(auth_at>unixepoch('subsec')-?2,0)
+                     FROM users u JOIN browsers b ON b.user_id=u.id WHERE b.digest=?1 AND ",
+                    live!()
+                ),
+                params![digest(secret), FRESH_SECONDS],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()
+            .map_err(|_| "storage")?
+            .ok_or("credentials")?;
+        let mut attempt = None;
+        if hash == NO_PASSWORD {
+            // There is nothing to type, so the sign-in itself must be recent.
+            if !fresh {
+                return Err("credentials");
+            }
+        } else {
+            attempt = Some(
+                self.reserve_attempt(&attempt_key("verify", &address), None)?
+                    .ok_or("credentials")?,
+            );
+            if !verify_password(password, &hash) {
+                return Err("credentials");
+            }
+        }
+        Ok(Confirmed {
+            user,
+            address,
+            hash,
+            attempt,
+        })
+    }
+
+    pub(super) fn update_own(&mut self, secret: &str, fields: &[String]) -> Reply {
+        self.change(|tx| {
+            let user = signed_in(tx, secret)?;
+            update(tx, user, fields)?;
+            Ok((vec![], vec![]))
+        })
+    }
+
+    pub(super) fn delete_own(&mut self, secret: &str, password: &str) -> Reply {
+        let who = self.confirm(secret, password)?;
+        self.change(|tx| {
+            who.check(tx, secret)?;
+            Ok((vec![], remove(tx, who.user)?.1))
+        })
+    }
+
+    /// One transaction, then the messages that it made useless.
+    fn change(
+        &mut self,
+        work: impl FnOnce(&Connection) -> Result<(Vec<String>, Vec<(Purpose, String)>), &'static str>,
+    ) -> Reply {
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| "storage")?;
+        let (values, messages) = work(&tx)?;
+        tx.commit().map_err(|_| "storage")?;
+        mailer::remove(self.outbox.as_deref(), &messages);
+        Ok(values)
+    }
+}
+
+/// `accounts` in the configuration. The host cannot say which package sent a
+/// frame, so an application proves itself with a key that only it can read.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Access {
+    key_digest: String,
+    allow: Vec<Power>,
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "camelCase")]
+enum Power {
+    Read,
+    SignIn,
+    Manage,
+    Import,
+}
+
+impl Access {
+    pub(super) fn check(&self) -> Result<(), &'static str> {
+        if is_token(&self.key_digest) {
+            Ok(())
+        } else {
+            Err("configuration")
+        }
+    }
+
+    fn allows(&self, key: &str, power: Power) -> bool {
+        is_token(key) && digest(key) == self.key_digest && self.allow.contains(&power)
+    }
+}
+
+fn identifier(text: &str) -> Result<i64, &'static str> {
+    bound(text, 1, i64::MAX)
+}
+
+/// A time in the past, in milliseconds. Empty means unknown.
+fn past(db: &Connection, text: &str) -> Result<Option<i64>, &'static str> {
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let now: i64 = db
+        .query_row(concat!("SELECT ", now!()), [], |row| row.get(0))
+        .map_err(|_| "storage")?;
+    bound(text, 0, now).map(Some)
+}
+
+impl Identity {
+    pub(super) fn accounts(&mut self, op: &str, key: &str, args: &[String]) -> Reply {
+        let op = op.strip_prefix("auth.accounts.").ok_or("operation")?;
+        let power = match op {
+            "find" | "findAddress" | "findSubject" | "count" | "list" => Power::Read,
+            "login" => Power::SignIn,
+            "create" | "update" | "setAddress" | "setPassword" | "markVerified" | "signOut"
+            | "delete" => Power::Manage,
+            "import" => Power::Import,
+            _ => return Err("operation"),
+        };
+        if !self.access.as_ref().is_some_and(|a| a.allows(key, power)) {
+            return Err("denied");
+        }
+        match (op, args) {
+            ("find", [id]) => find(&self.db, identifier(id)?),
+            ("findAddress", [email]) => self.look_up("u.address", &address(email)?),
+            ("findSubject", [subject]) => self.look_up("u.subject", subject),
+            ("count", []) => self
+                .db
+                .query_row("SELECT count(*) FROM users", [], |row| row.get::<_, i64>(0))
+                .map(|n| vec![n.to_string()])
+                .map_err(|_| "storage"),
+            ("list", [after, limit]) => {
+                self.page(bound(after, 0, i64::MAX)?, bound(limit, 1, MAX_PAGE)?)
+            }
+            ("login", [secret, id, ttl, idle]) => {
+                let id = identifier(id)?;
+                let (ttl, idle) = lifetime(ttl, std::slice::from_ref(idle))?;
+                debug_assert!(ttl <= MAX_SESSION);
+                if !secret.is_empty() && !is_token(secret) {
+                    return Err("input");
+                }
+                let next = token()?;
+                self.change(|tx| {
+                    find(tx, id)?;
+                    // Whatever this browser held before ends with it.
+                    tx.execute("DELETE FROM browsers WHERE digest=?1", [digest(secret)])
+                        .map_err(|_| "storage")?;
+                    open_browser(tx, &next, id, ttl, idle, "app")?;
+                    Ok((vec![next.clone(), ttl.to_string()], vec![]))
+                })
+            }
+            ("create", [email, password, name, facts, verified]) => {
+                let hash = if password.is_empty() {
+                    NO_PASSWORD.to_owned()
+                } else {
+                    validate_new_password(password)?;
+                    hash_password(password)?
+                };
+                let verified = match verified.as_str() {
+                    "1" => true,
+                    "0" => false,
+                    _ => return Err("input"),
+                };
+                let profile = profile(&[name.clone(), facts.clone()])?;
+                self.add(email, &hash, &profile, |tx, user| {
+                    if verified {
+                        mark_verified(tx, user)
+                    } else {
+                        Ok(())
+                    }
+                })
+            }
+            ("import", [email, encoded, name, facts, created, verified]) => {
+                let created = past(&self.db, created)?;
+                let verified = past(&self.db, verified)?;
+                // The verifier must never take its memory use from imported
+                // data, so only the provider's own settings are kept.
+                let kept = own_profile(encoded).is_some();
+                let hash = if kept { encoded } else { NO_PASSWORD };
+                let profile = profile(&[name.clone(), facts.clone()])?;
+                let mut account = self.add(email, hash, &profile, |tx, user| {
+                    tx.execute(
+                        "UPDATE users SET created_at=?2,verified_at=?3 WHERE id=?1",
+                        params![user, created, verified],
+                    )
+                    .map(|_| ())
+                    .map_err(|_| "storage")
+                })?;
+                account.push(u8::from(kept).to_string());
+                Ok(account)
+            }
+            ("update", [id, fields @ ..]) => {
+                let id = identifier(id)?;
+                self.change(|tx| update(tx, id, fields).map(|()| (vec![], vec![])))
+            }
+            ("setAddress", [id, email]) => {
+                let (id, email) = (identifier(id)?, address(email)?);
+                self.change(|tx| Ok((vec![], set_address(tx, id, &email, false)?)))
+            }
+            ("setPassword", [id, password]) => {
+                let id = identifier(id)?;
+                validate_new_password(password)?;
+                let hash = hash_password(password)?;
+                self.change(|tx| {
+                    find(tx, id)?;
+                    Ok((vec![], replace_password(tx, id, &hash)?))
+                })
+            }
+            ("markVerified", [id]) => {
+                let id = identifier(id)?;
+                self.change(|tx| mark_verified(tx, id).map(|()| (vec![], vec![])))
+            }
+            ("signOut", [id]) => {
+                let id = identifier(id)?;
+                self.change(|tx| {
+                    find(tx, id)?;
+                    Ok((vec![], revoke(tx, id)?))
+                })
+            }
+            ("delete", [id]) => {
+                let id = identifier(id)?;
+                self.change(|tx| remove(tx, id))
+            }
+            _ => Err("operation"),
+        }
+    }
+
+    fn look_up(&self, column: &'static str, value: &str) -> Reply {
+        let sql = format!(
+            concat!("SELECT ", columns!(), " FROM users u WHERE {}=?1"),
+            column
+        );
+        self.db
+            .query_row(&sql, [value], |row| record(row, 0))
+            .optional()
+            .map_err(|_| "storage")?
+            .ok_or("missing")
+    }
+
+    fn page(&self, after: i64, limit: i64) -> Reply {
+        let run = || -> rusqlite::Result<Vec<String>> {
+            let mut statement = self.db.prepare(concat!(
+                "SELECT ",
+                columns!(),
+                " FROM users u WHERE u.id>?1 ORDER BY u.id LIMIT ?2"
+            ))?;
+            let mut rows = statement.query([after, limit])?;
+            let mut values = vec![];
+            while let Some(row) = rows.next()? {
+                values.extend(record(row, 0)?);
+            }
+            Ok(values)
+        };
+        run().map_err(|_| "storage")
+    }
+
+    /// A new account from the application itself, outside the sign-up limit.
+    fn add(
+        &mut self,
+        email: &str,
+        hash: &str,
+        profile: &Profile,
+        then: impl FnOnce(&Connection, i64) -> Result<(), &'static str>,
+    ) -> Reply {
+        let email = address(email)?;
+        self.change(|tx| {
+            let created = insert(tx, &email, hash, profile)?.ok_or("duplicate")?;
+            let user = identifier(&created[0])?;
+            then(tx, user)?;
+            Ok((find(tx, user)?, vec![]))
+        })
+    }
+}

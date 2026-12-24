@@ -38,6 +38,12 @@ struct Config {
     auth_throttle: Option<identity::AuthThrottle>,
     #[serde(rename = "recoveryOutbox")]
     recovery_outbox: Option<String>,
+    #[serde(deserialize_with = "object")]
+    accounts: Option<identity::Access>,
+    #[serde(deserialize_with = "object")]
+    mail: Option<identity::MailSettings>,
+    #[serde(deserialize_with = "object")]
+    codes: Option<identity::Lifetimes>,
     jobs: Option<String>,
     #[serde(deserialize_with = "shared::config")]
     shared: Option<shared::Config>,
@@ -63,6 +69,16 @@ fn auth_throttle<'de, D: serde::Deserializer<'de>>(
         }
     }
     input.deserialize_map(Policy).map(Some)
+}
+
+/// As `auth_throttle`, for settings that turn something on: only an object.
+fn object<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
+    input: D,
+) -> Result<Option<T>, D::Error> {
+    let fields = serde_json::Map::deserialize(input)?;
+    serde_json::from_value(serde_json::Value::Object(fields))
+        .map(Some)
+        .map_err(serde::de::Error::custom)
 }
 
 struct Services {
@@ -107,7 +123,12 @@ fn config(path: &Path) -> Result<Config, &'static str> {
 
 impl Services {
     fn open(c: Config) -> Result<Self, &'static str> {
-        if (c.recovery_outbox.is_some() || c.auth_throttle.is_some()) && c.identity.is_none() {
+        let accounts = c.recovery_outbox.is_some()
+            || c.auth_throttle.is_some()
+            || c.accounts.is_some()
+            || c.mail.is_some()
+            || c.codes.is_some();
+        if accounts && c.identity.is_none() {
             return Err("configuration");
         }
         if c.database_ca.is_some() && c.database.is_none() {
@@ -137,7 +158,8 @@ impl Services {
             .as_deref()
             .map(|path| {
                 identity::Identity::open(path, c.auth_throttle.unwrap_or_default())?
-                    .with_recovery_outbox(c.recovery_outbox.as_deref())
+                    .with_recovery_outbox(c.recovery_outbox.as_deref())?
+                    .with_accounts(c.accounts, c.mail, c.codes)
             })
             .transpose()?;
         let oidc = match (c.oidc, &identity) {

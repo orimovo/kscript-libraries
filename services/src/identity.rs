@@ -5,18 +5,38 @@ use hmac::{Hmac, KeyInit, Mac};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::{
-    fs,
-    io::Write,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 type Reply = Result<Vec<String>, &'static str>;
 
+// A browser session is live until its fixed end and, with a quiet limit, only
+// while somebody uses it.
+macro_rules! live {
+    () => {
+        "expires_at>unixepoch('subsec')
+         AND (idle_seconds IS NULL OR seen_at+idle_seconds>unixepoch('subsec'))"
+    };
+}
+
+mod accounts;
+mod codes;
+mod mailer;
+
+use codes::Purpose;
+pub use accounts::Access;
+pub use codes::Lifetimes;
+pub use mailer::Settings as MailSettings;
+
 pub struct Identity {
     db: Connection,
+    path: PathBuf,
     throttle: AuthThrottle,
     outbox: Option<PathBuf>,
+    mail: Option<mailer::Mail>,
+    codes: Lifetimes,
+    access: Option<Access>,
 }
 
 #[derive(serde::Deserialize)]
@@ -37,8 +57,15 @@ impl Default for AuthThrottle {
 
 const MAX_PENDING_ATTEMPTS: i64 = 16_384;
 const GUEST_SECONDS: i64 = 900;
-const RECOVERY_SECONDS: i64 = 900;
 const RECOVERY_COOLDOWN: i64 = 60;
+const MAX_SESSION: i64 = 2_592_000;
+const MIN_IDLE: i64 = 300;
+/// How often a visit is written down for a session with a quiet limit.
+const SEEN_SECONDS: i64 = 60;
+const MINIMUM_PASSWORD: usize = 15;
+/// Kept instead of a hash by an account that has no password. No password
+/// verifies against it.
+const NO_PASSWORD: &str = "!";
 const MAX_MAC_KEY: usize = 1024;
 const MAX_MAC_MESSAGE: usize = 65_536;
 
@@ -64,7 +91,7 @@ fn proof(secret: &str, submitted: &str) -> Result<(), &'static str> {
 }
 
 fn validate_new_password(password: &str) -> Result<(), &'static str> {
-    if password.len() > 1024 || password.chars().count() < 15 {
+    if password.len() > 1024 || password.chars().count() < MINIMUM_PASSWORD {
         return Err("input");
     }
     Ok(())
@@ -174,17 +201,23 @@ fn verify_password(password: &str, encoded: &str) -> bool {
     if password.is_empty() || password.len() > 1024 || encoded.len() > 128 {
         return false;
     }
-    let Ok(hash) = PasswordHash::new(encoded) else {
+    let Some(hash) = own_profile(encoded) else {
         return false;
     };
-    hash.algorithm.as_str() == "argon2id"
+    Argon2::default()
+        .verify_password(password.as_bytes(), &hash)
+        .is_ok()
+}
+
+fn own_profile(encoded: &str) -> Option<PasswordHash<'_>> {
+    let hash = PasswordHash::new(encoded).ok()?;
+    (encoded.len() <= 128
+        && hash.algorithm.as_str() == "argon2id"
         && hash.version == Some(19)
         && hash.params.as_str() == "m=19456,t=2,p=1"
         && hash.salt.is_some_and(|salt| salt.as_str().len() == 22)
-        && hash.hash.is_some_and(|output| output.len() == 32)
-        && Argon2::default()
-            .verify_password(password.as_bytes(), &hash)
-            .is_ok()
+        && hash.hash.is_some_and(|output| output.len() == 32))
+    .then_some(hash)
 }
 
 // Errors carry a fixed code. Never add the key or message to them.
@@ -415,7 +448,7 @@ impl Identity {
         {
             return Err("configuration");
         }
-        let db = database(
+        let mut db = database(
             path,
             i32::from_be_bytes(*b"KSID"),
             "
@@ -461,10 +494,15 @@ impl Identity {
         ",
         )
         .map_err(|_| "storage")?;
+        accounts::migrate(&mut db)?;
         Ok(Self {
             db,
+            path: path.into(),
             throttle,
             outbox: None,
+            mail: None,
+            codes: Lifetimes::default(),
+            access: None,
         })
     }
 
@@ -526,18 +564,47 @@ impl Identity {
         if let Some(path) = path {
             let dir = Path::new(path);
             self.outbox = Some(dir.to_owned());
-            self.cleanup_resets()?;
+            self.sweep()?;
         }
+        Ok(self)
+    }
+
+    /// The operator's settings for powers over all accounts and for mail with
+    /// links. Without them those operations stay off.
+    pub fn with_accounts(
+        mut self,
+        access: Option<Access>,
+        mail: Option<MailSettings>,
+        codes: Option<Lifetimes>,
+    ) -> Result<Self, &'static str> {
+        if let Some(access) = &access {
+            access.check()?;
+        }
+        if let Some(codes) = codes {
+            self.codes = codes.checked()?;
+        }
+        if let Some(settings) = mail {
+            let dir = self.outbox.as_deref().ok_or("configuration")?;
+            self.mail = Some(mailer::Mail::open(settings, dir, &self.path)?);
+        }
+        self.access = access;
         Ok(self)
     }
 
     pub fn call(&mut self, fields: &[String]) -> Reply {
         match fields {
-            [op, email, password] if op == "auth.register" => self.register(email, password, None),
-            [op, email, password, ttl] if op == "auth.login" => {
-                self.login(email, password, bound(ttl, 1, 2_592_000)?, None)
+            [op, email, password, profile @ ..] if op == "auth.register" => {
+                let created = self.register(email, password, accounts::profile(profile)?, None)?;
+                Ok(short(created, 0, !profile.is_empty()))
             }
-            [op, token] if op == "auth.user" => self.user(token),
+            [op, email, password, ttl] if op == "auth.login" => {
+                self.login(email, password, bound(ttl, 1, MAX_SESSION)?, None, None)
+            }
+            // A library that knows the full record asks for it by name.
+            [op, token, version @ ..] if op == "auth.user" => {
+                let full = full(version)?;
+                Ok(short(self.user(token)?, 0, full))
+            }
             [op, token] if op == "auth.logout" => {
                 let changed = self
                     .db
@@ -549,7 +616,10 @@ impl Identity {
                 Ok(vec![changed.to_string()])
             }
             [op] if op == "auth.beginBrowser" => self.begin_browser(),
-            [op, secret] if op == "auth.browser" => self.browser(secret),
+            [op, secret, version @ ..] if op == "auth.browser" => {
+                let full = full(version)?;
+                Ok(short(self.browser(secret)?, 1, full))
+            }
             [op, secret, submitted, args @ ..]
                 if matches!(
                     op.as_str(),
@@ -561,22 +631,34 @@ impl Identity {
                         | "auth.changePassword"
                         | "auth.requestRecovery"
                         | "auth.resetPassword"
+                        | "auth.update"
+                        | "auth.deleteAccount"
+                        | "auth.requestCode"
+                        | "auth.redeemCode"
                 ) =>
             {
                 proof(secret, submitted)?;
                 match (op.as_str(), args) {
-                    ("auth.browserPost", []) => self.browser(secret),
-                    ("auth.browserRegister", [email, password]) => {
-                        match self.register(email, password, Some(secret)) {
+                    ("auth.browserPost", version) => {
+                        let full = full(version)?;
+                        Ok(short(self.browser(secret)?, 1, full))
+                    }
+                    ("auth.browserRegister", [email, password, profile @ ..]) => {
+                        let profile = accounts::profile(profile)?;
+                        match self.register(email, password, profile, Some(secret)) {
                             Ok(_) | Err("duplicate") => Ok(vec![]),
                             other => other,
                         }
                     }
-                    ("auth.browserLogin", [email, password, ttl]) => {
-                        self.login(email, password, bound(ttl, 1, 2_592_000)?, Some(secret))
+                    ("auth.browserLogin", [email, password, ttl, idle @ ..]) => {
+                        let (ttl, idle) = lifetime(ttl, idle)?;
+                        self.login(email, password, ttl, idle, Some(secret))
                     }
                     ("auth.browserRotate", []) => self.rotate(secret),
                     ("auth.browserLogout", []) => self.end_browser(secret),
+                    ("auth.browserLogout", [all]) if all == "everywhere" => {
+                        self.end_everywhere(secret)
+                    }
                     ("auth.changePassword", [current, password]) => {
                         self.change_password(secret, current, password)
                     }
@@ -584,22 +666,36 @@ impl Identity {
                     ("auth.resetPassword", [code, password]) => {
                         self.reset_password(secret, code, password)
                     }
+                    ("auth.update", changes) => self.update_own(secret, changes),
+                    ("auth.deleteAccount", [password]) => self.delete_own(secret, password),
+                    ("auth.requestCode", [purpose, args @ ..]) => {
+                        self.request_code(secret, purpose, args)
+                    }
+                    ("auth.redeemCode", [purpose, code, args @ ..]) => {
+                        self.redeem_code(secret, purpose, code, args)
+                    }
                     _ => Err("operation"),
                 }
+            }
+            [op, key, args @ ..] if op.starts_with("auth.accounts.") => {
+                self.accounts(op, key, args)
             }
             _ => Err("operation"),
         }
     }
 
-    fn register(&mut self, email: &str, password: &str, guest: Option<&str>) -> Reply {
+    fn register(
+        &mut self,
+        email: &str,
+        password: &str,
+        profile: accounts::Profile,
+        guest: Option<&str>,
+    ) -> Reply {
         let address = address(email)?;
         validate_new_password(password)?;
         self.reserve_attempt(&attempt_key("register", &address), guest)?
             .ok_or("duplicate")?;
         let hash = hash_password(password)?;
-        // An identity store may be replaced independently of application data.
-        // Never recycle the public owner key, even when rowids start over.
-        let subject = token()?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -607,21 +703,36 @@ impl Identity {
         if let Some(secret) = guest {
             require_guest(&tx, secret)?;
         }
-        let id: i64 = tx
-            .query_row(
-                "INSERT INTO users(address,password_hash,subject) VALUES(?1,?2,?3)
-             ON CONFLICT(address) DO NOTHING RETURNING id",
-                params![address, hash, subject],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|_| "storage")?
-            .ok_or("duplicate")?;
+        let created = accounts::insert(&tx, &address, &hash, &profile)?.ok_or("duplicate")?;
         tx.commit().map_err(|_| "storage")?;
-        Ok(vec![id.to_string(), address, subject])
+        Ok(created)
     }
 
-    fn login(&mut self, email: &str, password: &str, ttl: i64, guest: Option<&str>) -> Reply {
+    fn login(
+        &mut self,
+        email: &str,
+        password: &str,
+        ttl: i64,
+        idle: Option<i64>,
+        guest: Option<&str>,
+    ) -> Reply {
+        let start = Instant::now();
+        let result = self.verified_login(email, password, ttl, idle, guest);
+        // One refusal also writes a mail. Hide the time that takes.
+        if result == Err("credentials") && self.outbox.is_some() {
+            pad(start, REFUSED);
+        }
+        result
+    }
+
+    fn verified_login(
+        &mut self,
+        email: &str,
+        password: &str,
+        ttl: i64,
+        idle: Option<i64>,
+        guest: Option<&str>,
+    ) -> Reply {
         if password.is_empty() || password.len() > 1024 {
             return Err("credentials");
         }
@@ -632,17 +743,26 @@ impl Identity {
             .db
             .query_row(
                 "SELECT id,password_hash FROM users WHERE address=?1",
-                [address],
+                [&address],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
             .map_err(|_| "storage")?;
-        let Some((id, hash)) = user else {
-            // Avoid skipping the costly work just because no account matched.
+        let Some((id, hash)) = user.filter(|(_, hash)| hash != NO_PASSWORD) else {
+            // Avoid skipping the costly work just because no account matched
+            // or the account has no password.
             hash_password(password)?;
             return Err("credentials");
         };
         if !verify_password(password, &hash) {
+            return Err("credentials");
+        }
+        if password.chars().count() < MINIMUM_PASSWORD {
+            // Only an imported account can have one. Its owner chooses a new
+            // password through the mailbox. The attempt stays counted.
+            if self.outbox.is_some() {
+                self.mail_reset(None, &address)?;
+            }
             return Err("credentials");
         }
 
@@ -672,10 +792,7 @@ impl Identity {
         .map_err(|_| "storage")?;
         if let Some(secret) = guest {
             consume_guest(&tx, secret)?;
-            tx.execute(
-                "INSERT INTO browsers(digest,user_id,expires_at) VALUES(?1,?2,unixepoch('subsec')+?3)",
-                params![digest(&token), id, ttl],
-            ).map_err(|_| "storage")?;
+            accounts::open_browser(&tx, &token, id, ttl, idle, "password")?;
             tx.commit().map_err(|_| "storage")?;
             return Ok(vec![token, ttl.to_string()]);
         }
@@ -699,17 +816,11 @@ impl Identity {
             return Err("missing");
         }
         let mut statement = self.db.prepare_cached(
-            "SELECT users.id,users.address,users.subject FROM sessions JOIN users ON users.id=sessions.user_id
-             WHERE sessions.digest=?1 AND sessions.expires_at>unixepoch('subsec')",
+            concat!("SELECT ", accounts::columns!(), " FROM sessions s JOIN users u ON u.id=s.user_id
+             WHERE s.digest=?1 AND s.expires_at>unixepoch('subsec')"),
         ).map_err(|_| "storage")?;
         statement
-            .query_row([digest(token)], |row| {
-                Ok(vec![
-                    row.get::<_, i64>(0)?.to_string(),
-                    row.get(1)?,
-                    row.get(2)?,
-                ])
-            })
+            .query_row([digest(token)], |row| accounts::record(row, 0))
             .optional()
             .map_err(|_| "storage")?
             .ok_or("missing")
@@ -743,23 +854,46 @@ impl Identity {
         if !is_token(secret) {
             return Err("credentials");
         }
-        self.db
+        let key = digest(secret);
+        let (live, stale, values): (bool, bool, Vec<String>) = self
+            .db
             .query_row(
-                "SELECT b.user_id,u.address,u.subject FROM browsers b
-             LEFT JOIN users u ON u.id=b.user_id
-             WHERE b.digest=?1 AND b.expires_at>unixepoch('subsec')",
-                [digest(secret)],
+                concat!(
+                    "SELECT ",
+                    live!(),
+                    ",coalesce(seen_at<unixepoch('subsec')-?2,0),b.user_id IS NOT NULL,",
+                    accounts::columns!(),
+                    " FROM browsers b LEFT JOIN users u ON u.id=b.user_id WHERE b.digest=?1"
+                ),
+                params![key, SEEN_SECONDS],
                 |row| {
                     let mut values = vec![csrf(secret)];
-                    if let Some(id) = row.get::<_, Option<i64>>(0)? {
-                        values.extend([id.to_string(), row.get(1)?, row.get(2)?]);
+                    if row.get(2)? {
+                        values.extend(accounts::record(row, 3)?);
                     }
-                    Ok(values)
+                    Ok((row.get(0)?, row.get(1)?, values))
                 },
             )
             .optional()
             .map_err(|_| "storage")?
-            .ok_or("credentials")
+            .ok_or("credentials")?;
+        if !live {
+            self.db
+                .execute(
+                    concat!("DELETE FROM browsers WHERE digest=?1 AND NOT (", live!(), ")"),
+                    [key],
+                )
+                .map_err(|_| "storage")?;
+            return Err("credentials");
+        }
+        if stale {
+            // A visit that cannot be written ends the session early, never late.
+            let _ = self.db.execute(
+                concat!("UPDATE browsers SET seen_at=unixepoch('subsec') WHERE digest=?1 AND ", live!()),
+                [key],
+            );
+        }
+        Ok(values)
     }
 
     fn rotate(&mut self, secret: &str) -> Reply {
@@ -768,9 +902,11 @@ impl Identity {
         let remaining: i64 = self
             .db
             .query_row(
-                "UPDATE browsers SET digest=?1 WHERE digest=?2 AND user_id IS NOT NULL
-             AND expires_at>unixepoch('subsec')
-             RETURNING max(1,CAST(expires_at-unixepoch('subsec') AS INTEGER))",
+                concat!(
+                    "UPDATE browsers SET digest=?1 WHERE digest=?2 AND user_id IS NOT NULL AND ",
+                    live!(),
+                    " RETURNING max(1,CAST(expires_at-unixepoch('subsec') AS INTEGER))"
+                ),
                 params![digest(&next), digest(secret)],
                 |row| row.get(0),
             )
@@ -782,7 +918,7 @@ impl Identity {
 
     fn end_browser(&mut self, secret: &str) -> Reply {
         let changed = self.db.execute(
-            "DELETE FROM browsers WHERE digest=?1 AND user_id IS NOT NULL AND expires_at>unixepoch('subsec')",
+            concat!("DELETE FROM browsers WHERE digest=?1 AND user_id IS NOT NULL AND ", live!()),
             [digest(secret)]
         ).map_err(|_| "storage")?;
         if changed == 0 {
@@ -798,8 +934,11 @@ impl Identity {
         let (user, hash, address): (i64, String, String) = self
             .db
             .query_row(
-                "SELECT u.id,u.password_hash,u.address FROM users u JOIN browsers b ON b.user_id=u.id
-             WHERE b.digest=?1 AND b.expires_at>unixepoch('subsec')",
+                concat!(
+                    "SELECT u.id,u.password_hash,u.address FROM users u JOIN browsers b
+                     ON b.user_id=u.id WHERE b.digest=?1 AND ",
+                    live!()
+                ),
                 [digest(secret)],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
@@ -819,20 +958,12 @@ impl Identity {
             .map_err(|_| "storage")?;
         // Check again after password hashing in case another worker revoked
         // this session, changed the password or rotated its key.
-        let active: bool = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM browsers WHERE digest=?1 AND user_id=?2
-             AND expires_at>unixepoch('subsec'))",
-                params![digest(secret), user],
-                |row| row.get(0),
-            )
-            .map_err(|_| "storage")?;
-        if !active {
+        if accounts::signed_in(&tx, secret)? != user {
             return Err("credentials");
         }
         let revoked = replace_password(&tx, user, &next)?;
         tx.commit().map_err(|_| "storage")?;
-        remove_message(self.outbox.as_deref(), revoked.as_deref());
+        mailer::remove(self.outbox.as_deref(), &revoked);
         Ok(vec![])
     }
 
@@ -856,48 +987,39 @@ impl Identity {
             .map_err(|_| "storage")?;
         consume_guest(&tx, secret)?;
         let user = reset_user(&tx, &key)?;
-        replace_password(&tx, user, &next)?;
+        let revoked = replace_password(&tx, user, &next)?;
+        // The code went to the stored address and nowhere else.
+        accounts::mark_verified(&tx, user)?;
         tx.commit().map_err(|_| "storage")?;
-        remove_message(self.outbox.as_deref(), Some(&key));
+        mailer::remove(self.outbox.as_deref(), &revoked);
         Ok(vec![])
     }
 
-    fn cleanup_resets(&mut self) -> Result<(), &'static str> {
-        let dir = self.outbox.as_deref().ok_or("denied")?;
-        private_directory(dir)?;
+    fn end_everywhere(&mut self, secret: &str) -> Reply {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| "storage")?;
-        {
-            let mut statement = tx
-                .prepare(
-                    "DELETE FROM password_resets WHERE user_id IN
-                 (SELECT user_id FROM password_resets WHERE expires_at<=unixepoch() LIMIT 128)
-                 RETURNING digest",
-                )
-                .map_err(|_| "storage")?;
-            let mut rows = statement.query([]).map_err(|_| "storage")?;
-            while let Some(row) = rows.next().map_err(|_| "storage")? {
-                let key: String = row.get(0).map_err(|_| "storage")?;
-                remove_message(Some(dir), Some(&key));
-            }
-        }
-        tx.commit().map_err(|_| "storage")
+        let user = accounts::signed_in(&tx, secret)?;
+        let revoked = revoke(&tx, user)?;
+        tx.commit().map_err(|_| "storage")?;
+        mailer::remove(self.outbox.as_deref(), &revoked);
+        Ok(vec![])
     }
 
     fn request_recovery(&mut self, secret: &str, email: &str) -> Reply {
         let email = address(email)?;
-        self.cleanup_resets()?;
+        self.sweep()?;
         let start = Instant::now();
-        let result = self.queue_recovery(secret, &email);
+        let result = self.mail_reset(Some(secret), &email);
         // Avoid a fast miss for unknown and throttled addresses. Do not hold
         // a DB lock while padding. The caller must also rate-limit requests.
-        std::thread::sleep(Duration::from_millis(50).saturating_sub(start.elapsed()));
+        pad(start, QUEUED);
         result
     }
 
-    fn queue_recovery(&mut self, secret: &str, email: &str) -> Reply {
+    // Without a guest the owner just signed in with a password that is too short.
+    fn mail_reset(&mut self, guest: Option<&str>, email: &str) -> Reply {
         let dir = self.outbox.as_deref().ok_or("denied")?;
         let code = token()?;
         let key = digest(&code);
@@ -905,13 +1027,15 @@ impl Identity {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| "storage")?;
-        require_guest(&tx, secret)?;
+        if let Some(secret) = guest {
+            require_guest(&tx, secret)?;
+        }
         let candidate: Option<(i64, String, i64, Option<String>)> = tx
             .query_row(
                 "SELECT u.id,u.address,unixepoch()+?2,r.digest FROM users u
              LEFT JOIN password_resets r ON r.user_id=u.id
              WHERE u.address=?1 AND (r.user_id IS NULL OR r.expires_at<=unixepoch()+?2-?3)",
-                params![email, RECOVERY_SECONDS, RECOVERY_COOLDOWN],
+                params![email, self.codes.reset, RECOVERY_COOLDOWN],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()
@@ -926,20 +1050,63 @@ impl Identity {
         ).map_err(|_| "storage")?;
         // Deliver only to the stored address. No address, code, path or
         // delivery status ever comes back across the service protocol.
-        let message = serde_json::json!({
-            "kind":"password-reset-v1", "address":recipient, "code":code, "expiresAt":expires*1000
-        });
-        if publish(dir, &key, &message.to_string()).is_err() {
+        let message = mailer::compose(
+            self.mail.as_ref(),
+            Purpose::Reset,
+            &recipient,
+            &code,
+            expires - self.codes.reset,
+            self.codes.reset,
+        );
+        if mailer::publish(dir, Purpose::Reset, &key, &message).is_err() {
             // Roll back the new digest while keeping a previous valid code.
             // The public response must not reveal that this account exists.
             return Ok(vec![]);
         }
         if tx.commit().is_err() {
-            remove_message(Some(dir), Some(&key));
+            mailer::remove(Some(dir), &[(Purpose::Reset, key)]);
             return Err("storage");
         }
-        remove_message(Some(dir), previous.as_deref());
+        let previous: Vec<_> = previous.map(|key| (Purpose::Reset, key)).into_iter().collect();
+        mailer::remove(Some(dir), &previous);
+        mailer::wake(self.mail.as_ref());
         Ok(vec![])
+    }
+}
+
+// Both hide how long a write took. A public endpoint still needs its own limit.
+const QUEUED: Duration = Duration::from_millis(50);
+const REFUSED: Duration = Duration::from_millis(100);
+
+fn pad(start: Instant, floor: Duration) {
+    std::thread::sleep(floor.saturating_sub(start.elapsed()));
+}
+
+/// Whether the caller reads the full account record.
+fn full(version: &[String]) -> Result<bool, &'static str> {
+    match version {
+        [] => Ok(false),
+        [version] if version == "v2" => Ok(true),
+        _ => Err("operation"),
+    }
+}
+
+/// An older library reads only the ID, address and subject.
+fn short(mut values: Vec<String>, before: usize, full: bool) -> Vec<String> {
+    if !full {
+        values.truncate(before + 3);
+    }
+    values
+}
+
+/// The fixed end of a session and its quiet limit, both in seconds.
+fn lifetime(ttl: &str, idle: &[String]) -> Result<(i64, Option<i64>), &'static str> {
+    let ttl = bound(ttl, 1, MAX_SESSION)?;
+    match idle {
+        [] => Ok((ttl, None)),
+        [idle] if idle.is_empty() => Ok((ttl, None)),
+        [idle] => Ok((ttl, Some(bound(idle, MIN_IDLE, ttl)?))),
+        _ => Err("operation"),
     }
 }
 
@@ -981,13 +1148,17 @@ fn reset_user(db: &Connection, key: &str) -> Result<i64, &'static str> {
 }
 
 fn replace_password(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &Connection,
     user: i64,
     hash: &str,
-) -> Result<Option<String>, &'static str> {
+) -> Result<Vec<(Purpose, String)>, &'static str> {
     let address: String = tx
         .query_row(
-            "UPDATE users SET password_hash=?1 WHERE id=?2 RETURNING address",
+            concat!(
+                "UPDATE users SET password_hash=?1,updated_at=",
+                accounts::now!(),
+                " WHERE id=?2 RETURNING address"
+            ),
             params![hash, user],
             |row| row.get(0),
         )
@@ -997,17 +1168,17 @@ fn replace_password(
         [attempt_key("verify", &address)],
     )
     .map_err(|_| "storage")?;
-    tx.execute("DELETE FROM sessions WHERE user_id=?1", [user])
+    revoke(tx, user)
+}
+
+/// Ends every session of an account and its unused codes. Gives the messages
+/// to take out of the outbox once this is committed.
+fn revoke(db: &Connection, user: i64) -> Result<Vec<(Purpose, String)>, &'static str> {
+    db.execute("DELETE FROM sessions WHERE user_id=?1", [user])
         .map_err(|_| "storage")?;
-    tx.execute("DELETE FROM browsers WHERE user_id=?1", [user])
+    db.execute("DELETE FROM browsers WHERE user_id=?1", [user])
         .map_err(|_| "storage")?;
-    tx.query_row(
-        "DELETE FROM password_resets WHERE user_id=?1 RETURNING digest",
-        [user],
-        |row| row.get(0),
-    )
-    .optional()
-    .map_err(|_| "storage")
+    codes::drop_all(db, user)
 }
 
 fn private_directory(dir: &Path) -> Result<(), &'static str> {
@@ -1032,37 +1203,6 @@ fn private_directory(dir: &Path) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn publish(dir: &Path, key: &str, message: &str) -> std::io::Result<()> {
-    // The operator owns a dedicated directory outside all application file
-    // grants. Publish the complete, synced file without overwriting a name.
-    let pending = dir.join(format!("ks-reset-{key}.pending"));
-    let mut options = fs::OpenOptions::new();
-    options.create_new(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&pending)?;
-    let result = file
-        .write_all(message.as_bytes())
-        .and_then(|_| file.sync_all());
-    drop(file);
-    let result =
-        result.and_then(|_| fs::hard_link(&pending, dir.join(format!("ks-reset-{key}.json"))));
-    let _ = fs::remove_file(pending);
-    result
-}
-
-fn remove_message(dir: Option<&Path>, key: Option<&str>) {
-    if let (Some(dir), Some(key)) = (dir, key)
-        && is_token(key)
-        && private_directory(dir).is_ok()
-    {
-        let _ = fs::remove_file(dir.join(format!("ks-reset-{key}.json")));
-    }
-}
-
 #[cfg(test)]
 #[path = "../../tests/identity_service.rs"]
 mod tests;
@@ -1070,3 +1210,7 @@ mod tests;
 #[cfg(test)]
 #[path = "../../tests/browser_auth_service.rs"]
 mod browser_tests;
+
+#[cfg(test)]
+#[path = "../../tests/accounts_service.rs"]
+mod accounts_tests;

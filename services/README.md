@@ -42,6 +42,9 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `identity` | [Accounts and sessions](../libraries/kscript-auth/README.md) in their own SQLite file |
 | `authThrottle` | Optional [password attempt limits](#limit-password-attempts) shared by all workers using the same `identity` database |
 | `recoveryOutbox` | Optional private directory for [one-time password recovery messages](../examples/browser-auth/README.md). Requires `identity`. Grant access to the trusted sender only and keep the directory outside application file grants. |
+| `mail` | [Links by mail](#mail-links-to-people) to sign in, confirm or change an address, and reset a password. Requires `recoveryOutbox` |
+| `codes` | How long each mailed code works, in seconds |
+| `accounts` | [Powers over every account](#give-an-application-powers-over-accounts) for one application. Requires `identity` |
 | `oidc` | [Sign-in with an OpenID Connect provider](#sign-in-with-openid-connect). Requires `identity` |
 | `jobs` | [Persistent job queue](../libraries/kscript-queue/README.md) in its own SQLite file |
 | `shared` | [Cache, locks and limits](#share-state-between-workers) shared by all workers, in its own SQLite file |
@@ -104,6 +107,81 @@ To override the defaults, supply both integers in the private provider configura
 - Registration has a separate allowance with the same settings. Throttled registrations create no account and have the same result as duplicates. The browser helper returns true for either case. The bearer registration helper returns null.
 
 The database holds up to 16,384 reservations, keyed by a digest of the operation and folded address. Protect these digests as sensitive data. Each new attempt removes up to 128 expired rows. At capacity, new checks and registrations fail closed until space becomes available. Public services should also limit traffic by client and in aggregate at the trusted proxy. The provider cannot identify the originating client. An attacker can spend another person's allowance, and a flood of distinct addresses can fill the shared limit.
+
+## Mail links to people
+
+From 0.1.0-rc.18 the provider writes and sends the messages of [kscript/auth](../libraries/kscript-auth/README.md#links-by-mail). An application cannot choose the link, the sender or the text.
+
+```json
+{
+  "identity": "/srv/notebook/data/accounts.sqlite",
+  "recoveryOutbox": "/srv/notebook/private/outbox",
+  "mail": {
+    "site": "https://notebook.example",
+    "from": "accounts@notebook.example",
+    "sendgrid": { "key": "replace with the API key" }
+  }
+}
+```
+
+| Property | Rule |
+| --- | --- |
+| `site` | The public HTTPS origin of the application, with no trailing slash |
+| `from` | The sender's address |
+| `paths` | The page of each link: `reset`, `signIn`, `verify`, `address`. Defaults: `/reset-password`, `/sign-in`, `/verify-address`, `/change-address` |
+| `texts` | Your own words: `reset`, `signIn`, `verify`, `address`, `notice`, each with `subject` and `text`. `{site}`, `{minutes}` and `{link}` are filled in. `{link}` must be in each text except `notice` |
+| `sendgrid` | `key`, and `origin` for another service with the same API. Without it, the finished messages stay in the outbox for a sender of your own |
+
+`"codes": {"reset": 900, "signIn": 900, "verify": 3600, "address": 3600}` shows the default times. Each takes 300 to 3600 seconds.
+
+- A thread of the provider sends, so an answer never waits for the mail service. Several workers share an outbox, and a rename decides who sends a message.
+- A refused message is tried again every 30 seconds until its code ends. `ks-mail-error.json` in the outbox then holds the last status and time, and no address. The next message that goes out removes it.
+- A crash between the answer of the mail service and the clean-up can send a message twice.
+
+| File in the outbox | Holds |
+| --- | --- |
+| `ks-{reset,sign-in,verify,address}-<digest of the code>.json` | `kind`, `address`, `code`, `expiresAt`, and with `mail` also `link`, `from`, `subject`, `text` |
+| `ks-notice-<digest>.json` | The notice to the old address. No code |
+| `ks-….<seconds>.claim` | A message that is being sent, or waits for its next try |
+
+## Give an application powers over accounts
+
+From 0.1.0-rc.18 one application can read all accounts, open sessions, manage and import accounts, through [`auth.accounts(key)`](../libraries/kscript-auth/README.md#reach-every-account). All of it is off by default.
+
+```sh
+openssl rand -hex 32 > accounts.key
+tr -d '\n' < accounts.key | openssl dgst -sha256
+```
+
+Put the digest in the provider's configuration. Leave out every power that the application does not need.
+
+```json
+{
+  "identity": "/srv/notebook/data/accounts.sqlite",
+  "accounts": {
+    "keyDigest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "allow": ["read", "signIn"]
+  }
+}
+```
+
+| Power | Allows |
+| --- | --- |
+| `read` | Find, count and list accounts. Never a hash, session or code |
+| `signIn` | Open a browser session for any account, without its password |
+| `manage` | Create, change and delete accounts, set passwords, end sessions |
+| `import` | Bring in accounts with an Argon2id hash |
+
+⚠️ Keep `accounts.key` in a private folder, mode 0600, and give the application that folder with `--read`. An imported package can send frames to the provider, but it cannot read the file. To replace the key, change the digest and restart.
+
+## Upgrade an identity file
+
+| From | What happens on open |
+| --- | --- |
+| Before 0.1.0-rc.18 | New columns and tables. Accounts, passwords, sessions, bearer tokens and reset codes stay. Old accounts have no `createdAt` and count as not confirmed |
+| Back to 0.1.0-rc.16 | It opens the upgraded file. It does not know quiet limits, so such a session lives until its fixed end |
+
+Update the provider before `kscript/auth` 0.1.0-rc.10. The new library throws with an older provider. An older library works with the new provider. Tests: `cargo test --locked --manifest-path services/Cargo.toml accounts_tests` opens [a file that 0.1.0-rc.16 made](../tests/fixtures/identity/make.py), and `python3 -B tests/accounts.py KSCRIPT SERVICE` runs the [accounts example](../examples/accounts/README.md).
 
 ## Reads marked by the host
 
