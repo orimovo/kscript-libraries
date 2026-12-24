@@ -20,6 +20,18 @@ INVALID = [
     'i18n.translate({en: {hello: 42}}, "hello", "en")',
     'i18n.plural(1, "pl")',
     'i18n.longDate("2026-01-01", "cy")',
+    'i18n.number(1234.5, "nl")',
+    'i18n.money(GBP1, "en_GB")',
+    'i18n.percent(0.5, "")',
+    'i18n.ordinal(1, "english")',
+    'i18n.list(["a"], "sv")',
+    'i18n.timeAgo(1h, "ar")',
+    'i18n.longDuration(1h, "ko")',
+    'i18n.fileSize(1, "pl")',
+    'i18n.fileSize(-1, "en")',
+    'i18n.translate({en: {cart: {title: "Basket"}}}, "cart", "en")',
+    'i18n.translate({en: {items: {other: 42}}}, "items", "en", count: 2)',
+    'i18n.translate({pl: {items: {other: "x"}}}, "items", "pl", count: 2)',
 ]
 
 
@@ -68,10 +80,19 @@ def check(kscript, root):
     for call, error in (
         ('i18n.pageLanguage(1, ["en"])', "KS_TYPE"),
         ('i18n.validTag("fr")', "KS_PRIVATE"),
+        ('i18n.number("1234.5", "en")', "KS_TYPE"),
+        ('i18n.number(GBP5, "en")', "KS_TYPE"),
+        ('i18n.number(1, "en", decimals: 16)', "KS_REFINEMENT"),
+        ('i18n.percent(0.5, "en", decimals: -1)', "KS_REFINEMENT"),
+        ('i18n.money(9.5, "en")', "KS_TYPE"),
+        ('i18n.timeAgo(3600, "en")', "KS_TYPE"),
         ('hostRead("secret")', "KS_CALL"),
     ):
         probe("echo " + call)
         cli("check", error=error)
+    probe('let places = "1234567890123456".length\necho i18n.number(1, "en", decimals: places)')
+    cli("check")
+    cli("run", error="KS_REFINEMENT")
     probe('echo i18n.pageLanguage("/", ["en"])')
     with (package / "src" / "index.kscript").open("a", encoding="utf-8") as source:
         source.write("\n// changed after lock\n")

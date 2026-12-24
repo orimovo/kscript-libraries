@@ -101,26 +101,46 @@ export fn languageRedirect(path: string, locales: list<string>, asked: string? =
     return asked == null ? target : target + "?lang=" + chosen
 }
 
-fn message(messages: map, code: string, key: string): string? {
-    let table = messages->get(code, {})
-    if table->type() != "map" => throw LocaleError "Expected a translation table"
-    let text = table->get(key)
-    if not (text == null or text->type() == "string") => throw LocaleError "Expected a string translation"
-    return text
+// A message by its key. A dotted key also reads nested tables, and a count picks a plural form.
+fn message(messages: map, code: string, key: string, count: int?): string? {
+    var found: any = messages->get(code, {})
+    if found->type() != "map" => throw LocaleError "Expected a translation table"
+    if found->has(key) {
+        found = found[key]
+    } else {
+        // Stop at the first missing part, however long the key is.
+        var rest = key
+        var more = true
+        while more and found != null {
+            found = found->type() == "map" ? found->get(rest->before(".")) : null
+            more = rest->contains(".")
+            rest = rest->after(".")
+        }
+    }
+    if count != null and found->type() == "map" {
+        found = found->get(plural(count, code)) ?? found->get("other")
+    }
+    if not (found == null or found->type() == "string") => throw LocaleError "Expected a string translation"
+    return found
 }
 
-/// Split only the original text. A replacement containing another placeholder
-/// is data, regardless of key order.
-export fn translate(messages: map, key: string, locale: string, fallback: string = "en", values: map? = null): string {
-    let text = message(messages, locale, key) ?? message(messages, fallback, key)
+/// The message for a key in a locale, or in `fallback`, or the key itself. `values` fill the `{name}` slots.
+/// With `count`, a message may be a table of plural forms and `{count}` is written for the language.
+export fn translate(messages: map, key: string, locale: string, fallback: string = "en", values: map? = null, count: int? = null): string {
+    let own = message(messages, locale, key, count)
+    let text = own ?? message(messages, fallback, key, count)
     if text == null { return key }
-    if values == null { return text }
+    if values == null and count == null { return text }
+    var slots: map = values ?? {}
+    if count != null and not slots->has("count") { slots = slots->set("count", number(count, own == null ? fallback : locale)) }
+    // Split only the original text. A replacement containing another placeholder
+    // is data, regardless of key order.
     let parts = text->split('{')
     var result = parts[0]
     for part in parts->skip(1) {
         let name = part->before('}')
-        if name != "" and part->contains('}') and values->has(name) {
-            result += values[name]->toString() + part->after('}')
+        if name != "" and part->contains('}') and slots->has(name) {
+            result += slots[name]->toString() + part->after('}')
         } else {
             result += '{' + part
         }
@@ -132,7 +152,7 @@ export fn translate(messages: map, key: string, locale: string, fallback: string
 fn known(locale: string): string {
     let language = locale->lower()->before("-")
     if not validTag(locale) or not (language in ["de", "en", "es", "fr", "it", "ja", "pt", "ru", "zh"]) {
-        throw LocaleError "No plural or date rules for this locale"
+        throw LocaleError "No rules for this locale"
     }
     return language
 }
@@ -192,4 +212,340 @@ export fn longDate(date: string, locale: string): string? {
     if language == "es" or language == "pt" { return "{day} de {name} de {year}" }
     if language == "ru" { return "{day} {name} {year}\u202fг." }
     return "{day} {name} {year}"
+}
+
+// The region of a locale, such as "AT" in de-AT, or "" without one.
+fn regionOf(locale: string): string {
+    for part in locale->split("-")->skip(1) {
+        if part.length == 2 or (part.length == 3 and part->containsOnly("0123456789")) { return part->upper() }
+    }
+    return locale->lower() == "zh-hant" ? "TW" : ""
+}
+
+// Chinese in traditional characters: marked as such, or read where they are used.
+fn traditional(locale: string): bool {
+    let tag = locale->lower() + "-"
+    return tag->contains("-hant-") or (tag->startsWith("zh-") and regionOf(locale) in ["HK", "MO", "TW"] and not tag->contains("-hans-"))
+}
+
+// "" outside Spanish America, "comma" for 1.234,50 and "point" for 1,234.50.
+fn america(language: string, region: string): string {
+    if language != "es" { return "" }
+    if region in ["AR", "BO", "CL", "CO", "CR", "EC", "PY", "UY", "VE"] { return "comma" }
+    return region in ["419", "BR", "BZ", "CU", "DO", "GT", "HN", "MX", "NI", "PA", "PE", "PR", "SV", "US"] ? "point" : ""
+}
+
+fn swiss(language: string, region: string): bool => language in ["de", "it"] and region in ["CH", "LI"]
+
+// Portuguese is written as in Brazil without a region, and as in Portugal elsewhere.
+fn portugal(language: string, region: string): bool => language == "pt" and not (region in ["", "BR"])
+
+// The mark before the decimals, then the mark between groups of digits.
+fn marks(language: string, region: string, price: bool): string {
+    if swiss(language, region) { return ".'" }
+    if language == "fr" {
+        if region == "CH" { return price ? ".'" : ",'" }
+        return region in ["LU", "MA"] ? ",." : region == "CA" ? ",\u00a0" : ",\u202f"
+    }
+    if language == "de" and region == "AT" and not price { return ",\u00a0" }
+    if language == "ru" or portugal(language, region) or "{language}-{region}" in ["en-ZA", "es-CR"] { return ",\u00a0" }
+    return language in ["en", "ja", "zh"] or america(language, region) == "point" ? ".," : ",."
+}
+
+type Decimals with [int] { min: 0, max: 15 }
+
+// Rounds plain digits such as "1234.565" to a number of decimals. It works on
+// the text, so money and large whole numbers keep every digit. A half rounds up.
+fn rounded(digits: string, places: int): string {
+    let whole = digits->before(".")
+    let part = digits->contains(".") ? digits->after(".") : ""
+    var kept = whole + part->slice(0, places) + "0"->repeat((places - part.length)->max(0))
+    if part.length > places and part->slice(places, places + 1) in ["5", "6", "7", "8", "9"] {
+        var end = kept.length
+        while end > 0 and kept->slice(end - 1, end) == "9" { end -= 1 }
+        let head = end == 0 ? "1" : kept->slice(0, end - 1) + "{kept->slice(end - 1, end)->toInt() + 1}"
+        kept = head + "0"->repeat(kept.length - end)
+    }
+    return places == 0 ? kept : kept->slice(0, kept.length - places) + "." + kept->slice(kept.length - places)
+}
+
+// Drops the zeros a reader does not need: "1.50" is "1.5" and "2.00" is "2".
+fn trimmed(digits: string): string {
+    if not digits->contains(".") { return digits }
+    var end = digits.length
+    while digits->slice(end - 1, end) == "0" { end -= 1 }
+    return digits->slice(0, digits->slice(end - 1, end) == "." ? end - 1 : end)
+}
+
+// Groups the whole digits and writes both marks as the locale does.
+fn grouped(digits: string, locale: string, price: bool = false): string {
+    let language = known(locale)
+    let region = regionOf(locale)
+    let pair = marks(language, region, price)
+    let mark = pair->slice(1)
+    let decimals = digits->contains(".") ? pair->slice(0, 1) + digits->after(".") : ""
+    var whole = digits->before(".")
+    // Italian, and Spanish and Portuguese in Europe, leave four digits together.
+    let alone = language == "it" or portugal(language, region) or (language == "es" and america(language, region) == "")
+    if whole.length < (alone ? 5 : 4) { return whole + decimals }
+    // India groups the last three digits, then every two.
+    let last = language == "en" and region == "IN" ? 3 : 0
+    let tail = last == 0 ? "" : mark + whole->slice(whole.length - last)
+    whole = whole->slice(0, whole.length - last)
+    return whole->reverse()->chars()->chunk(last == 0 ? 3 : 2)->map(->join(""))->join(mark)->reverse() + tail + decimals
+}
+
+fn unsigned(text: string): string => text->startsWith("-") ? text->slice(1) : text
+
+// The minus of a value, unless every digit shown is zero.
+fn minus(text: string, digits: string): string => text->startsWith("-") and not digits->containsOnly("0.") ? "-" : ""
+
+/// A number for people: "1,234.5" in en, "1.234,5" in de. It has as many decimals as the number, up to 10,
+/// or exactly `decimals` (0 to 15). Knows the plural locales.
+export fn number(value: int|float, locale: string, decimals: Decimals? = null): string {
+    let text = value->toString()
+    let digits = decimals == null ? trimmed(rounded(unsigned(text), 10)) : rounded(unsigned(text), decimals)
+    return minus(text, digits) + grouped(digits, locale)
+}
+
+/// A fraction as a percentage: 0.256 is "26%" in en and "26 %" in de. Knows the plural locales.
+export fn percent(fraction: int|float, locale: string, decimals: Decimals = 0): string {
+    let language = known(locale)
+    let region = regionOf(locale)
+    let text = fraction->toString()
+    let part = (text->contains(".") ? text->after(".") : "") + "00"
+    var digits = unsigned(text)->before(".") + part->slice(0, 2) + "." + part->slice(2)
+    while digits->startsWith("0") and not digits->startsWith("0.") { digits = digits->slice(1) }
+    digits = rounded(digits, decimals)
+    let apart = language in ["de", "es", "fr", "ru"] and not (region in ["CH", "LI"]) and america(language, region) == ""
+    return minus(text, digits) + grouped(digits, locale) + (apart ? "\u00a0%" : "%")
+}
+
+// The signs a locale has for currencies. Any other is written as its code.
+// A dollar or yen sign alone is the reader's own, so the others are named.
+fn signs(locale: string): map {
+    let language = known(locale)
+    let region = regionOf(locale)
+    let common = {AUD: "A$", BRL: "R$", CAD: "CA$", CNY: "CN¥", EUR: "€", GBP: "£", HKD: "HK$", INR: "₹", JPY: "¥", KRW: "₩",
+        MXN: "MX$", NZD: "NZ$", USD: "$", VND: "₫", XAF: "FCFA", XCD: "EC$", XOF: "F\u202fCFA", XPF: "CFPF"}
+    if language == "en" {
+        if region == "AU" { return {AUD: "$", XPF: "CFP"} }
+        // American English, and the places that write as it does.
+        if region in ["", "US", "AE", "AS", "BI", "GU", "JP", "MH", "MP", "PH", "PR", "UM", "VI"] { return common }
+        let abroad = common->merge({JPY: "JP¥", USD: region == "IN" ? "$" : "US$"})
+        return match region {
+            "CA" => abroad->set("CAD", "$"),
+            "NZ" => abroad->set("NZD", "$"),
+            "SG" => abroad->set("SGD", "$"),
+            "ZA" => abroad->set("ZAR", "R"),
+            any => abroad
+        }
+    }
+    if language == "es" {
+        if america(language, region) == "" { return {EUR: "€", THB: "฿", USD: "US$", VND: "₫", XPF: "CFPF"} }
+        return match region {
+            "BR" => {BRL: "R$", XPF: "CFPF"},
+            "CL" => {CLP: "$", USD: "US$", XPF: "CFPF"},
+            "MX" => {MXN: "$", XPF: "CFPF"},
+            "US" => {JPY: "¥", USD: "$", XPF: "CFPF"},
+            any => region in ["EC", "PR", "SV"] ? {USD: "$", XPF: "CFPF"} : region in ["AR", "CO", "CU", "DO", "UY"] ? {USD: "US$", XPF: "CFPF"} : {XPF: "CFPF"}
+        }
+    }
+    if language == "fr" and region == "CA" {
+        return {AUD: "$\u00a0AU", BRL: "R$", CAD: "$", CNY: "CN¥", EUR: "€", GBP: "£", HKD: "$\u00a0HK", JPY: "¥",
+            NZD: "$\u00a0NZ", SGD: "$\u00a0SG", USD: "$\u00a0US"}
+    }
+    return match language {
+        "de" => common->merge({AUD: "AU$", THB: "฿", EUR: region in ["CH", "LI"] ? "EUR" : "€"}),
+        "fr" => {AUD: "$AU", BRL: "R$", CAD: "$CA", CLP: "$CL", EUR: "€", GBP: "£GB", INR: "₹", KRW: "₩", MXN: "$MX", NZD: "$NZ",
+            SGD: "$SG", USD: "$US", VND: "₫", XAF: "FCFA", XOF: "F\u202fCFA", XPF: "FCFP"},
+        "it" => {AUD: "A$", CAD: "CA$", CNY: "CN¥", EUR: "€", GBP: "£", NZD: "NZ$", THB: "฿", XAF: "FCFA", XCD: "EC$", XOF: "F\u202fCFA", XPF: "CFPF"},
+        "ja" => common->merge({CNY: "元", JPY: "￥"}),
+        "pt" => common->merge({AUD: "AU$", JPY: "JP¥", THB: "฿", USD: "US$"}),
+        "ru" => common->set("THB", "฿"),
+        // "¥" alone is the yen in traditional characters and the yuan in simplified ones.
+        any => common->merge({AUD: "AU$", CNY: traditional(locale) or region in ["HK", "MO", "SG"] ? "CN¥" : "¥", JPY: traditional(locale) ? "¥" : "JP¥",
+            SGD: region == "SG" ? "$" : "SGD", USD: "US$"})
+    }
+}
+
+/// Money for people: "£1,234.50" in en, "9,50 €" in de. Every currency keeps its own number of decimals
+/// and no digit is lost. Knows the plural locales.
+export fn money(amount: money, locale: string): string {
+    let language = known(locale)
+    let region = regionOf(locale)
+    let text = amount->toString()
+    let digits = unsigned(text)->slice(3)
+    let sign = signs(locale)->get(amount.currency, amount.currency)
+    let below = minus(text, digits)
+    let written = grouped(digits, locale, price: true)
+    let place = "{language}-{region}"
+    let spanish = america(language, region)
+    let before = language in ["en", "ja", "zh"] or swiss(language, region) or spanish != "" or place in ["de-AT", "pt-", "pt-BR"]
+    if not before { return below + written + "\u00a0" + sign }
+    // These put the minus between the currency and the digits.
+    let inside = below != "" and place in ["de-CH", "es-CL", "es-EC", "es-PY", "es-VE", "it-CH"]
+    // A currency that ends in a letter never touches a digit. Some places always leave a space.
+    let last = sign->slice(sign.length - 1)
+    let letter = last->lower() != last->upper() or last == "元"
+    let tight = language in ["en", "ja", "zh"] or spanish == "point" or place in ["es-CL", "es-EC", "es-VE"]
+    let space = (inside ? place == "es-PY" : letter or not tight) ? "\u00a0" : ""
+    return inside ? sign + space + below + written : below + sign + space + written
+}
+
+/// A whole number as a place in an order: "23rd" in en, "1er" in fr, "2-й" in ru. Languages with
+/// genders get the masculine form. Knows the plural locales.
+export fn ordinal(value: int, locale: string): string {
+    let written = number(value, locale)
+    let last = value % 10
+    let pair = value % 100
+    return match known(locale) {
+        "en" => written + (pair in [11, 12, 13, -11, -12, -13] ? "th" : last in [1, -1] ? "st" : last in [2, -2] ? "nd" : last in [3, -3] ? "rd" : "th"),
+        "de" => written + ".",
+        "es" => written + ".º",
+        "fr" => written + (value in [1, -1] ? "er" : "e"),
+        "ru" => written + "-й",
+        "it" => written + "º",
+        "pt" => written + "º",
+        any => "第" + written
+    }
+}
+
+// Spanish says "e" before the sound "i" and "u" before the sound "o".
+fn spanishLink(next: string, either: bool): string {
+    let word = next->lower()
+    if either {
+        let eleven = word == "11" or word->startsWith("11 ")
+        return word->startsWith("o") or word->startsWith("ó") or word->startsWith("ho") or word->startsWith("hó") or word->startsWith("8") or eleven ? "u" : "o"
+    }
+    if word->startsWith("i") or word->startsWith("í") { return "e" }
+    let sound = word->startsWith("hi") or word->startsWith("hí")
+    return sound and not word->startsWith("hia") and not word->startsWith("hie") and not word->startsWith("hio") ? "e" : "y"
+}
+
+/// Items as a sentence: "a, b and c" in en, "a, b et c" in fr. With `either` it reads "a, b or c".
+/// Knows the plural locales.
+export fn list(items: list<string>, locale: string, either: bool = false): string {
+    let language = known(locale)
+    if items.length < 2 { return items->join("") }
+    let last = items[items.length - 1]
+    let rest = items->slice(0, items.length - 1)
+    if language == "ja" { return rest->join("、") + (either ? (rest.length == 1 ? "または" : "、または") : "、") + last }
+    if language == "zh" { return rest->join("、") + (either ? "或" : "和") + last }
+    let link = match language {
+        "de" => either ? "oder" : "und",
+        "es" => spanishLink(last, either),
+        "fr" => either ? "ou" : "et",
+        "it" => either ? "o" : "e",
+        "pt" => either ? "ou" : "e",
+        "ru" => either ? "или" : "и",
+        any => either ? "or" : "and"
+    }
+    return "{rest->join(", ")} {link} {last}"
+}
+
+// Seconds to years. A language gives one form, two (one and other) or three (one, few and many).
+fn units(language: string, traditional: bool): string => match language {
+    "de" => "Sekunde Sekunden,Minute Minuten,Stunde Stunden,Tag Tage,Woche Wochen,Monat Monate,Jahr Jahre",
+    "es" => "segundo segundos,minuto minutos,hora horas,día días,semana semanas,mes meses,año años",
+    "fr" => "seconde secondes,minute minutes,heure heures,jour jours,semaine semaines,mois mois,an ans",
+    "it" => "secondo secondi,minuto minuti,ora ore,giorno giorni,settimana settimane,mese mesi,anno anni",
+    "ja" => "秒,分,時間,日,週間,か月,年",
+    "pt" => "segundo segundos,minuto minutos,hora horas,dia dias,semana semanas,mês meses,ano anos",
+    "ru" => "секунда секунды секунд,минута минуты минут,час часа часов,день дня дней,неделя недели недель,месяц месяца месяцев,год года лет",
+    "zh" => traditional ? "秒,分鐘,小時,天,週,個月,年" : "秒钟,分钟,小时,天,周,个月,年",
+    any => "second seconds,minute minutes,hour hours,day days,week weeks,month months,year years"
+}
+
+// A counted unit in words. `size` is its place in units(). A time ago or ahead takes another case in German and Russian.
+fn counted(count: int, size: int, locale: string, relative: bool): string {
+    let language = known(locale)
+    let forms = units(language, traditional(locale))->split(",")[size]->split(" ")
+    let form = plural(count, locale)
+    var word: string = forms[form == "one" ? 0 : form == "few" ? 1 : forms.length - 1]
+    if relative and language == "de" and word in ["Tage", "Monate", "Jahre"] { word += "n" }
+    if relative and language == "ru" and form == "one" and word->endsWith("а") { word = word->slice(0, word.length - 1) + "у" }
+    if relative and language == "ru" and word == "неделя" { word = "неделю" }
+    let space = language == "zh" and not traditional(locale) ? "" : " "
+    return number(count, locale) + space + word
+}
+
+/// How long ago something was, from its age: 3h is "3 hours ago" in en and -2d is "in 2 days". The age is
+/// the time now less the time it happened, and it rounds to one unit. Knows the plural locales.
+export fn timeAgo(age: duration, locale: string): string {
+    let language = known(locale)
+    let ahead = age < 0s
+    let seconds = (age / 1s)->abs()
+    if seconds < 45.0 {
+        return match language {
+            "de" => "jetzt", "es" => "ahora", "fr" => "maintenant", "it" => "ora", "ja" => "今", "pt" => "agora", "ru" => "сейчас",
+            "zh" => traditional(locale) ? "現在" : "现在",
+            any => "now"
+        }
+    }
+    let days = seconds / 86400.0
+    let size = seconds < 2700.0 ? 1 : seconds < 79200.0 ? 2 : days < 7.0 ? 3 : days < 28.0 ? 4 : days < 320.0 ? 5 : 6
+    let count = (seconds / [1.0, 60.0, 3600.0, 86400.0, 604800.0, 2630016.0, 31557600.0][size])->round()
+    let time = counted(count->max(1), size, locale, true)
+    return match language {
+        "de" => ahead ? "in {time}" : "vor {time}",
+        "es" => ahead ? "dentro de {time}" : "hace {time}",
+        "fr" => ahead ? "dans {time}" : "il y a {time}",
+        "it" => ahead ? "tra {time}" : "{time} fa",
+        "ja" => ahead ? "{time}後" : "{time}前",
+        "pt" => ahead ? "{portugal(language, regionOf(locale)) ? "dentro de" : "em"} {time}" : "há {time}",
+        "ru" => ahead ? "через {time}" : "{time} назад",
+        "zh" => time + (ahead ? (traditional(locale) ? "後" : "后") : "前"),
+        any => ahead ? "in {time}" : "{time} ago"
+    }
+}
+
+/// A length of time in words, to the nearest second: 1h30m is "1 hour, 30 minutes" in en and
+/// "1 heure et 30 minutes" in fr. Knows the plural locales.
+export fn longDuration(span: duration, locale: string): string {
+    let language = known(locale)
+    let part = span.ms->modFloor(1000)
+    let seconds = span.ms->divFloor(1000) + (part > 500 or (part == 500 and span.ms > 0) ? 1 : 0)
+    var left = seconds->abs()
+    var parts: list<string> = []
+    for size in [3, 2, 1, 0] {
+        let length = [1, 60, 3600, 86400][size]
+        let count = left->divFloor(length)
+        left -= count * length
+        if count > 0 { parts = parts->push(counted(count, size, locale, false)) }
+    }
+    if parts.length == 0 { return counted(0, 0, locale, false) }
+    let sign = seconds < 0 ? "-" : ""
+    if language == "zh" and not traditional(locale) { return sign + parts->join("") }
+    if language in ["ja", "ru", "zh"] { return sign + parts->join(" ") }
+    if language == "en" or (language == "de" and parts.length == 2) { return sign + parts->join(", ") }
+    return sign + list(parts, locale)
+}
+
+/// A number of bytes for people: "1.4 MB" in en, "1,4 Mo" in fr. Steps are 1,000 bytes, or 1,024 with
+/// `binary` ("1.3 MiB"). Below 10 it keeps one decimal. Knows the plural locales.
+export fn fileSize(bytes: int, locale: string, binary: bool = false): string {
+    let language = known(locale)
+    if bytes < 0 => throw LocaleError "A file size starts at 0"
+    let step = binary ? 1024 : 1000
+    var unit = 1
+    var size = 0
+    while size < 5 and bytes->divFloor(unit) >= step {
+        unit *= step
+        size += 1
+    }
+    // Tenths, rounded in whole numbers. A size that rounds up to the next unit moves there.
+    let whole = bytes->divFloor(unit)
+    var tenths = whole * 10 + ((bytes % unit) * 10 + unit->divFloor(2))->divFloor(unit)
+    if size > 0 and tenths >= 100 { tenths = (whole + ((bytes % unit) * 2 >= unit ? 1 : 0)) * 10 }
+    if tenths >= step * 10 and size < 5 {
+        tenths = 10
+        size += 1
+    }
+    let digits = trimmed("{tenths->divFloor(10)}.{tenths % 10}")
+    let prefix = (language == "ru" ? ["", "к", "М", "Г", "Т", "П"] : ["", binary or language == "ja" ? "K" : "k", "M", "G", "T", "P"])[size]
+    let two = binary and size > 0 ? (language == "ru" ? "и" : "i") : ""
+    let letter = language == "fr" ? "o" : language == "ru" ? "Б" : "B"
+    let space = language != "fr" ? " " : regionOf(locale) == "CA" ? "\u00a0" : "\u202f"
+    return grouped(digits, locale) + space + (two != "" ? prefix->upper() : prefix) + two + letter
 }
