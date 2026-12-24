@@ -30,11 +30,13 @@ INVENTORY = {
        "rustfs service-plan socket systemd valkey "
        "middleware net policy process query router search shared storage style test xml docs-site static-site",
     2: "ai crypto desktop docker html openapi providers redis release sql view convert job auth",
-    3: "http i18n migration server io terminal web",
-    4: "calendar orm mail",
+    3: "http i18n migration server terminal web",
+    4: "calendar orm mail io",
     5: "",
     6: "component queue routes",
 }
+# Not UTF-8 text.
+PICTURE = b"\x89PNG\r\n\x1a\n\x00\xff"
 # What a person types.
 TYPED = {"terminal:1": b"Joan\n2\nyes\n", "terminal:2": b"7\n42\n"}
 NEEDS_HOST = {
@@ -234,10 +236,12 @@ def exercise(cli, service, root, case, code, first):
         folder.mkdir(parents=True)
         (folder / ("first.txt" if case == "storage:1" else "name.txt")).write_text("tea", encoding="utf-8")
         grants = ["--read", data, "--write", data]
-    if case in ("io:2", "io:3"):
+    if case in ("io:2", "io:3", "io:4"):
         data = app / "data"
         (data / "sub").mkdir(parents=True)
         (data / "sub/name.txt").write_text("tea", encoding="utf-8")
+        (data / "cat.png").write_bytes(PICTURE)
+        (data / "film.mp4").write_bytes(PICTURE * 200000)
         grants = ["--read", data, "--edit", data]
     (app / entry).write_text(source, encoding="utf-8")
 
@@ -342,6 +346,8 @@ def exercise(cli, service, root, case, code, first):
         if case == "io:2":
             assert (data / "count.txt").read_text(encoding="utf-8") == "1"
         if case == "io:3":
+            assert (data / "copy.png").read_bytes() == PICTURE and (data / "backup.mp4").read_bytes() == PICTURE * 200000
+        if case == "io:4":
             assert not any(data.rglob("*.txt"))
 
 
