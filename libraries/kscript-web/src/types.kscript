@@ -20,6 +20,6 @@ export interface Validation { ok: bool, status: http.StatusCode, values: map, er
 export interface Problem { path: string, expected: string, message: string, code: string, fields?: list<string> }
 /// A decoded request body. `values` is null when the body could not be read, and `status` and `message` say why.
 export interface Body { status: http.StatusCode, values: map?, message: string }
-/// A form to show, empty, filled in or refused. `values` holds everything a request sent, for a typed binding.
-/// `shown` holds only what a page may send back.
-export interface Form { browser: bool, status: http.StatusCode, values: map?, shown: map, problems: list<Problem> }
+/// A form to show, empty, filled in or refused. `values` holds everything a request sent, for `fromForm`, passwords as plain text too, so
+/// never log or return it. It is null once the form is refused. `keep` names the fields a page may show, and `shown` holds what it shows.
+export interface Form { browser: bool, status: http.StatusCode, values: map?, keep?: list<string>, shown: map, problems: list<Problem> }
