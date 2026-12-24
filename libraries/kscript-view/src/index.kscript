@@ -264,6 +264,22 @@ export fn escapeCss(value: any): string {
     return text
 }
 
+/// The attributes that a component library asks for on one tag, such as
+/// `{name: "_call", value: "add", checked: true}`. A value of `true` writes the
+/// name alone, and `false` and `null` write nothing. Every other value is
+/// escaped. A name that could run or load something is refused.
+export fn attributes(values: map): string {
+    var written = ""
+    for name, value in values {
+        if value == null or value == false => continue
+        let known = name in ["action", "checked", "enctype", "form", "id", "method", "name", "selected", "value"]
+        if not known and not ((name->startsWith("aria-") or name->startsWith("data-")) and name->containsOnly(lower() + "-")) => throw ViewError "A component cannot write this attribute"
+        written += " " + name
+        if value != true { written += '="' + (name == "action" ? escapeUrl(value, "action", "") : escapeValue(value)) + '"' }
+    }
+    return written
+}
+
 // Escaped text with the attribute-free formatting tags restored. Anything with
 // an attribute, any other tag and any entity stays text.
 fn formatted(text: string): string {
