@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -13,6 +14,35 @@ import tempfile
 PACKAGE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PACKAGE.parents[1] / "tests"))
 from web import HOST, listening, send, verify
+
+FORM = b"Content-Type: application/x-www-form-urlencoded\r\n"
+JSON = b"Content-Type: application/json\r\n"
+BROWSER = b"Accept: text/html,application/xhtml+xml;q=0.9,*/*;q=0.8\r\n"
+
+
+def post(address, path, payload=b"", headers=b"", method=b"POST"):
+    """Status, content type and body of one request with a body."""
+    head = method + b" " + path + b" HTTP/1.1\r\n" + HOST + headers + b"Content-Length: %d\r\n\r\n" % len(payload)
+    raw = send(address, head + payload)
+    fields, _, body = raw.partition(b"\r\n\r\n")
+    lines = fields.split(b"\r\n")
+    mime = next(line[14:] for line in lines if line.startswith(b"Content-Type: "))
+    return int(lines[0].split()[1]), mime, body
+
+
+def refusal(address, path, payload, headers, status=422, error="invalid", method=b"POST"):
+    """The JSON of a refused body. Every problem has a message, whose wording is free."""
+    found, mime, body = post(address, path, payload, headers, method)
+    assert (found, mime) == (status, b"application/json"), (path, payload[:200], found, mime, body[:300])
+    document = json.loads(body)
+    assert document["error"] == error and document["message"], document
+    if error == "invalid":
+        first = document["problems"][0]
+        assert [document[key] for key in ("path", "expected", "message")] == [
+            first[key] for key in ("path", "expected", "message")], document
+        assert all(problem["message"] for problem in document["problems"]), document
+        return {problem["path"]: problem["expected"] for problem in document["problems"]}
+    return document
 
 
 def exercise(command, cwd, fixture):
@@ -108,7 +138,8 @@ def exercise(command, cwd, fixture):
             check(b"POST /books/7", 405, allow=b"GET, HEAD")
             check(b"GET /tags/rust-lang", 200, b"rust-lang page 1")
             check(b"GET /tags/rust?page=3", 200, b"rust page 3")
-            check(b"GET /tags/rust?page=x", 422)
+            raw = send(address, b"GET /tags/rust?page=x HTTP/1.1\r\n" + HOST + b"\r\n")
+            assert raw.startswith(b"HTTP/1.1 422 ") and json.loads(raw.partition(b"\r\n\r\n")[2])["path"] == "page", raw
             check(b"GET /tags/Rust_Lang", 404)
             check(b"GET /search?q=tea%20cup", 200, b"found tea cup")
             # A parameter with a default reads the query and is optional.
@@ -151,18 +182,15 @@ def exercise(command, cwd, fixture):
             check(b"GET /json", 200, b'{"ok":true}', mime=b"application/json")
             check(b"POST /made", 201, b"made")
             # An interface parameter is the form body. The query never fills it.
-            form = b"Content-Type: application/x-www-form-urlencoded\r\n"
-            check(b"POST /store", 303, b"", location=b"/value/books/3", headers=form, payload=b"title=T&pages=3")
-            check(b"POST /store?pages=3", 422, b'{"error":"invalid","path":"pages","expected":"Pages"}', mime=b"application/json", headers=form, payload=b"title=T")
-            check(b"POST /store", 422, b'{"error":"invalid","path":"pages","expected":"Pages"}', mime=b"application/json",
-                  headers=form, payload=b"title=T&pages=0")
-            check(b"POST /store", 422, b'{"error":"invalid","path":"pages","expected":"Pages"}', mime=b"application/json",
-                  headers=form, payload=b"title=T&pages=x")
+            check(b"POST /store", 303, b"", location=b"/value/books/3", headers=FORM, payload=b"title=T&pages=3")
+            assert refusal(address, b"/store?pages=3", b"title=T", FORM) == {"pages": "Pages"}
+            for payload in (b"title=T&pages=0", b"title=T&pages=x"):
+                assert refusal(address, b"/store", payload, FORM) == {"pages": "Pages"}
             # A repeated field, another media type and no body all reject without running the handler.
-            check(b"POST /store", 422, headers=form, payload=b"title=T&pages=3&pages=4")
-            check(b"POST /store", 422, payload=b"title=T&pages=3")
-            check(b"POST /store", 422, b'{"error":"invalid","path":"pages","expected":"Pages"}', mime=b"application/json",
-                  headers=b"Content-Type: application/json\r\n", payload=b"{}")
+            assert refusal(address, b"/store", b"title=T&pages=3&pages=4", FORM) == {"pages": "Pages"}
+            refusal(address, b"/store", b"title=T&pages=3", b"", error="unreadable")
+            # Every problem is reported, not only the first.
+            assert refusal(address, b"/store", b"{}", JSON) == {"pages": "Pages", "title": "string"}
             # A session cookie rides only on a redirect or response, in kscript/auth's exact form.
             cookie = b"Set-Cookie: __Host-kscript=" + b"a" * 64 + b"; Path=/; Max-Age=60; Secure; HttpOnly; SameSite=Strict"
             for line, status in ((b"POST /login", 303), (b"POST /enter", 200)):
@@ -192,14 +220,13 @@ def exercise(command, cwd, fixture):
             # An over-long target is a route error with a bare 500, never an empty reply.
             check(b"GET /moved?id=" + b"%3F" * 700, 500)
         elif fixture == "json":
-            kind = b"Content-Type: application/json\r\n"
+            kind = JSON
 
             def body(status, payload, path=b"/store", headers=kind, **expect):
                 check(b"POST " + path, status, headers=headers, payload=payload, **expect)
 
             def invalid(payload, path, expected):
-                body(422, payload, expected=b'{"error":"invalid","path":"%s","expected":"%s"}' % (path, expected),
-                     mime=b"application/json")
+                assert refusal(address, b"/store", payload, kind) == {path.decode(): expected.decode()}
 
             book = b'{"title":"T","pages":3}'
             for headers in (kind, b"Content-Type: Application/JSON; charset=UTF-8\r\n"):
@@ -208,22 +235,25 @@ def exercise(command, cwd, fixture):
             invalid(b'{"title":"T","pages":0}', b"pages", b"Pages")
             invalid(b'{"title":"T"}', b"pages", b"Pages")
             check(b"PUT /books/7", 200, b"7 T 3", headers=kind, payload=book)
-            # Not strict JSON, or over the limit: 400 before the handler.
+            # A body works up to the 524,288 bytes the server reads, whatever a character weighs.
+            for size, letter in ((9000, "a"), (524288 - 24, "a"), ((524288 - 24) // 2, "\u00e9")):
+                body(303, ('{"title":"%s","pages":3}' % (letter * size)).encode(), expected=b"", location=b"/books/3")
+            # Not strict JSON, or more values than one body may hold: 400 with a reason, before the handler.
             deep = b'{"title":"T","pages":3,"x":' + b"[" * 60 + b"]" * 60 + b"}"
-            long = b'{"title":"' + b"a" * 9000 + b'","pages":3}'
+            many = b'{"title":"T","pages":3,"x":[' + b"1," * 10001 + b"1]}"
             for bad in (b"{", b'{"title":"T","pages":3,}', b'{"title":"T","pages":3,"pages":4}',
-                        b"{'title':'T'}", b'{"title":"T","pages":3} x', deep, long):
-                body(400, bad)
-                check(b"PUT /books/7", 400, headers=kind, payload=bad)
-            body(400, b"")
+                        b"{'title':'T'}", b'{"title":"T","pages":3} x', deep, many, b"", b"nope", b" "):
+                refusal(address, b"/store", bad, kind, status=400, error="unreadable")
+                raw = send(address, b"PUT /books/7 HTTP/1.1\r\n" + HOST + kind + b"Content-Length: %d\r\n\r\n" % len(bad) + bad)
+                assert raw.startswith(b"HTTP/1.1 400 "), raw
             body(400, b"\xff")
             # Valid JSON that is not an object, and other media types, keep answering 422.
             for other in (b"[1]", b"null", b"3", b'"text"'):
-                body(422, other)
+                refusal(address, b"/store", other, kind, error="unreadable")
             for headers in (b"", b"Content-Type: text/plain\r\n", b"Content-Type: application/json; charset=latin1\r\n",
                             b"Content-Type: application/problem+json\r\n"):
-                body(422, book, headers=headers)
-                body(422, b"{", headers=headers)
+                refusal(address, b"/store", book, headers, error="unreadable")
+                refusal(address, b"/store", b"{", headers, error="unreadable")
             check(b"POST /store", 413, headers=kind + b"Content-Length: 524289\r\n")
             # A lazy guard decides before the body is read, and no preflight grants another origin.
             foreign = kind + b"Origin: https://evil.example\r\n"
@@ -234,6 +264,84 @@ def exercise(command, cwd, fixture):
             preflight = send(address, b"OPTIONS /store HTTP/1.1\r\n" + HOST
                              + b"Origin: https://evil.example\r\nAccess-Control-Request-Method: POST\r\n\r\n")
             assert preflight.startswith(b"HTTP/1.1 405") and b"Access-Control-" not in preflight, preflight
+        elif fixture == "forms":
+            def chosen(path, payload, status=200, headers=FORM):
+                found, mime, body = post(address, path, payload, headers)
+                assert (found, mime) == (status, b"application/json"), (payload, found, mime, body)
+                return json.loads(body)
+
+            # A name sent more than once is a list, on any route.
+            assert chosen(b"/plain", b"title=T&tags=a+b&tags=c%26d&colors=red&colors=blue") == {
+                "title": "T", "tags": ["a b", "c&d"], "colors": ["red", "blue"]}
+            # Named lists take one value or none too. An unknown field is still dropped.
+            assert chosen(b"/choices", b"title=T&tags=a&role=admin&role=owner") == {"title": "T", "tags": ["a"], "colors": [], "ids": []}
+            assert chosen(b"/choices", b"title=T") == {"title": "T", "tags": [], "colors": [], "ids": []}
+            assert chosen(b"/choices", b"title=T&ids=7&ids=-3&tags=7")["ids"] == [7, -3]
+            assert chosen(b"/choices", b"title=T&tags=7&tags=8")["tags"] == ["7", "8"]
+            # A field that is not a list takes one value, and each bad item is named.
+            assert refusal(address, b"/choices", b"title=a&title=b&tags=x", FORM) == {"title": "Title"}
+            assert refusal(address, b"/choices", b"title=T&colors=red&colors=pink&ids=1&ids=02&ids=99999999999999999999", FORM) == {
+                "colors[1]": "Color", "ids[1]": "int", "ids[2]": "int"}
+            # A repeated control field is never a list. JSON says what is a list itself.
+            refusal(address, b"/choices", b"title=T&_token=a&_token=b", FORM, error="unreadable")
+            assert refusal(address, b"/choices", b'{"title":"T"}', JSON) == {"tags": "string[]"}
+            for path in (b"POST /closed", b"POST /closed/small"):
+                check(path, 403, headers=FORM, payload=b"title=T")
+            # A guard after the modifier keeps the named lists.
+            check(b"POST /required", 404, headers=FORM, payload=b"title=T")
+            assert chosen(b"/required", b"title=T", headers=FORM + b"X-Tagged: 1\r\n")["tags"] == []
+            refusal(address, b"/choices", b"title=T%zz", FORM, error="unreadable")
+            for long in (b"title=T&tags=" + b"a" * 8192, b"title=T" + b"&tags=a" * 128):
+                refusal(address, b"/choices", long, FORM, status=413, error="unreadable")
+            # A lower limit for one route counts bytes and holds for every kind of body.
+            fits = b'{"title":"T","tags":["%s"]}'
+            assert chosen(b"/small", fits % (b"a" * (200 - len(fits) + 2)), headers=JSON)["title"] == "T"
+            for payload, headers in ((fits % (b"a" * (201 - len(fits) + 2)), JSON), (fits % ("\u00e9" * 90).encode(), JSON),
+                                     (b"title=T&tags=" + b"a" * 200, FORM)):
+                assert refusal(address, b"/small", payload, headers, status=413, error="too_large")["limit"] == 200
+            assert refusal(address, b"/small/raw", b"a" * 21, b"", status=413, error="too_large")["limit"] == 20
+            check(b"POST /small/raw", 200, b"raw", payload=b"a" * 20)
+
+            def page(payload, status, headers=FORM + BROWSER):
+                found, mime, body = post(address, b"/book", payload, headers)
+                assert (found, mime) == (status, b"text/html; charset=utf-8"), (found, mime, body)
+                text = body.decode()
+                shown = {name: "".join(re.findall('<p class="%s">(.*?)</p>' % name, text)) for name in ("all", "title", "seats", "from", "password")}
+                values = dict(re.findall(r'<input name="(\w+)" value="(.*?)">', text))
+                ticked = re.findall(r'name="tags" value="(\w+)" checked', text)
+                assert 'type="password" name="password" value=""' in text and 'name="_token" value=""' in text, text
+                return values, ticked, shown, text
+
+            # A browser gets the form back, with what was typed and a message at each field.
+            secret = b"&password=hunter2&_token=" + b"a" * 64
+            values, ticked, shown, text = page(b"title=%22%3E%3Cscript%3E&seats=nine&tags=late&from=5&to=2" + secret, 422)
+            assert values == {"title": "&quot;&gt;&lt;script&gt;", "seats": "nine", "from": "5", "to": "2"}, values
+            assert ticked == ["late"] and shown["seats"] == "One to eight seats", (ticked, shown)
+            assert shown["from"] and not shown["title"] and not shown["password"], shown
+            assert "hunter2" not in text and "a" * 64 not in text and "<script>" not in text
+            values, ticked, shown, _ = page(b"title=&seats=9", 422)
+            assert (values["title"], values["seats"], ticked) == ("", "9", []), (values, ticked)
+            assert shown["title"] and shown["seats"] and shown["password"], shown
+            # The application's own check uses the same page.
+            values, _, shown, text = page(b"title=Taken&seats=2&from=1&to=2" + secret, 422)
+            assert values["title"] == "Taken" and shown["title"] == "Pick another title" and "hunter2" not in text
+            # A form that could not be read keeps its status and says so once.
+            values, _, shown, _ = page(b"title=" + b"a" * 8200, 413)
+            assert shown["all"] and not values["title"], shown
+            check(b"POST /book", 201, b"booked 2 late", headers=FORM + BROWSER, payload=b"title=T&seats=2&tags=late&from=1&to=2" + secret)
+            # Anything else gets JSON, a form sent without a browser included.
+            wrong = b"title=&seats=nine&from=5&to=2&password=hunter2"
+            for payload, headers in ((wrong, FORM), (wrong, FORM + b"Accept: application/json\r\n"),
+                                     (b'{"title":"","seats":"nine","from":5,"to":2,"password":"hunter2","tags":[]}', JSON + BROWSER)):
+                assert refusal(address, b"/book", payload, headers) == {"seats": "Seats", "title": "Title", "": "Booking"}
+                assert b"hunter2" not in post(address, b"/book", payload, headers)[2]
+            refusal(address, b"/book", b"[1]", JSON, error="unreadable")
+            refusal(address, b"/book", b"{", JSON, status=400, error="unreadable")
+            refusal(address, b"/book", b"title=T", b"Content-Type: text/plain\r\n", status=415, error="unreadable")
+            # The first visit is filled from the application, never with a password.
+            raw = send(address, b"GET /book HTTP/1.1\r\n" + HOST + b"\r\n").decode()
+            assert 'name="title" value="New"' in raw and 'name="seats" value="2"' in raw and "never" not in raw, raw
+            assert re.findall(r'name="tags" value="(\w+)" checked', raw) == ["late"], raw
         elif fixture == "resource":
             # Only the actions the module exports are routed, in resource order.
             check(b"GET /books", 200, b"index")
@@ -259,7 +367,7 @@ def exercise(command, cwd, fixture):
             check(b"DELETE /books/1", 200, b"removed 1", headers=admin)
             check(b"DELETE /books/9", 404, headers=admin)
             # A guard reads the path only: a query value never authorises.
-            check(b"PUT /by-id/2?book=1", 422, headers=ann)
+            assert refusal(address, b"/by-id/2?book=1", b"", ann, method=b"PUT") == {"book": ""}
             # A denial is a bare status. The authorize message never leaves.
             reply = send(address, b"DELETE /books/1 HTTP/1.1\r\n" + HOST + ann + b"\r\n")
             assert b"Not authorized" not in reply, reply
@@ -326,7 +434,7 @@ def run(kscript, root):
     deps["kscript/routes"]["listen"] = True
     manifest()
 
-    for fixture in ("readme", "site", "denied", "groups", "failures", "responses", "views", "named", "params", "can", "policy", "resource", "wildcard", "json", "route-groups"):
+    for fixture in ("readme", "site", "denied", "groups", "failures", "responses", "views", "named", "params", "can", "policy", "resource", "wildcard", "json", "forms", "route-groups"):
         if fixture == "route-groups":
             entry = app / "main.kscript"
             shutil.copytree(PACKAGE.parents[1] / "examples" / fixture, app, dirs_exist_ok=True)

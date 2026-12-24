@@ -105,7 +105,7 @@ routes {
 | `GET /books/7` | 200 `book 7` |
 | `GET /books/x` or `/books/99999999999999999999` | 404. The handler does not run |
 | `GET /tags/rust?page=3` | 200 `rust page 3` |
-| `GET /tags/rust?page=x` | 422 |
+| `GET /tags/rust?page=x` | 422, JSON that names `page` |
 
 A handler that declares `ctx: routes.Context` is a `KS_RENAMED` error with a quick fix to `request: http.Request`. The [params fixture](../../tests/fixtures/routes/params.test.kscript) is checked by `tests/plans.py`.
 
@@ -162,7 +162,7 @@ The key is the handlers' parameter: with `show(book: Book)` the routes use `:boo
 
 `routes.redirect(bookPage, id: 7)` answers 303 See Other with `Location: /books/7`. Pass `status: http.found`, `http.temporaryRedirect` or `http.permanentRedirect` for 302, 307 or 308. Any other status throws. The target is a route name, never text. Labels fill its `:params` and the rest become the query, as with `routes.url`. Every value is percent-encoded, so request text cannot add a host or a segment. A missing path parameter is a compile error, `KS_ROUTE_PARAM`. A target over 2,048 characters answers 500. A path parameter named `status` cannot be a label; pass `values: {status: …}`. A `/`, `.` or `..` path value has no URL, so `url` throws and the reply is 500. Check request text before you redirect with it.
 
-A handler that returns `routes.Redirect` answers 303 with no body. Invalid input never reaches the handler: a body or parameter that fails its type answers 422 with the path and the expected type.
+A handler that returns `routes.Redirect` answers 303 with no body. Invalid input never reaches the handler: a body or parameter that fails its type answers 422 and names each [problem](../kscript-web/README.md#typed-input).
 
 ```kscript
 import "kscript/routes" as routes
@@ -192,14 +192,59 @@ POST /store  Content-Type: application/json  {"title":"Dune","pages":412}
 | Body | Reply |
 | --- | --- |
 | Fits the interface | The handler runs |
-| Wrong or missing field | 422 with the path and expected type |
-| JSON that does not parse, repeats a key, nests past 48 levels or exceeds 8192 characters | 400 |
-| Valid JSON that is not an object, or another media type or charset | 422 |
-| Over 524288 bytes | 413 |
+| Wrong or missing fields | 422 with [every problem](../kscript-web/README.md#typed-input): path, expected type and a message |
+| JSON that does not parse, repeats a key, or holds over 48 levels, 10,000 items in one list or 100,000 values | 400 with a message |
+| A form over 8,192 characters or 128 fields | 413 with a message |
+| JSON that is not an object, a malformed form, or another media type or charset | 422 with a message |
+| Over 524,288 bytes | 413 |
+
+### Lists in a form
+
+A name that a form sends more than once is a list. A field declared as one value refuses it.
+
+```kscript
+import "kscript/routes" as routes
+
+struct NewNote { title: string, tags: list<string>, related?: list<int> }
+fn store(input: NewNote): NewNote => input
+
+routes {
+    post("/notes", store)->form(lists: ["tags", "related"], numbers: ["related"])->bodyLimit(4096)
+}
+```
+
+| Form | `tags` |
+| --- | --- |
+| `title=Tea&tags=hot&tags=green` | `["hot", "green"]`, with or without `->form` |
+| `title=Tea&tags=hot` | `["hot"]` |
+| `title=Tea` | `[]` |
+
+| Modifier | Use |
+| --- | --- |
+| `->form(lists: ["tags"])` | One value or none is a list too. A form cannot say so itself |
+| `->form(numbers: ["related"])` | The values of a list are numbers. A field with one value needs no name here |
+| `->form(flags: ["gift"])` | An unchecked box is `false` |
+| `->bodyLimit(4096)` | 413 for a body over that many bytes, form, JSON or other. It can only lower the 524,288 the server reads |
+
+A typed handler always answers JSON. To show the form again with its messages, use [`web.form`](../kscript-web/README.md#show-a-form-again).
+
+### Notes
 
 Only `application/json` with no charset or `charset=utf-8` is read as JSON. A guard runs before the body is read. `routes` checks no origin for either body kind, so a signed-in route still calls `auth.browserPost(request, origin, input.csrf)`. For a list or other JSON root, ask for `request: http.Request` and call `request.body->parseJson()`.
 
 JSON bodies need a compiler with `text->parseJson()`, newer than 0.5.0.
+
+## Serve static files
+
+`get("/static/:rest*", routes.files)` serves the `--public` folder, for example `kscript serve --public public`. The files get the types and cache rules of [`http.serveFile`](../kscript-http/README.md). Guards and prefixes work as on any route.
+
+| Request | Reply |
+| --- | --- |
+| A file | 200, or 304 when the browser has it |
+| No such file, or a type that is not served | 404 |
+| Started without `--public` | 500 |
+
+⚠️ Do not call `http.serveFile` inside a handler that also returns a response: the reply is sent twice, and the server logs `KS_STREAM` for every file. A handler can return `routes.Files` with its own `prefix` instead.
 
 ## Return a response
 
