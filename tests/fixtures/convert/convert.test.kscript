@@ -1,38 +1,264 @@
 import "kscript/convert" as formats
+import "kscript/csv" as csv
 
-let doc = "app:\r\n  names:\r\n    # ignored\r\n    - one\r\n    - two\r\n  flags:\n    ready: false\n    other: null\nempty:\nsize: 12"
-assert(doc->convert(from: yaml) == {app: {names: ["one", "two"], flags: {ready: false, other: null}}, empty: "", size: 12})
-let records = "- name: web\n  url: https://example.test\n- name: jobs\n  args:\n    - \"a: b\"\n    - -2"->convert(from: yaml)
-assert(records[0].url == "https://example.test")
-assert(records[1].args == ["a: b", -2])
-assert("- - 1\n  - 2\n-\n  - 3"->convert(from: yaml) == [[1, 2], [3]])
-assert("# empty"->convert(from: yaml) == {})
-for bad in [
-    "  key: 1",
-    "key:\n\tbad: 1",
-    "a:\n  b: null\n  b: 2",
-    "- a: 1\n  a: 2",
-    "a: 1\n  b: 2",
-    "a:\n    b: 1\n  c: 2",
-    "a:\n  - one\n  two: 2",
-    "- one\n-",
-    "key:\n  invalid",
-    "a:\n  - \"oops",
-    "a: b: c"
-] {
-    let input: string = bad
-    let failure = input->convert(from: yaml) catch Yaml => err.type
-    assert(failure == "Yaml")
+// Runs a read and gives the error and its line, or an empty text.
+fn refused(text: string, from: formats.Format): string {
+    let _ = text->convert(from: from) catch => return "{err.type} {err.line ?? 0}"
+    return ""
 }
-let deep = "- "->repeat(32) + "true"
-assert(deep->convert(from: yaml).length == 1)
-let overflow = ("- " + deep)->convert(from: yaml) catch Yaml => err.type
-assert(overflow == "Yaml")
-let compact = "- "->repeat(4096)->convert(from: yaml) catch Yaml => err.type
-assert(compact == "Yaml")
-let limit = "a"->repeat(8193)->convert(from: yaml) catch Limit => err.type
-assert(limit == "Limit")
-assert('{"items":[true,2]}'->convert(from: json).items == [true, 2])
-assert("label,count\na,1"->convert(from: csv)[0].label == "a")
-let duplicate = "a,a"->convert(from: csv) catch Csv => err.type
-assert(duplicate == "Csv")
+fn yaml(text: string): any => text->convert(from: yaml)
+
+interface Account { name: string, note?: string, pass: hidden string }
+
+fn testBlocks() {
+    let doc = "app:\r\n  names:\r\n    # ignored\r\n    - one\r\n    - two\r\n  flags:\n    ready: false\n    other: null\nempty:\nsize: 12"
+    assert(doc->convert(from: yaml) == {app: {names: ["one", "two"], flags: {ready: false, other: null}}, empty: "", size: 12})
+    let records = "- name: web\n  url: https://example.test\n- name: jobs\n  args:\n    - \"a: b\"\n    - -2"->convert(from: yaml)
+    assert(records[0].url == "https://example.test")
+    assert(records[1].args == ["a: b", -2])
+    assert("- - 1\n  - 2\n-\n  - 3"->convert(from: yaml) == [[1, 2], [3]])
+    assert("# empty"->convert(from: yaml) == {})
+    for bad in [
+        "  key: 1",
+        "key:\n\tbad: 1",
+        "a:\n  b: null\n  b: 2",
+        "- a: 1\n  a: 2",
+        "a: 1\n  b: 2",
+        "a:\n    b: 1\n  c: 2",
+        "a:\n  - one\n  two: 2",
+        "- one\n-",
+        "a:\n  - \"oops",
+        "a: b: c"
+    ] {
+        let input: string = bad
+        let failure = input->convert(from: yaml) catch Yaml => err.type
+        assert(failure == "Yaml")
+    }
+}
+
+// Collections in one line, or over several.
+fn testFlow() {
+    assert(yaml("a: [80, 443]\nb: \{c: 1, 'd e': [x, \"y, z\"]\}\nc: []\nd: \{\}") == {a: [80, 443], b: {c: 1, "d e": ["x", "y, z"]}, c: [], d: {}})
+    assert(yaml("[1, \{\"b\":null\}, [a b, http://x.test/?q=1], ]") == [1, {b: null}, ["a b", "http://x.test/?q=1"]])
+    assert(yaml("a: [ # first\n  1,\n\n  2 # last\n]\nb: 3") == {a: [1, 2], b: 3})
+    for bad in ["a: [1, 2", "a: [1,,2]", "a: [,]", "a: \{b: 1", "a: \{b:1\}", "a: \{b\}", "a: \{b: \}", "a: [b: 1]", "a: [1] x", "a: [1]]", "a: \{b: 1, b: 2\}", "a: ]"] {
+        assert(refused(bad, yaml) == "Yaml 1")
+    }
+    assert(refused("a: [1\nb: 2]", yaml) == "Yaml 2")
+    // The same with words and with JSON, which are read in one piece.
+    assert(yaml("- [a:b, c d, x#y, 1, ~, ]\n- \{a:b: c, d : 1, \}\n- [ ]\n- [\"a\", \{\"b\": [1]\}]") == [["a:b", "c d", "x#y", 1, null], {"a:b": "c", d: 1}, [], ["a", {b: [1]}]])
+    let long = "x:"->repeat(100) + "y"
+    assert(yaml("[{long}, 'a', {long}]") == [long, "a", long])
+    let named = yaml("\{{long}: {long}, 'a': 1\}")
+    assert(named->get(long) == long and named.a == 1)
+}
+
+// A tab can stand after a colon or a dash, but an entry needs spaces.
+fn testTabs() {
+    assert(yaml("a:\t1\nb:\t\{c: 2\}\n'd':\te\nf\t:\tg") == {a: 1, b: {c: 2}, d: "e", f: "g"})
+    assert(yaml("-\ta\n-\t[b]") == ["a", ["b"]])
+    for bad in ["-\ta: 1", "-\t- a", "- -\ta: 1", "a:\tb: c", "a:\tb:\tc", "?\ta"] { assert(refused(bad, yaml) == "Yaml 1") }
+    assert(yaml("a: \"x\\\ty\\\\\t\"") == {a: "x\ty\\\t"})
+}
+
+// Quotes, which can go on over lines.
+fn testQuotes() {
+    assert(yaml("a: 'it''s # one'\nb: \"x\\ty \\u00e9\\x41\\U0001F600\\\\n\"\n'c: d': ''") == {a: "it's # one", b: "x\ty éA😀\\n", "c: d": ""})
+    assert(yaml("a: 'one\n  two\n\n  three'\nb: \"one\\\n  \\ two\"") == {a: "one two\nthree", b: "one two"})
+    for bad in ["a: 'one", "a: \"one", "a: 'one' two", "a: \"\\q\"", "a: \"\\x4\"", "a: \"\\Uffffffff\"", "a: \"\\"] { assert(refused(bad, yaml) == "Yaml 1") }
+}
+
+// A comment starts at a # after a space.
+fn testComments() {
+    assert(yaml("a: 12 # note\nb: x#y\nc: # note\n  d: 1\n# note\ne: '#'\nf:\t1\t# note"->replace("f:\t", "f: ")) == {a: 12, b: "x#y", c: {d: 1}, e: "#", f: 1})
+    assert(yaml("a: ~\nb: Null\nc: True\nd: no\ne: 12:30\nf: 2026-01-02\ng: -1.5e3\nh: +4") == {a: null, b: null, c: true, d: "no", e: "12:30", f: "2026-01-02", g: -1500.0, h: 4})
+}
+
+// The items of a list can stand at the indent of their key.
+fn testLists() {
+    assert(yaml("a:\n- 1\n- b: 2\n  c:\n  - 3\nd: 4") == {a: [1, {b: 2, c: [3]}], d: 4})
+    assert(yaml("- a:\n  - 1\n- b") == [{a: [1]}, "b"])
+}
+
+// Text over lines.
+fn testText() {
+    assert(yaml("a: |\n  one\n    two\n\n  # three\nb: >\n  one\n  two\n\n  three\nc: |-\n  one\n\nd: |+\n  one\n\ne: |2\n    one\n") == {
+        a: "one\n  two\n\n# three\n", b: "one two\nthree\n", c: "one", d: "one\n\n", e: "  one\n",
+    })
+    assert(yaml("a: one\n  two\n\n  three\nb:\n  one") == {a: "one two\nthree", b: "one"})
+    // Text on its own can start at the margin.
+    assert(yaml("|\na: 1\n  b\n...\n") == "a: 1\n  b\n" and yaml("--- # note\n>-\na\nb") == "a b")
+    for bad in ["a: b: c\n  d", "a: - b\n  c", "a: |x\n  b", "a: |0\n  b", "a: |+-\n  b"] { assert(refused(bad, yaml) == "Yaml 1") }
+}
+
+// One document, with or without its marks.
+fn testDocuments() {
+    assert(yaml("\ufeff# note\r\n---\r\na: 1\r\nb: |\r\n  c\r\n...\r\n") == {a: 1, b: "c\n"})
+    assert(yaml("'text'") == "text" and yaml("12") == 12 and yaml("") == {})
+    assert(refused("a: 1\n---\nb: 2", yaml) == "Yaml 2")
+    assert(refused("--- a", yaml) == "Yaml 1")
+    for bad in ["a: 'b\n---\nc'", "a: \"b\n...\nc\"", "a: [\n---\n]"] { assert(refused(bad, yaml) == "Yaml 1") }
+}
+
+// Anchors, tags and merge keys are errors and never text. So is a number that
+// readers disagree about.
+fn testRefused() {
+    for bad in ["&x 1", "*x", "!!str 1", "!run \"rm\"", "[&x 1]", "[*x]", "\{b: !t 1\}", "%x", "@x", "`x`", "007", "0x1F", "0o17", ".inf", ".nan", "9223372036854775808", "- 1", "b: c"] {
+        let input: string = bad
+        assert(refused("ok: 1\na: {input}", yaml) == "Yaml 2")
+    }
+    for bad in ["<<: \{a: 1\}", "<<: *x", "? a", "&x a: 1", "*x : 1", "!t a: 1", "a: \{<<: 1\}", "a:1", "text", "a: b\rc: d", "a: \u0000"] { assert(refused(bad, yaml) == "Yaml 1") }
+    assert(yaml("a: '*x'\n'<<': \"!t\"") == {a: "*x", "<<": "!t"})
+}
+
+// The line of an error.
+fn testLines() {
+    assert(refused("a: 1\n\n# note\nb: 2\na: 3", yaml) == "Yaml 5")
+    assert(refused("a:\n  b: 1\n \tc: 2", yaml) == "Yaml 3")
+    assert(refused("a: 1\n- b", yaml) == "Yaml 2")
+    assert(refused("a: |\n  b\n\tc", yaml) == "Yaml 3")
+}
+
+// Nesting and size.
+fn testLimits() {
+    assert(("- "->repeat(48) + "true")->convert(from: yaml).length == 1)
+    assert(("["->repeat(48) + "]"->repeat(48))->convert(from: yaml).length == 1)
+    for bad in ["- "->repeat(49) + "true", "["->repeat(49) + "]"->repeat(49), "- "->repeat(100000), "["->repeat(100000), "a: [" + "1,"->repeat(10001) + "]"] {
+        assert(refused(bad, yaml) == "Yaml 1")
+    }
+    assert(("a: \"" + "x"->repeat(1000000) + "\"")->convert(from: yaml).a.length == 1000000)
+    assert(("a: 1\n#" + "\n#"->repeat(9998))->convert(from: yaml) == {a: 1})
+    assert(refused("a: 1\n#" + "\n#"->repeat(9999), yaml) == "Limit 0")
+    assert(refused("a: " + "x"->repeat(1048570), yaml) == "Limit 0")
+    // Many small steps, which no script could catch the end of.
+    let colons = ":x"->repeat(500000)
+    assert(yaml("[{colons}]")[0] == colons)
+    assert(yaml("a: '" + "''"->repeat(500000) + "'").a.length == 500000)
+    let row = "- [" + "123, "->repeat(9) + "456]\n"
+    assert(yaml(row->repeat(9000))[8999][9] == 456)
+    assert(refused(("- [" + "~,"->repeat(998) + "]\n")->repeat(101), yaml) == "Yaml 101")
+    // Values that take more space than their text.
+    assert(refused("- 1e-300\n"->repeat(9999), yaml) == "Limit 0")
+    assert(refused("a: \"\\n" + "\t"->repeat(600000) + "\"", yaml) == "Limit 0")
+    assert(refused("a: \"" + "\\N"->repeat(9000) + "x"->repeat(1000000) + "\"", yaml) == "Limit 0")
+    let service = "  - name: web   # note\n    image: 'nginx:1.25'\n    ports: [80, 443]\n    env:\n    - KEY=value\n    - \"a: b\"\n    run: |\n      one\n      two\n    ok: true\n"
+    let services = yaml("services:\n" + service->repeat(100)).services
+    assert(services.length == 100)
+    assert(services[99] == {name: "web", image: "nginx:1.25", ports: [80, 443], env: ["KEY=value", "a: b"], run: "one\ntwo\n", ok: true})
+    assert(formats.encode({services: services}, to: yaml)->convert(from: yaml).services == services)
+}
+
+fn testJson() {
+    assert('{"items":[true,2]}'->convert(from: json).items == [true, 2])
+    for bad in ["", "\{a: 1\}", "[1,]", '{"a":1,"a":2}', "["->repeat(49) + "]"->repeat(49)] { assert(refused(bad, json) == "Json 0") }
+    assert(("[" + "1000000,"->repeat(9999) + "1]")->convert(from: json).length == 10000)
+}
+
+fn testCsv() {
+    assert("label,count\na,1"->convert(from: csv)[0].label == "a")
+    let duplicate = "a,a"->convert(from: csv) catch Csv => err.type
+    assert(duplicate == "Csv")
+    assert("\ufeffname;note\r\n\"a;b\";\"one\ntwo\"\r\n\r\nc;,\r\n"->convert(from: csv, separator: semicolon) == [{name: "a;b", note: "one\ntwo"}, {name: "c", note: ","}])
+    assert("1\t2"->convert(from: csv, not header, separator: tab) == [["1", "2"]])
+    let sheet = "name;price\nplum;3,5"
+    assert(sheet->convert(from: csv, separator: csv.separatorOf(sheet)) == [{name: "plum", price: "3,5"}])
+    let priced = "fruit,price,count\napple,1.5,007\nplum,, 5 "->convert(from: csv, numbers: ["price", "count"])
+    assert(priced == [{fruit: "apple", price: 1.5, count: 7}, {fruit: "plum", price: null, count: 5}])
+    assert("fruit,price\n1,=1+1"->convert(from: csv) == [{fruit: "1", price: "=1+1"}])
+    for bad in ["price\n1\nx", "price\n1\n=1+1", "price\n1\n9223372036854775808", "price\n1\n0x10"] {
+        let input: string = bad
+        let failure = input->convert(from: csv, numbers: ["price"]) catch Csv => err.row
+        assert(failure == 3)
+    }
+    for bad in ["", "cost\n1"] {
+        let input: string = bad
+        let failure = input->convert(from: csv, not header, numbers: ["price"]) catch Csv => err.type
+        assert(failure == "Csv")
+    }
+    let unknown = "cost\n1"->convert(from: csv, numbers: ["price"]) catch Csv => err.line
+    assert(unknown == 1)
+    assert(refused("\n\r\na,a\n1,2", csv) == "Csv 3")
+    let limited = ("a\n" + "1\n"->repeat(9999))->convert(from: csv, numbers: ["b"]) catch Csv => [err.line, err.row]
+    assert(limited == [1, null])
+    for bad in ["a,\n1,2", "a,b\n1,2\n3", "a\n\"b"] { assert(refused(bad, csv)->startsWith("Csv ")) }
+    assert(refused("a,b\n1,2\n3", csv) == "Csv 3")
+    let table = ("name,count\n" + "plum,1\n"->repeat(9999))->convert(from: csv, numbers: ["count"])
+    assert(table.length == 9999 and table[9998] == {name: "plum", count: 1})
+    let part = table->take(1000)
+    assert(formats.encode(part, to: csv)->convert(from: csv, numbers: ["count"]) == part)
+    assert(refused("name\n" + "plum\n"->repeat(10000), csv) == "Limit 10001")
+    let wide = ("n"->repeat(500) + "\n" + "1\n"->repeat(5000))->convert(from: csv) catch Limit => err.type
+    assert(wide == "Limit")
+}
+
+// Writing. What is read back is the same.
+fn testWriting() {
+    let config = {
+        app: {name: "web", port: 8080, ratio: 0.5, large: 1e20, small: 1e-7, whole: 2.0, on: true, off: null},
+        list: [[1, [2]], [], {}, [{a: 1, b: [2]}], "a"],
+        texts: ["", " ", "yes", "No", "null", "~", "007", "1e3", "-5", "12:30", "2026-01-02", "a: b", "a:", "a #b", "a#b", "- a", "-", "---", "? a", "!t", "&a", "*a", "%a", "@a", "[a]", "\{a: 1\}", "'a'", "\"a\"", "a\\b", "=1+1", "http://x.test/?a=1&b#c", "é😀", "\ta", "a\rb", "\u0000", "\u007f\u0085\u2028\ufeff", "<<"],
+        lines: ["a\nb", "a\nb\n", "a\n\n", "\na", " a\nb", "a\n  b\n\n\n  c\n", "a \nb", "a\n ", "a\r\nb", "# a\n- b\nc: d\n", "a\n---\nb\n", "a\n\u0085"],
+        "a: b": 1, "": 2, "yes": 3, "1": 4, "<<": 5, "a\nb": 6,
+    }
+    assert(formats.encode(config, to: yaml)->convert(from: yaml) == config)
+    assert(formats.encode(config, to: json)->convert(from: json) == config)
+    assert(formats.encode(config, to: json, indented)->convert(from: json) == config)
+    for value in [[], {}, "", "text", "a\nb", null, true, 5, 2.5, [[]], [{}]] {
+        let given: any = value
+        assert(formats.encode(given, to: yaml)->convert(from: yaml) == given)
+        assert(formats.encode(given, to: json, indented)->convert(from: json) == given)
+    }
+    assert(formats.encode({b: [1, {c: "x", d: "y"}], a: {}, e: "one\ntwo\n"}, to: yaml) == "a: \{\}\nb:\n  - 1\n  - c: x\n    d: \"y\"\ne: |\n  one\n  two\n")
+    assert(formats.encode({b: [1, []], a: {}}, to: json, indented) == "\{\n  \"a\": \{\},\n  \"b\": [\n    1,\n    []\n  ]\n\}")
+    let nested = ("["->repeat(48) + "]"->repeat(48))->convert(from: json)
+    assert(formats.encode(nested, to: yaml)->convert(from: yaml) == nested)
+    let grid = [["id", "note"], ["007", "a;b \"c\"\nd"], ["", "=1+1"]]
+    assert(formats.encode(grid, to: csv, separator: semicolon)->convert(from: csv, not header, separator: semicolon) == grid)
+    assert(formats.encode([{name: "a", count: 1}, {name: "b", ok: true, none: null}], to: csv)->convert(from: csv) == [
+        {count: "1", name: "a", none: "", ok: ""}, {count: "", name: "b", none: "", ok: "true"},
+    ])
+    let rows: list<any> = [{a: 1}, 5, [{a: [1]}], [[[1]]], [{a: 1}, [1]], [1], [[1], [1, 2]], [{}]]
+    for bad in rows {
+        let failure = formats.encode(bad, to: csv) catch Csv => err.type
+        assert(failure == "Csv")
+    }
+    // A row counts as in the text, and every error has a row.
+    fn failed(value: any): any => formats.encode(value, to: csv) catch => [err.type, err.line, err.row]
+    assert(failed([{a: "x"}, {a: "\u0001"}]) == ["Csv", null, 3])
+    assert(failed([{a: "x"}, {a: [1]}]) == ["Csv", null, 3])
+    assert(failed([["x"], [[1]]]) == ["Csv", null, 2])
+    assert(failed(5) == ["Csv", null, null])
+    let most = ("[" + "\{\"a\":1\},"->repeat(9999) + "\{\"a\":1\}]")->convert(from: json)
+    assert(failed(most) == ["Limit", null, 10001])
+    fn tooLarge(value: any, to: formats.Format): string => formats.encode(value, to: to, indented) catch Limit => err.type
+    assert(tooLarge(["\n"->repeat(600000)], json) == "Limit")
+    assert(tooLarge(["\u0085"->repeat(300000)], yaml) == "Limit")
+    assert(tooLarge(["x\n"->repeat(300000)], yaml) == "Limit")
+    assert(tooLarge([["\""->repeat(600000)]], csv) == "Limit")
+    assert(tooLarge([nested], yaml) == "Limit")
+    let many = ("[" + "[1,2,3,4,5,6,7,8,9],"->repeat(9000) + "1]")->convert(from: json)
+    assert(tooLarge([many, many], json) == "Limit")
+}
+
+fn testHidden() {
+    let account: Account = {name: "a", pass: "secret"}
+    assert(formats.encode([account], to: yaml)->convert(from: yaml) == [{name: "a"}])
+    assert(formats.encode([account], to: csv)->convert(from: csv) == [{name: "a"}])
+    assert(formats.encode(account, to: json, indented)->convert(from: json) == {name: "a"})
+}
+
+testBlocks()
+testFlow()
+testTabs()
+testQuotes()
+testComments()
+testLists()
+testText()
+testDocuments()
+testRefused()
+testLines()
+testLimits()
+testJson()
+testCsv()
+testWriting()
+testHidden()

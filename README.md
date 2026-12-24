@@ -5,7 +5,7 @@ Optional source packages for [KScript](https://github.com/orimovo/kscript-lang).
 | Package | Responsibility |
 | --- | --- |
 | [kscript/run](libraries/kscript-run/README.md) | Named environments, startup steps, reloads and managed services |
-| [kscript/convert](libraries/kscript-convert/README.md) | Read JSON, nested YAML maps and sequences and CSV from strings or text blocks |
+| [kscript/convert](libraries/kscript-convert/README.md) | Read and write JSON, YAML and CSV as lists and maps, with the line of an error |
 | [kscript/mcp](libraries/kscript-mcp/src/index.kscript) | JSON-RPC replies and read-only catalogue discovery |
 | [kscript/lsp](libraries/kscript-lsp/src/index.kscript) | Language server capabilities, signatures, navigation, refactors, tokens and editor replies |
 | [kscript/chrome](libraries/kscript-chrome/README.md) | Chrome syntax highlighting for GitHub and web examples |
@@ -199,7 +199,7 @@ It does not change package versions. Bump them in a pull request. The compiler v
 | [kscript/routes](libraries/kscript-routes/README.md) | Lazy text handlers and typed guards | Explicit listener delegation and a runtime listener |
 | [kscript/router](libraries/kscript-router/README.md) | Typed routes, groups, path parameters and method selection | None |
 | [kscript/calendar](libraries/kscript-calendar/README.md) | Read, write, move and compare dates, with patterns, UTC offsets and cron schedules | None |
-| [kscript/csv](libraries/kscript-csv/README.md) | CSV reading and writing with quoted fields | None |
+| [kscript/csv](libraries/kscript-csv/README.md) | CSV reading and writing with quoted fields and a choice of separator | None |
 | [kscript/query](libraries/kscript-query/README.md) | UTF-8 query pairs and optional form encoding | None |
 | [kscript/i18n](libraries/kscript-i18n/README.md) | Language selection, local paths, translated messages, and numbers, money and times written for people | None |
 | [kscript/http](libraries/kscript-http/README.md) | `Request`, `Method`, `StatusCode`, `receive`, `respond` | An explicit listener |
