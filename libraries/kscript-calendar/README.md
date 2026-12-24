@@ -1,6 +1,6 @@
 # kscript/calendar
 
-Read and write dates, move them, measure between them and convert fixed UTC offsets with [pure KScript](src/index.kscript). The package has no dependencies or host permissions. It has no clock: the caller supplies the date and offset. It needs KScript 0.16.0 or later.
+Read and write dates, move them, measure between them and convert fixed UTC offsets with [pure KScript](src/index.kscript). The package has no dependencies or host permissions. It has no clock: the caller supplies the date and offset. It is tested with KScript 0.16.0.
 
 ```kscript
 import "kscript/calendar" as calendar
@@ -130,7 +130,7 @@ echo calendar.nextCron("0 25 * * *", now) catch calendar.CronError => err.messag
 | Any field | `*`, `1,15`, `9-17`, `*/15`, `5/20` |
 | Instead of five fields | `@hourly`, `@daily` or `@midnight`, `@weekly`, `@monthly`, `@yearly` or `@annually` |
 
-When a schedule gives both a day and a weekday, either one is enough, as in a crontab. A malformed schedule, or one over 200 characters, throws `CronError`. One that never runs, such as `0 0 31 2 *`, gives `null`.
+When a schedule gives both a day and a weekday, either one is enough. Only a plain `*` leaves a field out: `0 0 */2 * mon` runs on every odd day and every Monday, where some cron programs need both. A malformed schedule, or one over 200 characters, throws `CronError`. One that never runs, such as `0 0 31 2 *`, gives `null`.
 
 ## Run the locked example
 

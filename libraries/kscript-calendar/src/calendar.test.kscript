@@ -337,6 +337,11 @@ fn testPatternErrors() {
     for pattern in ["dd MMMM", "yyyy-MM-dd hh:mm", "HH:mm", "HHH yyyy", "zz yyyy", "ffffffff yyyy", "F yyyy"] {
         assert(refuses(fn() => calendar.parseDateTimeAs("1", pattern)))
     }
+    // The advice for one letter has to work: %d does, but %o and %T fail too.
+    for pattern in ["d", "o", "T"] {
+        let advice = calendar.formatDateAs(day, pattern) catch calendar.PatternError => err.message
+        assert((advice ?? "")->contains("%{pattern}") == not refuses(fn() => calendar.formatDateAs(day, "%{pattern}")))
+    }
     assert((calendar.nextCron("0 9 * *", null) catch calendar.CronError => err.schedule) == "0 9 * *")
     assert((calendar.formatDateAs(day, "DD") catch calendar.PatternError => err.pattern) == "DD")
 }
@@ -354,6 +359,8 @@ fn testCron() {
                 ["0 0 31 * *", "2026-01-31T00:00:00Z", "2026-03-31T00:00:00Z"],
                 ["0 0 29 2 *", "2096-02-29T00:00:00Z", "2104-02-29T00:00:00Z"],
                 ["0 0 13 * fri", "2026-11-14T00:00:00Z", "2026-11-20T00:00:00Z"],
+                // Only a plain * leaves a field out, so an odd day such as Tuesday the 3rd is enough.
+                ["0 0 */2 * mon", "2026-11-02T00:00:00Z", "2026-11-03T00:00:00Z"],
                 ["0 0 * * 7", "2026-11-21T00:00:00Z", "2026-11-22T00:00:00Z"],
                 ["0 0 * * SUN", "2026-11-21T00:00:00Z", "2026-11-22T00:00:00Z"],
                 ["  0   6  1  Jan,JUL  * ", "2026-02-01T00:00:00Z", "2026-07-01T06:00:00Z"],

@@ -356,7 +356,7 @@ fn isPart(run: string): bool {
 
 fn pieces(pattern: string): list<Piece> {
     if pattern.length > 100 => throw PatternError "A pattern has at most 100 characters" { pattern: pattern }
-    if pattern.length == 1 and isLetter(pattern) {
+    if pattern.length == 1 and isPart(pattern) {
         throw PatternError "One letter alone is not a pattern. Write %{pattern} for that part" { pattern: pattern }
     }
     let chars = pattern->chars()
@@ -626,7 +626,7 @@ fn cronRunsOn(plan: Cron, date: Date): bool {
     let weekday = (dayIndex(date) + 1) % 7
     let onDay = date.day in plan.days
     let onWeekday = weekday in plan.weekdays or (weekday == 0 and 7 in plan.weekdays)
-    // As in a crontab, when both fields are given either one is enough.
+    // When both fields are given either one is enough. Only a plain * counts as not given, so */2 does.
     if plan.everyDay or plan.everyWeekday { return onDay and onWeekday }
     return onDay or onWeekday
 }

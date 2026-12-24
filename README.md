@@ -87,7 +87,7 @@ The template is trusted markup. The renderer accepts slots in text positions and
 
 The [calendar app](examples/calendar/main.kscript) converts a timestamp with an offset to UTC and adds calendar days. The [codecs app](examples/codecs/main.kscript) reads CSV and builds a URL query with repeated keys. All three packages run in the VM and standalone executables without host grants.
 
-Use a developer CLI built from [5882b7c](https://github.com/orimovo/kscript-lang/commit/5882b7ccc25738f603a701413646535f6e9bffd0) or later with a catalogue containing these packages. Version 0.1.3 lacks the UTF-8 and floor division methods they use. From 0.1.0-rc.4, `kscript/calendar` needs KScript 0.16.0 or later.
+Use a developer CLI built from [5882b7c](https://github.com/orimovo/kscript-lang/commit/5882b7ccc25738f603a701413646535f6e9bffd0) or later with a catalogue containing these packages. Version 0.1.3 lacks the UTF-8 and floor division methods they use. From 0.1.0-rc.4, `kscript/calendar` is tested with KScript 0.16.0.
 
 ```sh
 kscript lib add kscript/calendar@rc
