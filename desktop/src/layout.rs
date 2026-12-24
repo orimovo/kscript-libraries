@@ -52,7 +52,7 @@ impl Size {
 
 /// Draws nothing, and takes no gap.
 fn silent(node: &Node) -> bool {
-    matches!(node.kind, Kind::Timer | Kind::Title)
+    matches!(node.kind, Kind::Timer | Kind::Title | Kind::Menu)
 }
 
 /// Whether it has a width of its own, which text beside it has to leave free.
@@ -107,7 +107,7 @@ impl View {
                 self.timer(ui, place);
                 return Size::default();
             }
-            Kind::Title => return Size::default(),
+            Kind::Title | Kind::Menu | Kind::Item | Kind::Line => return Size::default(),
             Kind::Column | Kind::Row | Kind::Grid | Kind::List => "group",
             Kind::Box => "box",
             Kind::Text => "text",

@@ -4,6 +4,7 @@ use eframe::egui::{
 use egui_kittest::{Harness, kittest::Queryable};
 use kscript_desktop::{
     desk::{Calls, Desk, Waiting},
+    menu::Does,
     style::{Colour, Look, Style, System},
     tree::{Kind, Node, Window},
     view::{Event, Sent, Step, Update, View, fonts},
@@ -288,7 +289,7 @@ fn a_tree_out_of_bounds_or_with_unknown_names_is_refused() {
         (r#"{"kind":"select","options":["a"],"chosen":1}"#, "input"),
         (
             r#"{"style":{"background":"rebeccablue"}}"#,
-            "colour rebeccablue",
+            "colour-rebeccablue",
         ),
         (r#"{"kind":"title","text":"a\u0007"}"#, "title"),
         (r#"{"kind":"row","wrap":true,"align":"stretch"}"#, "input"),
@@ -1044,3 +1045,110 @@ const LAYOUT: &str = r##"{"align":"stretch","children":[
     "children":[{"kind":"text","text":"A card that is a button","wrap":false}]},
   {"scroll":true,"children":[{"kind":"list","count":50,"rowHeight":22,"children":[
     {"kind":"text","text":"Row 0"},{"kind":"text","text":"Row 1"},{"kind":"text","text":"Row 2"}]}]}]}"##;
+
+const MENUS: &str = r#"{"kind":"column","children":[
+    {"kind":"menu","text":"File","children":[
+        {"kind":"item","text":"New","keys":"mod+n"},
+        {"kind":"line"},
+        {"kind":"item","text":"Old","keys":"mod+o","disabled":true},
+        {"kind":"menu","text":"More","children":[{"kind":"item","text":"Inner","keys":"f5"}]}]},
+    {"kind":"menu","text":"Off","disabled":true,"children":[{"kind":"item","text":"Never","keys":"f6"}]},
+    {"kind":"field","text":"Name","value":""}]}"#;
+
+fn menus(bar: bool) -> Harness<'static, State> {
+    let mut app = harness(System::Gnome, false, MENUS);
+    app.state_mut().view.bar = bar;
+    app.state_mut().view.keys = true;
+    app.run();
+    app
+}
+
+fn click(app: &mut Harness<State>, role: Role, label: &str) {
+    app.run();
+    let at = centre(app, role, label);
+    app.event(egui::Event::PointerMoved(at));
+    app.run();
+    pointer(app, at, true);
+    pointer(app, at, false);
+    app.run();
+}
+
+fn clicked(app: &Harness<State>) -> Vec<Vec<usize>> {
+    let places = |event| match event {
+        Event::Click { path } => Some(path.iter().skip(1).map(|step| step.at).collect()),
+        _ => None,
+    };
+    events(app).into_iter().filter_map(places).collect()
+}
+
+#[test]
+fn a_menu_opens_and_an_item_names_itself() {
+    let mut app = menus(true);
+    assert!(app.query_by_label("New").is_none());
+    click(&mut app, Role::MenuItem, "File");
+    click(&mut app, Role::MenuItem, "Old");
+    assert!(clicked(&app).is_empty());
+    click(&mut app, Role::MenuItem, "New");
+    assert_eq!(clicked(&app), [vec![0, 0]]);
+    app.run();
+    assert!(app.query_by_label("New").is_none());
+    // One menu inside another.
+    click(&mut app, Role::MenuItem, "File");
+    click(&mut app, Role::MenuItem, "More");
+    click(&mut app, Role::MenuItem, "Inner");
+    assert_eq!(clicked(&app), [vec![0, 0], vec![0, 3, 0]]);
+}
+
+#[test]
+fn a_menu_bar_takes_room_only_where_the_system_has_none() {
+    let top = |app: &Harness<State>| centre(app, Role::TextInput, "Name").y;
+    let (with, without) = (menus(true), menus(false));
+    assert!(with.query_by_label("File").is_some() && without.query_by_label("File").is_none());
+    assert!(top(&with) > top(&without));
+}
+
+#[test]
+fn keys_choose_an_item_while_a_person_types() {
+    let mut app = menus(false);
+    click(&mut app, Role::TextInput, "Name");
+    app.key_press_modifiers(Modifiers::COMMAND, Key::N);
+    app.key_press(Key::F5);
+    // One switched off, one in a menu that is, and keys that are others.
+    app.key_press_modifiers(Modifiers::COMMAND, Key::O);
+    app.key_press(Key::F6);
+    app.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::N);
+    app.run();
+    assert_eq!(clicked(&app), [vec![0, 0], vec![0, 3, 0]]);
+}
+
+#[test]
+fn the_about_item_is_that_of_the_window_program() {
+    let mut app = menus(true);
+    app.state_mut().view.about = Some("Notes".into());
+    app.run();
+    let own = app.state().view.menus(&app.state().root);
+    let about = |entry: &kscript_desktop::menu::Entry| match &entry.does {
+        Does::Menu(inner) => inner.iter().any(|entry| entry.does == Does::About),
+        _ => false,
+    };
+    let menu = own.iter().find(|entry| about(entry)).unwrap();
+    assert_eq!(menu.app, cfg!(target_os = "macos"));
+    let title = menu.text.clone();
+    click(&mut app, Role::MenuItem, &title);
+    click(&mut app, Role::MenuItem, "About Notes");
+    assert!(app.state().view.asked && clicked(&app).is_empty());
+}
+
+#[test]
+fn menus_that_cannot_work_are_refused_by_name() {
+    let one = |keys: &str| format!(r#"{{"kind":"item","text":"a","keys":"{keys}"}}"#);
+    let menu = |inner: &str| format!(r#"{{"kind":"menu","text":"m","children":[{inner}]}}"#);
+    let code = |text: &str| Node::parse(text).unwrap_err();
+    assert_eq!(code(&menu(&one("mod+nn"))), "keys-mod_nn");
+    assert_eq!(code(&menu(&one("mod+c"))), "edits-mod_c");
+    let twice = format!("{},{}", one("mod+shift+n"), one("shift+mod+n"));
+    assert_eq!(code(&menu(&twice)), "same-mod_shift_n");
+    // An item outside a menu, and a button inside one.
+    assert_eq!(code(&one("mod+n")), "input");
+    assert_eq!(code(&menu(r#"{"kind":"button","text":"a"}"#)), "input");
+}

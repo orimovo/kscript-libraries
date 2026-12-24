@@ -54,7 +54,9 @@ while True:
     elif op == "window.end":
         drawing -= 1; write("")
     elif op == "window.open":
-        if drawing: write("view")
+        # A title such as "refused with same-mod_n" is answered with that code.
+        code = json.loads(fields[0])["title"].partition("refused with ")[2]
+        if drawing or code: write("view" if drawing else code)
         else: windows.append(False); write("")
     elif op == "window.leave":
         if windows: windows[-1] = True
@@ -182,6 +184,30 @@ fn both(now: Pair): ui.Element => ui.column([
     ui.nest(ui.box(counter(now.right)), fn(next: Counter) => Pair(left: now.left, right: next)),
 ])
 echo ui.window("Pair", Pair(left: Counter(), right: Counter()), both)->toJson()
+'''
+
+MENUS = '''import "kscript/desktop" as ui
+fn part(now: int): ui.Element => ui.column([
+    ui.menu("Edit", [ui.item("Clear", fn() => 0, keys: "mod+backspace", disabled: now == 0)]),
+])
+fn view(now: int): ui.Element => ui.column([
+    ui.menu("Counter", [
+        ui.item("Add one", fn() => now + 1, keys: "mod+n"),
+        ui.line(),
+        ui.menu("More", [ui.item("Add ten", fn() => now + 10), ui.item("Close", fn() => ui.close(now))]),
+    ], app),
+    ui.nest(part(now), fn(next) => next * 100),
+    ui.text("{now}"),
+])
+echo ui.window("Menus", 1, view)
+'''
+
+REFUSED = '''import "kscript/desktop" as ui
+fn said(code: string): string {
+    try { ui.window("refused with {code}", 0, fn(now) => ui.text("")) } catch error: Desktop { return error.message }
+    return ""
+}
+for code in ["same-mod_n", "keys-mod_shift_q", "edits-mod_c", "colour-red-ish"] { echo said(code) }
 '''
 
 STYLED = '''import "kscript/desktop" as ui
@@ -478,6 +504,25 @@ def main():
     yes = {"n": 1, "kind": "click", "path": [TOP, step(1, 2, "row"), step(1, 2, "button", "Yes")]}
     output, calls, _ = play(kscript, SAID, [{"n": 0, "kind": "closed"}, yes])
     assert output == "true" and ops(calls) == ["open", "next", "open", "next", "leave", "close"], calls
+
+    # An item answers like a button, also inside another menu or component.
+    menu = [TOP, step(0, 3, "menu", "Counter")]
+    more = [*menu, step(2, 3, "menu", "More")]
+    clear = [TOP, step(1, 3, "column"), step(0, 1, "menu", "Edit"), step(0, 1, "item", "Clear")]
+    output, calls, _ = play(kscript, MENUS, [
+        click(1, *menu, step(0, 3, "item", "Add one")), click(2, *more, step(0, 2, "item", "Add ten")),
+        click(3, *clear), click(4, *clear), click(5, *menu, step(0, 3, "item", "Add one")),
+        click(6, *more, step(1, 2, "item", "Close")),
+    ])
+    assert output == "1" and ops(calls)[-1] == "close", (output, calls)
+    first = opening(calls)["root"]["children"][0]
+    assert first["app"] and [each["kind"] for each in first["children"]] == ["item", "line", "menu"], first
+    assert first["children"][0]["keys"] == "mod+n"
+    # What a refusal is about reaches the person.
+    said = play(kscript, REFUSED, [])[0].splitlines()
+    assert len(said) == 4, said
+    for text, about in zip(said, ("mod+n", "mod+shift+q", "mod+c", "red-ish")):
+        assert about in text and "Desktop" not in text, said
 
     # Values that are checked on the way in.
     def of(at, kind, label=""):

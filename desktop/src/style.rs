@@ -42,8 +42,8 @@ impl<'de> Deserialize<'de> for Colour {
         let text = String::deserialize(input)?;
         // `tree::refused` hands these words to the script.
         Self::parse(&text).ok_or_else(|| {
-            let name: String = text.chars().filter(|c| c.is_alphanumeric()).collect();
-            serde::de::Error::custom(format!("colour {name}"))
+            let name: String = text.chars().filter(char::is_ascii_alphanumeric).collect();
+            serde::de::Error::custom(format!("colour-{name}"))
         })
     }
 }

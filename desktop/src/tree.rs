@@ -1,8 +1,11 @@
 //! What the script asks for: data only. A handler stays in the script and the
 //! window names the element that was used.
-use crate::style::{Style, System};
+use crate::{
+    menu::{Keys, coded},
+    style::{Style, System},
+};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 const NODES: usize = 4096;
 const DEPTH: usize = 32;
@@ -36,6 +39,18 @@ pub enum Kind {
     List,
     /// Draws nothing. The window has its text as title.
     Title,
+    /// A menu of the window, or one inside another. `menu.rs` shows it.
+    Menu,
+    Item,
+    /// The line between two items.
+    Line,
+}
+
+impl Kind {
+    /// Whether it stands in a menu and nowhere else.
+    fn listed(self) -> bool {
+        matches!(self, Self::Item | Self::Line)
+    }
 }
 
 /// Where the children of a column or a row stand across it.
@@ -83,6 +98,10 @@ pub struct Node {
     pub scroll: bool,
     /// A box that is a button.
     pub clicks: bool,
+    /// The keys that choose an item, such as mod+n.
+    pub keys: Option<String>,
+    /// A menu whose items stand in the one macOS names after the program.
+    pub app: bool,
     /// Whether the script hears of each letter, and of the text once it is done.
     pub live: Option<bool>,
     pub leaves: bool,
@@ -165,7 +184,7 @@ impl Default for Window {
 fn refused(error: serde_json::Error) -> String {
     let error = error.to_string();
     let (reason, _) = error.split_once(" at line ").unwrap_or((&error, ""));
-    let known = reason.starts_with("colour ") && reason.len() <= 48;
+    let known = reason.starts_with("colour-") && reason.len() <= 48;
     (if known { reason } else { "input" }).into()
 }
 
@@ -222,14 +241,21 @@ impl Node {
 
     fn check(&self) -> Result<(), String> {
         let mut left = NODES;
-        let mut open = vec![(self, 1)];
-        while let Some((node, depth)) = open.pop() {
+        let mut open = vec![(self, 1, false)];
+        let mut taken = HashSet::new();
+        while let Some((node, depth, menu)) = open.pop() {
             left = left.checked_sub(1).ok_or("limit")?;
             if depth > DEPTH {
                 return Err("limit".into());
             }
             if node.kind == Kind::Title {
                 title(&node.text)?;
+            }
+            if let Some(text) = &node.keys {
+                let keys = Keys::parse(text)?;
+                if !taken.insert(keys) {
+                    return Err(coded("same", text));
+                }
             }
             let rows = node.from.checked_add(node.children.len());
             let sound = match node.kind {
@@ -249,12 +275,14 @@ impl Node {
                 Kind::Select => node.chosen.is_none_or(|at| at < node.options.len()),
                 _ => true,
             };
+            let own = node.kind == Kind::Menu;
+            let sound = sound && if menu { own || node.kind.listed() } else { !node.kind.listed() };
             let gap = node.gap.is_none_or(|n| (0.0..=SIDE).contains(&n));
             if !sound || !gap {
                 return Err("input".into());
             }
             left = left.checked_sub(node.options.len()).ok_or("limit")?;
-            open.extend(node.children.iter().map(|child| (child, depth + 1)));
+            open.extend(node.children.iter().map(|child| (child, depth + 1, own)));
         }
         Ok(())
     }

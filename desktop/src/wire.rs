@@ -48,8 +48,14 @@ pub fn write(output: &mut impl Write, reply: Result<Vec<String>, String>) -> std
         Ok(values) => (String::new(), values),
         Err(code) => (code, vec![]),
     };
+    let fields: Vec<&str> = std::iter::once(&code).chain(&values).map(String::as_str).collect();
+    ask(output, &fields)
+}
+
+/// One frame of text.
+pub fn ask(output: &mut impl Write, fields: &[&str]) -> std::io::Result<()> {
     let mut frame = vec![0; 4];
-    for text in std::iter::once(&code).chain(&values) {
+    for text in fields {
         frame.extend_from_slice(&(text.len() as u32).to_le_bytes());
         frame.extend_from_slice(text.as_bytes());
     }

@@ -170,6 +170,31 @@
           "opacity": 0.4
         }
       },
+      "menubar": {
+        "height": 34.0,
+        "paddingX": 6.0,
+        "background": "#fafafb",
+        "color": "#000006cc"
+      },
+      "menutitle": {
+        "size": 14.7,
+        "weight": "regular",
+        "color": "#000006cc",
+        "radius": 6.0,
+        "paddingX": 9.0,
+        "hover": {
+          "background": "#0000000f"
+        },
+        "pressed": {
+          "background": "#0000000f"
+        },
+        "focus": {
+          "background": "#0000000f"
+        },
+        "selected": {
+          "background": "#0000000f"
+        }
+      },
       "menu": {
         "paddingX": 5.0,
         "paddingY": 5.0,
@@ -190,6 +215,9 @@
         },
         "focus": {
           "background": "#0000000f"
+        },
+        "disabled": {
+          "opacity": 0.4
         }
       },
       "error": {
@@ -381,6 +409,31 @@
           "opacity": 0.4
         }
       },
+      "menubar": {
+        "height": 34.0,
+        "paddingX": 6.0,
+        "background": "#222226",
+        "color": "#ffffff"
+      },
+      "menutitle": {
+        "size": 14.7,
+        "weight": "regular",
+        "color": "#ffffff",
+        "radius": 6.0,
+        "paddingX": 9.0,
+        "hover": {
+          "background": "#ffffff17"
+        },
+        "pressed": {
+          "background": "#ffffff17"
+        },
+        "focus": {
+          "background": "#ffffff17"
+        },
+        "selected": {
+          "background": "#ffffff17"
+        }
+      },
       "menu": {
         "paddingX": 5.0,
         "paddingY": 5.0,
@@ -401,6 +454,9 @@
         },
         "focus": {
           "background": "#ffffff17"
+        },
+        "disabled": {
+          "opacity": 0.4
         }
       },
       "error": {

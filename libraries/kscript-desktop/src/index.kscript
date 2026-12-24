@@ -127,6 +127,24 @@ export fn box(child: Element, onClick?: function, label: string = "", disabled: 
 /// Leaves room between elements.
 export fn spacer(size: int = 8): Element => Element(shown: {kind: "spacer", gap: size})
 
+/// A menu of the window, with items, lines and other menus. It draws nothing
+/// where it stands: macOS shows it in its menu bar, Windows at the edge of the
+/// window and Linux at the top inside it. With `app` its items stand in the menu
+/// that macOS names after the program.
+export fn menu(title: string, items: list<Element>, app: bool = false, disabled: bool = false, key?: string): Element {
+    return Element(shown: {kind: "menu", text: title, app: app, disabled: disabled, key: key}, children: items)
+}
+
+/// A line of a menu. `onClick` returns the next state of the window. `keys`
+/// choose it as well, such as mod+n, where `mod` is Command on a Mac and Ctrl
+/// elsewhere.
+export fn item(label: string, onClick: fn(): any, keys?: string, disabled: bool = false, key?: string): Element {
+    return Element(shown: {kind: "item", text: label, keys: keys, disabled: disabled, key: key}, onClick: onClick)
+}
+
+/// The line between two items of a menu.
+export fn line(): Element => Element(shown: {kind: "line"})
+
 fn after(act: function, keep: function): function => fn() => keep(act())
 
 fn given(act: function, keep: function): function => fn(value) => keep(act(value))
@@ -215,15 +233,25 @@ fn find(root: Element, path: list): Element? {
     return found.shown->get("disabled", false) ? null : found
 }
 
-fn refusal(code: string): string => code->startsWith("colour ") ? "There is no {code}" : {
-    "view": "A window cannot open another one while it is drawn. Open it from a handler, such as onClick",
-    "windows": "Too many windows are open, one over the other",
-    "limit": "A window holds up to 4,096 elements, 32 inside each other. Show a long list with ui.list",
-    "title": "A title has up to 256 bytes, and no control characters or marks that turn the text around",
-    "icon": "An icon is a PNG picture of up to 256 KB",
-    "closed": "No window is open",
-    "unavailable": "The window program could not open a window",
-}->get(code, "The window program answered {code}")
+// A code with what it is about, such as same-mod_n. A code holds no plus sign.
+fn refusal(code: string): string {
+    let halves = code->split("-")
+    let about = halves->slice(1, halves.length)->join("-")
+    let keys = about->replace("_", "+")
+    return {
+        "colour": "There is no colour {about}",
+        "keys": "No keys are written {keys}. Write mod, alt or shift, then one key, such as mod+n, mod+shift+n or f5",
+        "edits": "{keys} belongs to the system or to text fields. Choose other keys",
+        "same": "Two items of the menus have the keys {keys}",
+        "view": "A window cannot open another one while it is drawn. Open it from a handler, such as onClick",
+        "windows": "Too many windows are open, one over the other",
+        "limit": "A window holds up to 4,096 elements, 32 inside each other. Show a long list with ui.list",
+        "title": "A title has up to 256 bytes, and no control characters or marks that turn the text around",
+        "icon": "An icon is a PNG picture of up to 256 KB",
+        "closed": "No window is open",
+        "unavailable": "The window program could not open a window",
+    }->get(halves[0], "The window program answered {code}")
+}
 
 fn ask(fields: list): list<string> {
     let reply = hostOwn(fields)

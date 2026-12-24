@@ -138,6 +138,14 @@ impl Desk {
         self.lock().context = None;
     }
 
+    /// The script is gone, and every window of it goes too.
+    pub fn end(&self) {
+        self.change(|shared| {
+            shared.quit = true;
+            shared.panes.clear();
+        });
+    }
+
     /// The program ends when this returns. A script that has not heard that its
     /// windows are gone would lose its state.
     pub fn quit(&self, patience: Duration) {
@@ -190,7 +198,18 @@ impl Calls {
         let fields: Vec<&str> = asked.fields.iter().map(String::as_str).collect();
         let nothing = Ok(vec![]);
         match fields[..] {
-            ["features"] => Ok(vec!["window".into()]),
+            ["features"] => Ok(vec!["window".into(), "app".into()]),
+            // What is wrong with the app is for the person, so it is no code.
+            ["app.pack", asked] => {
+                let asked = serde_json::from_str(asked).map_err(|_| "input")?;
+                Ok(match crate::pack::pack(asked) {
+                    Ok(app) => {
+                        let path = app.path.to_string_lossy().into_owned();
+                        [vec!["done".into(), path], app.said].concat()
+                    }
+                    Err(text) => vec!["refused".into(), text],
+                })
+            }
             ["window.view"] => {
                 self.drawing += 1;
                 let leaving = self.desk.lock().top().is_ok_and(|pane| pane.leaving);

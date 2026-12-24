@@ -1,6 +1,7 @@
 //! Draws the tree with the look of a system and reports what a person did.
 use crate::{
     layout::{Room, Size},
+    menu::{self, Does, Entry},
     style::{Look, Paint, State, Style, TextAlign, Weight},
     tree::{Kind, Node},
 };
@@ -118,17 +119,22 @@ pub(crate) struct Place<'a> {
     above: Option<&'a Place<'a>>,
 }
 
-impl Place<'_> {
-    pub fn path(&self) -> Vec<Step> {
-        let mut path = self.above.map_or_else(Vec::new, Place::path);
-        let node = self.node;
-        path.push(Step {
-            at: self.at,
-            of: self.of,
+impl Step {
+    pub fn to(node: &Node, at: usize, of: usize) -> Self {
+        Self {
+            at,
+            of,
             kind: node.kind,
             key: node.key.clone(),
             text: node.key.is_none().then(|| node.text.clone()),
-        });
+        }
+    }
+}
+
+impl Place<'_> {
+    pub fn path(&self) -> Vec<Step> {
+        let mut path = self.above.map_or_else(Vec::new, Place::path);
+        path.push(Step::to(self.node, self.at, self.of));
         path
     }
 
@@ -174,6 +180,14 @@ pub struct View {
     pub asleep: bool,
     /// Enter answers a question at once, with its primary button.
     pub answers: bool,
+    /// Draws the menus at its top, as the system has no bar for this window.
+    pub bar: bool,
+    /// Listens for the keys of the menus, which no bar of the system does.
+    pub keys: bool,
+    /// The name of a packaged app, for the menu that tells about it.
+    pub about: Option<String>,
+    /// The person asked for that.
+    pub asked: bool,
     /// When each timer is due. None waits for the script to answer the last tick.
     timers: HashMap<u64, Option<f64>>,
     pub(crate) alive: HashSet<u64>,
@@ -453,6 +467,22 @@ impl View {
         draft
     }
 
+    /// The menus of a drawing, and the one about the app.
+    pub fn menus(&self, root: &Node) -> Vec<Entry> {
+        let mut menus = menu::menus(root);
+        if let Some(name) = &self.about {
+            let entry = Entry::new(format!("About {name}"), Does::About);
+            if cfg!(target_os = "macos") {
+                let mut own = Entry::new(name.as_str(), Does::Menu(vec![entry]));
+                own.app = true;
+                menus.insert(0, own);
+            } else {
+                menu::into_menu(&mut menus, "Help", vec![entry]);
+            }
+        }
+        menus
+    }
+
     /// Draws one frame and returns what happened in it.
     pub fn show(&mut self, ui: &mut Ui, look: &Look, root: &Node) -> Vec<Sent> {
         let window = look.style("window", None, None);
@@ -470,7 +500,15 @@ impl View {
             window.shape.padding_x.unwrap_or(0.0),
             window.shape.padding_y.unwrap_or(0.0),
         );
-        let mut inner = ui.max_rect().shrink2(pad);
+        let mut all = ui.max_rect();
+        let menus = self.menus(root);
+        if self.keys && ui.is_enabled() {
+            self.shortcuts(ui, &menus);
+        }
+        if self.bar && !menus.is_empty() {
+            all.min.y += self.bar(ui, look, &menus, all);
+        }
+        let mut inner = all.shrink2(pad);
         if let Some(text) = self.error.clone() {
             inner.min.y += complaint(ui, look, &text, inner) + 8.0;
         }
@@ -936,28 +974,11 @@ impl View {
             vec![tip + wing, tip, tip + vec2(-wing.x, wing.y)],
             Stroke::new(1.5, look.colour(paint.color)),
         );
-        let menu = look.style("menu", None, None);
-        let paint = menu.paint(State::default());
-        let edge = [menu.shape.padding_x, menu.shape.padding_y].map(|n| n.unwrap_or(4.0) as i8);
-        let frame = egui::Frame::new()
-            .fill(look.colour(paint.background))
-            .stroke(Stroke::new(
-                paint.border_width.unwrap_or(1.0),
-                look.colour(paint.border),
-            ))
-            .corner_radius(radius(&paint))
-            .inner_margin(Margin::symmetric(edge[0], edge[1]))
-            .shadow(Shadow {
-                offset: [0, 6],
-                blur: 18,
-                spread: 0,
-                color: Color32::from_black_alpha(60),
-            });
         let mut picked = None;
         egui::Popup::menu(&response)
             .gap(4.0)
             .width(rect.width())
-            .frame(frame)
+            .frame(frame(look))
             .show(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 egui::ScrollArea::vertical().show(ui, |ui| {
@@ -1166,6 +1187,27 @@ fn complaint(ui: &mut Ui, look: &Look, text: &str, room: Rect) -> f32 {
         Stroke::NONE,
     );
     rect.height()
+}
+
+/// The card an open menu or list stands on.
+pub(crate) fn frame(look: &Look) -> egui::Frame {
+    let menu = look.style("menu", None, None);
+    let paint = menu.paint(State::default());
+    let edge = [menu.shape.padding_x, menu.shape.padding_y].map(|n| n.unwrap_or(4.0) as i8);
+    egui::Frame::new()
+        .fill(look.colour(paint.background))
+        .stroke(Stroke::new(
+            paint.border_width.unwrap_or(1.0),
+            look.colour(paint.border),
+        ))
+        .corner_radius(radius(&paint))
+        .inner_margin(Margin::symmetric(edge[0], edge[1]))
+        .shadow(Shadow {
+            offset: [0, 6],
+            blur: 18,
+            spread: 0,
+            color: Color32::from_black_alpha(60),
+        })
 }
 
 /// One line of an open list.

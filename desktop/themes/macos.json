@@ -172,6 +172,35 @@
           "opacity": 0.4
         }
       },
+      "menubar": {
+        "height": 28.0,
+        "paddingX": 6.0,
+        "background": "#ececec",
+        "color": "#000000d9"
+      },
+      "menutitle": {
+        "size": 13.0,
+        "weight": "regular",
+        "color": "#000000d9",
+        "radius": 5.0,
+        "paddingX": 9.0,
+        "hover": {
+          "background": "accent",
+          "color": "#ffffff"
+        },
+        "pressed": {
+          "background": "accent",
+          "color": "#ffffff"
+        },
+        "focus": {
+          "background": "accent",
+          "color": "#ffffff"
+        },
+        "selected": {
+          "background": "accent",
+          "color": "#ffffff"
+        }
+      },
       "menu": {
         "paddingX": 5.0,
         "paddingY": 5.0,
@@ -194,6 +223,9 @@
         "focus": {
           "background": "accent",
           "color": "#ffffff"
+        },
+        "disabled": {
+          "opacity": 0.4
         }
       },
       "error": {
@@ -387,6 +419,35 @@
           "opacity": 0.4
         }
       },
+      "menubar": {
+        "height": 28.0,
+        "paddingX": 6.0,
+        "background": "#1e1e1e",
+        "color": "#ffffffd9"
+      },
+      "menutitle": {
+        "size": 13.0,
+        "weight": "regular",
+        "color": "#ffffffd9",
+        "radius": 5.0,
+        "paddingX": 9.0,
+        "hover": {
+          "background": "accent",
+          "color": "#ffffff"
+        },
+        "pressed": {
+          "background": "accent",
+          "color": "#ffffff"
+        },
+        "focus": {
+          "background": "accent",
+          "color": "#ffffff"
+        },
+        "selected": {
+          "background": "accent",
+          "color": "#ffffff"
+        }
+      },
       "menu": {
         "paddingX": 5.0,
         "paddingY": 5.0,
@@ -409,6 +470,9 @@
         "focus": {
           "background": "accent",
           "color": "#ffffff"
+        },
+        "disabled": {
+          "opacity": 0.4
         }
       },
       "error": {
