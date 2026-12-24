@@ -123,6 +123,8 @@ def exercise(cli, provider, root):
         assert len(set(sealed)) == 1
         return {"_seal": sealed[0], "_call": "save", "body": "updated"}
 
+    press = "/editor?_live=editor-1"
+
     def crud(fields, token):
         request("/note", 404, {"body": "absent"}, token, "PUT")
         request("/note", 404, token=token, method="DELETE")
@@ -132,7 +134,6 @@ def exercise(cli, provider, root):
         request("/note", 409, {"body": "duplicate"}, token)
         assert request("/note", 200, token=token) == "first"
         request("/note", 204, {"body": saved}, token, "PUT")
-        press = "/editor?_live=editor-1"
         edit = editor(token)
         second = request("/login", 200, fields)
         assert editor(second)["_seal"] != edit["_seal"]
@@ -201,7 +202,7 @@ def exercise(cli, provider, root):
                     previous = token
                 else:
                     request("/note", 204, {"body": "second"}, token)
-                    request("/editor", 403, edit, token)
+                    request(press, 409, edit, token)
                     assert request("/note", 200, token=token) == "second"
                     request("/note", 204, token=token, method="DELETE")
                     assert request("/note", 200, token=previous) == saved
@@ -226,7 +227,7 @@ def exercise(cli, provider, root):
             request("/note", 403, token=previous)
             request("/note", 403, token=previous, method="DELETE")
             request("/note", 204, {"body": "new account"}, current)
-            request("/editor", 403, edit, current)
+            request(press, 409, edit, current)
             request("/note", 204, token=current, method="DELETE")
     config.write_text(original, encoding="utf-8")
     with listening([output, *grants], work) as (_, address):
