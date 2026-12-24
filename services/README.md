@@ -232,7 +232,7 @@ On your own machine, with the sign-in of the [ant command](https://platform.clau
 - ⚠️ `keyEnv`, `originEnv` and `modelEnv` do not work yet with `kscript --service`. The host gives the provider no variables.
 - ⚠️ `claude-opus-5-6` needs an account that keeps data for 30 days. With no retention use `"model": "claude-opus-5-5"`.
 - The state file holds a question until it is answered and the answer for a day, at most 256 MiB, in plain form. Use a private directory.
-- The key, and the token of `ant`, are taken out of what a server says before a program hears it.
+- The key, and the token of `ant`, are taken out of the errors of a server before a program hears them.
 
 ## Mail links to people
 

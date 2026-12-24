@@ -6,6 +6,7 @@ Run with python3 -B tests/ai.py /path/to/kscript /path/to/kscript-services.
 import argparse
 import json
 from pathlib import Path
+import re
 import tempfile
 
 from models import KEY, SITE, application, block, chat, claude, ended, events, lines, model, text
@@ -50,6 +51,17 @@ def scripts(app):
                 app.configure(settings)
                 assert app.start(program) == name
                 app.forget()
+
+
+def examples(app):
+    """`kscript test` gives the examples of a library no provider, so they run here."""
+    source = (TESTS.parent / "libraries/kscript-ai/src/index.kscript").read_text(encoding="utf-8")
+    bodies = re.findall(r"^@example \{\n(.*?)^\}", source, re.M | re.S)
+    assert len(bodies) == source.count("@example")
+    app.configure({})
+    for index, body in enumerate(bodies):
+        program = app.programs(f"example{index}", 'import "kscript/ai" as ai\n' + body, f"example{index}.test.kscript")[0]
+        app.start(program)
 
 
 def on_a_page(app):
@@ -151,6 +163,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory, model() as server:
         root = Path(directory).resolve()
         scripts(application(cli, provider, root / "scripts"))
+        examples(application(cli, provider, root / "examples"))
         on_a_page(application(cli, provider, root / "page", SITE))
         app = application(cli, provider, root / "servers")
         programs = app.programs("ask", ASK)

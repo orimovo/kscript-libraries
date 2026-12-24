@@ -258,7 +258,7 @@ async fn once(
         failure
     };
     let mut answer = read(&mut response, entry.adapter).await.map_err(named)?;
-    answer.request_id.clone_from(&id);
+    answer.request_id = tidy(&id, key);
     if answer.model.is_empty() {
         answer.model.clone_from(&talk.model);
     }
