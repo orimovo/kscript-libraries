@@ -1,0 +1,119 @@
+"""Run with python3 -B tests/io_files.py /path/to/kscript."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+PACKAGE = Path(__file__).resolve().parents[1] / "libraries" / "kscript-io"
+IMPORT = 'import "kscript/io" as io\n'
+EDIT = ["--read", "data", "--edit", "data"]
+NAMES = "a.txt b.TXT notes.md old/a.txt old/deep/c.log old/deep/ab.txt".split()
+
+# A script, its flags, what it prints or its code, and the files it leaves
+# when it changes any.
+CASES = [
+    ("echo io.readTextOrNull('none')\necho io.readTextOrNull('no/file')\necho io.readTextOrNull('a.txt')", EDIT, "null\nnull\na.txt", None),
+    ("echo io.exists('a.txt')\necho io.exists('old')\necho io.exists('none')", EDIT, "true\ntrue\nfalse", None),
+    ('let found = io.info("old/a.txt")\necho "{found?.name} {found?.folder} {found?.size} {(found?.changed ?? 0) > 1}"\necho io.info("none")',
+     EDIT, "old/a.txt false 9 true\nnull", None),
+    ("echo io.readText('none')", EDIT, "KS_FILE_MISSING", None),
+    ("io.writeText('a.txt', 'x')", EDIT, "KS_EXISTS", None),
+    ("io.replaceText('a.txt', 'x')\nio.appendText('a.txt', 'y')\necho io.readText('a.txt')", EDIT, "xy", NAMES),
+    ("io.replaceText('a.txt', 'x')", ["--read", "data", "--write", "data"], "KS_EDIT", None),
+    ("io.appendText('none.txt', 'x')\nio.replaceText('old/new', 'x')", EDIT, "", [*NAMES, "none.txt", "old/new"]),
+    ("echo io.createFolder('x/y')\necho io.createFolder('x/y')\nio.writeText('x/y/z', '')", ["--write", "data"], "true\nfalse", [*NAMES, "x/y/z"]),
+    ("echo io.delete('a.txt')\necho io.delete('a.txt')", EDIT, "true\nfalse", [name for name in NAMES if name != "a.txt"]),
+    ("io.delete('old')", EDIT, "KS_NOT_EMPTY", None),
+    ("echo io.delete('old', all)", EDIT, "true", NAMES[:3]),
+    ("io.move('old/deep', 'new')\nio.move('a.txt', 'new/a.txt')", EDIT, "",
+     ["b.TXT", "notes.md", "old/a.txt", "new/a.txt", "new/c.log", "new/ab.txt"]),
+    ("io.move('a.txt', 'notes.md')", EDIT, "KS_EXISTS", None),
+    ("io.copy('a.txt', 'copy.txt')\nio.copy('old', 'new/old')", EDIT, "",
+     [*NAMES, "copy.txt", "new/old/a.txt", "new/old/deep/c.log", "new/old/deep/ab.txt"]),
+    ("io.copy('a.txt', 'notes.md')", EDIT, "KS_EXISTS", None),
+    ("echo io.copy('old', 'old') catch NotCopied => err.name", EDIT, "old", None),
+    ("io.copy('none', 'new')", EDIT, "KS_FILE_MISSING", None),
+    ("io.delete('../data', all)", EDIT, "KS_GRANT", None),
+]
+if os.name != "nt":
+    # LINK also makes old/link, which leads out of the granted folder.
+    CASES += [
+        ("// LINK\necho io.copy('old', 'new') catch NotCopied => err.name", EDIT, "old", None),
+        ('// LINK\nlet found = io.list("old")\necho "{found.items.length} {found.more} {found.skipped}"', EDIT, "2 false 1", None),
+        ("// LINK\necho io.readTextOrNull('old/link')", EDIT, "KS_GRANT", None),
+        ("// LINK\nio.delete('old', all)", EDIT, "KS_GRANT", None),
+    ]
+PATTERNS = {
+    "": "",
+    "*": "a.txt b.TXT notes.md old old/a.txt old/deep old/deep/ab.txt old/deep/c.log",
+    "**": "a.txt b.TXT notes.md old old/a.txt old/deep old/deep/ab.txt old/deep/c.log",
+    "a.txt": "a.txt old/a.txt",
+    "*.txt": "a.txt old/a.txt old/deep/ab.txt",
+    "?.*": "a.txt b.TXT old/a.txt old/deep/c.log",
+    "??.*": "old/deep/ab.txt",
+    "*d*": "notes.md old old/deep",
+    "*.txt*": "a.txt old/a.txt old/deep/ab.txt",
+    "a*a.txt": "",
+    "*b*t": "old/deep/ab.txt",
+    "o*d": "old",
+    "[a].txt": "",
+}
+
+
+def fill(app, link):
+    data = app / "data"
+    shutil.rmtree(data, ignore_errors=True)
+    for name in NAMES:
+        (data / name).parent.mkdir(parents=True, exist_ok=True)
+        (data / name).write_text(name, encoding="utf-8")
+    if link:
+        (data / "old/link").symlink_to(app / "kscript.json")
+    return data
+
+
+def files(data):
+    return sorted(path.relative_to(data).as_posix() for path in data.rglob("*") if path.is_file() and not path.is_symlink())
+
+
+def main():
+    kscript = str(Path(sys.argv[1]).resolve())
+    listed = "\n".join(
+        f"echo io.list(pattern: {json.dumps(pattern)}, deep).items->map(fn(item) => item.name)->join(' ')" for pattern in PATTERNS
+    )
+    flat = 'echo io.list().items->map(fn(item) => "{item.name}:{item.folder}")->join(" ")\n'
+    cases = [*CASES, (flat + listed, EDIT, "\n".join(["a.txt:false b.TXT:false notes.md:false old:true", *PATTERNS.values()]), None)]
+    with tempfile.TemporaryDirectory() as folder:
+        app = Path(folder).resolve()
+        shutil.copytree(PACKAGE, app / PACKAGE.name)
+        manifest = {"schemaVersion": 1, "dependencies": {"kscript/io": {"path": PACKAGE.name}}}
+        (app / "kscript.json").write_text(json.dumps(manifest), encoding="utf-8")
+        program = app / ("app" + (".exe" if os.name == "nt" else ""))
+        for index, (source, flags, expected, left) in enumerate(cases):
+            (app / "main.kscript").write_text(IMPORT + source + "\n", encoding="utf-8")
+            subprocess.run([kscript, "lock", "main.kscript"], cwd=app, check=True, capture_output=True, timeout=30)
+            commands = [[kscript, "main.kscript"]]
+            # A build takes longer than a run. Each kind of call has one here.
+            if index % 4 == 1 or index == len(cases) - 1:
+                program.unlink(missing_ok=True)
+                subprocess.run([kscript, "build", "main.kscript", "--out", program], cwd=app, check=True, capture_output=True, timeout=300)
+                commands.append([str(program)])
+            for command in commands:
+                data = fill(app, "LINK" in source)
+                before = files(data)
+                done = subprocess.run([*command, *flags], cwd=app, capture_output=True, text=True, timeout=30)
+                if expected.startswith("KS_"):
+                    assert done.returncode == 3 and expected in done.stdout + done.stderr, (source, done)
+                else:
+                    assert (done.returncode, done.stdout) == (0, expected and expected + "\n"), (source, done)
+                assert files(data) == (before if left is None else sorted(left)), (source, files(data))
+                if left is None:
+                    assert all((data / name).read_text(encoding="utf-8") == name for name in NAMES), source
+    print("io ok")
+
+
+if __name__ == "__main__":
+    main()

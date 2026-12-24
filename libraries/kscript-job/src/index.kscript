@@ -31,20 +31,21 @@ export fn block(name: string, queues: list<store.Queue>): Spec {
 
 /// How one run of a job's handler ended. `code` is empty on success, else `rejected` (the
 /// payload broke the record's declaration, so the handler never ran), `failed` (it answered
-/// false) or `threw`. `error` is the thrown error's type, never its message, which may
-/// quote payload text.
-export interface Attempt { ok: bool, code: string, error: string }
+/// false) or `threw`. `error` is the thrown error's type and `message` its text, both cut in
+/// length and without hidden values.
+export interface Attempt { ok: bool, code: string, error: string, message: string }
 
 /// Run the job's own handler on a decoded payload. A record that breaks its declaration is a
 /// `Type` failure raised at the handler's entry, so the handler body never sees it.
 export fn perform(self: Spec, data: map): Attempt {
     try {
-        if self->handle(data) => return {ok: true, code: "", error: ""}
-        return {ok: false, code: "failed", error: ""}
+        if self->handle(data) => return {ok: true, code: "", error: "", message: ""}
+        return {ok: false, code: "failed", error: "", message: ""}
     } catch Type {
-        return {ok: false, code: "rejected", error: "Type"}
+        return {ok: false, code: "rejected", error: "Type", message: ""}
     } catch err {
-        return {ok: false, code: "threw", error: "{err.type}"}
+        let why = store.thrown(err)
+        return {ok: false, code: why.code, error: why.error ?? "", message: why.message ?? ""}
     }
 }
 
@@ -103,8 +104,8 @@ fn fits(kind: string, value: any): bool {
     }
     if kind == "list" { return found == "list" }
     if kind == "any" { return true }
-    // Strings and every native text type travel as text.
-    return found == "string"
+    // Strings and every native text type travel as text. Before that an email is still an email.
+    return found == "string" or found == kind
 }
 
 // Exactly the declared fields, each of its declared base type.
@@ -144,6 +145,28 @@ export fn dispatch(self: Spec, payload: Self, on: Self.queues? = null, delay: du
     return store.enqueue(target.name, stored(self, payload), seconds(delay), target.retries, key)
 }
 
+/// The same as `dispatch`, but as data: check it in a test, send it with `->send()` or
+/// `job.sendAll`, or put it in a `batch`. Nothing is queued yet.
+@example {
+    import "kscript/queue" as queue
+    queue Pings {}
+    job Ping(queues: [Pings]) {
+        to: string
+        fn handle(item: Ping): bool { return true }
+    }
+    let ready = [Ping->prepare(to: "ann"), Ping->prepare(to: "bo", delay: 1m)]
+    let recorded = job.fake()->addAll(ready)
+    assert(recorded->count(Ping) == 2 and recorded->pushed(Ping)[1].to == "bo")
+}
+export fn prepare(self: Spec, payload: Self, on: Self.queues? = null, delay: duration = 0s, key: string = ""): store.Prepared {
+    let target = chosen(self, on)
+    return {job: self.name, queue: target.name, payload: stored(self, payload), attempts: target.retries, delaySeconds: seconds(delay), key: key}
+}
+
+/// Queue prepared jobs in order and return their IDs. Each is its own step in the store. If one
+/// fails the jobs before it are queued, so give them a `key`, or use a `batch`, to repeat it.
+export fn sendAll(jobs: list<store.Prepared>): list<int> => jobs->map(fn(item) => store.send(item))
+
 /// Queue the job again every `every`, on one of its queues. The queue's own clock serializes ticks.
 export fn schedule(self: Spec, payload: Self, every: duration, on: Self.queues? = null): int? {
     let target = chosen(self, on)
@@ -170,6 +193,229 @@ export fn decode(self: Spec, key: string): map? {
 /// Routing support for `kscript/worker`.
 export fn owns(self: Spec, stored: string): bool => stored->startsWith(prefix(self))
 
+// ---- Batches ----
+//
+// Every record below is a job that never runs: it is kept as failed, once for each key.
+//   ks-batch-<id>   the plan (the jobs' number and digest, the last job), `sent`, and the end
+//   ks-done-<row>   one mark for each finished job. `row` is the plan's ID
+//   ks-lost-<row>   one more mark for each of those that failed
+// The jobs wait in the queue's lane, where a worker from before batches never looks.
+
+/// Most jobs in one batch.
+export const maxBatch: int = 5000
+/// A job of a batch is stored as `kbatch1:<batch>:<plan>:<number>:<payload>`.
+export const batchVersion: string = "kbatch1"
+
+/// How far a batch is. `waiting` counts the jobs that have not finished, also those running or
+/// waiting for another try. `done` succeeded and `failed` used up their attempts.
+export interface Progress { id: slug, total: int, waiting: int, done: int, failed: int, percent: int, finished: bool }
+/// Support for `kscript/worker`: one job of a batch, as its lane holds it.
+export interface Part { batch: slug, row: int, number: int, payload: string }
+/// Support for `kscript/worker`: whether a job's batch still waits for it.
+export enum Standing { open, ended, gone }
+
+interface Opening { total: int, last: store.Prepared? }
+interface Plan { row: int, total: int, last: store.Prepared?, sent: bool, ended: bool, failed: int }
+
+fn planName(id: slug): slug => "ks-batch-{id}"
+fn doneName(row: int): slug => "ks-done-{row}"
+fn lostName(row: int): slug => "ks-lost-{row}"
+
+fn plan(id: slug): Plan? {
+    let name = planName(id)
+    store.settle(name)
+    let head = "plan:"
+    let rows = store.kept(name)
+    let first = rows->filter(fn(row) => row.payload->startsWith(head))->first()
+    if first == null => return null
+    let opening: Opening = first.payload->slice(head.length)->parseJson() catch => throw JobError "Unreadable batch record"
+    if opening.total < 0 or opening.total > maxBatch => throw JobError "Unreadable batch record"
+    // A slow worker can leave an end behind for an earlier batch of this ID, so each names its plan.
+    let end = endOf(first.id)
+    let close = rows->filter(fn(row) => row.payload->startsWith(end))->first()
+    let failed = close == null ? 0 : close.payload->slice(end.length)->toInt(0)
+    return {
+        row: first.id, total: opening.total, last: opening.last,
+        sent: rows->count(fn(row) => row.payload == "sent:{first.id}") > 0, ended: close != null, failed: failed->max(0)->min(opening.total)
+    }
+}
+
+// A worker goes on with its jobs when a batch record is damaged.
+fn readable(id: slug): Plan? {
+    let found = plan(id) catch JobError => null
+    return found
+}
+
+fn endOf(row: int): string => "end:{row}:"
+
+fn clearMarks(row: int): int => store.pruneFailed(doneName(row), 0s) + store.pruneFailed(lostName(row), 0s)
+
+// When every job has its mark: queue the last job, keep the end, drop the marks. A crash in
+// between repeats all of it. The store queues the last job once, whoever comes first.
+fn finish(id: slug, row: int) {
+    let found = readable(id)
+    if found == null or found.row != row => return
+    if not found.ended {
+        if store.failed(doneName(row)) < found.total => return
+        let last = found.last
+        if last != null { let queued = store.schedule(last.queue, "ks-batch-{row}", last.payload, 2592000, last.attempts) }
+        let end = store.keep(planName(id), endOf(row) + "{store.failed(lostName(row))}", "end-{row}")
+    }
+    let cleared = clearMarks(row)
+}
+
+// The numbers of the jobs that already finished.
+fn finished(row: int): map {
+    var numbers = {}
+    var after = 0
+    while true {
+        let page = store.kept(doneName(row), after)
+        for mark in page {
+            after = mark.id
+            numbers = numbers->set(mark.payload->before(":"), true)
+        }
+        if page.length < 100 => return numbers
+    }
+    return numbers
+}
+
+// One number for all jobs in their order, to notice other jobs under the same ID. It guards
+// against a mistake, not against somebody who can write the store.
+fn digest(jobs: list<store.Prepared>): int {
+    var sum = 7
+    for item in jobs {
+        let text = "{item.queue}:{item.payload.length}:" + item.payload
+        for start in 0..(text.length - 1)->divFloor(2000) + 1 {
+            for byte in text->slice(start * 2000, start * 2000 + 2000)->utf8Bytes() { sum = (sum * 257 + byte) % 35888607147294757 }
+        }
+    }
+    return sum
+}
+
+/// Queue many jobs together and run one more, `whenFinished`, after the last of them succeeded or
+/// failed for good. The ID is yours. If this call fails halfway, call it again with the same ID
+/// and jobs: it goes on where it stopped. Other jobs under the ID of a batch that has not
+/// finished are a `JobError`, and so is any call under the ID of a finished one until
+/// `forgetBatch`. A batch has at most 5,000 jobs, without a `key` of their own.
+///
+/// ```kscript fragment
+/// let started = job.batch("books-2026-06", [Import->prepare(file: 1), Import->prepare(file: 2)], whenFinished: Report->prepare(month: 6))
+/// ```
+export fn batch(id: slug, jobs: list<store.Prepared>, whenFinished: store.Prepared? = null): Progress {
+    if "{id}".length > 64 => throw JobError "A batch ID has at most 64 characters"
+    if jobs.length > maxBatch => throw JobError "Too many jobs in one batch"
+    let head = version + ":"
+    if jobs->count(fn(item) => item.payload.length > maxPayload or not item.payload->startsWith(head)) > 0 => throw JobError "A batch holds typed jobs only"
+    if jobs->count(fn(item) => item.key != "") > 0 => throw JobError "A job of a batch cannot have a key"
+    if whenFinished != null and (whenFinished.key != "" or whenFinished.delaySeconds != 0) => throw JobError "The last job of a batch cannot have a key or a delay"
+    let row = store.keep(planName(id), "plan:" + {total: jobs.length, digest: digest(jobs), last: whenFinished}->toJson(), "plan")
+    if row == null => throw JobError "A batch with this ID has other jobs"
+    // Read the marks before the plan: they go only after the end is kept.
+    let marked = finished(row)
+    let found = plan(id)
+    if found == null or found.ended => throw JobError "This batch has finished. Forget it to use its ID again"
+    if not found.sent {
+        for number in 0..jobs.length {
+            if not marked->has("{number}") {
+                let item = jobs[number]
+                let text = batchVersion + ":{id}:{row}:{number}:" + item.payload
+                // The worker counts the attempts itself, so a job always gets its mark.
+                let queued = store.enqueue(store.lane(item.queue), text, item.delaySeconds, 100, "{row}-{number}")
+            }
+        }
+        let sent = store.keep(planName(id), "sent:{row}", "sent-{row}")
+    }
+    // Also when all were sent before: a batch without jobs has no worker that ends it.
+    finish(id, row)
+    return progress(id) ?? throw JobError "The batch is gone"
+}
+
+/// How far a batch is, or null when there is none with this ID.
+export fn progress(id: slug): Progress? {
+    var found = plan(id)
+    if found == null => return null
+    var marks = store.failed(doneName(found.row))
+    var failed = store.failed(lostName(found.row))
+    // The marks go when the batch ends, which can be between these looks. Then the end has the counts.
+    if not found.ended { found = plan(id) ?? found }
+    if found.ended {
+        marks = found.total
+        failed = found.failed
+    }
+    marks = marks->min(found.total)
+    failed = failed->min(marks)
+    return {
+        id: id, total: found.total, waiting: found.total - marks, done: marks - failed, failed: failed,
+        percent: found.total == 0 ? 100 : (marks * 100)->divFloor(found.total), finished: marks == found.total
+    }
+}
+
+/// Remove what is kept about a finished batch, so its ID can be used again. False when it has not
+/// finished or does not exist.
+export fn forgetBatch(id: slug): bool {
+    let found = plan(id)
+    if found == null or not found.ended => return false
+    let cleared = clearMarks(found.row)
+    return store.pruneFailed(planName(id), 0s) > 0
+}
+
+/// Support for `kscript/worker`. Null when the text is no job of a batch.
+export fn part(text: string): Part? {
+    let head = batchVersion + ":"
+    // `batch` never writes a longer one, and its dead letter might not fit into the store.
+    if not text->startsWith(head) or text.length > maxPayload + 128 => return null
+    var rest = text->slice(head.length)
+    var fields = []
+    for turn in 0..3 {
+        let end = rest->indexOf(":")
+        if end < 1 or end > 64 => return null
+        fields = fields->push(rest->slice(0, end))
+        rest = rest->slice(end + 1)
+    }
+    for digits in fields->skip(1) { if digits.length > 18 or not digits->containsOnly("0123456789") => return null }
+    let id: slug = fields[0] catch => return null
+    return {batch: id, row: fields[1]->toInt(), number: fields[2]->toInt(), payload: rest}
+}
+
+/// Support for `kscript/worker`.
+export fn standing(self: Part): Standing {
+    let found = readable(self.batch)
+    if found == null or found.row != self.row => return Standing.gone
+    return found.ended ? Standing.ended : Standing.open
+}
+
+/// Support for `kscript/worker`. Count a job of a batch as finished. The first outcome stays, so a
+/// job that two workers ended up with counts once. Call it before the job is acknowledged.
+export fn mark(self: Part, ok: bool) {
+    let key = "{self.number}"
+    let lost = ok ? null : store.keep(lostName(self.row), key, key)
+    let kept = store.keep(doneName(self.row), "{key}:" + (ok ? "ok" : "failed"), key)
+    if kept == null {
+        // The other outcome came first. Go on when the store counts it, or nobody might end the batch.
+        let first = store.keep(doneName(self.row), "{key}:" + (ok ? "failed" : "ok"), key)
+        if lost != null { let undone = store.forgetFailed(lostName(self.row), lost) }
+    }
+    finish(self.batch, self.row)
+}
+
+/// Support for `kscript/worker`. Whether this job of an open batch was already counted as done. It
+/// reads the marks of the batch, so ask only after a worker died.
+export fn succeeded(self: Part): bool {
+    store.settle(doneName(self.row))
+    var after = 0
+    while true {
+        let page = store.kept(doneName(self.row), after)
+        for mark in page {
+            if mark.payload == "{self.number}:ok" => return true
+            after = mark.id
+        }
+        if page.length < 100 => return false
+    }
+    return false
+}
+
+// ---- Tests ----
+
 /// An empty record of dispatches, for tests of code that dispatches.
 export fn fake(): Fake => {dispatched: []}
 
@@ -188,6 +434,47 @@ export fn fake(): Fake => {dispatched: []}
 export fn record(self: Fake, spec: Spec, data: map, delay: duration = 0s, on: string? = null): Fake {
     let item = {name: spec.name, queue: chosen(spec, on).name, payload: stored(spec, data), delaySeconds: seconds(delay)}
     return {dispatched: self.dispatched->push(item)}
+}
+
+/// Record a prepared job instead of sending it.
+export fn add(self: Fake, item: store.Prepared): Fake {
+    return {dispatched: self.dispatched->push({name: item.job, queue: item.queue, payload: item.payload, delaySeconds: item.delaySeconds})}
+}
+
+/// Record prepared jobs, such as the ones the code under test returned.
+export fn addAll(self: Fake, items: list<store.Prepared>): Fake {
+    var all = self
+    for item in items { all = add(all, item) }
+    return all
+}
+
+/// The recorded fields of each job of this kind, oldest first.
+export fn pushed(self: Fake, spec: Spec): list<map> {
+    return self.dispatched->filter(fn(item) => item.name == spec.name)->map(fn(item) => decode(spec, item.payload) ?? throw JobError "Unreadable job")
+}
+
+/// Record what a real `dispatch` or `batch` queued, up to 1,000 jobs that are ready, and put them
+/// back without running them. For a test's own store only: it uses up one attempt of each job, and
+/// gives a job without attempts left fresh ones.
+export fn collect(self: Fake, from: store.Queue): Fake {
+    var held = []
+    for place in [from.name, store.lane(from.name)] {
+        var more = true
+        while more and held.length < 1000 {
+            let next = store.reserve(place)
+            if next == null { more = false } else { held = held->push(next) }
+        }
+    }
+    var all = self
+    for each in held {
+        let back = store.retry(each, 0)
+        // A job with a single attempt would stay failed.
+        let again = store.retryFailed(from.name, each.id)
+        let text = part(each.payload)?.payload ?? each.payload
+        let name = text->startsWith(version + ":") ? text->after(":")->before(":") : ""
+        all = {dispatched: all.dispatched->push({name: name, queue: from.name, payload: text, delaySeconds: 0})}
+    }
+    return all
 }
 
 export fn count(self: Fake, spec: Spec): int => self.dispatched->count(fn(item) => item.name == spec.name)

@@ -60,7 +60,7 @@ echo outbox->hasSent("bo@books.test")
 | `Welcome->capture(fake, …)` | Records it in a fake, with `queued: true` for the queued list |
 | `Welcome->deliver(…, apiKey, origin)` | Builds and submits it as `send` does |
 
-HTML escaping is text-only, so a `{field}` that opens an attribute (`href="{url}"`) must be an `http(s):`, `mailto:` or relative target; anything else (`javascript:`, `data:`, `//host`) fails with `KS_THROW`. Subjects also refuse bidirectional control characters. An unknown placeholder, a missing field or a header-breaking newline fails with `KS_THROW` before anything is recorded or sent. To queue a mail, dispatch a [job](../kscript-job/README.md) whose handler calls `Welcome->deliver`. Keep the API key with the worker, never in the job. A `view:` template and `->queue()` wait for typed in-block methods. Tested in [mail-blocks.test.kscript](../../tests/mail-blocks.test.kscript).
+HTML escaping is text-only, so a `{field}` that opens an attribute (`href="{url}"`) must be an `http(s):`, `mailto:` or relative target; anything else (`javascript:`, `data:`, `//host`) fails with `KS_THROW`. Subjects also refuse bidirectional control characters. An unknown placeholder, a missing field or a header-breaking newline fails with `KS_THROW` before anything is recorded or sent. To send it later, see [Send in the background](#send-in-the-background). A `view:` template waits for typed in-block methods. Tested in [mail-blocks.test.kscript](../../tests/mail-blocks.test.kscript).
 
 ## Submit a message
 
@@ -75,8 +75,46 @@ if result.accepted { echo "Accepted" }
 
 For disposable tests only, `http://127.0.0.1:PORT` with an explicit provider grant supports a local receiver and synthetic keys. The [integration test](../../tests/mail.py) exercises this path, the fake and the queue on the locked VM and standalone runtime. Run `python3 -B tests/mail.py /path/to/kscript /path/to/kscript-services`. No live provider or mailbox is involved.
 
-## Queue a message
+## Send in the background
 
-Use [kscript/queue](../kscript-queue/README.md) to enqueue `note->payload()`. The versioned payload is one canonical [CSV row](../kscript-csv/README.md) with an 8,192-character encoded limit. It includes the addresses and message in plain text. Restrict access to the queue. The worker calls `mail.restore(job.payload)`, provides its own transport configuration and acknowledges only after acceptance. Plan for duplicate delivery after a crash. See the [worker example](../../tests/mail-send.test.kscript).
+A request stores the mail in a [queue](../kscript-queue/README.md) and is done. A worker sends it, tries again when that fails and keeps the reason if it never works. Add `kscript/queue` to the manifest with `"service": true`.
+
+```kscript
+import "kscript/mail" as mail
+import "kscript/queue" as queue
+
+queue Letters {}
+queue Outbox(retries: 5, backoff: 1m, deadLetter: Letters) {}
+
+mail Welcome(from: "hello@books.test", subject: 'Welcome, {name}', text: 'Hi {name}') {
+    to: email,
+    name: string
+}
+
+let note = Welcome->message(to: "ann@books.test", name: "Ann")
+let id = queue.send(note->prepare(Outbox, key: "welcome-42"))
+echo "Stored mail {id}"
+```
+
+The worker is a program of its own, which has the API key and the origin.
+
+```kscript fragment
+for turn in 0..100 {
+    let result = queue.work(Outbox, fn(text) => mail.sendQueued(text, apiKey, origin))
+    if result.status == queue.Ended.idle => break
+}
+for item in Outbox->failures() { echo "{item.id}: {item.code} {item.message}" }
+```
+
+| Piece | Behaviour |
+| --- | --- |
+| `note->prepare(Outbox, delay:, key:)` | The mail as data for `queue.send`. A test can read it with `mail.restore(ready.payload)`. With a `key`, storing it again while it waits adds nothing |
+| `mail.sendQueued(text, apiKey, origin)` | One try. `code` is `http` with the status as `message`, a failure code of the [client](../kscript-client/README.md), or `rejected` for text that is no mail |
+| `Outbox->rerunAll()` | Sends the [failed mails](../kscript-queue/README.md#failed-jobs-and-why) again |
+| Sent twice | Possible when a worker dies after the mail service accepted it, or when a timeout hides the answer |
+| What is stored | The addresses and the text, in plain form, up to 65,536 bytes. Restrict access to the queue. Never the key |
+| Upgrade | ⚠️ Mails over 8,192 characters use a second format, `mail-v2`. Update the workers before the programs that queue |
+
+`note->payload()` and `mail.restore(job.payload)` still work for a worker loop of your own, up to 8,192 characters. See the [worker example](../../tests/mail-send.test.kscript) and the [background test](../../tests/mail-queue.test.kscript).
 
 This package covers single-recipient messages over HTTP. SMTP, CC, BCC, file attachments and mail template discovery remain outside this API.

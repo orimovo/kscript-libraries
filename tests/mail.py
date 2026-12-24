@@ -42,6 +42,7 @@ INVALID = [
 
 class Receiver(BaseHTTPRequestHandler):
     timeout = 3
+    seen = set()
 
     def log_message(self, *_):
         pass
@@ -52,7 +53,11 @@ class Receiver(BaseHTTPRequestHandler):
         assert self.server.key.encode() not in raw
         message = json.loads(raw)
         self.server.received.append((self.path, self.headers["Content-Type"], auth, message))
-        status = {"Status 400": 400, "Status 200": 200, "Status 302": 302}.get(message["subject"], 202)
+        status = {"Status 400": 400, "Status 200": 200, "Status 302": 302, "Busy": 503}.get(message["subject"], 202)
+        # A server that is down for one attempt only.
+        if message["subject"] == "Recovers" and "Recovers" not in self.seen:
+            status = 503
+        self.seen.add(message["subject"])
         self.send_response(status)
         if status == 302:
             self.send_header("Location", "/never")
@@ -148,6 +153,21 @@ def exercise(root, cli, provider, server):
         output = run(*cmd, "--service", service, "--read", private, *flags)
         assert (json.loads(output)["result"]["output"] if flags else output.strip()) == "checked"
         verify(server.received)
+        server.received.clear()
+
+    # Mail through a queue: tried again, given up with a reason, and run again by an operator.
+    source = Path(__file__).with_name("mail-queue.test.kscript").read_text(encoding="utf-8")
+    for index, (cmd, flags) in enumerate(programs("queued", source.replace("TEST_PORT", str(server.server_port)))):
+        store = root / f"background{index}.db"
+        config.write_text(json.dumps({"jobs": str(store), "origins": [origin]}), encoding="utf-8")
+        Receiver.seen.clear()
+        run(*cmd, "--read", private, *flags, error="KS_GRANT")
+        assert not server.received and not store.exists()
+        run(*cmd, "--service", service, "--read", private, *flags)
+        subjects = [message["subject"] for _, _, authorized, message in server.received if authorized]
+        assert subjects == ["Recovers", "Recovers", "Busy", "Busy", "Busy", "Busy", "Large", "Once"], subjects
+        assert len(server.received[6][3]["content"][1]["value"]) == 20000
+        assert server.key.encode() not in b"".join(part.read_bytes() for part in root.glob(store.name + "*"))
         server.received.clear()
     print(f"Mail fake, queue, private HTTP receiver, grants and {len(INVALID)} invalid inputs passed on VM and standalone.")
 

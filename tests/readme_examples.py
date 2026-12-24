@@ -24,17 +24,19 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = {p.name: p for tree in ("libraries", "providers") for p in (ROOT / tree).glob("kscript-*")}
 # Make a disappeared fence or a new example that needs a fixture visible in CI.
 INVENTORY = {
-    0: "debug docs ide job lsp mcp oidc service worker",
-    1: "backups cache caddy chrome client collections convert csv fly graph io json kubernetes latex "
+    0: "debug docs ide lsp mcp oidc service worker",
+    1: "backups cache caddy chrome client collections csv fly graph json kubernetes latex "
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs service-plan socket systemd valkey "
-       "middleware net policy process query router search shared storage style terminal test xml docs-site static-site",
-    2: "ai auth crypto desktop docker html openapi providers redis release sql view",
-    3: "http i18n mail migration orm server web",
-    4: "calendar",
-    5: "queue",
-    6: "component routes",
+       "middleware net policy process query router search shared storage style test xml docs-site static-site",
+    2: "ai crypto desktop docker html openapi providers redis release sql view convert job auth",
+    3: "http i18n migration server io terminal web",
+    4: "calendar orm mail",
+    5: "",
+    6: "component queue routes",
 }
+# What a person types.
+TYPED = {"terminal:1": b"Joan\n2\nyes\n", "terminal:2": b"7\n42\n"}
 NEEDS_HOST = {
     "ai:2": "user's Ollama server",
     "client:1": "external HTTPS origin",
@@ -49,7 +51,7 @@ NEEDS_HOST = {
     "release:2": "deployed health endpoint",
     "socket:1": "upgraded WebSocket connection",
 }
-DELEGATED = set("ai auth client crypto desktop mail migration oidc orm queue shared sql".split())
+DELEGATED = set("ai auth client crypto desktop job mail migration oidc orm queue shared sql worker".split())
 
 
 def inventory():
@@ -161,12 +163,19 @@ assert(sql.migrate([sql.migration(1, [
     if case == "orm:3":
         return '''import "kscript/sql" as sql
 assert(sql.migrate([sql.migration(1, [
+    "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT NOT NULL, pages INTEGER NOT NULL, price REAL, shelf TEXT NOT NULL)"
+], ["DROP TABLE books"])]).ok)
+'''
+    if case == "orm:4":
+        return '''import "kscript/sql" as sql
+assert(sql.migrate([sql.migration(1, [
     "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)",
     "CREATE TABLE posts (id INTEGER PRIMARY KEY, author INTEGER NOT NULL, title TEXT NOT NULL)",
+    "CREATE TABLE comments (id INTEGER PRIMARY KEY, post INTEGER NOT NULL, text TEXT NOT NULL)",
     "CREATE TABLE profiles (id INTEGER PRIMARY KEY, user INTEGER NOT NULL UNIQUE, bio TEXT NOT NULL)",
     "INSERT INTO users VALUES (1, 'Sam')",
     "INSERT INTO posts VALUES (1, 1, 'Tea')"
-], ["DROP TABLE profiles", "DROP TABLE posts", "DROP TABLE users"])]).ok)
+], ["DROP TABLE profiles", "DROP TABLE comments", "DROP TABLE posts", "DROP TABLE users"])]).ok)
 '''
     if case == "component:3":
         return f'''import "kscript/sql" as sql
@@ -208,12 +217,12 @@ def exercise(cli, service, root, case, code, first):
         (app / entry).write_text(code, encoding="utf-8")
         entry = "probe.test.kscript"
     grants = []
-    if case.startswith(("crypto:", "queue:", "shared:", "sql:", "orm:")) or case in ("component:3", "migration:3"):
+    if case.startswith(("crypto:", "queue:", "shared:", "sql:", "orm:")) or case in ("component:3", "job:1", "mail:4", "migration:3"):
         db = app / "data.sqlite"
         config = {"database": str(db)}
         if case.startswith("crypto:"):
             config = {"crypto": True}
-        if case.startswith("queue:"):
+        if case.startswith(("queue:", "job:", "mail:")):
             config = {"jobs": str(db)}
         if case.startswith("shared:"):
             config = {"shared": {"path": str(db)}}
@@ -225,10 +234,15 @@ def exercise(cli, service, root, case, code, first):
         folder.mkdir(parents=True)
         (folder / ("first.txt" if case == "storage:1" else "name.txt")).write_text("tea", encoding="utf-8")
         grants = ["--read", data, "--write", data]
+    if case in ("io:2", "io:3"):
+        data = app / "data"
+        (data / "sub").mkdir(parents=True)
+        (data / "sub/name.txt").write_text("tea", encoding="utf-8")
+        grants = ["--read", data, "--edit", data]
     (app / entry).write_text(source, encoding="utf-8")
 
     def run(*args, denied=False):
-        proc = subprocess.run([cli, *args], cwd=app, capture_output=True, timeout=30)
+        proc = subprocess.run([cli, *args], cwd=app, input=TYPED.get(case, b""), capture_output=True, timeout=30)
         if denied:
             assert proc.returncode and json.loads(proc.stdout)["diagnostics"][0]["code"] == "KS_GRANT", (case, proc)
         else:
@@ -325,6 +339,10 @@ def exercise(cli, service, root, case, code, first):
         if case in ("io:1", "storage:1"):
             name, expected = ("reply.txt", "Copied tea") if case == "storage:1" else ("copy.txt", "tea")
             assert (folder / name).read_text(encoding="utf-8") == expected
+        if case == "io:2":
+            assert (data / "count.txt").read_text(encoding="utf-8") == "1"
+        if case == "io:3":
+            assert not any(data.rglob("*.txt"))
 
 
 if __name__ == "__main__":

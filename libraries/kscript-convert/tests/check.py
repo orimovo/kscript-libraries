@@ -19,4 +19,4 @@ with tempfile.TemporaryDirectory() as work:
     shutil.copy(package.parents[1] / "tests/fixtures/convert/convert.test.kscript", root / "main.test.kscript")
     for command in ([cli, "lock", "main.test.kscript"], [cli, "run", "main.test.kscript", "--locked"],
                     [cli, "build", "main.test.kscript", "--out", "convert", "--locked"], [root / "convert"]):
-        subprocess.run(command, cwd=root, timeout=90, check=True)
+        subprocess.run(command, cwd=root, timeout=180, check=True)

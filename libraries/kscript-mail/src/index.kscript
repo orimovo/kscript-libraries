@@ -51,18 +51,40 @@ export fn payload(self: Message): string {
     let reply = item.replyTo == null ? "" : "{item.replyTo}"
     let row = ["mail-v1", "{item.from}", "{item.to}", item.subject, item.text, item.html, reply]
     let data = csv.encode([row])
-    if data.error != null => throw MailError "Unable to encode mail payload"
+    if data.error != null or data.text.length > 8192 => throw MailError "Unable to encode mail payload"
     return data.text
 }
 
-/// Decodes a payload back to a Message. Throws MailError unless it is exactly one canonical mail-v1 record.
+// A longer mail is `mail-v2:<JSON>`, which only the store's limit of 65,536 bytes bounds.
+fn longPayload(item: Message): string {
+    let reply = item.replyTo == null ? "" : "{item.replyTo}"
+    return "mail-v2:" + {from: "{item.from}", to: "{item.to}", subject: item.subject, text: item.text, html: item.html, replyTo: reply}->toJson()
+}
+
+interface Stored { from: string, to: string, subject: string, text: string, html: string, replyTo: string }
+
+fn read(from: string, to: string, subject: string, text: string, html: string, replyTo: string): Message {
+    let sender: email = from catch => throw MailError "Invalid stored address"
+    let reader: email = to catch => throw MailError "Invalid stored address"
+    if replyTo == "" => return compose(sender, reader, subject, text, html)
+    let reply: email = replyTo catch => throw MailError "Invalid stored address"
+    return compose(sender, reader, subject, text, html, reply)
+}
+
+/// Decodes a stored payload back to a Message. Throws MailError unless it is exactly what `payload` or `prepare` wrote.
 export fn restore(data: string): Message {
+    let head = "mail-v2:"
+    if data->startsWith(head) {
+        let found: Stored = data->slice(head.length)->parseJson() catch => throw MailError "Invalid mail record format"
+        let long = read(found.from, found.to, found.subject, found.text, found.html, found.replyTo)
+        if longPayload(long) != data => throw MailError "Noncanonical mail payload"
+        return long
+    }
     let decoded = csv.decode(data)
     if decoded.error != null or decoded.rows.length != 1 => throw MailError "Expected one mail record"
     let row = decoded.rows[0]
     if row.length != 7 or row[0] != "mail-v1" => throw MailError "Invalid mail record format"
-    let reply: email? = row[6] == "" ? null : row[6]
-    let item = compose(row[1], row[2], row[3], row[4], row[5], reply)
+    let item = read(row[1], row[2], row[3], row[4], row[5], row[6])
     if payload(item) != data => throw MailError "Noncanonical mail payload"
     return item
 }
@@ -99,6 +121,37 @@ export fn send(self: Message, apiKey: string, origin: string = "https://api.send
     let accepted = reply.status == http.accepted
     let code = accepted ? "" : (reply.status == null ? reply.code : "http")
     return {accepted: accepted, status: reply.status, code: code}
+}
+
+// ---- In the background, through a queue ----
+
+/// The parts of a `queue` block that `prepare` needs.
+export interface Outbox { name: slug, retries: int }
+/// A mail that is ready for `queue.send`, as plain data.
+export interface Queued { job: string, queue: slug, payload: string, attempts: int, delaySeconds: int, key: string }
+/// How one try to send a stored mail ended, for `queue.work`. `code` is `rejected` when the text
+/// is no mail, else the code of `Delivery`. `message` is the HTTP status, if there was one.
+export interface Attempt { ok: bool, code: string, error: string, message: string }
+
+/// Prepares a mail for a queue block: `queue.send(note->prepare(Outbox))` stores it and a worker
+/// sends it later. With a `key`, storing it again while the first still waits adds nothing.
+@example {
+    let note = mail.compose("hello@books.test", "ann@books.test", "Hi", "Hi Ann")
+    let ready = note->prepare({name: "outbox", retries: 5}, delay: 1m, key: "hi-ann")
+    assert(ready.queue == "outbox" and ready.delaySeconds == 60 and mail.restore(ready.payload) == note)
+}
+export fn prepare(self: Message, on: Outbox, delay: duration = 0s, key: string = ""): Queued {
+    let item = checked(self)
+    let short = payload(item) catch MailError => longPayload(item)
+    return {job: "mail", queue: on.name, payload: short, attempts: on.retries, delaySeconds: (delay / 1s)->ceil(), key: key}
+}
+
+/// Submits a stored mail once. Give it to `queue.work`, which tries again and keeps the reason.
+/// The key and origin stay with the worker.
+export fn sendQueued(data: string, apiKey: string, origin: string = "https://api.sendgrid.com"): Attempt {
+    let item = restore(data) catch MailError => return {ok: false, code: "rejected", error: "MailError", message: ""}
+    let sent = send(item, apiKey, origin)
+    return {ok: sent.accepted, code: sent.code, error: "", message: sent.status == null ? "" : "{sent.status}"}
 }
 
 // ---- Typed mailables (`mail Welcome(...) { to: email, name: string }`) ----

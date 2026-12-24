@@ -1,0 +1,211 @@
+import "kscript/sql" as sql
+import "kscript/orm" as orm
+
+type Code with [string] { trim, lower, min: 2, pattern: '[a-z]+[0-9]?' }
+type Name with [string] { trim, max: 8, not: ["root"] }
+type Stock with [int] { min: 0, max: 100 }
+type Line with [string] { pattern: "[^\u0001-\u001f\u007f]+" }
+enum State { draft, live }
+orm Shelf(table: "shelves") { id: orm.Id, name: Name(unique), books: orm.HasMany<Book> }
+orm Book(table: "books") {
+    id: orm.Id,
+    shelf: Shelf.Id,
+    title: string,
+    code: Code = " NEW ",
+    pages: int,
+    price: float?,
+    state: State = State.draft,
+    stock: Stock = 1,
+    live: bool = false,
+    owner: email = "shop@example.test",
+    cost: hidden int = 5,
+    notes: orm.HasMany<Note>,
+    tags: orm.ManyToMany<Tag>
+}
+orm Note(table: "notes") { id: orm.Id, book: Book.Id, text: string, rank: int? }
+orm Tag(table: "tags") { id: orm.Id, name: string, books: orm.ManyToMany<Book> }
+orm Quote(table: "quotes") { id: orm.Id, line: Line, rate: float? }
+// The same table as Book with `cost` in the open.
+orm Leak(table: "books") { id: orm.Id, shelf: Shelf.Id, cost: int }
+
+let dialect = sql.dialect()
+let tables = [Shelf->schema(dialect), Book->schema(dialect), Note->schema(dialect), Tag->schema(dialect), Quote->schema(dialect)]
+let plan = [sql.migration(1, [tables, Book->linkSchema(dialect)]->flatten(), ["DROP TABLE quotes", "DROP TABLE book_tag", "DROP TABLE tags", "DROP TABLE notes", "DROP TABLE books", "DROP TABLE shelves"])]
+assert(sql.migrate(plan).ok)
+
+// create: named fields or a record. Defaults are filled, text is mapped.
+assert(Shelf->create(id: 1, name: " Fiction ").affected == 1)
+assert(Shelf->create({id: 2, name: "Maps"}).affected == 1)
+assert(Shelf->find(1).row?.name == "Fiction")
+assert(Book->create(id: 1, shelf: 1, title: "Dune", pages: 300, price: 9.5).affected == 1)
+let first: Book = Book->find(1).row ?? {}
+assert(first.code == "new" and first.state == "draft" and first.stock == 1 and not first.live)
+assert(first.owner == "shop@example.test" and first.cost->isHidden() and first.cost->reveal() == 5)
+assert(Book->create({id: 2, shelf: 1, title: "Emma", pages: 200, price: null, code: "  AB1 ", stock: 0}).affected == 1)
+assert(Book->find(2).row?.code == "ab1" and Book->find(2).row?.stock == 0)
+
+// A record that breaks a rule names the field, and nothing is saved.
+fn stopped(changes: map): list {
+    let whole = {id: 9, shelf: 1, title: "x", pages: 1, price: null}
+    var record = whole
+    for name, value in changes { record = record->set(name, value) }
+    let result = Book->create(record)
+    assert(not result.ok and result.affected == 0)
+    return [result.code, result.field]
+}
+assert(stopped({code: " A "}) == ["check", "code"])
+assert(stopped({code: "ab12"}) == ["check", "code"])
+assert(stopped({stock: 101}) == ["check", "stock"])
+assert(stopped({state: "gone"}) == ["check", "state"])
+assert(stopped({id: 0}) == ["check", "id"])
+assert(stopped({pages: "1"}) == ["invalid_field", "pages"])
+assert(stopped({title: null}) == ["invalid_field", "title"])
+assert(stopped({owner: "nobody"}) == ["invalid_field", "owner"])
+assert(stopped({title: "x"->hide()}) == ["invalid_field", "title"])
+assert(stopped({notes: []}) == ["invalid_field", "notes"])
+// A name from the caller is not repeated.
+assert(stopped({admin: true}) == ["invalid_field", null])
+assert(Book->create(id: 9, shelf: 1, title: "x", pages: 1).field == "price")
+assert(Shelf->create(id: 3, name: " Maps ").field == "name" and Shelf->create(id: 3, name: "Maps").code == "unique")
+assert(Shelf->create({id: 3, name: " root"}).code == "check" and Shelf->create({id: 3, name: "far too long"}).code == "check")
+assert(Book->count() == 2 and Shelf->count() == 2)
+
+// update: the same checks on the fields it names.
+assert(Book->update(2, title: "Emma", code: " Q2 ").affected == 1 and Book->find(2).row?.code == "q2")
+assert(Book->update(2, {code: "?"}).field == "code" and Book->update(2, {id: 5}).field == "id")
+assert(Book->update(2, stock: 7, title: "Emma").affected == 1 and Book->find(2).row?.stock == 7)
+assert(Book->update(2).code == "invalid_field" and Book->find(2).row?.code == "q2")
+
+// JSON writes 9.0 as 9. A record takes it for a float, as named fields do.
+assert(Quote->create({id: 1, line: "a b", rate: 9}).ok and Quote->create(id: 2, line: "a b", rate: 9).ok)
+assert(Quote->where(rate: 9.0)->count() == 2 and Quote->update(1, {rate: 4}).ok and Quote->find(1).row?.rate == 4.0)
+assert(Quote->create({id: 3, line: "a b", rate: "9"}).field == "rate" and Quote->create({id: 1.0, line: "a b", rate: null}).field == "id")
+// A pattern may name control characters.
+for line in ["a\nb", "a\u0001", "\u001f", "a\u007f", ""] { assert(Quote->update(1, {line: line}).code == "check") }
+assert(Quote->update(1, {line: "~é "}).ok)
+
+for id in 3..8 { assert(Book->create({id: id, shelf: id < 6 ? 1 : 2, title: id < 5 ? "Same" : "T{id}", pages: 100, price: id == 5 ? 1.5 : null}).ok) }
+fn ids(books: list<Book>): list => books->map(fn(book) => book.id)
+
+// Sorting: null last either way, and equal rows by key.
+assert(ids(Book->rows(10)) == [1, 2, 3, 4, 5, 6, 7])
+assert(ids(Book->latest()->rows(3)) == [7, 6, 5] and ids(Book->oldest()->rows(2)) == [1, 2])
+assert(ids(Book->orderBy(.pages)->rows(10)) == [3, 4, 5, 6, 7, 2, 1])
+assert(ids(Book->latest(.pages)->rows(10)) == [1, 2, 7, 6, 5, 4, 3])
+assert(ids(Book->orderBy(.pages, desc)->orderBy(.title)->rows(4)) == [1, 2, 3, 4])
+assert(ids(Book->orderBy(.price)->rows(10)) == [5, 1, 2, 3, 4, 6, 7])
+assert(ids(Book->orderBy(.price, desc)->rows(3)) == [1, 5, 7])
+assert(ids(Book->where(shelf: 2)->latest()->rows(10)) == [7, 6])
+assert(Book->latest()->page(1).rows[0].id == 7)
+var paged = []
+for start in 0..4 { paged = paged->push(ids(Book->orderBy(.pages)->rows(2, offset: start * 2))) }
+assert(paged->flatten() == ids(Book->orderBy(.pages)->rows(10)))
+// A name that arrives as text must still be a field.
+let wanted = "title"
+assert(ids(Book->orderBy(wanted)->rows(1)) == [1])
+
+// Counts and figures, with the field's type.
+assert(Book->count() == 7 and Book->where(shelf: 1)->count() == 5 and Book->where(shelf: 1, price: null)->count() == 3)
+assert(Book->latest()->count() == 7)
+assert(Book->sum(.pages) == 1000 and Book->sum(.pages)->type() == "int")
+assert(Book->sum(.price) == 11.0 and Book->sum(.price)->type() == "float")
+assert(Book->average(.pages)->type() == "float" and Book->where(pages: 100)->average(.pages) == 100.0)
+assert(Book->average(.price) == 5.5)
+assert(Book->min(.pages) == 100 and Book->max(.pages) == 300 and Book->max(.price) == 9.5)
+assert(Book->min(.title) == "Dune" and Book->max(.owner)->type() == "email")
+let none = Book->where(title: "missing")
+assert(none->count() == 0 and none->sum(.pages) == 0 and none->sum(.price) == 0.0)
+assert(none->average(.pages) == null and none->min(.pages) == null and none->max(.title) == null)
+assert(Book->sum(.cost)->isHidden() and Book->sum(.cost)->reveal() == 35)
+
+// Pages, with a number from a web address.
+let page: orm.Paged<Book> = Book->latest()->paginate(3, page: "2")
+assert(ids(page.items) == [4, 3, 2] and page.page == 2 and page.perPage == 3 and page.total == 7 and page.lastPage == 3)
+assert(page.from == 4 and page.to == 6 and page.hasMore)
+let last = Book->paginate(3, page: 3)
+assert(last.items.length == 1 and last.from == 7 and last.to == 7 and not last.hasMore)
+for text in [null, "", "0", "-1", "x", "1.5", "01", " 1", "2 OR 1=1", "99999999999999999999", 0, -4, true, []] { assert(Book->paginate(3, page: text).page == 1) }
+let far = Book->paginate(100, page: "9223372036854775807")
+assert(far.items == [] and far.total == 7 and far.lastPage == 1 and far.from == 0 and far.to == 0 and not far.hasMore)
+let empty = none->paginate()
+assert(empty.items == [] and empty.total == 0 and empty.lastPage == 1 and empty.perPage == 20)
+
+// Relations: sorted, filtered and more than one level down.
+for id in 1..5 { assert(Note->create({id: id, book: id < 4 ? 1 : 3, text: "n{id}", rank: id == 2 ? null : id}).ok) }
+for id in 1..4 { assert(Tag->create(id: id, name: "t{4 - id}").ok and Book->link(1, .tags, id).ok) }
+let notes = Note->orderBy(.rank, desc)
+let books = Book->where(shelf: 1)->latest()->with([.notes], from: notes)->with([.tags], from: Tag->orderBy(.name))
+for shelf in Shelf->with([.books], from: books)->rows(10) {
+    assert(ids(shelf.books->all()) == (shelf.id == 1 ? [5, 4, 3, 2, 1] : []))
+    for book in shelf.books->all() {
+        let wanted = book.id == 1 ? [3, 1, 2] : (book.id == 3 ? [4] : [])
+        assert(book.notes->all()->map(fn(note) => note.id) == wanted)
+        assert(book.tags->all()->map(fn(tag) => tag.name) == (book.id == 1 ? ["t1", "t2", "t3"] : []))
+    }
+}
+for tag in Tag->where(id: 1)->with([.books], from: Book->where(title: "Dune", price: 9.5)->with([.notes]))->rows(5) {
+    for book in tag.books->all() { assert(book.notes->all().length == 3) }
+    assert(tag.books->all().length == 1)
+}
+// A later `with` adds to an earlier one, and naming a relation again replaces how it is read.
+let both: Book = Book->with([.notes], from: notes)->with([.tags])->with([.notes])->find(1).row ?? {}
+assert(both.tags.loaded and both.notes->all()->map(fn(note) => note.id) == [1, 2, 3])
+
+// Only a field can sort or be measured, and nothing tells what a hidden one holds.
+let forged = {table: "books", key: "id", fields: {id: orm.Field.integer}, nullable: []}
+fn refused(verb: string, forged: map): bool {
+    if verb == "sort relation" { let x = Book->orderBy(.notes) catch ModelError => return true }
+    if verb == "sort hidden" { let x = Book->orderBy(.cost) catch ModelError => return true }
+    if verb == "sort twice" { let x = Book->latest()->orderBy(.id) catch ModelError => return true }
+    if verb == "forged column" { let x = orm.page(forged->set("order", [["id\" --", true]]), 5) catch ModelError => return true }
+    if verb == "forged direction" { let x = orm.page(forged->set("order", [["id", "DESC; --"]]), 5) catch ModelError => return true }
+    if verb == "forged rule" { let x = orm.create(forged->set("rules", {id: [1]}), {id: 9}) catch ModelError => return true }
+    if verb == "sum text" { let x = Book->sum(.title) catch ModelError => return true }
+    if verb == "average bool" { let x = Book->average(.live) catch ModelError => return true }
+    if verb == "min bool" { let x = Book->min(.live) catch ModelError => return true }
+    if verb == "max relation" { let x = Book->max(.notes) catch ModelError => return true }
+    if verb == "not a relation" { let x = Book->with([.title], from: Note->latest()) catch ModelError => return true }
+    if verb == "another model" { let x = Book->with([.notes], from: Tag->latest()) catch ModelError => return true }
+    if verb == "open hidden" { let x = Shelf->with([.books], from: Leak->latest()) catch ModelError => return true }
+    if verb == "values twice" { let x = Shelf->create({id: 8}, name: "x") catch ModelError => return true }
+    if verb == "filtered create" { let x = Shelf->where(id: 1)->create(id: 8, name: "x") catch ModelError => return true }
+    return false
+}
+for verb in ["sort relation", "sort hidden", "sort twice", "forged column", "forged direction", "forged rule", "sum text", "average bool", "min bool", "max relation", "not a relation", "another model", "open hidden", "values twice", "filtered create"] { assert(refused(verb, forged)) }
+
+// More owners than one statement can bind, two levels down, then one row too many.
+fn fill(columns: string, row: fn(int): string, ids: list): bool {
+    for part in ids->chunk(200) { assert(sql.execute("INSERT INTO " + columns + " VALUES " + part->map(fn(id: int) => row(id))->join(", ")).ok) }
+    return true
+}
+assert(fill("books (id, shelf, title, code, pages, state, stock, live, owner, cost)", fn(id: int): string => "({id}, 2, 'b', 'ab', 1, 'live', 1, false, 'a@b.test', 1)", 1001..1601))
+assert(fill("notes (id, book, text)", fn(id: int): string => "({id}, {1001 + (id - 1001)->modFloor(600)}, 'n')", 1001..2000))
+let deep = Shelf->with([.books], from: Book->where(state: "live")->with([.notes]))
+for shelf in deep->where(id: 2)->rows(1) {
+    assert(shelf.books->all().length == 600)
+    var found = 0
+    for book in shelf.books->all() {
+        for note in book.notes->all() {
+            assert(note.book == book.id)
+            found = found + 1
+        }
+    }
+    assert(found == 999)
+}
+assert(fill("notes (id, book, text)", fn(id: int): string => "({id}, 1500, 'n')", 3000..3002))
+assert(deep->page(10).code == "relation_limit" and deep->where(id: 1)->page(10).ok)
+fn unavailable(): bool {
+    let rows = Shelf->with([.books], from: Book->with([.notes]))->rows(10) catch Unavailable => return true
+    return false
+}
+assert(unavailable())
+
+// A total past the largest integer fails and never wraps.
+assert(Book->update(1, pages: 9223372036854775807, title: "Dune").ok)
+fn overflows(): bool {
+    let total = Book->sum(.pages) catch Unavailable => return true
+    return false
+}
+assert(overflows())
+assert(sql.rollback(plan).ok)
+echo "storage passed"
