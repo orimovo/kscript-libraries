@@ -61,6 +61,37 @@ The [account example](../../examples/browser-auth/README.md) includes sign-up, l
 
 For failed validation, the cookie helpers return null, the boolean helpers return false and `browserPost` returns an invalid identity. Provider denial and protocol errors stop execution. On success send the returned cookie through `http.respond` and end the request. The `__Host-kscript` cookie is Secure, HttpOnly, SameSite=Lax by default and scoped to the host and root path. The provider hashes its random 256-bit value and checks absolute expiry on every use. Browser and bearer credentials are separate. Both password operations revoke every browser and bearer session and outstanding recovery code for the affected user in the password transaction.
 
+### Ready guards
+
+```kscript
+import "kscript/auth" as auth
+import "kscript/routes" as routes
+
+fn account(): string => "Your account"
+fn signIn(): string => "Sign in"
+
+routes {
+    get("/account", account)->use(auth.member)
+    get("/sign-in", signIn)->use(auth.visitor)
+}
+```
+
+| Request | `auth.member` | `auth.visitor` |
+| --- | --- | --- |
+| Signed in, by session cookie or bearer token | Yes | No |
+| No cookie and no token | No | Yes |
+| Form session of a guest, or a session that ended | No | Yes |
+| Cookie and token together, a bad token, a malformed or repeated cookie | No | No |
+| No token, and sent from another site by `Sec-Fetch-Site` or `Origin` | No | No |
+| A write with a cookie and no `Origin` | No | No |
+
+A refused request answers 403. Pass `failure: http.unauthorized` to `use` for 401.
+
+- The guards need no origin. They compare with `https://` and the `Host` header, so keep that header through a proxy.
+- ⚠️ A guard is not a form proof. A handler that changes something for a cookie still calls `browserPost(request, origin, csrf)`.
+- For the user in a handler, call `auth.browser(request, origin)`, or ask for `user: auth.User` when only tokens are used.
+- `auth.signedIn` and `auth.guest` read bearer tokens only, as before.
+
 ### Referrer-Policy
 
 ⚠️ Without this, real browsers get 403 on every form. `kscript/http` sends `no-referrer` by default, and a browser then posts `Origin: null`.

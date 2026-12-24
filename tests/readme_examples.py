@@ -25,11 +25,11 @@ PACKAGES = {p.name: p for tree in ("libraries", "providers") for p in (ROOT / tr
 # Make a disappeared fence or a new example that needs a fixture visible in CI.
 INVENTORY = {
     0: "debug docs ide job lsp mcp oidc service worker",
-    1: "auth backups cache caddy chrome client collections convert csv fly graph io json kubernetes latex "
+    1: "backups cache caddy chrome client collections convert csv fly graph io json kubernetes latex "
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs service-plan socket systemd valkey "
        "middleware net policy process query router search shared storage style terminal test xml docs-site static-site",
-    2: "ai crypto desktop docker html openapi providers redis release sql view",
+    2: "ai auth crypto desktop docker html openapi providers redis release sql view",
     3: "http i18n mail migration orm server web",
     4: "calendar",
     5: "queue",
@@ -250,7 +250,7 @@ def exercise(cli, service, root, case, code, first):
         run("test", entry)
     elif case == "web:2":
         run("test", entry)
-    elif case.startswith(("http:", "web:", "routes:")):
+    elif case.startswith(("http:", "web:", "routes:")) or case == "auth:2":
         public = []
         if case == "http:2":
             (app / "public").mkdir()
@@ -274,6 +274,10 @@ def exercise(cli, service, root, case, code, first):
                         assert reply.startswith(b"HTTP/1.1 422 ") and json.loads(reply.partition(b"\r\n\r\n")[2])["path"] == "page", reply
                     else:
                         verify(reply, status, body)
+            elif case == "auth:2":
+                # Nobody is signed in, so no session service is needed.
+                verify(send(address, b"GET /sign-in HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"Sign in")
+                verify(send(address, b"GET /account HTTP/1.1\r\n" + HOST + b"\r\n"), 403)
             elif case == "routes:6":
                 for form, tags in ((b"title=Tea&tags=hot&tags=green", ["hot", "green"]), (b"title=Tea&tags=hot", ["hot"]), (b"title=Tea", [])):
                     status, reply = submit(address, b"/notes", form)
