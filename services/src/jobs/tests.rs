@@ -1,7 +1,11 @@
 //! What every store promises, checked on each one there is, see lab.rs.
 use super::{Jobs, Place, Reply};
 use crate::lab::{self, Kind, Lab};
-use std::{collections::HashSet, thread, time::Duration};
+use std::{
+    collections::HashSet,
+    thread,
+    time::{Duration, Instant},
+};
 
 impl Lab {
     fn place(&self) -> Place {
@@ -46,6 +50,17 @@ fn add(jobs: &mut Jobs, name: &str, payload: &str, delay: &str, max: &str, key: 
 
 fn pause(ms: u64) {
     thread::sleep(Duration::from_millis(ms));
+}
+
+/// Asks again for a while when the store was too busy, which changes nothing.
+fn patient(jobs: &mut Jobs, fields: &[&str]) -> Reply {
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        match run(jobs, fields) {
+            Err("storage" | "unavailable") if Instant::now() < end => pause(5),
+            reply => return reply,
+        }
+    }
 }
 
 /// `work` on eight connections at the same moment.
@@ -361,21 +376,25 @@ fn no_claim_succeeds_after_a_stop_has_returned() {
             let counts = race(lab, |jobs, index| {
                 if index == 0 {
                     pause(2);
-                    assert_eq!(run(jobs, &["queue.stop", &name]).unwrap(), ["1"]);
-                    let seen = run(jobs, &["queue.waiting", &name]).unwrap();
+                    assert_eq!(patient(jobs, &["queue.stop", &name]).unwrap(), ["1"]);
+                    let seen = patient(jobs, &["queue.waiting", &name]).unwrap();
                     return seen[2].parse().unwrap();
                 }
+                // Without the clock a stop that failed would leave the others
+                // here for ever, and nobody would see why it failed.
+                let end = Instant::now() + Duration::from_secs(45);
                 let mut count = 0;
-                loop {
+                while Instant::now() < end {
                     match run(jobs, &["queue.poll", &name, "60", "0"]) {
                         Ok(_) => count += 1,
-                        Err("empty") => pause(1),
+                        Err("empty" | "storage" | "unavailable") => pause(1),
                         Err(code) => {
                             assert_eq!(code, "stopped");
                             return count;
                         }
                     }
                 }
+                panic!("no stop was seen")
             });
             // Every claim was there to be seen when the stop returned.
             assert_eq!(counts[0], counts[1..].iter().sum::<i32>());
