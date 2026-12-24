@@ -34,13 +34,22 @@ The server handles up to 64 open files and 1 MiB per message. Only trust reviewe
 
 ### Navigate a project
 
-With a developer CLI supporting project navigation, run **KScript: Select Project for Navigation** and choose the trusted folder containing your entry scripts. This grants the language server read access for this session using `kscript lsp --workspace FOLDER --env dev`. Opening a document never grants access. Choose **Open files only** to stop indexing.
+The language server reads the folders of a trusted window, up to 8 of them (`kscript lsp --workspace FOLDER --env dev`). It never runs or writes your files.
+
+| You want | Do this |
+| --- | --- |
+| Problems in closed files that an open one imports | Nothing. They are listed under their own file |
+| One folder only, for this session | **KScript: Select Project for Navigation** |
+| Open files only, for this session | The same command, **Open files only** |
+| Open files only, always | Set `kscript.project.auto` to `false` in your user settings |
+
+A workspace cannot set `kscript.project.auto`, and opening a document never adds a folder. Without a folder, an import of a closed file is marked as information and the rest of the file is still checked.
 
 F12 on an import opens its module. Go to Symbol in Workspace, definitions, direct references and rename now include closed sources in the checked graphs. Unsaved buffers take precedence. F2 previews edits after rechecking the affected graphs. If you rename a script in the same directory, the editor can update checked relative imports in closed files too. Review the edits and refresh affected development locks before committing. The server never runs scripts or writes files.
 
-The server considers the first 64 non-hidden top-level scripts in filename order in directories with up to 4,096 entries. Each entry must pass development selection, any existing development lock and compilation. The snapshot includes resolved imports and contract parts, up to 512 files and 4 MiB of source across graphs. Keep paths stationary. Linked paths, stale closed sources and conflicting declarations can block edits. F2 supports up to 1,024 occurrences within the message budget. Field and enum member renames, exported parameter labels and extension methods are excluded.
+The server holds up to 8 projects. In each it starts from the first 64 scripts beside `kscript.json` and from the tests, and reads up to 512 files and 4 MiB. Linked paths and conflicting declarations can block edits. F2 supports up to 1,024 occurrences within the message budget. Field and enum member renames, exported parameter labels and extension methods are excluded.
 
-Run **KScript: Restart Language Server** after saving changes to disk, moving files or changing dependencies. Use **Check File** to check the saved graph.
+New, renamed, deleted and changed files are followed by themselves. A server older than the extension reads the project once: run **KScript: Restart Language Server** there after a change on disk.
 
 ## Maintainers
 
@@ -69,7 +78,7 @@ Type `f` on a blank statement line inside a function and select **for** or **for
 
 ### Edit library blocks
 
-Save your direct imports and run **KScript: Select Project for Navigation** in a trusted workspace. Choose the project folder so the developer CLI can resolve the imported signatures. Repeat after changing imports. With a CLI supporting library blocks, request completion in a named header such as `model User(`, after a field name and colon, or after `fn ` inside the model. Accept a method to start editing its body.
+In a trusted workspace the server resolves the imported signatures. With a CLI supporting library blocks, request completion in a named header such as `model User(`, after a field name and colon, or after `fn ` inside the model. Accept a method to start editing its body.
 
 For an imported library named `policy`, start `export policy SignedIn { fn al` and request completion. If the library declares `requiredAllowed(self: Policy, verified: bool): bool`, accepting the method inserts `allowed(verified: bool)` and puts the cursor in its body. An existing return annotation or body stays intact. The method runs when called. For example, another file can import the same library and the policy file as `policies`, bind `let guard = policies.SignedIn()` and call `guard->allowed(true)`.
 

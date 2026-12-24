@@ -14,6 +14,8 @@ assert.equal(manifest.capabilities.untrustedWorkspaces.supported, false);
 assert.equal(manifest.contributes.configuration.properties['kscript.server.path'].scope, 'machine');
 assert.deepEqual(manifest.contributes.languages.map(l => l.extensions), [['.kscript']]);
 assert.equal(manifest.contributes.keybindings[0].key, 'ctrl+f5');
+// A project must not turn on what a person turned off.
+assert.equal(manifest.contributes.configuration.properties['kscript.project.auto'].scope, 'application');
 const file = path.join(root, 'file with spaces.kscript');
 const doc = {
   version: 1, languageId: 'kscript', text: 'let who: email = "Joan@Example.COM"\r\necho "🧭"; echo who.doman',
@@ -35,6 +37,7 @@ class Range { constructor(start, end) { Object.assign(this, { start, end }); } }
 class Program { constructor(command, args, options) { Object.assign(this, { command, args, options }); } }
 
 let configured = cli;
+let auto;
 const errors = [];
 const registered = {};
 const disposable = { dispose() {} };
@@ -67,25 +70,31 @@ const controller = {
 const status = { show: noop, hide: noop };
 const fileUri = file => ({ scheme: 'file', fsPath: file, toString: () => pathToFileURL(file).href });
 const suite = fileUri(path.join(root, 'sample.test.kscript'));
+const watching = new Map();
+const published = new Map();
 const workspace = {
   isTrusted: false, textDocuments: [doc],
-  getConfiguration: () => ({ get: () => configured }),
+  getConfiguration: () => ({ get: key => key === 'project.auto' ? auto : configured }),
   getWorkspaceFolder: () => ({ uri: fileUri(root) }),
   asRelativePath: uri => path.basename(uri.fsPath),
   findFiles: async () => [suite],
-  createFileSystemWatcher: () => ({ onDidCreate: noop, onDidDelete: noop }),
+  // Only the watchers that the language server asked for name a folder.
+  createFileSystemWatcher(pattern) {
+    const on = kind => cb => { if (pattern.base) watching.set(pattern.base.uri.fsPath + kind + pattern.pattern, cb); return disposable; };
+    return { onDidCreate: on('+'), onDidChange: on('~'), onDidDelete: on('-'), dispose: noop };
+  },
   onWillRenameFiles(cb) { registered.files = cb; return disposable; },
   onDidChangeWorkspaceFolders(cb) { registered.folders = cb; return disposable; }, workspaceFolders: [{ uri: fileUri(root) }],
   onDidChangeConfiguration: noop, onDidOpenTextDocument: noop, onDidCloseTextDocument: noop,
   onDidChangeTextDocument(cb) { registered.change = cb; return disposable; },
 };
 const api = {
-  workspace, Position, Range, DebugAdapterExecutable: Program, ProcessExecution: Program,
+  workspace, Position, Range, RelativePattern: class { constructor(base, pattern) { Object.assign(this, { base, pattern }); } }, DebugAdapterExecutable: Program, ProcessExecution: Program,
   window: {
     activeTextEditor: { document: doc }, showErrorMessage: message => errors.push(message),
     registerWebviewViewProvider: (id, provider) => capture(id === 'kscript.makePane' ? 'makePane' : 'view')(id, provider), onDidChangeTextEditorSelection: cb => { registered.selection = cb; return disposable; },
     createStatusBarItem: () => status, onDidChangeActiveTextEditor: noop,
-    createOutputChannel: () => ({ show: noop, info: noop, error: noop }),
+    createOutputChannel: () => ({ show: noop, info: noop, warn: noop, error: noop }),
   },
   lm: { registerMcpServerDefinitionProvider: capture('mcp') },
   McpStdioServerDefinition: class { constructor(label, command, args) { Object.assign(this, { label, command, args }); } },
@@ -133,9 +142,15 @@ const api = {
     registerDocumentLinkProvider: capture('links'), registerDocumentSemanticTokensProvider: capture('tokens'),
     registerCodeActionsProvider: capture('actions'),
     registerDocumentFormattingEditProvider: capture('format'),
-    createDiagnosticCollection: () => ({ set: (_uri, items) => { registered.issues = items; }, clear() {} }),
+    createDiagnosticCollection: () => ({
+      set(uri, items) {
+        published.set(uri.fsPath, items);
+        if (uri.fsPath === file) registered.issues = items;
+      },
+      delete(uri) { published.delete(uri.fsPath); }, clear() { published.clear(); },
+    }),
   },
-  Diagnostic: class { constructor(range) { this.range = range; } }, DiagnosticSeverity: { Error: 0 },
+  Diagnostic: class { constructor(range, message, severity) { Object.assign(this, { range, message, severity }); } }, DiagnosticSeverity: { Error: 0 },
   CompletionItem: class { constructor(label, kind) { Object.assign(this, { label, kind }); } },
   CompletionList: class { constructor(items) { this.items = items; } },
   TextEdit: { replace: (range, newText) => ({ range, newText }) },
@@ -160,6 +175,71 @@ const originalExecFile = child.execFile;
 child.execFile = (...args) => originalExecFile(...args);
 const extension = require(path.join(dir, 'extension.js'));
 child.execFile = originalExecFile;
+
+async function waitFor(find, what) {
+  for (let n = 0; n < 200; ++n) {
+    if (find()) return;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  assert.fail('Timed out waiting for ' + what + ': ' + JSON.stringify([...published]));
+}
+
+// A trusted folder is read without a question. Every file has its own
+// problems, and the server follows what changes on disk.
+async function trustedFolder(change) {
+  const initial = doc.text;
+  const lib = path.join(root, 'reached.kscript');
+  const later = path.join(root, 'later.kscript');
+  const codes = name => (published.get(name) || []).map(i => i.code);
+  const event = (kind, name) => watching.get(root + kind + '**/*.kscript')(fileUri(name));
+  fs.writeFileSync(lib, 'export fn one(): int => missing\n');
+  auto = undefined;
+  await registered['kscript.restartServer']();
+  assert.deepEqual(errors, []);
+  assert(watching.has(root + '+**/kscript.json'));
+  change('import "./reached.kscript" as lib\nlet a: int = "x"\necho lib.one() + totl');
+  await waitFor(() => codes(lib).length, 'the problems of a closed file');
+  assert.deepEqual(codes(lib), ['KS_NAME']);
+  assert.deepEqual(codes(file), ['KS_TYPE', 'KS_NAME']);
+  assert.deepEqual(registered.issues.map(i => i.severity), [0, 0]);
+  fs.writeFileSync(lib, 'export fn one(): int => 1\n');
+  event('~', lib);
+  await waitFor(() => !codes(lib).length, 'the corrected file');
+  change('import "./later.kscript" as lib\necho lib.two()');
+  await waitFor(() => codes(file).length === 1, 'the missing file');
+  fs.writeFileSync(later, 'export fn two(): int => 2\n');
+  event('+', later);
+  await waitFor(() => !codes(file).length, 'the new file');
+  const [target] = await registered.definition.provideDefinition(doc, new Position(1, 11), token);
+  assert.equal(target.uri.fsPath, later);
+  // The setting of the person turns it off. The import is then no mistake.
+  auto = false;
+  watching.clear();
+  await registered['kscript.restartServer']();
+  await waitFor(() => codes(file).length === 1, 'the closed file');
+  assert.deepEqual(registered.issues.map(i => [i.code, i.severity]), [['KS_IMPORT', 2]]);
+  assert.equal(watching.size, 0);
+  // A folder that the CLI does not take leaves the open files checked.
+  if (process.platform !== 'win32') {
+    const older = path.join(root, 'older');
+    fs.writeFileSync(older, '#!/bin/sh\ncase "$*" in *--workspace*) exit 2;; esac\nexec "' + cli + '" "$@"\n', { mode: 0o755 });
+    configured = older;
+    auto = true;
+    published.clear();
+    await registered['kscript.restartServer']();
+    assert.deepEqual(errors, []);
+    assert.match(status.text, /check/);
+    await waitFor(() => codes(file).length === 1, 'the open file');
+    configured = cli;
+    auto = false;
+    await registered['kscript.restartServer']();
+    fs.unlinkSync(older);
+  }
+  fs.unlinkSync(lib);
+  fs.unlinkSync(later);
+  change(initial);
+  console.log('KScript trusted folder checks passed');
+}
 
 async function languageFeatures(change) {
   change('type Count with [int] { min: 0 }\n/// Doubles a count.\nfn double(value: Count): int {\n    return value * 2\n}\nlet count: Count = 3\nlet result = double(count)\necho result');
@@ -377,6 +457,7 @@ async function exercise() {
   assert.equal(mcp.command, cli);
   assert.equal(mcp.cwd.fsPath, root);
   assert.deepEqual(mcp.args, ['mcp', '--env', 'local']);
+  if (rich) await trustedFolder(change);
   if (registered.hover) await languageFeatures(change);
   if (rich) await projectNavigation(change);
   change('fn main() {\n    f\n}');

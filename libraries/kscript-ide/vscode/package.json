@@ -2,7 +2,7 @@
   "name": "kscript-ide",
   "displayName": "KScript",
   "description": "KScript language tools, navigation, refactoring, tests and debugging.",
-  "version": "0.5.10",
+  "version": "0.5.11",
   "publisher": "orimovo",
   "icon": "icon.png",
   "galleryBanner": {
@@ -154,6 +154,12 @@
           "scope": "machine",
           "default": "",
           "markdownDescription": "Absolute path to the KScript developer executable. Leave empty to use `~/.kscript/bin/kscript` (`kscript.exe` on Windows). The language server restarts after changing this setting."
+        },
+        "kscript.project.auto": {
+          "type": "boolean",
+          "scope": "application",
+          "default": true,
+          "markdownDescription": "Let the language server read the folders of a trusted window, so it can check imports and closed files. It never runs or writes them. Turn it off to read open files only, or run **KScript: Select Project for Navigation** to choose one folder."
         },
         "kscript.codeLens.enabled": {
           "type": "boolean",

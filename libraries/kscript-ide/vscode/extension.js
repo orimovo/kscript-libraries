@@ -10,7 +10,7 @@ const { registerMake } = require('./make');
 const { registerCommands } = require('./commands');
 const { registerHelpers } = require('./helpers');
 const { client } = require('./lsp');
-const { selected, selectProject, projectFiles } = require('./project');
+const project = require('./project');
 const { registerDocs } = require('./docs');
 const { range, registerProviders } = require('./providers');
 const { isTest, registerTests } = require('./testing');
@@ -41,7 +41,8 @@ function executable() {
 }
 
 function diagnostic(issue, span) {
-  const item = new vscode.Diagnostic(span, issue.message || issue.code, vscode.DiagnosticSeverity.Error);
+  // The protocol counts from 1 and the editor from 0.
+  const item = new vscode.Diagnostic(span, issue.message || issue.code, (issue.severity || 1) - 1);
   item.code = issue.code;
   item.source = 'kscript';
   return item;
@@ -187,7 +188,10 @@ async function activate(context) {
   const refreshBlocks = registerEditing(context);
   const issues = languages.createDiagnosticCollection('kscript');
   let server;
-  let projectFolder;
+  // The folders a person chose for this session, in place of all of them.
+  let chosen;
+  let granted = [];
+  let index;
   let checked = new WeakMap();
   let documents = new Map();
   const registrations = [];
@@ -210,12 +214,16 @@ async function activate(context) {
     const version = doc.version;
     const { diagnostics } = await invoke('check', doc.uri.fsPath, doc);
     if (doc.isClosed || doc.version !== version) return;
-    checked.set(doc, version);
+    // With a folder the server reads the saved files itself.
+    if (!granted.length) checked.set(doc, version);
     const bytes = Buffer.from(doc.getText());
     // CLI ranges are UTF-8 bytes. The editor and LSP use UTF-16 code units.
     const at = offset => doc.positionAt(bytes.toString('utf8', 0, offset ?? 0).length);
-    issues.set(doc.uri, diagnostics.map(issue => {
-      if (issue.file && path.relative(path.toNamespacedPath(path.resolve(cwd(doc), issue.file)), path.toNamespacedPath(doc.uri.fsPath)) !== '') {
+    issues.set(doc.uri, diagnostics.flatMap(issue => {
+      const other = issue.file && path.resolve(cwd(doc), issue.file);
+      if (other && path.relative(path.toNamespacedPath(other), path.toNamespacedPath(doc.uri.fsPath)) !== '') {
+        // The server lists it under its own file.
+        if (project.folderOf(granted, vscode.Uri.file(other).toString())) return [];
         return diagnostic({ ...issue, message: issue.file + ' — ' + (issue.message || issue.code) },
           new vscode.Range(0, 0, 0, 0));
       }
@@ -230,18 +238,18 @@ async function activate(context) {
     commands.registerCommand('kscript.newProject', newProject),
     commands.registerCommand('kscript.showOutput', () => output.show(true)),
     commands.registerCommand('kscript.restartServer', restart),
-    commands.registerCommand('kscript.selectProject', () => selectProject(folder => {
-      projectFolder = folder;
+    commands.registerCommand('kscript.selectProject', () => project.selectProject(folders => {
+      chosen = folders;
       return restart();
     })),
     workspace.onDidChangeWorkspaceFolders(() => {
-      if (projectFolder && !selected(projectFolder)) {
-        projectFolder = undefined;
-        return restart();
-      }
+      if (chosen?.every(project.selected)) return;
+      // A choice that is gone never widens to the other folders.
+      if (chosen) chosen = [];
+      return restart();
     }),
     workspace.onDidChangeConfiguration(event => {
-      if (event.affectsConfiguration('kscript.server.path')) restart();
+      if (event.affectsConfiguration('kscript.server.path') || event.affectsConfiguration('kscript.project.auto')) restart();
       if (event.affectsConfiguration('kscript.codeLens.enabled')) lenses.fire();
     }),
     languages.registerCodeLensProvider(selector, {
@@ -266,9 +274,12 @@ async function activate(context) {
 
   function publish({ uri, version, diagnostics }) {
     const doc = documents.get(uri);
-    if (!doc || doc.version !== version || checked.get(doc) === version) return;
-    // Isolated LSP buffers cannot resolve imports. Check File resolves the saved graph.
-    issues.set(doc.uri, diagnostics.filter(i => i.code !== 'KS_IMPORT').map(i => diagnostic(i, range(i.range))));
+    // A closed file that an open one imports has mistakes too.
+    const target = doc ? doc.uri : project.folderOf(granted, uri)?.uri;
+    if (!target || (doc && (doc.version !== version || checked.get(doc) === version))) return;
+    // Without a folder an older server calls every import a mistake.
+    const known = i => granted.length || i.code !== 'KS_IMPORT' || i.severity > 1;
+    issues.set(target, diagnostics.filter(known).map(i => diagnostic(i, range(i.range))));
   }
 
   function close(doc) {
@@ -290,6 +301,7 @@ async function activate(context) {
       });
     if (sent) documents.set(uri, doc);
     else close(doc);
+    index?.changed();
   }
 
   function clear() {
@@ -297,6 +309,7 @@ async function activate(context) {
     registrations.splice(0).forEach(item => item.dispose());
     documents.clear();
     documents = new Map();
+    index = undefined;
     checked = new WeakMap();
     issues.clear();
   }
@@ -310,35 +323,47 @@ async function activate(context) {
     window.showErrorMessage('KScript LSP failed. Check kscript.server.path and run KScript: Restart Language Server. ' + error.message);
   }
 
-  async function start() {
+  // A folder that the server cannot read leaves the open files checked.
+  async function start(folders = chosen || project.folders()) {
     clear();
     const previous = server;
     server = undefined;
     await previous?.stop();
     if (!workspace.isTrusted || closing) return;
     let stopped = false;
+    let connected = false;
     status.text = '$(sync~spin) KScript';
     status.tooltip = 'Starting KScript language server';
     try {
       const file = executable();
-      if (!selected(projectFolder)) projectFolder = undefined;
-      const folder = projectFolder;
-      output.info('Starting ' + file + ' lsp --env dev' + (folder ? ' --workspace ' + folder.uri.fsPath : ''));
-      const connection = client(file, publish, error => {
-        if (server === connection) {
+      const paths = folders.map(folder => folder.uri.fsPath);
+      granted = folders;
+      output.info(['Starting ' + file + ' lsp --env dev', ...paths].join(' --workspace '));
+      const connection = client(file, {
+        publish, folders,
+        watch(patterns) {
+          registrations.push(project.watchFiles(folders, patterns, changes => {
+            index?.changed();
+            connection.send('workspace/didChangeWatchedFiles', changes);
+          }));
+        },
+        onFailure(error) {
+          if (server !== connection) return;
           stopped = true;
-          failed(error);
-        }
-      }, folder);
+          if (!connected && folders.length && !chosen) output.warn(error.message);
+          else failed(error);
+        },
+      });
       server = connection;
       const capabilities = await connection.start();
-      const active = () => !closing && workspace.isTrusted && server === connection && folder === projectFolder;
-      const project = active() && folder && await projectFiles(folder, connection, active);
-      if (!active() || (folder && !project)) {
+      const active = () => !closing && workspace.isTrusted && server === connection && granted === folders;
+      index = active() && folders.length ? await project.projectFiles(folders, connection, active) : undefined;
+      if (!active() || (folders.length && !index)) {
         await connection.stop();
         return;
       }
-      registerProviders(selector, capabilities, connection, documents, registrations, docs, project);
+      connected = true;
+      registerProviders(selector, capabilities, connection, documents, registrations, docs, index);
       refreshBlocks();
       registrations.push(workspace.onDidOpenTextDocument(sync),
         workspace.onDidChangeTextDocument(event => { if (event.contentChanges.length) sync(event.document); }),
@@ -347,9 +372,16 @@ async function activate(context) {
       if (capabilities.experimental?.kscriptDocs) docs.connect(connection, documents, capabilities.semanticTokensProvider?.legend);
       output.info('Connected. ' + Object.keys(capabilities).join(', '));
       status.text = '$(check) KScript';
-      status.tooltip = project ? 'KScript indexed ' + project.size + ' files in ' + folder.uri.fsPath
-        : 'KScript language server ready. Click for details.';
+      status.tooltip = index ? 'KScript follows the files in ' + paths.join(', ')
+        : 'KScript checks the open files. Click for details.';
     } catch (error) {
+      if (!connected && folders.length && !chosen && !closing) {
+        const last = server;
+        server = undefined;
+        await last?.stop();
+        output.warn('The project was not read. Checking the open files only.');
+        return start([]);
+      }
       if (server) await server.stop();
       if (!closing && !stopped) failed(error);
     }
@@ -358,7 +390,7 @@ async function activate(context) {
   let closing = false;
   let pending = Promise.resolve();
   function restart() {
-    return pending = pending.then(start);
+    return pending = pending.then(() => start());
   }
   shutdown = async () => {
     closing = true;
