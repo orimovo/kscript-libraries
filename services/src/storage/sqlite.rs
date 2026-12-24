@@ -1,6 +1,6 @@
 use super::open::Levels;
 use super::{
-    BIND, CACHE_SIZE, Driver, ERROR, INVALID, LIMIT, MAX_PARAMS, MAX_SQL, Request, Result, Rows,
+    BIND, CACHE_SIZE, Driver, ERROR, INVALID, LIMIT, LONG, MAX_PARAMS, MAX_SQL, Request, Result, Rows,
     UNAVAILABLE, UNDONE, Value,
 };
 use crate::flight::Flight;
@@ -163,9 +163,13 @@ impl Sqlite {
 
     pub(super) fn run(&mut self, request: Request<'_>) -> Result<Vec<String>> {
         let start = Instant::now();
+        let limit = match &request {
+            Request::Migrations(plan) if plan.patient() => LONG,
+            _ => STATEMENT,
+        };
         self.db.progress_handler(
             10000,
-            Some(move || start.elapsed() > STATEMENT),
+            Some(move || start.elapsed() > limit),
         );
         self.internal.store(false, Ordering::Relaxed);
         if !request.atomic() {

@@ -175,6 +175,11 @@ impl<'a> Plan<'a> {
         Ok(Self { op, steps, change })
     }
 
+    /// Whether it may take longer than a usual statement.
+    pub(super) fn patient(&self) -> bool {
+        self.change.is_some()
+    }
+
     /// Whether SQLite has to look away from foreign keys while this runs.
     pub(super) fn rebuilds(&self) -> bool {
         let rebuilds = |list: &[&str]| list.contains(&REBUILD);

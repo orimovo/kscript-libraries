@@ -1,6 +1,6 @@
 use super::open::{Levels, UNKNOWN};
 use super::{
-    BIND, CACHE_SIZE, Driver, ERROR, INVALID, LIMIT, Request, Result, Rows, UNAVAILABLE, UNDONE,
+    BIND, CACHE_SIZE, Driver, ERROR, INVALID, LIMIT, LONG, Request, Result, Rows, UNAVAILABLE, UNDONE,
     Value,
 };
 use crate::flight::Flight;
@@ -104,6 +104,20 @@ fn connector(path: &str) -> Result<MakeRustlsConnect> {
         .with_root_certificates(roots)
         .with_no_client_auth();
     Ok(MakeRustlsConnect::new(tls))
+}
+
+/// More time for a migration, if the server notices within a second that this
+/// process is gone. One that cannot (some systems) keeps the usual limit.
+fn patient(tx: &mut postgres::Transaction<'_>) -> Result<()> {
+    let mut look = tx.transaction().map_err(error)?;
+    let set = format!(
+        "SET LOCAL client_connection_check_interval = '1s'; SET LOCAL statement_timeout = {}",
+        LONG.as_millis()
+    );
+    if look.batch_execute(&set).is_ok() {
+        look.commit().map_err(error)?;
+    }
+    Ok(())
 }
 
 fn start(config: &Config, tls: Option<MakeRustlsConnect>) -> Result<Client> {
@@ -347,6 +361,9 @@ impl Postgres {
             // Serialize the first migration too, before the history table exists.
             tx.query_one("SELECT pg_advisory_xact_lock(1263751500)", &[])
                 .map_err(error)?;
+            if matches!(&request, Request::Migrations(plan) if plan.patient()) {
+                patient(&mut tx)?;
+            }
             &mut temporary
         } else {
             &mut self.cache

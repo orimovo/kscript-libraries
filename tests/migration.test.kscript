@@ -52,7 +52,7 @@ migration old {
 migration numbered { numberKey("olds") }
 migration pointed { addReference("olds", "shelf_id", to: "shelves", onDelete: "cascade") }
 let postgres = dialect == "postgres"
-let steps = postgres ? [shelves, old, numbered, pointed] : [shelves, old]
+let steps = postgres ? [shelves, old, numbered, pointed] : [shelves, old, pointed]
 let keyed = migration.plan(steps, dialect)
 let half = migration.plan([shelves, old], dialect)
 assert(sql.migrate(half).ok)
@@ -66,10 +66,10 @@ assert(sql.migrate(keyed).ok and sql.verify(keyed).ok)
 if postgres {
     // Numbers go on after the highest key that is there.
     assert(put("INSERT INTO olds (shelf_id) VALUES (1)") and sql.query("SELECT max(id) AS id FROM olds").rows == [{id: 8}])
-    assert(not put("INSERT INTO olds (shelf_id) VALUES (5)"))
 }
+assert(not put("INSERT INTO olds (id, shelf_id) VALUES (9, 5)"))
 assert(put("DELETE FROM shelves WHERE id = 1") and sql.query("SELECT box FROM boxes").rows == [])
-assert(sql.query("SELECT id FROM olds").rows.length == (postgres ? 0 : 1))
+assert(sql.query("SELECT id FROM olds").rows == [])
 fn code(name: string, step: migration.Migration): bool {
     let steps = migration.plan([step], name) catch MigrationError => return true
     return false
@@ -78,6 +78,7 @@ migration never { create("nevers") { reference("a_id", to: "shelves", onDelete: 
 migration dropped { table("olds") { reference("a_id", to: "shelves")->nullable() } }
 assert(code("sqlite", pointed) and not code("postgres", pointed) and code("postgres", never) and code("sqlite", never))
 assert(not code("sqlite", dropped) and not code("postgres", dropped))
-if postgres { assert(sql.rollback(keyed).ok and sql.rollback(migration.plan([shelves, old, numbered], dialect)).ok) }
+assert(sql.rollback(keyed).ok)
+if postgres { assert(sql.rollback(migration.plan([shelves, old, numbered], dialect)).ok) }
 assert(sql.rollback(half).ok and sql.rollback(migration.plan([shelves], dialect)).ok)
 echo "migration passed"

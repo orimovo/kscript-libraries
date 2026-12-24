@@ -205,10 +205,14 @@ export fn numberKey(self: Migration, table: string, key: string = "id"): Migrati
 }
 
 /// Makes a column of a table that is there point to another table: `addReference("books", "author_id", to: "authors")`. It fails when a row points to nothing.
-export fn addReference(self: Migration, table: string, column: string, to: string, key: string = "id", onDelete: OnDelete = "restrict", index: bool = true): Migration {
+/// - name: The name of the rule in PostgreSQL. Only a down() that brings back an old one needs it.
+export fn addReference(self: Migration, table: string, column: string, to: string, key: string = "id", onDelete: OnDelete = "restrict", index: bool = true, name: string? = null): Migration {
     top(self, false)
     for name in [table, column, to, key] { let _ = quoted(name) }
-    return record(self, {kind: "addReference", table: table, column: column, references: to, key: key, onDelete: onDelete, index: index})
+    let step = {kind: "addReference", table: table, column: column, references: to, key: key, onDelete: onDelete, index: index}
+    if name == null { return record(self, step) }
+    let _ = quoted(name ?? "")
+    return record(self, step->merge({name: name}))
 }
 
 /// Record a step that renames a table.
@@ -345,7 +349,7 @@ fn columnType(column: map, dialect: Dialect): string {
     throw MigrationError "Unknown column type"
 }
 
-fn definition(column: map, dialect: Dialect): string {
+fn definition(table: string, column: map, dialect: Dialect): string {
     var text = quoted(column.name) + " " + columnType(column, dialect)
     if column.kind in ["id", "numbered"] { return text }
     if not column.nullable { text = text + " NOT NULL" }
@@ -355,8 +359,9 @@ fn definition(column: map, dialect: Dialect): string {
         if dialect == "postgres" => throw MigrationError "PostgreSQL has no column that ignores capital letters. Save the text in lower case"
         text = text + " COLLATE NOCASE"
     }
-    // A condition the caller wrote as SQL.
-    if column->get("check", "") != "" { text = text + " CHECK (" + column.check + ")" }
+    // A condition the caller wrote as SQL. PostgreSQL would name it after the
+    // table when it reads two columns, and a later step has to find it.
+    if column->get("check", "") != "" { text = text + (dialect == "postgres" ? " CONSTRAINT {quoted(table + "_" + column.name + "_check")}" : "") + " CHECK (" + column.check + ")" }
     // SQLite takes the name of a table that is still to come. PostgreSQL does not.
     if column.references != "" and not (column->get("late", false) and dialect == "postgres") { text = text + " REFERENCES " + target(column) }
     return text
@@ -383,7 +388,7 @@ fn listed(names: list<string>): string => names->map(quoted)->join(", ")
 
 // The constraint of a column of a table that is there.
 fn constrained(op: map): string {
-    return "ALTER TABLE {quoted(op.table)} ADD CONSTRAINT {quoted(foreignName(op.table, op.column))} FOREIGN KEY ({quoted(op.column)}) REFERENCES {target(op)}"
+    return "ALTER TABLE {quoted(op.table)} ADD CONSTRAINT {quoted(op->get("name", foreignName(op.table, op.column)))} FOREIGN KEY ({quoted(op.column)}) REFERENCES {target(op)}"
 }
 
 fn numbering(op: map, dialect: Dialect, on: bool): list<string> {
@@ -415,7 +420,7 @@ fn createIndex(op: map): string {
 
 fn createTable(name: string, op: map, dialect: Dialect): string {
     var parts = []
-    for column in op.columns { parts = parts->push(definition(column, dialect)) }
+    for column in op.columns { parts = parts->push(definition(name, column, dialect)) }
     let keys: list<string> = op->get("keys", [])
     if not keys->isEmpty() { parts = parts->push("PRIMARY KEY (" + listed(keys) + ")") }
     for names in op->get("unique", []) { parts = parts->push("UNIQUE (" + listed(names) + ")") }
@@ -425,6 +430,18 @@ fn createTable(name: string, op: map, dialect: Dialect): string {
 // What the steps so far have made, by table. SQL text of a statement() is not
 // read: a table it makes is only known by its name.
 fn known(state: map, table: string): map? => state->get(table, null)
+
+// The words of SQL text, without its line ends.
+fn worded(text: string): list<string> => text->replace("\n", " ")->replace("\t", " ")->replace(";", " ")->replace("(", " ( ")->split(" ")->filter(fn(word: string): bool => word != "")
+
+// The table a statement() creates.
+fn madeBy(text: string): string {
+    var words = worded(text)
+    if words.length < 3 or words[0]->lower() != "create" or words[1]->lower() != "table" { return "" }
+    words = words->skip(words[2]->lower() == "if" ? 5 : 2)
+    let name = words->first() ?? ""
+    return name->startsWith('"') ? text->after('"')->before('"') : name
+}
 
 fn found(state: map, table: string): map {
     let item = known(state, table)
@@ -473,6 +490,11 @@ fn withIndex(state: map, op: map): map {
 fn plainIndex(table: string, column: string): map => {table: table, name: indexName(table, column), columns: [column], unique: false}
 fn uniqueIndex(table: string, column: string): map => {table: table, name: table + "_" + column + "_unique", columns: [column], unique: true}
 
+/// What `replay` gives after one more step, for a tool that writes steps.
+export fn after(state: map, op: map): map => applied(state, op, "postgres")
+/// The steps that undo one step. Throws MigrationError for a step that drops something.
+export fn reversed(state: map, op: map): list => undone(op, state)
+
 fn applied(state: map, op: map, dialect: Dialect): map {
     var next = state
     let kind = op.kind
@@ -486,8 +508,8 @@ fn applied(state: map, op: map, dialect: Dialect): map {
         return next
     }
     if kind == "statement" {
-        let words = op.text->replace("\n", " ")->replace('"', " ")->replace("(", " ")->split(" ")->filter(fn(word: string): bool => word != "")
-        if words.length > 2 and words[0]->lower() == "create" and words[1]->lower() == "table" { return next->set(words[2], {columns: [], keys: [], unique: [], indexes: [], raw: true}) }
+        let made = madeBy(op.text)
+        if made != "" { return next->set(made, {columns: [], keys: [], unique: [], indexes: [], raw: true}) }
         return next
     }
     if kind == "drop" { return next->remove(op.table) }
@@ -564,7 +586,7 @@ fn applied(state: map, op: map, dialect: Dialect): map {
         return next->set(op.table, next[op.table]->set("indexes", table.indexes->filter(fn(item: map): bool => not alone(item, op.column))))
     }
     if kind in ["addReference", "lateReference"] {
-        next = altered(next, op.table, op.column, {references: op.references, key: op.key, onDelete: op.onDelete, late: false, foreignName: foreignName(op.table, op.column)})
+        next = altered(next, op.table, op.column, {references: op.references, key: op.key, onDelete: op.onDelete, late: false, foreignName: op->get("name", foreignName(op.table, op.column))})
         if op->get("index", false) { next = withIndex(next, plainIndex(op.table, op.column)) }
         return next
     }
@@ -693,7 +715,7 @@ fn adding(op: map, dialect: Dialect, state: map, next: map): list {
         let fills = column->has("fill")
         let apart = column.unique and dialect == "sqlite"
         let first = fills ? column->merge({fallback: true, value: column.fill}) : column
-        result = result->push("ALTER TABLE {quoted(name)} ADD COLUMN {definition(apart ? first->set("unique", false) : first, dialect)}")
+        result = result->push("ALTER TABLE {quoted(name)} ADD COLUMN {definition(name, apart ? first->set("unique", false) : first, dialect)}")
         if fills { result = result->push(alter(op, "ALTER COLUMN {quoted(column.name)} {column.fallback ? "SET DEFAULT " + literal(column.value) : "DROP DEFAULT"}")) }
         if apart { result = result->push(createIndex(uniqueIndex(name, column.name))) }
     }
@@ -808,7 +830,11 @@ fn undone(op: map, state: map): list {
     if op.kind == "numberKey" { return [{kind: "plainKey", table: op.table, key: op.key}] }
     if op.kind == "index" { return [{kind: "dropIndex", name: op.name}] }
     if op.kind == "addUnique" { return [{kind: "dropUnique", table: op.table, column: op.column}] }
-    if op.kind == "dropUnique" { return [{kind: "addUnique", table: op.table, column: op.column}] }
+    if op.kind == "dropUnique" {
+        let table = found(state, op.table)
+        let first = table.columns[at(table, op.column)].unique ? [{kind: "addUnique", table: op.table, column: op.column}] : []
+        return append(first, table.indexes->filter(fn(item: map): bool => alone(item, op.column))->map(fn(item: map): map => item->merge({kind: "index", table: op.table})))
+    }
     if op.kind == "dropIndex" {
         for name, table in state {
             for item in table.indexes { if item.name == op.name { return [item->merge({kind: "index", table: name})] } }
@@ -817,7 +843,7 @@ fn undone(op: map, state: map): list {
     if op.kind == "dropReference" and not op->get("late", false) {
         let table = found(state, op.table)
         let old: map = table.columns[at(table, op.column)]
-        return [{kind: "addReference", table: op.table, column: op.column, references: old.references, key: old->get("key", "id"), onDelete: old->get("onDelete", "restrict"), index: false}]
+        return [{kind: "addReference", table: op.table, column: op.column, references: old.references, key: old->get("key", "id"), onDelete: old->get("onDelete", "restrict"), index: false, name: old.foreignName}]
     }
     if op.kind in ["addReference", "lateReference"] {
         let drop = {kind: "dropReference", table: op.table, column: op.column, late: op.kind == "lateReference"}
@@ -887,7 +913,7 @@ fn lost(ops: list, start: map, migration: string, version: int): list<Loss> {
         let op: map = item
         if op.kind in ["rename", "renameColumn"] { renamed = true }
         if op.kind == "statement" {
-            let words = op.text->upper()->replace("\n", " ")->split(" ")
+            let words = worded(op.text->upper())
             if "DROP" in words or "DELETE" in words or "TRUNCATE" in words { result = result->push({version: version, name: migration, sql: "SELECT 1 AS found"}) }
         }
         if op.kind in ["drop", "dropColumn"] {

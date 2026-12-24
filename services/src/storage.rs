@@ -14,6 +14,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 const INVALID: &str = "invalid_sql";
+/// Changing a large table takes a while. The host ends it sooner when the
+/// program that asked has less time.
+const LONG: std::time::Duration = std::time::Duration::from_secs(900);
 const BIND: &str = "sql_bind";
 const LIMIT: &str = "sql_limit";
 const ERROR: &str = "sql_error";
@@ -293,7 +296,7 @@ enum Request<'a> {
     Transaction(Vec<Statement<'a>>),
     Migrations(migrations::Plan<'a>),
     Control(Control),
-    /// The name of the copy, without the folder.
+    /// What stands after the name of the file in the name of its copy.
     Adopt(&'a str),
     Describe,
 }

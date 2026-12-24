@@ -213,7 +213,7 @@ fn a_file_with_tables_opens_only_after_somebody_adopts_it() {
 
     call(&mut db, &["sql.adopt", "copy.db"]).unwrap();
     assert_eq!(dump(&outside), before);
-    let copy = scratch.0.join("copy.db");
+    let copy = scratch.0.join("fixture.db.copy.db");
     assert_eq!(dump(&rusqlite::Connection::open(&copy).unwrap()), before);
     #[cfg(unix)]
     {
@@ -262,13 +262,13 @@ fn a_file_that_is_damaged_or_of_another_program_is_left_alone() {
             continue;
         };
         assert_eq!(call(&mut db, &["sql.adopt", "copy.db"]).unwrap_err(), code);
-        assert!(!scratch.0.join("copy.db").exists());
+        assert!(!scratch.0.join("fixture.db.copy.db").exists());
     }
     let scratch = Scratch::new("again");
     let (path, _) = old(&scratch, OLD);
-    std::fs::write(scratch.0.join("copy.db"), "mine").unwrap();
+    std::fs::write(scratch.0.join("fixture.db.copy.db"), "mine").unwrap();
     let mut db = Storage::open(&path).unwrap();
     assert_eq!(call(&mut db, &["sql.adopt", "copy.db"]).unwrap_err(), "copy_exists");
-    assert_eq!(std::fs::read(scratch.0.join("copy.db")).unwrap(), b"mine");
+    assert_eq!(std::fs::read(scratch.0.join("fixture.db.copy.db")).unwrap(), b"mine");
     assert_eq!(call(&mut db, &["sql.status"]).unwrap_err(), "not_adopted");
 }

@@ -18,13 +18,16 @@ const COLUMNS: [&str; 12] = [
     "sql",
 ];
 
-/// Copies the file beside itself and marks it.
+/// Copies the file beside itself, with `copy` after its name, and marks it.
 pub(super) fn adopt(path: &str, copy: &str) -> Result<Vec<String>> {
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
     if copy.is_empty() || copy.len() > 200 || copy.starts_with('.') || !copy.chars().all(plain) {
         return Err(INVALID);
     }
-    let copy = Path::new(path).with_file_name(copy);
+    let mut name = Path::new(path).file_name().ok_or(INVALID)?.to_owned();
+    name.push(".");
+    name.push(copy);
+    let copy = Path::new(path).with_file_name(name);
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;

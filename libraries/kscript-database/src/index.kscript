@@ -2,9 +2,13 @@ import "kscript/sql" as sql
 import "kscript/migration" as migration
 import "kscript/orm" as orm
 
-/// One migration that makes the tables of these models: `database.tables([Author, Book])`. Each table gets its key, columns, defaults, rules and unique fields, a foreign key with an index for each field that holds another model's ID, and the link table of a `ManyToMany`. The order of the list does not matter. A model that is not listed must have its table already. Throws ModelError when two models need each other's row first, or when the plan has more than 64 statements.
+/// One migration that makes the tables of these models: `database.tables([Author, Book])`. Each table gets its key, columns, defaults, rules and unique fields, a foreign key with an index for each field that holds another model's ID, and the link table of a `ManyToMany`. The order of the list does not matter. A model that is not listed must have its table already. Throws ModelError when two models need each other's row first, or when the plan has more than 256 statements.
 export fn tables(models: list<orm.Model>): migration.Migration {
     if models->isEmpty() => throw ModelError "Name at least one model"
+    return {name: "tables", side: "up", inside: false, group: "", target: "", columns: [], up: created(gathered(models)), down: [], explicit: false}
+}
+
+fn gathered(models: list<orm.Model>): list<orm.Table> {
     var waiting: list<orm.Table> = []
     var names = []
     var links = []
@@ -20,6 +24,12 @@ export fn tables(models: list<orm.Model>): migration.Migration {
             waiting = waiting->push(table)
         }
     }
+    return waiting
+}
+
+fn created(all: list<orm.Table>): list {
+    var waiting = all
+    let names = all->map(fn(table: orm.Table): string => table.name)
     var steps = []
     var late = []
     var placed = []
@@ -40,8 +50,8 @@ export fn tables(models: list<orm.Model>): migration.Migration {
         steps = steps->push({kind: "create", table: table.name, columns: columns, keys: numbered ? [] : table.keys, unique: table.unique})
         count += 1
     }
-    if count + late.length > 64 => throw ModelError "One migration takes at most 64 statements. Make a second one for some of the models"
-    return {name: "tables", side: "up", inside: false, group: "", target: "", columns: [], up: [steps, late]->flatten(), down: [], explicit: false}
+    if count + late.length > 256 => throw ModelError "One migration takes at most 256 statements. Make a second one for some of the models"
+    return [steps, late]->flatten()
 }
 
 // The first table whose rows can point to tables that are there. When tables
@@ -57,10 +67,750 @@ fn choose(waiting: list<orm.Table>, placed: list, names: list): int {
     throw ModelError "Two models need each other's row first, so no row could be saved. Let one of the fields be null, such as Author.Id?"
 }
 
-/// Brings the database up to date with these migrations, in order, and gives the version it now has: `database.migrate([database.tables([Author, Book])])`. A migration that ran before is not run again. Throws MigrationError when one cannot run; the version it stopped at stays.
-export fn migrate(migrations: list): int {
-    let done = sql.migrate(migration.plan(migrations, sql.dialect()))
-    if done.ok { return done.version }
-    let stale = done.code == "stale_schema"
-    throw {type: "MigrationError", message: stale ? "A migration that already ran is not the same any more, or the tables are not. Leave old migrations as they were, give tables() a copy of the models from that day, and write the change as a new migration" : "The migrations did not run", code: done.code, version: done.version}
+/// Runs the migrations that did not run yet, in order, and gives the version the database now has. Without a list these are the files in `database/migrations`. All of them run, or none.
+/// - lose: What may be lost, by name, such as `books.note`. A migration that would lose anything else throws MigrationError.
+export fn migrate(migrations: list? = null, lose: list<string>? = null): int {
+    let list = migrations ?? blocks()
+    if list->isEmpty() { return 0 }
+    let now = inspected(list)
+    let done = changed("up", list, now, list.length, lose ?? [], false)
+    if not done->isEmpty() => throw {type: "MigrationError", message: done->join("\n"), code: "refused"}
+    return list.length
+}
+
+/// How many migrations ran, and the names of the files that wait: `database.status().waiting`.
+export fn status(): Progress {
+    let files = migrationFiles()
+    let now = inspected(blocks())
+    return {version: now.ran.length, waiting: files->skip(now.ran.length)->map(fn(item: map): string => item.file)}
+}
+
+/// Undoes the last migrations of `database/migrations` and gives the version that is left. `lose` names what may be lost, as in migrate().
+export fn rollback(steps: int = 1, lose: list<string>? = null): int {
+    let list = blocks()
+    let now = inspected(list)
+    if steps < 1 or steps > now.ran.length => throw {type: "MigrationError", message: "{counted(now.ran.length)} ran, so {steps} cannot be undone", code: "steps"}
+    let left = now.ran.length - steps
+    let done = changed("down", list, now, left, lose ?? [], false)
+    if not done->isEmpty() => throw {type: "MigrationError", message: done->join("\n"), code: "refused"}
+    return left
+}
+
+/// Where a database is. `waiting` holds the names of the files that did not run yet.
+export interface Progress { version: int, waiting: list<string> }
+
+// The compiler fills both in with what the project has.
+fn migrationFiles(): list<map> => projectBlocks("migrations")
+fn modelBlocks(): list<map> => projectBlocks("kscript/orm")
+
+fn blocks(): list => migrationFiles()->map(fn(item: map): any => item.block)
+fn nameOf(files: list<map>, at: int): string => at < files.length ? files[at].file : "number {at + 1}"
+
+// Where the database is, or an error that says what to do about it.
+fn inspected(list: list): sql.Status {
+    let dialect = sql.status([])
+    // An older service does not know the question.
+    if dialect.code == "invalid_sql" => throw {type: "MigrationError", message: "This needs kscript-services 0.1.0-rc.17 or later", code: "services"}
+    if not dialect.ok => throw problem(dialect.code)
+    let now = list->isEmpty() ? dialect : sql.status(migration.plan(list, dialect.dialect))
+    if not now.ok => throw problem(now.code)
+    let files = migrationFiles()
+    let mine = files.length == list.length
+    for i in 0..now.ran.length {
+        let at = now.ran[i]
+        if at == i + 1 { continue }
+        if at > i + 1 => throw stale(mine ? "{nameOf(files, i)} comes before {nameOf(files, at - 1)}, which ran already. Give its file a later number" : "A migration was put before one that ran already. Put it last")
+        if i >= list.length => throw stale("The database ran {counted(now.ran.length)} and here are {list.length}. Get the ones that are missing")
+        throw stale("{mine ? nameOf(files, i) : "Migration {i + 1}"} is not the same as when it ran. Put its text back, and write the change as a new migration")
+    }
+    if now.state == "changed" => throw stale("Something else changed the tables since the last migration. Undo that change first")
+    return now
+}
+
+fn counted(count: int): string => count == 1 ? "1 migration" : "{count} migrations"
+
+fn stale(message: string): map => {type: "MigrationError", message: message, code: "stale_schema"}
+
+fn problem(code: string): map {
+    let known = {
+        not_adopted: "KScript did not make the tables of this SQLite file. Run: kscript db adopt --service FILE. It keeps a copy and changes no table",
+        file_mode: "Other people on this machine can open the SQLite file. Run: chmod 600 FILE",
+        denied: "Name the program that opens the database: --service FILE",
+        invalid_sql: "A statement does something that a migration may not do, such as a PRAGMA, a trigger or two statements in one text",
+        sql_busy: "Somebody else is writing to the database. Try again",
+        sql_limit: "The migrations are too long for one run, or one took too long",
+        stale_schema: "The migrations or the tables changed while this ran. Look with: kscript db status",
+        sql_constraint: "A row that is there does not fit the new tables. Give it a value first, or use ->fill(..)"
+    }
+    return {type: "MigrationError", message: known->get(code, "The database refused a statement of the migration"), code: code}
+}
+
+// Runs or undoes up to `to`. Gives what it would lose, as lines to show, and
+// has then changed nothing.
+fn changed(action: sql.Action, list: list, now: sql.Status, to: int, lose: list<string>, dry: bool): list<string> {
+    let from = now.ran.length
+    if from == to { return [] }
+    let plan = migration.plan(list, now.dialect)
+    let losses = migration.losses(list, from, to)->filter(fn(loss: migration.Loss): bool => not (loss.name in lose))
+    let done = sql.change(action, plan, take: action == "down" ? from - to : 0, losses: losses, dry: dry)
+    if done.ok { return [] }
+    if done.code != "refused" {
+        let failed = problem(done.code)
+        let name = action == "up" and not dry ? stopped(list, now, to) : ""
+        throw failed->set("message", name == "" ? failed.message : "{name}: {failed.message}")
+    }
+    let names = done.refused->map(fn(at: int): string => losses[at].name)
+    return both(both(["This would delete data that is there now:"], names->map(fn(name: string): string => "  {name}")), ["Nothing was changed. To go on: {names->map(fn(name: string): string => "--lose {name}")->join(" ")}"])
+}
+
+// The first migration that cannot run on these rows.
+fn stopped(list: list, now: sql.Status, to: int): string {
+    let files = migrationFiles()
+    for at in now.ran.length + 1..to + 1 {
+        if not sql.change("up", migration.plan(list->slice(0, at), now.dialect), dry: true).ok {
+            return files.length == list.length ? nameOf(files, at - 1) : "Migration {at}"
+        }
+    }
+    return ""
+}
+
+// --- kscript db ---
+
+fn usage(): string => [
+    "kscript db COMMAND --service FILE",
+    "",
+    "  status                 Which migrations ran, and which wait",
+    "  migrate                Run the ones that wait",
+    "  rollback [--steps N]   Undo the last one, or the last N",
+    "  make [NAME]            Write a migration for what changed in the models",
+    "  check                  Fail when something waits, or the models changed",
+    "  fresh                  Drop every table and run all migrations again",
+    "  adopt                  Start with a SQLite file that has tables already",
+    "",
+    "  --plan                 Show what would happen and change nothing",
+    "  --lose NAME            Yes, delete this: a table or books.note",
+    "  --production           Yes, change a database on another machine",
+    "  --models               With check: look at the models only, without a database",
+    "  --empty                With make: a file to write your own SQL in",
+    "",
+    "make does not need a database. When it cannot know what you mean, it asks for",
+    "  --rename books.note=books.text   --drop books.note   --fill books.pages=0"
+]->join("\n")
+
+fn both(first: list, second: list): list {
+    var result = first
+    for item in second { result = result->push(item) }
+    return result
+}
+
+fn said(lines: list<string>, exitCode: int = 0): map => {text: lines->join("\n"), exitCode: exitCode}
+
+/// `kscript db`, with the words after it. Prints nothing: the CLI shows `text` and writes `files`.
+export fn command(words: list<string>): map {
+    let given = words->first() ?? "help"
+    let options = parsed(words->skip(1))
+    if options == null or not (given in ["status", "migrate", "rollback", "make", "check", "fresh", "adopt"]) { return said([usage()], exitCode: given in ["help", "--help", "-h"] ? 0 : 2) }
+    let wanted: map = options ?? {}
+    try {
+        if given == "make" { return make(wanted) }
+        if given == "status" { return showStatus() }
+        if given == "check" { return check(wanted) }
+        if given == "adopt" { return adopt() }
+        return act(given, wanted)
+    } catch MigrationError as failure { return said([failure.message], exitCode: 1) }
+}
+
+fn parsed(words: list<string>): map? {
+    var found = {names: [], lose: [], drop: [], rename: {}, fill: {}, steps: 1, plan: false, production: false, empty: false, models: false}
+    var i = 0
+    while i < words.length {
+        let word: string = words[i]
+        i += 1
+        if word in ["--plan", "--production", "--empty", "--models"] {
+            found = found->set(word->slice(2), true)
+            continue
+        }
+        if not word->startsWith("--") {
+            found = found->set("names", found.names->push(word))
+            continue
+        }
+        if i >= words.length { return null }
+        let value: string = words[i]
+        i += 1
+        if word in ["--lose", "--drop"] { found = found->set(word->slice(2), found[word->slice(2)]->push(value)) }
+        else if word in ["--rename", "--fill"] and value->contains("=") {
+            found = found->set(word->slice(2), found[word->slice(2)]->set(value->before("="), value->after("=")))
+        } else if word == "--steps" and value->isNumeric() { found = found->set("steps", value->toInt()) }
+        else { return null }
+    }
+    return found
+}
+
+fn showStatus(): map {
+    let files = migrationFiles()
+    let now = inspected(blocks())
+    if files->isEmpty() { return said(["There are no migrations yet. Write the first one with: kscript db make"]) }
+    var lines: list<string> = []
+    for i in 0..files.length { lines = lines->push("{i < now.ran.length ? "ran    " : "waiting"}  {files[i].file}") }
+    return said(lines)
+}
+
+fn check(options: map): map {
+    let differ = compared(options)
+    var lines: list<string> = []
+    if differs(differ) { lines = both(["The models changed. Write it down with: kscript db make"], outline(differ)) }
+    if options.models { return said(lines->isEmpty() ? ["The migrations and the models agree"] : lines, exitCode: lines->isEmpty() ? 0 : 1) }
+    let waiting = migrationFiles()->skip(inspected(blocks()).ran.length)
+    for item in waiting { lines = lines->push("waiting  {item.file}") }
+    if lines->isEmpty() { return said(["Everything ran, and the models did not change"]) }
+    return said(lines, exitCode: 1)
+}
+
+fn act(given: string, options: map): map {
+    let files = migrationFiles()
+    let list = blocks()
+    if list->isEmpty() { return said(["There are no migrations yet. Write the first one with: kscript db make"], exitCode: 1) }
+    let now = given == "fresh" ? sql.status([]) : inspected(list)
+    if not now.ok => throw problem(now.code)
+    if now.remote and given == "fresh" { return said(["This database is on another machine. kscript db fresh only works on this one"], exitCode: 1) }
+    if now.remote and not options.production and not options.plan {
+        return said(["This database is on another machine. Look first with --plan, then say --production"], exitCode: 1)
+    }
+    let word = options.plan ? "Would " : ""
+    if given == "fresh" {
+        let all = "all" in options.lose
+        let done = sql.change("fresh", migration.plan(list, now.dialect), take: all ? 1 : 0, dry: options.plan)
+        if done.code == "refused" {
+            return said(both(["This would delete every row of:"], done.tables->map(fn(name: string): string => "  {name}"))->push("Nothing was changed. To go on: --lose all"), exitCode: 1)
+        }
+        if not done.ok => throw problem(done.code)
+        return said(["{word == "" ? "Dropped" : "Would drop"} every table and {word == "" ? "ran" : "run"} {counted(list.length)}"])
+    }
+    let from = now.ran.length
+    let up = given == "migrate"
+    let to = up ? list.length : from - options.steps
+    if to < 0 or (not up and options.steps < 1) { return said(["Only {counted(from)} ran"], exitCode: 1) }
+    if from == to { return said(["Nothing waits. {counted(from)} ran"]) }
+    let refused = changed(up ? "up" : "down", list, now, to, options.lose, options.plan)
+    if not refused->isEmpty() { return said(refused, exitCode: 1) }
+    var lines: list<string> = []
+    let plan = migration.plan(list, now.dialect)
+    let range = up ? files->slice(from, to) : files->slice(to, from)->reverse()
+    for item in range {
+        lines = lines->push(options.plan ? (up ? "Would run {item.file}" : "Would undo {item.file}") : (up ? "Ran {item.file}" : "Undid {item.file}"))
+        if options.plan {
+            let at = files->map(fn(entry: map): string => entry.file)->indexOf(item.file)
+            for text in up ? plan[at].up : plan[at].down { lines = lines->push(text == "REBUILD" ? "  -- Copies a table, and checks every reference at the end" : "  {text}") }
+        }
+    }
+    return said(lines)
+}
+
+// --- What changed in the models ---
+
+fn missing(table: string, column: string): string => "{table}.{column}"
+
+fn columnOf(table: map, name: string): map? {
+    for column in table.columns { if column.name == name { return column } }
+    return null
+}
+
+fn onlyIndex(table: map, columns: list, unique: bool): map? {
+    for item in table.indexes { if item.columns == columns and (item.unique or not unique) { return item } }
+    return null
+}
+
+fn isUnique(table: map, column: map): bool => column.unique or onlyIndex(table, [column.name], true) != null or [column.name] in table.unique or table.keys == [column.name]
+
+fn differs(found: map): bool => not found.up->isEmpty() or not found.asks->isEmpty()
+
+// Every step from the tables the migrations make to the ones the models need.
+fn compared(options: map): map {
+    let models: list = modelBlocks()->map(fn(item: map): any => item.block)
+    let wanted: list<orm.Table> = models->isEmpty() ? [] : gathered(models)->map(readable)
+    let names = wanted->map(fn(table: orm.Table): string => table.name)
+    var work: map = {state: migration.replay(blocks()), up: [], down: [], asks: [], notes: [], may: []}
+    for from, to in options.rename { work = renamed(work, from, "{to}") }
+    let fresh = wanted->filter(fn(table: orm.Table): bool => not work.state->has(table.name))
+    if not fresh->isEmpty() { for op in created(fresh) { work = taken(work, op) } }
+    for table in wanted {
+        if table in fresh { continue }
+        work = work.state[table.name].raw == true
+            ? work->set("notes", work.notes->push("{table.name}: made by a statement(), so write its changes yourself"))
+            : aligned(work, table, options)
+    }
+    for name in work.state->keys() {
+        if name in names { continue }
+        if name in options.drop { work = taken(work, {kind: "drop", table: name, exists: false}) }
+        else { work = work->set("notes", work.notes->push("{name}: no model uses this table. It stays. To delete it: --drop {name}")) }
+    }
+    return work
+}
+
+// The key first, and no check that the reference makes already.
+fn readable(table: orm.Table): orm.Table {
+    let all = table.columns->map(fn(column: orm.Column): orm.Column => column.references == "" ? column : column->set("check", ""))
+    let own = all->filter(fn(column: orm.Column): bool => column.name in table.keys)
+    return table->set("columns", both(own, all->filter(fn(column: orm.Column): bool => not (column.name in table.keys))))
+}
+
+fn taken(work: map, op: map): map {
+    return work->merge({up: work.up->push(op), down: both(undo(work.state, op), work.down), state: migration.after(work.state, op)})
+}
+
+fn ask(work: map, text: string): map => work->set("asks", work.asks->push(text))
+
+// Data that is gone does not come back, but the table and the column do.
+fn undo(state: map, op: map): list {
+    if op.kind == "drop" {
+        let table: map = state[op.table]
+        if table.raw == true => throw {type: "MigrationError", message: "{op.table} was made by a statement(). Drop it with one too", code: "raw"}
+        return [{kind: "create", table: op.table, keys: table.keys, unique: table.unique, indexes: table.indexes, columns: table.columns->map(fn(column: map): map => column->set("index", false))}]
+    }
+    if op.kind == "dropColumn" {
+        let table: map = state[op.table]
+        let old: map = columnOf(table, op.column) ?? {}
+        let back = old.nullable or old.fallback ? old : old.references != "" ? old->set("nullable", true) : old->set("fill", emptyOf(old.kind))
+        let lost = table.indexes->filter(fn(item: map): bool => op.column in item.columns)
+        // Several rows would have the same empty value.
+        let plain = back->merge({index: false, unique: false})
+        let points = old.references != "" and old.foreignName != "{op.table}_{op.column}_fkey"
+        let first = points
+            ? [{kind: "add", table: op.table, columns: [plain->set("references", "")]}, {kind: "addReference", table: op.table, column: op.column, references: old.references, key: old.key, onDelete: old.onDelete, index: false, name: old.foreignName}]
+            : [{kind: "add", table: op.table, columns: [plain]}]
+        return both(first, lost->filter(fn(item: map): bool => not item.unique)->map(fn(item: map): map => item->merge({kind: "index", table: op.table})))
+    }
+    return migration.reversed(state, op)
+}
+
+fn emptyOf(kind: string): any {
+    if kind == "boolean" { return false }
+    return kind in ["string", "text"] ? "" : 0
+}
+
+fn renamed(work: map, from: string, to: string): map {
+    if not from->contains(".") {
+        if not work.state->has(from) => throw {type: "MigrationError", message: "No migration makes a table {from}", code: "rename"}
+        return taken(work, {kind: "rename", from: from, to: to->before(".")})
+    }
+    let table = from->before(".")
+    let column = from->after(".")
+    if not work.state->has(table) or columnOf(work.state[table], column) == null => throw {type: "MigrationError", message: "No migration makes a column {from}", code: "rename"}
+    return taken(work, {kind: "renameColumn", table: table, from: column, to: to->contains(".") ? to->after(".") : to})
+}
+
+fn family(kind: string): string {
+    if kind in ["integer", "bigInteger", "foreign", "int", "numbered", "id"] { return "number" }
+    return kind in ["string", "text"] ? "text" : kind
+}
+
+fn aligned(start: map, table: orm.Table, options: map): map {
+    var work = start
+    let name = table.name
+    let names = table.columns->map(fn(column: orm.Column): string => column.name)
+    let have: map = work.state[name]
+    let own = have.columns->filter(fn(column: map): bool => column.kind in ["id", "numbered"])->map(fn(column: map): string => column.name)
+    let keys = have.keys->isEmpty() ? own : have.keys
+    if keys != table.keys { return work->set("notes", work.notes->push("{name}: its key changed, and no step can do that. Make a new table and copy the rows with statement()")) }
+    let gone = have.columns->filter(fn(column: map): bool => not (column.name in names) and not (missing(name, column.name) in options.drop))->map(fn(column: map): string => column.name)
+    let added = names->filter(fn(column: string): bool => columnOf(have, column) == null)
+    if not gone->isEmpty() and not added->isEmpty() {
+        for column in gone { work = ask(work, "{name}.{column} is not in the model, and {added->join(", ")} is new. Say which: --rename {name}.{column}={name}.{added[0]}, or --drop {name}.{column}") }
+        return work
+    }
+    for column in table.columns {
+        let old = columnOf(work.state[name], column.name)
+        work = old == null ? extended(work, name, column, options) : adjusted(work, name, old ?? {}, column, options)
+    }
+    for column in have.columns {
+        if not (column.name in names) { work = taken(work, {kind: "dropColumn", table: name, column: column.name}) }
+    }
+    for list in table.unique {
+        let now: map = work.state[name]
+        if not (list in now.unique) and onlyIndex(now, list, true) == null { work = taken(work, {kind: "index", table: name, name: name + "_" + list->join("_") + "_unique", columns: list, unique: true}) }
+    }
+    return work
+}
+
+// What a person wrote after --fill, as a value of the column.
+fn filled(options: map, name: string, column: orm.Column): any {
+    let text = options.fill->get(missing(name, column.name), null)
+    if text == null { return null }
+    if column.kind == "boolean" { return text == "true" }
+    if column.kind == "text" { return text }
+    let value = column.kind == "float" ? text->toNumber(null) : text->toInt(null)
+    if value == null => throw {type: "MigrationError", message: "--fill {missing(name, column.name)} needs a number", code: "fill"}
+    return value
+}
+
+fn plainColumn(column: orm.Column): map {
+    return {
+        name: column.name, kind: column.kind, size: 0, references: column.references, nullable: column.nullable, unique: column.unique, index: column.index,
+        fallback: column.fallback, value: column.value, check: column.check, key: column.key == "" ? "id" : column.key, onDelete: column.onDelete == "" ? "restrict" : column.onDelete
+    }
+}
+
+fn extended(work: map, name: string, column: orm.Column, options: map): map {
+    var new = plainColumn(column)
+    let value = filled(options, name, column)
+    if value != null { new = new->set("fill", value) }
+    if not column.nullable and not column.fallback and value == null {
+        return ask(work, "{name}.{column.name} is new and required. Give it a default in the model, or a value for the rows that are there: --fill {name}.{column.name}=VALUE")
+    }
+    return taken(work, {kind: "add", table: name, columns: [new]})
+}
+
+fn adjusted(start: map, name: string, old: map, column: orm.Column, options: map): map {
+    var work = start
+    let table: map = work.state[name]
+    if old.kind in ["id", "numbered"] { return work }
+    let new = plainColumn(column)
+    if family(old.kind) != family(column.kind) {
+        return work->set("notes", work.notes->push("{name}.{column.name}: its type changed from {old.kind} to {column.kind}. Add a new field, copy the values with statement(), and drop the old one"))
+    }
+    let needed = not column.nullable and old.nullable and not (column.name in table.keys)
+    let default = column.fallback and (not old.fallback or old.value != column.value)
+    if default or (column.references == "" and old.check != column.check) or needed or (column.nullable and not old.nullable) {
+        // The type stays as the migrations made it.
+        var step = new->merge({kind: old.kind == "foreign" ? "bigInteger" : old.kind, size: old.size, unique: false, index: false, references: "", change: true, ignoreCase: old->get("ignoreCase", false)})
+        if not column.fallback and old.fallback { step = step->merge({fallback: true, value: old.value}) }
+        let value = filled(options, name, column) ?? (column.fallback ? column.value : null)
+        if needed and value != null { step = step->set("fill", value) }
+        if needed and value == null { work = work->set("may", work.may->push("{name}.{column.name} is required now. A row without a value stops it: --fill {name}.{column.name}=VALUE")) }
+        work = taken(work, {kind: "change", table: name, column: step})
+    }
+    if old.references != "" and (new.references != old.references or new.key != old.key or new.onDelete != old.onDelete) {
+        work = taken(work, {kind: "dropReference", table: name, column: column.name})
+    }
+    let now: map = columnOf(work.state[name], column.name) ?? {}
+    if new.references != "" and now.references == "" {
+        work = taken(work, {kind: "addReference", table: name, column: column.name, references: new.references, key: new.key, onDelete: new.onDelete, index: false})
+    }
+    if column.index and table.indexes->filter(fn(item: map): bool => item.columns[0] == column.name)->isEmpty() {
+        work = taken(work, {kind: "index", table: name, name: "{name}_{column.name}_index", columns: [column.name], unique: false})
+    }
+    if column.unique and not isUnique(table, old) { work = taken(work, {kind: "addUnique", table: name, column: column.name}) }
+    if not column.unique and (old.unique or onlyIndex(table, [column.name], true)?.name == "{name}_{column.name}_unique") {
+        work = taken(work, {kind: "dropUnique", table: name, column: column.name})
+    }
+    return work
+}
+
+// --- The text of a migration ---
+
+fn told(value: any): string {
+    if value->type() != "string" { return "{value}" }
+    let text = "{value}"
+    if text->contains("\n") or text->contains("\r") or text->contains("\t") { return text->toJson()->replace("\{", "\\\{")->replace("\}", "\\\}") }
+    if text->contains('"') or text->contains("\\") or text->contains("\{") or text->contains("\}") { return "'" + text->replace("\\", "\\\\")->replace("'", "\\'") + "'" }
+    return '"' + text + '"'
+}
+
+fn columnText(column: map): string {
+    let name = told(column.name)
+    let kind = column.kind
+    if kind == "id" { return "id()" }
+    if kind == "numbered" { return column.name == "id" ? "numberedId()" : "numberedId({name})" }
+    let points = column.references != "" and not column->get("late", false)
+    let key = column->get("key", "id")
+    let rule = column->get("onDelete", "restrict")
+    let where = "{told(column.references)}{key == "id" ? "" : ", key: " + told(key)}{rule == "restrict" ? "" : ", onDelete: " + told(rule)}"
+    let short = points and kind == "int" and column.index
+    let words = {string: "string", integer: "integer", boolean: "boolean", float: "float", text: "text"}
+    var text = short ? "reference({name}, to: {where})" : words->get(kind, "bigInteger") + "({name}{kind == "string" and column.size != 255 ? ", length: {column.size}" : ""})"
+    if points and not short { text = text + "->references({where})" }
+    if column.nullable { text = text + "->nullable()" }
+    if column.fallback { text = text + "->default({told(column.value)})" }
+    if column.unique { text = text + "->unique()" }
+    if column.index and not short { text = text + "->index()" }
+    if column->get("ignoreCase", false) { text = text + "->ignoreCase()" }
+    if column->get("check", "") != "" { text = text + "->check({told(column.check)})" }
+    if column->has("fill") { text = text + "->fill({told(column.fill)})" }
+    if column->get("change", false) { text = text + "->change()" }
+    return text
+}
+
+fn list(names: list): string => "[" + names->map(told)->join(", ") + "]"
+
+fn indexText(table: string, item: map): string {
+    let usual = "{table}_{item.columns->join("_")}_{item.unique ? "unique" : "index"}"
+    return "{item.unique ? "unique" : "index"}({list(item.columns)}{item.name == usual ? "" : ", name: " + told(item.name)})"
+}
+
+// The lines of one step, and the table() block they belong in, if any.
+fn stepText(op: map): map {
+    let kind = op.kind
+    if kind == "create" {
+        var lines = ["create({told(op.table)}) \{"]
+        for column in op.columns { lines = lines->push("    " + columnText(column)) }
+        if not op->get("keys", [])->isEmpty() { lines = lines->push("    primary({list(op.keys)})") }
+        for names in op->get("unique", []) { lines = lines->push("    unique({list(names)})") }
+        for item in op->get("indexes", []) { lines = lines->push("    " + indexText(op.table, item)) }
+        return {table: "", lines: lines->push("\}")}
+    }
+    if kind == "add" { return {table: op.table, lines: op.columns->map(columnText)} }
+    if kind == "change" { return {table: op.table, lines: [columnText(op.column)]} }
+    if kind == "dropColumn" { return {table: op.table, lines: ["// LOSES DATA: every value of {op.table}.{op.column}", "dropColumn({told(op.column)})"]} }
+    if kind == "renameColumn" { return {table: op.table, lines: ["renameColumn({told(op.from)}, {told(op.to)})"]} }
+    if kind == "index" { return {table: op.table, lines: [indexText(op.table, op)]} }
+    if kind == "addUnique" { return {table: op.table, lines: ["unique([{told(op.column)}])"]} }
+    if kind == "dropUnique" { return {table: op.table, lines: ["dropUnique({told(op.column)})"]} }
+    if kind == "dropReference" { return {table: op.table, lines: ["dropReference({told(op.column)})"]} }
+    if kind == "dropIndex" { return {table: op->get("table", ""), lines: ["dropIndex({told(op.name)})"]} }
+    if kind == "rename" { return {table: "", lines: ["rename({told(op.from)}, {told(op.to)})"]} }
+    if kind == "drop" { return {table: "", lines: ["// LOSES DATA: every row of {op.table}", "drop({told(op.table)})"]} }
+    if kind == "statement" { return {table: "", lines: ["statement({told(op.text)})"]} }
+    if kind in ["addReference", "lateReference"] {
+        let key = op->get("key", "id")
+        return {table: "", lines: ["addReference({told(op.table)}, {told(op.column)}, to: {told(op.references)}{key == "id" ? "" : ", key: " + told(key)}{op.onDelete == "restrict" ? "" : ", onDelete: " + told(op.onDelete)}{op->get("index", false) ? "" : ", index: false"}{op->has("name") and op.name != op.table + "_" + op.column + "_foreign" ? ", name: " + told(op.name) : ""})"]}
+    }
+    throw {type: "MigrationError", message: "No text for the step {kind}", code: "step"}
+}
+
+fn body(ops: list, space: string): list<string> {
+    var lines: list<string> = []
+    var open = ""
+    for op in ops {
+        let step = stepText(op)
+        if open != "" and step.table != open { lines = lines->push("{space}\}") }
+        if step.table != "" and step.table != open { lines = lines->push("{space}table({told(step.table)}) \{") }
+        open = step.table
+        let inner = open == "" ? space : space + "    "
+        for line in step.lines { lines = lines->push(inner + line) }
+    }
+    return open == "" ? lines : lines->push("{space}\}")
+}
+
+fn source(name: string, up: list, down: list): string {
+    var lines = ['import "kscript/migration" as migration', "", "export migration {name} \{"]
+    // Without one the library reverses every step that loses nothing.
+    let plain = up->filter(fn(op: map): bool => op.kind in ["drop", "dropColumn", "statement"])->isEmpty()
+    if plain { lines = both(lines, body(up, "    ")) }
+    else {
+        lines = both(lines->push("    up() \{"), body(up, "        "))->push("    \}")
+        lines = both(lines->push("    down() \{"), body(down, "        "))->push("    \}")
+    }
+    return lines->push("\}", "")->join("\n")
+}
+
+fn outline(found: map): list<string> {
+    var lines: list<string> = []
+    for op in found.up {
+        let step = stepText(op)
+        lines = lines->push("  {step.table == "" ? "" : step.table + ": "}{step.lines[step.lines.length - (op.kind == "create" ? step.lines.length : 1)]->replace(" \{", "")}")
+    }
+    for text in found.may { lines = lines->push("  may fail: {text}") }
+    for text in found.asks { lines = lines->push("  ? {text}") }
+    for text in found.notes { lines = lines->push("  note: {text}") }
+    return lines
+}
+
+fn camel(name: string): string {
+    var result = ""
+    for part in name->split("_") {
+        if part == "" { continue }
+        result = result == "" ? part : result + part[0]->upper() + part->slice(1)
+    }
+    return result
+}
+
+fn number(files: list<map>): string {
+    var highest = files.length
+    for item in files {
+        let start: string = item.file->before("_")
+        if start->isNumeric() and start->containsOnly("0123456789") and start->toInt() > highest { highest = start->toInt() }
+    }
+    let text = "{highest + 1}"
+    return "0"->repeat(4 - (text.length < 4 ? text.length : 4)) + text
+}
+
+fn guessed(up: list): string {
+    let first: map = up[0]
+    let same = up->filter(fn(op: map): bool => op.kind == first.kind)->isEmpty() == false and up.length == 1
+    if not same { return up->filter(fn(op: map): bool => op.kind != "create")->isEmpty() ? "create_tables" : "change_tables" }
+    if first.kind == "create" { return "create_{first.table}" }
+    if first.kind == "add" { return "add_{first.columns[0].name}_to_{first.table}" }
+    if first.kind == "dropColumn" { return "drop_{first.column}_from_{first.table}" }
+    return "change_{first->get("table", "tables")}"
+}
+
+fn make(options: map): map {
+    let name: string = options.names->first() ?? ""
+    let letters = "abcdefghijklmnopqrstuvwxyz"
+    if name != "" and (not name->containsOnly(letters + "0123456789_") or not letters->contains(name[0]) or name.length > 50) { return said(["Write the name in small letters: add_pages"], exitCode: 2) }
+    let files = migrationFiles()
+    if options.empty {
+        let title = name == "" ? "change" : name
+        let text = ['import "kscript/migration" as migration', "", "export migration {camel(title)} \{", "    up() \{", '        statement("")', "    \}", "    down() \{", '        statement("")', "    \}", "\}", ""]->join("\n")
+        return written(files, title, text, [])
+    }
+    let found = compared(options)
+    if not found.asks->isEmpty() { return said(both(["Nothing was written. First answer this:"], found.asks->map(fn(text: string): string => "  {text}")), exitCode: 1) }
+    if found.up->isEmpty() { return said(both(["The migrations and the models agree"], outline(found))) }
+    let title = name == "" ? guessed(found.up) : name
+    return written(files, title, source(camel(title), found.up, found.down), outline(found))
+}
+
+fn written(files: list<map>, title: string, text: string, lines: list<string>): map {
+    let file = "{number(files)}_{title}"
+    return {text: both(["Wrote {file}.kscript. Read it, then run: kscript db migrate"], lines)->join("\n"), exitCode: 0, files: [{path: "migrations/{file}.kscript", text: text}]}
+}
+
+// --- A SQLite file that has tables already ---
+
+fn adopt(): map {
+    let files = migrationFiles()
+    if not files->isEmpty() { return said(["kscript db adopt writes the first migration from the tables that are there. Move the files of database/migrations away first"], exitCode: 1) }
+    var lines: list<string> = []
+    var now = sql.status([])
+    if now.code == "not_adopted" {
+        var ending = "before-adopt"
+        var code = sql.adopt(ending)
+        for i in 2..20 {
+            if code != "copy_exists" { break }
+            ending = "before-adopt-{i}"
+            code = sql.adopt(ending)
+        }
+        let reasons = {
+            damaged: "SQLite finds errors in this file. Repair it first",
+            sql_constraint: "A row points to one that is not there. Look with: PRAGMA foreign_key_check",
+            copy_exists: "There are 19 copies beside the file already. Move them away"
+        }
+        if code != "" { return said([reasons->get(code, problem(code).message)], exitCode: 1) }
+        lines = ["Kept a copy beside the file, with .{ending} after its name"]
+        now = sql.status([])
+    }
+    if not now.ok => throw problem(now.code)
+    if now.dialect != "sqlite" { return said(["This works for SQLite. For PostgreSQL, write the first migration yourself"], exitCode: 1) }
+    if now.tables == 0 { return said(["This database has no tables. Write the first migration with: kscript db make"], exitCode: 1) }
+    let parts = sql.describe()
+    if not parts.ok => throw problem(parts.code)
+    var raw: list<string> = []
+    // A table that the steps cannot say exactly keeps its own SQL.
+    for attempt in 0..3 {
+        let ops = described(parts.rows, raw)
+        let block: migration.Migration = {name: "existing", side: "up", inside: false, group: "", target: "", columns: [], up: ops.up, down: ops.down, explicit: ops.explicit}
+        let plan = migration.plan([block], "sqlite")
+        // It stopped here once before the file was written.
+        let ran = sql.status(plan).ran == [1]
+        let done = ran ? null : sql.change("baseline", plan)
+        if ran or done?.ok == true {
+            let others = parts.rows->filter(fn(row: map): bool => row.part == "other")
+            for item in others { lines = lines->push("note: the {item.type} {item.name} stays as it is. Migrations do not know it") }
+            for name in raw { lines = lines->push("note: {name} is written as SQL, so kscript db make cannot see its columns") }
+            let text = source("existing", ops.up, ops.down)
+            return {
+                text: both(["Wrote 0001_existing.kscript for {now.tables} tables. No table or row changed. Next: kscript db make"], lines)->join("\n"),
+                exitCode: 0, files: [{path: "migrations/0001_existing.kscript", text: text}]
+            }
+        }
+        if done?.code != "refused" => throw problem(done?.code ?? "")
+        raw = both(raw, done?.tables ?? [])
+    }
+    return said(["These tables cannot be described: {raw->join(", ")}"], exitCode: 1)
+}
+
+fn described(rows: list, raw: list<string>): map {
+    let models = modelBlocks()->isEmpty() ? [] : gathered(modelBlocks()->map(fn(item: map): any => item.block))
+    var up = []
+    var down = []
+    var explicit = false
+    for row in rows {
+        if row.part != "table" { continue }
+        let mine = rows->filter(fn(part: map): bool => part.table == row.name)
+        let step = row.name in raw ? null : tableStep(row, mine, models)
+        if step != null {
+            up = up->push(step)
+            down = both([{kind: "drop", table: row.name, exists: false}], down)
+            continue
+        }
+        explicit = true
+        up = up->push({kind: "statement", text: row.sql, name: "existing"})
+        for part in mine { if part.part == "index" and part.sql != "" { up = up->push({kind: "statement", text: part.sql, name: "existing"}) } }
+        down = both([{kind: "statement", text: 'DROP TABLE "' + row.name->replace('"', '""') + '"', name: "existing"}], down)
+    }
+    return {up: up, down: explicit ? down : [], explicit: explicit}
+}
+
+fn plainName(name: string): bool {
+    let start = "abcdefghijklmnopqrstuvwxyz_"
+    return name.length <= 63 and name != "" and start->contains(name[0]) and name->containsOnly(start + "0123456789") and not name->startsWith("_kscript_") and not name->startsWith("sqlite_")
+}
+
+fn tableStep(table: map, parts: list, models: list<orm.Table>): map? {
+    if not plainName(table.name) { return null }
+    let keys = parts->filter(fn(part: map): bool => part.part == "column" and part.place > 0)
+    let lines: list<string> = table.sql->split(",")
+    var columns = []
+    var numbered = false
+    for part in parts {
+        if part.part != "column" { continue }
+        if not plainName(part.name) or part.rule != "" { return null }
+        let kind: string = part.type->upper()
+        let number = kind->contains("INT")
+        if keys.length == 1 and part.place == 1 and number and table.flag {
+            numbered = true
+            columns = columns->push({name: part.name, kind: "numbered", size: 0, references: "", nullable: false, unique: false, index: false, fallback: false, value: null})
+            continue
+        }
+        var flag = false
+        for model in models {
+            if model.name != table.name { continue }
+            for item in model.columns { if item.name == part.name and item.kind == "boolean" { flag = true } }
+        }
+        let text = kind->contains("CHAR") or kind->contains("TEXT") or kind->contains("CLOB")
+        let real = kind->contains("REAL") or kind->contains("FLOA") or kind->contains("DOUB")
+        let own = number ? (flag ? "boolean" : "bigInteger") : text ? "text" : real ? "float" : kind == "BOOLEAN" ? "boolean" : ""
+        if own == "" { return null }
+        var column: map = {name: part.name, kind: own, size: 0, references: "", nullable: part.flag, unique: false, index: false, fallback: false, value: null}
+        if part.value != null and part.value->upper() != "NULL" {
+            let value = defaultOf(part.value, own)
+            if value == null { return null }
+            column = column->merge({fallback: true, value: value})
+        }
+        let line = lines->filter(fn(item: string): bool => item->contains('"' + part.name + '" ') and item->upper()->contains("COLLATE NOCASE"))
+        if not line->isEmpty() { column = column->set("ignoreCase", true) }
+        columns = columns->push(column)
+    }
+    var indexes = []
+    for part in parts {
+        if part.part == "index" and part.type != "pk" {
+            let names: list<string> = part.columns->split("\n")
+            if part.rule != "" { return null }
+            if part.type == "u" {
+                if names.length > 1 { return null }
+                columns = columns->map(fn(column: map): map => column.name == names[0] ? column->set("unique", true) : column)
+            } else {
+                if not plainName(part.name) { return null }
+                indexes = indexes->push({kind: "index", table: table.name, name: part.name, columns: names, unique: part.flag})
+            }
+        }
+        if part.part == "reference" {
+            let rules = {CASCADE: "cascade", RESTRICT: "restrict"}->set("SET NULL", "setNull")->set("NO ACTION", "restrict")
+            if part.columns->contains("\n") or part.keys == "" or not rules->has(part.rule) or part.type != "NO ACTION" or not plainName(part.to) { return null }
+            columns = columns->map(fn(column: map): map => column.name == part.columns ? column->merge({references: part.to, key: part.keys, onDelete: rules[part.rule]}) : column)
+        }
+    }
+    var step: map = {kind: "create", table: table.name, columns: columns}
+    if not numbered and not keys->isEmpty() {
+        var names: list<string> = []
+        for i in 1..keys.length + 1 { for key in keys { if key.place == i { names = names->push(key.name) } } }
+        step = step->set("keys", names)
+    }
+    return indexes->isEmpty() ? step : step->set("indexes", indexes)
+}
+
+// A default as SQLite keeps it, which is SQL text.
+fn defaultOf(text: string, kind: string): any {
+    let word = text->trim()
+    if kind == "boolean" {
+        if word->upper() in ["1", "TRUE"] { return true }
+        return word->upper() in ["0", "FALSE"] ? false : null
+    }
+    if word->startsWith("'") and word->endsWith("'") and word.length > 1 {
+        let inner = word->slice(1, word.length - 1)->replace("''", "'")
+        return kind == "text" and not inner->contains("\\") and inner.length <= 255 ? inner : null
+    }
+    if kind == "bigInteger" { return word->toInt(null) }
+    return kind == "float" ? word->toNumber(null) : null
 }

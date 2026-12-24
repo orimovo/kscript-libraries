@@ -5,6 +5,8 @@
   "version": "0.1.0-rc.1",
   "kscript": ">=0.17.0",
   "exports": { ".": "src/index.kscript" },
+  "folders": ["database/migrations"],
+  "commands": { "db": { "program": "command" } },
   "dependencies": {
     "kscript/migration": { "shared": true },
     "kscript/orm": { "shared": true },

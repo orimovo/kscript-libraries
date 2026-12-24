@@ -170,9 +170,9 @@ export fn change(action: Action, migrations: list, take: int = 0, losses: list? 
 
 /// Every table of a SQLite database in detail: one row for each table, column, index and reference.
 export fn describe(): Rows => decodeRows(service.call(["sql.describe"]))
-/// Opens a SQLite file that another program made. A copy with this name goes beside it first, and no table or row changes. Gives an empty text, or a code.
-export fn adopt(copy: string): string {
-    let reply = service.call(["sql.adopt", copy])
+/// Opens a SQLite file that another program made. A copy goes beside it first, with this ending after the name of the file, and no table or row changes. Gives an empty text, or a code.
+export fn adopt(ending: string): string {
+    let reply = service.call(["sql.adopt", ending])
     return reply.ok ? "" : reply.code
 }
 

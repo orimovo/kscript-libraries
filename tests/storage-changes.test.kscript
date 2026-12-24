@@ -1,5 +1,6 @@
 import "kscript/sql" as sql
 import "kscript/migration" as migration
+import "kscript/database" as database
 
 let dialect = sql.dialect()
 let postgres = dialect == "postgres"
@@ -76,7 +77,8 @@ let next = sql.executeReturning("INSERT INTO books (title, pages, author, code, 
 assert(next.rows[0].id > 3 and next.rows[0].rank == 5)
 assert(not put("INSERT INTO books (title, pages, author, code, isbn) VALUES ('Y', 1, 'x', 'z', '9')"))
 assert(put("DELETE FROM books WHERE isbn = '9'"))
-assert(go("down", [start, tighter], take: 1).version == 1)
+fn again(list: list<migration.Migration>): bool => go("down", list, take: 1).ok and go("up", list).ok and go("down", list, take: 1).ok
+assert(again([start, tighter]))
 let back = rows("SELECT id, title, shelf, rank, code FROM books ORDER BY id")
 assert(back == ranked->map(fn(row: map): map => row->remove("pages")))
 assert(rows("SELECT id, book_id, other FROM notes ORDER BY id") == notes)
@@ -95,7 +97,7 @@ assert(go("up", [start, pointed]).ok)
 assert(put("DELETE FROM books WHERE id = 1") and rows("SELECT id FROM notes ORDER BY id") == [{id: 1}])
 assert(not put("INSERT INTO notes (book_id, other) VALUES (77, 78)"))
 assert(put("INSERT INTO notes (book_id, other) VALUES (77, 2)") and put("DELETE FROM notes WHERE book_id <> 2"))
-assert(go("down", [start, pointed], take: 1).ok)
+assert(again([start, pointed]))
 assert(not put("INSERT INTO notes (book_id, other) VALUES (77, 2)"))
 
 // Dropping something with a value in it needs a yes, for that thing alone.
@@ -125,7 +127,11 @@ assert(named == ["books.shelf", "books.pages", "books.rank", "books.code", "pair
 let refused = go("up", plan, yes: false)
 assert(refused.code == "refused" and refused.refused->map(fn(at: int): string => named[at]) == ["books.pages", "books.rank", "books.code", "pairs"])
 assert(rows("SELECT code FROM books") == [{code: "b"}] and rows("SELECT a FROM pairs") == [{a: 1}])
-assert(go("up", plan).ok and rows("SELECT * FROM books") == [{id: 2, title: "Emma"}])
+fn brought(list: list<migration.Migration>, lose: list<string>): string {
+    try { return "{database.migrate(list, lose: lose)}" } catch MigrationError as failure { return failure.code }
+}
+assert(brought(plan, []) == "refused" and brought(plan, ["books.pages", "books.rank", "books.code"]) == "refused")
+assert(brought(plan, named) == "2" and rows("SELECT * FROM books") == [{id: 2, title: "Emma"}])
 assert(go("down", plan, take: 1, yes: false).ok)
 assert(rows("SELECT id, title, shelf, rank FROM books") == [{id: 2, title: "Emma", shelf: null, rank: 0}])
 // Undoing a table with rows takes them away too.

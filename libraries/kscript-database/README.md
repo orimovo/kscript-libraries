@@ -1,6 +1,103 @@
 # kscript/database
 
-Makes the tables of your [models](../kscript-orm/README.md) and runs migrations.
+Writes, runs and undoes the changes of your tables. It reads them from your [models](../kscript-orm/README.md).
+
+```sh
+kscript db make                          # writes database/migrations/0001_create_tables.kscript
+kscript db migrate --service SERVICES    # runs it
+```
+
+Then change a model and do both again. `SERVICES` is the path of `kscript-services`, whose [configuration](../../services/README.md) names the database.
+
+| Command | Does |
+| --- | --- |
+| `kscript db make [NAME]` | Compares the models with the migrations and writes one new file. No database needed |
+| `kscript db migrate` | Runs what waits, all of it or nothing |
+| `kscript db status` | Shows which files ran and which wait |
+| `kscript db rollback [--steps N]` | Undoes the last one, or the last N |
+| `kscript db check` | For CI: exit code 1 when a file waits or a model changed. `--models` looks at the models only, without a database |
+| `kscript db fresh` | Drops every table and runs everything again |
+| `kscript db adopt` | Starts with [a SQLite file that has tables already](#start-with-a-database-that-has-tables) |
+
+| Option | Means |
+| --- | --- |
+| `--plan` | Show the SQL and change nothing |
+| `--lose NAME` | Yes, delete this. Repeat it for more. `fresh` takes `--lose all` |
+| `--production` | Yes, change a database on another machine |
+
+`db` writes new files only and never changes one. It does not run your program, and it is refused when `KSCRIPT_ENV` is `prod`.
+
+## What a file looks like
+
+```kscript
+import "kscript/migration" as migration
+
+export migration addPages {
+    table("books") {
+        bigInteger("pages")->default(0)
+        renameColumn("note", "summary")
+    }
+}
+```
+
+Read it before you run it, and change it as you like: [all steps](../kscript-migration/README.md). After it ran it must stay as it is. `kscript db make NAME --empty` gives a file for SQL of your own.
+
+## When make asks
+
+It writes nothing until it knows what you mean.
+
+| You did | It asks for |
+| --- | --- |
+| Renamed `note` to `text` | `--rename books.note=books.text`, or `--drop books.note` when it is another field |
+| Added a required field without a default | `--fill authors.born=1900`, the value for the rows that are there |
+| Took a model away | Nothing. The table stays until you say `--drop notes` |
+
+| It cannot write | Do this |
+| --- | --- |
+| Another key, or a number that becomes a text | A new field, `statement("UPDATE …")` to copy the values, then drop the old one |
+| Changes of a table that a `statement()` made | Write them yourself |
+
+## Nothing is lost by itself
+
+Undoing or dropping something with data in it stops first:
+
+```text
+This would delete data that is there now:
+  authors.born
+Nothing was changed. To go on: --lose authors.born
+```
+
+| | |
+| --- | --- |
+| It looks at the rows | An empty column or table goes without a question. The look and the change are one transaction |
+| Your own `statement()` | Stops when it says `DROP`, `DELETE` or `TRUNCATE`. The name to give is that of the migration. ⚠️ An `UPDATE` is not noticed |
+| Another machine | Needs `--production` too. `fresh` is always refused there |
+| Stopped halfway, or a row does not fit | Every file of that run is undone. The next `migrate` starts from the same place |
+| Brought back by `rollback` | The column and the table, not the values |
+
+## From a program
+
+A program that you built has the files in it.
+
+```kscript
+import "kscript/database" as database
+
+echo database.migrate()
+```
+
+| Call | Does |
+| --- | --- |
+| `database.migrate(lose: ["books.note"])` | Runs what waits. Gives the version the database now has |
+| `database.migrate([…])` | The same with a list of your own |
+| `database.status()` | `{version: 2, waiting: ["0003_add_pages"]}` |
+| `database.rollback(steps: 1, lose: […])` | Undoes the last ones |
+| `database.tables([Author, Book])` | One migration that makes these tables, for a test or a small script |
+
+| `MigrationError` with code | Means |
+| --- | --- |
+| `refused` | Something would be lost. The message names it |
+| `stale_schema` | A file changed after it ran, stands before one that ran, or somebody changed the tables. The message says which |
+| Another code | The database refused a step. The message names the file |
 
 ```kscript
 import "kscript/orm" as orm
@@ -12,52 +109,36 @@ orm Book { id: orm.Id, author_id: Author.Id(cascade), title: string, pages: int 
 echo database.migrate([database.tables([Author, Book])])
 ```
 
-It prints `1`, the version the database now has. Running it again changes nothing.
+It prints `1`. ⚠️ `tables` follows its models, and a migration that ran must not change. So it is for tables that you make again each time.
 
-| Call | Does |
-| --- | --- |
-| `database.tables([Author, Book])` | One migration that makes these tables. The order of the list is free |
-| `database.migrate([…])` | Runs the migrations that did not run yet, in order. Gives the version, or throws `MigrationError` |
+## Start with a database that has tables
 
-| A table gets | From |
-| --- | --- |
-| A numbered key | `id: orm.Id` |
-| Defaults, `NOT NULL`, unique fields and checks | The fields and their types |
-| A foreign key with an index | `author_id: Author.Id`, with `cascade` or `setNull` as [its delete rule](../kscript-orm/README.md#when-the-other-row-is-deleted) |
-| A link table | `orm.ManyToMany<Tag>` without a link model |
+For a SQLite file that another program made, such as one of the C# KScript:
 
-## Change a model later
-
-A migration that ran must not change, and `tables` follows its models. So give the migration its own copy of the models, as they were. Then change yours and write what is new.
-
-```kscript
-import "kscript/orm" as orm
-import "kscript/migration" as migration
-import "kscript/database" as database
-
-// migrations/first.kscript: the model on the day the table was made.
-orm FirstBook(table: "books") { id: orm.Id, title: string }
-
-// migrations/add_pages.kscript
-migration addPages {
-    table("books") { integer("pages")->default(100) }
-}
-
-// The model as it is today.
-orm Book(table: "books") { id: orm.Id, title: string, pages: int = 100 }
-
-echo database.migrate([database.tables([FirstBook]), addPages])
-echo Book->create(title: "Dune").pages
+```sh
+chmod 600 app.db
+kscript db adopt --service SERVICES
+kscript db make
 ```
 
-It prints `2` and `100`.
-
-| When it fails | |
+| | |
 | --- | --- |
-| `MigrationError` with code `stale_schema` | A migration that already ran is no longer the same, or somebody changed the tables. Nothing was run |
-| Another code | The failed migration was undone. The ones before it stay, and the next `migrate` goes on from there |
-| `ModelError` from `tables` | Two models that each need the other's row first: let one field be null. Or more than 64 statements: make two migrations |
+| First | A copy goes beside the file, `app.db.before-adopt` |
+| Then | `0001_existing.kscript` describes every table, and counts as run. No table or row changes |
+| Last | `make` writes what your models need beyond that |
+| A table that no step can say | Is written with its own SQL, for example one with a computed column |
+| Views and triggers | Stay. Migrations do not know them |
+| Stopped halfway | Run it again |
 
-Going back is `sql.rollback(migration.plan(list, sql.dialect()))`. ⚠️ It deletes the tables of the last migration with their rows. See [kscript/migration](../kscript-migration/README.md) for the other steps and [kscript/sql](../kscript-sql/README.md) for setting up the database.
+PostgreSQL has no `adopt`. Write the first migration by hand and use it for new databases only.
 
-Give the program service access to `kscript/sql`, `kscript/orm` and `kscript/database`. Needs KScript 0.17.0. SQLite and PostgreSQL. Tested with `python3 -B tests/storage.py KSCRIPT SERVICES --entry storage-tables.test.kscript`.
+## Limits
+
+| | |
+| --- | --- |
+| Databases | SQLite and PostgreSQL. There is no MySQL or MariaDB |
+| Files | 256 migrations, and 256 statements in each direction of one |
+| Time | `kscript db` waits up to 15 minutes for one run, or `--deadline SECONDS`. ⚠️ `database.migrate()` in a program gets 5 seconds, so run a change of a very large table with the command |
+| Folder | `database/migrations`, in the order of the names. Another one: `"paths": {"migrations": "sql/changes"}` in `kscript.json` |
+
+Give the program service access to `kscript/sql`, `kscript/orm` and `kscript/database`. Needs KScript 0.17.0 and `kscript-services` 0.1.0-rc.17. Tested with [database_command.py](../../tests/database_command.py) on both databases, with rows in the tables before, after, undone and stopped halfway.

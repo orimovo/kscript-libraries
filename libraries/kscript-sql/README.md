@@ -91,12 +91,45 @@ let result = sql.transaction([
 if not result.ok or result.affected != 2 => throw ExampleError "Unexpected number of affected rows"
 ```
 
-A transaction accepts 1–128 writes. The service commits all writes or rolls them back together on error. An update that matches zero rows succeeds. Inspect `ok` and `code` before using results. Codes include `sql_bind`, `sql_constraint`, `sql_columns`, `sql_limit`, `sql_busy`, `sql_type`, `invalid_sql` and `sql_error`. A transport failure after a commit can leave its outcome unknown. Use a unique operation identifier before retrying writes.
+`transaction` takes a list that is ready and sends it once. It accepts 1–128 writes. The service commits all writes or rolls them back together on error. An update that matches zero rows succeeds. Inspect `ok` and `code` before using results. Codes include `sql_bind`, `sql_constraint`, `sql_columns`, `sql_limit`, `sql_busy`, `sql_type`, `invalid_sql` and `sql_error`. A transport failure after a commit can leave its outcome unknown. Use a unique operation identifier before retrying writes.
+
+## Read, decide and write as one change
+
+```kscript
+import "kscript/sql" as sql { atomic }
+
+fn move(from: int, to: int, amount: int): bool->atomic() {
+    let found = sql.query("SELECT money FROM accounts WHERE id = $1", params: [from])
+    if found.rows[0].money < amount => throw Short "Not enough money"
+    if not sql.execute("UPDATE accounts SET money = money - $1 WHERE id = $2", params: [amount, from]).ok => throw Failed "Not saved"
+    if not sql.execute("UPDATE accounts SET money = money + $1 WHERE id = $2", params: [amount, to]).ok => throw Failed "Not saved"
+    return true
+}
+```
+
+Everything the function reads and writes is one change, models included. It is saved when the function returns and undone when it throws, or when the program stops.
+
+| | |
+| --- | --- |
+| `atomic(limit: 5s)` | How long it may take, up to 30 seconds. Then it is undone and throws |
+| `atomic(retries: 2)` | How often it runs again when somebody else changed the same rows. ⚠️ So the body can run more than once |
+| One inside another | The inner one is undone alone when it throws and you catch it. Eight deep at most |
+| Another service in the body | Throws `InTransaction`: a mail or a job cannot be undone. Do it after the function |
+
+| Throws | When |
+| --- | --- |
+| Your own error | You threw it. Everything is undone |
+| `Conflict` with code `sql_busy` | Others kept changing the same rows, after all retries |
+| `Unavailable` with a code | `transaction_expired`: over its limit. `transaction_lost`: no connection. `unknown_outcome`: the connection broke while it was saving, so look before you do it again |
+
+SQLite lets one writer in at a time. PostgreSQL uses `SERIALIZABLE`. Needs KScript 0.17.0 and `kscript-services` 0.1.0-rc.17.
+
+## Migrations
 
 Describe schema changes with blocks instead of SQL strings in [kscript/migration](../kscript-migration/README.md). `sql.dialect()` returns `"sqlite"` or `"postgres"` for its renderer. It tells them apart with `SELECT version()`, so pass the dialect yourself if a PostgreSQL role cannot call it.
 
-Run migrations as a deployment step. Number the full plan consecutively from 1. Each version has 1–64 up statements and 1–64 down statements. The service serializes migrations, verifies SHA-256 checksums of both directions and applies any pending versions atomically. Repeating the same plan is safe. Call `sql.verify(plan)` before serving traffic and stop on `stale_schema`. Verification checks the complete version history and a schema fingerprint. SQLite fingerprints the stored schema definitions. PostgreSQL covers public columns, indexes and constraints. It does not check routines, privileges or row contents.
+Run migrations as a deployment step. Number the full plan consecutively from 1. Each version has 1–256 up statements and 1–256 down statements. The service serializes migrations, verifies SHA-256 checksums of both directions and applies any pending versions atomically. Repeating the same plan is safe. Call `sql.verify(plan)` before serving traffic and stop on `stale_schema`. Verification checks the complete version history and a schema fingerprint. SQLite fingerprints the stored schema definitions. PostgreSQL covers public columns, indexes and constraints. It does not check routines, privileges or row contents.
 
-With a backup in place, `sql.rollback(plan)` reverses the final applied version and checks that the prior fingerprint is restored. Supply the reduced plan for another rollback. Schema checks cannot restore lost data. Each database has one history in `_kscript_migrations`.
+With a backup in place, `sql.rollback(plan)` reverses the final applied version and checks that the prior fingerprint is restored. Supply the reduced plan for another rollback. Schema checks cannot restore lost data. [`kscript db`](../kscript-database/README.md) does all of this from the command line and asks before it deletes something. Each database has one history in `_kscript_migrations`.
 
 See the [locked VM and standalone tests](../../tests/storage.py) and [shared database cases](../../tests/storage.test.kscript). Set `KSCRIPT_TEST_POSTGRES` to a disposable local test database to include PostgreSQL.

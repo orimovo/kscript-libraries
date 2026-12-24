@@ -34,10 +34,10 @@ INVENTORY = {
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs service-plan socket systemd valkey "
        "middleware net policy process query router search shared storage style test xml docs-site static-site",
-    2: "ai crypto desktop docker html openapi database providers redis release sql view web convert job math",
-    3: "http i18n server io terminal",
-    4: "calendar graph migration orm mail",
-    5: "routes",
+    2: "ai crypto desktop docker html openapi providers redis release view web convert job math",
+    3: "http i18n server io terminal database sql",
+    4: "calendar graph orm mail",
+    5: "routes migration",
     6: "component queue",
 }
 # What a person types.
@@ -196,7 +196,8 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         (app / entry).write_text(code, encoding="utf-8")
         entry = "probe.test.kscript"
     grants = []
-    if case.startswith(("crypto:", "queue:", "shared:", "sql:", "orm:", "database:")) or case in ("component:3", "job:1", "mail:4", "migration:4"):
+    # A file of kscript db is no program: it asks for nothing.
+    if case.startswith(("crypto:", "queue:", "shared:", "sql:", "orm:", "database:2", "database:3")) or case in ("component:3", "job:1", "mail:4", "migration:5"):
         db = app / "data.sqlite"
         config = {"database": str(db)}
         if case.startswith("crypto:"):
