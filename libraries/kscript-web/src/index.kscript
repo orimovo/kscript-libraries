@@ -38,8 +38,22 @@ export fn dispatch(routes: router.Router, request: http.Request): Context {
         }
     }
     if matched.status != http.ok => return rejected(request, matched.status)
+    if not sameSite(request) => return rejected(request, http.forbidden)
     return {request: request, status: http.ok, name: matched.name, params: matched.params, allow: ""}
 }
+
+/// False when a page of another site made the visitor's browser send this.
+/// `dispatch` and `kscript/routes` ask it. An application that reads
+/// `http.receive()` itself asks it before it changes anything.
+@example {
+    import "kscript/http" as http
+
+    let own: http.Request = {status: 200, method: "POST", path: "/", query: "", headers: {}, body: ""}
+    let other: http.Request = {status: 200, method: "POST", path: "/", query: "", headers: {}, body: "", crossSite: true}
+    assert(web.sameSite(own))
+    assert(not web.sameSite(other))
+}
+export fn sameSite(request: http.Request): bool => request.crossSite != true
 
 /// Turns a dispatched context into a 403 context when permitted is false.
 /// A context that already failed dispatch keeps its original status.

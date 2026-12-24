@@ -20,5 +20,12 @@ export interface Part { name: string, text?: string, file?: Upload }
 /// `body` is text. Contents that are not text, such as a picture sent on its
 /// own, are in `bytes`, and a form with files is in `parts`: `body` is then
 /// empty. `waiting` is the size of a form that is not read yet.
+///
+/// `ip` is who asks, `scheme` is `http` or `https`, and `visitor` is what to
+/// count by: the address, or the /64 network of an IPv6 one. Behind a proxy
+/// they need `--trust-proxy`. All three are null in a request a test made.
+///
+/// `crossSite` is true when a page of another site made the browser send this
+/// to change something. `routes` and `web.dispatch` answer 403.
 // A rejected request can carry an unknown method or an empty token.
-export interface Request { status: StatusCode, method: string, path: string, query: string, headers: map, body: string, bytes?: bytes, parts?: list<Part>, waiting?: int }
+export interface Request { status: StatusCode, method: string, path: string, query: string, headers: map, body: string, bytes?: bytes, parts?: list<Part>, waiting?: int, ip?: string, scheme?: string, visitor?: string, crossSite?: bool }
