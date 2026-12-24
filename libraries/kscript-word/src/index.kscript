@@ -724,10 +724,9 @@ export fn bytes(doc: document.Document, font: string = ""): bytes {
     var body: list<string> = []
     var size = 0
     if settings.titleBlock and settings.title != "" {
+        if settings.titlePage { body->push(gapXml((settings.height - around.top - around.bottom) * 0.22)) }
         body->push(paragraph("Title", "", run(settings.title)))
-        for line in [settings.author, settings.date] {
-            if line != "" { body->push(paragraph("Subtitle", "", run(line))) }
-        }
+        for line in settings.under { body->push(paragraph("Subtitle", "", run(line))) }
         body->push(gapXml(settings.size * 1.2))
     }
     for page in made.pages {
@@ -771,7 +770,7 @@ export fn bytes(doc: document.Document, font: string = ""): bytes {
 
     let wide = settings.width > settings.height ? ' w:orient="landscape"' : ""
     let section = "<w:sectPr>" + refs + '<w:pgSz w:w="' + "{twips(settings.width)}" + '" w:h="' + "{twips(settings.height)}" + '"' + wide + '/><w:pgMar w:top="' + "{twips(around.top)}" + '" w:right="' + "{twips(around.right)}" + '" w:bottom="' + "{twips(around.bottom)}" + '" w:left="' + "{twips(around.left)}" +
-        '" w:header="' + "{twips(around.top * 0.45)}" + '" w:footer="' + "{twips(around.bottom * 0.45)}" + '" w:gutter="0"/></w:sectPr>'
+        '" w:header="' + "{twips(around.top * 0.45)}" + '" w:footer="' + "{twips(around.bottom * 0.45)}" + '" w:gutter="0"/>' + (settings.titlePage ? "<w:titlePg/>" : "") + "</w:sectPr>"
     let main = HEAD + "<w:document" + NAMES + "><w:body>" + joined(body) + section + "</w:body></w:document>"
     let family = font != "" ? font : match settings.font { sans => "Arial", mono => "Courier New", any => "Times New Roman" }
     let types = HEAD + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpeg" ContentType="image/jpeg"/><Override PartName="/word/document.xml" ContentType="' + CONTENT + 'document.main+xml"/>' +

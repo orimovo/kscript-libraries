@@ -37,8 +37,8 @@ INVENTORY = {
     2: "ai crypto desktop docker html invoice latex openapi providers redis release sql view convert job math word",
     3: "web client i18n migration server terminal",
     4: "io http calendar graph orm pdf",
-    5: "document mail",
-    6: "component",
+    5: "mail",
+    6: "component document",
     7: "queue",
     8: "auth routes",
 }

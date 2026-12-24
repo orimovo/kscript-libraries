@@ -1091,9 +1091,8 @@ fn titleBlocks(kit: Kit): list<Block> {
     if not settings.titleBlock or settings.title == "" => return []
     let frame = Frame(x: 0, width: kit.width, depth: 0, color: "")
     var blocks = paragraph([plainSpan(settings.title)], Look(style: "b", size: kit.size * 1.9, color: kit.ink, lead: kit.size * 1.9 * 1.2), "center", frame, kit, 0, keep: true)
-    for line in [settings.author, settings.date] {
-        if line != "" { blocks = grown(blocks, paragraph([plainSpan(line)], lookOf(kit, 1.05), "center", frame, kit, kit.lead * 0.3, keep: true)) }
-    }
+    if settings.titlePage { blocks = grown([Block(height: kit.height * 0.22, before: 0, keep: true, lines: [], arts: [], kind: "")], blocks) }
+    for line in settings.under { blocks = grown(blocks, paragraph([plainSpan(line)], lookOf(kit, 1.05), "center", frame, kit, kit.lead * 0.3, keep: true)) }
     blocks->push(Block(height: kit.lead * 0.8, before: 0, keep: true, lines: [], arts: [], kind: ""))
     return blocks
 }
@@ -2223,7 +2222,7 @@ fn pageObjects(pages: list<string>, counts: list<int>, kit: Kit, spots: map, fir
         var refs = ""
         for n in 0..counts[i] { refs += (n == 0 ? "" : " ") + "{link + n} 0 R" }
         link += counts[i]
-        let content = numbered(pages[i], spots, kit) + running(settings.header, settings.height - settings.margins.top * 0.55, i + 1, pages.length, kit) + running(settings.footer, settings.margins.bottom * 0.45, i + 1, pages.length, kit)
+        let content = numbered(pages[i], spots, kit) + (i == 0 and settings.titlePage ? "" : running(settings.header, settings.height - settings.margins.top * 0.55, i + 1, pages.length, kit) + running(settings.footer, settings.margins.bottom * 0.45, i + 1, pages.length, kit))
         bodies->push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {num(settings.width)} {num(settings.height)}] /Resources 4 0 R /Contents {bodies.length + firstLink - pages.length * 2 + 1} 0 R" + (refs == "" ? "" : " /Annots [{refs}]") + " >>")
         bodies->push("<< /Length {content.length} >>\nstream\n{content}endstream")
     }
@@ -2451,7 +2450,7 @@ export fn font(regular: bytes, bold: bytes? = null, italic: bytes? = null, boldI
 // Every letter of a document once.
 fn lettersOf(doc: document.Settled): list<string> {
     let settings = doc.settings
-    var found = lettersIn(settings.title + settings.author + settings.date + settings.header + settings.footer + settings.labels.table + settings.labels.figure, [])
+    var found = lettersIn(settings.title + settings.author + settings.date + settings.under->join("") + settings.header + settings.footer + settings.labels.table + settings.labels.figure, [])
     for page in doc.pages { found = lettersOfParts(page.parts, found) }
     for note in doc.notes { found = lettersIn(words(note.spans), found) }
     return found

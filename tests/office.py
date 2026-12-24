@@ -45,6 +45,15 @@ for locale in ["de-DE", "fr-FR", "en-GB"] {
 let one = invoice.new(number: "8", date: "2026-05-03", from: "Ann", to: "Joe", tax: 5)->item("Tea", GBP2)
 io.replaceBytes("words.pdf", pdf.bytes(one->document(labels: invoice.Labels(subtotal: "Sum of all the lines above without the tax of the state"))))
 '''
+LOOKS = '''import "kscript/document" as document
+import "kscript/io" as io
+import "kscript/pdf" as pdf
+import "kscript/word" as word
+
+let doc = document.report(title: "Ships", author: "Ada", abstract: "Short.", keywords: "life")->heading("One")->heading("Below", level: 2)->text("a")->heading("Two")
+io.replaceBytes("report.pdf", pdf.bytes(doc))
+io.replaceBytes("report.docx", word.bytes(doc))
+'''
 OWN = '''import "kscript/document" as document
 import "kscript/io" as io
 import "kscript/word" as word
@@ -112,7 +121,7 @@ def hostile(made, plain, marked):
     whole = Docx(made)
     mark = MARKS.replace("\\\\", "\\")
     said = "\n".join(whole.words(part) for part in ("document", "footnotes", "header", "footer"))
-    assert said.count(mark) == 21, said.count(mark)
+    assert said.count(mark) == 24, said.count(mark)
     assert all(whole.property(name) == mark for name in ("title", "creator", "subject", "keywords"))
     first, second = Docx(plain), Docx(marked)
     for part in ("document", "footnotes", "header", "footer"):
@@ -157,7 +166,7 @@ def main():
         add = lambda text: text.replace('import "kscript/io" as io\n', 'import "kscript/io" as io\nimport "kscript/word" as word\n', 1)
         sample = (FIXTURES / "sample.kscript").read_text(encoding="utf-8").partition("let doc = sample(")[0]
         app = application(root / "app", ("invoice", "io", "pdf", "word"), {
-            "archive.kscript": ARCHIVE, "own.kscript": OWN, "bills.kscript": BILLS,
+            "archive.kscript": ARCHIVE, "own.kscript": OWN, "bills.kscript": BILLS, "looks.kscript": LOOKS,
             "sample.kscript": add(sample) + 'io.replaceBytes("sample.docx", word.bytes(sample(io.readBytes("photo.jpg"), io.readBytes("chart.png"))))\n',
             "hostile.kscript": add(HOSTILE.replace("MARK", MARKS)).partition('io.replaceBytes("hostile')[0] + 'io.replaceBytes("hostile.docx", word.bytes(doc))\n',
             "formats.kscript": add(FORMATS.replace("MARK", json.dumps(MARKUP).replace("{", "\\{")).partition("    io.replaceText(")[0]) + '    io.replaceBytes(name + ".docx", word.bytes(doc))\n}\n',
@@ -177,6 +186,12 @@ def main():
         bills = [Pdf(data).words().split("\n") for data in start("bills", "de-DE.pdf", "fr-FR.pdf", "en-GB.pdf", "words.pdf")]
         for name, lines in zip(("Zwischensumme", "Sous-total", "Subtotal"), bills):
             assert name in lines and sum(line.count("\u20ac") + line.count("\xa3") == 1 for line in lines) == 10, lines
+        report, editable = start("looks", "report.pdf", "report.docx")
+        pages = [Pdf(report).words(page + 1).split("\n") for page in range(4)]
+        # The title page has no header and footer, and each chapter a page of its own.
+        assert [("2 / 4" in page, page.count("Ada")) for page in pages[:2]] == [(False, 1), (True, 1)] and "Short." in pages[0], pages
+        assert [any(name in page for page in pages[number]) for number, name in ((2, "Below"), (3, "Two"))] == [True, True]
+        assert Docx(editable).files["word/document.xml"].count(b"<w:titlePg/>") == 1 and Docx(editable).files["word/document.xml"].count(b'w:type="page"') == 3
         # Long words of your own go over some lines, and leave room for the description.
         assert "Description" in bills[3]
         example(kscript, root)

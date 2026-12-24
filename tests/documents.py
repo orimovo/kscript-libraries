@@ -34,7 +34,7 @@ let photo = io.readBytes("photo.jpg")
 let part = document.part()->heading(mark)->text([mark, document.bold(mark), document.note(mark), document.link(mark, "https://example.org/)>>/JS(a)")])
     ->list([mark])->table([mark], [[mark]], caption: mark)->quote(mark, by: mark)->code(mark)
     ->picture(photo, alt: mark, caption: mark, path: mark)->markdown("\\{a\\}", {a: mark})
-let doc = document.new(title: mark, author: mark, date: mark, subject: mark, keywords: mark, header: mark, footer: mark)->contents(title: mark)->add(part)
+let doc = document.new(title: mark, author: mark, date: mark, subject: mark, keywords: mark, header: mark, footer: mark, subtitle: mark, abstract: mark)->contents(title: mark)->add(part)
 io.replaceBytes("hostile.pdf", pdf.bytes(doc))
 io.replaceBytes("large.pdf", pdf.bytes(document.new()->heading("Many")->contents()->table(["a", "b", "c"], (0..1200)->map(fn(i) => ["Row {i}", i, document.bold("b")]))))
 '''
@@ -47,7 +47,7 @@ fn made(mark: string): document.Document {
     let part = document.part()->heading(mark, id: "a")->text([mark, " ", document.bold(mark), " ", document.mono(mark), document.note(mark), " ", document.link(mark, "https://example.org/a?b=c&d=%22(e)"), document.ref("a")])
         ->list([mark])->table([mark], [[mark]], caption: mark)->quote(mark, by: mark)->code(mark)
         ->picture(photo, alt: mark, caption: mark)->picture(photo, alt: mark, path: mark)->markdown("**\\{a\\}** and `\\{a\\}`", {a: mark})
-    return document.new(title: mark, author: mark, date: mark, subject: mark, keywords: mark, header: '{title}', footer: 'Page {page}: {author}')->contents(title: mark)->add(part)
+    return document.new(title: mark, author: mark, date: mark, subject: mark, keywords: mark, header: '{title}', footer: 'Page {page}: {author}', subtitle: mark, abstract: mark)->contents(title: mark)->add(part)
 }
 
 for name, mark in {plain: "word", marked: MARK} {
@@ -178,7 +178,7 @@ def hostile(program, data):
     made = Pdf((data / "hostile.pdf").read_bytes())
     mark = MARKS.replace("\\\\", "\\")
     # As it was written, everywhere, and as nothing else. Lines may break in it.
-    assert re.sub(r"\s", "", made.words()).count(re.sub(r"\s", "", mark)) == 19 + 2 * len(made.pages), made.words()
+    assert re.sub(r"\s", "", made.words()).count(re.sub(r"\s", "", mark)) == 22 + 2 * len(made.pages), made.words()
     assert made.title == mark and made.outline[0][0] == mark
     goals = {link[-1] for page in made.pages for link in page["links"]}
     assert "https://example.org/%29%3E%3E/JS%28a%29" in goals and not any("OpenAction" in goal for goal in goals), goals

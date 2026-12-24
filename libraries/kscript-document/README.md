@@ -20,6 +20,32 @@ echo doc->toHtml(fragment: true)
 
 One call on a `var` changes it, as above. Write several calls as one value: `doc = doc->heading("Owls")->text("Three.")`.
 
+## Papers, reports and letters
+
+```kscript
+import "kscript/document" as document
+
+var report = document.report(title: "Birds of the lake", subtitle: "2026", author: "Ann", date: "May 2026", abstract: "Fewer owls, more rooks.")
+report->heading("Owls")
+report->text("Three pairs.")
+
+let letter = document.letter(
+    from: "Ann Miller\n1 Hill Street\nYork", to: "Joe Brown\n2 Mill Lane\nLeeds", date: "3 May 2026", subject: "Your order",
+    greeting: "Dear Joe,", body: "The books are here.\n\nThank you.", closing: "Kind regards,"
+)
+echo letter->toText()
+```
+
+| Look | What it gives |
+| --- | --- |
+| `document.new(…)` | A title over plain text |
+| `document.article(title:, …)` | A paper: numbered headings, lines of one width, the page number below |
+| `document.report(title:, …)` | A title page, the contents, coloured headings with numbers, and a page for each chapter. `contents: "Inhalt"` names the contents, and `""` leaves them out |
+| `document.letter(from:, to:, body:, …)` | Addresses, date, subject, greeting, text and name. `signature:` takes a picture of the written name. A list in `body` holds parts too, such as a table |
+| `invoice.new(…)` | An invoice, from [kscript/invoice](../kscript-invoice/README.md) |
+
+Each gives a document, so every call below works on it, and every format takes it. `document.new` has the settings of the looks one by one: `subtitle`, `abstract`, `titlePage`, `chapters`, `numbered`. For several authors write `authors: [document.Author(name: "Ann", affiliation: "Lake Society", email: "ann@lake.test")]`.
+
 ## Parts
 
 | Call | Adds |
@@ -132,7 +158,7 @@ Markdown and LaTeX point at a picture by its `path: "owl.png"`. Without one they
 | `font: sans`, `size: 10`, `lineHeight: 1.4`, `align: justify`, `accent: "#1a5fb4"` | How it looks. Fonts are `serif`, `sans` and `mono` |
 | `numbered: true` | Headings count 1, 1.1, 1.1.1 |
 | `header: "Birds"`, `footer: 'Page {page} of {pages}'` | On every page of a PDF and LaTeX. A list has the left, the middle and the right side. `{title}`, `{author}` and `{date}` work too, and other braces are an error. Put a text from a person in `title` and write `{title}` here |
-| `labels: {table: "Tabulka", figure: "Obrázek"}` | The words before a number |
+| `labels: {table: "Tabulka", figure: "Obrázek"}` | The words before a number. `abstract` and `keywords` name those |
 | `language: "cs"`, `date: "2026-05-03"`, `subject:`, `keywords:` | Properties of the file |
 
 ## Rules

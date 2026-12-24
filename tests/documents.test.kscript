@@ -124,4 +124,18 @@ for source in ['\input{a}', 'x^', '\def\a{b}', '\href{javascript:a}{b}'] {
     }
 }
 
+// The looks: a paper, a report and a letter.
+let ada = document.Author(name: "Ada", affiliation: "Society", email: "ada@society.test")
+let start = document.article(title: "Ships", subtitle: "Short", authors: [ada, document.Author(name: "Joe")], date: "2026", abstract: "One.\n\nTwo.", keywords: "life")->heading("Rules")
+assert(start.settings.author == "Ada, Joe" and start.settings.under == ["Short", "Ada, Society, ada@society.test", "Joe", "2026"])
+assert(start->toText()->contains("1 Rules") and start->toText()->contains("    One.\n\n    Two.\n\n    Keywords: life"))
+assert(start->toHtml()->countOf("<p>Joe</p>") == 1 and start->toMarkdown()->contains("\n\nJoe\n\n") and start->toLatex()->contains("Short\\\\[4pt] Ada, Society"))
+let parted = document.report(title: "Ships")->text("Before")->heading("One")->pageBreak()->heading("Two")->heading("Below", level: 2)->heading("Three")
+assert(parted->toHtml()->countOf('<div class="break">') == 4 and parted->toHtml()->countOf('class="contents"') == 1)
+assert(document.report(title: "Ships", contents: "")->heading("One")->toHtml()->countOf('<div class="break">') == 1)
+assert(document.new(chapters: true)->heading("One")->heading("Two")->toHtml()->countOf('<div class="break">') == 1)
+assert(wrong(fn() => document.new(titlePage: true)) == 0 and wrong(fn() => document.new(title: "a", author: "b", authors: [ada])) == 0)
+let sent = document.letter(from: "Ann\nHill 1", to: "Joe", subject: "Books", greeting: "Dear Joe,", body: ["One.\n\n\n\nTwo.", document.part()->list(["a"]), "**b**"], closing: "Yours,", name: "Ann M")
+assert(sent->toText() == "Ann\nHill 1\n\nJoe\n\nBooks\n\nDear Joe,\n\nOne.\n\nTwo.\n\n- a\n\n**b**\n\nYours,\n\nAnn M\n")
+
 echo "documents"

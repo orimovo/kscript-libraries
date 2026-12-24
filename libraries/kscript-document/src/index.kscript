@@ -216,6 +216,10 @@ fn running(line: string|list): string {
 
 /// Starts a document. Each function below adds a part, and a writer such as `toHtml` or `pdf.bytes` makes the file.
 /// - title: drawn at the top with the author and date, and kept as a property of the file. `titleBlock: false` only keeps it
+/// - subtitle, authors: more lines below the title. `authors` takes `document.Author` values with an affiliation and email, in place of `author`
+/// - abstract: what it is about, below the title. The keywords stand under it. A blank line starts a new paragraph
+/// - titlePage: the title and the abstract get a page of their own, without header and footer
+/// - chapters: each heading of level 1 starts a page
 /// - date: written as you give it, so the same input gives the same file
 /// - language: a code such as `en-GB` or `cs`
 /// - paperSize: a size of your own, in place of `paper`
@@ -234,7 +238,8 @@ export fn new(
     title: string = "", author: string = "", date: string = "", subject: string = "", keywords: string = "", language: string = "en", titleBlock: bool = true,
     paper: Paper = a4, landscape: bool = false, paperSize: Size? = null, margin: float? = null, margins: Margins? = null,
     font: Font = serif, size: float = 11.0, lineHeight: float = 1.3, align: Align = left, accent: string = "", numbered: bool = false,
-    header: string|list = "", footer: string|list = "", labels: Labels? = null
+    header: string|list = "", footer: string|list = "", labels: Labels? = null,
+    subtitle: string = "", authors: list<Author>? = null, abstract: string = "", titlePage: bool = false, chapters: bool = false
 ): Document {
     let own = paperSize ?? sheet(paper)
     let width = landscape ? own.height : own.width
@@ -248,17 +253,92 @@ export fn new(
     if width - around.left - around.right < size * 4 or height - around.top - around.bottom < size * 6 { wrong(0, "the margins leave no room for text. Make them smaller, or the paper larger") }
     if accent != "" and not (accent.length == 7 and accent->startsWith("#") and accent->slice(1)->lower()->containsOnly("0123456789abcdef")) { wrong(0, "the colour '{accent}' has to be written as #1a5fb4") }
     if language == "" or language.length > 35 or not language->containsOnly(LETTERS + DIGITS + "-") { wrong(0, "the language '{language}' has to be a code such as en or en-GB") }
-    for name, line in {title: title, author: author, date: date, subject: subject, keywords: keywords} {
+    let several = authors ?? []
+    if author != "" and several.length > 0 { wrong(0, "there is an author and a list of authors. Put all of them into authors") }
+    if titlePage and (title == "" or not titleBlock) { wrong(0, "a title page needs a title") }
+    if several.length > 50 { wrong(0, "there are {several.length} authors, and at most 50 fit") }
+    let names = author != "" ? author : several->map(fn(one) => one.name)->join(", ")
+    var under = [subtitle, author]
+    for one in several { under->push([one.name, one.affiliation, one.email]->filter(fn(word) => word != "")->join(", ")) }
+    under->push(date)
+    for name, line in {title: title, author: names, date: date, subject: subject, keywords: keywords, subtitle: subtitle, abstract: abstract} {
         if line.length > 10000 { wrong(0, "the {name} has {line.length} letters, and at most 10000 fit") }
     }
     let words = labels ?? Labels()
     return Document(pages: [], place: 0, count: 0, bytes: 0, levels: 0, settings: Settings(
-        title: plain(title)->replace("\n", " "), author: plain(author)->replace("\n", " "), date: plain(date)->replace("\n", " "), subject: plain(subject)->replace("\n", " "),
+        title: plain(title)->replace("\n", " "), author: plain(names)->replace("\n", " "), date: plain(date)->replace("\n", " "), subject: plain(subject)->replace("\n", " "),
         keywords: plain(keywords)->replace("\n", " "), language: language, titleBlock: titleBlock,
         paper: paper, width: width, height: height, margins: around,
         font: font, size: size, lineHeight: lineHeight, align: align, accent: accent->lower(), numbered: numbered,
-        header: running(header), footer: running(footer), labels: Labels(table: plain(words.table), figure: plain(words.figure))
+        header: running(header), footer: running(footer), labels: Labels(table: plain(words.table), figure: plain(words.figure), abstract: plain(words.abstract), keywords: plain(words.keywords)),
+        under: under->map(fn(line) => plain(line)->replace("\n", " "))->filter(fn(line) => line != ""), abstract: plain(abstract)->trim(), titlePage: titlePage, chapters: chapters
     ))
+}
+
+/// A look for a paper: numbered headings, lines of one width, the number of the page below. It is `new` with those settings, and takes parts in the same way.
+@example {
+    let doc = document.article(title: "Gliders", author: "Ada", abstract: "They move.")->heading("Rules")->text("Four.")
+    assert(doc->toText()->contains("1 Rules"))
+}
+export fn article(
+    title: string, subtitle: string = "", author: string = "", authors: list<Author>? = null, date: string = "", abstract: string = "", keywords: string = "", subject: string = "",
+    language: string = "en", paper: Paper = a4, font: Font = serif, size: float = 10.0, accent: string = "", header: string|list = "", footer: list? = null, labels: Labels? = null
+): Document => new(
+    title: title, subtitle: subtitle, author: author, authors: authors, date: date, abstract: abstract, keywords: keywords, subject: subject,
+    language: language, paper: paper, font: font, size: size, accent: accent, header: header, footer: footer ?? ["", "\{page\}"], labels: labels, numbered: true, align: justify
+)
+
+/// A look for a report: a title page, the contents, coloured headings with numbers, and a page for each chapter. It is `new` with those settings.
+/// - contents: the words above the contents. `contents: ""` leaves them out
+@example {
+    let doc = document.report(title: "Birds", author: "Ann")->heading("Owls")->text("Three.")
+    assert(doc->toText()->contains("Contents"))
+}
+export fn report(
+    title: string, subtitle: string = "", author: string = "", authors: list<Author>? = null, date: string = "", abstract: string = "", keywords: string = "", subject: string = "",
+    language: string = "en", paper: Paper = a4, font: Font = sans, size: float = 11.0, accent: string = "#1f4e79", contents: string = "Contents",
+    header: string = "\{title\}", footer: list? = null, labels: Labels? = null
+): Document {
+    let doc = new(
+        title: title, subtitle: subtitle, author: author, authors: authors, date: date, abstract: abstract, keywords: keywords, subject: subject,
+        language: language, paper: paper, font: font, size: size, accent: accent, header: header, footer: footer ?? ["\{author\}", "", "\{page\} / \{pages\}"], labels: labels, numbered: true, titlePage: true, chapters: true
+    )
+    return contents == "" ? doc : put(doc, Part.contents(title: plain(contents)->replace("\n", " "), depth: 3), contents.length + 40)
+}
+
+/// A letter: the sender on the right, then the address, the date, the subject, the greeting, the text, and the name below some room to sign.
+/// - body: the text. A blank line starts a new paragraph. A list takes texts and parts: `["Thank you.", document.part()->list(items)]`
+/// - signature: the bytes of a PNG or JPEG with the written name
+@example {
+    let doc = document.letter(from: "Ann", to: "Joe", date: "3 May 2026", greeting: "Dear Joe,", body: "It is done.", closing: "Kind regards,")
+    assert(doc->toText()->endsWith("Kind regards,\n\nAnn\n"))
+}
+export fn letter(
+    from: string, to: string, body: string|list, date: string = "", subject: string = "", greeting: string = "", closing: string = "", name: string = "", signature: bytes? = null,
+    language: string = "en", paper: Paper = a4, font: Font = serif, size: float = 11.0, accent: string = ""
+): Document {
+    let sender = from->before("\n")
+    var doc = new(title: subject == "" ? to->before("\n") : subject, titleBlock: false, author: name == "" ? sender : name, date: date, language: language, paper: paper, font: font, size: size, accent: accent)
+    doc = text(doc, from->contains("\n") ? [bold(sender), "\n" + from->after("\n")] : [bold(from)], align: right)
+    doc = space(doc, mm(8))
+    doc = text(doc, to)
+    if date != "" { doc = text(doc, date, align: right) }
+    if subject != "" { doc = text(doc, bold(subject)) }
+    if greeting != "" { doc = text(doc, greeting) }
+    let parts: list = body->type() == "string" ? [body] : body
+    for made in parts {
+        if made->type() == "string" {
+            for words in plain(made)->split("\n\n") {
+                if words->trim() != "" { doc = text(doc, words->trim()) }
+            }
+        } else {
+            doc = add(doc, made)
+        }
+    }
+    if closing != "" { doc = text(doc, closing) }
+    if signature == null { doc = space(doc, mm(12)) } else { doc = picture(doc, signature, alt: name == "" ? sender : name, width: 0.3) }
+    doc = text(doc, name == "" ? sender : name)
+    return doc
 }
 
 /// Starts a part to use in a document, a list, a quote or a column.
@@ -1038,6 +1118,28 @@ fn settledPart(made: Part, turn: Turn, at: int): Done => match made {
     any => Done(made: made, turn: turn, notes: [])
 }
 
+// What stands below the title, before the first part.
+fn frontOf(settings: Settings): list<Part> {
+    var parts: list<Part> = []
+    if settings.abstract != "" {
+        var words = [Part.text(spans: [spanFrom(settings.labels.abstract, "b", "")], align: "center")]
+        for text in settings.abstract->split("\n\n") {
+            if text->trim() != "" { words->push(Part.text(spans: [spanFrom(text->trim(), "", "")], align: "")) }
+        }
+        if settings.keywords != "" { words->push(Part.text(spans: [spanFrom(settings.labels.keywords + ": ", "b", ""), spanFrom(settings.keywords, "", "")], align: "")) }
+        parts->push(Part.quote(parts: words, by: []))
+    }
+    if settings.titlePage { parts->push(Part.pageBreak) }
+    return parts
+}
+
+// Whether a part is a heading of the first level, or a page break.
+fn turnOf(made: Part): string => match made {
+    Part.heading(any, level, any, any, any) => level == 1 ? "chapter" : "",
+    Part.pageBreak => "break",
+    any => ""
+}
+
 /// The document with each number, reference and footnote worked out, for a library that writes a format.
 /// Throws DocumentError for a skipped heading level, an id used twice and a reference to an id that is not there.
 export fn settled(doc: Document): Settled {
@@ -1103,14 +1205,21 @@ export fn settled(doc: Document): Settled {
         }
     }
     var turn = Turn(headings: headings, targets: targets, heading: 0, tables: 0, pictures: 0, formulas: 0, notes: 0)
-    var pages: list<Page> = []
+    let front = frontOf(settings)
+    var pages: list<Page> = front.length == 0 ? [] : [Page(parts: front)]
     var notes: list<Note> = []
+    var last = settings.titlePage or not settings.titleBlock or settings.title == "" ? "break" : ""
     at = 0
     for page in doc.pages {
         var parts: list<Part> = []
         for made in page.parts {
             at += 1
             let done = settledPart(made, turn, at)
+            if settings.chapters {
+                let kind = turnOf(made)
+                if kind == "chapter" and last != "break" { parts->push(Part.pageBreak) }
+                last = kind
+            }
             parts->push(done.made)
             turn = done.turn
             for note in done.notes { notes->push(note) }
@@ -1372,7 +1481,7 @@ export fn toHtml(self: Document, fragment: bool = false): string {
         out->push("<style>\n" + styleOf(settings) + "</style></head><body>")
     }
     if block {
-        out->push('<header class="top"><h1>' + escaped(settings.title) + "</h1>" + [settings.author, settings.date]->filter(fn(line) => line != "")->map(fn(line) => "<p>{escaped(line)}</p>")->join("") + "</header>")
+        out->push('<header class="top"><h1>' + escaped(settings.title) + "</h1>" + settings.under->map(fn(line) => "<p>{escaped(line)}</p>")->join("") + "</header>")
     }
     var bytes = 0
     for page in doc.pages {
@@ -1619,7 +1728,7 @@ export fn toMarkdown(self: Document): string {
     let block = settings.titleBlock and settings.title != ""
     let look = Look(settings: settings, headings: doc.headings, notes: doc.notes, down: block ? 1 : 0, anchors: anchorsOf(doc.headings, block ? settings.title : ""))
     var out: list<string> = block ? ["# " + marksOut(settings.title)] : []
-    let who = [settings.author, settings.date]->filter(fn(line) => line != "")->map(fn(line) => marksOut(line))->join(", ")
+    let who = settings.under->map(fn(line) => marksOut(line))->join("\n\n")
     if block and who != "" { out->push(who) }
     var bytes = 0
     for page in doc.pages {
@@ -1797,7 +1906,7 @@ export fn toText(self: Document, width: int = 78): string {
     let look = Look(settings: settings, headings: doc.headings, notes: doc.notes, down: block ? 1 : 0, anchors: {})
     var out: list<string> = []
     if block {
-        let who = [settings.author, settings.date]->filter(fn(line) => line != "")->join("\n")
+        let who = settings.under->join("\n")
         out->push(underlined(settings.title, "=") + (who == "" ? "" : "\n" + who))
     }
     var bytes = 0
@@ -2020,7 +2129,8 @@ export fn toLatex(self: Document): string {
     out->push("\\begin\{document\}")
     out->push("\\fontsize\{" + points(settings.size) + "\}\{" + points(settings.size * settings.lineHeight) + "\}\\selectfont")
     if settings.titleBlock and settings.title != "" {
-        let who = [settings.author, settings.date]->filter(fn(line) => line != "")->map(fn(line) => "\\\\[4pt] " + texOf(line))->join("")
+        let who = settings.under->map(fn(line) => "\\\\[4pt] " + texOf(line))->join("")
+        if settings.titlePage { out->push("\\thispagestyle\{empty\}\\vspace*\{0.2\\textheight\}") }
         out->push(environment("center", "\{\\LARGE\\bfseries " + texOf(settings.title) + "\}" + who))
     }
     if settings.align == Align.left { out->push("\\raggedright") }

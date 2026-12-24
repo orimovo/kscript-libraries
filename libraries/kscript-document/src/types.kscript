@@ -19,15 +19,18 @@ export enum ListStyle { bullets, numbers, letters, roman }
 export struct Margins { top: float, right: float, bottom: float, left: float }
 /// The width and height of a paper of your own, in points.
 export struct Size { width: float, height: float }
-/// The words before the number of a table and a figure, in the language of the document.
-export struct Labels { table: string = "Table", figure: string = "Figure" }
+/// The words before the number of a table and a figure, and above an abstract, in the language of the document.
+export struct Labels { table: string = "Table", figure: string = "Figure", abstract: string = "Abstract", keywords: string = "Keywords" }
+/// One of several authors, as the title shows them.
+export struct Author { name: string, affiliation: string = "", email: string = "" }
 
-/// How a document looks. All lengths are in points.
+/// How a document looks. All lengths are in points. `under` has the lines below the title. With `titlePage` they have a page of their own, without header and footer.
 export struct Settings {
     title: string, author: string, date: string, subject: string, keywords: string, language: string, titleBlock: bool,
     paper: Paper, width: float, height: float, margins: Margins,
     font: Font, size: float, lineHeight: float, align: Align, accent: string, numbered: bool,
-    header: string, footer: string, labels: Labels
+    header: string, footer: string, labels: Labels,
+    under: list<string>, abstract: string, titlePage: bool, chapters: bool
 }
 
 /// One entry of a list: its words, then the parts below them.

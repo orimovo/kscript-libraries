@@ -23,7 +23,7 @@ ORDER = {name: words.split() for name, words in {
     "tblPr": "tblStyle tblW jc tblInd tblBorders tblLayout tblCellMar tblLook",
     "tcPr": "tcW gridSpan tcBorders shd tcMar vAlign",
     "trPr": "cantSplit tblHeader",
-    "sectPr": "footerReference headerReference pgSz pgMar",
+    "sectPr": "footerReference headerReference pgSz pgMar titlePg",
     "style": "name basedOn next semiHidden qFormat pPr rPr tblPr tblStylePr",
     "lvl": "start numFmt pStyle suff lvlText lvlJc pPr rPr",
 }.items()}
