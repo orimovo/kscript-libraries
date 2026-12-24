@@ -9,19 +9,7 @@
         "name": null,
         "sha256": "8e4da2a08133118d6bcb96172f7e4d44878917cb0bbd20df69f332b5219097b6",
         "version": null
-      },
-      "sha256": "3f684ccfb14ae0bf166016ac7a30bc19c5972cf22d8b4785b41ac4f6203ac25d"
-    },
-    "_components/home.kscript": {
-      "imports": {
-        "helloCard": "_components/hello-card.kscript"
-      },
-      "manifest": {
-        "name": null,
-        "sha256": "8e4da2a08133118d6bcb96172f7e4d44878917cb0bbd20df69f332b5219097b6",
-        "version": null
-      },
-      "sha256": "3f2306464d586ef07d6a1a5fdf1eef23afa1ace59f403fce7b65e30d0e3c3e2a"
+      }
     },
     "kscript-html/src/index.kscript": {
       "imports": {},
@@ -38,25 +26,24 @@
         "name": "kscript/http",
         "parts": {
           "status.kscript": "bbb7c91035bce9f97499f597d43d7f065f2e081ff375121b80e80bdf2112aa50",
-          "types.kscript": "adad1408254bd6bd9f74cfdb959345c57a262e72c9502fe8845bb8527e9f246d"
+          "types.kscript": "bfc54f9f5c317794e0efaf346bc85d363edf0e7e1e8d0ab94099e606ff1d2ef7"
         },
-        "sha256": "1ef001718f8f69c068c8214a3320c587bf1264aa2dac0ed4ed7f7d05447e732a",
-        "version": "0.3.0-rc.4"
+        "sha256": "1e03fef0192851141224a86b02626e1b890593176c4720240c936f0e328c7087",
+        "version": "0.3.0-rc.5"
       },
-      "sha256": "7466ddc79a76831433660b58df0bc5bd6712b7b98f5b53f03dcfd7b3957fe505"
+      "sha256": "3d6f9b0745858dc1fc5db2984d1f8018e985724d905ef0568e07e1e54a7efc5d"
     },
     "kscript-io/src/index.kscript": {
       "imports": {},
       "manifest": {
         "name": "kscript/io",
-        "sha256": "25089513a888fa5fc89e70356047d9ab5a64f3edaeee1cce8d70081dc8064b56",
-        "version": "0.2.0"
+        "sha256": "5ec0af87f87f25db80a409d1549344edbc1b8be6d4e3929db085d70f526f1308",
+        "version": "0.3.0"
       },
-      "sha256": "94076a7220ef74fc26a48cb7adf5c86eb7f3e37269102b09de94e656331d157a"
+      "sha256": "24296f8b7e39a85e4f5558ad08f97c13f1d3955997551afcaa8aa3798bf43cba"
     },
     "web.kscript": {
       "imports": {
-        "home": "_components/home.kscript",
         "http": "kscript-http/src/index.kscript",
         "io": "kscript-io/src/index.kscript"
       },

@@ -194,10 +194,12 @@ fn cookie(secret: string, seconds: int, sameSite: http.SameSite = http.SameSite.
     return "__Host-kscript={secret}; Path=/; Max-Age={seconds}; Secure; HttpOnly; SameSite={sameSite}"
 }
 
+// Reject credentials from another channel.
+fn browserSecret(headers: map): string? => headers->has("authorization") ? null : sessionSecret(headers)
+
 // null means malformed, while an empty result means no session cookie.
-// Reject ambiguous names, duplicates and credentials from another channel.
-fn browserSecret(headers: map): string? {
-    if headers->has("authorization") { return null }
+// Reject ambiguous names and duplicates.
+fn sessionSecret(headers: map): string? {
     if not headers->has("cookie") { return "" }
     let raw: string = headers.cookie
     if raw.length > 8192 or raw->contains(",") { return null }
@@ -244,6 +246,42 @@ fn readBrowser(reply: service.Reply, clear: bool, sameSite: http.SameSite = http
     }
     return {identity: {state: State.authenticated, user: record(values->slice(1))}, csrf: values[0], setCookie: ""}
 }
+
+// Who the request is, by token or by session cookie. It starts no session,
+// changes nothing and needs no configured origin: the session cookie belongs
+// to the host the browser named, so that host is the origin to compare with.
+fn caller(request: http.Request): Identity {
+    let nobody: Identity = {state: State.invalid, user: null}
+    let headers = request.headers
+    let secret = sessionSecret(headers)
+    if secret == null { return nobody }
+    if headers->has("authorization") { return secret == "" ? authenticate(headers.authorization) : nobody }
+    let site: string = headers->get("sec-fetch-site", "same-origin")
+    let host: string = headers->get("host", "")
+    let own = "https://" + host->lower()
+    // A browser may leave the cookie out of a request from another site, so
+    // such a request is neither signed in nor a visitor. Only a cookie makes a
+    // write need its origin: a program without one sends none.
+    let origin: string = headers->get("origin", reads(request) or secret == "" ? own : "")
+    if host == "" or origin !== own or not (site === "same-origin" or (reads(request) and site === "none")) { return nobody }
+    if secret == "" { return {state: State.guest, user: null} }
+    let reply = service.call(["auth.browser", secret, "v2"])
+    // A session that ended is worth as much as none.
+    if not reply.ok and reply.code == "credentials" { return {state: State.guest, user: null} }
+    return readBrowser(reply, false).identity
+}
+
+/// A guard for people who are signed in, by the session cookie of `browser` or
+/// by a bearer token: `group("/account", use: auth.member)`. A request with
+/// both, or a cookie sent from another site, is refused. A guard does not
+/// replace the form proof: a handler that changes something for a cookie still
+/// calls `browserPost`.
+export fn member(request: http.Request): bool => isSignedIn(caller(request))
+
+/// A guard for people who are not signed in, such as the sign-in page:
+/// `->use(auth.visitor)`. An anonymous form session or one that ended is a
+/// visitor. A bad token, a malformed cookie or another site is not.
+export fn visitor(request: http.Request): bool => isGuest(caller(request))
 
 /// Read or begin a browser session for a same-origin GET over HTTPS. Returns an invalid identity for cross-site, malformed or ambiguous cookies, and sets a Secure HttpOnly cookie only when a new guest session starts. The cookie is SameSite=Lax unless `sameSite` or the app's `http.sessionSameSite` says Strict.
 /// A guest is not stored. `guestSeconds` is how long a new one lasts, for example to keep a basket.
