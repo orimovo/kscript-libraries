@@ -359,6 +359,9 @@ fn testTiedRoutesAreTheSameEachWay() {
     // Added up from the far end, 0.1, 0.2 and 0.3 give another float.
     let line = graph.docblock("a -- b (0.3)\nb -- c (0.2)\nc -- d (0.1)")
     let cost = graph.path(line, "a", "d")?.cost ?? 0
+    let floats = graph.fromEdges([[0, 1, 0.7], [0, 3, 0.3], [3, 1, 0.2], [2, 1, 0.3], [3, 2, 0.1]])
+    let costs = graph.paths(floats, 0, 2)->map(.cost)
+    assert(costs.length == 4 and costs == costs->sortBy(fn(cost) => cost))
     assert(graph.paths(line, "a", "d", within: cost)->map(.cost) == [cost] and graph.paths(line, "d", "a")[0].cost == graph.path(line, "d", "a")?.cost)
 }
 

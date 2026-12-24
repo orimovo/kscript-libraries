@@ -838,7 +838,8 @@ export fn paths<N, E>(
             closed[slots[i]] = -3
         }
     }
-    return found->map(fn(one) => route(self, one.slots, one.cost))
+    // Floats added in another order can differ in the last place, and so can the order they were found in.
+    return found->sortBy(fn(one) => one.cost)->map(fn(one) => route(self, one.slots, one.cost))
 }
 
 /// The lowest cost from a node to every node it reaches, as a map keyed by the text of the nodes. `by`, `where` and
