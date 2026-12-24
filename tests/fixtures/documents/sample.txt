@@ -202,11 +202,26 @@ page 5 419.53 x 595.28
   box 51 507 317.5 10.8
   box 51 491.2 317.5 15.8
   box 84 463.9 12.8 0.5
+  box 92.8 449.6 28.9 0.5
+  box 142 442.8 8.3 0.5
+  box 201.3 402.9 6 0.5
+  box 51 349 33.5 0.8
+  box 51 332.4 33.5 0.5
+  box 51 315 33.5 0.8
   56 531.2 [Courier 8.6] let a = "\\("|
   56 520.4 [Courier 8.6]     b(c) // The quick brown fox jumps over the lazy dog and|
   56 509.7 [Courier 8.6]  runs away again until the evening comes and every owl in t|
   56 498.9 [Courier 8.6] he forest wakes up. |
   51 461.6 [Times-Roman 10] H| [Times-Roman 6.8] 2| [Times-Roman 10] O, x| [Times-Roman 6.8] 2 | [Times-Roman 10] old ) Tj ET /F1 \ | [Symbol 10] α ≤ β| [Times-Roman 10] , café – “quoted” €|
+  51 440.5 [Times-Roman 10] The root | [Symbol 10.48] Ö| [Times-Italic 10] a| [Times-Roman 7] 2| [Times-Roman 10] +| [Times-Italic 10] b| [Times-Roman 7] 2| [Times-Roman 10]  and | [Times-Italic 7] a| [Times-Roman 5.2] 1| [Times-Roman 7] 2| [Symbol 7] p| [Times-Roman 10]  stand in a line that is long enough to go on in the next|
+  51 427.1 [Times-Roman 10] one, as 1 does.|
+  167.1 400.7 [Symbol 14.5] å| [Times-Italic 7] ni| [Times-Roman 7] =1| [Times-Italic 10] x| [Times-Italic 7] i| [Times-Roman 10] =| [Times-Roman 20.64] (| [Times-Roman 10] 12| [Times-Roman 20.64] )| [Times-Italic 7] n| [Times-Roman 10] )Tj}$|
+  356.8 400.7 [Times-Roman 10] (1)|
+  67 367.1 [Times-Roman 10] one | [Times-Italic 10] x| [Times-Roman 10] ˆ| [Symbol 10] ¹| [Times-Roman 25.58] (| [Times-Roman 10] 1001| [Times-Roman 25.58] )| [Times-Roman 10] |
+  56 367.1 [Times-Roman 10] •|
+  55.5 338.6 [Times-Bold 10] a|
+  55.5 321.2 [Times-Italic 10] x| [Symbol 10] Î| [Times-Bold 10] R|
   51 567.2 [Times-Roman 8.5] Birds of May|
   328.8 567.2 [Times-Roman 8.5] 2026-05-03|
   190.5 23 [Times-Roman 8.5] Page 5 of 5|
+  link 81.3 424.6 86.3 434.6 page 5 at 418.0

@@ -92,4 +92,29 @@ let marks = document.new()->text("&*"->repeat(300000))
 assert(over(fn() => marks->toHtml()) != "" and over(fn() => marks->toLatex()) != "")
 assert(over(fn() => marks->toText()) == "" and over(fn() => marks->toMarkdown()) == "")
 
+// Nothing stands before the page, not even the name of a line end.
+assert(document.new()->toHtml()->before("<html") == "<!doctype html>\n")
+
+// Formulas, in a line and on their own.
+let sums = document.new(titleBlock: false)->heading(["On ", document.math('\pi')])->text(["By [", document.ref("e"), "] ", document.link(document.math('a < |b|'), "https://e.org")])
+    ->formula('\frac12 \neq \text{50\% & more}', id: "e")->formula('x')->table(["a"], [[document.math('|x|')]])
+let web = sums->toHtml(fragment: true)
+assert(web->countOf("<math") == 5 and web->countOf('display="block"') == 2 and web->contains('id="e"') and web->contains("&amp;") and web->contains('<a href="https://e.org"><math>'))
+assert(sums->toLatex()->contains('\begin{equation}') and sums->toLatex()->contains('\label{e}\frac{1}{2} \neq \text{50\% \& more}') and sums->toLatex()->contains('\[x\]'))
+let again = document.new(titleBlock: false)->markdown(sums->toMarkdown())
+assert(again->toHtml(fragment: true)->countOf("<math") == 5 and sums->toMarkdown()->contains('$\vert x\vert$'))
+let shown = document.part()->markdown("A^[note **b**] \{n\} $x_\{1\}$\n\n$$\n\\begin\{aligned\}\na &= 1\nb &= 2\n\\end\{aligned\} \\label\{two\}\n$$\n\nSee [#two]", {n: "$y$"})
+assert(document.new()->add(shown)->toText()->contains("[1] $y$ x_1") and document.new()->add(shown)->toText()->contains("See 1") and document.new()->add(shown)->toText()->contains("[1] note b"))
+// A dollar sign in text never opens a formula.
+let money = document.new(titleBlock: false)->text(["$a", document.bold("b$"), " $5 or $6"])
+assert(document.new(titleBlock: false)->markdown(money->toMarkdown())->toHtml(fragment: true) == money->toHtml(fragment: true))
+for source in ['\input{a}', 'x^', '\def\a{b}', '\href{javascript:a}{b}'] {
+    for make in [fn() => document.math(source), fn() => document.new()->formula(source), fn() => document.new()->markdown("$" + source + "$"), fn() => document.new()->text([{text: source, style: "$", to: ""}])] {
+        try {
+            let _ = make()
+            assert(false)
+        } catch document.DocumentError { }
+    }
+}
+
 echo "documents"

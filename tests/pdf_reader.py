@@ -9,7 +9,7 @@ import re
 SPACE = b" \n\r\t\f\0"
 END = SPACE + b"()<>[]{}/%"
 # Each operator with its number of operands.
-OPERATORS = {b"q": 0, b"Q": 0, b"cm": 6, b"re": 4, b"f": 0, b"g": 1, b"G": 1, b"rg": 3, b"RG": 3, b"w": 1,
+OPERATORS = {b"Tz": 1, b"q": 0, b"Q": 0, b"cm": 6, b"re": 4, b"f": 0, b"g": 1, b"G": 1, b"rg": 3, b"RG": 3, b"w": 1,
              b"BT": 0, b"ET": 0, b"Tf": 2, b"Td": 2, b"Tm": 6, b"Tj": 1, b"TJ": 1, b"Tw": 1, b"Tr": 1, b"Ts": 1, b"Do": 1}
 KEYS = set("""Type Pages Lang ViewerPreferences DisplayDocTitle Outlines PageMode Count Kids Producer CreationDate Author
 Title Subject Keywords Font XObject Subtype BaseFont Encoding DescendantFonts ToUnicode CIDSystemInfo Registry Ordering
@@ -216,12 +216,18 @@ class Pdf:
         inside = lambda x, y: -0.01 <= x <= width + 0.01 and -0.01 <= y <= height + 0.01
         reader = Reader(self.streams[page["Contents"]])
         operands, saved, text, font, x, y, words = [], 0, False, None, 0, 0, None
+        # How letters are raised and stretched, which every line leaves as it was.
+        shape = {b"Ts": 0, b"Tz": 100}
         while reader.peek():
             value = reader.value()
             if not isinstance(value, Word):
                 operands.append(value)
                 continue
             assert OPERATORS.get(value) == len(operands), (value, operands)
+            if value in shape:
+                shape[value] = operands[0]
+            if value in (b"Td", b"ET"):
+                assert shape == {b"Ts": 0, b"Tz": 100}, shape
             if value in (b"BT", b"ET"):
                 assert text == (value == b"ET")
                 text, x, y, words = not text, 0, 0, None

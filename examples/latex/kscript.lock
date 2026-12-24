@@ -6,13 +6,13 @@
       "manifest": {
         "name": "kscript/latex",
         "parts": {
-          "symbols.kscript": "d6bae4e3b206db4e7e71800583b56c755f0f926790ab6bf5206f3447cf6af48a",
+          "symbols.kscript": "5a304489a2d54a775f872c042737b08898d402c34b96c3e5386fb5498c9a08b7",
           "types.kscript": "97702925f8abf991850cebbc601dd03ffc2dd0537b25eef564e60fa7101c63be"
         },
         "sha256": "6477c8655c2db5088a9013a3388a213af1955974f443511c66cec1dbe3ca05b3",
         "version": "0.2.0"
       },
-      "sha256": "b27f7a1e8ba4044d524b7cb8d8f1478895d79a9d8ce83fad37089e226ce58bb9"
+      "sha256": "508a481706e4a3edd9182ba1d6925ca0000e594b5466b867cf6507dc3774fdf5"
     },
     "main.kscript": {
       "imports": {

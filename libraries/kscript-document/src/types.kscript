@@ -5,7 +5,7 @@ export error DocumentError { part: int }
 /// Too much for one document. `found` and `limit` count the `unit`, such as `parts` or `bytes`.
 export error TooLarge { limit: int, found: int, unit: string }
 
-/// Words of one look. `style` has a letter for each mark: `b` bold, `i` italic, `s` struck out, `m` fixed width, `^` raised, `_` lowered.
+/// Words of one look. `style` has a letter for each mark: `b` bold, `i` italic, `s` struck out, `m` fixed width, `^` raised, `_` lowered. A formula has the style `$` and its LaTeX as text.
 /// `to` is an address, or `#` and the id of a part.
 /// In a document from `settled`, a footnote's mark has the style `n`, its number as text and the same number in `to`.
 export struct Span { text: string, style: string, to: string, note?: list<Span> }
@@ -49,6 +49,7 @@ export enum Part {
     code(text: string, language: string)
     table(table: Table)
     picture(picture: Picture)
+    formula(source: string, id: string, number: int)
     contents(title: string, depth: int)
     columns(columns: list<Column>)
     space(points: float)

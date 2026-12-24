@@ -1,3 +1,4 @@
+import "kscript/latex" as latex
 import "kscript/markdown" as md
 
 @internal
@@ -94,7 +95,7 @@ fn spanOf(value: map, style: string, to: string, part: int): Span {
     if not (value->has("text") and value->has("style") and value->has("to")) { wrong(part, "a piece of text has to be text, a number, or made with document.bold and its like") }
     let own: string = value->get("style")
     var marks = style
-    for mark in own->chars() {
+    for mark in (own == "$" ? "" : own)->chars() {
         if not "bism^_"->contains(mark) { wrong(part, "the style '{own}' is not one of b, i, s, m, ^ and _") }
         if not marks->contains(mark) { marks += mark }
     }
@@ -102,11 +103,19 @@ fn spanOf(value: map, style: string, to: string, part: int): Span {
     let target = url == "" ? to : address(url)
     if url != "" and target == "" { wrong(part, "the link '{url}' has to start with https://, http://, mailto: or #") }
     let words: string = value->get("text")
+    if own == "$" => return spanFrom(formulaOf(words, part), "$", target)
     if value->get("note", null) != null {
         let span: Span = {text: "", style: marks, to: "", note: spansOf(value->get("note"), "", "", part)}
         return span
     }
     return spanFrom(plain(words), marks, target)
+}
+
+// A formula written again from what was read, so nothing else can be in it.
+fn formulaOf(source: string, part: int): string {
+    var found = ""
+    try { found = latex.mathSource(latex.math(source)) } catch latex.MathError as err { wrong(part, "the formula '{source->slice(0, 80)}' cannot be read. {err.message}") }
+    return found
 }
 
 // A piece without a `note` key, which every one of them would otherwise carry.
@@ -153,7 +162,13 @@ export fn link(text: string|list, url: string): list<Span> {
     if to == "" { wrong(0, "the link '{url}' has to start with https://, http://, mailto: or #") }
     return spansOf(text, "", to)
 }
-/// The number of the heading, table or picture with this id, as a link. A heading without a number gives its words.
+/// A formula in a line, as LaTeX in single quotes: `['The area is ', document.math('\pi r^2')]`. The function `formula` puts one on its own line.
+/// Throws DocumentError for a command that a formula cannot have. The README of kscript/latex has the list.
+@example {
+    assert(document.new()->text(["Where ", document.math('x^{2}>0')])->toMarkdown() == "Where $x^2 > 0$\n")
+}
+export fn math(source: string): list<Span> => [spanFrom(formulaOf(source, 0), "$", "")]
+/// The number of the heading, table, picture or formula with this id, as a link. A heading without a number gives its words.
 export fn ref(id: string): list<Span> => [spanFrom("", "", "#" + idOf(id, 0))]
 /// A footnote. Its number stands here, and its words at the end of the page.
 export fn note(text: string|list): list<Span> {
@@ -514,6 +529,17 @@ export fn picture(self: Document, data: bytes, alt: string, caption: string|list
     return put(self, Part.picture(picture: made), data.length + weight(below) + alt.length + path.length + 220)
 }
 
+/// A formula on its own line, as LaTeX in single quotes, or in lines of a text block. With an `id` it gets a number, for `document.ref`.
+@example {
+    let doc = document.new()->formula('E = mc^2', id: "energy")->text(["By ", document.ref("energy")])
+    assert(doc->toText() == "    E = mc^2    (1)\n\nBy 1\n")
+}
+export fn formula(self: Document, source: string, id: string = ""): Document {
+    let at = next(self)
+    let clean = formulaOf(source, at)
+    return put(self, Part.formula(source: clean, id: idOf(id, at), number: 0), clean.length * 2 + 60)
+}
+
 /// The contents: every heading down to the level `depth`, with its page in a PDF.
 export fn contents(self: Document, title: string = "Contents", depth: int = 3): Document {
     if depth < 1 or depth > 6 { wrong(next(self), "the contents go down to a level from 1 to 6, not {depth}") }
@@ -660,7 +686,14 @@ fn addressIn(url: string, slots: Slots): string {
 fn written(spans: list<md.Span>, slots: Slots): list<Span> {
     var out: list<Span> = []
     for span in spans {
-        if span.style->contains("c") {
+        let inner = span->get("note", null)
+        if inner != null {
+            let note: Span = {text: "", style: "", to: "", note: written(inner, slots)}
+            out->push(note)
+        } else if span.style->contains("$") {
+            // Braces belong to the formula, so it holds no value.
+            out->push(spanFrom(formulaOf(braces(span.text, slots, true), slots.at), "$", addressIn(span.url, slots)))
+        } else if span.style->contains("c") {
             out->push(spanFrom(plain(braces(span.text, slots, true)), span.style->replace("c", "m"), addressIn(span.url, slots)))
         } else {
             let style = span.style->replace("p", "")
@@ -680,9 +713,25 @@ fn pictured(spans: list<md.Span>, slots: Slots): string {
     return url == "\{" + name + "\}" and slotName(name) and slot(slots, name)->type() == "bytes" ? name : ""
 }
 
+// A formula on its own line. It can end with `\label\{id\}`, and a `\tag` gives way
+// to the number that the document counts.
+fn shown(self: Document, source: string, slots: Slots): Document {
+    var text = braces(source, slots, true)->trim()
+    var id = ""
+    for mark in ["\\label\{", "\\tag\{", "\\label\{"] {
+        if text->endsWith("\}") and text->contains(mark) and text->split(mark)->last()->countOf("\}") == 1 {
+            let last = text->split(mark)->last()
+            if mark->startsWith("\\label") { id = last->before("\}") }
+            text = text->slice(0, text.length - last.length - mark.length)->trim()
+        }
+    }
+    return formula(self, text, id: id)
+}
+
 fn paragraph(self: Document, block: md.Block, slots: Slots): Document {
     let name = pictured(block.spans, slots)
     if name != "" => return picture(self, slot(slots, name), alt: braces(block.spans[0].text, slots, false))
+    if block.spans.length == 1 and block.spans[0].style == "$$" => return shown(self, block.spans[0].text, slots)
     let box = block.label == "done" ? "[x] " : block.label == "open" ? "[ ] " : ""
     return text(self, [box, written(block.spans, slots)])
 }
@@ -724,7 +773,7 @@ fn placed(self: Document, blocks: list<md.Block>, at: int, end: int, slots: Slot
     md.Kind.bullets => listed(self, blocks, at, end, slots),
     md.Kind.numbers => listed(self, blocks, at, end, slots),
     md.Kind.quote => quote(self, converted(within(self), blocks, at + 1, end, slots)),
-    md.Kind.code => code(self, braces(blocks[at].text, slots, true), language: blocks[at].label),
+    md.Kind.code => blocks[at].label == "$$" ? shown(self, blocks[at].text, slots) : code(self, braces(blocks[at].text, slots, true), language: blocks[at].label),
     md.Kind.rule => rule(self),
     md.Kind.table => tabled(self, blocks[at], slots),
     any => self
@@ -744,7 +793,7 @@ fn converted(self: Document, blocks: list<md.Block>, from: int, to: int, slots: 
 
 /// Markdown as parts. `\{name\}` in it takes the value `name`: text, a number, a list of pieces, or for a picture its bytes.
 /// A value is data: nothing in it is read as Markdown. Without `values`, braces are plain text.
-/// `[#id]` is a reference to the part with that id. `down` lowers the headings by that many levels.
+/// `[#id]` is a reference to the part with that id, `^[words]` a footnote and `$x^2$` a formula. `$$` around one puts it on its own line, where `\label\{id\}` at the end gives it a number. `down` lowers the headings by that many levels.
 @example {
     let doc = document.new()->markdown("**\{who\}** saw \{count\} owls.", {who: "Ann *B*", count: 3})
     assert(doc->toMarkdown() == "**Ann \\*B\\*** saw 3 owls.\n")
@@ -762,14 +811,14 @@ export fn markdown(self: Document, source: string, values: map? = null, down: in
     let slots = Slots(values: values, open: spare[0], close: spare[1], at: at)
     let ready = values == null ? source : source->replace("\\\\", spare[2])->replace("\\\{", spare[0])->replace("\\\}", spare[1])->replace(spare[2], "\\\\")
     var blocks: list<md.Block> = []
-    try { blocks = md.blocks(ready, anyAddress: true) } catch problem { wrong(at, problem.message) }
+    try { blocks = md.blocks(ready, anyAddress: true, extras: true) } catch problem { wrong(at, problem.message) }
     if down == 0 => return converted(self, blocks, 0, blocks.length, slots)
     return add(self, converted(within(self), blocks, 0, blocks.length, slots), down: down)
 }
 
 // Numbers, references and footnotes
 
-// The headings, tables and pictures of some parts, in the order of the page.
+// The headings, tables, pictures and formulas of some parts, in the order of the page.
 fn gathered(parts: list<Part>): list<Part> {
     var found: list<Part> = []
     for made in parts {
@@ -777,6 +826,7 @@ fn gathered(parts: list<Part>): list<Part> {
             Part.heading(any, any, any, any, any) => [made],
             Part.table(any) => [made],
             Part.picture(any) => [made],
+            Part.formula(any, any, any) => [made],
             Part.quote(parts, any) => gathered(parts),
             Part.items(items, any, any) => ofItems(items),
             Part.columns(columns) => ofColumns(columns),
@@ -816,18 +866,19 @@ fn slug(title: string): string {
     return name == "" or not LETTERS->contains(name->slice(0, 1)) ? "section" + (name == "" ? "" : "-" + name) : name
 }
 
-// What stands for a heading, table or picture in the count: `kind` is h, t or p.
+// What stands for a heading, table, picture or formula in the count: `kind` is h, t, p or f.
 struct Mark { kind: string, id: string, level: int, counted: bool, text: string }
 
 fn markOf(made: Part): Mark => match made {
     Part.heading(spans, level, id, any, counted) => Mark(kind: "h", id: id, level: level, counted: counted, text: said(spans)->replace("\n", " ")),
     Part.table(table) => Mark(kind: "t", id: table.id, level: 0, counted: table.id != "" or table.caption.length > 0, text: ""),
     Part.picture(picture) => Mark(kind: "p", id: picture.id, level: 0, counted: picture.id != "" or picture.caption.length > 0, text: ""),
+    Part.formula(any, id, any) => Mark(kind: "f", id: id, level: 0, counted: id != "", text: ""),
     any => Mark(kind: "", id: "", level: 0, counted: false, text: "")
 }
 
 // The next part to give a number to, and how many notes came before.
-struct Turn { headings: list<Heading>, targets: map, heading: int, tables: int, pictures: int, notes: int }
+struct Turn { headings: list<Heading>, targets: map, heading: int, tables: int, pictures: int, formulas: int, notes: int }
 struct Done { made: Part, turn: Turn, notes: list<Note> }
 
 fn aims(spans: list<Span>): bool {
@@ -840,7 +891,7 @@ fn aims(spans: list<Span>): bool {
 fn aimed(span: Span, targets: map, at: int): Span {
     if not span.to->startsWith("#") => return span
     let id = span.to->slice(1)
-    if not targets->has(id) { wrong(at, "nothing has the id '{id}'. Give it to a heading, table or picture, or change the reference") }
+    if not targets->has(id) { wrong(at, "nothing has the id '{id}'. Give it to a heading, table, picture or formula, or change the reference") }
     return span.text != "" ? span : spanFrom(targets->get(id), span.style, span.to)
 }
 
@@ -865,12 +916,12 @@ fn wordsOf(spans: list<Span>, turn: Turn, at: int): Words {
     return Words(spans: out, notes: notes)
 }
 
-fn noted(turn: Turn, count: int): Turn => count == 0 ? turn : Turn(headings: turn.headings, targets: turn.targets, heading: turn.heading, tables: turn.tables, pictures: turn.pictures, notes: turn.notes + count)
+fn noted(turn: Turn, count: int): Turn => count == 0 ? turn : Turn(headings: turn.headings, targets: turn.targets, heading: turn.heading, tables: turn.tables, pictures: turn.pictures, formulas: turn.formulas, notes: turn.notes + count)
 
 fn doneHeading(made: Part, spans: list<Span>, turn: Turn, at: int): Done {
     let heading = turn.headings[turn.heading]
     let words = wordsOf(spans, turn, at)
-    let next = Turn(headings: turn.headings, targets: turn.targets, heading: turn.heading + 1, tables: turn.tables, pictures: turn.pictures, notes: turn.notes + words.notes.length)
+    let next = Turn(headings: turn.headings, targets: turn.targets, heading: turn.heading + 1, tables: turn.tables, pictures: turn.pictures, formulas: turn.formulas, notes: turn.notes + words.notes.length)
     return Done(made: Part.heading(spans: words.spans, level: heading.level, id: heading.id, number: heading.number, counted: heading.number != ""), turn: next, notes: words.notes)
 }
 
@@ -957,15 +1008,20 @@ fn doneTable(table: Table, turn: Turn, at: int): Done {
             for note in words.notes { notes->push(note) }
         }
     }
-    let next = Turn(headings: now.headings, targets: now.targets, heading: now.heading, tables: now.tables + (counted ? 1 : 0), pictures: now.pictures, notes: now.notes)
+    let next = Turn(headings: now.headings, targets: now.targets, heading: now.heading, tables: now.tables + (counted ? 1 : 0), pictures: now.pictures, formulas: now.formulas, notes: now.notes)
     return Done(made: Part.table(table: Table(columns: table.columns, cells: table.cells, marked: marked, align: table.align, widths: table.widths, caption: above.spans, id: table.id, number: counted ? now.tables + 1 : 0)), turn: next, notes: notes)
 }
 
 fn donePicture(picture: Picture, turn: Turn, at: int): Done {
     let counted = picture.id != "" or picture.caption.length > 0
     let below = wordsOf(picture.caption, turn, at)
-    let next = Turn(headings: turn.headings, targets: turn.targets, heading: turn.heading, tables: turn.tables, pictures: turn.pictures + (counted ? 1 : 0), notes: turn.notes + below.notes.length)
+    let next = Turn(headings: turn.headings, targets: turn.targets, heading: turn.heading, tables: turn.tables, pictures: turn.pictures + (counted ? 1 : 0), formulas: turn.formulas, notes: turn.notes + below.notes.length)
     return Done(made: Part.picture(picture: Picture(data: picture.data, kind: picture.kind, width: picture.width, height: picture.height, alt: picture.alt, caption: below.spans, share: picture.share, path: picture.path, align: picture.align, id: picture.id, number: counted ? turn.pictures + 1 : 0)), turn: next, notes: below.notes)
+}
+
+fn doneFormula(source: string, id: string, turn: Turn): Done {
+    let next = Turn(headings: turn.headings, targets: turn.targets, heading: turn.heading, tables: turn.tables, pictures: turn.pictures, formulas: turn.formulas + (id == "" ? 0 : 1), notes: turn.notes)
+    return Done(made: Part.formula(source: source, id: id, number: id == "" ? 0 : turn.formulas + 1), turn: next, notes: [])
 }
 
 fn settledPart(made: Part, turn: Turn, at: int): Done => match made {
@@ -976,6 +1032,7 @@ fn settledPart(made: Part, turn: Turn, at: int): Done => match made {
     Part.columns(columns) => doneColumns(columns, turn, at),
     Part.table(table) => doneTable(table, turn, at),
     Part.picture(picture) => donePicture(picture, turn, at),
+    Part.formula(source, id, any) => doneFormula(source, id, turn),
     any => Done(made: made, turn: turn, notes: [])
 }
 
@@ -1007,6 +1064,7 @@ export fn settled(doc: Document): Settled {
     var before = 0
     var tables = 0
     var pictures = 0
+    var formulas = 0
     // Headings below one without a number have none either.
     var silent = 7
     var used: map = {}
@@ -1038,11 +1096,11 @@ export fn settled(doc: Document): Settled {
             targets = targets->set(id, number == "" ? mark.text : number)
             headings->push(Heading(text: mark.text, level: level, number: number, id: id))
         } else if mark.counted {
-            if mark.kind == "t" { tables += 1 } else { pictures += 1 }
-            if mark.id != "" { targets = targets->set(mark.id, "{mark.kind == "t" ? tables : pictures}") }
+            if mark.kind == "t" { tables += 1 } else if mark.kind == "p" { pictures += 1 } else { formulas += 1 }
+            if mark.id != "" { targets = targets->set(mark.id, "{mark.kind == "t" ? tables : mark.kind == "p" ? pictures : formulas}") }
         }
     }
-    var turn = Turn(headings: headings, targets: targets, heading: 0, tables: 0, pictures: 0, notes: 0)
+    var turn = Turn(headings: headings, targets: targets, heading: 0, tables: 0, pictures: 0, formulas: 0, notes: 0)
     var pages: list<Page> = []
     var notes: list<Note> = []
     at = 0
@@ -1128,15 +1186,22 @@ fn room(text: string, marks: list<string>, most: int): string {
 fn escaped(text: string): string => room(text, ["&", "<", ">", '"', "'"], 5)->replace("&", "&amp;")->replace("<", "&lt;")->replace(">", "&gt;")->replace('"', "&quot;")->replace("'", "&#39;")
 
 fn spanHtml(span: Span): string {
+    if span.style == "$" => return linkHtml(span.to, latex.mathml(span.text))
     if span.style == "n" => return '<sup><a class="note" id="from.' + span.to + '" href="#note.' + span.to + '">' + span.to + "</a></sup>"
     var html = room(escaped(span.text), ["\n"], 3)->replace("\n", "<br>")
     for mark in span.style->chars() {
         let tag = mark == "m" ? "code" : mark == "b" ? "strong" : mark == "i" ? "em" : mark == "s" ? "s" : mark == "^" ? "sup" : "sub"
         html = "<{tag}>{html}</{tag}>"
     }
-    let to = address(span.to)
+    return linkHtml(span.to, html)
+}
+
+fn linkHtml(url: string, html: string): string {
+    let to = address(url)
     return to == "" ? html : '<a href="' + escaped(to) + '">' + html + "</a>"
 }
+
+fn formulaHtml(source: string, id: string, number: int): string => '<div class="formula"' + idHtml(id) + ">" + latex.mathml(source, block: true) + (number == 0 ? "" : '<span class="number">(' + "{number}" + ")</span>") + "</div>"
 
 fn spansHtml(spans: list<Span>): string {
     var out: list<string> = []
@@ -1239,6 +1304,7 @@ fn partHtml(made: Part, look: Look): string => match made {
     Part.code(text, language) => "<pre><code" + (language == "" ? "" : ' class="language-' + escaped(language) + '"') + ">" + escaped(text) + "</code></pre>",
     Part.table(table) => tableHtml(table, look),
     Part.picture(picture) => pictureHtml(picture, look),
+    Part.formula(source, id, number) => formulaHtml(source, id, number),
     Part.contents(title, depth) => contentsHtml(title, depth, look),
     Part.columns(columns) => columnsHtml(columns, look),
     Part.space(points) => '<div style="height: ' + "{(points * 100)->round() / 100}" + 'pt"></div>',
@@ -1274,6 +1340,7 @@ fn styleOf(settings: Settings): string {
         "table \{ border-collapse: collapse; margin: 1em 0; border-top: 1px solid; border-bottom: 1px solid \} thead \{ border-bottom: 1px solid \} th, td \{ padding: .2em .6em; text-align: left; vertical-align: top \} caption \{ text-align: left; padding: .3em 0 \}\n" +
         ".left \{ text-align: left \} .right, th.right, td.right \{ text-align: right \} .center, th.center, td.center \{ text-align: center \} .justify \{ text-align: justify \}\n" +
         "figure \{ margin: 1em 0 \} img \{ max-width: 100%; height: auto \} pre \{ background: #f4f4f4; padding: .6em; overflow: auto \} code \{ font-family: 'Courier New', Courier, monospace; font-size: .9em \}\n" +
+        ".formula \{ position: relative; margin: 1em 0; overflow-x: auto; overflow-y: hidden \} .formula .number \{ position: absolute; right: 0; top: 50%; transform: translateY(-50%) \}\n" +
         "blockquote footer::before \{ content: '— ' \} .columns \{ display: flex; gap: 1.5em \} .break \{ break-before: page \} .contents ul \{ list-style: none; padding-left: 1.2em \} .title \{ font-weight: bold \} .notes \{ border-top: 1px solid; margin-top: 2em; font-size: .85em \}\n"
 }
 
@@ -1290,7 +1357,7 @@ export fn toHtml(self: Document, fragment: bool = false): string {
     let look = Look(settings: settings, headings: doc.headings, notes: doc.notes, down: block ? 1 : 0, anchors: {})
     var out: list<string> = []
     if not fragment {
-        out->push('<!doctype html>\u000a<html lang="' + escaped(settings.language) + '"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>' + escaped(settings.title) + "</title>")
+        out->push("<!doctype html>\n" + '<html lang="' + escaped(settings.language) + '"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>' + escaped(settings.title) + "</title>")
         for name, words in {author: settings.author, description: settings.subject, keywords: settings.keywords} {
             if words != "" { out->push('<meta name="' + name + '" content="' + escaped(words) + '">') }
         }
@@ -1327,8 +1394,8 @@ fn marksOut(text: string): string {
     var out = room(text, ["\\", "`", "*", "_", "[", "]", "<", ">", "~", "|", "#"], 1)
     for mark in ["\\", "`", "*", "_", "[", "]", "<", ">", "~", "|", "#"] { out = out->replace(mark, "\\" + mark) }
     if out->contains("&") and out->contains(";") { out = room(out, ["&"], 1)->replace("&", "\\&") }
-    // Two of them hold maths on GitHub and elsewhere.
-    if out->countOf("$") > 1 { out = room(out, ["$"], 1)->replace("$", "\\$") }
+    // Two of them hold a formula, and the other can be in the next piece.
+    if out->contains("$") { out = room(out, ["$"], 1)->replace("$", "\\$") }
     let first = out->slice(0, 1)
     if first in ["-", "+", "="] => return "\\" + out
     let digits = out->before(".")->before(")")
@@ -1378,6 +1445,7 @@ fn linesOf(text: string): list<string> {
 
 fn spanMd(span: Span, breaks: string, look: Look): string {
     if span.style == "n" => return "[^" + span.to + "]"
+    if span.style == "$" => return linkMd(span.to, "$" + formulaMd(span.text) + "$", look)
     // Every mark in the text gets a backslash.
     let lines = linesOf(span.text)
     var out: list<string> = []
@@ -1395,12 +1463,18 @@ fn spanMd(span: Span, breaks: string, look: Look): string {
             let sign = mark == "b" ? "**" : mark == "i" ? "*" : mark == "s" ? "~~" : ""
             words = sign != "" ? sign + words + sign : mark == "^" ? "<sup>{words}</sup>" : "<sub>{words}</sub>"
         }
-        let to = span.to->startsWith("#") ? look.anchors->get(span.to->slice(1), "") : address(span.to)
-        if to != "" { words = "[" + words + "](" + to->replace("(", "%28")->replace(")", "%29") + ")" }
-        out->push(head + words + tail)
+        out->push(head + linkMd(span.to, words, look) + tail)
     }
     return out->join(breaks)
 }
+
+fn linkMd(url: string, words: string, look: Look): string {
+    let to = url->startsWith("#") ? look.anchors->get(url->slice(1), "") : address(url)
+    return to == "" ? words : "[" + words + "](" + to->replace("(", "%28")->replace(")", "%29") + ")"
+}
+
+// These two would end a cell of a table or start a tag.
+fn formulaMd(source: string): string => source->replace("|", "\\vert ")->replace("< ", "\\lt ")->replace("<", "\\lt ")->trim()
 
 fn spansMd(spans: list<Span>, look: Look, breaks: string = "\\\n"): string {
     var out: list<string> = []
@@ -1499,6 +1573,7 @@ fn partMd(made: Part, look: Look): string => match made {
     Part.code(text, language) => fenced(text, language),
     Part.table(table) => tableMd(table, look),
     Part.picture(picture) => pictureMd(picture, look),
+    Part.formula(source, any, number) => "$$\n" + formulaMd(source) + (number == 0 ? "" : " \\tag\{{number}\}") + "\n$$",
     Part.contents(title, depth) => contentsMd(title, depth, look),
     Part.columns(columns) => columnsMd(columns, look),
     Part.rule => "---",
@@ -1673,6 +1748,7 @@ fn partText(made: Part, look: Look, width: int): string => match made {
     Part.code(text, any) => indented(text, "    ", "    "),
     Part.table(table) => tableText(table, look, width),
     Part.picture(picture) => pictureText(picture, look, width),
+    Part.formula(source, any, number) => "    " + source + (number == 0 ? "" : "    ({number})"),
     Part.contents(title, depth) => contentsText(title, depth, look),
     Part.columns(columns) => columnsText(columns, look, width),
     Part.rule => "-"->repeat(width),
@@ -1748,13 +1824,18 @@ fn texUrl(url: string): string => url->replace("\\", "%5C")->replace("\{", "%7B"
 
 fn spanTex(span: Span, look: Look): string {
     if span.style == "n" => return "\\footnote\{" + spansTex(look.notes[span.to->toInt() - 1].spans, look) + "\}"
+    if span.style == "$" => return linkTex(span.to, "\\(" + span.text + "\\)")
     // The braces keep a `[` on the next line from being read as a length.
     var out = room(texOf(span.text), ["\n"], 3)->replace("\n", "\\\\\{\}")
     for mark in span.style->chars() {
         let name = mark == "m" ? "texttt" : mark == "b" ? "textbf" : mark == "i" ? "emph" : mark == "s" ? "sout" : mark == "^" ? "textsuperscript" : "textsubscript"
         out = "\\" + name + "\{" + out + "\}"
     }
-    let to = address(span.to)
+    return linkTex(span.to, out)
+}
+
+fn linkTex(url: string, out: string): string {
+    let to = address(url)
     if to == "" => return out
     return to->startsWith("#") ? "\\hyperref[" + to->slice(1) + "]\{" + out + "\}" : "\\href\{" + texUrl(to) + "\}\{" + out + "\}"
 }
@@ -1870,6 +1951,7 @@ fn partTex(made: Part, look: Look): string => match made {
     Part.code(text, any) => codeTex(text),
     Part.table(table) => tableTex(table, look),
     Part.picture(picture) => pictureTex(picture, look),
+    Part.formula(source, id, any) => id == "" ? "\\[" + source + "\\]" : environment("equation", "\\label\{" + id + "\}" + source),
     Part.contents(title, depth) => "\{\\setcounter\{tocdepth\}\{{depth}\}\\renewcommand\{\\contentsname\}\{" + texOf(title) + "\}\\tableofcontents\}",
     Part.columns(columns) => columnsTex(columns, look),
     Part.space(gap) => "\\vspace*\{" + points(gap) + "\}",
@@ -1916,7 +1998,7 @@ export fn toLatex(self: Document): string {
     var out = [
         "\\documentclass\{article\}", "\\usepackage[T1]\{fontenc\}", "\\usepackage[utf8]\{inputenc\}", "\\usepackage\{textcomp\}",
         "\\usepackage[paperwidth={points(settings.width)},paperheight={points(settings.height)},top={points(around.top)},right={points(around.right)},bottom={points(around.bottom)},left={points(around.left)}]\{geometry\}",
-        "\\usepackage\{graphicx,array,booktabs,longtable,caption,fancyhdr,lastpage,xcolor\}", "\\usepackage[normalem]\{ulem\}", "\\usepackage\{hyperref\}",
+        "\\usepackage\{amsmath,amssymb,mathtools,graphicx,array,booktabs,longtable,caption,fancyhdr,lastpage,xcolor\}", "\\usepackage[normalem]\{ulem\}", "\\usepackage\{hyperref\}",
         "\\definecolor\{accent\}\{HTML\}\{" + (settings.accent == "" ? "000000" : settings.accent->slice(1)->upper()) + "\}",
         "\\hypersetup\{colorlinks=true,allcolors=accent,pdftitle=\{" + texOf(settings.title) + "\},pdfauthor=\{" + texOf(settings.author) + "\},pdfsubject=\{" + texOf(settings.subject) + "\},pdfkeywords=\{" + texOf(settings.keywords) + "\},pdflang=\{" + settings.language + "\}\}",
         "\\setcounter\{secnumdepth\}\{5\}", "\\setlength\{\\parindent\}\{0pt\}", "\\setlength\{\\parskip\}\{0.5\\baselineskip\}", "\\pagestyle\{fancy\}\\fancyhf\{\}\\renewcommand\{\\headrulewidth\}\{0pt\}",

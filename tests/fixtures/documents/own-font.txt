@@ -10,5 +10,6 @@ page 1 595.28 x 841.89
   70.9 660.9 [Thick 15.95] Kůň|
   241.5 638.2 [Boxes 11] Příliš | [Thick 11] žluťoučký | [Boxes 11] kůň|
   76.4 612.3 [Courier 9.46] let k| [Boxes 9.46] ůň| [Courier 9.46]  = 1|
+  272.8 586.4 [Boxes 11] α+kůň=1|
   290.6 31.9 [Boxes 9.35] ů 1|
   link 70.9 691.6 524.4 705.9 page 1 at 678.4

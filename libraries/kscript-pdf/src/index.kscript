@@ -1,4 +1,5 @@
 import "kscript/document" as document
+import "kscript/latex" as latex
 
 // The runtime stops a program, past any catch, at a value of 1,048,576 bytes.
 @internal
@@ -30,8 +31,9 @@ struct Kit {
 
 // How the words of a paragraph look before their own marks.
 struct Look { style: string, size: float, color: string, lead: float }
-// One look inside a paragraph. `op` picks the font.
-struct Ink { op: string, face: int, size: float, rise: float, color: string, to: string, struck: bool, space: float, note: string }
+// One look inside a paragraph. `op` picks the font. `formula` is one that stands
+// there in place of words.
+struct Ink { op: string, face: int, size: float, rise: float, color: string, to: string, struck: bool, space: float, note: string, formula: Box? = null }
 // The words of a paragraph. `gaps` says what comes before each: 0 nothing, 1 a
 // space, 2 a place to break, 3 the same with a hyphen, 4 a line end.
 struct Words { texts: list<string>, widths: list<float>, gaps: list<int>, inks: list<int>, looks: list<Ink>, work: int }
@@ -286,6 +288,18 @@ fn wordsOf(spans: list<document.Span>, look: Look, kit: Kit, width: float): Word
     var work = spans.length * 200
     checked(spans)
     for span in spans {
+        if span.style == "$" {
+            let box = formulaBox(span.text, look.size, false, width, kit)
+            let ink = inkOf(plainSpan("")->set("to", span.to), look, kit)
+            looks->push(Ink(op: ink.op, face: ink.face, size: ink.size, rise: 0, color: ink.color, to: ink.to, struck: false, space: ink.space, note: "", formula: box))
+            texts->push(" ")
+            widths->push(box.width)
+            gaps->push(gap)
+            inks->push(looks.length - 1)
+            gap = 0
+            work += box.runs.length * 1300 + span.text.length * 300
+            continue
+        }
         // Plain pieces share one look, so the font changes no more than it has to.
         var at = span.style == "" and span.to == "" ? usual : -1
         if at < 0 {
@@ -493,11 +507,17 @@ fn laid(words: Words, broken: Ends, n: int, width: float, align: string, x: floa
             if text != "" {
                 if i == to and not last and gaps[to] == 3 { text += "-" }
                 let face = kit.faces[ink.face]
-                let part = extra > 0 and face.wide ? spread(text, face, extra * 1000 / ink.size) : shown(text, face)
+                let box = ink.formula
+                if box != null {
+                    for rule in box.rules { arts->push(Art(kind: "fill", x: began + rule.x, y: y - rule.y - rule.h, w: rule.w, h: rule.h, value: ink.color == "" ? "" : ink.color, track: 0)) }
+                }
+                // A formula has a space for its text, and a second one when words follow.
+                let after = text.length == 1 ? "" : " " + (extra > 0 and face.wide ? spread(" ", face, extra * 1000 / ink.size) : shown(" ", face))
+                let part = box != null ? formulaOps(box, ink.op, ink.size, kit) + after : extra > 0 and face.wide ? spread(text, face, extra * 1000 / ink.size) : shown(text, face)
                 let raised = ink.rise == 0 ? part : "{num(ink.rise)} Ts {part} 0 Ts"
                 body += (body == "" ? "" : " ") + (ink.color == "" ? raised : painted(ink.color, raised))
                 // A link or a line through words does not take the space after them.
-                let long = here - began - (text->endsWith(" ") ? ink.space + extra : 0)
+                let long = here - began - (text->endsWith(" ") and (box == null or text.length > 1) ? ink.space + extra : 0)
                 if ink.to != "" { arts->push(Art(kind: "link", x: began, y: y - ink.size * 0.75, w: long, h: ink.size, value: ink.to, track: 0)) }
                 if ink.struck { arts->push(Art(kind: "fill", x: began, y: y - ink.size * 0.28, w: long, h: ink.size * 0.05, value: ink.color, track: 0)) }
             }
@@ -592,9 +612,22 @@ fn paragraph(spans: list<document.Span>, look: Look, align: string, frame: Frame
     let y = baseline(look)
     let count = broken.ends.length
     if count > MOST_LINES { tooLarge("lines in one paragraph", count, MOST_LINES, "Make several paragraphs of it.") }
+    let formulas = words.looks->filter(fn(ink) => ink.formula != null).length > 0
     for i in 0..count {
-        let made = laid(words, broken, i, frame.width, align, frame.x, y, kit)
-        blocks->push(Block(height: look.lead, before: i == 0 ? before : 0, keep: keep or count > 1 and (i == 0 or i == count - 2), lines: [made.line], arts: made.arts, kind: "", work: i == 0 ? words.work : 0))
+        // A line grows for a formula that is higher than it.
+        var up = 0.0
+        var down = 0.0
+        if formulas {
+            for at in words.inks->slice(i == 0 ? 0 : broken.ends[i - 1], broken.ends[i])->unique() {
+                let box = words.looks[at].formula
+                if box != null {
+                    if box.up + 1 - y > up { up = box.up + 1 - y }
+                    if box.down + 1 - (look.lead - y) > down { down = box.down + 1 - (look.lead - y) }
+                }
+            }
+        }
+        let made = laid(words, broken, i, frame.width, align, frame.x, y + up, kit)
+        blocks->push(Block(height: look.lead + up + down, before: i == 0 ? before : 0, keep: keep or count > 1 and (i == 0 or i == count - 2), lines: [made.line], arts: made.arts, kind: "", work: i == 0 ? words.work : 0))
     }
     return blocks
 }
@@ -667,6 +700,7 @@ fn chunkOf(made: document.Part, from: int, plan: list<float>, frame: Frame, kit:
     document.Part.code(text, any) => codeBlocks(text, from, frame, kit),
     document.Part.table(table) => tableBlocks(table, from, plan, frame, kit),
     document.Part.picture(picture) => only(pictureBlocks(picture, frame, kit)),
+    document.Part.formula(source, id, number) => only(formulaBlocks(source, id, number, frame, kit)),
     document.Part.contents(title, depth) => contentsBlocks(title, depth, from, frame, kit),
     document.Part.columns(columns) => only(columnBlocks(columns, frame, kit)),
     document.Part.space(points) => only([Block(height: points, before: 0, keep: false, lines: [], arts: [], kind: "")]),
@@ -732,7 +766,8 @@ fn itemBlocks(items: list<document.Item>, style: document.ListStyle, start: int,
         if own.length == 0 { own = [Block(height: kit.lead, before: before, keep: false, lines: [], arts: [], kind: "")] }
         let mark = bullets ? (frame.depth % 2 == 0 ? "•" : "–") : document.ordinal(style, start + i) + "."
         let x = bullets ? kit.size * 0.5 : indent - gap - wide(mark, face) * kit.size / 1000
-        own = first(own, Line(x: frame.x + x, y: y, first: op, body: shown(mark, face), last: op, gap: 0, track: 0, notes: ""), null)
+        let line = item.spans.length > 0 and own[0].lines.length > 0 ? own[0].lines[0].y : y
+        own = first(own, Line(x: frame.x + x, y: line, first: op, body: shown(mark, face), last: op, gap: 0, track: 0, notes: ""), null)
         if own.length == 1 { blocks->push(own[0]) } else { blocks = grown(blocks, own) }
     }
     return Chunk(blocks: blocks, next: to < items.length ? to : -1, plan: [], work: blocks.length * 500)
@@ -796,6 +831,11 @@ fn natural(spans: list<document.Span>, look: Look, kit: Kit): float {
     var most = 0.0
     var width = 0.0
     for span in spans {
+        if span.style == "$" {
+            width += formulaBox(span.text, look.size, false, kit.width, kit).width
+            if width > most { most = width }
+            continue
+        }
         let ink = inkOf(span, look, kit)
         var line = 0
         for text in span.text->split("\n") {
@@ -1055,6 +1095,533 @@ fn titleBlocks(kit: Kit): list<Block> {
     }
     blocks->push(Block(height: kit.lead * 0.8, before: 0, keep: true, lines: [], arts: [], kind: ""))
     return blocks
+}
+
+// Formulas
+
+// Some letters of a formula, `x` to the right of its start and `y` above the
+// line. `wide` below 1 makes them narrower.
+struct Run { x: float, y: float, size: float, face: int, text: string, wide: float }
+struct Rule { x: float, y: float, w: float, h: float }
+// A formula or a part of one: how far it goes above and below the line, and
+// what is in it. `slant` is how far its last letter leans to the right.
+struct Box { width: float, up: float, down: float, runs: list<Run>, rules: list<Rule>, slant: float = 0 }
+// `level` is 1 or 2 for what is raised or lowered. `block` is for a formula on
+// its own line.
+struct Set { size: float, level: int, block: bool, font: string }
+
+fn sizeAt(set: Set): float => set.size * [1, 0.7, 0.52][set.level]
+fn smaller(set: Set, by: int = 1): Set => Set(size: set.size, level: set.level + by > 2 ? 2 : set.level + by, block: false, font: set.font)
+fn inside(set: Set): Set => Set(size: set.size, level: set.level, block: false, font: set.font)
+
+fn larger(a: float, b: float): float => a > b ? a : b
+
+// A formula no wider than `most`. A wider one is set smaller, down to a third.
+fn formulaBox(source: string, size: float, block: bool, most: float, kit: Kit): Box {
+    let nodes = latex.math(source)
+    let box = rowBox(nodes, Set(size: size, level: 0, block: block, font: ""), kit)
+    if box.width <= most => return box
+    let share = most / box.width
+    if share < 0.35 { tooLarge("points in the width of a formula", box.width->ceil(), most->floor(), "Write it in rows, with aligned.") }
+    return rowBox(nodes, Set(size: size * share * 0.995, level: 0, block: block, font: ""), kit)
+}
+
+// One box in another, `x` to the right and `y` up.
+struct Holder { runs: list<Run>, rules: list<Rule> }
+
+fn holding(boxes: list<Box>, xs: list<float>, ys: list<float>): Holder {
+    var runs: list<Run> = []
+    var rules: list<Rule> = []
+    for i in 0..boxes.length {
+        let x = xs[i]
+        let y = ys[i]
+        for run in boxes[i].runs { runs->push(Run(x: run.x + x, y: run.y + y, size: run.size, face: run.face, text: run.text, wide: run.wide)) }
+        for rule in boxes[i].rules { rules->push(Rule(x: rule.x + x, y: rule.y + y, w: rule.w, h: rule.h)) }
+    }
+    if runs.length > 3000 { tooLarge("signs in a formula", runs.length, 3000, "Write it as several.") }
+    return Holder(runs: runs, rules: rules)
+}
+
+// The space between two pieces, by the rules of TeX, as a share of the size.
+fn between(left: string, right: string, level: int): float {
+    if left == "" or right == "" => return 0
+    if left == "f" and (right == "o" or right == "f") or left == "o" and right == "f" or left == ")" and right == "f" => return 0.1667
+    if level > 0 => return 0
+    if left == "p" => return 0.1667
+    if left == "r" and right == "r" => return 0
+    if left == "r" or right == "r" => return 0.2778
+    return left == "b" or right == "b" ? 0.2222 : 0
+}
+
+fn rowBox(nodes: list<latex.Node>, set: Set, kit: Kit): Box {
+    if nodes.length == 1 => return nodeBox(nodes[0], set, kit)
+    var boxes: list<Box> = []
+    var xs: list<float> = []
+    var ys: list<float> = []
+    var x = 0.0
+    var up = 0.0
+    var down = 0.0
+    var last = ""
+    let size = sizeAt(set)
+    for node in nodes {
+        let kind = latex.mathKind(node)
+        let box = nodeBox(node, set, kit)
+        x += between(last, kind, set.level) * size + (boxes.length > 0 and kind in ["(", ")", "b", "r"] ? boxes->last().slant : 0)
+        boxes->push(box)
+        xs->push(x)
+        ys->push(0)
+        x += box.width
+        up = larger(up, box.up)
+        down = larger(down, box.down)
+        last = kind
+    }
+    let held = holding(boxes, xs, ys)
+    return Box(width: x, up: up, down: down, runs: held.runs, rules: held.rules, slant: boxes.length == 0 ? 0 : boxes->last().slant)
+}
+
+fn nodeBox(node: latex.Node, set: Set, kit: Kit): Box => match node {
+    latex.Node.atom(text, kind) => atomBox(text, kind, set, kit),
+    latex.Node.words(text, font) => wordsBox(text, font, set, kit),
+    latex.Node.space(em) => Box(width: em * sizeAt(set), up: 0, down: 0, runs: [], rules: []),
+    latex.Node.group(body) => rowBox(body, set, kit),
+    latex.Node.styled(font, body) => rowBox(body, Set(size: set.size, level: set.level, block: set.block, font: font), kit),
+    latex.Node.fraction(top, bottom, bar, size) => fractionBox(top, bottom, bar, size, set, kit),
+    latex.Node.root(body, index) => rootBox(body, index, set, kit),
+    latex.Node.scripts(base, below, above) => scriptsBox(base, below, above, set, kit),
+    latex.Node.operator(text, named, any) => named ? wordsBox(text, "rm", set, kit) : bigBox(text, set, kit),
+    latex.Node.fenced(left, right, body) => fencedBox(left, right, rowBox(body, set, kit), set, kit),
+    latex.Node.matrix(form, sides, cells) => matrixBox(form, sides, cells, set, kit),
+    latex.Node.accent(accent, body) => accentBox(accent, body, set, kit)
+}
+
+// Letters of one face. How high they are comes from what they are: the widths of
+// the standard fonts are here, and their outlines are not.
+fn lettersBox(text: string, face: int, size: float, kit: Kit, high: float = 0.68, low: float = 0): Box {
+    let width = wide(text, kit.faces[face]) * size / 1000
+    return Box(width: width, up: high * size, down: low * size, runs: [Run(x: 0, y: 0, size: size, face: face, text: text, wide: 1)], rules: [])
+}
+
+fn faceFor(font: string, letter: bool): int => match font {
+    "" => letter ? 2 : 0,
+    "bf" => 1,
+    "bb" => 1,
+    "it" => 2,
+    "cal" => 2,
+    "frak" => 2,
+    "tt" => 4,
+    any => 0
+}
+
+fn ruled(width: float, rules: list<Rule>, up: float, down: float): Box => Box(width: width, up: up, down: down, runs: [], rules: rules)
+
+fn joined(boxes: list<Box>, xs: list<float>, ys: list<float>, width: float, up: float, down: float): Box {
+    let held = holding(boxes, xs, ys)
+    return Box(width: width, up: up, down: down, runs: held.runs, rules: held.rules)
+}
+
+fn atomBox(text: string, kind: string, set: Set, kit: Kit): Box {
+    let size = sizeAt(set)
+    let letter = text->lower() != text->upper()
+    if text.length > 1 or "0123456789"->contains(text) => return lettersBox(text, faceFor(set.font, false), size, kit)
+    let low = "gjpqy,;"->contains(text) or text == "f" and set.font == "" ? 0.21 : "()[]\{\}|/"->contains(text) ? 0.18 : "βγζημξρφχψϕς"->contains(text) ? 0.21 : 0
+    let high = "acegmnopqrsuvwxyz"->contains(text) or "αγεηικμνοπρστυχωϖϵς"->contains(text) ? 0.46 : ".,"->contains(text) ? 0.1 : "+−=<>"->contains(text) ? 0.55 : 0.69
+    // A font of your own can have the very letter, such as ℝ.
+    let own = set.font == "" ? text : latex.mathLetter(text, set.font)
+    if own != text and kit.faces[0].widths->has(own) => return lettersBox(own, 0, size, kit, high, low)
+    let face = faceFor(set.font, letter)
+    if kit.faces[face].widths->has(text) and not (kit.faces[8].widths->has(text) and "αβγδεζηθικλμνξοπρστυφχψω"->contains(text) and not kit.faces[face].wide) {
+        let box = lettersBox(text, face, size, kit, high, low)
+        return face % 4 < 2 ? box : Box(width: box.width, up: box.up, down: box.down, runs: box.runs, rules: [], slant: (text == "f" ? 0.12 : text->upper() == text ? 0.06 : 0.02) * size)
+    }
+    if "⌊⌋⌈⌉"->contains(text) => return fenceBox(text, size * 0.9, set, kit)
+    let sign = signOf(text)
+    if sign != "" and kit.faces[8].widths->has(sign) => return lettersBox(sign, 8, size, kit, high, low)
+    if sign != "" and kit.faces[0].widths->has(sign) => return lettersBox(sign, 0, size, kit, high, low)
+    return builtSign(text, set, kit)
+}
+
+// The character that a standard font has for a sign.
+fn signOf(char: string): string => match char {
+    "⟨" => "〈",
+    "⟩" => "〉",
+    "∖" => "\\",
+    "⋆" => "∗",
+    "∘" => "°",
+    "∙" => "•",
+    "ℓ" => "l",
+    "∣" => "|",
+    "△" => "Δ",
+    "✓" => "√",
+    "ϱ" => "ρ",
+    "ϵ" => "ε",
+    any => swapped(char)
+}
+
+// Signs that no standard font has, out of those that they have.
+fn builtSign(char: string, set: Set, kit: Kit): Box {
+    let size = sizeAt(set)
+    let thin = size * 0.05
+    if char == "∥" or char == "‖" or char == "⊨" or char == "≔" or char == "≪" or char == "≫" or char == "↦" {
+        let parts = char == "⊨" ? ["|", "="] : char == "≔" ? [":", "="] : char == "≪" ? ["<", "<"] : char == "≫" ? [">", ">"] : char == "↦" ? ["|", "→"] : ["|", "|"]
+        let first = lettersBox(parts[0], 0, size, kit, 0.68, 0.2)
+        let second = parts[1] == "→" ? lettersBox("→", 8, size, kit) : lettersBox(parts[1], 0, size, kit, 0.68, 0.2)
+        let lap = char == "≔" ? 0 : char == "⊨" or char == "↦" ? 0.1 : char == "≪" or char == "≫" ? 0.3 : -0.06
+        return joined([first, second], [0, first.width - lap * size], [0, 0], first.width + second.width - lap * size, first.up, first.down)
+    }
+    if char == "∓" or char == "≃" {
+        let below = lettersBox(char == "∓" ? "+" : "−", char == "∓" ? 0 : 8, size, kit)
+        let above = lettersBox(char == "∓" ? "−" : "∼", 8, size, kit)
+        return joined([below, above], [0, (below.width - above.width) / 2], char == "∓" ? [-0.06 * size, 0.3 * size] : [-0.14 * size, 0.08 * size], below.width, 0.72 * size, 0.06 * size)
+    }
+    if char == "⋯" or char == "⋮" or char == "⋱" or char == "∵" {
+        let dot = lettersBox(".", 0, size, kit)
+        let ys = char == "⋯" ? [0.2, 0.2, 0.2] : char == "⋮" ? [0.0, 0.27, 0.54] : char == "⋱" ? [0.54, 0.27, 0.0] : [0.4, 0.0, 0.4]
+        let xs = char == "⋮" ? [0.0, 0.0, 0.0] : char == "∵" ? [0.0, 0.2, 0.4] : [0.05, 0.38, 0.71]
+        return joined([dot, dot, dot], xs->map(fn(x) => x * size), ys->map(fn(y) => y * size), xs[2] * size + dot.width + 0.05 * size, 0.65 * size, 0)
+    }
+    if char == "ℏ" {
+        let base = lettersBox("h", 2, size, kit)
+        return Box(width: base.width, up: base.up, down: 0, runs: base.runs, rules: [Rule(x: 0.05 * size, y: 0.54 * size, w: 0.28 * size, h: thin)])
+    }
+    if char == "⊢" or char == "⊤" {
+        let width = 0.6 * size
+        let bars = char == "⊢" ? [Rule(x: 0.05 * size, y: 0, w: thin, h: 0.66 * size), Rule(x: 0.05 * size, y: 0.31 * size, w: width - 0.1 * size, h: thin)] : [Rule(x: width / 2, y: 0, w: thin, h: 0.66 * size), Rule(x: 0.03 * size, y: 0.62 * size, w: width - 0.06 * size, h: thin)]
+        return ruled(width, bars, 0.68 * size, 0)
+    }
+    return wordsBox(char, "rm", set, kit)
+}
+
+// Words in a formula. Each space is a move, as a justified line widens the
+// spaces of its text.
+fn wordsBox(text: string, font: string, set: Set, kit: Kit): Box {
+    let size = sizeAt(set)
+    let face = faceFor(font, false)
+    let space = wide(" ", kit.faces[face]) * size / 1000
+    var boxes: list<Box> = []
+    var xs: list<float> = []
+    var x = 0.0
+    for word in text->replace("\u00a0", " ")->split(" ") {
+        if x > 0 or boxes.length > 0 or word == "" { x += space }
+        if word == "" { continue }
+        for bit in bits(word, face, kit) {
+            boxes->push(Box(width: 0, up: 0, down: 0, runs: [Run(x: 0, y: 0, size: size, face: bit.face, text: bit.text, wide: 1)], rules: []))
+            xs->push(x)
+            x += bit.width * size / 1000
+        }
+    }
+    return joined(boxes, xs, xs->map(fn(x) => 0.0), x, 0.68 * size, 0.2 * size)
+}
+
+// How far a sign in the font of signs goes up and down.
+struct Reach { up: float, down: float }
+
+fn bigBox(text: string, set: Set, kit: Kit): Box {
+    let integral = "∫∬∭∮"->contains(text)
+    let size = sizeAt(set) * (set.block and set.level == 0 ? (integral ? 1.75 : 1.45) : 1)
+    let sign = match text {
+        "⋃" => "∪",
+        "⋂" => "∩",
+        "⨁" => "⊕",
+        "⨂" => "⊗",
+        any => integral ? "∫" : text
+    }
+    let middle = sizeAt(set) * 0.25
+    if text == "∐" {
+        let width = 0.75 * size
+        let bar = size * 0.05
+        let foot = middle - 0.43 * size
+        let bars = [0.12, 0.55]->map(fn(x) => Rule(x: x * size, y: foot, w: bar * 1.6, h: 0.86 * size))
+        return ruled(width, bars->push(Rule(x: 0.03 * size, y: foot, w: width - 0.06 * size, h: bar))->push(Rule(x: 0.05 * size, y: foot + 0.82 * size, w: 0.24 * size, h: bar))->push(Rule(x: 0.47 * size, y: foot + 0.82 * size, w: 0.24 * size, h: bar)), middle + 0.43 * size, 0.43 * size - middle)
+    }
+    let reach = integral ? Reach(up: 0.917, down: 0.107) : "∪∩⊕⊗"->contains(sign) ? Reach(up: 0.6, down: 0.02) : Reach(up: 0.752, down: 0.108)
+    let lift = middle - (reach.up - reach.down) / 2 * size
+    let one = lettersBox(sign, 8, size, kit)
+    let count = text == "∬" ? 2 : text == "∭" ? 3 : 1
+    var boxes = (0..count)->map(fn(i) => one)
+    var xs = (0..count)->map(fn(i) => i * one.width * 0.75)
+    var ys = (0..count)->map(fn(i) => lift)
+    if text == "∮" {
+        let ring = lettersBox("°", 0, size * 0.9, kit)
+        boxes->push(ring)
+        xs->push(one.width / 2 - ring.width / 2)
+        ys->push(middle - 0.53 * size * 0.9)
+    }
+    let made = joined(boxes, xs, ys, one.width * (1 + (count - 1) * 0.75), reach.up * size + lift, reach.down * size - lift)
+    return Box(width: made.width, up: made.up, down: made.down, runs: made.runs, rules: [], slant: integral ? 0.12 * size : 0)
+}
+
+fn fractionBox(top: list<latex.Node>, bottom: list<latex.Node>, bar: bool, how: string, set: Set, kit: Kit): Box {
+    let block = how == "d" or how == "" and set.block and set.level == 0
+    let level = how != "" ? 0 : set.level
+    let here = Set(size: set.size, level: level, block: block, font: set.font)
+    let size = sizeAt(here)
+    let part = block ? inside(here) : smaller(here)
+    let above = rowBox(top, part, kit)
+    let below = rowBox(bottom, part, kit)
+    let thin = bar ? size * 0.045 : 0
+    let gap = size * (block ? 0.16 : 0.09)
+    let middle = size * 0.25
+    let inner = larger(above.width, below.width)
+    let side = bar ? size * 0.1 : 0
+    let width = inner + side * 2
+    let y = middle + thin / 2 + gap + above.down
+    let z = middle - thin / 2 - gap - below.up
+    let held = holding([above, below], [side + (inner - above.width) / 2, side + (inner - below.width) / 2], [y, z])
+    var rules = held.rules
+    if bar { rules->push(Rule(x: side * 0.5, y: middle - thin / 2, w: width - side, h: thin)) }
+    let made = Box(width: width, up: y + above.up, down: below.down - z, runs: held.runs, rules: rules)
+    return bar ? made : fencedBox("(", ")", made, here, kit)
+}
+
+fn rootBox(body: list<latex.Node>, index: list<latex.Node>, set: Set, kit: Kit): Box {
+    let size = sizeAt(set)
+    let inner = rowBox(body, inside(set), kit)
+    let thin = size * 0.045
+    let up = larger(inner.up, size * 0.46) + size * 0.12
+    let down = inner.down + size * 0.04
+    // The sign in the font goes from 0.02 below the line to 0.92 above it.
+    let tall = (up + down) / 0.95
+    let lean = 0.549 * size * 0.95
+    let sign = Run(x: 0, y: 0.02 * tall - down, size: tall, face: 8, text: "√", wide: lean / (0.549 * tall))
+    let small = index.length == 0 ? Box(width: 0, up: 0, down: 0, runs: [], rules: []) : rowBox(index, smaller(set, 2), kit)
+    let start = larger(0, small.width - lean * 0.45)
+    let mark = Box(width: lean, up: up, down: down, runs: [sign], rules: [])
+    let lift = (up + down) * 0.55 - down + small.down
+    let held = holding([mark, small, inner], [start, start + lean * 0.45 - small.width, start + lean], [0, lift, 0])
+    var rules = held.rules
+    rules->push(Rule(x: start + lean * 0.97, y: up - thin, w: inner.width + lean * 0.03 + size * 0.05, h: thin))
+    return Box(width: start + lean + inner.width + size * 0.08, up: larger(up, lift + small.up), down: down, runs: held.runs, rules: rules)
+}
+
+fn primes(nodes: list<latex.Node>): int {
+    var count = 0
+    for node in nodes {
+        let prime = match node {
+            latex.Node.atom(text, any) => text == "′",
+            any => false
+        }
+        if not prime { break }
+        count += 1
+    }
+    return count
+}
+
+fn scriptsBox(base: list<latex.Node>, below: list<latex.Node>, above: list<latex.Node>, set: Set, kit: Kit): Box {
+    let size = sizeAt(set)
+    let main = rowBox(base, set, kit)
+    let how = base.length != 1 ? "" : match base[0] {
+        latex.Node.operator(any, named, limits) => limits and set.block and set.level == 0 ? "limits" : named ? "" : "big",
+        any => ""
+    }
+    let low = rowBox(below, smaller(set), kit)
+    if how == "limits" {
+        let high = rowBox(above, smaller(set), kit)
+        let width = larger(main.width, larger(high.width, low.width))
+        let gap = size * 0.14
+        let y = main.up + gap + high.down
+        let z = 0 - main.down - gap - low.up
+        return joined([main, high, low], [(width - main.width) / 2, (width - high.width) / 2, (width - low.width) / 2], [0, y, z], width, above.length == 0 ? main.up : y + high.up, below.length == 0 ? main.down : low.down - z)
+    }
+    // A prime is raised in its font already.
+    let marks = primes(above)
+    var boxes = [main]
+    var xs = [0.0]
+    var ys = [0.0]
+    var x = main.width + main.slant
+    for i in 0..marks {
+        let mark = lettersBox("′", 8, size * 0.9, kit)
+        boxes->push(mark)
+        xs->push(x)
+        ys->push(larger(0, main.up - 0.75 * size))
+        x += mark.width
+    }
+    let high = rowBox(above->skip(marks), smaller(set), kit)
+    let block = main.up > size * 0.8 or main.down > size * 0.35
+    var y = larger(size * (set.block and set.level == 0 ? 0.41 : 0.36), block ? main.up - size * 0.25 : 0)
+    var z = larger(size * (above.length > 0 ? 0.24 : 0.16), main.down + (block ? size * 0.05 : 0 - size * 0.02))
+    if above.length > marks and below.length > 0 {
+        let gap = y - high.down - (low.up - z)
+        if gap < size * 0.16 { z += size * 0.16 - gap }
+    }
+    boxes->push(high)
+    xs->push(x)
+    ys->push(y)
+    // What stands below an integral moves in a little under its curve.
+    let start = main.width - (how == "big" ? main.slant * 0.2 : 0)
+    boxes->push(low)
+    xs->push(start)
+    ys->push(0 - z)
+    let right = larger(x + (above.length > marks ? high.width : 0), below.length > 0 ? start + low.width : 0)
+    return joined(boxes, xs, ys, right + size * 0.04, above.length > marks ? larger(main.up, y + high.up) : main.up, below.length > 0 ? larger(main.down, z + low.down) : main.down)
+}
+
+// A bracket as high as `tall`, around the middle of the line.
+fn fenceBox(text: string, tall: float, set: Set, kit: Kit): Box {
+    let size = sizeAt(set)
+    let middle = size * 0.25
+    if text == "" => return Box(width: size * 0.1, up: 0, down: 0, runs: [], rules: [])
+    let up = middle + tall / 2
+    let down = tall / 2 - middle
+    let thin = size * 0.05
+    if "[]⌊⌋⌈⌉|‖"->contains(text) {
+        let left = "[⌊⌈"->contains(text)
+        let straight = text == "|" or text == "‖"
+        let width = size * (text == "‖" ? 0.42 : straight ? 0.24 : 0.33)
+        let x = straight ? size * 0.09 : left ? size * 0.1 : width - size * 0.1 - thin
+        var rules = [Rule(x: x, y: 0 - down, w: thin, h: tall)]
+        if text == "‖" { rules->push(Rule(x: x + size * 0.17, y: 0 - down, w: thin, h: tall)) }
+        let foot = left ? x : x + thin - size * 0.18
+        if "[]⌈⌉"->contains(text) { rules->push(Rule(x: foot, y: up - thin, w: size * 0.18, h: thin)) }
+        if "[]⌊⌋"->contains(text) { rules->push(Rule(x: foot, y: 0 - down, w: size * 0.18, h: thin)) }
+        return ruled(width, rules, up, down)
+    }
+    let sign = signOf(text)
+    let face = kit.faces[0].widths->has(sign) ? 0 : 8
+    if face == 8 and not kit.faces[8].widths->has(sign) => return lettersBox(sign, 0, size, kit)
+    // A bracket goes from about 0.18 below the line to 0.68 above it.
+    let grown = tall / 0.86
+    let share = size * (1 + (tall / size - 0.86) * 0.12) / grown
+    let width = wide(sign, kit.faces[face]) * grown * share / 1000
+    return Box(width: width, up: up, down: down, runs: [Run(x: 0, y: 0.18 * grown - down, size: grown, face: face, text: sign, wide: share)], rules: [])
+}
+
+fn fencedBox(left: string, right: string, inner: Box, set: Set, kit: Kit): Box {
+    let size = sizeAt(set)
+    let middle = size * 0.25
+    let tall = larger(larger(inner.up - middle, inner.down + middle) * 2 + size * 0.05, size * 0.86)
+    let a = fenceBox(left, tall, set, kit)
+    let b = fenceBox(right, tall, set, kit)
+    return joined([a, inner, b], [0, a.width, a.width + inner.width], [0, 0, 0], a.width + inner.width + b.width, larger(inner.up, a.up), larger(inner.down, a.down))
+}
+
+fn matrixBox(form: string, sides: string, cells: list<latex.Cell>, set: Set, kit: Kit): Box {
+    let size = sizeAt(set)
+    let columns = sides.length
+    let joins = form == "aligned" or form == "split"
+    let own = Set(size: set.size, level: set.level, block: set.block and (joins or form == "gathered"), font: set.font)
+    let made = cells->map(fn(cell) => rowBox(cell.nodes, own, kit))
+    var widths: list<float> = (0..columns)->map(fn(c) => 0.0)
+    for i in 0..made.length {
+        let c = i % columns
+        if made[i].width > widths[c] { widths[c] = made[i].width }
+    }
+    var starts: list<float> = []
+    var x = 0.0
+    for c in 0..columns {
+        // Between the sides of an equation stands the space of its sign.
+        if c > 0 { x += joins ? (c % 2 == 1 ? size * 0.2778 : size * 2) : size }
+        starts->push(x)
+        x += widths[c]
+    }
+    var xs: list<float> = []
+    var ys: list<float> = []
+    var y = 0.0
+    var top = 0.0
+    var last = 0.0
+    for row in 0..made.length->divFloor(columns) {
+        var up = size * 0.7
+        var down = size * 0.25
+        for c in 0..columns {
+            let box = made[row * columns + c]
+            up = larger(up, box.up)
+            down = larger(down, box.down)
+        }
+        if row == 0 { top = up } else { y -= larger(last + up + size * 0.12, size * 1.2) }
+        for c in 0..columns {
+            let side = sides->slice(c, c + 1)
+            let room = widths[c] - made[row * columns + c].width
+            xs->push(starts[c] + (side == "r" ? room : side == "c" ? room / 2 : 0))
+            ys->push(y)
+        }
+        last = down
+    }
+    // The middle of the rows goes to the middle of the line.
+    let height = top - y + last
+    let lift = height / 2 + size * 0.25 - top
+    let pad = form in ["aligned", "split", "gathered", "matrix", "array"] ? 0 : size * 0.12
+    let held = joined(made, xs->map(fn(x) => x + pad), ys->map(fn(y) => y + lift), x + pad * 2, top + lift, height - top - lift)
+    let marks = match form {
+        "pmatrix" => "()",
+        "bmatrix" => "[]",
+        "Bmatrix" => "\{\}",
+        "vmatrix" => "||",
+        "Vmatrix" => "‖‖",
+        "cases" => "\{",
+        any => ""
+    }
+    return marks == "" ? held : fencedBox(marks->slice(0, 1), marks->slice(1), held, set, kit)
+}
+
+fn accentBox(name: string, body: list<latex.Node>, set: Set, kit: Kit): Box {
+    let size = sizeAt(set)
+    let inner = rowBox(body, inside(set), kit)
+    let thin = size * 0.045
+    if name == "underline" => return Box(width: inner.width, up: inner.up, down: inner.down + size * 0.16, runs: inner.runs, rules: inner.rules->push(Rule(x: 0, y: 0 - inner.down - size * 0.13, w: inner.width, h: thin)))
+    let lean = inner.slant
+    if name == "overline" or name == "bar" {
+        let x = name == "bar" ? inner.width * 0.12 + lean : 0
+        return Box(width: inner.width, up: inner.up + size * 0.16, down: inner.down, runs: inner.runs, rules: inner.rules->push(Rule(x: x, y: inner.up + size * 0.09, w: inner.width - (name == "bar" ? inner.width * 0.12 : 0), h: thin)), slant: lean)
+    }
+    // These signs stand above a small letter in their font, and the arrow does not.
+    let sign = name->endsWith("hat") ? "ˆ" : name->endsWith("tilde") ? "˜" : name == "ddot" ? "¨" : name == "dot" ? "." : "→"
+    let face = sign == "→" or not kit.faces[0].widths->has(sign) ? 8 : 0
+    if not kit.faces[face].widths->has(sign) { noGlyph(sign) }
+    let scale = sign == "→" ? 0.55 : 1
+    let mark = lettersBox(sign, face, size * scale, kit)
+    let reach = name->startsWith("wide") ? larger(1, inner.width * 0.9 / mark.width) : 1
+    let lift = sign == "→" ? inner.up - size * 0.02 : sign == "." ? inner.up + size * 0.1 : inner.up - size * 0.44
+    let box = Box(width: mark.width * reach, up: 0, down: 0, runs: [Run(x: 0, y: 0, size: mark.runs[0].size, face: face, text: sign, wide: reach)], rules: [])
+    let held = holding([inner, box], [0, (inner.width - mark.width * reach) / 2 + lean], [0, lift])
+    return Box(width: inner.width, up: inner.up + size * 0.24, down: inner.down, runs: held.runs, rules: held.rules, slant: lean)
+}
+
+// The operators that draw the letters of a formula from where the text stands,
+// and leave it at its right edge with the font `op`. A move is a number in TJ.
+fn formulaOps(box: Box, op: string, own: float, kit: Kit): string {
+    var out: list<string> = []
+    var font = op
+    var size = own
+    var x = 0.0
+    var rise = 0.0
+    var wider = 1.0
+    for run in box.runs {
+        let face = kit.faces[run.face]
+        let next = opOf(face, run.size, kit)
+        if next != font { out->push(next) }
+        font = next
+        size = run.size
+        if run.y != rise { out->push("{num(run.y)} Ts") }
+        rise = run.y
+        if run.wide != wider { out->push("{num(run.wide * 100)} Tz") }
+        wider = run.wide
+        let move = 0 - ((run.x - x) * 1000 / (size * wider))->round()
+        out->push(move == 0 ? shown(run.text, face) : "[{move} (" + coded(run.text, face) + ")] TJ")
+        // Where the letters end, with the rounding of the move.
+        x += 0 - move * size * wider / 1000 + wide(run.text, face) * size * wider / 1000
+    }
+    if wider != 1 { out->push("100 Tz") }
+    if rise != 0 { out->push("0 Ts") }
+    if font != op { out->push(op) }
+    let rest = 0 - ((box.width - x) * 1000 / own)->round()
+    if rest != 0 { out->push("[{rest}] TJ") }
+    return out->join(" ")
+}
+
+fn formulaBlocks(source: string, id: string, number: int, frame: Frame, kit: Kit): list<Block> {
+    let look = lookOf(kit, color: frame.color)
+    let face = kit.faces[0]
+    let label = number == 0 ? "" : "({number})"
+    let side = label == "" ? 0 : wide(label, face) * kit.size / 1000
+    let box = formulaBox(source, kit.size, true, frame.width - (side == 0 ? 0 : side + kit.size) * 2, kit)
+    if box.up + box.down > kit.height { tooLarge("points in the height of a formula", (box.up + box.down)->ceil(), kit.height->floor(), "Write it as several.") }
+    let op = opOf(face, kit.size, kit)
+    let x = frame.x + (frame.width - box.width) / 2
+    let body = formulaOps(box, op, kit.size, kit)
+    var lines = [Line(x: x, y: box.up, first: op, body: look.color == "" ? body : painted(look.color, body), last: op, gap: 0, track: 0, notes: "")]
+    if label != "" { lines->push(Line(x: frame.x + frame.width - side, y: box.up, first: op, body: shown(label, face), last: op, gap: 0, track: 0, notes: "")) }
+    var arts = box.rules->map(fn(rule) => Art(kind: "fill", x: x + rule.x, y: box.up - rule.y - rule.h, w: rule.w, h: rule.h, value: look.color, track: 0))
+    if id != "" { arts->push(Art(kind: "spot", x: 0, y: 0, w: 0, h: 0, value: id, track: 0)) }
+    return [Block(height: box.up + box.down + kit.lead * 0.2, before: kit.lead * 0.7, keep: false, lines: lines, arts: arts, kind: "", work: box.runs.length * 1300 + source.length * 300)]
 }
 
 // Pages
@@ -1885,7 +2452,7 @@ fn lettersOf(doc: document.Settled): list<string> {
     let settings = doc.settings
     var found = lettersIn(settings.title + settings.author + settings.date + settings.header + settings.footer + settings.labels.table + settings.labels.figure, [])
     for page in doc.pages { found = lettersOfParts(page.parts, found) }
-    for note in doc.notes { found = lettersIn(document.said(note.spans), found) }
+    for note in doc.notes { found = lettersIn(words(note.spans), found) }
     return found
 }
 
@@ -1906,13 +2473,14 @@ fn lettersOfParts(parts: list<document.Part>, before: list<string>): list<string
 }
 
 fn lettersOfPart(made: document.Part, found: list<string>): list<string> => match made {
-    document.Part.text(spans, any) => lettersIn(document.said(spans), found),
-    document.Part.heading(spans, any, any, any, any) => lettersIn(document.said(spans), found),
+    document.Part.text(spans, any) => lettersIn(words(spans), found),
+    document.Part.heading(spans, any, any, any, any) => lettersIn(words(spans), found),
     document.Part.items(items, any, any) => lettersOfItems(items, found),
-    document.Part.quote(parts, by) => lettersIn(document.said(by), lettersOfParts(parts, found)),
+    document.Part.quote(parts, by) => lettersIn(words(by), lettersOfParts(parts, found)),
     document.Part.code(text, any) => lettersIn(text, found),
     document.Part.table(table) => lettersOfTable(table, found),
-    document.Part.picture(picture) => lettersIn(document.said(picture.caption), found),
+    document.Part.picture(picture) => lettersIn(words(picture.caption), found),
+    document.Part.formula(source, any, any) => lettersIn(latex.mathml(source), found),
     document.Part.contents(title, any) => lettersIn(title, found),
     document.Part.columns(columns) => lettersOfParts(insideColumns(columns), found),
     any => found
@@ -1920,21 +2488,24 @@ fn lettersOfPart(made: document.Part, found: list<string>): list<string> => matc
 
 fn lettersOfItems(items: list<document.Item>, before: list<string>): list<string> {
     var found = before
-    for item in items { found = lettersOfParts(item.parts, lettersIn(document.said(item.spans), found)) }
+    for item in items { found = lettersOfParts(item.parts, lettersIn(words(item.spans), found)) }
     return found
 }
 
 fn lettersOfTable(table: document.Table, before: list<string>): list<string> {
-    var found = lettersIn(document.said(table.caption), before)
+    var found = lettersIn(words(table.caption), before)
     // A cell with a look has its words there as well.
     var from = 0
     while from < table.cells.length {
         found = lettersIn(table.cells->slice(from, from + 200)->join(""), found)
         from += 200
     }
-    for spans in table.marked->values() { found = lettersIn(document.said(spans), found) }
+    for spans in table.marked->values() { found = lettersIn(words(spans), found) }
     return found
 }
+
+// The words with every sign that a formula in them draws.
+fn words(spans: list<document.Span>): string => spans->map(fn(span) => span.style == "$" ? latex.mathml(span.text) : span.text)->join("")
 
 // The shapes of some characters, 0 for one the font does not have. `points`
 // are their numbers in Unicode.

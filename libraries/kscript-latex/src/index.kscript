@@ -166,7 +166,7 @@ fn rowAt(source: Source, from: int, depth: int, inside: string = ""): Read {
 fn signed(nodes: list<Node>): list<Node> {
     var out: list<Node> = []
     for i in 0..nodes.length {
-        let alone = kindOf(nodes[i]) == "b" and (i == 0 or i == nodes.length - 1 or kindOf(out[i - 1]) in ["b", "r", "(", "p", "f"] or kindOf(nodes[i + 1]) in ["r", ")", "p"])
+        let alone = mathKind(nodes[i]) == "b" and (i == 0 or i == nodes.length - 1 or mathKind(out[i - 1]) in ["b", "r", "(", "p", "f"] or mathKind(nodes[i + 1]) in ["r", ")", "p"])
         out->push(alone ? match nodes[i] {
             Node.atom(text, any) => Node.atom(text: text, kind: "o"),
             any => nodes[i]
@@ -175,11 +175,12 @@ fn signed(nodes: list<Node>): list<Node> {
     return out
 }
 
-// The kind of a piece, where `f` is an operator or a word such as `sin`.
-fn kindOf(node: Node): string => match node {
+/// The kind of a piece, where `f` is an operator or a word such as `sin`.
+@internal
+export fn mathKind(node: Node): string => match node {
     Node.atom(any, kind) => kind,
     Node.operator(any, any, any) => "f",
-    Node.scripts(base, any, any) => base.length == 1 ? kindOf(base[0]) : "o",
+    Node.scripts(base, any, any) => base.length == 1 ? mathKind(base[0]) : "o",
     Node.space(any) => "",
     any => "o"
 }
@@ -517,7 +518,7 @@ fn atomSource(text: string, kind: string): string {
     return name == "" ? text : "\\" + name
 }
 
-fn delimiterSource(text: string): string => text == "" ? "." : text == "‖" ? "\\|" : "()[]|/"->contains(text) ? text : text == "\{" or text == "\}" ? "\\" + text : "\\" + named(text)
+fn delimiterSource(text: string): string => text == "" ? "." : text == "‖" ? "\\Vert" : "()[]|/"->contains(text) ? text : text == "\{" or text == "\}" ? "\\" + text : "\\" + named(text)
 
 fn braced(nodes: list<Node>): string => "\{" + mathSource(nodes) + "\}"
 
@@ -633,7 +634,7 @@ fn atomMl(text: string, kind: string, font: string): string {
     if kind == "o" and (letter(text) or "∞∂∇∅ℏℓℵ∠′…⋯⋮⋱⊤⊥△∴∵°✓§"->contains(text)) {
         let shown = mathLetter(text, font)
         // One letter is slanted unless it says that it is not.
-        return "<mi" + (font == "rm" or not letter(text) ? ' mathvariant="normal"' : "") + ">" + shown + "</mi>"
+        return "<mi" + (font == "rm" or not letter(text) or "ΓΔΘΛΞΠΣΥΦΨΩ"->contains(text) ? ' mathvariant="normal"' : "") + ">" + shown + "</mi>"
     }
     let still = kind == "(" or kind == ")" or text == "|" or text == "‖"
     return "<mo" + (still ? ' stretchy="false"' : "") + (kind == "o" ? ' lspace="0" rspace="0"' : kind == "p" ? ' separator="true"' : "") + ">" + mark(text) + "</mo>"
@@ -679,13 +680,13 @@ fn matrixMl(form: string, sides: string, cells: list<Cell>, block: bool, font: s
 }
 
 fn accentMl(name: string, body: list<Node>, font: string): string {
+    // No font of a browser has a line that grows, so it is a border.
+    if name->endsWith("line") => return '<mrow style="' + (name == "overline" ? "border-top: .06em solid; padding-top: .1em" : "border-bottom: .06em solid; padding-bottom: .1em") + '">' + rowMl(body, false, font) + "</mrow>"
     let sign = match name {
         "hat" => "^", "widehat" => "^", "vec" => "→", "dot" => "˙", "ddot" => "¨", "tilde" => "~", "widetilde" => "~",
         any => "¯"
     }
-    let wide = name->startsWith("wide") or name->endsWith("line")
-    let tag = name == "underline" ? "munder" : "mover"
-    return "<{tag}" + (name == "underline" ? ' accentunder="true">' : ' accent="true">') + grouped(body, false, font) + '<mo stretchy="' + (wide ? "true" : "false") + '">' + (name == "underline" ? "_" : sign) + "</mo></{tag}>"
+    return '<mover accent="true">' + grouped(body, false, font) + '<mo stretchy="' + (name->startsWith("wide") ? "true" : "false") + '">' + sign + "</mo></mover>"
 }
 
 fn nodeMl(node: Node, block: bool, font: string): string => match node {

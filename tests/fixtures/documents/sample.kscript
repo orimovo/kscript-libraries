@@ -28,6 +28,10 @@ fn sample(photo: bytes, chart: bytes): document.Document {
     doc->code("let a = \"\\\\(\"\n    b(c) // {words}", language: "js")
     doc->space(document.mm(5))
     doc->text(["H", document.lowered("2"), "O, x", document.raised("2"), " ", document.struck("old"), " ) Tj ET /F1 \\ α ≤ β, café – “quoted” €"])
+    doc->text(["The root ", document.math('\sqrt{a^2+b^2}'), " and ", document.math('\frac{a_1}{2\pi}'), " stand in a line that is long enough to go on in the next one, as ", document.ref("two"), " does."], align: justify)
+    doc->formula('\sum_{i=1}^{n} x_i = \left( \frac{1}{2} \right)^{n} \text{ ) Tj \} \$ }', id: "two")
+    doc->list([["one ", document.math('\hat{x} \neq \begin{pmatrix} 1 & 0 \\\\ 0 & 1 \end{pmatrix}')]])
+    doc->table(["a"], [[document.math('x \in \mathbb{R}')]])
     return doc
 }
 
@@ -36,7 +40,7 @@ let made = pdf.bytes(doc)
 if made != pdf.bytes(doc) => throw Unstable "Two files of one document differ"
 io.replaceBytes("sample.pdf", made)
 io.replaceBytes("own-font.pdf", pdf.bytes(
-    document.new(title: "Žluť 🦉", footer: 'ů {page}')->contents()->heading("Kůň")->text(["Příliš ", document.bold("žluťoučký"), " kůň"], align: center)->code("let kůň = 1"),
+    document.new(title: "Žluť 🦉", footer: 'ů {page}')->contents()->heading("Kůň")->text(["Příliš ", document.bold("žluťoučký"), " kůň"], align: center)->code("let kůň = 1")->formula('\alpha + \text{kůň} = 1'),
     font: pdf.font(io.readBytes("font.ttf"), bold: io.readBytes("bold.ttf"))
 ))
 echo "{pdf.pages(doc)}"
