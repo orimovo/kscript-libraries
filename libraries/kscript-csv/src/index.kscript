@@ -1,95 +1,237 @@
 /// Reasons a CSV decode or encode can fail: bad quoting, bad line break, a control character, uneven column counts or a size limit.
 export enum Error { quote, lineBreak, character, columns, limit }
-/// Result of decode: the parsed rows, or an empty list with an error.
-export interface Decoded { rows: list<list<string>>, error: Error? }
-/// Result of encode: the CSV text, or empty text with an error.
-export interface Encoded { text: string, error: Error? }
+/// Characters that can stand between the cells of a row.
+export enum Separator { comma, semicolon, tab, pipe }
+/// Result of decode: the parsed rows, or an empty list with an error, the line it is on and a message for people.
+export interface Decoded { rows: list<list<string>>, error: Error?, line?: int, message?: string }
+/// Result of encode: the CSV text, or empty text with an error, the row it is in (the first is 1) and a message for people.
+export interface Encoded { text: string, error: Error?, row?: int, message?: string }
 
-fn valid(chars: list): bool {
-    for char in chars {
-        if char == "\u007f" or (char < " " and not (char in ["\t", "\r", "\n"])) { return false }
-    }
-    return true
+// The host holds at most this much in one value. The result around the rows
+// takes a few bytes too.
+fn maxBytes(): int => 1048320
+fn maxItems(): int => 10000
+
+fn markOf(separator: Separator): string => match separator {
+    Separator.comma => ","
+    Separator.semicolon => ";"
+    Separator.tab => "\t"
+    Separator.pipe => "|"
 }
 
-fn invalid(error: Error): Decoded => {rows: [], error: error}
+fn size(text: string): int => text->toBytes().length
 
-/// Parses CSV text of up to 8192 characters into rows of fields. Control characters other than tab and line breaks are rejected, and the result carries an Error instead of throwing.
-export fn decode(text: string): Decoded {
-    if text.length > 8192 { return invalid(Error.limit) }
-    let input = text->chars()
-    if not valid(input) { return invalid(Error.character) }
-    // The empty sentinel cannot occur in chars(). A final comma starts one
-    // more field, while a final line break finishes the last record.
-    let chars = input->push("")
-    var pos = 0
+// The offset of the first control character other than tab and line breaks.
+fn control(text: string): int? {
+    var first: int? = null
+    for byte in 0..33 {
+        let char = byte == 32 ? "\u007f" : [byte]->utf8Text() ?? ""
+        if char in ["\t", "\n", "\r"] or not text->contains(char) { continue }
+        let at = text->indexOf(char)
+        first = at->min(first ?? at)
+    }
+    return first
+}
+
+// The next 8 KiB, which split into fewer pieces than a list can hold. The cut
+// is between two characters and never inside CRLF.
+fn window(data: bytes, at: int): string {
+    var end = (at + 8192)->min(data.length)
+    while true {
+        let part = data->slice(at, end)->utf8Text()
+        if part != null and (end == data.length or not part->endsWith("\r")) { return part }
+        end -= 1
+    }
+    return ""
+}
+
+/// Names the separator that the first line uses most, outside quotes. Without any it is the comma.
+export fn separatorOf(text: string): Separator {
+    var best = Separator.comma
+    var most = 0
+    // A doubled or closing quote only adds an empty piece in between.
+    let line = text->before("\n")
+    if line->countOf('"') >= maxItems() { return best }
+    let pieces = line->split('"')
+    for each in [Separator.comma, Separator.semicolon, Separator.tab, Separator.pipe] {
+        var found = 0
+        for i in 0..pieces.length by 2 { found += pieces[i]->countOf(markOf(each)) }
+        if found > most {
+            most = found
+            best = each
+        }
+    }
+    return best
+}
+
+fn invalid(error: Error, line: int, message: string): Decoded => {rows: [], error: error, line: line, message: "Line {line}: {message}"}
+fn tooLarge(line: int): Decoded => invalid(Error.limit, line, "the rows up to here take more than 1 MiB")
+fn bareReturn(line: int): Decoded => invalid(Error.lineBreak, line, "a carriage return without a line feed")
+
+/// Parses CSV text into rows of fields. A blank line in a table of several columns is skipped. Rows of different lengths are an error unless uneven is set. The result carries an Error and its line instead of throwing. Only what one value can hold bounds the table: 10,000 rows, 10,000 fields in a row and 1 MiB.
+export fn decode(text: string, separator: Separator = comma, uneven: bool = false): Decoded {
+    let mark = markOf(separator)
+    let joint = '"' + mark + '"'
     var rows = []
-    while chars[pos] != "" {
-        if rows.length == 256 { return invalid(Error.limit) }
-        var row = []
-        while true {
-            if row.length == 64 { return invalid(Error.limit) }
-            var value = ""
-            if chars[pos] == '"' {
-                pos += 1
-                let start = pos
-                while true {
-                    if chars[pos] == "" { return invalid(Error.quote) }
-                    if chars[pos] == '"' {
-                        if chars[pos + 1] != '"' { break }
-                        pos += 1
-                    }
-                    pos += 1
-                }
-                value = chars->slice(start, pos)->join("")->replace('""', '"')
-                pos += 1
-                if not (chars[pos] in ["", ",", "\r", "\n"]) { return invalid(Error.quote) }
+    var row = []
+    // The cell being read. What its quotes hold is joined once a window, so a
+    // long cell is not copied for each of its lines.
+    var cell = ""
+    var held = []
+    var inside = false
+    var closed = false
+    var line = 1
+    var rowLine = 1
+    var quoteLine = 1
+    // What the rows take up as one value: each cell and each row adds 2.
+    var total = 0
+
+    let bad = control(text)
+    if bad != null { return invalid(Error.character, text->slice(0, bad)->countOf("\n") + 1, "a control character") }
+    let bytes = text->toBytes()
+    var at = text->startsWith("\ufeff") ? 3 : 0
+    while at < bytes.length or row.length > 0 or cell != "" or closed or inside {
+        let ended = at == bytes.length
+        if ended and inside { return invalid(Error.quote, quoteLine, "a quote that is never closed") }
+        // The last row ends with the text.
+        let part = ended ? "\n" : window(bytes, at)
+        at += ended ? 0 : size(part)
+        if inside and not part->contains('"') {
+            cell += part
+            total += size(part)
+            line += part->countOf("\n")
+            continue
+        }
+        let lines = part->split("\n")
+        for n in 0..lines.length {
+            let ends = n < lines.length - 1
+            let crlf = ends and lines[n]->endsWith("\r")
+            let body = crlf ? lines[n]->slice(0, -1) : lines[n]
+            let quotes = body->countOf('"')
+            let fresh = ends and row.length == 0 and cell == "" and not closed and not inside
+            if inside and quotes == 0 {
+                held->push(ends ? lines[n] + "\n" : lines[n])
+                total += size(lines[n]) + 1
+            } else if fresh and quotes == 0 {
+                if body->contains("\r") { return bareReturn(line) }
+                row = body->split(mark)
+                total += size(body) + row.length - 1
+            } else if fresh and body->startsWith('"') and body->endsWith('"') and quotes == 2 * body->slice(1, -1)->countOf(joint) + 2 {
+                // Every cell is in quotes and holds none.
+                row = body->slice(1, -1)->split(joint)
+                total += size(body) - row.length - 1
             } else {
-                let start = pos
-                while not (chars[pos] in ["", ",", "\r", "\n"]) {
-                    if chars[pos] == '"' { return invalid(Error.quote) }
-                    pos += 1
+                let pieces = body->split('"')
+                for i in 0..pieces.length {
+                    let piece = pieces[i]
+                    if i > 0 {
+                        // A quote mark stands before this piece.
+                        if inside {
+                            inside = false
+                            closed = true
+                        } else if closed {
+                            held->push('"')
+                            total += 1
+                            inside = true
+                            closed = false
+                        } else {
+                            if cell != "" { return invalid(Error.quote, line, "a quote inside a cell that does not start with one") }
+                            inside = true
+                            quoteLine = line
+                        }
+                    }
+                    if piece == "" { continue }
+                    if inside {
+                        held->push(piece)
+                        total += size(piece)
+                        continue
+                    }
+                    if closed and not piece->startsWith(mark) and not piece->startsWith("\r") { return invalid(Error.quote, line, "text after a closing quote") }
+                    if piece->contains("\r") { return bareReturn(line) }
+                    let cells = piece->split(mark)
+                    if row.length + cells.length > maxItems() { return invalid(Error.limit, line, "more than 10,000 cells in a row") }
+                    total += size(piece) + cells.length - 1
+                    if total > maxBytes() { return tooLarge(line) }
+                    for k in 0..cells.length {
+                        if k > 0 {
+                            row->push(cell + held->join(""))
+                            cell = ""
+                            held = []
+                            closed = false
+                        }
+                        cell += cells[k]
+                    }
                 }
-                value = chars->slice(start, pos)->join("")
+                if ends and inside {
+                    held->push(crlf ? "\r\n" : "\n")
+                    total += 2
+                } else if ends {
+                    if total > maxBytes() { return tooLarge(line) }
+                    row->push(cell + held->join(""))
+                }
             }
-            row = row->push(value)
-            if chars[pos] != "," { break }
-            pos += 1
+            if not ends { continue }
+            line += 1
+            if inside { continue }
+            // Nothing on the line, not even an empty cell in quotes.
+            let blank = fresh and body == ""
+            if not blank or rows.length == 0 or rows[0].length == 1 {
+                if rows.length == maxItems() { return invalid(Error.limit, rowLine, "more than 10,000 rows") }
+                if not uneven and rows.length > 0 and row.length != rows[0].length {
+                    return invalid(Error.columns, rowLine, "{row.length} instead of {rows[0].length} cells")
+                }
+                total += 4
+                if total > maxBytes() { return tooLarge(rowLine) }
+                rows->push(row)
+            }
+            row = []
+            cell = ""
+            held = []
+            closed = false
+            rowLine = line
         }
-        if rows.length > 0 and row.length != rows[0].length { return invalid(Error.columns) }
-        rows = rows->push(row)
-        if chars[pos] == "\r" {
-            pos += 1
-            if chars[pos] != "\n" { return invalid(Error.lineBreak) }
+        if held.length > 0 {
+            cell += held->join("")
+            held = []
         }
-        if chars[pos] == "\n" { pos += 1 }
     }
     return {rows: rows, error: null}
 }
 
-/// Writes rows as CSV with CRLF line breaks, quoting fields that need it. Rows must have the same nonzero column count, at most 256 rows and 64 columns and 8192 characters in total; control characters are rejected.
-export fn encode(rows: list<list<string>>): Encoded {
-    let tooLarge: Encoded = {text: "", error: Error.limit}
-    if rows.length > 256 { return tooLarge }
+fn unwritten(error: Error, row: int, message: string): Encoded => {text: "", error: error, row: row, message: "Row {row}: {message}"}
+
+/// Writes rows as CSV with CRLF line breaks, quoting fields that need it. Rows must have the same nonzero column count; control characters are rejected. The text is bounded only by what one value can hold, 1 MiB.
+export fn encode(rows: list<list<string>>, separator: Separator = comma): Encoded {
+    let mark = markOf(separator)
     var lines = []
-    var size = 0
+    var total = 0
+
     for row in rows {
-        if row.length > 64 { return tooLarge }
-        if row.length == 0 or row.length != rows[0].length { return {text: "", error: Error.columns} }
-        if lines.length > 0 { size += 2 }
-        var fields = []
-        for field in row {
-            if fields.length > 0 { size += 1 }
-            if size + field.length > 8192 { return tooLarge }
-            if not valid(field->chars()) { return {text: "", error: Error.character} }
-            // Quote a lone empty field so it survives even in the last row.
-            let quote = (row.length == 1 and field == "") or field->contains(",") or field->contains('"') or field->contains("\r") or field->contains("\n")
-            let value = if quote { '"' + field->replace('"', '""') + '"' } else { field }
-            size += value.length
-            if size > 8192 { return tooLarge }
-            fields = fields->push(value)
+        let number = lines.length + 1
+        if row.length == 0 { return unwritten(Error.columns, number, "no cells") }
+        if row.length != rows[0].length { return unwritten(Error.columns, number, "{row.length} instead of {rows[0].length} cells") }
+        var line = row->join(mark)
+        // Quote a lone empty field so it survives even in the last row.
+        if line == "" or line->contains('"') or line->contains("\n") or line->contains("\r") or line->countOf(mark) >= row.length {
+            // Every quote inside a cell is doubled, and a cell gets two.
+            if total + size(line) + line->countOf('"') + 3 * row.length > maxBytes() { return unwritten(Error.limit, number, "the text up to here is more than 1 MiB") }
+            line = row->map(fn(cell) => quoted(cell, mark, row.length == 1))->join(mark)
         }
-        lines = lines->push(fields->join(","))
+        // Each line break, and each item of the list of lines, takes 2.
+        total += size(line) + 2
+        if total > maxBytes() { return unwritten(Error.limit, number, "the text up to here is more than 1 MiB") }
+        lines->push(line)
     }
-    return {text: lines->join("\r\n"), error: null}
+    let text = lines->join("\r\n")
+    if control(text) != null {
+        for i in 0..rows.length {
+            if control(rows[i]->join("")) != null { return unwritten(Error.character, i + 1, "a control character") }
+        }
+    }
+    return {text: text, error: null}
+}
+
+fn quoted(cell: string, mark: string, lone: bool): string {
+    if not (cell->contains(mark) or cell->contains('"') or cell->contains("\n") or cell->contains("\r") or (lone and cell == "")) { return cell }
+    return '"' + cell->replace('"', '""') + '"'
 }

@@ -84,7 +84,7 @@ echo "passed"
 
     for script, error in [
         ('echo hostRead("secret")', "KS_CALL"),
-        ('echo csv.valid([])', "KS_PRIVATE"),
+        ('echo csv.control("")', "KS_PRIVATE"),
         ('echo query.unescape("x", false)', "KS_PRIVATE"),
         ('echo csv.decode(42)', "KS_TYPE"),
         ('echo query.encode("x")', "KS_TYPE"),

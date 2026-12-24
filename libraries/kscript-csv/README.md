@@ -1,34 +1,50 @@
 # Comma-separated text
 
-`kscript/csv` reads and writes small rectangular tables in memory. Both operations are pure. The caller chooses where text comes from and where it goes.
+`kscript/csv` reads and writes tables as text. Both operations are pure: you choose where the text comes from and where it goes. Use [kscript/convert](../kscript-convert/README.md) to read rows as maps, with numbers.
 
 ```kscript
 import "kscript/csv" as csv
 
-let table: csv.Decoded = csv.decode("item,id\n\"tea, black\",007\n")
-if table.error != null => throw Csv "Could not decode the input table"
-let file: csv.Encoded = csv.encode(table.rows)
-if file.error != null => throw Csv "Could not encode the output table"
+let table = csv.decode("item;id\n\"tea; black\";007\n", separator: semicolon)
+if table.error != null => throw Csv(message: table.message ?? "", line: table.line)
+echo table.rows
+
+let file = csv.encode(table.rows)
+if file.error != null => throw Csv(message: file.message ?? "", row: file.row)
 echo file.text
+
+let broken = csv.decode("item,id\ntea,\"007\nmilk,8")
+echo broken.error
+echo broken.message
 ```
 
-`decode(text: string)` returns `rows: list<list<string>>` and `error: Error?`.
-`encode(rows: list<list<string>>)` returns `text: string` and `error: Error?`.
-A null error means success. On failure the result contains an empty list or empty string. Check `error` before using the data.
+| Call | Gives |
+| --- | --- |
+| `decode(text, separator: comma, not uneven)` | `rows: list<list<string>>`, or no rows with `error`, `line` and `message` |
+| `encode(rows, separator: comma)` | `text: string`, or no text with `error`, `row` and `message` |
+| `separatorOf(text)` | The separator that the first line uses most, or `comma`. Pass it to `decode` when a file can hold either |
 
-* All cells, including headings, are strings. Spaces, tabs, leading zeroes and Unicode are preserved.
-* Separate rows with LF or CRLF. Double a quote inside a quoted field. Quoted fields can contain commas, CR and LF. Output uses CRLF between rows and doubles embedded quotes.
-* Empty input means zero rows. A blank line means one empty cell. A final line break terminates the last row. A trailing comma adds an empty cell. The writer quotes a lone empty cell as `""` to distinguish it from an empty table.
-* Both the source and the encoded output have a limit of 8,192 Unicode scalar values. Check the encoded result even after successful decoding because canonical line breaks and quoting can increase the size.
+Check `error` before you use the data. It is null on success. `line` counts lines of the text from 1, so a row whose cells hold line breaks takes several.
+
+| Rule | Detail |
+| --- | --- |
+| Separators | `comma`, `semicolon`, `tab` and `pipe`. Only the one you name splits cells |
+| Cells | Always text, headings included. Spaces, leading zeroes and Unicode stay. `"007"` stays `"007"` |
+| Quotes | A quoted cell can hold separators and line breaks. Double a quote inside it. Quotes stand around a whole cell |
+| Rows | End with LF or CRLF. Output uses CRLF between rows |
+| Blank lines | Skipped in a table of several columns. One empty cell in a table of one column, which the writer spells `""` |
+| Row lengths | All the same, unless you pass `uneven` |
+| Byte order mark | Dropped at the start |
+| Formulas | Text such as `=1+1` is kept as it is and never run. A spreadsheet can run it, so check cells from strangers before you hand it one |
 
 | Error | Reason |
 | --- | --- |
-| `csv.Error.quote` | Misplaced or unterminated quote, or text following a closing quote |
-| `csv.Error.lineBreak` | Bare CR outside a quoted field |
-| `csv.Error.character` | DEL or a C0 control other than tab, CR and LF |
-| `csv.Error.columns` | A row has zero fields or a different width from the first row |
-| `csv.Error.limit` | Too much text, more than 256 rows or more than 64 fields per row |
+| `csv.Error.quote` | A quote inside a plain cell, text after a closing quote, or a quote that is never closed. `line` is where it opened |
+| `csv.Error.lineBreak` | A CR without an LF outside quotes |
+| `csv.Error.character` | DEL or a control character other than tab, CR and LF |
+| `csv.Error.columns` | A row without cells, or with more or fewer than the first |
+| `csv.Error.limit` | More than one value can hold: 10,000 rows, 10,000 cells in a row or 1 MiB. `message` names which |
 
-The writer preserves formula-like strings. Apply a spreadsheet policy separately if the destination evaluates cell contents.
+Reading takes time in proportion to the text. Rows count toward the size too, with about 2 bytes for each cell and each row, so many short cells reach 1 MiB before the text does.
 
 See the [locked CSV and query example](../../examples/codecs/README.md) and [test cases](src/csv.test.kscript).

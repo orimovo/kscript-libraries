@@ -21,7 +21,7 @@ fn testEscaping() {
 }
 
 fn testMalformed() {
-    for bad in ['"', 'x"y', ' "x"', '"a" ', '"a"x', '"a""', '"a","b'] {
+    for bad in ['"', 'x"y', ' "x"', '"a" ', '"a"x', '"a""', '"a","b', '","a"b,"'] {
         let result = csv.decode(bad)
         assert(result.error == csv.Error.quote and result.rows == [])
     }
@@ -36,20 +36,80 @@ fn testMalformed() {
     assert(failure.error == csv.Error.columns and failure.text == "")
 }
 
+fn testLines() {
+    // The line in the file, with the lines inside quotes counted.
+    for text, line in {'a,b\n1,2\n3': 3, 'a,b\n"x\ny",2\n3': 4, 'a,b\n1,"x\ny': 2, 'a\nx"y': 2, 'a\n"b"c': 2, 'a\n\nb,c': 3} {
+        let result = csv.decode(text->replace("\\n", "\n"))
+        assert(result.error != null and result.line == line)
+        assert((result.message ?? "")->contains(line->toString()))
+        let crlf = csv.decode(text->replace("\\n", "\r\n"))
+        assert(crlf.error == result.error and crlf.line == line)
+    }
+    assert(csv.decode("a\r\nb\rc").line == 2)
+    assert(csv.decode("a\r\n\"b\"\rc").error == csv.Error.lineBreak)
+    assert(csv.decode("a\nb\n\u0001").line == 3)
+    let failure = csv.encode([["a"], ["b"], ["c", "d"]])
+    assert(failure.row == 3 and (failure.message ?? "")->contains("3"))
+    assert(csv.encode([["a"], ["\u007f"]]).row == 2)
+    let fine = csv.decode("a")
+    assert(fine.line == null and fine.message == null)
+}
+
+fn testSeparators() {
+    let rows = [["name", "size"], ["tea; black, \"loose\"", "1,5"], ["a\tb|c", "x\ny"]]
+    for each in [csv.Separator.comma, csv.Separator.semicolon, csv.Separator.tab, csv.Separator.pipe] {
+        let text = csv.encode(rows, separator: each).text
+        assert(csv.decode(text, separator: each).rows == rows)
+        assert(csv.separatorOf(text) == each)
+    }
+    assert(csv.decode("a;b\n1,5;2", separator: semicolon).rows == [["a", "b"], ["1,5", "2"]])
+    assert(csv.decode("a;b").rows == [["a;b"]])
+    assert(csv.encode([["1,5", "a;b"]], separator: semicolon).text == '1,5;"a;b"')
+    assert(csv.separatorOf('"a;b;c",d' + "\n1;2;3;4") == csv.Separator.comma)
+    assert(csv.separatorOf("") == csv.Separator.comma and csv.separatorOf("name") == csv.Separator.comma)
+}
+
+fn testUneven() {
+    assert(csv.decode("a,b\n\n1,2\n\n\n").rows == [["a", "b"], ["1", "2"]])
+    assert(csv.decode('a,b' + "\n" + '""' + "\n1,2").error == csv.Error.columns)
+    let text = "1,2,3\n4\n\n5,6"
+    assert(csv.decode(text).line == 2)
+    assert(csv.decode(text, uneven).rows == [["1", "2", "3"], ["4"], ["5", "6"]])
+}
+
+fn testMarkAtStart() {
+    assert(csv.decode("\ufeffid,name\n1,Zoë").rows[0] == ["id", "name"])
+    assert(csv.decode("\ufeff\"id\",name").rows == [["id", "name"]])
+    assert(csv.decode("\ufeff").rows == [])
+    assert(csv.decode("a\ufeff").rows == [["a\ufeff"]])
+}
+
+fn testLarge() {
+    // Cells, quotes, CRLF and wide characters all fall on the places where a
+    // long text is cut.
+    var rows = []
+    for i in 0..1200 { rows = rows->push(["{i}", "雪"->repeat(i % 7), "a, \"b\"\r\nc", ""]) }
+    let file = csv.encode(rows)
+    assert(file.error == null and file.text.length > 8192 * 3)
+    let result = csv.decode(file.text)
+    assert(result.error == null and result.rows == rows)
+    let long = "x\n\"雪"->repeat(20000)
+    assert(csv.decode(csv.encode([[long, "y"]]).text).rows == [[long, "y"]])
+}
+
 fn testLimits() {
-    let full = "雪"->repeat(8192)
-    assert(csv.encode(csv.decode(full).rows).text == full)
-    let quoted = '"'->repeat(8192)
-    assert(csv.encode(csv.decode(quoted).rows).text == quoted)
-    assert(csv.decode(full + "a").error == csv.Error.limit)
-    assert(csv.encode([[full, ""]]).error == csv.Error.limit)
-    assert(csv.encode([['"'->repeat(4096)]]).error == csv.Error.limit)
-    let records = csv.decode("x\n"->repeat(256)).rows
-    assert(records.length == 256 and csv.encode(records).error == null)
-    assert(csv.decode("x\n"->repeat(257)).error == csv.Error.limit)
-    assert(csv.encode(records->push(["x"])).error == csv.Error.limit)
-    let row = csv.decode(","->repeat(63)).rows[0]
-    assert(row.length == 64 and csv.encode([row]).error == null)
-    assert(csv.decode(","->repeat(64)).error == csv.Error.limit)
-    assert(csv.encode([row->push("")]).error == csv.Error.limit)
+    let records = csv.decode("x,y\n"->repeat(10000)).rows
+    assert(records.length == 10000 and csv.encode(records).error == null)
+    let many = csv.decode("x\n"->repeat(10001))
+    assert(many.error == csv.Error.limit and many.line == 10001 and many.rows == [])
+    assert(csv.decode(","->repeat(9999)).rows[0].length == 10000)
+    assert(csv.decode(","->repeat(10000)).error == csv.Error.limit)
+    // One value holds 1 MiB, with 2 bytes for each cell and each row.
+    let wide = "x"->repeat(500000)
+    assert(csv.decode("{wide}\n{wide}").rows.length == 2)
+    let full = csv.decode("{wide}\n{wide}\n{wide->slice(0, 48500)}")
+    assert(full.error == csv.Error.limit and full.line == 3)
+    assert(csv.encode([['"'->repeat(600000)]]).error == csv.Error.limit)
+    let marks = csv.decode('"'->repeat(100000))
+    assert(marks.rows[0][0].length == 49999)
 }
