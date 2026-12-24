@@ -1,0 +1,112 @@
+import "kscript/markdown" as markdown
+
+fn same(source: string, expected: string) {
+    let out = markdown.render(source)
+    if out != expected { echo "{source}\n  got  {out}\n  want {expected}" }
+    assert(out == expected)
+}
+
+// Lines of one paragraph, item or quote belong together.
+same("Line one\nline two\n  line three", "<p>Line one\nline two\nline three</p>")
+same("- one\n  goes on\n- two\nlazy", "<ul><li>one\ngoes on</li><li>two\nlazy</li></ul>")
+same("*a\nb* [c\nd](/e)", "<p><em>a\nb</em> <a href=\"/e\">c\nd</a></p>")
+same("Text\n# Head\nmore", "<p>Text</p><h1>Head</h1><p>more</p>")
+same("one  \ntwo\\\nthree \nfour  ", "<p>one<br>two<br>three\nfour</p>")
+
+// Numbered lists count from the first number, which is a plain number.
+same("1. first\n2. second", "<ol><li>first</li><li>second</li></ol>")
+same("3) a\n4) b", "<ol><li value=\"3\">a</li><li>b</li></ol>")
+same("7. a\n\n   b\n\n   - c\n     1. d\n8. e", "<ol><li value=\"7\"><p>a</p><p>b</p><ul><li>c<ol><li>d</li></ol></li></ul></li><li><p>e</p></li></ol>")
+same("1. a\n2) b\n- c\n+ d\n* e", "<ol><li>a</li></ol><ol><li value=\"2\">b</li></ol><ul><li>c</li></ul><ul><li>d</li></ul><ul><li>e</li></ul>")
+same("010. a", "<ol><li value=\"10\">a</li></ol>")
+same("In\n1986. a year\n1. a list", "<p>In\n1986. a year</p><ol><li>a list</li></ol>")
+for source in ["1234567890. a", "1.a", "1 . a", "-1. a", "١. a", "-a", "\\- a", "1\\. a"] {
+    let out = markdown.render(source)
+    assert(not out->contains("<li") and out->startsWith("<p>"))
+}
+
+// Items hold any block. Four spaces or a tab nest as well as two.
+same("- one\n    - four\n- two\n\t- tab", "<ul><li>one<ul><li>four</li></ul></li><li>two<ul><li>tab</li></ul></li></ul>")
+same("- a\n\n  ```js\n  b\n    c\n\n  d\n  ```\n- e", "<ul><li><p>a</p><pre><code class=\"language-js\">b\n  c\n\nd\n</code></pre></li><li><p>e</p></li></ul>")
+same("1. a\n   > b\n   > - c\n\n   | d |\n   |---|\n   | e |", "<ol><li><p>a</p><blockquote><p>b</p><ul><li>c</li></ul></blockquote><table><thead><tr><th>d</th></tr></thead><tbody><tr><td>e</td></tr></tbody></table></li></ol>")
+same("- # a\n- - b\n-\n- c", "<ul><li><h1>a</h1></li><li><ul><li>b</li></ul></li><li></li><li>c</li></ul>")
+
+// Task lists.
+same("- [ ] a\n- [x] **b**\n1. [X] c\n- [y] d\n- [ ]", "<ul><li><input type=\"checkbox\" disabled> a</li><li><input type=\"checkbox\" checked disabled> <strong>b</strong></li></ul><ol><li><input type=\"checkbox\" checked disabled> c</li></ol><ul><li>[y] d</li><li>[ ]</li></ul>")
+same("[x] a", "<p>[x] a</p>")
+
+// Pictures. The words between the brackets are plain text.
+same("![A glider](/glider.png)", "<p><img src=\"/glider.png\" alt=\"A glider\"></p>")
+same("![a *b* `c`](https://e.org/x.png 'A \"B\"')", "<p><img src=\"https://e.org/x.png\" alt=\"a b c\" title=\"A &quot;B&quot;\"></p>")
+same("[![a](/b.png)](/c) ![d [e](/f)](/g) ![](/h) \\![i](/j)", "<p><a href=\"/c\"><img src=\"/b.png\" alt=\"a\"></a> <img src=\"/g\" alt=\"d e\"> <img src=\"/h\" alt=\"\"> !<a href=\"/j\">i</a></p>")
+for url in ["#a", "mailto:a@b.org", "a.png", "http://e.org/a.png"] {
+    assert(not markdown.render("![x](" + url + ")")->contains("<img"))
+}
+
+// Marks.
+same("~~a~~ ~b~ ~~~c~~~ ~~d~", "<p><del>a</del> <del>b</del> ~~~c~~~ ~~d~</p>")
+same("_a_ __b__ ***c*** _d **e**_ snake_case_name 2 * 3 * 4", "<p><em>a</em> <strong>b</strong> <em><strong>c</strong></em> <em>d <strong>e</strong></em> snake_case_name 2 * 3 * 4</p>")
+same("**a*b*c** *a _b* c_ **「a」**は", "<p><strong>a<em>b</em>c</strong> <em>a _b</em> c_ <strong>「a」</strong>は</p>")
+same("2 \\* 3 \\* 4 \\_a\\_ \\[b](/c) \\a \\\\", "<p>2 * 3 * 4 _a_ [b](/c) \\a \\</p>")
+for mark in ["\\*", "*a", "\\[", "~", "!["] { same(mark, "<p>" + mark->replace("\\", "") + "</p>") }
+same("``a `b` c`` `` ` `` `d\ne` `f\\` ``g`", "<p><code>a `b` c</code> <code>`</code> <code>d e</code> <code>f\\</code> ``g`</p>")
+same("[*a](/b)* [c [d](/e) f](/g)", "<p><a href=\"/b\">*a</a>* [c <a href=\"/e\">d</a> f](/g)</p>")
+
+// Headings, lines, quotes and code.
+same("Title\n=====\nTwo\nlines\n---\n## Closed ## \n# C#\n#", "<h1>Title</h1><h2>Two\nlines</h2><h2>Closed</h2><h1>C#</h1><h1></h1>")
+same("a\n\n---\n* * *\n___\n--", "<p>a</p><hr><hr><hr><p>--</p>")
+same("> a\n> b\nc\n>\n> - d\n> > e\n\n> f", "<blockquote><p>a\nb\nc</p><ul><li>d</li></ul><blockquote><p>e</p></blockquote></blockquote><blockquote><p>f</p></blockquote>")
+same("````md\n```js\nx\n```\n````\n~~~ kscript-x y\n```\n~~~  \na", "<pre><code class=\"language-md\">```js\nx\n```\n</code></pre><pre><code class=\"language-kscript-x\">```\n</code></pre><p>a</p>")
+same("    a <b>\n\n      c\n\nd\n    e", "<pre><code>a &lt;b&gt;\n\n  c\n</code></pre><p>d\ne</p>")
+same("```\na", "<pre><code>a\n</code></pre>")
+for label in ["x\"onload=y", "a<b", "a/b", "a'b", "é", "x"->repeat(33)] {
+    assert(markdown.render("```" + label + "\n```") == "<pre><code></code></pre>")
+}
+
+// Tables need no mark at the ends of a row, but one between or beside the cells.
+same("a | b\n--- | ---\n1 | 2\nc", "<table><thead><tr><th>a</th><th>b</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr><tr><td>c</td></tr></tbody></table>")
+same("intro\n| a |\n|:-:|\n> b", "<p>intro</p><table><thead><tr><th>a</th></tr></thead><tbody></tbody></table><blockquote><p>b</p></blockquote>")
+same("| a \\| *b* |\n|---|", "<table><thead><tr><th>a | <em>b</em></th></tr></thead><tbody></tbody></table>")
+
+// Web addresses. They are linked in full or not at all.
+fn linked(source: string): list<string> => markdown.render(source)->split('href="')->skip(1)->map(fn(part) => part->before('"'))
+for source in ["https://e.org/x", "See https://e.org/x.", "(https://e.org/x)", "<https://e.org/x>", "**https://e.org/x**", "- https://e.org/x\n- b", "「https://e.org/x」", "[https://e.org/x](https://e.org/x)", "https://e.org/x, y", "https://e.org/x?"] {
+    assert(linked(source) == ["https://e.org/x"])
+}
+assert(linked("https://e.org/a?b=1&c=2#d <a@b.org>") == ["https://e.org/a?b=1&amp;c=2#d", "mailto:a@b.org"])
+for source in ["xhttps://e.org", "https://", "https://localhost", "https://e.org/%20", "https://e.org/a_(b)", "https://user:pw@e.org", "https://e.orgé", "http://e.org", "`https://e.org`", "https://e.org\\@evil.org", "[a](https://e.org/%2f)", "<https://e.org/\"x>", "https:\\//e.org"] {
+    assert(linked(source) == [])
+}
+
+// A title, with or without angle brackets around the address.
+same("[a](/b \"c\") [d](</e> 'f') [g]( /h (i) )", "<p><a href=\"/b\" title=\"c\">a</a> <a href=\"/e\" title=\"f\">d</a> <a href=\"/h\" title=\"i\">g</a></p>")
+for source in ["[a](/b \"c)", "[a](/b c)", "[a](</b)", "[a](/b\"c\")", "[a] (/b)", "[a](/b(c))", "[a]()", "[a][b]"] { assert(linked(source) == []) }
+
+// No spelling of another scheme or another host becomes an address.
+let bad = [
+    "javascript:alert(1)", "JaVaScRiPt:alert", "javascript&colon;alert", "javascript&#58;alert", "&#106;avascript:alert", "java\tscript:alert", "java\u0001script:alert", "\u0001javascript:alert", "\u00a0javascript:alert", "javascript\\:alert", "\\javascript:alert", "</b>javascript:alert",
+    "data:text/html,x", "data:image/svg+xml;base64,PHN2Zz4=", "DATA:image/png,x", "vbscript:x", "file:///etc/passwd", "blob:https://e.org/x", "view-source:https://e.org",
+    "//evil.org", "\\//evil.org", "/\\/evil.org", "/\\evil.org", "\\/\\/evil.org", "/&#47;evil.org", "/&sol;evil.org", "&#x2f;/evil.org", "/%2fevil.org", "/\t/evil.org", "/\u0001/evil.org", "\\\\evil.org", "https:/\\evil.org", "https:evil.org", "https:/evil.org", "https:///evil.org", "HTTPS://evil.org", "http://evil.org", "https://user@evil.org", "https://user:pw@evil.org", "https://e.org\\@evil.org", "https://e.org%2eevil.org", "https://.evil.org", "https://evil..org", "https://[::1]/", "https://évil.org",
+    "/a\"onerror=alert", "/a'onerror=alert", "/a`b", "/a<b>", "/a\u0002b", "/" + "a"->repeat(1024), "https://e.org/" + "a"->repeat(1024),
+]
+for url in bad {
+    for source in ["[x](" + url + ")", "[x](<" + url + ">)", "![x](" + url + ")", "![x](<" + url + "> \"t\")", "<" + url + ">", "- [x](" + url + ")\n\n|![x](" + url + ")|\n|---|"] {
+        let out = markdown.render(source)
+        assert(not out->contains("href=") and not out->contains("src=") and not out->contains("<a") and not out->contains("<img"))
+    }
+}
+
+// Nothing leaves the attribute or the tag it is written in.
+let breakout = "\"><script>alert(1)</script><img src=x onerror='y'> &quot;"
+let shown = "&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;&lt;img src=x onerror=&#39;y&#39;&gt; &amp;quot;"
+same("![" + breakout + "](/a)", "<p><img src=\"/a\" alt=\"" + shown + "\"></p>")
+same("[" + breakout + "](/a)", "<p><a href=\"/a\">" + shown + "</a></p>")
+let title = "\\\"><script>alert(1)</script><img src=x onerror='y'> &quot;"
+same("![a](/b \"" + title + "\")", "<p><img src=\"/b\" alt=\"a\" title=\"" + shown + "\"></p>")
+same("[a](/b \"" + title + "\")", "<p><a href=\"/b\" title=\"" + shown + "\">a</a></p>")
+for source in ["1. X", "3. X\n\n   X", "- [ ] X", "> X", "~~X~~", "_X_", "X\n---", "a|X\n-|-\nX|X", "    X", "```X\nX\n```", "a  \nX", "\\X", "`X", "[X", "![X](X)", "<X>", "&X;", "X\nX\n="] {
+    let out = markdown.render(source->replace("X", breakout))
+    assert(not out->contains("<script") and not out->contains("<img") and not out->contains("onerror='"))
+}
+
+echo "markdown"

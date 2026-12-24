@@ -1,0 +1,33 @@
+import "kscript/markdown" as markdown
+
+fn refused(source: string): bool {
+    try { let _ = markdown.render(source) } catch MarkdownError { return true }
+    return false
+}
+
+// Quotes and lists stop at a fixed depth. What is left is text.
+assert(markdown.render(">"->repeat(5000) + "a")->split("<blockquote>").length == 14)
+assert(markdown.render("- "->repeat(4000) + "a")->split("<ul>").length == 8)
+assert(markdown.render("1. "->repeat(3000) + "a")->split("<ol>").length == 8)
+assert(markdown.render("> - "->repeat(2000) + "a")->split("<blockquote>").length < 8)
+// So do marks and links inside each other.
+let marks = markdown.render("*a **b "->repeat(700) + "c** d*"->repeat(700))
+assert(marks->split("<em>").length + marks->split("<strong>").length < 40 and marks->contains("c"))
+let links = markdown.render("["->repeat(3000) + "a" + "](/b)"->repeat(1000))
+assert(links->split("<a ").length == 2)
+let pictures = markdown.render("!["->repeat(1000) + "a" + "](/b)"->repeat(1000))
+assert(pictures == '<p><img src="/b" alt="a"></p>')
+
+// A page of the smallest blocks is read in full, up to the limit. One item
+// more is refused in portable.py.
+assert(markdown.render("- a\n"->repeat(4999))->split("<li>").length == 5000)
+let quotes = (">"->repeat(14) + "\n\n")->repeat(714)
+// Each character here becomes 12, so this is the longest output there is.
+let label = "[](#" + "𝒳"->repeat(1000) + ")\n"
+assert(markdown.render(quotes + label->repeat(53)).length < 1000000)
+
+// Text of any kind goes through. Only its size and NUL are refused.
+for source in ["a"->repeat(9999), "\t"->repeat(9999), "|"->repeat(9999), "\u0001"->repeat(9999), "a\n"->repeat(1000), "\n"->repeat(9999), "# a\n"->repeat(500), "```\n"->repeat(1000), "𝒳"->repeat(9999)] { assert(not refused(source)) }
+for source in ["a"->repeat(10000), "- " + "a"->repeat(9998), "\n"->repeat(10000), "a\n"->repeat(32769), "```\na\u0000b\n```"] { assert(refused(source)) }
+
+echo "markdown-limits"
