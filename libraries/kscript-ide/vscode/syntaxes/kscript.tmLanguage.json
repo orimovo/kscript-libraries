@@ -68,13 +68,66 @@
       ]
     },
     {
-      "match": "\\b(fn|type|enum|interface|class)\\s+([[:alpha:]_]\\w*)",
+      "match": "\\b(fn|type|enum|interface|struct|class)\\s+([[:alpha:]_]\\w*)",
       "captures": {
         "1": {
           "name": "storage.type.kscript"
         },
         "2": {
           "name": "entity.name.kscript"
+        }
+      }
+    },
+    {
+      "match": "\\b(error)\\s+([[:alpha:]_]\\w*)(?=\\s*\\{)",
+      "captures": {
+        "1": {
+          "name": "storage.type.kscript"
+        },
+        "2": {
+          "name": "entity.name.kscript"
+        }
+      }
+    },
+    {
+      "match": "\\b(json)\\s+([[:alpha:]_]\\w*)\\s+(for)\\s+([[:alpha:]_][\\w.]*)(?:\\s+(strict)(?=\\s*\\{))?",
+      "captures": {
+        "1": {
+          "name": "storage.type.kscript"
+        },
+        "2": {
+          "name": "entity.name.kscript"
+        },
+        "3": {
+          "name": "keyword.control.kscript"
+        },
+        "4": {
+          "name": "entity.name.kscript"
+        },
+        "5": {
+          "name": "storage.modifier.kscript"
+        }
+      }
+    },
+    {
+      "match": ":\\s*(private)(?:\\s+(set))?(?=\\s+[[:alpha:]_])",
+      "captures": {
+        "1": {
+          "name": "storage.modifier.kscript"
+        },
+        "2": {
+          "name": "storage.modifier.kscript"
+        }
+      }
+    },
+    {
+      "match": "(->)\\s*(can)(?=\\s*\\()",
+      "captures": {
+        "1": {
+          "name": "keyword.operator.kscript"
+        },
+        "2": {
+          "name": "keyword.control.kscript"
         }
       }
     },

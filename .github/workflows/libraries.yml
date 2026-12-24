@@ -234,7 +234,9 @@ jobs:
         run: python -B tests/builds.py
       - name: Test candidate services against the compiler hosts
         working-directory: toolchain
-        run: cargo test --locked --features host,mcp,lsp,debug --test debug --test mcp --test lsp --test process --test connect --test io
+        run: >-
+          cargo test --locked --features host,mcp,lsp,debug --test it --
+          debug:: mcp:: lsp:: process:: connect:: io::
       - name: Build the host from kscript-lang main
         working-directory: toolchain
         run: cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins

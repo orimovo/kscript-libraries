@@ -15,6 +15,19 @@ IDE = ROOT / "libraries/kscript-ide"
 # Contextual words are block heads, not lexer keywords. The grammar colours them
 # at the start of a line before a block.
 BLOCK_HEADS = ["model", "routes", "app", "policy", "component", "on"]
+# Words that are keywords only where a declaration puts them, each with such a
+# place. `set` and `json` stay ordinary words anywhere else.
+DECLARATION_WORDS = {
+    "struct": "struct User {",
+    "error": "export error Gone { id: int }",
+    "json": "json Api for User strict {",
+    "for": "json Api for User {",
+    "strict": "json Api for lib.User strict {",
+    "private": "    secret?: private string",
+    "set": "    hits: private set int = 0",
+    "can": "fn show(id: int): int->can(owner) => id",
+}
+ORDINARY = {"set": "names->set(1)", "json": "let json = 1", "error": "echo error", "can": "echo can(1)"}
 # One line per construct so every lexer keyword appears in a keyword position.
 PROBE = """import "kscript/x" as x with y
 let a = 1
@@ -107,6 +120,10 @@ def main():
     heads = {w: f"{w} {{ }}" for w in BLOCK_HEADS}
     missing = [w for w, line in heads.items() if not covered(grammar, w, line)]
     assert not missing, f"the grammar does not colour block heads: {missing}"
+    missing = [w for w, line in DECLARATION_WORDS.items() if not covered(grammar, w, line)]
+    assert not missing, f"the grammar does not colour declaration words: {missing}"
+    coloured = [w for w, line in ORDINARY.items() if covered(grammar, w, line)]
+    assert not coloured, f"the grammar colours ordinary words as keywords: {coloured}"
     # A view's tag header ends at `>` or `/>`, never at `>=`.
     end = re.compile(grammar["repository"]["k-tag"]["end"])
     assert end.search("x>") and end.search("x />") and not end.search("x >= 1"), end.pattern
