@@ -17,6 +17,7 @@ assert(made?.createdAt != null and made?.createdAt == made?.updatedAt)
 let id = made?.id ?? 0
 let subject = made?.subject ?? ""
 assert(accounts->create(jo, password) == null and accounts->create(sam, "short") == null)
+assert(accounts->create(sam, "") == null)
 
 assert(accounts->find(id)?.subject == subject)
 assert(accounts->findAddress("JO@EXAMPLE.test")?.id == id)

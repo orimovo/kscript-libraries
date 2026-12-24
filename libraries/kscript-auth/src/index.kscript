@@ -379,8 +379,10 @@ export struct Accounts {
     }
 
     /// Make an account outside the sign-up form. Without a password the person signs in with a mailed link. Null when the address is taken or a value is not allowed.
-    fn create(address: email, password: string = "", name: string = "", facts: map? = null, verified: bool = false): User? {
-        return one(owned(this.key->reveal(), "create", ["{address}", password, name, json(facts), verified ? "1" : "0"]))
+    fn create(address: email, password: string? = null, name: string = "", facts: map? = null, verified: bool = false): User? {
+        // An empty field of a form is a mistake, not a wish for no password.
+        if password == "" { return null }
+        return one(owned(this.key->reveal(), "create", ["{address}", password ?? "", name, json(facts), verified ? "1" : "0"]))
     }
 
     /// Bring in an account with its Argon2id hash. Another kind of hash is not kept. Times are in milliseconds.
