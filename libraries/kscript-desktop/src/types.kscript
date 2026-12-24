@@ -2,9 +2,64 @@
 export type Seconds with [int] { min: 1, max: 4 }
 /// Outcome of a desktop prompt, including denied, invalid, unavailable and protocol failures.
 export enum Answer { accepted, cancelled, timeout, denied, invalid, unavailable, protocol }
+
 export type Pixels with [int] { min: 1, max: 8192 }
+/// A colour: #rgb, #rrggbb, #rrggbbaa, a name such as teal, or accent for the
+/// accent colour of the system. accent/50 is half as strong.
+export type Colour with [string] { pattern: '#[0-9a-fA-F]{3}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8}|accent(/[0-9]{1,2})?|transparent|black|white|gray|grey|red|orange|yellow|green|teal|blue|indigo|purple|pink|brown' }
 /// The colours of a window: those of the system, or always light or dark.
 export enum Scheme { system, light, dark }
+/// The system a window looks like. `here` is the one it runs on.
+export enum System { here, macos, windows, gnome }
+export enum Titlebar { system, none }
+export enum Weight { regular, medium, bold }
+
+/// How something looks. What is left out stays as it was.
+export struct Paint {
+    background?: Colour
+    /// The lower end of a gradient that starts at background.
+    backgroundEnd?: Colour
+    color?: Colour
+    border?: Colour
+    borderWidth?: float
+    radius?: float
+    shadow?: Colour
+    shadowY?: float
+    shadowBlur?: float
+    /// A line around the outside, such as the one that marks the focus.
+    ring?: Colour
+    ringWidth?: float
+    opacity?: float
+}
+
+/// Changes to the look of an element, or of every element of a kind.
+export struct Style {
+    background?: Colour
+    backgroundEnd?: Colour
+    color?: Colour
+    border?: Colour
+    borderWidth?: float
+    radius?: float
+    shadow?: Colour
+    shadowY?: float
+    shadowBlur?: float
+    ring?: Colour
+    ringWidth?: float
+    opacity?: float
+    width?: float
+    height?: float
+    minWidth?: float
+    paddingX?: float
+    paddingY?: float
+    margin?: float
+    size?: float
+    weight?: Weight
+    hover?: Paint
+    pressed?: Paint
+    focus?: Paint
+    disabled?: Paint
+    selected?: Paint
+}
 
 /// One piece of a window. Build it with text, button, column and the others.
 export struct Element {
@@ -14,4 +69,5 @@ export struct Element {
     /// What to do when it is used. The function returns the next state.
     onClick?: function
     onChange?: function
+    onEnter?: function
 }

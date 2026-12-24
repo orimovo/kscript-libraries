@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Drive kscript/desktop windows with a scripted window program.
+
+python3 -B tests/window.py /path/to/kscript
+
+The stand-in speaks the provider frames and plays events a person could cause,
+late ones included. It needs no display."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+
+FAKE = '''#!%s -I
+import json, struct, sys
+events = json.loads(%r)
+log = open(%r, "a")
+def read():
+    size = sys.stdin.buffer.read(4)
+    if len(size) < 4: sys.exit()
+    data = sys.stdin.buffer.read(struct.unpack("<I", size)[0])
+    fields = []
+    while data:
+        n = struct.unpack("<I", data[:4])[0]
+        fields.append(data[4:4 + n].decode()); data = data[4 + n:]
+    return fields
+def write(*fields):
+    data = b"".join(struct.pack("<I", len(f.encode())) + f.encode() for f in ("", *fields))
+    sys.stdout.buffer.write(struct.pack("<I", len(data)) + data); sys.stdout.buffer.flush()
+while True:
+    fields = read()
+    log.write(json.dumps(fields) + "\\n"); log.flush()
+    if fields[0] == "window.next":
+        event = events.pop(0) if events else {"n": 0, "kind": "closed"}
+        write(*([json.dumps(event)] if event else []))
+    else:
+        write()
+'''
+
+ROWS = '''import "kscript/desktop" as ui
+fn rows(names: list<string>): ui.Element => ui.column(names->map(fn(name) => ui.button("Delete", fn() => names->filter(fn(other) => other != name)KEY)))
+let start: list<string> = ["milk", "tea", "oats"]
+echo ui.window("Rows", start, rows)->join(",")
+'''
+
+FORM = '''import "kscript/desktop" as ui
+struct Form { name: string = "", on: bool = false, size: float = 1, pick: string = "a", ticks: int = 0, sent: string = "" }
+fn put(now: Form, name?: string, on?: bool, size?: float, pick?: string, ticks?: int, sent?: string): Form {
+    return Form(name: name ?? now.name, on: on ?? now.on, size: size ?? now.size, pick: pick ?? now.pick, ticks: ticks ?? now.ticks, sent: sent ?? now.sent)
+}
+fn view(now: Form): ui.Element => ui.column([
+    ui.field("Name", now.name, fn(value) => put(now, name: value), onEnter: fn() => put(now, name: "", sent: now.name)),
+    ui.checkbox("On", now.on, fn(value) => put(now, on: value)),
+    ui.slider("Size", now.size, fn(value) => put(now, size: value), min: 0, max: 10),
+    ui.select("Pick", ["a", "b"], now.pick, fn(value) => put(now, pick: value)),
+    ui.timer(1000, fn() => put(now, ticks: now.ticks + 1)),
+])
+echo ui.window("Form", Form(), view)->toJson()
+'''
+
+
+def step(at, of, key=None):
+    return {"at": at, "of": of} | ({"key": key} if key else {})
+
+
+def play(kscript, source, events):
+    """Run an application against the stand-in. Returns its output and the calls."""
+    with tempfile.TemporaryDirectory() as folder:
+        folder = Path(folder).resolve()
+        for name in ("service", "desktop"):
+            shutil.copytree(ROOT / f"libraries/kscript-{name}", folder / f"kscript-{name}")
+        (folder / "kscript.json").write_text(json.dumps({
+            "schemaVersion": 1,
+            "main": "main.kscript",
+            "dependencies": {
+                "kscript/service": {"path": "kscript-service"},
+                "kscript/desktop": {"path": "kscript-desktop", "service": True},
+            },
+        }))
+        (folder / "main.kscript").write_text(source)
+        fake, log = folder / "window-program", folder / "calls"
+        fake.write_text(FAKE % (sys.executable, json.dumps(events), str(log)))
+        fake.chmod(0o700)
+        os.chmod(folder, 0o700)
+        for command in (["lock", "main.kscript"], ["run", "main.kscript", "--service", str(fake)]):
+            done = subprocess.run([kscript, *command], cwd=folder, capture_output=True, text=True, timeout=30)
+            if done.returncode:
+                raise AssertionError(done.stdout + done.stderr)
+        calls = [json.loads(line) for line in log.read_text().splitlines()]
+        return json.loads(done.stdout)["result"]["output"], calls
+
+
+def main():
+    kscript = str(Path(sys.argv[1]).resolve())
+    keyed = ROWS.replace("KEY", ", key: name")
+
+    # Two quick presses on the first row. The second one was made before the
+    # person saw the list without "milk", so it must not delete "tea".
+    first = [{"n": n, "kind": "click", "path": [step(0, 3)]} for n in (1, 2)]
+    output, calls = play(kscript, ROWS.replace("KEY", ""), first)
+    assert output == "tea,oats", output
+    # Every event is answered, a dropped one included, or typing would stay held.
+    assert [call[2] for call in calls if call[0] == "window.draw"] == ["1", "2"]
+
+    # The same number of rows, and another one in the place that was pressed.
+    late = [{"n": 1, "kind": "click", "path": [step(1, 3, "bread")]}]
+    assert play(kscript, keyed, late)[0] == "milk,tea,oats"
+    hit = [{"n": 1, "kind": "click", "path": [step(1, 3, "tea")]}]
+    assert play(kscript, keyed, hit)[0] == "milk,oats"
+
+    output, calls = play(kscript, FORM, [
+        {"n": 1, "kind": "change", "path": [step(0, 5)], "value": "Ann"},
+        {"n": 2, "kind": "enter", "path": [step(0, 5)]},
+        {"n": 3, "kind": "toggle", "path": [step(1, 5)], "on": True},
+        None,
+        {"n": 4, "kind": "slide", "path": [step(2, 5)], "number": 7.0},
+        {"n": 5, "kind": "choose", "path": [step(3, 5)], "chosen": 1},
+        {"n": 6, "kind": "tick", "path": [step(4, 5)]},
+    ])
+    assert json.loads(output) == {"name": "", "on": True, "size": 7.0, "pick": "b", "ticks": 1, "sent": "Ann"}, output
+    opened = json.loads(calls[0][1])
+    assert calls[0][0] == "window.open" and opened["title"] == "Form" and "system" not in opened
+    print("windows ok")
+
+
+if __name__ == "__main__":
+    main()

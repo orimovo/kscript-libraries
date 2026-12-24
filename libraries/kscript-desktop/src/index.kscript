@@ -26,55 +26,115 @@ export fn confirm(title: string, message: string, seconds: Seconds = 4): Answer 
     return show("desktop.confirm", title, message, seconds)
 }
 
+/// What a window looks like and what a person may do with it.
+export struct Frame {
+    width: Pixels = 480
+    height: Pixels = 320
+    minWidth?: Pixels
+    minHeight?: Pixels
+    maxWidth?: Pixels
+    maxHeight?: Pixels
+    resizable: bool = true
+    minimizable: bool = true
+    maximizable: bool = true
+    titlebar: Titlebar = Titlebar.system
+    scheme: Scheme = Scheme.system
+    system: System = System.here
+}
 
-
-fn part(kind: string, text: string, more: map): map => {kind: kind, text: text}->merge(more)
+fn part(kind: string, text: string, style: Style?, key: string?, more: map): map {
+    return {kind: kind, text: text, style: style, key: key}->merge(more)
+}
 
 /// A line of text.
-export fn text(value: string, size: int = 0, bold: bool = false): Element {
-    var shape: map = {}
-    if size > 0 { shape = shape->set("size", size) }
-    if bold { shape = shape->set("weight", "bold") }
-    return Element(shown: part("text", value, {style: {shape: shape}}))
+export fn text(value: string, size?: float, bold: bool = false, style?: Style, key?: string): Element {
+    var own: map = {}
+    if size != null { own = own->set("size", size) }
+    if bold { own = own->set("weight", "bold") }
+    let look: any = style ?? own
+    return Element(shown: {kind: "text", text: value, style: look, key: key})
 }
 
 /// A button. `onClick` returns the next state of the window.
-export fn button(label: string, onClick: fn(): any, primary: bool = false, disabled: bool = false): Element {
-    var more: map = {disabled: disabled}
-    if primary { more = more->set("variant", "primary") }
-    return Element(shown: part("button", label, more), onClick: onClick)
+export fn button(label: string, onClick: fn(): any, primary: bool = false, disabled: bool = false, variant?: string, tooltip?: string, style?: Style, key?: string): Element {
+    let kind = primary ? "primary" : variant
+    return Element(shown: part("button", label, style, key, {disabled: disabled, variant: kind, tooltip: tooltip}), onClick: onClick)
 }
 
-/// A line to type in. `onChange` takes the new text and returns the next state.
-export fn field(value: string, onChange: fn(string): any, placeholder: string = "", disabled: bool = false): Element {
+/// A line to type in. `onChange` takes the new text and `onEnter` runs when
+/// Enter is pressed. Both return the next state. A screen reader speaks the label.
+export fn field(label: string, value: string, onChange: fn(string): any, onEnter?: function, placeholder: string = "", disabled: bool = false, style?: Style, key?: string): Element {
     let more = {value: value, placeholder: placeholder, disabled: disabled}
-    return Element(shown: part("field", "", more), onChange: onChange)
+    return Element(shown: part("field", label, style, key, more), onChange: onChange, onEnter: onEnter)
+}
+
+/// Several lines to type in.
+export fn area(label: string, value: string, onChange: fn(string): any, rows: int = 4, placeholder: string = "", disabled: bool = false, style?: Style, key?: string): Element {
+    let more = {value: value, rows: rows, placeholder: placeholder, disabled: disabled}
+    return Element(shown: part("area", label, style, key, more), onChange: onChange)
 }
 
 /// A box to tick. `onChange` takes whether it is ticked and returns the next state.
-export fn checkbox(label: string, on: bool, onChange: fn(bool): any, disabled: bool = false): Element {
-    return Element(shown: part("check", label, {on: on, disabled: disabled}), onChange: onChange)
+export fn checkbox(label: string, on: bool, onChange: fn(bool): any, disabled: bool = false, style?: Style, key?: string): Element {
+    return Element(shown: part("check", label, style, key, {on: on, disabled: disabled}), onChange: onChange)
+}
+
+/// A list to choose from. `onChange` takes the chosen option and returns the next state.
+export fn select(label: string, options: list<string>, chosen: string, onChange: fn(string): any, placeholder: string = "", disabled: bool = false, style?: Style, key?: string): Element {
+    let at = options->contains(chosen) ? options->indexOf(chosen) : null
+    let more = {options: options, chosen: at, placeholder: placeholder, disabled: disabled}
+    return Element(shown: part("select", label, style, key, more), onChange: onChange)
+}
+
+/// A number to drag. `onChange` takes the new number and returns the next state.
+export fn slider(label: string, value: float, onChange: fn(float): any, min: float = 0, max: float = 100, step: float = 1, disabled: bool = false, style?: Style, key?: string): Element {
+    let more = {number: value, min: min, max: max, step: step, disabled: disabled}
+    return Element(shown: part("slider", label, style, key, more), onChange: onChange)
+}
+
+/// Runs `onTick` again and again, with `every` milliseconds between. It returns
+/// the next state. A tick waits until the one before it is dealt with.
+export fn timer(every: int, onTick: fn(): any, running: bool = true, key?: string): Element {
+    return Element(shown: part("timer", "", null, key, {every: every, disabled: not running}), onClick: onTick)
 }
 
 /// Puts elements below each other.
-export fn column(children: list<Element>, gap: int = 8): Element => Element(shown: part("column", "", {gap: gap}), children: children)
+export fn column(children: list<Element>, gap: int = 8, style?: Style, key?: string): Element {
+    return Element(shown: part("column", "", style, key, {gap: gap}), children: children)
+}
 
 /// Puts elements next to each other.
-export fn row(children: list<Element>, gap: int = 8): Element => Element(shown: part("row", "", {gap: gap}), children: children)
+export fn row(children: list<Element>, gap: int = 8, style?: Style, key?: string): Element {
+    return Element(shown: part("row", "", style, key, {gap: gap}), children: children)
+}
+
+/// Puts elements in equal columns.
+export fn grid(columns: int, children: list<Element>, gap: int = 8, style?: Style, key?: string): Element {
+    return Element(shown: part("grid", "", style, key, {columns: columns, gap: gap}), children: children)
+}
+
+/// Draws a box around an element, for a background, a border or padding.
+export fn box(child: Element, style?: Style, key?: string): Element {
+    return Element(shown: part("box", "", style, key, {gap: 0}), children: [child])
+}
+
+/// Leaves room between elements.
+export fn spacer(size: int = 8): Element => Element(shown: {kind: "spacer", gap: size})
 
 fn tree(element: Element): map {
     let children = element.children ?? []
     return element.shown->set("children", children->map(fn(child) => tree(child)))
 }
 
-// The window program names an element by its place, such as 0.1.0.
-fn at(root: Element, id: string): Element? {
+// Follows the steps an event names. Null when an element on the way was added,
+// removed or replaced since the person saw the window.
+fn find(root: Element, path: list): Element? {
     var found = root
-    for step in id->split(".")->slice(1) {
+    for step in path {
         let children = found.children ?? []
-        let index = step->toInt()
-        if index >= children.length { return null }
-        found = children[index]
+        if children.length != step.of { return null }
+        found = children[step.at]
+        if found.shown->get("key", null) != step->get("key", null) { return null }
     }
     return found
 }
@@ -91,27 +151,37 @@ fn tell(fields: list<string>) {
 }
 
 /// Opens a window and waits until it is closed. Returns the last state.
-/// `view` draws a state. It runs again after each click and each change.
-export fn window<T>(title: string, state: T, view: fn(T): Element, width: Pixels = 480, height: Pixels = 320, scheme: Scheme = Scheme.system): T {
+/// `view` draws a state. It runs again after each event. `styles` changes every
+/// element of a kind, such as button, or of a variant, such as button.danger.
+export fn window<T>(title: string, state: T, view: fn(T): Element, width: Pixels = 480, height: Pixels = 320, frame?: Frame, styles?: map): T {
     var now = state
     var shown = view(now)
-    let options = {title: title, width: width, height: height, scheme: "{scheme}", root: tree(shown)}
+    let base = frame ?? Frame(width: width, height: height)
+    var options: map = base->toJson()->parseJson()
+    options = options->merge({title: title, styles: styles ?? {}, root: tree(shown)})
+    if base.system == System.here { options = options->remove("system") }
     tell(["window.open", options->toJson()])
     while true {
         let events = ask(["window.next", "4000"])
         if events.length > 0 {
             let event = events[0]->parseJson()
             if event.kind == "closed" { return now }
-            let used = at(shown, event.id)
+            let used = find(shown, event.path)
             if used != null {
                 let click = used.onClick
                 let change = used.onChange
-                if event.kind == "click" and click != null { now = click() }
-                if event.kind == "change" and change != null { now = change(event.value) }
-                if event.kind == "toggle" and change != null { now = change(event.on) }
-                shown = view(now)
-                tell(["window.draw", tree(shown)->toJson()])
+                let enter = used.onEnter
+                if event.kind in ["click", "tick"] and click != null { now = click() }
+                if event.kind == "enter" and enter != null { now = enter() }
+                if change != null {
+                    if event.kind == "change" { now = change(event.value) }
+                    if event.kind == "toggle" { now = change(event.on) }
+                    if event.kind == "slide" { now = change(event.number) }
+                    if event.kind == "choose" { now = change(used.shown.options[event.chosen]) }
+                }
             }
+            shown = view(now)
+            tell(["window.draw", tree(shown)->toJson(), "{event.n}"])
         }
     }
     return now

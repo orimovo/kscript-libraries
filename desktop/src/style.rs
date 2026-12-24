@@ -91,8 +91,7 @@ impl Weight {
 macro_rules! overlaid {
     ($(#[$meta:meta])* $name:ident { $($(#[$fmeta:meta])* $field:ident: $kind:ty),* $(,)? }) => {
         $(#[$meta])*
-        #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-        #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+        #[derive(Clone, Debug, Default, PartialEq)]
         pub struct $name { $($(#[$fmeta])* pub $field: Option<$kind>),* }
         impl $name {
             /// Every field that `top` sets replaces this one's.
@@ -139,7 +138,7 @@ overlaid!(
 );
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(try_from = "Written")]
 pub struct Style {
     pub shape: Shape,
     pub normal: Paint,
@@ -149,6 +148,118 @@ pub struct Style {
     pub disabled: Paint,
     /// On or chosen: a ticked box, a switch that is on.
     pub selected: Paint,
+}
+
+/// A style as a sheet or a script writes it: every field side by side, and one
+/// block for each state that differs.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+struct Written {
+    width: Option<f32>,
+    height: Option<f32>,
+    min_width: Option<f32>,
+    padding_x: Option<f32>,
+    padding_y: Option<f32>,
+    margin: Option<f32>,
+    size: Option<f32>,
+    weight: Option<Weight>,
+    background: Option<Colour>,
+    background_end: Option<Colour>,
+    color: Option<Colour>,
+    border: Option<Colour>,
+    border_width: Option<f32>,
+    radius: Option<f32>,
+    shadow: Option<Colour>,
+    shadow_y: Option<f32>,
+    shadow_blur: Option<f32>,
+    ring: Option<Colour>,
+    ring_width: Option<f32>,
+    opacity: Option<f32>,
+    hover: Option<Box<Written>>,
+    pressed: Option<Box<Written>>,
+    focus: Option<Box<Written>>,
+    disabled: Option<Box<Written>>,
+    selected: Option<Box<Written>>,
+}
+
+impl Written {
+    fn paint(&self) -> Paint {
+        Paint {
+            background: self.background,
+            background_end: self.background_end,
+            color: self.color,
+            border: self.border,
+            border_width: self.border_width,
+            radius: self.radius,
+            shadow: self.shadow,
+            shadow_y: self.shadow_y,
+            shadow_blur: self.shadow_blur,
+            ring: self.ring,
+            ring_width: self.ring_width,
+            opacity: self.opacity,
+        }
+    }
+
+    fn shape(&self) -> Shape {
+        Shape {
+            width: self.width,
+            height: self.height,
+            min_width: self.min_width,
+            padding_x: self.padding_x,
+            padding_y: self.padding_y,
+            margin: self.margin,
+            size: self.size,
+            weight: self.weight,
+        }
+    }
+
+    /// Lengths end up in layout and in texture sizes.
+    fn sound(&self) -> bool {
+        let lengths = [
+            self.width,
+            self.height,
+            self.min_width,
+            self.padding_x,
+            self.padding_y,
+            self.margin,
+            self.border_width,
+            self.radius,
+            self.shadow_y,
+            self.shadow_blur,
+            self.ring_width,
+        ];
+        lengths
+            .into_iter()
+            .flatten()
+            .all(|n| (0.0..=8192.0).contains(&n))
+            && self.size.is_none_or(|n| (1.0..=400.0).contains(&n))
+            && self.opacity.is_none_or(|n| (0.0..=1.0).contains(&n))
+    }
+}
+
+impl TryFrom<Written> for Style {
+    type Error = &'static str;
+
+    fn try_from(from: Written) -> Result<Self, Self::Error> {
+        let state = |of: &Option<Box<Written>>| match of {
+            // Sizes stay the same, so that a control does not move under the pointer.
+            Some(of) if of.shape() != Shape::default() || !of.sound() => Err("a state"),
+            Some(of) => Ok(of.paint()),
+            None => Ok(Paint::default()),
+        };
+        if !from.sound() {
+            return Err("a length");
+        }
+        Ok(Self {
+            shape: from.shape(),
+            normal: from.paint(),
+            hover: state(&from.hover)?,
+            pressed: state(&from.pressed)?,
+            focus: state(&from.focus)?,
+            disabled: state(&from.disabled)?,
+            selected: state(&from.selected)?,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]

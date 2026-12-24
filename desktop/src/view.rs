@@ -4,33 +4,91 @@ use crate::{
     tree::{Kind, Node},
 };
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, Id, Margin,
-    Painter, Pos2, Rect, Response, RichText, Role, Sense, Shadow, Stroke, StrokeKind, TextEdit, Ui,
-    UiBuilder, Vec2, WidgetInfo, epaint::Mesh, vec2,
+    self, Align, Align2, Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, Id, Key,
+    Margin, Painter, Pos2, Rect, Response, RichText, Role, Sense, Shadow, Stroke, StrokeKind,
+    TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, accesskit, epaint::Mesh, vec2,
 };
 use serde::Serialize;
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+
+/// One step down the tree: which child, of how many, and its key. The script
+/// follows it in the tree it has by then, which can be a newer one. A step that
+/// no longer fits means the element moved, and the event is dropped instead of
+/// reaching the one that took its place.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Step {
+    pub at: usize,
+    pub of: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Event {
-    Click { id: String },
-    Change { id: String, value: String },
-    Toggle { id: String, on: bool },
+    Click { path: Vec<Step> },
+    Change { path: Vec<Step>, value: String },
+    Enter { path: Vec<Step> },
+    Toggle { path: Vec<Step>, on: bool },
+    Choose { path: Vec<Step>, chosen: usize },
+    Slide { path: Vec<Step>, number: f64 },
+    Tick { path: Vec<Step> },
     Closed,
 }
 
-/// The text a person is typing, and the last text the script set.
+/// Events are numbered, and a drawing names the last one it answers.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Sent {
+    pub n: u64,
+    #[serde(flatten)]
+    pub event: Event,
+}
+
+/// Where an element is, and who it is. A key keeps it the same element when it
+/// moves among its neighbours.
+#[derive(Clone, Default)]
+struct Place {
+    id: String,
+    path: Vec<Step>,
+}
+
+impl Place {
+    fn child(&self, at: usize, of: usize, node: &Node) -> Self {
+        let id = match &node.key {
+            Some(key) => format!("{}:{}:{key}", self.id, key.len()),
+            None => format!("{}.{at}", self.id),
+        };
+        let mut path = self.path.clone();
+        let key = node.key.clone();
+        path.push(Step { at, of, key });
+        Self { id, path }
+    }
+
+    fn widget(&self) -> Id {
+        Id::unique(("kscript", &self.id))
+    }
+}
+
+/// What a person entered and the script may not have answered yet.
 #[derive(Default)]
 struct Draft {
     text: String,
-    given: String,
+    number: f64,
+    changed: u64,
 }
 
 #[derive(Default)]
 pub struct View {
     drafts: HashMap<String, Draft>,
-    events: Vec<Event>,
+    /// When each timer is due. None waits for the script to answer the last tick.
+    timers: HashMap<String, Option<f64>>,
+    alive: HashSet<String>,
+    sent: u64,
+    answered: u64,
+    events: Vec<Sent>,
 }
 
 /// The text face of the system where it is installed, and the bundled one else.
@@ -147,8 +205,43 @@ fn state(response: &Response, disabled: bool, selected: bool) -> State {
 }
 
 impl View {
+    /// The script drew again, after every event up to `answered`.
+    pub fn redrawn(&mut self, answered: u64) {
+        self.answered = answered;
+    }
+
+    fn send(&mut self, event: Event) -> u64 {
+        self.sent += 1;
+        self.events.push(Sent {
+            n: self.sent,
+            event,
+        });
+        self.sent
+    }
+
+    /// Keeps what was just entered until the script answers this event.
+    fn entered(&mut self, place: &Place, changed: u64) -> &mut Draft {
+        let draft = self.drafts.entry(place.id.clone()).or_default();
+        draft.changed = changed;
+        draft
+    }
+
+    /// What to show: the script's value, or the newer one a person entered.
+    fn draft(&mut self, place: &Place, node: &Node) -> &mut Draft {
+        self.alive.insert(place.id.clone());
+        let answered = self.answered;
+        let draft = self.drafts.entry(place.id.clone()).or_default();
+        if draft.changed <= answered {
+            if draft.text != node.value {
+                draft.text.clone_from(&node.value);
+            }
+            draft.number = node.number;
+        }
+        draft
+    }
+
     /// Draws one frame and returns what happened in it.
-    pub fn show(&mut self, ui: &mut Ui, look: &Look, root: &Node) -> Vec<Event> {
+    pub fn show(&mut self, ui: &mut Ui, look: &Look, root: &Node) -> Vec<Sent> {
         let window = look.style("window", None, None);
         let paint = window.paint(State::default());
         ui.painter().rect_filled(
@@ -166,16 +259,21 @@ impl View {
         );
         let inner = ui.max_rect().shrink2(pad);
         ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
-            self.node(ui, look, root, "0");
+            egui::ScrollArea::both()
+                .auto_shrink(false)
+                .show(ui, |ui| self.node(ui, look, root, &Place::default()));
         });
+        let alive = std::mem::take(&mut self.alive);
+        self.drafts.retain(|id, _| alive.contains(id));
+        self.timers.retain(|id, _| alive.contains(id));
         std::mem::take(&mut self.events)
     }
 
-    fn node(&mut self, ui: &mut Ui, look: &Look, node: &Node, id: &str) {
+    fn node(&mut self, ui: &mut Ui, look: &Look, node: &Node, place: &Place) {
         let own = node.style.as_ref();
         let variant = node.variant.as_deref();
         let response = match node.kind {
-            Kind::Column | Kind::Row | Kind::Box => self.group(ui, look, node, id),
+            Kind::Column | Kind::Row | Kind::Box | Kind::Grid => self.group(ui, look, node, place),
             Kind::Spacer => {
                 ui.add_space(node.gap.unwrap_or(8.0));
                 None
@@ -193,15 +291,31 @@ impl View {
             }
             Kind::Button => {
                 let style = look.style("button", variant, own);
-                Some(self.button(ui, look, node, &style, id))
+                Some(self.button(ui, look, node, &style, place))
             }
             Kind::Field => {
                 let style = look.style("field", variant, own);
-                Some(self.field(ui, look, node, &style, id))
+                Some(self.field(ui, look, node, &style, place))
+            }
+            Kind::Area => {
+                let style = look.style("area", variant, own);
+                Some(self.field(ui, look, node, &style, place))
             }
             Kind::Check => {
                 let style = look.style("check", variant, own);
-                Some(self.check(ui, look, node, &style, id))
+                Some(self.check(ui, look, node, &style, place))
+            }
+            Kind::Select => {
+                let style = look.style("select", variant, own);
+                Some(self.select(ui, look, node, &style, place))
+            }
+            Kind::Slider => {
+                let style = look.style("slider", variant, own);
+                Some(self.slider(ui, look, node, &style, place))
+            }
+            Kind::Timer => {
+                self.timer(ui, node, place);
+                None
             }
         };
         if let (Some(response), Some(tip)) = (response, &node.tooltip) {
@@ -209,7 +323,7 @@ impl View {
         }
     }
 
-    fn group(&mut self, ui: &mut Ui, look: &Look, node: &Node, id: &str) -> Option<Response> {
+    fn group(&mut self, ui: &mut Ui, look: &Look, node: &Node, place: &Place) -> Option<Response> {
         let control = if node.kind == Kind::Box {
             "box"
         } else {
@@ -242,13 +356,27 @@ impl View {
             }
             let gap = node.gap.unwrap_or(8.0);
             ui.spacing_mut().item_spacing = vec2(gap, gap);
+            let of = node.children.len();
+            if node.kind == Kind::Grid {
+                let gaps = gap * (node.columns - 1) as f32;
+                let width = ((ui.available_width() - gaps) / node.columns as f32).max(1.0);
+                egui::Grid::new(("kscript-grid", &place.id))
+                    .spacing(vec2(gap, gap))
+                    .min_col_width(width)
+                    .max_col_width(width)
+                    .show(ui, |ui| {
+                        for (at, child) in node.children.iter().enumerate() {
+                            self.node(ui, look, child, &place.child(at, of, child));
+                            if (at + 1) % node.columns == 0 {
+                                ui.end_row();
+                            }
+                        }
+                    });
+                return;
+            }
             let fill = |ui: &mut Ui| {
                 for (at, child) in node.children.iter().enumerate() {
-                    let id = match &child.key {
-                        Some(key) => format!("{id}.{at}:{key}"),
-                        None => format!("{id}.{at}"),
-                    };
-                    self.node(ui, look, child, &id);
+                    self.node(ui, look, child, &place.child(at, of, child));
                 }
             };
             if node.kind == Kind::Row {
@@ -268,7 +396,7 @@ impl View {
         look: &Look,
         node: &Node,
         style: &Style,
-        id: &str,
+        place: &Place,
     ) -> Response {
         let shape = &style.shape;
         let galley =
@@ -281,7 +409,7 @@ impl View {
                 .max(shape.min_width.unwrap_or(0.0)),
             shape.height.unwrap_or(galley.size().y + 8.0),
         );
-        let (rect, response) = self.control(ui, node, size, id);
+        let (rect, response) = self.control(ui, node, size, place);
         response.widget_info(|| WidgetInfo::labeled(Role::Button, !node.disabled, &node.text));
         let paint = style.paint(state(&response, node.disabled, false));
         let painter = faded(ui, &paint);
@@ -289,20 +417,22 @@ impl View {
         let at = rect.center() - galley.size() / 2.0;
         painter.galley(at, galley, look.colour(paint.color));
         if response.clicked() {
-            self.events.push(Event::Click { id: id.into() });
+            self.send(Event::Click {
+                path: place.path.clone(),
+            });
         }
         response
     }
 
     /// Takes the space of a control, under an id that outlives a redraw.
-    fn control(&self, ui: &mut Ui, node: &Node, size: Vec2, id: &str) -> (Rect, Response) {
+    fn control(&self, ui: &mut Ui, node: &Node, size: Vec2, place: &Place) -> (Rect, Response) {
         let (_, rect) = ui.allocate_space(size);
         let sense = if node.disabled {
             Sense::hover()
         } else {
             Sense::click()
         };
-        (rect, ui.interact(rect, Id::unique(("kscript", id)), sense))
+        (rect, ui.interact(rect, place.widget(), sense))
     }
 
     fn check(
@@ -311,7 +441,7 @@ impl View {
         look: &Look,
         node: &Node,
         style: &Style,
-        id: &str,
+        place: &Place,
     ) -> Response {
         let shape = &style.shape;
         let side = vec2(shape.width.unwrap_or(16.0), shape.height.unwrap_or(16.0));
@@ -320,7 +450,7 @@ impl View {
                 .layout_no_wrap(node.text.clone(), style.font(), Color32::PLACEHOLDER);
         let gap = 6.0;
         let size = vec2(side.x + gap + galley.size().x, side.y.max(galley.size().y));
-        let (rect, response) = self.control(ui, node, size, id);
+        let (rect, response) = self.control(ui, node, size, place);
         response.widget_info(|| {
             WidgetInfo::selected(Role::CheckBox, !node.disabled, node.on, &node.text)
         });
@@ -343,8 +473,8 @@ impl View {
         );
         painter.galley(at, galley, look.colour(label.color));
         if response.clicked() {
-            self.events.push(Event::Toggle {
-                id: id.into(),
+            self.send(Event::Toggle {
+                path: place.path.clone(),
                 on: !node.on,
             });
         }
@@ -357,40 +487,51 @@ impl View {
         look: &Look,
         node: &Node,
         style: &Style,
-        id: &str,
+        place: &Place,
     ) -> Response {
-        let draft = self.drafts.entry(id.into()).or_insert_with(|| Draft {
-            text: node.value.clone(),
-            given: node.value.clone(),
-        });
-        // The script set another text. An answer that is behind the keyboard
-        // repeats what was given before and changes nothing.
-        if draft.given != node.value {
-            draft.given.clone_from(&node.value);
-            draft.text.clone_from(&node.value);
-        }
         let shape = &style.shape;
+        let tall = node.kind == Kind::Area;
+        let pad = vec2(
+            shape.padding_x.unwrap_or(6.0),
+            if tall {
+                shape.padding_y.unwrap_or(4.0)
+            } else {
+                0.0
+            },
+        );
+        let rows = node.rows.max(4);
+        let line = ui.fonts_mut(|fonts| fonts.row_height(&style.font()));
+        let height = if tall {
+            rows as f32 * line + 2.0 * pad.y
+        } else {
+            24.0
+        };
+        let width = shape.width.unwrap_or(200.0);
         let size = vec2(
-            shape
-                .width
-                .unwrap_or(200.0)
-                .min(ui.available_width().max(1.0)),
-            shape.height.unwrap_or(24.0),
+            width.min(ui.available_width().max(1.0)),
+            shape.height.unwrap_or(height),
         );
         let (_, rect) = ui.allocate_space(size);
-        let field = Id::unique(("kscript", id));
-        let hovered = ui.rect_contains_pointer(rect);
+        let field = place.widget();
         let paint = style.paint(State {
-            hover: hovered,
+            hover: ui.rect_contains_pointer(rect),
             focus: ui.memory(|memory| memory.has_focus(field)),
             disabled: node.disabled,
             ..State::default()
         });
         surface(&faded(ui, &paint), rect, &paint, look);
-        let inner = rect.shrink2(vec2(shape.padding_x.unwrap_or(6.0), 0.0));
+        let inner = rect.shrink2(pad);
         let mut child = ui.new_child(UiBuilder::new().max_rect(inner));
         child.multiply_opacity(paint.opacity.unwrap_or(1.0));
-        let edit = TextEdit::singleline(&mut draft.text)
+        let draft = self.draft(place, node);
+        let edit = if tall {
+            TextEdit::multiline(&mut draft.text).desired_rows(rows)
+        } else {
+            TextEdit::singleline(&mut draft.text)
+                .align(Align2::LEFT_CENTER)
+                .min_size(inner.size())
+        };
+        let edit = edit
             .id(field)
             .font(style.font())
             .text_color(look.colour(paint.color))
@@ -398,17 +539,276 @@ impl View {
             .interactive(!node.disabled)
             .frame(egui::Frame::NONE)
             .margin(Margin::ZERO)
-            .align(Align2::LEFT_CENTER)
-            .min_size(inner.size())
             .desired_width(inner.width());
-        let response = child.add(edit);
+        let response = if tall {
+            egui::ScrollArea::vertical()
+                .id_salt(field)
+                .show(&mut child, |ui| ui.add(edit))
+                .inner
+        } else {
+            child.add(edit)
+        };
+        if !node.text.is_empty() {
+            ui.ctx()
+                .accesskit_node_builder(field, |shown| shown.set_label(node.text.as_str()));
+        }
         if response.changed() {
-            draft.given.clone_from(&draft.text);
-            self.events.push(Event::Change {
-                id: id.into(),
-                value: draft.text.clone(),
-            });
+            let value = draft.text.clone();
+            let path = place.path.clone();
+            let changed = self.send(Event::Change { path, value });
+            self.entered(place, changed);
+        }
+        if !tall && response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter)) {
+            let path = place.path.clone();
+            self.send(Event::Enter { path });
+            // Ready for the next line, as a list of entries needs.
+            response.request_focus();
         }
         response.on_hover_cursor(CursorIcon::Text)
     }
+
+    fn select(
+        &mut self,
+        ui: &mut Ui,
+        look: &Look,
+        node: &Node,
+        style: &Style,
+        place: &Place,
+    ) -> Response {
+        let shape = &style.shape;
+        let chosen = node.chosen.map_or("", |at| node.options[at].as_str());
+        let shown = if chosen.is_empty() {
+            &node.placeholder
+        } else {
+            chosen
+        };
+        let galley =
+            ui.painter()
+                .layout_no_wrap(shown.to_owned(), style.font(), Color32::PLACEHOLDER);
+        let pad = shape.padding_x.unwrap_or(8.0);
+        let arrow = 10.0;
+        let size = vec2(
+            shape
+                .width
+                .unwrap_or(galley.size().x + 3.0 * pad + arrow)
+                .max(shape.min_width.unwrap_or(0.0)),
+            shape.height.unwrap_or(galley.size().y + 8.0),
+        );
+        let (rect, response) = self.control(ui, node, size, place);
+        response.widget_info(|| {
+            let mut info = WidgetInfo::labeled(Role::ComboBox, !node.disabled, &node.text);
+            info.current_text_value = Some(chosen.to_owned());
+            info
+        });
+        let paint = style.paint(state(&response, node.disabled, false));
+        let painter = faded(ui, &paint);
+        surface(&painter, rect, &paint, look);
+        let at = Pos2::new(rect.left() + pad, rect.center().y - galley.size().y / 2.0);
+        painter.galley(at, galley, look.colour(paint.color));
+        let tip = Pos2::new(rect.right() - pad - arrow / 2.0, rect.center().y + 2.0);
+        let wing = vec2(arrow / 2.0 - 1.0, -4.0);
+        painter.line(
+            vec![tip + wing, tip, tip + vec2(-wing.x, wing.y)],
+            Stroke::new(1.5, look.colour(paint.color)),
+        );
+        let menu = look.style("menu", None, None);
+        let paint = menu.paint(State::default());
+        let edge = [menu.shape.padding_x, menu.shape.padding_y].map(|n| n.unwrap_or(4.0) as i8);
+        let frame = egui::Frame::new()
+            .fill(look.colour(paint.background))
+            .stroke(Stroke::new(
+                paint.border_width.unwrap_or(1.0),
+                look.colour(paint.border),
+            ))
+            .corner_radius(radius(&paint))
+            .inner_margin(Margin::symmetric(edge[0], edge[1]))
+            .shadow(Shadow {
+                offset: [0, 6],
+                blur: 18,
+                spread: 0,
+                color: Color32::from_black_alpha(60),
+            });
+        let mut picked = None;
+        egui::Popup::menu(&response)
+            .gap(4.0)
+            .width(rect.width())
+            .frame(frame)
+            .show(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for (at, option) in node.options.iter().enumerate() {
+                        if item(ui, look, option, node.chosen == Some(at)).clicked() {
+                            picked = Some(at);
+                        }
+                    }
+                });
+            });
+        if let Some(chosen) = picked {
+            let path = place.path.clone();
+            self.send(Event::Choose { path, chosen });
+        }
+        response
+    }
+
+    fn slider(
+        &mut self,
+        ui: &mut Ui,
+        look: &Look,
+        node: &Node,
+        style: &Style,
+        place: &Place,
+    ) -> Response {
+        let knob = look.style("knob", node.variant.as_deref(), None);
+        let grip = vec2(
+            knob.shape.width.unwrap_or(16.0),
+            knob.shape.height.unwrap_or(16.0),
+        );
+        let track = style.shape.height.unwrap_or(4.0);
+        let width = style.shape.width.unwrap_or(180.0).max(grip.x + 1.0);
+        let (_, rect) = ui.allocate_space(vec2(width, grip.y.max(track)));
+        let id = place.widget();
+        let sense = if node.disabled {
+            Sense::hover()
+        } else {
+            Sense::click_and_drag()
+        };
+        let response = ui.interact(rect, id, sense);
+        let span = node.max - node.min;
+        let step = if node.step > 0.0 {
+            node.step
+        } else {
+            span / 100.0
+        };
+        let before = self.draft(place, node).number.clamp(node.min, node.max);
+        let mut now = before;
+        let left = rect.left() + grip.x / 2.0;
+        let run = rect.width() - grip.x;
+        if let Some(at) = response.interact_pointer_pos() {
+            response.request_focus();
+            now = node.min + f64::from(((at.x - left) / run).clamp(0.0, 1.0)) * span;
+        }
+        if !node.disabled {
+            // Asked first: the input is locked while it is read.
+            let focused = response.has_focus();
+            let more = ui.input(|input| {
+                let asked = |action| input.num_accesskit_action_requests(id, action) as f64;
+                let mut more =
+                    asked(accesskit::Action::Increment) - asked(accesskit::Action::Decrement);
+                if focused {
+                    for (key, by) in [
+                        (Key::ArrowRight, 1.0),
+                        (Key::ArrowUp, 1.0),
+                        (Key::ArrowLeft, -1.0),
+                        (Key::ArrowDown, -1.0),
+                    ] {
+                        more += input.num_presses(key) as f64 * by;
+                    }
+                }
+                more
+            });
+            now += more * step;
+            // The arrows move the knob, not the focus.
+            ui.memory_mut(|memory| {
+                memory.set_focus_lock_filter(
+                    id,
+                    egui::EventFilter {
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        ..Default::default()
+                    },
+                );
+            });
+        }
+        if now != before {
+            if node.step > 0.0 {
+                now = node.min + ((now - node.min) / step).round() * step;
+            }
+            now = now.clamp(node.min, node.max);
+        }
+        if now != before {
+            let path = place.path.clone();
+            let changed = self.send(Event::Slide { path, number: now });
+            self.entered(place, changed).number = now;
+        }
+        response.widget_info(|| WidgetInfo::slider(!node.disabled, now, &node.text));
+        ui.ctx().accesskit_node_builder(id, |node| {
+            node.add_action(accesskit::Action::Increment);
+            node.add_action(accesskit::Action::Decrement);
+        });
+        let paint = style.paint(state(&response, node.disabled, false));
+        let painter = faded(ui, &paint);
+        let middle = Pos2::new(
+            left + run * ((now - node.min) / span) as f32,
+            rect.center().y,
+        );
+        let groove = Rect::from_center_size(rect.center(), vec2(rect.width(), track));
+        surface(&painter, groove, &paint, look);
+        let filled = Rect::from_min_max(groove.min, Pos2::new(middle.x, groove.bottom()));
+        let paint = style.paint(state(&response, node.disabled, true));
+        surface(&painter, filled, &paint, look);
+        let paint = knob.paint(state(&response, node.disabled, false));
+        surface(&painter, Rect::from_center_size(middle, grip), &paint, look);
+        response
+    }
+
+    fn timer(&mut self, ui: &Ui, node: &Node, place: &Place) {
+        self.alive.insert(place.id.clone());
+        if node.disabled {
+            self.timers.remove(&place.id);
+            return;
+        }
+        let now = ui.input(|input| input.time);
+        let every = node.every as f64 / 1000.0;
+        let idle = self.answered >= self.sent;
+        let due = self
+            .timers
+            .entry(place.id.clone())
+            .or_insert(Some(now + every));
+        // A script slower than its timer gets one tick at a time, not a queue.
+        let at = match *due {
+            Some(at) => at,
+            None if idle => *due.insert(now + every),
+            None => return,
+        };
+        if now >= at {
+            *due = None;
+            let path = place.path.clone();
+            self.send(Event::Tick { path });
+        } else {
+            let wait = std::time::Duration::from_secs_f64(at - now);
+            ui.ctx().request_repaint_after(wait);
+        }
+    }
+}
+
+/// One line of an open list.
+fn item(ui: &mut Ui, look: &Look, text: &str, chosen: bool) -> Response {
+    let style = look.style("item", None, None);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), style.font(), Color32::PLACEHOLDER);
+    let pad = style.shape.padding_x.unwrap_or(8.0);
+    let mark = 14.0;
+    let size = vec2(
+        (galley.size().x + 2.0 * pad + mark).max(ui.available_width()),
+        style.shape.height.unwrap_or(galley.size().y + 8.0),
+    );
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::MenuItemRadio, true, chosen, text));
+    let paint = style.paint(state(&response, false, chosen));
+    surface(ui.painter(), rect, &paint, look);
+    let colour = look.colour(paint.color);
+    if chosen {
+        let at = |x: f32, y: f32| Pos2::new(rect.left() + pad + x, rect.center().y + y);
+        ui.painter().line(
+            vec![at(0.0, 0.0), at(3.0, 3.0), at(8.0, -3.0)],
+            Stroke::new(1.5, colour),
+        );
+    }
+    let at = Pos2::new(
+        rect.left() + pad + mark,
+        rect.center().y - galley.size().y / 2.0,
+    );
+    ui.painter().galley(at, galley, colour);
+    response
 }

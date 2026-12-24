@@ -21,6 +21,13 @@ pub enum Kind {
     Button,
     Field,
     Check,
+    Select,
+    Slider,
+    /// Several lines to type in.
+    Area,
+    Grid,
+    /// Draws nothing and speaks up again and again.
+    Timer,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -40,6 +47,16 @@ pub struct Node {
     pub tooltip: Option<String>,
     pub gap: Option<f32>,
     pub style: Option<Style>,
+    pub options: Vec<String>,
+    pub chosen: Option<usize>,
+    pub number: f64,
+    pub min: f64,
+    pub max: f64,
+    pub step: f64,
+    /// Milliseconds between two ticks of a timer.
+    pub every: u64,
+    pub columns: usize,
+    pub rows: usize,
     pub children: Vec<Node>,
 }
 
@@ -52,13 +69,28 @@ pub enum Scheme {
     Dark,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Titlebar {
+    #[default]
+    System,
+    None,
+}
+
 #[derive(Clone, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 pub struct Window {
     pub title: String,
     pub width: f32,
     pub height: f32,
+    pub min_width: Option<f32>,
+    pub min_height: Option<f32>,
+    pub max_width: Option<f32>,
+    pub max_height: Option<f32>,
     pub resizable: bool,
+    pub minimizable: bool,
+    pub maximizable: bool,
+    pub titlebar: Titlebar,
     pub scheme: Scheme,
     /// The system to look like. This one, unless named.
     pub system: Option<System>,
@@ -73,7 +105,14 @@ impl Default for Window {
             title: "KScript".into(),
             width: 480.0,
             height: 320.0,
+            min_width: None,
+            min_height: None,
+            max_width: None,
+            max_height: None,
             resizable: true,
+            minimizable: true,
+            maximizable: true,
+            titlebar: Titlebar::System,
             scheme: Scheme::System,
             system: None,
             styles: BTreeMap::new(),
@@ -86,10 +125,17 @@ impl Window {
     pub fn parse(text: &str) -> Result<Self, &'static str> {
         let window: Self = serde_json::from_str(text).map_err(|_| "input")?;
         let side = |n: f32| (1.0..=SIDE).contains(&n);
+        let bounds = [
+            window.min_width,
+            window.min_height,
+            window.max_width,
+            window.max_height,
+        ];
         if window.title.len() > TITLE
             || window.title.chars().any(char::is_control)
             || !side(window.width)
             || !side(window.height)
+            || !bounds.into_iter().flatten().all(side)
         {
             return Err("input");
         }
@@ -113,6 +159,18 @@ impl Node {
             if depth > DEPTH {
                 return Err("limit");
             }
+            let sound = match node.kind {
+                Kind::Timer => (16..=86_400_000).contains(&node.every),
+                Kind::Slider => node.min < node.max && node.step >= 0.0,
+                Kind::Grid => (1..=64).contains(&node.columns),
+                Kind::Area => node.rows <= 200,
+                Kind::Select => node.chosen.is_none_or(|at| at < node.options.len()),
+                _ => true,
+            };
+            if !sound {
+                return Err("input");
+            }
+            left = left.checked_sub(node.options.len()).ok_or("limit")?;
             open.extend(node.children.iter().map(|child| (child, depth + 1)));
         }
         Ok(())

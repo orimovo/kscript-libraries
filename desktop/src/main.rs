@@ -5,10 +5,11 @@
 use eframe::egui::{self, Theme, ViewportBuilder, ViewportCommand};
 use kscript_desktop::{
     style::{Look, System},
-    tree::{Node, Scheme, Window},
-    view::{Event, View, fonts},
+    tree::{Node, Scheme, Titlebar, Window},
+    view::{Event, Sent, View, fonts},
     wire,
 };
+use mundy::{Interest, Preferences, Subscription};
 use std::{
     io,
     sync::{Arc, Mutex, MutexGuard, mpsc},
@@ -25,7 +26,9 @@ const WAITING: usize = 256;
 #[derive(Default)]
 struct Shared {
     context: Option<egui::Context>,
-    root: Option<Node>,
+    /// A new drawing, and the last event it answers.
+    root: Option<(Node, u64)>,
+    accent: Option<egui::Color32>,
     close: bool,
     failed: bool,
 }
@@ -40,39 +43,55 @@ struct App {
     window: Window,
     view: View,
     desk: Desk,
-    events: mpsc::SyncSender<Event>,
+    events: mpsc::SyncSender<Sent>,
+    /// Follows the accent colour of the system while the window is open.
+    _accent: Subscription,
 }
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        {
+        let accent = {
             let mut desk = lock(&self.desk);
-            if let Some(root) = desk.root.take() {
+            if let Some((root, answered)) = desk.root.take() {
                 self.window.root = root;
+                self.view.redrawn(answered);
             }
             if desk.close {
                 ui.ctx().send_viewport_cmd(ViewportCommand::Close);
             }
-        }
+            desk.accent
+        };
         let dark = match self.window.scheme {
             Scheme::Dark => true,
             Scheme::Light => false,
             Scheme::System => ui.ctx().system_theme() == Some(Theme::Dark),
         };
         let system = self.window.system.unwrap_or(System::here());
-        let look = Look::new(system, dark, None, &self.window.styles);
+        let look = Look::new(system, dark, accent, &self.window.styles);
         for event in self.view.show(ui, &look, &self.window.root) {
             let _ = self.events.try_send(event);
         }
     }
 }
 
-fn show(window: Window, desk: &Desk, events: &mpsc::SyncSender<Event>) -> eframe::Result {
+fn show(window: Window, desk: &Desk, events: &mpsc::SyncSender<Sent>) -> eframe::Result {
+    let mut viewport = ViewportBuilder::default()
+        .with_title(&window.title)
+        .with_inner_size([window.width, window.height])
+        .with_resizable(window.resizable)
+        .with_minimize_button(window.minimizable)
+        .with_maximize_button(window.maximizable)
+        .with_decorations(window.titlebar == Titlebar::System);
+    if window.min_width.or(window.min_height).is_some() {
+        let side = |n: Option<f32>| n.unwrap_or(1.0);
+        viewport = viewport.with_min_inner_size([side(window.min_width), side(window.min_height)]);
+    }
+    if window.max_width.or(window.max_height).is_some() {
+        let side = |n: Option<f32>| n.unwrap_or(f32::INFINITY);
+        viewport = viewport.with_max_inner_size([side(window.max_width), side(window.max_height)]);
+    }
     let options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default()
-            .with_title(&window.title)
-            .with_inner_size([window.width, window.height])
-            .with_resizable(window.resizable),
+        viewport,
         ..Default::default()
     };
     let title = window.title.clone();
@@ -83,11 +102,23 @@ fn show(window: Window, desk: &Desk, events: &mpsc::SyncSender<Event>) -> eframe
         Box::new(move |creation| {
             creation.egui_ctx.set_fonts(fonts());
             lock(&desk).context = Some(creation.egui_ctx.clone());
+            let changed = desk.clone();
+            let accent = Preferences::subscribe(Interest::AccentColor, move |now: Preferences| {
+                let mut desk = lock(&changed);
+                desk.accent = now.accent_color.0.map(|colour| {
+                    let [red, green, blue, _] = colour.to_u8_array();
+                    egui::Color32::from_rgb(red, green, blue)
+                });
+                if let Some(context) = &desk.context {
+                    context.request_repaint();
+                }
+            });
             Ok(Box::new(App {
                 window,
                 view: View::default(),
                 desk,
                 events,
+                _accent: accent,
             }))
         }),
     )
@@ -96,7 +127,7 @@ fn show(window: Window, desk: &Desk, events: &mpsc::SyncSender<Event>) -> eframe
 struct Calls {
     desk: Desk,
     windows: mpsc::Sender<Window>,
-    events: mpsc::Receiver<Event>,
+    events: mpsc::Receiver<Sent>,
     open: bool,
 }
 
@@ -120,16 +151,17 @@ impl Calls {
                 self.open = true;
                 Ok(vec![])
             }
-            ["window.draw", root] if self.open => {
+            ["window.draw", root, answered] if self.open => {
                 let root = Node::parse(root)?;
-                self.change(|desk| desk.root = Some(root));
+                let answered = answered.parse().map_err(|_| "input")?;
+                self.change(|desk| desk.root = Some((root, answered)));
                 Ok(vec![])
             }
             ["window.next", wait] if self.open => {
                 let wait = wait.parse().ok().filter(|ms| *ms <= WAIT).ok_or("input")?;
                 match self.events.recv_timeout(Duration::from_millis(wait)) {
                     Ok(event) => {
-                        if event == Event::Closed {
+                        if event.event == Event::Closed {
                             self.open = false;
                             if lock(&self.desk).failed {
                                 return Err("unavailable");
@@ -175,6 +207,9 @@ fn main() {
         }
         lock(&desk).context = None;
         // Waits for room: a script must learn that its window is gone.
-        let _ = sent.send(Event::Closed);
+        let _ = sent.send(Sent {
+            n: 0,
+            event: Event::Closed,
+        });
     }
 }
