@@ -42,7 +42,7 @@ def check(kscript, root):
 
     graph = cli("tree", "--why", "kscript/calendar")
     assert graph["origin"] == "local" and graph["effectiveGrants"] == [], graph
-    output = "2024-02-29T18:45:00Z\n2024-03-02"
+    output = "2024-02-29T18:45:00Z\n2024-03-02\nSaturday, 2 March 2024"
     parity("example", output)
     # Run assertions under the test entry's own lock after verifying the shipped example.
     entry = entry.rename(app / "example.test.kscript")
@@ -75,6 +75,8 @@ echo "passed"
     for call, code in (
         ("calendar.parseDate(2024)", "KS_TYPE"),
         ("calendar.formatDate({year: 2000, month: 13})", "KS_FIELD"),
+        ('calendar.firstDay(null, "decade")', "KS_ENUM"),
+        ("calendar.add(null, 90)", "KS_TYPE"),
         ("calendar.fromDayIndex(0)", "KS_PRIVATE"),
         ('hostRead("secret")', "KS_CALL"),
     ):

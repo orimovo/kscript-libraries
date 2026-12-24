@@ -87,7 +87,7 @@ The template is trusted markup. The renderer accepts slots in text positions and
 
 The [calendar app](examples/calendar/main.kscript) converts a timestamp with an offset to UTC and adds calendar days. The [codecs app](examples/codecs/main.kscript) reads CSV and builds a URL query with repeated keys. All three packages run in the VM and standalone executables without host grants.
 
-Use a developer CLI built from [5882b7c](https://github.com/orimovo/kscript-lang/commit/5882b7ccc25738f603a701413646535f6e9bffd0) or later with a catalogue containing these packages. Version 0.1.3 lacks the UTF-8 and floor division methods they use.
+Use a developer CLI built from [5882b7c](https://github.com/orimovo/kscript-lang/commit/5882b7ccc25738f603a701413646535f6e9bffd0) or later with a catalogue containing these packages. Version 0.1.3 lacks the UTF-8 and floor division methods they use. From 0.1.0-rc.4, `kscript/calendar` is tested with KScript 0.16.0.
 
 ```sh
 kscript lib add kscript/calendar@rc
@@ -189,7 +189,7 @@ It does not change package versions. Bump them in a pull request. The compiler v
 | [kscript/policy](libraries/kscript-policy/README.md) | Named, deferred request checks | No host permissions |
 | [kscript/routes](libraries/kscript-routes/README.md) | Lazy text handlers and typed guards | Explicit listener delegation and a runtime listener |
 | [kscript/router](libraries/kscript-router/README.md) | Typed routes, groups, path parameters and method selection | None |
-| [kscript/calendar](libraries/kscript-calendar/README.md) | Gregorian date arithmetic, ISO timestamps and UTC offsets | None |
+| [kscript/calendar](libraries/kscript-calendar/README.md) | Read, write, move and compare dates, with patterns, UTC offsets and cron schedules | None |
 | [kscript/csv](libraries/kscript-csv/README.md) | CSV reading and writing with quoted fields | None |
 | [kscript/query](libraries/kscript-query/README.md) | UTF-8 query pairs and optional form encoding | None |
 | [kscript/i18n](libraries/kscript-i18n/README.md) | Language selection, local paths and message translation | None |
