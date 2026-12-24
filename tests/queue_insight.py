@@ -94,6 +94,8 @@ while request := frame(sys.stdin.buffer):
         (here / "reached").touch()
         while not (here / "go").exists():
             time.sleep(0.01)
+    if (here / "older").exists() and b"ks-lane-" in request:
+        request = request.replace(b"queue.poll", b"queue.none")
     real.stdin.write(request)
     real.stdin.flush()
     sys.stdout.buffer.write(frame(real.stdout))
@@ -153,14 +155,19 @@ def exercise(cli, provider, root, place):
             run(command + ["--service", service] + flags, folder)
 
     if os.name != "nt":
-        def meanwhile(command, cwd, stop, change):
-            """Run a program, and `change` while it waits for its first call that has the texts in `stop`."""
+        def meanwhile(command, cwd, stop, change, older=False):
+            """Run a program, and `change` while it waits for its first call that has the texts in `stop`.
+
+            An `older` provider does not know a claim that depends on another queue.
+            """
             folder = Path(tempfile.mkdtemp(dir=root))
             relay = folder / "kscript-services"
             relay.write_text(RELAY.replace("PYTHON", sys.executable).replace("SERVICE", repr(str(service))), encoding="utf-8")
             relay.chmod(0o700)
             warm(relay)
             (folder / "stop").write_text(stop, encoding="utf-8")
+            if older:
+                (folder / "older").touch()
             waiting = subprocess.Popen([command, "--service", relay], cwd=cwd, env=env, stdout=subprocess.PIPE)
             try:
                 limit = time.monotonic() + 30
@@ -184,6 +191,7 @@ def exercise(cli, provider, root, place):
         meanwhile(step, folder, "ks-lane-single", lambda: run([halt, "--service", service], folder))
         assert db.rows("SELECT count(*), sum(attempts) FROM jobs WHERE name = 'ks-lane-single'") == [("2", "0")]
         assert run([resume, "--service", service], folder).strip() == "true"
+        assert meanwhile(step, folder, "queue.poll", lambda: None, older=True) == ["failed"]
 
         # The batch ends, and its marks go, between two looks of one `progress` call.
         db = store()

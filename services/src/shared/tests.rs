@@ -1,7 +1,7 @@
 //! What every store promises, checked on each one there is, see lab.rs.
 use super::*;
 use crate::lab::{self, Kind, Lab};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 impl Lab {
     fn settings(&self, mut limits: serde_json::Value) -> Config {
@@ -87,6 +87,35 @@ fn values_expire_and_add_keeps_the_winner() {
         assert_eq!(ask(&mut s, "shared.forget k").unwrap(), ["1"]);
         assert!(ask(&mut s, "shared.get k").unwrap().is_empty());
         lab.counted();
+    });
+}
+
+/// The value of a rival can end at any point of an `add`. Whoever is told that
+/// its own value counts must have stored it, or two callers win.
+#[test]
+fn an_add_that_wins_is_stored() {
+    each(|lab| {
+        let done = AtomicBool::new(false);
+        let mut lost = 0;
+        std::thread::scope(|scope| {
+            for ttl in [1, 2, 3] {
+                let (mut rival, done) = (lab.shared(none()), &done);
+                scope.spawn(move || {
+                    while !done.load(Ordering::Relaxed) {
+                        let _ = ask(&mut rival, &format!("shared.add k rival {ttl}"));
+                    }
+                });
+            }
+            let mut s = lab.shared(none());
+            let end = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < end {
+                if ask(&mut s, "shared.add k mine 60000") == Ok(vec!["mine".into()]) {
+                    lost += i32::from(ask(&mut s, "shared.forget k").unwrap() == ["0"]);
+                }
+            }
+            done.store(true, Ordering::Relaxed);
+        });
+        assert_eq!(lost, 0);
     });
 }
 

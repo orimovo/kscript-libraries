@@ -145,8 +145,12 @@ fn store(
             count(step, "entries", (1, size), most)?;
             return Ok(None);
         };
-        if keep && found.get(1) {
-            return value(step, entry.key);
+        // The row is locked, but the value can still end before it is read.
+        if keep
+            && found.get(1)
+            && let Some(winner) = value(step, entry.key)?
+        {
+            return Ok(Some(winner));
         }
         step.change(
             concat!(
