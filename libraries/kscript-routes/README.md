@@ -431,7 +431,7 @@ routes { post("/seats/:seat", book) }
 
 * `exposed` is a promise to visitors. Without it the message and the fields never leave the server. A `hidden` field and the `cause` never do.
 * A browser is a client that accepts `text/html`. It gets the message as plain text.
-* `retryAfter: 30s` on any error above with a status sends `Retry-After: 30`. It is a duration, rounded up to seconds, or whole seconds.
+* `retryAfter: 30s` on any error above with a status sends `Retry-After: 30`. It is a duration, rounded up to seconds, or whole seconds. One below zero is left out.
 * The status belongs to the thrown value. A copy with a changed field, or JSON that says it is a `SeatTaken`, has none.
 * A guard that throws is answered the same way, and the handler does not run.
 * The [error chapter](https://github.com/orimovo/kscript-lang/blob/main/docs/errors.md) has the rules of the declaration.
