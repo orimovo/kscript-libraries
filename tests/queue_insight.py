@@ -208,23 +208,22 @@ def exercise(cli, provider, root, place):
 
         # A worker stops between the last mark and the last job of the batch. Whoever hears that the
         # batch has finished can count on that job, even when no worker comes back.
-        path = store("closing.db")
+        db = store()
         folder, _, begin = program("closing", CLOSING)
         _, _, ask = program("closed", CLOSED)
         assert run([begin, "--service", service], folder).strip() == "1"
 
         def last():
-            with closing(sqlite3.connect(path)) as db:
-                return db.execute("SELECT count(*) FROM jobs WHERE name = 'single'").fetchone()[0]
+            return db.rows("SELECT count(*) FROM jobs WHERE name = 'single'")[0][0]
 
         def look():
-            assert last() == 0
+            assert last() == "0"
             assert run([ask, "--service", service], folder).split() == ["true", "1"]
-            assert last() == 1, "a finished batch without its last job"
+            assert last() == "1", "a finished batch without its last job"
 
         meanwhile(step, folder, "queue.schedule ks-batch-", look)
         assert run([ask, "--service", service], folder).split() == ["true", "1"]
-        assert last() == 1, "the last job is queued once"
+        assert last() == "1", "the last job is queued once"
 
         # Somebody deletes a failed job while all are run again. The others still are.
         folder, _, failing = program("failing", FAILING)
