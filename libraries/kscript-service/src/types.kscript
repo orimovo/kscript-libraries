@@ -1,1 +1,2 @@
-export interface Reply { ok: bool, code: string, values: list<string> }
+/// `data` holds the bytes behind the values of a reply that has any.
+export interface Reply { ok: bool, code: string, values: list<string>, data?: bytes }

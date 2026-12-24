@@ -43,7 +43,7 @@ assert(not "{identity}"->contains(token))
 assert(auth.authenticate("bEaReR {token}")->isSignedIn())
 assert(not auth.isSignedIn({state: auth.State.authenticated, user: null}))
 assert(not auth.isGuest({state: auth.State.guest, user: created}))
-let bad: auth.Identity = {state: auth.State.authenticated, user: {id: 1, address: address, subject: ""}}
+let bad: auth.Identity = {state: auth.State.authenticated, user: {id: 1, address: address, subject: "", name: "", facts: {}}}
 assert(not bad->isSignedIn() and not bad->owns(""))
 
 for invalid in ["", token, "Basic {token}", "Bearer", "Bearer ", "Bearer  {token}",

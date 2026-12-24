@@ -1,0 +1,59 @@
+import "kscript/http" as http
+import "kscript/orm" as orm
+import "kscript/routes" as routes
+import "kscript/shared" as shared
+import "kscript/view" as view
+import "kscript/web" as web
+import './models.kscript' { Team, User }
+
+struct Signup {
+    id: int
+    email: email
+    team: Team.Id
+    teams?: list<string>
+    password: hidden string with { min: 15 }
+    ask email free in User.email
+    ask team exists in Team
+    ask teams exists in Team.slug
+}
+struct Profile { email: email, ask email free in User.email }
+
+// Who may ask, and how often. A proxy in front of the app sets the header.
+fn budget(request: http.Request): bool {
+    let who = request->header("X-Real-IP") ?? "unknown"
+    return shared.take("asks:{who}", limit: 20, per: 1m).allowed
+}
+fn everyone(request: http.Request): bool {
+    let who = request->header("X-Real-IP") ?? "unknown"
+    // An address first, so that one without tries takes none from the others.
+    return shared.take("news:{who}", limit: 20, per: 1h).allowed and shared.take("news", limit: 30, per: 1h).allowed
+}
+
+view SignupPage(form: web.Form) {
+    ```html
+    <form method="post" action="/users">
+      <p class="all">{form->message()}</p>
+      <input name="email" value="{form->old("email")}"><p class="email">{form->message("email")}</p>
+      <input name="team" value="{form->old("team")}"><p class="team">{form->message("team")}</p>
+      <input name="password" value="{form->old("password")}"><p class="password">{form->message("password")}</p>
+    </form>
+    ```
+}
+
+fn signup(input: Signup): web.Response {
+    User->create({id: input.id, email: input.email, team: input.team, password: input.password})->orRefuse()
+    return routes.text("saved {input.email}", http.created)
+}
+fn owns(user: User, request: http.Request): bool => request->header("X-User") == "{user.id}"
+fn update(user: User, input: Profile): web.Response {
+    User->update(user.id, email: input.email)->orRefuse()
+    return routes.text("saved {input.email}")
+}
+fn news(input: Profile): string => "subscribed"
+fn signupPage(form: web.Form): view.Html => SignupPage(form)
+
+routes {
+    post("/users", signup)->asks(budget)->refused(signupPage)
+    put("/users/:user", update)->can(owns)->asks(budget)
+    post("/news", news)->asks(everyone)
+}

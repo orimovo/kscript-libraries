@@ -105,7 +105,7 @@ routes {
 | `GET /books/7` | 200 `book 7` |
 | `GET /books/x` or `/books/99999999999999999999` | 404. The handler does not run |
 | `GET /tags/rust?page=3` | 200 `rust page 3` |
-| `GET /tags/rust?page=x` | 422 |
+| `GET /tags/rust?page=x` | 422, JSON that names `page` |
 
 A handler that declares `ctx: routes.Context` is a `KS_RENAMED` error with a quick fix to `request: http.Request`. The [params fixture](../../tests/fixtures/routes/params.test.kscript) is checked by `tests/plans.py`.
 
@@ -162,7 +162,7 @@ The key is the handlers' parameter: with `show(book: Book)` the routes use `:boo
 
 `routes.redirect(bookPage, id: 7)` answers 303 See Other with `Location: /books/7`. Pass `status: http.found`, `http.temporaryRedirect` or `http.permanentRedirect` for 302, 307 or 308. Any other status throws. The target is a route name, never text. Labels fill its `:params` and the rest become the query, as with `routes.url`. Every value is percent-encoded, so request text cannot add a host or a segment. A missing path parameter is a compile error, `KS_ROUTE_PARAM`. A target over 2,048 characters answers 500. A path parameter named `status` cannot be a label; pass `values: {status: …}`. A `/`, `.` or `..` path value has no URL, so `url` throws and the reply is 500. Check request text before you redirect with it.
 
-A handler that returns `routes.Redirect` answers 303 with no body. Invalid input never reaches the handler: a body or parameter that fails its type answers 422 with the path and the expected type.
+A handler that returns `routes.Redirect` answers 303 with no body. Invalid input never reaches the handler: a body or parameter that fails its type answers 422 and names each [problem](../kscript-web/README.md#typed-input).
 
 ```kscript
 import "kscript/routes" as routes
@@ -183,7 +183,7 @@ routes {
 
 ## Read a request body
 
-A handler parameter typed by an interface, such as `input: NewBook`, takes a URL-encoded form or a JSON object. Both are checked against the interface before the handler runs, and text converts to the declared type in both.
+A handler parameter typed by an interface, such as `input: NewBook`, takes a form or a JSON object. Both are checked against the interface before the handler runs. A form sends only text, so each field is [read as its declared type](#forms). JSON has its own types: `{"pages":"412"}` is refused for an `int`.
 
 ```text
 POST /store  Content-Type: application/json  {"title":"Dune","pages":412}
@@ -192,16 +192,243 @@ POST /store  Content-Type: application/json  {"title":"Dune","pages":412}
 | Body | Reply |
 | --- | --- |
 | Fits the interface | The handler runs |
-| Wrong or missing field | 422 with the path and expected type |
-| JSON that does not parse, repeats a key, nests past 48 levels or exceeds 8192 characters | 400 |
-| Valid JSON that is not an object, or another media type or charset | 422 |
-| Over 524288 bytes | 413 |
+| Wrong or missing fields | 422 with [every problem](../kscript-web/README.md#typed-input): path, expected type and a message |
+| JSON that does not parse, repeats a key, has a number out of range, or holds over 48 levels, 10,000 items in one list or 100,000 values | 400 with a message |
+| A form over 8,192 characters or 128 fields | 413 with a message |
+| JSON that is not an object, a malformed form, or another media type or charset | 422 with a message |
+| Over 917,504 bytes, or a form with [more than its files may hold](#files-in-a-form) | 413 |
+
+### Forms
+
+The declared type says how each field is read. Nothing is named twice.
+
+```kscript
+import "kscript/routes" as routes
+
+struct NewNote { title: string, tags: list<string>, related: list<int>, pinned: bool, remind?: int }
+fn store(input: NewNote): NewNote => input
+
+routes {
+    post("/notes", store)->bodyLimit(4096)
+}
+```
+
+| Declared | Sent | Read as |
+| --- | --- | --- |
+| `tags: list<string>` | `tags=hot&tags=green`, `tags=hot`, nothing | `["hot", "green"]`, `["hot"]`, `[]` |
+| `related: list<int>` | `related=7` | `[7]` |
+| `remind?: int` | `remind=5`, `remind=`, nothing | `5`, not sent, not sent |
+| `pinned: bool` | `pinned=on`, nothing | `true`, `false` |
+| Any field that is not a list | The name twice | Refused |
+
+The [full rules](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#read-a-form) are in the language reference. `->bodyLimit(4096)` answers 413 for a body over that many bytes, form, JSON or other. It can only lower what the server reads.
+
+### Show a refused form again
+
+`->refused(page)` calls a page of your application when the form is refused. A browser gets the page with what was typed and a message at each field. Any other caller gets the JSON above.
+
+````kscript
+import "kscript/routes" as routes
+import "kscript/view" as view
+import "kscript/web" as web
+
+type Title with [string] { min: 1, max: 40 }
+struct NewBook { title: Title, pages: int, tags: list<string>, lent: bool, code: hidden string }
+
+view BookPage(form: web.Form) {
+    ```html
+    <form method="post" action="/books">
+      <p>{form->message()}</p>
+      <label>Title <input name="title" value="{form->old("title")}"></label> <p>{form->message("title")}</p>
+      <label>Pages <input name="pages" value="{form->old("pages")}"></label> <p>{form->message("pages")}</p>
+      <label><input type="checkbox" name="tags" value="old" checked={form->chosen("tags", "old")}> Old</label>
+      <label><input type="checkbox" name="lent" checked={form->chosen("lent", "true")}> Lent out</label>
+      <label>Code <input type="password" name="code"></label> <p>{form->message("code")}</p>
+      <button>Save</button>
+    </form>
+    ```
+}
+
+fn create(): view.Html => BookPage(web.fill({pages: 100}))
+
+fn store(input: NewBook): string {
+    if input.title == "Dune" => web.refuse("title", "That title is taken")
+    return "Saved {input.title}"
+}
+
+routes {
+    get("/books/new", create)
+    post("/books", store)->refused(BookPage)
+}
+````
+
+| Case | Answer |
+| --- | --- |
+| A field is missing or wrong | The page, 422. Without a browser JSON, 422 |
+| The handler calls `web.refuse("title", "…")`, or `saved->orRefuse()` of [kscript/orm](../kscript-orm/README.md#save-sort-count-and-page) | The same |
+| The form could not be read | The page with the message for the whole form, and the status 400, 413 or 415 |
+| A guard or `->bodyLimit` refuses | Its own answer, without the page |
+| Any other failure, `throw Validation "…"` included | Its bare status, as without a page |
+
+| Rule | Detail |
+| --- | --- |
+| The page | Takes one `web.Form`, and may take path segments, `request: http.Request` and values of a provider. It cannot take the body |
+| It returns | Markup of a view, or a `web.Response` for headers of its own. Its status 200 becomes that of the form. Any other status stays |
+| Shown again | Every declared field except `hidden` and `private` ones, uploads and names that read like a secret, [listed here](../kscript-web/README.md#show-a-form-again) |
+| ⚠️ A signed-in form | Call `auth.browserPost` first in the handler, as on any route. Refused input never gets that far, and another site can post it, so the page knows nothing of who asks. Before it shows an account or its next proof, let it take `request: http.Request` and call `auth.browserPost` too, with the proof in `web.body(request).values`. It also sends the [Referrer-Policy](../kscript-auth/README.md#referrer-policy): return `routes.html(…)->withHeader("Referrer-Policy", auth.referrerPolicy)` |
+
+Needs a compiler with `->refused` (after 0.16.0). To read the form yourself, use [`web.form`](../kscript-web/README.md#show-a-form-again).
+
+### Ask the database
+
+An `ask` line of the declared type says what the database must confirm: that a value is free, or that a record exists. The answer is in the same reply as every other problem.
+
+```kscript
+import "kscript/http" as http
+import "kscript/orm" as orm
+import "kscript/routes" as routes
+import "kscript/shared" as shared
+
+orm Team(table: "teams") { id: orm.Id, name: string }
+orm User(table: "users") { id: orm.Id, email: email(unique), team: Team.Id }
+
+struct Signup {
+    id: int
+    email: email
+    team: Team.Id
+    ask email free in User.email
+    ask team exists in Team
+}
+
+// Who may ask, and how often. The proxy in front of the app sets this header.
+fn budget(request: http.Request): bool {
+    let who = request->header("X-Real-IP") ?? "unknown"
+    // One address first, then everyone together.
+    return shared.take("asks:{who}", limit: 20, per: 1m).allowed and shared.take("asks", limit: 600, per: 1m).allowed
+}
+
+fn signup(input: Signup): string {
+    User->create(input)->orRefuse()
+    return "Saved {input.email}"
+}
+
+routes {
+    post("/users", signup)->asks(budget)
+}
+```
+
+| Case | Answer |
+| --- | --- |
+| The email is taken and team 99 is missing | 422 with both problems, or the page of `->refused(page)` |
+| The email is not an email | 422. Only the team is asked about |
+| `budget` answers `false` | 429 with one problem for the whole form, and no question. With another problem in the form, 422 with that one |
+| The database does not answer | 500 without a body |
+| Someone takes the email in between | The index refuses the write, and `orRefuse()` answers 422 at `email` |
+
+| Rule | Detail |
+| --- | --- |
+| `->asks(budget)` | ⚠️ Required, because guests reach these questions before any sign-in. `group("/admin", asks: budget)` covers a group, and the nearest one counts. It takes a declared function that returns `bool`, with the parameters of a guard |
+| When it is called | Once for a request, just before the first question. A form in which no field passed spends no try |
+| Who else may ask | Nobody. Guards and the policy of the handler come first |
+| Editing | With `fn update(user: User, input: Profile)` on `/users/:user`, `free` leaves out that user. Put a guard on the route: a caller could otherwise learn whether a value belongs to the record in the path |
+| Give each budget its own key | Two routes that share `"asks:{who}"` share the tries |
+| ⚠️ Count everyone too | A guest can have many addresses, and an IPv6 customer has a whole /64. The second `take` stops them together. Set it well above a busy minute: while it is spent, nobody can send the form. Count the address first, so that one without tries takes none from the others |
+| ⚠️ Count what the client cannot choose | Without a proxy that sets `X-Real-IP`, the client writes it. If the proxy does not send it, all guests are `unknown` and share 20 tries |
+
+The lines are in the [language reference](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#ask-a-model-about-a-field). `routes` gets no access to the database: the application asks. Needs a compiler with `ask` lines (after 0.16.0). Check: `python3 -B tests/form_asks.py KSCRIPT SERVICES`.
+
+### Files in a form
+
+A field typed `http.Upload`, or a struct of your own with it, takes a file. The page needs `enctype="multipart/form-data"`.
+
+```kscript
+import "kscript/http" as http
+import "kscript/routes" as routes
+import "kscript/web" as web
+
+struct Photo with [http.Upload] {
+    rule size <= 5000000
+    rule type in ["image/png", "image/jpeg", "image/webp"]
+}
+struct NewAlbum { title: string, photo: Photo, more?: list<Photo> }
+
+fn store(album: NewAlbum): web.Response {
+    if not album.photo->save(album.photo.name) => return routes.text("That name is taken", http.conflict)
+    return routes.text("{album.title}: {album.photo.name}, {album.photo.size} bytes", http.created)
+}
+fn show(name: string): web.Response => routes.file(http.file(name), show: true)
+
+routes {
+    post("/albums", store)
+    get("/photos/:name", show)
+}
+```
+
+```sh
+kscript serve main.kscript --write photos --read photos --locked
+```
+
+| The visitor sends | Answer |
+| --- | --- |
+| A picture that fits | The handler runs. [`name`, `type`, `size`, `->bytes()` and `->save(name)`](../kscript-http/README.md#take-a-form-with-files) |
+| A PDF called `cat.png`, a picture over 5,000,000 bytes, or none | 422 that names `photo` |
+| More than all the files of the type may hold, and 64 KiB for the rest | 413, before the files are read |
+| Files that the type does not name | They are dropped |
+
+- The largest form follows from the types. A file without a `rule size` line has 1 MiB, and a list has room for 16 files.
+- A form over 1 MiB waits below `--write` in a file without a name. Without that flag it answers 413. The guards of the route run first, then the handler's other parameters such as `user: auth.User`, then its own `->can`. So nobody whom one of them refuses sends a file. All of them run a second time when the form is there.
+- At most 8 large forms are there at a time, from their first byte until their request ends, and at most 4 of them from one address. That second limit is off on a loopback listener and with `--socket-per-ip`, since a proxy sends all visitors from one address. One more answers 503 with `Retry-After`. A visitor who sends nothing for 5 seconds, or less than 16 KiB a second, is dropped.
+- In one-shot mode, without `--serve`, a form has the 5 seconds of its request.
+- `->save(name)` copies the file, and a request has 5 seconds. A form near 1 GiB needs a disk that writes that fast.
+- One file for `more` is a list of one, and none leaves it out.
+- `web.form` reads such forms too, and puts a message beside the field of a file. It never sends a file back: the visitor chooses it again.
+
+⚠️ `routes` checks no origin for a form with files either. See the note on `auth.browserPost` below.
+
+### Notes
 
 Only `application/json` with no charset or `charset=utf-8` is read as JSON. A guard runs before the body is read. `routes` checks no origin for either body kind, so a signed-in route still calls `auth.browserPost(request, origin, input.csrf)`. For a list or other JSON root, ask for `request: http.Request` and call `request.body->parseJson()`.
 
 JSON bodies need a compiler with `text->parseJson()`, newer than 0.5.0.
 
+## Serve static files
+
+`get("/static/:rest*", routes.files)` serves the `--public` folder, for example `kscript serve --public public`. The files get the types and cache rules of [`http.serveFile`](../kscript-http/README.md). Guards and prefixes work as on any route.
+
+| Request | Reply |
+| --- | --- |
+| A file | 200, or 304 when the browser has it |
+| No such file, or a type that is not served | 404 |
+| Started without `--public` | 500 |
+
+⚠️ Do not call `http.serveFile` inside a handler that also returns a response: the reply is sent twice, and the server logs `KS_STREAM` for every file. A handler can return `routes.Files` with its own `prefix` instead.
+
 ## Return a response
+
+### Bytes and files
+
+```kscript
+import "kscript/http" as http
+import "kscript/routes" as routes
+import "kscript/web" as web
+
+fn sums(): web.Response => routes.bytes("date,sum\n2026-12-24,12\n"->toBytes(), "sums.csv")
+fn film(): web.Response => routes.file(http.file("film.mp4"), show: true)
+fn report(month: slug): web.Response => routes.file(http.file("reports/{month}.pdf"), name: "Report {month}.pdf")
+
+routes {
+    get("/sums.csv", sums)
+    get("/film", film)
+    get("/reports/:month", report)
+}
+```
+
+| Call | Answer |
+| --- | --- |
+| `routes.bytes(data, name, show, status)` | Bytes the handler made. The browser saves them as `name` |
+| `routes.file(http.file(name), name, show)` | A file of any size below `--read`, or 404 |
+
+`withHeader` and `addCookie` work on both. The [types, names and `show`](../kscript-http/README.md#answer-with-bytes-or-a-file) are those of `kscript/http`.
 
 ### Session cookies
 
@@ -228,7 +455,7 @@ JSON bodies need a compiler with `text->parseJson()`, newer than 0.5.0.
 
 Take the cookie from `kscript/auth`. The form is checked, not the id: a handler that builds the id from request text can fix a session. A cookie that `kscript/http` refuses ends the connection with no reply.
 
-A handler that returns text replies 200 with `text/plain`. A handler that returns a `web.Response` chooses the status and content type. The compiler binds each handler by its static result, so both can sit in one block. Build one with `routes.text(body, status)`, `routes.html(markup)` or `routes.json(encoded)`. A record or interface result answers JSON 200, and `routes.Redirect` answers 303. A handler must return text or responses on every path, not both. A server error never sends the handler's body, except one built with `routes.failure`. This needs a compiler with `handleText` selection hooks and kscript/routes 0.3.0-rc.1. Use 0.2.0 with older compilers.
+A handler that returns text replies 200 with `text/plain`. A handler that returns a `web.Response` chooses the status and content type. The compiler binds each handler by its static result, so both can sit in one block. Build one with `routes.text(body, status)`, `routes.html(markup)`, `routes.json(encoded)`, `routes.bytes` or `routes.file`. A record or interface result answers JSON 200, and `routes.Redirect` answers 303. A handler must return text or responses on every path, not both. A server error never sends the handler's body, except one built with `routes.failure`. This needs a compiler with `handleText` selection hooks and kscript/routes 0.3.0-rc.1. Use 0.2.0 with older compilers.
 
 ## Matching and responses
 

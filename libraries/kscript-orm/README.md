@@ -85,6 +85,7 @@ It prints `check: title`, `Dune`, `Emma`, `2 books, 886 pages, dearest 9.5` and 
 | Verb | Result |
 | --- | --- |
 | `create(record)` | Fills defaults, applies `trim`, `lower` and `upper`, then checks every field before anything is saved |
+| `create(record)->orRefuse()` | The same, and a refused value ends the request with 422 at its field. See [below](#answer-a-refused-write) |
 | `create(id: 1, title: "Dune")` | The same with named fields. The compiler checks names, types and written values |
 | `update(1, {title: "Dune"})`, `update(1, title: "Dune")` | The same checks on the fields it changes |
 | `orderBy(.price)`, `orderBy(.price, desc)` | Sorts by a field. A second `orderBy` sorts the rows the first left equal |
@@ -111,19 +112,54 @@ The sort field may also come from text, as in `orderBy(name)`. Anything but a fi
 
 Tested with KScript 0.16.0. Check: `python3 -B tests/storage.py KSCRIPT SERVICES --entry storage-everyday.test.kscript`.
 
+### Answer a refused write
+
+`orRefuse()` turns a refused write into the answer of the route. With [`->refused(page)`](../kscript-routes/README.md#show-a-refused-form-again) of kscript/routes the person gets the form back, with a message beside the field.
+
+```kscript
+import "kscript/orm" as orm
+
+type Title with [string] { trim, min: 1, max: 60 }
+struct NewBook { id: int, title: Title }
+orm Book(table: "books") { id: orm.Id, title: Title(unique) }
+
+fn store(input: NewBook): string {
+    Book->create(input)->orRefuse()
+    return "Saved {input.title}"
+}
+```
+
+| The write | `orRefuse()` |
+| --- | --- |
+| Saved | Gives the number of rows, 0 when none matched |
+| `unique` or `check` with a field | Throws `Validation` with the field and no value: 422 |
+| Anything else, such as `sql_constraint` or no database | Throws `Unavailable`: 500 without a body |
+
+### Questions of a form
+
+`ask email free in User.email` in a struct asks this model before the handler runs. [kscript/routes](../kscript-routes/README.md#ask-the-database) shows a whole form.
+
+| Line | True when | Query |
+| --- | --- | --- |
+| `ask email free in User.email` | No row has the value, except the record that is being edited | One. The field must be `unique`, or the request fails with `ModelError` |
+| `ask team exists in Team` | A row has it as its key | One |
+| `ask tags exists in Tag.name` | Every item of the list is there | One, for up to 100 items |
+
+A value is asked as its column holds it, after `trim`, `lower` and `upper`. A failed read throws `Unavailable`, which is 500. The answer can be old by the time the row is saved, so keep `orRefuse()`: the unique index decides.
+
 ## Hidden fields
 
 Declare `secret: hidden string`, or use a `hidden` type. Rows from `find`, `page` and `bind` mark those values hidden, so output, logs and `toJson` leave them out until `->reveal()`. `create` and `update` accept hidden values and store the real value. A hidden value written to a column that is not hidden returns `invalid_field`, and a primary key cannot be hidden. Raw `sql.query` rows are not marked until you check them as a type. Needs a compiler with `hidden` (after 0.6.0).
 
 ## Unique fields
 
-Flag a field in a model block, `title: Title(unique)`. The model records it in `unique`. Declare a table-wide `UNIQUE` constraint on each flagged column in the migration, because the database decides. The label comes from a follow-up lookup, so it can name the field when a different constraint (NOT NULL, CHECK) failed while the value exists elsewhere, and a concurrent change can mislabel it. On PostgreSQL a failed statement aborts an open transaction, so the lookup is skipped and the result stays `sql_constraint`. Keep authorization in the application. When `create` or `update` fails on a constraint and a flagged field holds that value, the result is `{ok: false, code: "unique", field: "title"}`. Answer 422 with `path: field`. Any other constraint failure, such as a duplicate key, keeps `sql_constraint`, so answer 409. Result text never includes SQL or driver messages. Needs a compiler with field flags (F21).
+Flag a field in a model block, `title: Title(unique)`. The model records it in `unique`. Declare a table-wide `UNIQUE` constraint on each flagged column in the migration, because the database decides. The label comes from a follow-up lookup, so it can name the field when a different constraint (NOT NULL, CHECK) failed while the value exists elsewhere, and a concurrent change can mislabel it. On PostgreSQL a failed statement aborts an open transaction, so the lookup is skipped and the result stays `sql_constraint`. Keep authorization in the application. When `create` or `update` fails on a constraint and a flagged field holds that value, the result is `{ok: false, code: "unique", field: "title"}`. `orRefuse()` answers it. Any other constraint failure, such as a duplicate key, keeps `sql_constraint`, so answer 409. Result text never includes SQL or driver messages. Needs a compiler with field flags (F21).
 
 ## Rules in the database
 
 `Book->schema(sql.dialect())` returns the `CREATE TABLE` statement for a model: column types, the key, `NOT NULL`, `UNIQUE` for flagged fields, and a `CHECK` for each value rule SQL can express. Length (`min`, `max` on text), integer bounds, `oneOf`, `not` and enum members become `CHECK`s. `pattern` does not, because regular expression dialects differ. `create` and `update` check it instead. A `NULL` passes every `CHECK`, so nullable fields stay nullable. A rule describes the stored value, which the language has already trimmed and case-mapped (`trim`, `lower`, `upper`), so the `CHECK` does not map it again and a write that skips the type is checked as written. Text length counts characters, and an embedded NUL is not supported. Use the statement in a `sql.migration(...)` as it is.
 
-`create` and `update` check these rules before they write, and return `{ok: false, code: "check", field}` when the value of `field` breaks one. A unique field gives `{code: "unique", field}`. Answer 422 with `path: field`. Neither result carries SQL or driver text. Any other constraint failure stays `sql_constraint`. Tested on SQLite and PostgreSQL, which uses `char_length` and `BIGINT`.
+`create` and `update` check these rules before they write, and return `{ok: false, code: "check", field}` when the value of `field` breaks one. A unique field gives `{code: "unique", field}`. `orRefuse()` answers both. Neither result carries SQL or driver text. Any other constraint failure stays `sql_constraint`. Tested on SQLite and PostgreSQL, which uses `char_length` and `BIGINT`.
 
 ## Route-model binding
 

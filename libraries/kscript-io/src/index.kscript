@@ -39,6 +39,22 @@ export fn replaceText(name: string, text: string) { hostReplace(name, text) }
 /// Adds text at the end of a file, or creates it. Needs `--edit`.
 export fn appendText(name: string, text: string) { hostAppend(name, text) }
 
+/// The bytes of a file, such as a picture, or a part of it. The part begins at
+/// `from` and holds `length` bytes, or what is left. It is empty behind the end.
+export fn readBytes(name: string, from: int = 0, length?: int): bytes => hostReadBytes(name, from, length)
+
+/// The bytes of a file, or null when nothing has that name.
+export fn readBytesOrNull(name: string): bytes? => exists(name) ? hostReadBytes(name, 0, null) : null
+
+/// Creates a file of these bytes. One that is there stays as it is.
+export fn writeBytes(name: string, data: bytes): bool => hostWrite(name, data)
+
+/// Replaces a file in one step, or creates it. Needs `--edit`.
+export fn replaceBytes(name: string, data: bytes) { hostReplace(name, data) }
+
+/// Adds bytes at the end of a file, or creates it. Needs `--edit`.
+export fn appendBytes(name: string, data: bytes) { hostAppend(name, data) }
+
 /// Whether a file or a folder has this name.
 export fn exists(name: string): bool => hostStat(name) != null
 

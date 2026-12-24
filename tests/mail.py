@@ -1,5 +1,6 @@
 """Run with python3 -B tests/mail.py /path/to/kscript /path/to/kscript-services."""
 import argparse
+import base64
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
@@ -35,6 +36,15 @@ INVALID = [
     r'mail.restore(note->payload()->replace("Receipt", "\"Hi\r\nBcc: hidden@example.test\""))',
     r'note->send("bad\r\nX-Field: yes")',
     'note->send("")',
+    'note->attach("../may.pdf", "a"->toBytes())',
+    r'note->attach("may.pdf\r\nX: y", "a"->toBytes())',
+    r'note->attach("may\u202efdp.exe", "a"->toBytes())',
+    r'note->attach("a\".pdf", "a"->toBytes())',
+    'note->attach(".profile", "a"->toBytes())',
+    'note->attach(" ", "a"->toBytes())',
+    'note->attach("a"->repeat(129), "a"->toBytes())',
+    'note->attach("a.txt", "a"->repeat(716801)->toBytes())',
+    'note->attach("a.txt", "a"->repeat(400000)->toBytes())->attach("b.txt", "a"->repeat(400000)->toBytes())',
     'note->send("test", "https://api.sendgrid.com@other.invalid")',
     'note->send("test", "http://127.0.0.1:80/path")',
 ]
@@ -155,6 +165,21 @@ def exercise(root, cli, provider, server):
         verify(server.received)
         server.received.clear()
 
+    # Files go as they are, and only those that the mail names.
+    invoice, large = b"%PDF-1.7\n\x00\xff", secrets.token_bytes(1 << 20)
+    (private / "invoice.pdf").write_bytes(invoice)
+    (private / "large.bin").write_bytes(large)
+    source = Path(__file__).with_name("mail-files.test.kscript").read_text(encoding="utf-8")
+    for cmd, flags in programs("files", source.replace("TEST_PORT", str(server.server_port))):
+        run(*cmd, "--service", service, "--read", private, *flags)
+        first, second = [message for _, _, _, message in server.received]
+        assert [(file["filename"], file["type"], file["disposition"], base64.b64decode(file["content"], validate=True)) for file in first["attachments"]] == [
+            ("Rechnung März 1.PDF", "application/pdf", "attachment", invoice),
+            ("a.unknown", "application/octet-stream", "attachment", b"\x89PNG\r\n\x1a\n\x00\xff")]
+        assert first["content"] == [{"type": "text/plain", "value": "Hi Ann"}] and first["subject"] == "Invoice 7"
+        assert base64.b64decode(second["attachments"][0]["content"]) == large[:716_800] and len(second["content"][0]["value"]) == 20_000
+        server.received.clear()
+
     # Mail through a queue: tried again, given up with a reason, and run again by an operator.
     source = Path(__file__).with_name("mail-queue.test.kscript").read_text(encoding="utf-8")
     for index, (cmd, flags) in enumerate(programs("queued", source.replace("TEST_PORT", str(server.server_port)))):
@@ -169,7 +194,7 @@ def exercise(root, cli, provider, server):
         assert len(server.received[6][3]["content"][1]["value"]) == 20000
         assert server.key.encode() not in b"".join(part.read_bytes() for part in root.glob(store.name + "*"))
         server.received.clear()
-    print(f"Mail fake, queue, private HTTP receiver, grants and {len(INVALID)} invalid inputs passed on VM and standalone.")
+    print(f"Mail fake, files, queue, private HTTP receiver, grants and {len(INVALID)} invalid inputs passed on VM and standalone.")
 
 
 if __name__ == "__main__":

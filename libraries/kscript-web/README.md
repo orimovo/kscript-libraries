@@ -55,8 +55,105 @@ fn create(ctx: web.Context): web.Response {
 }
 ```
 
-The JSON body is `{"error":"invalid","path":"title","expected":"Title"}`. It names only the declared field and type, never submitted text. A failed dispatch keeps its own status. Form values are text, so an `int` field fails until text parsing for typed parameters lands. Keep `web.Kind.integer` or `positive` for those fields for now. Run `python3 -B tests/typed_input.py /path/to/kscript` for the VM and standalone checks.
+The reply lists every problem, up to 64, and opens with the first one. It names declared fields and types, never submitted text.
+
+```json
+{
+  "error": "invalid", "path": "tag", "expected": "slug", "message": "Use small letters, digits and single hyphens.",
+  "problems": [
+    {"path": "tag", "expected": "slug", "message": "Use small letters, digits and single hyphens."},
+    {"path": "title", "expected": "Title", "message": "This value is too short, too long, out of range or not in the right form."}
+  ]
+}
+```
+
+| Part | Meaning |
+| --- | --- |
+| `path` | The field, such as `lines[2].sku`. Empty for the data as a whole |
+| `expected` | The declared type. Empty for a private field and for a query value |
+| `message` | For a person. The words may change between versions, so test `path` and `expected` |
+| `fields` | Only for a rule that compares fields, such as `["from", "to"]` |
+
+The [questions of a form](../kscript-routes/README.md#ask-the-database) are problems too: the code is `free`, `exists` or `limit`. Only a typed handler asks them. `Signup.fromForm(form.values)` checks the rules of the type alone.
+
+`web.problems(err)` gives the same list to your code. A failed dispatch keeps its own status. Run `python3 -B tests/typed_input.py /path/to/kscript` for the VM and standalone checks.
+
+## Show a form again
+
+A route that takes the type as a parameter needs only [`->refused(page)`](../kscript-routes/README.md#show-a-refused-form-again). `web.form` is for a handler that reads the form itself, and `again` answers one that was refused. A browser that posted the form gets the page, with what was typed and a message beside each field. A form sent by anything else gets the JSON above. JSON is refused with 415, because it has its own types: read it with a typed parameter or `web.body`.
+
+````kscript
+import "kscript/http" as http
+import "kscript/routes" as routes
+import "kscript/view" as view
+import "kscript/web" as web
+
+type Title with [string] { min: 1, max: 40 }
+struct NewBook { title: Title, pages: int, tags: list<string>, lent: bool }
+
+view BookPage(form: web.Form) {
+    ```html
+    <form method="post" action="/books">
+      <p>{form->message()}</p>
+      <label>Title <input name="title" value="{form->old("title")}"></label> <p>{form->message("title")}</p>
+      <label>Pages <input name="pages" value="{form->old("pages")}"></label> <p>{form->message("pages")}</p>
+      <label><input type="checkbox" name="tags" value="old" checked={form->chosen("tags", "old")}> Old</label>
+      <label><input type="checkbox" name="tags" value="rare" checked={form->chosen("tags", "rare")}> Rare</label>
+      <label><input type="checkbox" name="lent" checked={form->chosen("lent", "true")}> Lent out</label>
+      <button>Save</button>
+    </form>
+    ```
+}
+
+fn create(): view.Html => BookPage(web.fill({pages: 100}))
+fn page(form: web.Form): web.Response => form->again(BookPage(form))
+
+fn store(request: http.Request): web.Response {
+    let form = web.form(request, keep: ["title", "pages", "tags", "lent"])
+    let book: NewBook = NewBook.fromForm(form.values) catch Type => return page(form->refused(err))
+    if book.title == "Dune" => return page(form->problem("title", "That title is taken", book))
+    return routes.text("Saved {book.title} with {book.tags.length} tags", http.created)
+}
+
+routes {
+    get("/books/new", create)
+    post("/books", store)
+}
+````
+
+A form sends only text. `NewBook.fromForm(form.values)` reads each field as its declared type, by [these rules](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#read-a-form): one value or none is a list where a list is declared, `pages` is a number, `lent` a tick box. `web.body(request)` decodes a form or JSON and reads neither.
+
+| Call | Gives |
+| --- | --- |
+| `web.form(request, keep: ["title"])` | The form. `keep` names the fields the page may show again |
+| `form->refused(err)` | The form with every problem of a caught `fromForm` |
+| `form->problem("title", "That title is taken", book)` | The form with a problem your code found. `book` is the checked value. Without it nothing that was typed is shown |
+| `web.refuse("title", "That title is taken")` | The same from inside a [typed handler](../kscript-routes/README.md#show-a-refused-form-again) |
+| `form->old("title")` | The text to put back in the field, as it was typed |
+| `form->chosen("tags", "old")` | Whether a box or option was chosen. A box without a value is `"true"` |
+| `form->message("title", "Give it a title")` | The message beside a field, in your own words if you pass them. Without a name, the message for the whole form |
+
+| Never shown again | Why |
+| --- | --- |
+| A field declared `hidden` or `private`, or a list of a hidden type, also when `keep` lists it | The failure and the checked value say which these are |
+| A field that `keep` does not list | It may be one the page does not hold |
+| A name that starts with `_`, is `pass`, `pin` or `otp`, or contains `password`, `passwd`, `pwd`, `passphrase`, `passcode`, `secret`, `token`, `csrf`, `apikey`, `cvv`, `cvc` or `onetimecode` | It may hold a secret that nobody declared as one |
+
+⚠️ `form.values` is what was sent, passwords as plain text too. Give it to `fromForm` and nothing else. It is null once the form is refused.
+
+A form with files has `enctype="multipart/form-data"`, and its struct names [`http.Upload`](../kscript-routes/README.md#files-in-a-form). `form->message("photo")` works for it. `form->old("photo")` is empty, because a browser never takes a file back.
+
+With the sign-in of [kscript/auth](../kscript-auth/README.md#browser-sessions), check `auth.browserPost` before you show the page again, and pass the proof it accepted to the page as its own parameter. Send the page with its [Referrer-Policy](../kscript-auth/README.md#referrer-policy), as in `form->again(…)->withHeader("Referrer-Policy", auth.referrerPolicy)`, or the next post is refused.
+
+| Cannot be read | Status |
+| --- | --- |
+| Broken JSON or form text, or a control field such as `_token` sent twice | 400 |
+| A form over 8,192 characters or 128 fields, not counting files | 413 |
+| Another media type or charset | 415 |
+| JSON that is not an object, with `web.body` | 422 |
+
+These answer `{"error":"unreadable","message":"…"}`, or the page with the message for the whole form.
 
 ## Request and response helpers
 
-Use `ctx->isReady()` before handling a route and `ctx->isMethod(http.Method.POST)` to check the method. Return `ctx->accepted()`, `ctx->noContent()`, `ctx->badRequest()`, `ctx->forbidden()`, `ctx->notFound()`, `ctx->conflict()` or `ctx->serviceUnavailable()` for common empty responses. A rejected context preserves its original status and Allow header. `web.Response` has an optional `location` field. Omit it, except in a redirect, the only status that sends it. `web.invalidInput(err)` is the 422 body that `ctx->unprocessable(err)` sends. See the [account guard example](../../examples/notebook/main.kscript).
+Use `ctx->isReady()` before handling a route and `ctx->isMethod(http.Method.POST)` to check the method. Return `ctx->accepted()`, `ctx->noContent()`, `ctx->badRequest()`, `ctx->forbidden()`, `ctx->notFound()`, `ctx->conflict()` or `ctx->serviceUnavailable()` for common empty responses. A rejected context preserves its original status and Allow header. `web.Response` has an optional `location` field. Omit it, except in a redirect, the only status that sends it. `web.invalidInput(err)` is the 422 body that `ctx->unprocessable(err)` sends, and `web.unreadable(message)` the one for a body that could not be read. See the [account guard example](../../examples/notebook/main.kscript).
