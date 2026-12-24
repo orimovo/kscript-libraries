@@ -119,6 +119,37 @@ For failed validation, the cookie helpers return null, the boolean helpers retur
 | A changed address | Other sessions and named tokens | `browserLogout(…, everywhere, tokens: true)` |
 | Any sign-out | Open [web sockets](../kscript-socket/README.md) | `closeAll` with the label of the person |
 
+### Ready guards
+
+```kscript
+import "kscript/auth" as auth
+import "kscript/routes" as routes
+
+fn account(): string => "Your account"
+fn signIn(): string => "Sign in"
+
+routes {
+    get("/account", account)->use(auth.member)
+    get("/sign-in", signIn)->use(auth.visitor)
+}
+```
+
+| Request | `auth.member` | `auth.visitor` |
+| --- | --- | --- |
+| Signed in, by session cookie or bearer token | Yes | No |
+| No cookie and no token | No | Yes |
+| Form session of a guest, or a session that ended | No | Yes |
+| Cookie and token together, a bad token, a malformed or repeated cookie | No | No |
+| No token, and sent from another site by `Sec-Fetch-Site` or `Origin` | No | No |
+| A write with a cookie and no `Origin` | No | No |
+
+A refused request answers 403. Pass `failure: http.unauthorized` to `use` for 401.
+
+- The guards need no origin. They compare with `https://` and the `Host` header, so keep that header through a proxy.
+- ⚠️ A guard is not a form proof. A handler that changes something for a cookie still calls `browserPost(request, origin, csrf)`.
+- For the user in a handler, call `auth.browser(request, origin)`, or ask for `user: auth.User` when only tokens are used.
+- `auth.signedIn` and `auth.guest` read bearer tokens only, as before.
+
 ### Referrer-Policy
 
 ⚠️ Without this, real browsers get 403 on every form. `kscript/http` sends `no-referrer` by default, and a browser then posts `Origin: null`.

@@ -1,0 +1,66 @@
+import "kscript/http" as http
+import "kscript/policy" as policy
+import "kscript/routes" as routes
+import "kscript/view" as view
+import "kscript/web" as web
+
+enum Color { red, green, blue }
+type Title with [string] { min: 1, max: 40 }
+type Seats with [int] { min: 1, max: 8 }
+struct Choices { title: Title, tags: list<string>, colors?: list<Color>, ids?: list<int> }
+struct Booking {
+    title: Title
+    seats: Seats
+    tags: list<string>
+    from: int
+    to: int
+    password: hidden string
+    rule from < to
+}
+
+fn choose(input: Choices): Choices => input
+policy Tagged(failure: http.notFound) { fn allowed(request: http.Request): bool => request.headers->get("x-tagged", "") == "1" }
+fn raw(): string => "raw"
+fn paged(page: int = 1): string => "page {page}"
+fn never(request: http.Request): bool => false
+
+// A page that shows its own form again. It lists what it may send back.
+view BookingPage(form: web.Form) {
+    ```html
+    <form method="post" action="/book">
+      <p class="all">{form->message()}</p>
+      <input name="title" value="{form->old("title")}"><p class="title">{form->message("title")}</p>
+      <input name="seats" value="{form->old("seats")}"><p class="seats">{form->message("seats", "One to eight seats")}</p>
+      <input type="checkbox" name="tags" value="quiet" checked={form->chosen("tags", "quiet")}>
+      <input type="checkbox" name="tags" value="late" checked={form->chosen("tags", "late")}>
+      <input name="from" value="{form->old("from")}"><p class="from">{form->message("from")}</p>
+      <input name="to" value="{form->old("to")}">
+      <input type="password" name="password" value="{form->old("password")}"><p class="password">{form->message("password")}</p>
+      <input type="hidden" name="_token" value="{form->old("_token")}">
+    </form>
+    ```
+}
+
+fn create(): view.Html => BookingPage(web.fill({title: "New", seats: 2, tags: ["late"], password: "never"}))
+
+fn page(form: web.Form): web.Response => form->again(BookingPage(form))
+
+fn book(request: http.Request): web.Response {
+    let form = web.form(request, keep: ["title", "seats", "tags", "from", "to", "password", "_token"], lists: ["tags"], numbers: ["seats", "from", "to"])
+    let input: Booking = form.values catch Type => return page(form->refused(err))
+    if input.title == "Taken" => return page(form->problem("title", "Pick another title"))
+    return routes.text("booked {input.seats} {input.tags->join("+")}", http.created)
+}
+
+routes {
+    post("/plain", choose)
+    post("/choices", choose)->form(lists: ["tags", "colors", "ids"], numbers: ["ids"])
+    post("/closed", choose)->use(never)->form(lists: ["tags"])
+    post("/required", choose)->form(lists: ["tags"])->require(Tagged)
+    post("/closed/small", choose)->use(never)->bodyLimit(1)
+    post("/small", choose)->bodyLimit(200)
+    post("/small/raw", raw)->bodyLimit(20)
+    get("/paged", paged)
+    get("/book", create)
+    post("/book", book)
+}

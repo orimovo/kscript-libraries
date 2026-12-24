@@ -108,12 +108,70 @@ Save this handler as `main.kscript`, refresh the lock and run `kscript serve --l
 | `query` | Raw text after the first question mark, or an empty string. |
 | `headers` | Lowercase names and trimmed string values. Read a header with `req->header("Content-Type") ?? ""`. |
 | `body` | UTF-8 text of the declared byte length. An absent Content-Length means an empty body. |
+| `bytes` | The body when it is not text, such as a picture sent on its own. `body` is then empty, and otherwise this is null. A type that says text, such as JSON or a plain form, must be UTF-8 or answers 400. |
+| `parts` | The fields of a [form with files](#take-a-form-with-files). `body` is then empty. |
 
 `http.respond(request, status, body, contentType, allow)` defaults to an empty body, `text/plain` and `GET, HEAD`. Use named arguments to skip defaults. Supported response types are `text/plain`, `text/html`, `application/json` and `application/xml`. Supply valid encoded data for that type. Escape untrusted values in HTML. Encoding a response as JSON or XML remains the application's responsibility.
 
 The [status list](src/index.kscript) includes 200, 201, 202, 204, common client errors and 500 and 503. An empty error body uses the status line text. A 405 response includes the validated `allow` list. A HEAD response includes the GET byte length and omits the body. Use an empty body for 204. Existing callers of `http.send(status, html)` can use that HTML shortcut for GET pages. Switch to `respond` for HEAD or other methods.
 
 The adapter sends 500 and 503 as fixed plain-text status messages and discards supplied bodies and cookies on these responses. The one exception is `expose: true` with a non-empty `application/json` body, for an outage you want the client to read. Never set it on a caught error. A handler can still supply a public 4xx response, such as a form with escaped validation messages. Keep stack traces, private paths, request headers and account details out of those messages.
+
+## Answer with bytes or a file
+
+```kscript
+import "kscript/http" as http
+
+let request = http.receive()
+let sent = request.path == "/film"
+    ? http.respondFile(request, http.file("film.mp4"), show: true)
+    : http.respondBytes(request, "date,sum\n2026-12-24,12\n"->toBytes(), "sums.csv")
+if not sent => throw HttpWrite "Could not send response"
+```
+
+```sh
+kscript serve main.kscript --read files --locked
+```
+
+| Call | Sends |
+| --- | --- |
+| `respondBytes(request, data, name, show, status, headers, cookies, setCookie)` | Bytes the program made, up to 1 MiB |
+| `respondFile(request, file(name), name, show, headers, cookies, setCookie)` | A file of any size below `--read`, and 404 for null. With `Range`, `ETag` and 304, so a film can jump ahead |
+
+| Rule | Behaviour |
+| --- | --- |
+| Type | From the end of the name, by a closed list: pictures, PDF, sound, video, text, office files, zip and more. Anything else is `application/octet-stream`. See `mediaType` in the [source](src/index.kscript) |
+| Name | The browser saves the file under `cleanName(name)`: ASCII letters, digits, `.`, `_` and `-`, at most 64 characters. `Résumé final.PDF` becomes `R-sum-final.pdf` |
+| `show` | Opens a png, jpg, gif, webp, avif, pdf, mp3, wav, ogg, m4a, mp4, webm or txt in the browser. Any other type throws, because it could hold a script |
+| Which file | Only the application can call `file(name)`. A package gets the `File` it is given and cannot make one |
+| A file that changes | 503 when it is no longer what `file(name)` saw |
+
+The server sends the file itself, so a slow client does not hold a worker. The [host rules](https://github.com/orimovo/kscript-lang/blob/main/docs/security.md) for links and names of `--read` hold here too. Check: `python3 -B tests/file_answers.py /path/to/kscript`.
+
+## Take a form with files
+
+[kscript/routes](../kscript-routes/README.md#files-in-a-form) gives a typed handler the files of a `multipart/form-data` form. Use this package alone for a listener without routes. `request.parts` holds a `Part` per field: its `name`, and a `text` or a `file`.
+
+| `Upload` | Gives |
+| --- | --- |
+| `name` | A clean name with the ending that goes with the contents. The visitor chose it, so two files can share one |
+| `type` | What the contents are by their first bytes, such as `image/png`. What the browser said is ignored. HTML and SVG are `text/plain` |
+| `size` | In bytes |
+| `->bytes()` | All of it, up to 1 MiB |
+| `->save(name)` | Keeps it as a new file below `--write`. False when the name is taken |
+
+| Form | Read by |
+| --- | --- |
+| Up to 1 MiB | `receive()` |
+| Larger, up to 1 GiB | `receive(largest)` with room for it, or `accept(request)` once you know who asks. Needs `--write DIR`, where the form waits without a name until its request ends. `request.waiting` is its size until then |
+
+- Under `--serve` the program begins again once a large form is there. What runs before `accept` runs twice, so only look things up there.
+- A form that is not well made answers 400: another boundary, a missing end, a part without a name, a name in `filename*` only, base64 contents, more than 256 parts, or part heads of more than 64 KiB together.
+- A `text` over 32,768 bytes is null.
+
+⚠️ The type says how a file begins, not that it is harmless. A picture can also be a zip, and an office file can hold macros. To scan files, save them under a folder nobody can fetch from, let a [job](../kscript-job/README.md) run the scanner, and move what is clean with `--edit`.
+
+Check: `python3 -B tests/file_uploads.py /path/to/kscript`.
 
 ## Headers, cookies and external redirects
 
@@ -148,7 +206,7 @@ Any other name, a repeated name, a control or non-ASCII character or a longer va
 * The service uses one worker by default. Add `--workers 4` after `--serve` to share one listener across up to four workers. Valid counts are 1 to 32. Keep `--locked` last. A worker startup failure can reduce the pool size and is logged to stderr. Use a process supervisor to collect stderr and restart failed processes. A readiness probe can call `/health`. It checks the handler independently of filesystem access.
 * With `--serve`, the host reuses the compiled program and listener across idle periods. Each accepted connection gets fresh locals, output and instruction limits. Each invocation runs the entry script from the beginning, so call `receive()` before any file, process or network effects. Multiple workers reject those effects before a connection is accepted. Budget for simultaneous requests accessing the same granted files. Per-request `echo` output is discarded. Runtime failures close only that socket and log the error code to stderr. Configuration and bind failures still stop startup.
 * A five-second deadline starts on acceptance in service mode. The host checks network transfers, polls execution every 1,024 steps and checks between synchronous file operations. A blocking file operation or one expensive instruction can overrun the deadline. A stalled or disconnected client cannot renew the deadline with partial writes.
-* Request headers are limited to 64 KiB, 100 fields and 8,192 characters per line. Bodies are limited to 512 KiB. A response including headers must fit in 1 MiB. Reject duplicate fields, transfer encodings, Expect, protocol upgrades, non-UTF-8 bodies and nonempty GET or HEAD bodies. A transport failure such as an incomplete or oversized header frame may close the connection without a response. The package does not support keep-alive, streaming, TLS or HTTP/2.
+* Request headers are limited to 64 KiB, 100 fields and 8,192 characters per line. Bodies are limited to 917,504 bytes, and [forms with files](#take-a-form-with-files) have their own limit. A text response including headers must fit in 1 MiB. Reject duplicate fields, transfer encodings, Expect, protocol upgrades and nonempty GET or HEAD bodies. A transport failure such as an incomplete or oversized header frame may close the connection without a response. The package does not support keep-alive, streaming, TLS or HTTP/2.
 
 To upgrade to the 0.2 adapter, update the CLI and the reviewed package together, then regenerate the application's lock with `kscript lock web.kscript` and review the diff. A changed adapter cannot use the raw host calls. From the repository root, run `python3 -B tests/web.py /path/to/kscript` to exercise VM and standalone handlers on loopback.
 

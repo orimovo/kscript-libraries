@@ -3,7 +3,12 @@ export interface Context { request: http.Request, status: http.StatusCode, name:
 /// A response: status, body, content type, Allow header and an optional Location.
 /// A handler reply. `setCookie` holds one session cookie built by kscript/auth; kscript/http refuses any other cookie.
 /// `headers`, `cookies` and `expose` pass to kscript/http, which checks them.
-export interface Response { status: http.StatusCode, body: string, contentType: string, allow: string, location?: string, setCookie?: string, headers?: map, cookies?: list<http.Cookie>, expose?: bool }
+/// With a `fileName` the reply is a file: the bytes in `data`, or else the
+/// file below the `--read` folder in `file`. `show` opens it in the browser.
+export interface Response {
+    status: http.StatusCode, body: string, contentType: string, allow: string, location?: string, setCookie?: string, headers?: map, cookies?: list<http.Cookie>, expose?: bool,
+    fileName?: string, data?: bytes, file?: http.File, show?: bool
+}
 
 /// The value type a form rule converts a field to.
 export enum Kind { text, integer, positive, email, slug, boolean }
@@ -13,3 +18,13 @@ export type Length with [int] { min: 1, max: 8192 }
 export interface Rule { name: string, kind: Kind, required: bool, minLength: Length, maxLength: Length }
 /// The outcome of reading or checking input: ok flag, status, converted values and per-field errors.
 export interface Validation { ok: bool, status: http.StatusCode, values: map, errors: map }
+
+/// One problem with submitted data. `path` names the field, such as `lines[2].sku`, and is empty for the data as a whole.
+/// `expected` is the declared type and `message` is for a person to read. `code` is the reason, such as `KS_FIELD` for a missing field.
+/// A rule that compares fields lists them in `fields`.
+export interface Problem { path: string, expected: string, message: string, code: string, fields?: list<string> }
+/// A decoded request body. `values` is null when the body could not be read, and `status` and `message` say why.
+export interface Body { status: http.StatusCode, values: map?, message: string }
+/// A form to show, empty, filled in or refused. `values` holds everything a request sent, for a typed binding.
+/// `shown` holds only what a page may send back.
+export interface Form { browser: bool, status: http.StatusCode, values: map?, shown: map, problems: list<Problem> }

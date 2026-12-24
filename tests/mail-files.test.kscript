@@ -1,0 +1,42 @@
+import "kscript/io" as io
+import "kscript/mail" as mail
+
+let key = io.readText("mail.key")
+let origin = "http://127.0.0.1:TEST_PORT"
+let from: email = "billing@example.test"
+let to: email = "reader@example.test"
+
+mail Invoice(from: "billing@example.test", subject: 'Invoice {number}', text: 'Hi {name}') { to: email, number: int, name: string }
+
+let picture = "iVBORw0KGgoA/w=="->fromBase64() ?? throw Fixture "Bad fixture"
+let note = Invoice->message(to: to, number: 7, name: "Ann")->attach("Rechnung März 1.PDF", io.readBytes("invoice.pdf"))->attach("a.unknown", picture)
+assert((note.attachments ?? [])->map(.type) == ["application/pdf", "application/octet-stream"])
+assert(mail.fake()->record(note)->hasSent(to))
+assert(mail.fake()->record(note).sent == [note])
+assert(note->send(key, origin) == {accepted: true, status: 202, code: ""})
+
+// As much as fits, with a text that needs three bytes for a character.
+let large = mail.compose(from, to, "Large", "雪"->repeat(20000))->attach("large.bin", io.readBytes("large.bin", length: 716800))
+assert(large->send(key, origin).accepted)
+
+fn many(count: int): mail.Message {
+    var item = mail.compose("billing@example.test", "reader@example.test", "Many", "Files")
+    for at in 0..count { item = item->attach("{at}.txt", "a"->toBytes()) }
+    return item
+}
+assert(many(8).attachments?.length == 8)
+
+// A mail with a file is refused where the file would be lost.
+let failures = [
+    fn() => note->payload(),
+    fn() => note->prepare({name: "outbox", retries: 1}),
+    fn() => large->attach("one.bin", picture),
+    fn() => many(9),
+    fn() => mail.compose(from, to, "Full", "雪"->repeat(65536))->attach("large.bin", io.readBytes("large.bin", length: 716800))->send(key, origin)
+]
+for failure in failures {
+    var refused = false
+    try { failure() } catch MailError { refused = true }
+    assert(refused)
+}
+echo "checked"
