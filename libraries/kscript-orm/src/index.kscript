@@ -120,7 +120,10 @@ export fn field(self: Model, name: string, type: FieldType): Model {
     // The compiler's value rules as data: [min, max, oneOf, fold, pattern, ...values].
     let rules = type.rule == null ? (self.rules ?? {}) : (self.rules ?? {})->set(name, type.rule)
     let secret = type.hidden == true ? (self.hidden ?? [])->push(name) : (self.hidden ?? [])
-    return {table: self.table, key: self.key, fields: self.fields->set(name, kind(type)), nullable: nullable, unique: unique, rules: rules, hidden: secret, relations: self.relations ?? {}, targets: self.targets ?? {}}
+    // `= null` looks like no default here, so such a field must be written.
+    var defaults = self.defaults ?? {}
+    if type.default != null { defaults = defaults->set(name, type.hidden == true ? type.default->hide() : type.default) }
+    return {table: self.table, key: self.key, fields: self.fields->set(name, kind(type)), nullable: nullable, unique: unique, rules: rules, hidden: secret, relations: self.relations ?? {}, targets: self.targets ?? {}, defaults: defaults}
 }
 
 fn valid(item: Model, name: string, value: any): bool {
@@ -145,21 +148,70 @@ fn scalar(item: Model, name: string, value: any): bool {
     return kind == field
 }
 
-fn invalid(): Mutation => {ok: false, code: "invalid_field", affected: 0}
+fn invalid(field: string? = null): Mutation {
+    let refused: Mutation = {ok: false, code: "invalid_field", affected: 0}
+    return field == null ? refused : refused->set("field", field)
+}
 
-// The stored values behind `hidden` ones. A hidden value may only go to a
-// hidden column, or it would be read back unmarked. Null means refused.
-fn stored(item: Model, values: map): map? {
-    var plain = {}
-    for name, value in values {
-        if value->isHidden() {
-            if not (name in (item.hidden ?? [])) { return null }
-            plain = plain->set(name, value->reveal())
-        } else {
-            plain = plain->set(name, value)
-        }
+// A record ready to store, or the field that stops it. No field is named for a
+// name the model does not have: that text came from the caller.
+interface Ready { ok: bool, values: map, refused: Mutation }
+fn stopped(refused: Mutation): Ready => {ok: false, values: {}, refused: refused}
+
+// Every value as the model's record type holds it: text turned into the
+// column's type, `trim`, `lower` and `upper` applied, then each rule checked.
+// Nothing reaches the database before the whole record passes.
+fn ready(item: Model, given: map): Ready {
+    for name in given->keys() {
+        if not item.fields->has(name) { return stopped(invalid((item.relations ?? {})->has(name) ? name : null)) }
     }
-    return plain
+    let rules = item.rules ?? {}
+    var values = {}
+    for name in item.fields->keys() {
+        if not given->has(name) { continue }
+        var value: any = given[name]
+        if value->isHidden() {
+            // A hidden value may only go to a hidden column, or it would be
+            // read back unmarked.
+            if not (name in (item.hidden ?? [])) { return stopped(invalid(name)) }
+            value = value->reveal()
+        }
+        value = native(item, name, value)
+        if not valid(item, name, value) { return stopped(invalid(name)) }
+        if value != null and rules->has(name) {
+            let rule = ruled(rules[name])
+            value = mapped(rule, value)
+            if breaks(rule, value) { return stopped({ok: false, code: "check", affected: 0, field: name}) }
+        }
+        values = values->set(name, value)
+    }
+    return {ok: true, values: values, refused: invalid()}
+}
+
+// Text for an email, UUID or slug column becomes that type, as it does in a
+// typed record. Other text is left for `valid` to refuse.
+fn native(item: Model, name: string, value: any): any {
+    if value->type() != "string" { return value }
+    let field: Field = item.fields[name]
+    if field == Field.email {
+        let address: email = value catch Type => return value
+        return address
+    }
+    if field == Field.uuid {
+        let identifier: uuid = value catch Type => return value
+        return identifier
+    }
+    if field == Field.slug {
+        let label: slug = value catch Type => return value
+        return label
+    }
+    return value
+}
+
+// The values one write was given: a record, or the fields named in the call.
+fn provided(record: map?, named: map?): map {
+    if record != null and named != null => throw ModelError "Give the values once, as a record or as named fields"
+    return record ?? named ?? {}
 }
 
 // A constraint failure on a declared unique field names that field, so the
@@ -179,18 +231,31 @@ fn labelled(item: Model, result: Mutation, values: map, id: any): Mutation {
         let hit = sql.query(text + " LIMIT 1", params: params)
         if hit.ok and hit.rows.length > 0 { return {ok: false, code: "unique", affected: 0, field: name} }
     }
-    // Otherwise name a field whose value breaks its declared rule, so the
-    // caller can still answer 422 with a path.
-    let rules = item.rules ?? {}
-    for name, value in values {
-        if rules->has(name) and breaks(rules[name], value) { return {ok: false, code: "check", affected: 0, field: name} }
-    }
     return result
 }
 
-// Whether a stored value breaks a rule. Text counts characters and an
-// integer counts its value, as the language rule does. `pattern` is not
-// evaluated here: it is checked when the value is typed.
+// The compiler's value rules: [min, max, oneOf, fold, pattern, ...values]. A
+// hand-built model may carry any shape. Reject it as a ModelError.
+fn ruled(rule: any): list {
+    if rule->type() != "list" or rule.length < 5 => throw ModelError "Invalid rule"
+    let list: list = rule
+    for i in 0..2 { if list[i] != null and list[i]->type() != "int" => throw ModelError "Invalid rule" }
+    if list[2]->type() != "bool" => throw ModelError "Invalid rule"
+    return list
+}
+
+// `fold` holds `trim` as 1, `lower` as 2 and `upper` as 4. They run first, so
+// the other rules see the mapped text.
+fn mapped(rule: list, value: any): any {
+    if value->type() != "string" or not (rule[3] in [1, 2, 3, 4, 5]) { return value }
+    let flags: int = rule[3]
+    let text: string = flags->modFloor(2) == 1 ? value->trim() : value
+    if flags >= 4 { return text->upper() }
+    return flags >= 2 ? text->lower() : text
+}
+
+// Whether a value breaks a rule. Text counts characters and an integer counts
+// its value, as the language rule does.
 fn breaks(rule: list, value: any): bool {
     let kind = value->type()
     if kind != "string" and kind != "int" { return false }
@@ -198,11 +263,201 @@ fn breaks(rule: list, value: any): bool {
     let low: int? = rule[0]
     let high: int? = rule[1]
     if (low != null and size < low) or (high != null and size > high) { return true }
-    if rule.length <= 5 { return false }
     var listed = false
     for i in 5..rule.length { if rule[i] == value { listed = true } }
     let allow: bool = rule[2]
-    return listed != allow
+    if listed != allow { return true }
+    return kind == "string" and rule[4] != null and not matchesPattern(rule[4], value)
+}
+
+// The language's `pattern` rule, for a value that reaches a write untyped. It
+// reads what the compiler accepts: literals, `.`, classes, `\d \w \s`, groups,
+// `|`, `* + ?` and `{m,n}`. A match is always the whole text. The text is read
+// once with every open path at the same time, so no input can make it backtrack.
+
+// Either one character of a class (`except` turns the class around), or a fork
+// that goes on at `to` and at `or`.
+interface PatternStep { fork: bool, chars: string, except: bool, to: int, or: int }
+interface PatternRead { steps: list, at: int }
+interface CharClass { chars: string, except: bool, at: int }
+interface PatternCount { min: int, max: int?, at: int }
+
+fn spaceChars(): string => "\t\n\u000b\u000c\r "
+fn digitChars(): string => "0123456789"
+fn letterChars(): string => "abcdefghijklmnopqrstuvwxyz"
+
+// Every ASCII character a range can cross, in order.
+fn asciiChars(): string => spaceChars() + '!"#$%&' + "'()*+,-./" + digitChars() + ":;<=>?@" + letterChars()->upper() + '[\]^_`' + letterChars() + '{|}~'
+
+fn forked(to: int, or: int): PatternStep => {fork: true, chars: "", except: false, to: to, or: or}
+fn charAt(source: list, index: int): string => index < source.length ? source[index] : ""
+
+fn patternChoices(source: list, from: PatternRead): PatternRead {
+    let start = from.steps.length
+    let first = patternRun(source, {steps: from.steps->push(forked(start + 1, start + 1)), at: from.at})
+    if charAt(source, first.at) != "|" { return first }
+    let end = first.steps.length
+    let rest = patternChoices(source, {steps: first.steps->push(forked(0, 0)), at: first.at + 1})
+    let after = rest.steps.length
+    return {steps: rest.steps->replaceAt(start, forked(start + 1, end + 1))->replaceAt(end, forked(after, after)), at: rest.at}
+}
+
+fn patternRun(source: list, from: PatternRead): PatternRead {
+    var now = from
+    while not (charAt(source, now.at) in ["", "|", ")"]) { now = patternItem(source, now) }
+    return now
+}
+
+// One atom and what follows it. A count repeats the atom's steps.
+fn patternItem(source: list, from: PatternRead): PatternRead {
+    let once = patternAtom(source, from)
+    let count = quantity(source, once.at)
+    if count == null { return once }
+    let copies = count.max ?? count.min->max(1)
+    if copies == 0 { return {steps: from.steps, at: count.at} }
+    var steps = once.steps
+    var starts = [from.steps.length]
+    while starts.length < copies {
+        starts = starts->push(steps.length)
+        steps = patternAtom(source, {steps: steps, at: from.at}).steps
+    }
+    let last: int = starts[copies - 1]
+    if count.max == null { steps = steps->push(forked(last, steps.length + 1)) }
+    let end = steps.length
+    for start in starts->skip(count.min) { steps = steps->replaceAt(start, forked(start + 1, end)) }
+    return {steps: steps, at: count.at}
+}
+
+// A fork stands before every atom, so a repeat can turn it into a way past.
+fn patternAtom(source: list, from: PatternRead): PatternRead {
+    let start = from.steps.length
+    let steps = from.steps->push(forked(start + 1, start + 1))
+    if charAt(source, from.at) == "(" {
+        let inner = patternChoices(source, {steps: steps, at: from.at + 1})
+        if charAt(source, inner.at) != ")" => throw ModelError "Invalid pattern"
+        return {steps: inner.steps, at: inner.at + 1}
+    }
+    let class = charClass(source, from.at)
+    return {steps: steps->push({fork: false, chars: class.chars, except: class.except, to: 0, or: 0}), at: class.at}
+}
+
+fn quantity(source: list, from: int): PatternCount? {
+    let sign = charAt(source, from)
+    if sign == "*" { return {min: 0, max: null, at: from + 1} }
+    if sign == "+" { return {min: 1, max: null, at: from + 1} }
+    if sign == "?" { return {min: 0, max: 1, at: from + 1} }
+    if sign != '{' { return null }
+    let size = source->slice(from)->indexOf('}')
+    if size < 0 => throw ModelError "Invalid pattern"
+    let parts = source->slice(from + 1, from + size)->join("")->split(",")
+    let min = parts[0]->toInt()
+    let max = parts.length == 1 ? min : (parts[1] == "" ? null : parts[1]->toInt())
+    return {min: min, max: max, at: from + size + 1}
+}
+
+fn charClass(source: list, from: int): CharClass {
+    let head = charAt(source, from)
+    if head == "." { return {chars: "", except: true, at: from + 1} }
+    if head == "\\" { return {chars: escapedChars(charAt(source, from + 1)), except: false, at: from + 2} }
+    if head != "[" { return {chars: head, except: false, at: from + 1} }
+    let except = charAt(source, from + 1) == "^"
+    var next = except ? from + 2 : from + 1
+    var chars = ""
+    var first = true
+    while first or charAt(source, next) != "]" {
+        first = false
+        var low = charAt(source, next)
+        if low == "" => throw ModelError "Invalid pattern"
+        next = next + 1
+        if low == "\\" {
+            let set = escapedChars(charAt(source, next))
+            next = next + 1
+            if set.length > 1 {
+                chars = chars + set
+                continue
+            }
+            low = set
+        }
+        var high = low
+        if charAt(source, next) == "-" and not (charAt(source, next + 1) in ["", "]"]) {
+            high = charAt(source, next + 1)
+            next = next + 2
+        }
+        chars = chars + charRange(low, high)
+    }
+    return {chars: chars, except: except, at: next + 1}
+}
+
+fn escapedChars(char: string): string {
+    if char == "d" { return digitChars() }
+    if char == "w" { return digitChars() + letterChars()->upper() + "_" + letterChars() }
+    if char == "s" { return spaceChars() }
+    return char
+}
+
+fn charRange(low: string, high: string): string {
+    if low == high { return low }
+    let all = asciiChars()
+    let first = all->indexOf(low)
+    let last = all->indexOf(high)
+    if first < 0 or last < first => throw ModelError "Invalid pattern"
+    return all->slice(first, last + 1)
+}
+
+// The character steps that can be next, with every fork followed.
+fn reached(steps: list, from: list): list {
+    var waiting = from
+    var seen = []
+    var found = []
+    while waiting.length > 0 {
+        let index: int = waiting[waiting.length - 1]
+        waiting = waiting->slice(0, waiting.length - 1)
+        if index in seen { continue }
+        seen = seen->push(index)
+        if index == steps.length {
+            found = found->push(index)
+            continue
+        }
+        let step: PatternStep = steps[index]
+        if step.fork { waiting = waiting->push(step.to, step.or) } else { found = found->push(index) }
+    }
+    return found
+}
+
+// Whether the whole text matches the pattern of a type.
+fn matchesPattern(pattern: string, text: string): bool {
+    // The compiler's own limit on what a pattern reads.
+    if text->toBytes().length > 65536 { return false }
+    var source = pattern->startsWith("^") ? pattern->slice(1) : pattern
+    // A last `$` counts only when no backslash escapes it.
+    let body = source->endsWith("$") ? source->slice(0, source.length - 1) : source
+    var slashes = 0
+    while slashes < body.length and body[body.length - 1 - slashes] == "\\" { slashes = slashes + 1 }
+    if slashes->modFloor(2) == 0 { source = body }
+    let chars = source->chars()
+    let read = patternChoices(chars, {steps: [], at: 0})
+    if read.at != chars.length => throw ModelError "Invalid pattern"
+    let steps = read.steps
+    // Where a step leads is worked out once, not for every character.
+    var paths = {}
+    var now = reached(steps, [0])
+    var from = 0
+    while from < text.length {
+        for char in text->slice(from, from + 1024)->chars() {
+            var next = []
+            for index in now {
+                if index == steps.length { continue }
+                let step: PatternStep = steps[index]
+                if step.chars->contains(char) == step.except { continue }
+                if not paths->has("{index}") { paths = paths->set("{index}", reached(steps, [index + 1])) }
+                next = next->push(paths["{index}"])
+            }
+            if next.length == 0 { return false }
+            now = next.length == 1 ? next[0] : next->flatten()->unique()
+        }
+        from = from + 1024
+    }
+    return steps.length in now
 }
 
 fn sqlText(value: any): string {
@@ -216,11 +471,6 @@ fn sqlText(value: any): string {
 // Length and bounds, `oneOf` and `not` are expressed. `pattern` is not:
 // regular expression dialects differ, so it stays a check on the value.
 fn condition(column: string, kind: Field, rule: list, dialect: string): string {
-    // A hand-built model may carry any shape. Reject it as a ModelError.
-    if rule.length < 5 => throw ModelError "Invalid rule"
-    let first: any = rule[0]
-    let second: any = rule[1]
-    if (first != null and first->type() != "int") or (second != null and second->type() != "int") or rule[2]->type() != "bool" => throw ModelError "Invalid rule"
     var parts = []
     let measured = kind == Field.integer ? column : (dialect == "postgres" ? "char_length(" + column + ")" : "length(" + column + ")")
     let low: int? = rule[0]
@@ -273,8 +523,7 @@ export fn schema(self: Model, dialect: string): string {
         if not (name in item.nullable) and name != item.key { text = text + " NOT NULL" }
         if name in (item.unique ?? []) { text = text + " UNIQUE" }
         if rules->has(name) {
-            let rule: list = rules[name]
-            let clause = condition(column, kind, rule, dialect)
+            let clause = condition(column, kind, ruled(rules[name]), dialect)
             if clause != "" { text = text + " CHECK (" + clause + ")" }
         }
         parts = parts->push(text)
@@ -282,29 +531,29 @@ export fn schema(self: Model, dialect: string): string {
     return "CREATE TABLE " + quoted(item.table) + " (" + parts->join(", ") + ")"
 }
 
-/// The caller owns the primary key. All fields must be supplied, including
-/// nullable ones. Unknown fields and attempts to edit the key are rejected.
-export fn create(self: Model, values: map): Mutation {
+/// Saves one new row: `Book->create(id: 7, title: "Dune")`, or a whole record as `Book->create(book)`. The caller owns the primary key. A field left out takes its default, and one without a default must be given, also when it may be null. Every value is mapped and checked by the rules of its type before anything is saved. The result names the field that stopped it: `invalid_field` for a missing field or a wrong type, `check` for a broken rule, `unique` for a value another row has.
+export fn create(self: Model, values: map? = null, named?: Self.Partial): Mutation {
     let item = unfiltered(self)
-    if values->keys() != item.fields->keys() { return invalid() }
-    let plain = stored(item, values)
-    if plain == null { return invalid() }
+    var given = provided(values, named)
+    for name, value in item.defaults ?? {} { if not given->has(name) { given = given->set(name, value) } }
+    for name in item.fields->keys() { if not given->has(name) { return invalid(name) } }
+    let record = ready(item, given)
+    if not record.ok { return record.refused }
     var names = []
     var slots = []
-    for name, value in plain { if not valid(item, name, value) { return invalid() } }
-    let row = cells(item, plain)
+    let row = cells(item, record.values)
     for name in row->keys() {
         names = names->push(quoted(name))
         slots = slots->push("$" + names.length->toString())
     }
     let text = "INSERT INTO " + quoted(item.table) + " (" + names->join(", ") + ") VALUES (" + slots->join(", ") + ")"
-    return labelled(item, sql.execute(text, params: row->values()), plain, null)
+    return labelled(item, sql.execute(text, params: row->values()), record.values, null)
 }
 
 // The conditions `where` added, after `text` and its `params`. Every verb that
 // reads, changes or deletes rows goes through here, so none forgets one.
 interface Clause { text: string, params: list }
-fn matching(item: Model, text: string, params: list): Clause {
+fn matching(item: Model, text: string, params: list, prefix: string = ""): Clause {
     var parts = text == "" ? [] : [text]
     var bound = params
     for pair in item.match ?? [] {
@@ -315,10 +564,10 @@ fn matching(item: Model, text: string, params: list): Clause {
         let row = given == null ? {}->set(columnsOf(item, name)[0], null) : cells(item, {}->set(name, given))
         for column, value in row {
             if value == null {
-                parts = parts->push(quoted(column) + " IS NULL")
+                parts = parts->push(prefix + quoted(column) + " IS NULL")
             } else {
                 bound = bound->push(value)
-                parts = parts->push(quoted(column) + " = $" + bound.length->toString())
+                parts = parts->push(prefix + quoted(column) + " = $" + bound.length->toString())
             }
         }
     }
@@ -336,7 +585,7 @@ fn unfiltered(item: Model): Model {
     return checked(item)
 }
 
-/// Keeps only the rows whose fields have these values: `Post->where(author: user.id, draft: false)`. A second `where` narrows further, and `null` means the field is null. It holds for `find`, `findBy`, `rows`, `page`, `bind`, `update` and `delete`. The compiler checks each field and value, and every value is a bound parameter.
+/// Keeps only the rows whose fields have these values: `Post->where(author: user.id, draft: false)`. A second `where` narrows further, and `null` means the field is null. It holds for every verb that reads, counts, changes or deletes rows. The compiler checks each field and value, and every value is a bound parameter.
 export fn where(self: Model, values: Self.Partial): Model {
     let item = checked(self)
     if values->isEmpty() => throw ModelError "Name at least one field"
@@ -352,19 +601,60 @@ export fn where(self: Model, values: Self.Partial): Model {
 /// Editor hint for the SQL shape of where. Not used at runtime.
 export const whereSql: string = 'WHERE {match}'
 
-/// Updates the row with the given key using the changed fields. Values are type-checked against the model and sent as bound parameters; the key cannot be changed. Returns a Mutation with an invalid_field code for unknown or mistyped input.
-export fn update(self: Model, id: any, changes: map): Mutation {
+/// Sorts the rows of `rows`, `page` and `paginate`: `Book->orderBy(.title)`, or `Book->orderBy(.pages, desc)` for the largest first. A second `orderBy` sorts the rows the first left equal. Rows that are still equal follow the key in the same direction, so pages never repeat or skip one. Empty (`null`) values come last either way. The column is a field of the model and never text from a request.
+export fn orderBy(self: Model, column: Self.Field, desc: bool = false): Model {
     let item = checked(self)
-    if not valid(item, item.key, id) or changes->has(item.key) or changes->isEmpty() { return invalid() }
-    let plain = stored(item, changes)
-    if plain == null { return invalid() }
+    if not item.fields->has(column) => throw ModelError "Not a stored field"
+    // The order of the rows would tell what the hidden values are.
+    if column in (item.hidden ?? []) => throw ModelError "Rows cannot be sorted by a hidden field"
+    for pair in item.order ?? [] { if pair[0] == column => throw ModelError "Already sorted by this field" }
+    return item->set("order", (item.order ?? [])->push([column, desc]))
+}
+/// Editor hint for the SQL shape of orderBy. Not used at runtime.
+export const orderBySql: string = 'ORDER BY {column} {desc?DESC}'
+
+/// The newest rows first, by a field such as `Post->latest(.published)`, or by the key: `Post->latest()->rows(20)`.
+export fn latest(self: Model, column?: Self.Field): Model => orderBy(self, column ?? self.key, desc: true)
+/// Editor hint for the SQL shape of latest. Not used at runtime.
+export const latestSql: string = 'ORDER BY {column} DESC'
+
+/// The oldest rows first, by a field such as `Post->oldest(.published)`, or by the key.
+export fn oldest(self: Model, column?: Self.Field): Model => orderBy(self, column ?? self.key)
+/// Editor hint for the SQL shape of oldest. Not used at runtime.
+export const oldestSql: string = 'ORDER BY {column}'
+
+// The key comes last unless it is named, so equal rows keep one order. SQLite
+// and PostgreSQL disagree on where null goes, so say it.
+fn ordering(item: Model, prefix: string = ""): string {
+    var parts = []
+    var named = []
+    var down = false
+    for pair in item.order ?? [] {
+        let name: string = pair[0]
+        if not item.fields->has(name) or pair[1]->type() != "bool" => throw ModelError "Invalid order"
+        down = pair[1]
+        named = named->push(name)
+        let way = (down ? " DESC" : "") + (name in item.nullable ? " NULLS LAST" : "")
+        parts = parts->push(columnsOf(item, name)->map(fn(column) => prefix + quoted(column) + way)->join(", "))
+    }
+    if not (item.key in named) { parts = parts->push(prefix + quoted(item.key) + (down ? " DESC" : "")) }
+    return " ORDER BY " + parts->join(", ")
+}
+
+/// Changes the named fields of the row with the given key: `Book->update(7, title: "Dune")`, or a map of them. The values are checked as `create` checks them, and the result names the field that stopped it. The key cannot be changed.
+export fn update(self: Model, id: any, changes: map? = null, named?: Self.Partial): Mutation {
+    let item = checked(self)
+    let given = provided(changes, named)
+    if not valid(item, item.key, id) or given->isEmpty() { return invalid() }
+    if given->has(item.key) { return invalid(item.key) }
+    let record = ready(item, given)
+    if not record.ok { return record.refused }
     var updates = []
-    for name, value in plain { if not valid(item, name, value) { return invalid() } }
-    let row = cells(item, plain)
+    let row = cells(item, record.values)
     for name in row->keys() { updates = updates->push(quoted(name) + " = $" + (updates.length + 1)->toString()) }
     let clause = byKey(item, id, row->values())
     let text = "UPDATE " + quoted(item.table) + " SET " + updates->join(", ") + clause.text
-    return labelled(item, sql.execute(text, params: clause.params), plain, id)
+    return labelled(item, sql.execute(text, params: clause.params), record.values, id)
 }
 
 /// Deletes the row with the given key, sent as a bound parameter. Returns a Mutation, with an invalid_field code if the key does not match the model.
@@ -397,6 +687,12 @@ fn hydrate(field: Field, value: any): any {
         return label
     }
     return value
+}
+
+// What a failed read says when it is the rows, not the database.
+fn failure(code: string): string {
+    if code == "relation_limit" { return "Too many related rows for one read" }
+    return code == "sql_limit" ? "Too much data for one read" : "Model read failed"
 }
 
 fn read(item: Model, tail: string, params: list): Page {
@@ -470,6 +766,19 @@ fn partner(relation: Relation): Model {
     return unfiltered(other)
 }
 
+// The model that reads a relation's rows: the one `with` was given, with its
+// own order, conditions and relations, or the relation's plain one.
+fn reader(item: Model, name: string, relation: Relation): Model {
+    let plain = partner(relation)
+    let given: Model? = (item.reads ?? {})->get(name, null)
+    if given == null { return plain }
+    // A second model of the same table could show what this one hides.
+    if shape(given) != shape(plain) => throw ModelError "These rows are not the relation's model"
+    return checked(given)
+}
+
+fn shape(item: Model): list => [item.table, item.key, item.fields, item.nullable, item.hidden ?? [], item.targets ?? {}]
+
 // Where a many to many relation keeps its pairs. Without a link model it is
 // a hidden table named after both columns in alphabetical order, so the two
 // models' relations share it.
@@ -542,30 +851,47 @@ export fn unlink(self: Model, id: any, relation: Self.Field, other: any): Mutati
 export const relatedRows: int = 1000
 
 // The rows that hold one of the bound IDs, one over the limit.
-fn ownedRows(target: Model, relation: Relation, slots: string, ids: list): Page {
+fn ownedRows(target: Model, relation: Relation, slots: string, ids: list, limit: int): Page {
     // IDs repeat between models, so a shared field is matched with its model.
     // Reading it without one would return another model's rows.
     let model = relation.target
     if isTarget(target, relation.by) != (model != null) or model != null and not (model in modelsOf(target, relation.by)) => throw ModelError "Invalid linking field"
     let by = quoted(model == null ? relation.by : relation.by + "_id")
     let same = model == null ? "" : " AND " + quoted(relation.by + "_type") + " = $" + (ids.length + 1)->toString()
-    return read(target, " WHERE " + by + " IN (" + slots + ")" + same + " ORDER BY " + by + ", " + quoted(target.key) + bound(), model == null ? ids : ids->push(model))
+    let clause = matching(target, by + " IN (" + slots + ")" + same, model == null ? ids : ids->push(model))
+    return read(target, clause.text + ordering(target) + " LIMIT " + limit->toString(), clause.params)
 }
 
 // The same through a link table. A link model may hold a pair twice, and a
 // relation is a set of rows.
-fn linkedRows(item: Model, target: Model, relation: Relation, slots: string, ids: list): Page {
+fn linkedRows(item: Model, target: Model, relation: Relation, slots: string, ids: list, limit: int): Page {
     let by = "l." + quoted(relation.by)
     let shown = columns(target)->map(fn(name) => "t." + quoted(name))->join(", ")
     let from = " FROM " + quoted(target.table) + " AS t JOIN " + quoted(linkTable(item, relation)) + " AS l ON l." + quoted(relation.to ?? "") + " = t." + quoted(target.key)
-    let text = "SELECT DISTINCT " + by + " AS \"" + ownerColumn() + "\", " + shown + from + " WHERE " + by + " IN (" + slots + ") ORDER BY " + by + ", t." + quoted(target.key) + bound()
-    return rowsOf(target, text, ids, linked: true)
+    let clause = matching(target, by + " IN (" + slots + ")", ids, prefix: "t.")
+    let text = "SELECT DISTINCT " + by + " AS \"" + ownerColumn() + "\", " + shown + from + clause.text + ordering(target, prefix: "t.") + " LIMIT " + limit->toString()
+    return rowsOf(target, text, clause.params, linked: true)
 }
 
-fn bound(): string => " LIMIT " + (relatedRows + 1)->toString()
+// The related rows of all the owners. A statement takes at most 256 values, so
+// a longer list of owners is read in parts, with one limit for them all.
+fn relatedTo(item: Model, name: string, relation: Relation, owners: list): Page {
+    let target = reader(item, name, relation)
+    var rows = []
+    for ids in owners->unique()->chunk(200) {
+        var slots = []
+        for i in 0..ids.length { slots = slots->push("$" + (i + 1)->toString()) }
+        let limit = relatedRows + 1 - rows.length
+        let found = relation.kind == "ManyToMany" ? linkedRows(item, target, relation, slots->join(", "), ids, limit) : ownedRows(target, relation, slots->join(", "), ids, limit)
+        if not found.ok { return found }
+        rows = [rows, found.rows]->flatten()
+        if rows.length > relatedRows { return {ok: false, code: "relation_limit", rows: []} }
+    }
+    return {ok: true, code: "", rows: rows}
+}
 
 // Every relation of the model, loaded when `with` named it. Each named one
-// costs one query for all the rows together, never one per row.
+// costs one query for up to 200 rows together, never one per row.
 fn related(item: Model, rows: list): Page {
     let relations = item.relations ?? {}
     var result = rows
@@ -576,14 +902,10 @@ fn related(item: Model, rows: list): Page {
             result = result->map(fn(row) => row->set(name, unloaded(relation.kind)))
             continue
         }
-        let target = partner(relation)
-        var slots = []
-        for i in 0..ids.length { slots = slots->push("$" + (i + 1)->toString()) }
         let linked = relation.kind == "ManyToMany"
         let ownerName = linked ? ownerColumn() : relation.by
-        let found = linked ? linkedRows(item, target, relation, slots->join(", "), ids) : ownedRows(target, relation, slots->join(", "), ids)
+        let found = relatedTo(item, name, relation, ids)
         if not found.ok { return found }
-        if found.rows.length > relatedRows { return {ok: false, code: "relation_limit", rows: []} }
         var groups = {}
         for row in found.rows {
             let held: any = row[ownerName]
@@ -608,12 +930,22 @@ fn related(item: Model, rows: list): Page {
     return {ok: true, code: "", rows: result}
 }
 
-/// Loads the named relations with the rows of the next `find`, `bind` or `page`: `User->with([.posts])->find(id)`. Each relation costs one query however many rows are read. More than 1000 related rows give `relation_limit`.
-export fn with(self: Model, relations: list<Self.Field>): Model {
+/// Loads the named relations with the rows of the next read: `User->with([.posts])->find(id)`. `from` says how to read the related rows, with an order, conditions and relations of their own: `User->with([.posts], from: Post->latest()->with([.comments]))`. Each relation costs one query for up to 200 rows together. More than 1000 related rows give `relation_limit`.
+export fn with(self: Model, relations: list<Self.Field>, from: Model? = null): Model {
+    let known = self.relations ?? {}
+    var load = self.load ?? []
+    var reads = self.reads ?? {}
     for name in relations {
-        if not (self.relations ?? {})->has(name) => throw ModelError "Not a relation"
+        if not known->has(name) => throw ModelError "Not a relation"
+        if not (name in load) { load = load->push(name) }
+        if from == null {
+            reads = reads->remove(name)
+        } else {
+            reads = reads->set(name, from)
+            let same = reader(self->set("reads", reads), name, known[name])
+        }
     }
-    return self->set("load", relations)
+    return self->set("load", load)->set("reads", reads)
 }
 
 /// Reads one row by primary key, with every column revalidated against the model. Returns a Lookup whose row is null when none exists, or a schema_mismatch code if the store returns inconsistent data.
@@ -634,7 +966,7 @@ export fn findBy(self: Model, values: Self.Partial): Self? {
     let item = where(self, values)
     let clause = matching(item, "", [])
     let found = read(item, clause.text + " LIMIT 2", clause.params)
-    if not found.ok => throw Unavailable "Model lookup failed"
+    if not found.ok => throw Unavailable failure(found.code)
     if found.rows.length > 1 => throw ModelError "More than one row matches"
     return found.rows.length == 0 ? null : found.rows[0]
 }
@@ -668,16 +1000,16 @@ export fn bind(self: Model, key: string): Self? {
     }
     if id == null or not valid(item, item.key, id) { return null }
     let found = find(item, id)
-    if not found.ok => throw Unavailable "Model lookup failed"
+    if not found.ok => throw Unavailable failure(found.code)
     return found.row
 }
 
-/// Reads rows ordered by primary key with a bounded limit and offset. Each row is revalidated against the model; returns a Page, with a schema_mismatch code on inconsistent data.
+/// Reads rows with a bounded limit and offset, ordered by `orderBy` and then by primary key. Each row is revalidated against the model; returns a Page, with a schema_mismatch code on inconsistent data.
 export fn page(self: Model, limit: PageSize, offset: PageOffset = 0): Page {
     let item = checked(self)
     let clause = matching(item, "", [])
     let next = clause.params.length + 1
-    let tail = clause.text + " ORDER BY " + quoted(item.key) + " LIMIT $" + next->toString() + " OFFSET $" + (next + 1)->toString()
+    let tail = clause.text + ordering(item) + " LIMIT $" + next->toString() + " OFFSET $" + (next + 1)->toString()
     return read(item, tail, clause.params->push(limit, offset))
 }
 /// Editor hint for the SQL shape of page. Not used at runtime.
@@ -686,8 +1018,79 @@ export const pageSql: string = 'LIMIT {limit}'
 /// The same rows as `page`, as a list of the model: `for post in Post->where(author: 1)->rows(20)`. A failed read throws Unavailable instead of returning a code.
 export fn rows(self: Model, limit: PageSize, offset: PageOffset = 0): list<Self> {
     let found = page(self, limit, offset)
-    if not found.ok => throw Unavailable "Model read failed"
+    if not found.ok => throw Unavailable failure(found.code)
     return found.rows
 }
 /// Editor hint for the SQL shape of rows. Not used at runtime.
 export const rowsSql: string = 'LIMIT {limit}'
+
+// One value worked out by the database from the rows that match.
+fn figure(item: Model, what: string): any {
+    let clause = matching(item, "", [])
+    let result = sql.query("SELECT " + what + " AS n FROM " + quoted(item.table) + clause.text, params: clause.params)
+    if not result.ok or result.rows.length != 1 => throw Unavailable "Model read failed"
+    return result.rows[0].n
+}
+
+/// How many rows match: `Post->where(draft: true)->count()`. A failed read throws Unavailable.
+export fn count(self: Model): int => figure(checked(self), "COUNT(*)")
+/// Editor hint for the SQL shape of count. Not used at runtime.
+export const countSql: string = 'SELECT COUNT(*)'
+
+// A figure from one column. One from a hidden column is hidden too. The casts
+// give both databases the same type: PostgreSQL adds integers as `numeric`.
+fn measured(self: Model, column: string, name: string): any {
+    let item = checked(self)
+    if not item.fields->has(column) or isTarget(item, column) => throw ModelError "Not a stored field"
+    let kind: Field = item.fields[column]
+    let number = kind in [Field.integer, Field.real]
+    if name in ["SUM", "AVG"] and not number => throw ModelError "Only a number field has a total or an average"
+    if kind == Field.boolean => throw ModelError "A bool field has no smallest or largest value"
+    var what = name + "(" + quoted(column) + ")"
+    if name == "SUM" { what = "COALESCE(" + what + ", 0)" }
+    if number { what = "CAST(" + what + " AS " + (name == "AVG" or kind == Field.real ? "DOUBLE PRECISION" : "BIGINT") + ")" }
+    let value = hydrate(kind, figure(item, what))
+    return value != null and column in (item.hidden ?? []) ? value->hide() : value
+}
+
+/// The total of a number field over the rows that match: an int for an int field, a float for a float field, and 0 for no rows. A total too large for the type throws Unavailable.
+export fn sum(self: Model, column: Self.Field): any => measured(self, column, "SUM")
+/// Editor hint for the SQL shape of sum. Not used at runtime.
+export const sumSql: string = 'SELECT SUM({column})'
+
+/// The average of a number field over the rows that match, as a float. Null values do not count. With none it is null.
+export fn average(self: Model, column: Self.Field): any => measured(self, column, "AVG")
+/// Editor hint for the SQL shape of average. Not used at runtime.
+export const averageSql: string = 'SELECT AVG({column})'
+
+/// The smallest value of a field over the rows that match, with the field's own type, or null when there is none. Text compares as the database sorts it.
+export fn min(self: Model, column: Self.Field): any => measured(self, column, "MIN")
+/// Editor hint for the SQL shape of min. Not used at runtime.
+export const minSql: string = 'SELECT MIN({column})'
+
+/// The largest value of a field over the rows that match, with the field's own type, or null when there is none.
+export fn max(self: Model, column: Self.Field): any => measured(self, column, "MAX")
+/// Editor hint for the SQL shape of max. Not used at runtime.
+export const maxSql: string = 'SELECT MAX({column})'
+
+// A page number from a web address. Anything but a plain positive number is
+// page 1.
+fn pageNumber(raw: any): int {
+    if raw->type() == "int" { return raw->max(1) }
+    return raw->type() == "string" ? positive(raw) ?? 1 : 1
+}
+
+/// One page of the rows that match, with the total and the last page: `Post->latest()->paginate(20, page: page)`. `page` may be the text of a web address as it is, such as a handler's `page: string?`. Anything that is no page number is page 1, and a page after the last has no items. Bind it as `let posts: orm.Paged<Post>` for typed items. The total is counted just before the rows are read. A failed read throws Unavailable.
+export fn paginate(self: Model, perPage: PageSize = 20, page: any = 1): Paged<any> {
+    let number = pageNumber(page)
+    let total = count(self)
+    let last = (total + perPage - 1)->divFloor(perPage)->max(1)
+    // Nothing to read, and a huge number is never multiplied.
+    let before = number > last ? 0 : (number - 1) * perPage
+    let items = number > last ? [] : rows(self, perPage, offset: before)
+    let from = items.length == 0 ? 0 : before + 1
+    let to = items.length == 0 ? 0 : before + items.length
+    return Paged(items: items, page: number, perPage: perPage, total: total, lastPage: last, from: from, to: to, hasMore: number < last)
+}
+/// Editor hint for the SQL shape of paginate. Not used at runtime.
+export const paginateSql: string = 'LIMIT {perPage}'

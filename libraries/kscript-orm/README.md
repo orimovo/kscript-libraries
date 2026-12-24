@@ -33,13 +33,13 @@ let found: Book = Book->find(7).row ?? {}
 
 `table:` is optional. Without it the compiler names the table: the model name in snake case and plural. `BlogPost` is `blog_posts`, `HTTPLog` is `http_logs`, `Category` is `categories`, `Status` is `statuses` and `Box` is `boxes`. There are no irregular plurals. Two models that would share a table are a build error unless both write `table:`. The [rules are in the language reference](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#model-ids-and-relations). Needs `kscript/orm` 0.1.0-rc.14 and a compiler newer than 0.13.0. An older one throws `ModelError` for a model without `table:`.
 
-Each field type maps to a column kind: `int`, `float`, `bool`, `string`, `email`, `uuid` and `slug`. A refinement or enum of `string` stores text. A nullable type such as `float?` adds the field to `nullable`. Pass `key: "book_id"` in the header for another key. Defaults such as `days: int = 0` are accepted but not used yet. Other types throw `ModelError`. See [the model test](../../tests/storage-model.test.kscript).
+Each field type maps to a column kind: `int`, `float`, `bool`, `string`, `email`, `uuid` and `slug`. A refinement or enum of `string` stores text. A nullable type such as `float?` adds the field to `nullable`. Pass `key: "book_id"` in the header for another key. `create` fills in a default such as `days: int = 0`. Other types throw `ModelError`. See [the model test](../../tests/storage-model.test.kscript).
 
-Declare the actual unique key with `key: "book_id"` when it differs from `id`. Names use lowercase ASCII letters, digits and underscores, starting with a letter or underscore. Only declared fields are projected or writable. Use `nullable: ["price"]` to permit null values. Create requires every declared field. Update accepts only a nonempty subset and cannot change the key. Values are bound separately on both databases.
+Declare the actual unique key with `key: "book_id"` when it differs from `id`. Names use lowercase ASCII letters, digits and underscores, starting with a letter or underscore. Only declared fields are projected or writable. Use `nullable: ["price"]` to permit null values. Create requires every field without a default. Update accepts only a nonempty subset and cannot change the key. Values are bound separately on both databases.
 
 Supported fields are `integer`, `text`, `real`, `boolean`, `email`, `uuid` and `slug`. Store the last three as text columns. The package expects native KScript values when writing and revalidates them when reading. Invalid native text fails the language type check. SQLite boolean columns must hold zero or one. Application-specific interfaces can check the complete result at the read boundary, as shown by [Book](../../tests/storage-types.kscript) and the [CRUD tests](../../tests/storage.test.kscript).
 
-Check `ok` and `code` first. An absent record gives a successful lookup with `row == null`. Mutations report `affected`. Pages contain up to 100 rows ordered by the key. An invalid field, type or attempted key change returns `invalid_field`. Keep ownership checks in the application. A model declaration grants no row-level authorization.
+Check `ok` and `code` first. An absent record gives a successful lookup with `row == null`. Mutations report `affected`. Pages contain up to 100 rows, ordered by the key unless [sorted](#save-sort-count-and-page). An invalid field, type or attempted key change returns `invalid_field`. Keep ownership checks in the application. A model declaration grants no row-level authorization.
 
 ## Find rows by a field
 
@@ -53,11 +53,63 @@ for post in Post->where(author: user.id, draft: false)->rows(20) => echo post.ti
 | --- | --- |
 | `findBy(field: value)` | The one row as a `User`, or null. Two matching rows throw `ModelError`, so name a unique field |
 | `where(field: value)` | The model with a condition. Several fields, or a second `where`, must all match. `null` means the field is null |
-| `rows(limit, offset: 0)` | A `list` of the model, ordered by key, at most 100. `page` returns the same rows with a code |
+| `rows(limit, offset: 0)` | A `list` of the model, at most 100, ordered by key unless sorted. `page` returns the same rows with a code |
 
-The compiler checks each field and value, and every value is a bound parameter. A condition holds for `find`, `findBy`, `rows`, `page`, `bind`, `update` and `delete`: `Post->where(author: me)->update(4, {title: "x"})` changes nothing when post 4 is another author's. `create`, `link`, `unlink`, `schema` and `linkSchema` throw `ModelError` after a `where`. A failed read in `findBy` and `rows` throws `Unavailable`. Compare a hidden column with its plain value. Only equality is built. ⚠️ `rows` gives untyped maps before a compiler newer than 0.13.0. Bind them as `list<Post>` there.
+The compiler checks each field and value, and every value is a bound parameter. A condition holds for every verb that reads, counts, changes or deletes rows: `Post->where(author: me)->update(4, {title: "x"})` changes nothing when post 4 is another author's. `create`, `link`, `unlink`, `schema` and `linkSchema` throw `ModelError` after a `where`. A failed read in `findBy` and `rows` throws `Unavailable`. Compare a hidden column with its plain value. Only equality is built. ⚠️ `rows` gives untyped maps before a compiler newer than 0.13.0. Bind them as `list<Post>` there.
 
 Check: `python3 -B tests/storage.py KSCRIPT SERVICES --entry storage-where.test.kscript` and `python3 -B tests/orm_queries.py KSCRIPT SERVICES`, which counts the queries of a relation.
+
+## Save, sort, count and page
+
+```kscript
+import "kscript/orm" as orm
+
+type Title with [string] { trim, min: 1, max: 60 }
+orm Book(table: "books") { id: orm.Id, title: Title, pages: int, price: float?, shelf: string = "new" }
+
+let saved = Book->create({id: 1, title: " Dune ", pages: 412, price: 9.5})
+if not saved.ok => throw ExampleError "Unable to save book"
+let refused = Book->create({id: 2, title: " ", pages: 224, price: null})
+echo "{refused.code}: {refused.field}"
+Book->create({id: 3, title: "Emma", pages: 474, price: 6.0})
+
+for book in Book->where(shelf: "new")->orderBy(.price, desc)->rows(20) => echo book.title
+echo "{Book->count()} books, {Book->sum(.pages)} pages, dearest {Book->max(.price)}"
+
+let page: orm.Paged<Book> = Book->latest()->paginate(1, page: "2")
+for book in page.items => echo "{book.title}, page {page.page} of {page.lastPage}"
+```
+
+It prints `check: title`, `Dune`, `Emma`, `2 books, 886 pages, dearest 9.5` and `Dune, page 2 of 2`.
+
+| Verb | Result |
+| --- | --- |
+| `create(record)` | Fills defaults, applies `trim`, `lower` and `upper`, then checks every field before anything is saved |
+| `create(id: 1, title: "Dune")` | The same with named fields. The compiler checks names, types and written values |
+| `update(1, {title: "Dune"})`, `update(1, title: "Dune")` | The same checks on the fields it changes |
+| `orderBy(.price)`, `orderBy(.price, desc)` | Sorts by a field. A second `orderBy` sorts the rows the first left equal |
+| `latest(.price)`, `oldest(.price)` | Largest or smallest first. Without a field they use the key |
+| `count()` | How many rows match |
+| `sum(.pages)`, `average(.pages)` | The total as an `int` or `float`, 0 without rows. The average is a `float`, or null |
+| `min(.price)`, `max(.price)` | A value of the field's own type, or null. Also for text |
+| `paginate(20, page: text)` | `items`, `page`, `perPage`, `total`, `lastPage`, `from`, `to` and `hasMore` |
+
+| Rule | Detail |
+| --- | --- |
+| A refused record | `field` names the field. `code` is `invalid_field` for a missing field or a wrong type, `check` for a broken rule and `unique` for a taken value. A name the model does not have gives `invalid_field` without `field` |
+| Left out | A field without a default must be written, also when it may be null. A `= null` default does not count |
+| ⚠️ Values from a form | Pass a record: `create({...})`. With named fields a bad value stops the script with `KS_REFINEMENT` and no field name |
+| ⚠️ Rules between fields | A `rule` line such as `starts < ends` is not checked by `create` or `update`. Make the struct that holds the rule first, `let dates: Dates = {starts: from, ends: to}`, and save its fields |
+| Equal rows | Follow the key, so pages never repeat or skip a row. Null comes last in both directions |
+| Page number | Pass a handler's `page: string?` as it is. Text that is no page number is page 1. A page after the last has no items |
+| Typed items | Write the type: `let page: orm.Paged<Book>`. A handler that returns `orm.Paged<Book>` sends JSON without hidden fields |
+| Refused | Sorting by a hidden field, by a relation or twice by one field, and a total of text, throw `ModelError`. A figure from a hidden field is hidden |
+| Failed read | `count`, `sum`, `average`, `min`, `max` and `paginate` throw `Unavailable`, also when a total is too large |
+| ⚠️ Text order | Text sorts as the database sorts it. SQLite puts capitals first |
+
+The sort field may also come from text, as in `orderBy(name)`. Anything but a field of the model stops with `KS_ENUM`, so a request can never add SQL. Check it against your own list first to answer 422.
+
+Tested with KScript 0.16.0. Check: `python3 -B tests/storage.py KSCRIPT SERVICES --entry storage-everyday.test.kscript`.
 
 ## Hidden fields
 
@@ -69,9 +121,9 @@ Flag a field in a model block, `title: Title(unique)`. The model records it in `
 
 ## Rules in the database
 
-`Book->schema(sql.dialect())` returns the `CREATE TABLE` statement for a model: column types, the key, `NOT NULL`, `UNIQUE` for flagged fields, and a `CHECK` for each value rule SQL can express. Length (`min`, `max` on text), integer bounds, `oneOf`, `not` and enum members become `CHECK`s. `pattern` does not, because regular expression dialects differ. The type checks it when the value is typed. A `NULL` passes every `CHECK`, so nullable fields stay nullable. A rule describes the stored value, which the language has already trimmed and case-mapped (`trim`, `lower`, `upper`), so the `CHECK` does not map it again and a write that skips the type is checked as written. Text length counts characters, and an embedded NUL is not supported. Use the statement in a `sql.migration(...)` as it is.
+`Book->schema(sql.dialect())` returns the `CREATE TABLE` statement for a model: column types, the key, `NOT NULL`, `UNIQUE` for flagged fields, and a `CHECK` for each value rule SQL can express. Length (`min`, `max` on text), integer bounds, `oneOf`, `not` and enum members become `CHECK`s. `pattern` does not, because regular expression dialects differ. `create` and `update` check it instead. A `NULL` passes every `CHECK`, so nullable fields stay nullable. A rule describes the stored value, which the language has already trimmed and case-mapped (`trim`, `lower`, `upper`), so the `CHECK` does not map it again and a write that skips the type is checked as written. Text length counts characters, and an embedded NUL is not supported. Use the statement in a `sql.migration(...)` as it is.
 
-When `create` or `update` fails on a constraint, the result is `{ok: false, code: "check", field}` if the value of `field` breaks its rule, and `{code: "unique", field}` for a unique field. Answer 422 with `path: field`. Neither result carries SQL or driver text. Any other constraint failure stays `sql_constraint`. Tested on SQLite. PostgreSQL uses `char_length` and `BIGINT` and is not tested here.
+`create` and `update` check these rules before they write, and return `{ok: false, code: "check", field}` when the value of `field` breaks one. A unique field gives `{code: "unique", field}`. Answer 422 with `path: field`. Neither result carries SQL or driver text. Any other constraint failure stays `sql_constraint`. Tested on SQLite and PostgreSQL, which uses `char_length` and `BIGINT`.
 
 ## Route-model binding
 
@@ -87,11 +139,18 @@ Needs a compiler with plan step 19. A route handler may return a `Book` only whe
 import "kscript/orm" as orm
 
 orm User(table: "users") { id: orm.Id, name: string, posts: orm.HasMany<Post>, profile: orm.HasOne<Profile> }
-orm Post(table: "posts") { id: orm.Id, author: User.Id, title: string }
+orm Post(table: "posts") { id: orm.Id, author: User.Id, title: string, comments: orm.HasMany<Comment> }
+orm Comment(table: "comments") { id: orm.Id, post: Post.Id, text: string }
 orm Profile(table: "profiles") { id: orm.Id, user: User.Id(unique), bio: string }
 
 let user: User = User->with([.posts])->find(1).row ?? {}
 for post in user.posts->all() => echo post.title
+
+// The newest posts first, each with its comments.
+let posts = Post->latest()->with([.comments])
+for user in User->with([.posts], from: posts)->rows(20) {
+    for post in user.posts->all() => echo "{post.title}: {post.comments->all().length}"
+}
 ```
 
 | Rule | Detail |
@@ -99,11 +158,14 @@ for post in user.posts->all() => echo post.title
 | IDs | `orm.Id` is a positive integer. It gives the model its own type, such as `User.Id` |
 | Link | The other model needs a field typed as this model's ID. Index that column in the migration. With several, name one: `orm.HasMany<Post>(by: .author)` |
 | Key | The `orm.Id` field must be the primary key. ⚠️ With `key:` naming another field, a model with a relation throws `ModelError`. It loaded wrong rows before |
-| Loading | Only `with` loads. Each named relation costs one extra query for all the rows together. Reading a property never queries |
+| Loading | Only `with` loads. Each named relation costs one extra query for up to 200 rows together. Reading a property never queries |
+| `from:` | How to read the related rows: a query of that model with its own `where`, `orderBy` and `with`. Another model throws `ModelError`. Without it they are ordered by key |
+| More levels | Give `from:` a query with its own `with`. ⚠️ `with([.posts.comments])` is not supported, and the compiler answers `KS_TYPE` |
+| A second `with` | Adds to the first. Naming a relation again replaces its `from:` |
 | Not loaded | `loaded` is false. `all()` and `one()` throw `NotLoaded` |
 | JSON | A relation that was not loaded is left out. A loaded one is written under its field name: `"posts": [...]` (`[]` when empty), `"profile": {...}` or `null` |
-| Limits | At most `orm.relatedRows` (1000) related rows a read, else `relation_limit`. One level. A second row for a `HasOne` is `schema_mismatch` |
-| Writing | A relation is not a column. `create`, `update` and `schema` ignore it |
+| Limits | At most `orm.relatedRows` (1000) related rows for each relation and level, else `relation_limit`. The service holds about 8,190 values in one answer, so 1000 rows of more than 8 columns can give `sql_limit`. A second row for a `HasOne` is `schema_mismatch` |
+| Writing | A relation is not a column. `schema` leaves it out, and naming it in `create` or `update` is `invalid_field` |
 | Authorization | A relation returns every linked row. Check ownership in the application |
 
 ⚠️ JSON of a row with a relation field no longer checks back into the model, because the field is missing or is a plain list. Decode into a struct of your own, or read the row again. A relation value you build yourself, such as `{items: [], loaded: false}`, is written as it is. Needs a compiler with `jsonAs` (the first release after 0.12.0).
