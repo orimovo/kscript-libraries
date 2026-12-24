@@ -1,6 +1,6 @@
 //! One PostgreSQL database for the workers of many hosts. The rows mean the
 //! same as in the file of one host, see sqlite.rs.
-use super::{New, Result, Store, Taken, Tick, Waiting};
+use super::{Fence, New, Result, Store, Taken, Tick, Waiting};
 use crate::tables::{Args, Fault, Step, Tables, schema};
 use postgres::Row;
 
@@ -163,15 +163,11 @@ impl Store for Postgres {
         })
     }
 
-    fn reserve(
-        &mut self,
-        name: &str,
-        ttl: i64,
-        lease: &str,
-        generation: Option<i64>,
-    ) -> Result<Taken> {
-        self.0.attempt(generation.is_none(), |step| {
-            running(step, name, generation)?;
+    fn reserve(&mut self, name: &str, ttl: i64, lease: &str, fence: Fence<'_>) -> Result<Taken> {
+        self.0.attempt(fence.is_none(), |step| {
+            if let Some((queue, generation)) = fence {
+                running(step, queue, Some(generation))?;
+            }
             // Two workers never wait for one row: the second takes the next.
             let row = step
                 .row(

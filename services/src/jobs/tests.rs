@@ -12,6 +12,15 @@ impl Lab {
         Place { url, ca, name }
     }
 
+    /// The same server, for another role with the password `fixture`.
+    fn place_of(&self, role: &str) -> Place {
+        let mut place = self.place();
+        let (scheme, rest) = place.url.split_once("://").unwrap();
+        let host = rest.split_once('@').unwrap().1;
+        place.url = format!("{scheme}://{role}:fixture@{host}");
+        place
+    }
+
     fn open(&self) -> Jobs {
         Jobs::open_with(self.place()).unwrap()
     }
@@ -325,6 +334,17 @@ fn a_stop_retires_workers_and_schedulers() {
         assert!(ask(&mut jobs, "queue.poll work 60 2").is_ok());
         // Another queue goes on.
         assert_eq!(ask(&mut jobs, "queue.poll other 60 0"), Err("empty"));
+        // A claim from a second queue can depend on the first one.
+        add(&mut jobs, "lane", "x", "0", "3", "");
+        for line in ["queue.poll lane 60 0 work", "queue.poll lane 60 1 work"] {
+            assert_eq!(ask(&mut jobs, line), Err("stopped"), "{line}");
+        }
+        assert!(ask(&mut jobs, "queue.poll lane 60 2 work").is_ok());
+        assert_eq!(ask(&mut jobs, "queue.poll lane 60 2 work"), Err("empty"));
+        ask(&mut jobs, "queue.stop work").unwrap();
+        let line = "queue.poll lane 60 2 work";
+        assert_eq!(ask(&mut jobs, line), Err("stopped"));
+        assert_eq!(ask(&mut jobs, "queue.poll lane 60 2 Work"), Err("input"));
     });
 }
 
@@ -663,20 +683,20 @@ fn a_role_without_rights_is_told_so() {
     };
     let (role, schema) = (format!("r{}", lab.name), lab.schema());
     lab.sql(&format!("CREATE ROLE {role} LOGIN PASSWORD 'fixture'"));
-    let mut place = lab.place();
-    let (scheme, rest) = place.url.split_once("://").unwrap();
-    let host = rest.split_once('@').unwrap().1;
-    place.url = format!("{scheme}://{role}:fixture@{host}");
-    let open = || {
-        let (url, ca) = (place.url.clone(), place.ca.clone());
-        let name = place.name.clone();
-        Jobs::open_with(Place { url, ca, name })
-    };
+    let open = || Jobs::open_with(lab.place_of(&role));
     let refused = open().err();
-    lab.sql(&format!("CREATE SCHEMA {schema} AUTHORIZATION {role}"));
+    // Of somebody else. Tables must not end up in another place, such as the
+    // temporary ones, which are gone with the connection.
+    lab.sql(&format!("CREATE SCHEMA {schema}"));
+    let hidden = open().err();
+    drop(lab.open());
+    let foreign = open().err();
+    lab.sql(&format!(
+        "DROP SCHEMA {schema} CASCADE; CREATE SCHEMA {schema} AUTHORIZATION {role}"
+    ));
     let allowed = open().map(|mut jobs| ask(&mut jobs, "queue.waiting work"));
     lab.sql(&format!("DROP OWNED BY {role} CASCADE; DROP ROLE {role}"));
-    assert_eq!(refused, Some("store_schema"));
+    assert_eq!([refused, hidden, foreign], [Some("store_schema"); 3]);
     assert_eq!(allowed.unwrap().unwrap(), ["0", "0", "0"]);
 }
 
@@ -702,4 +722,33 @@ fn a_lost_connection_is_made_again() {
     pause(100);
     assert_eq!(ask(&mut jobs, "queue.stop work"), Err("unavailable"));
     assert_eq!(ask(&mut jobs, "queue.stop work").unwrap(), ["1"]);
+}
+
+/// After a failover a server can be read-only for a while, and a session
+/// keeps what it was told at its start.
+#[test]
+fn a_read_only_session_is_not_used_again() {
+    let Some(lab) = Lab::server("jobs") else {
+        return;
+    };
+    let (role, schema) = (format!("r{}", lab.name), lab.schema());
+    lab.sql(&format!(
+        "CREATE ROLE {role} LOGIN PASSWORD 'fixture'; CREATE SCHEMA {schema} AUTHORIZATION {role}"
+    ));
+    let mut jobs = Jobs::open_with(lab.place_of(&role)).unwrap();
+    lab.sql(&format!(
+        "ALTER ROLE {role} SET default_transaction_read_only = on;
+         SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename='{role}'"
+    ));
+    pause(1100);
+    let line = "queue.stop work";
+    let refused = ask(&mut jobs, line);
+    lab.sql(&format!(
+        "ALTER ROLE {role} RESET default_transaction_read_only"
+    ));
+    let done = ask(&mut jobs, line);
+    drop(jobs);
+    lab.sql(&format!("DROP OWNED BY {role} CASCADE; DROP ROLE {role}"));
+    assert_eq!(refused, Err("unavailable"));
+    assert_eq!(done.unwrap(), ["1"]);
 }

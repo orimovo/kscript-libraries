@@ -24,7 +24,7 @@ export type PollMilliseconds with [int] { min: 10, max: 1000 }
 /// Maximum number of idle polls or ticks, from 1 to 86400.
 export type PollLimit with [int] { min: 1, max: 86400 }
 /// Polling settings for one queue, bound to the queue generation seen when it was created.
-/// `lane` is a second queue to look in when this one has no ready job.
+/// `lane` is a second queue to look in when this one has no ready job. `stop` on the first covers it.
 export interface Worker {
     name: slug, generation: Cursor, leaseSeconds: LeaseSeconds,
     pollMilliseconds: PollMilliseconds, maxIdlePolls: PollLimit, lane?: slug

@@ -669,6 +669,15 @@ export fn worker(name: slug, leaseSeconds: LeaseSeconds = 60, pollMilliseconds: 
     return {name: name, generation: generation(name), leaseSeconds: leaseSeconds, pollMilliseconds: pollMilliseconds, maxIdlePolls: maxIdlePolls, lane: lane}
 }
 
+// A job of the lane, unless the queue was stopped since the look in the queue itself. A
+// kscript-services before 0.1.0-rc.17 cannot check that in the same step.
+fn fromLane(self: Worker, lane: slug): Job? {
+    let reply = service.call(["queue.poll", "{lane}", "{self.leaseSeconds}", "{self.generation}", "{self.name}"])
+    if not reply.ok and reply.code == "operation" => return reserve(lane, self.leaseSeconds)
+    if not reply.ok and reply.code == "stopped" => return null
+    return reservation(reply)
+}
+
 /// Drain ready work immediately. Back off only between unsuccessful probes.
 export fn next(self: Worker): Job? {
     for poll in 0..self.maxIdlePolls {
@@ -677,7 +686,7 @@ export fn next(self: Worker): Job? {
         if not reply.ok and reply.code == "stopped" { return null }
         if reply.ok or reply.code != "empty" { return reservation(reply) }
         let lane = self.lane
-        let extra = lane == null ? null : reserve(lane, self.leaseSeconds)
+        let extra = lane == null ? null : fromLane(self, lane)
         if extra != null { return extra }
     }
     return null

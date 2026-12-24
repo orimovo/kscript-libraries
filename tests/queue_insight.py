@@ -75,6 +75,8 @@ job Refuse(queues: [Single]) {
 '''
 BEGIN = ENDING + 'echo job.batch("ending", [Refuse->prepare(n: 1), Refuse->prepare(n: 2)]).waiting'
 STEP = ENDING + 'echo worker(queue: Single, jobs: [Refuse], maxIdlePolls: 1) { }.code'
+HALT = ENDING + 'echo queue.stop(Single.name)'
+RESUME = ENDING + 'echo queue.resume(Single.name)'
 ASK = ENDING + 'let state = job.progress("ending")\necho "{state?.waiting} {state?.done} {state?.failed}"'
 MANY = HEAD + 'echo "{Imports->failures(limit: 1).length} {queue.failed("letters")}"'
 FAILING = ENDING + 'echo Single->rerunAll()'
@@ -172,10 +174,19 @@ def exercise(cli, provider, root, place):
             assert waiting.returncode == 0
             return answer.decode("utf-8").split()
 
-        # The batch ends, and its marks go, between two looks of one `progress` call.
+        # A stop between the two places where a worker looks: it gets no job of the batch either.
         db = store()
         folder, _, begin = program("begin", BEGIN)
         _, _, step = program("step", STEP)
+        _, _, halt = program("halt", HALT)
+        _, _, resume = program("resume", RESUME)
+        assert run([begin, "--service", service], folder).strip() == "2"
+        meanwhile(step, folder, "ks-lane-single", lambda: run([halt, "--service", service], folder))
+        assert db.rows("SELECT count(*), sum(attempts) FROM jobs WHERE name = 'ks-lane-single'") == [("2", "0")]
+        assert run([resume, "--service", service], folder).strip() == "true"
+
+        # The batch ends, and its marks go, between two looks of one `progress` call.
+        db = store()
         _, _, ask = program("ask", ASK)
         assert run([begin, "--service", service], folder).strip() == "2"
         assert run([step, "--service", service], folder).strip() == "failed"

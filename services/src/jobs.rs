@@ -47,6 +47,10 @@ struct Tick<'a> {
     at: i64,
 }
 
+/// Refuses a claim unless this queue runs and has this generation. A worker
+/// can look in a second queue, which a stop of its own one covers too.
+type Fence<'a> = Option<(&'a str, i64)>;
+
 /// Times that arrive are spans in seconds, except for cron ticks, and times
 /// that leave are the store's own clock in milliseconds. `generation` refuses
 /// with `stopped` in the same step as the write.
@@ -64,7 +68,7 @@ trait Store: Send {
         name: &str,
         ttl: i64,
         lease: &str,
-        generation: Option<i64>,
+        fence: Fence<'_>,
     ) -> Result<Taken>;
     fn ack(&mut self, id: i64, lease: &str) -> Result<bool>;
     fn retry(&mut self, id: i64, lease: &str, delay: i64) -> Result<bool>;
@@ -244,7 +248,13 @@ impl Jobs {
                 one(store.enqueue(job(name, data, max)?, delay, text(key, MAX_KEY)?)?)
             }
             ("reserve", [name, ttl]) => self.reserve(name, ttl, None),
-            ("poll", [name, ttl, rest]) => self.reserve(name, ttl, Some(bound(rest, 0, i64::MAX)?)),
+            ("poll", [name, ttl, rest]) => {
+                self.reserve(name, ttl, Some((queue(name)?, bound(rest, 0, i64::MAX)?)))
+            }
+            // The generation of another queue, whose workers look in this one.
+            ("poll", [name, ttl, rest, owner]) => {
+                self.reserve(name, ttl, Some((queue(owner)?, bound(rest, 0, i64::MAX)?)))
+            }
             ("ack", [job, lease]) => flag(store.ack(id(job)?, &digest(lease))?),
             // A failed final attempt is terminal even if the caller asks for a delay.
             ("retry", [job, lease, delay]) => {
@@ -325,10 +335,10 @@ impl Jobs {
         }
     }
 
-    fn reserve(&mut self, name: &str, ttl: &str, generation: Option<i64>) -> Reply {
+    fn reserve(&mut self, name: &str, ttl: &str, fence: Fence<'_>) -> Reply {
         let (name, ttl) = (queue(name)?, bound(ttl, 1, 86_400)?);
         let lease = token()?;
-        let job = self.0.reserve(name, ttl, &digest(&lease), generation)?;
+        let job = self.0.reserve(name, ttl, &digest(&lease), fence)?;
         Ok(vec![
             job.id.to_string(),
             job.payload,

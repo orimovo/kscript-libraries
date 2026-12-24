@@ -179,7 +179,7 @@ Every store keeps the same promises. [One set of tests](src/jobs/tests.rs) check
 | Start says | Meaning |
 | --- | --- |
 | `configuration` | A malformed address, a missing `jobsCa`, a bad `jobsName`, or a role that is also the one of `database` |
-| `store_schema` | The role may not create its schema or tables |
+| `store_schema` | The role may not create or use its schema or tables |
 | `store_format` | A newer version changed the tables in a way this one cannot work with |
 | `storage` | Not UTF-8, or tables that are no job store |
 | `unavailable` | No connection |

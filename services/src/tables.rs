@@ -116,6 +116,9 @@ fn after(fault: &Fault) -> After {
         Some("57014" | "55P03") => After::Done("unavailable"),
         // The server ends the connection.
         Some(code) if code.starts_with("57P") || code.starts_with("08") => After::Broken,
+        // Read-only, as after a failover. The next connection can reach the
+        // server that took over.
+        Some("25006") => After::Broken,
         Some(_) => After::Done("storage"),
         None => After::Broken,
     }
@@ -274,6 +277,12 @@ fn install(
     if present == 0 {
         tx.batch_execute(&format!("CREATE SCHEMA {schema}"))
             .map_err(denied)?;
+    }
+    // Without the right to use it the server passes over the schema, and new
+    // tables would be temporary ones.
+    let used: Option<String> = tx.query_one("SELECT current_schema()::text", &[])?.get(0);
+    if used.as_deref() != Some(schema) {
+        return Err("store_schema".into());
     }
     let mut done = 0;
     if meta == 0 {

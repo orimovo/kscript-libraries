@@ -1,7 +1,7 @@
 //! One private file for the workers of one host. One row per outstanding job.
 //! While leased, `available_at` is the deadline. The final expired attempt
 //! remains visible as a failure even after a crash.
-use super::{New, Result, Store, Taken, Tick, Waiting};
+use super::{Fence, New, Result, Store, Taken, Tick, Waiting};
 use crate::identity::database;
 use rusqlite::{
     Connection, OptionalExtension, Params, Row, Transaction, TransactionBehavior, params,
@@ -190,16 +190,11 @@ impl Store for Sqlite {
             .ok_or("conflict")
     }
 
-    fn reserve(
-        &mut self,
-        name: &str,
-        ttl: i64,
-        lease: &str,
-        generation: Option<i64>,
-    ) -> Result<Taken> {
+    fn reserve(&mut self, name: &str, ttl: i64, lease: &str, fence: Fence<'_>) -> Result<Taken> {
         // Selection, attempt counting and leasing are one write. The SQL clock
         // advances while waiting for other workers to release the write lock.
-        let tx = self.begin(name, generation)?;
+        let (queue, generation) = fence.unzip();
+        let tx = self.begin(queue.unwrap_or(name), generation)?;
         let job = tx
             .prepare_cached(
                 "UPDATE jobs SET attempts=attempts+1, lease_hash=?2, available_at=unixepoch('subsec')+?3
