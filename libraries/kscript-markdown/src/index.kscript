@@ -46,7 +46,7 @@ view Blocks(page: Page, parent: int, tight: bool) {
 
 view Part(page: Page, at: int, block: Raw, tight: bool) {
     ```html
-    <k:match block.kind><k:case "text" /><k:if tight>{Task(block.label)}{Words(block.text, page.options)}<k:else /><p>{Task(block.label)}{Words(block.text, page.options)}</p></k:if><k:case "item" /><k:if (block.label == "")><li>{Blocks(page, at, tight)}</li><k:else /><li value="{block.label}">{Blocks(page, at, tight)}</li></k:if><k:case "bullets" /><ul>{Blocks(page, at, not page.loose->has("{at}"))}</ul><k:case "numbers" /><ol>{Blocks(page, at, not page.loose->has("{at}"))}</ol><k:case "quote" /><blockquote>{Blocks(page, at, false)}</blockquote><k:case "heading" />{Heading(block.label, page.ids->get("{at}"), Words(titled(block, page), page.options))}<k:case "code" />{Code(block.text, block.label)}<k:case "rule" /><hr><k:case "table" />{Wide(page.options.tableClass, Table(block.text->split("\n"), page.options))}</k:match>
+    <k:match block.kind><k:case "text" /><k:if tight>{Task(block.label)}{Words(block.text, page.options)}<k:else /><p>{Task(block.label)}{Words(block.text, page.options)}</p></k:if><k:case "item" /><k:if (block.label == "")><li>{Blocks(page, at, tight)}</li><k:else /><li value="{block.label}">{Blocks(page, at, tight)}</li></k:if><k:case "bullets" /><ul>{Blocks(page, at, not page.loose->has("{at}"))}</ul><k:case "numbers" /><ol>{Blocks(page, at, not page.loose->has("{at}"))}</ol><k:case "quote" /><blockquote>{Blocks(page, at, false)}</blockquote><k:case "heading" />{Heading(block.label, page.ids->get("{at}"), Words(titled(block, page), page.options))}<k:case "code" />{Code(block.text, block.label)}<k:case "rule" /><hr><k:case "table" />{Wide(page.options.tableClass, Table(block.text->split("\n"), block.label, page.options))}</k:match>
     ```
 }
 
@@ -62,10 +62,31 @@ view Heading(level: string, id: string?, body: view.Html) {
     ```
 }
 
-view Table(rows: list<string>, options: Options) {
-    let header = cells(rows[0])
+// `side` has `c` or `r` for a column in the middle or on the right. The page has
+// no style of its own for that, so the attribute says it.
+view Placed(side: string, body: view.Html) {
     ```html
-    <table><thead><tr><k:for cell in header><th>{Words(cell, options)}</th></k:for></tr></thead><tbody><k:for row in rows->skip(1)><tr><k:for cell in cells(row)->take(header.length)><td>{Words(cell, options)}</td></k:for></tr></k:for></tbody></table>
+    <k:match side><k:case "c" /><td align="center">{body}</td><k:case "r" /><td align="right">{body}</td><k:else /><td>{body}</td></k:match>
+    ```
+}
+
+view Headed(side: string, body: view.Html) {
+    ```html
+    <k:match side><k:case "c" /><th align="center">{body}</th><k:case "r" /><th align="right">{body}</th><k:else /><th>{body}</th></k:match>
+    ```
+}
+
+view Table(rows: list<string>, sides: string, options: Options) {
+    let header = cells(rows[0])
+    let places = sides->chars()
+    ```html
+    <table><thead><tr><k:for at in 0..header.length>{Headed(places[at], Words(header[at], options))}</k:for></tr></thead><tbody><k:for row in rows->skip(1)><tr>{Across(cells(row)->take(header.length), places, options)}</tr></k:for></tbody></table>
+    ```
+}
+
+view Across(cells: list<string>, places: list<string>, options: Options) {
+    ```html
+    <k:for at in 0..cells.length>{Placed(places[at], Words(cells[at], options))}</k:for>
     ```
 }
 

@@ -65,7 +65,7 @@ Items, quotes and lists hold blocks of any kind, each indented as far as the tex
 | Lists and quotes inside each other | Up to seven lists or 13 quotes deep. What is deeper is text |
 | Marks and links inside each other | Up to twelve deep. Deeper ones show their text only |
 | A paragraph of more than 9,999 characters | Read in parts of whole lines. A mark that closes in a later part is text |
-| Tables | Up to 16 columns; a wider header stays text. Both first rows need a `\|`. Write `\\|` for one inside a cell. Alignment is ignored, extra cells are dropped and short rows stay short |
+| Tables | Up to 16 columns; a wider header stays text. Both first rows need a `\|`. Write `\\|` for one inside a cell. A `:` in the second row puts its column on the left, in the middle or on the right, as `align="right"`. Extra cells are dropped and short rows stay short |
 
 ## Addresses
 
