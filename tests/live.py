@@ -26,7 +26,7 @@ from web import listening
 from webstack import FORM, ROOT, SUFFIX, run
 
 PACKAGE = ROOT / "libraries/kscript-component"
-POLICY = re.search(r'const policy: string = "([^"]+)"', (PACKAGE / "src/index.kscript").read_text())[1]
+POLICY = re.search(r'const policy: string = "([^"]+)"', (PACKAGE / "src/index.kscript").read_text(encoding="utf-8"))[1]
 CACHE = "public, max-age=31536000, immutable"
 PNG = b"\x89PNG\r\n\x1a\n"
 SECRET = "a key for this test and nothing else"
@@ -260,8 +260,8 @@ def without_policy(site):
     assert counts(site.press(page, "counter-1", "add")[2]) == ["1", "5"]
 
 
-def browser(address, folder):
-    given = json.dumps(dict(origin="http://%s:%d" % address, folder=str(folder)))
+def browser(address, folder, refused=False):
+    given = json.dumps(dict(origin="http://%s:%d" % address, folder=str(folder), refused=refused))
     script = Path(__file__).with_name("live_browser.js")
     subprocess.run(["node", script], input=given.encode(), check=True, timeout=600)
 
@@ -299,6 +299,8 @@ def main():
         run([cli, "lock", "main.kscript"], plain)
         with listening([cli, "serve", "main.kscript", "--port", "0", "--locked"], plain) as (_, address):
             without_policy(Site(address))
+            if options.browser:
+                browser(address, plain, refused=True)
     print("live components passed")
 
 

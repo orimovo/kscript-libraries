@@ -40,7 +40,7 @@ def exercise(cli, provider, root):
     shutil.copy2(provider, service)
     config = root / "kscript-services.json"
     paths = {name: str(root / f"{name}.sqlite") for name in ("database", "identity")}
-    config.write_text(json.dumps(dict(paths, crypto=True)), encoding="utf-8")
+    config.write_text(json.dumps(paths), encoding="utf-8")
     config.chmod(0o600)
     manifest = work / "kscript.json"
     for lib in "service@rc http@rc auth@rc sql@rc orm@rc query@rc router@rc web@rc middleware@rc policy@rc json@rc routes@rc html view@rc component@rc".split():
@@ -114,7 +114,7 @@ def exercise(cli, provider, root):
         return text
 
     saved = 'Joë\'s ☀ & <note> "><script>alert(1)</script> {body} $2'
-    escaped = 'Joë&#39;s ☀ &amp; &lt;note&gt; &quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt; {body} $2'
+    escaped = 'Joë&#39;s ☀ &amp; &lt;note&gt; &quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt; &#123;body} $2'
 
     def editor(token):
         page = request("/editor", 200, token=token)

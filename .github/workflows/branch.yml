@@ -122,6 +122,15 @@ jobs:
         env:
           PYTHONUTF8: "1"
         run: bash tools/test_packages.sh toolchain/target/release/kscript
+      # The one dependency has a fixed version and runs no install script.
+      - name: Test live components in three browsers
+        env:
+          BROWSERS: chromium,firefox,webkit
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright@1.62.1
+          "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium firefox webkit
+          NODE_PATH="$RUNNER_TEMP/browser/node_modules" python3 -B tests/live.py toolchain/target/release/kscript --browser
       - name: Test the packaged service and an application with a private PostgreSQL socket
         run: bash tools/test_services.sh toolchain/target/release/kscript target/native/release/kscript-services
 

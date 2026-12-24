@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const playwright = require("playwright");
 
-const { origin, folder } = JSON.parse(fs.readFileSync(0, "utf8"));
+const { origin, folder, refused } = JSON.parse(fs.readFileSync(0, "utf8"));
 const component = (page, id) => page.locator(`#live-${id}`);
 const focused = locator => locator.evaluate(node => document.activeElement === node);
 const LIVE = /[?&]_live=/;
@@ -258,10 +258,11 @@ async function plain(browser, options) {
     for (const name of (process.env.BROWSERS ?? "chromium").split(",")) {
         const browser = await playwright[name].launch({ executablePath: process.env[name.toUpperCase() + "_EXECUTABLE_PATH"] });
         try {
-            for (const [what, run] of Object.entries({ presses, lists, typing, forms, files })) {
+            const cases = refused ? {} : { presses, lists, typing, forms, files };
+            for (const [what, run] of Object.entries(cases)) {
                 await run(browser, name).catch(error => { error.message = `${name}, ${what}: ${error.message}`; throw error; });
             }
-            await plain(browser, { javaScriptEnabled: false });
+            await plain(browser, { javaScriptEnabled: refused === true });
         } finally {
             await browser.close();
         }
