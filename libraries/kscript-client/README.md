@@ -63,7 +63,7 @@ fn begin(): string => client.start(http.Method.GET, "https://api.example.org/rep
 fn read(task: client.Task): web.Response {
     let answer = client.result(task)
     if answer == null => return routes.text("Not yet", http.accepted)
-    return routes.text(answer.body, answer.ok ? http.ok : http.badGateway)
+    return routes.text(answer.body, answer.ok ? http.ok : http.serviceUnavailable)
 }
 
 routes {

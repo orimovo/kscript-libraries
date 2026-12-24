@@ -361,13 +361,13 @@ def exercise(cli, version, service, root, case, code, first):
                 verify(send(address, b"GET /sign-in HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"Sign in")
                 verify(send(address, b"GET /account HTTP/1.1\r\n" + HOST + b"\r\n"), 401)
                 page = b" HTTP/1.1\r\n" + HOST + b"Accept: text/html\r\n\r\n"
-                verify(send(address, b"GET /account" + page), 303, location=b"/sign-in?next=%2Faccount")
+                verify(send(address, b"GET /account" + page), 303, b"", location=b"/sign-in?next=%2Faccount")
             elif case == "routes:11":
                 page = b" HTTP/1.1\r\n" + HOST + b"Accept: text/html\r\n"
-                verify(send(address, b"GET /orders?page=2" + page + b"\r\n"), 303, location=b"/sign-in?next=%2Forders%3Fpage%3D2")
+                verify(send(address, b"GET /orders?page=2" + page + b"\r\n"), 303, b"", location=b"/sign-in?next=%2Forders%3Fpage%3D2")
                 verify(send(address, b"GET /orders HTTP/1.1\r\n" + HOST + b"\r\n"), 401)
-                verify(send(address, b"GET /sign-in?next=%2Forders" + page + b"X-User: ann\r\n\r\n"), 303, location=b"/orders")
-                verify(send(address, b"POST /sign-in?next=%2F%2Fevil.example HTTP/1.1\r\n" + HOST + b"Content-Length: 0\r\n\r\n"), 303, location=b"/")
+                verify(send(address, b"GET /sign-in?next=%2Forders" + page + b"X-User: ann\r\n\r\n"), 303, b"", location=b"/orders")
+                verify(send(address, b"POST /sign-in?next=%2F%2Fevil.example HTTP/1.1\r\n" + HOST + b"Content-Length: 0\r\n\r\n"), 303, b"", location=b"/")
                 assert b"\r\nX-Served-By: books\r\n" in send(address, b"GET /missing" + page + b"\r\n")
             elif case == "routes:6":
                 empty = {"title": "Tea", "tags": [], "related": [], "pinned": False}

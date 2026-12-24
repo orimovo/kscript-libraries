@@ -486,7 +486,7 @@ routes(after: stamped) {
 | A signed-in browser opens `/sign-in` | 303 to `next`, or to the page of `to:` |
 | A browser follows a link from another site to `/orders` | A small page opens the same address again, because cookies do not count on the first visit |
 
-`to:` takes the function of a `get` route without values in its path.
+`to:` takes the function of a `get` route without values in its path. When two pages send to each other, such as an account and a sign-in page, the one with a `post` route at the same path is the sign-in page. Otherwise write `back: true` beside `to:` on the page to come back to.
 
 | `after:` on | Sees |
 | --- | --- |

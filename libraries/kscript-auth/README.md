@@ -123,14 +123,17 @@ For failed validation, the cookie helpers return null, the boolean helpers retur
 
 ```kscript
 import "kscript/auth" as auth
+import "kscript/http" as http
 import "kscript/routes" as routes
 
 fn account(): string => "Your account"
 fn signIn(): string => "Sign in"
+fn enter(request: http.Request): routes.Redirect => routes.next(request, home)
 
 routes {
-    get("/account", account)->use(auth.member, to: signIn)
+    get("/account", account)->use(auth.member, to: signIn)->name(home)
     get("/sign-in", signIn)->use(auth.guest, to: account)
+    post("/sign-in", enter)
 }
 ```
 
