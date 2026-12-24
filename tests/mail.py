@@ -42,6 +42,7 @@ INVALID = [
 
 class Receiver(BaseHTTPRequestHandler):
     timeout = 3
+    seen = set()
 
     def log_message(self, *_):
         pass
@@ -54,9 +55,9 @@ class Receiver(BaseHTTPRequestHandler):
         self.server.received.append((self.path, self.headers["Content-Type"], auth, message))
         status = {"Status 400": 400, "Status 200": 200, "Status 302": 302, "Busy": 503}.get(message["subject"], 202)
         # A server that is down for one attempt only.
-        if message["subject"] == "Recovers" and "Recovers" not in self.server.seen:
+        if message["subject"] == "Recovers" and "Recovers" not in self.seen:
             status = 503
-        self.server.seen.add(message["subject"])
+        self.seen.add(message["subject"])
         self.send_response(status)
         if status == 302:
             self.send_header("Location", "/never")
@@ -159,7 +160,7 @@ def exercise(root, cli, provider, server):
     for index, (cmd, flags) in enumerate(programs("queued", source.replace("TEST_PORT", str(server.server_port)))):
         store = root / f"background{index}.db"
         config.write_text(json.dumps({"jobs": str(store), "origins": [origin]}), encoding="utf-8")
-        server.seen.clear()
+        Receiver.seen.clear()
         run(*cmd, "--read", private, *flags, error="KS_GRANT")
         assert not server.received and not store.exists()
         run(*cmd, "--service", service, "--read", private, *flags)
@@ -181,7 +182,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Receiver) as server:
         server.key = secrets.token_urlsafe(32)
         server.received = []
-        server.seen = set()
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
