@@ -30,7 +30,7 @@ fn keep(name: string, value: any) { hostNote(name, value) }
 // so nobody can use the one of somebody else.
 fn visitor(headers: map): string {
     let sent: string = headers->get("cookie", "")
-    let named = sent->split(";")->map(fn(part) => part->trim())->filter(fn(part) => part->startsWith("__Host-") and (part->before("=")->lower()->endsWith("session") or part->startsWith("__Host-kscript=")))
+    let named = sent->split(";")->map(fn(part) => part->trim())->filter(fn(part) => part->before("=")->lower()->endsWith("session") or part->startsWith("__Host-kscript="))
     let bearer: string = headers->get("authorization", "")
     return named->join(";") + ";" + bearer
 }
@@ -121,6 +121,7 @@ export fn arrive(request: http.Request): http.Request {
     if fields == null => return shown(http.badRequest)
     keep("sent", fields)
     keep("press", {id: id, fields: fields, waits: 0})
+    keep("pressed", id)
     return shown(http.ok)
 }
 
@@ -509,9 +510,9 @@ export fn refused(live: Live, err: map) {
 
 // ---- The page ---------------------------------------------------------------
 
-view Frame(live: Live, action: string, names: string, content: view.Html, warns: bool, script: string) {
+view Frame(live: Live, action: string, names: string, content: view.Html, failed: bool, changed: bool, now: bool, script: string) {
     ```html
-<section id="live-{live.id}" data-live="{live.id}"><form id="live-{live.id}-f" method="post" action="{action}" hidden><button name="_call" value=""></button><input type="hidden" name="_seal" value="{live.seal}"><k:for name in live.around->keys()><input type="hidden" name="{name}" value="{live.around[name]}"></k:for><input type="hidden" name="_set" value="{names}"></form>{content}<k:if warns><p hidden data-show="failed" role="alert">This did not reach the site. Check the connection and try again.</p></k:if></section><k:if (script != "")><script type="module" src="/_live/{script}"></script></k:if>
+<section id="live-{live.id}" data-live="{live.id}"><form id="live-{live.id}-f" method="post" action="{action}" hidden><button name="_call" value=""></button><input type="hidden" name="_seal" value="{live.seal}"><k:for name in live.around->keys()><input type="hidden" name="{name}" value="{live.around[name]}"></k:for><input type="hidden" name="_set" value="{names}"></form>{content}<k:if failed><p hidden data-show="failed" role="alert">This did not reach the site. Check the connection and try again.</p></k:if><k:if changed><p hidden={not now} data-show="changed" role="alert">This did not happen: something here has changed, or you may not do it. Look again and repeat it if you still want to.</p></k:if></section><k:if (script != "")><script type="module" src="/_live/{script}"></script></k:if>
     ```
 }
 
@@ -534,7 +535,7 @@ export fn finish(live: Live, content: view.Html): view.Html {
     }
     let first = note("script") != true
     keep("script", true)
-    let written = Frame(live, target(live), names->join(" "), content, not markup->contains('data-show="failed"'), first and page.parts != true ? clientFile : "")
+    let written = Frame(live, target(live), names->join(" "), content, not markup->contains('data-show="failed"'), not markup->contains('data-show="changed"'), note("pressed") == live.id and (note("status") ?? http.ok) in [http.forbidden, http.conflict], first and page.parts != true ? clientFile : "")
     if outer {
         let before: string = note("parts") ?? ""
         let more: string = written

@@ -193,7 +193,7 @@ def project(root, name):
     """A project laid out like `kscript make app`, with its routes in other files."""
     app = root / name
     deps = {}
-    for slug in "http json middleware policy query router routes web".split():
+    for slug in "component html http json middleware policy query router routes view web".split():
         shutil.copytree(SOURCE.parent / f"kscript-{slug}", app / f"kscript-{slug}")
         deps[f"kscript/{slug}"] = {"path": f"kscript-{slug}", **({"listen": True} if slug == "routes" else {})}
     for path, source in PROJECT.items():

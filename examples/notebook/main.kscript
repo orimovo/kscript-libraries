@@ -1,9 +1,9 @@
 import "kscript/auth" as auth
-import "kscript/crypto" as crypto
 import "kscript/http" as http
 import "kscript/component" as component
 import "kscript/orm" as orm
 import "kscript/routes" as routes
+import "kscript/view" as view
 import "kscript/web" as web
 import "./note.kscript" as notes
 
@@ -79,18 +79,39 @@ fn remove(user: auth.User, request: http.Request): web.Response {
     return result(notes.model()->delete(user.subject))
 }
 
-fn editor(user: auth.User, request: http.Request): web.Response {
+type Body with [string] { min: 1, max: 4096 }
+
+// The page passes in the owner, so a browser never sees or sends it.
+component Editor {
+    owner: string
+    body: string
+    saved: bool = false
+    action save(body: Body) {
+        let done = notes.model()->update(owner, {body: body})
+        if not done.ok or done.affected != 1 { throw Editing "The note was not saved" }
+        return {body: body, saved: true}
+    }
+    ```html
+    <form on:submit={save}>
+    <label>Private note <textarea bind={body}></textarea></label> {error(body)}
+    <button>Save</button>
+    </form>
+    <p role="status">{saved ? "Saved" : ""}</p>
+    ```
+}
+
+view EditorPage(owner: string, body: string) {
+    ```html
+    <h1>Note</h1>{Editor(owner: owner, body: body)}
+    ```
+}
+
+fn editor(user: auth.User): web.Response {
     let record = notes.model()->find(user.subject)
     if not record.ok => return reply(http.serviceUnavailable)
     if record.row?.owner !== user.subject => return reply(http.notFound)
     let note: notes.Note = record.row ?? {}
-    // Bind the form to this session without exposing the bearer or its stored digest.
-    let csrf = crypto.sha256("notebook.edit.v1\n" + (request->header("Authorization") ?? "")->lower())
-    if request.method == http.Method.POST {
-        return save(user.subject, component.submit(request, "edit", csrf, notes.fields()), false)
-    }
-    let field = component.input("body", "Private note", note.body)
-    return routes.html(component.inputForm("edit", csrf, [field], "Save"))
+    return routes.html(EditorPage(user.subject, note.body))
 }
 
 routes {
@@ -105,6 +126,5 @@ routes {
         put("/note", update)
         delete("/note", remove)
         get("/editor", editor)
-        post("/editor", editor)
     }
 }

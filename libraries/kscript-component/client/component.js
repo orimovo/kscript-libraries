@@ -166,7 +166,7 @@ function update(node, next, sent) {
     }
 }
 
-// `data-show="busy"` and `data-show="failed"`, in the form that was sent or
+// `data-show="busy"`, `"failed"` and `"changed"`, in the form that was sent or
 // else in the component around it.
 function show(node, id, call, state) {
     for (const part of select(node, "[data-show]")) {
@@ -285,7 +285,7 @@ async function send(press) {
     }
     if (!node?.isConnected) return;
     removeAttribute(node, "aria-busy");
-    show(node, id, call, status === 413 || (parts.length && [200, 409, 422].includes(status)) ? "" : "failed");
+    show(node, id, call, parts.length ? ([403, 409].includes(status) ? "changed" : "") : status === 413 ? "" : "failed");
     for (const bar of bars) removeAttribute(bar, "value");
     if (status === 200) writeAddress();
     if (parts.length) remember();

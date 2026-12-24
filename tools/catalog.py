@@ -28,7 +28,6 @@ ISSUES = {
         "views.kscript", "migrate.kscript", "worker.kscript")},
     "README.md": "examples/issues-web/STARTER.md",
     "close.test.kscript": "tests/issue-contract.test.kscript",
-    "public/component.js": "libraries/kscript-component/client/component.js",
 }
 CATALOG = "kscript-libraries-v1.json"
 EDITOR = "kscript-ide.vsix"

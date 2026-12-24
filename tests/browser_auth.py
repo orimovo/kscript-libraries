@@ -218,7 +218,7 @@ fn jsonPage(request: http.Request, input: Proof): web.Response {
 
 routes {
 """)
-    commands = programs(cli, work, "accounts", source, "auth service web query router http html middleware policy json routes",
+    commands = programs(cli, work, "accounts", source, "auth service web query router http html middleware policy json routes component view",
                         "auth", modules=["forms.kscript"], listening="routes", http={"referrerPolicy": ["same-origin"]})
     private = root / "provider"
     outbox = root / "outbox"

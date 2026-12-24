@@ -43,14 +43,14 @@ def exercise(cli, provider, root):
     config.write_text(json.dumps(dict(paths, crypto=True)), encoding="utf-8")
     config.chmod(0o600)
     manifest = work / "kscript.json"
-    for lib in "service@rc http@rc auth@rc crypto@rc sql@rc orm@rc query@rc router@rc web@rc middleware@rc policy@rc json@rc routes@rc html view@rc component@rc".split():
+    for lib in "service@rc http@rc auth@rc sql@rc orm@rc query@rc router@rc web@rc middleware@rc policy@rc json@rc routes@rc html view@rc component@rc".split():
         run("lib", "add", "kscript/" + lib)
     spec = json.loads(manifest.read_text(encoding="utf-8"))
     # routes receives requests itself, so the application delegates listen to it
     # the same way examples/route-groups does.
     spec["dependencies"]["kscript/routes"]["listen"] = True
     manifest.write_text(json.dumps(spec), encoding="utf-8")
-    for name in ["auth", "sql", "orm", "crypto"]:
+    for name in ["auth", "sql", "orm"]:
         run("lib", "get")
         denied = run("lock", "main.kscript", denied=True)
         assert b"KS_GRANT" in denied.stdout + denied.stderr, denied
@@ -106,7 +106,7 @@ def exercise(cli, provider, root):
                        urlencode(fields) if fields is not None else None, headers)
         response = client.getresponse()
         assert response.getheader("Cache-Control") == "no-store"
-        if path == "/editor" and status == 200:
+        if path.startswith("/editor") and status == 200:
             assert response.getheader("Content-Type") == "text/html; charset=utf-8"
         text = response.read().decode()
         client.close()
@@ -119,7 +119,9 @@ def exercise(cli, provider, root):
     def editor(token):
         page = request("/editor", 200, token=token)
         assert token not in page and '<script>' not in page and escaped in page
-        return re.search(r'name="_token" value="([0-9a-f]{64})"', page).group(1)
+        sealed = re.findall(r'name="_seal" value="([^"]+)"', page)
+        assert len(set(sealed)) == 1
+        return {"_seal": sealed[0], "_call": "save", "body": "updated"}
 
     def crud(fields, token):
         request("/note", 404, {"body": "absent"}, token, "PUT")
@@ -130,10 +132,10 @@ def exercise(cli, provider, root):
         request("/note", 409, {"body": "duplicate"}, token)
         assert request("/note", 200, token=token) == "first"
         request("/note", 204, {"body": saved}, token, "PUT")
-        csrf = editor(token)
+        press = "/editor?_live=editor-1"
+        edit = editor(token)
         second = request("/login", 200, fields)
-        assert editor(second) != csrf
-        edit = {"_action": "edit", "_token": csrf, "body": "updated"}
+        assert editor(second)["_seal"] != edit["_seal"]
         for denied in [None, "bad"]:
             for path in ("/note", "/editor"):
                 assert not request(path, 403, token=denied, method="HEAD")
@@ -142,23 +144,25 @@ def exercise(cli, provider, root):
             request("/note", 403, {"body": "create"}, denied)
             request("/note", 403, {"body": "change"}, denied, "PUT")
             request("/note", 403, token=denied, method="DELETE")
-            request("/editor", 403, edit, denied)
-        request("/editor", 403, {"_action": "edit", "body": "missing"}, token)
-        request("/editor", 403, dict(edit, _token="0" * 64), token)
-        request("/editor", 403, dict(edit, _action="delete"), token)
-        request("/editor", 403, edit, second)
-        request("/editor", 403, edit, token, site="cross-site")
-        request("/editor", 400, [*edit.items(), ("_token", csrf)], token)
-        request("/editor", 422, dict(edit, owner="other"), token)
+            request(press, 403, edit, denied)
+        request(press, 409, {"_call": "save", "body": "missing"}, token)
+        request(press, 409, dict(edit, _seal="1.1.e30.0"), token)
+        request(press, 403, dict(edit, _call="delete"), token)
+        request(press, 409, edit, second)
+        request(press, 403, edit, token, site="cross-site")
+        request(press, 422, [*edit.items(), ("body", "two")], token)
+        request(press, 422, dict(edit, body=""), token)
+        request(press, 403, dict(edit, owner="other"), token)
+        request("/editor", 405, edit, token)
         request("/note", 400, [("body", "one"), ("body", "two")], token, "PUT")
         request("/note", 422, {"body": "ignored", "owner": "other"}, token, "PUT")
         request("/note", 400, {"owner": "other"}, token, "DELETE")
         assert request("/note", 200, token=token) == saved
-        request("/editor", 204, edit, token, site="same-origin")
+        assert "Saved" in request(press, 200, edit, token, site="same-origin")
         assert request("/note", 200, token=second) == "updated"
         request("/note", 204, token=token, method="DELETE")
         request("/note", 404, token=second)
-        request("/editor", 404, edit, token)
+        request(press, 404, edit, token)
         request("/note", 204, {"body": saved}, token)
         request("/logout", 204, {}, second)
         request("/note", 403, token=second, method="DELETE")

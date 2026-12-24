@@ -1,9 +1,8 @@
 """Close an issue through a plain form and a component, on the VM and standalone.
 
 Run with python3 -B tests/issues_web.py /path/to/kscript /path/to/kscript-services.
-The hand-written form and the component run the same requests, as form posts and
-page reads over a private loopback listener, with disposable SQLite stores. The
-component runs them again as the optional client sends them. Add --browser for
+Both run over a private loopback listener, with disposable SQLite stores. The
+component runs as a whole page and as the browser client asks for it. Add --browser for
 Chromium with scripts on and off (see issues_web.js). It needs Node with
 Playwright on its module path, and openssl for a disposable certificate.
 """
@@ -11,6 +10,7 @@ Playwright on its module path, and openssl for a disposable certificate.
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+import html
 import http.client
 import json
 import os
@@ -32,7 +32,7 @@ ORIGIN = "https://" + HOST
 PASSWORD = "Disposable passphrase!"
 TITLE = 'Joë\'s <script>alert("x")</script> & {csrf} $1'
 OTHER = "Team nine issue"
-CLIENT = '<script type="module" src="/static/component.js"></script>'
+CLIENT = r'<script type="module" src="/_live/component\.\w+\.js"></script>'
 WORKER = {"kscript/job", "kscript/queue", "kscript/worker"}
 # (account, team, may edit). The outsider has an account and no membership.
 ACCOUNTS = [("editor", 7, 1), ("reader", 7, 0), ("outsider", None, 0), ("neighbour", 9, 1)]
@@ -40,8 +40,6 @@ ACCOUNTS = [("editor", 7, 1), ("reader", 7, 0), ("outsider", None, 0), ("neighbo
 
 def prepare(cli, app):
     shutil.copytree(ROOT / "examples/issues-web", app)
-    (app / "public").mkdir()
-    shutil.copyfile(ROOT / "libraries/kscript-component/client/component.js", app / "public/component.js")
     manifest = app / "kscript.json"
     original = manifest.read_text(encoding="utf-8")
     spec = json.loads(original)
@@ -64,8 +62,8 @@ def prepare(cli, app):
     views.write_text(source.replace("{record.issue.title}</h1>", "{record.issue.titel}</h1>"), encoding="utf-8")
     run([cli, "check"], app, "KS_FIELD")
     # A page can name only a declared action.
-    views.write_text(source.replace("action close()", "fn close()"), encoding="utf-8")
-    run([cli, "check"], app, "KS_VIEW")
+    views.write_text(source.replace("action close(", "fn close("), encoding="utf-8")
+    run([cli, "check"], app, "KS_NAME")
     views.write_text(source, encoding="utf-8")
     # A store that takes another revision type does not meet the contract.
     store = app / "store.kscript"
@@ -139,10 +137,10 @@ def browser(address):
         assert response.status in ([status] if isinstance(status, int) else status), (path, status, response.status)
         assert response.getheader("Cache-Control") == "no-store"
         # Only the component's own page loads the client, and nothing else.
-        assert "<script" not in body.replace(CLIENT, "", 1)
+        assert "<script" not in re.sub(CLIENT, "", body, count=1)
         # Without this a real browser posts `Origin: null` and is refused.
         assert "<form" not in body or "<html" not in body or response.getheader("Referrer-Policy") == "same-origin"
-        assert CLIENT not in body or path.startswith("/cards/")
+        assert not re.search(CLIENT, body) or path.startswith("/cards/")
         issued = response.getheader("Set-Cookie", "")
         if issued:
             assert issued.endswith("; Secure; HttpOnly; SameSite=Lax")
@@ -172,20 +170,10 @@ def state(store):
             sql(store, "SELECT team, issue, revision FROM notices ORDER BY team, issue, revision"))
 
 
-def asking(request, key):
-    """The same requests as the optional client sends them."""
-    def ask(path, status=200, cookie=None, data=None, **extra):
-        return request(path, status, cookie, data, **{"X-KScript-Component": key}, **extra)
-    return ask
-
-
-def exercise(request, store, base, action, enhanced=False):
-    """The same requests for the form (`/issues`) and the component (`/cards`).
-
-    `action` holds what the pressed button adds: nothing for the plain form.
-    """
+def exercise(request, store):
+    """The hand-written form."""
     start = state(store)
-    path = base + "/7"
+    base, path = "/issues", "/issues/7"
     close = path + "/close"
     request(path, 403)
     accounts = {name: sign_in(request, name) for name, _, _ in ACCOUNTS}
@@ -196,7 +184,6 @@ def exercise(request, store, base, action, enhanced=False):
 
     page = request(path, cookie=cookie)[0]
     assert "&lt;script&gt;" in page and OTHER not in page
-    assert (CLIENT in page) == (base == "/cards" and not enhanced) and ("<html" in page) != enhanced
     assert "Joë&#39;s" in page and "&#123;csrf}" in page
     assert page.count(f'action="{close}"') == 1 and 'name="revision" value="12"' in page
     assert token(page) == csrf
@@ -210,10 +197,7 @@ def exercise(request, store, base, action, enhanced=False):
     # The browser sends the hidden fields and the button that was pressed.
     sent = dict(re.findall(r'<input type="hidden" name="(\w+)" value="([^"]*)"', page))
     assert sent == dict(csrf=csrf, team="7", revision="12")
-    button = re.findall(r'<button type="submit"(?: name="(\w+)" value="(\w+)")?>', page)
-    assert button == [next(iter(action.items()), ("", ""))]
-
-    fields = dict(action, csrf=csrf, team=7, revision=12)
+    fields = dict(csrf=csrf, team=7, revision=12)
     # Every refusal below must leave the store exactly as it was.
     request(close, 403, None, fields)
     request(close, 403, reader, dict(fields, csrf=reader_csrf))
@@ -222,9 +206,6 @@ def exercise(request, store, base, action, enhanced=False):
     request(close, 403, cookie, dict(fields, csrf="0" * 64))
     for missing in fields:
         request(close, 422, cookie, {k: v for k, v in fields.items() if k != missing})
-    # Only a declared action is callable, and only under its exact name.
-    for name in ["", "Close", "close ", "view", "apply", "dispatch", "reopen", "7.close"]:
-        request(close, 422, cookie, dict(fields, _action=name))
     request(close, 403, cookie, fields, Origin="https://elsewhere.example.test")
     request(close, 403, cookie, fields, **{"Sec-Fetch-Site": "cross-site"})
     request(close, 403, cookie, fields, Authorization="Bearer " + "0" * 64)
@@ -266,21 +247,8 @@ def exercise(request, store, base, action, enhanced=False):
     sql(store, "DELETE FROM outbox")
     assert state(store) == start
 
-    # Saved, but out of the team before the fresh read. That is no refusal.
-    if enhanced:
-        sql(store, "CREATE TRIGGER leave AFTER INSERT ON outbox BEGIN UPDATE members SET team = 8 WHERE editor = 1 AND team = 7; END")
-        request(close, 503, cookie, fields)
-        assert state(store)[0][0] == (7, 7, 1, 13)
-        sql(store, "DROP TRIGGER leave")
-        sql(store, "UPDATE members SET team = 7 WHERE team = 8")
-        sql(store, "UPDATE issues SET closed = 0, revision = 12, change = '' WHERE team = 7")
-        sql(store, "DELETE FROM outbox")
-        assert state(store) == start
-
-    # A page redirects. The client gets the saved card at once.
-    body, _, response = request(close, 200 if enhanced else 303, cookie, fields)
-    assert response.getheader("Location") == (None if enhanced else path)
-    assert not enhanced or 'data-live-revision="13"' in body
+    _, _, response = request(close, 303, cookie, fields)
+    assert response.getheader("Location") == path
     page = request(path, cookie=cookie)[0]
     assert "Closed" in page and "<form" not in page
     closed = state(store)
@@ -291,15 +259,87 @@ def exercise(request, store, base, action, enhanced=False):
 
     # Two submissions of one revision make one change and one outbox row.
     def submit(_):
-        return request(close, [200 if enhanced else 303, 409], neighbour, dict(fields, csrf=neighbour_csrf, team=9))[2].status
+        return request(close, [303, 409], neighbour, dict(fields, csrf=neighbour_csrf, team=9))[2].status
 
     with ThreadPoolExecutor(2) as pool:
-        assert sorted(pool.map(submit, range(2))) == [200 if enhanced else 303, 409]
+        assert sorted(pool.map(submit, range(2))) == [303, 409]
     assert state(store)[1] == [(7, 7, 13, 0), (9, 7, 13, 0)]
 
     request("/logout", 403, cookie, dict(csrf=reader_csrf))
     request("/logout", 303, cookie, dict(csrf=csrf))
     request(path, 403, cookie)
+
+
+def exercise_card(request, store, parts):
+    """The component. A press comes back to the page that drew its button."""
+    start = state(store)
+    path, press = "/cards/7", "/cards/7?_live=issuecard-1"
+    asked = {"X-KScript-Component": "1"} if parts else {}
+    accounts = {name: sign_in(request, name)[0] for name, _, _ in ACCOUNTS}
+    cookie, reader, neighbour = (accounts[name] for name in ("editor", "reader", "neighbour"))
+
+    def drawn(who, at=path):
+        page = request(at, cookie=who)[0]
+        call = re.findall(r'name="_call" value="([^"]+)"', page)
+        return page, dict(_seal=re.search(r'name="_seal" value="([^"]+)"', page)[1], _call=html.unescape(call[0]) if call else "")
+
+    request(path, 403)
+    page, fields = drawn(cookie)
+    assert re.search(CLIENT, page) and "&lt;script&gt;" in page and OTHER not in page
+    # Nothing that the page passed in is on the page, apart from the call.
+    subject = sql(store, "SELECT subject FROM members WHERE team = 7 AND editor = 1")[0][0]
+    assert fields["_call"] == 'close {"revision":12,"team":7}' and subject not in page
+    _, seen = drawn(reader)
+    assert seen["_call"] == "" and OTHER in drawn(neighbour)[0]
+    request(path, 404, accounts["outsider"])
+
+    def refuse(status, who=cookie, data=None, at=press, **extra):
+        page = request(at, status, who, dict(fields, **(data or {})), **asked, **extra)[0]
+        assert state(store) == start
+        return page
+
+    refuse(403, None)
+    refuse(409, reader)
+    refuse(403, reader, dict(_seal=seen["_seal"]))
+    refuse(404, accounts["outsider"])
+    refuse(404, at="/cards/8?_live=issuecard-1")
+    refuse(409, at="/cards/7?_live=issuecard-2")
+    refuse(403, **{"Sec-Fetch-Site": "cross-site"})
+    for call in ("close", "close ", 'close {"revision":11,"team":7}', 'close {"revision":12,"team":9}', 'close {"team":7,"revision":12}', "view", "apply"):
+        assert ("<html" in refuse(403, data=dict(_call=call))) != parts
+    for extra in ("team", "record", "_set.message", "_set.record"):
+        refuse(403, data={extra: "1"})
+
+    # A right revoked, a team changed or an issue changed after the page was drawn.
+    for change, undo in (("UPDATE members SET editor = 0 WHERE team = 7 AND subject = ?", "UPDATE members SET editor = 1 WHERE subject = ?"),
+                         ("UPDATE members SET team = 9 WHERE subject = ?", "UPDATE members SET team = 7 WHERE subject = ?")):
+        sql(store, change, subject)
+        refuse(403)
+        sql(store, undo, subject)
+    sql(store, "UPDATE issues SET revision = 13 WHERE team = 7")
+    fresh = request(press, 403, cookie, fields, **asked)[0]
+    assert "&quot;revision&quot;:13" in fresh and 'role="alert"' in fresh
+    sql(store, "UPDATE issues SET revision = 12 WHERE team = 7")
+
+    # A failure after the update rolls the whole transaction back and says so.
+    sql(store, "INSERT INTO outbox (team, issue, revision) VALUES (7, 7, 13)")
+    assert '<p role="alert">' in request(press, 200, cookie, fields, **asked)[0]
+    assert state(store)[0] == start[0]
+    sql(store, "DELETE FROM outbox")
+
+    page = request(press, 200, cookie, fields, **asked)[0]
+    assert "Closed" in page and "Close issue" not in page and '<p role="alert">' not in page
+    closed = state(store)
+    assert closed[0] == [(7, 7, 1, 13), (9, 7, 0, 12)] and closed[1] == [(7, 7, 13, 0)]
+    # The button is gone, so pressing it again changes nothing.
+    request(press, 403, cookie, fields, **asked)
+    assert state(store) == closed
+
+    # Two presses at once make one change and one outbox row.
+    _, other = drawn(neighbour)
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(lambda _: request(press, [200, 403], neighbour, other, **asked), range(2)))
+    assert state(store)[1] == [(7, 7, 13, 0), (9, 7, 13, 0)]
 
 
 def chromium(address, store, folder):
@@ -340,7 +380,7 @@ def verify(cli, provider, root, visual=False):
         execute("refused", service)
         assert state(store) == start
 
-        flags = ["--service", service, "--workers", "2", "--public", web / "public"]
+        flags = ["--service", service, "--workers", "2"]
         command = ([server, "--serve", "--listen", "127.0.0.1:0", *flags] if native else
                    [cli, "serve", "--port", "0", *flags, "--locked"])
         with listening(command, web) as (_, address):
@@ -349,12 +389,11 @@ def verify(cli, provider, root, visual=False):
                 sql(store, "DELETE FROM outbox")
 
             send = browser(address)
-            exercise(send, store, "/issues", {})
+            exercise(send, store)
             # The component starts from the same rows as the form.
-            reset()
-            exercise(send, store, "/cards", {"_action": "close"})
-            reset()
-            exercise(asking(send, "issue7"), store, "/cards", {"_action": "close"}, enhanced=True)
+            for parts in (False, True):
+                reset()
+                exercise_card(send, store, parts)
             if visual:
                 reset()
                 chromium(address, store, private)

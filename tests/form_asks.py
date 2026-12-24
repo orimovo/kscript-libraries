@@ -20,7 +20,7 @@ from urllib.parse import urlencode
 from web import HOST, listening, send
 
 ROOT = Path(__file__).resolve().parents[1]
-PACKAGES = "service sql orm shared http middleware policy query router web json html view routes".split()
+PACKAGES = "service sql orm shared http middleware policy query router web json html view component routes".split()
 PROXY = """#!{python}
 import os, subprocess, sys, threading
 real = subprocess.Popen([{service!r}, *sys.argv[1:]], stdin=subprocess.PIPE)

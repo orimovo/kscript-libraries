@@ -2,6 +2,9 @@
   "main": "main.kscript",
   "schemaVersion": 1,
   "dependencies": {
+    "kscript/component": { "path": "kscript-component" },
+    "kscript/html": { "path": "kscript-html" },
+    "kscript/view": { "path": "kscript-view" },
     "kscript/http": { "path": "kscript-http" },
     "kscript/json": { "path": "kscript-json" },
     "kscript/middleware": { "path": "kscript-middleware" },

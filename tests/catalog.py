@@ -80,8 +80,6 @@ class Catalog(unittest.TestCase):
         shutil.copyfile(ROOT / "tests/issue-contract.test.kscript", self.root / "tests/issue-contract.test.kscript")
         self.output = self.root / "with starter"
         files = json.loads(self.bundle("stable")[CATALOG])["files"]
-        client = files["_starter/issues/public/component.js"]
-        self.assertEqual(client, (self.libs / "kscript-component/client/component.js").read_bytes().decode())
         # Every source of the example ships, and every package it names is here.
         for path in (ROOT / "examples/issues-web").glob("*.kscript"):
             self.assertEqual(files["_starter/issues/" + path.name], path.read_bytes().decode())

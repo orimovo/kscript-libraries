@@ -165,7 +165,7 @@ def exercise(command, cwd):
 def run(kscript, root):
     app = root / "app"
     deps = {}
-    for slug in ("routes", "http", "middleware", "policy", "router", "web", "query", "json"):
+    for slug in ("routes", "http", "middleware", "policy", "router", "web", "query", "json", "component", "view", "html"):
         shutil.copytree(SOURCE / ("kscript-" + slug), app / ("kscript-" + slug))
         deps["kscript/" + slug] = {"path": "kscript-" + slug}
     deps["kscript/routes"]["listen"] = True
