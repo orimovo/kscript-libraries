@@ -135,6 +135,18 @@ fn store(input: NewBook): string {
 | `unique` or `check` with a field | Throws `Validation` with the field and no value: 422 |
 | Anything else, such as `sql_constraint` or no database | Throws `Unavailable`: 500 without a body |
 
+### Questions of a form
+
+`ask email free in User.email` in a struct asks this model before the handler runs. [kscript/routes](../kscript-routes/README.md#ask-the-database) shows a whole form.
+
+| Line | True when | Query |
+| --- | --- | --- |
+| `ask email free in User.email` | No row has the value, except the record that is being edited | One. The field must be `unique`, or the request fails with `ModelError` |
+| `ask team exists in Team` | A row has it as its key | One |
+| `ask tags exists in Tag.name` | Every item of the list is there | One, for up to 100 items |
+
+A value is asked as its column holds it, after `trim`, `lower` and `upper`. A failed read throws `Unavailable`, which is 500. The answer can be old by the time the row is saved, so keep `orRefuse()`: the unique index decides.
+
 ## Hidden fields
 
 Declare `secret: hidden string`, or use a `hidden` type. Rows from `find`, `page` and `bind` mark those values hidden, so output, logs and `toJson` leave them out until `->reveal()`. `create` and `update` accept hidden values and store the real value. A hidden value written to a column that is not hidden returns `invalid_field`, and a primary key cannot be hidden. Raw `sql.query` rows are not marked until you check them as a type. Needs a compiler with `hidden` (after 0.6.0).

@@ -15,7 +15,7 @@ export interface Redirect { location: string, status: http.StatusCode, setCookie
 /// another handler or confuse a guard's 404 with an unmatched route.
 export interface Scope {
     request: http.Request, status: http.StatusCode, selected: bool, allow: list<string>,
-    prefix: string, parents: list, params: map, limit?: BodyLimit
+    prefix: string, parents: list, params: map, limit?: BodyLimit, paused?: bool
 }
 /// The most bytes one route reads, for `->bodyLimit(4096)`. It can only lower the 524,288 bytes the server allows.
 export type BodyLimit with [int] { min: 1, max: 524288 }
@@ -115,6 +115,14 @@ export fn guardCan(self: Scope, allowed: bool, failure: gate.FailureStatus = htt
     if allowed or not matches(self) { return self }
     return restrict(self, gate.guard(false, failure))
 }
+
+/// `->asks(budget)` and `group(prefix, asks: budget)` name who may ask how
+/// often. The `ask` lines of a typed body read the database, and guests reach
+/// them before any sign-in. The compiler calls `budget(…)` in the application
+/// just before the first question, asks the model there and passes only the
+/// decision here. A request over its budget gets 429 and never the handler.
+@internal
+export fn guardAsks(self: Scope, allowed: bool): Scope => allowed ? self : adding(self, "paused", true)
 
 /// A deferred policy sees only the selected request after earlier guards pass.
 @internal
@@ -496,7 +504,9 @@ export fn refusal(self: Scope, err: map?): web.Form? {
     let keep: list<string> = err == null ? [] : err->get("showable", [])
     let form = web.form(self.request, keep: keep)
     if not form.browser or (err == null and form.status == http.ok) => return null
-    return err == null ? form : form->refused(err)
+    if err == null => return form
+    let shown = form->refused(err)
+    return self.paused == true ? adding(shown, "status", http.tooManyRequests) : shown
 }
 
 /// The reply for the markup of that page.
@@ -567,9 +577,11 @@ export fn reject(self: Scope, name: string): bool {
 }
 
 /// A body that does not match the declared interface. The reply names each
-/// field that failed with its expected type and a message, never the input.
+/// field that failed with its expected type and a message, never the input. A
+/// body nobody was asked about, because its budget was spent, answers 429.
 export fn invalid(self: Scope, err: map): bool {
-    return http.respond(self.request, http.unprocessableContent, web.invalidInput(err), contentType: "application/json")
+    let status = self.paused == true ? http.tooManyRequests : http.unprocessableContent
+    return http.respond(self.request, status, web.invalidInput(err), contentType: "application/json")
 }
 
 /// A provider returned nothing for a parameter that needs a value, such as

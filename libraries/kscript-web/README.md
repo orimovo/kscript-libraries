@@ -74,6 +74,8 @@ The reply lists every problem, up to 64, and opens with the first one. It names 
 | `message` | For a person. The words may change between versions, so test `path` and `expected` |
 | `fields` | Only for a rule that compares fields, such as `["from", "to"]` |
 
+The [questions of a form](../kscript-routes/README.md#ask-the-database) are problems too: the code is `free`, `exists` or `limit`. Only a typed handler asks them. `Signup.fromForm(form.values)` checks the rules of the type alone.
+
 `web.problems(err)` gives the same list to your code. A failed dispatch keeps its own status. Run `python3 -B tests/typed_input.py /path/to/kscript` for the VM and standalone checks.
 
 ## Show a form again

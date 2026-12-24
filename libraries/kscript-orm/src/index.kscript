@@ -1066,6 +1066,60 @@ fn measured(self: Model, column: string, name: string): any {
     return value != null and column in (item.hidden ?? []) ? value->hide() : value
 }
 
+// The values of an `ask` line as the column holds them, so ` Ann ` is asked as
+// the text a row would have. A value no row can hold is left out.
+fn asked(item: Model, column: string, values: list): list {
+    if not item.fields->has(column) or isTarget(item, column) or column in (item.hidden ?? []) => throw ModelError "Not a field to ask about"
+    let rules = item.rules ?? {}
+    var held = []
+    for given in values {
+        var value: any = native(item, column, given)
+        if value == null or not scalar(item, column, value) { continue }
+        if rules->has(column) {
+            let rule = ruled(rules[column])
+            value = mapped(rule, value)
+            if breaks(rule, value) { continue }
+        }
+        held = held->push(value)
+    }
+    return held
+}
+
+fn answered(item: Model, what: string, clause: Clause, tail: string = ""): list {
+    let result = sql.query("SELECT " + what + " AS n FROM " + quoted(item.table) + clause.text + tail, params: clause.params)
+    if not result.ok => throw Unavailable "Model read failed"
+    return result.rows
+}
+
+/// `ask email free in User.email` of a typed form: true when no row has the value. `except` is the key of the record that is being edited, which may keep its own. The column must be `unique`, because the index still decides when the row is saved. A failed read throws Unavailable and never answers.
+@internal
+export fn askFree(self: Model, column: Self.Field?, values: list, except: any): bool {
+    let item = checked(self)
+    let name: string = column ?? item.key
+    if name != item.key and not (name in (item.unique ?? [])) => throw ModelError "Only a unique field can be asked to be free"
+    let held = asked(item, name, values)
+    if held.length == 0 { return true }
+    var text = quoted(name) + " = $1"
+    if except != null { text = text + " AND " + quoted(item.key) + " <> $2" }
+    let clause = matching(item, text, except == null ? [held[0]] : [held[0], except])
+    return answered(item, "1", clause, " LIMIT 1")->isEmpty()
+}
+
+/// `ask team exists in Team` of a typed form: true when a row has the value as its key, or in the field the line names. For a list each item must exist, which is one query. A failed read throws Unavailable and never answers.
+@internal
+export fn askExists(self: Model, column: Self.Field?, values: list, except: any): bool {
+    let item = checked(self)
+    let name: string = column ?? item.key
+    let given = asked(item, name, values)
+    if given.length < values.length { return false }
+    let held = given->unique()
+    var slots = []
+    for i in 0..held.length { slots = slots->push("$" + (i + 1)->toString()) }
+    let clause = matching(item, quoted(name) + " IN (" + slots->join(", ") + ")", held)
+    let found = answered(item, "COUNT(DISTINCT " + quoted(name) + ")", clause)
+    return found.length == 1 and found[0].n == held.length
+}
+
 /// The total of a number field over the rows that match: an int for an int field, a float for a float field, and 0 for no rows. A total too large for the type throws Unavailable.
 export fn sum(self: Model, column: Self.Field): any => measured(self, column, "SUM")
 /// Editor hint for the SQL shape of sum. Not used at runtime.

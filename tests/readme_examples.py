@@ -34,7 +34,7 @@ INVENTORY = {
     4: "calendar mail",
     5: "orm",
     6: "component queue",
-    7: "routes",
+    8: "routes",
 }
 # What a person types.
 TYPED = {"terminal:1": b"Joan\n2\nyes\n", "terminal:2": b"7\n42\n"}
@@ -178,6 +178,15 @@ assert(sql.migrate([sql.migration(1, [
     "INSERT INTO posts VALUES (1, 1, 'Tea')"
 ], ["DROP TABLE profiles", "DROP TABLE comments", "DROP TABLE posts", "DROP TABLE users"])]).ok)
 '''
+    if case == "routes:8":
+        return '''import "kscript/sql" as sql
+assert(sql.migrate([sql.migration(1, [
+    "CREATE TABLE teams (id INTEGER PRIMARY KEY, name TEXT NOT NULL)",
+    "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, team INTEGER NOT NULL)",
+    "INSERT INTO teams VALUES (7, 'Red')",
+    "INSERT INTO users VALUES (1, 'ann@example.test', 7)"
+], ["DROP TABLE users", "DROP TABLE teams"])]).ok)
+'''
     if case == "component:3":
         return f'''import "kscript/sql" as sql
 assert(sql.migrate([sql.migration(1, {json.dumps(SCHEMA)}, ["DROP TABLE counters", "DROP TABLE sessions"])]).ok)
@@ -218,7 +227,7 @@ def exercise(cli, service, root, case, code, first):
         (app / entry).write_text(code, encoding="utf-8")
         entry = "probe.test.kscript"
     grants = []
-    if case.startswith(("crypto:", "queue:", "shared:", "sql:", "orm:")) or case in ("component:3", "job:1", "mail:4", "migration:3"):
+    if case.startswith(("crypto:", "queue:", "shared:", "sql:", "orm:")) or case in ("component:3", "job:1", "mail:4", "migration:3", "routes:8"):
         db = app / "data.sqlite"
         config = {"database": str(db)}
         if case.startswith("crypto:"):
@@ -227,6 +236,8 @@ def exercise(cli, service, root, case, code, first):
             config = {"jobs": str(db)}
         if case.startswith("shared:"):
             config = {"shared": {"path": str(db)}}
+        if case == "routes:8":
+            config["shared"] = {"path": str(app / "shared.sqlite")}
         (root / "kscript-services.json").write_text(json.dumps(config), encoding="utf-8")
         grants = ["--service", service]
     if case in ("io:1", "storage:1"):
@@ -271,7 +282,7 @@ def exercise(cli, service, root, case, code, first):
             (app / "public").mkdir()
             (app / "public" / "site.css").write_bytes(b"body {}")
             public = ["--public", "public"]
-        with listening([cli, "serve", entry, "--port", "0", *public, "--locked"], app) as (_, address):
+        with listening([cli, "serve", entry, "--port", "0", *public, *grants, "--locked"], app) as (_, address):
             if case == "routes:1":
                 verify(send(address, b"GET /status HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"ready")
                 request = b"POST /echo HTTP/1.1\r\n" + HOST
@@ -310,6 +321,13 @@ def exercise(cli, service, root, case, code, first):
                 status, page = submit(address, b"/books", b"title=Dune&pages=412&code=4711", b"Accept: text/html\r\n")
                 assert status == 422 and b"That title is taken" in page and b"4711" not in page, page
                 assert submit(address, b"/books", b"title=Tea&pages=3&code=4711") == (200, b"Saved Tea")
+            elif case == "routes:8":
+                status, reply = submit(address, b"/users", b"id=2&email=ann%40example.test&team=99")
+                assert status == 422 and [problem["path"] for problem in json.loads(reply)["problems"]] == ["email", "team"], reply
+                for _ in range(18):
+                    assert submit(address, b"/users", b"id=2&email=bob%40example.test&team=99")[0] == 422
+                assert submit(address, b"/users", b"id=2&email=bob%40example.test&team=7") == (200, b"Saved bob@example.test")
+                assert submit(address, b"/users", b"id=3&email=eve%40example.test&team=7")[0] == 429
             elif case == "web:3":
                 page = send(address, b"GET /books/new HTTP/1.1\r\n" + HOST + b"\r\n")
                 assert page.startswith(b"HTTP/1.1 200 ") and b'name="pages" value="100"' in page, page

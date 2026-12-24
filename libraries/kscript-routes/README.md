@@ -279,6 +279,61 @@ routes {
 
 Needs a compiler with `->refused` (after 0.16.0). To read the form yourself, use [`web.form`](../kscript-web/README.md#show-a-form-again).
 
+### Ask the database
+
+An `ask` line of the declared type says what the database must confirm: that a value is free, or that a record exists. The answer is in the same reply as every other problem.
+
+```kscript
+import "kscript/http" as http
+import "kscript/orm" as orm
+import "kscript/routes" as routes
+import "kscript/shared" as shared
+
+orm Team(table: "teams") { id: orm.Id, name: string }
+orm User(table: "users") { id: orm.Id, email: email(unique), team: Team.Id }
+
+struct Signup {
+    id: int
+    email: email
+    team: Team.Id
+    ask email free in User.email
+    ask team exists in Team
+}
+
+// Who may ask, and how often. The proxy in front of the app sets this header.
+fn budget(request: http.Request): bool {
+    let who = request->header("X-Real-IP") ?? "unknown"
+    return shared.take("asks:{who}", limit: 20, per: 1m).allowed
+}
+
+fn signup(input: Signup): string {
+    User->create(input)->orRefuse()
+    return "Saved {input.email}"
+}
+
+routes {
+    post("/users", signup)->asks(budget)
+}
+```
+
+| Case | Answer |
+| --- | --- |
+| The email is taken and team 99 is missing | 422 with both problems, or the page of `->refused(page)` |
+| The email is not an email | 422. Only the team is asked about |
+| `budget` answers `false` | 429 with one problem for the whole form, and no question. With another problem in the form, 422 with that one |
+| The database does not answer | 500 without a body |
+| Someone takes the email in between | The index refuses the write, and `orRefuse()` answers 422 at `email` |
+
+| Rule | Detail |
+| --- | --- |
+| `->asks(budget)` | ⚠️ Required, because guests reach these questions before any sign-in. `group("/admin", asks: budget)` covers a group, and the nearest one counts. It takes a declared function that returns `bool`, with the parameters of a guard |
+| When it is called | Once for a request, just before the first question. A form in which no field passed spends no try |
+| Who else may ask | Nobody. Guards and the policy of the handler come first |
+| Editing | With `fn update(user: User, input: Profile)` on `/users/:user`, `free` leaves out that user. Put a guard on the route: a caller could otherwise learn whether a value belongs to the record in the path |
+| Give each budget its own key | Two routes that share `"asks:{who}"` share the tries |
+
+The lines are in the [language reference](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#ask-a-model-about-a-field). `routes` gets no access to the database: the application asks. Needs a compiler with `ask` lines (after 0.16.0). Check: `python3 -B tests/form_asks.py KSCRIPT SERVICES`.
+
 ### Notes
 
 Only `application/json` with no charset or `charset=utf-8` is read as JSON. A guard runs before the body is read. `routes` checks no origin for either body kind, so a signed-in route still calls `auth.browserPost(request, origin, input.csrf)`. For a list or other JSON root, ask for `request: http.Request` and call `request.body->parseJson()`.

@@ -153,8 +153,10 @@ fn sentence(code: string, expected: string, fields: list<string>): string {
     if code == "KS_FIELD" => return "Fill in this field."
     if code == "KS_PRIVATE" => return "This field cannot be set."
     if fields.length > 0 => return "Check these fields together: {fields->join(", ")}."
-    // A database refused the value for its field.
-    if code == "unique" => return "This value is already taken."
+    // The `ask` lines of a form, and what a database refused for its field.
+    if code in ["free", "unique"] => return "This value is already taken."
+    if code == "exists" => return "There is no such entry."
+    if code == "limit" => return "Too many tries. Wait a moment."
     if code == "check" => return "This value is not allowed here."
     if code == "KS_ENUM" => return "Choose one of the listed values."
     // The right type, such as 0 for `int with { min: 1 }`, but not an allowed value.
