@@ -17,7 +17,7 @@ flowchart LR
   Provider -->|origins| API["Approved HTTP API"]
 ```
 
-The process has no public listener. It adds a pipe round trip and a process per active worker using services. A static page, an HTTP listener or ordinary file access with `kscript/io` can run without it. [Mail](../libraries/kscript-mail/README.md) and [chat](../libraries/kscript-ai/README.md) use the outbound client. [Queues](../libraries/kscript-queue/README.md) persist jobs. The application supplies a worker to perform them.
+The process has no public listener. It adds a pipe round trip and a process per active worker using services. A static page, an HTTP listener or ordinary file access with `kscript/io` can run without it. [Mail](../libraries/kscript-mail/README.md) has mailers of its own, and [chat](../libraries/kscript-ai/README.md) uses the outbound client. [Queues](../libraries/kscript-queue/README.md) persist jobs. The application supplies a worker to perform them.
 
 **The provider configuration is shared by the application and all its service-enabled libraries.** A service delegation alone cannot isolate one library to queue operations and another to SQL. Use a separate provider configuration and application for each trust boundary.
 
@@ -42,7 +42,9 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `identity` | [Accounts and sessions](../libraries/kscript-auth/README.md) in their own SQLite file |
 | `authThrottle` | Optional [password attempt limits](#limit-password-attempts) shared by all workers using the same `identity` database |
 | `recoveryOutbox` | Optional private directory for [one-time password recovery messages](../examples/browser-auth/README.md). Requires `identity`. Grant access to the trusted sender only and keep the directory outside application file grants. |
-| `mail` | [Links by mail](#mail-links-to-people) to sign in, confirm or change an address, and reset a password. Requires `recoveryOutbox` |
+| `mail` | [Mail servers, senders and limits](#send-mail). Without it no mail leaves the machine |
+| `accountMail` | [Links by mail](#mail-links-to-people) to sign in, confirm or change an address, and reset a password. Requires `recoveryOutbox` |
+| `state` | File for what the provider keeps itself, such as mail for a worker. Default: `state.sqlite` beside the executable, made on first use |
 | `codes` | How long each mailed code works, in seconds |
 | `tokens` | The [longest life of a named token](#limit-how-long-tokens-last). Requires `identity` |
 | `accounts` | [Powers over every account](#give-an-application-powers-over-accounts) for one application. Requires `identity` |
@@ -123,6 +125,60 @@ People make [named tokens](../libraries/kscript-auth/README.md#tokens-for-progra
 
 `maxSeconds` takes 1 to 315360000 (ten years). A longer or missing time becomes this one. Tokens from before the change keep their end.
 
+## Send mail
+
+From 0.1.0-rc.19 the provider sends the mail of [kscript/mail](../libraries/kscript-mail/README.md). A program can name a mailer. It never sees a server, a password or a key.
+
+```json
+{
+  "mail": {
+    "default": "shop",
+    "from": { "email": "shop@books.example", "name": "Books" },
+    "mailers": {
+      "shop": { "transport": "smtp", "host": "smtp.books.example", "user": "shop", "passwordFile": "/srv/books/private/smtp.key" },
+      "bulk": { "transport": "sendgrid", "keyFile": "/srv/books/private/sendgrid.key" }
+    },
+    "errors": { "to": ["ops@books.example"] }
+  }
+}
+```
+
+For a local inbox such as Mailpit:
+
+```json
+{
+  "mail": {
+    "default": "inbox",
+    "from": { "email": "shop@books.example" },
+    "mailers": { "inbox": { "transport": "smtp", "host": "127.0.0.1", "encryption": "none" } }
+  }
+}
+```
+
+| `mail` | Rule |
+| --- | --- |
+| `default` | A mailer, `log` (the program prints the mail) or `fake` (kept for a test). Default `log`. With `log` or `fake` no mail leaves the machine, also when a program names a mailer |
+| `from` | The usual sender, `email` and optional `name` |
+| `allowFrom` | Other senders that a program may use: addresses, or `@books.example` for a whole domain. Real mail needs `from` or `allowFrom` |
+| `maxPerMinute` | For all workers together, 1 to 100,000. Default 60 |
+| `keepDays`, `keepBytes` | How long and how much mail waits for a worker. Default 7 days (1 to 30) and 256 MiB |
+| `errors` | `to` gets the [failures](../libraries/kscript-mail/README.md#failures-by-mail), at most one mail every `everySeconds` (300). Needs `from` |
+
+| A mailer with `smtp` | Rule |
+| --- | --- |
+| `encryption` | `starttls` (default, port 587), `tls` (port 465) or `none` (port 1025) |
+| `host`, `port` | One server. Its certificate must have this name |
+| `user`, and `password`, `passwordFile` or `passwordEnv` | Optional sign-in. A file is read for each mail, so a new password needs no restart |
+| `ca` | A private file with the only authorities to trust for this server. For a server with a certificate of your own |
+| `plain` | ⚠️ `true` allows `none` to a server that is not a numeric address of this machine, such as `localhost` or a container. Everybody on the way can read mail and password |
+
+A mailer with `sendgrid` takes `key`, `keyFile` or `keyEnv`, and `origin` for another service with the same interface.
+
+- A file with a key is regular, not a link, has mode 0600 and at most 16 KiB. Otherwise the provider does not start.
+- ⚠️ `passwordEnv` and `keyEnv` do not work yet with `kscript --service`. The host gives the provider no variables.
+- A server that stops offering STARTTLS gets no mail. A certificate is always checked.
+- The state file holds mail in plain form until it was sent. Use a private directory. All workers of one machine share it.
+
 ## Mail links to people
 
 From 0.1.0-rc.18 the provider writes and sends the messages of [kscript/auth](../libraries/kscript-auth/README.md#links-by-mail). An application cannot choose the link, the sender or the text.
@@ -131,10 +187,15 @@ From 0.1.0-rc.18 the provider writes and sends the messages of [kscript/auth](..
 {
   "identity": "/srv/notebook/data/accounts.sqlite",
   "recoveryOutbox": "/srv/notebook/private/outbox",
-  "mail": {
+  "accountMail": {
     "site": "https://notebook.example",
     "from": "accounts@notebook.example",
-    "sendgrid": { "key": "replace with the API key" }
+    "mailer": "accounts"
+  },
+  "mail": {
+    "default": "accounts",
+    "from": { "email": "accounts@notebook.example" },
+    "mailers": { "accounts": { "transport": "sendgrid", "keyFile": "/srv/notebook/private/sendgrid.key" } }
   }
 }
 ```
@@ -145,19 +206,19 @@ From 0.1.0-rc.18 the provider writes and sends the messages of [kscript/auth](..
 | `from` | The sender's address |
 | `paths` | The page of each link: `reset`, `signIn`, `verify`, `address`. Defaults: `/reset-password`, `/sign-in`, `/verify-address`, `/change-address` |
 | `texts` | Your own words: `reset`, `signIn`, `verify`, `address`, `notice`, each with `subject` and `text`. `{site}`, `{minutes}` and `{link}` are filled in. `{link}` must be in each text except `notice` |
-| `sendgrid` | `key`, and `origin` for another service with the same API. Without it, the finished messages stay in the outbox for a sender of your own |
+| `mailer` | One of the [mailers](#send-mail). Without it, or while `mail.default` is `log` or `fake`, the finished messages stay in the outbox for a sender of your own |
 
 `"codes": {"reset": 900, "signIn": 900, "verify": 3600, "address": 3600}` shows the default times. Each takes 300 to 3600 seconds.
 
-- A thread of the provider sends, so an answer never waits for the mail service. Several workers share an outbox, and a rename decides who sends a message.
-- A refused message is tried again every 30 seconds until its code ends. `ks-mail-error.json` in the outbox then holds the last status and time, and no address. The next message that goes out removes it.
-- A crash between the answer of the mail service and the clean-up can send a message twice.
+- A thread of the provider sends, so an answer never waits for the mail server. Several workers share an outbox, and a rename decides who sends a message.
+- A refused message is tried again every 30 seconds until its code ends. `ks-mail-error.json` in the outbox then holds the last code, the status of the server and the time, and no address. The next message that goes out removes it.
+- A crash between the answer of the mail server and the clean-up can send a message twice.
 - At start, and every ten minutes that somebody asks for a link, the provider removes what a crash left: messages that have ended and unfinished ones. It leaves other files alone.
 - If a code cannot be stored, for example on a full disk, a guest still gets the usual answer and no mail goes out. An error would show who has an account.
 
 | File in the outbox | Holds |
 | --- | --- |
-| `ks-{reset,sign-in,verify,address}-<digest of the code>.json` | `kind`, `address`, `code`, `expiresAt`, and with `mail` also `link`, `from`, `subject`, `text` |
+| `ks-{reset,sign-in,verify,address}-<digest of the code>.json` | `kind`, `address`, `code`, `expiresAt`, and with `accountMail` also `link`, `from`, `subject`, `text` |
 | `ks-notice-<digest>.json` | The notice to the old address. No code |
 | `ks-….<seconds>.claim` | A message that is being sent, or waits for its next try |
 
