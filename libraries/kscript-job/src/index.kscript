@@ -229,6 +229,7 @@ fn plan(id: slug): Plan? {
     let first = rows->filter(fn(row) => row.payload->startsWith(head))->first()
     if first == null => return null
     let opening: Opening = first.payload->slice(head.length)->parseJson() catch => throw JobError "Unreadable batch record"
+    if opening.total < 0 or opening.total > maxBatch => throw JobError "Unreadable batch record"
     // A slow worker can leave an end behind for an earlier batch of this ID, so each names its plan.
     let end = endOf(first.id)
     let close = rows->filter(fn(row) => row.payload->startsWith(end))->first()
@@ -239,6 +240,12 @@ fn plan(id: slug): Plan? {
     }
 }
 
+// A worker goes on with its jobs when a batch record is damaged.
+fn readable(id: slug): Plan? {
+    let found = plan(id) catch JobError => null
+    return found
+}
+
 fn endOf(row: int): string => "end:{row}:"
 
 fn clearMarks(row: int): int => store.pruneFailed(doneName(row), 0s) + store.pruneFailed(lostName(row), 0s)
@@ -246,7 +253,7 @@ fn clearMarks(row: int): int => store.pruneFailed(doneName(row), 0s) + store.pru
 // When every job has its mark: queue the last job, keep the end, drop the marks. A crash in
 // between repeats all of it. The store queues the last job once, whoever comes first.
 fn finish(id: slug, row: int) {
-    let found = plan(id)
+    let found = readable(id)
     if found == null or found.row != row => return
     if not found.ended {
         if store.failed(doneName(row)) < found.total => return
@@ -370,7 +377,7 @@ export fn part(text: string): Part? {
 
 /// Support for `kscript/worker`.
 export fn standing(self: Part): Standing {
-    let found = plan(self.batch)
+    let found = readable(self.batch)
     if found == null or found.row != self.row => return Standing.gone
     return found.ended ? Standing.ended : Standing.open
 }

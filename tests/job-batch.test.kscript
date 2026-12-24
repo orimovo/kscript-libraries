@@ -190,14 +190,22 @@ assert(Bare->failures(limit: 100)->filter(fn(row) => row.code == "failed" and ro
 assert(queue.enqueue("ks-lane-imports", 'kbatch1:nobody:2:0:kjob1:Import:{"file":18,"outcome":"no"}', maxAttempts: 100) > 0)
 for turn in 0..2 { assert(worker(queue: Imports, jobs: [Import], maxIdlePolls: 1) { }.code == "failed") }
 assert(drained("ran") == ["18", "18"] and queue.failed("ks-done-2") == 0 and Imports->forgetAll() == 1)
-assert(queue.enqueue("ks-batch-forged", "plan:nope", maxAttempts: 1) > 0)
 // What a slow worker left of an earlier batch neither ends the new one nor blocks its ID.
 for text in ["end:1:0", "sent:1"] { assert(queue.enqueue("ks-batch-stray", text, maxAttempts: 1) > 0) }
 assert(job.progress("stray") == null and job.batch("stray", [Import->prepare(file: 14, outcome: "ok")]).waiting == 1)
 assert(worker(queue: Imports, jobs: [Import], maxIdlePolls: 1) { }.status == worker.Status.done)
 assert(job.progress("stray")?.finished == true and job.forgetBatch("stray") and drained("ran") == ["14"])
-let unreadable = job.progress("forged") catch JobError => null
-assert(unreadable == null)
+// A damaged record is an error for who asks, and does not stop the worker.
+let wrongPlans = ["plan:nope", "plan:[]", 'plan:{"total":-1,"last":null}', 'plan:{"total":5001,"last":null}', 'plan:{"total":1,"last":{"queue":"A B"}}']
+for text in wrongPlans {
+    assert(queue.enqueue("ks-batch-forged", text, maxAttempts: 1) > 0)
+    let unreadable = job.progress("forged") catch JobError => null
+    assert(unreadable == null and queue.failed("ks-batch-forged") == 1 and queue.pruneFailed("ks-batch-forged", 0s) == 1)
+}
+assert(queue.enqueue("ks-batch-forged", "plan:nope", maxAttempts: 1) > 0)
+assert(queue.enqueue("ks-lane-imports", 'kbatch1:forged:3:0:kjob1:Import:{"file":19,"outcome":"no"}', maxAttempts: 100) > 0)
+for turn in 0..2 { assert(worker(queue: Imports, jobs: [Import], maxIdlePolls: 1) { }.code == "failed") }
+assert(drained("ran") == ["19", "19"] and Imports->forgetAll() == 1)
 
 // ---- Prepared jobs and the fake ----
 let ready = Import->prepare(file: 11, outcome: "ok", on: Bare, delay: 2m, key: "f11")
