@@ -10,6 +10,8 @@ mail Welcome(from: "hello@books.test", subject: '{subject}', text: 'Hi {name}', 
 }
 
 let key = io.readText("mail.key")
+// A setting that is a secret goes in as it is.
+let secret: hidden string = key
 let origin = "http://127.0.0.1:TEST_PORT"
 fn note(subject: string, name: string = "Ann"): mail.Message {
     return mail.compose("hello@books.test", "ann@books.test", subject, "Hi " + name, html: name)
@@ -23,7 +25,7 @@ let id = queue.send(first)
 assert(queue.send(first) == id)
 
 // The worker tries it again when the server is down, and sends it once.
-let failed = queue.work(Outbox, fn(text) => mail.sendQueued(text, key, origin), maxIdlePolls: 1)
+let failed = queue.work(Outbox, fn(text) => mail.sendQueued(text, secret, origin), maxIdlePolls: 1)
 assert(failed.status == queue.Ended.retried and failed.id == id and failed.code == "http")
 assert(queue.work(Outbox, fn(text) => mail.sendQueued(text, key, origin), maxIdlePolls: 1).status == queue.Ended.done)
 assert(queue.work(Outbox, fn(text) => mail.sendQueued(text, key, origin), maxIdlePolls: 1).status == queue.Ended.idle)

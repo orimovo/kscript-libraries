@@ -80,7 +80,8 @@ assert(not ai.fake([ai.message(ai.Role.user, "a"->repeat(16385))], "size").ok)
     script += r'''
 let origin = "ORIGIN"
 let expected = "return \"🌍\"\n<script>data</script>"
-let reply = ai.chat(origin + "/chat", model, turns, token: "fixture-key")
+fn secret(): hidden string => "fixture-key"
+let reply = ai.chat(origin + "/chat", model, turns, token: secret())
 assert(reply.ok and reply.text == expected)
 let alternate = ai.chat(origin + "/ollama", model, turns, ai.Adapter.ollama, limit: 32)
 assert(alternate.ok and alternate.text == expected)

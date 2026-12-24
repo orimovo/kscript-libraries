@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # The packaged service and applications that use it, with a private PostgreSQL
-# socket. Linux only. Needs KSCRIPT_CATALOG. libraries.yml and branch.yml run it.
+# socket. Linux only. Needs KSCRIPT_CATALOG, and COMPILER_VERSION with
+# STABLE_EDITOR=true. libraries.yml and branch.yml run it.
 #   bash tools/test_services.sh toolchain/target/release/kscript SERVICE
 set -euo pipefail
 cli=$1
 service=$2
 chmod 700 "$service"
 if [[ "${STABLE_EDITOR:-}" == true ]]; then
-  python3 -B tools/catalog.py --editor target/catalog/kscript-ide.vsix --output target/test-catalog
+  python3 -B tools/catalog.py --editor target/catalog/kscript-ide.vsix --compiler "$COMPILER_VERSION" --output target/test-catalog
   export KSCRIPT_CATALOG="$PWD/target/test-catalog/kscript-libraries-v1.json"
 fi
 python3 -B tests/provider_dispatch.py "$cli"
@@ -18,6 +19,7 @@ for package in server systemd; do
 done
 python3 -B providers/kscript-server/tests/stack.py "$cli"
 python3 -B tests/deploy_steps.py "$cli"
+python3 -B tests/destinations.py "$cli"
 python3 -B providers/kscript-docs-site/tests/check.py "$cli"
 python3 -B providers/kscript-static-site/tests/check.py "$cli"
 for package in fly kubernetes backups; do
