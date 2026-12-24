@@ -64,6 +64,38 @@ let state = job.progress("crashes")
 assert(state?.total == {JOBS} and state?.waiting == 0 and state?.finished == true)
 echo "{{state?.failed}} {{Imports->failures(limit: 100).length}}"
 '''
+ENDING = '''import "kscript/job" as job
+import "kscript/queue" as queue
+import "kscript/worker" as worker
+queue Single(retries: 1, backoff: 0s) {}
+job Refuse(queues: [Single]) {
+    n: int
+    fn handle(item: Refuse): bool => false
+}
+'''
+BEGIN = ENDING + 'echo job.batch("ending", [Refuse->prepare(n: 1), Refuse->prepare(n: 2)]).waiting'
+STEP = ENDING + 'echo worker(queue: Single, jobs: [Refuse], maxIdlePolls: 1) { }.code'
+ASK = ENDING + 'let state = job.progress("ending")\necho "{state?.waiting} {state?.done} {state?.failed}"'
+MANY = HEAD + 'echo "{Imports->failures(limit: 1).length} {queue.failed("letters")}"'
+# A provider that stops before the count of failed marks until the test says go.
+RELAY = '''#!PYTHON -IS
+from pathlib import Path
+import struct, subprocess, sys, time
+here = Path(__file__).parent
+real = subprocess.Popen([SERVICE], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+def frame(source):
+    size = source.read(4)
+    return size + source.read(struct.unpack("<I", size)[0]) if size else b""
+while request := frame(sys.stdin.buffer):
+    if b"queue.failed" in request and b"ks-lost-" in request:
+        (here / "reached").touch()
+        while not (here / "go").exists():
+            time.sleep(0.01)
+    real.stdin.write(request)
+    real.stdin.flush()
+    sys.stdout.buffer.write(frame(real.stdout))
+    sys.stdout.buffer.flush()
+'''
 
 
 def exercise(cli, provider, root):
@@ -112,6 +144,40 @@ def exercise(cli, provider, root):
             run(command + flags, folder, error="KS_GRANT")
             assert not path.exists()
             run(command + ["--service", service] + flags, folder)
+
+    # The batch ends, and its marks go, between two looks of one `progress` call.
+    if os.name != "nt":
+        store("ending.db")
+        folder, _, begin = program("begin", BEGIN)
+        _, _, step = program("step", STEP)
+        _, _, ask = program("ask", ASK)
+        relay = root / "relay" / "kscript-services"
+        relay.parent.mkdir(mode=0o700)
+        relay.write_text(RELAY.replace("PYTHON", sys.executable).replace("SERVICE", repr(str(service))), encoding="utf-8")
+        relay.chmod(0o700)
+        assert run([begin, "--service", service], folder).strip() == "2"
+        assert run([step, "--service", service], folder).strip() == "failed"
+        asking = subprocess.Popen([ask, "--service", relay], cwd=folder, env=env, stdout=subprocess.PIPE)
+        try:
+            limit = time.monotonic() + 30
+            while not (relay.parent / "reached").exists():
+                assert asking.poll() is None and time.monotonic() < limit
+                time.sleep(0.01)
+            assert run([step, "--service", service], folder).strip() == "failed"
+        finally:
+            (relay.parent / "go").touch()
+            answer = asking.communicate(timeout=60)[0]
+        assert answer.decode("utf-8").split() == ["0", "0", "2"], answer
+
+    # Every letter is listed, however many there are.
+    path = store("many.db")
+    folder, _, many = program("many", MANY)
+    assert run([many, "--service", service], folder).split() == ["0", "0"]
+    letter = json.dumps({"queue": "imports", "job": "Import", "code": "threw", "attempts": 3, "error": "", "payload": "x"})
+    with closing(sqlite3.connect(path)) as db:
+        db.executemany("INSERT INTO jobs(name,payload,available_at,max_attempts) VALUES ('letters',?,0,1)", [("kdead1:" + letter,)] * 10001)
+        db.commit()
+    assert run([many, "--service", service], folder).split() == ["1", "10001"]
 
     # Kill senders and workers at random moments. Nothing is lost, nothing is counted twice, the
     # last job is queued once, and every failed job is there with its reason.

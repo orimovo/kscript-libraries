@@ -33,7 +33,7 @@ Tested by [job-blocks.test.kscript](../../tests/job-blocks.test.kscript), [job-b
 | `Name->dispatch(fields…, on:, delay:, key:)` | Queues the job. `on: Mail` must be a listed queue, otherwise `KS_ENUM`. Unknown label `KS_LABEL`, wrong type `KS_TYPE`, failed refinement `KS_REFINEMENT`. `key` dedupes while outstanding |
 | `Name->schedule(fields…, every:, on:)` | Queues it on an interval through the queue's own clock |
 | `Name->prepare(fields…, on:, delay:, key:)` | The same job as data, not queued yet. Send it with `->send()` from [kscript/queue](../kscript-queue/README.md), `job.sendAll(list)` or a [batch](#many-jobs-at-once) |
-| `perform`, `decode`, `owns`, `part`, `standing`, `mark` | Used by the worker |
+| `perform`, `decode`, `owns`, `part`, `standing`, `succeeded`, `mark` | Used by the worker |
 | `fake()` | Records jobs without a queue, for [tests](#see-what-the-code-queued) |
 
 Attempts come from the chosen queue's `retries`. After the last one the payload goes to that queue's dead-letter target, see [worker](../kscript-worker/README.md).
@@ -116,7 +116,7 @@ echo seen.dispatched[1].delaySeconds
 | --- | --- |
 | `->add(item)`, `->addAll(list)`, `->record(Greet, {name: "Ann"})` | A new record with those jobs |
 | `->count(Greet)`, `->pushed(Greet)` | How many, and the fields of each |
-| `->collect(Mail)` | What a real `->dispatch` or `batch` queued in the test's own store. It puts the jobs back, using up one attempt of each. Delayed jobs are not seen |
+| `->collect(Mail)` | What a real `->dispatch` or `batch` queued in the test's own store. It puts the jobs back. That uses up one attempt of each, and a job on its last attempt starts afresh. Delayed jobs are not seen |
 
 A fake does not catch a real `->dispatch`. With `collect` the test needs a store: `kscript run x.test.kscript --service /path/to/kscript-services`.
 

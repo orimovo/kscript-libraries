@@ -8,6 +8,7 @@ queue Huge(retries: 1, backoff: 0s, deadLetter: Letters) {}
 queue Slow(retries: 1, backoff: 5s) {}
 
 error Login { secret: hidden string }
+error Nested { inner: any }
 
 const reason: string = "gateway answered 503"
 
@@ -63,6 +64,19 @@ let kept = Plain->failures()[0]
 assert(kept.error == "Login" and kept.message != "" and not kept.message->contains("pa55-word"))
 assert(not "{queue.inspectFailed("plain", hiding)}"->contains("pa55-word"))
 assert(Plain->forgetAll() == 1 and Plain->failures() == [])
+// However deep it is in the error.
+fn deep(text: string): queue.Answer {
+    let secret: hidden string = "pa55-word"
+    var inner: any = secret
+    for level in 0..text->toInt() { inner = {next: inner} }
+    throw Nested "refused for {secret->reveal()}" { inner: inner }
+}
+for levels in ["1", "8", "40"] {
+    let nested = queue.enqueue("plain", levels, maxAttempts: 1)
+    assert(queue.work(Plain, deep, maxIdlePolls: 1).code == "threw")
+    let shown = queue.inspectFailed("plain", nested)
+    assert(shown?.error == "Nested" and not "{shown}"->contains("pa55-word") and Plain->forget(nested))
+}
 
 // With a dead-letter queue the letter carries the reason, and the job's own queue is empty.
 let lost = queue.enqueue("mailing", "to ann", maxAttempts: 1)
@@ -85,6 +99,12 @@ assert(not Mailing->rerun(foreign) and not Mailing->forget(foreign) and Other->f
 
 // Run one again. If the first try died between its two steps, the second makes no second job.
 assert(queue.enqueue("mailing", "to ann", maxAttempts: 1, key: "again-{letters[0].id}") > 0)
+// Two operators at once: while one queues the letter again, the other leaves it alone. When the first
+// dies, its ticket runs out.
+assert(queue.enqueue("ks-move-{letters[0].id}", "", maxAttempts: 100, key: "move") > 0)
+assert(queue.reserve("ks-move-{letters[0].id}", 1) != null)
+assert(not Mailing->rerun(letters[0].id) and Mailing->failures().length == 2)
+let second = queue.next(queue.worker("nothing", pollMilliseconds: 1000, maxIdlePolls: 3))
 assert(Mailing->rerun(letters[0].id) and not Mailing->rerun(letters[0].id))
 let ran = queue.work(Mailing, fn(text) => {ok: text == "to ann", code: "wrong"}, maxIdlePolls: 1)
 assert(ran.status == queue.Ended.done)
@@ -180,6 +200,15 @@ assert(queue.work(Slow, refuse, maxIdlePolls: 1).status == queue.Ended.retried)
 assert(queue.pruneFailed("slow", 0s) == 0 and queue.inspectFailed("slow", kind)?.message == reason)
 assert(Slow->rerun(kind) and queue.failed("ks-why-{kind}") == 0)
 assert(queue.work(Slow, accept, maxIdlePolls: 1).id == kind)
+
+// A worker died before the store counted the reason. It does not stand for the next failure.
+let stale = queue.enqueue("plain", "stale", maxAttempts: 1)
+let taken = queue.reserve("plain")
+assert(taken != null)
+if taken != null { assert(queue.retry(taken)) }
+assert(queue.enqueue("ks-why-{stale}", "kdead1:" + old, maxAttempts: 1, key: "why") > 0)
+assert(Plain->rerun(stale) and queue.work(Plain, refuse, maxIdlePolls: 1).id == stale)
+assert(queue.inspectFailed("plain", stale)?.code == "http" and Plain->forget(stale))
 
 // Emptying takes the jobs that are ready. Delayed, running and failed ones stay.
 let running = queue.enqueue("plain", "running")

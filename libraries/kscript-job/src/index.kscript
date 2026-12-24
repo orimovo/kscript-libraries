@@ -305,7 +305,7 @@ export fn batch(id: slug, jobs: list<store.Prepared>, whenFinished: store.Prepar
     if "{id}".length > 64 => throw JobError "A batch ID has at most 64 characters"
     if jobs.length > maxBatch => throw JobError "Too many jobs in one batch"
     let head = version + ":"
-    if jobs->count(fn(item) => not item.payload->startsWith(head)) > 0 => throw JobError "A batch holds typed jobs only"
+    if jobs->count(fn(item) => item.payload.length > maxPayload or not item.payload->startsWith(head)) > 0 => throw JobError "A batch holds typed jobs only"
     if jobs->count(fn(item) => item.key != "") > 0 => throw JobError "A job of a batch cannot have a key"
     if whenFinished != null and (whenFinished.key != "" or whenFinished.delaySeconds != 0) => throw JobError "The last job of a batch cannot have a key or a delay"
     let row = store.keep(planName(id), "plan:" + {total: jobs.length, digest: digest(jobs), last: whenFinished}->toJson(), "plan")
@@ -324,8 +324,9 @@ export fn batch(id: slug, jobs: list<store.Prepared>, whenFinished: store.Prepar
             }
         }
         let sent = store.keep(planName(id), "sent:{row}", "sent-{row}")
-        finish(id, row)
     }
+    // Also when all were sent before: a batch without jobs has no worker that ends it.
+    finish(id, row)
     return progress(id) ?? throw JobError "The batch is gone"
 }
 
@@ -335,8 +336,8 @@ export fn progress(id: slug): Progress? {
     if found == null => return null
     var marks = store.failed(doneName(found.row))
     var failed = store.failed(lostName(found.row))
-    // No marks can also mean the batch ended after the first look.
-    if marks == 0 { found = plan(id) ?? found }
+    // The marks go when the batch ends, which can be between these looks. Then the end has the counts.
+    if not found.ended { found = plan(id) ?? found }
     if found.ended {
         marks = found.total
         failed = found.failed
@@ -361,7 +362,8 @@ export fn forgetBatch(id: slug): bool {
 /// Support for `kscript/worker`. Null when the text is no job of a batch.
 export fn part(text: string): Part? {
     let head = batchVersion + ":"
-    if not text->startsWith(head) => return null
+    // `batch` never writes a longer one, and its dead letter might not fit into the store.
+    if not text->startsWith(head) or text.length > maxPayload + 128 => return null
     var rest = text->slice(head.length)
     var fields = []
     for turn in 0..3 {
@@ -388,8 +390,28 @@ export fn mark(self: Part, ok: bool) {
     let key = "{self.number}"
     let lost = ok ? null : store.keep(lostName(self.row), key, key)
     let kept = store.keep(doneName(self.row), "{key}:" + (ok ? "ok" : "failed"), key)
-    if kept == null and lost != null { let undone = store.forgetFailed(lostName(self.row), lost) }
+    if kept == null {
+        // The other outcome came first. Go on when the store counts it, or nobody might end the batch.
+        let first = store.keep(doneName(self.row), "{key}:" + (ok ? "failed" : "ok"), key)
+        if lost != null { let undone = store.forgetFailed(lostName(self.row), lost) }
+    }
     finish(self.batch, self.row)
+}
+
+/// Support for `kscript/worker`. Whether this job of an open batch was already counted as done. It
+/// reads the marks of the batch, so ask only after a worker died.
+export fn succeeded(self: Part): bool {
+    store.settle(doneName(self.row))
+    var after = 0
+    while true {
+        let page = store.kept(doneName(self.row), after)
+        for mark in page {
+            if mark.payload == "{self.number}:ok" => return true
+            after = mark.id
+        }
+        if page.length < 100 => return false
+    }
+    return false
 }
 
 // ---- Tests ----
@@ -432,7 +454,8 @@ export fn pushed(self: Fake, spec: Spec): list<map> {
 }
 
 /// Record what a real `dispatch` or `batch` queued, up to 1,000 jobs that are ready, and put them
-/// back without running them. For a test's own store only: it uses up one attempt of each job.
+/// back without running them. For a test's own store only: it uses up one attempt of each job, and
+/// gives a job without attempts left fresh ones.
 export fn collect(self: Fake, from: store.Queue): Fake {
     var held = []
     for place in [from.name, store.lane(from.name)] {
@@ -445,6 +468,8 @@ export fn collect(self: Fake, from: store.Queue): Fake {
     var all = self
     for each in held {
         let back = store.retry(each, 0)
+        // A job with a single attempt would stay failed.
+        let again = store.retryFailed(from.name, each.id)
         let text = part(each.payload)?.payload ?? each.payload
         let name = text->startsWith(version + ":") ? text->after(":")->before(":") : ""
         all = {dispatched: all.dispatched->push({name: name, queue: from.name, payload: text, delaySeconds: 0})}
