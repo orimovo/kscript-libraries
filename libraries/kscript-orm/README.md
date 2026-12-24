@@ -35,7 +35,7 @@ Follow the [SQL setup](../kscript-sql/README.md) first, and give the program ser
 | `name: string(unique)` | No two rows with the same value |
 | `secret: hidden string` | Read as a hidden value: never in output, logs or JSON |
 | `author_id: Author.Id` | The ID of an author. The table gets a foreign key |
-| `rule starts < ends` | Checked before a whole record is saved |
+| `rule starts < ends` | Checked before anything is saved |
 
 The table name is the model name in snake case and plural: `BlogPost` is `blog_posts`, `Category` is `categories`. Write `orm Shelf(table: "shelves")` for another one. A key of your own is `key: "code"` in the header, and then `create` takes it.
 
@@ -54,7 +54,7 @@ Nothing is saved unless every value passes its type and the rules of the model. 
 | Thrown | When | [routes](../kscript-routes/README.md) answers |
 | --- | --- | --- |
 | `Type` | A field is missing, or a value breaks its type or a rule. `errors` lists each field | 422 when the handler reads the form as the model |
-| `Validation` | Another row has a unique value, or an ID leads to no row. `errors[0].path` is the field and `.code` is `unique` or `reference` | 422 |
+| `Validation` | The stored data refuses the change. `errors[0].path` is the field and `.code` says why: `unique` for a value another row has, `reference` for an ID that leads to no row, `rule` when an `update` and the stored row break a rule together | 422 |
 | `NotFound` | `update` or `save` found no row | 404 |
 | `Conflict` | The key you chose is taken, or other rows still need the row you delete | 500, so catch it |
 | `Unavailable` | The database failed. `code` says how | 500 |
@@ -78,7 +78,7 @@ It prints `stay 1` and `taken: guest`.
 
 | Good to know | |
 | --- | --- |
-| ⚠️ Rules and `update` | A rule between two fields is checked when you name both. `save` always checks the whole record |
+| Rules and `update` | `Stay->update(id, ends: 2)` is checked against the stored `starts` in the same statement, so no other change can slip between |
 | ⚠️ Data from outside | JSON and forms never take a default. A field that is missing there is refused |
 | ⚠️ IDs have gaps | PostgreSQL uses up a number when a `create` fails |
 

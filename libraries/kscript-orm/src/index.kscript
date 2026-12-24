@@ -118,6 +118,9 @@ export fn field(self: Model, name: string, type: FieldType): Model {
     return referring(item, name, type)
 }
 
+/// The compiler calls this with the `rule` lines of a model.
+export fn rules(self: Model, terms: list<string>): Model => self->set("checks", terms)
+
 // A field that holds another model's ID, and what happens to this row when
 // the other one is deleted.
 fn referring(item: Model, name: string, type: FieldType): Model {
@@ -404,7 +407,7 @@ fn numbers(item: Model): bool {
     return found.length > 0
 }
 
-/// Changes the named fields of one row and gives the row back: `Book->update(book.id, pages: 412)`. The other fields stay as they are. No row with that key, or none the conditions allow, throws NotFound. A value another row has, or an ID that leads to no row, throws Validation with `errors`. A rule between two fields is checked only when you name both. Use `save` to have the whole record checked.
+/// Changes the named fields of one row and gives the row back: `Book->update(book.id, pages: 412)`. The other fields stay as they are. No row with that key, or none the conditions allow, throws NotFound. A value another row has, or an ID that leads to no row, throws Validation with `errors`. A rule of the model that the row would break, also with a field you did not name, throws and changes nothing.
 export fn update(self: Model, id: any, changes: Self.Partial): Self {
     let item = checked(self)
     let key = keyValue(item, id)
@@ -426,10 +429,120 @@ fn changed(item: Model, key: any, given: map): map {
     var updates = []
     for name in row->keys() { updates = updates->push(quoted(name) + " = $" + (updates.length + 1)->toString()) }
     let clause = byKey(item, key, row->values())
-    let saved = written(item, "UPDATE " + quoted(item.table) + " SET " + updates->join(", ") + clause.text, clause.params)
+    let open = unchecked(item, values)
+    var bound: Clause = clause
+    for rule in open { bound = held(item, rule, values, bound) }
+    let saved = written(item, "UPDATE " + quoted(item.table) + " SET " + updates->join(", ") + bound.text, bound.params)
     if saved == null => throw refused(item, values, key)
-    if saved.rows.length == 0 => throw NotFound "No row with this key"
-    return saved.rows[0]
+    if saved.rows.length > 0 { return saved.rows[0] }
+    // The row is there, so a rule stopped the change. Find out which.
+    for rule in open {
+        let found = byKey(item, key)
+        let test = held(item, rule, values, found)
+        if one(item, found) and not one(item, test) => throw ruleBroken(rule, values)
+    }
+    throw NotFound "No row with this key"
+}
+
+fn one(item: Model, clause: Clause): bool => answered(sql.query("SELECT 1 AS n FROM " + quoted(item.table) + clause.text, params: clause.params)).length > 0
+
+// The rules that read a field of this change and one that stays as it is. The
+// language checked the others before the call.
+fn unchecked(item: Model, values: map): list {
+    var found = []
+    for rule in splitAt(item.checks ?? [], ";") {
+        let named = fieldsOf(rule)->count(fn(name) => values->has(name))
+        if named > 0 and named < fieldsOf(rule).length { found = found->push(rule) }
+    }
+    return found
+}
+
+fn fieldsOf(rule: list<string>): list<string> => rule->filter(fn(term) => term[0] in [".", "*"])->map(fn(term) => term->slice(1, term.length))->unique()
+
+fn splitAt(terms: list<string>, mark: string): list {
+    var parts = []
+    var part = []
+    for term in terms {
+        if term == mark {
+            parts = parts->push(part)
+            part = []
+        } else {
+            part = part->push(term)
+        }
+    }
+    return part->isEmpty() ? parts : parts->push(part)
+}
+
+fn ruleBroken(rule: list<string>, values: map): map {
+    let fields = fieldsOf(rule)
+    let path = fields->filter(fn(name) => values->has(name))[0]
+    return {type: "Validation", message: "The row would break a rule of the model", path: path, errors: [{path: path, code: "rule", expected: "", fields: fields}]}
+}
+
+// One rule after a clause: the new value of a field this change names, else
+// the column. So the database decides on the row as it is at that moment.
+fn held(item: Model, rule: list<string>, values: map, clause: Clause): Clause {
+    var bound = clause.params
+    var cases = ""
+    // What a row gets that no line of a `rule match` fits. Any other rule is
+    // one line without a test.
+    var other = "1 = 0"
+    for line in splitAt(rule, ",") {
+        let parts = splitAt(line, "?")
+        let first = said(item, parts[0], values, bound)
+        bound = first.params
+        if parts.length == 1 {
+            other = first.text
+            continue
+        }
+        let then = said(item, parts[1], values, bound)
+        bound = then.params
+        cases = cases + " WHEN " + first.text + " THEN " + then.text
+    }
+    return {text: clause.text + " AND (" + (cases == "" ? other : "CASE" + cases + " ELSE " + other + " END") + ")", params: bound}
+}
+
+// The compiler gives a rule as postfix terms. A null has the same third answer
+// in SQL as in the language, and a row passes only on true.
+interface Said { text: string, column: string }
+fn said(item: Model, terms: list<string>, values: map, params: list): Clause {
+    var bound = params
+    var stack: list<Said> = []
+    for term in terms {
+        let mark = term[0]
+        let rest = term->slice(1, term.length)
+        let field = mark in [".", "*"]
+        let column = field ? columnType(item.fields[rest], "postgres") : {"#": "BIGINT", "%": "DOUBLE PRECISION", "'": "TEXT"}->get(mark, "")
+        if column != "" {
+            var text = quoted(field ? rest : item.key)
+            if not field or values->has(rest) {
+                bound = bound->push(field ? values[rest] : (mark == "#" ? rest->toInt() : (mark == "%" ? rest->parseJson() * 1.0 : rest)))
+                text = "CAST($" + bound.length->toString() + " AS " + column + ")"
+            }
+            if mark == "*" {
+                text = "(" + stack->last().text + " AND " + text + " IS NOT NULL)"
+                stack = stack->slice(0, stack.length - 1)
+            }
+            stack = stack->push({text: text, column: column})
+            continue
+        }
+        let plain = {"+": "1 = 1", "-": "1 = 0", "0": "NULL"}->get(term, "")
+        if plain != "" {
+            stack = stack->push({text: "(" + plain + ")", column: ""})
+            continue
+        }
+        let right: Said = stack->last()
+        if term == "!" {
+            stack = stack->slice(0, stack.length - 1)->push({text: "(NOT " + right.text + ")", column: ""})
+            continue
+        }
+        let left: Said = stack[stack.length - 2]
+        let sign = {"&": "AND", "|": "OR", "==": "IS NOT DISTINCT FROM", "!=": "IS DISTINCT FROM"}->get(term, term)
+        // Only the order of text differs between the databases.
+        let exact = sign == term and left.column == "TEXT" and sql.dialect() == "postgres" ? ' COLLATE "C"' : ""
+        stack = stack->slice(0, stack.length - 2)->push({text: "(" + left.text + " " + sign + " " + right.text + exact + ")", column: ""})
+    }
+    return {text: stack[0].text, params: bound}
 }
 
 /// Deletes one row and says whether there was one: `Book->delete(book.id)`. Rows that point to it go with it when their field says `cascade`, and stay without it when it says `setNull`. Otherwise they stop the delete, which throws Conflict.

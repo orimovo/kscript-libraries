@@ -28,8 +28,26 @@ orm Country(key: "code") { code: string, name: string(unique) }
 orm Quote { id: orm.Id, line: Line, rate: float? = null }
 orm Bare { id: orm.Id }
 orm Stay { id: orm.Id, starts: int, ends: int; rule starts < ends }
+enum Kind { day, long }
+orm Trip {
+    id: orm.Id
+    kind: Kind = Kind.day
+    starts: int
+    ends: int
+    price: float? = null
+    note: string? = null
+    code: string
+    low: hidden string
+    rule starts < ends and starts >= 0
+    rule price == null or not (price > ends) and price > 0.0 and price != -2.5
+    rule low < code
+    rule match (kind) {
+        where kind == "long" => [note]
+        any => []
+    }
+}
 
-let plan = [database.tables([Book, Shelf, Country, Quote, Bare, Stay])]
+let plan = [database.tables([Book, Shelf, Country, Quote, Bare, Stay, Trip])]
 assert(database.migrate(plan) == 1 and database.migrate(plan) == 1)
 fn raw(value: any): any => value
 // A hidden value cannot be compared, and JSON leaves it out.
@@ -77,6 +95,41 @@ fn moved(how: string, stay: Stay): any {
 }
 for how in ["create", "update", "save"] { assert(moved(how, stay) == ["starts", "ends"]) }
 assert(Stay->find(stay.id) == stay and Stay->count() == 1)
+
+// A rule also holds when `update` names only one side of it, and nothing is saved before it does.
+fn oneSide(id: Trip.Id, how: string): any {
+    if how == "late start" { let done = Trip->update(id, starts: 10) catch Validation => return err.errors }
+    if how == "early end" { let done = Trip->where(kind: Kind.day)->update(id, ends: 1) catch Validation => return err.errors[0].fields }
+    if how == "no note" { let done = Trip->update(id, kind: Kind.long) catch Validation => return err.errors[0].fields }
+    if how == "price" { let done = Trip->update(id, price: 100.5, starts: 2) catch Validation => return err.errors[0].fields }
+    if how == "code" { let done = Trip->update(id, code: "b") catch Validation => return err.errors[0].fields }
+    if how == "nobody" { let done = Trip->update(99, starts: 1) catch NotFound => return "none" }
+    if how == "other kind" { let done = Trip->where(kind: Kind.long)->update(id, starts: 1) catch NotFound => return "none" }
+    return null
+}
+fn shown(trip: any): map => trip->remove("low")
+let trip = Trip->create(starts: 2, ends: 10, code: "b", low: "a")
+assert(oneSide(trip.id, "late start") == [{path: "starts", code: "rule", expected: "", fields: ["starts", "ends"]}])
+assert(oneSide(trip.id, "early end") == ["starts", "ends"])
+assert(oneSide(trip.id, "no note") == ["kind", "note"])
+assert(oneSide(trip.id, "price") == ["price", "ends"])
+assert(Trip->update(trip.id, price: 1.5, ends: 11).ends == 11 and shown(Trip->update(trip.id, price: null, ends: 10)) == shown(trip))
+assert(oneSide(trip.id, "nobody") == "none" and oneSide(trip.id, "other kind") == "none")
+assert(shown(Trip->find(trip.id)) == shown(trip))
+assert(Trip->update(trip.id, starts: 9).starts == 9 and Trip->update(trip.id, note: "n").note == "n")
+assert(Trip->update(trip.id, kind: Kind.long).kind == Kind.long)
+fn cleared(id: Trip.Id): any {
+    let done = Trip->update(id, note: null) catch Validation => return err.errors[0].fields
+    return null
+}
+assert(cleared(trip.id) == ["kind", "note"] and Trip->update(trip.id, price: 9.5).price == 9.5)
+// Text compares by its characters, on every database: "B" comes before "a".
+assert(oneSide(trip.id, "code") == null and Trip->update(trip.id, low: "B").low->reveal() == "B")
+fn above(id: Trip.Id): any {
+    let done = Trip->update(id, low: "c") catch Validation => return err.errors[0].fields
+    return null
+}
+assert(above(trip.id) == ["low", "code"])
 // What comes from outside is never completed by a default.
 let partly = Quote->create(raw({line: "a"})) catch Type => err.code
 assert(partly == "KS_FIELD")
