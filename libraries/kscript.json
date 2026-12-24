@@ -21,6 +21,7 @@
     "kscript/routes": { "path": "kscript-routes", "listen": true },
     "kscript/service": { "path": "kscript-service" },
     "kscript/sql": { "path": "kscript-sql", "service": true },
+    "kscript/terminal": { "path": "kscript-terminal" },
     "kscript/view": { "path": "kscript-view" },
     "kscript/web": { "path": "kscript-web" },
     "kscript/worker": { "path": "kscript-worker", "service": true }

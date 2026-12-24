@@ -6,6 +6,7 @@ assets through `kscript docs` when the CLI provides it.
 import argparse
 import json
 import os
+from html.parser import HTMLParser
 from pathlib import Path
 import shutil
 import subprocess
@@ -34,6 +35,22 @@ def library_tests(kscript, root, env):
     proc, doc = run([kscript, "test", "main.test.kscript", "--env", "dev", "--json"], cwd=app, env=env)
     result = (doc or {}).get("result", {})
     assert proc.returncode == 0 and result.get("failed") == 0 and result.get("passed", 0) >= 13, (proc, doc)
+
+
+def active(text):
+    """The attributes of a page that would run code. The guide may name
+    javascript: in a sentence."""
+    found = []
+
+    class Page(HTMLParser):
+        def handle_starttag(self, tag, attributes):
+            for name, value in attributes:
+                target = "".join(c for c in value or "" if c > " ").lower()
+                if name.startswith("on") or target.startswith(("javascript:", "vbscript:", "data:text/html")):
+                    found.append((tag, name, value))
+
+    Page().feed(text)
+    return found
 
 
 def cli_pages(kscript, root, env):
@@ -69,8 +86,9 @@ def cli_pages(kscript, root, env):
     for page in site.rglob("*.html"):
         text = page.read_text(encoding="utf-8")
         # Only the site's own script file may load, and no inline code.
-        assert "<script>" not in text and "javascript:" not in text, page
+        assert "<script>" not in text, page
         assert text.count("<script") == text.count('<script src="'), page
+        assert not active(text), (page, active(text))
     # Code is coloured on the server from the editor's grammar, with no script.
     # A compiler from before the tokenizer shows plain chapter code. Skip then.
     import re
@@ -87,6 +105,9 @@ def cli_pages(kscript, root, env):
 
 
 def main():
+    for bad in ('<a href="javascript:x()">', "<a href=' java\nscript:x()'>", '<a href="&#106;avascript:x()">', "<p onclick=x()>"):
+        assert active(bad), bad
+    assert not active('<code>javascript:</code> fails <a href="/docs/">docs</a>')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kscript", type=Path)
     args = parser.parse_args()
