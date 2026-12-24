@@ -29,8 +29,8 @@ INVENTORY = {
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs service-plan socket systemd valkey "
        "middleware net policy process query router search shared storage style test xml docs-site static-site schedule timezone",
-    2: "ai crypto desktop docker html openapi providers redis release sql view convert job math",
-    3: "web client i18n migration server terminal",
+    2: "ai crypto docker html openapi providers redis release sql view convert job math",
+    3: "web client desktop i18n migration server terminal",
     4: "io http calendar graph",
     5: "mail orm",
     6: "component",
@@ -49,6 +49,7 @@ NEEDS_HOST = {
     "client:3": "external HTTPS origin",
     "desktop:1": "interactive display",
     "desktop:2": "interactive display",
+    "desktop:3": "interactive display",
     "mail:3": "mail submission",
     "net:1": "TCP echo service",
     "openapi:2": "client origin",

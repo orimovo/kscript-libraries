@@ -313,7 +313,9 @@ fn opened<T>(title: string, state: T, view: fn(T): Element, size: map, frame: Fr
             }
             shown = result.value.shown
         } else {
-            ask(["window.error", result.message->slice(0, 2000), "{event.n}"])
+            let text = result.message->slice(0, 2000)
+            // A built program knows only the code of a failure in the host.
+            ask(["window.error", text->startsWith("KS_") ? "That did not work ({text})" : text, "{event.n}"])
         }
     }
     return now

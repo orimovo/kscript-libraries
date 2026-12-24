@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Drive kscript/desktop windows with a scripted window program.
 
-python3 -B tests/window.py /path/to/kscript
-
 The stand-in speaks the frames of a library's own program and plays events a
 person could cause, late ones included. It needs no display. Each case runs with
-the command and as a built program."""
+the command and as a built program.
+
+    python3 -B tests/window.py KSCRIPT            windows, files and programs
+    python3 -B tests/window.py KSCRIPT SERVICES   a real database and HTTP client"""
 import atexit
 from functools import cache
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -15,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -227,16 +230,19 @@ def program():
     return fake
 
 
-def play(kscript, source, events):
-    """Run an application against the stand-in. Returns its output and the calls."""
+def play(kscript, source, events, packages=None, prepare=lambda folder: ()):
+    """Run an application against the stand-in. Returns its output and the calls.
+
+    `packages` has what the application imports beside its window, with what it
+    grants them. `prepare` makes the files for one run and gives its arguments."""
     with tempfile.TemporaryDirectory() as folder:
         folder = Path(folder).resolve()
-        shutil.copytree(ROOT / "libraries/kscript-desktop", folder / "kscript-desktop")
+        dependencies = {}
+        for name, grants in {"desktop": {}, **(packages or {})}.items():
+            shutil.copytree(ROOT / f"libraries/kscript-{name}", folder / f"kscript-{name}")
+            dependencies[f"kscript/{name}"] = {"path": f"kscript-{name}", **grants}
         (folder / "kscript.json").write_text(json.dumps({
-            "schemaVersion": 1,
-            "main": "main.kscript",
-            "dependencies": {"kscript/desktop": {"path": "kscript-desktop"}},
-        }))
+            "schemaVersion": 1, "main": "main.kscript", "dependencies": dependencies}))
         (folder / "main.kscript").write_text(source)
         fake, app = program(), folder / "app"
         log, seen = fake.with_name("calls"), []
@@ -247,12 +253,14 @@ def play(kscript, source, events):
         for start in ([kscript, "main.kscript"], [app]):
             log.unlink(missing_ok=True)
             fake.with_name("events").write_text(json.dumps(events))
-            done = subprocess.run([*start, "--service", f"desktop={fake}"], cwd=folder, capture_output=True, text=True, timeout=30)
+            args = ["--service", f"desktop={fake}", *prepare(folder)]
+            done = subprocess.run([*start, *args], cwd=folder, capture_output=True, text=True, timeout=30)
             if done.returncode:
                 raise Failed(done.stdout + done.stderr, log.exists())
             seen.append((done.stdout.removesuffix("\n"), [json.loads(line) for line in log.read_text().splitlines()], done.stderr))
-        # What it says to the person who runs it can be longer in the command.
-        assert seen[0][:2] == seen[1][:2], [(each[0], ops(each[1]), each[2]) for each in seen]
+        # A built program has the code of a failure, and not the help for it.
+        same = [(each[0], [call for call in each[1] if call[0] != "window.error"], ops(each[1])) for each in seen]
+        assert same[0] == same[1], seen
         return seen[0]
 
 
@@ -271,11 +279,126 @@ def ops(calls):
     return [call[0].removeprefix("window.") for call in calls if call[0] not in ("window.view", "window.end")]
 
 
+SAVES = '''import "kscript/desktop" as ui
+import "kscript/io" as io
+import "kscript/process" as process
+struct Note { text: string = "", said: string = "" }
+fn save(now: Note): Note {
+    io.replaceText("note.txt", now.text)
+    return now->set("said", "Saved {io.readText("note.txt").length}")
+}
+fn view(now: Note): ui.Element => ui.column([
+    ui.area("Note", now.text, onLeave: fn(text) => now->set("text", text)),
+    ui.button("Save", fn() => save(now)),
+    ui.button("Report", fn() => now->set("said", process.run(args: ["a b"]).output)),
+    ui.text(now.said),
+])
+echo ui.window("Note", Note(text: io.readText("note.txt")), view).said
+'''
+
+
+def saves(kscript):
+    """A button saves a file and runs a program, with the rights of the run."""
+    def on(n, kind, at, name, label, **more):
+        return {"n": n, "kind": kind, "path": [step(0, 1, "column"), step(at, 4, name, label)], **more}
+    write = [on(1, "leave", 0, "area", "Note", value="Hello"), on(2, "click", 1, "button", "Save")]
+    report = on(3, "click", 2, "button", "Report")
+    packages = {"io": {}, "process": {}}
+
+    def prepare(folder, edit=True, run=True):
+        notes = folder / "notes"
+        notes.mkdir(exist_ok=True)
+        (notes / "note.txt").write_text("old")
+        tool = folder / "tool"
+        tool.write_text(f"#!{sys.executable}\nimport sys\nprint('got', *sys.argv[1:], end='')\n")
+        tool.chmod(0o700)
+        # macOS looks at a new program before it lets it start.
+        subprocess.run([tool], check=True, capture_output=True, timeout=60)
+        return ["--read", "notes", *(["--edit", "notes"] if edit else []), *(["--exec", str(tool)] if run else [])]
+
+    output, calls, _ = play(kscript, SAVES, [*write, report], packages, prepare)
+    assert output == "got a b", output
+    assert drawn(calls, 1)["children"][3]["text"] == "Saved 5"
+    # Without the right the window says so, and goes on.
+    output, calls, _ = play(kscript, SAVES, [*write, report], packages, lambda folder: prepare(folder, edit=False))
+    assert output == "got a b" and ops(calls).count("error") == 1, calls
+    output, calls, _ = play(kscript, SAVES, [*write, report], packages, lambda folder: prepare(folder, run=False))
+    assert output == "Saved 5" and ops(calls).count("error") == 1, calls
+
+
+DATA = '''import "kscript/desktop" as ui
+import "kscript/orm" as model
+import "kscript/sql" as sql
+import "kscript/client" as client
+
+model Book { id: int, title: string }
+
+fn add(titles: list<string>): list<string> {
+    Book->create({id: titles.length + 1, title: ORIGIN})
+    return Book->rows(20)->map(fn(book) => book.title)
+}
+fn view(titles: list<string>): ui.Element => ui.column([
+    ui.text(titles->join(",")),
+    ui.button("Add", fn() => add(titles)),
+    ui.button("Fetch", fn() => titles->push(client.get("ORIGIN/news").body)),
+])
+let books = "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT NOT NULL)"
+sql.migrate([sql.migration(1, [books], ["DROP TABLE books"])])
+let none: list<string> = []
+echo ui.window("Books", none, view)->join(",")
+'''
+
+
+def data(kscript, service):
+    """A database and an HTTP client beside the window program."""
+    class News(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "4")
+            self.end_headers()
+            self.wfile.write(b"news")
+
+        def log_message(self, *_):
+            pass
+
+    def on(n, at, label):
+        return {"n": n, "kind": "click", "path": [step(0, 1, "column"), step(at, 3, "button", label)]}
+    with ThreadingHTTPServer(("127.0.0.1", 0), News) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        origin = f"http://127.0.0.1:{server.server_port}"
+
+        def prepare(folder):
+            here = folder / "provider"
+            here.mkdir(exist_ok=True)
+            config = here / "kscript-services.json"
+            books = folder / "books.db"
+            books.unlink(missing_ok=True)
+            config.write_text(json.dumps({"database": str(books), "origins": [origin]}))
+            config.chmod(0o600)
+            provider = here / service.name
+            if not provider.exists():
+                shutil.copy2(service, provider)
+                # As with the stand-in: the first start can take long.
+                subprocess.run([provider], stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+            return ["--service", str(provider)]
+        granted = {"service": True}
+        packages = {"service": {}, "http": {}, "sql": granted, "orm": granted, "client": granted}
+        source = DATA.replace("title: ORIGIN", 'title: "Emma"').replace("ORIGIN", origin)
+        output, calls, _ = play(kscript, source, [on(1, 1, "Add"), on(2, 1, "Add"), on(3, 2, "Fetch")], packages, prepare)
+        server.shutdown()
+    assert output == "Emma,Emma,news" and "error" not in ops(calls), (output, calls)
+
+
 def main():
     if os.name != "posix":
         print("windows skipped: the stand-in is a script with a #! line")
         return
     kscript = str(Path(sys.argv[1]).resolve())
+    if len(sys.argv) > 2:
+        data(kscript, Path(sys.argv[2]).resolve())
+        print("windows with a database and an HTTP client ok")
+        return
+    saves(kscript)
     keyed = ROWS.replace("KEY", ", key: name")
 
     # Two quick presses on the first row. The second one was made before the

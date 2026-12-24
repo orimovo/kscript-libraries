@@ -1,6 +1,6 @@
-# Desktop windows and dialogs
+# Desktop windows
 
-`kscript/desktop` opens windows with controls that look like the system they run on: macOS, Windows or GNOME, light or dark, with the accent colour of the system. It also shows short dialogs on Linux.
+`kscript/desktop` opens windows with controls that look like the system they run on: macOS, Windows or GNOME, light or dark, with the accent colour of the system.
 
 ## Open a window
 
@@ -8,30 +8,136 @@
 import "kscript/desktop" as ui
 
 fn counter(count: int): ui.Element => ui.column([
-    ui.text("{count}", size: 32),
+    ui.title("Counter: {count}"),
+    ui.text("{count}", size: 32, align: "center"),
     ui.button("Add one", fn() => count + 1, primary),
+    ui.timer(1s, fn() => count + 1),
 ])
 
 echo ui.window("Counter", 0, counter, width: 320, height: 200)
 ```
 
-`counter` draws a state. A handler returns the next state, and the window is drawn again. `ui.window` returns the last state when the window closes. When a handler throws, the window closes and the failure is yours to catch.
-
 ```sh
-kscript run main.kscript --service /absolute/path/to/kscript-desktop
+kscript lib add kscript/desktop@rc
+kscript counter.kscript
 ```
 
-Declare the dependency with `"service": true`, as [below](#grant-a-display). The window program is `desktop/` in this repository: `cargo build --release --manifest-path desktop/Cargo.toml`. It reads the font and the colours of the system. It opens no files or links for a script and makes no network connection. It does not reach the clipboard of the system either: copy and paste work inside the window only.
+`counter` draws a state. A handler returns the next state, and the window is drawn again. `ui.window` returns the last state when the window closes, so this prints the last count. A window stays open as long as the person wants: waiting costs no steps and has no time limit.
 
-A package that calls `kscript/desktop`, even only to draw, needs `"service": true` too. It can then open windows itself, so grant it as you would the application.
+⚠️ `kscript counter.kscript` finds the window program in the library release. No release has one yet. Until then build it from this repository and name it:
+
+```sh
+cargo build --release --manifest-path desktop/Cargo.toml
+kscript counter.kscript --service desktop=/absolute/path/to/kscript-desktop
+```
+
+## Save a file, and open a second window
+
+```kscript
+import "kscript/desktop" as ui
+import "kscript/io" as io
+
+fn title(name: string): ui.Element => ui.column([
+    ui.field("Title", name, onLeave: fn(text) => text),
+    ui.row([ui.button("Cancel", fn() => ui.close("")), ui.button("Add", fn() => ui.close(name), primary)]),
+])
+
+fn add(notes: list<string>): list<string> {
+    let name = ui.window("New note", "", title, width: 260, height: 120)
+    if name == "" => return notes
+    let next = notes->push(name)
+    io.replaceText("notes.txt", next->join("\n"))
+    return next
+}
+
+fn view(notes: list<string>): ui.Element => ui.column([
+    ui.row([
+        ui.button("New note", fn() => add(notes)),
+        ui.button("Clear", fn() => ui.confirm("Remove all notes?", yes: "Remove") ? notes->slice(0, 0) : notes),
+    ]),
+    ui.column([ui.list(notes.length, fn(at) => ui.text(notes[at]))], scroll),
+])
+
+let none: list<string> = []
+ui.window("Notes", none, view)
+```
+
+```sh
+kscript notes.kscript --edit notes
+```
+
+| Call | What it does |
+| --- | --- |
+| `ui.window` in a handler | Opens over the window it came from, which waits below. Returns the last state. Up to 8 stand on each other |
+| `ui.close(state)` | Closes the window whose handler calls it, with this state |
+| `ui.confirm(question)` | True for yes. False for no, Escape or a closed window |
+| `ui.alert(message)` | Waits until the person has read it |
+
+A view only draws: a window it tries to open is refused.
+
+## Who may do what
+
+| Who | Can do |
+| --- | --- |
+| A handler you write | What the run was given, such as `--edit notes` or `--exec`, and what your program was given for a database or an HTTP client |
+| `kscript/desktop` itself | Show its window. It has no right to files, programs or the network |
+| The window program | Draw, and tell what was clicked and typed. It gets no address, file or setting of yours |
+| Another library that calls your handlers | Nothing, until you set `"handlers": true` for it in `kscript.json` |
+
+⚠️ `kscript/queue`, `kscript/job` and `kscript/schedule` hold functions of their own that reach a service. Beside a window they need `"service": true` for `kscript/desktop`, and the build says so.
+
+## When something fails
+
+| Where | What happens |
+| --- | --- |
+| A handler, or a drawing after the first | The window says what went wrong and keeps the state it had. The terminal gets the whole report. The next event that works takes the message away |
+| The first drawing | `ui.window` throws, as there is nothing to show |
+| A handler that never ends | It stops after 50,000,000 steps. If the person closes the window meanwhile, the window goes at once, and the program ends when the handler takes 30 seconds more |
+| No memory left, or a limit of the whole run such as `--deadline` | The program ends |
+
+## Elements
 
 | Element | Use |
 | --- | --- |
-| `text`, `button`, `spacer` | `button` takes `primary`, `disabled` and `tooltip` |
-| `field`, `area` | One line or several. `field` takes `onEnter` |
-| `checkbox`, `select`, `slider` | `onChange` takes the new value |
-| `column`, `row`, `grid`, `box` | Layout |
-| `timer` | Runs `onTick` every so many milliseconds. A slow script gets one tick at a time |
+| `text` | `size`, `bold`, `align: "center"`. It wraps, or ends in dots with `wrap: false` |
+| `button` | `primary`, `disabled`, `tooltip` |
+| `field`, `area` | `onChange` gets every letter. `onLeave` gets the trimmed text once the person leaves the field or presses Enter. `field` has `onEnter` too |
+| `number` | `min`, `max` and `step`. The handler only gets numbers that fit, and the field says what is wrong with others. A whole `step` gives an `int` |
+| `select` | Takes texts, or `ui.choice(label, value)` |
+| `checkbox`, `slider` | `onChange` takes the new value |
+| `box` | A background, a border or padding around one element. With `onClick` all of it is a button |
+| `tip(element, text)` | Words that show when the pointer rests on any element |
+| `title` | The title of the window. Draws nothing |
+| `timer(1s, onTick)` | From 16ms. A slow script gets one tick at a time. It rests while another window is open over it |
+| `spacer` | Room between two elements |
+
+## Layout
+
+```kscript
+import "kscript/desktop" as ui
+
+struct Order { size: string = "m", count: int = 1 }
+
+fn view(order: Order): ui.Element => ui.column([
+    ui.row([ui.button("Tea", fn() => order), ui.button("Coffee", fn() => order), ui.button("Milk", fn() => order)], wrap),
+    ui.select("Size", [ui.choice("Small", "s"), ui.choice("Medium", "m")], order.size, fn(size) => order->set("size", size)),
+    ui.number("Count", order.count, fn(count: int) => order->set("count", count), min: 1, max: 99),
+    ui.column([ui.list(100000, fn(at) => ui.text("Row {at + 1}"))], scroll),
+    ui.tip(ui.text("Free delivery", style: {color: "seagreen"}), "From ten orders"),
+], align: "stretch")
+
+ui.window("Order", Order(), view)
+```
+
+| Part | What it does |
+| --- | --- |
+| `column`, `row` | `align:` is `start`, `center`, `end` or `stretch`, across the direction they go |
+| `row(..., wrap)` | Goes on below where it is full. It cannot stretch |
+| `column(..., scroll)` | Takes the height that is left, or its own `height`, and scrolls inside |
+| `list(count, row, height:)` | Asks only for the rows near the screen. Every row has the same height |
+| `grid(columns, ...)` | Equal columns |
+
+Every element takes `width`, `margin`, `padding` and `background` in its `style`.
 
 ## What a click reaches
 
@@ -45,14 +151,30 @@ A person can click or type just before the script draws again. Each event names 
 
 | Limit | Value |
 | --- | --- |
-| Elements in a window, with the options of each `select` | 4,096, up to 32 levels deep |
-| One drawing, with its text | 1 MiB. ⚠️ A larger one stops the program and cannot be caught |
+| Elements in a window, with the options of each `select` | 4,096, up to 32 levels deep. More is an error in the window. Use `ui.list` |
+| One drawing, with its text | 1 MiB |
 | Text a person can type into one element | 100,000 characters |
 | Title | 256 bytes, without control characters or marks that reverse the text |
-
-Anything else out of bounds is a `Desktop` failure, which `catch Desktop` handles.
+| Icon | A PNG of up to 256 KB |
 
 ⚠️ No field hides what is typed yet. A [hidden](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#hidden-fields) value never reaches a window by itself: it is refused until you call `reveal()`, and then shown as plain text.
+
+## The window itself
+
+```kscript fragment
+ui.window("Player", state, view, width: 400, height: 90,
+    frame: {titlebar: "border", taskbar: false, icon: io.readBytes("icon.png"), scheme: "dark", minWidth: 300})
+```
+
+| `frame` | Value |
+| --- | --- |
+| `titlebar` | `system`, `border` for the edge without a title bar, or `none`. Without a title bar the empty parts of the window move it |
+| `taskbar` | `false` leaves it out of the taskbar on Windows. macOS and Linux ignore it |
+| `icon` | A PNG for the window. macOS shows it in the dock |
+| `scheme`, `system` | `light` or `dark`, and the look of another system |
+| `minWidth`, `minHeight`, `maxWidth`, `maxHeight`, `resizable`, `minimizable`, `maximizable` | What the person can change |
+
+A window opens in the middle of the screen, and a second one over the first.
 
 ## Draw a component
 
@@ -103,75 +225,26 @@ ui.text("Notes", style: {size: 22, weight: "bold"})   // one element only
 | Part | Accepted |
 | --- | --- |
 | States | `hover`, `pressed`, `focus`, `disabled`, `selected` |
-| Colours | `#rgb`, `#rrggbb`, `#rrggbbaa`, a name, `accent`, or `accent/50` for half strength |
-| Properties | `background`, `background-end`, `color`, `border-color`, `border-width`, `border-radius`, `shadow-color`, `shadow-y`, `shadow-blur`, `outline-color`, `outline-width`, `opacity`, `width`, `height`, `min-width`, `padding-x`, `padding-y`, `margin`, `font-size`, `font-weight` |
+| Colours | `#rgb`, `#rrggbb`, `#rrggbbaa`, every colour name of the web, `transparent`, `accent`, or `accent/50` for half strength |
+| Properties | `background`, `background-end`, `color`, `border-color`, `border-width`, `border-radius`, `shadow-color`, `shadow-y`, `shadow-blur`, `outline-color`, `outline-width`, `opacity`, `width`, `height`, `min-width`, `padding-x`, `padding-y`, `margin`, `font-size`, `font-weight` (`light`, `regular`, `medium`, `bold`), `text-align` |
 
-What a style leaves out stays the system's. An unknown property, state or colour stops the program before a window opens. `frame:` takes the size limits, `titlebar`, `scheme` and `system`, which previews another system's look.
+What a style leaves out stays the system's. An unknown property, state or colour stops the program before a window opens.
 
-Not there yet: menus, an application icon, and a packaged application. An application has one `--service` program, so a window and the dialogs below cannot be used together.
+## State
 
 | System | State |
 | --- | --- |
-| macOS | Works. A scan of the new program can delay its first start past the five seconds `kscript` waits, which stops the script with `KS_TIMEOUT`. Run it again. After Quit in the menu, `ui.window` returns its state, and no other window can open in that run |
+| macOS | Tried with real windows |
+| Linux | Tried with real windows on a private X11 display in the branch run. Not yet tried by hand, nor on Wayland |
 | Windows | Drawn in tests only, not yet tried on a real desktop |
-| Linux | ⚠️ Does not open yet. `kscript` starts the program without `DISPLAY` or `WAYLAND_DISPLAY`, so it cannot find the display. Drawn in tests only |
 
-Checks: `python3 -B tests/window.py /path/to/kscript` and `cargo test --manifest-path desktop/Cargo.toml`.
+Not there yet: menus, packaged applications, dialogs to choose a file, pictures, drag and drop, and text from right to left.
 
-# Short Linux desktop dialogs
+The window program is `desktop/` in this repository. It reads the fonts and the colours of the system, and the clipboard when a person copies or pastes. It opens no files or links for a script and makes no network connection.
 
-The package also provides synchronous plain-text alerts and confirmations through the optional `kscript-services` executable. Each dialog runs on the operator's configured local Linux display. Use the package in a trusted desktop application. Keep it out of web workers.
-
-## Grant a display
-
-Install `kscript/service@rc` followed by `kscript/desktop@rc` with `kscript lib add`. Add `"service": true` to the `kscript/desktop` dependency in the application manifest and run `kscript lib get`. Keep the existing pins. A project using local sibling copies can instead declare these dependencies.
-
-```json
-{
-  "schemaVersion": 1,
-  "dependencies": {
-    "kscript/service": {"path": "kscript-service"},
-    "kscript/desktop": {"path": "kscript-desktop", "service": true}
-  }
-}
-```
-
-Put `kscript-services.json` beside the trusted provider binary in a private directory. Use mode 0600. The provider starts with a cleared environment. Supply the session's actual display number and absolute authority file path for X11.
-
-```json
-{"desktop":{"backend":"x11","display":":0","xauthority":"/home/alex/.Xauthority"}}
-```
-
-For a Wayland session supply its absolute socket path instead.
-
-```json
-{"desktop":{"backend":"wayland","socket":"/run/user/1000/wayland-0"}}
-```
-
-X11 requires `/usr/bin/xmessage` and reads all text from a private pipe. Wayland requires `/usr/bin/zenity` with support for plain text and timeouts. Its text occupies one argument and can appear in local process listings. Keep sensitive values out of dialog text. Neither backend uses a shell or accepts a program, display or option from KScript.
-
-## Ask for a decision
-
-Save this as `main.kscript`.
-
-```kscript
-import "kscript/desktop" as desktop
-
-let answer = desktop.confirm("Notes", "Save this draft?", seconds: 4)
-if answer == desktop.Answer.accepted {
-    echo "Save requested"
-}
-```
-
-```sh
-kscript lock main.kscript
-kscript run main.kscript --service /absolute/path/to/kscript-services --locked
-kscript build main.kscript --out notes --locked
-./notes --service /absolute/path/to/kscript-services
-```
-
-`desktop.alert` takes the same arguments with a single acknowledgement button. The system window title is always KScript. A nonblank heading and message appear inside the dialog. The UTF-8 limits are 128 bytes for the heading and 2,048 for the message. Only the message allows line feeds. Other control characters are rejected. A dialog lasts 1–4 seconds, defaulting to four, within the five-second service call budget.
-
-Act only on `Answer.accepted`. The other [answers](src/types.kscript) cover cancellation, timeout, a disabled provider operation, invalid text, unavailable display or executable and unexpected replies. Omitting the executable grant raises `KS_GRANT`. The provider returns `unavailable` on other operating systems.
-
-Run `python3 -B tests/delivery.py /path/to/kscript /path/to/kscript-services --x11` on Linux with Rust, Xvfb, xvfb-run, xauth and xmessage installed. This runs the locked VM and standalone dialogs on a private virtual display. The default suite skips native rendering.
+| Check | What it covers |
+| --- | --- |
+| `python3 -B tests/window.py KSCRIPT` | Every window rule, with a stand-in for the window program |
+| `python3 -B tests/window.py KSCRIPT SERVICES` | A window with a database and an HTTP client |
+| `python3 -B tests/window_program.py KSCRIPT WINDOW_PROGRAM` | Real windows, for two seconds |
+| `cargo test --manifest-path desktop/Cargo.toml` | Drawing, layout and events, without a screen |
