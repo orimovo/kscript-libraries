@@ -152,12 +152,12 @@ fn short_reads_share_one_attempt_to_connect_again() {
     let port = server.local_addr().unwrap().port();
     let mut db = super::Postgres {
         client: None,
-        attempt: None,
-        lost: false,
-        config: format!("postgresql://u:p@127.0.0.1:{port}/db")
-            .parse()
-            .unwrap(),
-        tls: None,
+        target: super::Target::new(
+            &format!("postgresql://u:p@127.0.0.1:{port}/db"),
+            None,
+            "",
+        )
+        .unwrap(),
         cache: super::Cache::new(),
     };
     let read = |db: &mut super::Postgres, id| {
@@ -168,7 +168,7 @@ fn short_reads_share_one_attempt_to_connect_again() {
     };
     for id in 0..20 {
         assert_eq!(read(&mut db, id), Err("timeout"));
-        assert!(!db.lost);
+        assert!(!db.target.lost);
     }
     let mut sockets = vec![];
     while let Ok((socket, _)) = server.accept() {
@@ -176,9 +176,9 @@ fn short_reads_share_one_attempt_to_connect_again() {
     }
     assert_eq!(sockets.len(), 1);
     // It hung for too long. The process then ends, which closes it.
-    db.attempt.as_mut().unwrap().until = std::time::Instant::now();
+    db.target.attempt.as_mut().unwrap().until = std::time::Instant::now();
     assert_eq!(read(&mut db, 20), Err("database_unavailable"));
-    assert!(db.lost);
+    assert!(db.target.lost);
 }
 
 #[test]
