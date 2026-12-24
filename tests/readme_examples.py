@@ -290,7 +290,7 @@ def exercise(cli, service, root, case, code, first):
         run("test", entry)
     elif case == "web:2":
         run("test", entry)
-    elif case.startswith(("http:", "web:", "routes:")) or case == "auth:2":
+    elif case.startswith(("http:", "web:", "routes:")) or case == "auth:3":
         public = []
         if case == "http:2":
             (app / "public").mkdir()
@@ -320,7 +320,7 @@ def exercise(cli, service, root, case, code, first):
                         assert reply.startswith(b"HTTP/1.1 422 ") and json.loads(reply.partition(b"\r\n\r\n")[2])["path"] == "page", reply
                     else:
                         verify(reply, status, body)
-            elif case == "auth:2":
+            elif case == "auth:3":
                 # Nobody is signed in, so no session service is needed.
                 verify(send(address, b"GET /sign-in HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"Sign in")
                 verify(send(address, b"GET /account HTTP/1.1\r\n" + HOST + b"\r\n"), 403)

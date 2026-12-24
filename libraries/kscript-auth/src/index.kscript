@@ -259,14 +259,13 @@ fn caller(request: http.Request): Identity {
     let site: string = headers->get("sec-fetch-site", "same-origin")
     let host: string = headers->get("host", "")
     let own = "https://" + host->lower()
-    let reads = request.method in [http.Method.GET, http.Method.HEAD]
     // A browser may leave the cookie out of a request from another site, so
     // such a request is neither signed in nor a visitor. Only a cookie makes a
     // write need its origin: a program without one sends none.
-    let origin: string = headers->get("origin", reads or secret == "" ? own : "")
-    if host == "" or origin !== own or not (site === "same-origin" or (reads and site === "none")) { return nobody }
+    let origin: string = headers->get("origin", reads(request) or secret == "" ? own : "")
+    if host == "" or origin !== own or not (site === "same-origin" or (reads(request) and site === "none")) { return nobody }
     if secret == "" { return {state: State.guest, user: null} }
-    let reply = service.call(["auth.browser", secret])
+    let reply = service.call(["auth.browser", secret, "v2"])
     // A session that ended is worth as much as none.
     if not reply.ok and reply.code == "credentials" { return {state: State.guest, user: null} }
     return readBrowser(reply, false).identity
