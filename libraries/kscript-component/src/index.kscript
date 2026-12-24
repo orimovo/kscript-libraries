@@ -509,9 +509,9 @@ export fn refused(live: Live, err: map) {
 
 // ---- The page ---------------------------------------------------------------
 
-view Frame(live: Live, action: string, names: string, content: view.Html, script: string) {
+view Frame(live: Live, action: string, names: string, content: view.Html, warns: bool, script: string) {
     ```html
-<section id="live-{live.id}" data-live="{live.id}"><form id="live-{live.id}-f" method="post" action="{action}" hidden><button name="_call" value=""></button><input type="hidden" name="_seal" value="{live.seal}"><k:for name in live.around->keys()><input type="hidden" name="{name}" value="{live.around[name]}"></k:for><input type="hidden" name="_set" value="{names}"></form>{content}</section><k:if (script != "")><script type="module" src="/_live/{script}"></script></k:if>
+<section id="live-{live.id}" data-live="{live.id}"><form id="live-{live.id}-f" method="post" action="{action}" hidden><button name="_call" value=""></button><input type="hidden" name="_seal" value="{live.seal}"><k:for name in live.around->keys()><input type="hidden" name="{name}" value="{live.around[name]}"></k:for><input type="hidden" name="_set" value="{names}"></form>{content}<k:if warns><p hidden data-show="failed" role="alert">This did not reach the site. Check the connection and try again.</p></k:if></section><k:if (script != "")><script type="module" src="/_live/{script}"></script></k:if>
     ```
 }
 
@@ -534,7 +534,7 @@ export fn finish(live: Live, content: view.Html): view.Html {
     }
     let first = note("script") != true
     keep("script", true)
-    let written = Frame(live, target(live), names->join(" "), content, first and page.parts != true ? clientFile : "")
+    let written = Frame(live, target(live), names->join(" "), content, not markup->contains('data-show="failed"'), first and page.parts != true ? clientFile : "")
     if outer {
         let before: string = note("parts") ?? ""
         let more: string = written
