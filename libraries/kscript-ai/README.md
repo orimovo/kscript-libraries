@@ -129,7 +129,7 @@ try {
 | `denied`, `notConfigured`, `configuration` | The provider's settings | No |
 | `steps`, `busy`, `gone`, `lost`, `stop`, `protocol`, `full` | Too many tool calls, eight questions at once, a task that is not known or older than a day, three broken starts, an unknown ending, an unknown answer, no room | No |
 
-`err.status` and `err.requestId` are those of the server. `rateLimit` also comes when `ai.maxPerMinute` is reached. The time in `timeout` covers all tries.
+`err.status` and `err.requestId` are those of the server. `rateLimit` also comes when `ai.maxPerMinute` is reached. The time in `timeout` covers all tries of one question. After a tool was called, the next round has the whole time again.
 
 ## In a test
 

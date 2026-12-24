@@ -64,6 +64,7 @@ pub(super) struct Stream {
     stop: Option<String>,
     refused: bool,
     over: bool,
+    pub(super) held: usize,
 }
 
 impl Stream {
@@ -83,11 +84,12 @@ impl Stream {
         self.answer.output_tokens = usage("completion_tokens").unwrap_or(self.answer.output_tokens);
         let choice = &event["choices"][0];
         let delta = &choice["delta"];
-        self.answer
-            .text
-            .push_str(delta["content"].as_str().unwrap_or_default());
+        let content = delta["content"].as_str().unwrap_or_default();
+        self.held += content.len();
+        self.answer.text.push_str(content);
         if let Some(text) = delta["refusal"].as_str() {
             self.refused = true;
+            self.held += text.len();
             self.answer.reason.push_str(text);
         }
         for call in delta["tool_calls"].as_array().into_iter().flatten() {
@@ -100,7 +102,11 @@ impl Stream {
                 self.calls.push(Piece::default());
             }
             let piece = &mut self.calls[at];
-            let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+            let mut text = |value: &Value| {
+                let text = value.as_str().unwrap_or_default().to_owned();
+                self.held += text.len();
+                text
+            };
             piece.id.push_str(&text(&call["id"]));
             piece.name.push_str(&text(&call["function"]["name"]));
             piece

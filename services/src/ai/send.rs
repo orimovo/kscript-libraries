@@ -22,6 +22,11 @@ const MOST_LINE: usize = 4 << 20;
 const MOST_STREAM: usize = 256 << 20;
 /// With room for what else goes into one frame.
 pub(super) const MOST_TEXT: usize = 1_000_000;
+/// Everything of one answer that is held until it ends, with its calls and what
+/// the model thought.
+const MOST_HELD: usize = 4 << 20;
+/// Calls in one answer. A program runs each of them.
+const MOST_CALLS: usize = 128;
 const MOST_ERROR: usize = 64 * 1024;
 const MOST_MESSAGE: usize = 500;
 
@@ -72,6 +77,15 @@ impl Stream {
             Self::Claude(stream) => stream.over(),
             Self::Completions(stream) => stream.over(),
             Self::Ollama(stream) => stream.over(),
+        }
+    }
+
+    /// The bytes that wait in here for the end.
+    fn held(&self) -> usize {
+        match self {
+            Self::Claude(stream) => stream.held,
+            Self::Completions(stream) => stream.held,
+            Self::Ollama(stream) => stream.held,
         }
     }
 
@@ -259,6 +273,8 @@ async fn once(
     };
     let mut answer = read(&mut response, entry.adapter).await.map_err(named)?;
     answer.request_id = tidy(&id, key);
+    answer.reason = tidy(&answer.reason, key);
+    answer.model = tidy(&answer.model, key);
     if answer.model.is_empty() {
         answer.model.clone_from(&talk.model);
     }
@@ -299,6 +315,9 @@ async fn read(response: &mut Response, adapter: Adapter) -> Result<Answer, Failu
             if part.ends_with(b"\n") {
                 let line = std::str::from_utf8(&rest[..rest.len() - 1]);
                 stream.line(line.map_err(|_| Failure::new("protocol"))?)?;
+                if stream.held() > MOST_HELD {
+                    return Err(Failure::new("tooLarge"));
+                }
                 rest.clear();
             }
         }
@@ -319,6 +338,7 @@ async fn read(response: &mut Response, adapter: Adapter) -> Result<Answer, Failu
     // Some servers close without `[DONE]`. A reason to stop is enough of them.
     let whole = over || adapter == Adapter::Completions;
     match answer {
+        Some(answer) if whole && answer.calls.len() > MOST_CALLS => Err(Failure::new("protocol")),
         Some(answer) if whole => Ok(answer),
         // It ended well and says nothing that is known.
         None if over => Err(Failure::new("protocol")),
