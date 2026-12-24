@@ -15,7 +15,7 @@ import subprocess
 import sys
 import tempfile
 
-PASSWORD = "fixture passphrase only"
+PASSWORD = json.loads((Path(__file__).parent / "phrases.json").read_text())["first"]
 
 
 def main(provider, version):
@@ -56,7 +56,7 @@ def main(provider, version):
         # A clean copy without the write-ahead log.
         sqlite3.connect(store).execute("PRAGMA wal_checkpoint(TRUNCATE)")
         shutil.copyfile(store, here / f"{version}.sqlite")
-    known = {"password": PASSWORD, "jo": jo, "alex": alex, "bearer": bearer, "browser": browser,
+    known = {"jo": jo, "alex": alex, "bearer": bearer, "browser": browser,
              "guest": guest[0], "reset": code}
     (here / f"{version}.json").write_text(json.dumps(known, indent=2) + "\n", encoding="utf-8")
 

@@ -109,11 +109,13 @@ pub(crate) fn race<S: Send, T: Send>(
     open: impl Fn() -> S,
     work: impl Fn(&mut S, usize) -> T + Sync,
 ) -> Vec<T> {
+    // All of them first: a thread at the gate waits for ever for one that
+    // could not open its store.
+    let stores: Vec<S> = (0..8).map(|_| open()).collect();
     let gate = Barrier::new(8);
     thread::scope(|scope| {
-        let threads: Vec<_> = (0..8)
-            .map(|index| {
-                let mut store = open();
+        let threads: Vec<_> = (stores.into_iter().enumerate())
+            .map(|(index, mut store)| {
                 let (gate, work) = (&gate, &work);
                 scope.spawn(move || {
                     gate.wait();

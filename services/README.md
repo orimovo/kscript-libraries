@@ -127,7 +127,7 @@ People make [named tokens](../libraries/kscript-auth/README.md#tokens-for-progra
 
 ## Send mail
 
-From 0.1.0-rc.19 the provider sends the mail of [kscript/mail](../libraries/kscript-mail/README.md). A program can name a mailer. It never sees a server, a password or a key.
+From 0.1.0-rc.20 the provider sends the mail of [kscript/mail](../libraries/kscript-mail/README.md). A program can name a mailer. It never sees a server, a password or a key.
 
 ```json
 {

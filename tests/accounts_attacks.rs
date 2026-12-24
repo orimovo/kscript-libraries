@@ -12,12 +12,12 @@ fn a_click_elsewhere_does_not_vouch_for_a_stranger() {
     // A stranger signs up with the address of someone else and asks to confirm it.
     register(&mut auth, VICTIM);
     register(&mut auth, ALEX);
-    let stranger = sign_in(&mut auth, VICTIM, PASSWORD, "");
-    let bearer = call(&mut auth, &["auth.login", VICTIM, PASSWORD, "600"]).unwrap();
+    let stranger = sign_in(&mut auth, VICTIM, phrase(), "");
+    let bearer = call(&mut auth, &["auth.login", VICTIM, phrase(), "600"]).unwrap();
     post(&mut auth, "auth.requestCode", &stranger, &["verify"]).unwrap();
     let code = store.code("verify-address-v1");
     // The owner of the mailbox presses the button, as a guest or in an account of their own.
-    let alex = sign_in(&mut auth, ALEX, PASSWORD, "");
+    let alex = sign_in(&mut auth, ALEX, phrase(), "");
     let owner = guest(&mut auth);
     for session in [&owner, &alex] {
         assert_eq!(
@@ -37,7 +37,7 @@ fn a_click_elsewhere_does_not_vouch_for_a_stranger() {
     );
     assert_eq!(call(&mut auth, &["auth.user", &bearer[1]]), Err("missing"));
     assert_eq!(
-        call(&mut auth, &["auth.login", VICTIM, PASSWORD, "60"]),
+        call(&mut auth, &["auth.login", VICTIM, phrase(), "60"]),
         Err("credentials")
     );
 }
@@ -49,7 +49,7 @@ fn a_mailbox_gets_five_links_however_often_somebody_asks() {
     register(&mut auth, JO);
     register(&mut auth, ALEX);
     let strangers: Vec<_> = (0..3).map(|_| guest(&mut auth)).collect();
-    let alex = sign_in(&mut auth, ALEX, PASSWORD, "");
+    let alex = sign_in(&mut auth, ALEX, phrase(), "");
     let (mut links, mut moves) = (vec![], 0);
     // Ten minutes, and every browser asks again as soon as it may.
     for _ in 0..10 {
@@ -57,7 +57,7 @@ fn a_mailbox_gets_five_links_however_often_somebody_asks() {
             post(&mut auth, "auth.requestCode", stranger, &["signIn", JO]).unwrap();
             links.extend(store.mails("sign-in-v1"));
         }
-        let args = ["address", VICTIM, PASSWORD];
+        let args = ["address", VICTIM, phrase()];
         post(&mut auth, "auth.requestCode", &alex, &args).unwrap();
         moves += store.mails("change-address-v1").len();
         store.sql("UPDATE codes SET created_at=created_at-61");
@@ -109,10 +109,10 @@ fn a_deleted_account_is_gone_from_the_file_too() {
         let facts = json!({"diary": fact}).to_string();
         call(
             &mut auth,
-            &["auth.register", &email, PASSWORD, &name, &facts],
+            &["auth.register", &email, phrase(), &name, &facts],
         )
         .unwrap();
-        let session = sign_in(&mut auth, &email, PASSWORD, "");
+        let session = sign_in(&mut auth, &email, phrase(), "");
         let draft = format!("draft of {id}");
         call(&mut auth, &["auth.values.put", &session.0, "draft", &draft]).unwrap();
         let hash: String = Connection::open(store.file())
@@ -122,7 +122,7 @@ fn a_deleted_account_is_gone_from_the_file_too() {
             })
             .unwrap();
         if own {
-            post(&mut auth, "auth.deleteAccount", &session, &[PASSWORD]).unwrap();
+            post(&mut auth, "auth.deleteAccount", &session, &[phrase()]).unwrap();
         } else {
             app(&store, &mut auth, "delete", &[id]).unwrap();
         }
@@ -194,7 +194,7 @@ fn a_clock_that_jumps_back_locks_nobody_out_and_keeps_nothing_alive() {
     let mut auth = store.all();
     register(&mut auth, JO);
     let made = app(&store, &mut auth, "create", &[ALEX, "", "", "{}", "1"]).unwrap();
-    let quiet = sign_in(&mut auth, JO, PASSWORD, "300");
+    let quiet = sign_in(&mut auth, JO, phrase(), "300");
     let opened = app(&store, &mut auth, "login", &["", &made[0], "3600", ""]).unwrap();
     let old = signed(&mut auth, &opened[0]);
     let visitor = guest(&mut auth);
@@ -202,7 +202,7 @@ fn a_clock_that_jumps_back_locks_nobody_out_and_keeps_nothing_alive() {
     post(&mut auth, "auth.requestRecovery", &visitor, &[JO]).unwrap();
     let (link, reset) = (store.code("sign-in-v1"), store.code("password-reset-v1"));
     for _ in 0..5 {
-        let args = ["auth.login", JO, OTHER, "60"];
+        let args = ["auth.login", JO, other_phrase(), "60"];
         assert_eq!(call(&mut auth, &args), Err("credentials"));
     }
     // The clock was a day ahead when all of this was written.
@@ -219,7 +219,7 @@ fn a_clock_that_jumps_back_locks_nobody_out_and_keeps_nothing_alive() {
         Err("credentials")
     );
     assert_eq!(
-        post(&mut auth, "auth.resetPassword", &visitor, &[&reset, OTHER]),
+        post(&mut auth, "auth.resetPassword", &visitor, &[&reset, other_phrase()]),
         Err("credentials")
     );
     assert_eq!(
@@ -232,11 +232,11 @@ fn a_clock_that_jumps_back_locks_nobody_out_and_keeps_nothing_alive() {
         Err("credentials")
     );
     // And everybody gets in again, and gets new mail that works.
-    assert!(call(&mut auth, &["auth.login", JO, PASSWORD, "60"]).is_ok());
+    assert!(call(&mut auth, &["auth.login", JO, phrase(), "60"]).is_ok());
     post(&mut auth, "auth.requestRecovery", &visitor, &[JO]).unwrap();
     let reset = store.code("password-reset-v1");
     let other = guest(&mut auth);
-    post(&mut auth, "auth.resetPassword", &other, &[&reset, OTHER]).unwrap();
+    post(&mut auth, "auth.resetPassword", &other, &[&reset, other_phrase()]).unwrap();
     post(&mut auth, "auth.requestCode", &visitor, &["signIn", JO]).unwrap();
     let args = ["signIn", &store.code("sign-in-v1"), "600", ""];
     assert!(post(&mut auth, "auth.redeemCode", &visitor, &args).is_ok());
