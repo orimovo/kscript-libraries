@@ -29,9 +29,56 @@ for line in schedule.runDue(tasks) { echo "{line.name}: {line.reason}" }
 | `schedule.call(name, function, cron:, zone:, late:, lease:)` | Calls a function in the scheduler. For short work |
 | `schedule.runDue(tasks)` | Looks once, does what is due and returns a line for each task. Start it every minute with the system's timer |
 | `schedule.work(tasks, report, pollMilliseconds:, maxTicks:)` | Keeps looking, once a second for an hour unless told otherwise. `report` is called with each line that is not `idle` or `taken`. Returns how often a task fired |
+| `schedule.run(words, tasks, maxTicks:)` | All of this for a [command](#keep-it-running). Returns its exit code |
 | `schedule.stop()`, `schedule.resume()` | Ends every `work` loop on this store, and lets new ones start |
 
 Install [calendar](../kscript-calendar/README.md), [timezone](../kscript-timezone/README.md), [queue](../kscript-queue/README.md) and service beside it, with `"service": true` on `kscript/schedule` and `kscript/queue`. It needs `kscript-services` 0.1.0-rc.17. An older one throws a `ScheduleError` whose `needs` field has that version.
+
+## Keep it running
+
+Put the tasks in `schedule.kscript`, beside `kscript.json`. `kscript make schedule` writes a first one.
+
+```kscript
+import "kscript/schedule" as schedule
+
+fn cleanUp() { echo "Cleaning" }
+
+fn main(words?: list<string>): int => schedule.run(words, [
+    schedule.call("clean-up", cleanUp, cron: "*/10 * * * *")
+])
+```
+
+| Command | What it does |
+| --- | --- |
+| `kscript schedule` | Keeps running and says what it did. Ctrl-C ends it |
+| `kscript schedule once` | Does what is due and ends, for cron or a systemd timer |
+| `kscript schedule list` | Each task and when it is next. Changes nothing |
+| `kscript schedule run clean-up` | Does one task now. Its times stay as they are |
+
+It takes the options of `kscript run`, so add `--service /srv/app/kscript-services`. The command starts the file again about every 15 minutes, each time with a new step budget and the file as it is by then. A scheduler that failed after it had begun is tried again after 10 seconds.
+
+On a server, build the file and let systemd keep it running:
+
+```sh
+kscript build schedule.kscript --out scheduler
+./scheduler --service /srv/app/kscript-services
+```
+
+```text
+[Service]
+ExecStart=/srv/app/scheduler --service /srv/app/kscript-services
+Restart=always
+SuccessExitStatus=75
+```
+
+| Exit code of `schedule.run` | Meaning |
+| --- | --- |
+| 0 | Done, or ended by `schedule.stop()` |
+| 1 | A task failed in `once` or `run` |
+| 2 | Words it does not know |
+| 75 | Its round is over: start it again |
+
+⚠️ With `Restart=always` systemd also starts it again after `schedule.stop()`. The store still says stop, so it ends each time until `schedule.resume()`.
 
 ## When a task runs
 
