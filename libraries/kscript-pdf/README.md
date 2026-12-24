@@ -59,7 +59,7 @@ import "kscript/pdf" as pdf
 let invoice = document.new(title: "Invoice 7")->text("Thank you.")
 let note = mail.compose("shop@books.test", "ann@books.test", "Your invoice", "Hi Ann")
     ->attach("Invoice 7.pdf", pdf.bytes(invoice))
-echo note.attachments?.length
+echo note.files.length
 ```
 
 A mail takes [716,800 bytes of files](../kscript-mail/README.md#attach-files).
