@@ -33,7 +33,7 @@ INVENTORY = {
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs service-plan socket systemd valkey "
        "middleware net policy process query router search shared storage style test website xml docs-site static-site",
-    2: "ai crypto desktop docker html openapi providers redis release sql view web convert job",
+    2: "ai crypto desktop docker html openapi providers redis release sql view web convert job test-app",
     3: "http i18n migration server io terminal",
     4: "calendar orm mail",
     5: "routes",
@@ -198,6 +198,9 @@ def waits(app, version):
 
 def exercise(cli, version, service, root, case, code, first):
     """Returns False for an example that this KScript is too old for."""
+    if case.startswith("test-app:"):
+        # The app and its test belong together. tests/test_app.py runs them.
+        return False
     app = root / case.replace(":", "-")
     app.mkdir()
     source = context(case, code, first)
