@@ -256,7 +256,7 @@ impl Driver for &Connection {
     }
 
     fn query(&mut self, text: &str, args: &[Value<'_>]) -> Result<Rows> {
-        let mut stmt = prepare(self, text, args)?;
+        let stmt = prepare(self, text, args)?;
         if !stmt.readonly() {
             return Err(INVALID);
         }

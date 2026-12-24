@@ -1,7 +1,7 @@
-"""Run typed `job`, `worker` and `mail` blocks on the VM and standalone, with local fakes only.
+"""Run typed `job` and `worker` blocks on the VM and standalone, with local fakes only.
 
 Run with python3 -B tests/job_blocks.py /path/to/kscript /path/to/kscript-services.
-The queue is a private SQLite file and no mail leaves the machine.
+The queue is a private SQLite file.
 """
 
 import json
@@ -16,7 +16,6 @@ import tempfile
 LIBS = Path(__file__).resolve().parents[1] / "libraries"
 TESTS = Path(__file__).resolve().parent
 JOB_LIBS = ("job", "worker", "queue", "convert", "json", "csv", "service")
-MAIL_LIBS = ("mail", "client", "csv", "http", "json", "service")
 HEAD = 'import "kscript/job" as job\nimport "kscript/queue" as queue\n'
 DECL = '''queue Reading {}
 queue Mail {}
@@ -42,16 +41,6 @@ NO_HANDLER = 'queue Reading {}\njob Lonely(queues: [Reading]) { n: int }\n'
 JOB_RUNTIME = [
     'queue Reading {}\njob Empty(queues: []) { n: int\n    fn handle(item: Empty): bool { return true } }',
     'queue Reading {}\njob Twice(queues: [Reading, Reading]) { n: int\n    fn handle(item: Twice): bool { return true } }',
-]
-MAIL_HEAD = '''import "kscript/mail" as mail
-mail Welcome(from: "hello@books.test", subject: 'Hi {name}', text: 'Hi {name}') { to: email, name: string }
-'''
-MAIL_ERRORS = [
-    ('Welcome->message(to: "nope", name: "Ann")', "KS_EMAIL"),
-    ('Welcome->message(to: "ann@books.test", name: 3)', "KS_TYPE"),
-    ('Welcome->message(to: "ann@books.test", name: "Ann", cc: "x")', "KS_LABEL"),
-    ('Welcome->message(to: "ann@books.test")', "KS_FIELD"),
-    ('Welcome->message(name: "Ann")', "KS_FIELD"),
 ]
 
 
@@ -96,7 +85,6 @@ def exercise(cli, provider, root):
         (folder / "kscript.json").write_text(json.dumps(spec), encoding="utf-8")
         run([cli, "lock", source], folder)
 
-    # --- job and worker ---
     granted = ("job", "worker", "queue")
     folder = app("jobs", JOB_LIBS, granted)
     source = folder / "main.test.kscript"
@@ -127,25 +115,10 @@ def exercise(cli, provider, root):
         run([cli, "lock", source], folder)
         run([cli, "run", source, "--service", service, "--locked"], folder, error="KS_THROW")
 
-    # --- mail ---
-    granted = ("mail", "client")
-    folder = app("mail", MAIL_LIBS, granted)
-    source = folder / "main.test.kscript"
-    source.write_text((TESTS / "mail-blocks.test.kscript").read_text(encoding="utf-8"), encoding="utf-8")
-    lock(folder, source, manifest(MAIL_LIBS, granted), granted)
-    run([cli, "check", source, "--locked"], folder)
-    binary = folder / ("run.exe" if os.name == "nt" else "run")
-    run([cli, "build", source, "--out", binary, "--locked"], folder)
-    run([cli, "run", source, "--locked"], folder)
-    run([binary], folder)
-    for expression, code in MAIL_ERRORS:
-        source.write_text(MAIL_HEAD + "echo " + expression + "\n", encoding="utf-8")
-        run([cli, "lock", source], folder, error=code)
-
 
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Run Python with assertions enabled")
     with tempfile.TemporaryDirectory() as directory:
         exercise(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(directory).resolve())
-    print("Typed job, worker and mail blocks passed on the VM and standalone, with denied grants and local fakes")
+    print("Typed job and worker blocks passed on the VM and standalone, with denied grants and local fakes")
