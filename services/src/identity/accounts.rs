@@ -8,6 +8,7 @@ use super::{
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde::Deserialize;
 use serde_json::{Map, Value};
+use std::time::Duration;
 
 const VERSION: i32 = 1;
 const FRESH_SECONDS: i64 = 600;
@@ -436,7 +437,7 @@ impl Identity {
             .query_row(
                 concat!(
                     "SELECT u.id,u.password_hash,u.address,
-                            coalesce(auth_at>unixepoch('subsec')-?2,0)
+                            coalesce(abs(unixepoch('subsec')-auth_at)<?2,0)
                      FROM users u JOIN browsers b ON b.user_id=u.id WHERE b.digest=?1 AND ",
                     live!()
                 ),
@@ -482,7 +483,17 @@ impl Identity {
         self.change(|tx| {
             who.check(tx, secret)?;
             Ok((vec![], remove(tx, who.user)?.1))
-        })
+        })?;
+        self.empty_journal();
+        Ok(vec![])
+    }
+
+    /// The journal still shows what a deletion removed. If another worker is
+    /// busy with it, a later write overwrites it.
+    fn empty_journal(&self) {
+        let _ = self.db.busy_timeout(Duration::from_millis(200));
+        let _ = self.db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)");
+        let _ = self.db.busy_timeout(super::BUSY);
     }
 
     /// One transaction, then the messages that it made useless.
@@ -672,7 +683,9 @@ impl Identity {
             }
             ("delete", [id]) => {
                 let id = identifier(id)?;
-                self.change(|tx| remove(tx, id))
+                let account = self.change(|tx| remove(tx, id))?;
+                self.empty_journal();
+                Ok(account)
             }
             _ => Err("operation"),
         }

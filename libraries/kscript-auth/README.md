@@ -114,6 +114,11 @@ For failed validation, the cookie helpers return null, the boolean helpers retur
 
 `browserRotate` keeps both limits. The provider writes a visit down at most once a minute. A session that ended gives `State.invalid` and a clearing cookie.
 
+| ⚠️ Stays after | What | To end it |
+| --- | --- | --- |
+| A changed address | Other sessions and named tokens | `browserLogout(…, everywhere, tokens: true)` |
+| Any sign-out | Open [web sockets](../kscript-socket/README.md) | `closeAll` with the label of the person |
+
 ### Referrer-Policy
 
 ⚠️ Without this, real browsers get 403 on every form. `kscript/http` sends `no-referrer` by default, and a browser then posts `Origin: null`.
@@ -236,8 +241,8 @@ The provider makes the code, stores only its digest and writes the message. No a
 | To | Ask with | The link opens | Use the code with |
 | --- | --- | --- | --- |
 | Sign in | `requestLogin(…, address)` | `/sign-in` | `loginWithCode(…, code, ttlSeconds, sameSite, idleSeconds)` |
-| Confirm the address | `requestVerification(…)` | `/verify-address` | `verifyAddress(…, code)` |
-| Change the address | `requestAddress(…, address, password)` | `/change-address` | `changeAddress(…, code)` |
+| Confirm the address | `requestVerification(…)` | `/verify-address` | `verifyAddress(…, code)`, signed in to that account |
+| Change the address | `requestAddress(…, address, password)` | `/change-address` | `changeAddress(…, code)`, signed in to that account |
 | Choose a new password | `requestRecovery(…, address)` | `/reset-password` | `resetPassword(…, code, password)` |
 
 Each call starts with `request, origin, csrf`, as the other POST helpers. The page of a link shows a button. The POST of that button uses the code. Mail scanners open links, but they press no buttons.
@@ -262,7 +267,9 @@ The [accounts example](../../examples/accounts/README.md) has all of these pages
 | A request for a sign-in or a reset is true for every address, and takes as long | Nobody learns who has an account |
 | A sign-in link works only in the browser that asked for it, while its form session lives | A stolen or forwarded link opens nothing. Pass `guestSeconds: 3600` to `browser` on the page that asks, so that the session outlives the link |
 | A code works once, for 15 minutes (sign-in, reset) or an hour | The operator can set 5 to 60 minutes |
-| One code a minute for each browser, and five live sign-in links for each account | Nobody can flood a mailbox. Someone can use up the five and hold up a mailed sign-in for 15 minutes |
+| One link a minute for each browser, and five of a kind for each account until they end | A mailbox gets at most five sign-in links in 15 minutes. ⚠️ Somebody who keeps asking can hold up the mailed sign-in of an account. The password and a reset still work |
+| One reset link a minute for each account, and a new one replaces the last | ⚠️ Somebody who keeps asking can spoil a reset link before its use. Limit these requests by client at the proxy |
+| Confirming an address needs the person signed in, on any device | Someone may have signed up with a stranger's address. The stranger's click must not vouch for that account |
 | ⚠️ The first sign-in by link on an unconfirmed address removes the password and ends all other sessions and tokens | Someone else may have signed up with that address before its owner did |
 | `requestAddress` needs the password. The old address gets a notice, and the new one counts only after its code | A stolen cookie is not enough to take an account |
 | `requestAddress` is also true for an address of another account, and sends it nothing | As the first rule |
@@ -316,6 +323,7 @@ fn show() {
 - Before `login` for an address from another service, check that `verifiedAt` is set. Someone may have signed up with that address without owning it. `subject` is safer to link on.
 - `login` takes a GET or POST that comes from your own site. A return from another service needs one more step on your site first.
 - `setAddress` counts as unconfirmed. `setPassword` keeps the 15 characters.
+- ⚠️ A session of `login` counts as a fresh sign-in. For an account without a password it can make a named token and delete the account. So give `signIn` only to code that may do both.
 - `importAccount` keeps an Argon2id hash with this provider's settings (`m=19456,t=2,p=1`). A bcrypt or other hash is dropped, and the person signs in by link or resets the password. A person with a correct but too short password is refused and gets a reset mail.
 
 ## Application responsibilities

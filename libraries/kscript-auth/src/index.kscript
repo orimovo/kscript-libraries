@@ -383,7 +383,7 @@ export fn requestVerification(request: BrowserRequest, origin: string, csrf: str
     return accepted(post(request, origin, csrf, "auth.requestCode", ["verify"]))
 }
 
-/// Confirm an address with the code from the link, in any browser. The user then has `verifiedAt`.
+/// Confirm an address with the code from the link and the same person signed in, on any device. The user then has `verifiedAt`.
 export fn verifyAddress(request: BrowserRequest, origin: string, csrf: string, code: string): bool {
     return accepted(post(request, origin, csrf, "auth.redeemCode", ["verify", code]))
 }

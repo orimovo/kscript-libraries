@@ -5,7 +5,7 @@ A small site where a person signs up, signs in with a password or a mailed link,
 | Page | What it shows |
 | --- | --- |
 | `/` | Forms for a guest, or the account |
-| `/sign-in`, `/verify-address`, `/change-address`, `/reset-password` | The page of a mailed link. Its button uses the code |
+| `/sign-in`, `/verify-address`, `/change-address`, `/reset-password` | The page of a mailed link. Its button uses the code. To confirm or change an address, sign in first |
 | `/members` | Only for a person with a confirmed address |
 
 ## Try it

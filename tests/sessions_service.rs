@@ -5,7 +5,7 @@ use super::{super::TokenLimits, *};
 
 const DAY_MS: i64 = 86_400_000;
 
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()

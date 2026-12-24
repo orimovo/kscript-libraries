@@ -151,6 +151,8 @@ From 0.1.0-rc.18 the provider writes and sends the messages of [kscript/auth](..
 - A thread of the provider sends, so an answer never waits for the mail service. Several workers share an outbox, and a rename decides who sends a message.
 - A refused message is tried again every 30 seconds until its code ends. `ks-mail-error.json` in the outbox then holds the last status and time, and no address. The next message that goes out removes it.
 - A crash between the answer of the mail service and the clean-up can send a message twice.
+- At start, and every ten minutes that somebody asks for a link, the provider removes what a crash left: messages that have ended and unfinished ones. It leaves other files alone.
+- If a code cannot be stored, for example on a full disk, a guest still gets the usual answer and no mail goes out. An error would show who has an account.
 
 | File in the outbox | Holds |
 | --- | --- |
@@ -163,6 +165,7 @@ From 0.1.0-rc.18 the provider writes and sends the messages of [kscript/auth](..
 From 0.1.0-rc.18 one application can read all accounts, open sessions, manage and import accounts, through [`auth.accounts(key)`](../libraries/kscript-auth/README.md#reach-every-account). All of it is off by default.
 
 ```sh
+umask 077
 openssl rand -hex 32 > accounts.key
 tr -d '\n' < accounts.key | openssl dgst -sha256
 ```
@@ -196,6 +199,11 @@ Put the digest in the provider's configuration. Leave out every power that the a
 | Back to 0.1.0-rc.16 | It opens the upgraded file. Guests start again, and named tokens and session values are not used. ⚠️ A password change there does not end the named tokens, which work again after the next update. It does not know quiet limits, so such a session lives until its fixed end |
 
 Update all workers together. An older one refuses the guests of a newer one.
+
+| Case | What the provider does |
+| --- | --- |
+| A deleted account | Its name, address, facts, values and hash are removed from the file and its journal. If another worker is busy, the journal follows with a later write. Backups keep what they had |
+| A clock that is set back | Codes, quiet sessions and recent sign-ins from the time ahead do not count. Failed attempts from then lock nobody out. Fixed ends of sessions and tokens move with the clock |
 
 The file also holds the key that proves a guest's form session. Keep the file as private as before. With a copy of the key somebody can pretend to be a new guest, and no more than that.
 

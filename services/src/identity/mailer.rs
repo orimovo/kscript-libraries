@@ -21,6 +21,8 @@ const POLL: Duration = Duration::from_secs(5);
 const CLAIM_SECONDS: u64 = 30;
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_MESSAGE: u64 = 64 * 1024;
+/// Nobody writes one message for so long.
+const UNFINISHED: Duration = Duration::from_secs(60);
 const ERROR_FILE: &str = "ks-mail-error.json";
 
 /// `mail` in the configuration.
@@ -170,12 +172,12 @@ impl Mail {
             Purpose::Verify => (
                 &texts.verify,
                 "Confirm your address for {site}",
-                "Open this link to confirm that this address belongs to your account at {site}:\n\n{link}\n\nIt works once, for {minutes} minutes. If you have no account there, ignore this message.",
+                "Open this link where you are signed in to {site}, to confirm that this address is yours:\n\n{link}\n\nIt works once, for {minutes} minutes. If you have no account there, ignore this message.",
             ),
             Purpose::Address => (
                 &texts.address,
                 "Confirm your new address for {site}",
-                "Open this link to use this address for your account at {site}:\n\n{link}\n\nIt works once, for {minutes} minutes. If you did not ask for it, ignore this message.",
+                "Open this link where you are signed in to {site}, to use this address for your account:\n\n{link}\n\nIt works once, for {minutes} minutes. If you did not ask for it, ignore this message.",
             ),
             Purpose::Notice => (
                 &texts.notice,
@@ -301,6 +303,34 @@ pub(super) fn remove(dir: Option<&Path>, messages: &[(Purpose, String)]) {
     }
 }
 
+/// Removes what a crash left behind: messages that ended and unfinished ones.
+/// Another application may use the same directory, so the rest stays.
+pub(super) fn tidy(dir: &Path) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let unfinished = path
+            .file_name()
+            .and_then(|name| name.to_str()?.strip_suffix(".pending")?.strip_prefix("ks-"))
+            .and_then(|name| name.rsplit_once('-'))
+            .is_some_and(|(purpose, key)| Purpose::parse(purpose).is_some() && is_token(key));
+        let old = || {
+            let written = entry.metadata().and_then(|data| data.modified()).ok();
+            written.is_some_and(|at| at.elapsed().is_ok_and(|age| age > UNFINISHED))
+        };
+        if unfinished && old() {
+            let _ = fs::remove_file(path);
+        }
+    }
+    for (path, ..) in files(dir) {
+        let ended = read(&path)
+            .and_then(|message| message["expiresAt"].as_u64())
+            .is_some_and(|at| at <= seconds() * 1000);
+        if ended {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 /// Published and claimed messages: path, purpose, key and when it was claimed.
 fn files(dir: &Path) -> Vec<(PathBuf, Purpose, String, Option<u64>)> {
     let Ok(entries) = fs::read_dir(dir) else {
@@ -366,7 +396,7 @@ impl Sender {
         for (path, purpose, key, claimed) in files(&self.dir) {
             // Read again for each message: sending the one before took time.
             let now = seconds();
-            if claimed.is_some_and(|at| at + CLAIM_SECONDS > now) {
+            if claimed.is_some_and(|at| at <= now && at + CLAIM_SECONDS > now) {
                 continue;
             }
             let Some(message) = read(&path) else { continue };

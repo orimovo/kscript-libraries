@@ -6,11 +6,17 @@ use super::{
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Deserialize;
-use std::{path::Path, time::Instant};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
-/// Live codes of one account for one purpose, in different browsers.
+/// Codes of one account for one purpose that have not ended, so also the most
+/// messages that one mailbox gets in that time.
 const MAX_LIVE: i64 = 5;
 const NOTICE_SECONDS: i64 = 86_400;
+/// How often to look for what a crash left in the outbox.
+const TIDY: Duration = Duration::from_secs(600);
 
 /// What a message in the outbox is for. A reset code keeps its own table, so
 /// that codes from before an upgrade still work.
@@ -150,13 +156,14 @@ fn issue(
 ) -> Reply {
     let name = request.purpose.name();
     // A browser waits a minute between its codes. Another browser gets its
-    // own, so nobody can cancel a link by asking for the same address.
+    // own, so nobody can cancel a link by asking for the same address. A code
+    // that was replaced still counts, because its message went out.
     let allowed: bool = tx
         .query_row(
             "SELECT NOT EXISTS(SELECT 1 FROM codes WHERE user_id=?1 AND purpose=?2 AND bound=?3
-                               AND created_at>unixepoch()-?4)
-             AND (SELECT count(*) FROM codes WHERE user_id=?1 AND purpose=?2 AND bound<>?3
-                  AND expires_at>unixepoch())<?5",
+                               AND created_at>unixepoch()-?4 AND created_at<=unixepoch())
+             AND (SELECT count(*) FROM codes WHERE user_id=?1 AND purpose=?2
+                  AND expires_at>unixepoch() AND created_at<=unixepoch())<?5",
             params![
                 request.user,
                 name,
@@ -170,9 +177,11 @@ fn issue(
     if !allowed {
         return Ok(vec![]);
     }
+    // No browser is bound to this mark, so nobody can redeem the old code.
     let previous: Option<String> = tx
         .query_row(
-            "SELECT digest FROM codes WHERE user_id=?1 AND purpose=?2 AND bound=?3",
+            "UPDATE codes SET bound='replaced '||digest
+             WHERE user_id=?1 AND purpose=?2 AND bound=?3 RETURNING digest",
             params![request.user, name, request.bound],
             |row| row.get(0),
         )
@@ -184,9 +193,6 @@ fn issue(
         .query_row(
             "INSERT INTO codes(digest,user_id,purpose,address,bound,created_at,expires_at)
              VALUES(?1,?2,?3,?4,?5,unixepoch(),unixepoch()+?6)
-             ON CONFLICT(user_id,purpose,bound) DO UPDATE
-             SET digest=excluded.digest,address=excluded.address,
-                 created_at=excluded.created_at,expires_at=excluded.expires_at
              RETURNING created_at",
             params![
                 key,
@@ -250,14 +256,23 @@ fn take(
     bound: &str,
 ) -> Result<(i64, String), &'static str> {
     db.query_row(
-        "DELETE FROM codes WHERE digest=?1 AND purpose=?2 AND bound=?3 AND expires_at>unixepoch()
-         RETURNING user_id,address",
+        "DELETE FROM codes WHERE digest=?1 AND purpose=?2 AND bound=?3
+         AND expires_at>unixepoch() AND created_at<=unixepoch() RETURNING user_id,address",
         params![digest(code), purpose.name(), bound],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )
     .optional()
     .map_err(|_| "storage")?
     .ok_or("credentials")
+}
+
+/// A write fails only for an address with an account, for example on a full
+/// disk. Nobody must see that.
+pub(super) fn unseen(reply: Reply) -> Reply {
+    match reply {
+        Err("storage") => Ok(vec![]),
+        other => other,
+    }
 }
 
 /// The code proves an address only while the account still has it.
@@ -293,7 +308,12 @@ impl Identity {
             128,
         )?;
         mailer::remove(Some(dir), &expired);
-        tx.commit().map_err(|_| "storage")
+        tx.commit().map_err(|_| "storage")?;
+        if self.tidied.is_none_or(|at| at.elapsed() > TIDY) {
+            mailer::tidy(dir);
+            self.tidied = Some(Instant::now());
+        }
+        Ok(())
     }
 
     pub(super) fn request_code(&mut self, secret: &str, purpose: &str, args: &[String]) -> Reply {
@@ -305,7 +325,7 @@ impl Identity {
             ("signIn", [email]) => {
                 let email = address(email)?;
                 self.sweep()?;
-                self.padded(|auth| auth.mail_sign_in(secret, &email))
+                self.padded(|auth| unseen(auth.mail_sign_in(secret, &email)))
             }
             ("verify", []) => {
                 self.sweep()?;
@@ -443,11 +463,13 @@ impl Identity {
                 )
             }
             ("verify", []) => {
-                // Any live session will do, such as a guest on another device.
-                if accounts::signed_in(&tx, secret).is_err() {
-                    self.guests.require(&tx, secret)?;
+                // Somebody may have signed up with the address of a stranger.
+                // That person's click elsewhere must not vouch for the account.
+                let user = accounts::signed_in(&tx, secret)?;
+                let (owner, address) = take(&tx, Purpose::Verify, code, "")?;
+                if owner != user {
+                    return Err("credentials");
                 }
-                let (user, address) = take(&tx, Purpose::Verify, code, "")?;
                 unchanged(&tx, user, &address)?;
                 accounts::mark_verified(&tx, user)?;
                 (vec![], vec![])

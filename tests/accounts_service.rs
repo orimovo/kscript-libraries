@@ -846,17 +846,19 @@ fn an_address_is_confirmed_by_the_provider_alone() {
     assert_eq!(redeem(&mut auth, &session, &code), Err("credentials"));
     post(&mut auth, "auth.requestCode", &session, &["verify"]).unwrap();
     let code = store.code("verify-address-v1");
-    // Any browser may confirm it, with the proof of its own page.
+    // Only the account itself confirms it, with the proof of its own page.
+    assert_eq!(redeem(&mut auth, &visitor, &code), Err("credentials"));
     assert_eq!(
         call(
             &mut auth,
-            &["auth.redeemCode", &visitor.0, &session.1, "verify", &code]
+            &["auth.redeemCode", &session.0, &visitor.1, "verify", &code]
         ),
         Err("credentials")
     );
-    assert_eq!(redeem(&mut auth, &visitor, &code), Ok(vec![]));
+    assert!(!verified(&mut auth));
+    assert_eq!(redeem(&mut auth, &session, &code), Ok(vec![]));
     assert!(verified(&mut auth));
-    assert_eq!(redeem(&mut auth, &visitor, &code), Err("credentials"));
+    assert_eq!(redeem(&mut auth, &session, &code), Err("credentials"));
     // Nothing is sent for a confirmed address.
     assert_eq!(
         post(&mut auth, "auth.requestCode", &session, &["verify"]),
@@ -1503,3 +1505,6 @@ fn an_interrupted_upgrade_is_finished() {
 
 #[path = "sessions_service.rs"]
 mod sessions;
+
+#[path = "accounts_attacks.rs"]
+mod attacks;

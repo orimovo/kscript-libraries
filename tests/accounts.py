@@ -234,9 +234,12 @@ def exercise(cli, provider, root, chromium):
             link = mail(who)
             jo.send(link.removeprefix(ORIGIN))
             jo.send("/members", expected=403)
-            Browser(address).open(link)
+            # A click elsewhere vouches for nobody. It may be somebody else's account.
+            Browser(address).open(link, 403)
+            jo.send("/members", expected=403)
+            jo.open(link)
             assert jo.send("/members") == "Members"
-            work.open(link, 403)
+            jo.open(link, 403)
             jo.post("/ask-verify", 202)
             quiet()
 

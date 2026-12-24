@@ -12,11 +12,12 @@ use std::{
 type Reply = Result<Vec<String>, &'static str>;
 
 // A browser session is live until its fixed end and, with a quiet limit, only
-// while somebody uses it.
+// while somebody uses it. A visit in the future comes from a clock that was
+// ahead, and says nothing.
 macro_rules! live {
     () => {
         "expires_at>unixepoch('subsec')
-         AND (idle_seconds IS NULL OR seen_at+idle_seconds>unixepoch('subsec'))"
+         AND (idle_seconds IS NULL OR abs(unixepoch('subsec')-seen_at)<idle_seconds)"
     };
 }
 
@@ -38,6 +39,7 @@ pub struct Identity {
     path: PathBuf,
     throttle: AuthThrottle,
     outbox: Option<PathBuf>,
+    tidied: Option<Instant>,
     mail: Option<mailer::Mail>,
     codes: Lifetimes,
     access: Option<Access>,
@@ -61,6 +63,7 @@ impl Default for AuthThrottle {
     }
 }
 
+const BUSY: Duration = Duration::from_secs(3);
 const MAX_PENDING_ATTEMPTS: i64 = 16_384;
 const RECOVERY_COOLDOWN: i64 = 60;
 const MAX_SESSION: i64 = 2_592_000;
@@ -133,8 +136,7 @@ pub(super) fn database(path: &str, app_id: i32, schema: &str) -> Result<Connecti
     }
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let mut db = Connection::open_with_flags(path, flags).map_err(|_| "storage")?;
-    db.busy_timeout(Duration::from_secs(3))
-        .map_err(|_| "storage")?;
+    db.busy_timeout(BUSY).map_err(|_| "storage")?;
     db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;")
         .map_err(|_| "storage")?;
     let tx = db
@@ -500,6 +502,9 @@ impl Identity {
         )
         .map_err(|_| "storage")?;
         accounts::migrate(&mut db)?;
+        // A deleted account must not stay readable in the free pages.
+        db.execute_batch("PRAGMA secure_delete=ON")
+            .map_err(|_| "storage")?;
         Ok(Self {
             guests: guests::Guests::open(&db)?,
             tokens: None,
@@ -507,6 +512,7 @@ impl Identity {
             path: path.into(),
             throttle,
             outbox: None,
+            tidied: None,
             mail: None,
             codes: Lifetimes::default(),
             access: None,
@@ -541,7 +547,8 @@ impl Identity {
              SELECT ?1,unixepoch('subsec')+?2
              WHERE (SELECT count(*) FROM auth_attempts) < ?3
              AND (SELECT count(*) FROM auth_attempts
-                  WHERE digest=?1 AND expires_at>unixepoch('subsec')) < ?4
+                  WHERE digest=?1 AND expires_at>unixepoch('subsec')
+                  AND expires_at<=unixepoch('subsec')+?2) < ?4
              RETURNING id",
                 params![
                     key,
@@ -807,7 +814,7 @@ impl Identity {
             // Only an imported account can have one. Its owner chooses a new
             // password through the mailbox. The attempt stays counted.
             if self.outbox.is_some() {
-                self.mail_reset(None, &address)?;
+                codes::unseen(self.mail_reset(None, &address))?;
             }
             return Err("credentials");
         }
@@ -984,7 +991,7 @@ impl Identity {
         // Reject guesses before Argon2. Recheck expiry and ownership under
         // the same write lock as consumption and session invalidation.
         self.guests.require(&self.db, secret)?;
-        reset_user(&self.db, &key)?;
+        reset_user(&self.db, &key, self.codes.reset)?;
         validate_new_password(password)?;
         let next = hash_password(password)?;
         let tx = self
@@ -994,7 +1001,7 @@ impl Identity {
         self.guests.spend(&tx, secret)?;
         tx.execute("DELETE FROM browsers WHERE digest=?1", [digest(secret)])
             .map_err(|_| "storage")?;
-        let user = reset_user(&tx, &key)?;
+        let user = reset_user(&tx, &key, self.codes.reset)?;
         let revoked = replace_password(&tx, user, &next)?;
         // The code went to the stored address and nowhere else.
         accounts::mark_verified(&tx, user)?;
@@ -1019,7 +1026,7 @@ impl Identity {
         let email = address(email)?;
         self.sweep()?;
         let start = Instant::now();
-        let result = self.mail_reset(Some(secret), &email);
+        let result = codes::unseen(self.mail_reset(Some(secret), &email));
         // Avoid a fast miss for unknown and throttled addresses. Do not hold
         // a DB lock while padding. The caller must also rate-limit requests.
         pad(start, QUEUED);
@@ -1042,7 +1049,8 @@ impl Identity {
             .query_row(
                 "SELECT u.id,u.address,unixepoch()+?2,r.digest FROM users u
              LEFT JOIN password_resets r ON r.user_id=u.id
-             WHERE u.address=?1 AND (r.user_id IS NULL OR r.expires_at<=unixepoch()+?2-?3)",
+             WHERE u.address=?1 AND (r.user_id IS NULL OR r.expires_at<=unixepoch()+?2-?3
+                                     OR r.expires_at>unixepoch()+?2)",
                 params![email, self.codes.reset, RECOVERY_COOLDOWN],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
@@ -1152,10 +1160,12 @@ fn sweep_browsers(db: &Connection) -> Result<(), &'static str> {
     .map_err(|_| "storage")
 }
 
-fn reset_user(db: &Connection, key: &str) -> Result<i64, &'static str> {
+fn reset_user(db: &Connection, key: &str, seconds: i64) -> Result<i64, &'static str> {
+    // One that ends later than a new one would comes from a clock that was ahead.
     db.query_row(
-        "SELECT user_id FROM password_resets WHERE digest=?1 AND expires_at>unixepoch()",
-        [key],
+        "SELECT user_id FROM password_resets WHERE digest=?1 AND expires_at>unixepoch()
+         AND expires_at<=unixepoch()+?2",
+        params![key, seconds],
         |row| row.get(0),
     )
     .optional()
