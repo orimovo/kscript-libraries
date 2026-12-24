@@ -59,4 +59,7 @@ var long = document.new()
 for i in 0..1270 { long->text("The quick brown fox jumps over the lazy dog. "->repeat(15)) }
 assert(over(long) == "bytes")
 
+// A letter with its own accent, and signs that say only how to write, need no shape in the font. Neither does a tab.
+assert(missing(document.new()->text("e\u0301 a\u200bb \u202babc\u202c c\u200dd \u2028 x")) == "" and missing(document.new()->code("\tж\n\tж")) == "ж")
+
 echo "pdf"

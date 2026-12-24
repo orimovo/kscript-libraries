@@ -36,6 +36,7 @@ let part = document.part()->heading(mark)->text([mark, document.bold(mark), docu
     ->picture(photo, alt: mark, caption: mark, path: mark)->markdown("\\{a\\}", {a: mark})
 let doc = document.new(title: mark, author: mark, date: mark, subject: mark, keywords: mark, header: mark, footer: mark, subtitle: mark, abstract: mark)->contents(title: mark)->add(part)
 io.replaceBytes("hostile.pdf", pdf.bytes(doc))
+io.replaceBytes("columns.pdf", pdf.bytes(document.new(paper: a5)->table(["Zwischensummenberechnung", "b"], (0..3)->map(fn(i): list => ["x", "word "->repeat(28)]))))
 io.replaceBytes("large.pdf", pdf.bytes(document.new()->heading("Many")->contents()->table(["a", "b", "c"], (0..1200)->map(fn(i) => ["Row {i}", i, document.bold("b")]))))
 '''
 # One document with a harmless word and with marks of every format in its place.
@@ -182,6 +183,9 @@ def hostile(program, data):
     assert made.title == mark and made.outline[0][0] == mark
     goals = {link[-1] for page in made.pages for link in page["links"]}
     assert "https://example.org/%29%3E%3E/JS%28a%29" in goals and not any("OpenAction" in goal for goal in goals), goals
+    # A column is as wide as its longest word when the others have room.
+    columns = Pdf((data / "columns.pdf").read_bytes())
+    assert "Zwischensummenberechnung" in [run[1] for page in columns.pages for line in page["texts"] for run in line[2]]
     large = Pdf((data / "large.pdf").read_bytes())
     assert len(large.pages) > 9 and all(large.words(page).count("Row") > 9 for page in range(2, len(large.pages))), len(large.pages)
     # The head of a table is on each of its pages.
@@ -300,9 +304,9 @@ def main():
             "sample.kscript": (FIXTURES / "sample.kscript").read_text(encoding="utf-8"),
             "hostile.kscript": HOSTILE.replace("MARK", MARKS), "formats.kscript": FORMATS.replace("MARK", json.dumps(MARKUP).replace("{", "\\{")), "files.kscript": FILES, "site.kscript": SITE, "mail.kscript": MAIL,
             "fresh.kscript": SAVE + 'io.writeBytes("a.pdf", made)\n', "over.kscript": SAVE + 'io.replaceBytes("a.pdf", made)\n',
-            **{f"{name}.test.kscript": (TESTS / f"{name}.test.kscript").read_text(encoding="utf-8") for name in ("documents", "pdf")},
+            **{f"{name}.test.kscript": (TESTS / f"{name}.test.kscript").read_text(encoding="utf-8") for name in ("documents", "documents-limits", "documents-visitor", "pdf")},
         })
-        for name in ("documents", "pdf"):
+        for name in ("documents", "documents-limits", "documents-visitor", "pdf"):
             test = Program(kscript, app, f"{name}.test.kscript")
             assert test.run().strip() == test.standalone(root).strip() == name
         pages(Program(kscript, app, "sample.kscript"), root, args.update)

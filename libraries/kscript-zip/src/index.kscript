@@ -78,14 +78,19 @@ fn checksum(data: bytes, x: list<list<int>>, a: list<list<int>>, b: list<list<in
     var c3 = 255
     var from = 0
     while from < data.length {
-        for byte in numbers(data->slice(from, from + 6000), values) {
+        // A piece of text that ends between two letters is read three times faster.
+        var size = 6000
+        for less in 1..4 {
+            if from + size < data.length and data->slice(from, from + size)->utf8Text() == null { size = 6000 - less }
+        }
+        for byte in numbers(data->slice(from, from + size), values) {
             let i = x[c0][byte]
             c0 = a[i][c1]
             c1 = b[i][c2]
             c2 = c[i][c3]
             c3 = d[i]
         }
-        from += 6000
+        from += size
     }
     return (255 - c0) + ((255 - c1) + ((255 - c2) + (255 - c3) * 256) * 256) * 256
 }

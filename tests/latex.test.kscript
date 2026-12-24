@@ -92,6 +92,7 @@ fn testWritesMathml() {
 fn testEscapesText() {
     assert(latex.escape('\{}$&#%_^~<>"') == '\textbackslash{}\{\}\$\&\#\%\_\textasciicircum{}\textasciitilde{}\textless{}\textgreater{}\textquotedbl{}')
     assert(latex.escape("a--b ``c''") == "a-\{\}-\{\}b `\{\}`\{\}c'\{\}'\{\}")
+    assert(latex.escape("a,,b") == "a,\{\},\{\}b")
 }
 
 testRejectsInvalidInput()

@@ -510,7 +510,7 @@ export fn escape(text: string): string {
     for char in ["$", "&", "#", "%", "_"] { out = out->replace(char, "\\" + char) }
     for char, name in {"^": "asciicircum", "~": "asciitilde", "<": "less", ">": "greater", "\"": "quotedbl"} { out = out->replace(char, "\\text" + name + "\{\}") }
     // Two of these in a row would join into another character.
-    return out->replace("--", "-\{\}-\{\}")->replace("``", "`\{\}`\{\}")->replace("''", "'\{\}'\{\}")->replace("?`", "?\{\}`")->replace("!`", "!\{\}`")
+    return out->replace("--", "-\{\}-\{\}")->replace("``", "`\{\}`\{\}")->replace("''", "'\{\}'\{\}")->replace("?`", "?\{\}`")->replace("!`", "!\{\}`")->replace(",,", ",\{\},\{\}")
 }
 
 fn atomSource(text: string, kind: string): string {

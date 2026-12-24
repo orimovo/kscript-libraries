@@ -154,6 +154,22 @@ fn swapped(char: string): string => match char {
     "\u2212" => "−",
     "\u00ad" => "",
     "\u200b" => "",
+    "\u200c" => "",
+    "\u200d" => "",
+    "\u200e" => "",
+    "\u200f" => "",
+    "\u202a" => "",
+    "\u202b" => "",
+    "\u202c" => "",
+    "\u202d" => "",
+    "\u202e" => "",
+    "\u2060" => "",
+    "\u2066" => "",
+    "\u2067" => "",
+    "\u2068" => "",
+    "\u2069" => "",
+    "\ufe0e" => "",
+    "\ufe0f" => "",
     "\ufeff" => "",
     "\u0394" => "Δ",
     "\u2206" => "Δ",
@@ -286,10 +302,14 @@ fn wordsOf(spans: list<document.Span>, look: Look, kit: Kit, width: float): Word
     var gap = 0
     var usual = -1
     var work = spans.length * 200
+    // One value holds all looks of a paragraph, with the letters of its formulas.
+    var held = 0
     checked(spans)
     for span in spans {
         if span.style == "$" {
             let box = formulaBox(span.text, look.size, false, width, kit)
+            held += 300 + (box.runs.length + box.rules.length) * 100
+            if held > 900000 { tooLarge("bytes of formulas in one paragraph", held, 900000, "Make several paragraphs of it.") }
             let ink = inkOf(plainSpan("")->set("to", span.to), look, kit)
             looks->push(Ink(op: ink.op, face: ink.face, size: ink.size, rise: 0, color: ink.color, to: ink.to, struck: false, space: ink.space, note: "", formula: box))
             texts->push(" ")
@@ -544,8 +564,10 @@ fn lookOf(kit: Kit, scale: float = 1.0, style: string = "", color: string = ""):
 
 // Text of one look, with nothing but spaces between its words: most of a
 // document. Gives nothing when the longer way is needed.
-fn simple(text: string, style: string, look: Look, align: string, frame: Frame, kit: Kit, before: float, keep: bool): list<Block>? {
-    if text->contains("  ") or text->contains("\n") or text->contains("-") or text->contains("\u00ad") or text->startsWith(" ") => return null
+fn simple(whole: string, style: string, look: Look, align: string, frame: Frame, kit: Kit, before: float, keep: bool): list<Block>? {
+    // A space after the last word is no word, and would start a line of its own.
+    let text = whole->endsWith(" ") ? whole->slice(0, whole.length - 1) : whole
+    if text->contains("  ") or text->contains("\n") or text->contains("-") or text->contains("\u00ad") or text->startsWith(" ") or text->endsWith(" ") => return null
     let at = style == "b" ? 1 : 0
     let face = kit.faces[at]
     let seen = at == 0 ? kit.seen : {}
@@ -853,10 +875,29 @@ fn natural(spans: list<document.Span>, look: Look, kit: Kit): float {
     return most
 }
 
-fn longest(text: string): string {
-    var most = ""
-    for word in text->replace("\n", " ")->split(" ") {
-        if word.length > most.length { most = word }
+// How wide the widest word of some columns is. Only words with about as many
+// letters as the longest are measured, and no more than 500 of a column.
+fn widestWords(table: document.Table, columns: list<int>, kit: Kit): map {
+    var most: map = {}
+    for c in columns {
+        var letters = 0
+        var size = 0.0
+        var measured = 0
+        for row in 0..table.cells.length->divFloor(table.columns) {
+            let text = table.cells[row * table.columns + c]
+            if text.length * 4 < letters * 3 or measured > 500 { continue }
+            let look = lookOf(kit, style: row == 0 ? "b" : "")
+            // A line may break after a hyphen. The start of a very long text says enough.
+            for word in text->slice(0, MOST_WORDS)->replace("\n", " ")->replace("-", "- ")->split(" ") {
+                if word.length * 4 < letters * 3 or word == "" { continue }
+                measured += 1
+                if measured > 500 { break }
+                if word.length > letters { letters = word.length }
+                let points = natural([plainSpan(word)], look, kit)
+                if points > size { size = points }
+            }
+        }
+        most = most->set("{c}", size)
     }
     return most
 }
@@ -904,6 +945,24 @@ fn columnWidths(table: document.Table, width: float, kit: Kit): list<float> {
             }
         }
         open = wider
+    }
+    // A column that would break a word gets the room for it, if there is some.
+    let words = widestWords(table, open, kit)
+    var tight = open.length > 1
+    while tight {
+        tight = false
+        let total: float = open->map(fn(c) => need[c])->sum()
+        for c in open {
+            let own = words->get("{c}") + pad + 0.1
+            let rest = open->filter(fn(other) => other != c)
+            if left * need[c] / total < own and rest.length > 0 and left - own >= rest->map(fn(other) => words->get("{other}") + pad)->sum() {
+                widths[c] = own
+                left -= own
+                open = rest
+                tight = true
+                break
+            }
+        }
     }
     var total: float = open->map(fn(c) => need[c])->sum()
     for c in open {
@@ -1718,7 +1777,7 @@ fn drawn(self: document.Document, fonts: Fonts?, missing: string?): Drawn {
         return drawnWith(doc, faces, fonts, missing)
     } catch MissingGlyph as err {
         // The error has the letters of one word. Tell all of the document at once.
-        let all = lettersOf(doc)->filter(fn(char) => swapped(char) != "" and not faces[0].widths->has(char) and not faces[0].widths->has(swapped(char)) and not faces[8].widths->has(swapped(char)))
+        let all = lettersOf(doc)->filter(fn(char) => not "\t\n"->contains(char) and swapped(char) != "" and not faces[0].widths->has(char) and not faces[0].widths->has(swapped(char)) and not faces[8].widths->has(swapped(char)))
         noGlyph(all->join("") + (all->contains(err.characters->slice(0, 1)) ? "" : err.characters))
         throw err
     }

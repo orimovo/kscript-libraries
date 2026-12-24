@@ -138,4 +138,27 @@ assert(wrong(fn() => document.new(titlePage: true)) == 0 and wrong(fn() => docum
 let sent = document.letter(from: "Ann\nHill 1", to: "Joe", subject: "Books", greeting: "Dear Joe,", body: ["One.\n\n\n\nTwo.", document.part()->list(["a"]), "**b**"], closing: "Yours,", name: "Ann M")
 assert(sent->toText() == "Ann\nHill 1\n\nJoe\n\nBooks\n\nDear Joe,\n\nOne.\n\nTwo.\n\n- a\n\n**b**\n\nYours,\n\nAnn M\n")
 
+// Text that a format would read as something else, or lose.
+fn bare(): document.Document => document.new(titleBlock: false)
+fn reread(doc: document.Document): string => bare()->markdown(doc->toMarkdown())->toHtml(fragment: true)
+assert(bare()->text("abc\n")->toMarkdown() == "abc\n")
+assert(bare()->table(["a", "b"], [[document.mono("x|y"), "z"]])->toMarkdown()->contains('x\|y'))
+let later = bare()->list([document.part()->text("a")->list(["b"], style: numbers, start: 3)])
+assert(later->toHtml(fragment: true)->contains('<ol start="3">') and reread(later)->contains('<ol start="3">'))
+assert(document.new(title: " a ", subtitle: "    b")->toMarkdown()->contains("\n\nb\n"))
+assert(bare()->text("\nabc")->toLatex()->contains('\mbox{}\\\\') and not bare()->text("a,,b")->toLatex()->contains(",,") and not bare()->list([])->toLatex()->contains('\begin{itemize}'))
+assert(document.new(numbered: true)->contents()->heading(["Owls", document.note("rare")])->toLatex()->contains('\section[{Owls}]'))
+
+// A letter and its own accent are one letter, as fonts and readers want it. Names of files on a Mac are written so.
+assert(bare()->text("Cafe\u0301 A\u030angstro\u0308m Vie\u0323\u0302t")->toText() == "Café Ångström Việt\n")
+assert(bare()->text("e\u0301o\u0308"->repeat(40))->toText(width: 200) == "éö"->repeat(40) + "\n")
+assert(bare()->text("\u0301x 猫\u0301")->toText() == "\u0301x 猫\u0301\n")
+assert(bare()->text("a\u2028b\u2029c")->toHtml() == bare()->text("a\nb\nc")->toHtml())
+
+// Data in place of a piece is an error that a program can catch, and so is a picture or a formula that no reader could take.
+assert(wrong(fn() => owls()->text([{pages: 1, text: "a"}])) == 2 and wrong(fn() => owls()->text([{text: 1, style: "", to: ""}])) == 2)
+assert(wrong(fn() => owls()->formula("α"->repeat(400))) == 2)
+let huge = "iVBORw0KGgoAAAANSUhEUgAAdTAAAHUwAQAAAABcci6k"->fromBase64() ?? ""->toBytes()
+assert(wrong(fn() => owls()->picture(huge, alt: "a")) == 2)
+
 echo "documents"

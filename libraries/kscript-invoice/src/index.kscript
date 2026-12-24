@@ -26,14 +26,23 @@ export struct Tax { rate: float, net: money, tax: money }
 /// The sums of an invoice. `lines` has the amount of each line, in their order.
 export struct Totals { lines: list<money>, subtotal: money, taxes: list<Tax>, tax: money, total: money, paid: money, balance: money }
 
+// Money counts in whole pennies, up to 19 digits, and the tax multiplies a sum
+// by up to 10,000 before it divides. So a sum has at most 900,000,000,000,000.
+fn tooLarge(sum: money): bool {
+    let text = "{sum}"
+    let pennies = (sum.amount < 0 ? 0 - sum.amount : sum.amount) / 900000000000000
+    let decimals = text->contains(".") ? text->after(".").length : 0
+    return pennies * [1, 10, 100, 1000, 10000][decimals > 4 ? 4 : decimals] > 1
+}
+
 fn wrong(field: string, problem: string): InvoiceError {
     throw InvoiceError "{problem}" { field: field }
 }
 
 fn rateOf(tax: float?): int {
     if tax == null => return -1
-    let rate = (tax * 100)->round()
-    if tax < 0 or tax > 100 or rate / 100 != tax { wrong("tax", "The tax {tax} has to be a percentage from 0 to 100 with at most two decimals, such as 20 or 5.5") }
+    let rate = tax < 0 or tax > 100 ? -1 : (tax * 100)->round()
+    if rate < 0 or rate / 100 != tax { wrong("tax", "The tax {tax} has to be a percentage from 0 to 100 with at most two decimals, such as 20 or 5.5") }
     return rate
 }
 
@@ -76,8 +85,8 @@ fn same(self: Invoice, amount: money, field: string): money {
 /// `tax` is the percentage of this line, for one that differs from the others.
 /// Throws InvoiceError for another currency than the line before.
 export fn item(self: Invoice, description: string, price: money, quantity: float = 1, tax: float? = null): Invoice {
-    let count = (quantity * 1000)->round()
-    if quantity < 0 or quantity > 1000000000 or count / 1000 != quantity { wrong("quantity", "The quantity {quantity} of '{description->slice(0, 80)}' has to be from 0 to 1000000000, with at most three decimals") }
+    let count = quantity < 0 or quantity > 1000000000 ? -1 : (quantity * 1000)->round()
+    if count < 0 or count / 1000 != quantity { wrong("quantity", "The quantity {quantity} of '{description->slice(0, 80)}' has to be from 0 to 1000000000, with at most three decimals") }
     if self.lines.length >= 2000 { wrong("items", "An invoice has at most 2000 lines. Make a second one") }
     let one = same(self, price, "price of '{description->slice(0, 80)}'")
     // Money counts in whole pennies, up to 19 digits.
@@ -89,6 +98,8 @@ export fn item(self: Invoice, description: string, price: money, quantity: float
 /// Takes a payment off the balance. Several add up.
 export fn paid(self: Invoice, amount: money): Invoice {
     let one = same(self, amount, "payment")
+    if self.payments.length >= 2000 { wrong("payments", "An invoice has at most 2000 payments. Add some of them up") }
+    if tooLarge(one) { wrong("payment", "The payment {one} is too large") }
     return Invoice(number: self.number, date: self.date, due: self.due, from: self.from, to: self.to, locale: self.locale, rate: self.rate, included: self.included, notes: self.notes, lines: self.lines, payments: self.payments->push(one))
 }
 
@@ -104,6 +115,7 @@ export fn totals(self: Invoice): Totals {
     var sum = none
     for i in 0..amounts.length {
         sum += amounts[i]
+        if tooLarge(sum) { wrong("price", "The sum of the lines is too large") }
         let rate = self.lines[i].rate
         if rate < 0 { continue }
         if not rates->contains(rate) {

@@ -79,9 +79,9 @@ Add more with the calls of a document: `bill->document()->text("Thank you.")`. T
 | --- | --- |
 | Money | Whole pennies, never a rounded number with a decimal point. A currency without pennies, such as JPY, has none here either |
 | Rounding | A line is its price times its quantity, and a half goes away from 0. The tax is worked out once for each rate, on the sum of its lines. Ask an accountant if your country wants it line by line |
-| Mistakes | `invoice.InvoiceError` with the `field` to change: a second currency, a quantity with more than three decimals, a tax out of 0 to 100, a day that does not exist, no lines |
+| Mistakes | `invoice.InvoiceError` with the `field` to change: a second currency, a quantity with more than three decimals, a tax out of 0 to 100, a day that does not exist, no lines, a sum above nine million million |
 | Discounts | A line with a price below 0 |
-| Size | 2,000 lines, as a PDF. A Word file takes about 1,000 |
+| Size | 2,000 lines and 2,000 payments. A PDF takes 1,995 lines when they have different taxes. A Word file takes about 1,100 lines of a few words, and 890 with different taxes |
 
 It fills in the sums, and does not know the law of a country: which rate a thing has, and what else has to stand on an invoice, is yours to check. It writes no e-invoice such as Factur-X or Peppol.
 

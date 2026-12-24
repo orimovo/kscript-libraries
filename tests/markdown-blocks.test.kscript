@@ -55,4 +55,9 @@ assert(shape("$x$ a^[b]") == ["0 text $x$ a^[b]"])
 let many = "^["->repeat(1500) + "$"->repeat(1501) + "$x"->repeat(1500)
 assert(markdown.blocks(many, extras: true).length == 1)
 
+// More changes of the look than a list of the runtime holds are an error that a program can catch.
+var refused = false
+try { let _ = markdown.blocks(("[a](b) _c_"->repeat(50) + "\n")->repeat(100)) } catch MarkdownError { refused = true }
+assert(refused)
+
 echo "markdown-blocks"

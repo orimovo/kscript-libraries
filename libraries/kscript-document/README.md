@@ -157,7 +157,7 @@ Markdown and LaTeX point at a picture by its `path: "owl.png"`. Without one they
 | `margin: document.mm(20)`, `margins: {top:, right:, bottom:, left:}` | The room on each side |
 | `font: sans`, `size: 10`, `lineHeight: 1.4`, `align: justify`, `accent: "#1a5fb4"` | How it looks. Fonts are `serif`, `sans` and `mono` |
 | `numbered: true` | Headings count 1, 1.1, 1.1.1 |
-| `header: "Birds"`, `footer: 'Page {page} of {pages}'` | On every page of a PDF and LaTeX. A list has the left, the middle and the right side. `{title}`, `{author}` and `{date}` work too, and other braces are an error. Put a text from a person in `title` and write `{title}` here |
+| `header: "Birds"`, `footer: 'Page {page} of {pages}'` | On every page of a PDF, a Word file and LaTeX. A list has the left, the middle and the right side. `{title}`, `{author}` and `{date}` work too, and other braces are an error. Put a text from a person in `title` and write `{title}` here |
 | `labels: {table: "Tabulka", figure: "Obrázek"}` | The words before a number. `abstract` and `keywords` name those |
 | `language: "cs"`, `date: "2026-05-03"`, `subject:`, `keywords:` | Properties of the file |
 
@@ -168,7 +168,9 @@ Markdown and LaTeX point at a picture by its `path: "owl.png"`. Without one they
 | Text is data | `<b>`, `\section`, `*` and `%` in a text, a cell or a Markdown value print as they are. An address with another scheme, such as `javascript:`, is an error, and in Markdown only its words stay |
 | Same input, same file | There is no clock. Pass `date:` when you want one |
 | Mistakes | A skipped heading level, an unknown id, an id that is there twice and a table row of another length are a `DocumentError`. `part` has the number of the part, and the message says what to do |
-| Size | 1,000,000 bytes with its pictures, 10,000 parts, and 10,000 cells in a table with at most 50 columns. More is `TooLarge` with `limit`, `found` and `unit`: write a second document |
+| Size | 1,000,000 bytes with its pictures, 10,000 parts, 10,000 cells in a table with at most 50 columns, and about 40,000 letters of formulas. More is `TooLarge` with `limit`, `found` and `unit`: write a second document |
+| Pictures | At most 30,000 pixels wide or high, and 200 million together. A photo from a phone has about 12 million |
+| Accents | A letter with an accent of its own, as in the names of files on a Mac, becomes one letter |
 
 ```kscript
 import "kscript/document" as document
@@ -180,4 +182,4 @@ try {
 }
 ```
 
-LaTeX output was read and checked, but not compiled in our tests. Tests: [documents.test.kscript](../../tests/documents.test.kscript) and [documents.py](../../tests/documents.py).
+LaTeX output was read and checked, but not compiled in our tests. It is made for Western letters: Arabic, Chinese or an emoji needs another engine and font. Tests: [documents.test.kscript](../../tests/documents.test.kscript) and [documents.py](../../tests/documents.py).

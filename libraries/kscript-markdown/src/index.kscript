@@ -1250,6 +1250,7 @@ fn wordsOf(text: string, options: Options): list<Span> {
     var spans: list<Span> = []
     for part in portions(text) {
         let line = read(part, options)
+        if spans.length > 4000 and spans.length + line.spans.length > 9999 => throw MarkdownError "Expected at most 9999 changes of the look or address in a paragraph"
         for span in wordsIn(line, 0, line.spans.length) {
             let last = spans.length - 1
             let joins = last >= 0 and span.text != "\n" and spans[last].text != "\n" and not span.style->contains("$") and span.url == "" and spans[last].url == "" and spans[last].style == span.style and span->get("note", null) == null and spans[last]->get("note", null) == null
@@ -1323,10 +1324,12 @@ fn wordsIn(line: Line, from: int, to: int): list<Span> {
 /// The blocks of a Markdown text as values, for a program that draws them itself, such as kscript/document.
 /// `anyAddress` keeps a link or picture with an address that `html` refuses, such as `http://` or a relative path. Check each `url` before use then.
 /// `extras` reads formulas, `$x^2$` in a line and `$$` on a line before and after, and footnotes: `^[its words]`.
-/// Throws MarkdownError as `html` does.
+/// Throws MarkdownError as `html` does, and for more than 1,040,000 bytes of blocks. A block has about 90 bytes on top of its words, and a change of the look or address about 30.
 export fn blocks(source: string, anyAddress: bool = false, extras: bool = false): list<Block> {
     let page = parse(source, Options(headingIds: true, anyAddress: anyAddress, extras: extras))
     var found: list<Block> = []
+    // One value holds all blocks, and the limit of the runtime cannot be caught.
+    var bytes = 0
     for at in 0..page.kinds.length {
         let raw = blockAt(page, at)
         let kind = raw.kind
@@ -1338,11 +1341,14 @@ export fn blocks(source: string, anyAddress: bool = false, extras: bool = false)
             for line in lines { rows->push(Row(cells: cells(line)->take(width)->map(fn(cell) => Cell(spans: wordsOf(cell, page.options))))) }
         }
         let number = heading or kind == "item" ? (raw.label == "" ? 0 : raw.label->toInt()) : 0
-        found->push(Block(
+        let block = Block(
             kind: kind, depth: raw.depth, level: number, id: heading and raw.depth == 0 ? customId(raw.text) : "",
             label: heading or kind == "item" ? "" : raw.label, loose: page.loose->has("{at}"), text: kind == "code" ? raw.text : "",
             spans: heading or kind == "text" ? wordsOf(heading ? titled(raw, page) : raw.text, page.options) : [], rows: rows
-        ))
+        )
+        bytes += "{block}"->toBytes().length + 2
+        if bytes > 1040000 => throw MarkdownError "Expected at most 1040000 bytes of words and their looks, and found more by block {at + 1}"
+        found->push(block)
     }
     return found
 }

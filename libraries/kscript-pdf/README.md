@@ -113,7 +113,7 @@ A PDF has at most 1,040,000 bytes, because a KScript value has 1 MiB. Text is no
 
 | Document | Most | Pages | Time |
 | --- | --- | --- | --- |
-| Text, in paragraphs of 133 words | 1,242 paragraphs | 197 | 0.6 s |
+| Text, in paragraphs of 133 words | about 1,240 paragraphs | 197 | 0.6 s |
 | Text with bold, code and links in each line | 2,502 paragraphs | 79 | 1.0 s |
 | A table of 5 columns | 1,999 rows: one table has at most 10,000 cells | 58 | 0.3 s |
 | A list | 9,999 entries | 239 | 1.0 s |
@@ -126,6 +126,6 @@ Pictures have about 1,000,000 bytes together, such as five photos of 190 KB. A P
 
 The largest of these take about 24 million of the 50 million steps a program has. A document that needs many more is also a `pdf.TooLarge`, because no program can catch the end of its steps. `pdf.pages(doc)` counts the pages, and takes as many steps as the file.
 
-One paragraph has at most 9,000 words, 100,000 letters and 1,500 lines, and one word 9,000 letters.
+One paragraph has at most 9,000 words, 100,000 letters, 1,500 lines and about 2,200 short formulas, and one word 9,000 letters.
 
 Tests: [pdf.test.kscript](../../tests/pdf.test.kscript) and [documents.py](../../tests/documents.py), which reads each file with its own strict reader. The pages were also opened and looked at with Quick Look on a Mac and with Poppler. The letter widths come from Adobe's font metrics, with their [notice](src/fonts.kscript).

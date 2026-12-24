@@ -56,4 +56,14 @@ let words = invoice.Labels(title: "Pro forma")
 assert(bill->document(labels: words)->toText()->startsWith("Pro forma\n"))
 assert(bill->document() == bill->document())
 
+// A sum that no invoice can hold is an error that a program can catch.
+assert(wrong(fn() => start()->item("a", GBP1, quantity: 1e300)) == "quantity" and wrong(fn() => start(1e300)) == "tax")
+assert(wrong(fn() => start()->item("a", GBP1)->paid(GBP90000000000000000)->paid(GBP90000000000000000)->totals()) == "payment")
+assert(wrong(fn() {
+    var bill = start(100)
+    for i in 0..1000 { bill->item("a", GBP10000000000) }
+    return bill->totals()
+}) == "price")
+assert(start(20)->item("a", GBP400000000000)->totals().total == GBP480000000000)
+
 echo "invoice"
