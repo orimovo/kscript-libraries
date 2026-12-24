@@ -25,3 +25,94 @@ export fn alert(title: string, message: string, seconds: Seconds = 4): Answer {
 export fn confirm(title: string, message: string, seconds: Seconds = 4): Answer {
     return show("desktop.confirm", title, message, seconds)
 }
+
+
+
+fn part(kind: string, text: string, more: map): map => {kind: kind, text: text}->merge(more)
+
+/// A line of text.
+export fn text(value: string, size: int = 0, bold: bool = false): Element {
+    var shape: map = {}
+    if size > 0 { shape = shape->set("size", size) }
+    if bold { shape = shape->set("weight", "bold") }
+    return Element(shown: part("text", value, {style: {shape: shape}}))
+}
+
+/// A button. `onClick` returns the next state of the window.
+export fn button(label: string, onClick: fn(): any, primary: bool = false, disabled: bool = false): Element {
+    var more: map = {disabled: disabled}
+    if primary { more = more->set("variant", "primary") }
+    return Element(shown: part("button", label, more), onClick: onClick)
+}
+
+/// A line to type in. `onChange` takes the new text and returns the next state.
+export fn field(value: string, onChange: fn(string): any, placeholder: string = "", disabled: bool = false): Element {
+    let more = {value: value, placeholder: placeholder, disabled: disabled}
+    return Element(shown: part("field", "", more), onChange: onChange)
+}
+
+/// A box to tick. `onChange` takes whether it is ticked and returns the next state.
+export fn checkbox(label: string, on: bool, onChange: fn(bool): any, disabled: bool = false): Element {
+    return Element(shown: part("check", label, {on: on, disabled: disabled}), onChange: onChange)
+}
+
+/// Puts elements below each other.
+export fn column(children: list<Element>, gap: int = 8): Element => Element(shown: part("column", "", {gap: gap}), children: children)
+
+/// Puts elements next to each other.
+export fn row(children: list<Element>, gap: int = 8): Element => Element(shown: part("row", "", {gap: gap}), children: children)
+
+fn tree(element: Element): map {
+    let children = element.children ?? []
+    return element.shown->set("children", children->map(fn(child) => tree(child)))
+}
+
+// The window program names an element by its place, such as 0.1.0.
+fn at(root: Element, id: string): Element? {
+    var found = root
+    for step in id->split(".")->slice(1) {
+        let children = found.children ?? []
+        let index = step->toInt()
+        if index >= children.length { return null }
+        found = children[index]
+    }
+    return found
+}
+
+fn ask(fields: list<string>): list<string> {
+    let reply = service.call(fields)
+    if not reply.ok => throw Desktop "The window program answered {reply.code}"
+    return reply.values
+}
+
+fn tell(fields: list<string>) {
+    let done = ask(fields)
+    if done.length > 0 => throw Desktop "The window program sent an answer nobody asked for"
+}
+
+/// Opens a window and waits until it is closed. Returns the last state.
+/// `view` draws a state. It runs again after each click and each change.
+export fn window<T>(title: string, state: T, view: fn(T): Element, width: Pixels = 480, height: Pixels = 320, scheme: Scheme = Scheme.system): T {
+    var now = state
+    var shown = view(now)
+    let options = {title: title, width: width, height: height, scheme: "{scheme}", root: tree(shown)}
+    tell(["window.open", options->toJson()])
+    while true {
+        let events = ask(["window.next", "4000"])
+        if events.length > 0 {
+            let event = events[0]->parseJson()
+            if event.kind == "closed" { return now }
+            let used = at(shown, event.id)
+            if used != null {
+                let click = used.onClick
+                let change = used.onChange
+                if event.kind == "click" and click != null { now = click() }
+                if event.kind == "change" and change != null { now = change(event.value) }
+                if event.kind == "toggle" and change != null { now = change(event.on) }
+                shown = view(now)
+                tell(["window.draw", tree(shown)->toJson()])
+            }
+        }
+    }
+    return now
+}

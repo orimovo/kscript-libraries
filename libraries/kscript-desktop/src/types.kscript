@@ -2,3 +2,16 @@
 export type Seconds with [int] { min: 1, max: 4 }
 /// Outcome of a desktop prompt, including denied, invalid, unavailable and protocol failures.
 export enum Answer { accepted, cancelled, timeout, denied, invalid, unavailable, protocol }
+export type Pixels with [int] { min: 1, max: 8192 }
+/// The colours of a window: those of the system, or always light or dark.
+export enum Scheme { system, light, dark }
+
+/// One piece of a window. Build it with text, button, column and the others.
+export struct Element {
+    /// How the window program draws it.
+    shown: map
+    children?: list<Element>
+    /// What to do when it is used. The function returns the next state.
+    onClick?: function
+    onChange?: function
+}
