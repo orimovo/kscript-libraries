@@ -50,6 +50,8 @@ postgres=$KSCRIPT_TEST_POSTGRES
 unset KSCRIPT_TEST_POSTGRES
 python3 -B tests/identity.py "$cli" "$service"
 python3 -B tests/browser_auth.py "$cli" "$service"
+python3 -B tests/accounts.py "$cli" "$service"
+python3 -B tests/sessions.py "$cli" "$service"
 python3 -B tests/oidc.py "$cli" "$service"
 python3 -B tests/portable.py "$cli"
 python3 -B tests/openapi.py "$cli" "$service"
