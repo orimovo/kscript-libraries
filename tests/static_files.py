@@ -18,6 +18,8 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import threading
+import time
 
 
 SOURCE = Path(__file__).resolve().parents[1] / "libraries" / "kscript-http"
@@ -78,11 +80,18 @@ def listening(command, cwd, failures=0):
             line = server.stderr.readline().strip()
             match = re.fullmatch(rb"LISTENING 127\.0\.0\.1:(\d+)", line)
             assert match, (line, server.communicate(timeout=8))
+            log = []
+            reader = threading.Thread(target=lambda: log.extend(server.stderr))
+            reader.start()
             yield ("127.0.0.1", int(match[1]))
+            # A line follows the reply that it is about.
+            until = time.monotonic() + 5
+            while b"".join(log).count(b"Request failed") < failures and time.monotonic() < until:
+                time.sleep(0.02)
         finally:
             server.kill()
-            log = server.stderr.read()
-        assert log.count(b"Request failed") == failures, log
+        reader.join()
+        assert b"".join(log).count(b"Request failed") == failures, log
 
 
 def fetch(address, target, method="GET", headers=None):
