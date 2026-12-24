@@ -1,0 +1,17 @@
+import "kscript/desktop" as ui
+import "./components/recipe-card.kscript" as cards
+import "./lib/recipes.kscript" as recipes
+
+struct Page { pancakes: cards.RecipeCard, flapjacks: cards.RecipeCard }
+
+fn view(page: Page): ui.Element => ui.column(gap: 16, children: [
+    ui.nest(cards.RecipeCard.ui(page.pancakes), fn(next) => page->set("pancakes", next)),
+    ui.nest(cards.RecipeCard.ui(page.flapjacks), fn(next) => page->set("flapjacks", next)),
+])
+
+fn card(recipe: recipes.Recipe, servings: int): cards.RecipeCard {
+    return {title: recipe.title, steps: recipe.steps, servings: servings, open: false}
+}
+
+let page = Page(card(recipes.pancakes(), 4), card(recipes.flapjacks(), 2))
+ui.window("Recipes", page, view, width: 420, height: 360)

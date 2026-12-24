@@ -137,7 +137,7 @@ ui.window("Order", Order(), view)
 | `list(count, row, height:)` | Asks only for the rows near the screen. Every row has the same height |
 | `grid(columns, ...)` | Equal columns |
 
-Every element takes `width`, `margin`, `padding` and `background` in its `style`.
+Every element takes `width`, `margin`, `paddingX`, `paddingY` and `background` in its `style`.
 
 ## What a click reaches
 

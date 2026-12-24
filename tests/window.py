@@ -204,7 +204,7 @@ echo ui.window("Menus", 1, view)
 
 REFUSED = '''import "kscript/desktop" as ui
 fn said(code: string): string {
-    try { ui.window("refused with {code}", 0, fn(now) => ui.text("")) } catch error: Desktop { return error.message }
+    try { ui.window("refused with {code}", 0, fn(now) => ui.text("")) } catch Desktop as error { return error.message }
     return ""
 }
 for code in ["same-mod_n", "keys-mod_shift_q", "edits-mod_c", "colour-red-ish"] { echo said(code) }

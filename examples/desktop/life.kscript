@@ -1,0 +1,81 @@
+// Conway's Game of Life. Click cells to draw, then press Play.
+import "kscript/desktop" as ui
+import "./components/stat.kscript" as parts
+import "./lib/life.kscript" as life
+import "./lib/patterns.kscript" as shapes
+
+struct Lab {
+    world: life.World,
+    playing: bool = false,
+    speed: duration = 150ms,
+    soup: int = 30,
+}
+
+/// The lab with another board. Only the timer keeps it running.
+fn at(lab: Lab, world: life.World): Lab => lab->set("world", world)->set("playing", false)
+
+fn tick(lab: Lab): Lab {
+    let world = life.advance(lab.world)
+    return lab->set("world", world)->set("playing", world.cells->contains(1))
+}
+
+fn cell(lab: Lab, place: int): ui.Element {
+    let alive = lab.world.cells[place] == 1
+    let look = {width: 16, height: 16, radius: 2, background: alive ? "#4ade80" : "#0b1220"}
+    return ui.box(ui.text(""), label: "Cell {place}", key: "{place}", style: look, onClick: fn() => at(lab, life.flip(lab.world, place)))
+}
+
+fn view(lab: Lab): ui.Element {
+    let world = lab.world
+    let now = life.summary(world)
+    let muted = {color: "#94a3b8"}
+    let play = fn() => lab->set("playing", not lab.playing)
+    let step = fn() => at(lab, life.advance(world))
+    let soup = fn() => at(lab, life.soup(world, lab.soup))
+    let clear = fn() => at(lab, life.clear(world))
+    let patterns = shapes.patterns()
+    let about = patterns->has(world.pattern) ? patterns[world.pattern].about : "Your own pattern."
+    return ui.column(gap: 12, style: {paddingX: 16, paddingY: 16, background: "#0f172a"}, children: [
+        ui.menu("Life", [
+            ui.item(lab.playing ? "Pause" : "Play", play, keys: "mod+p", key: "play"),
+            ui.item("Step", step, keys: "mod+right"),
+            ui.line(),
+            ui.item("Random soup", soup, keys: "mod+r"),
+            ui.item("Clear", clear, keys: "mod+backspace"),
+        ]),
+        ui.timer(lab.speed, fn() => tick(lab), running: lab.playing),
+        ui.column(gap: 4, children: [
+            ui.text("Life Lab", style: {size: 26, weight: "bold", color: "#e2e8f0"}),
+            ui.text("Conway's Game of Life, written in KScript. Click cells to draw, then press Play.", style: muted),
+        ]),
+        ui.row([
+            ui.button(lab.playing ? "Pause" : "Play", play, primary, style: {width: 80}, key: "play"),
+            ui.button("Step", step),
+            ui.button("+10", fn() => at(lab, life.advance(world, 10))),
+            ui.button("+50", fn() => at(lab, life.advance(world, 50))),
+            ui.spacer(8),
+            ui.text("Speed", style: muted),
+            ui.select("Speed", [ui.choice("Slow", 400ms), ui.choice("Normal", 150ms), ui.choice("Fast", 40ms)], lab.speed, fn(speed: duration) => lab->set("speed", speed)),
+            ui.text("Pattern", style: muted),
+            ui.select("Pattern", patterns->keys()->map(fn(name) => ui.choice(patterns[name].title, name)), world.pattern, fn(name: string) => at(lab, life.choose(world, name)), placeholder: "Your own"),
+        ], wrap),
+        ui.row([
+            ui.button("Random soup", soup),
+            ui.tip(ui.slider("Soup", lab.soup, fn(percent) => lab->set("soup", percent->round()), min: 5, max: 80, step: 5, style: {width: 140}), "How full the soup is"),
+            ui.text("{lab.soup}%", style: {color: "#94a3b8", width: 40}),
+            ui.checkbox("Wrap edges", world.wrap, fn(wrap) => lab->set("world", world->set("wrap", wrap)), style: {color: "#e2e8f0"}),
+            ui.button("Clear", clear),
+        ], wrap),
+        ui.text(about, style: {color: "#cbd5e1"}),
+        ui.box(style: {background: "#1e293b", paddingX: 6, paddingY: 6, radius: 6}, child: ui.grid(life.columns, gap: 1, children: (0..world.cells.length)->map(fn(place) => cell(lab, place)))),
+        ui.row([
+            parts.stat("Generation", "{world.generation}"),
+            parts.stat("Alive", "{now.alive} ({now.density}%)"),
+            parts.stat("Born", "{world.births}"),
+            parts.stat("Died", "{world.deaths}"),
+            parts.stat("Status", now.status),
+        ], gap: 24, wrap),
+    ])
+}
+
+ui.window("Life Lab", Lab(life.open("gliderGun")), view, width: 760, height: 720, frame: {scheme: "dark"})
