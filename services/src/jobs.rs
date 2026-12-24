@@ -3,6 +3,7 @@
 //! operation in one step. README.md, "What a queue store promises", is the
 //! contract that jobs/tests.rs checks on every store.
 mod pg;
+mod redis;
 mod sqlite;
 #[cfg(test)]
 mod tests;
@@ -132,6 +133,8 @@ pub struct Place {
     pub url: String,
     pub ca: Option<String>,
     pub name: Option<String>,
+    /// `privateNetwork` of the configuration, for Redis without TLS.
+    pub private: bool,
 }
 
 fn queue(name: &str) -> Result<&str> {
@@ -213,6 +216,7 @@ impl Jobs {
             url: path.to_owned(),
             ca: None,
             name: None,
+            private: false,
         })
     }
 
@@ -221,6 +225,14 @@ impl Jobs {
         if place.url.starts_with("postgres://") || place.url.starts_with("postgresql://") {
             let store = pg::Postgres::open(&place.url, place.ca.as_deref(), name)?;
             return Ok(Self(Box::new(store)));
+        }
+        if crate::redis::named(&place.url) {
+            let place = crate::redis::Place {
+                url: &place.url,
+                ca: place.ca.as_deref(),
+                private: place.private,
+            };
+            return Ok(Self(Box::new(redis::Redis::open(place, name)?)));
         }
         if place.ca.is_some() || name.is_some() || place.url.contains("://") {
             return Err("configuration");

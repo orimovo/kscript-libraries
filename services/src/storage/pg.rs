@@ -61,7 +61,7 @@ const POLL: Duration = Duration::from_millis(25);
 
 /// Trusts only the certificates in the configured file, never the public roots.
 /// The file follows the same ownership rules as the service configuration.
-fn connector(path: &str) -> Result<MakeRustlsConnect> {
+pub(crate) fn authority(path: &str) -> Result<ClientConfig> {
     const BAD: &str = "invalid_database";
     let path = Path::new(path);
     let meta = path.symlink_metadata().map_err(|_| BAD)?;
@@ -96,16 +96,19 @@ fn connector(path: &str) -> Result<MakeRustlsConnect> {
     if roots.is_empty() {
         return Err(BAD);
     }
+    trusting(roots)
+}
+
+pub(crate) fn trusting(roots: RootCertStore) -> Result<ClientConfig> {
     // Deprecated for lacking post-quantum key exchange. It is the provider the
     // HTTP client already links, and builds on every release platform.
     #[allow(deprecated)]
     let provider = ring::default_provider();
-    let tls = ClientConfig::builder_with_provider(Arc::new(provider))
+    Ok(ClientConfig::builder_with_provider(Arc::new(provider))
         .with_safe_default_protocol_versions()
-        .map_err(|_| BAD)?
+        .map_err(|_| "invalid_database")?
         .with_root_certificates(roots)
-        .with_no_client_auth();
-    Ok(MakeRustlsConnect::new(tls))
+        .with_no_client_auth())
 }
 
 fn start(config: &Config, tls: Option<MakeRustlsConnect>, setup: &str) -> Result<Client> {
@@ -224,7 +227,7 @@ impl Target {
                     return Err("invalid_database");
                 }
                 config.channel_binding(ChannelBinding::Require);
-                Some(connector(path)?)
+                Some(MakeRustlsConnect::new(authority(path)?))
             }
         };
         config.connect_timeout(Duration::from_secs(5));

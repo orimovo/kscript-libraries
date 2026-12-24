@@ -654,7 +654,7 @@ dependencies = [
 
 [[package]]
 name = "kscript-services"
-version = "0.1.0-rc.20"
+version = "0.1.0-rc.21"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -671,6 +671,7 @@ dependencies = [
  "sha2 0.11.3",
  "tokio",
  "tokio-postgres-rustls",
+ "webpki-roots",
 ]
 
 [[package]]

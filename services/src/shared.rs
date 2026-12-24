@@ -3,6 +3,7 @@
 //! to a file of one host or a server that many hosts reach. The store owns the
 //! clock. Keys and lock tokens are stored as digests only.
 mod pg;
+mod redis;
 mod sqlite;
 #[cfg(test)]
 mod tests;
@@ -142,7 +143,13 @@ fn entry<'a>(key: &'a str, data: &'a str, ttl: &str) -> Result<Entry<'a>> {
 }
 
 impl Shared {
-    pub fn open(config: Config) -> Result<Self> {
+    #[cfg(test)]
+    fn open(config: Config) -> Result<Self> {
+        Self::open_with(config, false)
+    }
+
+    /// `private` is `privateNetwork` of the configuration.
+    pub fn open_with(config: Config, private: bool) -> Result<Self> {
         if !(1..=1_048_576).contains(&config.max_entries)
             || !(1..=1 << 30).contains(&config.max_bytes)
             || !(1..=1_048_576).contains(&config.max_keys)
@@ -158,6 +165,14 @@ impl Shared {
         Ok(Self(match (config.path, config.url) {
             (Some(path), None) if ca.is_none() && name.is_none() && !path.contains("://") => {
                 Box::new(sqlite::Sqlite::open(&path, limits)?)
+            }
+            (None, Some(url)) if crate::redis::named(&url) => {
+                let place = crate::redis::Place {
+                    url: &url,
+                    ca,
+                    private,
+                };
+                Box::new(redis::Redis::open(place, name, limits)?)
             }
             (None, Some(url)) => Box::new(pg::Postgres::open(&url, ca, name, limits)?),
             _ => return Err("configuration"),
