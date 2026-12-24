@@ -698,10 +698,12 @@ fn seenColumns(columns: list<document.Column>, before: Seen): Seen {
     return seen
 }
 
-/// The document as a Word file, for `response.download` or `io.replaceBytes`. A person can change everything in it: headings, lists, tables, captions, footnotes and formulas are the real ones of Word.
+/// The document as a Word file, for `routes.bytes` or `io.replaceBytes`. A person can change everything in it: headings, lists, tables, captions, footnotes and formulas are the real ones of Word.
 /// `font` is the name of a font for the text, which has to be on the computer of the reader.
 /// The same document gives the same bytes. Throws TooLarge when the file would have more than fits, and document.DocumentError.
 @example {
+    import "kscript/document" as document
+
     let file = word.bytes(document.new(title: "Birds")->text("Three owls."))
     assert(file->slice(0, 2) == "PK"->toBytes())
 }

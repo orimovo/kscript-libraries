@@ -5,6 +5,8 @@
     "kscript/component": { "path": "kscript-component" },
     "kscript/convert": { "path": "kscript-convert" },
     "kscript/csv": { "path": "kscript-csv" },
+    "kscript/i18n": { "path": "kscript-i18n" },
+    "kscript/invoice": { "path": "kscript-invoice" },
     "kscript/io": { "path": "kscript-io", "labels": ["io", "web"] },
     "kscript/http": { "path": "kscript-http", "labels": ["http", "web"] },
     "kscript/document": { "path": "kscript-document" },
@@ -12,6 +14,7 @@
     "kscript/json": { "path": "kscript-json" },
     "kscript/job": { "path": "kscript-job", "service": true },
     "kscript/mail": { "path": "kscript-mail", "service": true },
+    "kscript/latex": { "path": "kscript-latex" },
     "kscript/markdown": { "path": "kscript-markdown" },
     "kscript/middleware": { "path": "kscript-middleware" },
     "kscript/oidc": { "path": "kscript-oidc", "service": true, "labels": ["web"] },
@@ -27,6 +30,8 @@
     "kscript/terminal": { "path": "kscript-terminal" },
     "kscript/view": { "path": "kscript-view" },
     "kscript/web": { "path": "kscript-web" },
-    "kscript/worker": { "path": "kscript-worker", "service": true }
+    "kscript/word": { "path": "kscript-word" },
+    "kscript/worker": { "path": "kscript-worker", "service": true },
+    "kscript/zip": { "path": "kscript-zip" }
   }
 }
