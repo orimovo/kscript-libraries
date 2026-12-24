@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# The packaged service and applications that use it, with a private PostgreSQL
+# socket. Linux only. Needs KSCRIPT_CATALOG. libraries.yml and branch.yml run it.
+#   bash tools/test_services.sh toolchain/target/release/kscript SERVICE
+set -euo pipefail
+cli=$1
+service=$2
+chmod 700 "$service"
+if [[ "${STABLE_EDITOR:-}" == true ]]; then
+  python3 -B tools/catalog.py --editor target/catalog/kscript-ide.vsix --output target/test-catalog
+  export KSCRIPT_CATALOG="$PWD/target/test-catalog/kscript-libraries-v1.json"
+fi
+python3 -B tests/provider_dispatch.py "$cli"
+python3 -B libraries/kscript-run/tests/plans.py "$cli"
+python3 -B libraries/kscript-convert/tests/check.py "$cli"
+for package in server systemd; do
+  python3 -B "providers/kscript-$package/tests/check.py" "$cli" --native
+done
+python3 -B providers/kscript-server/tests/stack.py "$cli"
+python3 -B tests/deploy_steps.py "$cli"
+python3 -B providers/kscript-docs-site/tests/check.py "$cli"
+python3 -B providers/kscript-static-site/tests/check.py "$cli"
+for package in fly kubernetes backups; do
+  python3 -B "providers/kscript-$package/tests/plans.py" "$cli"
+done
+for package in service-plan routes; do
+  python3 -B "libraries/kscript-$package/tests/plans.py" "$cli"
+done
+python3 -B tests/adapter_integrity.py "$cli" "$KSCRIPT_CATALOG"
+pgbin="$(pg_config --bindir)"
+export PATH="$pgbin:$PATH"
+pgdir="$(mktemp -d)"
+initdb --auth-local=trust --auth-host=reject -D "$pgdir/data"
+pg_ctl -D "$pgdir/data" -o "-k $pgdir -h ''" -l "$pgdir/log" -w start
+trap 'pg_ctl -D "$pgdir/data" -m fast -w stop' EXIT
+createdb -h "$pgdir" kscript_test
+socket=$(python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1],safe=""))' "$pgdir")
+export KSCRIPT_TEST_POSTGRES="postgresql://$(id -un)@$socket/kscript_test?sslmode=disable"
+python3 -B tests/storage.py "$cli" "$service"
+python3 -B tests/service_reads.py "$cli" "$service"
+python3 -B tests/redis_reads.py "$cli"
+python3 -B tests/storage.py "$cli" "$service" --entry storage-relations.test.kscript
+python3 -B tests/storage.py "$cli" "$service" --entry storage-many.test.kscript
+python3 -B tests/storage.py "$cli" "$service" --entry storage-where.test.kscript
+python3 -B tests/storage.py "$cli" "$service" --entry storage-targets.test.kscript
+python3 -B tests/orm_queries.py "$cli" "$service"
+python3 -B tests/migration.py "$cli" "$service"
+unset KSCRIPT_TEST_POSTGRES
+python3 -B tests/identity.py "$cli" "$service"
+python3 -B tests/browser_auth.py "$cli" "$service"
+python3 -B tests/oidc.py "$cli" "$service"
+python3 -B tests/portable.py "$cli"
+python3 -B tests/openapi.py "$cli" "$service"
+python3 -B tests/mail.py "$cli" "$service"
+python3 -B tests/ai.py "$cli" "$service"
+python3 -B tests/queue_ops.py "$cli" "$service"
+python3 -B tests/workers.py "$cli" "$service"
+python3 -B tests/shared_state.py "$cli" "$service"
+python3 -B tests/job_blocks.py "$cli" "$service"
+python3 -B tests/view_render.py "$cli"
+python3 -B tests/view_page.py "$cli"
+python3 -B tests/component_form.py "$cli"
+python3 -B tests/webstack.py "$cli" "$service"
+python3 -B tests/reactive.py "$cli" "$service"
+python3 -B tests/component_client.py "$cli" "$service"
+python3 -B tests/application.py "$cli" "$service"
+python3 -B tests/fullstack.py "$cli" "$service"
+python3 -B tests/issues_web.py "$cli" "$service"
+python3 -B tests/readme_examples.py "$cli" "$service"
+python3 -B tests/delivery.py "$cli" "$service"

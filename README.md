@@ -113,6 +113,15 @@ echo xml.write(book)
 
 ## Verify a change
 
+Push the branch and read its run:
+
+| Run | Starts | Covers |
+| --- | --- | --- |
+| [Branch tests](.github/workflows/branch.yml) | Every push to a branch without an open PR, or `gh workflow run branch.yml --ref BRANCH` | Every check on Linux, with kscript-lang main. `-f compiler=BRANCH` tests with an unmerged kscript-lang branch instead |
+| [KScript libraries](.github/workflows/libraries.yml) | Every PR and merge, or `gh workflow run libraries.yml --ref BRANCH` | Linux, Windows, macOS, ARM64 and released compilers. Only its `ci-ok` lets a PR merge |
+
+`gh run list --branch BRANCH` finds a run and `gh run view RUN_ID --log-failed` shows what failed. An older branch needs these files first, so merge main into it. Both runs use the lists in [tools/test_packages.sh](tools/test_packages.sh) and [tools/test_services.sh](tools/test_services.sh). Add a new check there.
+
 The [workflow](.github/workflows/libraries.yml) pins the language host, checks the candidate MCP and LSP packages with real client transcripts, then runs the package tests on both the VM and standalone programs. The native tests require a Rust toolchain on the test machine. For the web tests use a KScript CLI with host support and allow a temporary loopback listener.
 
 ```sh
