@@ -193,7 +193,7 @@ http.respond(request, http.ok, "ok", cookies: [{name: "theme", value: "dark", ma
 | `RateLimit`, `RateLimit-Policy` | up to 256 printable characters |
 | `WWW-Authenticate` | `Bearer realm="…"` or `Basic realm="…"`, on 401 only |
 
-Any other name, a repeated name, a control or non-ASCII character or a longer value throws `HttpResponse`. A 500 or 503 keeps only `Retry-After` and `RateLimit*`.
+Any other name, a repeated name, a control or non-ASCII character or a longer value throws `HttpResponse`. A server error keeps only `Retry-After` and `RateLimit*`.
 
 `cookies:` takes up to 8 `http.Cookie` records. `Secure` and `Path=/` are fixed, `sameSite` defaults to `Strict` (or `Lax`), `httpOnly` defaults to `true` and `maxAge` is at most one year. `domain` must be a `cookieDomains` entry. Names starting `__Host-kscript` are reserved for `setCookie:`. A reply with any cookie needs `no-store` or a `private…` cache value.
 

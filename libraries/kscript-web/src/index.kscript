@@ -151,6 +151,7 @@ fn expectedType(raw: map): string {
 
 fn sentence(code: string, expected: string, fields: list<string>): string {
     if code == "KS_FIELD" => return "Fill in this field."
+    if code == "unknown" => return "There is no such field."
     if code == "KS_PRIVATE" => return "This field cannot be set."
     if fields.length > 0 => return "Check these fields together: {fields->join(", ")}."
     // The `ask` lines of a form, and what a database refused for its field.
@@ -190,7 +191,9 @@ fn toProblem(raw: map): Problem {
     let named: list = raw->get("fields", []) catch => []
     let fields: list<string> = named->map(fn(name) => declared(name))->filter(fn(name) => name != "")->take(64)
     let words = given(raw)
-    let found: Problem = {path: path, expected: expected, message: words == "" ? sentence(code, expected, fields) : words, code: code}
+    // A missing field names its type. A key that a strict mapping does not know has none.
+    let extra = code == "KS_FIELD" and raw->get("expected", null) == ""
+    let found: Problem = {path: path, expected: expected, message: words == "" ? sentence(extra ? "unknown" : code, expected, fields) : words, code: code}
     return fields.length == 0 ? found : {path: path, expected: expected, message: found.message, code: code, fields: fields}
 }
 

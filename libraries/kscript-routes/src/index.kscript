@@ -606,7 +606,7 @@ fn wait(err: map): string {
     let given: any = err->get("retryAfter", null)
     let time: duration? = given->type() == "duration" ? given : null
     let whole: int? = given->type() == "int" ? given : null
-    let seconds = time == null ? whole ?? -1 : (time.ms + 999)->divFloor(1000)
+    let seconds = time == null ? whole ?? -1 : time.ms < 0 ? -1 : (time.ms + 999)->divFloor(1000)
     return seconds < 0 or seconds > 999999999 ? "" : "{seconds}"
 }
 

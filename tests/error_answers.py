@@ -33,6 +33,7 @@ SILENT = [
     ("/named/slow", 429, "60"),
     ("/named/words", 429, None),
     ("/named/past", 429, None),
+    ("/named/early", 429, None),
     ("/named/down", 503, "5"),
     ("/copied", 500, None),
     ("/guarded", 429, "60"),
@@ -44,6 +45,8 @@ TAKEN = {"error": "SeatTaken", "message": "That seat is taken"}
 EXPOSED = [
     ("/seat", 409, TAKEN, None),
     ("/stock", 409, {"error": "OutOfStock", "message": "Only 2 left", "data": {"sku": "A1", "left": 2}}, None),
+    # Not even that a hidden field is null.
+    ("/empty", 409, {"error": "OutOfStock", "message": "Only 2 left", "data": {"sku": "A1", "left": 2}}, None),
     ("/down", 502, {"error": "Down", "message": "Back at nine"}, None),
     ("/teapot", 418, {"error": "Teapot", "message": ""}, None),
     ("/limited", 429, {"error": "Limited", "message": "Wait a moment", "data": {"retryAfter": 60}}, "60"),
@@ -95,6 +98,13 @@ def exercise(command, cwd):
         found = sorted(item["path"] for item in json.loads(body)["problems"])
         assert (status, found) == (422, ["owner.login", "stargazers_count", "top-topics"]), body
         assert "many" not in body, body
+
+        # A key that a strict mapping does not know is no field to fill in.
+        status, _, _, body = ask(address, "/owners", "POST", data={"user": {"login": "a", "is-admin": True}, "<b>": 1})
+        told = {item["path"]: item for item in json.loads(body)["problems"]}
+        assert (status, sorted(told)) == (422, ["", "id", "user.is-admin"]), body
+        assert told["user.is-admin"]["expected"] == "" and "Owner" not in body, body
+        assert told["user.is-admin"]["message"] == told[""]["message"] != told["id"]["message"], body
         assert server.poll() is None
 
 
