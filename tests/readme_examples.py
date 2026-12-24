@@ -42,6 +42,8 @@ INVENTORY = {
     7: "queue",
     8: "auth routes",
 }
+# The files that an example saves, and how they start.
+SAVES = {"word:1": {"birds.docx": b"PK"}, "zip:1": {"may.zip": b"PK"}, "invoice:1": {"invoice.pdf": b"%P", "invoice.docx": b"PK"}}
 # Not UTF-8 text.
 PICTURE = b"\x89PNG\r\n\x1a\n\x00\xff"
 # What a person types.
@@ -264,6 +266,10 @@ def exercise(cli, version, service, root, case, code, first):
         for name in ("Regular", "Bold"):
             (data / f"fonts/{name}.ttf").write_bytes(font(name=name))
         grants = ["--read", data, "--edit", data]
+    if case in SAVES:
+        data = app / "data"
+        data.mkdir()
+        grants = ["--edit", data]
     if case in ("io:2", "io:3", "io:4"):
         data = app / "data"
         (data / "sub").mkdir(parents=True)
@@ -300,7 +306,7 @@ def exercise(cli, version, service, root, case, code, first):
         run("test", entry)
     elif case == "web:2":
         run("test", entry)
-    elif case.startswith(("http:", "web:", "routes:")) or case in ("auth:2", "pdf:2"):
+    elif case.startswith(("http:", "web:", "routes:")) or case in ("auth:3", "pdf:2", "word:2"):
         public = []
         if case == "http:2":
             (app / "public").mkdir()
@@ -330,7 +336,7 @@ def exercise(cli, version, service, root, case, code, first):
                         assert reply.startswith(b"HTTP/1.1 422 ") and json.loads(reply.partition(b"\r\n\r\n")[2])["path"] == "page", reply
                     else:
                         verify(reply, status, body)
-            elif case == "auth:2":
+            elif case == "auth:3":
                 # Nobody is signed in, so no session service is needed.
                 verify(send(address, b"GET /sign-in HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"Sign in")
                 verify(send(address, b"GET /account HTTP/1.1\r\n" + HOST + b"\r\n"), 403)
@@ -388,6 +394,9 @@ def exercise(cli, version, service, root, case, code, first):
             elif case == "pdf:2":
                 reply = send(address, b"GET /invoices/7 HTTP/1.1\r\n" + HOST + b"\r\n")
                 assert b'filename="invoice-7.pdf"' in reply and b"\r\n\r\n%PDF-" in reply, reply[:900]
+            elif case == "word:2":
+                reply = send(address, b"GET /letters/Ann HTTP/1.1\r\n" + HOST + b"\r\n")
+                assert b'filename="letter.docx"' in reply and b"\r\n\r\nPK" in reply, reply[:900]
             elif case == "http:3":
                 request = b"POST /message HTTP/1.1\r\n" + HOST + b"Content-Length: 3\r\n\r\ntea"
                 verify(send(address, request), 201, b"tea")
@@ -406,6 +415,8 @@ def exercise(cli, version, service, root, case, code, first):
             assert (folder / name).read_text(encoding="utf-8") == expected
         if case in ("pdf:1", "pdf:4"):
             assert [path.read_bytes()[:5] for path in data.glob("*.pdf")] == [b"%PDF-"]
+        if case in SAVES:
+            assert {path.name: path.read_bytes()[:2] for path in data.iterdir()} == SAVES[case]
         if case == "io:2":
             assert (data / "count.txt").read_text(encoding="utf-8") == "1"
         if case == "io:3":
