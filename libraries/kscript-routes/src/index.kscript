@@ -15,8 +15,15 @@ export interface Redirect { location: string, status: http.StatusCode, setCookie
 /// another handler or confuse a guard's 404 with an unmatched route.
 export interface Scope {
     request: http.Request, status: http.StatusCode, selected: bool, allow: list<string>,
-    prefix: string, parents: list, params: map
+    prefix: string, parents: list, params: map, limit?: BodyLimit, files?: int, paused?: bool
 }
+/// The most bytes one route reads, for `->bodyLimit(4096)`. It can only lower
+/// what the route reads without it: 917,504 bytes, or what the files of its
+/// typed handler may hold.
+export type BodyLimit with [int] { min: 1, max: 1073741824 }
+/// Files of the `--public` folder, for a handler that returns them. `prefix` is
+/// the start of the request path that is not part of the file name.
+export interface Files { prefix: string }
 
 fn apply(status: http.StatusCode, policy: gate.Guard?): http.StatusCode {
     if status != http.ok or policy == null { return status }
@@ -27,7 +34,9 @@ fn apply(status: http.StatusCode, policy: gate.Guard?): http.StatusCode {
 
 /// Starts a Scope for the incoming request, or the given one. An optional guard is evaluated first and can set a failure status before any route is selected.
 export fn block(with: gate.Guard? = null, request: http.Request? = null): Scope {
-    let received: http.Request = request ?? http.receive()
+    let given: http.Request = request ?? http.receive()
+    // Only the selected route says whether it takes a form of this size.
+    let received: http.Request = given.waiting == null ? given : adding(given, "status", http.ok)
     // A path that does not decode answers 400 before any route or guard.
     let incoming: http.Request = received.status == http.ok and codec.pathSegments(received.path) == null ? refused(received) : received
     return {request: incoming, status: apply(incoming.status, with), selected: false, allow: [],
@@ -87,8 +96,9 @@ export fn leaveGroup(self: Scope): Scope {
 fn restrict(self: Scope, guard: gate.Guard): Scope {
     if not self.selected { return self }
     let status = apply(self.status, guard)
+    if status == http.ok { return self }
     return {request: self.request, status: status, selected: true, allow: [],
-            prefix: self.prefix, parents: self.parents, params: status == http.ok ? self.params : {}}
+            prefix: self.prefix, parents: self.parents, params: {}}
 }
 
 /// The compiler lowers `->use(check)` and `group(prefix, use: check)` to an
@@ -109,6 +119,14 @@ export fn guardCan(self: Scope, allowed: bool, failure: gate.FailureStatus = htt
     if allowed or not matches(self) { return self }
     return restrict(self, gate.guard(false, failure))
 }
+
+/// `->asks(budget)` and `group(prefix, asks: budget)` name who may ask how
+/// often. The `ask` lines of a typed body read the database, and guests reach
+/// them before any sign-in. The compiler calls `budget(…)` in the application
+/// just before the first question, asks the model there and passes only the
+/// decision here. A request over its budget gets 429 and never the handler.
+@internal
+export fn guardAsks(self: Scope, allowed: bool): Scope => allowed ? self : adding(self, "paused", true)
 
 /// A deferred policy sees only the selected request after earlier guards pass.
 @internal
@@ -150,7 +168,7 @@ fn select(self: Scope, methods: list<http.Method>, path: string): Scope {
     }
     if selected {
         return {request: self.request, status: self.status, selected: true, allow: [],
-                prefix: self.prefix, parents: self.parents, params: params}
+                prefix: self.prefix, parents: self.parents, params: params, files: self.files}
     }
     return {request: self.request, status: self.status, selected: false, allow: allow,
             prefix: self.prefix, parents: self.parents, params: {}}
@@ -281,54 +299,57 @@ export fn url(name: RouteName, values?: map): string {
 }
 
 /// True when a route was selected and neither the guard status nor the request status is a failure.
-export fn matches(self: Scope): bool => self.selected and self.status == http.ok and self.request.status == http.ok
+export fn matches(self: Scope): bool => self.selected and self.status == http.ok and self.request.status == http.ok and (self.request.waiting == null or self.files != null)
 
 /// The raw request, for `fn show(request: http.Request)`. Handlers take only
 /// what they use. The compiler supplies each parameter by its kind.
 export fn request(self: Scope): http.Request => self.request
 
-// "json" or "form" for a UTF-8 body this library reads, else "".
-fn bodyKind(request: http.Request): string {
-    if request.method in [http.Method.GET, http.Method.HEAD] { return "" }
-    let mime = request.headers->get("content-type", "")->lower()
-    let media = mime->before(";")->trim()
-    let charset = mime->contains(";") ? mime->after(";")->trim() : "charset=utf-8"
-    if charset != "charset=utf-8" { return "" }
-    if media == "application/json" { return "json" }
-    return media == "application/x-www-form-urlencoded" ? "form" : ""
+/// Before a route whose handler takes files. The compiler gives the most that
+/// they may hold together, from the `rule size` lines of their types. The form
+/// around them has 64 KiB more. A route chosen before this one keeps its own
+/// limit.
+@internal
+export fn expectFiles(self: Scope, bytes: int): Scope {
+    let size = self.request.waiting
+    return size == null or self.selected or size > bytes + 65536 ? self : adding(self, "files", bytes)
 }
 
-// Strict JSON within the form body limit. `ok` is false for anything else.
-fn parsedJson(body: string): map {
-    if body.length > 8192 { return {ok: false, value: null} }
-    let value = body->parseJson() catch Type => return {ok: false, value: null}
-    return {ok: true, value: value}
+/// Reads such a form just before the typed body, so nobody whom a guard, a
+/// parameter such as `user: auth.User` or the handler's `->can` refuses sends a
+/// file. A route that was not chosen leaves nothing to the next.
+@internal
+export fn takeFiles(self: Scope): Scope {
+    if self.files == null or self.request.waiting == null { return self }
+    if not self.selected { return adding(self, "files", null) }
+    return matches(self) ? adding(self, "request", http.accept(self.request)) : self
 }
 
-/// The decoded request body, for a handler parameter typed by an interface
-/// such as `input: NewBook`. A URL-encoded form or a JSON object in UTF-8 is
-/// read. A repeated form field, a malformed form, a JSON value that is not an
-/// object or any other media type gives `null`, which the compiler turns into
-/// `reject`. JSON that does not parse also gives `null`, and `reject` answers
-/// 400 for it. The compiler converts the text of each declared field and
-/// checks the interface before the handler runs.
-export fn input(self: Scope): map? {
-    let request = self.request
-    let kind = bodyKind(request)
-    if kind == "" { return null }
-    if kind == "json" {
-        let value = parsedJson(request.body).value
-        return value->type() == "map" ? value : null
-    }
-    let decoded = codec.decode(request.body, form: true)
-    if decoded.error != null { return null }
-    var fields = {}
-    for pair in decoded.pairs {
-        if fields->has(pair[0]) { return null }
-        fields = fields->set(pair[0], pair[1])
-    }
-    return fields
+/// `->bodyLimit(4096)` refuses a larger body with 413 before the handler runs. It counts bytes, for any kind of body.
+@internal
+export fn modifyBodyLimit(self: Scope, bytes: BodyLimit): Scope {
+    if not matches(self) { return self }
+    let sent = self.request.headers->get("content-length", null)
+    let size = sent == null ? self.request.body->utf8Bytes().length : "{sent}"->toInt()
+    if size <= bytes { return self }
+    let refused = restrict(self, gate.guard(false, http.badRequest))
+    return adding(adding(refused, "status", http.contentTooLarge), "limit", bytes)
 }
+
+fn posted(request: http.Request): bool => request.headers->get("content-type", "")->lower()->before(";")->trim() in ["application/x-www-form-urlencoded", "multipart/form-data"]
+
+/// The fields of a posted form, for a handler parameter typed by an interface
+/// such as `input: NewBook`. A name sent more than once is a list, and a field
+/// typed `http.Upload` takes a file of a `multipart/form-data` form. The
+/// compiler reads each field as its declared type and checks the interface
+/// before the handler runs. Null for any other body, or one that cannot be read.
+@internal
+export fn form(self: Scope): map? => posted(self.request) ? web.body(self.request).values : null
+
+/// The JSON object of the body for the same parameter, when no form was
+/// posted. JSON has its own types, so its text is never read as a number. A
+/// body that cannot be read gives `null`, which the compiler turns into `reject`.
+export fn input(self: Scope): map? => posted(self.request) ? null : web.body(self.request).values
 
 /// A typed handler parameter reads its path segment
 /// first, then the first query pair with the same name. The compiler
@@ -379,9 +400,32 @@ export fn handleRedirect(self: Scope, value: Redirect): bool {
     return http.respond(self.request, value.status, location: value.location, setCookie: value.setCookie ?? "")
 }
 
+/// Serves the files of the `--public` folder, such as
+/// `get("/static/:rest*", routes.files)`. The part `:rest*` matched is the file
+/// name. A missing file answers 404.
+export fn files(request: http.Request, rest: string): Files {
+    let path = request.path
+    return {prefix: path->endsWith("/" + rest) ? path->slice(0, path.length - rest.length) : path + "/"}
+}
+
+/// A handler returning `Files` sends the file itself, so nothing is sent after it.
+@internal
+export fn handleFiles(self: Scope, value: Files): bool {
+    if not matches(self) { return finish(self) }
+    // The adapter sends its own 404, and nothing for a path outside the prefix.
+    return http.serveFile(self.request, value.prefix) or http.respond(self.request, http.notFound)
+}
+
 /// Sends a web.Response for the selected route with its status, content type and location. A body is dropped for any server error status unless `failure` built the response. Falls back to finish when no route matched.
 export fn handle(self: Scope, value: web.Response): bool {
     if not matches(self) { return finish(self) }
+    let name = value.fileName
+    if name != null {
+        let show: bool = value.show ?? false
+        let data = value.data
+        if data != null => return http.respondBytes(self.request, data, name, show, value.status, headers: value.headers ?? {}, cookies: value.cookies ?? [], setCookie: value.setCookie ?? "")
+        return http.respondFile(self.request, value.file, name, show, headers: value.headers ?? {}, cookies: value.cookies ?? [], setCookie: value.setCookie ?? "")
+    }
     let expose: bool = value.expose ?? false
     let body = value.status >= http.internalServerError and not expose ? "" : value.body
     return http.respond(self.request, value.status, body, contentType: value.contentType, location: value.location ?? "", setCookie: value.setCookie ?? "", headers: value.headers ?? {}, cookies: value.cookies ?? [], expose: expose)
@@ -425,8 +469,8 @@ fn sessionCookie(value: string): string {
     return value
 }
 
-// Copies a response with one field set, keeping every other field.
-fn adding(response: map, key: string, value: any): map => response->set(key, value)
+// Copies a response or a Scope with one field set, keeping every other field.
+fn adding(record: map, key: string, value: any): map => record->set(key, value)
 
 /// Adds the session cookie that `auth.browserLogin` and its siblings return to a redirect, such as `routes.redirect(home)->withCookie(cookie)`. Cookies never ride on a server error.
 export fn withCookie(self: Redirect, cookie: string): Redirect => {location: self.location, status: self.status, setCookie: sessionCookie(cookie)}
@@ -477,10 +521,53 @@ export fn html(markup: string, status: http.StatusCode = http.ok): web.Response 
 /// Builds a JSON web.Response from already encoded text and the given status.
 export fn json(encoded: string, status: http.StatusCode = http.ok): web.Response => reply(encoded, "application/json", status)
 
+/// Answers with bytes the program made, such as an invoice as a PDF. The end of
+/// `name` decides the type, and the browser saves the file under that name.
+/// With `show` it opens a picture, PDF, sound, video or plain text instead.
+export fn bytes(data: bytes, name: string, show: bool = false, status: http.StatusCode = http.ok): web.Response {
+    return {status: status, body: "", contentType: http.mediaType(name), allow: "", fileName: name, data: data, show: show}
+}
+
+/// Answers with a file below the `--read` folder, such as
+/// `routes.file(http.file("reports/may.pdf"))`. Null answers 404. `name` is what
+/// the browser saves it as, and `show` opens it as in `bytes`.
+export fn file(file: http.File?, name?: string, show: bool = false): web.Response {
+    if file == null => return reply("", "text/plain", http.notFound)
+    let given: string = name ?? file.name
+    return {status: http.ok, body: "", contentType: http.mediaType(given), allow: "", fileName: given, file: file, show: show}
+}
+
 /// Answer 422 for a failure caught at a typed boundary:
 /// `let form: NewBook = raw catch Type => return routes.unprocessable(err)`.
 /// A handler that declares an interface parameter gets this without a catch.
 export fn unprocessable(err: map): web.Response => reply(web.invalidInput(err), "application/json", http.unprocessableContent)
+
+/// `->refused(bookPage)` shows a refused form again. The compiler asks this for
+/// the form to show. A caller that is not a browser with a form gives null, so
+/// it gets the JSON of `invalid`. `err.showable` comes from the declared type:
+/// no `hidden` or `private` field is in it. Without `err` the body could not be
+/// read, and the form keeps that status.
+@internal
+export fn refusal(self: Scope, err: map?): web.Form? {
+    let keep: list<string> = err == null ? [] : err->get("showable", [])
+    let form = web.form(self.request, keep: keep)
+    if not form.browser or (err == null and form.status == http.ok) => return null
+    if err == null => return form
+    let shown = form->refused(err)
+    return self.paused == true ? adding(shown, "status", http.tooManyRequests) : shown
+}
+
+/// The reply for the markup of that page.
+@internal
+export fn refusedHtml(self: Scope, markup: string): web.Response => reply(markup, "text/html", http.ok)
+
+/// Sends the page of a refused form with the status of the form, 422 unless the
+/// body could not be read. A page that returns `routes.html(…)->withHeader(…)`
+/// keeps its headers and cookies, and a status of its own other than 200.
+@internal
+export fn handleRefused(self: Scope, form: web.Form, page: web.Response): bool {
+    return handle(self, page.status == http.ok ? adding(page, "status", form.status) : page)
+}
 
 /// Sends the reply for an unhandled request: the failure status, 405 with an Allow header when the path matched other methods, or 404. Returns whether the reply was sent.
 export fn finish(self: Scope): bool {
@@ -489,7 +576,15 @@ export fn finish(self: Scope): bool {
     if request.status == http.methodNotAllowed {
         return http.respond(request, request.status, allow: "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
     }
-    if request.status != http.ok { return http.respond(request, request.status) }
+    if request.status != http.ok {
+        return http.respond(request, request.status, headers: request.status == http.serviceUnavailable ? {"Retry-After": "5"} : {})
+    }
+    if request.waiting != null and self.status == http.ok and self.files == null { return http.respond(request, http.contentTooLarge) }
+    let limit = self.limit
+    if self.selected and limit != null {
+        let body = "\{\"error\":\"too_large\",\"message\":\"This body is larger than this address reads.\",\"limit\":{limit}\}"
+        return http.respond(request, self.status, body, contentType: "application/json")
+    }
     if self.selected { return http.respond(request, self.status) }
     if self.allow.length > 0 { return http.respond(request, http.methodNotAllowed, allow: self.allow->join(", ")) }
     return http.respond(request, http.notFound)
@@ -500,6 +595,9 @@ export fn finish(self: Scope): bool {
 @internal
 export fn fail(self: Scope, err: map): bool {
     let kind = err.type
+    // `web.refuse` and a refused write name the fields they mean.
+    let named: list = err->get("errors", []) catch => []
+    if kind == "Validation" and named.length > 0 => return invalid(self, err)
     // A Type failure inside a handler is the server's own bug: 500 with no
     // body. Request input is rejected earlier through `invalid` (422).
     let status = kind == "NotFound" ? http.notFound
@@ -510,18 +608,31 @@ export fn fail(self: Scope, err: map): bool {
 }
 
 /// A handler parameter that is missing or does not convert. A path parameter
-/// answers 404 because the URL names nothing. A JSON body that does not parse,
-/// or is over 8192 characters, answers 400. Other input answers 422.
+/// answers 404 because the URL names nothing. A JSON body that does not parse
+/// answers 400 and a form over its limit 413. Other input answers 422. Each
+/// reply but the 404 is JSON with a message that says what to do.
 export fn reject(self: Scope, name: string): bool {
-    if self.params->has(name) { return http.respond(self.request, http.notFound) }
-    let unreadable = name == "body" and bodyKind(self.request) == "json" and not parsedJson(self.request.body).ok
-    return http.respond(self.request, unreadable ? http.badRequest : http.unprocessableContent)
+    let request = self.request
+    if self.params->has(name) { return http.respond(request, http.notFound) }
+    if name == "body" and not (request.method in [http.Method.GET, http.Method.HEAD]) {
+        let body = web.body(self.request)
+        if body.values == null {
+            let json = request.headers->get("content-type", "")->lower()->before(";")->trim() == "application/json"
+            let kept = body.status == http.contentTooLarge or (json and body.status == http.badRequest)
+            return http.respond(request, kept ? body.status : http.unprocessableContent, web.unreadable(body.message), contentType: "application/json")
+        }
+    }
+    // The compiler does not say which: the query has no such name, or its text does not convert.
+    let code = param(self, name) == null ? "KS_FIELD" : "KS_TYPE"
+    return http.respond(request, http.unprocessableContent, web.invalidInput({path: name, code: code}), contentType: "application/json")
 }
 
-/// A body that does not match the declared interface. The reply names only the
-/// field path and expected type, never the input or a message.
+/// A body that does not match the declared interface. The reply names each
+/// field that failed with its expected type and a message, never the input. A
+/// body nobody was asked about, because its budget was spent, answers 429.
 export fn invalid(self: Scope, err: map): bool {
-    return http.respond(self.request, http.unprocessableContent, web.invalidInput(err), contentType: "application/json")
+    let status = self.paused == true ? http.tooManyRequests : http.unprocessableContent
+    return http.respond(self.request, status, web.invalidInput(err), contentType: "application/json")
 }
 
 /// A provider returned nothing for a parameter that needs a value, such as

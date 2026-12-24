@@ -25,6 +25,8 @@ use std::{
 };
 
 type Reply = Result<Vec<String>, &'static str>;
+/// A reply that can end with bytes.
+type Answer = Result<wire::Frame, &'static str>;
 
 /// A host sends this field before the operation of a read, so that nothing in
 /// a `parallel` entry can write. Any script can send it too: it is a request
@@ -227,6 +229,30 @@ impl Services {
         })
     }
 
+    /// Any frame. Only `http.requestBytes` takes and returns bytes.
+    fn answer(
+        &mut self,
+        args: &[String],
+        data: Option<Vec<u8>>,
+        flight: Option<&Arc<flight::Flight>>,
+    ) -> Answer {
+        let named = match args {
+            [mark, rest @ ..] if mark == READ => read(rest)?,
+            _ => args,
+        };
+        if named.first().is_some_and(|op| op == "http.requestBytes") {
+            return self.client.as_mut().ok_or("denied")?.bytes(
+                named,
+                data.unwrap_or_default(),
+                flight,
+            );
+        }
+        if data.is_some() {
+            return Err("input");
+        }
+        self.call(args, flight).map(|values| (values, None))
+    }
+
     /// `flight` is set for a read the host may stop.
     fn call(&mut self, args: &[String], flight: Option<&Arc<flight::Flight>>) -> Reply {
         let args = match args {
@@ -278,7 +304,7 @@ impl Services {
 fn read(fields: &[String]) -> Result<&[String], &'static str> {
     let listed = match fields {
         [op, ..] if op == "sql.query" => true,
-        [op, method, rest @ ..] if op == "http.request" => {
+        [op, method, rest @ ..] if op == "http.request" || op == "http.requestBytes" => {
             // After the address, two limits and the body. Some servers run
             // the method named in one of these headers instead.
             let mut names = rest.iter().skip(4).step_by(2);
@@ -312,8 +338,8 @@ fn serve(
             let mut intake = flight::Intake::default();
             let broken = loop {
                 match wire::read(&mut input) {
-                    Ok(Some(fields)) => {
-                        if jobs.send(Ok(intake.accept(fields))).is_err() {
+                    Ok(Some((fields, data))) => {
+                        if jobs.send(Ok(intake.accept(fields, data))).is_err() {
                             return;
                         }
                     }
@@ -374,6 +400,9 @@ fn main() {
     }
 }
 
+#[cfg(test)]
+#[path = "../../tests/service_bytes.rs"]
+mod bytes;
 #[cfg(test)]
 #[path = "../../tests/service_cancel.rs"]
 mod cancel;

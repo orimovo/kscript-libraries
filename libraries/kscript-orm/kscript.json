@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "kscript/orm",
   "kind": "library",
-  "version": "0.1.0-rc.20",
+  "version": "0.1.0-rc.23",
   "kscript": ">=0.17.0",
   "exports": { ".": "src/index.kscript" },
   "parts": ["src/types.kscript"],

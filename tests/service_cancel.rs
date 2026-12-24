@@ -58,7 +58,7 @@ fn code(text: &str) -> &'static str {
 fn replies(mut output: PipeReader) -> mpsc::Receiver<Reply> {
     let (send, receive) = mpsc::channel();
     thread::spawn(move || {
-        while let Ok(Some(mut fields)) = wire::read(&mut output) {
+        while let Ok(Some((mut fields, _))) = wire::read(&mut output) {
             let error = fields.remove(0);
             let reply = if error.is_empty() {
                 Ok(fields)
@@ -183,7 +183,10 @@ fn filled(scratch: &Scratch) -> Host {
 fn a_control_frame_gets_one_reply_and_stops_nothing() {
     let scratch = Scratch::new("control");
     let mut host = Host::sql(&scratch.file());
-    assert_eq!(host.call(&["features"]), Ok(vec!["within".into()]));
+    assert_eq!(
+        host.call(&["features"]),
+        Ok(["within", "bytes", "stream"].map(String::from).to_vec())
+    );
     for (frame, code) in [
         (&["features", ""][..], "input"),
         (&["cancel"], "input"),

@@ -45,6 +45,7 @@ for entry in relations many where targets everyday model tables plans atomic cha
 done
 python3 -B tests/atomic.py "$cli" "$service"
 python3 -B tests/orm_queries.py "$cli" "$service"
+python3 -B tests/form_asks.py "$cli" "$service"
 python3 -B tests/migration.py "$cli" "$service"
 python3 -B tests/database_command.py "$cli" "$service"
 postgres=$KSCRIPT_TEST_POSTGRES
@@ -56,6 +57,7 @@ python3 -B tests/sessions.py "$cli" "$service"
 python3 -B tests/oidc.py "$cli" "$service"
 python3 -B tests/portable.py "$cli"
 python3 -B tests/openapi.py "$cli" "$service"
+python3 -B tests/client_files.py "$cli" "$service"
 python3 -B tests/mail.py "$cli" "$service"
 python3 -B tests/ai.py "$cli" "$service"
 python3 -B tests/queue_ops.py "$cli" "$service"

@@ -607,8 +607,8 @@ fn accounts_are_found_counted_and_paged() {
     .unwrap();
     let page = app(&store, &mut auth, "list", &["0", "1"]).unwrap();
     let mut frame = vec![];
-    crate::wire::write(&mut frame, Ok(vec![page; 100].concat())).unwrap();
-    let reply = crate::wire::read(&mut frame.as_slice()).unwrap().unwrap();
+    crate::wire::write(&mut frame, Ok((vec![page; 100].concat(), None))).unwrap();
+    let (reply, _) = crate::wire::read(&mut frame.as_slice()).unwrap().unwrap();
     assert_eq!((reply[0].as_str(), reply.len()), ("", 801));
 }
 

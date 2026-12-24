@@ -134,6 +134,19 @@ assert(above(trip.id) == ["low", "code"])
 let partly = Quote->create(raw({line: "a"})) catch Type => err.code
 assert(partly == "KS_FIELD")
 assert(Book->count() == 2 and Shelf->count() == 2)
+// What the `ask` lines of a typed form call: a value is asked as its column holds it.
+assert(not Shelf->askFree(.name, [" Fiction "], null) and Shelf->askFree(.name, ["New"], null))
+assert(Shelf->askFree(.name, ["Fiction"], 1) and not Shelf->askFree(.name, ["Fiction"], 2))
+assert(not Shelf->askFree(null, [1], null) and Shelf->askFree(null, [9], null))
+assert(Shelf->askExists(null, [1, 2, 1], null) and not Shelf->askExists(null, [1, 9], null))
+assert(Book->askExists(.code, [" NEW ", "ab1", "AB1"], null) and not Book->askExists(.code, ["new", "!"], null))
+// Only an index can keep a value free, and a hidden column answers nothing.
+fn unasked(ask: fn(): bool): string {
+    let answer = ask() catch => return err.type
+    return "{answer}"
+}
+assert(unasked(fn() => Book->askFree(.title, ["Emma"], null)) == "ModelError")
+assert(unasked(fn() => Book->askExists(.cost, [5], null)) == "ModelError")
 
 // What only the database can tell: a taken value, a missing row, a taken key.
 fn why(kind: string, book?: Book): any {
