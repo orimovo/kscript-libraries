@@ -38,6 +38,16 @@ CASES = [
     ("echo io.copy('old', 'old') catch NotCopied => err.name", EDIT, "old", None),
     ("io.copy('none', 'new')", EDIT, "KS_FILE_MISSING", None),
     ("io.delete('../data', all)", EDIT, "KS_GRANT", None),
+    # BYTES also makes old/raw, which is not UTF-8 text.
+    ("// BYTES\nlet raw = io.readBytes('old/raw')\necho raw->toBase64()\necho io.writeBytes('new', raw)\necho io.readBytes('new') == raw",
+     EDIT, "iVBORwD/\ntrue\ntrue", [*NAMES, "new", "old/raw"]),
+    ("// BYTES\nio.replaceBytes('a.txt', io.readBytes('old/raw', from: 1, length: 3))\nio.appendBytes('a.txt', 'x'->toBytes())\necho io.readText('a.txt')\necho io.readBytes('a.txt', from: 9).length",
+     EDIT, "PNGx\n0", [*NAMES, "old/raw"]),
+    ("// BYTES\necho io.readBytesOrNull('none') == null\necho io.readBytesOrNull('old/raw')?.length", EDIT, "true\n6", [*NAMES, "old/raw"]),
+    ("// BYTES\nio.writeBytes('old/raw', 'x'->toBytes())", EDIT, "KS_EXISTS", [*NAMES, "old/raw"]),
+    ("// BYTES\necho io.readText('old/raw')", EDIT, "KS_UTF8", [*NAMES, "old/raw"]),
+    ("io.replaceBytes('a.txt', 'x'->toBytes())", ["--read", "data", "--write", "data"], "KS_EDIT", None),
+    ("echo io.readBytes('none').length", EDIT, "KS_FILE_MISSING", None),
 ]
 if os.name != "nt":
     # LINK also makes old/link, which leads out of the granted folder.
@@ -64,14 +74,16 @@ PATTERNS = {
 }
 
 
-def fill(app, link):
+def fill(app, source):
     data = app / "data"
     shutil.rmtree(data, ignore_errors=True)
     for name in NAMES:
         (data / name).parent.mkdir(parents=True, exist_ok=True)
         (data / name).write_text(name, encoding="utf-8")
-    if link:
+    if "// LINK" in source:
         (data / "old/link").symlink_to(app / "kscript.json")
+    if "// BYTES" in source:
+        (data / "old/raw").write_bytes(b"\x89PNG\x00\xff")
     return data
 
 
@@ -102,7 +114,7 @@ def main():
                 subprocess.run([kscript, "build", "main.kscript", "--out", program], cwd=app, check=True, capture_output=True, timeout=300)
                 commands.append([str(program)])
             for command in commands:
-                data = fill(app, "LINK" in source)
+                data = fill(app, source)
                 before = files(data)
                 done = subprocess.run([*command, *flags], cwd=app, capture_output=True, text=True, timeout=30)
                 if expected.startswith("KS_"):

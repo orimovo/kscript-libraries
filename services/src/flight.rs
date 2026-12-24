@@ -3,7 +3,7 @@
 //!
 //! Every frame gets exactly one reply, in order, whatever it says. A script
 //! can send these frames too, so none of them can put the pipe out of step.
-use super::{READ, Reply};
+use super::{Answer, READ, Reply};
 use std::{
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -15,9 +15,15 @@ use std::{
 /// Before the mark of a read: an id chosen by the host, then the milliseconds
 /// left to it. Also what `features` lists, so that a host can tell.
 const WITHIN: &str = "within";
-const CANCELLED: &str = "cancelled";
+pub const CANCELLED: &str = "cancelled";
 /// No read runs longer, whatever the frame asks for.
 const LONGEST: u64 = 5000;
+/// Before the address of an answer that the host takes in parts: an id and the
+/// milliseconds left, as above. It asks for each part with `next` and the id.
+/// A reply that ends with bytes has more behind it, one without is the last.
+const STREAM: &str = "stream";
+/// No answer in parts takes longer.
+const LONGEST_STREAM: u64 = 15 * 60 * 1000;
 
 type Action = Box<dyn FnOnce() + Send>;
 
@@ -36,6 +42,10 @@ pub struct Flight {
 }
 
 impl Flight {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     pub fn new(id: u64, left: Duration) -> Arc<Self> {
         Arc::new(Self {
             id,
@@ -104,7 +114,7 @@ impl Flight {
 
     /// The reply of a finished read. A cancel accepted before this point
     /// always shows in it, and one after it is refused.
-    fn finish(&self, reply: Reply) -> Reply {
+    pub fn finish(&self, reply: Answer) -> Answer {
         let mut state = self.state();
         if matches!(*state, State::Cancelled) {
             return Err(CANCELLED);
@@ -116,18 +126,34 @@ impl Flight {
 
 pub enum Job {
     Answer(Reply),
-    Call(Vec<String>),
+    Call(Vec<String>, Option<Vec<u8>>),
     Read(Vec<String>, Arc<Flight>),
+    Open(Vec<String>, Arc<Flight>),
+    Next(u64),
+    /// A cancel, once whatever it stopped has answered.
+    Stop(Reply),
 }
 
 impl Job {
-    pub fn run(self, services: &mut super::Services) -> Reply {
+    pub fn run(self, services: &mut super::Services) -> Answer {
         match self {
-            Self::Answer(reply) => reply,
-            Self::Call(fields) => services.call(&fields, None),
+            Self::Answer(reply) => reply.map(|values| (values, None)),
+            Self::Call(fields, data) => services.answer(&fields, data, None),
             Self::Read(fields, flight) => {
-                let reply = services.call(&fields, Some(&flight));
+                let reply = services.answer(&fields, None, Some(&flight));
                 flight.finish(reply)
+            }
+            Self::Open(fields, flight) => services
+                .client
+                .as_mut()
+                .ok_or("denied")?
+                .open_parts(&fields, flight),
+            Self::Next(id) => services.client.as_mut().ok_or("denied")?.next_part(id),
+            Self::Stop(reply) => {
+                if let Some(client) = &mut services.client {
+                    client.stop_parts();
+                }
+                reply.map(|values| (values, None))
             }
         }
     }
@@ -140,19 +166,46 @@ fn number(text: &str) -> Result<u64, &'static str> {
         .ok_or("input")
 }
 
+/// An id and the time left to it, before what is asked for.
+fn timed(fields: &[String], longest: u64) -> Result<(Arc<Flight>, &[String]), &'static str> {
+    let [id, left, rest @ ..] = fields else {
+        return Err("input");
+    };
+    let (id, left) = (number(id)?, number(left)?);
+    if left == 0 {
+        return Err("input");
+    }
+    let left = Duration::from_millis(left.min(longest));
+    Ok((Flight::new(id, left), rest))
+}
+
 /// Turns frames into jobs, in order, on the thread that reads the pipe. That
 /// is why a cancel is seen while its read still runs, and never before it.
 #[derive(Default)]
 pub struct Intake(Option<Arc<Flight>>);
 
 impl Intake {
-    pub fn accept(&mut self, mut fields: Vec<String>) -> Job {
+    pub fn accept(&mut self, mut fields: Vec<String>, data: Option<Vec<u8>>) -> Job {
+        if data.is_some() {
+            return Job::Call(fields, data);
+        }
         match fields.first().map(String::as_str) {
             Some("features") => Job::Answer(match fields.len() {
-                1 => Ok(vec![WITHIN.into()]),
+                1 => Ok([WITHIN, "bytes", STREAM].map(String::from).to_vec()),
                 _ => Err("input"),
             }),
-            Some("cancel") => Job::Answer(self.cancel(&fields[1..])),
+            Some("cancel") => Job::Stop(self.cancel(&fields[1..])),
+            Some("next") => match &fields[1..] {
+                [id] => number(id).map_or_else(|code| Job::Answer(Err(code)), Job::Next),
+                _ => Job::Answer(Err("input")),
+            },
+            Some(STREAM) => match timed(&fields[1..], LONGEST_STREAM) {
+                Ok((flight, _)) => {
+                    self.0 = Some(Arc::clone(&flight));
+                    Job::Open(fields.split_off(3), flight)
+                }
+                Err(code) => Job::Answer(Err(code)),
+            },
             Some(WITHIN) => match Self::within(&fields[1..]) {
                 Ok(flight) => {
                     self.0 = Some(Arc::clone(&flight));
@@ -160,23 +213,17 @@ impl Intake {
                 }
                 Err(code) => Job::Answer(Err(code)),
             },
-            _ => Job::Call(fields),
+            _ => Job::Call(fields, None),
         }
     }
 
     fn within(fields: &[String]) -> Result<Arc<Flight>, &'static str> {
-        let [id, left, rest @ ..] = fields else {
-            return Err("input");
-        };
-        let (id, left) = (number(id)?, number(left)?);
-        if left == 0 {
-            return Err("input");
-        }
+        let (flight, rest) = timed(fields, LONGEST)?;
         // Only a read may be stopped halfway.
         if rest.first().is_none_or(|mark| mark != READ) {
             return Err("read_only");
         }
-        Ok(Flight::new(id, Duration::from_millis(left.min(LONGEST))))
+        Ok(flight)
     }
 
     fn cancel(&self, fields: &[String]) -> Reply {

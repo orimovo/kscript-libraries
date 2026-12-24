@@ -1,20 +1,36 @@
 //! Per-worker, origin-scoped HTTP transport. All callers, including raw
 //! service messages, go through the same checks before opening a connection.
-use crate::flight::Flight;
+use crate::flight::{CANCELLED, Flight};
 use reqwest::{
     Method, Url,
     header::{HeaderMap, HeaderName, HeaderValue},
 };
 use std::{
-    collections::BTreeSet, error::Error, future::poll_fn, net::IpAddr, pin::pin, sync::Arc, task::Poll,
-    time::Duration,
+    collections::BTreeSet,
+    error::Error,
+    future::{Future, poll_fn},
+    net::IpAddr,
+    pin::pin,
+    sync::Arc,
+    task::Poll,
+    time::{Duration, Instant},
 };
 use tokio::{
     runtime::{Builder, Runtime},
     sync::Notify,
+    time::timeout,
 };
 
 const MAX_BODY: usize = 512 * 1024;
+/// A body of bytes, in either direction. It is one value of a program.
+const MAX_BYTES: usize = 1 << 20;
+/// An answer that the host takes in parts goes into a file.
+const MAX_FILE: u64 = 4 << 30;
+const PART: usize = 256 * 1024;
+/// An origin that sends nothing for this long is not waited for.
+const STALL: Duration = Duration::from_secs(5);
+/// How long a part that has something waits for more.
+const GATHER: Duration = Duration::from_millis(200);
 const MAX_HEADERS: usize = 64;
 const MAX_FIELD: usize = 8192;
 const MAX_HEADER_BYTES: usize = 32 * 1024;
@@ -25,6 +41,56 @@ pub struct Client {
     /// The client goes after a stopped read. The runtime stays: it limits the
     /// threads that wait for the resolver.
     transport: Option<(Runtime, Option<reqwest::Client>)>,
+    parts: Option<Parts>,
+}
+
+/// An answer that the host takes in parts.
+struct Parts {
+    flight: Arc<Flight>,
+    response: reqwest::Response,
+    /// What the origin has sent and the host has not asked for yet.
+    ahead: Vec<u8>,
+    ended: bool,
+    left: u64,
+}
+
+impl Parts {
+    async fn next(&mut self) -> Result<Vec<u8>> {
+        let mut data = std::mem::take(&mut self.ahead);
+        let since = Instant::now();
+        while !self.ended && data.len() < PART {
+            let patience = if data.is_empty() {
+                STALL.min(self.flight.left())
+            } else {
+                GATHER.saturating_sub(since.elapsed())
+            };
+            let chunk = match timeout(patience, self.response.chunk()).await {
+                Ok(chunk) => chunk.map_err(|_| "network")?,
+                Err(_) if data.is_empty() => return Err("timeout"),
+                Err(_) => break,
+            };
+            let Some(chunk) = chunk else {
+                self.ended = true;
+                break;
+            };
+            self.left = self.left.checked_sub(chunk.len() as u64).ok_or("limit")?;
+            data.extend_from_slice(&chunk);
+        }
+        if data.len() > PART {
+            self.ahead = data.split_off(PART);
+        }
+        Ok(data)
+    }
+}
+
+/// What to ask an origin for, before any of it is checked.
+struct Ask<'a> {
+    method: &'a str,
+    url: &'a str,
+    timeout: &'a str,
+    limit: usize,
+    body: Vec<u8>,
+    headers: &'a [String],
 }
 
 impl Client {
@@ -49,6 +115,7 @@ impl Client {
         Ok(Self {
             origins: allowed,
             transport: None,
+            parts: None,
         })
     }
 
@@ -81,31 +148,176 @@ impl Client {
                 .ok_or("field")?;
             return Ok(vec![value.to_owned()]);
         }
-        let [op, method, raw, timeout, limit, body, headers @ ..] = fields else {
+        let [op, method, url, timeout, limit, body, headers @ ..] = fields else {
             return Err("input");
         };
-        if op != "http.request"
-            || !matches!(
-                method.as_str(),
-                "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS"
-            )
-            || (!body.is_empty() && matches!(method.as_str(), "GET" | "HEAD"))
-        {
+        if op != "http.request" {
             return Err("input");
         }
-        if body.len() > MAX_BODY || raw.len() > MAX_FIELD {
+        if body.len() > MAX_BODY {
+            return Err("limit");
+        }
+        let ask = Ask {
+            method,
+            url,
+            timeout,
+            limit: number(limit, MAX_BODY)?,
+            body: body.clone().into_bytes(),
+            headers,
+        };
+        let (mut values, data) = self.send(ask, flight)?;
+        values[1] = String::from_utf8(data).map_err(|_| "encoding")?;
+        Ok(values)
+    }
+
+    /// As `http.request` with the body behind the fields, in both directions.
+    /// The place of the text stays empty.
+    pub fn bytes(
+        &mut self,
+        fields: &[String],
+        data: Vec<u8>,
+        flight: Option<&Arc<Flight>>,
+    ) -> Result<(Vec<String>, Option<Vec<u8>>)> {
+        let [_, method, url, timeout, limit, text, headers @ ..] = fields else {
+            return Err("input");
+        };
+        if !text.is_empty() {
+            return Err("input");
+        }
+        let ask = Ask {
+            method,
+            url,
+            timeout,
+            limit: number(limit, MAX_BYTES)?,
+            body: data,
+            headers,
+        };
+        let (values, data) = self.send(ask, flight)?;
+        Ok((values, Some(data)))
+    }
+
+    /// The status, an empty text and the headers, then the body.
+    fn send(&mut self, ask: Ask, flight: Option<&Arc<Flight>>) -> Result<(Vec<String>, Vec<u8>)> {
+        let known = matches!(
+            ask.method,
+            "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS"
+        );
+        if !known || (!ask.body.is_empty() && matches!(ask.method, "GET" | "HEAD")) {
+            return Err("input");
+        }
+        let url = self.allowed(ask.url)?;
+        let duration = Duration::from_millis(number(ask.timeout, 4000)? as u64);
+        let method = Method::from_bytes(ask.method.as_bytes()).map_err(|_| "input")?;
+        let headers = request_headers(ask.headers)?;
+        self.stop_parts();
+        let (runtime, client) = self.transport()?;
+        let request = client.request(method, url).headers(headers).body(ask.body);
+        // One timer covers DNS, connect, TLS, upload and every response
+        // chunk. Reading another byte never resets the budget.
+        let work = |duration| async move {
+            timeout(duration, exchange(request, ask.limit))
+                .await
+                .map_err(|_| "timeout")?
+        };
+        let Some(flight) = flight else {
+            return runtime.block_on(work(duration));
+        };
+        let result = during(runtime, flight, work(duration.min(flight.left())));
+        if matches!(result, Err(CANCELLED | "timeout")) {
+            self.disconnect();
+        }
+        result
+    }
+
+    /// Starts an answer that the host takes in parts, and stops the last one.
+    /// Bytes behind the values say that parts follow. They do for a status of
+    /// 200 to 299 only.
+    pub fn open_parts(
+        &mut self,
+        fields: &[String],
+        flight: Arc<Flight>,
+    ) -> Result<(Vec<String>, Option<Vec<u8>>)> {
+        self.stop_parts();
+        let [op, url, limit, headers @ ..] = fields else {
+            return Err("input");
+        };
+        if op != "http.download" {
+            return Err("input");
+        }
+        let left = limit.parse::<u64>().map_err(|_| "input")?;
+        if !(1..=MAX_FILE).contains(&left) || *limit != left.to_string() {
+            return Err("input");
+        }
+        let url = self.allowed(url)?;
+        let headers = request_headers(headers)?;
+        let (runtime, client) = self.transport()?;
+        let request = client.get(url).headers(headers);
+        let left_to_it = flight.left();
+        let work = async move {
+            timeout(left_to_it, begin(request, left))
+                .await
+                .map_err(|_| "timeout")?
+        };
+        match during(runtime, &flight, work) {
+            Ok((values, response)) if response.status().is_success() => {
+                self.parts = Some(Parts {
+                    flight,
+                    response,
+                    ahead: Vec::new(),
+                    ended: false,
+                    left,
+                });
+                Ok((values, Some(Vec::new())))
+            }
+            other => {
+                let answer = other.map(|(values, _)| (values, None));
+                self.disconnect();
+                flight.finish(answer)
+            }
+        }
+    }
+
+    /// The next part of that answer, or no bytes after its last.
+    pub fn next_part(&mut self, id: u64) -> Result<(Vec<String>, Option<Vec<u8>>)> {
+        if self.parts.as_ref().is_none_or(|p| p.flight.id() != id) {
+            return Err("not_running");
+        }
+        let mut parts = self.parts.take().ok_or("not_running")?;
+        let flight = Arc::clone(&parts.flight);
+        let (runtime, _) = self.transport()?;
+        match during(runtime, &flight, parts.next()) {
+            Ok(data) if data.is_empty() => flight.finish(Ok((vec![], None))),
+            Ok(data) => {
+                self.parts = Some(parts);
+                Ok((vec![], Some(data)))
+            }
+            Err(code) => {
+                drop(parts);
+                self.disconnect();
+                flight.finish(Err(code))
+            }
+        }
+    }
+
+    pub fn stop_parts(&mut self) {
+        if self.parts.take().is_some() {
+            self.disconnect();
+        }
+    }
+
+    fn allowed(&self, raw: &str) -> Result<Url> {
+        if raw.len() > MAX_FIELD {
             return Err("limit");
         }
         let url = address(raw)?;
         if !self.origins.contains(&url.origin().ascii_serialization()) {
             return Err("denied");
         }
-        let duration = Duration::from_millis(number(timeout, 4000)? as u64);
-        let limit = number(limit, MAX_BODY)?;
-        let method = Method::from_bytes(method.as_bytes()).map_err(|_| "input")?;
-        let headers = request_headers(headers)?;
+        Ok(url)
+    }
 
-        // Workers that never make an HTTP request pay no TLS or runtime setup.
+    /// Workers that never make an HTTP request pay no TLS or runtime setup.
+    fn transport(&mut self) -> Result<(&Runtime, &reqwest::Client)> {
         if self.transport.is_none() {
             let runtime = Builder::new_current_thread()
                 .enable_all()
@@ -118,45 +330,42 @@ impl Client {
         if slot.is_none() {
             *slot = Some(http_client().build().map_err(|_| "unavailable")?);
         }
-        let client = slot.as_ref().ok_or("unavailable")?;
-        let request = client
-            .request(method, url)
-            .headers(headers)
-            .body(body.clone());
-        // One timer covers DNS, connect, TLS, upload and every response
-        // chunk. Reading another byte never resets the budget.
-        let work = |duration| async move {
-            tokio::time::timeout(duration, exchange(request, limit))
-                .await
-                .map_err(|_| "timeout")?
-        };
-        let Some(flight) = flight else {
-            return runtime.block_on(work(duration));
-        };
-        let stop = Arc::new(Notify::new());
-        let wake = Arc::clone(&stop);
-        let (result, stopped) = flight.during(
-            move || wake.notify_one(),
-            || {
-                runtime.block_on(async {
-                    let mut work = pin!(work(duration.min(flight.left())));
-                    let mut stop = pin!(stop.notified());
-                    poll_fn(|cx| match stop.as_mut().poll(cx) {
-                        Poll::Ready(()) => Poll::Ready(Err("cancelled")),
-                        Poll::Pending => work.as_mut().poll(cx),
-                    })
-                    .await
-                })
-            },
-        )?;
-        // The task that owns the socket only runs inside `block_on`. Without
-        // this the origin would keep an open connection until the next call.
-        if stopped || result == Err("timeout") {
+        Ok((runtime, slot.as_ref().ok_or("unavailable")?))
+    }
+
+    /// The task that owns the socket only runs inside `block_on`. Without
+    /// this the origin would keep an open connection until the next call.
+    fn disconnect(&mut self) {
+        if let Some((runtime, slot)) = &mut self.transport {
             *slot = None;
             runtime.block_on(async { tokio::time::sleep(Duration::from_millis(1)).await });
         }
-        result
     }
+}
+
+/// Runs `work` until it is done, or nothing if the flight is stopped.
+fn during<T>(
+    runtime: &Runtime,
+    flight: &Flight,
+    work: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let stop = Arc::new(Notify::new());
+    let wake = Arc::clone(&stop);
+    let (result, stopped) = flight.during(
+        move || wake.notify_one(),
+        || {
+            runtime.block_on(async {
+                let mut work = pin!(work);
+                let mut stop = pin!(stop.notified());
+                poll_fn(|cx| match stop.as_mut().poll(cx) {
+                    Poll::Ready(()) => Poll::Ready(Err(CANCELLED)),
+                    Poll::Pending => work.as_mut().poll(cx),
+                })
+                .await
+            })
+        },
+    )?;
+    if stopped { Err(CANCELLED) } else { result }
 }
 
 impl Drop for Client {
@@ -298,13 +507,17 @@ fn request_headers(fields: &[String]) -> Result<HeaderMap> {
     Ok(headers)
 }
 
-async fn exchange(request: reqwest::RequestBuilder, limit: usize) -> Result<Vec<String>> {
-    let mut response = request.send().await.map_err(|_| "network")?;
+/// The status, an empty text and the headers of an answer that is not read yet.
+async fn begin(
+    request: reqwest::RequestBuilder,
+    limit: u64,
+) -> Result<(Vec<String>, reqwest::Response)> {
+    let response = request.send().await.map_err(|_| "network")?;
     let status = response.status().as_u16();
     if !(200..=599).contains(&status) {
         return Err("protocol");
     }
-    if response.content_length().is_some_and(|n| n > limit as u64)
+    if response.content_length().is_some_and(|n| n > limit)
         || response.headers().len() > MAX_HEADERS
     {
         return Err("limit");
@@ -324,6 +537,14 @@ async fn exchange(request: reqwest::RequestBuilder, limit: usize) -> Result<Vec<
         values.push(name.to_string());
         values.push(value.to_owned());
     }
+    Ok((values, response))
+}
+
+async fn exchange(
+    request: reqwest::RequestBuilder,
+    limit: usize,
+) -> Result<(Vec<String>, Vec<u8>)> {
+    let (values, mut response) = begin(request, limit as u64).await?;
     let mut data = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| "network")? {
         if chunk.len() > limit - data.len() {
@@ -331,8 +552,7 @@ async fn exchange(request: reqwest::RequestBuilder, limit: usize) -> Result<Vec<
         }
         data.extend_from_slice(&chunk);
     }
-    values[1] = String::from_utf8(data).map_err(|_| "encoding")?;
-    Ok(values)
+    Ok((values, data))
 }
 
 #[cfg(test)]

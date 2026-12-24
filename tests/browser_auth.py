@@ -187,7 +187,9 @@ def exercise(cli, provider, root, receiver, browser=False):
     # A JSON body reaches the same proof and origin checks as a form.
     routed = '    post("/private", privatePage)\n'
     assert source.count(routed) == 1
-    source = source.replace(routed, routed + '    post("/json", jsonPage)\n    get("/strict", strictHome)\n    post("/strict-login", strictLogin)\n    post("/strict-rotate", strictRotate)\n').replace("routes {\n", """interface Proof { csrf: string }
+    source = source.replace(routed, routed + '    post("/json", jsonPage)\n    get("/strict", strictHome)\n    post("/strict-login", strictLogin)\n    post("/strict-rotate", strictRotate)\n'
+                                             + "".join(f'    {method}("/{guard}", passed)->use(auth.{guard})\n' for guard in ("member", "visitor")
+                                                       for method in ("get", "post", "delete"))).replace("routes {\n", """interface Proof { csrf: string }
 fn strictHome(request: http.Request): web.Response {
     let view = auth.browser(request, origin, sameSite: http.SameSite.Strict)
     return cookied(routes.text("ok"), view.setCookie)
@@ -204,6 +206,7 @@ fn strictRotate(request: http.Request): web.Response {
     let csrf: string = input.values.csrf
     return issued(auth.browserRotate(request, origin, csrf, sameSite: http.SameSite.Strict))
 }
+fn passed(): string => "passed"
 fn jsonPage(request: http.Request, input: Proof): web.Response {
     let identity = auth.browserPost(request, origin, input.csrf)
     return identity->isSignedIn() ? routes.text("Private page") : reply(http.forbidden)
@@ -270,6 +273,65 @@ routes {
         reply.read()
         client.close()
         assert reply.status == expected, (expected, reply.status, headers)
+
+    def guarded(member, visitor, cookie=None, method="GET", **headers):
+        """Which of the two ready guards lets a request through."""
+        fields = {"Host": HOST, **({"Cookie": cookie} if cookie is not None else {}), **headers}
+        for guard, passes in (("member", member), ("visitor", visitor)):
+            client = http.client.HTTPConnection(*address, timeout=18)
+            client.request(method, "/" + guard, None, {name: value for name, value in fields.items() if value is not None})
+            reply = client.getresponse()
+            body = reply.read()
+            client.close()
+            assert reply.status == (200 if passes else 403), (guard, method, headers, reply.status)
+            assert not reply.headers.get_all("Set-Cookie") and (body == b"passed") == (passes and method != "HEAD"), (guard, body)
+
+    def ready_guards(guest, signed, account_id):
+        ours = {"Origin": ORIGIN, "Sec-Fetch-Site": "same-origin"}
+        key = {"Authorization": "Bearer " + "b" * 64}
+        ended = NAME + "=" + "e" * 64
+        db("INSERT INTO sessions VALUES(?,?,?)", digest("b" * 64), account_id, time.time() + 600)
+        before = db("SELECT count(*) FROM browsers")
+        # Signed in by cookie or by token, a visitor with neither, or with a session that ended.
+        guarded(True, False, signed[0])
+        guarded(True, False, "theme=light; " + signed[0], method="HEAD")
+        guarded(True, False, **key)
+        # A token is never sent by itself, so it needs no origin.
+        guarded(True, False, **key, **{"Sec-Fetch-Site": "cross-site", "Origin": "https://elsewhere.test"})
+        guarded(False, True)
+        guarded(False, True, guest[0])
+        guarded(False, True, ended)
+        # Never both kinds of sign-in at once, and a bad token is not a visitor.
+        for cookie in (signed[0], guest[0], ended):
+            guarded(False, False, cookie, **key)
+            guarded(False, False, cookie, Authorization="Bearer bad")
+        for bad in ("Bearer " + "c" * 64, "Bearer bad", "Basic YTpi", ""):
+            guarded(False, False, Authorization=bad)
+        for bad in ("", NAME, NAME + "=", NAME + "=bad", signed[0] + "; " + guest[0], signed[0] + "; " + signed[0], signed[0].lower()):
+            guarded(False, False, bad)
+        # A read from another site proves nothing: the browser may have left the cookie out.
+        for site in ("cross-site", "same-site", "odd"):
+            for cookie in (signed[0], guest[0], None):
+                guarded(False, False, cookie, **{"Sec-Fetch-Site": site})
+        guarded(True, False, signed[0], **{"Sec-Fetch-Site": "none"})
+        guarded(False, False, signed[0], Origin="https://elsewhere.test")
+        # A write with a cookie must name this site as its origin. Without one it must not name another.
+        for method in ("POST", "DELETE"):
+            guarded(True, False, signed[0], method=method, **ours)
+            guarded(True, False, method=method, **key)
+            guarded(False, True, method=method, **ours)
+            guarded(False, True, method=method)
+            for origin in ({}, {"Origin": "null"}, {"Origin": ORIGIN + ".bad"}, {"Origin": ORIGIN.replace("https", "http")},
+                           {"Origin": ORIGIN, "Sec-Fetch-Site": "cross-site"}, {"Origin": ORIGIN, "Sec-Fetch-Site": "same-site"},
+                           {"Origin": ORIGIN, "Sec-Fetch-Site": "none"}, {"Origin": ORIGIN, "Host": "bad.example.test"}):
+                guarded(False, False, signed[0], method=method, **origin)
+                if origin:
+                    guarded(False, False, method=method, **origin)
+        # Looking never starts a session or ends one.
+        assert db("SELECT count(*) FROM browsers") == before
+        assert post("/private", signed)[0] == "Private page"
+        db("DELETE FROM sessions")
+        guarded(False, False, **key)
 
     def token(cookie):
         return cookie.split("=", 1)[1]
@@ -400,6 +462,7 @@ routes {
             post("/private", (updated[0], signed[1]), 403)
             assert post("/logout", updated)[1] == CLEAR
             post("/private", updated, 403)
+            guarded(False, True, updated[0])
             second = login(other, user)
             db("UPDATE browsers SET expires_at=0 WHERE digest=?", digest(token(second[0])))
             request(cookie=second[0], expected=403)
@@ -407,6 +470,7 @@ routes {
             one = login(form(), user)
             two = login(form(), user)
             account_id, = db("SELECT id FROM users WHERE address=?", user["address"])[0]
+            ready_guards(form(), one, account_id)
             db("INSERT INTO sessions VALUES(?,?,?)", digest("a" * 64), account_id, time.time() + 600)
             recover = form()
             missing = post("/recover", recover, 202, address="unknown@example.test")
