@@ -267,7 +267,7 @@ routes {
 | A field is missing or wrong | The page, 422. Without a browser JSON, 422 |
 | The handler calls `web.refuse("title", "…")`, or `saved->orRefuse()` of [kscript/orm](../kscript-orm/README.md#save-sort-count-and-page) | The same |
 | The form could not be read | The page with the message for the whole form, and the status 400, 413 or 415 |
-| A guard refuses | The guard's status. The body is not read |
+| A guard or `->bodyLimit` refuses | Its own answer, without the page |
 | Any other failure, `throw Validation "…"` included | Its bare status, as without a page |
 
 | Rule | Detail |
