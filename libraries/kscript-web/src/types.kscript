@@ -3,7 +3,12 @@ export interface Context { request: http.Request, status: http.StatusCode, name:
 /// A response: status, body, content type, Allow header and an optional Location.
 /// A handler reply. `setCookie` holds one session cookie built by kscript/auth; kscript/http refuses any other cookie.
 /// `headers`, `cookies` and `expose` pass to kscript/http, which checks them.
-export interface Response { status: http.StatusCode, body: string, contentType: string, allow: string, location?: string, setCookie?: string, headers?: map, cookies?: list<http.Cookie>, expose?: bool }
+/// With a `fileName` the reply is a file: the bytes in `data`, or else the
+/// file below the `--read` folder in `file`. `show` opens it in the browser.
+export interface Response {
+    status: http.StatusCode, body: string, contentType: string, allow: string, location?: string, setCookie?: string, headers?: map, cookies?: list<http.Cookie>, expose?: bool,
+    fileName?: string, data?: bytes, file?: http.File, show?: bool
+}
 
 /// The value type a form rule converts a field to.
 export enum Kind { text, integer, positive, email, slug, boolean }

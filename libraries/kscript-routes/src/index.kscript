@@ -395,6 +395,13 @@ export fn handleFiles(self: Scope, value: Files): bool {
 /// Sends a web.Response for the selected route with its status, content type and location. A body is dropped for any server error status unless `failure` built the response. Falls back to finish when no route matched.
 export fn handle(self: Scope, value: web.Response): bool {
     if not matches(self) { return finish(self) }
+    let name = value.fileName
+    if name != null {
+        let show: bool = value.show ?? false
+        let data = value.data
+        if data != null => return http.respondBytes(self.request, data, name, show, value.status, headers: value.headers ?? {}, cookies: value.cookies ?? [], setCookie: value.setCookie ?? "")
+        return http.respondFile(self.request, value.file, name, show, headers: value.headers ?? {}, cookies: value.cookies ?? [], setCookie: value.setCookie ?? "")
+    }
     let expose: bool = value.expose ?? false
     let body = value.status >= http.internalServerError and not expose ? "" : value.body
     return http.respond(self.request, value.status, body, contentType: value.contentType, location: value.location ?? "", setCookie: value.setCookie ?? "", headers: value.headers ?? {}, cookies: value.cookies ?? [], expose: expose)
@@ -489,6 +496,22 @@ export fn text(body: string, status: http.StatusCode = http.ok): web.Response =>
 export fn html(markup: string, status: http.StatusCode = http.ok): web.Response => reply(markup, "text/html", status)
 /// Builds a JSON web.Response from already encoded text and the given status.
 export fn json(encoded: string, status: http.StatusCode = http.ok): web.Response => reply(encoded, "application/json", status)
+
+/// Answers with bytes the program made, such as an invoice as a PDF. The end of
+/// `name` decides the type, and the browser saves the file under that name.
+/// With `show` it opens a picture, PDF, sound, video or plain text instead.
+export fn bytes(data: bytes, name: string, show: bool = false, status: http.StatusCode = http.ok): web.Response {
+    return {status: status, body: "", contentType: http.mediaType(name), allow: "", fileName: name, data: data, show: show}
+}
+
+/// Answers with a file below the `--read` folder, such as
+/// `routes.file(http.file("reports/may.pdf"))`. Null answers 404. `name` is what
+/// the browser saves it as, and `show` opens it as in `bytes`.
+export fn file(file: http.File?, name?: string, show: bool = false): web.Response {
+    if file == null => return reply("", "text/plain", http.notFound)
+    let given: string = name ?? file.name
+    return {status: http.ok, body: "", contentType: http.mediaType(given), allow: "", fileName: given, file: file, show: show}
+}
 
 /// Answer 422 for a failure caught at a typed boundary:
 /// `let form: NewBook = raw catch Type => return routes.unprocessable(err)`.

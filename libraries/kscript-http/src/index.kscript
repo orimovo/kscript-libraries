@@ -262,6 +262,42 @@ fn cookieLines(cookies: list<Cookie>): string {
     return lines
 }
 
+// What every reply says after its status line. The caller adds what describes
+// its own body.
+fn opening(status: StatusCode, headers: map, frame: string, security: string, cookies: list<Cookie>, setCookie: string): string {
+    let serverError = status >= internalServerError
+    let custom = checkedHeaders(headers, status)
+    // A server error keeps the strict policy whatever the handler asked for.
+    let policy = serverError ? {} : custom
+    let cache: string = policy->get("cache-control", "no-store")
+    let referrer: string = policy->get("referrer-policy", "no-referrer")
+    let opener: string = policy->get("cross-origin-opener-policy", "same-origin")
+    let permissions: string = policy->get("permissions-policy", "camera=(), microphone=(), geolocation=()")
+    let content: string = policy->get("content-security-policy", security)
+    var fields = "Connection: close\r\nCache-Control: {cache}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: {referrer}\r\nCross-Origin-Resource-Policy: same-origin\r\nCross-Origin-Opener-Policy: {opener}\r\nPermissions-Policy: {permissions}\r\nX-Frame-Options: {frame}\r\nContent-Security-Policy: {content}\r\n"
+    for name, value in custom {
+        if name in ["retry-after", "ratelimit", "ratelimit-limit", "ratelimit-remaining", "ratelimit-reset", "ratelimit-policy"] {
+            fields += "{headerName(name)}: {value}\r\n"
+        }
+    }
+    let extra = cookieLines(cookies)
+    // A shared cache must never store a reply that sets a cookie.
+    if (extra != "" or setCookie != "") and not cache->contains("no-store") and not cache->startsWith("private") => throw HttpResponse "A cookie needs no-store or private caching"
+    if not serverError { fields += extra }
+    if setCookie != "" {
+        if not validSessionCookie(setCookie) => throw HttpResponse "Invalid session cookie"
+        if not serverError { fields += "Set-Cookie: {sessionLine(setCookie)}\r\n" }
+    }
+    // The default bearer challenge names no realm and carries no detail.
+    if status == unauthorized {
+        let challenge: string = custom->get("www-authenticate", "Bearer")
+        fields += "WWW-Authenticate: {challenge}\r\n"
+    }
+    return fields
+}
+
+fn redirects(status: StatusCode): bool => status in [found, seeOther, temporaryRedirect, permanentRedirect]
+
 export type ContentType with [string] { oneOf: ["text/plain", "text/html", "application/json", "application/xml"] }
 
 /// `headers` and `cookies` add to the fixed protections. `expose` sends the
@@ -276,14 +312,6 @@ export fn respond(request: Request, status: StatusCode, body: string = "", conte
     if expose and (not serverError or contentType != "application/json" or body == "") => throw HttpResponse "Only a 500 or 503 can expose a JSON body"
     let failed = serverError and not expose
     let mime = failed ? "text/plain" : contentType
-    let custom = checkedHeaders(headers ?? {}, status)
-    // A server error keeps the strict policy whatever the handler asked for.
-    let policy = serverError ? {} : custom
-    let cache: string = policy->get("cache-control", "no-store")
-    let referrer: string = policy->get("referrer-policy", "no-referrer")
-    let opener: string = policy->get("cross-origin-opener-policy", "same-origin")
-    let permissions: string = policy->get("permissions-policy", "camera=(), microphone=(), geolocation=()")
-    var fields = "Connection: close\r\nCache-Control: {cache}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: {referrer}\r\nCross-Origin-Resource-Policy: same-origin\r\nCross-Origin-Opener-Policy: {opener}\r\nPermissions-Policy: {permissions}\r\n"
     if components and contentType != "text/html" => throw HttpResponse "Components require HTML"
     var frame = "DENY"
     var security = "default-src 'none'"
@@ -295,26 +323,7 @@ export fn respond(request: Request, status: StatusCode, body: string = "", conte
             security = "default-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
         }
     }
-    security = policy->get("content-security-policy", security)
-    fields += "X-Frame-Options: {frame}\r\nContent-Security-Policy: {security}\r\n"
-    for name, value in custom {
-        if name in ["retry-after", "ratelimit", "ratelimit-limit", "ratelimit-remaining", "ratelimit-reset", "ratelimit-policy"] {
-            fields += "{headerName(name)}: {value}\r\n"
-        }
-    }
-    let extra = cookieLines(cookies ?? [])
-    // A shared cache must never store a reply that sets a cookie.
-    if (extra != "" or setCookie != "") and not cache->contains("no-store") and not cache->startsWith("private") => throw HttpResponse "A cookie needs no-store or private caching"
-    if not serverError { fields += extra }
-    if setCookie != "" {
-        if not validSessionCookie(setCookie) => throw HttpResponse "Invalid session cookie"
-        if not serverError { fields += "Set-Cookie: {sessionLine(setCookie)}\r\n" }
-    }
-    // The default bearer challenge names no realm and carries no detail.
-    if status == unauthorized {
-        let challenge: string = custom->get("www-authenticate", "Bearer")
-        fields += "WWW-Authenticate: {challenge}\r\n"
-    }
+    var fields = opening(status, headers ?? {}, frame, security, cookies ?? [], setCookie)
     if status == methodNotAllowed {
         if allow.length > 128 => throw HttpResponse "Allow header exceeds 128 characters"
         for item in allow->split(", ") {
@@ -324,7 +333,7 @@ export fn respond(request: Request, status: StatusCode, body: string = "", conte
     }
     // A redirect names a path on this origin, or an https origin the root
     // manifest lists, so no request value can choose another host.
-    let redirect = status == found or status == seeOther or status == temporaryRedirect or status == permanentRedirect
+    let redirect = redirects(status)
     if redirect != (location != "") => throw HttpResponse "A redirect needs exactly one Location"
     if redirect {
         if not allowedLocation(location) => throw HttpResponse "Location must be a local path or a declared origin"
@@ -341,22 +350,137 @@ export fn respond(request: Request, status: StatusCode, body: string = "", conte
     return hostSend("HTTP/1.1 {line}\r\n{fields}Content-Type: {mime}{suffix}\r\nContent-Length: {size}\r\n\r\n{payload}")
 }
 
+/// The type that goes with the end of a name, such as `application/pdf` for
+/// `may.pdf`. The list is closed. Anything else is `application/octet-stream`.
+export fn mediaType(name: string): string {
+    let types = {
+        png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif",
+        ico: "image/x-icon", svg: "image/svg+xml; charset=utf-8", pdf: "application/pdf",
+        mp3: "audio/mpeg", m4a: "audio/mp4", ogg: "audio/ogg", wav: "audio/wav", flac: "audio/flac",
+        mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime",
+        txt: "text/plain; charset=utf-8", csv: "text/csv; charset=utf-8", md: "text/markdown; charset=utf-8",
+        ics: "text/calendar; charset=utf-8", vcf: "text/vcard; charset=utf-8", json: "application/json", xml: "application/xml",
+        html: "text/html; charset=utf-8", css: "text/css; charset=utf-8", js: "text/javascript; charset=utf-8",
+        mjs: "text/javascript; charset=utf-8", webmanifest: "application/manifest+json; charset=utf-8",
+        woff: "font/woff", woff2: "font/woff2",
+        zip: "application/zip", gz: "application/gzip", tar: "application/x-tar", "7z": "application/x-7z-compressed",
+        docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        odt: "application/vnd.oasis.opendocument.text", ods: "application/vnd.oasis.opendocument.spreadsheet",
+        odp: "application/vnd.oasis.opendocument.presentation",
+        doc: "application/msword", xls: "application/vnd.ms-excel", ppt: "application/vnd.ms-powerpoint", rtf: "application/rtf"
+    }
+    return types->get(extension(name), "application/octet-stream")
+}
+
 // A closed list, so a stray file is never served under a guessed type.
 fn fileType(name: string): string {
-    if name->endsWith(".css") => return "text/css; charset=utf-8"
-    if name->endsWith(".js") or name->endsWith(".mjs") => return "text/javascript; charset=utf-8"
-    if name->endsWith(".svg") => return "image/svg+xml; charset=utf-8"
-    if name->endsWith(".txt") => return "text/plain; charset=utf-8"
-    if name->endsWith(".webmanifest") => return "application/manifest+json; charset=utf-8"
-    if name->endsWith(".woff2") => return "font/woff2"
-    if name->endsWith(".woff") => return "font/woff"
-    if name->endsWith(".png") => return "image/png"
-    if name->endsWith(".webp") => return "image/webp"
-    if name->endsWith(".jpg") or name->endsWith(".jpeg") => return "image/jpeg"
-    if name->endsWith(".gif") => return "image/gif"
-    if name->endsWith(".avif") => return "image/avif"
-    if name->endsWith(".ico") => return "image/x-icon"
-    return ""
+    let site = ["css", "js", "mjs", "svg", "txt", "webmanifest", "woff2", "woff", "png", "webp", "jpg", "jpeg", "gif", "avif", "ico"]
+    return extension(name) in site ? mediaType(name) : ""
+}
+
+fn extension(name: string): string => name->contains(".") ? name->after(".", last)->lower() : ""
+
+/// A name that is safe in a folder and in a reply: letters, digits, `.`, `_`
+/// and `-`, at most 64 characters, without a path. `Résumé final.PDF` becomes
+/// `R-sum-final.pdf`. `ending` replaces what follows the last dot.
+export fn cleanName(name: string, ending?: string): string {
+    let safe = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._"
+    let given = name->replace("\\", "/")->after("/", last)
+    let own = extension(given)
+    let known = own != "" and own.length <= 11 and own->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789")
+    let last = ending ?? (known ? own : "")
+    let stem = own == "" ? given : given->slice(0, given.length - own.length - 1)
+    var clean = ""
+    for char in stem->slice(0, 256)->chars() {
+        if safe->contains(char) { clean += char } else if not clean->endsWith("-") { clean += "-" }
+    }
+    while clean->startsWith("-") or clean->startsWith(".") { clean = clean->slice(1) }
+    clean = clean->slice(0, 64 - last.length - 1)
+    while clean->endsWith("-") or clean->endsWith(".") { clean = clean->slice(0, clean.length - 1) }
+    // Windows gives these names to devices, whatever follows a dot.
+    let device = clean->split(".")[0]->upper()
+    let port = device.length == 4 and device->slice(0, 3) in ["COM", "LPT"] and "0123456789"->contains(device->slice(3))
+    if clean == "" or port or device in ["AUX", "CON", "NUL", "PRN"] { clean = "file" }
+    return last == "" ? clean : clean + "." + last
+}
+
+// What describes a file. The browser saves it, and one that shows it anyway
+// gets a page that can do nothing. `show` is for types that hold no script.
+fn describing(name: string, show: bool): string {
+    let clean = cleanName(name)
+    let shown = ["png", "jpg", "jpeg", "gif", "webp", "avif", "pdf", "mp3", "wav", "ogg", "m4a", "mp4", "webm", "txt"]
+    if show and not (extension(clean) in shown) => throw HttpResponse "Only a picture, PDF, sound, video or plain text can be shown"
+    return "Content-Type: {mediaType(clean)}\r\nContent-Disposition: {show ? "inline" : "attachment"}; filename=\"{clean}\"\r\n"
+}
+
+fn fileOpening(status: StatusCode, show: bool, headers: map?, cookies: list<Cookie>?, setCookie: string): string {
+    return opening(status, headers ?? {}, "DENY", show ? "default-src 'none'" : "default-src 'none'; sandbox", cookies ?? [], setCookie)
+}
+
+/// Answers with bytes the program made, such as an invoice as a PDF. The end
+/// of `name` decides the type. The browser saves the file under that name, or
+/// opens a picture, PDF, sound, video or plain text with `show`.
+export fn respondBytes(request: Request, data: bytes, name: string, show: bool = false, status: StatusCode = ok, headers?: map, cookies?: list<Cookie>, setCookie: string = ""): bool {
+    // As in `respond`, a failed server response has no body of its own.
+    if status >= internalServerError => return respond(request, status, headers: headers ?? {})
+    if reason(status) == "" or redirects(status) or status in [noContent, methodNotAllowed] => throw HttpResponse "This status has no file"
+    let fields = fileOpening(status, show, headers, cookies, setCookie) + describing(name, show)
+    let head = "HTTP/1.1 {reason(status)}\r\n{fields}Content-Length: {data.length}\r\n\r\n"
+    return request.method == Method.HEAD ? hostSend(head) : hostSend(head, data)
+}
+
+/// A file below the `--read` folder, or null when there is none of this name.
+/// Only the application can choose one.
+export fn file(name: string): File? {
+    let found = hostStat(name)
+    if found == null or found.folder => return null
+    return File(name: name, size: found.size, changed: found.changed)
+}
+
+// The one part a client asks for as `bytes=0-99`, `bytes=100-` or `bytes=-100`,
+// as its first byte and length. Null for the whole file, which also answers
+// anything this does not read. A length of 0 lies outside the file.
+fn wanted(value: string, size: int): list<int>? {
+    if not value->startsWith("bytes=") => return null
+    let parts = value->slice(6)->split("-")
+    if parts.length != 2 => return null
+    let first = parts[0]->trim()
+    let last = parts[1]->trim()
+    for part in [first, last] { if part != "" and (part.length > 15 or not decimal(part)) => return null }
+    if first == "" {
+        if last == "" => return null
+        let length = last->toInt()
+        return length >= size ? [0, size] : [size - length, length]
+    }
+    let from = first->toInt()
+    if from >= size => return [0, 0]
+    let to = last == "" ? size - 1 : last->toInt()
+    if to < from => return null
+    return [from, (to >= size ? size : to + 1) - from]
+}
+
+/// Answers with a file of any size from `file(name)`, and 404 for null. `name`
+/// is what the browser saves it as. A client may ask for a part, as a player
+/// does to jump ahead. A file that changed since `file(name)` answers 503.
+export fn respondFile(request: Request, file: File?, name?: string, show: bool = false, headers?: map, cookies?: list<Cookie>, setCookie: string = ""): bool {
+    if file == null => return respond(request, notFound)
+    let tag = "\"{file.changed}-{file.size}\""
+    let common = "ETag: {tag}\r\nAccept-Ranges: bytes\r\n"
+    let sent = request.headers
+    if request.method in [Method.GET, Method.HEAD] and matchesTag(sent->get("if-none-match", ""), tag) => return hostSend("HTTP/1.1 304 Not Modified\r\n{fileOpening(ok, show, headers, cookies, setCookie)}{common}\r\n")
+    let whole = request.method != Method.GET or sent->get("if-range", tag) != tag
+    let part = whole ? null : wanted(sent->get("range", ""), file.size)
+    let from = part == null ? 0 : part[0]
+    let length = part == null ? file.size : part[1]
+    let fields = fileOpening(ok, show, headers, cookies, setCookie) + common
+    if part != null and length == 0 => return hostSend("HTTP/1.1 416 Range Not Satisfiable\r\n{fields}Content-Range: bytes */{file.size}\r\nContent-Length: 0\r\n\r\n")
+    let range = part == null ? "" : "Content-Range: bytes {from}-{from + length - 1}/{file.size}\r\n"
+    let line = part == null ? "200 OK" : "206 Partial Content"
+    let head = "HTTP/1.1 {line}\r\n{fields}{describing(name ?? file.name, show)}{range}Content-Length: {length}\r\n\r\n"
+    if request.method == Method.HEAD => return hostSend(head)
+    return hostSendRange(head, file.name, from, length, file.size, file.changed) or respond(request, serviceUnavailable)
 }
 
 // Only a `v` that prefixes this content's hash earns a long cache life, so an
