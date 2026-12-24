@@ -72,6 +72,12 @@ echo ui.window("Styled", 1, view, styles: theme)
 '''
 
 
+FRAMED = '''import "kscript/desktop" as ui
+fn view(now: int): ui.Element => ui.text("Notes", style: {size: 22, weight: "bold"})
+echo ui.window("Notes", 0, view, height: 200, frame: {minWidth: 300, scheme: "dark", system: "gnome", titlebar: "none", resizable: false})
+'''
+
+
 def step(at, of, key=None):
     return {"at": at, "of": of} | ({"key": key} if key else {})
 
@@ -137,6 +143,13 @@ def main():
     assert json.loads(output) == {"name": "", "on": True, "size": 7.0, "pick": "b", "ticks": 1, "sent": "Ann"}, output
     opened = json.loads(calls[0][1])
     assert calls[0][0] == "window.open" and opened["title"] == "Form" and "system" not in opened
+    _, calls = play(kscript, FRAMED, [])
+    opened = json.loads(calls[0][1])
+    style = {k: v for k, v in opened.pop("root")["style"].items() if v is not None}
+    assert style == {"size": 22.0, "weight": "bold"}, style
+    assert opened == {"title": "Notes", "width": 480, "height": 200, "styles": {}, "minWidth": 300, "scheme": "dark",
+                      "system": "gnome", "titlebar": "none", "resizable": False}, opened
+
     rules = "text.title { font-size: 22px; font-weight: bold; }\n" \
         "box.card, box.note { background: accent/10; }\nbox.card:hover { background: #b3261e; }"
     _, calls = play(kscript, STYLED.replace("RULES", rules), [])

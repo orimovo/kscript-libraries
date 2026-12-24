@@ -26,22 +26,6 @@ export fn confirm(title: string, message: string, seconds: Seconds = 4): Answer 
     return show("desktop.confirm", title, message, seconds)
 }
 
-/// What a window looks like and what a person may do with it.
-export struct Frame {
-    width: Pixels = 480
-    height: Pixels = 320
-    minWidth?: Pixels
-    minHeight?: Pixels
-    maxWidth?: Pixels
-    maxHeight?: Pixels
-    resizable: bool = true
-    minimizable: bool = true
-    maximizable: bool = true
-    titlebar: Titlebar = Titlebar.system
-    scheme: Scheme = Scheme.system
-    system: System = System.here
-}
-
 fn part(kind: string, text: string, variant: string?, style: Style?, key: string?, more: map): map {
     return {kind: kind, text: text, variant: variant, style: style, key: key}->merge(more)
 }
@@ -156,10 +140,9 @@ fn tell(fields: list<string>) {
 export fn window<T>(title: string, state: T, view: fn(T): Element, width: Pixels = 480, height: Pixels = 320, frame?: Frame, styles?: map): T {
     var now = state
     var shown = view(now)
-    let base = frame ?? Frame(width: width, height: height)
-    var options: map = base->toJson()->parseJson()
-    options = options->merge({title: title, styles: styles ?? {}, root: tree(shown)})
-    if base.system == System.here { options = options->remove("system") }
+    var options: map = {width: width, height: height, title: title, styles: styles ?? {}, root: tree(shown)}
+    let given: map = frame == null ? {} : frame->toJson()->parseJson()
+    for name, value in given { if value != null { options = options->set(name, value) } }
     tell(["window.open", options->toJson()])
     while true {
         let events = ask(["window.next", "4000"])

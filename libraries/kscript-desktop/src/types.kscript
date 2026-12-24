@@ -9,8 +9,8 @@ export type Pixels with [int] { min: 1, max: 8192 }
 export type Colour with [string] { pattern: '#[0-9a-fA-F]{3}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8}|accent(/[0-9]{1,2})?|transparent|black|white|gray|grey|red|orange|yellow|green|teal|blue|indigo|purple|pink|brown' }
 /// The colours of a window: those of the system, or always light or dark.
 export enum Scheme { system, light, dark }
-/// The system a window looks like. `here` is the one it runs on.
-export enum System { here, macos, windows, gnome }
+/// The system a window looks like. The one it runs on, unless named.
+export enum System { macos, windows, gnome }
 export enum Titlebar { system, none }
 export enum Weight { regular, medium, bold }
 
@@ -70,4 +70,20 @@ export struct Element {
     onClick?: function
     onChange?: function
     onEnter?: function
+}
+
+/// What a window looks like and what a person may do with it.
+export struct Frame {
+    width?: Pixels
+    height?: Pixels
+    minWidth?: Pixels
+    minHeight?: Pixels
+    maxWidth?: Pixels
+    maxHeight?: Pixels
+    resizable?: bool
+    minimizable?: bool
+    maximizable?: bool
+    titlebar?: Titlebar
+    scheme?: Scheme
+    system?: System
 }
