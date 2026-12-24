@@ -100,6 +100,26 @@ These controls coordinate managed runs. Producers, direct `reserve` and `schedul
 
 Run `python3 -B tests/workers.py /path/to/kscript /path/to/kscript-services` from the repository root for the [locked VM and standalone tests](../../tests/workers.py).
 
+## Look at your queues
+
+`kscript queue` knows the queue blocks that the main program imports.
+
+```sh
+kscript queue --service local
+```
+
+| Command | What it does |
+| --- | --- |
+| `kscript queue` | Ready, delayed, running and failed jobs of each queue |
+| `kscript queue list [QUEUE]` | The jobs that wait |
+| `kscript queue failed [QUEUE]` | The failed jobs, and why |
+| `kscript queue show ID` | One job with its fields |
+| `kscript queue retry ID` or `--all` | Runs a failed job again |
+| `kscript queue delete ID` or `--all` | Deletes a failed job |
+| `kscript queue clear QUEUE` | Deletes the jobs that wait, also the delayed ones |
+
+`clear` and `delete --all` say how many jobs they would delete, and do it with `--yes`. Only `show` prints fields. A list has up to 100 jobs of each queue. `--after ID` shows the next ones. `--json` gives the same as data. The exit code is 0, 1 when nothing was found and 2 for wrong words. It is refused with `KSCRIPT_ENV=prod`.
+
 ## Failed jobs, and why
 
 `work` runs one job of a queue block with your function. It tries again after `backoff` and keeps the reason when the attempts are used up. For typed jobs use [kscript/worker](../kscript-worker/README.md), which keeps the same reasons.

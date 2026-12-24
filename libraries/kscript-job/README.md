@@ -33,7 +33,8 @@ Tested by [job-blocks.test.kscript](../../tests/job-blocks.test.kscript), [job-b
 | `Name->dispatch(fields…, on:, delay:, key:)` | Queues the job. `on: Mail` must be a listed queue, otherwise `KS_ENUM`. Unknown label `KS_LABEL`, wrong type `KS_TYPE`, failed refinement `KS_REFINEMENT`. `key` dedupes while outstanding |
 | `Name->schedule(fields…, every:, on:)` | Queues it on an interval through the queue's own clock. For calendar times give `Name->prepare(…)` to [kscript/schedule](../kscript-schedule/README.md) |
 | `Name->prepare(fields…, on:, delay:, key:)` | The same job as data, not queued yet. Send it with `->send()` from [kscript/queue](../kscript-queue/README.md), `job.sendAll(list)` or a [batch](#many-jobs-at-once) |
-| `perform`, `decode`, `owns`, `part`, `standing`, `succeeded`, `mark` | Used by the worker |
+| `perform`, `fieldsOf`, `ran`, `decode`, `owns`, `part`, `standing`, `succeeded`, `mark` | Used by the worker |
+| `Name->handle(item)` | Runs the handler here and now, with the data checked first and the rights of your program. Only your own files can. For [tests](#test-a-handler) |
 | `fake()` | Records jobs without a queue, for [tests](#see-what-the-code-queued) |
 
 Attempts come from the chosen queue's `retries`. After the last one the payload goes to that queue's dead-letter target, see [worker](../kscript-worker/README.md).
@@ -121,6 +122,36 @@ echo seen.dispatched[1].delaySeconds
 | `->collect(Mail)` | What a real `->dispatch` or `batch` queued in the test's own store. It puts the jobs back. That uses up one attempt of each, and a job on its last attempt starts afresh. Delayed jobs are not seen |
 
 A fake does not catch a real `->dispatch`. With `collect` the test needs a store: `kscript run x.test.kscript --service /path/to/kscript-services`.
+
+## Test a handler
+
+Call it with the fields of the job.
+
+```kscript
+import "kscript/job" as job
+import "kscript/queue" as queue
+
+queue Covers {}
+job Shorten(queues: [Covers]) {
+    title: string,
+    length: int
+    fn handle(item: Shorten): bool {
+        echo item.title->take(item.length)
+        return item.length > 0
+    }
+}
+
+echo Shorten->handle({title: "Dune", length: 2})
+```
+
+In a test file it is `assert Shorten->handle({title: "Dune", length: 2})`.
+
+| You want to test | Use |
+| --- | --- |
+| That a job is sent, with its fields | [`job.fake()`](#see-what-the-code-queued) |
+| What the handler does | `Shorten->handle({..})` |
+| Both together | `kscript test --jobs now`, which runs each job in the line that dispatches it. `->schedule`, `sendAll` and `batch` stop with an error |
+| The real queue | `kscript test --service local`, with a fresh one for each test file |
 
 ## Grants
 

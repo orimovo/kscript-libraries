@@ -8,6 +8,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import platform
 import shutil
 import signal
@@ -430,6 +431,20 @@ def local(app, binary):
     refused("run", "main.kscript", "add")
 
 
+def documented(app):
+    """The first example of the worker's README, and the jobs that ran before."""
+    guide = (ROOT / "libraries/kscript-worker/README.md").read_text(encoding="utf-8")
+    files = dict(zip(("jobs.kscript", "main.kscript"), re.findall(r"```kscript fragment\n(.*?)```", guide, re.S)))
+    commands = re.search(r"```sh\n(.*?)```", guide, re.S)[1].splitlines()
+    old = {name: (app.app / name).read_text(encoding="utf-8") for name in files}
+    for name, text in files.items():
+        (app.app / name).write_text(text, encoding="utf-8")
+    out = [app.kscript(*command.replace(" --service local", "").split()[1:])[0] for command in commands]
+    assert len(out) == 2 and "Dune" in out[1], out
+    for name, text in old.items():
+        (app.app / name).write_text(text, encoding="utf-8")
+
+
 def main():
     cli, provider, *databases = [sys.argv[1], sys.argv[2], *sys.argv[3:]]
     cli, provider = str(Path(cli).resolve()), Path(provider).resolve()
@@ -458,6 +473,8 @@ def main():
             queues(app)
             if place is app.work:
                 steps(app, None)
+                app.fresh()
+                documented(app)
                 at_once(app, binary)
                 local(app, binary)
             for store in stores:
