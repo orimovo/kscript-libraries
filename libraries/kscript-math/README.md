@@ -85,10 +85,11 @@ The error is in units in the last place: the distance between a float and the ne
 | `sin`, `cos` | 0.77 |
 | `tan`, `atan` | 0.82 |
 
-- Measured on 1.7 million values against exact whole-number arithmetic: tiny, huge, negative and next to a multiple of pi/2. The [test](../../tests/math_functions.py) measures 48,000 on each run, with the angle that is hardest to reduce for each power of two. It prints the error of Python's `math` beside each. On macOS that is up to 2.6 for `tan` and 2.1 for `log` with a base.
+- Measured on 1.7 million values against exact whole-number arithmetic: tiny, huge, negative and next to a multiple of pi/2.
+- The [test](../../tests/math_functions.py) measures 48,000 on each run, with the angle that is hardest to reduce for each power of two. It prints the error of Python's `math` beside them. For one of those angles, `tan` in Python on Ubuntu is 143,000 units off.
 - A whole logarithm is whole: `math.log10(1000)` is `3.0`, and so is each of 548 powers in bases 2 to 39.
 - `math.sin(math.pi)` is `0.00000000000000012246467991473532`, not 0. That is right, because `math.pi` is not quite pi.
-- Every system gives the same digits. Only `+`, `-`, `*` and `/` decide a result. The test compares all of them with one digest.
+- Every system gives the same digits. Only `+`, `-`, `*` and `/` decide a result. The test compares all results with one digest on Linux and Windows x64 and on macOS arm64.
 
 ⚠️ `x->exp()`, `y->atan2(x)` and `x ** y` use the system's own mathematics, so their last digit may differ between systems.
 

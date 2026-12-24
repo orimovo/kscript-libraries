@@ -369,7 +369,7 @@ def check(kscript, app):
         assert repr(result) == repr(rounded(*pair)), (pair, result)
 
     digest, count = hashlib.sha256(), 0
-    print(f"{'':10}{'values':>8}{'error':>8}{'Python':>8}")
+    print(f"{'':10}{'values':>8}{'error':>8}{'Python':>12}")
     for name, given in inputs.items():
         found = []
         for start in range(0, len(given), 2500):
@@ -392,7 +392,7 @@ def check(kscript, app):
         far = [pair for pair in python if pair[0] > 4]
         assert len(far) * 4 < len(python), (name, far[:3])
         note = f"  {len(far)} above 4, the worst for {max(far)[1]}" if far else ""
-        print(f"{name:10}{len(found):8}{worst:8.3f}{max(python)[0]:8.3f}{note}")
+        print(f"{name:10}{len(found):8}{worst:8.3f}{max(python)[0]:12.3f}{note}")
     print(f"{len(names)} cases passed on the VM and standalone. {count} values measured, in units in the last place.")
     assert digest.hexdigest() == DIGEST, digest.hexdigest()
 
