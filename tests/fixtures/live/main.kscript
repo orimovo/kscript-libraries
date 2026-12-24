@@ -13,7 +13,7 @@ component Counter {
     ```
 }
 
-fn counters(): view.Html => ```html
+fn counters() => ```html
     <h1>Counters</h1>{Counter()}{Counter(count: 5)}
 ```
 
@@ -65,7 +65,7 @@ component Search {
     ```
 }
 
-fn search(query: string = ""): view.Html => ```html
+fn search(query: string = "") => ```html
     <h1>Search</h1>{Search(query: query)}
 ```
 
@@ -96,7 +96,7 @@ component Order {
     ```
 }
 
-fn order(): view.Html => ```html
+fn order() => ```html
     <h1>Order</h1>{Order()}
 ```
 
@@ -119,7 +119,7 @@ component Photos {
     ```
 }
 
-fn photos(): view.Html => ```html
+fn photos() => ```html
     <h1>Photos</h1>{Photos()}
 ```
 

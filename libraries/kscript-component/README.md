@@ -17,7 +17,7 @@ component Counter {
     ```
 }
 
-fn home(): view.Html => ```html
+fn home() => ```html
     <h1>Hello</h1>{Counter()}
 ```
 
@@ -82,7 +82,7 @@ component Basket {
     ```
 }
 
-fn basket(): view.Html => ```html
+fn basket() => ```html
     <h1>Basket</h1>{Basket()}
 ```
 
@@ -111,7 +111,7 @@ component Search {
     ```
 }
 
-fn search(query: string = ""): view.Html => ```html
+fn search(query: string = "") => ```html
     <h1>Books</h1>{Search(query: query)}
 ```
 
@@ -154,7 +154,7 @@ component Order {
     ```
 }
 
-fn order(): view.Html => ```html
+fn order() => ```html
     <h1>Order</h1>{Order()}
 ```
 
