@@ -654,7 +654,13 @@ fn copied(name: string, before: map, after: map, values: map): list<string> {
     let whole = after->set("columns", after.columns->map(fn(column: map): map => column->set("late", false)))
     // No table of a project can have this name.
     let create = createTable("copy", whole, "sqlite")->slice(("CREATE TABLE copy").length + 2)
-    var result = ["REBUILD", 'CREATE TABLE "' + copy + '"' + create, 'INSERT INTO "' + copy + '" (' + listed(names) + ") SELECT {from} FROM {quoted(name)}"]
+    let gone = before.columns->map(fn(column: map): string => column.name)->filter(fn(column: string): bool => not has(after, column))
+    // A column that was unique once is so by an index after an undo.
+    let loose = before.columns->filter(fn(column: map): bool => column.unique and not (has(after, column.name) and after.columns[at(after, column.name)].unique))
+    let ends = append(before.indexes->filter(fn(index: map): bool => not (index in after.indexes)), loose->map(fn(column: map): map => uniqueIndex(name, column.name)))
+    var result: list = ends->map(fn(index: map): string => "DROP INDEX IF EXISTS {quoted(index.name)}")
+    // The service makes the other indexes again, also those of a statement().
+    result = append(result, ["REBUILD{gone->isEmpty() ? "" : " " + gone->join(",")}", 'CREATE TABLE "' + copy + '"' + create, 'INSERT INTO "' + copy + '" (' + listed(names) + ") SELECT {from} FROM {quoted(name)}"])
     // The numbers of deleted rows stay used.
     if not after.columns->filter(fn(column: map): bool => column.kind == "numbered")->isEmpty() {
         result = append(result, [
@@ -663,7 +669,7 @@ fn copied(name: string, before: map, after: map, values: map): list<string> {
         ])
     }
     result = append(result, ["DROP TABLE {quoted(name)}", 'ALTER TABLE "' + copy + '" RENAME TO ' + quoted(name)])
-    for index in after.indexes { result = result->push(createIndex(index->set("table", name))) }
+    for index in after.indexes { if not (index in before.indexes) { result = result->push(createIndex(index->set("table", name))) } }
     return result
 }
 

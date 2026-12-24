@@ -626,6 +626,8 @@ fn leaves(node: map): int => node->has("field") ? 1 : inner(node)->map(leaves)->
 export fn where(self: Model, values?: Self.Partial, test?: Self.Filter): Model {
     let item = checked(self)
     var tests = item.match ?? []
+    // An empty literal arrives as null, and must not find every row.
+    if values == null and test == null => throw ModelError "Name at least one field"
     if values != null {
         if values->isEmpty() => throw ModelError "Name at least one field"
         for name, value in values { tests = tests->push(sized(item, {field: name, op: "eq", value: value}, 1)) }
@@ -787,6 +789,7 @@ fn unavailable(code: string): map {
         sql_limit: "These rows hold more than 1 MiB. Read fewer at a time, with where and paginate",
         schema_mismatch: "A stored row does not fit the model",
         sql_error: "The database refused the statement. Check that a migration made the table with the columns of the model",
+        sql_bind: "The database cannot take one of these values. A text may not hold the character \\u0000",
         denied: "This program may not use the database. Name the service with --service"
     }
     return {type: "Unavailable", message: reasons->get(code, "The database did not answer"), code: code}

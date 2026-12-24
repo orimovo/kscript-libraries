@@ -185,7 +185,9 @@ fn value(field: &str) -> Result<Value<'_>> {
         "n" => Ok(Value::Null),
         "b0" => Ok(Value::Bool(false)),
         "b1" => Ok(Value::Bool(true)),
-        _ if field.starts_with('t') => Ok(Value::Text(&field[1..])),
+        // PostgreSQL has no text with this character, and SQLite ends a text
+        // there when it compares.
+        _ if field.starts_with('t') && !field.contains('\0') => Ok(Value::Text(&field[1..])),
         _ if field.starts_with('i') => field[1..].parse().map(Value::Int).map_err(|_| BIND),
         _ if field.starts_with('f') => field[1..]
             .parse::<f64>()
@@ -274,8 +276,15 @@ trait Driver {
     fn tables(&mut self) -> Result<Rows>;
     /// Whether a migration ever ran here.
     fn recorded(&mut self) -> Result<bool>;
-    /// What a statement list does to foreign keys: see `migrations::REBUILD`.
-    fn rebuild(&mut self) -> Result<()>;
+    /// Replace `table` with a copy that `statements` make and `rename` names:
+    /// see `migrations::REBUILD`. `dropped` holds the columns it leaves out.
+    fn rebuild(
+        &mut self,
+        table: &str,
+        dropped: &str,
+        statements: &[&str],
+        rename: &str,
+    ) -> Result<()>;
     fn drop_table(&mut self, quoted: &str) -> Result<()>;
     /// Every table in detail.
     fn describe(&mut self) -> Result<Vec<String>>;

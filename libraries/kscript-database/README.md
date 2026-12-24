@@ -55,7 +55,7 @@ It writes nothing until it knows what you mean.
 
 | It cannot write | Do this |
 | --- | --- |
-| Another key, or a number that becomes a text | A new field, `statement("UPDATE …")` to copy the values, then drop the old one |
+| Another key, or a number that becomes a text. `check` fails until it is done | A new field, `statement("UPDATE …")` to copy the values, then drop the old one |
 | Changes of a table that a `statement()` made | Write them yourself |
 
 ## Nothing is lost by itself
@@ -72,6 +72,9 @@ Nothing was changed. To go on: --lose authors.born
 | --- | --- |
 | It looks at the rows | An empty column or table goes without a question. The look and the change are one transaction |
 | Your own `statement()` | Stops when it says `DROP`, `DELETE` or `TRUNCATE`. The name to give is that of the migration. ⚠️ An `UPDATE` is not noticed |
+| Rows that point to a dropped table | Stay. The run stops, also with `--lose authors`: drop the reference or those rows first |
+| Two people at once | Only what a person was shown runs. When somebody undid a migration in between, nothing happens |
+| ⚠️ A program that writes meanwhile | On PostgreSQL a value it saves after the look is not seen. Stop it first |
 | Another machine | Needs `--production` too. `fresh` is always refused there |
 | Stopped halfway, or a row does not fit | Every file of that run is undone. The next `migrate` starts from the same place |
 | Brought back by `rollback` | The column and the table, not the values |
@@ -129,6 +132,7 @@ kscript db make
 | Last | `make` writes what your models need beyond that |
 | A table that no step can say | Is written with its own SQL, for example one with a computed column |
 | Views and triggers | Stay. Migrations do not know them |
+| ⚠️ Virtual tables, such as full-text search | `adopt` stops, after its copy. No table or row changes |
 | Stopped halfway | Run it again |
 
 PostgreSQL has no `adopt`. Write the first migration by hand and use it for new databases only.

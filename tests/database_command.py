@@ -255,6 +255,60 @@ def migrations(project, postgres):
     project.db("migrate", "--unknown", code=2)
 
 
+def careful(project):
+    """What a person did not ask for, or did not know, is never lost."""
+    # Each starts from the first migration and what it made.
+    def started(changes):
+        project.db("fresh", "--lose", "all")
+        project.run(ROWS)
+        project.models(changes)
+        return {file.name for file in project.files.iterdir()}
+
+    def write(name, text):
+        (project.files / f"{name}.kscript").write_text(f'import "kscript/migration" as migration\nexport migration {name.split("_")[1]} {{ {text} }}\n', encoding="utf-8")
+
+    project.models(FIRST)
+    project.db("make", service=False)
+    project.db("migrate")
+    renamed = FIRST.replace(', note: string? = null', "").replace("name: string(unique),", "name: string(unique), bio: string? = null,")
+    files = started(renamed)
+    for words in (
+        # A value cannot move to another table, or onto something that is there.
+        ("--rename", "books.note=authors.bio"), ("--rename", "books.note=books.title"), ("--rename", "books=authors"),
+        ("--rename", "books=shelf.books"), ("--drop", "book.note"), ("--drop", "books.nota"),
+    ):
+        project.db("make", *words, code=1, service=False)
+    project.models(FIRST.replace("title: string,", "title: string, sold: bool,"))
+    project.db("make", "--fill", "books.sold=yes", code=1, service=False)
+    # A type that changed is a change, also when no step can do it.
+    project.models(FIRST.replace("title: string,", "title: int,"))
+    project.db("make", code=1, service=False)
+    project.db("check", "--models", code=1, service=False)
+    project.db("check", code=1)
+    assert {file.name for file in project.files.iterdir()} == files
+
+    # A table that others point to: their rows stay, whatever was said yes to.
+    project.models(FIRST)
+    write("0002_parent", 'up() { drop("authors") }; down() { create("authors") { numberedId(); text("name")->unique() } }')
+    project.db("migrate", "--lose", "authors", code=1)
+    assert project.run("echo Book->count()") == "2"
+    # A column and an index that only a statement() knows.
+    write("0002_parent", 'up() { statement("ALTER TABLE books ADD COLUMN own TEXT DEFAULT 5"); statement("CREATE UNIQUE INDEX one_own ON books (title) WHERE id > 1") }; down() { statement("DROP INDEX one_own"); statement("ALTER TABLE books DROP COLUMN own") }')
+    project.db("migrate")
+    write("0003_wide", 'table("books") { text("title")->nullable()->change() }')
+    if project.sqlite:
+        project.db("migrate", code=1)
+        with sqlite3.connect(project.sqlite) as found:
+            assert found.execute("SELECT DISTINCT own FROM books").fetchall() == [("5",)]
+        write("0003_wide", 'up() { statement("ALTER TABLE books DROP COLUMN own"); table("books") { text("title")->nullable()->change() } }; down() { statement("ALTER TABLE books ADD COLUMN own TEXT DEFAULT 5") }')
+        project.db("migrate", "--lose", "wide")
+        with sqlite3.connect(project.sqlite) as found:
+            assert found.execute("SELECT count(*) FROM sqlite_schema WHERE name = 'one_own'").fetchone() == (1,)
+    else:
+        project.db("migrate")
+    project.db("status")
+
+
 def adopted(project, path):
     connection = sqlite3.connect(path)
     connection.executescript(FOREIGN)
@@ -317,6 +371,11 @@ if __name__ == "__main__":
             with tempfile.TemporaryDirectory() as folder:
                 place = Path(folder).resolve()
                 migrations(Project(binary, services, place, url or str(place / "app.db")), bool(url))
+            with tempfile.TemporaryDirectory() as folder:
+                place = Path(folder).resolve()
+                project = Project(binary, services, place, url or str(place / "app.db"))
+                project.sqlite = None if url else place / "app.db"
+                careful(project)
             print(f"{kind}: migrations were written, run, stopped and undone with every row")
     with tempfile.TemporaryDirectory() as folder:
         place = Path(folder).resolve()

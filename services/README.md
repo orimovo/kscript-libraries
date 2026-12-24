@@ -242,11 +242,13 @@ From 0.1.0-rc.20. A plan is the version, the up statements and the down statemen
 | Operation | Does |
 | --- | --- |
 | `sql.status`, plan | Dialect, `local` or `remote`, `new`, `same` or `changed`, the number of tables, and for each version that ran its place in the plan, or 0 |
-| `sql.change`, action, dry, take, losses, plan | `up`, `down`, `fresh` or `baseline` in one transaction, for up to 15 minutes. A loss is a version and a SELECT: when it finds a row, nothing is saved. PostgreSQL ends it within a second after this process is gone |
+| `sql.change`, action, dry, from, take, losses, plan | `up`, `down`, `fresh` or `baseline` in one transaction, for up to 15 minutes. A loss is a version and a SELECT: when it finds a row, nothing is saved. `from` is the version the losses are for: `down` needs exactly this one and `up` at least. PostgreSQL ends it within a second after this process is gone |
 | `sql.adopt`, ending | Copies a SQLite file that another program made and marks it. It checks the file first |
 | `sql.describe` | Each table, column, index and reference of a SQLite file |
 
-A statement `REBUILD` tells SQLite to check foreign keys once at the end, so a table can be made again. Tests: [tests_change.rs](src/storage/tests_change.rs) and [database_command.py](../tests/database_command.py).
+On SQLite, a run that makes a table again or drops one looks at every foreign key once at the end (`sql_reference`), not at each statement. `REBUILD note,age` stands before the statements of such a copy and names the columns it leaves out. A column that is missing and not named stops it (`sql_column`), and the other indexes are made again.
+
+SQLite does not read `"note"` as a text when there is no such column, except in a migration. A text with the character `\u0000` is refused (`sql_bind`). Tests: [tests_change.rs](src/storage/tests_change.rs) and [database_command.py](../tests/database_command.py).
 
 ## Stop a read
 

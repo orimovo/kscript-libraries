@@ -130,7 +130,10 @@ A condition is made of these. The compiler refuses any other.
 | Values never become SQL | Each one is a bound parameter. A field name comes from the model only |
 | Null | A row without a price matches `.price == null`, `.price != 5` and `not (.price > 9)`, and never `<` or `>` |
 | An empty list | `.id in []` matches nothing |
+| Nothing named | `where({})` and `findBy({})` throw. They never mean every row |
+| A column that no migration made | Throws on both databases |
 | `ignoreCase` | Folds the letters A to Z only |
+| The character `\u0000` | A text may not hold it, on either database |
 | Limits | 64 tests, 8 levels of brackets, 200 values in a list, 256 values together |
 | ⚠️ Text order | `orderBy` sorts text as the database does. SQLite puts capitals first. `<` and `>` in a condition compare by character code on both |
 

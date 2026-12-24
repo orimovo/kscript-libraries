@@ -84,6 +84,16 @@ export migration tighter {
 
 SQLite cannot change a column in place. The library makes the table again and copies every row, in the same transaction, and then checks every reference. A number stays a number and a text stays a text: for anything else add a column, copy with `statement()` and drop the old one.
 
+| On SQLite | |
+| --- | --- |
+| An index or a view that a `statement()` made | Stays, with the table that is made again |
+| A column that a `statement()` made | The change stops, so no value is lost. Drop the column with a `statement()` first |
+| A trigger on the table | The change stops |
+| ⚠️ `statement("DELETE …")` in the same run as a change like this or a `drop` | Other tables do not follow by `cascade` or `setNull`. When a row would point to nothing, the run stops: delete or change those rows first |
+| `length: 40` | Not checked. PostgreSQL refuses a longer text |
+
+`drop("authors")` stops on both databases while rows of another table point to it. PostgreSQL also stops when that table is empty: drop its reference first.
+
 These steps need to know the table, so the list must hold the migration that made it. One made by `statement()` is not known.
 
 ## Point to another table

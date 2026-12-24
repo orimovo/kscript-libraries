@@ -140,7 +140,9 @@ fn problem(code: string): map {
         sql_busy: "Somebody else is writing to the database. Try again",
         sql_limit: "The migrations are too long for one run, or one took too long",
         stale_schema: "The migrations or the tables changed while this ran. Look with: kscript db status",
-        sql_constraint: "A row that is there does not fit the new tables. Give it a value first, or use ->fill(..)"
+        sql_constraint: "A row that is there does not fit the new tables. Give it a value first, or use ->fill(..)",
+        sql_reference: "A row would point to one that is not there any more. Change or delete that row first, or drop its reference in this migration",
+        sql_column: "This would delete a column that no step made. Add it to the model or the migration first, or drop it with statement()"
     }
     return {type: "MigrationError", message: known->get(code, "The database refused a statement of the migration"), code: code}
 }
@@ -152,7 +154,7 @@ fn changed(action: sql.Action, list: list, now: sql.Status, to: int, lose: list<
     if from == to { return [] }
     let plan = migration.plan(list, now.dialect)
     let losses = migration.losses(list, from, to)->filter(fn(loss: migration.Loss): bool => not (loss.name in lose))
-    let done = sql.change(action, plan, take: action == "down" ? from - to : 0, losses: losses, dry: dry)
+    let done = sql.change(action, plan, from: from, take: action == "down" ? from - to : 0, losses: losses, dry: dry)
     if done.ok { return [] }
     if done.code != "refused" {
         let failed = problem(done.code)
@@ -300,7 +302,7 @@ fn act(given: string, options: map): map {
         lines = lines->push(options.plan ? (up ? "Would run {item.file}" : "Would undo {item.file}") : (up ? "Ran {item.file}" : "Undid {item.file}"))
         if options.plan {
             let at = files->map(fn(entry: map): string => entry.file)->indexOf(item.file)
-            for text in up ? plan[at].up : plan[at].down { lines = lines->push(text == "REBUILD" ? "  -- Copies a table, and checks every reference at the end" : "  {text}") }
+            for text in up ? plan[at].up : plan[at].down { lines = lines->push(text->startsWith("REBUILD") ? "  -- Copies a table, and checks every reference at the end" : "  {text}") }
         }
     }
     return said(lines)
@@ -322,15 +324,20 @@ fn onlyIndex(table: map, columns: list, unique: bool): map? {
 
 fn isUnique(table: map, column: map): bool => column.unique or onlyIndex(table, [column.name], true) != null or [column.name] in table.unique or table.keys == [column.name]
 
-fn differs(found: map): bool => not found.up->isEmpty() or not found.asks->isEmpty()
+fn differs(found: map): bool => not found.up->isEmpty() or not found.asks->isEmpty() or not found.stuck->isEmpty()
 
 // Every step from the tables the migrations make to the ones the models need.
 fn compared(options: map): map {
     let models: list = modelBlocks()->map(fn(item: map): any => item.block)
     let wanted: list<orm.Table> = models->isEmpty() ? [] : gathered(models)->map(readable)
     let names = wanted->map(fn(table: orm.Table): string => table.name)
-    var work: map = {state: migration.replay(blocks()), up: [], down: [], asks: [], notes: [], may: []}
+    var work: map = {state: migration.replay(blocks()), up: [], down: [], asks: [], notes: [], may: [], stuck: []}
     for from, to in options.rename { work = renamed(work, from, "{to}") }
+    for name in options.drop {
+        let table = name->before(".")
+        let there = work.state->has(table) and (not name->contains(".") or columnOf(work.state[table], name->after(".")) != null)
+        if not there => throw {type: "MigrationError", message: "No migration makes {name}", code: "drop"}
+    }
     let fresh = wanted->filter(fn(table: orm.Table): bool => not work.state->has(table.name))
     if not fresh->isEmpty() { for op in created(fresh) { work = taken(work, op) } }
     for table in wanted {
@@ -394,12 +401,17 @@ fn emptyOf(kind: string): any {
 fn renamed(work: map, from: string, to: string): map {
     if not from->contains(".") {
         if not work.state->has(from) => throw {type: "MigrationError", message: "No migration makes a table {from}", code: "rename"}
-        return taken(work, {kind: "rename", from: from, to: to->before(".")})
+        if to->contains(".") or work.state->has(to) => throw {type: "MigrationError", message: "--rename {from}={to} needs the name of a new table", code: "rename"}
+        return taken(work, {kind: "rename", from: from, to: to})
     }
     let table = from->before(".")
     let column = from->after(".")
     if not work.state->has(table) or columnOf(work.state[table], column) == null => throw {type: "MigrationError", message: "No migration makes a column {from}", code: "rename"}
-    return taken(work, {kind: "renameColumn", table: table, from: column, to: to->contains(".") ? to->after(".") : to})
+    let new = to->contains(".") ? to->after(".") : to
+    let other = to->contains(".") and to->before(".") != table
+    // A value does not move to another table. The column would only be dropped.
+    if other or columnOf(work.state[table], new) != null => throw {type: "MigrationError", message: "--rename {from}={to} needs the name of a new column of {table}", code: "rename"}
+    return taken(work, {kind: "renameColumn", table: table, from: column, to: new})
 }
 
 fn family(kind: string): string {
@@ -414,7 +426,7 @@ fn aligned(start: map, table: orm.Table, options: map): map {
     let have: map = work.state[name]
     let own = have.columns->filter(fn(column: map): bool => column.kind in ["id", "numbered"])->map(fn(column: map): string => column.name)
     let keys = have.keys->isEmpty() ? own : have.keys
-    if keys != table.keys { return work->set("notes", work.notes->push("{name}: its key changed, and no step can do that. Make a new table and copy the rows with statement()")) }
+    if keys != table.keys { return work->set("stuck", work.stuck->push("{name}: its key changed, and no step can do that. Make a new table and copy the rows with statement()")) }
     let gone = have.columns->filter(fn(column: map): bool => not (column.name in names) and not (missing(name, column.name) in options.drop))->map(fn(column: map): string => column.name)
     let added = names->filter(fn(column: string): bool => columnOf(have, column) == null)
     if not gone->isEmpty() and not added->isEmpty() {
@@ -439,7 +451,10 @@ fn aligned(start: map, table: orm.Table, options: map): map {
 fn filled(options: map, name: string, column: orm.Column): any {
     let text = options.fill->get(missing(name, column.name), null)
     if text == null { return null }
-    if column.kind == "boolean" { return text == "true" }
+    if column.kind == "boolean" {
+        if not (text in ["true", "false"]) => throw {type: "MigrationError", message: "--fill {missing(name, column.name)} needs true or false", code: "fill"}
+        return text == "true"
+    }
     if column.kind == "text" { return text }
     let value = column.kind == "float" ? text->toNumber(null) : text->toInt(null)
     if value == null => throw {type: "MigrationError", message: "--fill {missing(name, column.name)} needs a number", code: "fill"}
@@ -469,7 +484,7 @@ fn adjusted(start: map, name: string, old: map, column: orm.Column, options: map
     if old.kind in ["id", "numbered"] { return work }
     let new = plainColumn(column)
     if family(old.kind) != family(column.kind) {
-        return work->set("notes", work.notes->push("{name}.{column.name}: its type changed from {old.kind} to {column.kind}. Add a new field, copy the values with statement(), and drop the old one"))
+        return work->set("stuck", work.stuck->push("{name}.{column.name}: its type changed from {old.kind} to {column.kind}. Add a new field, copy the values with statement(), and drop the old one"))
     }
     let needed = not column.nullable and old.nullable and not (column.name in table.keys)
     let default = column.fallback and (not old.fallback or old.value != column.value)
@@ -604,6 +619,7 @@ fn outline(found: map): list<string> {
     }
     for text in found.may { lines = lines->push("  may fail: {text}") }
     for text in found.asks { lines = lines->push("  ? {text}") }
+    for text in found.stuck { lines = lines->push("  by hand: {text}") }
     for text in found.notes { lines = lines->push("  note: {text}") }
     return lines
 }
@@ -649,6 +665,7 @@ fn make(options: map): map {
     }
     let found = compared(options)
     if not found.asks->isEmpty() { return said(both(["Nothing was written. First answer this:"], found.asks->map(fn(text: string): string => "  {text}")), exitCode: 1) }
+    if found.up->isEmpty() and not found.stuck->isEmpty() { return said(both(["Nothing was written. No step can do this:"], outline(found)), exitCode: 1) }
     if found.up->isEmpty() { return said(both(["The migrations and the models agree"], outline(found))) }
     let title = name == "" ? guessed(found.up) : name
     return written(files, title, source(camel(title), found.up, found.down), outline(found))

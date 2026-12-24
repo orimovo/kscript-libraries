@@ -39,6 +39,7 @@ pub(super) fn adopt(path: &str, copy: &str) -> Result<Vec<String>> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let mut db = Connection::open_with_flags(path, flags).map_err(|_| UNAVAILABLE)?;
     db.busy_timeout(Duration::from_secs(3)).map_err(error)?;
+    db.execute_batch("PRAGMA trusted_schema=OFF").map_err(error)?;
     // Nobody writes from here until it is marked, so the copy misses nothing.
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -268,7 +269,7 @@ pub(super) fn describe(db: &Connection) -> Result<Vec<String>> {
 }
 
 /// The words of a statement outside names and texts, in capitals.
-fn words(sql: &str) -> Vec<String> {
+pub(super) fn words(sql: &str) -> Vec<String> {
     let mut out = vec![];
     let mut word = String::new();
     let mut end = None;

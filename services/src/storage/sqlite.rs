@@ -1,3 +1,4 @@
+use super::migrations::Plan;
 use super::open::Levels;
 use super::{
     BIND, CACHE_SIZE, Driver, ERROR, INVALID, LIMIT, LONG, MAX_PARAMS, MAX_SQL, Request, Result, Rows,
@@ -6,6 +7,9 @@ use super::{
 use crate::flight::Flight;
 use rusqlite::{
     CachedStatement, Connection, ErrorCode, OpenFlags, TransactionBehavior,
+    config::DbConfig::{
+        SQLITE_DBCONFIG_DQS_DML, SQLITE_DBCONFIG_ENABLE_FKEY, SQLITE_DBCONFIG_LEGACY_ALTER_TABLE,
+    },
     hooks::{AuthAction, AuthContext, Authorization},
     limits::Limit::*,
     types::ValueRef,
@@ -17,6 +21,8 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 const BUSY: Duration = Duration::from_secs(3);
+/// Another worker ran a migration before the transaction began.
+const MOVED: &str = "moved";
 const STATEMENT: Duration = Duration::from_secs(5);
 /// How long a read that can be cancelled waits for a writer before it looks.
 const LOOK: Duration = Duration::from_millis(20);
@@ -61,7 +67,11 @@ fn authorize(ctx: AuthContext<'_>, internal: bool) -> Authorization {
             internal
                 || matches!(
                     pragma_name,
-                    "table_xinfo" | "index_list" | "index_xinfo" | "foreign_key_list"
+                    "table_xinfo"
+                        | "index_list"
+                        | "index_xinfo"
+                        | "foreign_key_list"
+                        | "foreign_key_check"
                 )
         }
         Function { function_name } => matches!(
@@ -119,6 +129,10 @@ impl Sqlite {
         db.busy_timeout(BUSY).map_err(error)?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;")
             .map_err(error)?;
+        // Else "note" is the text note when there is no column note, and a
+        // condition on it finds every row.
+        db.set_db_config(SQLITE_DBCONFIG_DQS_DML, false)
+            .map_err(error)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(error)?;
@@ -175,37 +189,66 @@ impl Sqlite {
         if !request.atomic() {
             return request.apply(&mut &self.db);
         }
-        let Request::Migrations(plan) = &request else {
-            return self.atomic(request, false);
-        };
-        if !plan.rebuilds() {
-            return self.atomic(request, false);
+        if let Request::Migrations(plan) = &request {
+            return self.migrate(plan);
         }
-        // It has no effect inside a transaction.
-        self.control("PRAGMA foreign_keys=OFF")?;
-        let result = self.atomic(request, true);
-        self.control("PRAGMA foreign_keys=ON")?;
+        self.atomic(|db| request.apply(db))
+    }
+
+    fn migrate(&mut self, plan: &Plan<'_>) -> Result<Vec<String>> {
+        // Migrations of before may have a text in double quotes.
+        self.db
+            .set_db_config(SQLITE_DBCONFIG_DQS_DML, true)
+            .map_err(error)?;
+        let result = loop {
+            let now = version(&self.db);
+            let unchecked = plan.rebuilds(now);
+            // It has no effect inside a transaction.
+            if unchecked {
+                self.control("PRAGMA foreign_keys=OFF")?;
+            }
+            let result = self.atomic(|db| {
+                if now != version(db) {
+                    return Err(MOVED);
+                }
+                let reply = plan.answer(db)?;
+                // One look at every foreign key at the end.
+                if unchecked && !UNDONE.contains(&reply[0].as_str()) && super::adopt::broken(db)? {
+                    return Err("sql_reference");
+                }
+                Ok(reply)
+            });
+            if unchecked {
+                self.control("PRAGMA foreign_keys=ON")?;
+            }
+            if result != Err(MOVED) {
+                break result;
+            }
+        };
+        self.db.flush_prepared_statement_cache();
+        self.db
+            .set_db_config(SQLITE_DBCONFIG_DQS_DML, false)
+            .map_err(error)?;
         result
     }
 
-    /// With `unchecked`, SQLite looks at every foreign key once at the end.
-    fn atomic(&mut self, request: Request<'_>, unchecked: bool) -> Result<Vec<String>> {
-        let tentative = request.tentative();
+    /// Saves what `work` writes, unless it fails or its reply says otherwise.
+    fn atomic(
+        &mut self,
+        work: impl FnOnce(&mut &Connection) -> Result<Vec<String>>,
+    ) -> Result<Vec<String>> {
         self.internal.store(true, Ordering::Relaxed);
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(error)?;
         self.internal.store(false, Ordering::Relaxed);
-        let result = request.apply(&mut &*tx);
+        let result = work(&mut &*tx);
         self.internal.store(true, Ordering::Relaxed);
         // A failed statement or commit rolls back on drop.
         let reply = result?;
-        if tentative && UNDONE.contains(&reply[0].as_str()) {
+        if UNDONE.contains(&reply[0].as_str()) {
             return Ok(reply);
-        }
-        if unchecked && super::adopt::broken(&tx)? {
-            return Err("sql_constraint");
         }
         tx.commit().map_err(error)?;
         Ok(reply)
@@ -327,6 +370,22 @@ impl Levels for Sqlite {
     }
 }
 
+/// How many migrations ran. 0 when none did, or when nobody can tell.
+fn version(db: &Connection) -> usize {
+    let text = "SELECT max(version) FROM _kscript_migrations";
+    let found = db.query_row(text, [], |row| row.get::<_, Option<i64>>(0));
+    let found = found.ok().flatten().unwrap_or(0);
+    usize::try_from(found).unwrap_or(0)
+}
+
+/// The names of the columns of a table.
+fn columns(mut db: &Connection, table: &str) -> Result<Vec<String>> {
+    let rows = db.query(&format!("PRAGMA table_xinfo(\"{table}\")"), &[])?;
+    let width = rows.fields[0].parse::<usize>().unwrap();
+    let names = rows.cells().chunks(width).map(|row| row[1][1..].to_owned());
+    Ok(names.collect())
+}
+
 fn prepare<'a>(db: &'a Connection, text: &str, args: &[Value<'_>]) -> Result<CachedStatement<'a>> {
     let mut stmt = db.prepare_cached(text).map_err(error)?;
     if stmt.parameter_count() != args.len() {
@@ -413,8 +472,42 @@ impl Driver for &Connection {
         Ok(!found.cells().is_empty())
     }
 
-    // `Sqlite::run` turned the keys off before the transaction began.
-    fn rebuild(&mut self) -> Result<()> {
+    fn rebuild(
+        &mut self,
+        table: &str,
+        dropped: &str,
+        statements: &[&str],
+        rename: &str,
+    ) -> Result<()> {
+        // `Sqlite::run` turned the keys off before the transaction began.
+        if self.db_config(SQLITE_DBCONFIG_ENABLE_FKEY).map_err(error)? {
+            return Err("sql_busy");
+        }
+        let before = columns(self, table)?;
+        // Those that a statement() made too. They go with the table.
+        let indexes = self.query(
+            "SELECT sql FROM sqlite_schema
+            WHERE type = 'index' AND tbl_name = $1 AND sql IS NOT NULL ORDER BY name",
+            &[Value::Text(table)],
+        )?;
+        for text in statements {
+            self.execute(text, &[])?;
+        }
+        // Else a view that reads this table stops it.
+        self.set_db_config(SQLITE_DBCONFIG_LEGACY_ALTER_TABLE, true)
+            .map_err(error)?;
+        let renamed = self.execute(rename, &[]);
+        self.set_db_config(SQLITE_DBCONFIG_LEGACY_ALTER_TABLE, false)
+            .map_err(error)?;
+        renamed?;
+        let after = columns(self, table)?;
+        let told: Vec<_> = dropped.split(',').collect();
+        if before.iter().any(|name| !after.contains(name) && !told.contains(&name.as_str())) {
+            return Err("sql_column");
+        }
+        for text in indexes.cells() {
+            self.execute(&text[1..], &[])?;
+        }
         Ok(())
     }
 

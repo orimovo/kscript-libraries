@@ -1,3 +1,4 @@
+use super::adopt::words;
 use super::{Driver, INVALID, Iter, Result, Value, count, sql};
 use sha2::{Digest, Sha256};
 
@@ -7,8 +8,10 @@ const HISTORY: &str =
 /// How many statements one direction of a migration may have.
 const STATEMENTS: usize = 256;
 /// In place of a statement: the ones after it replace a SQLite table with a
-/// copy. Dropping the old one must not delete the rows that point to it.
+/// copy, up to the one that gives the copy its name. Then come the columns
+/// that the copy leaves out, as in `REBUILD note,age`.
 const REBUILD: &str = "REBUILD";
+const RENAME: &str = "ALTER TABLE \"_kscript_new\" RENAME TO ";
 const RECORD: &str =
     "INSERT INTO _kscript_migrations (version, checksum, schema_hash) VALUES ($1, $2, $3)";
 
@@ -27,6 +30,8 @@ pub(super) struct Plan<'a> {
 struct Change<'a> {
     action: Action,
     dry: bool,
+    /// The version the person saw. `losses` was made for that one.
+    from: usize,
     /// How many versions to undo.
     take: usize,
     /// A query that finds a row when this version would lose data, unless the
@@ -54,6 +59,7 @@ impl<'a> Change<'a> {
             _ => return Err(INVALID),
         };
         let dry = count(fields, 1)? == 1;
+        let from = count(fields, 256)?;
         let take = count(fields, 256)?;
         let len = count(fields, 1024)?;
         let losses = (0..len)
@@ -65,6 +71,7 @@ impl<'a> Change<'a> {
         Ok(Self {
             action,
             dry,
+            from,
             take,
             losses,
         })
@@ -76,18 +83,34 @@ fn statements<'a>(fields: &mut Iter<'a, String>) -> Result<Vec<&'a str>> {
     if len == 0 || len > fields.len() {
         return Err(INVALID);
     }
-    fields
+    let list = fields
         .take(len)
         .map(|source| {
-            if source == REBUILD {
-                return Ok(REBUILD);
+            if rebuilt(source).is_some() {
+                return Ok(source.as_str());
             }
             sql(
                 source,
                 &["CREATE", "ALTER", "DROP", "INSERT", "UPDATE", "DELETE"],
             )
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    for (at, text) in list.iter().enumerate() {
+        if rebuilt(text).is_some() && !list[at..].iter().any(|text| text.starts_with(RENAME)) {
+            return Err(INVALID);
+        }
+    }
+    Ok(list)
+}
+
+/// The columns that a copy leaves out, when this stands for a copy.
+fn rebuilt(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix(REBUILD)?;
+    if rest.is_empty() {
+        return Some(rest);
+    }
+    let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | ',');
+    rest.strip_prefix(' ').filter(|names| names.chars().all(plain))
 }
 
 fn digest<'a>(values: impl Iterator<Item = &'a str>) -> String {
@@ -130,12 +153,19 @@ fn record(db: &mut impl Driver, version: usize, checksum: &str) -> Result<()> {
 }
 
 fn run(db: &mut impl Driver, statements: &[&str]) -> Result<()> {
-    for text in statements {
-        if *text == REBUILD {
-            db.rebuild()?;
-        } else {
+    let mut at = 0;
+    while let Some(text) = statements.get(at) {
+        at += 1;
+        let Some(dropped) = rebuilt(text) else {
             db.execute(text, &[])?;
-        }
+            continue;
+        };
+        let rest = &statements[at..];
+        let len = rest.iter().position(|text| text.starts_with(RENAME));
+        let len = len.ok_or(INVALID)?;
+        let table = rest[len][RENAME.len()..].trim_matches('"');
+        db.rebuild(table, dropped, &rest[..len], rest[len])?;
+        at += len + 1;
     }
     Ok(())
 }
@@ -180,16 +210,31 @@ impl<'a> Plan<'a> {
         self.change.is_some()
     }
 
-    /// Whether SQLite has to look away from foreign keys while this runs.
-    pub(super) fn rebuilds(&self) -> bool {
-        let rebuilds = |list: &[&str]| list.contains(&REBUILD);
-        self.op != "sql.status"
-            && self.op != "sql.verify"
-            && (self
-                .steps
-                .iter()
-                .any(|step| rebuilds(&step.up) || rebuilds(&step.down))
-                || matches!(&self.change, Some(change) if change.action == Action::Fresh))
+    /// Whether SQLite has to look away from foreign keys while this runs on a
+    /// database of version `now`, and look at all of them at the end. Dropping
+    /// a table would else delete the rows that point to it, or empty them.
+    pub(super) fn rebuilds(&self, now: usize) -> bool {
+        let apart = |list: &[&str]| {
+            list.iter().any(|text| {
+                rebuilt(text).is_some() || (self.change.is_some() && words(text)[0] == "DROP")
+            })
+        };
+        let up = || self.steps.iter().skip(now).any(|step| apart(&step.up));
+        let down = |take: usize| {
+            let done = &self.steps[..now.min(self.steps.len())];
+            done.iter().rev().take(take).any(|step| apart(&step.down))
+        };
+        match (&self.change, self.op) {
+            (Some(change), _) => match change.action {
+                Action::Up => up(),
+                Action::Down => down(change.take),
+                Action::Fresh => true,
+                Action::Baseline => false,
+            },
+            (None, "sql.migrate") => up(),
+            (None, "sql.rollback") => down(1),
+            _ => false,
+        }
     }
 
     pub(super) fn answer(&self, db: &mut impl Driver) -> Result<Vec<String>> {
@@ -268,6 +313,10 @@ impl<'a> Plan<'a> {
                     record(db, 0, "")?;
                 }
                 let from = current.unwrap_or(0);
+                // Somebody undid one that this person thinks is there.
+                if from < change.from {
+                    return Err(STALE);
+                }
                 for (index, step) in self.steps.iter().enumerate().skip(from) {
                     lose(db, index + 1)?;
                     run(db, &step.up)?;
@@ -278,7 +327,7 @@ impl<'a> Plan<'a> {
             Action::Down => {
                 let from = current.unwrap_or(0);
                 let to = from.checked_sub(change.take).ok_or(STALE)?;
-                if to == from {
+                if to == from || from != change.from {
                     return Err(STALE);
                 }
                 for version in (to + 1..=from).rev() {

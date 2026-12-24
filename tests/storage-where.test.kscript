@@ -42,6 +42,20 @@ assert(ids(User->where(team: 2)->where(note: "Note 3%")->rows(10)) == [3])
 assert(ids(User->where(team: 1)->where(team: 2)->rows(10)) == [])
 assert(ids(User->where(team: 2)->rows(1, offset: 1)) == [4])
 assert(ids(User->rows(2)) == [1, 2])
+// An empty literal names nothing, and that is not every row.
+fn nameless(verb: string): bool {
+    if verb == "where" { let users = User->where({}) catch ModelError => return true }
+    if verb == "findBy" { let user = User->findBy({}) catch ModelError => return true }
+    return false
+}
+for verb in ["where", "findBy"] { assert(nameless(verb)) }
+// The databases do not agree about this character, so neither takes it.
+fn odd(verb: string, text: string): string {
+    if verb == "create" { let user = User->create(email: text, team: 9, note: "", score: null, code: "c", mail: "a@b.test") catch Unavailable => return err.code }
+    if verb == "where" { let users = User->where(.note->contains(text))->count() catch Unavailable => return err.code }
+    return ""
+}
+for verb in ["create", "where"] { assert(odd(verb, '{"text": "a\\u0000b"}'->parseJson().text) == "sql_bind") }
 let drafts = Post->where(author: 1, draft: true)->rows(10)
 for post in drafts { assert(post.id == 2 and post.title == "p2") }
 assert(drafts.length == 1)

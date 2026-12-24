@@ -685,7 +685,7 @@ impl<C: GenericClient> Driver for Session<'_, C> {
     }
 
     // PostgreSQL changes a table in its place.
-    fn rebuild(&mut self) -> Result<()> {
+    fn rebuild(&mut self, _: &str, _: &str, _: &[&str], _: &str) -> Result<()> {
         Err(INVALID)
     }
 

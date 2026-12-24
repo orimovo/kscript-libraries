@@ -115,6 +115,7 @@ Everything the function reads and writes is one change, models included. It is s
 | `atomic(retries: 2)` | How often it runs again when somebody else changed the same rows. ⚠️ So the body can run more than once |
 | One inside another | The inner one is undone alone when it throws and you catch it. Eight deep at most |
 | Another service in the body | Throws `InTransaction`: a mail or a job cannot be undone. Do it after the function |
+| ⚠️ A web request or a file that the body writes itself | Is not refused and not undone. Do it after the function too |
 
 | Throws | When |
 | --- | --- |

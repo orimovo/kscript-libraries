@@ -10,7 +10,7 @@ fn go(action: sql.Action, list: list<migration.Migration>, take: int = 0, yes: b
     let ran = sql.status(migration.plan(list, sql.dialect())).ran.length
     let losses = migration.losses(list, ran, action == "up" ? list.length : ran - take)
     let open = yes ? [] : losses
-    return sql.change(action, migration.plan(list, sql.dialect()), take: take, losses: open)
+    return sql.change(action, migration.plan(list, sql.dialect()), from: ran, take: take, losses: open)
 }
 
 migration start {
@@ -84,6 +84,10 @@ assert(back == ranked->map(fn(row: map): map => row->remove("pages")))
 assert(rows("SELECT id, book_id, other FROM notes ORDER BY id") == notes)
 assert(not put("INSERT INTO books (title, code) VALUES ('X', 'a')") and put("INSERT INTO books (title, pages, code) VALUES ('X', NULL, 'q')"))
 assert(put("DELETE FROM books WHERE code = 'q'"))
+// Run again after an undo: the code can repeat as it did the first time.
+assert(go("up", [start, tighter]).ok)
+assert(put("INSERT INTO books (title, pages, author, code) VALUES ('X', 1, 'x', 'a')") and put("DELETE FROM books WHERE title = 'X'"))
+assert(go("down", [start, tighter], take: 1).ok)
 
 // A reference to a column that is there, and one that goes.
 migration pointed {
