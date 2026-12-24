@@ -1,0 +1,131 @@
+import "./index.kscript" as math
+
+// The argument that a call refuses. An answer gives null.
+fn refused(call: function): string? {
+    try {
+        call()
+    } catch math.MathError as problem {
+        return problem.argument
+    }
+    return null
+}
+
+fn testConstants() {
+    assert(math.pi == 3.141592653589793)
+    assert(math.tau == 2 * math.pi)
+    assert(math.log(math.e) == 1.0)
+}
+
+fn testAngles() {
+    assert(math.sin(0) == 0.0 and math.cos(0) == 1.0 and math.tan(0) == 0.0)
+    assert(math.sin(math.pi / 2) == 1.0)
+    assert(math.cos(math.pi) == -1.0)
+    assert(math.sin(1) == 0.8414709848078965)
+    assert(math.cos(1) == 0.5403023058681398)
+    assert(math.tan(2.5) == -0.7470222972386603)
+    assert(math.sin(-1) == -math.sin(1) and math.cos(-1) == math.cos(1) and math.tan(-1) == -math.tan(1))
+    // The floats near a multiple of pi/2 are not zero there.
+    assert(math.sin(math.pi) == 0.00000000000000012246467991473532)
+    assert(math.cos(math.pi / 2) == 0.00000000000000006123233995736766)
+    // However many turns, down to the last digit.
+    assert(math.sin(1e22) == -0.8522008497671888)
+    assert(math.sin(1e300) == -0.8178819121159085)
+    assert(math.cos(-1e300) == -0.5753861119575491)
+    assert(math.sin(5e-324) == 5e-324)
+}
+
+fn testInverses() {
+    assert(math.asin(1) == math.pi / 2 and math.asin(-1) == -math.pi / 2 and math.asin(0) == 0.0)
+    assert(math.acos(1) == 0.0 and math.acos(-1) == math.pi and math.acos(0) == math.pi / 2)
+    assert(math.asin(0.5) == 0.5235987755982989 and math.acos(0.5) == 1.0471975511965979)
+    assert(math.atan(1) == math.pi / 4 and math.atan(-1) == -math.pi / 4 and math.atan(1e300) == math.pi / 2)
+    for x in [-0.99, -0.5, -0.1, 0.2, 0.6, 0.975] {
+        assert((math.sin(math.asin(x)) - x)->abs() < 0.000000000000001)
+        assert((math.cos(math.acos(x)) - x)->abs() < 0.000000000000001)
+        assert((math.tan(math.atan(x)) - x)->abs() < 0.000000000000001)
+    }
+}
+
+fn testDegrees() {
+    assert(math.radians(180) == math.pi and math.radians(-90) == -math.pi / 2)
+    assert(math.degrees(math.pi) == 180.0 and math.degrees(math.tau) == 360.0)
+    assert(math.round(math.sin(math.radians(30)), 10) == 0.5)
+}
+
+fn testLogarithms() {
+    assert(math.log(1) == 0.0 and math.log2(1) == 0.0 and math.log10(1) == 0.0)
+    assert(math.log(8) == 2.0794415416798357)
+    assert(math.log(1e200) == 460.51701859880916)
+    assert(math.log(5e-324) == -744.4400719213812)
+    // A whole answer is whole.
+    assert(math.log2(8) == 3.0 and math.log2(0.125) == -3.0 and math.log2(5e-324) == -1074.0)
+    assert(math.log10(1000) == 3.0 and math.log10(1e300) == 300.0 and math.log10(0.001) == -3.0)
+    assert(math.log(125, base: 5) == 3.0 and math.log(243, base: 3) == 5.0 and math.log(8, base: 0.5) == -3.0)
+    assert(math.log(1, base: 0.5)->toString() == "0.0")
+}
+
+fn testRoots() {
+    assert(math.sqrt(16) == 4.0 and math.sqrt(2) == 1.4142135623730951 and math.sqrt(0) == 0.0)
+    assert(math.sqrt(5e-324) == 2.2227587494850775e-162)
+    assert(math.cbrt(27) == 3.0 and math.cbrt(64) == 4.0 and math.cbrt(-64) == -4.0 and math.cbrt(0) == 0.0)
+    assert(math.cbrt(1e300) == 1e100)
+    assert(math.hypot(3, 4) == 5.0 and math.hypot(-5, 12) == 13.0 and math.hypot(0, 0) == 0.0)
+    // The squares would not fit in a float.
+    assert(math.hypot(3e300, 4e300) == 5e300)
+    assert(math.hypot(3e-300, 4e-300) == 5e-300)
+}
+
+fn testRound() {
+    assert(math.round(3.14159, 2) == 3.14)
+    // A half, by the digits that a number prints.
+    assert(2.675->toString() == "2.675" and math.round(2.675, 2) == 2.68 and math.round(-2.675, 2) == -2.68)
+    assert(math.round(1.005, 2) == 1.01 and math.round(2.5) == 3.0 and math.round(-2.5) == -3.0)
+    assert(math.round(2.6749999999999994, 2) == 2.67)
+    assert(math.round(9.995, 2) == 10.0 and math.round(0.05, 1) == 0.1 and math.round(0.04, 1) == 0.0)
+    assert(math.round(0.0000001234, 9) == 0.000000123 and math.round(5e-324, 400) == 5e-324)
+    assert(math.round(1e300, 2) == 1e300 and math.round(1.5, 9223372036854775807) == 1.5)
+    // No minus on a zero.
+    assert(math.round(-0.4)->toString() == "0.0")
+}
+
+fn testRoundKeepsTheType() {
+    let mixed = '[3, 3.55, 9007199254740993]'->parseJson()->map(fn(x) => math.round(x, 1))
+    assert(mixed->map(fn(x) => x->toString()) == ["3", "3.6", "9007199254740993"])
+    let whole: int = math.round(7, 2)
+    let price: float = math.round(7.125, 2)
+    assert(whole == 7 and price == 7.13)
+}
+
+fn testDivisors() {
+    assert(math.gcd(12, 18) == 6 and math.gcd(-84, 30) == 6 and math.gcd(0, 5) == 5 and math.gcd(0, 0) == 0)
+    assert(math.lcm(4, 6) == 12 and math.lcm(-4, 6) == 12 and math.lcm(0, 9) == 0)
+    let least = -9223372036854775807 - 1
+    assert(math.gcd(least, 6) == 2 and math.gcd(least, -1) == 1 and math.gcd(-1, least) == 1)
+    assert(math.lcm(9223372036854775807, -1) == 9223372036854775807)
+    assert(refused(fn() => math.gcd(least, 0)) == "a" and refused(fn() => math.lcm(least, 1)) == "a")
+    assert(refused(fn() => math.lcm(3, least)) == "a" and refused(fn() => math.lcm(9223372036854775807, 2)) == "a")
+}
+
+fn testFactorial() {
+    assert(math.factorial(0) == 1 and math.factorial(5) == 120 and math.factorial(20) == 2432902008176640000)
+    assert(math.factorialText(0) == "1" and math.factorialText(20) == "2432902008176640000")
+    // The groups of digits meet at zeros here.
+    assert(math.factorialText(30) == "265252859812191058636308480000000")
+    assert(math.factorialText(1000).length == 2568 and math.factorialText(1000)->endsWith("0"->repeat(249)))
+    assert(refused(fn() => math.factorial(-1)) == "n" and refused(fn() => math.factorial(21)) == "n")
+    assert(refused(fn() => math.factorialText(-1)) == "n" and refused(fn() => math.factorialText(5001)) == "n")
+}
+
+fn testRefused() {
+    assert(refused(fn() => math.asin(1.0000000000000002)) == "x" and refused(fn() => math.acos(-2)) == "x")
+    for bad in [0.0, -1.0] {
+        assert(refused(fn() => math.log(bad)) == "x" and refused(fn() => math.log2(bad)) == "x")
+        assert(refused(fn() => math.log10(bad)) == "x" and refused(fn() => math.log(2, base: bad)) == "base")
+    }
+    assert(refused(fn() => math.log(2, base: 1)) == "base")
+    assert(refused(fn() => math.sqrt(-1)) == "x")
+    assert(refused(fn() => math.round(1.5, -1)) == "places" and refused(fn() => math.round(1, -1)) == "places")
+    // Past the largest float.
+    assert(refused(fn() => math.hypot(1.7e308, 1.7e308)) == "x" and refused(fn() => math.degrees(1e307)) == "x")
+    assert(refused(fn() => math.hypot(1e308, 1e308)) == null)
+}
