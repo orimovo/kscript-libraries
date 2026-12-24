@@ -65,8 +65,227 @@ export fn row(parts: list<Text>, gap: string = " "): Text => joined(parts, clean
 /// Puts texts below each other.
 export fn lines(parts: list<Text>): Text => joined(parts, "\n")
 
-/// Prints a text on a line of its own.
-export fn print(value: Text) { echo value.shown }
+// What the terminal can do, as the host finds it at each call.
+struct Screen {
+    /// A person can type, and this run may ask.
+    input: bool
+    /// `echo` and standard error go to a terminal, not to a file or a pipe.
+    output: bool
+    error: bool
+    /// Off with `NO_COLOR` or `TERM=dumb`.
+    colour: bool
+    /// In characters, when `output`.
+    width?: int
+}
+
+fn screen(): Screen {
+    let found: Screen = hostTerminal()
+    return found
+}
+
+/// Prints a text on a line of its own. Colours are left out for a file, a pipe
+/// and a person who switched them off with `NO_COLOR`.
+export fn print(value: Text) {
+    let to = screen()
+    echo to.output and to.colour ? value.shown : value.plain
+}
+
+/// Prints a text on standard error, apart from what the script produces.
+export fn printError(value: Text) {
+    let to = screen()
+    hostPrintError(to.error and to.colour ? value.shown : value.plain)
+}
+
+/// Whether a person is there to see a question and answer it.
+export fn interactive(): bool {
+    let to = screen()
+    return to.input and (to.output or to.error)
+}
+
+/// How many characters fit on a line. 80 when that is not known.
+export fn width(): int => screen().width ?? 80
+
+/// There is no answer: what the script reads has ended, or 100 answers in a
+/// row did not fit.
+export error NoAnswer { question: string }
+
+// How often a question is asked, so a file full of wrong answers ends too.
+fn tries(): int => 100
+
+// `again` says what was wrong with the last answer.
+fn asked(question: string, hint: string, again: string): string {
+    let shown = clean(question)->trim() + (hint == "" ? " " : " [{clean(hint)}] ")
+    return again == "" ? shown : again + "\n" + shown
+}
+
+// The answer without the spaces around it, or null when there is no more input.
+fn answer(question: string, hint: string, again: string): string? {
+    let typed = hostAsk(asked(question, hint, again))
+    return typed == null ? null : typed->trim()
+}
+
+/// Asks for a line of text. Spaces around it are left out. An empty answer
+/// means `default`, when there is one. `min` is the fewest characters.
+export fn ask(question: string, default?: string, min: int = 0): string {
+    var again = ""
+    for attempt in 0..tries() {
+        let typed = answer(question, default ?? "", again)
+        if (typed == null or typed == "") and default != null => return default
+        if typed == null => throw NoAnswer "Nobody answered" {question: question}
+        if typed.length >= min => return typed
+        again = min == 1 ? "Enter some text." : "Enter {min} characters or more."
+    }
+    throw NoAnswer "No answer fits" {question: question}
+}
+
+fn range(min: any, max: any): string {
+    if min != null and max != null => return " from {min} to {max}"
+    if min != null => return " of {min} or more"
+    return max != null ? " of {max} or less" : ""
+}
+
+// Typed digits as a number, or null. Only so many that it cannot overflow.
+fn whole(typed: string): int? {
+    let digits = typed->startsWith("-") ? typed->slice(1) : typed
+    if digits == "" or digits.length > 18 or not digits->containsOnly("0123456789") => return null
+    return typed->toInt()
+}
+
+/// Asks until the answer is a whole number from `min` to `max`.
+export fn askInt(question: string, default?: int, min?: int, max?: int): int {
+    var again = ""
+    for attempt in 0..tries() {
+        let typed = answer(question, default == null ? "" : "{default}", again)
+        if (typed == null or typed == "") and default != null => return default
+        if typed == null => throw NoAnswer "Nobody answered" {question: question}
+        let value = whole(typed)
+        if value != null and value >= (min ?? value) and value <= (max ?? value) => return value
+        again = "Enter a whole number{range(min, max)}."
+    }
+    throw NoAnswer "No answer fits" {question: question}
+}
+
+/// Asks until the answer is a number from `min` to `max`, such as `2.5`.
+export fn askNumber(question: string, default?: float, min?: float, max?: float): float {
+    var again = ""
+    for attempt in 0..tries() {
+        let typed = answer(question, default == null ? "" : "{default}", again)
+        if (typed == null or typed == "") and default != null => return default
+        if typed == null => throw NoAnswer "Nobody answered" {question: question}
+        let plain = typed.length <= 18 and typed->containsOnly("-.0123456789")
+        let value: float? = plain ? typed->toNumber(null) : null
+        if value != null and value >= (min ?? value) and value <= (max ?? value) => return value
+        again = "Enter a number{range(min, max)}."
+    }
+    throw NoAnswer "No answer fits" {question: question}
+}
+
+/// Asks until the answer is an email address.
+export fn askEmail(question: string, default?: email): email {
+    var again = ""
+    for attempt in 0..tries() {
+        let typed = answer(question, default == null ? "" : "{default}", again)
+        if (typed == null or typed == "") and default != null => return default
+        if typed == null => throw NoAnswer "Nobody answered" {question: question}
+        let value: email? = typed catch => null
+        if value != null => return value
+        again = "Enter an email address."
+    }
+    throw NoAnswer "No answer fits" {question: question}
+}
+
+/// Asks for a password. It is not shown while it is typed, and the script gets
+/// a hidden value. An empty one is asked for again.
+export fn password(question: string): hidden string {
+    var again = ""
+    for attempt in 0..tries() {
+        let typed = hostAskHidden(asked(question, "", again))
+        if typed == null => throw NoAnswer "Nobody answered" {question: question}
+        if typed->reveal() != "" => return typed
+        again = "Enter some text."
+    }
+    throw NoAnswer "No answer fits" {question: question}
+}
+
+/// Asks for yes or no.
+export fn confirm(question: string, default?: bool): bool {
+    let hint = default == null ? "y/n" : default ? "Y/n" : "y/N"
+    var again = ""
+    for attempt in 0..tries() {
+        let typed = answer(question, hint, again)
+        if (typed == null or typed == "") and default != null => return default
+        if typed == null => throw NoAnswer "Nobody answered" {question: question}
+        let word = typed->lower()
+        if word == "y" or word == "yes" => return true
+        if word == "n" or word == "no" => return false
+        again = "Enter y or n."
+    }
+    throw NoAnswer "No answer fits" {question: question}
+}
+
+fn menu(question: string, options: list<string>, how: string): string {
+    var rows = clean(question)->trim()
+    for index in 0..options.length { rows = rows + "\n  {index + 1}. {clean(options[index])}" }
+    return rows + "\n" + how
+}
+
+// The place of an option in the menu, given by its number or its own words. -1
+// when there is no such option.
+fn place(options: list<string>, typed: string): int {
+    let number = whole(typed)
+    if number != null => return number >= 1 and number <= options.length ? number - 1 : -1
+    for index in 0..options.length {
+        if options[index]->lower() == typed->lower() => return index
+    }
+    return -1
+}
+
+/// Shows a numbered menu and gives back the chosen option.
+export fn choose(question: string, options: list<string>, default?: string): string {
+    if options.length == 0 => throw NoAnswer "There is nothing to choose" {question: question}
+    let how = "Choose 1 to {options.length}:"
+    var shown = menu(question, options, how)
+    var again = ""
+    for attempt in 0..tries() {
+        let typed = answer(shown, default ?? "", again)
+        if (typed == null or typed == "") and default != null => return default
+        if typed == null => throw NoAnswer "Nobody answered" {question: question}
+        let index = place(options, typed)
+        if index >= 0 => return options[index]
+        again = "Enter a number from 1 to {options.length}."
+        shown = how
+    }
+    throw NoAnswer "No answer fits" {question: question}
+}
+
+/// Shows a numbered menu and gives back the chosen options in its order, such
+/// as for the answer `1, 3`. `min` is the fewest to choose.
+export fn chooseMany(question: string, options: list<string>, default?: list<string>, min: int = 0): list<string> {
+    if options.length < min => throw NoAnswer "There are too few to choose from" {question: question}
+    let how = "Choose from 1 to {options.length}, with commas between:"
+    var shown = menu(question, options, how)
+    var again = ""
+    for attempt in 0..tries() {
+        let typed = answer(shown, default == null ? "" : default->join(", "), again)
+        if (typed == null or typed == "") and default != null => return default
+        if typed == null => throw NoAnswer "Nobody answered" {question: question}
+        var places: list<int> = []
+        var known = true
+        for part in typed == "" ? [] : typed->split(",") {
+            let index = place(options, part->trim())
+            if index < 0 { known = false } else { places->push(index) }
+        }
+        var chosen: list<string> = []
+        for index in 0..options.length {
+            if places->contains(index) { chosen->push(options[index]) }
+        }
+        if known and chosen.length >= min => return chosen
+        again = "Enter numbers from 1 to {options.length}, such as 1, 2."
+        if known { again = min == 1 ? "Choose one or more." : "Choose {min} or more." }
+        shown = how
+    }
+    throw NoAnswer "No answer fits" {question: question}
+}
 
 /// Draws `look terminal` of a component. The name is that of the import.
 export fn look(value: Text): Text => value

@@ -1,6 +1,6 @@
-# Read and write UTF-8 text
+# Files and folders
 
-Import `kscript/io` from an application with a declared local dependency. Grant each directory explicitly when running the application.
+`kscript/io` reads, creates and changes UTF-8 text files, and lists, copies, moves and deletes files and folders. Only the application itself can use it.
 
 ```kscript
 import "kscript/io" as io
@@ -9,6 +9,88 @@ let text = io.readText("name.txt")
 if not io.writeText("copy.txt", text) => throw Copy "Could not write copy.txt"
 ```
 
-For a script named `copy.kscript` beside the [example manifest](../kscript.json), create its lock in a separate project copy. Run `kscript lock copy.kscript`, then `kscript run copy.kscript --read ./input --write ./output --locked`. Both directories must already exist. `writeText` creates a new file. An existing destination fails with `KS_EXISTS`.
+Names start at the folder you grant when you run the script. There is no access without a flag.
 
-Use relative filenames below the granted directory. The host checks the grant on each operation and rejects traversal and symbolic links. Keep the directory tree stationary during execution. The [web example](../web.kscript) only needs a read grant.
+```sh
+kscript copy.kscript --read input --write output
+```
+
+| Flag | The script can |
+| --- | --- |
+| `--read DIR` | Read, list and look at what is in the folder |
+| `--write DIR` | Create files and folders in it. Nothing that is there changes |
+| `--edit DIR` | Create, and also replace, extend, move and delete in it |
+
+`--edit` does not include reading. Give the same folder to `--read` for that.
+
+## Change files
+
+```kscript
+import "kscript/io" as io
+
+let count = (io.readTextOrNull("count.txt") ?? "0")->trim()->toInt()
+io.replaceText("count.txt", "{count + 1}")
+io.appendText("log.txt", "run {count + 1}\n")
+echo io.readText("log.txt")
+```
+
+```sh
+kscript count.kscript --read data --edit data
+```
+
+`replaceText` writes the new text beside the file and gives it the name in one step, so nobody finds half a file, also after a crash or on a full disk. `appendText` adds to the file itself. A full disk can keep the first part of what it adds.
+
+## Look around
+
+```kscript
+import "kscript/io" as io
+
+let found = io.list(pattern: "*.txt", deep)
+for file in found.items { echo "{file.name}: {file.size} bytes" }
+if found.more { echo "There are more." }
+
+io.createFolder("old/may")
+for file in found.items {
+    if not file.folder { io.move(file.name, "old/may/" + file.name->replace("/", "-")) }
+}
+echo io.delete("old", all)
+```
+
+| Call | Result |
+| --- | --- |
+| `readText(name)` | The text |
+| `readTextOrNull(name)` | The text, or null when nothing has the name |
+| `writeText(name, text)` | Creates a file. `true` |
+| `replaceText(name, text)` | Replaces or creates a file |
+| `appendText(name, text)` | Adds to a file or creates it |
+| `exists(name)` | Whether a file or a folder has the name |
+| `info(name)` | `Info` with `name`, `folder`, `size` in bytes and `changed` in milliseconds since 1970, or null |
+| `list(folder = "", pattern = "*", deep = false)` | `Listing` with `items` as `Info`, `more` and `skipped` |
+| `createFolder(name)` | Makes a folder and those it is in. `false` when it was there |
+| `copy(from, to)` | Copies a file or a whole folder |
+| `move(from, to)` | Moves or renames a file or a folder |
+| `delete(name, all = false)` | Deletes a file or an empty folder, with `all` also a full one. `false` when nothing has the name |
+
+- A listing is sorted. A folder comes before what is in it. In `pattern`, `*` stands for any text and `?` for one character of the last part of a name.
+- A listing holds up to 10,000 files and folders, fewer when their names are long. `more` is true when it ends early. The limit counts what was looked at, not what fits the pattern.
+- `copy` and `move` refuse a name that is taken. Delete it first.
+- `copy` of a folder throws `NotCopied` before it creates anything when the folder holds a link, or more than one listing. When it stops later, such as on a full disk, what it copied stays.
+
+## When a call is refused
+
+These stop the script. Test with `exists` first when a file may be missing.
+
+| Code | Reason |
+| --- | --- |
+| `KS_GRANT` | No flag for this, a name outside the folder, or a link |
+| `KS_EDIT` | The call changes something and there is only `--write` |
+| `KS_EXISTS` | The name is taken |
+| `KS_FILE_MISSING` | Nothing has the name, or its folder is missing |
+| `KS_NOT_EMPTY` | `delete` of a full folder without `all` |
+| `KS_VALUE_LIMIT` | A text over 1 MiB, or a copy over 64 MiB |
+
+Links, hard links and special files are never followed, read or changed. The [rules of the host](https://github.com/orimovo/kscript-lang/blob/main/docs/security.md#changing-files) say what it checks and what it cannot prevent.
+
+Needs a compiler newer than 0.16.0. An older one rejects this package.
+
+Check: `python3 -B tests/io_files.py /path/to/kscript`.
