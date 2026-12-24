@@ -92,6 +92,13 @@ let marks = document.new()->text("&*"->repeat(300000))
 assert(over(fn() => marks->toHtml()) != "" and over(fn() => marks->toLatex()) != "")
 assert(over(fn() => marks->toText()) == "" and over(fn() => marks->toMarkdown()) == "")
 
+// The last rows of a table can stand below a line.
+let entries = [["a", 1], ["b", 2], ["Sum", 3]]
+let summed = document.new()->table(["x", "y"], entries, foot: 1)
+assert(summed->toText()->countOf("---  -") == 2 and summed->toHtml(fragment: true)->contains("</tbody><tfoot><tr><td>Sum") and summed->toHtml()->contains("</tfoot></table>") and summed->toLatex()->countOf("midrule") == 2)
+assert(document.new()->table(["x", "y"], entries, foot: 3)->toHtml()->contains("</thead><tfoot>"))
+assert(wrong(fn() => document.new()->table(["x"], [[1]], foot: 2)) == 1)
+
 // Nothing stands before the page, not even the name of a line end.
 assert(document.new()->toHtml()->before("<html") == "<!doctype html>\n")
 

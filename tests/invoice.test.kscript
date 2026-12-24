@@ -1,0 +1,59 @@
+import "kscript/document" as document
+import "kscript/invoice" as invoice
+
+// Runs as a program from tests/office.py, on the VM and standalone.
+fn wrong(make: fn()): string {
+    try { let made = "{make()}" } catch invoice.InvoiceError as err { return err.field }
+    return ""
+}
+
+fn start(tax: float? = null, included: bool = false): invoice.Invoice => invoice.new(number: "7", date: "2026-05-03", from: "Ann\nHill 1", to: "Joe", tax: tax, pricesIncludeTax: included)
+
+// The amounts of the example in the README, by hand.
+let bill = start(20)->item("a", GBP450, quantity: 2)->item("b", GBP85, quantity: 12.5)->item("c", GBP64.20)->paid(GBP500)
+let sums = bill->totals()
+assert(sums.lines == [GBP900, GBP1062.50, GBP64.20] and sums.subtotal == GBP2026.70 and sums.tax == GBP405.34)
+assert(sums.total == GBP2432.04 and sums.paid == GBP500 and sums.balance == GBP1932.04)
+
+// A half goes away from 0, on a line and in the tax, and below 0 too.
+assert(start()->item("a", GBP0.05, quantity: 0.5)->totals().total == GBP0.03)
+assert(start()->item("a", GBP0 - GBP0.05, quantity: 0.5)->totals().total == GBP0 - GBP0.03)
+assert(start(5)->item("a", GBP0.10)->totals().tax == GBP0.01)
+
+// The tax of a rate is worked out once, not line by line: three times 0.10 at 5% is 0.02, and not three times 0.01.
+let several = start(5)->item("a", GBP0.10, quantity: 1)->item("b", GBP0.10)->item("c", GBP0.10)->item("d", GBP10, tax: 20)->item("e", GBP1, tax: 0)->totals()
+assert(several.taxes->map(.rate) == [5.0, 20.0, 0.0] and several.taxes->map(.tax) == [GBP0.02, GBP2.00, GBP0.00] and several.taxes->map(.net) == [GBP0.30, GBP10, GBP1])
+assert(several.total == GBP13.32 and several.balance == several.total)
+
+// Prices that hold their tax keep their total, and the parts add up to it.
+let shop = start(20, true)->item("a", GBP9.99, quantity: 3)->item("b", GBP0.01)->totals()
+assert(shop.total == GBP29.98 and shop.tax == GBP5.00 and shop.subtotal + shop.tax == shop.total and shop.taxes[0].net == shop.subtotal)
+
+// Without a tax there is none to show, and a currency without pennies has none.
+let plain = start()->item("a", JPY333, quantity: 1.5)->totals()
+assert(plain.total == JPY500 and plain.taxes == [] and plain.tax == JPY0)
+assert(start(5.5)->item("a", GBP100)->totals().tax == GBP5.50)
+
+// Each mistake names the part to change.
+assert(wrong(fn() => start()->totals()) == "items" and wrong(fn() => start()->document()) == "items")
+assert(wrong(fn() => start()->item("a", GBP1)->item("b", EUR1)) == "currency" and wrong(fn() => start()->item("a", GBP1)->paid(EUR1)) == "currency" and wrong(fn() => start()->paid(EUR1)->item("a", GBP1)) == "currency")
+assert(wrong(fn() => start()->item("a", GBP1, quantity: 1.2345)) == "quantity" and wrong(fn() => start()->item("a", GBP1, quantity: 0 - 1)) == "quantity")
+assert(wrong(fn() => start(101)) == "tax" and wrong(fn() => start(0 - 1)) == "tax" and wrong(fn() => start(5.123)) == "tax" and wrong(fn() => start()->item("a", GBP1, tax: 200)) == "tax")
+assert(wrong(fn() => start()->item("a", GBP90000000000, quantity: 1000000000)) == "price")
+assert(wrong(fn() => invoice.new(number: "7", date: "2026-02-30", from: "a", to: "b")) == "date" and wrong(fn() => invoice.new(number: "7", date: "2026-05-03", due: "2026-05-02", from: "a", to: "b")) == "due" and wrong(fn() => invoice.new(number: " ", date: "2026-05-03", from: "a", to: "b")) == "number")
+
+// The document has every sum once, and a column for the tax only where the lines differ.
+let text = bill->document()->toText()
+for sum in ["£900.00", "£1,062.50", "£2,026.70", "£405.34", "£2,432.04", "£500.00", "£1,932.04", "12.5"] { assert(text->countOf(sum) == 1) }
+let columns = fn(bill: invoice.Invoice): int => bill->document()->toHtml(fragment: true)->countOf("<th ") + bill->document()->toHtml(fragment: true)->countOf("<th>")
+assert(columns(bill) == 4 and columns(start(20)->item("a", GBP1)->item("b", GBP1, tax: 5)) == 5 and columns(start()->item("a", GBP1)->item("b", GBP1, tax: 5)) == 5)
+
+// The words, money and dates of another language, and a word of your own.
+let other = invoice.new(number: "8", date: "2026-12-03", from: "Ann", to: "Joe", locale: "de-DE", tax: 19)->item("Tee", EUR1234.50)
+let german = other->document()->toText()
+assert(german->contains("1.234,50") and german->contains(invoice.labels("de").subtotal) and german->contains("3. Dezember 2026"))
+let words = invoice.Labels(title: "Pro forma")
+assert(bill->document(labels: words)->toText()->startsWith("Pro forma\n"))
+assert(bill->document() == bill->document())
+
+echo "invoice"

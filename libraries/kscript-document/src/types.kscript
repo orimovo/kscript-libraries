@@ -35,8 +35,8 @@ export struct Item { spans: list<Span>, parts: list<Part> }
 /// A column of `columns`. `share` is its part of the text width, up to 1.
 export struct Column { share: float, parts: list<Part> }
 /// The cells row by row, with the head first. `marked` has the words of a cell with a look or link, by its place in `cells`.
-/// `align` has `l`, `c` or `r` for each column. `widths` are shares of the text width, or nothing when the cells decide.
-export struct Table { columns: int, cells: list<string>, marked: map, align: string, widths: list<float>, caption: list<Span>, id: string, number: int }
+/// `align` has `l`, `c` or `r` for each column. `widths` are shares of the text width, or nothing when the cells decide. The last `foot` rows stand below a line.
+export struct Table { columns: int, cells: list<string>, marked: map, align: string, widths: list<float>, caption: list<Span>, id: string, number: int, foot: int = 0 }
 /// `kind` is `png` or `jpeg`, `width` and `height` are in pixels. `share` is a part of the text width, or 0 for the size of the picture.
 export struct Picture { data: bytes, kind: string, width: int, height: int, alt: string, caption: list<Span>, share: float, path: string, align: Align, id: string, number: int }
 

@@ -259,9 +259,10 @@ def answered(kscript, app, root):
             assert fetch(address, "/shown/8")[1]["content-disposition"].startswith("inline;")
 
 
-def readmes(kscript, root):
-    """The examples of both READMEs, which wait for a later release in tests/readme_examples.py."""
-    for package in ("document", "pdf"):
+def readmes(kscript, root, packages=("document", "pdf"), readers=None):
+    """The examples of these READMEs, which wait for a later release in tests/readme_examples.py."""
+    readers = {"pdf": lambda data: Pdf(data).pages} | (readers or {})
+    for package in packages:
         text = (LIBRARIES / f"kscript-{package}/README.md").read_text(encoding="utf-8")
         for number, (_, code) in enumerate(re.findall(r"^(`{3,})kscript\n(.*?)^\1$", text, re.M | re.S), 1):
             names = re.findall(r'^import "kscript/([^"]+)"', code, re.M)
@@ -274,11 +275,14 @@ def readmes(kscript, root):
             if "routes {" in code:
                 program.lock()
                 with listening([kscript, "serve", "main.kscript", "--port", "0", "--locked"], app) as address:
-                    assert Pdf(fetch(address, "/invoices/7")[2]).title == "Invoice 7"
+                    path = re.search(r'get\("(/\w+/)', code)[1]
+                    status, fields, body = fetch(address, path + "7")
+                    assert status == 200 and readers[fields["content-disposition"].strip('"').rpartition(".")[2]](body)
             else:
-                writes = "io.replaceBytes(" in code
+                writes = code.count("io.replaceBytes(")
                 program.run(*(["--read", str(data), "--edit", str(data)] if writes else []))
-                assert [bool(Pdf(path.read_bytes()).pages) for path in data.glob("*.pdf")] == [True] * writes, code
+                made = [path for path in data.iterdir() if path.is_file()]
+                assert len(made) == writes and all(readers[path.suffix[1:]](path.read_bytes()) for path in made), code
 
 
 def main():

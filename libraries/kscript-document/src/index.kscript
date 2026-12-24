@@ -393,18 +393,20 @@ fn amount(value: any): bool => value->type() in ["int", "float", "money"]
 /// A cell is text, a number, money or a list of pieces. A column of numbers stands to the right.
 /// - align: `["left", "right"]` for each column, in place of that
 /// - widths: a share for each column: `[3, 1, 1]`
+/// - foot: how many of the last rows stand below a line, such as a total
 /// - caption: text above the table, after its number
 /// - id: for `document.ref`
 @example {
     let doc = document.new()->table(["Bird", "Seen"], [["Owl", 3], ["Rook", 41]])
     assert(doc->toMarkdown() == "| Bird | Seen |\n| --- | --: |\n| Owl | 3 |\n| Rook | 41 |\n")
 }
-export fn table(self: Document, head: list, rows: list, align: list<Align>? = null, widths: list<float>? = null, caption: string|list = "", id: string = ""): Document {
+export fn table(self: Document, head: list, rows: list, align: list<Align>? = null, widths: list<float>? = null, caption: string|list = "", id: string = "", foot: int = 0): Document {
     let at = next(self)
     let columns = head.length
     if columns == 0 or columns > 50 { wrong(at, "a table has from 1 to 50 columns, not {columns}") }
     let size = (rows.length + 1) * columns
     if size > MOST_CELLS { tooLarge("cells in a table", size, MOST_CELLS, "Make a table of each part of the rows.") }
+    if foot < 0 or foot > rows.length { wrong(at, "foot is {foot}, and the table has {rows.length} rows. It counts the last rows, which stand below a line") }
     if align != null and align.length != columns { wrong(at, "align has {align.length} sides for {columns} columns. Give one for each") }
     if widths != null and widths.length != columns { wrong(at, "widths has {widths.length} numbers for {columns} columns. Give one for each") }
     var cells: list<string> = []
@@ -448,7 +450,7 @@ export fn table(self: Document, head: list, rows: list, align: list<Align>? = nu
     }
     if widths != null { shares = widths->map(fn(share) => share / sum) }
     let above = spansOf(caption, "", "", at)
-    return put(self, Part.table(table: Table(columns: columns, cells: cells, marked: marked, align: sides, widths: shares, caption: above, id: idOf(id, at), number: 0)), bytes + weight(above))
+    return put(self, Part.table(table: Table(columns: columns, cells: cells, marked: marked, align: sides, widths: shares, caption: above, id: idOf(id, at), number: 0, foot: foot)), bytes + weight(above))
 }
 
 /// The words of one cell. The head is row 0.
@@ -1009,7 +1011,7 @@ fn doneTable(table: Table, turn: Turn, at: int): Done {
         }
     }
     let next = Turn(headings: now.headings, targets: now.targets, heading: now.heading, tables: now.tables + (counted ? 1 : 0), pictures: now.pictures, formulas: now.formulas, notes: now.notes)
-    return Done(made: Part.table(table: Table(columns: table.columns, cells: table.cells, marked: marked, align: table.align, widths: table.widths, caption: above.spans, id: table.id, number: counted ? now.tables + 1 : 0)), turn: next, notes: notes)
+    return Done(made: Part.table(table: Table(columns: table.columns, cells: table.cells, marked: marked, align: table.align, widths: table.widths, caption: above.spans, id: table.id, number: counted ? now.tables + 1 : 0, foot: table.foot)), turn: next, notes: notes)
 }
 
 fn donePicture(picture: Picture, turn: Turn, at: int): Done {
@@ -1117,6 +1119,10 @@ export fn settled(doc: Document): Settled {
     }
     return Settled(settings: settings, pages: pages, headings: headings, notes: notes)
 }
+
+/// The row that has a line below it because the foot of the table starts there, or -1.
+@internal
+export fn aboveFoot(table: Table): int => table.foot == 0 ? -1 : table.cells.length->divFloor(table.columns) - 1 - table.foot
 
 /// The words before a caption: `Table 2: `, or nothing without a number.
 @internal
@@ -1243,20 +1249,22 @@ fn tableHtml(table: Table, look: Look): string {
     let sides = table.align->chars()->map(fn(side) => side == "r" ? ' class="right"' : side == "c" ? ' class="center"' : "")
     var out: list<string> = []
     var bytes = 0
-    for row in 0..table.cells.length->divFloor(table.columns) {
+    let rows = table.cells.length->divFloor(table.columns)
+    let last = aboveFoot(table)
+    for row in 0..rows {
         var line = row == 0 ? "<thead><tr>" : "<tr>"
         for column in 0..table.columns {
             let tag = row == 0 ? "th" : "td"
             line += "<{tag}{sides[column]}>" + spansHtml(cell(table, row, column)) + "</{tag}>"
         }
-        line += row == 0 ? "</tr></thead><tbody>" : "</tr>"
+        line += row == 0 ? "</tr></thead><{last == 0 ? "tfoot" : "tbody"}>" : row == last ? "</tr></tbody><tfoot>" : "</tr>"
         bytes = fits(bytes, line)
         out->push(line)
     }
     let words = counter(look.settings.labels.table, table.number, table.caption)
     let caption = words == "" ? "" : "<caption>{escaped(words)}{spansHtml(table.caption)}</caption>"
     let widths = table.widths.length == 0 ? "" : "<colgroup>" + table.widths->map(fn(share) => '<col style="width: ' + "{(share * 10000)->round() / 100}" + '%">')->join("") + "</colgroup>"
-    return "<table{idHtml(table.id)}>{caption}{widths}{out->join("")}</tbody></table>"
+    return "<table{idHtml(table.id)}>{caption}{widths}{out->join("")}</{table.foot > 0 ? "tfoot" : "tbody"}></table>"
 }
 
 fn pictureHtml(picture: Picture, look: Look): string {
@@ -1337,7 +1345,7 @@ fn styleOf(settings: Settings): string {
         "body \{ font: {points(settings.size)}/{settings.lineHeight} {family}; text-align: {settings.align}; max-width: {points(settings.width - around.left - around.right)}; margin: 0 auto; padding: 0 1em \}\n" + accent +
         "h1, h2, h3, h4, h5, h6 \{ line-height: 1.2; text-align: left; break-after: avoid \}\n" +
         ".top \{ text-align: center; margin: 2em 0 \} .top h1 \{ text-align: center; margin: 0 0 .3em \}\n" +
-        "table \{ border-collapse: collapse; margin: 1em 0; border-top: 1px solid; border-bottom: 1px solid \} thead \{ border-bottom: 1px solid \} th, td \{ padding: .2em .6em; text-align: left; vertical-align: top \} caption \{ text-align: left; padding: .3em 0 \}\n" +
+        "table \{ border-collapse: collapse; margin: 1em 0; border-top: 1px solid; border-bottom: 1px solid \} thead \{ border-bottom: 1px solid \} tfoot \{ border-top: 1px solid; display: table-row-group \} th, td \{ padding: .2em .6em; text-align: left; vertical-align: top \} caption \{ text-align: left; padding: .3em 0 \}\n" +
         ".left \{ text-align: left \} .right, th.right, td.right \{ text-align: right \} .center, th.center, td.center \{ text-align: center \} .justify \{ text-align: justify \}\n" +
         "figure \{ margin: 1em 0 \} img \{ max-width: 100%; height: auto \} pre \{ background: #f4f4f4; padding: .6em; overflow: auto \} code \{ font-family: 'Courier New', Courier, monospace; font-size: .9em \}\n" +
         ".formula \{ position: relative; margin: 1em 0; overflow-x: auto; overflow-y: hidden \} .formula .number \{ position: absolute; right: 0; top: 50%; transform: translateY(-50%) \}\n" +
@@ -1690,6 +1698,7 @@ fn tableText(table: Table, look: Look, width: int): string {
             if words.length > widths[column] { widths[column] = words.length }
         }
     }
+    let last = aboveFoot(table)
     // Every row is as long as the longest cells.
     let size = rows * (widths->sum() + table.columns * 2)
     if size > MOST_BYTES { tooLarge("letters in a table as text", size, MOST_BYTES, "Make the cells shorter, or make a table of each part of the rows.") }
@@ -1710,7 +1719,7 @@ fn tableText(table: Table, look: Look, width: int): string {
         line = ("|" + line)->trim()->slice(1)
         bytes = fits(bytes, line)
         out->push(line)
-        if row == 0 { out->push(widths->map(fn(size) => "-"->repeat(size))->join("  ")) }
+        if row == 0 or row == last { out->push(widths->map(fn(size) => "-"->repeat(size))->join("  ")) }
     }
     return joined(out, "\n")
 }
@@ -1892,10 +1901,12 @@ fn tableTex(table: Table, look: Look): string {
     let label = table.id == "" ? "" : "\\label\{" + table.id + "\}"
     var out = [words == "" ? "\\toprule" : "\\caption*\{" + texOf(words) + flatTex(table.caption, look) + label + "\}\\\\\n\\toprule"]
     var bytes = 0
-    for row in 0..table.cells.length->divFloor(table.columns) {
+    let rows = table.cells.length->divFloor(table.columns)
+    let last = aboveFoot(table)
+    for row in 0..rows {
         var cells: list<string> = []
         for column in 0..table.columns { cells->push((row == 0 ? "\\bfseries " : "\{\}") + flatTex(cell(table, row, column), look)) }
-        let line = cells->join(" & ") + " \\\\" + (row == 0 ? "\n\\midrule\\endhead" : "")
+        let line = cells->join(" & ") + " \\\\" + (row == 0 ? "\n\\midrule\\endhead" : row == last ? "\n\\midrule" : "")
         bytes = fits(bytes, line)
         out->push(line)
     }

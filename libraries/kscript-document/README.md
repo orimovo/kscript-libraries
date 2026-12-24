@@ -1,6 +1,6 @@
 # kscript/document
 
-A document made of parts: headings, text, tables, pictures. Build it once, with loops and values, and write it as HTML, Markdown, LaTeX, plain text, or [PDF](../kscript-pdf/README.md). It needs no program, no network and no permission. It needs KScript 0.17.0.
+A document made of parts: headings, text, tables, pictures. Build it once, with loops and values, and write it as HTML, Markdown, LaTeX, plain text, [PDF](../kscript-pdf/README.md) or [Word](../kscript-word/README.md). It needs no program, no network and no permission. It needs KScript 0.17.0.
 
 ```kscript
 import "kscript/document" as document
@@ -29,7 +29,8 @@ One call on a `var` changes it, as above. Write several calls as one value: `doc
 | `->text("…", align: center)` | A paragraph. A list mixes text with the words below |
 | `->markdown('**{name}** saw it', {name: "Ann"})` | [Markdown](#markdown) with values |
 | `->list(["a", "b"], style: numbers, start: 3)` | A list with `bullets`, `numbers`, `letters` or `roman`. An entry can be a part with its own lists |
-| `->table(head, rows, align:, widths:, caption:, id:)` | A table. Numbers stand on the right without asking |
+| `->table(head, rows, align:, widths:, caption:, id:)` | A table. Numbers stand on the right without asking. `foot: 1` puts the last row below a line, for a total |
+| `->formula('\frac{a}{b}', id: "half")` | A formula on its own line. With an `id` it has a number |
 | `->picture(data, alt: "An owl", caption:, width: 0.5, id:)` | A PNG or JPEG file from its bytes. `width` is a share of the text width |
 | `->quote("Hoo", by: "An owl")` | A quote |
 | `->code("let a = 1", language: "kscript")` | Code, line by line |
@@ -43,7 +44,8 @@ One call on a `var` changes it, as above. Write several calls as one value: `doc
 | `document.bold(…)`, `italic`, `struck`, `mono`, `raised`, `lowered` | How they look. They go in each other |
 | `document.link("the site", "https://example.org")` | A link: `https`, `http`, `mailto`, or `#id` in the document. Another scheme is an error |
 | `document.note("Not yet")` | A footnote. It counts itself |
-| `document.ref("seen")` | The number of the table, picture or heading with that id, as a link |
+| `document.ref("seen")` | The number of the table, picture, formula or heading with that id, as a link |
+| `document.math('x^2 + 1')` | A formula in the line |
 
 ## Parts of a page, and components
 
@@ -71,6 +73,21 @@ echo doc->toText()
 echo Finding.view(owls)
 ````
 
+## Formulas
+
+A formula is written as in LaTeX, and comes out as one in every format: MathML for a browser, Word's own formulas, letters and lines in a PDF.
+
+```kscript
+import "kscript/document" as document
+
+var doc = document.new()->text(["The area is ", document.math('A = \pi r^2'), "."])
+doc->formula('x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}', id: "roots")
+doc->markdown('Formula [#roots] has two roots when $b^2 > 4ac$.')
+echo doc->toText()
+```
+
+Use single quotes, so that `\frac` and `{a}` stay as they are. In Markdown `$…$` is a formula in the line, and `$$…$$` one on its own, with `\label{roots}` at its end for a number. [The commands](../kscript-latex/README.md#formulas) are the common ones: fractions, roots, sums, matrices, cases, Greek letters. One that is not known is a `DocumentError` that names it.
+
 ## Markdown
 
 Longer text is easier to write as [Markdown](../kscript-markdown/README.md). `{name}` takes a value: text, a number, a list such as `["a ", document.bold("b")]`, or the bytes of a picture for `![An owl]({owl})`. Nothing in a value is read as Markdown, and braces in `code` stay as they are.
@@ -93,15 +110,16 @@ your order **{number}** is on its way:
 echo letter->toText()
 ````
 
-One call takes 65,536 characters. `down: 1` lowers its headings. Footnotes, contents and page breaks are calls, not Markdown.
+One call takes 65,536 characters. `down: 1` lowers its headings. `^[A note]` is a footnote, `$x^2$` a formula, and `[#all]` the number of the part with that id. Contents and page breaks are calls, not Markdown.
 
 ## Formats
 
 | Call | Gives |
 | --- | --- |
 | `pdf.bytes(doc)` from [kscript/pdf](../kscript-pdf/README.md) | A PDF file |
+| `word.bytes(doc)` from [kscript/word](../kscript-word/README.md) | A Word file to go on with |
 | `->toHtml()` | One page with its styles and pictures inside. `fragment: true` gives only what goes into a page of yours |
-| `->toMarkdown()` | GitHub Markdown with tables and footnotes. Columns follow one another |
+| `->toMarkdown()` | GitHub Markdown with tables, footnotes and formulas. Columns follow one another |
 | `->toText(width: 78)` | Plain text, such as the text part of a mail |
 | `->toLatex()` | A LaTeX file for the usual packages |
 

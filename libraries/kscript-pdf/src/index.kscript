@@ -985,9 +985,10 @@ fn tableBlocks(table: document.Table, from: int, plan: list<float>, frame: Frame
             arts->push(Art(kind: "fill", x: frame.x, y: 0, w: full, h: 0.8, value: "", track: -1))
             arts->push(Art(kind: "fill", x: frame.x, y: height - 0.5, w: full, h: 0.5, value: "", track: -1))
         }
+        if row > 0 and row - 1 == document.aboveFoot(table) { arts->push(Art(kind: "fill", x: frame.x, y: 0, w: full, h: 0.5, value: "", track: -1)) }
         if row == rows - 1 { arts->push(Art(kind: "fill", x: frame.x, y: height - 0.8, w: full, h: 0.8, value: "", track: -2)) }
         let above = row > 0 ? 0 : kit.lead * (blocks.length == 0 ? 0.6 : 0.3)
-        blocks->push(Block(height: height, before: above, keep: row == 0 and rows > 1, lines: lines, arts: arts, kind: row == 0 ? "head" : "", work: work))
+        blocks->push(Block(height: height, before: above, keep: row == 0 and rows > 1 or table.foot > 0 and table.foot < 20 and row < rows - 1 and row >= document.aboveFoot(table), lines: lines, arts: arts, kind: row == 0 ? "head" : "", work: work))
     }
     return Chunk(blocks: blocks, next: to < rows ? to : -1, plan: widths)
 }

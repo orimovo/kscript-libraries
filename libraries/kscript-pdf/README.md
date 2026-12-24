@@ -98,6 +98,7 @@ io.replaceBytes("horse.pdf", pdf.bytes(doc, font: font))
 | --- | --- |
 | Contents | Each heading with its page, and a click goes there. The headings are bookmarks too |
 | Links and footnotes | Links open. Footnotes stand at the foot of their page, and a long one goes on at the next |
+| Formulas | Set in the fonts of the text and in Symbol. One that is too wide gets smaller, down to a third, and then it is a `pdf.TooLarge` |
 | Tables | A table over many pages repeats its head. A row stays whole unless it is taller than a page |
 | Breaks | A heading stays with the text below it. A paragraph leaves no single line behind |
 | Pictures | JPEG in grey or colour, and PNG without transparency. `pdf.PictureError` for transparent and interlaced PNG, and CMYK JPEG: save the picture as an ordinary PNG or JPEG |
@@ -118,6 +119,7 @@ A PDF has at most 1,040,000 bytes, because a KScript value has 1 MiB. Text is no
 | A list | 9,999 entries | 239 | 1.0 s |
 | Code | 9,000 lines | 153 | 0.3 s |
 | Footnotes, one in each paragraph | 2,598 | 124 | 0.7 s |
+| Formulas on their own line, such as the roots of a square one | 871 | 44 | 0.5 s |
 | Text with a font file of 186 KB | 544 paragraphs | 109 | 0.4 s |
 
 Pictures have about 1,000,000 bytes together, such as five photos of 190 KB. A PDF keeps the same picture once.

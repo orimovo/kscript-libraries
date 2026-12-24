@@ -198,8 +198,8 @@ fn columnWidths(table: document.Table, width: int, look: Look): list<int> {
 
 fn grid(widths: list<int>): string => "<w:tblGrid>" + widths->map(fn(width) => '<w:gridCol w:w="' + "{width}" + '"/>')->join("") + "</w:tblGrid>"
 fn cellStart(width: int): string => '<w:tc><w:tcPr><w:tcW w:w="' + "{width}" + '" w:type="dxa"/></w:tcPr>'
-// Some programs do not read the borders of a style, so a table has them itself.
-fn tableStart(style: string, width: string, frame: Frame, first: bool): string => "<w:tbl><w:tblPr>" + val("tblStyle", style) + width + (frame.left == 0 ? "" : '<w:tblInd w:w="' + "{frame.left}" + '" w:type="dxa"/>') + (first ? "<w:tblBorders>" + border("top", 8) + border("bottom", 8) + "</w:tblBorders>" : "") + '<w:tblLook w:val="' + (first ? "0020" : "0000") + '" w:firstRow="' + (first ? "1" : "0") + '" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="1" w:noVBand="1"/></w:tblPr>'
+// Some programs do not read the look of a table from its style, so it has that itself.
+fn tableStart(style: string, width: string, frame: Frame, first: bool): string => "<w:tbl><w:tblPr>" + val("tblStyle", style) + width + (frame.left == 0 ? "" : '<w:tblInd w:w="' + "{frame.left}" + '" w:type="dxa"/>') + (first ? "<w:tblBorders>" + border("top", 8) + border("bottom", 8) + "</w:tblBorders><w:tblCellMar>" + padding() + "</w:tblCellMar>" : "") + '<w:tblLook w:val="' + (first ? "0020" : "0000") + '" w:firstRow="' + (first ? "1" : "0") + '" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="1" w:noVBand="1"/></w:tblPr>'
 
 fn tableXml(table: document.Table, frame: Frame, look: Look): string {
     let widths = columnWidths(table, frame.width, look)
@@ -212,7 +212,8 @@ fn tableXml(table: document.Table, frame: Frame, look: Look): string {
     var bytes = 0
     for row in 0..table.cells.length->divFloor(columns) {
         var line = row == 0 ? "<w:tr><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>" : "<w:tr>"
-        for c in 0..columns { line += (row == 0 ? cellStart(widths[c])->replace("</w:tcPr>", "<w:tcBorders>" + border("bottom", 4) + "</w:tcBorders></w:tcPr>") : "<w:tc>") + paragraph(row == 0 ? "TableHead" : "TableText", abouts[c], spansXml(document.cell(table, row, c), look)) + "</w:tc>" }
+        let edge = row == 0 ? "bottom" : row - 1 == document.aboveFoot(table) ? "top" : ""
+        for c in 0..columns { line += (edge != "" ? cellStart(widths[c])->replace("</w:tcPr>", "<w:tcBorders>" + border(edge, 4) + "</w:tcBorders></w:tcPr>") : fixed ? cellStart(widths[c]) : "<w:tc>") + paragraph(row == 0 ? "TableHead" : "TableText", abouts[c], spansXml(document.cell(table, row, c), look)) + "</w:tc>" }
         line += "</w:tr>"
         bytes = fits(bytes, line)
         out->push(line)
@@ -548,6 +549,7 @@ fn style(id: string, name: string, about: string, look: string, based: string = 
 fn spaced(before: float, after: float, lines: float = 0): string => '<w:spacing w:before="' + "{twips(before)}" + '" w:after="' + "{twips(after)}" + '"' + (lines == 0 ? "" : ' w:line="' + "{(lines * 240)->round()}" + '" w:lineRule="auto"') + "/>"
 
 fn margin(side: string, width: int): string => "<w:" + side + ' w:w="' + "{width}" + '" w:type="dxa"/>'
+fn padding(): string => margin("top", 40) + margin("left", 90) + margin("bottom", 40) + margin("right", 90)
 fn border(side: string, width: int): string => "<w:" + side + ' w:val="single" w:sz="' + "{width}" + '" w:space="0" w:color="auto"/>'
 
 fn stylesXml(look: Look, font: string): string {
@@ -558,11 +560,12 @@ fn stylesXml(look: Look, font: string): string {
     let left = val("jc", "left")
     var out = [
         HEAD + "<w:styles" + NAMES + "><w:docDefaults><w:rPrDefault><w:rPr>" + fonts(font)->replace("/>", ' w:eastAsia="' + escaped(font) + '"/>') + sizes(size) + '<w:lang w:val="' + settings.language + '"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults>',
-        // A font has some room between its lines already.
-        style("Normal", "Normal", spaced(0, size * 0.55, settings.lineHeight / 1.15) + alignment("{settings.align}"), "", based: ""),
+        // A font has some room between its lines already. Not every program reads
+        // the font of the defaults above, so the style has it as well.
+        style("Normal", "Normal", spaced(0, size * 0.55, settings.lineHeight / 1.15) + alignment("{settings.align}"), fonts(font) + sizes(size), based: ""),
         style("DefaultFont", "Default Paragraph Font", "", "", based: "", kind: "character")->replace("<w:qFormat/>", "<w:semiHidden/>"),
         '<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:semiHidden/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar>' + margin("top", 0) + margin("left", 108) + margin("bottom", 0) + margin("right", 108) + "</w:tblCellMar></w:tblPr></w:style>",
-        '<w:style w:type="table" w:styleId="ReportTable"><w:name w:val="Report Table"/><w:basedOn w:val="TableNormal"/><w:tblPr><w:tblBorders>' + border("top", 8) + border("bottom", 8) + "</w:tblBorders><w:tblCellMar>" + margin("top", 40) + margin("left", 90) + margin("bottom", 40) + margin("right", 90) + '</w:tblCellMar></w:tblPr><w:tblStylePr w:type="firstRow"><w:tcPr><w:tcBorders>' + border("bottom", 4) + "</w:tcBorders></w:tcPr></w:tblStylePr></w:style>",
+        '<w:style w:type="table" w:styleId="ReportTable"><w:name w:val="Report Table"/><w:basedOn w:val="TableNormal"/><w:tblPr><w:tblBorders>' + border("top", 8) + border("bottom", 8) + "</w:tblBorders><w:tblCellMar>" + padding() + '</w:tblCellMar></w:tblPr><w:tblStylePr w:type="firstRow"><w:tcPr><w:tcBorders>' + border("bottom", 4) + "</w:tcBorders></w:tcPr></w:tblStylePr></w:style>",
         '<w:style w:type="table" w:styleId="Plain"><w:name w:val="Side by Side"/><w:basedOn w:val="TableNormal"/><w:tblPr><w:tblCellMar>' + margin("left", 0) + margin("right", 0) + "</w:tblCellMar></w:tblPr></w:style>",
         style("Title", "Title", "<w:keepNext/>" + spaced(0, size * 0.4, 1) + val("jc", "center"), "<w:b/>" + accent + sizes(size * 1.9), next: "Subtitle"),
         style("Subtitle", "Subtitle", "<w:keepNext/>" + spaced(0, size * 0.4) + val("jc", "center"), sizes(size * 1.05), next: "Normal")

@@ -1,4 +1,4 @@
-"""Archives and Word files: their parts, read by a strict reader, and hostile text.
+"""Archives, Word files and invoices: their parts, read by a strict reader, and hostile text.
 
 Run with python3 -B tests/office.py /path/to/kscript [--reader python], where
 the second is a Python that has python-docx, for a reader of another maker.
@@ -15,8 +15,10 @@ import tempfile
 import zipfile
 
 from document_files import jpeg, png
-from documents import FIXTURES, FORMATS, HOSTILE, MARKS, MARKUP, Program
-from local_packages import LIBRARIES, application
+from documents import FIXTURES, FORMATS, HOSTILE, MARKS, MARKUP, Program, readmes
+from local_packages import ROOT, application
+from pdf_reader import Pdf
+from static_files import fetch, listening
 from word_reader import Docx, w
 
 TESTS = Path(__file__).resolve().parent
@@ -105,6 +107,29 @@ def hostile(made, plain, marked):
         assert MARKUP in second.words(part) or part == "document" and MARKUP in second.words(), part
 
 
+def example(kscript, root):
+    """The PDF that the route of examples/invoice sends, and the Word file that its script saves."""
+    sources = {path.name: path.read_text(encoding="utf-8") for path in (ROOT / "examples/invoice").glob("*.kscript")}
+    names = [name.partition("/")[2] for name in json.loads((ROOT / "examples/invoice/kscript.json").read_text(encoding="utf-8"))["dependencies"]]
+    app = application(root / "example", names, sources)
+    # The packages of the manifest are all that the example needs, and no more.
+    assert {f"kscript-{name}" for name in names} == {path.name for path in app.glob("kscript-*")}
+    script = Program(kscript, app, "save.kscript")
+    data = root / "invoices"
+    data.mkdir()
+    script.run("--edit", str(data))
+    saved = Docx((data / "Invoice-42.docx").read_bytes())
+    Program(kscript, app, "main.kscript").lock()
+    with listening([kscript, "serve", "main.kscript", "--port", "0", "--locked"], app) as address:
+        status, fields, body = fetch(address, "/invoices/42")
+        assert (status, fields["content-type"], fields["content-disposition"]) == (200, "application/pdf", 'attachment; filename="Invoice-42.pdf"')
+        sent = Pdf(body)
+        assert fetch(address, "/invoices/44")[0] == 404
+    assert sent.title == saved.property("title")
+    for amount in ("£900.00", "£1,062.50", "£64.20", "£2,026.70", "£405.34", "£2,432.04", "£500.00", "£1,932.04"):
+        assert sent.words().count(amount) == saved.words().count(amount) == (2 if amount == "£64.20" else 1), amount
+
+
 def main():
     if not __debug__:
         raise SystemExit("Enable Python assertions")
@@ -118,14 +143,14 @@ def main():
         os.environ.update(KSCRIPT_HOME=str(root / "home"), KSCRIPT_ENV="prod")
         add = lambda text: text.replace('import "kscript/io" as io\n', 'import "kscript/io" as io\nimport "kscript/word" as word\n', 1)
         sample = (FIXTURES / "sample.kscript").read_text(encoding="utf-8").partition("let doc = sample(")[0]
-        app = application(root / "app", ("io", "pdf", "word"), {
+        app = application(root / "app", ("invoice", "io", "pdf", "word"), {
             "archive.kscript": ARCHIVE, "own.kscript": OWN,
             "sample.kscript": add(sample) + 'io.replaceBytes("sample.docx", word.bytes(sample(io.readBytes("photo.jpg"), io.readBytes("chart.png"))))\n',
             "hostile.kscript": add(HOSTILE.replace("MARK", MARKS)).partition('io.replaceBytes("hostile')[0] + 'io.replaceBytes("hostile.docx", word.bytes(doc))\n',
             "formats.kscript": add(FORMATS.replace("MARK", json.dumps(MARKUP).replace("{", "\\{")).partition("    io.replaceText(")[0]) + '    io.replaceBytes(name + ".docx", word.bytes(doc))\n}\n',
-            **{f"{name}.test.kscript": (TESTS / f"{name}.test.kscript").read_text(encoding="utf-8") for name in ("word", "zip")},
+            **{f"{name}.test.kscript": (TESTS / f"{name}.test.kscript").read_text(encoding="utf-8") for name in ("invoice", "word", "zip")},
         })
-        for name in ("zip", "word"):
+        for name in ("zip", "word", "invoice"):
             test = Program(kscript, app, f"{name}.test.kscript")
             assert test.run().strip() == test.standalone(root).strip() == name
         files = {"photo.jpg": jpeg(), "chart.png": png(3, size=(120, 80))}
@@ -136,13 +161,16 @@ def main():
         sample = Docx(made["sample"])
         assert sample.files["word/media/picture1.jpeg"] == files["photo.jpg"] and sum("media" in name for name in sample.files) == 2
         hostile(made["hostile"], *start("formats", "plain.docx", "marked.docx"))
+        example(kscript, root)
+        opened = lambda data: zipfile.ZipFile(io.BytesIO(data)).testzip() is None
+        readmes(kscript, root, ("invoice", "word", "zip"), {"docx": lambda data: Docx(data).notes is not None, "zip": opened})
         if args.reader:
             path = root / "sample.docx"
             path.write_bytes(made["sample"])
             code = "import docx, sys; made = docx.Document(sys.argv[1]); print(len(made.tables), len(made.inline_shapes), made.core_properties.title)"
             said = subprocess.run([args.reader, "-c", code, str(path)], capture_output=True, text=True, check=True).stdout.split(None, 2)
             assert [int(said[0]) > 3, said[1], said[2].strip()] == [True, "3", "Birds of May"], said
-    print("Checked archives and Word files, their parts and hostile text")
+    print("Checked archives, Word files, invoices and hostile text")
 
 
 if __name__ == "__main__":
