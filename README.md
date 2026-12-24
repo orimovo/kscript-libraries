@@ -5,7 +5,7 @@ Optional source packages for [KScript](https://github.com/orimovo/kscript-lang).
 | Package | Responsibility |
 | --- | --- |
 | [kscript/run](libraries/kscript-run/README.md) | Named environments, startup steps, reloads and managed services |
-| [kscript/convert](libraries/kscript-convert/README.md) | Read JSON, nested YAML maps and sequences and CSV from strings or text blocks |
+| [kscript/convert](libraries/kscript-convert/README.md) | Read and write JSON, YAML and CSV as lists and maps, with the line of an error |
 | [kscript/mcp](libraries/kscript-mcp/src/index.kscript) | JSON-RPC replies and read-only catalogue discovery |
 | [kscript/lsp](libraries/kscript-lsp/src/index.kscript) | Language server capabilities, signatures, navigation, refactors, tokens and editor replies |
 | [kscript/chrome](libraries/kscript-chrome/README.md) | Chrome syntax highlighting for GitHub and web examples |
@@ -107,11 +107,22 @@ echo book.attributes.id
 echo xml.write(book)
 ```
 
-## Terminal text
+## Terminal and files
 
-[kscript/terminal](libraries/kscript-terminal/README.md) prints coloured text and removes control characters from data. It needs no permission.
+[kscript/terminal](libraries/kscript-terminal/README.md) asks for text, numbers, passwords and choices, and prints coloured text. A script you run yourself needs no flag for it.
+
+[kscript/io](libraries/kscript-io/README.md) reads, creates, changes, lists, copies, moves and deletes files. Each folder needs `--read`, `--write` or `--edit`.
 
 ## Verify a change
+
+Push the branch and read its run:
+
+| Run | Starts | Covers |
+| --- | --- | --- |
+| [Branch tests](.github/workflows/branch.yml) | Every push to a branch without an open PR, or `gh workflow run branch.yml --ref BRANCH` | Every check on Linux, with kscript-lang main. `-f compiler=BRANCH` tests with an unmerged kscript-lang branch instead |
+| [KScript libraries](.github/workflows/libraries.yml) | Every PR and merge, or `gh workflow run libraries.yml --ref BRANCH` | Linux, Windows, macOS, ARM64 and released compilers. Only its `ci-ok` lets a PR merge |
+
+`gh run list --branch BRANCH` finds a run and `gh run view RUN_ID --log-failed` shows what failed. An older branch needs these files first, so merge main into it. Both runs use the lists in [tools/test_packages.sh](tools/test_packages.sh) and [tools/test_services.sh](tools/test_services.sh). Add a new check there.
 
 The [workflow](.github/workflows/libraries.yml) pins the language host, checks the candidate MCP and LSP packages with real client transcripts, then runs the package tests on both the VM and standalone programs. The native tests require a Rust toolchain on the test machine. For the web tests use a KScript CLI with host support and allow a temporary loopback listener.
 
@@ -190,9 +201,9 @@ It does not change package versions. Bump them in a pull request. The compiler v
 | [kscript/routes](libraries/kscript-routes/README.md) | Lazy text handlers and typed guards | Explicit listener delegation and a runtime listener |
 | [kscript/router](libraries/kscript-router/README.md) | Typed routes, groups, path parameters and method selection | None |
 | [kscript/calendar](libraries/kscript-calendar/README.md) | Read, write, move and compare dates, with patterns, UTC offsets and cron schedules | None |
-| [kscript/csv](libraries/kscript-csv/README.md) | CSV reading and writing with quoted fields | None |
+| [kscript/csv](libraries/kscript-csv/README.md) | CSV reading and writing with quoted fields and a choice of separator | None |
 | [kscript/query](libraries/kscript-query/README.md) | UTF-8 query pairs and optional form encoding | None |
-| [kscript/i18n](libraries/kscript-i18n/README.md) | Language selection, local paths and message translation | None |
+| [kscript/i18n](libraries/kscript-i18n/README.md) | Language selection, local paths, translated messages, and numbers, money and times written for people | None |
 | [kscript/http](libraries/kscript-http/README.md) | `Request`, `Method`, `StatusCode`, `receive`, `respond` | An explicit listener |
 | [kscript/graph](libraries/kscript-graph/README.md) | `Graph`, `Route`, graph literals, traversal and weighted paths | None |
 | [kscript/mask](libraries/kscript-mask/README.md) | `Mask`, `Run`, mask literals, grid matching and captures | None |

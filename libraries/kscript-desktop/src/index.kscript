@@ -25,3 +25,247 @@ export fn alert(title: string, message: string, seconds: Seconds = 4): Answer {
 export fn confirm(title: string, message: string, seconds: Seconds = 4): Answer {
     return show("desktop.confirm", title, message, seconds)
 }
+
+fn part(kind: string, text: string, variant: string?, style: Style?, key: string?, more: map): map {
+    return {kind: kind, text: text, variant: variant, style: style, key: key}->merge(more)
+}
+
+/// A line of text.
+export fn text(value: string, size?: float, bold: bool = false, variant?: string, style?: Style, key?: string): Element {
+    var own: map = {}
+    if size != null { own = own->set("size", size) }
+    if bold { own = own->set("weight", "bold") }
+    let look: any = style ?? own
+    return Element(shown: {kind: "text", text: value, variant: variant, style: look, key: key})
+}
+
+/// A button. `onClick` returns the next state of the window.
+export fn button(label: string, onClick: fn(): any, primary: bool = false, disabled: bool = false, variant?: string, tooltip?: string, style?: Style, key?: string): Element {
+    let kind = primary ? "primary" : variant
+    return Element(shown: part("button", label, kind, style, key, {disabled: disabled, tooltip: tooltip}), onClick: onClick)
+}
+
+/// A line to type in. `onChange` takes the new text and `onEnter` runs when
+/// Enter is pressed. Both return the next state. A screen reader speaks the label.
+export fn field(label: string, value: string, onChange: fn(string): any, onEnter?: function, placeholder: string = "", disabled: bool = false, variant?: string, style?: Style, key?: string): Element {
+    let more = {value: value, placeholder: placeholder, disabled: disabled}
+    return Element(shown: part("field", label, variant, style, key, more), onChange: onChange, onEnter: onEnter)
+}
+
+/// Several lines to type in.
+export fn area(label: string, value: string, onChange: fn(string): any, rows: int = 4, placeholder: string = "", disabled: bool = false, variant?: string, style?: Style, key?: string): Element {
+    let more = {value: value, rows: rows, placeholder: placeholder, disabled: disabled}
+    return Element(shown: part("area", label, variant, style, key, more), onChange: onChange)
+}
+
+/// A box to tick. `onChange` takes whether it is ticked and returns the next state.
+export fn checkbox(label: string, on: bool, onChange: fn(bool): any, disabled: bool = false, variant?: string, style?: Style, key?: string): Element {
+    return Element(shown: part("check", label, variant, style, key, {on: on, disabled: disabled}), onChange: onChange)
+}
+
+/// A list to choose from. `onChange` takes the chosen option and returns the next state.
+export fn select(label: string, options: list<string>, chosen: string, onChange: fn(string): any, placeholder: string = "", disabled: bool = false, variant?: string, style?: Style, key?: string): Element {
+    let at = options->contains(chosen) ? options->indexOf(chosen) : null
+    let more = {options: options, chosen: at, placeholder: placeholder, disabled: disabled}
+    return Element(shown: part("select", label, variant, style, key, more), onChange: onChange)
+}
+
+/// A number to drag. `onChange` takes the new number and returns the next state.
+export fn slider(label: string, value: float, onChange: fn(float): any, min: float = 0, max: float = 100, step: float = 1, disabled: bool = false, variant?: string, style?: Style, key?: string): Element {
+    let more = {number: value, min: min, max: max, step: step, disabled: disabled}
+    return Element(shown: part("slider", label, variant, style, key, more), onChange: onChange)
+}
+
+/// Runs `onTick` again and again, with `every` milliseconds between. It returns
+/// the next state. A tick waits until the one before it is dealt with.
+export fn timer(every: int, onTick: fn(): any, running: bool = true, key?: string): Element {
+    return Element(shown: part("timer", "", null, null, key, {every: every, disabled: not running}), onClick: onTick)
+}
+
+/// Puts elements below each other.
+export fn column(children: list<Element>, gap: int = 8, variant?: string, style?: Style, key?: string): Element {
+    return Element(shown: part("column", "", variant, style, key, {gap: gap}), children: children)
+}
+
+/// Puts elements next to each other.
+export fn row(children: list<Element>, gap: int = 8, variant?: string, style?: Style, key?: string): Element {
+    return Element(shown: part("row", "", variant, style, key, {gap: gap}), children: children)
+}
+
+/// Puts elements in equal columns.
+export fn grid(columns: int, children: list<Element>, gap: int = 8, variant?: string, style?: Style, key?: string): Element {
+    return Element(shown: part("grid", "", variant, style, key, {columns: columns, gap: gap}), children: children)
+}
+
+/// Draws a box around an element, for a background, a border or padding.
+export fn box(child: Element, variant?: string, style?: Style, key?: string): Element {
+    return Element(shown: part("box", "", variant, style, key, {gap: 0}), children: [child])
+}
+
+/// Leaves room between elements.
+export fn spacer(size: int = 8): Element => Element(shown: {kind: "spacer", gap: size})
+
+fn after(act: function, keep: function): function => fn() => keep(act())
+
+fn given(act: function, keep: function): function => fn(value) => keep(act(value))
+
+/// Puts one component's look inside another. The events of `child` give the
+/// child's next state. `keep` takes it and returns the next state around it.
+export fn nest(child: Element, keep: function): Element {
+    let click = child.onClick
+    let change = child.onChange
+    let enter = child.onEnter
+    let children = child.children
+    return Element(
+        shown: child.shown,
+        children: children == null ? null : children->map(fn(inner) => nest(inner, keep)),
+        onClick: click == null ? null : after(click, keep),
+        onChange: change == null ? null : given(change, keep),
+        onEnter: enter == null ? null : after(enter, keep),
+    )
+}
+
+/// Draws `look ui` of a component. The name is that of the import.
+export fn look(value: Element): Element => value
+
+fn tree(element: Element): map {
+    let children = element.children ?? []
+    return element.shown->set("children", children->map(fn(child) => tree(child)))
+}
+
+// Follows the steps an event names, from the root on. Null when an element on
+// the way was added, removed or replaced since the person saw the window, and
+// when the one at the end has been switched off.
+fn find(root: Element, path: list): Element? {
+    var among: list<Element> = [root]
+    var found = root
+    for step in path {
+        if among.length != step.of { return null }
+        found = among[step.at]
+        let shown = found.shown
+        if shown.kind != step.kind or shown->get("key", null) != step->get("key", null) { return null }
+        // The label, which is sent for an element without a key.
+        let text = step->get("text", null)
+        if text != null and text != shown->get("text", "") { return null }
+        among = found.children ?? []
+    }
+    return found.shown->get("disabled", false) ? null : found
+}
+
+fn ask(fields: list<string>): list<string> {
+    let reply = service.call(fields)
+    if not reply.ok => throw Desktop "The window program answered {reply.code}"
+    return reply.values
+}
+
+fn tell(fields: list<string>) {
+    let done = ask(fields)
+    if done.length > 0 => throw Desktop "The window program sent an answer nobody asked for"
+}
+
+/// Opens a window and waits until it is closed. Returns the last state.
+/// `view` draws a state. It runs again after each event. `styles` changes every
+/// element of a kind, such as button, or of a variant, such as button.danger.
+/// When a handler throws, the window closes and the failure is yours to catch.
+export fn window<T>(title: string, state: T, view: fn(T): Element, width: Pixels = 480, height: Pixels = 320, frame?: Frame, styles?: map): T {
+    var now = state
+    var shown = view(now)
+    var options: map = {width: width, height: height, title: title, styles: styles ?? {}, root: tree(shown)}
+    let given: map = frame == null ? {} : frame->toJson()->parseJson()
+    for name, value in given { if value != null { options = options->set(name, value) } }
+    tell(["window.open", options->toJson()])
+    var open = true
+    try {
+        while true {
+            let events = ask(["window.next", "4000"])
+            if events.length > 0 {
+                let event = events[0]->parseJson()
+                if event.kind == "closed" {
+                    open = false
+                    return now
+                }
+                let used = find(shown, event.path)
+                if used != null {
+                    let click = used.onClick
+                    let change = used.onChange
+                    let enter = used.onEnter
+                    if event.kind in ["click", "tick"] and click != null { now = click() }
+                    if event.kind == "enter" and enter != null { now = enter() }
+                    if change != null {
+                        if event.kind == "change" { now = change(event.value) }
+                        if event.kind == "toggle" { now = change(event.on) }
+                        // The range or the options can be others than the person saw.
+                        if event.kind == "slide" and event.number >= used.shown.min and event.number <= used.shown.max { now = change(event.number) }
+                        if event.kind == "choose" and used.shown.options->contains(event.value) { now = change(event.value) }
+                    }
+                }
+                shown = view(now)
+                tell(["window.draw", tree(shown)->toJson(), "{event.n}"])
+            }
+        }
+    } finally {
+        // A handler or the view failed. A script that catches this has no use
+        // for a window nobody answers, and it may open another one.
+        if open { service.call(["window.close"]) }
+    }
+    return now
+}
+
+// The names a style block uses, and the field of Style each one sets.
+fn property(name: string): string? => {
+    "background": "background", "background-end": "backgroundEnd", "color": "color",
+    "border-color": "border", "border-width": "borderWidth", "border-radius": "radius",
+    "shadow-color": "shadow", "shadow-y": "shadowY", "shadow-blur": "shadowBlur",
+    "outline-color": "ring", "outline-width": "ringWidth", "opacity": "opacity",
+    "width": "width", "height": "height", "min-width": "minWidth",
+    "padding-x": "paddingX", "padding-y": "paddingY", "margin": "margin",
+    "font-size": "size", "font-weight": "weight",
+}->get(name, null)
+
+fn declarations(body: string, rule: string): map {
+    var found: map = {}
+    for line in body->split(";") {
+        if line->trim() == "" { continue }
+        let parts = line->split(":")
+        if parts.length != 2 => throw Style "Write name: value; in {rule}"
+        let name = property(parts[0]->trim())
+        if name == null => throw Style "{rule} has no property {parts[0]->trim()}"
+        let value = parts[1]->trim()
+        let colour = name in ["background", "backgroundEnd", "color", "border", "shadow", "ring"]
+        if colour or name == "weight" {
+            found = found->set(name, value)
+        } else {
+            let number = value->replace("px", "")
+            if not number->isNumeric() => throw Style "{parts[0]->trim()} in {rule} takes a number"
+            found = found->set(name, number->toNumber())
+        }
+    }
+    return found
+}
+
+/// Reads a style block, so that a window can be styled with ```ui. A rule names
+/// a kind of element, a variant as button.danger and a state as button:hover.
+/// Pass the result as `styles` to window.
+export fn docblock(source: string): map {
+    var styles: map = {}
+    let rules = source->split('}')
+    if rules[rules.length - 1]->trim() != "" => throw Style "A rule is missing its closing brace"
+    for rule in rules->slice(0, rules.length - 1) {
+        let halves = rule->split('{')
+        if halves.length != 2 => throw Style "Write each rule as name, then its declarations in braces"
+        for selector in halves[0]->split(",") {
+            let names = selector->trim()->split(":")
+            if names.length > 2 => throw Style "{selector->trim()} names more than one state"
+            let known = styles->get(names[0], {})
+            let changes = declarations(halves[1], selector->trim())
+            var next = known->merge(changes)
+            if names.length == 2 {
+                if not (names[1] in ["hover", "pressed", "focus", "disabled", "selected"]) => throw Style "{selector->trim()} names no state"
+                next = known->set(names[1], known->get(names[1], {})->merge(changes))
+            }
+            let style: Style = next
+            styles = styles->set(names[0], style)
+        }
+    }
+    return styles
+}

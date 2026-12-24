@@ -51,7 +51,7 @@ export fn payload(self: Message): string {
     let reply = item.replyTo == null ? "" : "{item.replyTo}"
     let row = ["mail-v1", "{item.from}", "{item.to}", item.subject, item.text, item.html, reply]
     let data = csv.encode([row])
-    if data.error != null => throw MailError "Unable to encode mail payload"
+    if data.error != null or data.text.length > 8192 => throw MailError "Unable to encode mail payload"
     return data.text
 }
 
