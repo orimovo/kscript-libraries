@@ -1,0 +1,106 @@
+import "kscript/latex" as latex
+
+// Run by tests/latex.py on the VM and as a standalone program.
+
+fn testRejectsInvalidInput() {
+    try {
+        let _ = latex.docblock("}")
+        assert(false)
+    } catch LatexError as failure {
+        assert(failure.message == "Unmatched closing brace")
+    }
+}
+
+// Each formula comes back as the same pieces when it is written out and read again.
+fn testWritesWhatItRead() {
+    let known = {'x^{2}+\alpha': 'x^2 + \alpha', '\frac12': '\frac{1}{2}', '-1+-2': '-1 + -2', 'f\'\'(x)': 'f\'\'(x)', '1{,}000': '1{,}000', 'α ≤ β': '\alpha \leq \beta',
+        '\sqrt[3]{x}': '\sqrt[3]{x}', '\sum_{i}^n x_i': '\sum_i^n x_i', 'x \not= y': 'x \neq y', '\left\{ x \right.': '\left\{ x \right.', 'a_i^2': 'a_i^2', '\binom n k': '\binom{n}{k}',
+        '\text{50\% of }x': '\text{50\% of }x', '\argmax_x f': '\operatorname*{argmax}_x f', '\int\limits_0^1': '\int\limits_0^1', '\alpha x': '\alpha x', '\mathrm{d}x': '\mathrm{d}x'}
+    // Signs in words come back as they were, and braces there show nothing.
+    for source in ['\text{a < b > c ^ " -- \{ \} \_}', '\text{a {b} \textless{}c}', '\text{``x\'\'}'] {
+        let read = latex.math(source)
+        assert(latex.math(latex.mathSource(read)) == read)
+    }
+    for source, written in known {
+        assert(latex.mathSource(latex.math(source)) == written)
+        assert(latex.mathSource(latex.math(written)) == written)
+    }
+}
+
+fn testReadsRowsOfAMatrix() {
+    let rows = '\begin{pmatrix} a & b \\\\ c & d \end{pmatrix}'
+    // A line ends a row where no \\ does, and so does the single \ that quotes leave.
+    for source in [rows, '\begin{pmatrix} a & b \\ c & d \end{pmatrix}', "\\begin\{pmatrix\}\n a & b\n c & d\n\\end\{pmatrix\}", "\\begin\{pmatrix\}\n a &\n b \\\\\n c & d \\\\\n\\end\{pmatrix\}"] {
+        assert(latex.mathSource(latex.math(source)) == rows)
+    }
+    assert(latex.mathSource(latex.math('\begin{cases} 1 & x \\\\ 0 \end{cases}')) == '\begin{cases} 1 & x \\\\ 0 &  \end{cases}')
+}
+
+fn testSaysWhereAFormulaStops() {
+    let faults = {'a+\nosuch{1}': ['\nosuch', "3"], 'x^': ["^", "3"], '{a': ["", "3"], 'a}': ["}", "2"], 'x^a^b': ["^", "4"], '\left( a': ["", "9"], '\begin{pmatrix} a': ["", "18"],
+        '\begin{x} a \end{x}': ["x", "1"], '\begin{cases} a \end{array}': ["array", "17"], 'a & b': ["&", "3"], '\right)': ['\right', "1"], '50%': ["%", "3"], '$x$': ["$", "1"],
+        '\sqrt[2': ["", "8"], '\left x': ["x", "7"], '\text{$}': ["$", "1"], '': ["", "1"], '\frac{1}': ['\frac', "9"], '^2': ["^", "1"], '\'': ["'", "1"], '\text{a': ['\text', "8"]}
+    for source, told in faults {
+        try {
+            let _ = latex.math(source)
+            assert(false)
+        } catch latex.MathError as err {
+            assert(err.command == told[0] and "{err.at}" == told[1])
+        }
+    }
+}
+
+// Nothing that reads a file, defines a command or adds a link is a formula.
+fn testRefusesCommandsOfLatexItself() {
+    for source in ['\input{a}', '\include{a}', '\def\a{b}', '\newcommand{\a}{b}', '\write18{a}', '\catcode`\@=11', '\csname a\endcsname', '\href{https://a.example}{a}', '\url{a}', '\text{\input{a}}',
+        '\operatorname{\input{a}}', '\begin{document}', '\label{a}', '\color{red}', '\x', '\é'] {
+        try {
+            let _ = latex.math(source)
+            assert(false)
+        } catch latex.MathError as err { assert(err.at > 0) }
+    }
+}
+
+fn testStopsAtItsLimits() {
+    assert(latex.math("a"->repeat(2000)).length == 2000)
+    let inner = {'\sqrt{': "}", '\left(': '\right)', '\hat ': "", '{': "}", '\frac1{': "}"}
+    for source in ["a"->repeat(2001), '\begin{pmatrix}'->repeat(7) + "x" + '\end{pmatrix}'->repeat(7)] { assert(refused(source)) }
+    for open, close in inner {
+        assert(latex.mathml(open->repeat(12) + "x" + close->repeat(12)).length > 0)
+        assert(refused(open->repeat(14) + "x" + close->repeat(14)))
+    }
+    assert(latex.mathml('\begin{pmatrix}'->repeat(6) + "x" + '\end{pmatrix}'->repeat(6)).length > 0)
+}
+
+fn refused(source: string): bool {
+    try {
+        let _ = latex.math(source)
+        return false
+    } catch latex.MathError { return true }
+}
+
+fn testWritesMathml() {
+    let page = latex.mathml('\text{<b>&"} < \frac{1}{2}', block: true)
+    assert(page->startsWith('<math display="block">') and page->contains("&lt;b&gt;&amp;&quot;") and not page->contains("<b>"))
+    assert(latex.mathml('\mathbb{R}')->contains("ℝ") and latex.mathml('\sum_{i=1}^{n}', block: true)->contains("munderover") and latex.mathml('\sum_{i=1}^{n}')->contains("msubsup"))
+    for tag in ["mrow", "mfrac", "mi", "mo", "mn", "mtable", "mtr", "mtd", "msup"] {
+        let all = latex.mathml('\begin{aligned} a &= \frac{x^2}{2} \\\\ b &= 1 \end{aligned}')
+        assert(all->countOf("<" + tag) >= all->countOf("</" + tag + ">") and all->countOf("</" + tag + ">") > 0)
+    }
+}
+
+fn testEscapesText() {
+    assert(latex.escape('\{}$&#%_^~<>"') == '\textbackslash{}\{\}\$\&\#\%\_\textasciicircum{}\textasciitilde{}\textless{}\textgreater{}\textquotedbl{}')
+    assert(latex.escape("a--b ``c''") == "a-\{\}-\{\}b `\{\}`\{\}c'\{\}'\{\}")
+    assert(latex.escape("a,,b") == "a,\{\},\{\}b")
+}
+
+testRejectsInvalidInput()
+testWritesWhatItRead()
+testReadsRowsOfAMatrix()
+testSaysWhereAFormulaStops()
+testRefusesCommandsOfLatexItself()
+testStopsAtItsLimits()
+testWritesMathml()
+testEscapesText()
+echo "latex"

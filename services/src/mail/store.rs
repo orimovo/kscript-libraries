@@ -25,7 +25,8 @@ const CATCH_MS: i64 = 3_600_000;
 /// After its own limit a worker that sends has stopped, or its machine has.
 const HOLD: Duration = Duration::from_secs(30);
 
-/// Tells whether the letter is new. The same one again changes nothing, unless it
+/// Tells whether the letter is new. Its days begin after `due` milliseconds, or
+/// one for much later would be gone before its job runs. The same one again changes nothing, unless it
 /// was sent: then it is to be sent once more.
 pub(super) fn keep(
     db: &mut Connection,
@@ -33,6 +34,7 @@ pub(super) fn keep(
     mailer: &str,
     note: &Note,
     body: &str,
+    due: i64,
     limits: Limits,
 ) -> Result<bool> {
     let tx = write(db)?;
@@ -50,7 +52,7 @@ pub(super) fn keep(
     let new = tx
         .execute(
             "INSERT OR IGNORE INTO kept(id,mailer,people,body,size,at_ms) VALUES(?1,?2,?3,?4,?5,?6)",
-            params![id, mailer, note.index(), body, body.len() as i64, now],
+            params![id, mailer, note.index(), body, body.len() as i64, now + due],
         )
         .map_err(storage)?
         > 0;

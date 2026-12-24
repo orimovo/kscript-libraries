@@ -259,6 +259,7 @@ impl Mail {
                 let note = Note::parse(letter, &office.senders)?;
                 office.route(mailer)?;
                 let body = note.json()?;
+                let due = bound(delay, 0, crate::jobs::MONTH)? * 1000;
                 // With a key the same letter gets the same name, so that the
                 // queue sees that it has it already.
                 let id = if key.is_empty() {
@@ -269,7 +270,7 @@ impl Mail {
                     ))
                 };
                 let limits = office.limits;
-                let new = store::keep(self.db()?, &id, mailer, &note, &body, limits)?;
+                let new = store::keep(self.db()?, &id, mailer, &note, &body, due, limits)?;
                 let payload = format!("mail:{id}");
                 let job = ["queue.enqueue", queue, &payload, delay, attempts, key];
                 let reply = jobs.call(&job.map(str::to_owned));
@@ -378,10 +379,12 @@ impl Mail {
                 .and_then(|()| route.send(&note, until, stop));
             // Kept unless a server took it. After `unknown` it can come twice,
             // which is better than never.
-            match result {
-                Ok(Outcome::Accepted) => store::sent(&db, &mine.id)?,
-                _ => mine.release(&db)?,
-            }
+            // A file that cannot be written now changes nothing about how the
+            // send ended: a queue that hears of a failure sends it again.
+            let _ = match result {
+                Ok(Outcome::Accepted) => store::sent(&db, &mine.id),
+                _ => mine.release(&db),
+            };
             outcome(&name, result?)
         });
         // Nobody works on it, or a resolver never answers.

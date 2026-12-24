@@ -128,7 +128,7 @@ People make [named tokens](../libraries/kscript-auth/README.md#tokens-for-progra
 
 ## Send mail
 
-From 0.1.0-rc.20 the provider sends the mail of [kscript/mail](../libraries/kscript-mail/README.md). A program can name a mailer. It never sees a server, a password or a key.
+From 0.1.0-rc.22 the provider sends the mail of [kscript/mail](../libraries/kscript-mail/README.md). A program can name a mailer. It never sees a server, a password or a key.
 
 ```json
 {
@@ -161,7 +161,7 @@ For a local inbox such as Mailpit:
 | `default` | A mailer, `log` (the program prints the mail) or `fake` (kept for a test). Default `log`. With `log` or `fake` no mail leaves the machine, also when a program names a mailer |
 | `from` | The usual sender, `email` and optional `name` |
 | `allowFrom` | Other senders that a program may use: addresses, or `@books.example` for a whole domain. Real mail needs `from` or `allowFrom` |
-| `maxPerMinute` | For all workers together, 1 to 100,000. Default 60 |
+| `maxPerMinute` | For all workers together, 1 to 100,000. Default 60. After a quiet minute this many can go at once, and then one by one at that speed |
 | `keepDays`, `keepBytes` | How long and how much mail waits for a worker. Default 7 days (1 to 30) and 256 MiB |
 | `errors` | `to` gets the [failures](../libraries/kscript-mail/README.md#failures-by-mail), at most one mail every `everySeconds` (300). Needs `from` |
 
@@ -182,7 +182,7 @@ A mailer with `sendgrid` takes `key`, `keyFile` or `keyEnv`, and `origin` for an
 
 ## Ask a model
 
-From 0.1.0-rc.20 the provider asks the models of [kscript/ai](../libraries/kscript-ai/README.md). A program names an entry, such as `using: "fast"`. It never sees a server or a key.
+From 0.1.0-rc.22 the provider asks the models of [kscript/ai](../libraries/kscript-ai/README.md). A program names an entry, such as `using: "fast"`. It never sees a server or a key.
 
 ```json
 {
@@ -213,7 +213,7 @@ On your own machine, with the sign-in of the [ant command](https://platform.clau
 | `ai` | Rule |
 | --- | --- |
 | `default` | The entry for a program that names none, or `fake`: then every answer comes from `ai.fake`, also for a program that names an entry |
-| `maxPerMinute` | Questions and rounds of tool calls for all workers together, 1 to 100,000. Default 60 |
+| `maxPerMinute` | Questions and rounds of tool calls for all workers together, 1 to 100,000. Default 60. After a quiet minute this many can go at once. Another try of the same question does not count |
 
 | An entry of `models` | Rule |
 | --- | --- |
@@ -231,7 +231,7 @@ On your own machine, with the sign-in of the [ant command](https://platform.clau
 
 - ⚠️ `keyEnv`, `originEnv` and `modelEnv` do not work yet with `kscript --service`. The host gives the provider no variables.
 - ⚠️ `claude-opus-5-6` needs an account that keeps data for 30 days. With no retention use `"model": "claude-opus-5-5"`.
-- The state file holds a question until it is answered and the answer for a day, at most 256 MiB, in plain form. Use a private directory.
+- The state file holds a question until it is answered and the answer for a day, at most 256 MiB, in plain form. The next question removes what is older. Use a private directory.
 - The key, and the token of `ant`, are taken out of the errors of a server before a program hears them.
 
 ## Mail links to people
@@ -340,7 +340,7 @@ An unmarked `sql.query` runs with the same protection. ⚠️ A `READ ONLY` tran
 
 ## Answers that take long
 
-From 0.1.0-rc.21 a request can go on after the frame that started it, up to 15 minutes. Any provider process with the same state file can read the answer.
+From 0.1.0-rc.23 a request can go on after the frame that started it, up to 15 minutes. Any provider process with the same state file can read the answer.
 
 | Frame | Reply |
 | --- | --- |

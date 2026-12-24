@@ -84,7 +84,7 @@ routes {
 | In a page | `get`, `post` and `request` with more than 4 seconds throw `ClientError` with the code `page`. Nothing is sent |
 | Kept in | The state file of `kscript-services`. The answer is there as plain text, the request never is |
 
-This needs `kscript-services` 0.1.0-rc.21. Check: `python3 -B tests/client_waits.py KSCRIPT SERVICE`.
+This needs `kscript-services` 0.1.0-rc.23. Check: `python3 -B tests/client_waits.py KSCRIPT SERVICE`.
 
 ## Pictures and other bytes
 

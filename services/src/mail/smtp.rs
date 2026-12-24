@@ -176,11 +176,13 @@ impl Server {
         line.write(letter.as_bytes())?;
         // A server sends nothing before this last line. After it the caller
         // cannot take the letter back.
-        line.left()?;
+        if line.socket().left().is_err() {
+            return Err("timeout");
+        }
         if !stop.commit() {
             return Err("cancelled");
         }
-        line.until = until.max(Instant::now() + LAST_WAIT);
+        line.socket().until = until.max(Instant::now() + LAST_WAIT);
         let code = line.ask(".").map_err(|_| "unknown")?;
         let _ = line.write(b"QUIT\r\n");
         Ok(match code {
@@ -211,9 +213,45 @@ fn stuffed(letter: &str) -> Result<String> {
     Ok(out)
 }
 
+/// The connection with the end of its time. One read of a TLS record, or one
+/// write of a large piece, is many of the socket, and a server that takes or
+/// gives one byte at a time would start the time again with each.
+struct Socket {
+    stream: TcpStream,
+    until: Instant,
+}
+
+impl Socket {
+    fn left(&self) -> io::Result<Option<Duration>> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        Ok(Some(left))
+    }
+}
+
+impl Read for Socket {
+    fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
+        self.stream.set_read_timeout(self.left()?)?;
+        self.stream.read(data)
+    }
+}
+
+impl Write for Socket {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.stream.set_write_timeout(self.left()?)?;
+        self.stream.write(data)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
+
 enum Pipe {
-    Plain(TcpStream),
-    Tls(Box<StreamOwned<ClientConnection, TcpStream>>),
+    Plain(Socket),
+    Tls(Box<StreamOwned<ClientConnection, Socket>>),
 }
 
 /// The conversation with one server.
@@ -221,7 +259,6 @@ struct Line {
     pipe: Pipe,
     /// Received and not read yet.
     held: Vec<u8>,
-    until: Instant,
 }
 
 fn failure(error: &io::Error) -> &'static str {
@@ -252,9 +289,8 @@ impl Line {
                 Ok(stream) => {
                     let _ = stream.set_nodelay(true);
                     return Ok(Self {
-                        pipe: Pipe::Plain(stream),
+                        pipe: Pipe::Plain(Socket { stream, until }),
                         held: vec![],
-                        until,
                     });
                 }
                 Err(error) => code = failure(&error),
@@ -263,27 +299,11 @@ impl Line {
         Err(code)
     }
 
-    fn left(&self) -> Result<Duration> {
-        let left = self.until.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            Err("timeout")
-        } else {
-            Ok(left)
+    fn socket(&mut self) -> &mut Socket {
+        match &mut self.pipe {
+            Pipe::Plain(socket) => socket,
+            Pipe::Tls(tls) => &mut tls.sock,
         }
-    }
-
-    /// Before each read and write, so that a server that sends one byte at a
-    /// time gains nothing.
-    fn limit(&self) -> Result<()> {
-        let left = Some(self.left()?);
-        let stream = match &self.pipe {
-            Pipe::Plain(stream) => stream,
-            Pipe::Tls(tls) => &tls.sock,
-        };
-        stream
-            .set_read_timeout(left)
-            .and_then(|()| stream.set_write_timeout(left))
-            .map_err(|_| "network")
     }
 
     fn secured(mut self, tls: Arc<ClientConfig>, host: &str) -> Result<Self> {
@@ -299,15 +319,13 @@ impl Line {
         };
         self.pipe = Pipe::Tls(Box::new(StreamOwned::new(client, stream)));
         loop {
-            self.limit()?;
             let Pipe::Tls(tls) = &mut self.pipe else {
                 return Err("tls");
             };
             if !tls.conn.is_handshaking() {
                 return Ok(self);
             }
-            // One step at a time, so that the limit holds for all of it. An
-            // end in the middle is what a server without TLS does.
+            // An end in the middle is what a server without TLS does.
             let step = if tls.conn.wants_write() {
                 tls.conn.write_tls(&mut tls.sock).map(|_| ())
             } else {
@@ -329,16 +347,11 @@ impl Line {
     }
 
     fn write(&mut self, data: &[u8]) -> Result<()> {
-        // In pieces: the limit is set again for each.
-        for piece in data.chunks(16 * 1024) {
-            self.limit()?;
-            let sent = match &mut self.pipe {
-                Pipe::Plain(stream) => stream.write_all(piece),
-                Pipe::Tls(tls) => tls.write_all(piece).and_then(|()| tls.flush()),
-            };
-            sent.map_err(|error| failure(&error))?;
-        }
-        Ok(())
+        let sent = match &mut self.pipe {
+            Pipe::Plain(stream) => stream.write_all(data),
+            Pipe::Tls(tls) => tls.write_all(data).and_then(|()| tls.flush()),
+        };
+        sent.map_err(|error| failure(&error))
     }
 
     fn read_line(&mut self) -> Result<Vec<u8>> {
@@ -353,7 +366,6 @@ impl Line {
             if self.held.len() > MAX_LINE {
                 return Err("network");
             }
-            self.limit()?;
             let mut data = [0; 1024];
             let count = match &mut self.pipe {
                 Pipe::Plain(stream) => stream.read(&mut data),

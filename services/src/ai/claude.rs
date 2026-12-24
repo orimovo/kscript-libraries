@@ -86,6 +86,7 @@ pub(super) struct Stream {
     answer: Answer,
     stop: Option<String>,
     over: bool,
+    pub(super) held: usize,
 }
 
 impl Stream {
@@ -104,6 +105,7 @@ impl Stream {
                 {
                     self.answer.model = model.to_owned();
                 }
+                self.held += block.to_string().len();
                 self.blocks.push(block.clone());
             }
             "content_block_delta" => self.delta(&event["delta"]),
@@ -150,6 +152,7 @@ impl Stream {
         };
         let mut add = |name: &str| {
             let more = delta[name].as_str().unwrap_or_default();
+            self.held += more.len();
             match &mut block[name] {
                 Value::String(text) => text.push_str(more),
                 other => *other = json!(more),
@@ -160,8 +163,9 @@ impl Stream {
             "thinking_delta" => add("thinking"),
             "signature_delta" => add("signature"),
             "input_json_delta" => {
-                self.pieces
-                    .push_str(delta["partial_json"].as_str().unwrap_or_default());
+                let more = delta["partial_json"].as_str().unwrap_or_default();
+                self.held += more.len();
+                self.pieces.push_str(more);
             }
             _ => {}
         }

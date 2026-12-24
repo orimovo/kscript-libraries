@@ -25,7 +25,7 @@ let sent = mail.compose(to: "ann@shop.test", name: "Ann", subject: "Your invoice
     ->cc("bo@shop.test", name: "Bo")
     ->bcc("archive@shop.test")
     ->replyTo("help@shop.test")
-    ->attach("may.txt", "Tea 4.00"->toBytes())
+    ->attach("may.csv", "Tea;4.00"->toBytes())
     ->send(mailer: "bulk", timeout: 10s)
 echo sent.accepted
 ```
@@ -35,7 +35,7 @@ echo sent.accepted
 | `text`, `html` | One is enough. From HTML alone the provider makes the text. Escape what people typed, or use a [`mail` block](#a-mail-with-a-name) |
 | `from` | Optional when the settings name a sender. Any other sender must be in `mail.allowFrom` |
 | `to`, `cc`, `bcc` | 50 people together. The same address twice counts once. Nobody sees `bcc` |
-| `attach(name, data)` | 8 files, 716,800 bytes together. The end of the name gives the type. ⚠️ For a larger file, send a link |
+| `attach(name, data)` | 8 files, 716,800 bytes together: `io.readBytes("may.pdf")` from [kscript/io](../kscript-io/README.md), or text with `->toBytes()`. The end of the name gives the type. ⚠️ For a larger file, send a link |
 | Whole mail | 1,000,000 bytes, with files as base64 |
 
 A mail that breaks a rule throws `MailError` before anything is sent. A server that says no does not throw:
@@ -99,7 +99,7 @@ echo result.status
 | Where is the mail? | In the provider's `state` file, with its files. The queue has only its name, so the payload stays small |
 | How long? | Until it was sent, or `mail.keepDays` (7). A job for an older one fails with `gone` |
 | With a `key`? | The same mail again adds nothing while the first waits |
-| Can it come twice? | Only when the connection ended before the answer |
+| Can it come twice? | Only when the connection ended before the answer, or the worker or provider died while it was sending |
 | Failed? | [`Outbox->failures()`](../kscript-queue/README.md#failed-jobs-and-why) has the code and the server's number. `Outbox->rerunAll()` tries again |
 | Workers on several servers? | ⚠️ Not yet. The worker needs the same `state` file |
 

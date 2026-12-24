@@ -9,7 +9,7 @@ from pathlib import Path
 import tempfile
 import time
 
-from models import KEY, application, chat, claude, ended, events, model, status, text
+from models import KEY, application, block, chat, claude, ended, events, model, status, text
 
 
 TRY = '''import "kscript/ai" as ai
@@ -71,6 +71,11 @@ def again(app, server):
         ([text("Half an ans", stop="max_tokens")], ("length", 1)),
         ([text("Half an ans", stop="something_new")], ("stop", 1)),
         ([chat({"content": "another protocol"})], ("protocol", 1)),
+        # A server that never stops thinking, one that calls and calls, and words that are for no screen.
+        ([events(*block(0, {"type": "thinking", "thinking": ""}, *[{"type": "thinking_delta", "thinking": "x" * 1000000}] * 20), *ended())], ("tooLarge", 1)),
+        ([events(*(one for at in range(129) for one in block(at, {"type": "tool_use", "id": f"t{at}", "name": "Pay", "input": {}})), *ended("tool_use"))], ("protocol", 1)),
+        ([events(*ended("refusal", {"type": "refusal", "category": "bio", "explanation": f"No {KEY} \u001b[31m"}))], ("refused", 1)),
+        ([events({"type": "message_start", "message": {"model": KEY}}, *block(0, {"type": "text", "text": "ok"}), *ended())], ("ok", 1)),
     ]
     for program in app.programs("again", tries(len(table))):
         server.asked.clear()
@@ -79,6 +84,7 @@ def again(app, server):
         assert [(row.get("code") or row["text"], row["attempts"]) for row in rows] == [result for _, result in table], rows
         assert not server.answers
         assert "bio" in rows[10]["message"] and rows[11]["partial"] == "Half an ans"
+        assert "bio" in rows[-2]["message"] and "\u001b" not in rows[-2]["message"]
 
 
 def nobody(app, server):

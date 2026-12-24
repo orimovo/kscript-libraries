@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 
+from document_files import font
 from web import HOST, listening, send, verify
 from webstack import SCHEMA
 
@@ -29,18 +30,18 @@ PACKAGES = {p.name: p for tree in ("libraries", "providers") for p in (ROOT / tr
 # Make a disappeared fence or a new example that needs a fixture visible in CI.
 INVENTORY = {
     0: "debug docs ide lsp mcp oidc service worker",
-    1: "backups cache caddy chrome collections csv fly json kubernetes latex "
+    1: "backups cache caddy chrome collections csv fly json kubernetes "
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs service-plan socket systemd valkey "
-       "middleware net policy process query router search shared storage style test xml docs-site static-site schedule timezone",
-    2: "settings crypto desktop docker html openapi providers redis release sql view convert job math",
+       "middleware net policy process query router search shared storage style test xml docs-site static-site schedule timezone zip",
+    2: "settings crypto desktop docker html invoice latex openapi providers redis release sql view convert job math word",
     3: "web i18n migration server terminal",
-    4: "io http calendar graph",
+    4: "io http calendar graph pdf",
     5: "orm client ai",
-    6: "component mail",
+    6: "component document mail",
     7: "queue",
-    12: "routes",
     8: "auth",
+    12: "routes",
 }
 # What the model says to each example of kscript/ai.
 SAID = {
@@ -49,6 +50,8 @@ SAID = {
     "ai:3": '"never", ai.says("Sent", when: "order 42")',
     "ai:4": 'ai.says("Tea is", stop: length)',
 }
+# The files that an example saves, and how they start.
+SAVES = {"word:1": {"birds.docx": b"PK"}, "zip:1": {"may.zip": b"PK"}, "invoice:1": {"invoice.pdf": b"%P", "invoice.docx": b"PK"}}
 # Not UTF-8 text.
 PICTURE = b"\x89PNG\r\n\x1a\n\x00\xff"
 # What a person types.
@@ -277,6 +280,16 @@ def exercise(cli, version, service, root, case, code, first):
         folder.mkdir(parents=True)
         (folder / ("first.txt" if case == "storage:1" else "name.txt")).write_text("tea", encoding="utf-8")
         grants = ["--read", data, "--write", data]
+    if case in ("pdf:1", "pdf:4"):
+        data = app / "data"
+        (data / "fonts").mkdir(parents=True)
+        for name in ("Regular", "Bold"):
+            (data / f"fonts/{name}.ttf").write_bytes(font(name=name))
+        grants = ["--read", data, "--edit", data]
+    if case in SAVES:
+        data = app / "data"
+        data.mkdir()
+        grants = ["--edit", data]
     if case in ("io:2", "io:3", "io:4"):
         data = app / "data"
         (data / "sub").mkdir(parents=True)
@@ -313,7 +326,7 @@ def exercise(cli, version, service, root, case, code, first):
         run("test", entry)
     elif case == "web:2":
         run("test", entry)
-    elif case.startswith(("http:", "web:", "routes:")) or case == "auth:3":
+    elif case.startswith(("http:", "web:", "routes:")) or case in ("auth:3", "pdf:2", "word:2"):
         public = []
         if case == "http:2":
             (app / "public").mkdir()
@@ -431,6 +444,12 @@ def exercise(cli, version, service, root, case, code, first):
                     reply = send(address, b"GET " + target + b" HTTP/1.1\r\n" + HOST + b"\r\n")
                     assert reply.startswith(b"HTTP/1.1 200 ") and b'filename="%s"' % name in reply, reply[:900]
                 verify(send(address, b"GET /reports/june HTTP/1.1\r\n" + HOST + b"\r\n"), 404)
+            elif case == "pdf:2":
+                reply = send(address, b"GET /invoices/7 HTTP/1.1\r\n" + HOST + b"\r\n")
+                assert b'filename="invoice-7.pdf"' in reply and b"\r\n\r\n%PDF-" in reply, reply[:900]
+            elif case == "word:2":
+                reply = send(address, b"GET /letters/Ann HTTP/1.1\r\n" + HOST + b"\r\n")
+                assert b'filename="letter.docx"' in reply and b"\r\n\r\nPK" in reply, reply[:900]
             elif case == "http:3":
                 request = b"POST /message HTTP/1.1\r\n" + HOST + b"Content-Length: 3\r\n\r\ntea"
                 verify(send(address, request), 201, b"tea")
@@ -447,6 +466,10 @@ def exercise(cli, version, service, root, case, code, first):
         if case in ("io:1", "storage:1"):
             name, expected = ("reply.txt", "Copied tea") if case == "storage:1" else ("copy.txt", "tea")
             assert (folder / name).read_text(encoding="utf-8") == expected
+        if case in ("pdf:1", "pdf:4"):
+            assert [path.read_bytes()[:5] for path in data.glob("*.pdf")] == [b"%PDF-"]
+        if case in SAVES:
+            assert {path.name: path.read_bytes()[:2] for path in data.iterdir()} == SAVES[case]
         if case == "io:2":
             assert (data / "count.txt").read_text(encoding="utf-8") == "1"
         if case == "io:3":

@@ -61,6 +61,7 @@ pub(super) struct Stream {
     raw: Vec<Value>,
     stop: String,
     over: bool,
+    pub(super) held: usize,
 }
 
 impl Stream {
@@ -72,16 +73,13 @@ impl Stream {
             self.answer.model = model.to_owned();
         }
         let message = &event["message"];
-        self.answer
-            .text
-            .push_str(message["content"].as_str().unwrap_or_default());
-        self.raw.extend(
-            message["tool_calls"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .cloned(),
-        );
+        let content = message["content"].as_str().unwrap_or_default();
+        self.held += content.len();
+        self.answer.text.push_str(content);
+        for call in message["tool_calls"].as_array().into_iter().flatten() {
+            self.held += call.to_string().len();
+            self.raw.push(call.clone());
+        }
         if event["done"] == true {
             self.over = true;
             self.stop = event["done_reason"].as_str().unwrap_or("stop").to_owned();
