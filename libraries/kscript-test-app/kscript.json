@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "name": "kscript/test-app",
+  "kind": "library",
+  "version": "0.1.0",
+  "kscript": ">=0.17.0",
+  "exports": { ".": "src/index.kscript" },
+  "dependencies": {},
+  "capabilities": []
+}
