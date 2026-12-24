@@ -1,0 +1,153 @@
+import "kscript/auth" as auth
+import "kscript/http" as http
+import "kscript/io" as io
+
+// Named tokens, values in a session, one handler for both credentials, and a
+// guest who signs in. sessions.py makes the key. Synthetic credentials only.
+let origin = "https://shop.example.test"
+let password = "fixture passphrase only"
+let jo: email = "jo@example.test"
+let alex: email = "alex@example.test"
+let accounts = auth.accounts(io.readText("accounts.key"))
+let owner = auth.register(jo, password)
+auth.register(alex, password)
+
+fn held(setCookie: string): string => setCookie->before(";")
+
+fn request(method: string, cookie: string = "", extra: map? = null): http.Request {
+    var headers: map = {host: "shop.example.test", "sec-fetch-site": "same-origin"}
+    if method != "GET" and method != "HEAD" { headers = headers->set("origin", "https://shop.example.test") }
+    if cookie != "" { headers = headers->set("cookie", cookie) }
+    for name, value in extra ?? {} { headers = headers->set(name, value) }
+    return {status: 200, method: method, path: "/", query: "", headers: headers, body: ""}
+}
+
+fn invalid(identity: auth.Identity): bool => identity.state == auth.State.invalid and identity.user == null
+
+// A guest's first page: nowhere to keep a value until the cookie is known.
+let first = auth.browser(request("GET"), origin, guestSeconds: 86400)
+assert(first.setCookie->contains("Max-Age=86400;"))
+assert(auth.browser(request("GET"), origin).setCookie->contains("Max-Age=900;"))
+assert(not auth.session(request("GET"), origin)->put("theme", "dark"))
+assert(auth.session(request("GET"), origin, first.setCookie)->put("theme", "dark"))
+let visitor = held(first.setCookie)
+let session = auth.session(request("GET", visitor), origin)
+assert(session->value("theme") == "dark" and session->exists("theme") and not session->exists("size"))
+assert(session->value("size") == "" and session->value("size", "small") == "small" and session->pull("size", "small") == "small")
+assert(session->flash("status", 'sävéd {theme}') and session->value("status", "none") == 'sävéd {theme}')
+assert(session->value("status", "none") == "none")
+assert(session->put("basket", [{id: 7, count: 2}]->toJson()))
+let basket: list<map> = session->value("basket", "[]")->parseJson()
+assert(basket[0].count == 2)
+assert(not session->put("_own", "x") and not session->put("big", "x"->repeat(4097)) and session->value("_own", "none") == "none")
+assert(session->all()->keys()->join(",") == "basket,theme" and session->all().theme == "dark")
+// Another visitor, another site, another credential: nothing.
+let stranger = held(auth.browser(request("GET"), origin).setCookie)
+for wrong in [
+    request("GET", stranger), request("GET"), request("GET", "__Host-kscript=bad"),
+    request("GET", visitor, {"sec-fetch-site": "cross-site"}), request("GET", visitor, {host: "other.example.test"}),
+    request("POST", visitor, {origin: "https://other.example.test"}), request("GET", visitor, {authorization: "Bearer x"})
+] {
+    let none = auth.session(wrong, origin)
+    assert(none->value("theme", "light") == "light" and none->all()->keys().length == 0 and none->flush() == 0)
+}
+assert(session->value("theme") == "dark")
+// Printing the value shows no secret. sessions.py looks for it in the output.
+echo session
+
+// A lasting id, apart from the session.
+let guest = auth.guestId(request("GET", visitor))
+let cookie = guest.cookie
+assert(cookie != null and cookie?.name == "__Host-guest" and cookie?.maxAge == 31536000 and cookie?.sameSite == http.SameSite.Lax)
+let lasting = "__Host-guest={cookie?.value}"
+assert(guest.id.length == 64 and guest.id != cookie?.value)
+let again = auth.guestId(request("GET", "theme=a; {lasting}; {visitor}"))
+assert(again.id == guest.id and again.cookie == null)
+assert(auth.guestId(request("GET")).id != guest.id)
+for wrong in ["{lasting}; {lasting}", "__Host-guest=bad", "__host-guest={cookie?.value}", "__Host-guest={guest.id}"] {
+    assert(auth.guestId(request("GET", wrong)).id != guest.id)
+}
+// A form on another site comes without the cookie. It must not replace it.
+assert(auth.guestId(request("POST", "", {"sec-fetch-site": "cross-site"})).cookie == null)
+assert(auth.guestId(request("GET", "", {"sec-fetch-site": "cross-site"})).cookie != null)
+assert(auth.forgetGuest().name == "__Host-guest" and auth.forgetGuest().maxAge == 0)
+
+// The sign-in gives the person, and the values come along.
+let form = request("POST", visitor)
+assert(auth.attempt(form, origin, first.csrf, jo, "not the passphrase") == null)
+let signed = auth.attempt(form, origin, first.csrf, jo, password, ttlSeconds: 600, idleSeconds: 300)
+assert(signed?.user?.subject == owner?.subject and (signed?.setCookie ?? "")->contains("Max-Age=600;"))
+assert(auth.attempt(form, origin, first.csrf, jo, password) == null and auth.attemptCode(form, origin, first.csrf, "0"->repeat(64)) == null)
+let person = held(signed?.setCookie ?? "")
+let page = request("GET", person)
+assert(auth.session(page, origin)->value("theme") == "dark" and session->value("theme", "gone") == "gone")
+let csrf = auth.browser(page, origin).csrf
+let write = request("POST", person)
+
+// Tokens for programs, made with the password again.
+assert(auth.tokens(page, origin)->isEmpty())
+assert(auth.createToken(write, origin, csrf, "deploy") == null and auth.createToken(write, origin, csrf, "", password) == null)
+let made = auth.createToken(write, origin, csrf, "deploy", password)
+let bearer = made?.token ?? ""
+assert(bearer.length == 64 and made?.expiresAt == null and auth.user(bearer)?.id == owner?.id)
+let listed = auth.tokens(page, origin)
+assert(listed.length == 1 and listed[0].id == made?.id and listed[0].name == "deploy")
+assert(listed[0].lastUsedAt != null and listed[0].createdAt > 0 and not listed[0].ended and not "{listed}"->contains(bearer))
+let life = auth.lifetime(bearer)
+assert(life != null and life?.expiresAt == null and life?.secondsLeft == null)
+let short = auth.token(jo, password, "cli", ttlSeconds: 60)
+let left = auth.lifetime(short?.token ?? "")
+assert(left?.expiresAt == short?.expiresAt and (left?.secondsLeft ?? 0) in [58, 59, 60])
+assert(auth.lifetime("bad") == null and auth.lifetime("0"->repeat(64)) == null)
+assert(auth.token(jo, "not the passphrase", "cli") == null and auth.token(jo, password, " ") == null)
+
+// One question for a browser and a program.
+let api = {authorization: "Bearer {bearer}"}
+for reader in [page, request("HEAD", person), request("GET", "", api), request("DELETE", "", api)] {
+    assert(auth.identify(reader, origin)->owns(owner?.subject) and auth.provide(reader)?.id == owner?.id)
+    assert(auth.signedIn(auth.provide(reader)) and not auth.guest(reader))
+}
+for method in ["POST", "PUT", "DELETE"] {
+    let change = request(method, person)
+    assert(auth.identify(change, origin, csrf)->isSignedIn() and invalid(auth.identify(change, origin)))
+    assert(invalid(auth.identify(change, origin, "0"->repeat(64))) and auth.provide(change) == null)
+    for wrong in [{origin: "https://other.example.test"}, {origin: ""}, {"sec-fetch-site": "cross-site"}, {"sec-fetch-site": "none"}] {
+        assert(invalid(auth.identify(request(method, person, wrong), origin, csrf)))
+    }
+}
+for wrong in [
+    request("GET", person, api), request("GET", person, {"sec-fetch-site": "cross-site"}),
+    request("GET", "{person}; {person}"), request("GET", "", {authorization: "Bearer x"})
+] { assert(invalid(auth.identify(wrong, origin)) and auth.provide(wrong) == null) }
+assert(invalid(auth.identify(request("GET", person, {host: "other.example.test"}), origin)))
+assert(auth.identify(request("GET"), origin)->isGuest() and auth.identify(request("GET", stranger), origin)->isGuest())
+assert(auth.provide(request("GET", stranger)) == null and auth.guest(request("GET", stranger)) and auth.guest(request("POST", stranger)))
+// A cookie that ended does not keep anybody from the sign-in page.
+assert(auth.guest(request("GET", visitor)) and not auth.guest(write))
+
+// Nobody ends the token of someone else.
+let other = auth.browser(request("GET", stranger), origin)
+let alexIn = held(auth.browserLogin(request("POST", stranger), origin, other.csrf, alex, password) ?? "")
+let alexPage = request("GET", alexIn)
+let alexProof = auth.browser(alexPage, origin).csrf
+let id = made?.id ?? 0
+assert(auth.tokens(alexPage, origin)->isEmpty() and not auth.revokeToken(request("POST", alexIn), origin, alexProof, id))
+assert(auth.revokeToken(write, origin, csrf, id) and not auth.revokeToken(write, origin, csrf, id))
+assert(auth.user(bearer) == null and auth.lifetime(bearer) == null and invalid(auth.identify(request("GET", "", api), origin)))
+let cli = short?.token ?? ""
+assert(auth.logout(cli) and not auth.logout(cli))
+
+// The same for the application, over every account.
+let program = auth.token(jo, password, "program")
+let number = owner?.id ?? 0
+assert(accounts->tokens(number).length == 1 and accounts->tokens(99)->isEmpty())
+assert(accounts->signOut(number) and auth.user(program?.token ?? "") != null)
+assert(not auth.browser(page, origin).identity->isSignedIn() and auth.session(page, origin)->value("theme", "gone") == "gone")
+assert(accounts->revokeToken(number, program?.id ?? 0) and not accounts->revokeToken(number, program?.id ?? 0))
+let last = auth.token(jo, password, "program")
+assert(accounts->signOut(number, tokens: true) and auth.user(last?.token ?? "") == null)
+let ending = auth.token(alex, password, "program")
+let out = auth.browserLogout(request("POST", alexIn), origin, alexProof, tokens: true) ?? ""
+assert(out->contains("Max-Age=0;") and auth.user(ending?.token ?? "") == null)
+assert(not auth.identify(alexPage, origin)->isSignedIn())
+echo "sessions passed"

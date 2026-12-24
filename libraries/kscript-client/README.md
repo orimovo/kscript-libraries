@@ -36,7 +36,7 @@ A `parallel` entry may call `get`, `getBytes` and `head`, but not `request` (als
 
 An origin grants the whole host, scheme and port. Configure trusted HTTPS origins without paths, queries, wildcards, credentials or fragments. Plain HTTP requires an explicitly listed numeric loopback origin. The provider checks TLS certificates and hostnames, ignores proxies and returns redirects to the caller. It does not retry requests. A failed write may already have taken effect.
 
-One 1–4,000 ms deadline covers DNS through the last body chunk. The enclosing KScript request can expire earlier. A request body is at most 1 MiB. A response body is at most 524,288 bytes, or what `maxBytes` says, up to 917,504. Over 524,288 bytes either way needs `kscript-services` 0.1.0-rc.17. URLs use ASCII and at most 8,192 bytes. Both directions allow 64 headers, 8 KiB per name/value pair and 32 KiB total. The client rejects duplicate request headers and reserves framing, connection, encoding negotiation, host and proxy headers. GET and HEAD must have empty request bodies.
+One 1–4,000 ms deadline covers DNS through the last body chunk. The enclosing KScript request can expire earlier. A request body is at most 1 MiB. A response body is at most 524,288 bytes, or what `maxBytes` says, up to 917,504. Over 524,288 bytes either way needs `kscript-services` 0.1.0-rc.20. URLs use ASCII and at most 8,192 bytes. Both directions allow 64 headers, 8 KiB per name/value pair and 32 KiB total. From `kscript-services` 0.1.0-rc.19 a request without a `User-Agent` header is sent with `User-Agent: KScript`. The client rejects duplicate request headers and reserves framing, connection, encoding negotiation, host and proxy headers. GET and HEAD must have empty request bodies.
 
 ## Pictures and other bytes
 
@@ -88,7 +88,7 @@ kscript run main.kscript --service /absolute/path/to/kscript-services --write fi
 - `disk` means that the folder could not take the file, for example because it is full.
 - Nothing continues a download that stopped. A name outside the folder, or a missing flag, stops the program with `KS_GRANT` before the other server is asked.
 
-Bytes and downloads need `kscript-services` 0.1.0-rc.17. An older one answers `unavailable`, and nothing is sent.
+Bytes and downloads need `kscript-services` 0.1.0-rc.20. An older one answers `unavailable`, and nothing is sent.
 
 ## Checks
 

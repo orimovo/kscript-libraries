@@ -1,0 +1,536 @@
+// The polynomials, the splits of pi/2 and ln 2, and the ways of reducing an
+// angle, an arcsine and an arctangent follow fdlibm 5.3 (e_asin, e_log,
+// e_rem_pio2, k_cos, k_sin, k_tan and s_atan), written again in KScript:
+//
+//   Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+//   Developed at SunPro, a Sun Microsystems, Inc. business.
+//   Permission to use, copy, modify, and distribute this software is freely
+//   granted, provided that this notice is preserved.
+//
+// Only +, -, * and / decide a result. IEEE 754 fixes those to the last bit, so
+// every system gives the same answer.
+
+/// Half the way round a circle, in radians.
+export const pi: float = 3.141592653589793
+/// The whole way round a circle, in radians.
+export const tau: float = 6.283185307179586
+/// The base of the natural logarithm.
+export const e: float = 2.718281828459045
+
+/// A number that a function has no answer for. `argument` is the name of the
+/// parameter.
+export error MathError { argument: string }
+
+// A value in two parts, where `low` holds the digits that do not fit in `high`.
+struct Pair { high: float, low: float }
+
+// What rounding took from left * right. Both are cut in halves of 26 bits,
+// whose products are exact (Dekker, 1971).
+fn lost(left: float, right: float, product: float): float {
+    let a = left * 134217729
+    let b = right * 134217729
+    let leftHigh = a - (a - left)
+    let leftLow = left - leftHigh
+    let rightHigh = b - (b - right)
+    let rightLow = right - rightHigh
+    return ((leftHigh * rightHigh - product) + leftHigh * rightLow + leftLow * rightHigh) + leftLow * rightLow
+}
+
+fn times(left: Pair, right: Pair): Pair {
+    let product = left.high * right.high
+    return joined(product, lost(left.high, right.high, product) + (left.high * right.low + left.low * right.high))
+}
+
+// `low` is much smaller than `high`.
+fn joined(high: float, low: float): Pair {
+    let sum = high + low
+    return Pair(high: sum, low: (high - sum) + low)
+}
+
+// Angles
+
+// An angle less so many quarter turns that -pi/4 to pi/4 is left.
+struct Turned { quarters: int, high: float, low: float }
+
+fn turned(x: float): Turned {
+    let size = x->abs()
+    if size <= 0.7853981633974483 => return Turned(quarters: 0, high: x, low: 0.0)
+    if size > 1000000 => return farTurned(x)
+    // Three pieces of pi/2 with 33 bits each, so quarters * piece is exact, and
+    // the rest of it.
+    let quarters = (x * 0.6366197723675814)->round()
+    let first = x - quarters * 1.57079632673412561417
+    let piece = quarters * 6.07710050630396597660e-11
+    let second = first - piece
+    let back = second - first
+    let lostSecond = (first - (second - back)) - (piece + back)
+    let smaller = quarters * 2.02226624871116645580e-21
+    let third = second - smaller
+    let backAgain = third - second
+    let lostThird = (second - (third - backAgain)) - (smaller + backAgain)
+    let rest = (lostSecond + lostThird) - quarters * 8.47842766036889956997e-32
+    let high = third + rest
+    return Turned(quarters: quarters, high: high, low: (third - high) + rest)
+}
+
+// 2/pi in groups of 27 bits, enough for the largest float. Two empty groups
+// come first.
+fn twoOverPi(): list<int> => [
+    0, 0, 85445659, 60002565, 39057486, 92086099, 40820845, 92952164, 126382600, 33444195, 90109406,
+    22572489, 14447748, 81604096, 52729717, 2573896, 60801981, 52212009, 87684932, 9272651,
+    91654409, 110741250, 56242111, 17098311, 46608490, 54129820, 69401693, 125717006, 104853807,
+    134078553, 67630999, 71708008, 21865453, 87457487, 20863053, 97767823, 114113727, 111335250,
+    64840693, 127387116, 127985470, 126505618, 122904538, 132925411, 45748396
+]
+
+// The same for a large angle (Payne and Hanek, 1983). x * 2/pi in whole
+// numbers, without the groups that only add whole turns.
+fn farTurned(x: float): Turned {
+    let parts = scaled(x->abs())
+    let groups = twoOverPi()
+    let base = 2 ** 27
+    // x is mantissa * 2^power, and shift puts the point of the product 25 bits
+    // into a group, below two bits for the quarter turns.
+    let mantissa = (parts.value * 2 ** 52)->floor()
+    let power = parts.exponent - 52
+    let start = (power - 2)->divFloor(27)
+    let shift = 2 ** (power - 2 - start * 27)
+    let small = mantissa % base * shift
+    let large = mantissa->divFloor(base) * shift
+    let digits = [small % base, small->divFloor(base) + large % base, large->divFloor(base)]
+    var carry = 0
+    var product: list<int> = []
+    for place in 0..8 {
+        var sum = carry
+        for index in 0..=(place->min(2)) {
+            sum += digits[index] * groups[start + 9 - place + index]
+        }
+        product->push(sum % base)
+        carry = sum->divFloor(base)
+    }
+    var quarters = product[7]->divFloor(2 ** 25)
+    var fraction = product[7] % 2 ** 25 * base + product[6]
+    // More than half a quarter turn counts back from the next one.
+    if fraction >= 2 ** 51 {
+        fraction -= 2 ** 52
+        quarters += 1
+    }
+    let most = joined(fraction / 2 ** 52, product[5] / 2 ** 52 / base)
+    let left = joined(most.high, most.low + (product[4] * base + product[3]) / 2 ** 53 / 2 ** 53 / base)
+    let angle = times(left, Pair(high: 1.5707963267948966, low: 6.123233995736766e-17))
+    return x < 0 ? Turned(quarters: -quarters, high: -angle.high, low: -angle.low) : Turned(quarters: quarters, high: angle.high, low: angle.low)
+}
+
+// The sine of high + low, from -pi/4 to pi/4.
+fn sine(high: float, low: float): float {
+    let z = high * high
+    let cube = z * high
+    let rest = 8.33333333332248946124e-03 + z * (-1.98412698298579493134e-04 + z * (2.75573137070700676789e-06 +
+        z * (-2.50507602534068634195e-08 + z * 1.58969099521155010221e-10)))
+    return high - ((z * (0.5 * low - cube * rest) - low) + cube * 1.66666666666666324348e-01)
+}
+
+fn cosine(high: float, low: float): float {
+    let z = high * high
+    let rest = z * (4.16666666666666019037e-02 + z * (-1.38888888888741095749e-03 + z * (2.48015872894767294178e-05 +
+        z * (-2.75573143513906633035e-07 + z * (2.08757232129817482790e-09 - z * 1.13596475577881948265e-11)))))
+    let half = 0.5 * z
+    let most = 1 - half
+    return most + (((1 - most) - half) + (z * rest - high * low))
+}
+
+fn wave(x: float, ahead: int): float {
+    let angle = turned(x)
+    let quarters = (angle.quarters + ahead)->modFloor(4)
+    let value = quarters % 2 == 0 ? sine(angle.high, angle.low) : cosine(angle.high, angle.low)
+    return quarters < 2 ? value : -value
+}
+
+/// The sine of an angle in radians.
+export fn sin(x: float): float => wave(x, 0)
+
+/// The cosine of an angle in radians.
+export fn cos(x: float): float => wave(x, 1)
+
+/// The tangent of an angle in radians.
+export fn tan(x: float): float {
+    if x == 0 => return x
+    let angle = turned(x)
+    let turnedBack = angle.quarters % 2 != 0
+    let mirrored = angle.high->abs() >= 0.67434
+    var high = angle.high
+    var low = angle.low
+    if mirrored {
+        // tan(y) = (1 - tan(pi/4 - y)) / (1 + tan(pi/4 - y))
+        let sign = high < 0 ? -1.0 : 1.0
+        high = (7.85398163397448278999e-01 - high * sign) + (3.06161699786838301793e-17 - low * sign)
+        low = 0.0
+    }
+    let z = high * high
+    let w = z * z
+    let odd = 1.33333333333201242699e-01 + w * (2.18694882948595424599e-02 + w * (3.59207910759131235356e-03 +
+        w * (5.88041240820264096874e-04 + w * (7.81794442939557092300e-05 - w * 1.85586374855275456654e-05))))
+    let even = z * (5.39682539762260521377e-02 + w * (8.86323982359930005737e-03 + w * (1.45620945432529025516e-03 +
+        w * (2.46463134818469906812e-04 + w * (7.14072491382608190305e-05 + w * 2.59073051863633712884e-05)))))
+    let cube = z * high
+    let rest = low + z * (cube * (odd + even) + low) + 3.33333333333334091986e-01 * cube
+    let sum = high + rest
+    if mirrored {
+        let one = turnedBack ? -1.0 : 1.0
+        let value = one - 2 * (high - (sum * sum / (sum + one) - rest))
+        return angle.high < 0 ? -value : value
+    }
+    if not turnedBack => return sum
+    // -1 / (high + rest), with the digits that the division loses.
+    let inverse = -1 / sum
+    let product = inverse * sum
+    return inverse + inverse * ((1 + product) + lost(inverse, sum, product) + inverse * (rest - (sum - high)))
+}
+
+// (asin(x) - x) / x for the square of x, up to 1/4.
+fn arc(z: float): float {
+    let top = z * (1.66666666666666657415e-01 + z * (-3.25565818622400915405e-01 + z * (2.01212532134862925881e-01 +
+        z * (-4.00555345006794114027e-02 + z * (7.91534994289814532176e-04 + z * 3.47933107596021167570e-05)))))
+    return top / (1 + z * (-2.40339491173441421878 + z * (2.02094576023350569471 +
+        z * (-6.88283971605453293030e-01 + z * 7.70381505559019352791e-02))))
+}
+
+// asin(sqrt(z)) for z up to 1/4.
+fn arcOfRoot(z: float): Pair {
+    if z == 0 => return Pair(high: 0.0, low: 0.0)
+    let side = root(z)
+    let product = side * side
+    let missing = ((z - product) - lost(side, side, product)) / (2 * side)
+    return joined(side, missing + side * arc(z))
+}
+
+/// The angle in radians, from -pi/2 to pi/2, whose sine is `x`.
+export fn asin(x: float): float {
+    let size = x->abs()
+    if size > 1 => throw MathError "The sine of an angle is from -1 to 1" { argument: "x" }
+    if size < 0.5 => return x + x * arc(x * x)
+    let half = arcOfRoot((1 - size) * 0.5)
+    let angle = quarterLess(2 * half.high, 2 * half.low)
+    return x < 0 ? -angle : angle
+}
+
+// pi/2 - (high + low)
+fn quarterLess(high: float, low: float): float {
+    let most = 1.5707963267948966 - high
+    return most + (((1.5707963267948966 - most) - high) + (6.123233995736766e-17 - low))
+}
+
+/// The angle in radians, from 0 to pi, whose cosine is `x`.
+export fn acos(x: float): float {
+    if x->abs() > 1 => throw MathError "The cosine of an angle is from -1 to 1" { argument: "x" }
+    if x->abs() < 0.5 => return quarterLess(x, x * arc(x * x))
+    let half = arcOfRoot((1 - x->abs()) * 0.5)
+    if x > 0 => return 2 * (half.high + half.low)
+    return 2 * quarterLess(half.high, half.low)
+}
+
+/// The angle in radians, from -pi/2 to pi/2, whose tangent is `x`.
+export fn atan(x: float): float {
+    if x == 0 => return x
+    let size = x->abs()
+    var near = x
+    var angle = Pair(high: 0.0, low: 0.0)
+    if size >= 0.4375 {
+        if size < 0.6875 {
+            near = (2 * size - 1) / (2 + size)
+            angle = Pair(high: 4.63647609000806093515e-01, low: 2.26987774529616870924e-17)
+        } else if size < 1.1875 {
+            near = (size - 1) / (size + 1)
+            angle = Pair(high: 7.85398163397448278999e-01, low: 3.06161699786838301793e-17)
+        } else if size < 2.4375 {
+            near = (size - 1.5) / (1 + 1.5 * size)
+            angle = Pair(high: 9.82793723247329054082e-01, low: 1.39033110312309984516e-17)
+        } else {
+            near = -1 / size
+            angle = Pair(high: 1.5707963267948966, low: 6.12323399573676603587e-17)
+        }
+    }
+    let z = near * near
+    let w = z * z
+    let odd = z * (3.33333333333329318027e-01 + w * (1.42857142725034663711e-01 + w * (9.09088713343650656196e-02 +
+        w * (6.66107313738753120669e-02 + w * (4.97687799461593236017e-02 + w * 1.62858201153657823623e-02)))))
+    let even = w * (-1.99999999998764832476e-01 + w * (-1.11111104054623557880e-01 + w * (-7.69187620504482999495e-02 +
+        w * (-5.83357013379057348645e-02 - w * 3.65315727442169155270e-02))))
+    if size < 0.4375 => return x - x * (odd + even)
+    let value = angle.high - ((near * (odd + even) - angle.low) - near)
+    return x < 0 ? -value : value
+}
+
+/// An angle in radians as degrees.
+export fn degrees(x: float): float => scaledBy(x, Pair(high: 57.29577951308232, low: -1.9878495670576283e-15))
+
+/// An angle in degrees as radians.
+export fn radians(x: float): float => scaledBy(x, Pair(high: 0.017453292519943295, low: 2.9486522708701687e-19))
+
+// x times a factor, also where the digits of a product would not fit.
+fn scaledBy(x: float, factor: Pair): float {
+    let size = x->abs()
+    if size == 0 => return x
+    if size > 1e290 => return enlarged(times(Pair(high: x * 8.673617379884035e-19, low: 0.0), factor).high, 1.152921504606847e+18)
+    if size < 1e-250 => return times(Pair(high: x * 2.037035976334486e+90, low: 0.0), factor).high * 4.909093465297727e-91
+    return times(Pair(high: x, low: 0.0), factor).high
+}
+
+// A float ends at 1.8e308. Past it is a failure that a script can catch.
+fn enlarged(x: float, factor: float): float {
+    if x->abs() > 1.7976931348623157e+308 / factor => throw MathError "The result is too large for a float" { argument: "x" }
+    return x * factor
+}
+
+// Logarithms
+
+// x as value * 2^exponent, with a value from 1 up to 2. x is above 0.
+struct Scaled { value: float, exponent: int }
+
+fn scaled(x: float): Scaled {
+    var value = x
+    var exponent = 0
+    while value >= 65536 {
+        value /= 65536
+        exponent += 16
+    }
+    while value < 0.0000152587890625 {
+        value *= 65536
+        exponent -= 16
+    }
+    while value >= 16 {
+        value /= 16
+        exponent += 4
+    }
+    while value < 0.0625 {
+        value *= 16
+        exponent -= 4
+    }
+    while value >= 2 {
+        value /= 2
+        exponent += 1
+    }
+    while value < 1 {
+        value *= 2
+        exponent -= 1
+    }
+    return Scaled(value: value, exponent: exponent)
+}
+
+// The natural logarithm, with digits to spare for another base.
+fn logarithm(x: float): Pair {
+    let parts = scaled(x)
+    var value = parts.value
+    var exponent = parts.exponent
+    if value > 1.4142135623730951 {
+        value = value / 2
+        exponent += 1
+    }
+    // ln(1 + f) = 2 atanh(f / (2 + f))
+    let f = value - 1
+    let sum = 2 + f
+    let ratio = f / sum
+    let product = ratio * sum
+    let missing = ((f - product) - lost(ratio, sum, product) - ratio * (f - (sum - 2))) / sum
+    let z = ratio * ratio
+    let rest = z * (6.666666666666735130e-01 + z * (3.999999999940941908e-01 + z * (2.857142874366239149e-01 +
+        z * (2.222219843214978396e-01 + z * (1.818357216161805012e-01 + z * (1.531383769920937332e-01 +
+        z * 1.479819860511658591e-01))))))
+    let whole = exponent * 6.93147180369123816490e-01
+    let most = joined(whole, 2 * ratio)
+    return joined(most.high, most.low + (ratio * rest + 2 * missing + exponent * 1.90821492927058770002e-10))
+}
+
+fn positive(x: float, argument: string) {
+    if x <= 0 => throw MathError "A logarithm needs a number above 0" { argument: argument }
+}
+
+/// The natural logarithm of `x`, or the logarithm in another base.
+export fn log(x: float, base?: float): float {
+    positive(x, "x")
+    let top = logarithm(x)
+    if base == null => return top.high
+    positive(base, "base")
+    if base == 1 => throw MathError "No power of 1 gives another number" { argument: "base" }
+    if x == 1 => return 0.0
+    let bottom = logarithm(base)
+    let ratio = top.high / bottom.high
+    let product = ratio * bottom.high
+    return ratio + ((top.high - product) - lost(ratio, bottom.high, product) + top.low - ratio * bottom.low) / bottom.high
+}
+
+/// The base 2 logarithm.
+export fn log2(x: float): float {
+    positive(x, "x")
+    return times(logarithm(x), Pair(high: 1.4426950408889634, low: 2.0355273740931033e-17)).high
+}
+
+/// The base 10 logarithm.
+export fn log10(x: float): float {
+    positive(x, "x")
+    return times(logarithm(x), Pair(high: 0.4342944819032518, low: 1.098319650216765e-17)).high
+}
+
+// Roots
+
+/// The square root.
+export fn sqrt(x: float): float {
+    if x < 0 => throw MathError "A negative number has no square root" { argument: "x" }
+    if x == 0 => return x
+    if x < 1e-250 => return root(x * 4.149515568880993e+180) * 4.909093465297727e-91
+    if x > 1e+250 => return root(x * 2.409919865102884e-181) * 2.037035976334486e+90
+    return root(x)
+}
+
+// The float nearest to the square root of x, which is not close to either end of
+// the floats. Systems differ in the last digit of `**`, so its answer is only
+// where to start.
+fn root(x: float): float {
+    var guess = x ** 0.5
+    var better = nearer(x, guess)
+    while better != guess {
+        guess = better
+        better = nearer(x, guess)
+    }
+    return guess
+}
+
+// The next float up or down when the root is past the middle between them. The
+// middle squared differs from guess * guess by guess * step and a little more,
+// and both sides of the comparison are exact.
+fn nearer(x: float, guess: float): float {
+    let square = guess * guess
+    let left = (x - square) - lost(guess, guess, square)
+    let above = guess + guess * 1.1102230246251568e-16
+    if left > guess * (above - guess) => return above
+    let below = guess - guess * 1.1102230246251568e-16
+    return left <= guess * (below - guess) ? below : guess
+}
+
+/// The cube root. A negative number has a negative one.
+export fn cbrt(x: float): float {
+    if x == 0 => return x
+    let parts = scaled(x->abs())
+    let third = parts.exponent->divFloor(3)
+    let value = parts.value * 2 ** (parts.exponent - 3 * third)
+    // A quadratic within 1.6%, then two steps of Halley's method.
+    var guess = 0.7625 + value * (0.268 - 0.01467 * value)
+    for round in 0..2 {
+        let cube = guess * guess * guess
+        guess = guess * (cube + 2 * value) / (2 * cube + value)
+    }
+    // One step of Newton's, with the exact remainder.
+    let square = guess * guess
+    let cube = square * guess
+    let left = (value - cube) - (lost(square, guess, cube) + lost(guess, guess, square) * guess)
+    var size = guess + left / (3 * square)
+    // Times 2^third. An int holds 2^62.
+    var powers = third->abs()
+    while powers > 0 {
+        let factor = 2 ** (powers->min(62))
+        size = third < 0 ? size / factor : size * factor
+        powers -= 62
+    }
+    return x < 0 ? -size : size
+}
+
+/// The longest side of a right-angled triangle, from the other two.
+export fn hypot(x: float, y: float): float {
+    let long = x->abs()->max(y->abs())
+    let short = x->abs()->min(y->abs())
+    if short <= long * 5.551115123125783e-17 => return long
+    if long > 1e+150 => return enlarged(diagonal(long * 2.409919865102884e-181, short * 2.409919865102884e-181), 4.149515568880993e+180)
+    if long < 1e-120 => return diagonal(long * 4.149515568880993e+180, short * 4.149515568880993e+180) * 2.409919865102884e-181
+    return diagonal(long, short)
+}
+
+fn diagonal(long: float, short: float): float {
+    let first = long * long
+    let second = short * short
+    let sum = first + second
+    let guess = root(sum)
+    let square = guess * guess
+    let left = (sum - square) - lost(guess, guess, square)
+    return guess + (left + ((second - (sum - first)) + lost(long, long, first) + lost(short, short, second))) / (2 * guess)
+}
+
+// Rounding
+
+/// The number with this many decimal places. A half goes away from zero, by the
+/// digits that the number prints, so 2.675 gives 2.68. A whole number stays one.
+export fn round<T: int|float>(x: T, places: int = 0): T {
+    if places < 0 => throw MathError "A number has 0 decimal places or more" { argument: "places" }
+    // A float from 2^53 up is whole, and its digits may not fit in an int.
+    if x->type() == "int" or x->abs() >= 9007199254740992.0 => return x
+    let digits = x->abs()->toString()
+    let point = digits->indexOf(".") + 1
+    if x == 0 => return 0.0
+    if places >= digits.length - point => return x
+    let next = point + places
+    let kept = (digits->slice(0, point - 1) + digits->slice(point, next))->toInt()
+    let rounded = digits[next] >= "5" ? kept + 1 : kept
+    if rounded == 0 => return 0.0
+    let sign = x < 0 ? "-" : ""
+    return "{sign}{rounded}e-{places}"->toNumber()
+}
+
+// Whole numbers
+
+/// The greatest whole number that divides both.
+export fn gcd(a: int, b: int): int {
+    var left = a
+    var right = b
+    while right != 0 {
+        // The smallest int % -1 does not fit in an int.
+        let rest = right == -1 ? 0 : left % right
+        left = right
+        right = rest
+    }
+    if left < -9223372036854775807 => throw MathError "The result is too large for an int" { argument: "a" }
+    return left->abs()
+}
+
+/// The smallest whole number above 0 that both divide, or 0 when one of them is.
+export fn lcm(a: int, b: int): int {
+    if a == 0 or b == 0 => return 0
+    let largest = 9223372036854775807
+    let share = a->divFloor(gcd(a, b))
+    if share < -largest or b < -largest or share->abs() > largest->divFloor(b->abs()) {
+        throw MathError "The result is too large for an int" { argument: "a" }
+    }
+    return share->abs() * b->abs()
+}
+
+/// 1 * 2 * ... * n, for `n` from 0 to 20.
+export fn factorial(n: int): int {
+    if n < 0 or n > 20 => throw MathError "An int holds the factorials of 0 to 20. Use factorialText" { argument: "n" }
+    var product = 1
+    for factor in 2..=n { product *= factor }
+    return product
+}
+
+/// The digits of 1 * 2 * ... * n, for `n` from 0 to 5000.
+export fn factorialText(n: int): string {
+    if n < 0 or n > 5000 => throw MathError "The largest factorial is that of 5000" { argument: "n" }
+    // Groups of 11 digits, the last ones first. A group times 92,000,000 fits
+    // in an int, so small factors go together.
+    var groups = [1]
+    var factor = 2
+    while factor <= n {
+        var product = factor
+        factor += 1
+        while factor <= n and product * factor <= 92000000 {
+            product *= factor
+            factor += 1
+        }
+        var carry = 0
+        for index in 0..groups.length {
+            carry += groups[index] * product
+            groups[index] = carry % 100000000000
+            carry = carry->divFloor(100000000000)
+        }
+        if carry > 0 { groups->push(carry) }
+    }
+    let first = groups->last()->toString()
+    return first + groups->reverse()->skip(1)->map(fn(group) => (100000000000 + group)->toString()->slice(1))->join("")
+}

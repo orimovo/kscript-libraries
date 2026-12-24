@@ -6,7 +6,7 @@ The reviewed adapter exposes `call(fields: list<string>): Reply` and `byteLength
 
 | Call | Does | Also needs |
 | --- | --- | --- |
-| `callBytes(fields, data)` | Sends `data` behind the fields, as it is. The answer may have `reply.data` | `kscript-services` 0.1.0-rc.17 |
+| `callBytes(fields, data)` | Sends `data` behind the fields, as it is. The answer may have `reply.data` | `kscript-services` 0.1.0-rc.20 |
 | `save(fields, name, timeout)` | Asks for an answer of any size and creates a file with it | The same, `"write": true` and `--write` |
 | `replace(fields, name, timeout)` | The same over a file that is there | The same, `"edit": true` and `--edit` |
 

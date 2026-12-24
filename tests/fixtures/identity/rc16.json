@@ -1,0 +1,16 @@
+{
+  "jo": [
+    "1",
+    "Jo@example.test",
+    "5cc068c8b344865e41b3aa5541a5da7baa659c7881d62c7051fa80e7a2d33f2d"
+  ],
+  "alex": [
+    "2",
+    "alex@example.test",
+    "181a917837f3a5d3ed5fc27f740ba68756132e2a0412fe07a79eaa3497aa37bb"
+  ],
+  "bearer": "a7695cd3a5d52735e1152545ef7b0d7ad1bfd4bb4351f2be92bffe3347e96413",
+  "browser": "9d9440dafd617d6d9ab39a650660094c3a386131d960e928362b8b3a95f26dea",
+  "guest": "2822e310843f357874c48d6f1c63b35922f74152a8207e919a8b35285252cd9a",
+  "reset": "7258a0b7a02cbfd27f76d194bf4d676d7f8d9cc8565086be6554a2f893a801ed"
+}

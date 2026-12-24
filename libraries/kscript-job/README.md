@@ -31,7 +31,7 @@ Tested by [job-blocks.test.kscript](../../tests/job-blocks.test.kscript), [job-b
 | `job Name(queues: [A, B]) { fields, fn handle }` | Declares `interface Name`. `queues` is one to sixteen distinct queue blocks, the first is the default |
 | `fn handle(item: Name): bool` | Required, inside the block. `true` acknowledges, `false` or a throw fails the attempt |
 | `Name->dispatch(fields…, on:, delay:, key:)` | Queues the job. `on: Mail` must be a listed queue, otherwise `KS_ENUM`. Unknown label `KS_LABEL`, wrong type `KS_TYPE`, failed refinement `KS_REFINEMENT`. `key` dedupes while outstanding |
-| `Name->schedule(fields…, every:, on:)` | Queues it on an interval through the queue's own clock |
+| `Name->schedule(fields…, every:, on:)` | Queues it on an interval through the queue's own clock. For calendar times give `Name->prepare(…)` to [kscript/schedule](../kscript-schedule/README.md) |
 | `Name->prepare(fields…, on:, delay:, key:)` | The same job as data, not queued yet. Send it with `->send()` from [kscript/queue](../kscript-queue/README.md), `job.sendAll(list)` or a [batch](#many-jobs-at-once) |
 | `perform`, `decode`, `owns`, `part`, `standing`, `succeeded`, `mark` | Used by the worker |
 | `fake()` | Records jobs without a queue, for [tests](#see-what-the-code-queued) |
@@ -76,7 +76,7 @@ echo job.forgetBatch("books-june")
 | Call | Result |
 | --- | --- |
 | `job.batch(id, jobs, whenFinished:)` | Queues up to 5,000 prepared jobs under an ID you choose, and returns the progress |
-| `job.progress(id)` | `total`, `waiting`, `done`, `failed`, `percent`, `finished`, or null. `waiting` includes running jobs |
+| `job.progress(id)` | `total`, `waiting`, `done`, `failed`, `percent`, `finished`, or null. `waiting` includes running jobs. Once it has `finished`, the last job is queued |
 | `job.forgetBatch(id)` | Removes the record of a finished batch, so its ID is free again |
 
 | About | Rule |
@@ -142,4 +142,4 @@ Declare `kscript/job` with `"service": true` beside `kscript/queue`. A job reach
 | A fake that catches `->dispatch` in `kscript test` | A service stand-in in the test runner, which has no `--service` today |
 | A required field missing from `dispatch` as a compile error | Today it is `KS_THROW` before anything is queued |
 | `dispatch(item, on:)` with the payload as one value | Named fields are the typed form for now |
-| A Redis `driver` | List commands in `kscript/redis` |
+| Jobs in Redis or Valkey | A store for them in `kscript-services` |

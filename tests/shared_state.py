@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import http.client
+from itertools import product
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,8 @@ import subprocess
 import sys
 import tempfile
 import time
+
+from provider_store import Store
 
 
 LIBRARIES = Path(__file__).resolve().parents[1] / "libraries"
@@ -158,7 +161,7 @@ def serve_checks(command, cwd, env):
         assert get(port, "/take") == "no"
 
 
-def exercise(cli, provider, root):
+def exercise(cli, provider, root, places):
     env = dict(os.environ, KSCRIPT_HOME=str(root / "home"), KSCRIPT_ENV="prod")
     app = root / "app"
     app.mkdir()
@@ -190,13 +193,13 @@ def exercise(cli, provider, root):
     probe_binary = root / ("probe" + SUFFIX)
     run([cli, "build", probe, "--out", probe_binary, "--locked"], probes, env)
 
-    for native in (False, True):
-        private = root / ("standalone" if native else "vm")
+    for index, (place, native) in enumerate(product(places, (False, True))):
+        private = root / f"private-{index}"
         private.mkdir(mode=0o700)
         service = Path(shutil.copy2(provider, private / ("kscript-services" + SUFFIX)))
         config = private / "kscript-services.json"
         config.touch(mode=0o600)
-        store = private / "shared.sqlite"
+        store = Store(place or private, "shared")
         granted = ["--service", str(service)]
         probing = [str(probe_binary)] if native else [cli, "run", probe]
         serving = [str(binary)] if native else [cli, "run", source]
@@ -206,13 +209,18 @@ def exercise(cli, provider, root):
         run([*probing, *flags], probes, env, "KS_GRANT")
         config.write_text("{}", encoding="utf-8")
         run([*probing, *granted, *flags], probes, env, "KS_THROW")
-        config.write_text(json.dumps({"shared": {"path": str(store)}}), encoding="utf-8")
+        store.write(config)
         run([*probing, *granted, *flags], probes, env)
         # With several workers nothing reaches the provider before a request.
         run([*probing, *listen, *granted, *flags], probes, env, "KS_GRANT")
         serve_checks([*serving, *listen, *granted, *flags], app, env)
-        assert store.stat().st_size
+        assert store.rows("SELECT count(*) FROM entries") != [("0",)]
+        limits_checks(cli, service, probe, probes, env)
+        store.drop()
 
+
+def limits_checks(cli, service, probe, probes, env):
+    before = probe.read_bytes()
     # The largest value crosses the runtime bridge both ways; one byte more is refused.
     probe.write_text('import "kscript/shared" as shared\nlet large = "v"->repeat(1000000)\n'
                      'shared.put("large", large, ttl: 1m)\necho (shared.get("large") ?? "").length\n',
@@ -230,11 +238,13 @@ def exercise(cli, provider, root):
     ]:
         probe.write_text(f'import "kscript/shared" as shared\necho {code}\n', encoding="utf-8")
         run([cli, "run", probe, "--service", str(service)], probes, env, error)
+    probe.write_bytes(before)
 
 
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Run Python with assertions enabled")
     with tempfile.TemporaryDirectory() as directory:
-        exercise(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(directory).resolve())
+        # A file for each run, then the PostgreSQL database named as a third argument.
+        exercise(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(directory).resolve(), [None, *sys.argv[3:]])
     print("Shared state passed locks, limits, faults, restart and grant checks on VM and standalone")

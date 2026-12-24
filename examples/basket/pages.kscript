@@ -1,0 +1,67 @@
+import "kscript/auth" as auth
+import "kscript/html" as html
+
+fn document(theme: string, body: string, csrf: string, values: map, slots: map? = null): string {
+    let proof = html.compose('<input type="hidden" name="csrf" value="{{@csrf}}">', {csrf: csrf}, {})
+    let page = ```html
+<!doctype html>
+<html lang="en" class="{{@theme}}">
+<head><meta charset="utf-8"><title>Shop</title></head>
+<body><main>{{>body}}</main></body>
+</html>
+```
+    let parts: map = slots ?? {}
+    let filled = html.compose(body, values, body->contains('{{>proof}}') ? parts->set("proof", proof) : parts)
+    return html.compose(page, {theme: theme}, {body: filled})
+}
+
+fn rows(names: list<string>): string {
+    var text = ""
+    for name in names { text += html.compose('<li>{{name}}</li>', {name: name}, {}) }
+    return text
+}
+
+export fn shop(user: auth.User?, csrf: string, theme: string, note: string, items: list<string>): string {
+    let account = user == null ? ```html
+<form method="post" action="/login">
+  {{>proof}}
+  <label>Email <input type="email" name="address" autocomplete="username" required></label>
+  <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
+  <button type="submit">Sign in</button>
+  <button type="submit" formaction="/register">Create an account</button>
+</form>
+``` : ```html
+<p id="address">{{address}}</p>
+<a href="/tokens">Tokens for programs</a>
+<form method="post" action="/logout">{{>proof}}<button type="submit">Sign out</button></form>
+```
+    return document(theme, ```html
+<h1>Your basket</h1>
+<p id="note">{{note}}</p>
+<ul>{{>items}}</ul>
+<form method="post" action="/basket">{{>proof}}<label>Item <input name="item" maxlength="100" required></label><button type="submit">Add</button></form>
+<form method="post" action="/theme">{{>proof}}<label>Theme <select name="theme"><option>light</option><option>dark</option></select></label><button type="submit">Save</button></form>
+``` + account, csrf, user == null ? {note: note} : {note: note, address: "{user.address}"}, {items: rows(items)})
+}
+
+export fn tokens(list: list<auth.Token>, csrf: string): string {
+    var text = ""
+    for token in list {
+        let used = token.lastUsedAt == null ? "never used" : "last used at {token.lastUsedAt}"
+        text += html.compose('<li><form method="post" action="/tokens/end">{{name}}, {{used}} <input type="hidden" name="csrf" value="{{@csrf}}"><input type="hidden" name="id" value="{{@id}}"><button type="submit">End</button></form></li>', {name: token.name, used: used, csrf: csrf, id: "{token.id}"}, {})
+    }
+    return document("light", ```html
+<h1>Tokens for programs</h1>
+<ul>{{>tokens}}</ul>
+<form method="post" action="/tokens">
+  {{>proof}}
+  <label>Name <input name="name" maxlength="64" required></label>
+  <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
+  <button type="submit">Make a token</button>
+</form>
+```, csrf, {}, {tokens: text})
+}
+
+export fn made(token: string): string {
+    return document("light", '<p>Copy your token now. It is not shown again.</p><code>{{token}}</code><p><a href="/tokens">Continue</a></p>', "", {token: token})
+}
