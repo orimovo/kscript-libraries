@@ -1004,6 +1004,7 @@ export fn settled(doc: Document): Settled {
     var pictures = 0
     // Headings below one without a number have none either.
     var silent = 7
+    var used: map = {}
     for i in 0..marks.length {
         let mark = marks[i]
         if mark.kind == "h" {
@@ -1019,13 +1020,15 @@ export fn settled(doc: Document): Settled {
             }
             var id = mark.id
             if id == "" {
+                // Many headings can have the same words, so the last number is kept.
                 let base = slug(mark.text)
                 id = base
-                var more = 1
+                var more: int = used->get(base, 0)
                 while targets->has(id) {
-                    id = "{base}-{more}"
                     more += 1
+                    id = "{base}-{more}"
                 }
+                used = used->set(base, more)
             }
             targets = targets->set(id, number == "" ? mark.text : number)
             headings->push(Heading(text: mark.text, level: level, number: number, id: id))

@@ -8,7 +8,12 @@ export const ASCII: string = " abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVW
 // The work of a page, by what is on it, in steps of the runtime. A program has 50
 // million, and the runtime stops it past any catch.
 @internal
-export const MOST_STEPS: int = 35000000
+export const MOST_STEPS: int = 30000000
+// Letters and lines in one paragraph.
+@internal
+export const MOST_LETTERS: int = 100000
+@internal
+export const MOST_LINES: int = 1500
 // Words in one paragraph, and lines in one part that cannot be cut.
 @internal
 export const MOST_WORDS: int = 9000
@@ -28,7 +33,7 @@ struct Look { style: string, size: float, color: string, lead: float }
 struct Ink { op: string, face: int, size: float, rise: float, color: string, to: string, struck: bool, space: float, note: string }
 // The words of a paragraph. `gaps` says what comes before each: 0 nothing, 1 a
 // space, 2 a place to break, 3 the same with a hyphen, 4 a line end.
-struct Words { texts: list<string>, widths: list<float>, gaps: list<int>, inks: list<int>, looks: list<Ink> }
+struct Words { texts: list<string>, widths: list<float>, gaps: list<int>, inks: list<int>, looks: list<Ink>, work: int }
 
 // A line of text. `body` starts at its baseline with the font `first` and ends
 // with the font `last`. `gap` widens each space. `track` is the cell it is in.
@@ -38,7 +43,8 @@ struct Art { kind: string, x: float, y: float, w: float, h: float, value: string
 // What goes on a page as one: a line, a table row, a picture. `before` is the
 // space above it, dropped at the top of a page. `keep` ties it to the next one.
 // `kind` is `turn` for a new page, `head` for the head of a table, or empty.
-struct Block { height: float, before: float, keep: bool, lines: list<Line>, arts: list<Art>, kind: string }
+// `work` is about how many steps its text took.
+struct Block { height: float, before: float, keep: bool, lines: list<Line>, arts: list<Art>, kind: string, work: int = 0 }
 
 struct Frame { x: float, width: float, depth: int, color: string }
 
@@ -121,6 +127,11 @@ fn standardNames(font: document.Font): list<string> {
 fn wide(text: string, face: Face): int {
     // Every letter of a fixed width counts the same.
     if face.fixed and text->containsOnly(ASCII) => return text.length * 600
+    if text.length > MOST_WORDS {
+        let rest = wide(text->slice(MOST_WORDS), face)
+        let start = wide(text->slice(0, MOST_WORDS), face)
+        return rest < 0 or start < 0 ? -1 : start + rest
+    }
     let widths = face.widths
     let chars = text->chars()
     var total = 0
@@ -154,27 +165,45 @@ struct Bit { text: string, face: int, width: int }
 fn bits(word: string, face: int, kit: Kit): list<Bit> {
     var out: list<Bit> = []
     var missing = ""
-    let own = kit.faces[face]
-    let signs = kit.faces[8]
-    for letter in word->chars() {
-        var char = own.widths->has(letter) ? letter : swapped(letter)
-        if char == "" { continue }
-        let in = own.widths->has(char) ? face : signs.widths->has(char) ? 8 : kit.faces[0].widths->has(char) ? 0 : -1
-        if in < 0 and kit.missing == null {
-            if not missing->contains(char) { missing += char }
-            continue
+    let own = kit.faces[face].widths
+    let signs = kit.faces[8].widths
+    let regular = kit.faces[0].widths
+    let instead = kit.missing ?? ""
+    let ours = instead->chars()->filter(fn(char) => own->has(char)).length == instead->chars().length
+    let other = kit.missing == null ? 0 : wide(instead, kit.faces[ours ? face : 0])
+    var text = ""
+    var width = 0
+    var place = -1
+    let letters = word->chars()
+    // The turn after the last letter writes the piece that is left.
+    for i in 0..=letters.length {
+        var char = i < letters.length ? letters[i] : ""
+        var size: int = own->get(char, -1)
+        var from = face
+        if size < 0 and i < letters.length {
+            char = swapped(char)
+            if char == "" { continue }
+            from = own->has(char) ? face : signs->has(char) ? 8 : regular->has(char) ? 0 : -1
+            size = from < 0 ? other : from == 8 ? signs->get(char) : from == 0 ? regular->get(char) : own->get(char)
+            if from < 0 {
+                if kit.missing == null {
+                    if not missing->contains(char) { missing += char }
+                    continue
+                }
+                char = instead
+                from = ours ? face : 0
+            }
         }
-        let place = in < 0 ? face : in
-        if in < 0 { char = kit.missing ?? "?" }
-        let size = wide(char, kit.faces[place])
-        if out.length > 0 and out->last().face == place {
-            let last = out->last()
-            out[out.length - 1] = Bit(text: last.text + char, face: place, width: last.width + size)
-        } else {
-            out->push(Bit(text: char, face: place, width: size))
+        if place >= 0 and (i == letters.length or from != place) {
+            out->push(Bit(text: text, face: place, width: width))
+            text = ""
+            width = 0
         }
+        place = from
+        text += char
+        width += size
     }
-    if missing != "" => throw MissingGlyph "The font has no shape for {missing}. Give pdf.bytes a font file that has them with font: pdf.font(...), or write another character with missing: \"?\"" { characters: missing }
+    if missing != "" => throw MissingGlyph "The font has no shape for {missing->slice(0, 200)}. Give pdf.bytes a font file that has them with font: pdf.font(...), or write another character with missing: \"?\"" { characters: missing }
     return out
 }
 
@@ -190,6 +219,19 @@ fn coded(text: string, face: Face): string {
 fn shown(text: string, face: Face): string => face.wide ? "<" + coded(text, face) + "> Tj" : "(" + coded(text, face) + ") Tj"
 
 // Words
+
+// One value holds 1 MiB, and one list 10,000 items.
+fn checked(spans: list<document.Span>): bool {
+    var words = 0
+    var letters = 0
+    for span in spans {
+        words += span.text->countOf(" ") + span.text->countOf("\n") + span.text->countOf("-") + span.text->countOf("\u00ad") + 1
+        letters += span.text.length
+    }
+    if words > MOST_WORDS { tooLarge("words in one paragraph", words, MOST_WORDS, "Make several paragraphs of it.") }
+    if letters > MOST_LETTERS { tooLarge("letters in one paragraph", letters, MOST_LETTERS, "Make several paragraphs of it.") }
+    return true
+}
 
 fn inkOf(span: document.Span, look: Look, kit: Kit): Ink {
     let style = look.style + span.style
@@ -235,11 +277,10 @@ fn wordsOf(spans: list<document.Span>, look: Look, kit: Kit, width: float): Word
     var inks: list<int> = []
     var looks: list<Ink> = []
     var gap = 0
-    var count = 0
     var usual = -1
+    var work = spans.length * 200
+    checked(spans)
     for span in spans {
-        count += span.text->countOf(" ") + span.text->countOf("\n") + span.text->countOf("-") + 1
-        if count > MOST_WORDS { tooLarge("words in one paragraph", count, MOST_WORDS, "Make several paragraphs of it.") }
         // Plain pieces share one look, so the font changes no more than it has to.
         var at = span.style == "" and span.to == "" ? usual : -1
         if at < 0 {
@@ -284,6 +325,7 @@ fn wordsOf(spans: list<document.Span>, look: Look, kit: Kit, width: float): Word
                 }
                 // A word of nothing but Greek or signs. Its look is made once.
                 let sign = one and size < 0 ? wide(whole, kit.faces[8]) : -1
+                work += whole.length * 8
                 if sign >= 0 and sign <= limit {
                     if signs < 0 {
                         looks->push(another(ink, 8, kit))
@@ -296,6 +338,8 @@ fn wordsOf(spans: list<document.Span>, look: Look, kit: Kit, width: float): Word
                     gap = 0
                     continue
                 }
+                if whole.length > MOST_WORDS { tooLarge("letters in one word", whole.length, MOST_WORDS, "Put spaces in it.") }
+                work += 700 + whole.length * (size < 0 ? 280 : 20)
                 for sub in parted(whole) {
                     let soft = sub->endsWith("\u0001")
                     let text = soft ? sub->slice(0, sub.length - 1) : sub
@@ -322,7 +366,7 @@ fn wordsOf(spans: list<document.Span>, look: Look, kit: Kit, width: float): Word
             }
         }
     }
-    return Words(texts: texts, widths: widths, gaps: gaps, inks: inks, looks: looks)
+    return Words(texts: texts, widths: widths, gaps: gaps, inks: inks, looks: looks, work: work + texts.length * 230)
 }
 
 // A word cut into pieces that each fit a line.
@@ -363,17 +407,22 @@ fn breaks(words: Words, width: float, align: string): Ends {
     let count = widths.length
     // Words that fit one line need no search for its end.
     if align == "left" and gaps->countOf(4) == 0 and widths->sum() + gaps->countOf(1) * words.looks[0].size * 0.6 <= width => return Ends(ends: [count], sizes: [0], spaces: [0])
+    // Glued pieces that are wider than the line together part where they meet,
+    // up to `loose`, so no piece is measured twice.
+    var loose = 0
     while at < count {
         var next = at + 1
         var size = widths[at]
-        while next < count and gaps[next] == 0 {
-            size += widths[next]
-            next += 1
-        }
-        // Glued pieces that are wider than the line together part where they meet.
-        if next > at + 1 and size > width {
-            size = widths[at]
-            next = at + 1
+        if at >= loose {
+            while next < count and gaps[next] == 0 and size <= width {
+                size += widths[next]
+                next += 1
+            }
+            if next > at + 1 and size > width {
+                loose = next
+                size = widths[at]
+                next = at + 1
+            }
         }
         let gap = at == from ? 0 : gaps[at]
         let space = gap == 1 ? words.looks[words.inks[at - 1]].space : 0
@@ -473,7 +522,7 @@ fn simple(text: string, style: string, look: Look, align: string, frame: Frame, 
     let at = style == "b" ? 1 : 0
     let face = kit.faces[at]
     let seen = at == 0 ? kit.seen : {}
-    if text->countOf(" ") > MOST_WORDS { tooLarge("words in one paragraph", text->countOf(" ") + 1, MOST_WORDS, "Make several paragraphs of it.") }
+    if text->countOf(" ") >= MOST_WORDS or text.length > MOST_LETTERS => return null
     let words = text->split(" ")
     let count = words.length
     // In thousandths of the size.
@@ -501,12 +550,12 @@ fn simple(text: string, style: string, look: Look, align: string, frame: Frame, 
         let gap = align == "justify" and i < count and i > from + 1 and room > 0 ? room / (i - from - 1) : 0
         let made = face.wide and gap > 0 ? spread(part, face, gap * 1000 / look.size) : shown(part, face)
         blocks->push(Block(
-            height: look.lead, before: from == 0 ? before : 0, keep: keep or i < count and from == 0, arts: [], kind: "",
+            height: look.lead, before: from == 0 ? before : 0, keep: keep or i < count and from == 0, arts: [], kind: "", work: from == 0 ? count * 45 + (known ? 0 : text.length * 9) : 0,
             lines: [Line(x: frame.x + (align == "right" ? room : align == "center" ? room / 2 : 0), y: y, first: op, body: look.color == "" ? made : painted(look.color, made), last: op, gap: gap, track: 0, notes: "")]
         ))
         from = i
         x = size
-        if size > limit => return null
+        if size > limit or blocks.length > MOST_LINES => return null
     }
     return tied(blocks)
 }
@@ -516,7 +565,7 @@ fn tied(blocks: list<Block>): list<Block> {
     if blocks.length < 3 => return blocks
     var all = blocks
     let line = all[all.length - 2]
-    all[all.length - 2] = Block(height: line.height, before: line.before, keep: true, lines: line.lines, arts: line.arts, kind: line.kind)
+    all[all.length - 2] = Block(height: line.height, before: line.before, keep: true, lines: line.lines, arts: line.arts, kind: line.kind, work: line.work)
     return all
 }
 
@@ -535,9 +584,10 @@ fn paragraph(spans: list<document.Span>, look: Look, align: string, frame: Frame
     let broken = breaks(words, frame.width, align)
     let y = baseline(look)
     let count = broken.ends.length
+    if count > MOST_LINES { tooLarge("lines in one paragraph", count, MOST_LINES, "Make several paragraphs of it.") }
     for i in 0..count {
         let made = laid(words, broken, i, frame.width, align, frame.x, y, kit)
-        blocks->push(Block(height: look.lead, before: i == 0 ? before : 0, keep: keep or count > 1 and (i == 0 or i == count - 2), lines: [made.line], arts: made.arts, kind: ""))
+        blocks->push(Block(height: look.lead, before: i == 0 ? before : 0, keep: keep or count > 1 and (i == 0 or i == count - 2), lines: [made.line], arts: made.arts, kind: "", work: i == 0 ? words.work : 0))
     }
     return blocks
 }
@@ -552,6 +602,7 @@ fn beside(tracks: list, top: float, foot: float, before: float, extra: list<Art>
     var lines: list<Line> = []
     var arts = extra
     var height = 0.0
+    var work = 0
     for t in 0..tracks.length {
         var y = top
         var first = true
@@ -562,20 +613,21 @@ fn beside(tracks: list, top: float, foot: float, before: float, extra: list<Art>
             for line in block.lines { lines->push(moved(line, 0, y, t)) }
             for art in block.arts { arts->push(movedArt(art, 0, y, t)) }
             y += block.height
+            work += block.work + 300
         }
         if y > height { height = y }
     }
-    return Block(height: height + foot, before: before, keep: false, lines: lines, arts: arts, kind: "")
+    return Block(height: height + foot, before: before, keep: false, lines: lines, arts: arts, kind: "", work: work)
 }
 
-// Adds blocks to others, as long as one value can hold them.
+// Adds blocks to others, as long as one value can hold them. A value written as
+// text is about as long as the room it takes.
 fn grown(blocks: list<Block>, more: list<Block>): list<Block> {
+    if more.length >= 40 or blocks.length > 200 and blocks.length % 50 < more.length {
+        if "{blocks}".length + "{more}".length > 900000 { tooLarge("lines in one part", blocks.length + more.length, blocks.length, "Make several parts of it: a list, quote or column cannot be as long as a table.") }
+    }
     var all = blocks
     for block in more { all->push(block) }
-    if all.length > 200 and all.length % 50 < more.length {
-        let size = "{all}".length
-        if size > 900000 { tooLarge("lines in one part", all.length, all.length - 1, "Make several parts of it: a list, quote or column cannot be as long as a table.") }
-    }
     return all
 }
 
@@ -596,9 +648,9 @@ fn blocksOf(parts: list<document.Part>, frame: Frame, kit: Kit): list<Block> {
 
 // Some blocks of a part, from its row, entry or line `from` on. `next` is where
 // the rest starts, or -1. `plan` has the widths of a table's columns.
-struct Chunk { blocks: list<Block>, next: int = -1, plan: list<float> }
+struct Chunk { blocks: list<Block>, next: int = -1, plan: list<float>, work: int = 0 }
 
-fn only(blocks: list<Block>): Chunk => Chunk(blocks: blocks, plan: [])
+fn only(blocks: list<Block>): Chunk => Chunk(blocks: blocks, plan: [], work: blocks.length * 200)
 
 fn chunkOf(made: document.Part, from: int, plan: list<float>, frame: Frame, kit: Kit): Chunk => match made {
     document.Part.text(spans, align) => only(paragraph(spans, lookOf(kit, color: frame.color), align == "" ? "{kit.settings.align}" : align, frame, kit, gapOf(frame, kit))),
@@ -624,7 +676,7 @@ fn first(blocks: list<Block>, line: Line?, art: Art?): list<Block> {
     var arts: list<Art> = block.arts
     if line != null { lines->push(line) }
     if art != null { arts->push(art) }
-    all[0] = Block(height: block.height, before: block.before, keep: block.keep, lines: lines, arts: arts, kind: block.kind)
+    all[0] = Block(height: block.height, before: block.before, keep: block.keep, lines: lines, arts: arts, kind: block.kind, work: block.work)
     return all
 }
 
@@ -676,7 +728,7 @@ fn itemBlocks(items: list<document.Item>, style: document.ListStyle, start: int,
         own = first(own, Line(x: frame.x + x, y: y, first: op, body: shown(mark, face), last: op, gap: 0, track: 0, notes: ""), null)
         if own.length == 1 { blocks->push(own[0]) } else { blocks = grown(blocks, own) }
     }
-    return Chunk(blocks: blocks, next: to < items.length ? to : -1, plan: [])
+    return Chunk(blocks: blocks, next: to < items.length ? to : -1, plan: [], work: blocks.length * 500)
 }
 
 fn quoteBlocks(parts: list<document.Part>, by: list<document.Span>, frame: Frame, kit: Kit): list<Block> {
@@ -697,7 +749,13 @@ fn codeBlocks(text: string, from: int, frame: Frame, kit: Kit): Chunk {
     let lead = size * 1.25
     let pad = kit.size * 0.5
     let room = ((frame.width - pad * 2) / (size * 0.6))->floor()
-    let to = from + 100 < lines.length ? from + 100 : lines.length
+    var to = from
+    var letters = 0
+    while to < lines.length and to < from + 100 and letters < 20000 {
+        letters += lines[to].length
+        to += 1
+    }
+    if letters > MOST_LETTERS { tooLarge("letters in one line of code", letters, MOST_LETTERS, "Break the line.") }
     let face = kit.faces[4]
     var blocks: list<Block> = []
     for i in from..to {
@@ -737,7 +795,10 @@ fn natural(spans: list<document.Span>, look: Look, kit: Kit): float {
             if line > 0 { width = 0 }
             line += 1
             var size = wide(text, kit.faces[ink.face])
-            if size < 0 { size = bits(text, ink.face, kit)->map(.width)->sum() }
+            if size < 0 {
+                size = 0
+                for from in 0..=text.length->divFloor(MOST_WORDS) { size += bits(text->slice(from * MOST_WORDS, (from + 1) * MOST_WORDS), ink.face, kit)->map(.width)->sum() }
+            }
             width += size * ink.size / 1000
             if width > most { most = width }
         }
@@ -769,7 +830,7 @@ fn columnWidths(table: document.Table, width: float, kit: Kit): list<float> {
         let c = i % columns
         let text = table.cells[i]
         // No letter is wider than the size of the font.
-        if i >= columns and text.length * kit.size + pad <= need[c] and not marked { continue }
+        if i >= columns and text.length * kit.size + pad <= need[c] and not marked and not face.wide { continue }
         // A mark, a sign or a line end takes the longer way.
         var size = i < columns or marked and table.marked->has("{i}") ? -1 : text->contains("\n") ? -1 : wide(text, face)
         let points = size >= 0 ? size * kit.size / 1000 : natural(document.cell(table, i->divFloor(columns), c), i < columns ? head : look, kit)
@@ -819,7 +880,13 @@ fn tableBlocks(table: document.Table, from: int, plan: list<float>, frame: Frame
     let widths = from == 0 ? columnWidths(table, frame.width, kit) : plan
     let rows = table.cells.length->divFloor(table.columns)
     let start = from == 0 ? 0 : from
-    let to = start + 40 < rows ? start + 40 : rows
+    // Up to 40 rows, and fewer when their cells are long.
+    var to = start
+    var letters = 0
+    while to < rows and to < start + 40 and letters < 20000 {
+        for column in 0..table.columns { letters += table.cells[to * table.columns + column].length }
+        to += 1
+    }
     let pad = kit.size * 0.45
     let rise = kit.size * 0.22
     let sides = table.align->chars()->map(fn(side) => side == "r" ? "right" : side == "c" ? "center" : "left")
@@ -843,6 +910,7 @@ fn tableBlocks(table: document.Table, from: int, plan: list<float>, frame: Frame
         var lines: list<Line> = []
         var arts: list<Art> = []
         var height = kit.lead + rise * 2
+        var work = 0
         for column in 0..table.columns {
             let at = row * table.columns + column
             let text = table.cells[at]
@@ -858,9 +926,11 @@ fn tableBlocks(table: document.Table, from: int, plan: list<float>, frame: Frame
                 lines->push(Line(x: x + gap, y: base, first: op, body: look.color == "" ? words : painted(look.color, words), last: op, gap: 0, track: column, notes: ""))
             } else if text != "" {
                 let made = beside([paragraph(document.cell(table, row, column), row == 0 ? head : look, sides[column], Frame(x: x, width: width - pad * 2 < kit.size ? kit.size : width - pad * 2, depth: 1, color: ""), kit, 0)], rise, rise, 0, [])
+                if made.lines.length > 40 and "{lines}".length + "{made.lines}".length > 900000 { tooLarge("lines in one row of a table", lines.length + made.lines.length, lines.length, "Make several rows of it.") }
                 for line in made.lines { lines->push(moved(line, 0, 0, column)) }
                 for art in made.arts { arts->push(movedArt(art, 0, 0, column)) }
                 if made.height > height { height = made.height }
+                work += made.work + (marked ? 1500 : 0)
             }
             x += width
         }
@@ -870,7 +940,7 @@ fn tableBlocks(table: document.Table, from: int, plan: list<float>, frame: Frame
         }
         if row == rows - 1 { arts->push(Art(kind: "fill", x: frame.x, y: height - 0.8, w: full, h: 0.8, value: "", track: -2)) }
         let above = row > 0 ? 0 : kit.lead * (blocks.length == 0 ? 0.6 : 0.3)
-        blocks->push(Block(height: height, before: above, keep: row == 0 and rows > 1, lines: lines, arts: arts, kind: row == 0 ? "head" : ""))
+        blocks->push(Block(height: height, before: above, keep: row == 0 and rows > 1, lines: lines, arts: arts, kind: row == 0 ? "head" : "", work: work))
     }
     return Chunk(blocks: blocks, next: to < rows ? to : -1, plan: widths)
 }
@@ -919,10 +989,14 @@ fn columnBlocks(columns: list<document.Column>, frame: Frame, kit: Kit): list<Bl
     let room = frame.width - gap * (columns.length - 1)
     if room < kit.size * 4 * columns.length { tooLarge("columns for the width of the page", columns.length, columns.length - 1, "Use fewer columns, or a wider page.") }
     var tracks: list = []
+    var size = 0
     var x = frame.x
     for column in columns {
         let width = room * column.share
-        tracks->push(blocksOf(column.parts, Frame(x: x, width: width, depth: frame.depth, color: frame.color), kit))
+        let blocks = blocksOf(column.parts, Frame(x: x, width: width, depth: frame.depth, color: frame.color), kit)
+        size += "{blocks}".length
+        if size > 900000 { tooLarge("letters of layout in one row of columns", size, 900000, "Put less into each column.") }
+        tracks->push(blocks)
         x += width + gap
     }
     return [beside(tracks, 0, 0, gapOf(frame, kit), [])]
@@ -953,7 +1027,7 @@ fn contentsBlocks(title: string, depth: int, from: int, frame: Frame, kit: Kit):
             if n == count - 1 {
                 let dots = ((end - (made.right - frame.x) - dot) / dot)->floor()
                 let begin = end - dots * dot - indent
-                let leader = dots > 0 ? "{num(begin)} 0 Td (" + ". "->repeat(dots) + ") Tj {num(0 - begin)} 0 Td " : ""
+                let leader = dots > 0 ? "{num(begin)} 0 Td " + shown(". "->repeat(dots), face) + " {num(0 - begin)} 0 Td " : ""
                 let plain = opOf(face, kit.size, kit)
                 line = Line(x: line.x, y: line.y, first: line.first, body: line.body + " " + (line.last == plain ? "" : plain + " ") + leader + "\u0001{i} {num(frame.width - indent)}\u0001", last: plain, gap: 0, track: 0, notes: "")
             }
@@ -1013,7 +1087,7 @@ fn cut(block: Block, room: float): list<Block> {
         height: height, before: 0, keep: block.keep, kind: "", lines: later->map(fn(line) => moved(line, 0, 0 - starts->get("{line.track}"), line.track)),
         arts: others->map(fn(art) => art.track == -2 ? movedArt(art, 0, height - art.h - art.y, -2) : art)
     )
-    return [Block(height: room, before: 0, keep: false, lines: lines, arts: arts, kind: ""), rest]
+    return [Block(height: room, before: 0, keep: false, lines: lines, arts: arts, kind: "", work: block.work), rest]
 }
 
 struct Spot { page: int, y: float }
@@ -1052,6 +1126,7 @@ fn common(pages: list<document.Page>, face: Face): map {
             if spans == null { continue }
             for span in spans {
                 if span.style != "" or span.text->countOf(" ") > MOST_WORDS or seen.length > MOST_WORDS { continue }
+                if span.text->countOf(" ") + span.text->countOf("\n") > MOST_WORDS { continue }
                 let words = span.text->replace("\n", " ")->split(" ")->unique()
                 for i in 0..words.length {
                     if not seen->has(words[i]) and seen.length < MOST_WORDS and not words[i]->contains("-") and not words[i]->contains("\u00ad") { seen = seen->set(words[i], wide(words[i], face)) }
@@ -1083,7 +1158,9 @@ fn drawn(self: document.Document, fonts: Fonts?, missing: string?): Drawn {
     var pages: list<string> = []
     var links: list<string> = []
     var spots: map = {}
-    var bytes = 0
+    // The header and footer are on every page, and come after the layout.
+    let each = 300 + running(settings.header, 0, 1, 1, kit).length + running(settings.footer, 0, 1, 1, kit).length
+    var bytes = doc.headings.length * 200 + kit.pictures->map(fn(picture) => picture.data.length)->sum() + (fonts == null ? 0 : sizeOf(fonts))
     var steps = 0
     // The page so far. `x` and `z` are the last place of the text in
     // hundredths of a point, and `y` is how far down the page is filled.
@@ -1108,6 +1185,7 @@ fn drawn(self: document.Document, fonts: Fonts?, missing: string?): Drawn {
     // The compiler writes these out where they are called, so each is called in
     // as few places as possible.
     fn emit(block: Block, top: float): bool {
+        steps += block.work
         for line in block.lines {
             let right = ((around.left + line.x) * 100)->round()
             let up = ((settings.height - around.top - top - line.y) * 100)->round()
@@ -1116,8 +1194,9 @@ fn drawn(self: document.Document, fonts: Fonts?, missing: string?): Drawn {
                 gap = line.gap
                 words += num4(gap) + " Tw "
             }
+            if words.length + line.body.length > MOST_BYTES { tooLarge("letters on one page", words.length + line.body.length, MOST_BYTES, "Use a smaller page.") }
             words += "{(right - x) / 100} {(up - z) / 100} Td {line.body}\n"
-            steps += line.body->countOf("Tj") * 800 + line.body->countOf(" ") * 60
+            steps += 500 + line.body->countOf("Tj") * 300 + line.body->countOf(" Tf") * 400
             font = line.last
             x = right
             z = up
@@ -1144,14 +1223,18 @@ fn drawn(self: document.Document, fonts: Fonts?, missing: string?): Drawn {
         for made in end ? [document.Part.pageBreak] : doc.pages[p].parts {
             var from = 0
             var plan: list<float> = []
+            // Before the work of a large part starts.
+            let ahead = steps + wordsIn(made) * 150
+            if ahead > MOST_STEPS { tooLarge("steps of work", ahead, MOST_STEPS, "Write the rest as a second document.") }
             if not titled {
                 held = titleBlocks(kit)
                 titled = true
             }
             while from >= 0 {
-                steps += 2500
+                steps += 1500
                 if steps > MOST_STEPS { tooLarge("steps of work", steps, MOST_STEPS, "Write the rest as a second document.") }
                 let chunk = chunkOf(made, from, plan, Frame(x: 0, width: kit.width, depth: 0, color: ""), kit)
+                steps += chunk.work
                 plan = chunk.plan
                 from = chunk.next
                 for next in chunk.blocks {
@@ -1159,16 +1242,23 @@ fn drawn(self: document.Document, fonts: Fonts?, missing: string?): Drawn {
                     if next.keep and held.length < 60 { continue }
                     let chain = held
                     held = []
+                    // The footnotes of each line, laid out once.
+                    var shelf: map = {}
                     var need = 0.0
-                    var marks = ""
                     for block in chain {
                         need += block.before + block.height
-                        if noted {
+                        if noted and chain.length > 1 {
+                            // A heading waits for the footnotes of the text below it too.
+                            var marks = ""
                             for line in block.lines { marks += line.notes }
+                            if marks != "" {
+                                if shelf.length == 0 and foot.length == 0 { need += kit.lead * 0.6 }
+                                let below = noteBlocks(doc.notes, marks, kit)
+                                need += below->map(.height)->sum()
+                                if below.length < 200 and shelf.length < 10 { shelf = shelf->set(marks, below) } else { steps += below->map(.work)->sum() }
+                            }
                         }
                     }
-                    // A heading waits for the footnotes of the text below it too.
-                    if marks != "" and chain.length > 1 { need += noteBlocks(doc.notes, marks, kit)->map(.height)->sum() + (foot.length == 0 ? kit.lead * 0.6 : 0) }
                     var i = 0
                     var block = chain[0]
                     var part = false
@@ -1188,7 +1278,9 @@ fn drawn(self: document.Document, fonts: Fonts?, missing: string?): Drawn {
                         if noted {
                             for line in block.lines { numbers += line.notes }
                         }
-                        let notes = numbers == "" ? [] : noteBlocks(doc.notes, numbers, kit)
+                        let ready: list<Block>? = numbers == "" ? [] : shelf->get(numbers, null)
+                        let notes = ready ?? noteBlocks(doc.notes, numbers, kit)
+                        if ready == null { steps += notes->map(.work)->sum() }
                         var tall = notes.length > 0 and foot.length == 0 ? kit.lead * 0.6 : 0
                         if notes.length > 0 {
                             for note in notes { tall += note.height }
@@ -1216,6 +1308,8 @@ fn drawn(self: document.Document, fonts: Fonts?, missing: string?): Drawn {
                             fresh = false
                             if now.kind == "head" { banner = Block(height: now.height, before: 0, keep: false, lines: now.lines, arts: now.arts, kind: "") }
                             if notes.length > 0 {
+                                steps += notes.length * 1000
+                                if notes.length + foot.length > 50 and "{notes}".length + "{foot}".length > 900000 { tooLarge("lines of footnotes on one page", notes.length + foot.length, foot.length, "Make fewer footnotes of the text, or shorter ones.") }
                                 for note in notes { foot->push(note) }
                             }
                             // Notes that are longer than the page go on at the foot of the next.
@@ -1239,8 +1333,9 @@ fn drawn(self: document.Document, fonts: Fonts?, missing: string?): Drawn {
                                 }
                                 foot = over
                             }
-                            bytes += art.length + words.length + link.length * 2 + 300
+                            bytes += art.length + words.length + link.length * 2 + link->countOf("\n") * 100 + each
                             if bytes > MOST_BYTES { tooLarge("bytes", bytes, MOST_BYTES, "Write the rest as a second document.") }
+                            steps += 2500 + (settings.header.length + settings.footer.length) * 50
                             pages->push(art + (words == "" ? "" : "0 g BT\n{words}ET\n"))
                             links->push(link)
                             art = ""
@@ -1271,6 +1366,26 @@ fn drawn(self: document.Document, fonts: Fonts?, missing: string?): Drawn {
 }
 
 fn num4(value: float): string => "{(value * 10000)->round() / 10000}"
+
+// About how many words the parts inside a part have. One paragraph has few.
+fn wordsIn(made: document.Part): int => match made {
+    document.Part.table(table) => table.cells->map(fn(cell) => cell->countOf(" ") + 3)->sum(),
+    document.Part.quote(parts, any) => wordsInAll(parts),
+    document.Part.items(items, any, any) => items->map(fn(item) => document.said(item.spans)->countOf(" ") + item.spans.length * 3)->sum() + wordsInAll(insideItems(items)),
+    document.Part.columns(columns) => wordsInAll(insideColumns(columns)),
+    any => 0
+}
+
+fn wordsInAll(parts: list<document.Part>): int {
+    var words = 0
+    for made in parts {
+        words += 10 + match made {
+            document.Part.text(spans, any) => document.said(spans)->countOf(" ") + spans.length * 3,
+            any => wordsIn(made)
+        }
+    }
+    return words
+}
 
 // The pictures of a part and of the parts in it.
 fn pictureIn(made: document.Part): list<document.Picture> => match made {
@@ -1409,7 +1524,9 @@ fn running(line: string, y: float, page: int, pages: int, kit: Kit): string {
         let align = sides.length == 1 or i == 1 ? "center" : i == 0 ? "left" : "right"
         let words = wordsOf([plainSpan(text)], lookOf(kit, 0.85), kit, kit.width)
         if words.texts.length == 0 { continue }
-        let made = laid(words, breaks(words, kit.width, align), 0, kit.width, align, settings.margins.left, 0, kit)
+        let broken = breaks(words, kit.width, align)
+        if broken.ends.length > 1 { tooLarge("lines in a header or footer", broken.ends.length, 1, "Make it shorter.") }
+        let made = laid(words, broken, 0, kit.width, align, settings.margins.left, 0, kit)
         out += made.line.first + " 1 0 0 1 {num(made.line.x)} {num(y)} Tm " + made.line.body + "\n"
     }
     return out == "" ? "" : ".27 g BT\n{out}ET\n"
@@ -1587,7 +1704,10 @@ export fn bytes(self: document.Document, font: Fonts? = null, missing: string? =
             let data = i < set.data.length ? set.data[i].length : 0
             places->push(size)
             size += object.length + data + (data > 0 ? 18 : 8)
-            if size + places.length * 20 > MOST_BYTES { tooLarge("bytes", size, MOST_BYTES, "Write the rest as a second document, or use smaller pictures.") }
+            // Each object has a line of 20 letters in the table at the end.
+            let whole = size + places.length * 20 + 200
+            if whole > MOST_BYTES { tooLarge("bytes", whole, MOST_BYTES, "Write the rest as a second document, or use smaller pictures.") }
+            if places.length > 9900 { tooLarge("links, headings and pages", 9901, 9900, "Write the rest as a second document.") }
             if data > 0 {
                 file = file->join((text + object)->toBytes())->join(set.data[i])
                 text = "\nendstream\nendobj\n"
@@ -1637,6 +1757,15 @@ fn fontObjects(used: list<int>, own: Fonts?, font: document.Font, kit: Kit, at: 
 }
 
 // Fonts of your own
+
+fn sizeOf(fonts: Fonts): int {
+    var size = 0
+    for i in 0..4 {
+        let file = fileOf(fonts, i)
+        if file != null { size += file.data.length }
+    }
+    return size
+}
 
 fn fileOf(fonts: Fonts, i: int): Typeface? => i == 0 ? fonts.regular : i == 1 ? fonts.bold : i == 2 ? fonts.italic : fonts.boldItalic
 
