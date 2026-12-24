@@ -4,6 +4,7 @@ import "kscript/orm" as orm
 type Code with [string] { trim, lower, min: 2, pattern: '[a-z]+[0-9]?' }
 type Name with [string] { trim, max: 8, not: ["root"] }
 type Stock with [int] { min: 0, max: 100 }
+type Line with [string] { pattern: "[^\u0001-\u001f\u007f]+" }
 enum State { draft, live }
 orm Shelf(table: "shelves") { id: orm.Id, name: Name(unique), books: orm.HasMany<Book> }
 orm Book(table: "books") {
@@ -23,12 +24,13 @@ orm Book(table: "books") {
 }
 orm Note(table: "notes") { id: orm.Id, book: Book.Id, text: string, rank: int? }
 orm Tag(table: "tags") { id: orm.Id, name: string, books: orm.ManyToMany<Book> }
+orm Quote(table: "quotes") { id: orm.Id, line: Line, rate: float? }
 // The same table as Book with `cost` in the open.
 orm Leak(table: "books") { id: orm.Id, shelf: Shelf.Id, cost: int }
 
 let dialect = sql.dialect()
-let tables = [Shelf->schema(dialect), Book->schema(dialect), Note->schema(dialect), Tag->schema(dialect)]
-let plan = [sql.migration(1, [tables, Book->linkSchema(dialect)]->flatten(), ["DROP TABLE book_tag", "DROP TABLE tags", "DROP TABLE notes", "DROP TABLE books", "DROP TABLE shelves"])]
+let tables = [Shelf->schema(dialect), Book->schema(dialect), Note->schema(dialect), Tag->schema(dialect), Quote->schema(dialect)]
+let plan = [sql.migration(1, [tables, Book->linkSchema(dialect)]->flatten(), ["DROP TABLE quotes", "DROP TABLE book_tag", "DROP TABLE tags", "DROP TABLE notes", "DROP TABLE books", "DROP TABLE shelves"])]
 assert(sql.migrate(plan).ok)
 
 // create: named fields or a record. Defaults are filled, text is mapped.
@@ -73,6 +75,14 @@ assert(Book->update(2, title: "Emma", code: " Q2 ").affected == 1 and Book->find
 assert(Book->update(2, {code: "?"}).field == "code" and Book->update(2, {id: 5}).field == "id")
 assert(Book->update(2, stock: 7, title: "Emma").affected == 1 and Book->find(2).row?.stock == 7)
 assert(Book->update(2).code == "invalid_field" and Book->find(2).row?.code == "q2")
+
+// JSON writes 9.0 as 9. A record takes it for a float, as named fields do.
+assert(Quote->create({id: 1, line: "a b", rate: 9}).ok and Quote->create(id: 2, line: "a b", rate: 9).ok)
+assert(Quote->where(rate: 9.0)->count() == 2 and Quote->update(1, {rate: 4}).ok and Quote->find(1).row?.rate == 4.0)
+assert(Quote->create({id: 3, line: "a b", rate: "9"}).field == "rate" and Quote->create({id: 1.0, line: "a b", rate: null}).field == "id")
+// A pattern may name control characters.
+for line in ["a\nb", "a\u0001", "\u001f", "a\u007f", ""] { assert(Quote->update(1, {line: line}).code == "check") }
+assert(Quote->update(1, {line: "~é "}).ok)
 
 for id in 3..8 { assert(Book->create({id: id, shelf: id < 6 ? 1 : 2, title: id < 5 ? "Same" : "T{id}", pages: 100, price: id == 5 ? 1.5 : null}).ok) }
 fn ids(books: list<Book>): list => books->map(fn(book) => book.id)

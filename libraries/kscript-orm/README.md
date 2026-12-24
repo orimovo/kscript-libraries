@@ -97,14 +97,14 @@ It prints `check: title`, `Dune`, `Emma`, `2 books, 886 pages, dearest 9.5` and 
 | Rule | Detail |
 | --- | --- |
 | A refused record | `field` names the field. `code` is `invalid_field` for a missing field or a wrong type, `check` for a broken rule and `unique` for a taken value. A name the model does not have gives `invalid_field` without `field` |
-| Left out | A field without a default must be written, also when it may be null. A `= null` default does not count |
+| Left out | A field without a default must be written, also when it may be null. A `= null` default does not count, and neither does one from a composed struct |
 | ⚠️ Values from a form | Pass a record: `create({...})`. With named fields a bad value stops the script with `KS_REFINEMENT` and no field name |
-| ⚠️ Rules between fields | A `rule` line such as `starts < ends` is not checked by `create` or `update`. Make the struct that holds the rule first, `let dates: Dates = {starts: from, ends: to}`, and save its fields |
+| ⚠️ Rules between fields | A `rule` line such as `starts < ends` is not checked by `create` or `update`, and one saved row that breaks it stops every `rows`, `findBy` and typed page that reads it. Make the struct that holds the rule first, `let dates: Dates = {starts: from, ends: to}`, and save its fields |
 | Equal rows | Follow the key, so pages never repeat or skip a row. Null comes last in both directions |
 | Page number | Pass a handler's `page: string?` as it is. Text that is no page number is page 1. A page after the last has no items |
 | Typed items | Write the type: `let page: orm.Paged<Book>`. A handler that returns `orm.Paged<Book>` sends JSON without hidden fields |
 | Refused | Sorting by a hidden field, by a relation or twice by one field, and a total of text, throw `ModelError`. A figure from a hidden field is hidden |
-| Failed read | `count`, `sum`, `average`, `min`, `max` and `paginate` throw `Unavailable`, also when a total is too large |
+| Failed read | `count`, `sum`, `average`, `min`, `max` and `paginate` throw `Unavailable`, also when a total is too large. SQLite also refuses a total that passes the limit on the way |
 | ⚠️ Text order | Text sorts as the database sorts it. SQLite puts capitals first |
 
 The sort field may also come from text, as in `orderBy(name)`. Anything but a field of the model stops with `KS_ENUM`, so a request can never add SQL. Check it against your own list first to answer 422.
@@ -164,7 +164,7 @@ for user in User->with([.posts], from: posts)->rows(20) {
 | A second `with` | Adds to the first. Naming a relation again replaces its `from:` |
 | Not loaded | `loaded` is false. `all()` and `one()` throw `NotLoaded` |
 | JSON | A relation that was not loaded is left out. A loaded one is written under its field name: `"posts": [...]` (`[]` when empty), `"profile": {...}` or `null` |
-| Limits | At most `orm.relatedRows` (1000) related rows for each relation and level, else `relation_limit`. The service holds about 8,190 values in one answer, so 1000 rows of more than 8 columns can give `sql_limit`. A second row for a `HasOne` is `schema_mismatch` |
+| Limits | At most `orm.relatedRows` (1000) related rows for each relation and level, else `relation_limit`. The service holds about 8,190 values in one answer, so 1000 rows of more than 8 columns can give `sql_limit`. ⚠️ Rows and all their relations together must fit in 1 MB, else the script stops with `KS_VALUE_LIMIT`. A row under several parents counts each time. A second row for a `HasOne` is `schema_mismatch` |
 | Writing | A relation is not a column. `schema` leaves it out, and naming it in `create` or `update` is `invalid_field` |
 | Authorization | A relation returns every linked row. Check ownership in the application |
 

@@ -188,11 +188,16 @@ fn ready(item: Model, given: map): Ready {
     return {ok: true, values: values, refused: invalid()}
 }
 
-// Text for an email, UUID or slug column becomes that type, as it does in a
-// typed record. Other text is left for `valid` to refuse.
+// Text for an email, UUID or slug column becomes that type, and a whole number
+// a float where the column holds one, as in a typed record. `valid` refuses
+// what is left.
 fn native(item: Model, name: string, value: any): any {
-    if value->type() != "string" { return value }
     let field: Field = item.fields[name]
+    if field == Field.real and value->type() == "int" {
+        let number: float = value
+        return number
+    }
+    if value->type() != "string" { return value }
     if field == Field.email {
         let address: email = value catch Type => return value
         return address
@@ -286,8 +291,8 @@ fn spaceChars(): string => "\t\n\u000b\u000c\r "
 fn digitChars(): string => "0123456789"
 fn letterChars(): string => "abcdefghijklmnopqrstuvwxyz"
 
-// Every ASCII character a range can cross, in order.
-fn asciiChars(): string => spaceChars() + '!"#$%&' + "'()*+,-./" + digitChars() + ":;<=>?@" + letterChars()->upper() + '[\]^_`' + letterChars() + '{|}~'
+// Every ASCII character a range can cross, in order. A pattern cannot hold NUL.
+fn asciiChars(): string => "\u0001\u0002\u0003\u0004\u0005\u0006\u0007\u0008\t\n\u000b\u000c\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f " + '!"#$%&' + "'()*+,-./" + digitChars() + ":;<=>?@" + letterChars()->upper() + '[\]^_`' + letterChars() + '{|}~' + "\u007f"
 
 fn forked(to: int, or: int): PatternStep => {fork: true, chars: "", except: false, to: to, or: or}
 fn charAt(source: list, index: int): string => index < source.length ? source[index] : ""
