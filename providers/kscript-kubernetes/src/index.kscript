@@ -11,7 +11,8 @@ export interface Environment {
     name: string, app: string, image: string, context: string, namespace: string,
     replicas: ReplicaCount, port: ServicePort, host: string, ingressClass: string, tlsSecret: string,
     pullSecret: string, secrets: list<string>, health: string, every: ProbeSeconds, timeout: ProbeSeconds,
-    tries: ProbeTries, memory: string, cpu: string, keep: HistoryLimit, wait: WaitSeconds, services: map, action: Action
+    tries: ProbeTries, memory: string, cpu: string, keep: HistoryLimit, wait: WaitSeconds, services: map, action: Action,
+    variables: map
 }
 
 fn label(text: string) {
@@ -39,6 +40,12 @@ fn checkImage(image: string) {
     domain(repo[0])
     for part in repo->skip(1) { label(part) }
     if not parts[1]->containsOnly("0123456789abcdef") => throw Deployment "Image digest must use lowercase hexadecimal digits"
+}
+
+fn variableName(key: string) {
+    let start = "ABCDEFGHIJKLMNOPQRSTUVWXYZ_"
+    if not (key.length >= 1 and key.length <= 128 and key != "KSCRIPT_ENV") => throw Deployment "Variable name is reserved or outside the size limit"
+    if not (start->contains(key[0]) and key->containsOnly(start + "0123456789")) => throw Deployment "Invalid variable name"
 }
 
 fn checkPath(path: string) {
@@ -89,7 +96,7 @@ fn checked(target: Environment): Environment {
     if target->keys() != [
         "action", "app", "context", "cpu", "every", "health", "host", "image", "ingressClass",
         "keep", "memory", "name", "namespace", "port", "pullSecret", "replicas", "secrets",
-        "services", "timeout", "tlsSecret", "tries", "wait"
+        "services", "timeout", "tlsSecret", "tries", "variables", "wait"
     ] => throw Deployment "Unexpected deployment fields"
     label(target.name)
     serviceName(target.app)
@@ -107,10 +114,12 @@ fn checked(target: Environment): Environment {
     }
     if target.pullSecret != "" { label(target.pullSecret) }
     if not (target.secrets.length <= 64 and target.secrets->unique() == target.secrets) => throw Deployment "Supply at most 64 distinct secret names"
-    for key in target.secrets {
-        let start = "ABCDEFGHIJKLMNOPQRSTUVWXYZ_"
-        if not (key.length >= 1 and key.length <= 128 and key != "KSCRIPT_ENV") => throw Deployment "Secret name is reserved or outside the size limit"
-        if not (start->contains(key[0]) and key->containsOnly(start + "0123456789")) => throw Deployment "Invalid secret name"
+    for key in target.secrets { variableName(key) }
+    if target.variables.length > 64 => throw Deployment "Supply at most 64 variables"
+    for key, text in target.variables {
+        variableName(key)
+        if text->type() != "string" => throw Deployment "Environment values must be text"
+        if key in target.secrets => throw Deployment "{key} has a value and is also in secrets:"
     }
     if target.health != "" { checkPath(target.health) }
     let _ = memoryLimit(target.memory)
@@ -131,13 +140,14 @@ export fn block(
     pullSecret: string = "", secrets: list<string>? = null, health: string = "",
     every: ProbeSeconds = 30, timeout: ProbeSeconds = 5, tries: ProbeTries = 3, memory: string = "",
     cpu: string = "", keep: HistoryLimit = 3, wait: WaitSeconds = 120, services: map? = null,
-    action: Action = Action.deploy
+    action: Action = Action.deploy, variables: map? = null
 ): Environment {
     return checked({
         name: name, app: app ?? name, image: image, context: context, namespace: namespace,
         replicas: replicas, port: port, host: host, ingressClass: ingressClass, tlsSecret: tlsSecret,
         pullSecret: pullSecret, secrets: secrets ?? [], health: health, every: every, timeout: timeout,
-        tries: tries, memory: memory, cpu: cpu, keep: keep, wait: wait, services: services ?? {}, action: action
+        tries: tries, memory: memory, cpu: cpu, keep: keep, wait: wait, services: services ?? {}, action: action,
+        variables: variables ?? {}
     })
 }
 
@@ -198,6 +208,8 @@ fn deployment(target: Environment, name: string, worker: map, volumes: list, pri
 
 fn application(target: Environment): map {
     var env = [{name: "KSCRIPT_ENV", value: "prod"}]
+    // Kubernetes would read $(NAME) as another variable.
+    for key, text in target.variables { env = env->push({name: key, value: text->replace("$", "$$")}) }
     for key in target.secrets {
         let ref = {name: target.app + "-secrets", key: key}
         env = env->push({name: key, valueFrom: {secretKeyRef: ref}})
@@ -240,6 +252,7 @@ export fn manifests(target: Environment): map {
 }
 
 // Encode only the bounded, validated tree above. No caller-supplied maps pass through.
+// Only the value of a variable may hold any text.
 fn encode(value: any): string {
     let kind = value->type()
     if kind == "bool" or kind == "int" { return value->toString() }
@@ -249,7 +262,7 @@ fn encode(value: any): string {
     }
     if kind == "list" { return '[' + value->map(encode)->join(",") + ']' }
     if kind != "map" => throw Deployment "Unsupported configuration value"
-    let fields = value->keys()->map(fn(key) => encode(key) + ":" + encode(value[key]))
+    let fields = value->keys()->map(fn(key) => encode(key) + ":" + (key == "value" ? value[key]->toJson() : encode(value[key])))
     return '{' + fields->join(",") + '}'
 }
 
@@ -274,7 +287,7 @@ export fn deploy(name: string, target: Environment): map {
 }
 
 // In an environment block, `deploy(to: kubernetes(...))` lowers to this hook with the setup built so far.
-export interface Source { name: string, kind: string, port: int }
+export interface Source { name: string, kind: string, port: int, required?: list, variables?: map }
 
 export fn destination(
     setup: Source, image: string, context: string, namespace: string = "default",
@@ -285,12 +298,17 @@ export fn destination(
     cpu: string = "", keep: HistoryLimit = 3, wait: WaitSeconds = 120, services: map? = null,
     action: Action = Action.deploy
 ): map {
+    let variables = setup.variables ?? {}
+    for key in setup.required ?? [] {
+        if key in (secrets ?? []) or (variables->get(key) ?? "") != "" => continue
+        throw Deployment "The app requires {key}. Put it in the Secret of the app and name it in secrets:"
+    }
     let listen: ServicePort = port ?? (setup.kind == "site" ? setup.port : 8080)
     return deploy(setup.name, block(
         name: setup.name, image: image, context: context, namespace: namespace,
         app: app, replicas: replicas, port: listen, host: host, ingressClass: ingressClass,
         tlsSecret: tlsSecret, pullSecret: pullSecret, secrets: secrets, health: health,
         every: every, timeout: timeout, tries: tries, memory: memory, cpu: cpu,
-        keep: keep, wait: wait, services: services, action: action
+        keep: keep, wait: wait, services: services, action: action, variables: variables
     ))
 }

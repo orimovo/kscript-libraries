@@ -62,3 +62,5 @@ Build and stage the release separately. This adapter assumes a prepared host, ac
 ## Deploy from a run environment
 
 Inside a [`kscript/run`](../../libraries/kscript-run/README.md) environment, `deploy(to: systemd(host: "stage.example.org", folder: "/srv/shop", release: "0123456789ab"))` lowers to `systemd.destination(setup: ...)` on a compiler with [F13](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f13--deploy-inside-the-environment-block). It takes the same settings as the registration without `name`. The setup supplies the name, and `sitePort` defaults to the site port. The plan matches a registration with the same settings. A child environment must repeat `deploy`.
+
+This target sends no values. A block with `env(set:)`, or with an `env(require:)` name that is not in `secrets`, is refused and the name is given.

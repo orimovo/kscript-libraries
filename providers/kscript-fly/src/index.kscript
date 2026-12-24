@@ -12,13 +12,30 @@ export interface Environment {
     name: string, app: string, image: string, region: string, strategy: Strategy,
     wait: WaitSeconds, memory: string, cpus: CpuCount, machines: MachineCount, port: SitePort, https: bool,
     stopWhenIdle: bool, health: string, every: IntervalSeconds, timeout: int,
-    volume: string, volumeSize: VolumeGiB, action: Action
+    volume: string, volumeSize: VolumeGiB, action: Action, variables: map, secrets: list<string>
 }
 
 fn label(text: string) {
     if not (text.length >= 1 and text.length <= 63) => throw Deployment "Labels must contain 1 to 63 characters"
     if not text->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789-") => throw Deployment "Use lowercase letters, numbers or hyphens in labels"
     if text->startsWith("-") or text->endsWith("-") => throw Deployment "Labels cannot start or end with a hyphen"
+}
+
+fn variableName(key: string) {
+    let start = "ABCDEFGHIJKLMNOPQRSTUVWXYZ_"
+    if not (key.length >= 1 and key.length <= 128 and key != "KSCRIPT_ENV") => throw Deployment "Variable name is reserved or outside the size limit"
+    if not (start->contains(key[0]) and key->containsOnly(start + "0123456789")) => throw Deployment "Invalid variable name"
+}
+
+// The names in `secrets` are set on Fly. Only the values that are no secret enter fly.toml.
+fn checkVariables(variables: map, secrets: list<string>) {
+    if variables.length > 64 or secrets.length > 64 => throw Deployment "Supply at most 64 variables and 64 secret names"
+    for key in secrets { variableName(key) }
+    for key, text in variables {
+        variableName(key)
+        if text->type() != "string" => throw Deployment "Environment values must be text"
+        if key in secrets => throw Deployment "{key} has a value and is also in secrets:"
+    }
 }
 
 fn checkImage(image: string) {
@@ -35,11 +52,13 @@ fn checkImage(image: string) {
 fn checked(target: Environment): Environment {
     if target->keys() != [
         "action", "app", "cpus", "every", "health", "https", "image", "machines", "memory",
-        "name", "port", "region", "stopWhenIdle", "strategy", "timeout", "volume", "volumeSize", "wait"
+        "name", "port", "region", "secrets", "stopWhenIdle", "strategy", "timeout", "variables", "volume",
+        "volumeSize", "wait"
     ] => throw Deployment "Unexpected deployment fields"
     label(target.name)
     label(target.app)
     checkImage(target.image)
+    checkVariables(target.variables, target.secrets)
     if target.region != "" {
         if not (target.region.length == 3 and target.region->containsOnly("abcdefghijklmnopqrstuvwxyz")) => throw Deployment "Region requires three lowercase letters"
     }
@@ -72,13 +91,15 @@ export fn block(
     memory: string = "512mb", cpus: CpuCount = 1, machines: MachineCount = 1,
     port: port? = 8080, https: bool = true, stopWhenIdle: bool = false,
     health: string = "", every: IntervalSeconds = 30, timeout: int = 5,
-    volume: string = "", volumeSize: VolumeGiB = 1, action: Action = Action.deploy
+    volume: string = "", volumeSize: VolumeGiB = 1, action: Action = Action.deploy,
+    variables: map? = null, secrets: list<string>? = null
 ): Environment {
     return checked({
         name: name, app: app, image: image, region: region, strategy: strategy,
         wait: wait, memory: memory, cpus: cpus, machines: machines, port: port ?? 0,
         https: https, stopWhenIdle: stopWhenIdle, health: health, every: every,
-        timeout: timeout, volume: volume, volumeSize: volumeSize, action: action
+        timeout: timeout, volume: volume, volumeSize: volumeSize, action: action,
+        variables: variables ?? {}, secrets: secrets ?? []
     })
 }
 
@@ -87,6 +108,8 @@ export fn config(target: Environment): string {
     var lines = ['app = "' + spec.app + '"']
     if spec.region != "" { lines = lines->push('primary_region = "' + spec.region + '"') }
     lines = lines->push("[env]", '  KSCRIPT_ENV = "prod"')
+    // The escapes of JSON text are also those of TOML.
+    for key, text in spec.variables { lines = lines->push("  " + key + " = " + text->toJson()) }
     if spec.port > 0 {
         let stop = spec.stopWhenIdle ? "stop" : "off"
         let minimum = spec.stopWhenIdle ? 0 : spec.machines
@@ -131,7 +154,7 @@ export fn deploy(name: string, target: Environment): map {
 }
 
 // In an environment block, `deploy(to: fly(...))` lowers to this hook with the setup built so far.
-export interface Source { name: string, kind: string, port: int }
+export interface Source { name: string, kind: string, port: int, required?: list, variables?: map }
 
 export fn destination(
     setup: Source, app: string, image: string, region: string = "",
@@ -139,13 +162,20 @@ export fn destination(
     memory: string = "512mb", cpus: CpuCount = 1, machines: MachineCount = 1,
     port: port? = null, https: bool = true, stopWhenIdle: bool = false,
     health: string = "", every: IntervalSeconds = 30, timeout: int = 5,
-    volume: string = "", volumeSize: VolumeGiB = 1, action: Action = Action.deploy
+    volume: string = "", volumeSize: VolumeGiB = 1, action: Action = Action.deploy,
+    secrets: list<string>? = null
 ): map {
+    let variables = setup.variables ?? {}
+    for key in setup.required ?? [] {
+        if key in (secrets ?? []) or (variables->get(key) ?? "") != "" => continue
+        throw Deployment "The app requires {key}. Set it with fly secrets set and name it in secrets:"
+    }
     let listen: port? = port ?? (setup.kind == "site" ? setup.port : null)
     return deploy(setup.name, block(
         name: setup.name, app: app, image: image, region: region, strategy: strategy,
         wait: wait, memory: memory, cpus: cpus, machines: machines, port: listen,
         https: https, stopWhenIdle: stopWhenIdle, health: health, every: every,
-        timeout: timeout, volume: volume, volumeSize: volumeSize, action: action
+        timeout: timeout, volume: volume, volumeSize: volumeSize, action: action,
+        variables: variables, secrets: secrets
     ))
 }

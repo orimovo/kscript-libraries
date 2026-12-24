@@ -1,6 +1,6 @@
 # Docker Compose plans
 
-[kscript/docker](src/index.kscript) turns a setup and a pinned worker image into Compose JSON. It has no dependencies or host grants. It reads no environment values, writes no files and never runs Docker.
+[kscript/docker](src/index.kscript) turns a setup and a pinned worker image into Compose JSON. It has no dependencies or host grants. It reads no variables of your machine, writes no files and never runs Docker.
 
 ## Render a site
 
@@ -49,6 +49,11 @@ Run `kscript deploy --list` and `kscript deploy --env staging --plan` to inspect
 
 With a compiler that lowers deployment destinations ([F13](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f13--deploy-inside-the-environment-block)), declare the target inside a [`kscript/run`](../../libraries/kscript-run/README.md) environment: `environment staging { run(as: site, entry: "web.kscript", port: 8080) deploy(to: docker(image: pin)) }`. `docker(...)` lowers to `docker.destination(setup: ..., image: ...)`, which renders the setup built so far. The plan matches a registration with the same settings. A child environment must repeat `deploy`.
 
+| In the environment block | What reaches the app |
+| --- | --- |
+| `env(set: {REGION_NAME: "Europe"})` | The value, in the Compose document. The plan shows it, so never put a secret here |
+| `env(require: ["DATABASE_URL"])` | The name. Compose takes the value from the caller, who allows it with `--pass-env DATABASE_URL` |
+
 Use `docker.target(plan, image)` to construct a `docker.Environment`. Calling `docker.deploy("production", target)` with that value checks the setup name and returns four fields for a trusted caller. The `program` is `docker`, `args` selects the project and requests `up --detach --no-build --wait`, `input` supplies the Compose document on standard input and `required` lists the environment variable names. Use this action for long-running workloads. A one-shot process may exit before Compose finishes waiting.
 
 For file-based use, save the string from `docker.compose` as `compose.json` in a dedicated, trusted project directory.
@@ -61,7 +66,7 @@ For file-based use, save the string from `docker.compose` as `compose.json` in a
 - The worker runs as UID/GID 65532 with a read-only root, no additional Linux privileges, all capabilities dropped and `KSCRIPT_ENV=prod`. Select `no`, `on-failure`, `always` or `unless-stopped` for restart. A site publishes only `127.0.0.1:port:port` on the host. Its entry point must listen on a reachable interface **inside** the container, for example the [KScript HTTP worker](../../libraries/kscript-http/README.md) with `--serve --listen-public` and the exact container IPv4 address and port. Loopback-only binding is unreachable through a published port. Wildcard listeners are rejected. Scripts and background services use port zero and publish nothing.
 - Optional site health checks require `curl` in the worker image. Compose runs an HTTP GET on loopback inside the container using the exec form. Use it only when the image also serves the probe on loopback. A single KScript listener bound to the container interface needs a separate probe endpoint or an external check. Supply `/` or slash-separated name segments, up to 240 characters. Interval and timeout each accept 1–3600 seconds and retries accept 1–100. An unhealthy status alone does not trigger a process restart.
 - Up to 32 supporting services share the project network. Each takes only an `image` and starts before the worker. Startup order does not guarantee readiness. Review each image's own defaults. The planner adds no published ports, volumes or environment variables to supporting services.
-- Required worker environment names become Compose expressions such as `${TOKEN:?required}`. Compose resolves them from the caller's environment or env file. Use up to 64 unique names matching `[A-Z_][A-Z0-9_]{0,127}`. The planner reserves `KSCRIPT_ENV` and rejects [process controls](src/index.kscript) such as `PATH`, `HOME`, proxy and certificate settings, and names starting with `LD_`, `DYLD_`, `DOCKER_`, `COMPOSE_`, `XDG_`, `GODEBUG` or `CURL_`. Review the names before supplying any values. Resolved values can appear in container metadata. Application settings and other extra setup fields stay out of the document.
+- Required worker environment names become Compose expressions such as `${TOKEN:?required}`. Compose resolves them from the caller's environment or env file. Values of `env(set:)` or `variables:` are written as they are, and a dollar sign in one is never read as a variable. Use up to 64 unique names matching `[A-Z_][A-Z0-9_]{0,127}`. The planner reserves `KSCRIPT_ENV` and rejects [process controls](src/index.kscript) such as `PATH`, `HOME`, proxy and certificate settings, and names starting with `LD_`, `DYLD_`, `DOCKER_`, `COMPOSE_`, `XDG_`, `GODEBUG` or `CURL_`. Review the names before supplying any values. Resolved values can appear in container metadata. Application settings and other extra setup fields stay out of the document.
 - For independent use, supply a [`docker.Setup`](src/index.kscript) directly. Use empty maps for absent services and health, and an empty list for absent required names. Project names, service names, entry path segments, registry labels, repository segments and health path segments accept 1–63 lowercase ASCII letters, digits and interior hyphens. The name `worker` is reserved for the application service. Entry paths allow up to 240 characters including the extension.
 
 Run `python3 -B tests/docker.py /path/to/kscript` from the repository root to check locked VM and standalone rendering without Docker. The standalone build needs a Rust compiler and native linker.

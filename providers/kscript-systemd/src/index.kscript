@@ -134,7 +134,7 @@ export fn deploy(name: string, target: Environment): map {
 }
 
 // In an environment block, `deploy(to: systemd(...))` lowers to this hook with the setup built so far.
-export interface Source { name: string, kind: string, port: int }
+export interface Source { name: string, kind: string, port: int, required?: list, variables?: map }
 
 export fn destination(
     setup: Source, host: string, folder: string, release: string = "",
@@ -143,6 +143,13 @@ export fn destination(
     unit: string? = null, runAs: string = "kscript", memory: string = "",
     keep: Retention = 3, wait: WaitSeconds = 60, action: Action = Action.deploy
 ): map {
+    // The receiver takes names only. A value that never arrives is worse than a stop.
+    for key, _ in setup.variables ?? {} {
+        throw Deployment "{key} has a value in env(set:), which this target cannot send. Use config or kscript.json, or name it in secrets:"
+    }
+    for key in setup.required ?? [] {
+        if not (key in (secrets ?? [])) => throw Deployment "The app requires {key}. This target makes random keys only: name it in secrets: if one will do"
+    }
     let listen: port? = sitePort ?? (setup.kind == "site" ? setup.port : null)
     return deploy(setup.name, block(
         name: setup.name, host: host, folder: folder, release: release, user: user, port: port,

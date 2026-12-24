@@ -29,3 +29,10 @@ Run `python3 -B providers/kscript-fly/tests/plans.py /path/to/kscript` from the 
 ## Deploy from a run environment
 
 Inside a [`kscript/run`](../../libraries/kscript-run/README.md) environment, `deploy(to: fly(app: "acme-shop-stage", image: pin))` lowers to `fly.destination(setup: ...)` on a compiler with [F13](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f13--deploy-inside-the-environment-block). It takes the same settings as the registration without `name`. The setup supplies the name, and `port` defaults to the site port. The plan matches a registration with the same settings. A child environment must repeat `deploy`.
+
+| In the environment block | What reaches the app |
+| --- | --- |
+| `env(set: {REGION_NAME: "Europe"})` | The value, in `[env]` of the configuration. The plan shows it, so never put a secret here |
+| `env(require: ["DATABASE_URL"])` | Set it with `fly secrets set`, then name it in `secrets: ["DATABASE_URL"]`. A name that is in neither place stops the plan |
+
+A registration takes `variables: {REGION_NAME: "Europe"}` and `secrets:` itself.
