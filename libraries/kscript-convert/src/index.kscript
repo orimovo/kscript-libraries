@@ -24,7 +24,7 @@ fn number(text: string): any {
 }
 
 fn readJson(text: string): any {
-    return text->parseJson() catch Type => throw Json(message: "Not valid JSON, a repeated key, or more than 48 levels, 10,000 items in one list or object, 100,000 values or 1 MiB", line: null)
+    return text->parseJson() catch Type => throw Json(message: "Not valid JSON, a repeated key, or more than 48 levels, 10,000 items in one list or object, 100,000 values or 1 MiB", line: null, row: null)
 }
 
 // ---- YAML: places in the text ----
@@ -33,15 +33,24 @@ fn readJson(text: string): any {
 interface Row { line: int, indent: int, text: string }
 // A place in a line. `at` counts bytes, so that a step costs the same anywhere.
 interface Spot { line: int, at: int }
-// A value that ends inside a line, and the place after it.
-interface Token { value: any, line: int, at: int }
+// A value that ends inside a line, and the place after it. `count` is how many
+// items and brackets there were up to there, unless it is no list or map.
+interface Token { value: any, line: int, at: int, count?: int }
 // A value that ends with its line, and the line after it.
-interface Block { value: any, next: int }
+interface Block { value: any, next: int, count?: int }
 interface Entry { key: string, rest: string }
 
 fn wrong(line: int, message: string): any {
-    throw Yaml "Line {line + 1}: {message}" { line: line + 1 }
+    throw Yaml "Line {line + 1}: {message}" { line: line + 1, row: null }
 }
+
+fn tooLarge(): any {
+    throw Limit(message: "YAML that takes more than 1 MiB as one value", line: null, row: null)
+}
+
+// A script has 50 million steps and cannot catch the end of them, so this limit
+// comes first. A bracket takes about as long to read as an item.
+fn counted(count: int, line: int): int => count > 100000 ? wrong(line, "more than 100,000 items and brackets in all") : count
 
 // How many spaces a line starts with.
 fn margin(line: string): int {
@@ -68,7 +77,7 @@ fn rowAt(lines: list<string>, from: int): Row? {
         if text == "" or text->startsWith("#") { continue }
         let indent = lines[i]->indexOf(text)
         if margin(lines[i]) != indent { return wrong(i, "indent with spaces, not tabs") }
-        if indent == 0 and (text->startsWith("---") or text->startsWith("...")) and text->slice(3, 4)->trim() == "" {
+        if indent == 0 and isMark(text) {
             for later in lines->skip(i + 1)->push(text->slice(3)) {
                 if uncomment(later->trim()) != "" { return wrong(i, "one document at a time. Split the text at its --- lines") }
             }
@@ -79,14 +88,17 @@ fn rowAt(lines: list<string>, from: int): Row? {
     return null
 }
 
-fn isItem(text: string): bool => text == "-" or text->startsWith("- ")
+fn isItem(text: string): bool => text == "-" or text->startsWith("- ") or text->startsWith("-\t")
+
+// A line that starts or ends a document.
+fn isMark(line: string): bool => (line->startsWith("---") or line->startsWith("...")) and line->slice(3, 4)->trim() == ""
 
 // One ASCII character, "" at the end of the line, or null for a wider one.
 fn charAt(data: bytes, at: int): string? => data->slice(at, at + 1)->utf8Text()
 
-// The next 125 to 128 bytes, cut between two characters.
-fn stretch(data: bytes, at: int): string {
-    for end in at + 128..at + 124 by -1 {
+// The next `most` bytes or up to 3 fewer, cut between two characters.
+fn stretch(data: bytes, at: int, most: int): string {
+    for end in at + most..at + most - 4 by -1 {
         let text = data->slice(at, end)->utf8Text()
         if text != null { return text }
     }
@@ -100,7 +112,7 @@ fn plainStart(text: string, line: int): string {
     let first = text->first()
     if first == "&" or first == "*" { return wrong(line, "anchors and aliases are not read. Write the value out, or quote text that starts with {first}") }
     if first == "!" { return wrong(line, "tags are not read. Quote text that starts with !") }
-    if ",]}#|>%@`\"'"->contains(first) or text == "?" or text->startsWith("? ") { return wrong(line, "quote text that starts with {first}") }
+    if ",]}#|>%@`\"'"->contains(first) or text == "?" or text->startsWith("? ") or text->startsWith("?\t") { return wrong(line, "quote text that starts with {first}") }
     return text
 }
 
@@ -110,7 +122,7 @@ fn plain(text: string, line: int): any {
     if text in ["false", "False", "FALSE"] { return false }
     let _ = plainStart(text, line)
     if isItem(text) { return wrong(line, "start a list on the next line, or write it as [a, b]") }
-    if text->contains(": ") or text->endsWith(":") { return wrong(line, "quote text that holds a colon and a space") }
+    if text->contains(": ") or text->contains(":\t") or text->endsWith(":") { return wrong(line, "quote text that holds a colon and a space") }
     if not "0123456789+-."->contains(text->first()) { return text }
     let digits = text->startsWith("-") or text->startsWith("+") ? text->slice(1) : text
     // Readers disagree about 010, 0o10, 0x10 and 0b10.
@@ -134,11 +146,16 @@ fn unicode(n: int): string? {
 // Resolves the escapes of double quotes. JSON has most of them, so the others
 // are rewritten as JSON.
 fn unescape(text: string, line: int): string {
-    if not text->contains("\\") { return text }
-    let direct = ('"' + text->replace("\t", "\\t") + '"')->parseJson() catch Type => null
+    let escapes = text->countOf("\\")
+    if escapes == 0 { return text }
+    // A tab becomes two characters on the way, and an escape at most six more.
+    let full = size(text) + text->countOf("\t")
+    if full > maxBytes() { return tooLarge() }
+    let direct = text->contains("\\\t") ? null : ('"' + text->replace("\t", "\\t") + '"')->parseJson() catch Type => null
     if direct != null { return direct }
-    if text->countOf("\\") >= maxItems() { return wrong(line, "more than 10,000 escapes in one text") }
-    let others = {"0": "\\u0000", a: "\\u0007", v: "\\u000b", e: "\\u001b", " ": " ", N: "\\u0085", "_": "\\u00a0", L: "\\u2028", P: "\\u2029", x: "\\u00"}
+    if escapes >= maxItems() { return wrong(line, "more than 10,000 escapes in one text") }
+    if full + 6 * escapes > maxBytes() { return tooLarge() }
+    let others = {"\t": "\\t", "0": "\\u0000", a: "\\u0007", v: "\\u000b", e: "\\u001b", " ": " ", N: "\\u0085", "_": "\\u00a0", L: "\\u2028", P: "\\u2029", x: "\\u00"}
     let parts = text->split("\\")
     var out = [parts[0]]
     var i = 1
@@ -183,7 +200,10 @@ fn quoted(lines: list<string>, first: bytes, opened: int, from: int): Token {
     var parts = []
     var ends = 0
     while true {
-        at += size(stretch(data, at)->before(mark)->before("\\"))
+        // Escapes that could hide the end are masked, all others hide nothing.
+        let near = stretch(data, at, 128)
+        let part = (double ? near->replace("\\\\", "__")->replace("\\\"", "__") : near->replace("''", "__"))->before(mark)
+        at += size(part) - (double and part->endsWith("\\") ? 1 : 0)
         let c = charAt(data, at)
         if c == mark {
             if double or charAt(data, at + 1) != "'" { break }
@@ -198,7 +218,7 @@ fn quoted(lines: list<string>, first: bytes, opened: int, from: int): Token {
                 ends = c == "" ? 1 : 0
             } else { ends = ends == 0 ? 2 : ends + 1 }
             line += 1
-            if line == lines.length { return wrong(opened, "a quote that is never closed") }
+            if line == lines.length or isMark(lines[line]) { return wrong(opened, "a quote that is never closed") }
             data = lines[line]->toBytes()
             at = 0
             start = 0
@@ -220,7 +240,8 @@ fn blockText(lines: list<string>, row: Row, indent: int): Block {
     if header.length > 2 or digits.length > 1 or not digits->containsOnly("123456789") or (keep and strip) {
         return wrong(row.line, "only an indentation from 1 to 9 and - or + can follow | or >")
     }
-    var width = digits == "" ? 0 : indent->max(0) + digits->toInt()
+    // How far the text is indented, or -1 until its first line.
+    var width = digits == "" ? -1 : indent->max(0) + digits->toInt()
     var parts = []
     // Empty lines at the end, which only + keeps.
     var ends = 0
@@ -230,10 +251,10 @@ fn blockText(lines: list<string>, row: Row, indent: int): Block {
         let line = lines[i]
         let own = line->trim() == "" ? -1 : margin(line)
         if own >= 0 {
-            if width == 0 { width = own }
-            if own <= indent or own < width { break }
+            if width < 0 { width = own }
+            if own <= indent or own < width or isMark(line) { break }
         }
-        let text = width > 0 ? line->slice(width) : ""
+        let text = width < 0 ? "" : line->slice(width)
         if own < 0 and text == "" { ends += 1 }
         else {
             // Lines that are indented further keep their line breaks.
@@ -263,7 +284,7 @@ fn skip(lines: list<string>, from: bytes, opened: int, start: Spot): Spot {
         let c = charAt(data, at)
         if c == "" {
             line += 1
-            if line == lines.length { break }
+            if line == lines.length or isMark(lines[line]) { break }
             data = lines[line]->toBytes()
             at = 0
         } else if c == " " or c == "\t" { at += 1 }
@@ -277,20 +298,51 @@ fn skip(lines: list<string>, from: bytes, opened: int, start: Spot): Spot {
 fn word(data: bytes, line: int, from: int): Token {
     var at = from
     while true {
-        at += size(stretch(data, at)->before(",")->before("[")->before("]")->before("\{")->before("\}")->before(":")->before("#"))
-        let c = charAt(data, at)
-        if c == null { continue }
-        if ",[]\{\}"->contains(c) { break }
-        if c == ":" and " \t,[]\{\}"->contains(charAt(data, at + 1) ?? "x") { break }
-        if c == "#" and at > from and " \t"->contains(charAt(data, at - 1) ?? "x") { break }
-        if c == ":" or c == "#" { at += 1 }
+        let near = stretch(data, at, 128)
+        let part = near->before(",")->before("[")->before("]")->before("\{")->before("\}")->before(": ")->before(":\t")->before(" #")->before("\t#")
+        at += size(part)
+        if part.length < near.length or at == data.length { break }
+        // A mark of two characters can lie on the cut.
+        if part.length > 1 and " \t:"->contains(part->last()) { at -= 1 }
     }
+    // A colon before one of the marks, or at the end of the line, ends a key.
+    if at > from and charAt(data, at) != ":" and charAt(data, at - 1) == ":" { at -= 1 }
     let text = (data->slice(from, at)->utf8Text() ?? "")->trim()
     if text == "" { return wrong(line, "a value is missing") }
     return {value: text, line: line, at: at}
 }
 
-fn flow(lines: list<string>, first: bytes, opened: int, from: int, depth: int): Token {
+// A short list or map of plain words, which is how most are written, all at
+// once. Null for any other.
+fn words(data: bytes, line: int, from: int, object: bool, before: int): Token? {
+    let near = stretch(data, from, 2048)
+    let inner = near->before(object ? "\}" : "]")
+    if inner.length == near.length { return null }
+    for mark in ["[", "]", "\{", "\}", "\"", "'", "#", "\t"] {
+        if inner->contains(mark) { return null }
+    }
+    let parts = inner->split(",")
+    var fields = {}
+    var items = []
+    for i in 0..parts.length {
+        var text = parts[i]->trim()
+        // Only the last comma can have nothing after it.
+        if text == "" and i == parts.length - 1 { break }
+        let key = object ? text->before(": ") : ""
+        if object { text = text->slice(key.length + 1)->trim() }
+        if text == "" or text->contains(": ") { return null }
+        if not object {
+            items->push(plain(text, line))
+            continue
+        }
+        let name = plainKey(key->trim(), line)
+        if name == "" or fields->has(name) { return null }
+        fields = fields->set(name, plain(text, line))
+    }
+    return {value: object ? fields : items, line: line, at: from + size(inner) + 1, count: counted(before + 1 + items.length + fields.length, line)}
+}
+
+fn flow(lines: list<string>, first: bytes, opened: int, from: int, depth: int, before: int): Token {
     let mark = charAt(first, from)
     if mark == '"' or mark == "'" { return quoted(lines, first, opened, from) }
     if mark != "[" and mark != "\{" {
@@ -299,17 +351,29 @@ fn flow(lines: list<string>, first: bytes, opened: int, from: int, depth: int): 
     }
     if depth > maxDepth() { return wrong(opened, "more than 48 levels") }
     let object = mark == "\{"
+    let short = words(first, opened, from + 1, object, before)
+    if short != null { return short }
     let close = object ? "\}" : "]"
     var data = first
     var line = opened
     var at = from
     var fields = {}
     var items = []
+    var count = before + 1
 
     // Goes on from there to the next character that counts, and returns it.
     fn go(place: int, to: int): string {
         if place != line { data = lines[place]->toBytes() }
-        let next = skip(lines, data, opened, {line: place, at: to})
+        line = place
+        at = to
+        var c = charAt(data, at)
+        // Most often there is one space, or none.
+        if c == " " {
+            at += 1
+            c = charAt(data, at)
+        }
+        if c == null or not " \t#"->contains(c) { return c ?? "" }
+        let next = skip(lines, data, opened, {line: place, at: at})
         if next.line != place { data = lines[next.line]->toBytes() }
         line = next.line
         at = next.at
@@ -327,15 +391,16 @@ fn flow(lines: list<string>, first: bytes, opened: int, from: int, depth: int): 
             if go(name.line, name.at) != ":" { return wrong(line, "expected a colon and a space after a key") }
             c = go(line, at + 1)
         }
-        let item = flow(lines, data, line, at, depth + 1)
+        let item = flow(lines, data, line, at, depth + 1, count)
         if items.length == maxItems() or fields.length == maxItems() { return wrong(line, "more than 10,000 items in one list or map") }
+        count = counted((item.count ?? count) + 1, line)
         if object { fields = fields->set(key, item.value) }
         else { items->push(item.value) }
         c = go(item.line, item.at)
         if c == "," { c = go(line, at + 1) }
         else if c != close { return wrong(line, "expected a comma or {close}") }
     }
-    return {value: object ? fields : items, line: line, at: at + 1}
+    return {value: object ? fields : items, line: line, at: at + 1, count: count}
 }
 
 // What stands after a value on its last line.
@@ -357,24 +422,38 @@ fn entryOf(lines: list<string>, row: Row): Entry? {
         let name = quoted(lines, row.text->toBytes(), row.line, 0)
         if name.line != row.line { return null }
         let rest = restOf(lines, row, name)->trim()
-        return rest == ":" or rest->startsWith(": ") ? {key: name.value, rest: rest->slice(1)->trim()} : null
+        return rest == ":" or rest->startsWith(": ") or rest->startsWith(":\t") ? {key: name.value, rest: rest->slice(1)->trim()} : null
     }
     if first == "[" or first == "\{" { return null }
-    let head = row.text->contains(": ") ? row.text->before(": ") : row.text->endsWith(":") ? row.text->slice(0, -1) : ""
+    var head = row.text->before(": ")->before(":\t")
+    if head.length == row.text.length { head = head->endsWith(":") ? head->slice(0, -1) : "" }
     let key = head->trim()
     if key == "" or uncomment(key) != key { return null }
     return {key: plainKey(key, row.line), rest: row.text->slice(head.length + 1)->trim()}
 }
 
+// JSON on one line is YAML too, and the host reads it faster. The brackets
+// around it make the host count the levels above. Null for anything else.
+fn compactJson(text: string, depth: int): any {
+    if not text->endsWith("]") and not text->endsWith("\}") { return null }
+    let above = (depth - 1)->max(0)->min(maxDepth())
+    var value: any = ("["->repeat(above) + text + "]"->repeat(above))->parseJson() catch Type => null
+    if value == null { return null }
+    for _ in 0..above { value = value[0] }
+    return value
+}
+
 // Reads the value of an entry that is indented by `indent`.
-fn scalar(lines: list<string>, row: Row, indent: int, depth: int): Block {
+fn scalar(lines: list<string>, row: Row, indent: int, depth: int, before: int): Block {
     let first = row.text->first()
     if first == "|" or first == ">" { return blockText(lines, row, indent) }
     if "\"'[\{"->contains(first) {
-        let token = flow(lines, row.text->toBytes(), row.line, 0, depth)
+        let data = compactJson(uncomment(row.text), depth)
+        if data != null { return {value: data, next: row.line + 1} }
+        let token = flow(lines, row.text->toBytes(), row.line, 0, depth, before)
         let rest = restOf(lines, row, token)
         if rest->startsWith("#") or uncomment(rest->trim()) != "" { return wrong(token.line, "text after the end of a value") }
-        return {value: token.value, next: token.line + 1}
+        return {value: token.value, next: token.line + 1, count: token.count}
     }
     // Plain text goes on over the lines that are indented more, up to a comment.
     var parts = [plainStart(uncomment(row.text), row.line)]
@@ -394,17 +473,18 @@ fn scalar(lines: list<string>, row: Row, indent: int, depth: int): Block {
     return {value: plain(parts->join(""), row.line), next: line + 1}
 }
 
-fn node(lines: list<string>, row: Row, indent: int, depth: int): Block {
-    return isItem(row.text) or entryOf(lines, row) != null ? block(lines, row, depth) : scalar(lines, row, indent, depth)
+fn node(lines: list<string>, row: Row, indent: int, depth: int, before: int): Block {
+    return isItem(row.text) or entryOf(lines, row) != null ? block(lines, row, depth, before) : scalar(lines, row, indent, depth, before)
 }
 
 // Reads the entries that share the indentation of the first one.
-fn block(lines: list<string>, first: Row, depth: int): Block {
+fn block(lines: list<string>, first: Row, depth: int, before: int): Block {
     if depth > maxDepth() { return wrong(first.line, "more than 48 levels") }
     let indent = first.indent
     let sequence = isItem(first.text)
     var fields = {}
     var items = []
+    var count = before
     var row: Row? = first
     while row != null and row.indent == indent and isItem(row.text) == sequence {
         let entry: Entry? = sequence ? {key: "", rest: row.text->slice(1)->trim()} : entryOf(lines, row)
@@ -413,25 +493,29 @@ fn block(lines: list<string>, first: Row, depth: int): Block {
         let rest: Row = {line: row.line, indent: indent + row.text.length - entry.rest.length, text: entry.rest}
         var found: Block = {value: "", next: row.line + 1}
         if uncomment(entry.rest) != "" {
-            found = sequence ? node(lines, rest, indent, depth + 1) : scalar(lines, rest, indent, depth + 1)
+            found = sequence ? node(lines, rest, indent, depth + 1, count) : scalar(lines, rest, indent, depth + 1, count)
+            // The width of a tab is anyone's guess, so entries cannot follow one.
+            if sequence and row.text->slice(0, -entry.rest.length)->contains("\t") and (isItem(entry.rest) or entryOf(lines, rest) != null) { return wrong(row.line, "indent with spaces, not tabs") }
         } else {
             let child = rowAt(lines, row.line + 1)
             // The items of a list can stand under the key itself.
             if child != null and (child.indent > indent or (not sequence and child.indent == indent and isItem(child.text))) {
-                found = node(lines, child, indent, depth + 1)
+                found = node(lines, child, indent, depth + 1, count)
             } else if sequence { return wrong(row.line, "a list item without a value") }
         }
+        count = counted((found.count ?? count) + 1, row.line)
         if sequence { items->push(found.value) }
         else { fields = fields->set(entry.key, found.value) }
         row = rowAt(lines, found.next)
     }
     if row != null and row.indent > indent { return wrong(row.line, "indentation that fits no entry") }
-    return {value: sequence ? items : fields, next: row == null ? lines.length : row.line}
+    return {value: sequence ? items : fields, next: row == null ? lines.length : row.line, count: count}
 }
 
-// 1e300 has 301 digits as a value. This is the most that numbers like it add.
+// 1e300 has 301 digits as a value, and 1e-300 as many zeros. This is the most
+// that numbers like them add.
 fn exponents(text: string): int {
-    var shape = "\n" + text->replace("E", "e")->replace("e+", "e")->replace("e0", "e")->replace(".", "0")
+    var shape = "\n" + text->replace("E", "e")->replace("e+", "e")->replace("e-", "e")->replace("e0", "e")->replace(".", "0")
     if not shape->contains("e") { return 0 }
     for digit in "123456789" { shape = shape->replace(digit, "0") }
     shape = shape->replace("e000", "e;")->replace("e00", "e:")
@@ -446,10 +530,10 @@ fn exponents(text: string): int {
 fn readYaml(text: string): any {
     let clean = text->replace("\r\n", "\n")
     let count = clean->countOf("\n") + 1
-    if count > maxItems() => throw Limit(message: "YAML with more than 10,000 lines", line: null)
+    if count > maxItems() => throw Limit(message: "YAML with more than 10,000 lines", line: null, row: null)
     // What the value can take up: a line, an item, a null and an escape grow a little.
     let more = 2 * count + clean->countOf(",") + 3 * clean->countOf("~") + clean->countOf("\\") + exponents(clean)
-    if size(clean) + more > maxBytes() => throw Limit(message: "YAML that takes more than 1 MiB as one value", line: null)
+    if size(clean) + more > maxBytes() { return tooLarge() }
     for code in 0..32 {
         let char = unicode(code) ?? ""
         if char != "\n" and char != "\t" and clean->contains(char) { return wrong(clean->before(char)->countOf("\n"), "a control character. Write it as an escape in double quotes") }
@@ -463,7 +547,7 @@ fn readYaml(text: string): any {
     // One --- can stand before the document.
     var from = 0
     while from < lines.length and uncomment(lines[from]->trim()) == "" { from += 1 }
-    if from < lines.length and (lines[from] + " ")->startsWith("--- ") {
+    if from < lines.length and lines[from]->startsWith("---") and isMark(lines[from]) {
         if uncomment(lines[from]->slice(3)->trim()) != "" { return wrong(from, "start the document on the line after ---") }
         from += 1
     }
@@ -472,7 +556,7 @@ fn readYaml(text: string): any {
     if first.indent != 0 { return wrong(first.line, "the first entry is indented") }
     var result: Block = {value: null, next: first.line + 1}
     if "\"'[\{|>"->contains(first.text->first()) or isItem(first.text) or entryOf(lines, first) != null {
-        result = node(lines, first, -1, 1)
+        result = node(lines, first, -1, 1, 0)
     } else {
         // Plain text on its own is far more often an entry without its colon.
         let value = plain(uncomment(first.text), first.line)
@@ -486,17 +570,25 @@ fn readYaml(text: string): any {
 
 // ---- CSV ----
 
+// Blank lines can come before a header of several columns.
+fn badHeader(text: string, names: list<string>, message: string): any {
+    let lines = text->slice(0, 8192)->split("\n")
+    var line = 1
+    while names.length > 1 and line < lines.length and lines[line - 1] in ["", "\r"] { line += 1 }
+    throw Csv(message: "Line {line}: {message}", line: line, row: null)
+}
+
 fn readCsv(text: string, header: bool, separator: records.Separator, numbers: list<string>): any {
     let decoded = records.decode(text, separator: separator)
     let message = decoded.message ?? ""
-    if decoded.error == records.Error.limit => throw Limit(message: message, line: decoded.line)
-    if decoded.error != null => throw Csv(message: message, line: decoded.line)
+    if decoded.error == records.Error.limit => throw Limit(message: message, line: decoded.line, row: null)
+    if decoded.error != null => throw Csv(message: message, line: decoded.line, row: null)
     let rows = decoded.rows
-    if not header and numbers.length > 0 => throw Csv(message: "numbers names columns, so it needs the header", line: null)
+    if not header and numbers.length > 0 => throw Csv(message: "numbers names columns, so it needs the header", line: null, row: null)
     if not header or rows.length == 0 => return rows
     let names = rows[0]
-    if "" in names or names->unique().length != names.length => throw Csv(message: "Line 1: a column name that is empty or there twice", line: 1)
-    if numbers->difference(names).length > 0 => throw Csv(message: "Line 1: a column of numbers is not in the header", line: 1)
+    if "" in names or names->unique().length != names.length => return badHeader(text, names, "a column name that is empty or there twice")
+    if numbers->difference(names).length > 0 => return badHeader(text, names, "a column of numbers is not in the header")
     // Each row repeats the names, so a table grows when it becomes maps.
     let heading = size(names->join("")) + 2 * names.length
     var total = 0
@@ -518,7 +610,7 @@ fn readCsv(text: string, header: bool, separator: records.Separator, numbers: li
     return result
 }
 
-/// Reads JSON, YAML or CSV text as data. CSV uses its first row as names unless header is false, takes another separator, and turns the columns listed in numbers into numbers, with null for an empty cell. Throws Json, Yaml or Csv with the line or row for text it cannot read, and Limit for more than one value can hold.
+/// Reads JSON, YAML or CSV text as data. CSV uses its first row as names unless header is false, takes another separator, and turns the columns listed in numbers into numbers, with null for an empty cell. Throws Json, Yaml or Csv for text it cannot read, and Limit for more than one value can hold. Each has a line and a row, which are null when not known.
 export fn convert(self: string, from: Format, header: bool = true, separator: records.Separator = comma, numbers?: list<string>): any {
     let text = self->startsWith("\ufeff") ? self->slice(1) : self
     if from == Format.json => return readJson(text)
@@ -531,7 +623,7 @@ export fn convert(self: string, from: Format, header: bool = true, separator: re
 // Adds a piece to a running size, and stops before a value the host refuses.
 fn grown(total: int, text: string, more: int): int {
     let next = total + size(text) + more
-    if next > maxBytes() => throw Limit "The text would take more than 1 MiB"
+    if next > maxBytes() => throw Limit(message: "The text would take more than 1 MiB", line: null, row: null)
     return next
 }
 
@@ -548,13 +640,13 @@ fn weight(value: any): int {
 }
 
 fn compact(value: any): string {
-    if weight(value) > maxBytes() => throw Limit "The value would take more than 1 MiB as JSON"
+    if weight(value) > maxBytes() => throw Limit(message: "The value would take more than 1 MiB as JSON", line: null, row: null)
     return value->toJson()
 }
 
 // A value as plain data. What JSON leaves out, such as a hidden field, stays out.
 fn dataOf(value: any): any {
-    return compact(value)->parseJson() catch Type => throw Limit "More than 48 levels or 100,000 values"
+    return compact(value)->parseJson() catch Type => throw Limit(message: "More than 48 levels or 100,000 values", line: null, row: null)
 }
 
 fn holds(value: any): bool => value->type() in ["list", "map"] and value.length > 0
@@ -580,7 +672,7 @@ fn spread(value: any, pad: string): string {
 fn guarded(text: string): string {
     var json = text->toJson()
     if size(json) == json.length and not json->contains("\u007f") { return json }
-    for code in (127..160)->union([8232, 8233, 65279]) {
+    for code in (127..160)->union([8232, 8233, 65279, 65534, 65535]) {
         let char = unicode(code) ?? ""
         if not json->contains(char) { continue }
         let _ = grown(0, json, 6 * json->countOf(char))
@@ -645,40 +737,44 @@ fn outline(value: any, pad: string): string {
 
 // Writes a list of lists, or a list of maps under the names of their keys.
 fn table(value: any, separator: records.Separator): string {
-    if value->type() != "list" => throw Csv "Only a list of rows can become CSV"
+    if value->type() != "list" => throw Csv(message: "Only a list of rows can become CSV", line: null, row: null)
     var items = []
     var seen = {}
     var maps = 0
     for each in value {
         // A row on its own, so that a long table stays within the limits of JSON.
         let row = dataOf([each])[0]
-        if not (row->type() in ["list", "map"]) => throw Csv(message: "Row {items.length + 1}: neither a list nor a map", row: items.length + 1)
+        // Rows count as in the text, where the names come first.
+        let number = items.length + (maps > 0 ? 2 : 1)
+        if not (row->type() in ["list", "map"]) => throw Csv(message: "Row {number}: neither a list nor a map", line: null, row: number)
         if row->type() == "map" {
             maps += 1
             for name in row->keys() { if not seen->has(name) { seen = seen->set(name, true) } }
         }
         items->push(row)
     }
-    if maps > 0 and maps < items.length => throw Csv "Rows that are partly lists and partly maps"
+    if maps > 0 and maps < items.length => throw Csv(message: "Rows that are partly lists and partly maps", line: null, row: null)
+    if maps == maxItems() => throw Limit(message: "Row 10001: more than 10,000 rows with the names", line: null, row: maxItems() + 1)
     let names = seen->keys()
     var rows = []
     if maps > 0 { rows->push(names) }
     for i in 0..items.length {
+        let number = rows.length + 1
         var row = []
         for cell in maps == 0 ? items[i] : names->map(fn(name) => items[i]->get(name)) {
-            if cell->type() in ["list", "map"] => throw Csv(message: "Row {i + 1}: a cell that holds a list or a map", row: i + 1)
+            if cell->type() in ["list", "map"] => throw Csv(message: "Row {number}: a cell that holds a list or a map", line: null, row: number)
             row->push(cell == null ? "" : cell->type() == "string" ? cell : cell->toJson())
         }
         rows->push(row)
     }
     let encoded = records.encode(rows, separator: separator)
     let message = encoded.message ?? ""
-    if encoded.error == records.Error.limit => throw Limit(message: message, row: encoded.row)
-    if encoded.error != null => throw Csv(message: message, row: encoded.row)
+    if encoded.error == records.Error.limit => throw Limit(message: message, line: null, row: encoded.row)
+    if encoded.error != null => throw Csv(message: message, line: null, row: encoded.row)
     return encoded.text
 }
 
-/// Writes a value as JSON, YAML or CSV text that convert reads back. JSON is compact, or has two spaces a level when indented. YAML is always laid out on lines and quotes text that a reader could take for something else. CSV takes a list of lists, or of maps, whose names become the first row. Throws Limit for text of more than 1 MiB and Csv for a value that is no table.
+/// Writes a value as JSON, YAML or CSV text that convert reads back within its limits. JSON is compact, or has two spaces a level when indented. YAML is always laid out on lines and quotes text that a reader could take for something else. CSV takes a list of lists, or of maps, whose names become the first row. Throws Limit for text of more than 1 MiB and Csv for a value that is no table.
 export fn encode(value: any, to: Format, indented: bool = false, separator: records.Separator = comma): string {
     if to == Format.csv => return table(value, separator)
     if to == Format.json => return indented ? spread(dataOf(value), "") : compact(value)

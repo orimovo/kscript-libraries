@@ -45,6 +45,20 @@ fn testFlow() {
         assert(refused(bad, yaml) == "Yaml 1")
     }
     assert(refused("a: [1\nb: 2]", yaml) == "Yaml 2")
+    // The same with words and with JSON, which are read in one piece.
+    assert(yaml("- [a:b, c d, x#y, 1, ~, ]\n- \{a:b: c, d : 1, \}\n- [ ]\n- [\"a\", \{\"b\": [1]\}]") == [["a:b", "c d", "x#y", 1, null], {"a:b": "c", d: 1}, [], ["a", {b: [1]}]])
+    let long = "x:"->repeat(100) + "y"
+    assert(yaml("[{long}, 'a', {long}]") == [long, "a", long])
+    let named = yaml("\{{long}: {long}, 'a': 1\}")
+    assert(named->get(long) == long and named.a == 1)
+}
+
+// A tab can stand after a colon or a dash, but an entry needs spaces.
+fn testTabs() {
+    assert(yaml("a:\t1\nb:\t\{c: 2\}\n'd':\te\nf\t:\tg") == {a: 1, b: {c: 2}, d: "e", f: "g"})
+    assert(yaml("-\ta\n-\t[b]") == ["a", ["b"]])
+    for bad in ["-\ta: 1", "-\t- a", "- -\ta: 1", "a:\tb: c", "a:\tb:\tc", "?\ta"] { assert(refused(bad, yaml) == "Yaml 1") }
+    assert(yaml("a: \"x\\\ty\\\\\t\"") == {a: "x\ty\\\t"})
 }
 
 // Quotes, which can go on over lines.
@@ -72,6 +86,8 @@ fn testText() {
         a: "one\n  two\n\n# three\n", b: "one two\nthree\n", c: "one", d: "one\n\n", e: "  one\n",
     })
     assert(yaml("a: one\n  two\n\n  three\nb:\n  one") == {a: "one two\nthree", b: "one"})
+    // Text on its own can start at the margin.
+    assert(yaml("|\na: 1\n  b\n...\n") == "a: 1\n  b\n" and yaml("--- # note\n>-\na\nb") == "a b")
     for bad in ["a: b: c\n  d", "a: - b\n  c", "a: |x\n  b", "a: |0\n  b", "a: |+-\n  b"] { assert(refused(bad, yaml) == "Yaml 1") }
 }
 
@@ -81,6 +97,7 @@ fn testDocuments() {
     assert(yaml("'text'") == "text" and yaml("12") == 12 and yaml("") == {})
     assert(refused("a: 1\n---\nb: 2", yaml) == "Yaml 2")
     assert(refused("--- a", yaml) == "Yaml 1")
+    for bad in ["a: 'b\n---\nc'", "a: \"b\n...\nc\"", "a: [\n---\n]"] { assert(refused(bad, yaml) == "Yaml 1") }
 }
 
 // Anchors, tags and merge keys are errors and never text. So is a number that
@@ -113,6 +130,17 @@ fn testLimits() {
     assert(("a: 1\n#" + "\n#"->repeat(9998))->convert(from: yaml) == {a: 1})
     assert(refused("a: 1\n#" + "\n#"->repeat(9999), yaml) == "Limit 0")
     assert(refused("a: " + "x"->repeat(1048570), yaml) == "Limit 0")
+    // Many small steps, which no script could catch the end of.
+    let colons = ":x"->repeat(500000)
+    assert(yaml("[{colons}]")[0] == colons)
+    assert(yaml("a: '" + "''"->repeat(500000) + "'").a.length == 500000)
+    let row = "- [" + "123, "->repeat(9) + "456]\n"
+    assert(yaml(row->repeat(9000))[8999][9] == 456)
+    assert(refused(("- [" + "~,"->repeat(998) + "]\n")->repeat(101), yaml) == "Yaml 101")
+    // Values that take more space than their text.
+    assert(refused("- 1e-300\n"->repeat(9999), yaml) == "Limit 0")
+    assert(refused("a: \"\\n" + "\t"->repeat(600000) + "\"", yaml) == "Limit 0")
+    assert(refused("a: \"" + "\\N"->repeat(9000) + "x"->repeat(1000000) + "\"", yaml) == "Limit 0")
     let service = "  - name: web   # note\n    image: 'nginx:1.25'\n    ports: [80, 443]\n    env:\n    - KEY=value\n    - \"a: b\"\n    run: |\n      one\n      two\n    ok: true\n"
     let services = yaml("services:\n" + service->repeat(100)).services
     assert(services.length == 100)
@@ -149,6 +177,9 @@ fn testCsv() {
     }
     let unknown = "cost\n1"->convert(from: csv, numbers: ["price"]) catch Csv => err.line
     assert(unknown == 1)
+    assert(refused("\n\r\na,a\n1,2", csv) == "Csv 3")
+    let limited = ("a\n" + "1\n"->repeat(9999))->convert(from: csv, numbers: ["b"]) catch Csv => [err.line, err.row]
+    assert(limited == [1, null])
     for bad in ["a,\n1,2", "a,b\n1,2\n3", "a\n\"b"] { assert(refused(bad, csv)->startsWith("Csv ")) }
     assert(refused("a,b\n1,2\n3", csv) == "Csv 3")
     let table = ("name,count\n" + "plum,1\n"->repeat(9999))->convert(from: csv, numbers: ["count"])
@@ -191,6 +222,14 @@ fn testWriting() {
         let failure = formats.encode(bad, to: csv) catch Csv => err.type
         assert(failure == "Csv")
     }
+    // A row counts as in the text, and every error has a row.
+    fn failed(value: any): any => formats.encode(value, to: csv) catch => [err.type, err.line, err.row]
+    assert(failed([{a: "x"}, {a: "\u0001"}]) == ["Csv", null, 3])
+    assert(failed([{a: "x"}, {a: [1]}]) == ["Csv", null, 3])
+    assert(failed([["x"], [[1]]]) == ["Csv", null, 2])
+    assert(failed(5) == ["Csv", null, null])
+    let most = ("[" + "\{\"a\":1\},"->repeat(9999) + "\{\"a\":1\}]")->convert(from: json)
+    assert(failed(most) == ["Limit", null, 10001])
     fn tooLarge(value: any, to: formats.Format): string => formats.encode(value, to: to, indented) catch Limit => err.type
     assert(tooLarge(["\n"->repeat(600000)], json) == "Limit")
     assert(tooLarge(["\u0085"->repeat(300000)], yaml) == "Limit")
@@ -210,6 +249,7 @@ fn testHidden() {
 
 testBlocks()
 testFlow()
+testTabs()
 testQuotes()
 testComments()
 testLists()

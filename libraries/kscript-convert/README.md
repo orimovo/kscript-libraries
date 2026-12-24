@@ -55,13 +55,13 @@ echo formats.encode([{fruit: "apple", price: 3}], to: csv)
 | `formats.encode(value, to: yaml)` | YAML on lines. Text is quoted when a reader could take it for something else |
 | `formats.encode(rows, to: csv)` | CSV from a list of lists, or of maps. Names become the first row in order of the alphabet |
 
-What `encode` writes, `convert` reads back as the same value. CSV keeps no types, so its cells come back as text, and null as an empty cell. Fields marked `hidden` stay out, as they do with `toJson`.
+What `encode` writes, `convert` reads back as the same value, within the limits below. YAML has a line for each item, so write a value of more than 10,000 items as JSON. CSV keeps no types, so its cells come back as text, and null as an empty cell. Fields marked `hidden` stay out, as they do with `toJson`.
 
 ## YAML
 
 | Read | Refused with an error |
 | --- | --- |
-| Maps and lists by indentation, also a list at the indent of its key | Tabs as indentation |
+| Maps and lists by indentation, also a list at the indent of its key | Tabs as indentation, also between a dash and an entry |
 | `[a, b]` and `{a: 1}`, over several lines too | `[a: 1]`, `{a}` and `{a: }` |
 | Plain, `'single'` and `"double"` quoted text, over several lines too | A quote that is never closed, an unknown escape |
 | `|` and `>` with `-`, `+` or an indentation | Other marks after `|` and `>` |
@@ -70,7 +70,7 @@ What `encode` writes, `convert` reads back as the same value. CSV keeps no types
 | One document, with `---` before and `...` after it | Several documents. Split the text first |
 | | Anchors (`&a`), aliases (`*a`), tags (`!t`), merge keys (`<<`), `? ` keys and a key that is there twice |
 
-`yes`, `no`, `on`, `off`, dates and times such as `12:30` are text. A key without a value is an empty string, and `- ` without a value is an error. A tag or formula is never run.
+`yes`, `no`, `on`, `off`, dates and times such as `12:30` are text. A key without a value is an empty string, and `- ` without a value is an error. A tag or formula is never run. Spaces around plain text are dropped, the wide ones of Unicode too. Quote text to keep them.
 
 ## Errors and limits
 
@@ -79,13 +79,13 @@ What `encode` writes, `convert` reads back as the same value. CSV keeps no types
 | `Json`, `Yaml`, `Csv` | Text that cannot be read, or a value that is no table |
 | `Limit` | More than one value can hold |
 
-`err.message` says what is wrong and `err.line` where, counted from 1. JSON has no line, so it is null. A cell that holds no number gives `err.row`, with the heading as row 1.
+`err.message` says what is wrong. `err.line` or `err.row` says where, counted from 1, and is null when it is not known. `row` is for CSV: a cell that holds no number, or a row that cannot be written. The heading is row 1.
 
 | Format | Most |
 | --- | --- |
 | All | 1 MiB of text, and of the value it becomes |
 | JSON | 48 levels, 10,000 items in one list or object, 100,000 values |
-| YAML | 48 levels, 10,000 items in one list or map, 10,000 lines |
+| YAML | 48 levels, 10,000 items in one list or map, 10,000 lines, 100,000 items and brackets in all |
 | CSV | 10,000 rows with the heading, 10,000 cells in a row. As maps, each row repeats the names, so read a table of many short cells with `not header` |
 
 These are the limits of a single value in KScript. Reading takes time in proportion to the text.
