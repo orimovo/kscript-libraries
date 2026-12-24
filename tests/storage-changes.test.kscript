@@ -1,0 +1,158 @@
+import "kscript/sql" as sql
+import "kscript/migration" as migration
+
+let dialect = sql.dialect()
+let postgres = dialect == "postgres"
+fn put(text: string): bool => sql.execute(text).ok
+fn rows(text: string): list => sql.query(text).rows
+fn go(action: sql.Action, list: list<migration.Migration>, take: int = 0, yes: bool = true): sql.Change {
+    let ran = sql.status(migration.plan(list, sql.dialect())).ran.length
+    let losses = migration.losses(list, ran, action == "up" ? list.length : ran - take)
+    let open = yes ? [] : losses
+    return sql.change(action, migration.plan(list, sql.dialect()), take: take, losses: open)
+}
+
+migration start {
+    create("books") {
+        numberedId()
+        string("title", length: 40)
+        string("shelf")->nullable()
+        integer("pages")->nullable()
+        integer("rank")->default(3)->index()
+        text("code")->unique()
+    }
+    create("notes") {
+        numberedId()
+        reference("book_id", to: "books", onDelete: "cascade")
+        integer("other")
+        unique(["book_id", "other"])
+    }
+    create("pairs") {
+        integer("a")
+        integer("b")
+        primary(["a", "b"])
+        index(["b", "a"], name: "pairs_back")
+    }
+}
+assert(go("up", [start]).ok)
+assert(put("INSERT INTO books (title, code) VALUES ('Dune', 'a'), ('Emma', 'b'), ('It', 'c')"))
+assert(put("UPDATE books SET pages = 412 WHERE id = 1"))
+assert(put("DELETE FROM books WHERE id = 3"))
+assert(put("INSERT INTO notes (book_id, other) VALUES (1, 1), (2, 1)"))
+assert(not put("INSERT INTO notes (book_id, other) VALUES (1, 1)"))
+assert(put("INSERT INTO pairs (a, b) VALUES (1, 1)") and not put("INSERT INTO pairs (a, b) VALUES (1, 1)"))
+let old = rows("SELECT id, title, shelf, pages, rank, code FROM books ORDER BY id")
+let notes = rows("SELECT id, book_id, other FROM notes ORDER BY id")
+
+// A column with another type, length, default and rule, with every row of the
+// table and every row that points to it.
+migration tighter {
+    table("books") {
+        text("title")->change()
+        integer("pages")->fill(0)->check("pages >= 0")->change()
+        integer("rank")->default(5)->unique()->nullable()->change()
+        string("author")->fill("nobody")
+        string("isbn")->nullable()->unique()
+        dropUnique("code")
+    }
+}
+// Two rows have the same rank, so nothing of it stays.
+assert(not go("up", [start, tighter]).ok)
+assert(rows("SELECT id, title, shelf, pages, rank, code FROM books ORDER BY id") == old)
+assert(put("UPDATE books SET rank = 4 WHERE id = 2"))
+let ranked = rows("SELECT id, title, shelf, pages, rank, code FROM books ORDER BY id")
+assert(go("up", [start, tighter]).version == 2)
+assert(rows("SELECT id, title, pages, rank, author, isbn FROM books ORDER BY id") == [
+    {id: 1, title: "Dune", pages: 412, rank: 3, author: "nobody", isbn: null},
+    {id: 2, title: "Emma", pages: 0, rank: 4, author: "nobody", isbn: null}
+])
+assert(rows("SELECT id, book_id, other FROM notes ORDER BY id") == notes)
+assert(not put("INSERT INTO books (title, pages, author, code) VALUES ('X', -1, 'x', 'x')"))
+assert(not put("INSERT INTO books (title, author, code) VALUES ('X', 'x', 'x')"))
+assert(not put("INSERT INTO books (title, pages, rank, author, code) VALUES ('X', 1, 4, 'x', 'x')"))
+assert(not put("INSERT INTO books (title, pages, code) VALUES ('X', 1, 'x')"))
+// The number of the row that was deleted stays used, and a code can repeat.
+let next = sql.executeReturning("INSERT INTO books (title, pages, author, code, isbn) VALUES ('X', 1, 'x', 'a', '9') RETURNING id, rank")
+assert(next.rows[0].id > 3 and next.rows[0].rank == 5)
+assert(not put("INSERT INTO books (title, pages, author, code, isbn) VALUES ('Y', 1, 'x', 'z', '9')"))
+assert(put("DELETE FROM books WHERE isbn = '9'"))
+assert(go("down", [start, tighter], take: 1).version == 1)
+let back = rows("SELECT id, title, shelf, rank, code FROM books ORDER BY id")
+assert(back == ranked->map(fn(row: map): map => row->remove("pages")))
+assert(rows("SELECT id, book_id, other FROM notes ORDER BY id") == notes)
+assert(not put("INSERT INTO books (title, code) VALUES ('X', 'a')") and put("INSERT INTO books (title, pages, code) VALUES ('X', NULL, 'q')"))
+assert(put("DELETE FROM books WHERE code = 'q'"))
+
+// A reference to a column that is there, and one that goes.
+migration pointed {
+    addReference("notes", "other", to: "books", onDelete: "cascade")
+    table("notes") { dropReference("book_id") }
+}
+assert(put("UPDATE notes SET other = 9 WHERE id = 1"))
+assert(not go("up", [start, pointed]).ok)
+assert(put("UPDATE notes SET other = 2 WHERE id = 1"))
+assert(go("up", [start, pointed]).ok)
+assert(put("DELETE FROM books WHERE id = 1") and rows("SELECT id FROM notes ORDER BY id") == [{id: 1}])
+assert(not put("INSERT INTO notes (book_id, other) VALUES (77, 78)"))
+assert(put("INSERT INTO notes (book_id, other) VALUES (77, 2)") and put("DELETE FROM notes WHERE book_id <> 2"))
+assert(go("down", [start, pointed], take: 1).ok)
+assert(not put("INSERT INTO notes (book_id, other) VALUES (77, 2)"))
+
+// Dropping something with a value in it needs a yes, for that thing alone.
+migration cut {
+    up() {
+        table("books") {
+            dropColumn("shelf")
+            dropColumn("pages")
+            dropColumn("rank")
+            dropColumn("code")
+        }
+        drop("pairs")
+        create("temporary") { id() }
+        drop("temporary")
+    }
+    down() {
+        create("pairs") { integer("a") }
+        table("books") {
+            string("shelf")->nullable()
+            integer("rank")->fill(0)
+        }
+    }
+}
+let plan = [start, cut]
+let named = migration.losses(plan, 1, 2)->map(fn(loss: migration.Loss): string => loss.name)
+assert(named == ["books.shelf", "books.pages", "books.rank", "books.code", "pairs"])
+let refused = go("up", plan, yes: false)
+assert(refused.code == "refused" and refused.refused->map(fn(at: int): string => named[at]) == ["books.pages", "books.rank", "books.code", "pairs"])
+assert(rows("SELECT code FROM books") == [{code: "b"}] and rows("SELECT a FROM pairs") == [{a: 1}])
+assert(go("up", plan).ok and rows("SELECT * FROM books") == [{id: 2, title: "Emma"}])
+assert(go("down", plan, take: 1, yes: false).ok)
+assert(rows("SELECT id, title, shelf, rank FROM books") == [{id: 2, title: "Emma", shelf: null, rank: 0}])
+// Undoing a table with rows takes them away too.
+assert(go("down", plan, take: 1, yes: false).code == "refused")
+
+// SQL of your own runs in its place, and says that it can lose something.
+migration mine {
+    up() { statement("DELETE FROM notes") }
+    down() { statement("UPDATE notes SET id = id") }
+}
+let own = [start, mine]
+assert(migration.losses(own, 1, 2)[0].name == "mine")
+assert(go("up", own, yes: false).code == "refused")
+
+fn wrong(list: list<migration.Migration>, on: migration.Dialect): bool {
+    let steps = migration.plan(list, on) catch MigrationError => return true
+    return false
+}
+migration number { table("books") { integer("title")->change() } }
+migration same { table("books") { string("title", length: 40)->change() } }
+migration nowhere { table("books") { text("nothing")->change() } }
+migration stranger { table("others") { text("title")->change() } }
+migration noDown { statement("UPDATE books SET id = id") }
+for on in ["sqlite", "postgres"] {
+    let there: migration.Dialect = on
+    for bad in [number, nowhere, stranger, noDown] { assert(wrong([start, bad], there)) }
+}
+assert(wrong([start, same], "postgres"))
+assert(go("down", [start, cut], take: 1).ok)
+echo "storage passed"
