@@ -20,7 +20,6 @@
     "kscript/router": { "path": "kscript-router" },
     "kscript/routes": { "path": "kscript-routes", "listen": true },
     "kscript/service": { "path": "kscript-service" },
-    "kscript/settings": { "path": "kscript-settings" },
     "kscript/sql": { "path": "kscript-sql", "service": true },
     "kscript/terminal": { "path": "kscript-terminal" },
     "kscript/view": { "path": "kscript-view" },

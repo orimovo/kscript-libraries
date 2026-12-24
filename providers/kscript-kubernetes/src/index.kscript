@@ -12,7 +12,7 @@ export interface Environment {
     replicas: ReplicaCount, port: ServicePort, host: string, ingressClass: string, tlsSecret: string,
     pullSecret: string, secrets: list<string>, health: string, every: ProbeSeconds, timeout: ProbeSeconds,
     tries: ProbeTries, memory: string, cpu: string, keep: HistoryLimit, wait: WaitSeconds, services: map, action: Action,
-    variables: map
+    variables: map, command: list<string>
 }
 
 fn label(text: string) {
@@ -94,7 +94,7 @@ fn checkService(name: string, service: map) {
 
 fn checked(target: Environment): Environment {
     if target->keys() != [
-        "action", "app", "context", "cpu", "every", "health", "host", "image", "ingressClass",
+        "action", "app", "command", "context", "cpu", "every", "health", "host", "image", "ingressClass",
         "keep", "memory", "name", "namespace", "port", "pullSecret", "replicas", "secrets",
         "services", "timeout", "tlsSecret", "tries", "variables", "wait"
     ] => throw Deployment "Unexpected deployment fields"
@@ -121,6 +121,9 @@ fn checked(target: Environment): Environment {
         if text->type() != "string" => throw Deployment "Environment values must be text"
         if key in target.secrets => throw Deployment "{key} has a value and is also in secrets:"
     }
+    for word in target.command {
+        if not (word.length > 0 and word.length <= 512) => throw Deployment "A command needs words of 1 to 512 characters"
+    }
     if target.health != "" { checkPath(target.health) }
     let _ = memoryLimit(target.memory)
     let cpu = target.cpu
@@ -140,14 +143,14 @@ export fn block(
     pullSecret: string = "", secrets: list<string>? = null, health: string = "",
     every: ProbeSeconds = 30, timeout: ProbeSeconds = 5, tries: ProbeTries = 3, memory: string = "",
     cpu: string = "", keep: HistoryLimit = 3, wait: WaitSeconds = 120, services: map? = null,
-    action: Action = Action.deploy, variables: map? = null
+    action: Action = Action.deploy, variables: map? = null, command: list<string>? = null
 ): Environment {
     return checked({
         name: name, app: app ?? name, image: image, context: context, namespace: namespace,
         replicas: replicas, port: port, host: host, ingressClass: ingressClass, tlsSecret: tlsSecret,
         pullSecret: pullSecret, secrets: secrets ?? [], health: health, every: every, timeout: timeout,
         tries: tries, memory: memory, cpu: cpu, keep: keep, wait: wait, services: services ?? {}, action: action,
-        variables: variables ?? {}
+        variables: variables ?? {}, command: command ?? []
     })
 }
 
@@ -206,6 +209,14 @@ fn deployment(target: Environment, name: string, worker: map, volumes: list, pri
     })
 }
 
+// A KScript program reads a variable only when its command allows the name.
+fn allowing(command: list<string>, names: list<string>): list<string> {
+    if names.length > 16 => throw Deployment "A program reads at most 16 variables. Give the command in the image for more"
+    var all = command
+    for key in names { all = all->push("--read-env", key) }
+    return all
+}
+
 fn application(target: Environment): map {
     var env = [{name: "KSCRIPT_ENV", value: "prod"}]
     // Kubernetes would read $(NAME) as another variable.
@@ -218,6 +229,9 @@ fn application(target: Environment): map {
     let volumes = [{name: "kscript-data", emptyDir: {}}, {name: "tmp", emptyDir: {}}]
     var app = container("app", target.image, target.port, target.memory, target.cpu)
         ->set("env", env)->set("volumeMounts", mounts)
+    if target.command.length > 0 {
+        app = app->set("command", allowing(target.command, target.variables->keys()->union(target.secrets)))
+    }
     if target.health != "" {
         let probe = {
             httpGet: {path: target.health, port: target.port},
@@ -296,7 +310,7 @@ export fn destination(
     pullSecret: string = "", secrets: list<string>? = null, health: string = "",
     every: ProbeSeconds = 30, timeout: ProbeSeconds = 5, tries: ProbeTries = 3, memory: string = "",
     cpu: string = "", keep: HistoryLimit = 3, wait: WaitSeconds = 120, services: map? = null,
-    action: Action = Action.deploy
+    action: Action = Action.deploy, command: list<string>? = null
 ): map {
     let variables = setup.variables ?? {}
     for key in setup.required ?? [] {
@@ -309,6 +323,6 @@ export fn destination(
         app: app, replicas: replicas, port: listen, host: host, ingressClass: ingressClass,
         tlsSecret: tlsSecret, pullSecret: pullSecret, secrets: secrets, health: health,
         every: every, timeout: timeout, tries: tries, memory: memory, cpu: cpu,
-        keep: keep, wait: wait, services: services, action: action, variables: variables
+        keep: keep, wait: wait, services: services, action: action, variables: variables, command: command
     ))
 }

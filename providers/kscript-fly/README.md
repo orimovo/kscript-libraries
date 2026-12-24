@@ -36,3 +36,5 @@ Inside a [`kscript/run`](../../libraries/kscript-run/README.md) environment, `de
 | `env(require: ["DATABASE_URL"])` | Set it with `fly secrets set`, then name it in `secrets: ["DATABASE_URL"]`. A name that is in neither place stops the plan |
 
 A registration takes `variables: {REGION_NAME: "Europe"}` and `secrets:` itself.
+
+A KScript program reads a variable only when its command allows the name. Write the command of the image as `command: ["/app/shop", "--serve", "--listen-public", "0.0.0.0:8080"]`, and the plan adds `--read-env NAME` for each of these names, at most 16. Without `command` the image starts as it is, so allow the names there.

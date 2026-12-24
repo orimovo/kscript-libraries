@@ -12,7 +12,8 @@ export interface Environment {
     name: string, app: string, image: string, region: string, strategy: Strategy,
     wait: WaitSeconds, memory: string, cpus: CpuCount, machines: MachineCount, port: SitePort, https: bool,
     stopWhenIdle: bool, health: string, every: IntervalSeconds, timeout: int,
-    volume: string, volumeSize: VolumeGiB, action: Action, variables: map, secrets: list<string>
+    volume: string, volumeSize: VolumeGiB, action: Action, variables: map, secrets: list<string>,
+    command: list<string>
 }
 
 fn label(text: string) {
@@ -51,7 +52,7 @@ fn checkImage(image: string) {
 
 fn checked(target: Environment): Environment {
     if target->keys() != [
-        "action", "app", "cpus", "every", "health", "https", "image", "machines", "memory",
+        "action", "app", "command", "cpus", "every", "health", "https", "image", "machines", "memory",
         "name", "port", "region", "secrets", "stopWhenIdle", "strategy", "timeout", "variables", "volume",
         "volumeSize", "wait"
     ] => throw Deployment "Unexpected deployment fields"
@@ -59,6 +60,9 @@ fn checked(target: Environment): Environment {
     label(target.app)
     checkImage(target.image)
     checkVariables(target.variables, target.secrets)
+    for word in target.command {
+        if not (word.length > 0 and word.length <= 512) => throw Deployment "A command needs words of 1 to 512 characters"
+    }
     if target.region != "" {
         if not (target.region.length == 3 and target.region->containsOnly("abcdefghijklmnopqrstuvwxyz")) => throw Deployment "Region requires three lowercase letters"
     }
@@ -92,15 +96,23 @@ export fn block(
     port: port? = 8080, https: bool = true, stopWhenIdle: bool = false,
     health: string = "", every: IntervalSeconds = 30, timeout: int = 5,
     volume: string = "", volumeSize: VolumeGiB = 1, action: Action = Action.deploy,
-    variables: map? = null, secrets: list<string>? = null
+    variables: map? = null, secrets: list<string>? = null, command: list<string>? = null
 ): Environment {
     return checked({
         name: name, app: app, image: image, region: region, strategy: strategy,
         wait: wait, memory: memory, cpus: cpus, machines: machines, port: port ?? 0,
         https: https, stopWhenIdle: stopWhenIdle, health: health, every: every,
         timeout: timeout, volume: volume, volumeSize: volumeSize, action: action,
-        variables: variables ?? {}, secrets: secrets ?? []
+        variables: variables ?? {}, secrets: secrets ?? [], command: command ?? []
     })
+}
+
+// A KScript program reads a variable only when its command allows the name.
+fn allowing(command: list<string>, names: list<string>): list<string> {
+    if names.length > 16 => throw Deployment "A program reads at most 16 variables. Give the command in the image for more"
+    var all = command
+    for key in names { all = all->push("--read-env", key) }
+    return all
 }
 
 export fn config(target: Environment): string {
@@ -110,6 +122,10 @@ export fn config(target: Environment): string {
     lines = lines->push("[env]", '  KSCRIPT_ENV = "prod"')
     // The escapes of JSON text are also those of TOML.
     for key, text in spec.variables { lines = lines->push("  " + key + " = " + text->toJson()) }
+    if spec.command.length > 0 {
+        let command = allowing(spec.command, spec.variables->keys()->union(spec.secrets))
+        lines = lines->push("[experimental]", "  exec = " + command->toJson())
+    }
     if spec.port > 0 {
         let stop = spec.stopWhenIdle ? "stop" : "off"
         let minimum = spec.stopWhenIdle ? 0 : spec.machines
@@ -163,7 +179,7 @@ export fn destination(
     port: port? = null, https: bool = true, stopWhenIdle: bool = false,
     health: string = "", every: IntervalSeconds = 30, timeout: int = 5,
     volume: string = "", volumeSize: VolumeGiB = 1, action: Action = Action.deploy,
-    secrets: list<string>? = null
+    secrets: list<string>? = null, command: list<string>? = null
 ): map {
     let variables = setup.variables ?? {}
     for key in setup.required ?? [] {
@@ -176,6 +192,6 @@ export fn destination(
         wait: wait, memory: memory, cpus: cpus, machines: machines, port: listen,
         https: https, stopWhenIdle: stopWhenIdle, health: health, every: every,
         timeout: timeout, volume: volume, volumeSize: volumeSize, action: action,
-        variables: variables, secrets: secrets
+        variables: variables, secrets: secrets, command: command
     ))
 }

@@ -108,3 +108,5 @@ DATABASE_URL=.. ./shop --read-env DATABASE_URL
 ```
 
 `shop` holds the values of `kscript.json` and the name `production`. It reads no `.env` file.
+
+`kscript deploy --env production --plan` lists the names that go along and the ones that the server must have. See [kscript/run](../kscript-run/README.md#values-of-a-deployed-app).

@@ -3,6 +3,7 @@
   "name": "kscript/settings",
   "kind": "library",
   "version": "0.1.0-rc.1",
+  "kscript": ">=0.17.0",
   "exports": { ".": "src/index.kscript" },
   "dependencies": {},
   "capabilities": []

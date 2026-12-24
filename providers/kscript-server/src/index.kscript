@@ -17,11 +17,12 @@ export interface Access {
 /// A compiler release: its version and the SHA-256 of its `kscript-linux-*-dev.zip`.
 export interface Compiler { version: string, sha256: string }
 /// An image to build and push before the deployment. `base` is pinned by digest.
+/// The programs hold the values of `environment`, which is the one that deploys if you leave it out.
 export interface Build {
     repository: string, base: string, project: string = ".", entry: string = "", programs: map? = null,
     copy: map? = null, folders: list<string>? = null, packages: list<string>? = null, command: list<string>? = null,
     compiler: Compiler? = null, platform: string = "linux/amd64",
-    rootVar: string = "DEPLOY_ROOT", releaseVar: string = "DEPLOY_RELEASE"
+    rootVar: string = "DEPLOY_ROOT", releaseVar: string = "DEPLOY_RELEASE", environment: string = ""
 }
 /// One container. The application itself is the container `worker`.
 export interface Container {
@@ -41,7 +42,7 @@ export interface Task { command: list<string>, container: string = "worker", wri
 
 export interface Stack {
     containers: map, registry: Registry?, access: Access?, upload: Upload?, task: string,
-    tasks: map, variables: list<string>, setAside: list<string>
+    tasks: map, variables: list<string>, values: map, setAside: list<string>
 }
 
 fn pairs(value: map?): map => value ?? {}
@@ -89,6 +90,16 @@ fn checkName(key: string) {
 fn named(key: string): string {
     checkName(key)
     return key
+}
+
+// A value that stands in the plan as it is written. The host fills in its own
+// marks there, so a text that holds one would arrive as another value.
+fn literal(key: string, value: any) {
+    if value->type() != "string" => throw Deployment "{key} must be text"
+    if not (value.length > 0 and value.length <= 16384) => throw Deployment "{key} must hold 1 to 16384 characters"
+    for mark in ["env:", "file:", "host:", "folder:", "part:", "temp:", "digest:"] {
+        if value->contains('${' + mark) => throw Deployment "{key} holds a mark that kscript deploy fills in itself"
+    }
 }
 
 fn repository(name: string) {
@@ -176,6 +187,7 @@ fn checkBuild(build: Build) {
         if not (name.length > 0 and name.length <= 63 and name->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789+-.") and not name->startsWith("-")) => throw Deployment "Invalid package name"
     }
     words(texts(build.command))
+    if build.environment != "" { label(build.environment) }
 }
 
 fn checkContainer(name: string, spec: Container) {
@@ -236,6 +248,7 @@ fn checkedStack(target: Environment, stack: Stack): Environment {
     for key in stack.variables {
         if (named(key) in target.secrets) => throw Deployment "A variable is either supplied or generated on the server"
     }
+    for key, value in stack.values { literal(key, value) }
     if stack.setAside.length > 8 => throw Deployment "At most 8 containers can be set aside"
     for name in stack.setAside { label(name) }
     let upload = stack.upload
@@ -314,10 +327,10 @@ export fn block(
     access: Access? = null, build: Build? = null, registry: Registry? = null, container: string? = null,
     publish: bool? = null, networks: list<string>? = null, volumes: map? = null, mounts: map? = null,
     memory: string? = null, services: map? = null, variables: list<string>? = null, tasks: map? = null,
-    upload: Upload? = null, task: string? = null, setAside: list<string>? = null
+    upload: Upload? = null, task: string? = null, setAside: list<string>? = null, values: map? = null
 ): Environment {
     let extra = [access, build, registry, container, publish, networks, volumes, mounts, memory,
-        services, variables, tasks, upload, task, setAside]->filter(fn(setting) => setting != null)
+        services, variables, tasks, upload, task, setAside, values]->filter(fn(setting) => setting != null)
     var stack: Stack? = null
     if extra.length > 0 {
         var described = {}
@@ -339,9 +352,13 @@ export fn block(
             let command: Task = spec
             commands = commands->set(key, {command: command.command, container: command.container, writes: pairs(command.writes)})
         }
+        for key in variables ?? [] {
+            if pairs(values)->has(key) => throw Deployment "{key} has a value and is also in variables:"
+        }
         stack = Stack(
             containers: described, registry: registry, access: access, upload: upload, task: task ?? "",
-            tasks: commands, variables: variables ?? [], setAside: setAside ?? []
+            tasks: commands, variables: joined(variables ?? [], pairs(values)->keys()), values: pairs(values),
+            setAside: setAside ?? []
         )
     }
     return checked({
@@ -394,7 +411,7 @@ fn stackRequest(target: Environment, stack: Stack): string {
         pinned = pinned->set(name, spec.build == null ? spec.image : source(spec) + '@${digest:' + digestName(name) + '}')
     }
     var values = {}
-    for key in stack.variables { values = values->set(key, '${env:' + key + '}') }
+    for key in stack.variables { values = values->set(key, stack.values->get(key) ?? '${env:' + key + '}') }
     let registry = stack.registry
     var login = {}
     if registry != null and registry.pull {
@@ -428,7 +445,8 @@ export fn policy(target: Environment): string {
     }->toJson()
 }
 
-fn dockerfile(build: Build, spec: Container): string {
+// `reads` has the names that the application finds in its environment.
+fn dockerfile(build: Build, spec: Container, reads: list<string>): string {
     let compiler = build.compiler
     let compiled = build.entry != "" or pairs(build.programs).length > 0
     let install = "RUN apt-get update && apt-get install -y --no-install-recommends "
@@ -446,6 +464,12 @@ fn dockerfile(build: Build, spec: Container): string {
         lines = lines->push("ADD --checksum=sha256:" + compiler.sha256 + " " + archive + " /tmp/kscript.zip")
         lines = lines->push('RUN ["unzip", "-q", "/tmp/kscript.zip", "kscript", "-d", "/opt/kscript"]', "WORKDIR /src")
         lines = lines->push("COPY " + [build.project, "."]->toJson(), 'RUN ["mkdir", "-p", "/app/bin"]')
+        lines = lines->push('RUN ["find", ".", "-name", ".env*", "-prune", "-exec", "rm", "-rf", "{}", "+"]')
+        let names = knowsEnvironments(compiler)
+        let compile = fn(entry: string, out: string): string {
+            let environment = build.environment == "" or not names and entry->contains("/") ? "prod" : build.environment
+            return "RUN " + ["/opt/kscript/kscript", "build", entry, "--out", out, "--env", environment, "--locked"]->toJson()
+        }
         if build.entry != "" { lines = lines->push(compile(build.entry, "/app/worker")) }
         for name, entry in pairs(build.programs) { lines = lines->push(compile(entry, "/app/bin/" + name)) }
     }
@@ -461,13 +485,18 @@ fn dockerfile(build: Build, spec: Container): string {
     if command.length == 0 and build.entry != "" {
         command = ["/app/worker"]
         if spec.port > 0 { command = joined(command, ["--serve", "--listen-public", "0.0.0.0:" + spec.port->toString()]) }
+        if reads.length > 16 => throw Deployment "A program reads at most 16 variables. Give build.command for more"
+        for key in reads { command = command->push("--read-env", key) }
     }
     if command.length > 0 { lines = lines->push("CMD " + command->toJson()) }
     return lines->join("\n") + "\n"
 }
 
-fn compile(entry: string, out: string): string {
-    return "RUN " + ["/opt/kscript/kscript", "build", entry, "--out", out, "--env", "prod", "--locked"]->toJson()
+// Before 0.17.0 a program held nothing of its environment, and a compiler knew
+// the name only for a script next to kscript.json.
+fn knowsEnvironments(compiler: Compiler): bool {
+    let numbers = compiler.version->split(".")->map(fn(number) => number->toInt(0))
+    return numbers[0] > 0 or numbers[1] >= 17
 }
 
 // Every docker command keeps its settings in a private folder, so it uses no
@@ -476,7 +505,7 @@ fn docker(args: list<string>, input: string, values: list<string>, timeout: int)
     return {program: "docker", args: joined(["--config", '${temp:DOCKER}'], args), input: input, required: [], values: values, timeout: timeout}
 }
 
-fn publish(stack: Stack): list {
+fn publish(target: Environment, stack: Stack): list {
     var steps = []
     let registry = stack.registry
     if registry != null {
@@ -491,7 +520,8 @@ fn publish(stack: Stack): list {
             let tag = build.repository + ':${part:' + build.releaseVar + '}' + (name == "worker" ? "" : "-" + name)
             steps = steps->push(docker(
                 ["build", "--platform", build.platform, "--provenance=false", "--file", "-", "--tag", tag, '${folder:' + build.rootVar + '}'],
-                dockerfile(build, spec), [build.rootVar, build.releaseVar], 900
+                dockerfile(build, spec, name == "worker" ? joined(target.secrets, stack.variables) : []),
+                [build.rootVar, build.releaseVar], 900
             ))
             steps = steps->push(docker(["push", "--quiet", tag], "", [build.releaseVar], 600))
             // The digest that the registry gave this image in this repository. Two of
@@ -586,14 +616,14 @@ export fn deploy(name: string, target: Environment): map {
     let access = stack.access
     let upload = stack.upload
     let registry = stack.registry
-    var steps = plan.action == "deploy" ? publish(stack) : []
+    var steps = plan.action == "deploy" ? publish(plan, stack) : []
     if upload != null {
         steps = steps->push(send(plan, upload, access))
         if upload.task == "" => return {steps: steps}
     }
     var values = accessNames(access)
     if plan.action == "deploy" {
-        values = joined(values, stack.variables)
+        values = joined(values, stack.variables->filter(fn(key) => not stack.values->has(key)))
         if registry != null and registry.pull { values = values->push(registry.userVar, registry.tokenVar) }
     }
     return {steps: steps->push({
@@ -620,18 +650,25 @@ export fn destination(
 ): map {
     // Leaving one of these out would start an application without what it needs.
     if pairs(setup.services).length > 0 => throw Deployment "Declare companion containers in server(services:)"
-    if pairs(setup.variables).length > 0 => throw Deployment "The server takes variables by name: use env(require:) and server(variables:)"
-    for key in (setup.required ?? []) {
-        if not (key in (variables ?? []) or key in (secrets ?? [])) => throw Deployment "List each required variable in variables: or secrets:"
+    let given = pairs(setup.variables)
+    let containers = [access, build, registry, container, publish, networks, volumes, mounts, memory,
+        services, variables, tasks, upload, task, setAside]->filter(fn(setting) => setting != null)
+    for key in given->keys() {
+        if containers.length == 0 => throw Deployment "{key} has a value in env(set:), which only a container deployment takes. Give access: or build:"
     }
+    for key in (setup.required ?? []) {
+        if not (key in (variables ?? []) or key in (secrets ?? []) or given->has(key)) => throw Deployment "The app requires {key}. Name it in variables:, or in secrets: if a random key will do"
+    }
+    // The programs of the image hold the values of the environment that deploys them.
+    let built: Build? = build != null and build.environment == "" ? build->set("environment", setup.name) : build
     let listen: port? = sitePort ?? (setup.kind == "site" ? setup.port : null)
     let name = project ?? setup.name
     return deploy(name, block(
         name: name, host: host, folder: folder, image: image, user: user, port: port,
         sitePort: listen, health: health ?? (pairs(setup.health)->get("path") ?? ""), restart: restart, secrets: secrets,
-        keep: keep, wait: wait, action: action, access: access, build: build, registry: registry,
+        keep: keep, wait: wait, action: action, access: access, build: built, registry: registry,
         container: container, publish: publish, networks: networks, volumes: volumes, mounts: mounts,
         memory: memory, services: services, variables: variables, tasks: tasks, upload: upload, task: task,
-        setAside: setAside
+        setAside: setAside, values: given.length > 0 ? given : null
     ))
 }

@@ -42,8 +42,78 @@ def carried(slug, document):
     return {item["name"]: item["value"].replace("$$", "$") for item in env if "value" in item}
 
 
+def flags(command):
+    """The variables that a command lets its program read."""
+    return [name for flag, name in zip(command, command[1:]) if flag == "--read-env"]
+
+
+def allowed(run, project):
+    """A value in the environment is no use to a program that may not read it."""
+    start = '["/app/shop", "--serve", "--listen-public", "0.0.0.0:8080"]'
+    env = f'env(set: {{GREETING: {text(VALUE)}}}, require: ["DATABASE_URL"])'
+
+    def plan(name, slug, to, env=env, **expect):
+        folder = project(name, ["kscript/run", "kscript/" + slug], (
+            f'import "kscript/run" as environment\nimport "kscript/{slug}" as target\n'
+            f'environment staging {{\n    run(as: site, entry: "web.kscript", port: 8080)\n    {env}\n    deploy(to: target({to}))\n}}\n'))
+        return run(folder, "deploy", "--env", "staging", "--plan", **expect)
+
+    for slug in ("fly", "kubernetes"):
+        settings = SETTINGS[slug].replace('["APP_KEY"]', '["DATABASE_URL"]') + ", command: " + start
+        document = plan(f"{slug}-command", slug, settings)["input"]
+        if slug == "fly":
+            command = tomllib.loads(document)["experimental"]["exec"]
+        else:
+            [app] = [item for item in json.loads(document)["items"] if item["kind"] == "Deployment"]
+            command = app["spec"]["template"]["spec"]["containers"][0]["command"]
+        assert command[:4] == json.loads(start) and flags(command) == ["GREETING", "DATABASE_URL"], command
+
+    systemd = SETTINGS["systemd"] + ', variables: ["DATABASE_URL"]'
+    request = json.loads(plan("systemd-variables", "systemd", systemd, env='env(require: ["DATABASE_URL"])')["input"])
+    assert request["variables"] == ["DATABASE_URL"], request
+
+    # A rollback starts what ran before. It has no place for a value and loses none.
+    for slug, settings in (("kubernetes", SETTINGS["kubernetes"] + ', action: "rollback"'), (
+            "server", 'folder: "/srv/shop", access: target.Access(), action: "rollback"')):
+        assert plan(f"{slug}-rollback", slug, settings, env=f'env(set: {{GREETING: {text(VALUE)}}})')
+
+    def site(version="0.17.0", entry="web.kscript", more="", secrets='["APP_KEY"]'):
+        return (f'folder: "/srv/shop", access: target.Access(), health: "/health", secrets: {secrets}, variables: ["DATABASE_URL"], '
+                f'build: target.Build(repository: "ghcr.io/acme/shop", base: "docker.io/library/debian@sha256:" + "a"->repeat(64), '
+                f'entry: "{entry}", compiler: {{version: "{version}", sha256: "c"->repeat(64)}}{more})')
+
+    def image(found):
+        """The last command of an image, and the environments its programs are built for."""
+        lines = found["steps"][0]["input"].splitlines()
+        [command] = [json.loads(line[4:]) for line in lines if line.startswith("CMD ")]
+        builds = [json.loads(line[4:]) for line in lines if line.startswith('RUN ["/opt/kscript/kscript"')]
+        return command, {build[build.index("--env") + 1] for build in builds}
+
+    found = plan("server-values", "server", site())
+    request = json.loads(found["steps"][-1]["input"])
+    assert request["values"] == {"DATABASE_URL": "${env:DATABASE_URL}", "GREETING": VALUE}, request
+    assert sorted(request["variables"]) == ["DATABASE_URL", "GREETING"], request
+    assert "GREETING" not in found.get("passEnv", []), found
+    command, built = image(found)
+    assert flags(command) == ["APP_KEY", "DATABASE_URL", "GREETING"] and built == {"staging"}, (command, built)
+    # A compiler before 0.17.0 knows the names of a project only for a script next to its kscript.json.
+    assert image(plan("server-old", "server", site("0.16.0")))[1] == {"staging"}
+    assert image(plan("server-old-folder", "server", site("0.16.0", "app/web.kscript")))[1] == {"prod"}
+    assert image(plan("server-folder", "server", site(entry="app/web.kscript")))[1] == {"staging"}
+    assert image(plan("server-named", "server", site(more=', environment: "live"')))[1] == {"live"}
+    # The host fills in its own marks. A value that holds one would arrive as another value.
+    for name, wrong, key in (("marker", 'env(set: {GREETING: "$\\{env:HOME}"})', "GREETING"), ("empty", 'env(set: {GREETING: ""})', "GREETING"),
+                             ("both", 'env(set: {DATABASE_URL: "one"})', "DATABASE_URL")):
+        plan(f"server-{name}", "server", site(), env=wrong, error="KS_THROW", names=key)
+    # A program reads at most 16 variables, and refuses to start with more.
+    many = json.dumps([f"KEY_{number}" for number in range(16)])
+    plan("server-many", "server", site(secrets=many), error="KS_THROW")
+
+
 def check(cli, root):
     env = dict(os.environ, KSCRIPT_HOME=str(root / "home"), KSCRIPT_ENV="ci")
+    # A compiler up to 0.16.0 stops at the same place, and does not repeat what a package says.
+    speaks = subprocess.run([cli, "explain", "KS_SETTING"], capture_output=True, timeout=60).returncode == 0
 
     def run(folder, *args, error=None, names=None):
         proc = subprocess.run([cli, *args], cwd=folder, env=env, capture_output=True, timeout=60)
@@ -51,7 +121,7 @@ def check(cli, root):
         doc = json.loads(proc.stdout)
         if error:
             assert doc["diagnostics"][0]["code"] == error, proc
-            assert names is None or names in proc.stdout.decode(), proc
+            assert names is None or not speaks or names in proc.stdout.decode(), proc
             return None
         return doc["result"]
 
@@ -105,17 +175,20 @@ def check(cli, root):
         (new / "environments.kscript").write_text(source + "// changed\n", encoding="utf-8")
         run(new, "deploy", "--env", "staging", "--exec", str(mock), *grants, error="KS_LOCK_DRIFT")
     # A value or a required name that a target cannot send stops the plan and is named.
+    # kscript/docker says nothing of its own yet: kscript/run finds the name missing in its plan.
     for slug, declared in (
             ("fly", 'require: ["LOST_KEY"]'), ("kubernetes", 'require: ["LOST_KEY"]'),
-            ("systemd", 'require: ["LOST_KEY"]'), ("systemd", 'set: {LOST_KEY: "one"}'), ("server", 'set: {LOST_KEY: "one"}')):
+            ("systemd", 'require: ["LOST_KEY"]'), ("systemd", 'set: {LOST_KEY: "one"}'),
+            ("server", 'require: ["LOST_KEY"]'), ("server", 'set: {LOST_KEY: "one"}'), ("docker", 'set: {LOST_KEY: "one"}')):
         folder = root / f"{slug}-listed"
         before = (folder / "environments.kscript").read_text(encoding="utf-8")
         cases = before.split("    env(", 1)
         (folder / "environments.kscript").write_text(
             f"{cases[0]}    env({declared})\n{cases[1].split(chr(10), 1)[1]}", encoding="utf-8")
         run(folder, "deploy", "--lock")
-        run(folder, "deploy", "--env", "staging", "--plan", error="KS_THROW", names="LOST_KEY" if slug != "server" else None)
+        run(folder, "deploy", "--env", "staging", "--plan", error="KS_THROW", names="LOST_KEY")
         (folder / "environments.kscript").write_text(before, encoding="utf-8")
+    allowed(run, project)
     print(f"{len(SETTINGS)} destinations matched their registrations and dispatched to mocks.")
 
 

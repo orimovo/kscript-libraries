@@ -8,7 +8,8 @@ import subprocess
 import sys
 import tempfile
 
-PACKAGE = Path(__file__).resolve().parents[1] / "libraries" / "kscript-settings"
+ROOT = Path(__file__).resolve().parents[1]
+PACKAGE = ROOT / "libraries" / "kscript-settings"
 # Made up. No output may ever repeat it.
 SECRET = "zq-made-up-7"
 SOURCE = """import "kscript/settings" as settings
@@ -30,6 +31,33 @@ settings App { port: int, token: hidden string }
 settings Mail(prefix: "mail") { host: string }
 echo App.port
 """
+# What a deployment hands over: values in the program, names for the server.
+DEPLOYED = """import "kscript/settings" as settings
+settings App {
+    name: string = "Shop"
+    debug: bool = false
+    greeting: string = "hello"
+    databaseUrl: hidden string
+    mailFrom: string?
+}
+echo App.name
+"""
+ENVIRONMENTS = """import "kscript/run" as environment
+import "kscript/server" as server
+environment production {
+    run(as: site, entry: "web.kscript", port: 8080)
+    config(CONFIG)
+    env(set: {DEBUG: "true"})
+    deploy(to: server(
+        folder: "/srv/shop", access: server.Access(), networks: ["edge"], TARGET
+        build: server.Build(
+            repository: "ghcr.io/acme/shop", entry: "web.kscript",
+            base: "docker.io/library/debian@sha256:" + "a"->repeat(64),
+            compiler: {version: "0.17.0", sha256: "c"->repeat(64)}
+        )
+    ))
+}
+"""
 
 
 def write(app, **files):
@@ -44,6 +72,7 @@ def manifest(app, **more):
 
 def run(command, app, **environment):
     clean = {k: v for k, v in os.environ.items() if k not in {"PORT", "TOKEN", "MAIL_FROM", "MAIL_HOST", "KSCRIPT_ENV"}}
+    clean["KSCRIPT_HOME"] = str(app.parent / "home")
     done = subprocess.run(command, cwd=app, capture_output=True, text=True, encoding="utf-8", timeout=300, env=clean | environment)
     assert SECRET not in done.stdout + done.stderr, command
     return done
@@ -63,6 +92,44 @@ def problem(command, app, **environment):
 
 def sources(found):
     return {line.split()[0]: line.split()[2] for line in found if len(line.split()) == 3}
+
+
+def copied(package, folder):
+    """The package without its compiler range, which a branch of the compiler does not meet yet."""
+    shutil.copytree(package, folder / package.name)
+    path = folder / package.name / "kscript.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data.pop("kscript", None)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def deployed(kscript, app):
+    """The plan names the settings that travel in the program and the ones that the server gives."""
+    copied(PACKAGE, app)
+    manifest(app, settings={"name": "Tea"})
+    # The command of a package needs its reviewed digest, so it comes from the catalogue.
+    for package in ("kscript/run", "kscript/server"):
+        lines([kscript, "lib", "add", package], app)
+    write(app, web=DEPLOYED, env=f"DATABASE_URL={SECRET}\nMAIL_FROM={SECRET}\n")
+
+    def plan(config='{greeting: "hi"}', target='variables: ["DATABASE_URL"],', find=lines):
+        write(app, environments=ENVIRONMENTS.replace("CONFIG", config).replace("TARGET", target))
+        lines([kscript, "lock", "web.kscript"], app)
+        lines([kscript, "deploy", "--lock"], app)
+        return find([kscript, "deploy", "--env", "production", "--plan"], app)
+
+    result = json.loads("".join(plan()))["result"]
+    assert result["settings"] == {
+        "carried": ["DEBUG", "GREETING", "NAME"], "server": ["DATABASE_URL"], "optional": ["MAIL_FROM"]}, result["settings"]
+    [image] = [step["input"] for step in result["steps"] if "--tag" in step["args"]]
+    assert '"--env","production"' in image and '"--read-env","DATABASE_URL"' in image, image
+    request = json.loads(result["steps"][-1]["input"])
+    assert request["values"] == {"DATABASE_URL": "${env:DATABASE_URL}", "DEBUG": "true"}, request
+    # The value has no way to the server, and a secret has no place in a file that others read.
+    found = plan(target="", find=problem)
+    assert found["code"] == "KS_THROW" and "DATABASE_URL" in found["message"], found
+    for config in (f'{{databaseUrl: "{SECRET}"}}', '{greetings: "hi"}'):
+        assert plan(config=config, find=problem)["code"] == "KS_SETTING", config
 
 
 def check(kscript, app):
@@ -114,8 +181,19 @@ def check(kscript, app):
 
 
 if __name__ == "__main__":
+    cli = str(Path(sys.argv[1]).resolve())
+    if subprocess.run([cli, "explain", "KS_SETTING"], capture_output=True, timeout=60).returncode:
+        print("Skipped the settings of an application: this KScript does not know them")
+        raise SystemExit
     with tempfile.TemporaryDirectory() as folder:
-        work = Path(folder)
-        shutil.copytree(PACKAGE, work / PACKAGE.name)
-        check(str(Path(sys.argv[1]).resolve()), work)
-    print("Checked the settings of an application: order, problems, a program of its own")
+        work = Path(folder).resolve()
+        for name in ("app", "tested", "deployed"):
+            (work / name).mkdir()
+        copied(PACKAGE, work / "app")
+        check(cli, work / "app")
+        copied(PACKAGE, work / "tested")
+        manifest(work / "tested")
+        shutil.copy2(ROOT / "tests/settings.test.kscript", work / "tested")
+        lines([cli, "test", "settings.test.kscript"], work / "tested")
+        deployed(cli, work / "deployed")
+    print("Checked the settings of an application: order, problems, tests, a program of its own, a deployment")
