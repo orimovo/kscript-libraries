@@ -86,6 +86,11 @@ async function presses(browser) {
 async function lists(browser) {
     const page = await open(browser, "/basket");
     const remove = name => page.getByRole("button", { name: "Remove " + name });
+    // A row that moves takes the focus with it.
+    const lift = page.getByRole("button", { name: "Lift Cheese" });
+    await lift.press("Enter");
+    await until(async () => (await page.getByRole("listitem").first().textContent()).startsWith("Cheese"), "the order");
+    assert.ok(await focused(lift));
     await remove('Apple & "pear"').click();
     await until(async () => (await text(page, "#last")) === 'Apple & "pear" of Bo', "the values of the button");
     assert.equal(await page.getByRole("listitem").count(), 2);

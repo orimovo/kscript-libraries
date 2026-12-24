@@ -25,11 +25,13 @@ component Basket {
     owner: string
     gone: list<int> = []
     last: string = ""
-    computed items(): list<Item> => stock()->filter(fn(item) => not (item.id in gone))
+    top: int = 0
+    computed items(): list<Item> => stock()->filter(fn(item) => not (item.id in gone))->sortBy(fn(item) => item.id == top ? 0 : 1)
+    action lift(id: int) => {top: id}
     action remove(id: int, name: string) => {gone: gone->push(id), last: "{name} of {owner}"}
     action restore() => {gone: []}
     ```html
-    <ul><k:for item in items()><li data-key="{item.id}">{item.name} <button on:click={remove(item.id, name: item.name)}>Remove {item.name}</button></li></k:for></ul>
+    <ul><k:for item in items()><li data-key="{item.id}">{item.name} <button on:click={remove(item.id, name: item.name)}>Remove {item.name}</button> <button on:click={lift(item.id)}>Lift {item.name}</button></li></k:for></ul>
     <button on:click={restore} disabled={gone.length == 0}>Put back</button>
     <k:if (owner == "Ada")><p>Only Ada sees this <button on:click={remove(99, "everything")}>Clear</button></p></k:if>
     <p id="last">{last}</p>
