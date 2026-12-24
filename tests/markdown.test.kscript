@@ -12,6 +12,8 @@ same("- one\n  goes on\n- two\nlazy", "<ul><li>one\ngoes on</li><li>two\nlazy</l
 same("*a\nb* [c\nd](/e)", "<p><em>a\nb</em> <a href=\"/e\">c\nd</a></p>")
 same("Text\n# Head\nmore", "<p>Text</p><h1>Head</h1><p>more</p>")
 same("one  \ntwo\\\nthree \nfour  ", "<p>one<br>two<br>three\nfour</p>")
+// The wide space that starts a Japanese paragraph is a part of it.
+same("\u3000段落\n\u3000二\n\n- [x] 　三", "<p>\u3000段落\n\u3000二</p><ul><li><input type=\"checkbox\" checked disabled> 三</li></ul>")
 
 // Numbered lists count from the first number, which is a plain number.
 same("1. first\n2. second", "<ol><li>first</li><li>second</li></ol>")
@@ -70,11 +72,11 @@ same("| a \\| *b* |\n|---|", "<table><thead><tr><th>a | <em>b</em></th></tr></th
 
 // Web addresses. They are linked in full or not at all.
 fn linked(source: string): list<string> => markdown.render(source)->split('href="')->skip(1)->map(fn(part) => part->before('"'))
-for source in ["https://e.org/x", "See https://e.org/x.", "(https://e.org/x)", "<https://e.org/x>", "**https://e.org/x**", "- https://e.org/x\n- b", "「https://e.org/x」", "[https://e.org/x](https://e.org/x)", "https://e.org/x, y", "https://e.org/x?"] {
+for source in ["https://e.org/x", "See https://e.org/x.", "(https://e.org/x)", "<https://e.org/x>", "**https://e.org/x**", "- https://e.org/x\n- b", "「https://e.org/x」", "[https://e.org/x](https://e.org/x)", "https://e.org/x, y", "https://e.org/x), y", "'https://e.org/x'; y", "*https://e.org/x*: y", "https://e.org/x?"] {
     assert(linked(source) == ["https://e.org/x"])
 }
 assert(linked("https://e.org/a?b=1&c=2#d <a@b.org>") == ["https://e.org/a?b=1&amp;c=2#d", "mailto:a@b.org"])
-for source in ["xhttps://e.org", "https://", "https://localhost", "https://e.org/%20", "https://e.org/a_(b)", "https://user:pw@e.org", "https://e.orgé", "http://e.org", "`https://e.org`", "https://e.org\\@evil.org", "[a](https://e.org/%2f)", "<https://e.org/\"x>", "https:\\//e.org"] {
+for source in ["xhttps://e.org", "https://", "https://localhost", "https://e.org/%20", "https://e.org/a_(b)", "https://e.org/1,234", "https://e.org/a;b=1", "https://e.org/a'b", "https://e.org/a!b", "(https://e.org/a),b", "https://e.org/a|b", "https://e.org/?a&amp;b", "https://user:pw@e.org", "https://e.orgé", "http://e.org", "`https://e.org`", "https://e.org\\@evil.org", "[a](https://e.org/%2f)", "<https://e.org/\"x>", "https:\\//e.org"] {
     assert(linked(source) == [])
 }
 

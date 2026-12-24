@@ -1,7 +1,7 @@
 import "kscript/markdown" as markdown
 
-fn refused(source: string): bool {
-    try { let _ = markdown.render(source) } catch MarkdownError { return true }
+fn refused(source: string, headingIds: bool = false): bool {
+    try { let _ = markdown.render(source, headingIds: headingIds) } catch MarkdownError { return true }
     return false
 }
 
@@ -29,5 +29,17 @@ assert(markdown.render(quotes + label->repeat(53)).length < 1000000)
 // Text of any kind goes through. Only its size and NUL are refused.
 for source in ["a"->repeat(9999), "\t"->repeat(9999), "|"->repeat(9999), "\u0001"->repeat(9999), "a\n"->repeat(1000), "\n"->repeat(9999), "# a\n"->repeat(500), "```\n"->repeat(1000), "𝒳"->repeat(9999)] { assert(not refused(source)) }
 for source in ["a"->repeat(10000), "- " + "a"->repeat(9998), "\n"->repeat(10000), "a\n"->repeat(32769), "```\na\u0000b\n```"] { assert(refused(source)) }
+
+// The longest line can have others beside it, whatever it holds.
+for mark in ["[", "\\", "<", "a"] {
+    let line = mark->repeat(9999)
+    let shown = mark == "\\" ? "\\"->repeat(5000) : mark == "<" ? "&lt;"->repeat(9999) : line
+    assert(markdown.render("a\n" + line + "\nb") == "<p>a\n{shown}\nb</p>")
+}
+
+// Headings with an anchor are read twice, so they have a limit of their own.
+let heading = "# " + "a"->repeat(8192) + "\n"
+assert(not refused(heading->repeat(4), headingIds: true) and not refused(heading->repeat(5)))
+assert(refused(heading->repeat(5), headingIds: true))
 
 echo "markdown-limits"

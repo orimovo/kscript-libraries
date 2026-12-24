@@ -61,6 +61,7 @@ Items, quotes and lists hold blocks of any kind, each indented as far as the tex
 | `kscript` code | Selected words sit in `span.keyword`, also in quoted text |
 | Lists and quotes inside each other | Up to seven lists or 13 quotes deep. What is deeper is text |
 | Marks and links inside each other | Up to twelve deep. Deeper ones show their text only |
+| A paragraph of more than 9,999 characters | Read in parts of whole lines. A mark that closes in a later part is text |
 | Tables | Up to 16 columns; a wider header stays text. Both first rows need a `\|`. Write `\\|` for one inside a cell. Alignment is ignored, extra cells are dropped and short rows stay short |
 
 ## Addresses
@@ -74,7 +75,7 @@ Items, quotes and lists hold blocks of any kind, each indented as far as the tex
 | `http://`, `//host`, `javascript:`, `data:`, relative paths and all others | No | No |
 
 * An address has up to 1,024 characters. White space, quotes, backslashes, brackets, `%` and user names are refused. A fragment outside plain ASCII is percent-encoded, which browsers decode.
-* A bare address is linked in full or not at all, so it stays text beside anything that could be a part of it: `o'brien@example.org`, `https://example.org/a_(b)`.
+* A bare address is linked in full or not at all, so it stays text beside anything that could be a part of it: `o'brien@example.org`, `https://example.org/a_(b)`, `https://example.org/1,234`.
 * A picture loads as soon as the page opens, so its host sees each reader. For text from strangers, limit hosts with the `img-src` rule of the page's content security policy. Check allowed domains separately when needed.
 
 ## Anchors
@@ -83,7 +84,9 @@ Items, quotes and lists hold blocks of any kind, each indented as far as the tex
 
 ## Limits
 
-`MarkdownError` is thrown beyond 65,536 characters, 10,000 lines, 10,000 blocks or 9,999 characters in a line, and for NUL. Each list, item, quote and paragraph is a block, so the longest list has 4,999 items.
+`MarkdownError` is thrown beyond 65,536 characters, 10,000 lines, 10,000 blocks or 9,999 characters in a line, and for NUL. Each list, item, quote and paragraph is a block, so the longest list has 4,999 items. With `headingIds: true`, and in `md.sections`, the top-level headings can have 32,768 characters together.
+
+Small texts are cheap, but marks cost time. The hardest text of full size takes about 45 million of the 50 million steps that one run has, and more than the five seconds of a request on the VM. One of 8,000 characters takes at most 7 million. Set such a limit for text from strangers, above all where a page shows several.
 
 Insert the output only where an HTML body takes block elements, never into an attribute, script, style or URL.
 

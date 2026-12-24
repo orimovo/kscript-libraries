@@ -120,7 +120,7 @@ def exercise(kscript, root):
     # Each file fills the step budget of one run.
     for name in ("markdown-lines", "markdown-limits"):
         load(name, ("markdown",))
-        assert cli("run")["output"] == name
+        assert cli("run")["output"] == build(name)() == name
     validate("appdata", ("cache", "storage"), [
         'cache.memory()->put("key", "x", 0, 0s)',
         'cache.memory()->put("key", "x", 0, 1s, [""])',
