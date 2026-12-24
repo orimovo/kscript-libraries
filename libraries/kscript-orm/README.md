@@ -133,7 +133,7 @@ fn store(input: NewBook): string {
 | --- | --- |
 | Saved | Gives the number of rows, 0 when none matched |
 | `unique` or `check` with a field | Throws `Validation` with the field and no value: 422 |
-| Anything else, such as `sql_constraint` or no database | Throws `Unavailable`: 500 without a body |
+| Anything else, such as `sql_constraint` or no database | Throws `Unavailable`: 503 without a body |
 
 ### Questions of a form
 
@@ -145,7 +145,7 @@ fn store(input: NewBook): string {
 | `ask team exists in Team` | A row has it as its key | One |
 | `ask tags exists in Tag.name` | Every item of the list is there | One, for up to 100 items |
 
-A value is asked as its column holds it, after `trim`, `lower` and `upper`. A failed read throws `Unavailable`, which is 500. The answer can be old by the time the row is saved, so keep `orRefuse()`: the unique index decides.
+A value is asked as its column holds it, after `trim`, `lower` and `upper`. A failed read throws `Unavailable`, which is 503. The answer can be old by the time the row is saved, so keep `orRefuse()`: the unique index decides.
 
 ## Hidden fields
 

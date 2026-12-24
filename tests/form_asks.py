@@ -151,15 +151,16 @@ def exercise(app, stop, once):
     assert [status for status, _, _ in answers] == [422] * 10 + [429] * 5, answers
     assert [counts["sql.query"] for _, _, counts in answers] == [1] * 10 + [0] * 5, answers
 
-    # A database that cannot answer is a failure of the server: no body, no
+    # A database that cannot answer is a service that is away: no body, no
     # handler and no word about the value.
     once("teardown.test.kscript")
     for email in ("ann@example.test", "other@example.test"):
         for accept in ({}, {"Accept": "text/html"}):
             found, body, counts = app.call("/users", {**good, "id": 6, "email": email}, "f", **accept)
-            assert (found, body, counts["sql.execute"]) == (500, "", 0), (found, body, counts)
+            assert (found, body, counts["sql.execute"]) == (503, "", 0), (found, body, counts)
     once("setup.test.kscript")
     assert app.call("/users", {**good, "id": 6, "email": "six@example.test"}, "f")[0] == 201
+    # The budget cannot be counted either, which is an error of its own.
     stop.touch()
     found, body, _ = app.call("/users", {**good, "id": 7, "email": "seven@example.test"}, "f")
     assert (found, body) == (500, ""), (found, body)

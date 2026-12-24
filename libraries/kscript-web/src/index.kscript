@@ -130,7 +130,7 @@ export fn unprocessable(self: Context, err: map): Response => json(self, invalid
 // repeats what a caller sent.
 fn declared(raw: any): string {
     let name: string = raw catch => return ""
-    let names = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.?[]"
+    let names = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.?[]-"
     return name.length <= 256 and name->containsOnly(names) ? name : ""
 }
 
