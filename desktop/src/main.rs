@@ -36,7 +36,10 @@ impl Program {
 
     /// Lets the script of an app finish, and ends one that does not.
     fn last(&self) -> Option<ExitStatus> {
-        let mut script = self.script.lock().unwrap_or_else(|broken| broken.into_inner());
+        let mut script = self
+            .script
+            .lock()
+            .unwrap_or_else(|broken| broken.into_inner());
         let mut child = script.take()?;
         let until = Instant::now() + PATIENCE;
         loop {

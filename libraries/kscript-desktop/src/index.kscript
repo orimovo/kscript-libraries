@@ -249,7 +249,7 @@ fn refusal(code: string): string {
         "title": "A title has up to 256 bytes, and no control characters or marks that turn the text around",
         "icon": "An icon is a PNG picture of up to 256 KB",
         "closed": "No window is open",
-        "unavailable": "The window program could not open a window",
+        "unavailable": "The window program could not open a window. It needs a screen and OpenGL 2 or later. A server has no screen, and on Linux DISPLAY or WAYLAND_DISPLAY says where it is",
     }->get(halves[0], "The window program answered {code}")
 }
 

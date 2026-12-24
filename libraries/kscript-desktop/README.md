@@ -75,6 +75,35 @@ kscript notes.kscript --edit notes
 
 A view only draws: a window it tries to open is refused.
 
+## Menus
+
+```kscript fragment
+ui.menu("File", [
+    ui.item("New", add, keys: "mod+n"),
+    ui.item("Save", save, keys: "mod+s", disabled: notes.length == 0),
+    ui.line(),
+    ui.menu("Recent", recent->map(fn(name) => ui.item(name, fn() => open(name)))),
+])
+```
+
+It stands anywhere in the view and takes no room there.
+
+| Part | Rule |
+| --- | --- |
+| Where it shows | macOS: the menu bar of the system. Windows: the bar of the window. Linux, and a second window on Windows: a bar inside the window |
+| `keys` | `mod` (Cmd on macOS, Ctrl elsewhere), `alt` and `shift`, then a letter, a digit or a key such as `f5`. They work while a person types |
+| Refused | The same keys twice, a key that does not exist, and keys of text fields or the system such as `mod+c` and `mod+q` |
+| `ui.menu(title, items, app)` | The items stand in the menu with the name of the app on macOS, and in an ordinary menu elsewhere |
+| Edit, and About of a packaged app | There without a word from you |
+
+## Make an app
+
+```sh
+kscript build --app
+```
+
+This makes `Notes.app`, or a folder with `Notes.exe` or the Linux program `Notes`. A person opens it with a double click and needs no KScript. Its name, icon and rights are under `app` in `kscript.json`. The [guide](https://github.com/orimovo/kscript-lang/blob/main/docs/desktop.md#make-an-app-to-open-with-a-double-click) has the settings, who grants what, and what the person sees the first time.
+
 ## Who may do what
 
 | Who | Can do |
@@ -228,7 +257,7 @@ ui.text("Notes", style: {size: 22, weight: "bold"})   // one element only
 | Colours | `#rgb`, `#rrggbb`, `#rrggbbaa`, every colour name of the web, `transparent`, `accent`, or `accent/50` for half strength |
 | Properties | `background`, `background-end`, `color`, `border-color`, `border-width`, `border-radius`, `shadow-color`, `shadow-y`, `shadow-blur`, `outline-color`, `outline-width`, `opacity`, `width`, `height`, `min-width`, `padding-x`, `padding-y`, `margin`, `font-size`, `font-weight` (`light`, `regular`, `medium`, `bold`), `text-align` |
 
-What a style leaves out stays the system's. An unknown property, state or colour stops the program before a window opens.
+`window { background: #101418; padding-x: 20; }` styles the window itself. What a style leaves out stays the system's. An unknown property, state or colour stops the program before a window opens.
 
 ## State
 
@@ -236,9 +265,9 @@ What a style leaves out stays the system's. An unknown property, state or colour
 | --- | --- |
 | macOS | Tried with real windows |
 | Linux | Tried with real windows on a private X11 display in the branch run. Not yet tried by hand, nor on Wayland |
-| Windows | Drawn in tests only, not yet tried on a real desktop |
+| Windows | Drawn in tests, and opened by the branch run where its machine can. Not yet tried by hand |
 
-Not there yet: menus, packaged applications, dialogs to choose a file, pictures, drag and drop, and text from right to left.
+Not there yet: dialogs to choose a file, a packaged app signed by its maker, an icon beside the clock, notifications, pictures, drag and drop, and text from right to left.
 
 The window program is `desktop/` in this repository. It reads the fonts and the colours of the system, and the clipboard when a person copies or pastes. It opens no files or links for a script and makes no network connection.
 
@@ -246,5 +275,7 @@ The window program is `desktop/` in this repository. It reads the fonts and the 
 | --- | --- |
 | `python3 -B tests/window.py KSCRIPT` | Every window rule, with a stand-in for the window program |
 | `python3 -B tests/window.py KSCRIPT SERVICES` | A window with a database and an HTTP client |
-| `python3 -B tests/window_program.py KSCRIPT WINDOW_PROGRAM` | Real windows, for two seconds |
+| `python3 -B tests/window_program.py KSCRIPT WINDOW_PROGRAM` | Real windows, for two seconds. On Linux also the clipboard, and a computer without a screen |
+| `python3 -B tests/app_program.py KSCRIPT WINDOW_PROGRAM` | A packaged app: built, looked into with the tools of the system, opened, and broken. `--shell` opens it as a double click does |
+| `python3 -B tests/desktop_samples.py KSCRIPT [WINDOW_PROGRAM]` | The [samples](../../examples/desktop/README.md), and what `kscript make` writes |
 | `cargo test --manifest-path desktop/Cargo.toml` | Drawing, layout and events, without a screen |

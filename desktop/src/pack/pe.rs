@@ -84,10 +84,26 @@ fn block(key: &str, value: &[u8], length: u16, text: u16, inner: &[Vec<u8>]) -> 
 
 /// What Explorer and the Task Manager show.
 fn details(name: &str, version: &str) -> Vec<u8> {
-    let mut parts = version.split('.').map(|part| part.parse::<u32>().unwrap_or(0));
+    let mut parts = version
+        .split('.')
+        .map(|part| part.parse::<u32>().unwrap_or(0));
     let mut next = || parts.next().unwrap_or(0);
     let (high, low) = (next() << 16 | next(), next() << 16);
-    let fixed = [0xFEEF_04BD, 0x0001_0000, high, low, high, low, 0x3F, 0, 0x0004_0004, 1, 0, 0, 0u32];
+    let fixed = [
+        0xFEEF_04BD,
+        0x0001_0000,
+        high,
+        low,
+        high,
+        low,
+        0x3F,
+        0,
+        0x0004_0004,
+        1,
+        0,
+        0,
+        0u32,
+    ];
     let fixed = fixed.map(u32::to_le_bytes).concat();
     let file = format!("{name}.exe");
     let texts = [
@@ -107,7 +123,13 @@ fn details(name: &str, version: &str) -> Vec<u8> {
     let strings = block("StringFileInfo", &[], 0, 1, &[table]);
     let language = block("Translation", &[0x09, 0x04, 0xB0, 0x04], 4, 0, &[]);
     let languages = block("VarFileInfo", &[], 0, 1, &[language]);
-    block("VS_VERSION_INFO", &fixed, fixed.len() as u16, 0, &[strings, languages])
+    block(
+        "VS_VERSION_INFO",
+        &fixed,
+        fixed.len() as u16,
+        0,
+        &[strings, languages],
+    )
 }
 
 /// Three levels of directories by kind, name and language, then the data.
@@ -127,12 +149,17 @@ fn section(all: &[Resource], base: u32) -> Vec<u8> {
     };
     const DOWN: u32 = 1 << 31;
     let mut names = 16 + 8 * kinds.len();
-    let mut languages = names + kinds.iter().map(|(_, group)| 16 + 8 * group.len()).sum::<usize>();
+    let mut languages = names
+        + kinds
+            .iter()
+            .map(|(_, group)| 16 + 8 * group.len())
+            .sum::<usize>();
     let mut entries = languages + 24 * all.len();
     let mut data = entries + 16 * all.len();
     let (mut first, mut second, mut third, mut fourth, mut rest) =
         (head(kinds.len()), vec![], vec![], vec![], vec![]);
-    let pair = |out: &mut Vec<u8>, a: u32, b: u32| out.extend([a, b].map(u32::to_le_bytes).concat());
+    let pair =
+        |out: &mut Vec<u8>, a: u32, b: u32| out.extend([a, b].map(u32::to_le_bytes).concat());
     for (kind, group) in &kinds {
         pair(&mut first, *kind, names as u32 | DOWN);
         names += 16 + 8 * group.len();
@@ -157,7 +184,8 @@ fn section(all: &[Resource], base: u32) -> Vec<u8> {
 fn with(exe: &[u8], all: &[Resource]) -> Result<Vec<u8>> {
     let head = u32_at(exe, 0x3C)? as usize;
     let optional = head + 24;
-    let known = exe.starts_with(b"MZ") && u32_at(exe, head)? == 0x4550 && u16_at(exe, optional)? == 0x20B;
+    let known =
+        exe.starts_with(b"MZ") && u32_at(exe, head)? == 0x4550 && u16_at(exe, optional)? == 0x20B;
     let directory = |at: usize| optional + 112 + at * 8;
     // One that has resources already would lose them.
     if !known || u32_at(exe, directory(2))? != 0 {
@@ -167,8 +195,7 @@ fn with(exe: &[u8], all: &[Resource]) -> Result<Vec<u8>> {
     let sections = optional + usize::from(u16_at(exe, head + 20)?);
     let (mut raw, mut virt, mut first) = (0, 0, u32_at(exe, optional + 60)?);
     for at in (0..count).map(|at| sections + at * 40) {
-        let [size, address, stored, offset] =
-            [8, 12, 16, 20].map(|field| u32_at(exe, at + field));
+        let [size, address, stored, offset] = [8, 12, 16, 20].map(|field| u32_at(exe, at + field));
         let (stored, offset) = (stored?, offset?);
         raw = raw.max(offset.checked_add(stored).ok_or_else(broken)?);
         virt = virt.max(address?.checked_add(size?.max(stored)).ok_or_else(broken)?);

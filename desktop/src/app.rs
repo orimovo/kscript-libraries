@@ -137,7 +137,10 @@ impl App {
             all.push(format!("start the program {tool}"));
         }
         if !rights.env.is_empty() {
-            all.push(format!("read the settings {} of your computer", rights.env.join(", ")));
+            all.push(format!(
+                "read the settings {} of your computer",
+                rights.env.join(", ")
+            ));
         }
         if let Some(address) = &rights.connect {
             all.push(format!("connect to {address}"));
@@ -236,7 +239,9 @@ impl Here {
     fn damaged(name: &str) -> Stopped {
         Stopped::new(
             format!("{name} is damaged"),
-            format!("A file of {name} is not the one its maker packed, so nothing was started. Get {name} again from where you had it."),
+            format!(
+                "A file of {name} is not the one its maker packed, so nothing was started. Get {name} again from where you had it."
+            ),
         )
     }
 
@@ -250,7 +255,10 @@ impl Here {
         let program = self.programs.join(file("program", SYSTEM));
         let own = |name: &str| self.programs.join(file(name, SYSTEM));
         let sound = matches(&program, &digests.program)
-            && digests.service.as_ref().is_none_or(|hash| matches(&own("service"), hash))
+            && digests
+                .service
+                .as_ref()
+                .is_none_or(|hash| matches(&own("service"), hash))
             && digests
                 .settings
                 .as_ref()
@@ -267,7 +275,10 @@ impl Here {
     pub fn prepare(&self, places: &Places) -> Result<Vec<OsString>, Stopped> {
         let name = &self.app.name;
         let failed = |what: &str, error: io::Error| {
-            Stopped::new(format!("{name} could not start"), format!("{what}: {error}"))
+            Stopped::new(
+                format!("{name} could not start"),
+                format!("{what}: {error}"),
+            )
         };
         let data = &places.data;
         fs::create_dir_all(data).map_err(|e| failed(&data.display().to_string(), e))?;
@@ -289,23 +300,34 @@ impl Here {
             };
             let path = path.filter(|path| path.is_dir()).ok_or_else(|| {
                 let missing = folder.words(&self.app.id, SYSTEM);
-                Stopped::new(format!("{name} could not start"), format!("It needs {missing}, which is not there."))
+                Stopped::new(
+                    format!("{name} could not start"),
+                    format!("It needs {missing}, which is not there."),
+                )
             })?;
             // It could change its own rights, for the next time it opens.
             if flag == "--edit" && self.stands_in(&path) {
                 let place = folder.words(&self.app.id, SYSTEM);
                 return Err(Stopped::new(
                     format!("Move {name} somewhere else"),
-                    format!("{name} may change the files in {place}, and it is in there itself. Move it out, for one into Applications, and open it again."),
+                    format!(
+                        "{name} may change the files in {place}, and it is in there itself. Move it out, for one into Applications, and open it again."
+                    ),
                 ));
             }
             flags.extend([flag.into(), path.into()]);
         }
         if let Some(tool) = &rights.exec {
-            let path = tool.on(SYSTEM).filter(|path| Path::new(path).is_file()).ok_or_else(|| {
-                let path = tool.on(SYSTEM).unwrap_or("a program for this system");
-                Stopped::new(format!("{name} could not start"), format!("It needs {path}, which is not on this computer."))
-            })?;
+            let path = tool
+                .on(SYSTEM)
+                .filter(|path| Path::new(path).is_file())
+                .ok_or_else(|| {
+                    let path = tool.on(SYSTEM).unwrap_or("a program for this system");
+                    Stopped::new(
+                        format!("{name} could not start"),
+                        format!("It needs {path}, which is not on this computer."),
+                    )
+                })?;
             flags.extend(["--exec".into(), path.into()]);
         }
         for name in &rights.env {
@@ -315,7 +337,9 @@ impl Here {
             flags.extend(["--connect".into(), address.into()]);
         }
         if rights.service.is_some() {
-            let path = self.service(places).map_err(|e| failed("Its services", e))?;
+            let path = self
+                .service(places)
+                .map_err(|e| failed("Its services", e))?;
             flags.extend(["--service".into(), path.into()]);
         }
         Ok(flags)
@@ -338,7 +362,13 @@ impl Here {
         let name = file("kscript-services", SYSTEM);
         let path = folder.join(&name);
         let from = self.programs.join(file("service", SYSTEM));
-        if self.app.sha256.service.as_deref().is_some_and(|hash| !matches(&path, hash)) {
+        if self
+            .app
+            .sha256
+            .service
+            .as_deref()
+            .is_some_and(|hash| !matches(&path, hash))
+        {
             let part = folder.join(format!("{}.part", std::process::id()));
             fs::copy(from, &part)?;
             fs::rename(part, &path)?;
@@ -389,7 +419,11 @@ fn copy_new(from: &Path, to: &Path) -> io::Result<()> {
 impl Places {
     /// Those of this person, from the environment of the system.
     pub fn of(id: &str) -> Option<Self> {
-        let folder = |name: &str| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
+        let folder = |name: &str| {
+            std::env::var_os(name)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+        };
         let home = std::env::home_dir().filter(|home| home.is_absolute())?;
         let (data, cache) = if cfg!(target_os = "macos") {
             let library = home.join("Library");
@@ -414,7 +448,10 @@ fn known(home: &Path, of: Folder) -> Option<PathBuf> {
         Folder::Data => return None,
         Folder::Home => return Some(home.to_owned()),
         Folder::Documents => ("Documents", ["XDG_DOCUMENTS_DIR", "Personal"]),
-        Folder::Downloads => ("Downloads", ["XDG_DOWNLOAD_DIR", "{374DE290-123F-4565-9164-39C4925E467B}"]),
+        Folder::Downloads => (
+            "Downloads",
+            ["XDG_DOWNLOAD_DIR", "{374DE290-123F-4565-9164-39C4925E467B}"],
+        ),
         Folder::Desktop => ("Desktop", ["XDG_DESKTOP_DIR", "Desktop"]),
         Folder::Pictures => ("Pictures", ["XDG_PICTURES_DIR", "My Pictures"]),
     };
@@ -432,7 +469,9 @@ fn known(home: &Path, of: Folder) -> Option<PathBuf> {
 
 /// A line such as `XDG_DOCUMENTS_DIR="$HOME/Dokumente"`.
 fn in_user_dirs(text: &str, home: &Path, name: &str) -> Option<PathBuf> {
-    let line = text.lines().find_map(|line| line.trim().strip_prefix(name)?.strip_prefix('='))?;
+    let line = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(name)?.strip_prefix('='))?;
     let path = line.trim().strip_prefix('"')?.strip_suffix('"')?;
     match path.strip_prefix("$HOME") {
         Some(rest) => Some(home.join(rest.trim_start_matches('/'))),
@@ -499,11 +538,17 @@ pub fn launcher(app: &App, from: Option<&Path>) -> String {
         Some(folder) => {
             let program = folder.join(name);
             let icon = folder.join(format!("{name}.png"));
-            (quoted(&program.to_string_lossy()), icon.to_string_lossy().replace('\\', "\\\\"))
+            (
+                quoted(&program.to_string_lossy()),
+                icon.to_string_lossy().replace('\\', "\\\\"),
+            )
         }
         None => {
             let find = "exec \"$(dirname \"$1\")/$2\"";
-            (format!("sh -c {} sh %k {}", quoted(find), quoted(name)), app.id.clone())
+            (
+                format!("sh -c {} sh %k {}", quoted(find), quoted(name)),
+                app.id.clone(),
+            )
         }
     };
     format!(
@@ -557,7 +602,10 @@ mod tests {
     }
 
     fn words(flags: Vec<OsString>) -> Vec<String> {
-        flags.into_iter().map(|flag| flag.into_string().unwrap()).collect()
+        flags
+            .into_iter()
+            .map(|flag| flag.into_string().unwrap())
+            .collect()
     }
 
     #[test]
@@ -577,12 +625,23 @@ mod tests {
         assert_eq!(
             words(here.prepare(&places(&at)).unwrap()),
             [
-                "--service", "desktop=-", "--read", data, "--edit", data, "--read-env", "LANG",
-                "--connect", "127.0.0.1:6379"
+                "--service",
+                "desktop=-",
+                "--read",
+                data,
+                "--edit",
+                data,
+                "--read-env",
+                "LANG",
+                "--connect",
+                "127.0.0.1:6379"
             ]
         );
         let bare = Here::find(&laid(&at, &app(Rights::default()))).unwrap();
-        assert_eq!(words(bare.prepare(&places(&at)).unwrap()), ["--service", "desktop=-"]);
+        assert_eq!(
+            words(bare.prepare(&places(&at)).unwrap()),
+            ["--service", "desktop=-"]
+        );
         fs::remove_dir_all(at).unwrap();
     }
 
@@ -605,7 +664,11 @@ mod tests {
         let exe = laid(&at, &app(Rights::default()));
         fs::write(at.join("app").join(file("program", SYSTEM)), "another").unwrap();
         assert!(Here::find(&exe).unwrap().checked().is_err());
-        fs::write(at.join("app").join(FILE), r#"{"schemaVersion":1,"rights":{"all":true}}"#).unwrap();
+        fs::write(
+            at.join("app").join(FILE),
+            r#"{"schemaVersion":1,"rights":{"all":true}}"#,
+        )
+        .unwrap();
         assert!(Here::find(&exe).is_err());
         fs::remove_dir_all(at.join("app")).unwrap();
         assert!(Here::find(&exe).is_err());
@@ -651,8 +714,10 @@ mod tests {
         let path = PathBuf::from(flags.last().unwrap());
         assert!(path.starts_with(at.join("cache")) && !path.starts_with(at.join("data")));
         assert_eq!(fs::read(&path).unwrap(), b"service");
-        let kept: serde_json::Value =
-            serde_json::from_slice(&fs::read(path.with_file_name("kscript-services.json")).unwrap()).unwrap();
+        let kept: serde_json::Value = serde_json::from_slice(
+            &fs::read(path.with_file_name("kscript-services.json")).unwrap(),
+        )
+        .unwrap();
         assert_eq!(kept["more"][1], at.join("data").to_str().unwrap());
         fs::write(at.join("app/service.json"), "{}").unwrap();
         assert!(here.checked().is_err());
@@ -662,11 +727,18 @@ mod tests {
     #[test]
     fn folders_that_a_person_moved_are_found() {
         let home = Path::new("/home/me");
-        let dirs = "# made by xdg\nXDG_DESKTOP_DIR=\"$HOME/Tisch\"\nXDG_DOCUMENTS_DIR=\"/data/docs\"\n";
-        assert_eq!(in_user_dirs(dirs, home, "XDG_DESKTOP_DIR"), Some("/home/me/Tisch".into()));
+        let dirs =
+            "# made by xdg\nXDG_DESKTOP_DIR=\"$HOME/Tisch\"\nXDG_DOCUMENTS_DIR=\"/data/docs\"\n";
+        assert_eq!(
+            in_user_dirs(dirs, home, "XDG_DESKTOP_DIR"),
+            Some("/home/me/Tisch".into())
+        );
         assert_eq!(in_user_dirs(dirs, home, "XDG_PICTURES_DIR"), None);
         if cfg!(unix) {
-            assert_eq!(in_user_dirs(dirs, home, "XDG_DOCUMENTS_DIR"), Some("/data/docs".into()));
+            assert_eq!(
+                in_user_dirs(dirs, home, "XDG_DOCUMENTS_DIR"),
+                Some("/data/docs".into())
+            );
         }
         let answer = "\r\nHKEY_CURRENT_USER\\Software\r\n    Personal    REG_EXPAND_SZ    %USERPROFILE%\\Documents\r\n";
         assert_eq!(in_answer(answer, home), Some(home.join("Documents")));
@@ -675,7 +747,13 @@ mod tests {
 
     #[test]
     fn a_launcher_quotes_the_path() {
-        let entry = launcher(&app(Rights::default()), Some(Path::new("/opt/my $apps/100%")));
-        assert!(entry.contains("Exec=\"/opt/my \\\\$apps/100%%/Notes\"\n"), "{entry}");
+        let entry = launcher(
+            &app(Rights::default()),
+            Some(Path::new("/opt/my $apps/100%")),
+        );
+        assert!(
+            entry.contains("Exec=\"/opt/my \\\\$apps/100%%/Notes\"\n"),
+            "{entry}"
+        );
     }
 }

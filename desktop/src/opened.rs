@@ -3,8 +3,7 @@ use crate::{Program, run, serve};
 use kscript_desktop::{
     app::{self, App, Here, Places, SYSTEM, Stopped},
     desk::Desk,
-    note,
-    wire,
+    note, wire,
 };
 use std::{
     ffi::OsString,
@@ -29,8 +28,11 @@ pub fn start() {
 }
 
 fn open(words: &[OsString]) -> Result<(), Stopped> {
-    let failed = |error: std::io::Error| Stopped::new("This app could not start", error.to_string());
-    let exe = std::env::current_exe().and_then(fs::canonicalize).map_err(failed)?;
+    let failed =
+        |error: std::io::Error| Stopped::new("This app could not start", error.to_string());
+    let exe = std::env::current_exe()
+        .and_then(fs::canonicalize)
+        .map_err(failed)?;
     let here = Here::find(&exe)?;
     // One word of its own. With more, all of them are the script's.
     if let [word] = words {
@@ -47,7 +49,12 @@ fn open(words: &[OsString]) -> Result<(), Stopped> {
     }
     let script = here.checked()?;
     let name = here.app.name.clone();
-    let lost = || Stopped::new(format!("{name} could not start"), "Your home folder was not found.");
+    let lost = || {
+        Stopped::new(
+            format!("{name} could not start"),
+            "Your home folder was not found.",
+        )
+    };
     let places = Places::of(&here.app.id).ok_or_else(lost)?;
     let flags = here.prepare(&places)?;
     let mut command = Command::new(script);
@@ -66,11 +73,14 @@ fn open(words: &[OsString]) -> Result<(), Stopped> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(app::HIDDEN);
     }
-    let mut child = command.spawn().map_err(|error| {
-        Stopped::new(format!("{name} could not start"), error.to_string())
-    })?;
+    let mut child = command
+        .spawn()
+        .map_err(|error| Stopped::new(format!("{name} could not start"), error.to_string()))?;
     let program = Arc::new(Program {
-        icon: here.icon().and_then(|bytes| eframe::icon_data::from_png_bytes(&bytes).ok()).map(Arc::new),
+        icon: here
+            .icon()
+            .and_then(|bytes| eframe::icon_data::from_png_bytes(&bytes).ok())
+            .map(Arc::new),
         app: Some(here.app),
         ..Program::default()
     });
@@ -78,7 +88,10 @@ fn open(words: &[OsString]) -> Result<(), Stopped> {
     let (Some(input), Some(output)) = (child.stdout.take(), child.stdin.take()) else {
         return Ok(());
     };
-    *program.script.lock().unwrap_or_else(|broken| broken.into_inner()) = Some(child);
+    *program
+        .script
+        .lock()
+        .unwrap_or_else(|broken| broken.into_inner()) = Some(child);
     let desk = Desk::default();
     let shared = desk.clone();
     let opened = serve(&desk, input, output, move || shared.end());
@@ -107,14 +120,17 @@ fn said(child: &mut Child) -> Option<JoinHandle<String>> {
             let more = kept.len().saturating_sub(KEPT);
             kept.drain(..more);
         }
-        String::from_utf8_lossy(&kept).trim_start_matches('\u{FFFD}').into()
+        String::from_utf8_lossy(&kept)
+            .trim_start_matches('\u{FFFD}')
+            .into()
     }))
 }
 
 /// Shows why the app stopped. This program is the script of that window.
 fn tell(stopped: &Stopped) {
     let desk = Desk::default();
-    let (Ok((asks, mut asked)), Ok((mut answered, answers))) = (std::io::pipe(), std::io::pipe()) else {
+    let (Ok((asks, mut asked)), Ok((mut answered, answers))) = (std::io::pipe(), std::io::pipe())
+    else {
         return;
     };
     let shared = desk.clone();
@@ -136,7 +152,9 @@ fn tell(stopped: &Stopped) {
             if event["kind"] == "closed" {
                 return Some(());
             }
-            let pressed = event["path"].as_array().and_then(|path| path.last()?["key"].as_str());
+            let pressed = event["path"]
+                .as_array()
+                .and_then(|path| path.last()?["key"].as_str());
             match pressed {
                 Some("Close") => {
                     ask(&["window.close"])?;
@@ -156,7 +174,8 @@ fn tell(stopped: &Stopped) {
 
 /// Puts the app into the menu of a Linux desktop, or takes it out.
 fn launcher(app: &App, exe: &Path, add: bool) -> std::io::Result<()> {
-    let folder = Places::of(&app.id).and_then(|places| Some(places.data.parent()?.join("applications")));
+    let folder =
+        Places::of(&app.id).and_then(|places| Some(places.data.parent()?.join("applications")));
     let folder = folder.ok_or(std::io::ErrorKind::NotFound)?;
     let path = folder.join(format!("{}.desktop", app.id));
     if add {

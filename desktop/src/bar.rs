@@ -5,8 +5,8 @@ use crate::{
     view::{Event, View, frame, state, surface},
 };
 use eframe::egui::{
-    self, Color32, Id, Key, Popup, PopupCloseBehavior, Pos2, Rect, Response, Role, Sense, Stroke, Ui, UiBuilder, Vec2,
-    WidgetInfo,
+    self, Color32, Id, Key, Popup, PopupCloseBehavior, Pos2, Rect, Response, Role, Sense, Stroke,
+    Ui, UiBuilder, Vec2, WidgetInfo,
     containers::menu::{MenuConfig, SubMenu},
     vec2,
 };
@@ -57,17 +57,26 @@ impl View {
         let mut left = rect.left() + style.shape.padding_x.unwrap_or(0.0);
         let mut titles = vec![];
         for (at, entry) in menus.iter().enumerate() {
-            let response = title(&mut ui, look, entry, at, Pos2::new(left, rect.top()), size.y);
+            let response = title(
+                &mut ui,
+                look,
+                entry,
+                at,
+                Pos2::new(left, rect.top()),
+                size.y,
+            );
             left = response.rect.right();
             titles.push(response);
         }
-        if ui.is_enabled() && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::F10))
+        if ui.is_enabled()
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::F10))
             && let Some(first) = titles.first()
         {
             first.request_focus();
         }
         let context = ui.ctx().clone();
-        let open = |title: &Response| Popup::is_id_open(&context, Popup::default_response_id(title));
+        let open =
+            |title: &Response| Popup::is_id_open(&context, Popup::default_response_id(title));
         // Once one is open, the others open as the pointer goes over them.
         if titles.iter().any(open)
             && let Some(next) = titles.iter().find(|title| title.hovered() && !open(title))
@@ -98,7 +107,11 @@ fn title(ui: &mut Ui, look: &Look, entry: &Entry, at: usize, from: Pos2, height:
         .layout_no_wrap(entry.text.clone(), style.font(), Color32::PLACEHOLDER);
     let size = vec2(text.size().x + 2.0 * pad, height);
     let rect = Rect::from_min_size(from, size);
-    let sense = if entry.disabled { Sense::hover() } else { Sense::click() };
+    let sense = if entry.disabled {
+        Sense::hover()
+    } else {
+        Sense::click()
+    };
     let response = ui.interact(rect, Id::unique(("kscript-menu", at)), sense);
     let info = || WidgetInfo::labeled(Role::MenuItem, !entry.disabled, &entry.text);
     response.widget_info(info);
@@ -128,13 +141,19 @@ fn items(ui: &mut Ui, look: &Look, entries: &[Entry], above: Id, chosen: &mut Op
             (entry, write(ui, entry.text.clone()), write(ui, keys))
         })
         .collect();
-    let wide = |(_, text, keys): &(&Entry, std::sync::Arc<egui::Galley>, std::sync::Arc<egui::Galley>)| {
-        text.size().x + APART + keys.size().x + 2.0 * pad
-    };
+    let wide = |(_, text, keys): &(
+        &Entry,
+        std::sync::Arc<egui::Galley>,
+        std::sync::Arc<egui::Galley>,
+    )| { text.size().x + APART + keys.size().x + 2.0 * pad };
     let width = lines.iter().map(wide).fold(120.0, f32::max);
     for (at, (entry, text, keys)) in lines.into_iter().enumerate() {
         let line = matches!(entry.does, Does::Line);
-        let high = if line { 9.0 } else { style.shape.height.unwrap_or(text.size().y + 8.0) };
+        let high = if line {
+            9.0
+        } else {
+            style.shape.height.unwrap_or(text.size().y + 8.0)
+        };
         let (_, rect) = ui.allocate_space(vec2(width, high));
         if line {
             let paint = look.style("menu", None, None).paint(State::default());
@@ -142,7 +161,11 @@ fn items(ui: &mut Ui, look: &Look, entries: &[Entry], above: Id, chosen: &mut Op
             ui.painter().hline(rect.x_range(), rect.center().y, stroke);
             continue;
         }
-        let sense = if entry.disabled { Sense::hover() } else { Sense::click() };
+        let sense = if entry.disabled {
+            Sense::hover()
+        } else {
+            Sense::click()
+        };
         let response = ui.interact(rect, above.with(at), sense);
         let info = || WidgetInfo::labeled(Role::MenuItem, !entry.disabled, &entry.text);
         response.widget_info(info);
@@ -155,7 +178,11 @@ fn items(ui: &mut Ui, look: &Look, entries: &[Entry], above: Id, chosen: &mut Op
         let (own, right) = (text.size(), keys.size());
         painter.galley(Pos2::new(rect.left() + pad, middle(own.y)), text, colour);
         let faint = colour.gamma_multiply(0.6);
-        painter.galley(Pos2::new(rect.right() - pad - right.x, middle(right.y)), keys, faint);
+        painter.galley(
+            Pos2::new(rect.right() - pad - right.x, middle(right.y)),
+            keys,
+            faint,
+        );
         if let Does::Menu(inner) = &entry.does {
             let tip = Pos2::new(rect.right() - pad, rect.center().y);
             let wing = [vec2(-4.0, -4.0), vec2(-4.0, 4.0)];
@@ -164,7 +191,9 @@ fn items(ui: &mut Ui, look: &Look, entries: &[Entry], above: Id, chosen: &mut Op
             if !entry.disabled {
                 ui.scope(|ui| {
                     ui.style_mut().visuals.window_fill = look.colour(
-                        look.style("menu", None, None).paint(State::default()).background,
+                        look.style("menu", None, None)
+                            .paint(State::default())
+                            .background,
                     );
                     let config = MenuConfig::new().close_behavior(OUTSIDE);
                     SubMenu::new().config(config).show(ui, &response, |ui| {

@@ -48,7 +48,10 @@ pub fn write(output: &mut impl Write, reply: Result<Vec<String>, String>) -> std
         Ok(values) => (String::new(), values),
         Err(code) => (code, vec![]),
     };
-    let fields: Vec<&str> = std::iter::once(&code).chain(&values).map(String::as_str).collect();
+    let fields: Vec<&str> = std::iter::once(&code)
+        .chain(&values)
+        .map(String::as_str)
+        .collect();
     ask(output, &fields)
 }
 

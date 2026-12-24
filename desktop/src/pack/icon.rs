@@ -30,7 +30,10 @@ impl Icon {
     /// Those that Windows picks from, each with its side.
     pub fn sizes(&self) -> Result<Vec<(u32, Vec<u8>)>, String> {
         let sides = [16, 20, 24, 32, 40, 48, 64, 128, 256];
-        sides.into_iter().map(|side| Ok((side, self.png(side)?))).collect()
+        sides
+            .into_iter()
+            .map(|side| Ok((side, self.png(side)?)))
+            .collect()
     }
 
     /// The icon file of macOS. The second of two names for one size is that of
@@ -78,5 +81,8 @@ fn a_small_or_other_picture_is_no_icon() {
     assert!(read(b"GIF89a").is_none());
     let icns = read(&sample(300)).unwrap().icns().unwrap();
     assert_eq!(&icns[..4], b"icns");
-    assert_eq!(u32::from_be_bytes(icns[4..8].try_into().unwrap()) as usize, icns.len());
+    assert_eq!(
+        u32::from_be_bytes(icns[4..8].try_into().unwrap()) as usize,
+        icns.len()
+    );
 }

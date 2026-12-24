@@ -276,7 +276,12 @@ impl Node {
                 _ => true,
             };
             let own = node.kind == Kind::Menu;
-            let sound = sound && if menu { own || node.kind.listed() } else { !node.kind.listed() };
+            let sound = sound
+                && if menu {
+                    own || node.kind.listed()
+                } else {
+                    !node.kind.listed()
+                };
             let gap = node.gap.is_none_or(|n| (0.0..=SIDE).contains(&n));
             if !sound || !gap {
                 return Err("input".into());

@@ -74,8 +74,7 @@ pub struct Packed {
 type Result<T> = std::result::Result<T, String>;
 
 const NAMES: &str = "\"app\" takes name, version, id, icon, files and rights";
-const RIGHTS: &str =
-    "\"rights\" takes read, write, edit, exec, env, connect and service, such as { \"read\": \"data\", \"edit\": \"data\" }";
+const RIGHTS: &str = "\"rights\" takes read, write, edit, exec, env, connect and service, such as { \"read\": \"data\", \"edit\": \"data\" }";
 
 /// Says which setting is wrong and shows a right one.
 fn settings(given: Option<serde_json::Value>) -> Result<Written> {
@@ -99,7 +98,9 @@ fn settings(given: Option<serde_json::Value>) -> Result<Written> {
             "files" => "\"files\": [\"templates\"]",
             "rights" => {
                 if let Err(error) = one(value.clone()) {
-                    return Err(format!("{RIGHTS}. This one is wrong: {error}. A folder is data, documents, downloads, desktop, pictures or home"));
+                    return Err(format!(
+                        "{RIGHTS}. This one is wrong: {error}. A folder is data, documents, downloads, desktop, pictures or home"
+                    ));
                 }
                 continue;
             }
@@ -115,7 +116,9 @@ fn settings(given: Option<serde_json::Value>) -> Result<Written> {
 /// The file's name as words: `life-lab.kscript` is Life Lab.
 fn words(main: &Path) -> String {
     let stem = main.file_stem().unwrap_or_default().to_string_lossy();
-    let parts = stem.split(['-', '_', '.', ' ']).filter(|part| !part.is_empty());
+    let parts = stem
+        .split(['-', '_', '.', ' '])
+        .filter(|part| !part.is_empty());
     let parts = parts.map(|part| {
         let mut letters = part.chars();
         let first = letters.next().map(|c| c.to_uppercase().to_string());
@@ -126,20 +129,35 @@ fn words(main: &Path) -> String {
 
 /// The name is that of a file on each system, and stands in a launcher.
 fn named(name: &str) -> Result<()> {
-    let fault = |why: &str| Err(format!("The name \"{name}\" {why}. Write one such as \"name\": \"Notes\""));
+    let fault = |why: &str| {
+        Err(format!(
+            "The name \"{name}\" {why}. Write one such as \"name\": \"Notes\""
+        ))
+    };
     if name.is_empty() || name.chars().count() > 64 {
         return fault("needs 1 to 64 characters");
     }
     let odd = |c: char| {
-        c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '`' | '$' | '%')
+        c.is_control()
+            || matches!(
+                c,
+                '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '`' | '$' | '%'
+            )
             || matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
     };
     if name.chars().any(odd) || name.starts_with(['.', ' ', '-']) || name.ends_with(['.', ' ']) {
         return fault("cannot be the name of a file on every system");
     }
-    let first = name.split('.').next().unwrap_or_default().trim_end().to_ascii_lowercase();
+    let first = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_lowercase();
     let device = matches!(first.as_str(), "con" | "prn" | "aux" | "nul")
-        || first.len() == 4 && (first.starts_with("com") || first.starts_with("lpt")) && first.ends_with(|c: char| c.is_ascii_digit());
+        || first.len() == 4
+            && (first.starts_with("com") || first.starts_with("lpt"))
+            && first.ends_with(|c: char| c.is_ascii_digit());
     // The folder beside the program has this name.
     if device || name.eq_ignore_ascii_case("app") || name.eq_ignore_ascii_case("program") {
         return fault("is taken by the system or by KScript");
@@ -153,19 +171,24 @@ fn versioned(version: &str) -> Result<()> {
     if parts.len() == 3 && parts.iter().all(number) {
         return Ok(());
     }
-    Err(format!("The version \"{version}\" needs three numbers, such as \"version\": \"1.2.0\""))
+    Err(format!(
+        "The version \"{version}\" needs three numbers, such as \"version\": \"1.2.0\""
+    ))
 }
 
 fn identified(id: &str) -> Result<()> {
     let part = |part: &str| {
         !part.is_empty()
             && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            && !part.starts_with('-') && !part.ends_with('-')
+            && !part.starts_with('-')
+            && !part.ends_with('-')
     };
     if id.len() <= 128 && id.contains('.') && id.split('.').all(part) {
         return Ok(());
     }
-    Err(format!("The id \"{id}\" needs letters, digits and dashes with dots between, such as \"id\": \"uk.co.example.notes\""))
+    Err(format!(
+        "The id \"{id}\" needs letters, digits and dashes with dots between, such as \"id\": \"uk.co.example.notes\""
+    ))
 }
 
 fn slug(name: &str) -> String {
@@ -184,10 +207,14 @@ fn slug(name: &str) -> String {
 fn inside(root: &Path, given: &str, setting: &str) -> Result<PathBuf> {
     let path = Path::new(given);
     let plain = !given.contains('\\')
-        && path.components().all(|part| matches!(part, Component::Normal(_)))
+        && path
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
         && path.components().next().is_some();
     if !plain {
-        return Err(format!("\"{setting}\" names a file of this project by its path from kscript.json, and \"{given}\" is none"));
+        return Err(format!(
+            "\"{setting}\" names a file of this project by its path from kscript.json, and \"{given}\" is none"
+        ));
     }
     let mut at = root.to_owned();
     for part in path.components() {
@@ -195,7 +222,9 @@ fn inside(root: &Path, given: &str, setting: &str) -> Result<PathBuf> {
         let meta = fs::symlink_metadata(&at)
             .map_err(|_| format!("There is no {given}, which \"{setting}\" in \"app\" names"))?;
         if meta.is_symlink() {
-            return Err(format!("{given} is a link. Put the file itself into the project"));
+            return Err(format!(
+                "{given} is a link. Put the file itself into the project"
+            ));
         }
     }
     Ok(at)
@@ -216,28 +245,46 @@ fn sound(rights: &Rights, target: Target) -> Result<()> {
         let example = "{ \"macos\": \"/usr/bin/say\", \"linux\": \"/usr/bin/espeak\" }";
         let known = match tool {
             Tool::Everywhere(_) => true,
-            Tool::Each(all) => all.keys().all(|system| matches!(system.as_str(), "macos" | "windows" | "linux")),
+            Tool::Each(all) => all
+                .keys()
+                .all(|system| matches!(system.as_str(), "macos" | "windows" | "linux")),
         };
         let path = tool.on(target.system);
         let whole = path.is_some_and(|path| {
             let drive = path.as_bytes();
-            let windows = drive.len() > 3 && drive[0].is_ascii_alphabetic() && drive[1] == b':' && matches!(drive[2], b'\\' | b'/');
-            let absolute = if target.system == "windows" { windows } else { path.starts_with('/') };
-            absolute && !path.split(['/', '\\']).any(|part| part == "..") && !path.chars().any(char::is_control)
+            let windows = drive.len() > 3
+                && drive[0].is_ascii_alphabetic()
+                && drive[1] == b':'
+                && matches!(drive[2], b'\\' | b'/');
+            let absolute = if target.system == "windows" {
+                windows
+            } else {
+                path.starts_with('/')
+            };
+            absolute
+                && !path.split(['/', '\\']).any(|part| part == "..")
+                && !path.chars().any(char::is_control)
         });
         if !known || !whole {
-            return Err(format!("\"exec\" is the whole path of one program on {}, or one for each system: {example}", target.system));
+            return Err(format!(
+                "\"exec\" is the whole path of one program on {}, or one for each system: {example}",
+                target.system
+            ));
         }
         if rights.edit == Some(Folder::Home) {
             return Err("An app that may change your whole home folder cannot start programs: it could change them. Name a smaller folder for \"edit\"".into());
         }
     }
     let variable = |name: &String| {
-        !name.is_empty() && name.len() <= 128 && !name.starts_with(|c: char| c.is_ascii_digit())
+        !name.is_empty()
+            && name.len() <= 128
+            && !name.starts_with(|c: char| c.is_ascii_digit())
             && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
     };
     if rights.env.len() > 32 || !rights.env.iter().all(variable) {
-        return Err("\"env\" is a list of names of environment variables, such as [\"LANG\"]".into());
+        return Err(
+            "\"env\" is a list of names of environment variables, such as [\"LANG\"]".into(),
+        );
     }
     if let Some(address) = &rights.connect
         && address.parse::<std::net::SocketAddr>().is_err()
@@ -253,11 +300,17 @@ fn sound(rights: &Rights, target: Target) -> Result<()> {
 /// Whether text in the settings can be the way into a database.
 fn secret(value: &serde_json::Value) -> bool {
     match value {
-        serde_json::Value::String(text) => text.split_once("://").is_some_and(|(_, rest)| rest.contains('@')) || text.to_ascii_lowercase().contains("password="),
+        serde_json::Value::String(text) => {
+            text.split_once("://")
+                .is_some_and(|(_, rest)| rest.contains('@'))
+                || text.to_ascii_lowercase().contains("password=")
+        }
         serde_json::Value::Array(all) => all.iter().any(secret),
         serde_json::Value::Object(all) => all.iter().any(|(name, value)| {
             let name = name.to_ascii_lowercase();
-            let kept = ["password", "secret", "token", "apikey", "api_key"].iter().any(|word| name.contains(word));
+            let kept = ["password", "secret", "token", "apikey", "api_key"]
+                .iter()
+                .any(|word| name.contains(word));
             kept && value.as_str().is_some_and(|text| !text.is_empty()) || secret(value)
         }),
         _ => false,
@@ -265,7 +318,12 @@ fn secret(value: &serde_json::Value) -> bool {
 }
 
 fn copy_all(from: &Path, to: &Path, left: &mut u64) -> Result<()> {
-    let fault = |path: &Path| format!("{} could not be copied. Files of an app are plain files and folders", path.display());
+    let fault = |path: &Path| {
+        format!(
+            "{} could not be copied. Files of an app are plain files and folders",
+            path.display()
+        )
+    };
     let meta = fs::symlink_metadata(from).map_err(|_| fault(from))?;
     if meta.is_dir() {
         fs::create_dir_all(to).map_err(|_| fault(to))?;
@@ -293,7 +351,10 @@ fn copy_all(from: &Path, to: &Path, left: &mut u64) -> Result<()> {
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<()> {
-    let written = path.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(path, bytes));
+    let written = path
+        .parent()
+        .map_or(Ok(()), fs::create_dir_all)
+        .and_then(|()| fs::write(path, bytes));
     written.map_err(|error| format!("{} could not be written: {error}", path.display()))
 }
 
@@ -314,7 +375,11 @@ fn load(path: &Path) -> Result<Vec<u8>> {
 
 /// Whether KScript made what is there, so that a new build can replace it.
 fn ours(path: &Path, id: &str, target: Target) -> bool {
-    let inside = if target.system == "macos" { "Contents/Resources" } else { "app" };
+    let inside = if target.system == "macos" {
+        "Contents/Resources"
+    } else {
+        "app"
+    };
     let text = fs::read(path.join(inside).join(app::FILE)).ok();
     let known: Option<App> = text.and_then(|text| serde_json::from_slice(&text).ok());
     known.is_some_and(|app| app.id == id)
@@ -326,13 +391,21 @@ pub fn pack(asked: Asked) -> Result<Packed> {
         .find(|target| target.name == asked.target)
         .ok_or_else(|| {
             let names: Vec<_> = TARGETS.iter().map(|target| target.name).collect();
-            format!("--target takes {}, or several with commas between", names.join(", "))
+            format!(
+                "--target takes {}, or several with commas between",
+                names.join(", ")
+            )
         })?;
     let written = settings(asked.app)?;
     let name = written.name.unwrap_or_else(|| {
         let own = words(&asked.main);
         match own.as_str() {
-            "Main" | "Index" | "App" => words(&asked.root.join("x").with_file_name(asked.root.file_name().unwrap_or_default())),
+            "Main" | "Index" | "App" => words(
+                &asked
+                    .root
+                    .join("x")
+                    .with_file_name(asked.root.file_name().unwrap_or_default()),
+            ),
             _ => own,
         }
     });
@@ -342,7 +415,9 @@ pub fn pack(asked: Asked) -> Result<Packed> {
     let id = match written.id {
         Some(id) => id,
         None if slug(&name).is_empty() => {
-            return Err(format!("{name} has no letters from a to z, so write an id, such as \"id\": \"uk.co.example.notes\""));
+            return Err(format!(
+                "{name} has no letters from a to z, so write an id, such as \"id\": \"uk.co.example.notes\""
+            ));
         }
         None => format!("app.kscript.{}", slug(&name)),
     };
@@ -362,24 +437,37 @@ pub fn pack(asked: Asked) -> Result<Packed> {
     let settings = match &rights.service {
         Some(given) => {
             let bytes = load(&inside(&asked.root, given, "service")?)?;
-            let value: serde_json::Value = serde_json::from_slice(&bytes)
-                .map_err(|_| format!("{given} holds the settings of kscript-services, and is not JSON"))?;
+            let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| {
+                format!("{given} holds the settings of kscript-services, and is not JSON")
+            })?;
             if secret(&value) {
                 said.push(format!("Careful: {given} holds a password or the address of a database with one. Everybody who gets the app can read it."));
             }
-            let service = asked.service.as_deref().ok_or("The right \"service\" needs kscript-services. Give it with --service PATH")?;
+            let service = asked.service.as_deref().ok_or(
+                "The right \"service\" needs kscript-services. Give it with --service PATH",
+            )?;
             Some((load(service)?, bytes))
         }
         None => None,
     };
-    let folder = if target.system == "macos" { format!("{name}.app") } else { name.clone() };
+    let folder = if target.system == "macos" {
+        format!("{name}.app")
+    } else {
+        name.clone()
+    };
     let path = asked.out.join(&folder);
-    fs::create_dir_all(&asked.out).map_err(|error| format!("{} could not be made: {error}", asked.out.display()))?;
+    fs::create_dir_all(&asked.out)
+        .map_err(|error| format!("{} could not be made: {error}", asked.out.display()))?;
     let there = fs::symlink_metadata(&path).is_ok();
     if there && !ours(&path, &id, target) {
-        return Err(format!("{} is there already, and is not this app. Move it away, or choose another folder with --out", path.display()));
+        return Err(format!(
+            "{} is there already, and is not this app. Move it away, or choose another folder with --out",
+            path.display()
+        ));
     }
-    let work = asked.out.join(format!(".kscript-{}-{}", std::process::id(), target.name));
+    let work = asked
+        .out
+        .join(format!(".kscript-{}-{}", std::process::id(), target.name));
     let made = work.join(&folder);
     let app = App {
         schema_version: 1,
@@ -400,7 +488,12 @@ pub fn pack(asked: Asked) -> Result<Packed> {
     };
     let done = parts.lay(&made, app).and_then(|app| {
         let old = work.join("old");
-        let moved = |error: io::Error| format!("{} could not be put in its place: {error}. Close the app if it is open", path.display());
+        let moved = |error: io::Error| {
+            format!(
+                "{} could not be put in its place: {error}. Close the app if it is open",
+                path.display()
+            )
+        };
         if there {
             fs::rename(&path, &old).map_err(moved)?;
         }
@@ -412,7 +505,10 @@ pub fn pack(asked: Asked) -> Result<Packed> {
     });
     let _ = fs::remove_dir_all(&work);
     let app = done?;
-    let mut lines = vec![format!("{} {} ({}), for {}", app.name, app.version, app.id, target.name)];
+    let mut lines = vec![format!(
+        "{} {} ({}), for {}",
+        app.name, app.version, app.id, target.name
+    )];
     let may = app.may(target.system);
     if may.is_empty() {
         lines.push("May: show windows, and nothing else on the computer".into());
@@ -463,7 +559,11 @@ impl Parts<'_> {
         program(&own("program"), &self.program)?;
         if let Some((service, settings)) = &mut self.services {
             if mac {
-                *service = sign::code(std::mem::take(service), &format!("{}.service", app.id), None)?;
+                *service = sign::code(
+                    std::mem::take(service),
+                    &format!("{}.service", app.id),
+                    None,
+                )?;
             }
             app.sha256.service = Some(app::digest(service));
             app.sha256.settings = Some(app::digest(settings));
@@ -479,13 +579,17 @@ impl Parts<'_> {
                 sign::bundle(to, &app, self.window)?;
             }
             "windows" => {
-                let window = pe::named(&self.window, &app.name, &app.version, &self.image.sizes()?)?;
+                let window =
+                    pe::named(&self.window, &app.name, &app.version, &self.image.sizes()?)?;
                 program(&to.join(app::file(&app.name, system)), &window)?;
             }
             _ => {
                 program(&to.join(&app.name), &self.window)?;
                 write(&to.join(format!("{}.png", app.name)), &self.image.png(256)?)?;
-                program(&to.join(format!("{}.desktop", app.name)), app::launcher(&app, None).as_bytes())?;
+                program(
+                    &to.join(format!("{}.desktop", app.name)),
+                    app::launcher(&app, None).as_bytes(),
+                )?;
             }
         }
         Ok(app)
@@ -493,7 +597,9 @@ impl Parts<'_> {
 }
 
 pub(crate) fn escaped(text: &str) -> String {
-    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 fn plist(app: &App) -> String {
@@ -512,7 +618,10 @@ fn plist(app: &App) -> String {
         ("CFBundleInfoDictionaryVersion", "6.0"),
         ("LSMinimumSystemVersion", "11.0"),
     ] {
-        out += &format!("  <key>{key}</key>\n  <string>{}</string>\n", escaped(value));
+        out += &format!(
+            "  <key>{key}</key>\n  <string>{}</string>\n",
+            escaped(value)
+        );
     }
     out + "  <key>NSHighResolutionCapable</key>\n  <true/>\n</dict>\n</plist>\n"
 }

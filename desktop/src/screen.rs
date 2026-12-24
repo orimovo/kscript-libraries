@@ -4,6 +4,8 @@ use eframe::egui::{
     self, IconData, Key, Pos2, Sense, Stroke, StrokeKind, Theme, Ui, Vec2, ViewportBuilder,
     ViewportCommand, ViewportId, vec2,
 };
+#[cfg(any(target_os = "macos", windows))]
+use kscript_desktop::menu::{self, Does, Native};
 use kscript_desktop::{
     desk::{Desk, PATIENCE, Pane},
     menu::Edit,
@@ -12,8 +14,6 @@ use kscript_desktop::{
     tree::{Node, Scheme, Titlebar, Window},
     view::{Event, View, fonts},
 };
-#[cfg(any(target_os = "macos", windows))]
-use kscript_desktop::menu::{self, Does, Native};
 use mundy::{Interest, Preferences, Subscription};
 use std::{num::NonZeroUsize, sync::Arc, thread};
 
@@ -117,6 +117,14 @@ impl Shown {
         viewport
     }
 
+    fn options(&self) -> eframe::NativeOptions {
+        eframe::NativeOptions {
+            viewport: self.builder(),
+            centered: true,
+            ..Default::default()
+        }
+    }
+
     /// Draws the window. `below` is one that has another on it.
     fn draw(&mut self, ui: &mut Ui, desk: &Desk, below: bool) {
         for edit in std::mem::take(&mut self.edits) {
@@ -126,7 +134,9 @@ impl Shown {
                 Edit::All => (Key::A, false),
                 other => {
                     let command = event_of(other);
-                    command.into_iter().for_each(|command| ui.ctx().send_viewport_cmd(command));
+                    command
+                        .into_iter()
+                        .for_each(|command| ui.ctx().send_viewport_cmd(command));
                     continue;
                 }
             };
@@ -251,7 +261,12 @@ impl About {
     }
 
     /// Whether it stays open.
-    fn show(&mut self, context: &egui::Context, program: &Program, accent: Option<egui::Color32>) -> bool {
+    fn show(
+        &mut self,
+        context: &egui::Context,
+        program: &Program,
+        accent: Option<egui::Color32>,
+    ) -> bool {
         let mut viewport = ViewportBuilder::default()
             .with_title(program.name().unwrap_or_default())
             .with_inner_size([360.0, self.height])
@@ -267,7 +282,9 @@ impl About {
             let look = Look::new(System::here(), dark, accent, &Default::default());
             self.view.renew(ui, &mut self.root, &mut None);
             let pressed = self.view.show(ui, &look, &self.root);
-            let pressed = pressed.iter().any(|sent| matches!(sent.event, Event::Click { .. }));
+            let pressed = pressed
+                .iter()
+                .any(|sent| matches!(sent.event, Event::Click { .. }));
             if let Some(content) = self.view.content
                 && (content.y.ceil() - self.height).abs() > 1.0
                 && !ui.ctx().will_discard()
@@ -289,7 +306,12 @@ impl App {
     /// as the script draws it.
     #[cfg(any(target_os = "macos", windows))]
     fn menus(&mut self, context: &egui::Context) {
-        let Self { shown, desk, native, .. } = self;
+        let Self {
+            shown,
+            desk,
+            native,
+            ..
+        } = self;
         let Some(top) = shown.len().checked_sub(1) else {
             return;
         };
@@ -459,14 +481,13 @@ pub fn show(serial: u64, desk: &Desk, program: &Arc<Program>) -> eframe::Result 
     };
     first.id = ViewportId::ROOT;
     first.belongs(program);
-    first.icon = first.icon.or_else(|| program.icon.clone()).or_else(|| picture(ICON));
+    first.icon = first
+        .icon
+        .or_else(|| program.icon.clone())
+        .or_else(|| picture(ICON));
     // The first window of Windows has a real menu bar on its edge.
     first.view.bar &= !(cfg!(windows) && first.window.titlebar == Titlebar::System);
-    let mut options = eframe::NativeOptions {
-        viewport: first.builder(),
-        centered: true,
-        ..Default::default()
-    };
+    let mut options = first.options();
     if let Some(app) = &program.app {
         // How a Linux desktop finds the launcher and its icon.
         options.viewport = options.viewport.with_app_id(&app.id);
@@ -533,5 +554,68 @@ fn handle(creation: &eframe::CreationContext) -> isize {
     match creation.window_handle().map(|handle| handle.as_raw()) {
         Ok(RawWindowHandle::Win32(window)) => window.hwnd.get(),
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kscript_desktop::{desk::Calls, wire::Asked};
+
+    fn shown(window: &str) -> Shown {
+        let desk = Desk::default();
+        let (windows, opened) = std::sync::mpsc::channel();
+        let fields = ["window.open", window].map(str::to_owned).to_vec();
+        let asked = Asked { fields, data: None };
+        let mut calls = Calls::new(desk.clone(), windows);
+        calls.reply(&mut vec![], asked).unwrap();
+        let serial = opened.recv().unwrap();
+        let shown = desk.lock().pane(serial).and_then(Shown::new);
+        shown.unwrap()
+    }
+
+    #[test]
+    fn a_window_is_what_the_script_asked_for() {
+        let plain = shown("{}").builder();
+        assert_eq!(plain.taskbar, Some(true));
+        assert_eq!(plain.decorations, None);
+        assert_eq!(plain.min_inner_size, None);
+        let asked = shown(
+            r#"{"title":"Notes","width":400,"height":90,"minWidth":300,"maxHeight":500,
+            "resizable":false,"minimizable":false,"maximizable":false,"taskbar":false}"#,
+        );
+        let asked = asked.builder();
+        assert_eq!(asked.title.as_deref(), Some("Notes"));
+        assert_eq!(asked.inner_size, Some(vec2(400.0, 90.0)));
+        assert_eq!(asked.min_inner_size, Some(vec2(300.0, 1.0)));
+        assert_eq!(asked.max_inner_size, Some(vec2(f32::INFINITY, 500.0)));
+        let off = Some(false);
+        assert_eq!(asked.resizable, off);
+        assert_eq!(asked.minimize_button, off);
+        assert_eq!(asked.maximize_button, off);
+        assert_eq!(asked.taskbar, off);
+    }
+
+    #[test]
+    fn a_border_stays_without_a_title_bar_where_the_system_can() {
+        let none = shown(r#"{"titlebar":"none"}"#).builder();
+        assert_eq!(none.decorations, Some(false));
+        let border = shown(r#"{"titlebar":"border"}"#).builder();
+        if cfg!(target_os = "macos") {
+            assert_eq!(border.decorations, None);
+            assert_eq!(border.title_shown, Some(false));
+            assert_eq!(border.titlebar_buttons_shown, Some(false));
+        } else {
+            assert_eq!(border.decorations, Some(false));
+        }
+    }
+
+    #[test]
+    fn the_first_window_opens_in_the_middle_and_the_next_over_it() {
+        let mut one = shown(r#"{"width":200,"height":100}"#);
+        assert!(one.options().centered);
+        assert_eq!(one.builder().position, None);
+        one.middle = Some(Pos2::new(500.0, 400.0));
+        assert_eq!(one.builder().position, Some(Pos2::new(400.0, 350.0)));
     }
 }

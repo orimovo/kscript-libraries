@@ -21,7 +21,15 @@ pub struct Keys {
 
 /// What these do in every text field, and ends the program on macOS.
 const TAKEN: [&str; 9] = [
-    "mod+a", "mod+c", "mod+h", "mod+q", "mod+v", "mod+x", "mod+y", "mod+z", "mod+shift+z",
+    "mod+a",
+    "mod+c",
+    "mod+h",
+    "mod+q",
+    "mod+v",
+    "mod+x",
+    "mod+y",
+    "mod+z",
+    "mod+shift+z",
 ];
 
 /// As a script writes a key, and as egui names it.
@@ -54,7 +62,8 @@ impl Keys {
     fn read(text: &str) -> Option<Self> {
         let mut parts: Vec<&str> = text.split('+').collect();
         let name = parts.pop()?;
-        let letter = name.len() == 1 && name.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9'));
+        let letter =
+            name.len() == 1 && name.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9'));
         let function = name.strip_prefix('f').and_then(|n| n.parse::<u8>().ok());
         let key = if letter || function.is_some_and(|n| (1..=12).contains(&n)) {
             Key::from_name(&name.to_uppercase())?
@@ -111,7 +120,11 @@ impl Keys {
     /// As it stands beside the item in a menu that the window draws.
     pub(crate) fn label(self) -> String {
         let mut text = String::new();
-        for (held, name) in [(self.command, "Ctrl+"), (self.alt, "Alt+"), (self.shift, "Shift+")] {
+        for (held, name) in [
+            (self.command, "Ctrl+"),
+            (self.alt, "Alt+"),
+            (self.shift, "Shift+"),
+        ] {
             if held {
                 text += name;
             }
@@ -279,6 +292,7 @@ mod native {
         off: bool,
         #[cfg_attr(target_os = "macos", allow(dead_code))]
         window: isize,
+        #[cfg_attr(windows, allow(dead_code))]
         name: String,
         chosen: Arc<Mutex<Vec<String>>>,
     }
@@ -321,7 +335,10 @@ mod native {
                 }
                 found
             };
-            ids.unwrap_or_default().into_iter().filter_map(find).collect()
+            ids.unwrap_or_default()
+                .into_iter()
+                .filter_map(find)
+                .collect()
         }
 
         /// Shows other menus. With `off` a window stands on this one, and its
@@ -471,8 +488,16 @@ mod native {
 
     fn accelerator(keys: Keys) -> String {
         let name = keys.key.name();
-        let held = [(keys.command, "cmdorctrl+"), (keys.alt, "alt+"), (keys.shift, "shift+")];
-        let mut text: String = held.iter().filter(|(on, _)| *on).map(|(_, name)| *name).collect();
+        let held = [
+            (keys.command, "cmdorctrl+"),
+            (keys.alt, "alt+"),
+            (keys.shift, "shift+"),
+        ];
+        let mut text: String = held
+            .iter()
+            .filter(|(on, _)| *on)
+            .map(|(_, name)| *name)
+            .collect();
         text += &match keys.key {
             Key::Comma => ",".into(),
             Key::Period => ".".into(),
@@ -534,12 +559,26 @@ fn keys_are_read_or_refused_by_name() {
     assert_eq!(read("mod+shift+n").unwrap(), "Ctrl+Shift+N");
     assert_eq!(read("shift+mod+n"), read("mod+shift+n"));
     assert!(read("f5").is_ok() && read("alt+left").is_ok() && read("mod+1").is_ok());
-    for wrong in ["n", "shift+n", "mod", "mod+", "", "mod+mod+n", "super+n", "mod+ab", "f13", "delete"] {
+    for wrong in [
+        "n",
+        "shift+n",
+        "mod",
+        "mod+",
+        "",
+        "mod+mod+n",
+        "super+n",
+        "mod+ab",
+        "f13",
+        "delete",
+    ] {
         assert!(read(wrong).unwrap_err().starts_with("keys-"), "{wrong}");
     }
     for taken in TAKEN {
         assert!(read(taken).unwrap_err().starts_with("edits-"), "{taken}");
     }
     let code = read("mod+ö-{x}").unwrap_err();
-    assert!(code.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')));
+    assert!(
+        code.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    );
 }

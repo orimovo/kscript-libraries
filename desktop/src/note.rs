@@ -53,7 +53,11 @@ pub fn stopped(title: &str, more: &str) -> String {
         text(more)
     };
     let root = column(vec![strong(title, 15.0), said], &["Copy", "Close"]);
-    let title = title.chars().filter(|c| !c.is_control()).take(80).collect::<String>();
+    let title = title
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(80)
+        .collect::<String>();
     json!({
         "title": title, "width": 440, "height": 160, "dialog": true,
         "resizable": false, "minimizable": false, "maximizable": false, "root": root,

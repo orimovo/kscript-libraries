@@ -10,7 +10,7 @@ case "$RUNNER_OS" in
   Linux)
     sudo apt-get update -qq
     sudo apt-get install -qq -y --no-install-recommends desktop-file-utils libegl1 libgl1 libgl1-mesa-dri libglib2.0-bin \
-      libxcursor1 libxi6 libxkbcommon-x11-0 xauth xvfb
+      libxcursor1 libxi6 libxkbcommon-x11-0 xauth xclip xdotool xvfb
     runner=(xvfb-run -a python3)
     ;;
   Windows) runner=(python); ext=.exe ;;

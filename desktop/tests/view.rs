@@ -1152,3 +1152,106 @@ fn menus_that_cannot_work_are_refused_by_name() {
     assert_eq!(code(&one("mod+n")), "input");
     assert_eq!(code(&menu(r#"{"kind":"button","text":"a"}"#)), "input");
 }
+
+/// The words on the screen, wherever they are drawn.
+fn drawn(app: &Harness<State>, words: &str) -> bool {
+    fn within(shape: &egui::Shape, words: &str) -> bool {
+        match shape {
+            egui::Shape::Vec(all) => all.iter().any(|shape| within(shape, words)),
+            egui::Shape::Text(text) => text.galley.text() == words,
+            _ => false,
+        }
+    }
+    let shapes = &app.output().shapes;
+    shapes.iter().any(|clipped| within(&clipped.shape, words))
+}
+
+#[test]
+fn the_pointer_shows_the_words_about_any_element() {
+    for element in [
+        r#""kind":"text","text":"Aim""#,
+        r#""kind":"button","text":"Aim""#,
+        r#""kind":"check","text":"Aim""#,
+        r#""kind":"box","children":[{"kind":"text","text":"Aim"}]"#,
+        r#""kind":"column","children":[{"kind":"text","text":"Aim"}]"#,
+    ] {
+        let root = format!(
+            r#"{{"kind":"column","children":[{{{element},"tooltip":"More about it"}},{{"kind":"text","text":"Away"}}]}}"#
+        );
+        let mut app = harness(System::Macos, false, &root);
+        app.run();
+        let (on, off) = (spot(&app, "Aim").center(), spot(&app, "Away").center());
+        for (at, seen) in [(off, false), (on, true)] {
+            app.hover_at(at);
+            for _ in 0..90 {
+                app.step();
+            }
+            assert_eq!(drawn(&app, "More about it"), seen, "{element}");
+        }
+    }
+}
+
+#[test]
+fn a_field_gives_its_text_to_the_clipboard_and_takes_the_clipboard() {
+    let mut app = harness(System::Macos, false, FORM);
+    app.run();
+    app.get_by_role(Role::TextInput).focus();
+    app.run();
+    app.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    app.run();
+    app.event(egui::Event::Copy);
+    app.step();
+    let copied = app.output().platform_output.commands.clone();
+    assert!(copied.contains(&egui::OutputCommand::CopyText("Ann".into())));
+    app.event(egui::Event::Paste("Zoë 漢字".into()));
+    app.run();
+    let typed = events(&app).pop();
+    assert!(matches!(typed, Some(Event::Change { value, .. }) if value == "Zoë 漢字"));
+}
+
+// Linux has the fonts a person installs, so there is nothing to count on.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn text_of_any_language_has_letters() {
+    let mut app = harness(System::Macos, false, FORM);
+    app.run();
+    let words = [
+        "Żółć",
+        "Ελλάδα",
+        "Київ",
+        "漢字",
+        "かな",
+        "한국어",
+        "ไทย",
+        "हिन्दी",
+        "עברית",
+        "عربي",
+    ];
+    for weight in kscript_desktop::style::Weight::ALL {
+        let font = egui::FontId::new(14.0, weight.family());
+        for word in words {
+            // The first look at a letter asks the system for its font.
+            app.ctx.fonts_mut(|fonts| {
+                fonts.layout_no_wrap(word.into(), font.clone(), egui::Color32::BLACK)
+            });
+            app.run();
+            let known = app.ctx.fonts_mut(|fonts| fonts.has_glyphs(&font, word));
+            assert!(known, "{word} {weight:?}");
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn every_weight_is_drawn_in_its_own_way() {
+    let mut app = harness(System::Macos, false, FORM);
+    app.run();
+    let widths = kscript_desktop::style::Weight::ALL.map(|weight| {
+        let font = egui::FontId::new(40.0, weight.family());
+        app.ctx.fonts_mut(|fonts| {
+            let words = fonts.layout_no_wrap("Hamburgefonts".into(), font, egui::Color32::BLACK);
+            words.size().x
+        })
+    });
+    assert!(widths.is_sorted_by(|one, next| one < next), "{widths:?}");
+}

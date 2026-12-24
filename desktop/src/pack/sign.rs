@@ -113,7 +113,8 @@ pub fn code(bytes: Vec<u8>, id: &str, seal: Option<&Seal>) -> Result<Vec<u8>> {
         }
         None => {
             let free = file.0.get(known.end..known.end + 16);
-            if known.end + 16 > known.first || free.is_none_or(|free| free.iter().any(|b| *b != 0)) {
+            if known.end + 16 > known.first || free.is_none_or(|free| free.iter().any(|b| *b != 0))
+            {
                 return Err(broken());
             }
             file.put(known.end, &SIGNATURE.to_le_bytes());
@@ -202,10 +203,15 @@ fn base64(bytes: &[u8]) -> String {
     const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for part in bytes.chunks(3) {
-        let bits = part.iter().fold(0u32, |all, b| all << 8 | u32::from(*b)) << (8 * (3 - part.len()));
+        let bits =
+            part.iter().fold(0u32, |all, b| all << 8 | u32::from(*b)) << (8 * (3 - part.len()));
         for at in 0..4 {
             let letter = LETTERS[(bits >> (18 - 6 * at) & 63) as usize];
-            out.push(if at <= part.len() { letter as char } else { '=' });
+            out.push(if at <= part.len() {
+                letter as char
+            } else {
+                '='
+            });
         }
     }
     out
@@ -293,13 +299,22 @@ pub fn bundle(at: &Path, app: &App, window: Vec<u8>) -> Result<()> {
         resources: resources.into_bytes(),
     };
     let program = code(window, &app.id, Some(&seal))?;
-    super::write(&contents.join("_CodeSignature/CodeResources"), &seal.resources)?;
+    super::write(
+        &contents.join("_CodeSignature/CodeResources"),
+        &seal.resources,
+    )?;
     super::program(&contents.join("MacOS").join(&app.name), &program)
 }
 
 #[test]
 fn text_of_bytes_is_that_of_every_other_tool() {
-    let sides = [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg==")];
+    let sides = [
+        ("", ""),
+        ("f", "Zg=="),
+        ("fo", "Zm8="),
+        ("foo", "Zm9v"),
+        ("foob", "Zm9vYg=="),
+    ];
     for (plain, coded) in sides {
         assert_eq!(base64(plain.as_bytes()), coded);
     }
@@ -318,7 +333,10 @@ fn macos_accepts_a_program_signed_here() {
     assert!(signed == again);
     super::program(&path, &again).unwrap();
     let verify = || {
-        let done = Command::new("/usr/bin/codesign").args(["--verify", "--strict"]).arg(&path).output();
+        let done = Command::new("/usr/bin/codesign")
+            .args(["--verify", "--strict"])
+            .arg(&path)
+            .output();
         done.unwrap().status.success()
     };
     assert!(verify());

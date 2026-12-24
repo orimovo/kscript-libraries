@@ -2,13 +2,16 @@
 """Open real windows with the window program, for about two seconds.
 
 Nothing has to be clicked: the timers of the windows do what a person would.
-It needs a display. On Linux run it under xvfb-run."""
+It needs a display. On Linux run it under xvfb-run: with xdotool and xclip there,
+it also copies and pastes, which presses keys on that private display only."""
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -38,6 +41,48 @@ echo "{last.count},{last.told}"
 echo ui.window("Next", 0, inner, width: 200, height: 120)
 '''
 
+# It closes itself once the text from the other program is in the field.
+CLIPBOARD = '''import "kscript/desktop" as ui
+fn view(name: string): ui.Element => ui.column([
+    ui.field("Name", name, onChange: fn(text) => text),
+    ui.timer(50ms, fn() => name == "Zoe" ? ui.close(name) : name),
+])
+echo ui.window("Clipboard", "Ann", view, width: 240, height: 120)
+'''
+
+
+def until(find):
+    """What `find` gives once it is something, or an error after a while."""
+    end = time.monotonic() + 20
+    while time.monotonic() < end:
+        if found := find():
+            return found
+        time.sleep(0.1)
+    raise TimeoutError(find)
+
+
+def clipboard(command, folder):
+    """Another program reads what the window copied, and the other way round."""
+    def tool(*args, text=None):
+        # xclip stays to answer for the text, so its output must not be waited for.
+        out = subprocess.DEVNULL if text else subprocess.PIPE
+        return subprocess.run(args, input=text, stdout=out, stderr=subprocess.DEVNULL, text=True, timeout=10).stdout
+    (folder / "main.kscript").write_text(CLIPBOARD)
+    subprocess.run([command[0], "lock", "main.kscript"], cwd=folder, check=True, capture_output=True, timeout=60)
+    script = subprocess.Popen(command, cwd=folder, stdout=subprocess.PIPE, text=True)
+    try:
+        window = until(lambda: tool("xdotool", "search", "--onlyvisible", "--name", "^Clipboard$")).split()[0]
+        def copied():
+            tool("xdotool", "windowfocus", window)
+            tool("xdotool", "key", "Tab", "ctrl+a", "ctrl+c")
+            return tool("xclip", "-selection", "clipboard", "-o") == "Ann"
+        until(copied)
+        tool("xclip", "-selection", "clipboard", "-i", text="Zoe")
+        tool("xdotool", "key", "ctrl+a", "ctrl+v")
+        assert script.communicate(timeout=20)[0].split() == ["Zoe"]
+    finally:
+        script.kill()
+
 
 def main():
     kscript, program = (str(Path(arg).resolve()) for arg in sys.argv[1:3])
@@ -56,6 +101,16 @@ def main():
                                   capture_output=True, text=True, timeout=60)
             assert done.returncode == 0 and done.stdout.split() == ["7,30", "30"], done
             print("ok:", Path(start[0]).name)
+        if sys.platform != "linux":
+            return
+        dark = {name: value for name, value in os.environ.items() if name not in ("DISPLAY", "WAYLAND_DISPLAY")}
+        done = subprocess.run([app, "--service", "desktop=" + program], cwd=folder, env=dark,
+                              capture_output=True, text=True, timeout=30)
+        assert done.returncode and "KS_THROW" in done.stdout + done.stderr, done
+        print("ok: no display")
+        if shutil.which("xdotool") and shutil.which("xclip"):
+            clipboard([kscript, "main.kscript", "--service", "desktop=" + program], folder)
+            print("ok: clipboard")
 
 
 if __name__ == "__main__":
