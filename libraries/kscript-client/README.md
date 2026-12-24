@@ -35,7 +35,7 @@ A `parallel` entry may call `get` and `head`, but not `request` (also with `GET`
 
 An origin grants the whole host, scheme and port. Configure trusted HTTPS origins without paths, queries, wildcards, credentials or fragments. Plain HTTP requires an explicitly listed numeric loopback origin. The provider checks TLS certificates and hostnames, ignores proxies and returns redirects to the caller. It does not retry requests. A failed write may already have taken effect.
 
-One 1–4,000 ms deadline covers DNS through the last body chunk. The enclosing KScript request can expire earlier. Request and response bodies each have a 512 KiB ceiling. The response limit can be lowered with `maxBytes`. URLs use ASCII and at most 8,192 bytes. Both directions allow 64 headers, 8 KiB per name/value pair and 32 KiB total. The client rejects duplicate request headers and reserves framing, connection, encoding negotiation, host and proxy headers. GET and HEAD must have empty request bodies.
+One 1–4,000 ms deadline covers DNS through the last body chunk. The enclosing KScript request can expire earlier. Request and response bodies each have a 512 KiB ceiling. The response limit can be lowered with `maxBytes`. URLs use ASCII and at most 8,192 bytes. Both directions allow 64 headers, 8 KiB per name/value pair and 32 KiB total. From `kscript-services` 0.1.0-rc.19 a request without a `User-Agent` header is sent with `User-Agent: KScript`. The client rejects duplicate request headers and reserves framing, connection, encoding negotiation, host and proxy headers. GET and HEAD must have empty request bodies.
 
 The [loopback tests](../../tests/webstack.py) cover both KScript backends, origin checks, grants, chunked bodies, timeouts and TLS refusal.
 
