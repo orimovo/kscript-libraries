@@ -29,16 +29,18 @@ PACKAGES = {p.name: p for tree in ("libraries", "providers") for p in (ROOT / tr
 # Make a disappeared fence or a new example that needs a fixture visible in CI.
 INVENTORY = {
     0: "debug docs ide lsp mcp oidc service worker",
-    1: "backups cache caddy chrome client collections csv fly json kubernetes latex "
+    1: "backups cache caddy chrome collections csv fly json kubernetes latex "
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs service-plan socket systemd valkey "
        "middleware net policy process query router search shared storage style test xml docs-site static-site schedule timezone",
-    2: "crypto desktop docker html openapi providers redis release sql view web convert job math",
-    3: "http i18n migration server io terminal",
-    4: "calendar graph orm",
-    5: "ai routes",
+    2: "settings crypto desktop docker html openapi providers redis release sql view convert job math",
+    3: "web i18n migration server terminal",
+    4: "io http calendar graph",
+    5: "orm client ai",
     6: "component mail",
-    7: "auth queue",
+    7: "queue",
+    12: "routes",
+    8: "auth",
 }
 # What the model says to each example of kscript/ai.
 SAID = {
@@ -55,6 +57,8 @@ NEEDS_HOST = {
     "client:1": "external HTTPS origin",
     "client:2": "external HTTPS origin",
     "client:3": "external HTTPS origin",
+    "client:4": "external HTTPS origin",
+    "client:5": "external HTTPS origin",
     "desktop:1": "interactive display",
     "desktop:2": "interactive display",
     "net:1": "TCP echo service",
@@ -315,7 +319,7 @@ def exercise(cli, version, service, root, case, code, first):
             (app / "public").mkdir()
             (app / "public" / "site.css").write_bytes(b"body {}")
             public = ["--public", "public"]
-        if case in ("http:4", "routes:9", "routes:11"):
+        if case in ("http:4", "routes:9", "routes:12"):
             data = app / "data"
             (data / "reports").mkdir(parents=True)
             (data / "film.mp4").write_bytes(PICTURE * 200000)
@@ -342,7 +346,16 @@ def exercise(cli, version, service, root, case, code, first):
             elif case == "auth:3":
                 # Nobody is signed in, so no session service is needed.
                 verify(send(address, b"GET /sign-in HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"Sign in")
-                verify(send(address, b"GET /account HTTP/1.1\r\n" + HOST + b"\r\n"), 403)
+                verify(send(address, b"GET /account HTTP/1.1\r\n" + HOST + b"\r\n"), 401)
+                page = b" HTTP/1.1\r\n" + HOST + b"Accept: text/html\r\n\r\n"
+                verify(send(address, b"GET /account" + page), 303, location=b"/sign-in?next=%2Faccount")
+            elif case == "routes:11":
+                page = b" HTTP/1.1\r\n" + HOST + b"Accept: text/html\r\n"
+                verify(send(address, b"GET /orders?page=2" + page + b"\r\n"), 303, location=b"/sign-in?next=%2Forders%3Fpage%3D2")
+                verify(send(address, b"GET /orders HTTP/1.1\r\n" + HOST + b"\r\n"), 401)
+                verify(send(address, b"GET /sign-in?next=%2Forders" + page + b"X-User: ann\r\n\r\n"), 303, location=b"/orders")
+                verify(send(address, b"POST /sign-in?next=%2F%2Fevil.example HTTP/1.1\r\n" + HOST + b"Content-Length: 0\r\n\r\n"), 303, location=b"/")
+                assert b"\r\nX-Served-By: books\r\n" in send(address, b"GET /missing" + page + b"\r\n")
             elif case == "routes:6":
                 empty = {"title": "Tea", "tags": [], "related": [], "pinned": False}
                 for form, sent in ((b"&tags=hot&tags=green&remind=5", {"tags": ["hot", "green"], "remind": 5}),
@@ -413,7 +426,7 @@ def exercise(cli, version, service, root, case, code, first):
                 status, reply = submit(address, b"/seats/7", b"")
                 assert status == 409 and json.loads(reply)["data"] == {"seat": 7}, reply
                 assert b"41" not in submit(address, b"/seats/41", b"")[1]
-            elif case == "routes:11":
+            elif case == "routes:12":
                 for target, name in ((b"/sums.csv", b"sums.csv"), (b"/film", b"film.mp4"), (b"/reports/may", b"Report-may.pdf")):
                     reply = send(address, b"GET " + target + b" HTTP/1.1\r\n" + HOST + b"\r\n")
                     assert reply.startswith(b"HTTP/1.1 200 ") and b'filename="%s"' % name in reply, reply[:900]

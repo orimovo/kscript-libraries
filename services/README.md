@@ -338,6 +338,24 @@ A frame may start with the field `read` (from 0.1.0-rc.15). The mark asks the pr
 
 An unmarked `sql.query` runs with the same protection. ⚠️ A `READ ONLY` transaction does not stop PostgreSQL administration functions or extensions with their own connections ([limits](../libraries/kscript-sql/README.md#bound-values-and-migrations)). Use a least-privilege role. Tests: [service_reads.rs](../tests/service_reads.rs) and [service_reads.py](../tests/service_reads.py).
 
+## Answers that take long
+
+From 0.1.0-rc.21 a request can go on after the frame that started it, up to 15 minutes. Any provider process with the same state file can read the answer.
+
+| Frame | Reply |
+| --- | --- |
+| `http.start` and the fields of `http.requestBytes` | `running` and a random id |
+| `http.wait`, id, milliseconds up to 4,000 | `running`, or the answer as `http.requestBytes` has it |
+
+| Limit | Value |
+| --- | --- |
+| At once | 8 for each provider, then `busy` |
+| Kept | An hour, or a minute after it was read. Then `gone` |
+| All answers | 64 MiB. The oldest one that is done goes first, otherwise `full` |
+| Ended while it waited | `lost`, and never sent again |
+
+⚠️ The state file holds the answers as plain text until they go. It never holds a request, its headers or its address. Tests: [client_later.rs](../tests/client_later.rs) and [client_waits.py](../tests/client_waits.py).
+
 ## Bytes and large answers
 
 From 0.1.0-rc.20 a frame may end with bytes, and an answer may come in parts.

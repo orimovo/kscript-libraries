@@ -129,10 +129,12 @@ fn account(): string => "Your account"
 fn signIn(): string => "Sign in"
 
 routes {
-    get("/account", account)->use(auth.member)
-    get("/sign-in", signIn)->use(auth.visitor)
+    get("/account", account)->use(auth.member, to: signIn)
+    get("/sign-in", signIn)->use(auth.guest, to: account)
 }
 ```
+
+`to:` sends a refused browser to that page, and with `next` [back again](../kscript-routes/README.md#send-people-to-the-sign-in-page). Use `auth.guest` for a sign-in page: it opens for everybody without a live session. `auth.visitor` also refuses a broken cookie, so such a browser would go from one page to the other and back.
 
 | Request | `auth.member` | `auth.visitor` |
 | --- | --- | --- |
@@ -143,7 +145,7 @@ routes {
 | No token, and sent from another site by `Sec-Fetch-Site` or `Origin` | No | No |
 | A write with a cookie and no `Origin` | No | No |
 
-A refused request answers 403. Pass `failure: http.unauthorized` to `use` for 401.
+Without `to:` a refused request answers 403. With it a program gets 401. `failure: http.unauthorized` sets the status yourself.
 
 - The guards need no origin. They compare with `https://` and the `Host` header, so keep that header through a proxy.
 - ⚠️ A guard is not a form proof. A handler that changes something for a cookie still calls `browserPost(request, origin, csrf)`.

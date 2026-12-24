@@ -31,12 +31,60 @@ if reply.ok { echo reply.body }
 | `timeout`, `network` | Deadline, DNS, TLS or connection failure |
 | `encoding` | A `Content-Encoding`, or text that is not UTF-8. Ask for [bytes](#pictures-and-other-bytes) |
 | `protocol`, `unavailable` | A malformed reply, or a provider that is missing or too old for the call |
+| `busy`, `full`, `lost`, `gone` | Only for [slow servers](#wait-for-a-slow-server) |
 
 A `parallel` entry may call `get`, `getBytes` and `head`, but not `request` (also with `GET`), `post` or a download. `GET` is a read by convention only: a server that changes state on `GET` still does. `head` refuses method override headers with `read_only`. This needs KScript 0.12.0 or later and `kscript-services` 0.1.0-rc.15 or later.
 
 An origin grants the whole host, scheme and port. Configure trusted HTTPS origins without paths, queries, wildcards, credentials or fragments. Plain HTTP requires an explicitly listed numeric loopback origin. The provider checks TLS certificates and hostnames, ignores proxies and returns redirects to the caller. It does not retry requests. A failed write may already have taken effect.
 
-One 1–4,000 ms deadline covers DNS through the last body chunk. The enclosing KScript request can expire earlier. A request body is at most 1 MiB. A response body is at most 524,288 bytes, or what `maxBytes` says, up to 917,504. Over 524,288 bytes either way needs `kscript-services` 0.1.0-rc.20. URLs use ASCII and at most 8,192 bytes. Both directions allow 64 headers, 8 KiB per name/value pair and 32 KiB total. From `kscript-services` 0.1.0-rc.19 a request without a `User-Agent` header is sent with `User-Agent: KScript`. The client rejects duplicate request headers and reserves framing, connection, encoding negotiation, host and proxy headers. GET and HEAD must have empty request bodies.
+One deadline covers DNS through the last body chunk, from 1 ms to 15 minutes. In a web page it is at most 4 seconds. A request body is at most 1 MiB. A response body is at most 524,288 bytes, or what `maxBytes` says, up to 917,504. Over 524,288 bytes either way needs `kscript-services` 0.1.0-rc.20. URLs use ASCII and at most 8,192 bytes. Both directions allow 64 headers, 8 KiB per name/value pair and 32 KiB total. From `kscript-services` 0.1.0-rc.19 a request without a `User-Agent` header is sent with `User-Agent: KScript`. The client rejects duplicate request headers and reserves framing, connection, encoding negotiation, host and proxy headers. GET and HEAD must have empty request bodies.
+
+## Wait for a slow server
+
+A script or a job gives a longer `timeout:`, up to 15 minutes.
+
+```kscript
+import "kscript/client" as client
+
+let report = client.get("https://api.example.org/report", timeout: 2m)
+if not report.ok => throw Report "No report: {report.code}"
+echo report.body
+```
+
+A web page has five seconds. Start the request in one page and read the answer in a later one.
+
+```kscript
+import "kscript/client" as client
+import "kscript/http" as http
+import "kscript/routes" as routes
+import "kscript/web" as web
+
+fn begin(): string => client.start(http.Method.GET, "https://api.example.org/report", timeout: 5m)
+fn read(task: client.Task): web.Response {
+    let answer = client.result(task)
+    if answer == null => return routes.text("Not yet", http.accepted)
+    return routes.text(answer.body, answer.ok ? http.ok : http.badGateway)
+}
+
+routes {
+    post("/report", begin)
+    get("/report/:task", read)
+}
+```
+
+| Rule | |
+| --- | --- |
+| `start(method, url, body, headers, timeout = 2m, maxBytes)` | Sends now and returns a `Task`. `startBytes` takes bytes |
+| `result(task)` | Null while the other server works, then the `Response`. `resultBytes` gives bytes |
+| Who may read it | Any worker, for an hour, and for a minute after the first time |
+| ⚠️ The task | 64 random characters. Whoever has it can read the answer, so keep it with the person who started it |
+| Never sent twice | `lost` means that the service ended while it waited. The request may have arrived |
+| Not sent | `start` throws `ClientError` with a `code`: `busy` when 8 already wait, `full` when 64 MiB of answers wait to be read |
+| `gone` | The answer is too old, was read, or there never was one |
+| In a page | `get`, `post` and `request` with more than 4 seconds throw `ClientError` with the code `page`. Nothing is sent |
+| Kept in | The state file of `kscript-services`. The answer is there as plain text, the request never is |
+
+This needs `kscript-services` 0.1.0-rc.21. Check: `python3 -B tests/client_waits.py KSCRIPT SERVICE`.
 
 ## Pictures and other bytes
 
