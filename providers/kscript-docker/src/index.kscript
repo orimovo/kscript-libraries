@@ -1,7 +1,7 @@
 // The provider setup can carry additional fields. Project only these into Compose.
 export interface Setup {
     name: string, kind: string, entry: string, port: int, restart: string,
-    services: map, required: list, health: map, variables?: map
+    services: map, required: list, health: map
 }
 
 fn checkPart(part: string) {
@@ -21,41 +21,21 @@ fn checkImage(image: string) {
     if not parts[1]->containsOnly("0123456789abcdef") => throw Deployment "Image digest must use lowercase hexadecimal digits"
 }
 
-fn checkKey(key: any, taken: map) {
-    if not (key->type() == "string" and key.length > 0 and key.length <= 128) => throw Deployment "Environment keys require 1 to 128 characters"
-    let first = "ABCDEFGHIJKLMNOPQRSTUVWXYZ_"
-    if not (first->contains(key->chars()[0]) and not taken->has(key)) => throw Deployment "Invalid initial character or duplicate environment key"
-    if not key->containsOnly(first + "0123456789") => throw Deployment "Invalid environment key character"
-    // The CLI receives these names too. Reject process and Compose controls.
-    if (key in ["PATH", "HOME", "USERPROFILE", "APPDATA", "SYSTEMROOT", "COMSPEC", "PATHEXT", "GCONV_PATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"]) => throw Deployment "Reserved environment key"
-    for prefix in ["LD_", "DYLD_", "DOCKER_", "COMPOSE_", "XDG_", "GODEBUG", "CURL_"] {
-        if key->startsWith(prefix) => throw Deployment "Reserved environment key prefix"
-    }
-}
-
-fn given(setup: Setup): map => setup.variables ?? {}
-
-// A name that env(set:) gives a value needs none from the caller.
-fn wanted(setup: Setup): list {
-    let values = given(setup)
-    return setup.required->filter(fn(key) => key->type() != "string" or (values->get(key) ?? "") == "")
-}
-
-fn environment(setup: Setup): map {
-    let required = wanted(setup)
-    if required.length + given(setup).length > 64 => throw Deployment "At most 64 environment keys are supported"
+fn environment(required: list): map {
+    if required.length > 64 => throw Deployment "At most 64 environment keys are supported"
     var result = {"KSCRIPT_ENV": "prod"}
     for key in required {
-        checkKey(key, result)
+        if not (key->type() == "string" and key.length > 0 and key.length <= 128) => throw Deployment "Environment keys require 1 to 128 characters"
+        let first = "ABCDEFGHIJKLMNOPQRSTUVWXYZ_"
+        if not (first->contains(key->chars()[0]) and not result->has(key)) => throw Deployment "Invalid initial character or duplicate environment key"
+        if not key->containsOnly(first + "0123456789") => throw Deployment "Invalid environment key character"
+        // The CLI receives these names too. Reject process and Compose controls.
+        if (key in ["PATH", "HOME", "USERPROFILE", "APPDATA", "SYSTEMROOT", "COMSPEC", "PATHEXT", "GCONV_PATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"]) => throw Deployment "Reserved environment key"
+        for prefix in ["LD_", "DYLD_", "DOCKER_", "COMPOSE_", "XDG_", "GODEBUG", "CURL_"] {
+            if key->startsWith(prefix) => throw Deployment "Reserved environment key prefix"
+        }
         // Compose resolves the value at use time. No value enters the generated file.
         result = result->set(key, '${' + key + ':?required}')
-    }
-    for key, text in given(setup) {
-        if key in required => continue
-        checkKey(key, result)
-        if text->type() != "string" => throw Deployment "Environment values must be text"
-        // Compose would read a dollar sign as a name of the caller's shell.
-        result = result->set(key, text->replace("$", "$$"))
     }
     return result
 }
@@ -86,7 +66,10 @@ fn healthcheck(health: map, port: int): map {
 fn encode(value: any): string {
     let kind = value->type()
     if kind == "bool" or kind == "int" { return value->toString() }
-    if kind == "string" { return value->toJson() }
+    if kind == "string" {
+        let text = value->replace("\\", "\\\\")->replace('"', '\\"')
+        return '"' + text + '"'
+    }
     if kind == "list" { return '[' + value->map(encode)->join(",") + ']' }
     if kind != "map" => throw Deployment "Unsupported configuration value"
     let fields = value->keys()->map(fn(key) => encode(key) + ":" + encode(value[key]))
@@ -162,7 +145,7 @@ export fn compose(setup: Setup, image: string, host: Host? = null): string {
     if not (setup.restart in ["no", "on-failure", "always", "unless-stopped"]) => throw Deployment "Unsupported restart policy"
     var worker = {
         image: image, pull_policy: "never", restart: setup.restart,
-        environment: environment(setup),
+        environment: environment(setup.required),
         read_only: true, user: "65532:65532", cap_drop: ["ALL"],
         security_opt: ["no-new-privileges:true"]
     }
@@ -224,22 +207,20 @@ fn described(networks: list<string>?, volumes: map?, memory: string?, container:
 export fn block(
     name: string, image: string, setup: Setup? = null, port: port? = null,
     restart: string? = null, require: list<string>? = null, health: string? = null,
-    networks: list<string>? = null, volumes: map? = null, memory: string? = null, container: string? = null,
-    variables: map? = null
+    networks: list<string>? = null, volumes: map? = null, memory: string? = null, container: string? = null
 ): Environment {
     checkPart(name)
     let host = described(networks, volumes, memory, container)
     if setup != null {
         if not (setup?.name === name) => throw Deployment "Setup belongs to a different target"
-        if not (port == null and restart == null and require == null and health == null and variables == null) => throw Deployment "Do not combine setup with individual settings"
+        if not (port == null and restart == null and require == null and health == null) => throw Deployment "Do not combine setup with individual settings"
         return target(setup, image, host)
     }
     var probe = {}
     if health != null { probe = {path: health, every: 30, timeout: 5, tries: 3} }
     return target({
         name: name, kind: "site", entry: "web.kscript", port: port ?? 8080,
-        restart: restart ?? "on-failure", services: {}, required: require ?? [], health: probe,
-        variables: variables ?? {}
+        restart: restart ?? "on-failure", services: {}, required: require ?? [], health: probe
     }, image, host)
 }
 
@@ -249,7 +230,7 @@ export fn deploy(name: string, target: Environment): map {
         program: "docker",
         args: ["compose", "--project-name", name, "--file", "-", "up", "--detach", "--no-build", "--wait"],
         input: compose(target.setup, target.image, target.host),
-        required: wanted(target.setup)
+        required: target.setup.required
     }
 }
 

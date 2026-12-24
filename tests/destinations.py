@@ -20,7 +20,7 @@ SETTINGS = {
 # Values of the run block that a registration spells itself. Every character reaches the app as written.
 VALUE = "tea \"cup\" \\ $HOME ${HOME} $(HOME)\n\té"
 VARIABLES = {"GREETING": VALUE}
-CARRIES = {"docker", "fly", "kubernetes"}
+CARRIES = {"fly", "kubernetes"}
 # Docker reads the restart policy and the required names from the run setup.
 EXTRA = {"docker": ', restart: "unless-stopped", require: ["APP_KEY"]'}
 PORT = {"docker": "port", "fly": "port", "kubernetes": "port", "server": "sitePort", "systemd": "sitePort"}
@@ -34,10 +34,6 @@ def text(value):
 
 def carried(slug, document):
     """What the app would find in its environment, read the way the provider's tool reads it."""
-    if slug == "docker":
-        env = json.loads(document)["services"]["worker"]["environment"]
-        assert env["APP_KEY"] == "${APP_KEY:?required}", env
-        return {key: value.replace("$$", "$") for key, value in env.items() if key != "APP_KEY"}
     if slug == "fly":
         return tomllib.loads(document)["env"]
     [app] = [item for item in json.loads(document)["items"] if item["kind"] == "Deployment"]
