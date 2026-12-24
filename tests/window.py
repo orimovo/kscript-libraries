@@ -128,6 +128,9 @@ def play(kscript, source, events):
 
 
 def main():
+    if os.name != "posix":
+        print("windows skipped: the stand-in is a script with a #! line")
+        return
     kscript = str(Path(sys.argv[1]).resolve())
     keyed = ROWS.replace("KEY", ", key: name")
 
