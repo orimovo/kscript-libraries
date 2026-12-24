@@ -1,0 +1,72 @@
+/// Text that is safe to print. Only this library makes it, so a name or a
+/// title from outside can never move the cursor or change a colour.
+export struct Text {
+    /// What to print, with the codes for its colours.
+    shown: private set string
+    /// The same without colours, for a file or a log.
+    plain: private set string
+}
+
+export enum Colour { black, red, green, yellow, blue, magenta, cyan, white, grey }
+
+// Every control character but the tab and the new line. A terminal reads the
+// second line of them as commands too.
+fn controls(): string => "\u{0} \u{1} \u{2} \u{3} \u{4} \u{5} \u{6} \u{7} \u{8} \u{b} \u{c} \u{d} \u{e} \u{f} \u{10} \u{11} \u{12} \u{13} \u{14} \u{15} \u{16} \u{17} \u{18} \u{19} \u{1a} \u{1b} \u{1c} \u{1d} \u{1e} \u{1f} \u{7f}" +
+    " \u{80} \u{81} \u{82} \u{83} \u{84} \u{85} \u{86} \u{87} \u{88} \u{89} \u{8a} \u{8b} \u{8c} \u{8d} \u{8e} \u{8f} \u{90} \u{91} \u{92} \u{93} \u{94} \u{95} \u{96} \u{97} \u{98} \u{99} \u{9a} \u{9b} \u{9c} \u{9d} \u{9e} \u{9f}"
+
+fn clean(value: string): string {
+    var kept = value
+    for control in controls()->split(" ") {
+        if kept->contains(control) { kept = kept->replace(control, "") }
+    }
+    return kept
+}
+
+fn number(colour: Colour): int => match colour {
+    Colour.black => 30,
+    Colour.red => 31,
+    Colour.green => 32,
+    Colour.yellow => 33,
+    Colour.blue => 34,
+    Colour.magenta => 35,
+    Colour.cyan => 36,
+    Colour.white => 37,
+    Colour.grey => 90,
+}
+
+/// Plain text.
+export fn text(value: string): Text => Text(shown: clean(value), plain: clean(value))
+
+/// Text with colours and weight.
+export fn style(value: string, colour?: Colour, background?: Colour, bold: bool = false, dim: bool = false, italic: bool = false, underline: bool = false): Text {
+    var codes: list<string> = []
+    if bold { codes->push("1") }
+    if dim { codes->push("2") }
+    if italic { codes->push("3") }
+    if underline { codes->push("4") }
+    if colour != null { codes->push("{number(colour)}") }
+    if background != null { codes->push("{number(background) + 10}") }
+    let plain = clean(value)
+    if codes.length == 0 => return Text(shown: plain, plain: plain)
+    let start = "\u{1b}[" + codes->join(";") + "m"
+    // Each line has its own colour, so a line can be moved or cut out.
+    let shown = plain->split("\n")->map(fn(line) => line == "" ? "" : start + line + "\u{1b}[0m")
+    return Text(shown: shown->join("\n"), plain: plain)
+}
+
+fn joined(parts: list<Text>, gap: string): Text {
+    let shown = parts->map(fn(part) => part.shown)->join(gap)
+    return Text(shown: shown, plain: parts->map(fn(part) => part.plain)->join(gap))
+}
+
+/// Puts texts next to each other.
+export fn row(parts: list<Text>, gap: string = " "): Text => joined(parts, clean(gap))
+
+/// Puts texts below each other.
+export fn lines(parts: list<Text>): Text => joined(parts, "\n")
+
+/// Prints a text on a line of its own.
+export fn print(value: Text) { echo value.shown }
+
+/// Draws `look terminal` of a component. The name is that of the import.
+export fn look(value: Text): Text => value

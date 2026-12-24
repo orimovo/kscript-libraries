@@ -107,6 +107,10 @@ echo book.attributes.id
 echo xml.write(book)
 ```
 
+## Terminal text
+
+[kscript/terminal](libraries/kscript-terminal/README.md) prints coloured text and removes control characters from data. It needs no permission.
+
 ## Verify a change
 
 The [workflow](.github/workflows/libraries.yml) pins the language host, checks the candidate MCP and LSP packages with real client transcripts, then runs the package tests on both the VM and standalone programs. The native tests require a Rust toolchain on the test machine. For the web tests use a KScript CLI with host support and allow a temporary loopback listener.
