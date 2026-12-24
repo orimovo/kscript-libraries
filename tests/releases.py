@@ -25,9 +25,9 @@ class Release(unittest.TestCase):
         self.assertIn("KSCRIPT_REGISTRY_SIGNING_KEY: " + seed, sign)
         self.assertEqual(workflow.count(seed), 1)
         self.assertIn("HAS_SIGNING_KEY: ${{ secrets.KSCRIPT_REGISTRY_SIGNING_KEY != '' }}", before)
-        for step in (sign, verify):
-            self.assertIn("if: steps.signer.outputs.mode == 'signed'", step)
-        self.assertIn("MODE: ${{ steps.signer.outputs.mode }}", release)
+        # A condition or a tolerated failure would let an unsigned release through.
+        self.assertNotIn("\n        if:", publish)
+        self.assertNotIn("continue-on-error", publish)
         self.assertIn("VERIFIED: ${{ steps.verify.outcome }}", release)
 
     def test_versions(self):
