@@ -1,0 +1,35 @@
+/// A whole number from `from` to `to`, both included, each as likely as the other.
+/// Fails with KS_ARGUMENT when `to` is below `from`.
+///
+/// ```kscript fragment
+/// let dice = random.int(1, 6)
+/// ```
+export fn int(from: int, to: int): int => hostRandom(from, to)
+
+/// A number from 0 up to, and never, 1.
+export fn fraction(): float => hostRandom(0, 9007199254740991) / 9007199254740992.0
+
+/// One item of a list. Fails with KS_ARGUMENT for an empty list.
+export fn pick<T>(items: list<T>): T => items[hostRandom(0, items.length - 1)]
+
+/// The items in another order. Every order is as likely.
+export fn shuffle<T>(items: list<T>): list<T> {
+    var mixed = items
+    for step in 1..items.length {
+        let last = items.length - step
+        let other = hostRandom(0, last)
+        let item = mixed[last]
+        mixed[last] = mixed[other]
+        mixed[other] = item
+    }
+    return mixed
+}
+
+/// Text that nobody can guess, for a link or a key: `bytes` random bytes as base64url, so letters,
+/// digits, `-` and `_`. Use 16 bytes or more. Fails with KS_ARGUMENT above 1,024.
+export fn token(bytes: int = 32): string {
+    return hostEntropy(bytes)->toBase64()->replace("+", "-")->replace("/", "_")->replace("=", "")
+}
+
+/// In a test: every random value after this follows from the seed. Fails with KS_TEST_ONLY elsewhere.
+export fn fix(seed: string) { hostFixRandom(seed) }

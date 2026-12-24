@@ -20,6 +20,7 @@ fi
 "$runner" -B tests/localized.py "$cli"
 "$runner" -B examples/calendar/check.py "$cli"
 "$runner" -B tests/timezone.py "$cli"
+"$runner" -B tests/random_values.py "$cli"
 "$runner" -B examples/codecs/check.py "$cli"
 "$runner" -B examples/deploy/check.py "$cli"
 "$runner" -B tests/graph.py "$cli"

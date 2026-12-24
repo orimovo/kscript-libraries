@@ -1,0 +1,45 @@
+import "./index.kscript" as random
+
+fn testBoundsAreIncluded() {
+    var seen: list<int> = []
+    for turn in 0..500 { seen = seen->push(random.int(-1, 2)) }
+    assert(seen->unique()->sortBy(fn(n: int) => n) == [-1, 0, 1, 2])
+    assert(random.int(7, 7) == 7)
+    let far = random.int(-9223372036854775807, 9223372036854775807)
+    assert(far != random.int(-9223372036854775807, 9223372036854775807))
+}
+
+fn testFractionStaysBelowOne() {
+    var total = 0.0
+    for turn in 0..500 {
+        let one = random.fraction()
+        assert(one >= 0 and one < 1)
+        total += one
+    }
+    assert(total > 150 and total < 350)
+}
+
+fn testShuffleKeepsEveryItem() {
+    random.fix("cards")
+    let cards = (1..=52)->map(fn(n: int) => n)
+    let mixed = random.shuffle(cards)
+    assert(mixed != cards and mixed->sortBy(fn(n: int) => n) == cards)
+    assert(random.shuffle([1]) == [1] and random.pick(["a"]) == "a" and random.pick(cards) in cards)
+    let none: list<int> = []
+    assert(random.shuffle(none) == none)
+}
+
+fn testTokensAreSafeInALink() {
+    let one = random.token()
+    assert(one.length == 43 and one != random.token() and random.token(16).length == 22)
+    assert(one->containsOnly("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"))
+}
+
+fn testASeedGivesTheSameValuesAgain() {
+    random.fix("case 1")
+    let first = "{random.int(1, 1000000)} {random.token()} {random.fraction()}"
+    random.fix("case 1")
+    assert(first == "{random.int(1, 1000000)} {random.token()} {random.fraction()}")
+    random.fix("case 2")
+    assert(first != "{random.int(1, 1000000)} {random.token()} {random.fraction()}")
+}
