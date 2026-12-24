@@ -45,8 +45,8 @@ The [notebook walkthrough](examples/notebook/README.md) builds an API with a pri
 | Offline guide and library reference for `kscript docs` | [docs](libraries/kscript-docs/README.md) |
 | Ranked search, cache entries and disk storage | [search](libraries/kscript-search/README.md), [cache](libraries/kscript-cache/README.md), [storage](libraries/kscript-storage/README.md) |
 | Queued mail and chat model adapters | [mail](libraries/kscript-mail/README.md), [ai](libraries/kscript-ai/README.md) |
-| Managed workers, interval schedules, retries and failed jobs | [queue](libraries/kscript-queue/README.md) |
-| Typed jobs, queue blocks and workers, `job Name(queues: [Q]) { fields }` | [job](libraries/kscript-job/README.md), [worker](libraries/kscript-worker/README.md) |
+| Managed workers, interval schedules, retries, and failed jobs with their reasons | [queue](libraries/kscript-queue/README.md) |
+| Typed jobs, queue blocks, workers and batches, `job Name(queues: [Q]) { fields }` | [job](libraries/kscript-job/README.md), [worker](libraries/kscript-worker/README.md) |
 | Typed HTML views, `view Name(book: Book) { … }`, and the document around a page | [view](libraries/kscript-view/README.md) |
 | Server-rendered forms and components: declared `action` methods or a run-time action list | [component](libraries/kscript-component/README.md) |
 | Routing, forms, validation and server-rendered actions | [text routes](libraries/kscript-routes/README.md), [http](libraries/kscript-http/README.md), [web](libraries/kscript-web/README.md), [middleware and guards](libraries/kscript-middleware/README.md) |
