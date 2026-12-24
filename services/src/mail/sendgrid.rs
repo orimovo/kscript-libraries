@@ -3,10 +3,7 @@ use super::{Outcome, note::Note, note::Person};
 use crate::{client, private::Secret, tasks::Stop};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{
-    error::Error,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -32,7 +29,7 @@ impl Api {
         let sound =
             client::address(&origin).is_ok_and(|url| url.origin().ascii_serialization() == origin);
         let key = Secret::new(settings.key, settings.key_file, settings.key_env)?.ok_or(BAD)?;
-        if !sound || !header(&key.read()?) {
+        if !sound || !client::header(&key.read()?) {
             return Err(BAD);
         }
         Ok(Self { origin, key })
@@ -45,7 +42,7 @@ impl Api {
         stop: &Stop,
     ) -> Result<Outcome, &'static str> {
         let key = self.key.read()?;
-        if !header(&key) {
+        if !client::header(&key) {
             return Err("configuration");
         }
         let left = until.saturating_duration_since(Instant::now());
@@ -74,31 +71,10 @@ impl Api {
             // 200 means that it only looked at the letter.
             Ok(202) => Ok(Outcome::Accepted),
             Ok(status) => Ok(Outcome::Refused(status)),
-            Err(error) if error.is_connect() => Err(unreached(&error)),
+            Err(error) if error.is_connect() => Err(client::unreached(&error)),
             // The service may have the whole letter.
             Err(_) => Err("unknown"),
         }
-    }
-}
-
-fn header(key: &str) -> bool {
-    key.bytes().all(|b| b.is_ascii_graphic())
-}
-
-fn unreached(error: &reqwest::Error) -> &'static str {
-    let mut cause: Option<&(dyn Error + 'static)> = error.source();
-    while let Some(inner) = cause {
-        let wrapped = inner.downcast_ref::<std::io::Error>();
-        let wrapped = wrapped.and_then(|error| error.get_ref());
-        if inner.is::<rustls::Error>() || wrapped.is_some_and(|e| e.is::<rustls::Error>()) {
-            return "tls";
-        }
-        cause = inner.source();
-    }
-    if error.is_timeout() {
-        "timeout"
-    } else {
-        "network"
     }
 }
 

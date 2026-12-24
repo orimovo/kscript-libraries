@@ -23,7 +23,7 @@ MAIL = ("mail", "service", "terminal")
 QUEUE = (*MAIL, "queue")
 JOBS = (*QUEUE, "job", "worker", "convert", "json", "csv")
 WEB = (*MAIL, "routes", "policy", "router", "http", "middleware", "query", "web", "html", "json")
-CALLS = {"mail", "queue", "job", "worker"}
+CALLS = {"ai", "mail", "queue", "job", "worker"}
 
 
 class Letter:

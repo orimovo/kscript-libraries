@@ -1,6 +1,6 @@
 //! What the provider keeps for itself between calls, in one private file that
 //! every worker of this host opens: letters for later, caught letters, counted
-//! failures and what may still be sent this minute.
+//! failures, questions to a model and what may still be sent this minute.
 use crate::identity::database;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::{
@@ -27,6 +27,16 @@ const SCHEMA: &str = "
         count INTEGER NOT NULL, taken INTEGER NOT NULL DEFAULT 0,
         first_ms INTEGER NOT NULL, last_ms INTEGER NOT NULL,
         PRIMARY KEY (type, code, place)
+    ) STRICT;
+    CREATE TABLE asks (
+        id TEXT PRIMARY KEY, entry TEXT NOT NULL, state TEXT NOT NULL,
+        talk TEXT NOT NULL, reply TEXT NOT NULL, size INTEGER NOT NULL,
+        taken INTEGER NOT NULL, made_ms INTEGER NOT NULL, until_ms INTEGER NOT NULL,
+        holder TEXT NOT NULL, held_until_ms INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX asks_made ON asks(made_ms);
+    CREATE TABLE fakes (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, body TEXT NOT NULL, size INTEGER NOT NULL
     ) STRICT;";
 
 /// Where the file is. Each thread opens its own connection.

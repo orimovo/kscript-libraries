@@ -17,7 +17,7 @@ flowchart LR
   Provider -->|origins| API["Approved HTTP API"]
 ```
 
-The process has no public listener. It adds a pipe round trip and a process per active worker using services. A static page, an HTTP listener or ordinary file access with `kscript/io` can run without it. [Mail](../libraries/kscript-mail/README.md) has mailers of its own, and [chat](../libraries/kscript-ai/README.md) uses the outbound client. [Queues](../libraries/kscript-queue/README.md) persist jobs. The application supplies a worker to perform them.
+The process has no public listener. It adds a pipe round trip and a process per active worker using services. A static page, an HTTP listener or ordinary file access with `kscript/io` can run without it. [Mail](../libraries/kscript-mail/README.md) has mailers of its own, and [ai](../libraries/kscript-ai/README.md) has models. Neither uses `origins`. [Queues](../libraries/kscript-queue/README.md) persist jobs. The application supplies a worker to perform them.
 
 **The provider configuration is shared by the application and all its service-enabled libraries.** A service delegation alone cannot isolate one library to queue operations and another to SQL. Use a separate provider configuration and application for each trust boundary.
 
@@ -43,8 +43,9 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `authThrottle` | Optional [password attempt limits](#limit-password-attempts) shared by all workers using the same `identity` database |
 | `recoveryOutbox` | Optional private directory for [one-time password recovery messages](../examples/browser-auth/README.md). Requires `identity`. Grant access to the trusted sender only and keep the directory outside application file grants. |
 | `mail` | [Mail servers, senders and limits](#send-mail). Without it no mail leaves the machine |
+| `ai` | [Models, keys and limits](#ask-a-model). Without it only a test has answers |
 | `accountMail` | [Links by mail](#mail-links-to-people) to sign in, confirm or change an address, and reset a password. Requires `recoveryOutbox` |
-| `state` | File for what the provider keeps itself, such as mail for a worker. Default: `kscript-services-state.sqlite` beside the executable, made on first use |
+| `state` | File for what the provider keeps itself, such as mail for a worker and questions to a model. Default: `kscript-services-state.sqlite` beside the executable, made on first use |
 | `codes` | How long each mailed code works, in seconds |
 | `tokens` | The [longest life of a named token](#limit-how-long-tokens-last). Requires `identity` |
 | `accounts` | [Powers over every account](#give-an-application-powers-over-accounts) for one application. Requires `identity` |
@@ -178,6 +179,60 @@ A mailer with `sendgrid` takes `key`, `keyFile` or `keyEnv`, and `origin` for an
 - ⚠️ `passwordEnv` and `keyEnv` do not work yet with `kscript --service`. The host gives the provider no variables.
 - A server that stops offering STARTTLS gets no mail. A certificate is always checked.
 - The state file holds mail in plain form until it was sent. Use a private directory. All workers of one machine share it.
+
+## Ask a model
+
+From 0.1.0-rc.20 the provider asks the models of [kscript/ai](../libraries/kscript-ai/README.md). A program names an entry, such as `using: "fast"`. It never sees a server or a key.
+
+```json
+{
+  "ai": {
+    "default": "claude",
+    "models": {
+      "claude": { "adapter": "claude", "keyFile": "/srv/books/private/claude.key" },
+      "fast": { "adapter": "claude", "keyFile": "/srv/books/private/claude.key", "model": "claude-haiku-5-5" }
+    }
+  }
+}
+```
+
+On your own machine, with the sign-in of the [ant command](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart) after `ant auth login`, or with a local model:
+
+```json
+{
+  "ai": {
+    "default": "dev",
+    "models": {
+      "dev": { "adapter": "claude", "ant": "/usr/local/bin/ant" },
+      "local": { "adapter": "ollama", "model": "llama3.2", "context": 32768 }
+    }
+  }
+}
+```
+
+| `ai` | Rule |
+| --- | --- |
+| `default` | The entry for a program that names none, or `fake`: then every answer comes from `ai.fake`, also for a program that names an entry |
+| `maxPerMinute` | Questions and rounds of tool calls for all workers together, 1 to 100,000. Default 60 |
+
+| An entry of `models` | Rule |
+| --- | --- |
+| `adapter` | `claude`, `completions` (servers with `/v1/chat/completions`), `ollama` or `fake` |
+| `key`, `keyFile` or `keyEnv` | One of them for `claude`, optional for the others. A file is read for each question, so a new key needs no restart |
+| `ant` | Only for `claude`, in place of a key: the absolute path of the program itself, not of a link. Nobody else may be able to write to it. Asked again after 5 minutes or when the server refuses the token |
+| `origin` or `originEnv` | `https://…`, or `http://` with a numeric address of this machine. `completions` needs it |
+| `path` | Only for `completions`, when it is not `/v1/chat/completions` |
+| `model` or `modelEnv` | `claude` uses `claude-opus-5-6` without it. The others need it |
+| `models` | Other models that a program may name |
+| `maxTokens` | The longest answer that a program may ask for, up to 128,000. Default 16,000 |
+| `retries` | The most tries after the first that a program may ask for, 0 to 5. Default 5 |
+| `fallbacks` | Only for `claude`: whether the server may let another model answer what a safety check of the first one stopped. Default: yes for the models that have this |
+| `context` | Only for `ollama`: the size of its memory in tokens. ⚠️ Ollama cuts a longer question without a word |
+
+- ⚠️ `keyEnv`, `originEnv` and `modelEnv` do not work yet with `kscript --service`. The host gives the provider no variables.
+- ⚠️ `claude-opus-5-6` needs an account that keeps data for 30 days. With no retention use `"model": "claude-opus-5-5"`.
+- The state file holds a question until it is answered and the answer for a day, at most 256 MiB, in plain form. Use a private directory.
+- The key, and the token of `ant`, are taken out of what a server says before a program hears it.
 
 ## Mail links to people
 

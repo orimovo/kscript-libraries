@@ -56,7 +56,7 @@ pub(crate) struct Note {
 
 /// Nobody sees it, or it turns the text around, so that a name could look like
 /// another one.
-pub(super) fn hides(c: char) -> bool {
+pub(crate) fn hides(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }

@@ -10,7 +10,7 @@ mod sendgrid;
 mod smtp;
 mod store;
 
-pub(crate) use note::{Note, Person};
+pub(crate) use note::{Note, Person, hides};
 
 use crate::{
     Reply,

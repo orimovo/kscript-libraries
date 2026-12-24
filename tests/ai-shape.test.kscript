@@ -1,0 +1,96 @@
+import "kscript/ai" as ai
+
+enum Category { bug, wish }
+type Urgency with [int] { min: 1, max: 5 }
+type Code with [string] { trim, upper, pattern: '[A-Z]{2}[0-9]+' }
+
+ai Line(about: "One article") { sku: string, price: money }
+ai Person { name: string, mail: email }
+ai Ticket(about: "A report of a customer", parts: [Line, Person]) {
+    category: Category
+    urgency: Urgency
+    summary: string
+    code: Code?
+    who: Person
+    tags: list<string>
+    score: float
+    soon: duration
+}
+ai Basket(parts: [Line]) { lines: list<Line> }
+
+fn failure(work: fn(): any): string {
+    try {
+        let value = work()
+    } catch ai.AiError as err { return "{err.code} {err.attempts}" }
+    return ""
+}
+
+let good = {category: "bug", urgency: 2, summary: "Blank", code: null, who: {name: "Ann", mail: "ann@books.test"}, tags: ["shop"], score: 1.5, soon: "5m"}
+ai.fake([good->set("code", " ab1")])
+let ticket = Ticket->answer("The shop page is blank", system: "Read the report")
+assert(ticket.category == Category.bug and ticket.urgency == 2 and ticket.code == "AB1")
+assert(ticket.who.mail.domain == "books.test" and ticket.tags == ["shop"] and ticket.score == 1.5 and ticket.soon == 5m)
+
+// One new try for each of these, and then the name of the field.
+let wrong = [
+    good->set("urgency", 6), good->set("urgency", "2"), good->set("category", "other"), good->set("code", "a1"), good->set("tags", [1]),
+    good->set("who", {name: "Ann"}), good->set("extra", "x"), good->set("summary", null), good->remove("summary")
+]
+for answer in wrong {
+    ai.fake([answer, good])
+    assert(Ticket->answer("Again").urgency == 2)
+    assert(ai.asked().length == 2 and ai.asked()[1].messages.length > 1)
+    ai.fake([answer, answer, good])
+    assert(failure(fn() => Ticket->answer("Twice")) == "shape 2")
+}
+ai.fake(["no JSON", "```json"])
+assert(failure(fn() => Ticket->answer("Words")) == "shape 2")
+
+// The value stays out of the error, and the field is in it.
+ai.fake([good->set("urgency", 777), good->set("urgency", 777)])
+try {
+    let never = Ticket->answer("Too urgent")
+    assert(false)
+} catch ai.AiError as err {
+    assert(err.message->contains("urgency") and not err.message->contains("777"))
+}
+
+ai.fake([{lines: [{sku: "a", price: "GBP1.50"}, {sku: "b", price: "GBP2"}]}, {lines: [{sku: "a", price: "ZZZ1.50"}]}])
+assert(Basket->answer("Two articles").lines[1].price == GBP2)
+// Only the language knows the currencies.
+assert(failure(fn() => Basket->answer("A strange one")) == "shape 1")
+
+// An answer that was cut off is not a wrong one.
+ai.fake([ai.says("\{\"lines\": [", stop: length)])
+assert(failure(fn() => Basket->answer("Long")) == "length 1")
+
+// Asked now and read later.
+ai.fake([{lines: []}])
+let task = ai.start("Nothing", shape: Basket)
+var basket = Basket->answerTo(task)
+while basket == null { basket = Basket->answerTo(task) }
+assert(basket?.lines == [])
+assert(ai.asked()[0].shape == "Basket")
+
+// What a model cannot fill is found where it is declared.
+fn anything() {
+    ai Loose { value: map }
+}
+fn wide() {
+    ai Loose { value: any }
+}
+fn unnamed(kind: ai.Spec) {
+    ai Loose { name: string, line: list<Category> }
+}
+fn preset() {
+    ai Loose { value: int = 3 }
+}
+fn mixed() {
+    ai Loose(parts: [Line]) { one: Line, all: list<Line> }
+}
+assert(failure(fn() => mixed()) == "input 0")
+assert(failure(fn() => anything()) == "input 0")
+assert(failure(fn() => wide()) == "input 0")
+assert(failure(fn() => unnamed(Line)) == "input 0")
+assert(failure(fn() => preset()) == "input 0")
+echo "shape"

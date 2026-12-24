@@ -29,17 +29,23 @@ INVENTORY = {
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs service-plan socket systemd valkey "
        "middleware net policy process query router search shared storage style test xml docs-site static-site schedule timezone",
-    2: "ai crypto desktop docker html openapi providers redis release sql view web convert job math",
+    2: "crypto desktop docker html openapi providers redis release sql view web convert job math",
     3: "http i18n migration server io terminal",
     4: "calendar graph orm",
-    5: "routes",
+    5: "ai routes",
     6: "component mail",
     7: "auth queue",
+}
+# What the model says to each example of kscript/ai.
+SAID = {
+    "ai:1": '"The Loire"',
+    "ai:2": '{category: "bug", urgency: 4, summary: "Blank", order: null}',
+    "ai:3": '"never", ai.says("Sent", when: "order 42")',
+    "ai:4": 'ai.says("Tea is", stop: length)',
 }
 # What a person types.
 TYPED = {"terminal:1": b"Joan\n2\nyes\n", "terminal:2": b"7\n42\n"}
 NEEDS_HOST = {
-    "ai:2": "user's Ollama server",
     "client:1": "external HTTPS origin",
     "desktop:1": "interactive display",
     "desktop:2": "interactive display",
@@ -109,9 +115,7 @@ def project(app, sources):
 
 def context(case, code, first):
     # Supply the surrounding declarations documented for excerpts. Keep the
-    # example text intact, including the replacement line in the AI guide.
-    if case == "ai:2":
-        return first.split("let reply =")[0] + code
+    # example text intact.
     if case == "openapi:2":
         return 'import "kscript/client" as client\n' + first + 'let origin = "https://example.test"\n' + code
     if case in ("sql:2", "view:2"):
@@ -146,6 +150,8 @@ def prepare(case):
     # examples at their documented limits, exercising the immediate stop path.
     if case in ("queue:2", "queue:3"):
         return 'import "kscript/queue" as queue\nassert(queue.stop("reports"))\n'
+    if case in SAID:
+        return f'import "kscript/ai" as ai\nai.fake([{SAID[case]}])\n'
     if case == "orm:1":
         return '''import "kscript/sql" as sql
 assert(sql.migrate([sql.migration(1, [
@@ -203,17 +209,19 @@ def exercise(cli, service, root, case, code, first):
     entry = "main.kscript"
     if case in {"test:1", "chrome:1"}:
         entry = "math.test.kscript" if case == "test:1" else "chrome.test.kscript"
-    elif case == "mail:5":
-        entry = "mail.test.kscript"
+    elif case in ("ai:5", "mail:5"):
+        entry = "asserts.test.kscript"
     elif case in {"auth:1", "html:1", "component:3", "component:4", "component:5", "component:6", "release:1", "web:2"}:
         # Compile the original excerpt as application code first. Only the
         # generated probe is allowed to include test assertions.
         (app / entry).write_text(code, encoding="utf-8")
         entry = "probe.test.kscript"
     grants = []
-    if case.startswith(("crypto:", "queue:", "schedule:", "shared:", "sql:", "orm:", "mail:")) or case in ("component:3", "job:1", "migration:3"):
+    if case.startswith(("ai:", "crypto:", "queue:", "schedule:", "shared:", "sql:", "orm:", "mail:")) or case in ("component:3", "job:1", "migration:3"):
         db = app / "data.sqlite"
         config = {"database": str(db)}
+        if case.startswith("ai:"):
+            config = {}
         if case.startswith("crypto:"):
             config = {"crypto": True}
         if case.startswith(("queue:", "job:", "mail:", "schedule:")):

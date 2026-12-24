@@ -6,7 +6,7 @@ use reqwest::{
     header::{HeaderMap, HeaderName, HeaderValue},
 };
 use std::{
-    collections::BTreeSet, future::poll_fn, net::IpAddr, pin::pin, sync::Arc, task::Poll,
+    collections::BTreeSet, error::Error, future::poll_fn, net::IpAddr, pin::pin, sync::Arc, task::Poll,
     time::Duration,
 };
 use tokio::{
@@ -178,6 +178,29 @@ pub(super) fn http_client() -> reqwest::ClientBuilder {
         .retry(reqwest::retry::never())
         .pool_max_idle_per_host(1)
         .pool_idle_timeout(Duration::from_secs(30))
+}
+
+/// Whether a key can go into a header as it is.
+pub(super) fn header(key: &str) -> bool {
+    key.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// Why no connection was made.
+pub(super) fn unreached(error: &reqwest::Error) -> &'static str {
+    let mut cause: Option<&(dyn Error + 'static)> = error.source();
+    while let Some(inner) = cause {
+        let wrapped = inner.downcast_ref::<std::io::Error>();
+        let wrapped = wrapped.and_then(|error| error.get_ref());
+        if inner.is::<rustls::Error>() || wrapped.is_some_and(|e| e.is::<rustls::Error>()) {
+            return "tls";
+        }
+        cause = inner.source();
+    }
+    if error.is_timeout() {
+        "timeout"
+    } else {
+        "network"
+    }
 }
 
 fn number(text: &str, max: usize) -> Result<usize> {

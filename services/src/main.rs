@@ -1,6 +1,7 @@
 //! Optional, application-specific provider process. One private stdio channel
 //! per worker. No listener, environment credentials or script-selected paths.
 #![forbid(unsafe_code)]
+mod ai;
 mod client;
 mod desktop;
 mod flight;
@@ -51,6 +52,8 @@ struct Config {
     account_mail: Option<identity::MailSettings>,
     #[serde(deserialize_with = "object")]
     mail: Option<mail::Settings>,
+    #[serde(deserialize_with = "object")]
+    ai: Option<ai::Settings>,
     /// Without it `kscript-services-state.sqlite` beside the program.
     state: Option<String>,
     #[serde(deserialize_with = "object")]
@@ -108,6 +111,7 @@ struct Services {
     client: Option<client::Client>,
     oidc: Option<oidc::Oidc>,
     mail: mail::Mail,
+    ai: ai::Ai,
     tasks: tasks::Tasks,
 }
 
@@ -187,7 +191,9 @@ impl Services {
         if c.oidc.is_some() && c.identity.is_none() {
             return Err("configuration");
         }
-        let mail = mail::Mail::open(c.mail, state::State::new(c.state.unwrap_or_default().into()))?;
+        let state = state::State::new(c.state.unwrap_or_default().into());
+        let ai = ai::Ai::open(c.ai, state.clone())?;
+        let mail = mail::Mail::open(c.mail, state)?;
         let account_mail = match c.account_mail {
             None => None,
             Some(settings) => {
@@ -216,6 +222,7 @@ impl Services {
             identity,
             oidc,
             mail,
+            ai,
             tasks: tasks::Tasks::default(),
             jobs: c
                 .jobs
@@ -266,6 +273,7 @@ impl Services {
             "sql" => self.database.as_mut().ok_or("denied")?.run(args, flight),
             "http" => self.client.as_mut().ok_or("denied")?.run(args, flight),
             "mail" => self.mail.call(args, &mut self.tasks, self.jobs.as_mut()),
+            "ai" => self.ai.call(args),
             "task" => self.tasks.call(args),
             _ => Err("denied"),
         }
