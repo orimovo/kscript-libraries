@@ -1,5 +1,5 @@
-"""Kill workers before each call that they make to the store, one after the other, then let other
-workers go on. No waiting for time to pass: the test itself ends the leases of the dead.
+"""Kill workers and senders before each call that they make to the store, one after the other, then let
+others go on. No waiting for time to pass: the test itself ends the leases of the dead.
 
 Run with python3 -B tests/worker_deaths.py /path/to/kscript /path/to/kscript-services [postgresql://...].
 """
@@ -64,6 +64,17 @@ def begin(kind):
     let id: slug = "{kind}-{{number}}"
     let state = job.batch(id, [Part->prepare(batch: id, good: {good}, on: {queue})], whenFinished: Last->prepare(batch: id, forgets: {forgets}))
 }}'''
+
+
+def send(kind):
+    """Send one batch of two jobs, with the number that waits in `todo`."""
+    queue, good = KINDS[kind]
+    return HEAD + f'''let todo = queue.reserve("todo")
+let taken = todo == null ? false : queue.ack(todo)
+let id: slug = "{kind}-{{todo?.payload}}"
+let jobs = (0..2)->map(fn(number) => Part->prepare(batch: id, good: {good}, on: {queue}))
+assert(job.batch(id, jobs, whenFinished: Last->prepare(batch: id, forgets: true)).total == 2)
+'''
 
 
 def serve(queue, name, turns):
@@ -149,31 +160,41 @@ def exercise(cli, provider, root, place):
         run(cli, "build", source, "--out", folder / name, "--locked")
         return folder / name
 
-    def stops(command, meanwhile=None):
-        """One worker stops before its first call, the next before its second, until one gets
-        through. Each dies there, or goes on after `meanwhile`."""
-        go, calls = relay.with_name("go"), []
+    def stop(command, turn, meanwhile=None):
+        """This program stops before the call with this number, which is the answer, or null when it
+        gets through. It dies there, or goes on after `meanwhile`."""
+        go = relay.with_name("go")
+        turns.write_text(str(turn))
+        reached.unlink(missing_ok=True)
+        go.unlink(missing_ok=True)
+        process = subprocess.Popen([command, "--service", relay], cwd=folder, env=env)
+        try:
+            limit = time.monotonic() + 60
+            while process.poll() is None and not reached.exists():
+                assert time.monotonic() < limit
+                time.sleep(0.002)
+            if not reached.exists():
+                assert process.returncode == 0
+                return None
+            call = reached.read_text()
+            if meanwhile:
+                meanwhile()
+                go.touch()
+                assert process.wait(timeout=60) == 0, call
+            return call
+        finally:
+            process.kill()
+            process.wait()
+
+    def stops(command, meanwhile=None, before=lambda number: None):
+        """One stops before its first call, the next before its second, until one gets through."""
+        calls = []
         for turn in range(1, BATCHES):
-            turns.write_text(str(turn))
-            reached.unlink(missing_ok=True)
-            go.unlink(missing_ok=True)
-            worker = subprocess.Popen([command, "--service", relay], cwd=folder, env=env)
-            try:
-                limit = time.monotonic() + 60
-                while worker.poll() is None and not reached.exists():
-                    assert time.monotonic() < limit
-                    time.sleep(0.002)
-                if not reached.exists():
-                    assert worker.returncode == 0
-                    return calls
-                calls.append(reached.read_text())
-                if meanwhile:
-                    meanwhile()
-                    go.touch()
-                    worker.wait(timeout=60)
-            finally:
-                worker.kill()
-                worker.wait()
+            before(turn - 1)
+            call = stop(command, turn, meanwhile)
+            if call is None:
+                return calls
+            calls.append(call)
         raise AssertionError("more calls than batches")
 
     one = {queue: program(f"one-{queue.lower()}", serve(queue, "Part", 1)) for queue in ("Tough", "Brittle")}
@@ -184,20 +205,20 @@ def exercise(cli, provider, root, place):
         for command in (lasts, rest[queue], lasts):
             run(command, "--service", service)
 
-    def ended(kind, ends=()):
+    def ended(kind, ends=(), batches=BATCHES, parts=1):
         """Every batch ended as it should, and nothing is left of it."""
         queue, good = KINDS[kind]
         states = run(asks[kind], "--service", service).splitlines()
         assert set(states) == {"null null null" if kind in FORGETS else "1 0 true" if good == "true" else "0 1 true"}, states
         left = dict(db.rows("SELECT name, count(*) FROM jobs WHERE name <> 'ran' GROUP BY name"))
         # One letter for each failed job, one note for each forgotten batch, three records for the others.
-        expected = {} if good == "true" else {"letters": str(BATCHES)}
-        expected |= {"ks-past": str(BATCHES)} if kind in FORGETS else {f"ks-batch-{kind}-{number}": "3" for number in range(BATCHES)}
+        expected = {} if good == "true" else {"letters": str(batches * parts)}
+        expected |= {"ks-past": str(batches)} if kind in FORGETS else {f"ks-batch-{kind}-{number}": "3" for number in range(BATCHES)}
         assert left == expected, left
         # The last job is queued once. It runs again only when its own worker died after it ran.
         again = len(ends) - ends.index("queue.enqueue ran") - 1 if ends else 0
         ran = [text.split() for (text,) in db.rows("SELECT payload FROM jobs WHERE name = 'ran' ORDER BY id")]
-        assert sum(what == "last" for what, _ in ran) == BATCHES + again
+        assert sum(what == "last" for what, _ in ran) == batches + again
         db.rows("DELETE FROM jobs")
         return ran
 
@@ -239,6 +260,60 @@ def exercise(cli, provider, root, place):
             db.release()
             serve_all(queue)
             ended(kind)
+
+            # A sender that is only slow. The workers finish its batch, and the last job forgets it,
+            # before `batch` returns. That is no error, and nothing of the batch stays.
+            sends = program(f"send-{kind}", send(kind))
+
+            def number(each):
+                db.rows("DELETE FROM jobs WHERE name = 'todo'")
+                db.add("todo", str(each), 1)
+
+            def orders():
+                db.release()
+                serve_all(queue)
+                found = {}
+                for what, batch in ended(kind, (), len(sent) + 1, 2):
+                    found.setdefault(batch, []).append(what)
+                return list(found.values())
+
+            sent = stops(sends, lambda: serve_all(queue), number)
+            assert all(order == ["part", "part", "last"] for order in orders())
+            places_seen += len(sent)
+
+            # A sender that died when all jobs were queued, before it kept that. The second call is
+            # slow, and workers finish the good batch before it sends the jobs again. Of the bad one
+            # they finish one job, and that runs again, because a dead worker holds the other one.
+            kept = f"queue.enqueue ks-batch-{kind}-"
+            plan, last_kept = (at + 1 for at, call in enumerate(sent) if call.startswith(kept))
+
+            def before(each):
+                run(rest[queue], "--service", service)
+                db.release()
+                serve_all(queue)
+                number(each)
+                assert stop(sends, last_kept).startswith(kept)
+                db.release()
+                number(each)
+
+            def after():
+                # The second call reads the plan once more before it keeps it. A batch that was
+                # forgotten before that would be a new one.
+                if int(turns.read_text()) <= plan + 1:
+                    return
+                if good == "true":
+                    serve_all(queue)
+                else:
+                    run(one[queue], "--service", service)
+                    db.hold(f"ks-lane-{queue.lower()}")
+
+            sent = stops(sends, after, before)
+            places_seen += len(sent)
+            run(rest[queue], "--service", service)
+            found = orders()
+            # A job that ended while it was sent again can run once more, but not after the last.
+            assert all(order[-1] == "last" and order.count("last") == 1 for order in found), found
+            assert good == "false" or all(len(order) == 3 for order in found), found
     # A single job whose worker died between its letter and the end of the job is one failed job,
     # also when somebody looked while the dead worker still held it.
     look, again = program("look", LIST), program("again", AGAIN)
@@ -252,7 +327,7 @@ def exercise(cli, provider, root, place):
     left = db.rows("SELECT name, payload FROM jobs WHERE name NOT LIKE 'ks-%'")
     assert len(left) == len(set(left)) == BATCHES and {name for name, _ in left} == {"brittle"}, left
     db.drop()
-    print(f"Batches and failed jobs passed in {'PostgreSQL' if place else 'SQLite'} with workers that stopped at {places_seen} places")
+    print(f"Batches and failed jobs passed in {'PostgreSQL' if place else 'SQLite'} with programs that stopped at {places_seen} places")
 
 
 if __name__ == "__main__":

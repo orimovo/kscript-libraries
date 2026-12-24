@@ -54,9 +54,9 @@ export fn enqueue(name: slug, payload: string, delaySeconds: DelaySeconds = 0, m
 /// still queued adds nothing.
 export fn send(self: Prepared): int => enqueue(self.queue, self.payload, self.delaySeconds, self.attempts, self.key)
 
-// Null when the key already holds another payload.
-fn offer(name: slug, payload: string, maxAttempts: Attempts, key: string): int? {
-    let reply = service.call(["queue.enqueue", "{name}", payload, "0", "{maxAttempts}", key])
+/// Support for `kscript/job`. Queues a job once for its key. Null when the key holds another payload.
+export fn offer(name: slug, payload: string, maxAttempts: Attempts, key: string, delaySeconds: DelaySeconds = 0): int? {
+    let reply = service.call(["queue.enqueue", "{name}", payload, "{delaySeconds}", "{maxAttempts}", key])
     if not reply.ok and reply.code == "conflict" => return null
     return receipt(reply)
 }
