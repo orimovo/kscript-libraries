@@ -1,0 +1,15 @@
+/// Too much for one file. `found` and `limit` count the `unit`, such as `bytes`.
+export error TooLarge { limit: int, found: int, unit: string }
+/// The font has no shape for these characters.
+export error MissingGlyph { characters: string }
+/// A picture of a kind that a PDF cannot hold as it is.
+export error PictureError { kind: string }
+/// A font file that cannot go into a PDF.
+export error FontError { reason: string }
+
+/// One font file, checked. `letters` is where its table of characters starts, and `advances` where that of their widths does.
+@internal
+export struct Typeface { data: bytes, name: string, units: int, ascent: int, descent: int, box: string, angle: float, letters: int, format: int, advances: int, measured: int }
+
+/// Fonts of your own, from `pdf.font`.
+export struct Fonts { regular: private set Typeface, bold: private set Typeface?, italic: private set Typeface?, boldItalic: private set Typeface? }

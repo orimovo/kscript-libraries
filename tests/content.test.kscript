@@ -70,7 +70,7 @@ for url in ["#a b", '#a"onclick=1', "#<x>", "mailto:", "mailto:a", "mailto:a@b",
 }
 
 // Tables: a header row, a delimiter row, then pipe rows.
-assert(markdown.render("| a | b |\n|---|:--:|\n| **c** | `d` |\n| e |\n\nf") == "<table><thead><tr><th>a</th><th>b</th></tr></thead><tbody><tr><td><strong>c</strong></td><td><code>d</code></td></tr><tr><td>e</td></tr></tbody></table><p>f</p>")
+assert(markdown.render("| a | b |\n|---|:--:|\n| **c** | `d` |\n| e |\n\nf") == "<table><thead><tr><th>a</th><th align=\"center\">b</th></tr></thead><tbody><tr><td><strong>c</strong></td><td align=\"center\"><code>d</code></td></tr><tr><td>e</td></tr></tbody></table><p>f</p>")
 assert(markdown.render("|a|\n|-|\n|b\\|c|d|") == "<table><thead><tr><th>a</th></tr></thead><tbody><tr><td>b|c</td></tr></tbody></table>")
 for source in ["| a |", "| a |\n| b |", "| a | b |\n|---|", "| a |\n|:::|", "|a"->repeat(17) + "|\n" + "|-"->repeat(17) + "|"] {
     assert(not markdown.render(source)->contains("<table"))

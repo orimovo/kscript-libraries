@@ -69,3 +69,682 @@ export fn docblock(source: string): string {
     if stack.length != 0 => throw LatexError "Unclosed delimiter or environment"
     return source
 }
+
+// Formulas
+
+// A formula as its commands, such as `\\frac`, and single characters. An empty
+// one stands at the end.
+struct Source { tokens: list<string>, places: list<int> }
+// The pieces read, and the place of the token after them.
+struct Read { nodes: list<Node>, at: int }
+struct Raw { text: string, at: int }
+
+fn fault(problem: string, command: string, source: Source, at: int): MathError {
+    let place = source.places[at]
+    throw MathError "At character {place}: {problem}" { command: command, at: place }
+}
+
+fn tokensOf(text: string): Source {
+    let chars = text->chars()
+    var tokens: list<string> = []
+    var places: list<int> = []
+    var at = 0
+    while at < chars.length {
+        let start = at
+        var token = chars[at]
+        at += 1
+        if token == "\\" and at < chars.length {
+            let from = at
+            while at < chars.length and LETTERS->contains(chars[at]) { at += 1 }
+            if at == from { at += 1 }
+            token += chars->slice(from, at)->join("")
+        } else if token == "\t" or token == "\r" {
+            token = " "
+        }
+        tokens->push(token)
+        places->push(start + 1)
+    }
+    tokens->push("")
+    places->push(chars.length + 1)
+    return Source(tokens: tokens, places: places)
+}
+
+fn letter(char: string): bool => char->lower() != char->upper()
+
+// What a table has after a name, or nothing. No name holds a space or a colon.
+fn found(table: string, name: string): string {
+    if name == "" or name->contains(" ") => return ""
+    let at = table->indexOf(" " + name + ":")
+    return at < 0 ? "" : table->slice(at + name.length + 2, at + name.length + 9)->before(" ")
+}
+
+fn named(char: string): string {
+    let at = SYMBOLS->indexOf(":" + char)
+    return at < 0 ? "" : SYMBOLS->slice(0, at)->split(" ")->last()
+}
+
+fn has(table: string, name: string): bool => name != "" and table->contains(" " + name + " ")
+
+fn past(source: Source, from: int): int {
+    var at = from
+    while source.tokens[at] in [" ", "\n"] { at += 1 }
+    return at
+}
+
+// The end that a row stopped at, where another one is due.
+fn missed(source: Source, at: int, due: string): MathError {
+    let token = source.tokens[at]
+    let problem = token == "" ? "{due} is missing" : token == "\}" ? "there is a \} without a \{ before it" : token == "&" or token == "\\\\" ? "{token} works only in an environment such as aligned or pmatrix" : token == "\\right" ? "\\right has no \\left before it" : token == "\\end" ? "\\end has no \\begin before it" : "{token} stands where {due} has to be"
+    return fault(problem, token, source, at)
+}
+
+// The spaces of a line, or line ends too outside a cell that a line ends.
+fn gap(source: Source, from: int, inside: string): int {
+    var at = from
+    while source.tokens[at] == " " or source.tokens[at] == "\n" and inside != "line" { at += 1 }
+    return at
+}
+
+// A row up to the mark that ends it. `inside` is `cell`, `line` for a cell that
+// the end of its line ends too, or `index`.
+// A value holds 64 others inside each other. A level takes up to 4 of them, and
+// that of a matrix 7.
+fn rowAt(source: Source, from: int, depth: int, inside: string = ""): Read {
+    if depth > 12 { fault("the formula is more than 12 levels deep. Write it as several", source.tokens[from], source, from) }
+    var nodes: list<Node> = []
+    var at = gap(source, from, inside)
+    let ends = inside == "cell" ? ["&", "\\\\"] : inside == "line" ? ["&", "\n", "\\ "] : [""]
+    while not (source.tokens[at] in ["", "\}", "\\right", "\\end"]) and not (source.tokens[at] in ends) and not (inside == "index" and source.tokens[at] == "]") {
+        let one = scriptedAt(source, at, depth)
+        for node in one.nodes { nodes->push(node) }
+        at = gap(source, one.at, inside)
+    }
+    return Read(nodes: signed(nodes), at: at)
+}
+
+// `-` is between two values in `a - b`, and belongs to its value in `-b`.
+fn signed(nodes: list<Node>): list<Node> {
+    var out: list<Node> = []
+    for i in 0..nodes.length {
+        let alone = mathKind(nodes[i]) == "b" and (i == 0 or i == nodes.length - 1 or mathKind(out[i - 1]) in ["b", "r", "(", "p", "f"] or mathKind(nodes[i + 1]) in ["r", ")", "p"])
+        out->push(alone ? match nodes[i] {
+            Node.atom(text, any) => Node.atom(text: text, kind: "o"),
+            any => nodes[i]
+        } : nodes[i])
+    }
+    return out
+}
+
+/// The kind of a piece, where `f` is an operator or a word such as `sin`.
+@internal
+export fn mathKind(node: Node): string => match node {
+    Node.atom(any, kind) => kind,
+    Node.operator(any, any, any) => "f",
+    Node.scripts(base, any, any) => base.length == 1 ? mathKind(base[0]) : "o",
+    Node.space(any) => "",
+    any => "o"
+}
+
+// One piece with what is raised and lowered beside it.
+fn scriptedAt(source: Source, from: int, depth: int): Read {
+    let base = atomAt(source, from, depth)
+    var nodes = base.nodes
+    var at = base.at
+    while source.tokens[at] == " " { at += 1 }
+    var below: list<Node> = []
+    var above: list<Node> = []
+    var raised = false
+    var lowered = false
+    while source.tokens[at] in ["^", "_", "'", "\\limits", "\\nolimits"] {
+        let mark = source.tokens[at]
+        if mark == "'" {
+            if raised { fault("a prime after ^ would be a second one. Write x'^2 or x^\{2\\prime\}", mark, source, at) }
+            above->push(Node.atom(text: "′", kind: "o"))
+            at += 1
+            continue
+        }
+        if mark->startsWith("\\") {
+            nodes = nodes->map(fn(node) => limited(node, mark == "\\limits"))
+            at += 1
+            while source.tokens[at] == " " { at += 1 }
+            continue
+        }
+        if mark == "^" ? raised : lowered { fault("{mark} comes twice. Group them: x{mark}\{ab\}", mark, source, at) }
+        let one = argumentAt(source, at + 1, depth, mark)
+        if mark == "^" {
+            raised = true
+            for node in one.nodes { above->push(node) }
+        } else {
+            lowered = true
+            below = one.nodes
+        }
+        at = one.at
+        while source.tokens[at] == " " { at += 1 }
+    }
+    if below.length == 0 and above.length == 0 => return Read(nodes: nodes, at: at)
+    return Read(nodes: [Node.scripts(base: nodes, below: below, above: above)], at: at)
+}
+
+fn limited(node: Node, limits: bool): Node => match node {
+    Node.operator(text, named, any) => Node.operator(text: text, named: named, limits: limits),
+    any => node
+}
+
+// What a command takes: a group in braces, or the next character or command.
+fn argumentAt(source: Source, from: int, depth: int, command: string): Read {
+    let at = past(source, from)
+    let token = source.tokens[at]
+    if token == "\{" => return groupAt(source, at, depth)
+    if token in ["", "\}", "&", "\\\\", "\\right", "\\end", "^", "_"] { fault("{command} needs something after it, such as {command}\{a\}", command, source, at) }
+    // x^23 is x²3, as in TeX.
+    if DIGITS->contains(token) => return Read(nodes: [Node.atom(text: token, kind: "o")], at: at + 1)
+    // `\\sqrt\\sqrt x` goes deeper without a brace.
+    if depth > 12 { fault("the formula is more than 12 levels deep. Write it as several", token, source, at) }
+    return atomAt(source, at, depth + 1)
+}
+
+fn groupAt(source: Source, at: int, depth: int): Read {
+    let row = rowAt(source, at + 1, depth + 1)
+    if source.tokens[row.at] != "\}" { missed(source, row.at, "the \} of the \{ at character {source.places[at]}") }
+    return Read(nodes: row.nodes, at: row.at + 1)
+}
+
+// The text of a group as it is written.
+fn rawAt(source: Source, from: int, command: string): Raw {
+    var at = past(source, from)
+    if source.tokens[at] != "\{" { fault("{command} needs \{...\} after it", command, source, at) }
+    let start = at + 1
+    var open = 1
+    while open > 0 {
+        at += 1
+        let token = source.tokens[at]
+        if token == "" { fault("the \} of {command} is missing", command, source, at) }
+        if token == "\{" { open += 1 } else if token == "\}" { open -= 1 }
+    }
+    return Raw(text: source.tokens->slice(start, at)->join(""), at: at + 1)
+}
+
+fn one(node: Node, at: int): Read => Read(nodes: [node], at: at)
+
+fn plainKind(char: string): string => "+*"->contains(char) ? "b" : "=<>:"->contains(char) ? "r" : "(["->contains(char) ? "(" : ")]"->contains(char) ? ")" : ",;"->contains(char) ? "p" : "o"
+
+fn atomAt(source: Source, at: int, depth: int): Read {
+    let token = source.tokens[at]
+    if token == "\{" {
+        let group = groupAt(source, at, depth)
+        // Braces around `+` or a comma take the space around it away.
+        return Read(nodes: [Node.group(body: group.nodes)], at: group.at)
+    }
+    if token->startsWith("\\") => return commandAt(source, at, depth)
+    if DIGITS->contains(token) or token == "." and DIGITS->contains(source.tokens[at + 1]->slice(0, 1)) and source.tokens[at + 1] != "" {
+        var end = at
+        var number = ""
+        while source.tokens[end] != "" and (DIGITS->contains(source.tokens[end]) or source.tokens[end] == "." and source.tokens[end + 1] != "" and DIGITS->contains(source.tokens[end + 1])) {
+            number += source.tokens[end]
+            end += 1
+        }
+        return one(Node.atom(text: number, kind: "o"), end)
+    }
+    if token == "-" => return one(Node.atom(text: "−", kind: "b"), at + 1)
+    if token == "*" => return one(Node.atom(text: "∗", kind: "b"), at + 1)
+    if token == "~" => return one(Node.space(em: 0.3333), at + 1)
+    if LETTERS->contains(token) or "+=<>:()[],;!?/|.@"->contains(token) => return one(Node.atom(text: token, kind: plainKind(token)), at + 1)
+    if token in ["^", "_", "'"] { fault("{token} needs something before it, such as x{token}", token, source, at) }
+    if token in ["&", "\\\\"] { missed(source, at, "a formula") }
+    if token in ["%", "#", "$"] { fault("write \\{token} for the character {token}", token, source, at) }
+    // A sign or a letter of another script that is typed as it is.
+    let name = named(token)
+    if name != "" => return commandAt(Source(tokens: ["\\" + name, ""], places: [source.places[at], source.places[at]]), 0, depth).nodes->first() == null ? one(Node.words(text: token, font: "rm"), at + 1) : one(Node.atom(text: token, kind: found(SYMBOLS, name)->last()), at + 1)
+    let big = OPERATORS->indexOf(":" + token + " ")
+    if big >= 0 => return one(Node.operator(text: token, named: false, limits: big < OPERATORS->indexOf(" int:")), at + 1)
+    if token < " " or token == "`" or token == '"' { fault("'{token}' has no place in a formula. Put words into \\text\{...\}", token, source, at) }
+    return one(Node.words(text: token, font: "rm"), at + 1)
+}
+
+fn delimiterAt(source: Source, from: int, command: string): Raw {
+    let at = past(source, from)
+    let token = source.tokens[at]
+    if token == "." => return Raw(text: "", at: at + 1)
+    if token != "" and "()[]|/"->contains(token) => return Raw(text: token, at: at + 1)
+    if token == "<" => return Raw(text: "⟨", at: at + 1)
+    if token == ">" => return Raw(text: "⟩", at: at + 1)
+    let known = token->startsWith("\\") ? found(SYMBOLS, token->slice(1)) : ""
+    if known == "" or not ("()"->contains(known->last()) or "|‖"->contains(known->slice(0, 1))) { fault("{command} needs a bracket after it: ( ) [ ] | / \\\{ \\\} \\| \\langle \\rangle \\lfloor \\rfloor \\lceil \\rceil, or . for none", token, source, at) }
+    return Raw(text: known->slice(0, 1), at: at + 1)
+}
+
+// Words inside a formula. No command works in them.
+fn wordsIn(raw: string, command: string, source: Source, at: int): string {
+    if not raw->contains("\\") and not raw->contains("$") and not raw->contains("\{") => return raw->replace("~", "\u00a0")
+    var out = ""
+    for token in tokensOf(raw).tokens {
+        // Braces group and show nothing, as in the `\{\}` that ends a name.
+        if token == "\{" or token == "\}" { continue }
+        let sign = {"\\textless": "<", "\\textgreater": ">", "\\textasciicircum": "^", "\\textasciitilde": "~", "\\textquotedbl": "\"", "\\textbackslash": "\\"}->get(token, "")
+        if sign != "" {
+            out += sign
+            continue
+        }
+        if token == "$" or token->startsWith("\\") and not (token in ["\\\{", "\\\}", "\\%", "\\$", "\\#", "\\&", "\\_", "\\ "]) { fault("{command} takes words, and {token} is none. End the words before it", token, source, at) }
+        out += token->startsWith("\\") ? token->slice(1) : token == "~" ? "\u00a0" : token
+    }
+    return out
+}
+
+fn commandAt(source: Source, at: int, depth: int): Read {
+    let command = source.tokens[at]
+    let name = command->slice(1)
+    if name == "" { fault("a formula cannot end with \\", command, source, at) }
+    let symbol = found(SYMBOLS, name)
+    if symbol != "" => return one(Node.atom(text: symbol->slice(0, 1), kind: symbol->last()), at + 1)
+    let big = found(OPERATORS, name)
+    if big != "" => return one(Node.operator(text: big, named: false, limits: not name->endsWith("int")), at + 1)
+    if has(FUNCTIONS, name) => return one(Node.operator(text: name, named: true, limits: false), at + 1)
+    if has(FUNCTIONS, name + "*") => return one(Node.operator(text: name, named: true, limits: true), at + 1)
+    let font = found(FONTS, name)
+    if font != "" {
+        let body = argumentAt(source, at + 1, depth, command)
+        return one(Node.styled(font: font, body: body.nodes), body.at)
+    }
+    let look = found(TEXTS, name)
+    if look != "" {
+        let raw = rawAt(source, at + 1, command)
+        return one(Node.words(text: wordsIn(raw.text, command, source, at), font: look), raw.at)
+    }
+    if has(ACCENTS, name) {
+        let body = argumentAt(source, at + 1, depth, command)
+        return one(Node.accent(accent: name, body: body.nodes), body.at)
+    }
+    if has(IGNORED, name) => return Read(nodes: [], at: at + 1)
+    let space = match name {
+        "," => 0.1667, ":" => 0.2222, ">" => 0.2222, ";" => 0.2778, "!" => -0.1667, " " => 0.3333, "thinspace" => 0.1667, "enspace" => 0.5, "quad" => 1.0, "qquad" => 2.0,
+        any => 0.0
+    }
+    if space != 0 => return one(Node.space(em: space), at + 1)
+    return builtAt(source, at, depth, name)
+}
+
+fn builtAt(source: Source, at: int, depth: int, name: string): Read {
+    let command = source.tokens[at]
+    if name in ["frac", "dfrac", "tfrac", "cfrac", "binom", "dbinom", "tbinom"] {
+        let top = argumentAt(source, at + 1, depth, command)
+        let bottom = argumentAt(source, top.at, depth, command)
+        return one(Node.fraction(top: top.nodes, bottom: bottom.nodes, bar: name->endsWith("frac"), size: name->startsWith("d") or name->startsWith("c") ? "d" : name->startsWith("t") ? "t" : ""), bottom.at)
+    }
+    if name == "sqrt" {
+        var next = past(source, at + 1)
+        var index: list<Node> = []
+        if source.tokens[next] == "[" {
+            let row = rowAt(source, next + 1, depth + 1, "index")
+            if source.tokens[row.at] != "]" { missed(source, row.at, "the ] of \\sqrt[") }
+            index = row.nodes
+            next = row.at + 1
+        }
+        let body = argumentAt(source, next, depth, command)
+        return one(Node.root(body: body.nodes, index: index), body.at)
+    }
+    if name == "left" {
+        let left = delimiterAt(source, at + 1, command)
+        let row = rowAt(source, left.at, depth + 1)
+        if source.tokens[row.at] != "\\right" { missed(source, row.at, "the \\right of the \\left at character {source.places[at]}") }
+        let right = delimiterAt(source, row.at + 1, "\\right")
+        return one(Node.fenced(left: left.text, right: right.text, body: row.nodes), right.at)
+    }
+    if name == "begin" => return matrixAt(source, at, depth)
+    if name == "operatorname" {
+        let star = source.tokens[at + 1] == "*"
+        let raw = rawAt(source, star ? at + 2 : at + 1, command)
+        if raw.text->isBlank() or not raw.text->containsOnly(LETTERS + DIGITS + " -") { fault("\\operatorname takes a name of letters, digits and spaces", command, source, at) }
+        return one(Node.operator(text: raw.text, named: true, limits: star), raw.at)
+    }
+    if name == "bmod" => return one(Node.atom(text: "mod", kind: "b"), at + 1)
+    if name == "pmod" {
+        let body = argumentAt(source, at + 1, depth, command)
+        var nodes = [Node.space(em: 1), Node.atom(text: "(", kind: "("), Node.words(text: "mod", font: "rm"), Node.space(em: 0.3333)]
+        for node in body.nodes { nodes->push(node) }
+        nodes->push(Node.atom(text: ")", kind: ")"))
+        return Read(nodes: nodes, at: body.at)
+    }
+    if name == "not" {
+        let next = argumentAt(source, at + 1, depth, command)
+        let crossed = "{next.nodes.length}" == "1" ? match next.nodes[0] {
+            Node.atom(text, any) => text == "=" ? "≠" : text == "∈" ? "∉" : text == "⊂" ? "⊄" : "",
+            any => ""
+        } : ""
+        if crossed == "" { fault("\\not works before =, \\in and \\subset", command, source, at) }
+        return one(Node.atom(text: crossed, kind: "r"), next.at)
+    }
+    fault("{command} is not a command of kscript/latex. Its README has the list" + (name in ["label", "tag"] ? ". A number comes from the id of the formula" : name in ["def", "newcommand", "input", "include", "href", "url", "color"] ? ", and nothing else works here" : ""), command, source, at)
+    return Read(nodes: [], at: at)
+}
+
+// Whether two backslashes end a row before the end of this environment.
+fn rowMarks(source: Source, from: int): bool {
+    var at = from
+    var open = 1
+    while open > 0 and source.tokens[at] != "" {
+        let token = source.tokens[at]
+        if token == "\\begin" { open += 1 } else if token == "\\end" { open -= 1 } else if token == "\\\\" and open == 1 { return true }
+        at += 1
+    }
+    return false
+}
+
+fn matrixAt(source: Source, at: int, depth: int): Read {
+    let open = rawAt(source, at + 1, "\\begin")
+    let form = open.text->trim()
+    if not has(FORMS, form) { fault("\\begin\{{form}\} is not here. Use matrix, pmatrix, bmatrix, Bmatrix, vmatrix, Vmatrix, cases, aligned, gathered, split or array", form, source, at) }
+    var next = open.at
+    var sides = ""
+    if form == "array" {
+        let columns = rawAt(source, next, "\\begin\{array\}")
+        sides = columns.text->replace(" ", "")->replace("|", "")
+        if sides == "" or not sides->containsOnly("lcr") { fault("\\begin\{array\} takes a side for each column, such as \{lcr\}", form, source, next) }
+        next = columns.at
+    }
+    var read: list<Cell> = []
+    // Where each row of them ends.
+    var ends: list<int> = []
+    var start = 0
+    var columns = sides.length
+    var more = true
+    // LaTeX ends a row with two backslashes. Without any, each line is a row, and
+    // so is what `\\\\ ` leaves of itself in quotes of KScript.
+    let how = rowMarks(source, next) ? "cell" : "line"
+    if how == "line" { next = past(source, next) }
+    while more {
+        let cell = rowAt(source, next, depth + 2, how)
+        read->push(Cell(nodes: cell.nodes))
+        let token = source.tokens[cell.at]
+        next = cell.at + 1
+        if token == "&" { continue }
+        if token in ["\\\\", "\\end", "\n", "\\ "] {
+            // The last mark may stand at the end, and a line may be empty.
+            if token == "\\\\" or read.length - start > 1 or cell.nodes.length > 0 { ends->push(read.length) }
+            if read.length - start > columns { columns = read.length - start }
+            start = read.length
+            more = token != "\\end"
+        } else {
+            missed(source, cell.at, "\\end\{{form}\}")
+        }
+    }
+    let close = rawAt(source, next, "\\end")
+    if close.text->trim() != form { fault("\\begin\{{form}\} ends with \\end\{{close.text}\}", close.text, source, next - 1) }
+    if form == "array" and columns > sides.length { fault("a row of \\begin\{array\} has {columns} cells for {sides.length} sides", form, source, at) }
+    if columns > 50 { fault("a matrix has at most 50 columns", form, source, at) }
+    var cells: list<Cell> = []
+    start = 0
+    for end in ends {
+        for i in 0..columns { cells->push(start + i < end ? read[start + i] : Cell(nodes: [])) }
+        start = end
+    }
+    if sides == "" {
+        for i in 0..columns { sides += form in ["aligned", "align", "align*", "split"] ? (i % 2 == 0 ? "r" : "l") : form == "cases" ? "l" : "c" }
+    }
+    return one(Node.matrix(form: form->startsWith("align") ? "aligned" : form, sides: sides, cells: cells), close.at)
+}
+
+/// Reads a formula, such as `\\frac\{1\}\{2\}`, into its pieces, for a library that draws it. Write it in single quotes, where KScript leaves backslashes and braces alone.
+/// Throws MathError for a command that is not known, with its name, and for anything over 2,000 characters or 12 levels.
+@example {
+    assert(latex.mathSource(latex.math('x^{2}+\alpha')) == 'x^2 + \alpha')
+}
+export fn math(source: string): list<Node> {
+    if source.length > 2000 => throw MathError "The formula has {source.length} characters, and at most 2000 fit. Write it as several" { command: "", at: 2001 }
+    let tokens = tokensOf(source)
+    let row = rowAt(tokens, 0, 0)
+    if tokens.tokens[row.at] != "" { missed(tokens, row.at, "the end of the formula") }
+    if row.nodes.length == 0 => throw MathError "The formula is empty" { command: "", at: 1 }
+    return row.nodes
+}
+
+// LaTeX again
+
+/// Text that LaTeX prints as it is: every character with a meaning in LaTeX is written so that it has none.
+@example {
+    assert(latex.escape("50% & more") == "50\\% \\& more")
+}
+export fn escape(text: string): string {
+    // A NUL holds the place of a backslash until the braces are done.
+    var out = text->replace("\u0000", "")->replace("\\", "\u0000")->replace("\{", "\\\{")->replace("\}", "\\\}")->replace("\u0000", "\\textbackslash\{\}")
+    for char in ["$", "&", "#", "%", "_"] { out = out->replace(char, "\\" + char) }
+    for char, name in {"^": "asciicircum", "~": "asciitilde", "<": "less", ">": "greater", "\"": "quotedbl"} { out = out->replace(char, "\\text" + name + "\{\}") }
+    // Two of these in a row would join into another character.
+    return out->replace("--", "-\{\}-\{\}")->replace("``", "`\{\}`\{\}")->replace("''", "'\{\}'\{\}")->replace("?`", "?\{\}`")->replace("!`", "!\{\}`")->replace(",,", ",\{\},\{\}")
+}
+
+fn atomSource(text: string, kind: string): string {
+    if text == "−" => return "-"
+    if text == "°" => return "\{\}^\{\\circ\}"
+    if text == "mod" => return "\\bmod"
+    if text == "|" and kind != "o" => return kind == "(" ? "\\lvert" : "\\rvert"
+    if text == "‖" and kind != "o" => return kind == "(" ? "\\lVert" : "\\rVert"
+    if text == ":" and kind == "p" => return "\\colon"
+    if text == "\{" or text == "\}" or "%$#&_"->contains(text) => return "\\" + text
+    let name = text.length > 1 or text < "\u007f" ? "" : named(text)
+    return name == "" ? text : "\\" + name
+}
+
+fn delimiterSource(text: string): string => text == "" ? "." : text == "‖" ? "\\Vert" : "()[]|/"->contains(text) ? text : text == "\{" or text == "\}" ? "\\" + text : "\\" + named(text)
+
+fn braced(nodes: list<Node>): string => "\{" + mathSource(nodes) + "\}"
+
+// A raised 2 needs no braces, and everything else has them.
+fn scriptSource(nodes: list<Node>): string {
+    let text = mathSource(nodes)
+    return text.length == 1 and (LETTERS + DIGITS)->contains(text) ? text : "\{" + text + "\}"
+}
+
+fn raisedSource(nodes: list<Node>): string {
+    if nodes.length == 0 => return ""
+    let primes = nodes->filter(prime).length
+    return primes == nodes.length ? "'"->repeat(primes) : "^" + scriptSource(nodes)
+}
+
+fn prime(node: Node): bool => match node {
+    Node.atom(text, any) => text == "′",
+    any => false
+}
+
+fn baseSource(nodes: list<Node>): string {
+    let bare = nodes.length == 1 and match nodes[0] {
+        Node.atom(text, any) => text != "°",
+        Node.operator(any, any, any) => true,
+        Node.group(any) => true,
+        Node.fenced(any, any, any) => true,
+        Node.styled(any, any) => true,
+        Node.words(any, any) => true,
+        any => false
+    }
+    return bare ? mathSource(nodes) : braced(nodes)
+}
+
+fn operatorSource(text: string, is: bool, limits: bool): string {
+    if not is {
+        let name = OPERATORS->before(":" + text)->split(" ")->last()
+        return "\\" + name + (limits == not name->endsWith("int") ? "" : limits ? "\\limits" : "\\nolimits")
+    }
+    // LaTeX itself has no \argmax.
+    if text->startsWith("arg") and text.length > 3 and limits => return "\\operatorname*\{" + text + "\}"
+    let known = has(FUNCTIONS, text) or has(FUNCTIONS, text + "*")
+    if known and limits == has(FUNCTIONS, text + "*") => return "\\" + text
+    return known ? "\\" + text + (limits ? "\\limits" : "\\nolimits") : "\\operatorname" + (limits ? "*" : "") + "\{" + text + "\}"
+}
+
+fn matrixSource(form: string, sides: string, cells: list<Cell>): string {
+    var out = "\\begin\{" + form + "\}" + (form == "array" ? "\{" + sides + "\}" : "")
+    for i in 0..cells.length {
+        out += (i == 0 ? " " : i % sides.length == 0 ? " \\\\ " : " & ") + mathSource(cells[i].nodes)
+    }
+    return out + " \\end\{" + form + "\}"
+}
+
+fn spaceSource(em: float): string => em < 0 ? "\\!" : em < 0.2 ? "\\," : em < 0.25 ? "\\:" : em < 0.3 ? "\\;" : em < 0.4 ? "\\ " : em < 0.6 ? "\\enspace" : em < 1.5 ? "\\quad" : "\\qquad"
+
+fn nodeSource(node: Node): string => match node {
+    Node.atom(text, kind) => atomSource(text, kind),
+    Node.words(text, font) => (font == "rm" ? "\\text" : "\\text" + font) + "\{" + escape(text)->replace("\u00a0", "~") + "\}",
+    Node.space(em) => spaceSource(em),
+    Node.group(body) => braced(body),
+    Node.styled(font, body) => "\\" + (font == "bf" ? "boldsymbol" : "math" + font) + braced(body),
+    Node.fraction(top, bottom, bar, size) => "\\" + size + (bar ? "frac" : "binom") + braced(top) + braced(bottom),
+    Node.root(body, index) => "\\sqrt" + (index.length == 0 ? "" : "[" + (mathSource(index)->contains("]") ? braced(index) : mathSource(index)) + "]") + braced(body),
+    Node.scripts(base, below, above) => baseSource(base) + (below.length == 0 ? "" : "_" + scriptSource(below)) + raisedSource(above),
+    Node.operator(text, named, limits) => operatorSource(text, named, limits),
+    Node.fenced(left, right, body) => "\\left" + delimiterSource(left) + " " + mathSource(body) + " \\right" + delimiterSource(right),
+    Node.matrix(form, sides, cells) => matrixSource(form, sides, cells),
+    Node.accent(accent, body) => "\\" + accent + braced(body)
+}
+
+/// The pieces of a formula as LaTeX, written again from what was read: nothing else can be in it. It needs the packages amsmath, amssymb and mathtools.
+export fn mathSource(nodes: list<Node>): string {
+    var out = ""
+    // The kind of the piece before.
+    var last = ""
+    for i in 0..nodes.length {
+        let text = nodeSource(nodes[i])
+        let kind = match nodes[i] {
+            Node.atom(any, kind) => kind,
+            Node.scripts(any, any, any) => "s",
+            any => ""
+        }
+        // A name must not run into the letters after it.
+        let tail = out->contains("\\") ? out->split("\\")->last() : "-"
+        let word = LETTERS->contains(text->slice(0, 1))
+        let apart = kind == "b" or kind == "r" or last in ["b", "r", "p"] or word and tail != "" and tail->containsOnly(LETTERS) or last == "s" and (word or text->startsWith("\\") or DIGITS->contains(text->slice(0, 1)))
+        out += (i > 0 and apart and kind != "p" and kind != ")" ? " " : "") + text
+        last = kind
+    }
+    return out->trim()
+}
+
+// MathML
+
+fn mark(text: string): string => text->replace("&", "&amp;")->replace("<", "&lt;")->replace(">", "&gt;")->replace('"', "&quot;")
+
+/// A letter or digit in a font of formulas, as the character that Unicode has for it: `R` in `bb` is `ℝ`. Any other character stays as it is.
+/// Fonts are `bf`, `bb`, `cal`, `frak`, `sf` and `tt`.
+@example {
+    assert(latex.mathLetter("R", "bb") == "ℝ")
+}
+export fn mathLetter(char: string, font: string): string {
+    if char.length != 1 => return char->chars()->map(fn(one) => mathLetter(one, font))->join("")
+    let place = PLAIN->indexOf(char)
+    if place < 0 or not ALPHABETS->contains(" " + font + ":") => return char
+    let shown = ALPHABETS->after(" " + font + ":")->before(" ")
+    return place < shown.length ? shown->slice(place, place + 1) : char
+}
+
+fn atomMl(text: string, kind: string, font: string): string {
+    if DIGITS->contains(text->slice(text.length - 1)) => return "<mn>" + mathLetter(text, font) + "</mn>"
+    if text == "mod" => return "<mo lspace=\"0.2222em\" rspace=\"0.2222em\">mod</mo>"
+    if kind == "o" and (letter(text) or "∞∂∇∅ℏℓℵ∠′…⋯⋮⋱⊤⊥△∴∵°✓§"->contains(text)) {
+        let shown = mathLetter(text, font)
+        // One letter is slanted unless it says that it is not.
+        return "<mi" + (font == "rm" or not letter(text) or "ΓΔΘΛΞΠΣΥΦΨΩ"->contains(text) ? ' mathvariant="normal"' : "") + ">" + shown + "</mi>"
+    }
+    let still = kind == "(" or kind == ")" or text == "|" or text == "‖"
+    return "<mo" + (still ? ' stretchy="false"' : "") + (kind == "o" ? ' lspace="0" rspace="0"' : kind == "p" ? ' separator="true"' : "") + ">" + mark(text) + "</mo>"
+}
+
+fn grouped(nodes: list<Node>, block: bool, font: string): string => "<mrow>" + rowMl(nodes, block, font) + "</mrow>"
+
+fn wordsMl(text: string, font: string): string => "<mtext>" + mark(font in ["bf", "sf", "tt"] ? mathLetter(text, font) : text)->replace(" ", "\u00a0") + "</mtext>"
+
+fn scriptsMl(base: list<Node>, below: list<Node>, above: list<Node>, block: bool, font: string): string {
+    let limits = block and base.length == 1 and match base[0] {
+        Node.operator(any, any, limits) => limits,
+        any => false
+    }
+    let tag = below.length > 0 and above.length > 0 ? (limits ? "munderover" : "msubsup") : below.length > 0 ? (limits ? "munder" : "msub") : limits ? "mover" : "msup"
+    return "<{tag}>" + grouped(base, block, font) + (below.length > 0 ? grouped(below, false, font) : "") + (above.length > 0 ? grouped(above, false, font) : "") + "</{tag}>"
+}
+
+fn fenceMl(text: string, side: string): string => text == "" ? "" : '<mo stretchy="true" form="' + side + '">' + mark(text) + "</mo>"
+
+fn around(form: string): string => match form {
+    "pmatrix" => "()",
+    "bmatrix" => "[]",
+    "Bmatrix" => "\{\}",
+    "vmatrix" => "||",
+    "Vmatrix" => "‖‖",
+    "cases" => "\{",
+    any => ""
+}
+
+fn matrixMl(form: string, sides: string, cells: list<Cell>, block: bool, font: string): string {
+    let marks = around(form)
+    let joined = form == "aligned" or form == "split"
+    var out = "<mtable" + (block and (joined or form == "gathered") ? ' displaystyle="true"' : "") + ">"
+    for i in 0..cells.length {
+        let c = i % sides.length
+        let side = sides->slice(c, c + 1)
+        // Browsers read these from the style, and `columnalign` not any more.
+        let gaps = joined ? "padding-left: " + (c > 0 and c % 2 == 0 ? "1.5em" : "0") + "; padding-right: 0; " : ""
+        out += (c == 0 ? "<mtr>" : "") + '<mtd style="' + gaps + "text-align: " + (side == "l" ? "left" : side == "r" ? "right" : "center") + '">' + (joined and c % 2 == 1 ? "<mrow><mi></mi>" + rowMl(cells[i].nodes, block, font) + "</mrow>" : grouped(cells[i].nodes, block and joined, font)) + "</mtd>" + (c == sides.length - 1 ? "</mtr>" : "")
+    }
+    return "<mrow>" + fenceMl(marks->slice(0, 1), "prefix") + out + "</mtable>" + fenceMl(marks->slice(1), "postfix") + "</mrow>"
+}
+
+fn accentMl(name: string, body: list<Node>, font: string): string {
+    // No font of a browser has a line that grows, so it is a border.
+    if name->endsWith("line") => return '<mrow style="' + (name == "overline" ? "border-top: .06em solid; padding-top: .1em" : "border-bottom: .06em solid; padding-bottom: .1em") + '">' + rowMl(body, false, font) + "</mrow>"
+    let sign = match name {
+        "hat" => "^", "widehat" => "^", "vec" => "→", "dot" => "˙", "ddot" => "¨", "tilde" => "~", "widetilde" => "~",
+        any => "¯"
+    }
+    return '<mover accent="true">' + grouped(body, false, font) + '<mo stretchy="' + (name->startsWith("wide") ? "true" : "false") + '">' + sign + "</mo></mover>"
+}
+
+fn nodeMl(node: Node, block: bool, font: string): string => match node {
+    Node.atom(text, kind) => atomMl(text, kind, font),
+    Node.words(text, own) => wordsMl(text, own),
+    Node.space(em) => '<mspace width="' + "{em}" + 'em"></mspace>',
+    Node.group(body) => grouped(body, block, font),
+    Node.styled(own, body) => grouped(body, block, own),
+    Node.fraction(top, bottom, bar, size) => fractionMl(top, bottom, bar, size, block, font),
+    Node.root(body, index) => index.length == 0 ? "<msqrt>" + rowMl(body, false, font) + "</msqrt>" : "<mroot>" + grouped(body, false, font) + grouped(index, false, font) + "</mroot>",
+    Node.scripts(base, below, above) => scriptsMl(base, below, above, block, font),
+    Node.operator(text, named, any) => named ? "<mi" + (text.length == 1 ? ' mathvariant="normal"' : "") + ">" + mark(text) + "</mi>" : '<mo largeop="true" movablelimits="false">' + text + "</mo>",
+    Node.fenced(left, right, body) => "<mrow>" + fenceMl(left, "prefix") + rowMl(body, block, font) + fenceMl(right, "postfix") + "</mrow>",
+    Node.matrix(form, sides, cells) => matrixMl(form, sides, cells, block, font),
+    Node.accent(accent, body) => accentMl(accent, body, font)
+}
+
+fn fractionMl(top: list<Node>, bottom: list<Node>, bar: bool, size: string, block: bool, font: string): string {
+    let style = size == "" ? "" : ' displaystyle="' + (size == "d" ? "true" : "false") + '" scriptlevel="0"'
+    let body = "<mfrac" + (bar ? "" : ' linethickness="0"') + ">" + grouped(top, false, font) + grouped(bottom, false, font) + "</mfrac>"
+    let whole = style == "" ? body : "<mstyle{style}>{body}</mstyle>"
+    return bar ? whole : "<mrow>" + fenceMl("(", "prefix") + whole + fenceMl(")", "postfix") + "</mrow>"
+}
+
+// A word such as sin stands apart from what it is applied to.
+fn worded(node: Node): bool => match node {
+    Node.operator(any, named, any) => named,
+    Node.scripts(base, any, any) => base.length == 1 and worded(base[0]),
+    any => false
+}
+
+fn follows(node: Node): bool => match node {
+    Node.atom(any, kind) => kind == "o",
+    Node.fenced(any, any, any) => false,
+    Node.space(any) => false,
+    any => true
+}
+
+fn rowMl(nodes: list<Node>, block: bool, font: string): string {
+    var out = ""
+    for i in 0..nodes.length {
+        // Both sides of a word are kept off a letter: `x sin y`.
+        if i > 0 and (worded(nodes[i - 1]) and follows(nodes[i]) or worded(nodes[i]) and follows(nodes[i - 1])) { out += '<mspace width="0.1667em"></mspace>' }
+        out += nodeMl(nodes[i], block, font)
+    }
+    return out
+}
+
+/// A formula as MathML, which browsers draw without a script. `block: true` is for one on its own line.
+/// Every character in it is escaped, so it can go into a page as it is.
+@example {
+    assert(latex.mathml('\frac{a}{2}')->contains("<mfrac><mrow><mi>a</mi></mrow><mrow><mn>2</mn></mrow></mfrac>"))
+}
+export fn mathml(source: string, block: bool = false): string => "<math" + (block ? ' display="block"' : "") + ">" + grouped(math(source), block, "") + "</math>"
