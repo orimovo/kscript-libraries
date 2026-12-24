@@ -43,6 +43,7 @@ python3 -B tests/storage.py "$cli" "$service" --entry storage-relations.test.ksc
 python3 -B tests/storage.py "$cli" "$service" --entry storage-many.test.kscript
 python3 -B tests/storage.py "$cli" "$service" --entry storage-where.test.kscript
 python3 -B tests/storage.py "$cli" "$service" --entry storage-targets.test.kscript
+python3 -B tests/storage.py "$cli" "$service" --entry storage-everyday.test.kscript
 python3 -B tests/orm_queries.py "$cli" "$service"
 python3 -B tests/migration.py "$cli" "$service"
 unset KSCRIPT_TEST_POSTGRES
@@ -54,6 +55,7 @@ python3 -B tests/openapi.py "$cli" "$service"
 python3 -B tests/mail.py "$cli" "$service"
 python3 -B tests/ai.py "$cli" "$service"
 python3 -B tests/queue_ops.py "$cli" "$service"
+python3 -B tests/queue_insight.py "$cli" "$service"
 python3 -B tests/workers.py "$cli" "$service"
 python3 -B tests/shared_state.py "$cli" "$service"
 python3 -B tests/job_blocks.py "$cli" "$service"

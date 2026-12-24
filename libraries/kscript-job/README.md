@@ -24,7 +24,7 @@ PlanReading->dispatch(title: "Emma", pages: 300, note: null, on: Mail)
 PlanReading->schedule(title: "Weekly", pages: 1, note: null, every: 1h)
 ```
 
-Tested by [job-blocks.test.kscript](../../tests/job-blocks.test.kscript) and [job_blocks.py](../../tests/job_blocks.py).
+Tested by [job-blocks.test.kscript](../../tests/job-blocks.test.kscript), [job-batch.test.kscript](../../tests/job-batch.test.kscript), [job_blocks.py](../../tests/job_blocks.py) and [queue_insight.py](../../tests/queue_insight.py).
 
 | Piece | Behaviour |
 | --- | --- |
@@ -32,10 +32,93 @@ Tested by [job-blocks.test.kscript](../../tests/job-blocks.test.kscript) and [jo
 | `fn handle(item: Name): bool` | Required, inside the block. `true` acknowledges, `false` or a throw fails the attempt |
 | `Name->dispatch(fields…, on:, delay:, key:)` | Queues the job. `on: Mail` must be a listed queue, otherwise `KS_ENUM`. Unknown label `KS_LABEL`, wrong type `KS_TYPE`, failed refinement `KS_REFINEMENT`. `key` dedupes while outstanding |
 | `Name->schedule(fields…, every:, on:)` | Queues it on an interval through the queue's own clock |
-| `perform`, `decode`, `owns` | Used by the worker |
-| `fake()`, `record`, `count` | Record dispatches without a queue, for tests |
+| `Name->prepare(fields…, on:, delay:, key:)` | The same job as data, not queued yet. Send it with `->send()` from [kscript/queue](../kscript-queue/README.md), `job.sendAll(list)` or a [batch](#many-jobs-at-once) |
+| `perform`, `decode`, `owns`, `part`, `standing`, `succeeded`, `mark` | Used by the worker |
+| `fake()` | Records jobs without a queue, for [tests](#see-what-the-code-queued) |
 
 Attempts come from the chosen queue's `retries`. After the last one the payload goes to that queue's dead-letter target, see [worker](../kscript-worker/README.md).
+
+## Many jobs at once
+
+A batch queues many jobs, counts how they end and runs one more job after the last of them.
+
+```kscript
+import "kscript/job" as job
+import "kscript/queue" as queue
+import "kscript/worker" as worker
+
+queue Imports(retries: 3, backoff: 30s) {}
+queue Reports {}
+
+job Import(queues: [Imports]) {
+    file: int
+    fn handle(item: Import): bool => item.file > 0
+}
+
+job Report(queues: [Reports]) {
+    batch: slug
+    fn handle(item: Report): bool {
+        let state = job.progress(item.batch)
+        echo "{state?.done} done, {state?.failed} failed"
+        return true
+    }
+}
+
+let files = [Import->prepare(file: 1), Import->prepare(file: 2), Import->prepare(file: 3)]
+let started = job.batch("books-june", files, whenFinished: Report->prepare(batch: "books-june"))
+echo "{started.waiting} of {started.total} waiting"
+
+for turn in 0..3 { let outcome = worker(queue: Imports, jobs: [Import], maxIdlePolls: 1) { } }
+let last = worker(queue: Reports, jobs: [Report], maxIdlePolls: 1) { }
+echo job.forgetBatch("books-june")
+```
+
+| Call | Result |
+| --- | --- |
+| `job.batch(id, jobs, whenFinished:)` | Queues up to 5,000 prepared jobs under an ID you choose, and returns the progress |
+| `job.progress(id)` | `total`, `waiting`, `done`, `failed`, `percent`, `finished`, or null. `waiting` includes running jobs |
+| `job.forgetBatch(id)` | Removes the record of a finished batch, so its ID is free again |
+
+| About | Rule |
+| --- | --- |
+| The last job | Is queued once, when the others have succeeded or failed for good. Read `job.progress` in it. To clean up in it, `return job.forgetBatch(item.batch)`: it can run just before the batch is closed, and is then tried again |
+| Interrupted `batch` call | Call it again with the same ID and jobs from one place at a time: it goes on where it stopped. Other jobs under that ID are a `JobError` |
+| Finished batch | `batch` with its ID is a `JobError` until `forgetBatch`, so nothing is skipped in silence. Put a date in the ID, or check `job.progress(id)` first |
+| Size | At most 5,000 jobs, and about 1 MB for all of them together, which is the language's limit for one value |
+| Order | Batch jobs run when the queue has no other ready job |
+| Failed job | It goes to the dead-letter queue, or stays among the queue's [failed jobs](../kscript-queue/README.md#failed-jobs-and-why). Running it again does not change the batch's counts |
+| Retries | The queue's `retries`, at most 90. `lost` is the code when a worker died in the last attempt |
+| Upgrade | ⚠️ Only workers with `kscript/worker` 0.2.0-rc.2 or newer run batch jobs. Older ones leave them alone |
+
+## See what the code queued
+
+Let the code return prepared jobs and send them in one place. A test then reads them and nothing runs.
+
+```kscript
+import "kscript/job" as job
+import "kscript/queue" as queue
+
+queue Mail {}
+job Greet(queues: [Mail]) {
+    name: string
+    fn handle(item: Greet): bool => true
+}
+
+fn signUp(name: string): list<queue.Prepared> => [Greet->prepare(name: name), Greet->prepare(name: name, delay: 7d)]
+
+let seen = job.fake()->addAll(signUp("Ann"))
+echo seen->count(Greet)
+echo seen->pushed(Greet)[0].name
+echo seen.dispatched[1].delaySeconds
+```
+
+| Call on `job.fake()` | Result |
+| --- | --- |
+| `->add(item)`, `->addAll(list)`, `->record(Greet, {name: "Ann"})` | A new record with those jobs |
+| `->count(Greet)`, `->pushed(Greet)` | How many, and the fields of each |
+| `->collect(Mail)` | What a real `->dispatch` or `batch` queued in the test's own store. It puts the jobs back. That uses up one attempt of each, and a job on its last attempt starts afresh. Delayed jobs are not seen |
+
+A fake does not catch a real `->dispatch`. With `collect` the test needs a store: `kscript run x.test.kscript --service /path/to/kscript-services`.
 
 ## Grants
 
@@ -56,6 +139,7 @@ Declare `kscript/job` with `"service": true` beside `kscript/queue`. A job reach
 
 | Wanted | Waits for |
 | --- | --- |
+| A fake that catches `->dispatch` in `kscript test` | A service stand-in in the test runner, which has no `--service` today |
 | A required field missing from `dispatch` as a compile error | Today it is `KS_THROW` before anything is queued |
 | `dispatch(item, on:)` with the payload as one value | Named fields are the typed form for now |
 | A Redis `driver` | List commands in `kscript/redis` |

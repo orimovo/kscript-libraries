@@ -5,7 +5,7 @@ Optional source packages for [KScript](https://github.com/orimovo/kscript-lang).
 | Package | Responsibility |
 | --- | --- |
 | [kscript/run](libraries/kscript-run/README.md) | Named environments, startup steps, reloads and managed services |
-| [kscript/convert](libraries/kscript-convert/README.md) | Read JSON, nested YAML maps and sequences and CSV from strings or text blocks |
+| [kscript/convert](libraries/kscript-convert/README.md) | Read and write JSON, YAML and CSV as lists and maps, with the line of an error |
 | [kscript/mcp](libraries/kscript-mcp/src/index.kscript) | JSON-RPC replies and read-only catalogue discovery |
 | [kscript/lsp](libraries/kscript-lsp/src/index.kscript) | Language server capabilities, signatures, navigation, refactors, tokens and editor replies |
 | [kscript/chrome](libraries/kscript-chrome/README.md) | Chrome syntax highlighting for GitHub and web examples |
@@ -45,8 +45,8 @@ The [notebook walkthrough](examples/notebook/README.md) builds an API with a pri
 | Offline guide and library reference for `kscript docs` | [docs](libraries/kscript-docs/README.md) |
 | Ranked search, cache entries and disk storage | [search](libraries/kscript-search/README.md), [cache](libraries/kscript-cache/README.md), [storage](libraries/kscript-storage/README.md) |
 | Queued mail and chat model adapters | [mail](libraries/kscript-mail/README.md), [ai](libraries/kscript-ai/README.md) |
-| Managed workers, interval schedules, retries and failed jobs | [queue](libraries/kscript-queue/README.md) |
-| Typed jobs, queue blocks and workers, `job Name(queues: [Q]) { fields }` | [job](libraries/kscript-job/README.md), [worker](libraries/kscript-worker/README.md) |
+| Managed workers, interval schedules, retries, and failed jobs with their reasons | [queue](libraries/kscript-queue/README.md) |
+| Typed jobs, queue blocks, workers and batches, `job Name(queues: [Q]) { fields }` | [job](libraries/kscript-job/README.md), [worker](libraries/kscript-worker/README.md) |
 | Typed HTML views, `view Name(book: Book) { … }`, and the document around a page | [view](libraries/kscript-view/README.md) |
 | Server-rendered forms and components: declared `action` methods or a run-time action list | [component](libraries/kscript-component/README.md) |
 | Routing, forms, validation and server-rendered actions | [text routes](libraries/kscript-routes/README.md), [http](libraries/kscript-http/README.md), [web](libraries/kscript-web/README.md), [middleware and guards](libraries/kscript-middleware/README.md) |
@@ -107,9 +107,11 @@ echo book.attributes.id
 echo xml.write(book)
 ```
 
-## Terminal text
+## Terminal and files
 
-[kscript/terminal](libraries/kscript-terminal/README.md) prints coloured text and removes control characters from data. It needs no permission.
+[kscript/terminal](libraries/kscript-terminal/README.md) asks for text, numbers, passwords and choices, and prints coloured text. A script you run yourself needs no flag for it.
+
+[kscript/io](libraries/kscript-io/README.md) reads, creates, changes, lists, copies, moves and deletes files. Each folder needs `--read`, `--write` or `--edit`.
 
 ## Verify a change
 
@@ -199,7 +201,7 @@ It does not change package versions. Bump them in a pull request. The compiler v
 | [kscript/routes](libraries/kscript-routes/README.md) | Lazy text handlers and typed guards | Explicit listener delegation and a runtime listener |
 | [kscript/router](libraries/kscript-router/README.md) | Typed routes, groups, path parameters and method selection | None |
 | [kscript/calendar](libraries/kscript-calendar/README.md) | Read, write, move and compare dates, with patterns, UTC offsets and cron schedules | None |
-| [kscript/csv](libraries/kscript-csv/README.md) | CSV reading and writing with quoted fields | None |
+| [kscript/csv](libraries/kscript-csv/README.md) | CSV reading and writing with quoted fields and a choice of separator | None |
 | [kscript/query](libraries/kscript-query/README.md) | UTF-8 query pairs and optional form encoding | None |
 | [kscript/i18n](libraries/kscript-i18n/README.md) | Language selection, local paths, translated messages, and numbers, money and times written for people | None |
 | [kscript/http](libraries/kscript-http/README.md) | `Request`, `Method`, `StatusCode`, `receive`, `respond` | An explicit listener |

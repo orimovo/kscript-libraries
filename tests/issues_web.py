@@ -386,7 +386,9 @@ def verify(cli, provider, root, visual=False):
             execute("worker", background, "KS_THROW" if attempt == 3 else None)
             sql(stores["jobs"], "UPDATE jobs SET available_at = 0")
         execute("worker", background, "KS_THROW")
-        assert not state(store)[2] and len(sql(stores["jobs"], "SELECT id FROM jobs")) == 1
+        # The failed job stays, with one record of why it failed.
+        jobs = [name for (name,) in sql(stores["jobs"], "SELECT name FROM jobs ORDER BY id")]
+        assert not state(store)[2] and jobs[0] == "notices" and len(jobs) == 2 and jobs[1].startswith("ks-why-"), jobs
         sql(store, "DROP TRIGGER broken")
 
 
