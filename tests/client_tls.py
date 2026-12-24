@@ -66,6 +66,7 @@ def certificates(root):
     return (root / "ca.pem").read_text(), [
         (valid, "TLSV1_ALERT_UNKNOWN_CA"),
         (valid, None),
+        (valid, None),
         (leaf(-1, 1, "wrong"), "SSLV3_ALERT_BAD_CERTIFICATE"),
         # TLS uses certificate_expired for both ends of the validity window.
         (leaf(-2, -1), "SSLV3_ALERT_CERTIFICATE_EXPIRED"),
@@ -88,7 +89,10 @@ def serve(stream, alert):
         if not chunk or len(request) > 4096:
             raise AssertionError("missing fixture POST body")
         request += chunk
-    stream.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok")
+    # The body names the caller, so the test sees which User-Agent was sent.
+    lines = request.split(b"\r\n\r\n")[0].split(b"\r\n")[1:]
+    name = b",".join(line.split(b": ", 1)[1] for line in lines if line.lower().startswith(b"user-agent: "))
+    stream.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s" % (len(name), name))
 
 
 if __name__ == "__main__":

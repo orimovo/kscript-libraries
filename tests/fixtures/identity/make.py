@@ -15,8 +15,7 @@ import subprocess
 import sys
 import tempfile
 
-# PASSWORD in tests/accounts_service.rs, which reads the file.
-PASSWORD = "fixture passphrase only"
+PASSWORD = json.loads((Path(__file__).parent / "phrases.json").read_text())["first"]
 
 
 def main(provider, version):
