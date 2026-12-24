@@ -116,10 +116,14 @@ class Workflow(unittest.TestCase):
     def test_only_the_required_run_reports_the_required_check(self):
         # The queue and GitHub find a check by its name, so a smaller run with a
         # job of that name could let a hardly tested commit through.
+        # GitHub also runs .yaml files, which this test would not read.
+        self.assertEqual(list((ROOT / ".github/workflows").glob("*.yaml")), [])
         for path in (ROOT / ".github/workflows").glob("*.yml"):
             text = path.read_text()
-            names = re.findall(r"(?m)^  ['\"]?([\w-]+)['\"]? *:", text) + re.findall(r"(?m)^    name: *(.*)$", text)
-            gates = [name for name in names if "ci-ok" in name or path.name != "libraries.yml" and "${{" in name]
+            names = re.findall(r"(?m)^  ['\"]?([\w-]+)['\"]? *:", text) + re.findall(r"(?m)^    name: *(.*?) *$", text)
+            # A name that is computed, or written on the lines below it, cannot be read here.
+            hidden = lambda name: path.name != "libraries.yml" and ("${{" in name or name[:1] in (">", "|", ""))
+            gates = [name for name in names if "ci-ok" in name or hidden(name)]
             self.assertEqual(gates, ["ci-ok"] if path.name == "libraries.yml" else [], path.name)
 
 
