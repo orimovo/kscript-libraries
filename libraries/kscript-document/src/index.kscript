@@ -9,6 +9,8 @@ export const DIGITS: string = "0123456789"
 @internal
 export const MOST_BYTES: int = 1000000
 @internal
+export const MOST_LINES: int = 9000
+@internal
 export const MOST_PARTS: int = 10000
 @internal
 export const MOST_CELLS: int = 10000
@@ -231,6 +233,9 @@ export fn new(
     if width - around.left - around.right < size * 4 or height - around.top - around.bottom < size * 6 { wrong(0, "the margins leave no room for text. Make them smaller, or the paper larger") }
     if accent != "" and not (accent.length == 7 and accent->startsWith("#") and accent->slice(1)->lower()->containsOnly("0123456789abcdef")) { wrong(0, "the colour '{accent}' has to be written as #1a5fb4") }
     if language == "" or language.length > 35 or not language->containsOnly(LETTERS + DIGITS + "-") { wrong(0, "the language '{language}' has to be a code such as en or en-GB") }
+    for name, line in {title: title, author: author, date: date, subject: subject, keywords: keywords} {
+        if line.length > 10000 { wrong(0, "the {name} has {line.length} letters, and at most 10000 fit") }
+    }
     let words = labels ?? Labels()
     return Document(pages: [], place: 0, count: 0, bytes: 0, levels: 0, settings: Settings(
         title: plain(title)->replace("\n", " "), author: plain(author)->replace("\n", " "), date: plain(date)->replace("\n", " "), subject: plain(subject)->replace("\n", " "),
@@ -1124,7 +1129,7 @@ fn escaped(text: string): string => room(text, ["&", "<", ">", '"', "'"], 5)->re
 
 fn spanHtml(span: Span): string {
     if span.style == "n" => return '<sup><a class="note" id="from.' + span.to + '" href="#note.' + span.to + '">' + span.to + "</a></sup>"
-    var html = escaped(span.text)->replace("\n", "<br>")
+    var html = room(escaped(span.text), ["\n"], 3)->replace("\n", "<br>")
     for mark in span.style->chars() {
         let tag = mark == "m" ? "code" : mark == "b" ? "strong" : mark == "i" ? "em" : mark == "s" ? "s" : mark == "^" ? "sup" : "sub"
         html = "<{tag}>{html}</{tag}>"
@@ -1133,7 +1138,16 @@ fn spanHtml(span: Span): string {
     return to == "" ? html : '<a href="' + escaped(to) + '">' + html + "</a>"
 }
 
-fn spansHtml(spans: list<Span>): string => joined(spans->map(fn(span) => spanHtml(span)))
+fn spansHtml(spans: list<Span>): string {
+    var out: list<string> = []
+    var bytes = 0
+    for span in spans {
+        let text = spanHtml(span)
+        bytes = fits(bytes, text)
+        out->push(text)
+    }
+    return out->join("")
+}
 
 // `down` lowers the headings below the title. `anchors` has the place of each id in Markdown.
 struct Look { settings: Settings, headings: list<Heading>, notes: list<Note>, down: int, anchors: map }
@@ -1150,7 +1164,14 @@ fn itemsHtml(items: list<Item>, style: ListStyle, start: int, look: Look): strin
     let tag = style == ListStyle.bullets ? "ul" : "ol"
     let kind = style == ListStyle.letters ? ' type="a"' : style == ListStyle.roman ? ' type="i"' : ""
     let first = tag == "ol" and start != 1 ? ' start="{start}"' : ""
-    return "<{tag}{kind}{first}>" + joined(items->map(fn(item) => "<li>" + spansHtml(item.spans) + partsHtml(item.parts, look) + "</li>")) + "</{tag}>"
+    var out: list<string> = []
+    var bytes = 0
+    for item in items {
+        let text = "<li>" + spansHtml(item.spans) + partsHtml(item.parts, look) + "</li>"
+        bytes = fits(bytes, text)
+        out->push(text)
+    }
+    return "<{tag}{kind}{first}>" + out->join("") + "</{tag}>"
 }
 
 fn tableHtml(table: Table, look: Look): string {
@@ -1183,28 +1204,31 @@ fn pictureHtml(picture: Picture, look: Look): string {
 
 // The headings nest by their level, one list in another.
 fn contentsHtml(title: string, depth: int, look: Look): string {
-    var out = '<nav class="contents">' + (title == "" ? "" : '<p class="title">' + escaped(title) + "</p>")
+    var out = ['<nav class="contents">' + (title == "" ? "" : '<p class="title">' + escaped(title) + "</p>")]
+    var bytes = 0
     var level = 0
     for heading in look.headings {
         if heading.level > depth { continue }
-        if heading.level > level {
-            for step in level..heading.level { out += "<ul><li>" }
-        } else {
-            for step in heading.level..level { out += "</li></ul>" }
-            out += "</li><li>"
-        }
+        var text = heading.level > level ? "<ul><li>"->repeat(heading.level - level) : "</li></ul>"->repeat(level - heading.level) + "</li><li>"
         level = heading.level
-        out += '<a href="#' + escaped(heading.id) + '">' + (heading.number == "" ? "" : heading.number + " ") + escaped(heading.text) + "</a>"
+        text += '<a href="#' + escaped(heading.id) + '">' + (heading.number == "" ? "" : heading.number + " ") + escaped(heading.text) + "</a>"
+        bytes = fits(bytes, text)
+        out->push(text)
     }
-    for step in 0..level { out += "</li></ul>" }
-    return out + "</nav>"
+    return out->join("") + "</li></ul>"->repeat(level) + "</nav>"
 }
 
 fn quoteHtml(parts: list<Part>, by: list<Span>, look: Look): string => "<blockquote>" + partsHtml(parts, look) + (by.length == 0 ? "" : "<footer>" + spansHtml(by) + "</footer>") + "</blockquote>"
 
 fn columnsHtml(columns: list<Column>, look: Look): string {
-    let cells = columns->map(fn(column) => '<div style="flex: ' + "{(column.share * 10000)->round() / 100}" + ' 1 0">' + partsHtml(column.parts, look) + "</div>")
-    return '<div class="columns">' + joined(cells) + "</div>"
+    var out: list<string> = []
+    var bytes = 0
+    for column in columns {
+        let text = '<div style="flex: ' + "{(column.share * 10000)->round() / 100}" + ' 1 0">' + partsHtml(column.parts, look) + "</div>"
+        bytes = fits(bytes, text)
+        out->push(text)
+    }
+    return '<div class="columns">' + out->join("") + "</div>"
 }
 
 fn partHtml(made: Part, look: Look): string => match made {
@@ -1222,7 +1246,16 @@ fn partHtml(made: Part, look: Look): string => match made {
     Part.pageBreak => '<div class="break"></div>'
 }
 
-fn partsHtml(parts: list<Part>, look: Look): string => parts.length == 0 ? "" : joined(parts->map(fn(made) => partHtml(made, look)))
+fn partsHtml(parts: list<Part>, look: Look): string {
+    var out: list<string> = []
+    var bytes = 0
+    for made in parts {
+        let text = partHtml(made, look)
+        bytes = fits(bytes, text)
+        out->push(text)
+    }
+    return out->join("")
+}
 
 fn points(length: float): string => "{(length * 100)->round() / 100}pt"
 
@@ -1266,10 +1299,19 @@ export fn toHtml(self: Document, fragment: bool = false): string {
     if block {
         out->push('<header class="top"><h1>' + escaped(settings.title) + "</h1>" + [settings.author, settings.date]->filter(fn(line) => line != "")->map(fn(line) => "<p>{escaped(line)}</p>")->join("") + "</header>")
     }
-    for page in doc.pages { out->push(partsHtml(page.parts, look)) }
+    var bytes = 0
+    for page in doc.pages {
+        let text = partsHtml(page.parts, look)
+        bytes = fits(bytes, text)
+        out->push(text)
+    }
     if doc.notes.length > 0 {
         var notes: list<string> = []
-        for i in 0..doc.notes.length { notes->push('<li id="note.' + "{i + 1}" + '">' + spansHtml(doc.notes[i].spans) + ' <a href="#from.' + "{i + 1}" + '">↩</a></li>') }
+        for i in 0..doc.notes.length {
+            let text = '<li id="note.' + "{i + 1}" + '">' + spansHtml(doc.notes[i].spans) + ' <a href="#from.' + "{i + 1}" + '">↩</a></li>'
+            bytes = fits(bytes, text)
+            notes->push(text)
+        }
         out->push('<section class="notes"><ol>' + joined(notes) + "</ol></section>")
     }
     if not fragment { out->push("</body></html>\n") }
@@ -1278,7 +1320,7 @@ export fn toHtml(self: Document, fragment: bool = false): string {
 
 // Markdown and plain text
 
-fn indented(text: string, first: string, rest: string): string => first + text->replace("\n", "\n" + rest)->replace("\n" + rest + "\n", "\n\n")
+fn indented(text: string, first: string, rest: string): string => first + room(text, ["\n"], rest.length)->replace("\n", "\n" + rest)->replace("\n" + rest + "\n", "\n\n")
 
 // A mark at the start of a line would begin a list or a heading.
 fn marksOut(text: string): string {
@@ -1325,9 +1367,17 @@ fn ticksAround(text: string): string {
     return ticks + gap + text + gap + ticks
 }
 
+// The lines of a paragraph. One list holds 10,000.
+fn linesOf(text: string): list<string> {
+    let found = text->countOf("\n") + 1
+    if found > MOST_LINES { tooLarge("lines in one part", found, MOST_LINES, "Make several parts of it.") }
+    return text->split("\n")
+}
+
 fn spanMd(span: Span, breaks: string, look: Look): string {
     if span.style == "n" => return "[^" + span.to + "]"
-    let lines = span.text->split("\n")
+    // Every mark in the text gets a backslash.
+    let lines = linesOf(span.text)
     var out: list<string> = []
     for line in lines {
         let text = line->trim()
@@ -1350,19 +1400,31 @@ fn spanMd(span: Span, breaks: string, look: Look): string {
     return out->join(breaks)
 }
 
-fn spansMd(spans: list<Span>, look: Look, breaks: string = "\\\n"): string => joined(spans->map(fn(span) => spanMd(span, breaks, look)))->trim()
+fn spansMd(spans: list<Span>, look: Look, breaks: string = "\\\n"): string {
+    var out: list<string> = []
+    var bytes = 0
+    for span in spans {
+        let text = spanMd(span, breaks, look)
+        bytes = fits(bytes, text)
+        out->push(text)
+    }
+    return out->join("")->trim()
+}
 
 fn itemsMd(items: list<Item>, style: ListStyle, start: int, look: Look): string {
     var out: list<string> = []
     var number = start
     var deep = false
+    var bytes = 0
     for item in items {
         let mark = style == ListStyle.bullets ? "- " : "{number}. "
         let inner = item.parts.length == 0 ? "" : partsMd(item.parts, look)
         // Only a list may follow the words of an item without a blank line.
         let between = item.parts.length == 1 and aList(item.parts[0]) ? "\n" : "\n\n"
         if between == "\n\n" and inner != "" { deep = true }
-        out->push(indented(spansMd(item.spans, look) + (inner == "" ? "" : between + inner), mark, " "->repeat(mark.length)))
+        let text = indented(spansMd(item.spans, look) + (inner == "" ? "" : between + inner), mark, " "->repeat(mark.length))
+        bytes = fits(bytes, text)
+        out->push(text)
         number += 1
     }
     return joined(out, deep ? "\n\n" : "\n")
@@ -1376,9 +1438,11 @@ fn aList(made: Part): bool => match made {
 fn tableMd(table: Table, look: Look): string {
     let words = counter(look.settings.labels.table, table.number, table.caption)
     var out: list<string> = words == "" ? [] : ["{marksOut(words)}{spansMd(table.caption, look, " ")}", ""]
+    var bytes = 0
     for row in 0..table.cells.length->divFloor(table.columns) {
         var line = "|"
         for column in 0..table.columns { line += " " + spansMd(cell(table, row, column), look, " ") + " |" }
+        bytes = fits(bytes, line)
         out->push(line->replace("|  |", "| |"))
         if row == 0 { out->push("|" + table.align->chars()->map(fn(side) => side == "r" ? " --: |" : side == "c" ? " :-: |" : " --- |")->join("")) }
     }
@@ -1402,8 +1466,12 @@ fn pathMd(path: string): string {
 
 fn contentsMd(title: string, depth: int, look: Look): string {
     var out: list<string> = title == "" ? [] : ["**" + marksOut(title) + "**", ""]
+    var bytes = 0
     for heading in look.headings {
-        if heading.level <= depth { out->push("  "->repeat(heading.level - 1) + "- [" + (heading.number == "" ? "" : heading.number + " ") + marksOut(heading.text) + "](" + look.anchors->get(heading.id, "#" + heading.id) + ")") }
+        if heading.level > depth { continue }
+        let text = "  "->repeat(heading.level - 1) + "- [" + (heading.number == "" ? "" : heading.number + " ") + marksOut(heading.text) + "](" + look.anchors->get(heading.id, "#" + heading.id) + ")"
+        bytes = fits(bytes, text)
+        out->push(text)
     }
     return joined(out, "\n")
 }
@@ -1414,7 +1482,7 @@ fn fenced(text: string, language: string): string {
     return fence + language + "\n" + text + (text == "" ? "" : "\n") + fence
 }
 
-fn quoteMd(parts: list<Part>, by: list<Span>, look: Look): string => ("> " + (partsMd(parts, look) + (by.length == 0 ? "" : "\n\n— " + spansMd(by, look, " ")))->replace("\n", "\n> "))->replace("> \n", ">\n")
+fn quoteMd(parts: list<Part>, by: list<Span>, look: Look): string => ("> " + room(partsMd(parts, look) + (by.length == 0 ? "" : "\n\n— " + spansMd(by, look, " ")), ["\n"], 2)->replace("\n", "\n> "))->replace("> \n", ">\n")
 
 fn headingMd(spans: list<Span>, level: int, id: string, number: string, look: Look): string {
     let marks = "#"->repeat(level + look.down > 6 ? 6 : level + look.down)
@@ -1430,12 +1498,34 @@ fn partMd(made: Part, look: Look): string => match made {
     Part.table(table) => tableMd(table, look),
     Part.picture(picture) => pictureMd(picture, look),
     Part.contents(title, depth) => contentsMd(title, depth, look),
-    Part.columns(columns) => joined(columns->map(fn(column) => partsMd(column.parts, look)), "\n\n"),
+    Part.columns(columns) => columnsMd(columns, look),
     Part.rule => "---",
     any => ""
 }
 
-fn partsMd(parts: list<Part>, look: Look): string => joined(parts->map(fn(made) => partMd(made, look))->filter(fn(text) => text != ""), "\n\n")
+fn partsMd(parts: list<Part>, look: Look): string {
+    var out: list<string> = []
+    var bytes = 0
+    for made in parts {
+        let text = partMd(made, look)
+        if text == "" { continue }
+        bytes = fits(bytes, text) + 2
+        out->push(text)
+    }
+    return out->join("\n\n")
+}
+
+fn columnsMd(columns: list<Column>, look: Look): string {
+    var out: list<string> = []
+    var bytes = 0
+    for column in columns {
+        let text = partsMd(column.parts, look)
+        if text == "" { continue }
+        bytes = fits(bytes, text) + 2
+        out->push(text)
+    }
+    return out->join("\n\n")
+}
 
 /// The document as Markdown, with GitHub tables and footnotes. Columns come one after another, and a picture is its `path`, or else what it shows.
 export fn toMarkdown(self: Document): string {
@@ -1446,16 +1536,24 @@ export fn toMarkdown(self: Document): string {
     var out: list<string> = block ? ["# " + marksOut(settings.title)] : []
     let who = [settings.author, settings.date]->filter(fn(line) => line != "")->map(fn(line) => marksOut(line))->join(", ")
     if block and who != "" { out->push(who) }
+    var bytes = 0
     for page in doc.pages {
         let text = partsMd(page.parts, look)
+        bytes = fits(bytes, text)
         if text != "" { out->push(text) }
     }
-    for i in 0..doc.notes.length { out->push("[^{i + 1}]: " + spansMd(doc.notes[i].spans, look, " ")) }
+    for i in 0..doc.notes.length {
+        let text = "[^{i + 1}]: " + spansMd(doc.notes[i].spans, look, " ")
+        bytes = fits(bytes, text)
+        out->push(text)
+    }
     return joined(out, "\n\n") + "\n"
 }
 
 fn wrapped(text: string, width: int): list<string> {
     var out: list<string> = []
+    let words = text->countOf(" ") + text->countOf("\n") + 1
+    if words > MOST_LINES { tooLarge("words in one paragraph", words, MOST_LINES, "Make several paragraphs of it.") }
     for part in text->split("\n") {
         var line = ""
         for word in part->split(" ") {
@@ -1475,18 +1573,30 @@ fn spanText(span: Span): string {
     return span.to == "" or span.to->startsWith("#") or span.text == span.to or "mailto:" + span.text == span.to ? span.text : span.text + " (" + span.to + ")"
 }
 
-fn spansText(spans: list<Span>): string => joined(spans->map(fn(span) => spanText(span)))->trim()
+fn spansText(spans: list<Span>): string {
+    var out: list<string> = []
+    var bytes = 0
+    for span in spans {
+        let text = spanText(span)
+        bytes = fits(bytes, text)
+        out->push(text)
+    }
+    return out->join("")->trim()
+}
 
 fn underlined(text: string, mark: string): string => text + "\n" + mark->repeat(text.length)
 
 fn itemsText(items: list<Item>, style: ListStyle, start: int, look: Look, width: int): string {
     var out: list<string> = []
+    var bytes = 0
     var number = start
     for item in items {
         let mark = style == ListStyle.bullets ? "- " : ordinal(style, number) + ". "
         let inner = item.parts.length == 0 ? "" : partsText(item.parts, look, width - mark.length)
         let between = item.parts.length > 0 and aList(item.parts[0]) ? "\n" : "\n\n"
-        out->push(indented(wrapped(spansText(item.spans), width - mark.length)->join("\n") + (inner == "" ? "" : between + inner), mark, " "->repeat(mark.length)))
+        let text = indented(wrapped(spansText(item.spans), width - mark.length)->join("\n") + (inner == "" ? "" : between + inner), mark, " "->repeat(mark.length))
+        bytes = fits(bytes, text)
+        out->push(text)
         number += 1
     }
     return joined(out, "\n")
@@ -1503,6 +1613,9 @@ fn tableText(table: Table, look: Look, width: int): string {
             if words.length > widths[column] { widths[column] = words.length }
         }
     }
+    // Every row is as long as the longest cells.
+    let size = rows * (widths->sum() + table.columns * 2)
+    if size > MOST_BYTES { tooLarge("letters in a table as text", size, MOST_BYTES, "Make the cells shorter, or make a table of each part of the rows.") }
     let words = counter(look.settings.labels.table, table.number, table.caption)
     var out: list<string> = words == "" ? [] : wrapped(words + spansText(table.caption), width)
     if words != "" { out->push("") }
@@ -1516,7 +1629,8 @@ fn tableText(table: Table, look: Look, width: int): string {
             let left = side == "r" ? gap : side == "c" ? gap->divFloor(2) : 0
             line += (column == 0 ? "" : "  ") + " "->repeat(left) + text + " "->repeat(gap - left)
         }
-        while line->endsWith(" ") { line = line->slice(0, line.length - 1) }
+        // No spaces at the end of a line.
+        line = ("|" + line)->trim()->slice(1)
         bytes = fits(bytes, line)
         out->push(line)
         if row == 0 { out->push(widths->map(fn(size) => "-"->repeat(size))->join("  ")) }
@@ -1531,9 +1645,13 @@ fn pictureText(picture: Picture, look: Look, width: int): string {
 }
 
 fn contentsText(title: string, depth: int, look: Look): string {
+    var bytes = 0
     var out: list<string> = title == "" ? [] : [title, ""]
     for heading in look.headings {
-        if heading.level <= depth { out->push("  "->repeat(heading.level - 1) + (heading.number == "" ? "" : heading.number + " ") + heading.text) }
+        if heading.level > depth { continue }
+        let text = "  "->repeat(heading.level - 1) + (heading.number == "" ? "" : heading.number + " ") + heading.text
+        bytes = fits(bytes, text)
+        out->push(text)
     }
     return joined(out, "\n")
 }
@@ -1554,12 +1672,34 @@ fn partText(made: Part, look: Look, width: int): string => match made {
     Part.table(table) => tableText(table, look, width),
     Part.picture(picture) => pictureText(picture, look, width),
     Part.contents(title, depth) => contentsText(title, depth, look),
-    Part.columns(columns) => joined(columns->map(fn(column) => partsText(column.parts, look, width)), "\n\n"),
+    Part.columns(columns) => columnsText(columns, look, width),
     Part.rule => "-"->repeat(width),
     any => ""
 }
 
-fn partsText(parts: list<Part>, look: Look, width: int): string => joined(parts->map(fn(made) => partText(made, look, width < 20 ? 20 : width))->filter(fn(text) => text != ""), "\n\n")
+fn partsText(parts: list<Part>, look: Look, width: int): string {
+    var out: list<string> = []
+    var bytes = 0
+    for made in parts {
+        let text = partText(made, look, width < 20 ? 20 : width)
+        if text == "" { continue }
+        bytes = fits(bytes, text) + 2
+        out->push(text)
+    }
+    return out->join("\n\n")
+}
+
+fn columnsText(columns: list<Column>, look: Look, width: int): string {
+    var out: list<string> = []
+    var bytes = 0
+    for column in columns {
+        let text = partsText(column.parts, look, width)
+        if text == "" { continue }
+        bytes = fits(bytes, text) + 2
+        out->push(text)
+    }
+    return out->join("\n\n")
+}
 
 /// The document as plain text in lines of up to `width` characters, such as the text part of a mail. A longer word or table row stays whole.
 export fn toText(self: Document, width: int = 78): string {
@@ -1573,11 +1713,17 @@ export fn toText(self: Document, width: int = 78): string {
         let who = [settings.author, settings.date]->filter(fn(line) => line != "")->join("\n")
         out->push(underlined(settings.title, "=") + (who == "" ? "" : "\n" + who))
     }
+    var bytes = 0
     for page in doc.pages {
         let text = partsText(page.parts, look, width)
+        bytes = fits(bytes, text)
         if text != "" { out->push(text) }
     }
-    for i in 0..doc.notes.length { out->push(indented(wrapped(spansText(doc.notes[i].spans), width - 6)->join("\n"), "[{i + 1}] ", "    ")) }
+    for i in 0..doc.notes.length {
+        let text = indented(wrapped(spansText(doc.notes[i].spans), width - 6)->join("\n"), "[{i + 1}] ", "    ")
+        bytes = fits(bytes, text)
+        out->push(text)
+    }
     return joined(out, "\n\n") + "\n"
 }
 
@@ -1601,7 +1747,7 @@ fn texUrl(url: string): string => url->replace("\\", "%5C")->replace("\{", "%7B"
 fn spanTex(span: Span, look: Look): string {
     if span.style == "n" => return "\\footnote\{" + spansTex(look.notes[span.to->toInt() - 1].spans, look) + "\}"
     // The braces keep a `[` on the next line from being read as a length.
-    var out = texOf(span.text)->replace("\n", "\\\\\{\}")
+    var out = room(texOf(span.text), ["\n"], 3)->replace("\n", "\\\\\{\}")
     for mark in span.style->chars() {
         let name = mark == "m" ? "texttt" : mark == "b" ? "textbf" : mark == "i" ? "emph" : mark == "s" ? "sout" : mark == "^" ? "textsuperscript" : "textsubscript"
         out = "\\" + name + "\{" + out + "\}"
@@ -1611,7 +1757,16 @@ fn spanTex(span: Span, look: Look): string {
     return to->startsWith("#") ? "\\hyperref[" + to->slice(1) + "]\{" + out + "\}" : "\\href\{" + texUrl(to) + "\}\{" + out + "\}"
 }
 
-fn spansTex(spans: list<Span>, look: Look): string => joined(spans->map(fn(span) => spanTex(span, look)))
+fn spansTex(spans: list<Span>, look: Look): string {
+    var out: list<string> = []
+    var bytes = 0
+    for span in spans {
+        let text = spanTex(span, look)
+        bytes = fits(bytes, text)
+        out->push(text)
+    }
+    return out->join("")
+}
 
 fn flatTex(spans: list<Span>, look: Look): string => spansTex(spans, look)->replace("\\\\\{\}", " ")
 
@@ -1628,11 +1783,14 @@ fn headingTex(spans: list<Span>, level: int, id: string, number: string, look: L
 
 fn itemsTex(items: list<Item>, style: ListStyle, start: int, look: Look): string {
     var out: list<string> = []
+    var bytes = 0
     var number = start
     for item in items {
         let inner = item.parts.length == 0 ? "" : "\n" + partsTex(item.parts, look)
         // The mark is written out, so a list of any depth and start keeps it.
-        out->push("\\item[" + (style == ListStyle.bullets ? "\\textbullet" : "\{" + ordinal(style, number) + ".\}") + "] " + spansTex(item.spans, look) + inner)
+        let text = "\\item[" + (style == ListStyle.bullets ? "\\textbullet" : "\{" + ordinal(style, number) + ".\}") + "] " + spansTex(item.spans, look) + inner
+        bytes = fits(bytes, text)
+        out->push(text)
         number += 1
     }
     return environment("itemize", joined(out, "\n"))
@@ -1675,13 +1833,25 @@ fn pictureTex(picture: Picture, look: Look): string {
 
 // Each line stands on its own, as a verbatim block could be ended from inside.
 fn codeTex(text: string): string {
-    let lines = text->split("\n")->map(fn(line) => "\\mbox\{\}" + texOf(line)->replace(" ", "\\ "))
-    return "\{\\ttfamily\\small\\raggedright\\noindent\n" + joined(lines, "\\\\\n") + "\\par\}"
+    var out: list<string> = []
+    var bytes = 0
+    for line in linesOf(text) {
+        let text = "\\mbox\{\}" + room(texOf(line), [" "], 1)->replace(" ", "\\ ")
+        bytes = fits(bytes, text) + 3
+        out->push(text)
+    }
+    return "\{\\ttfamily\\small\\raggedright\\noindent\n" + out->join("\\\\\n") + "\\par\}"
 }
 
 fn columnsTex(columns: list<Column>, look: Look): string {
-    let boxes = columns->map(fn(column) => environment("minipage", "[t]\{" + "{(column.share * 9600)->round() / 10000}" + "\\linewidth\}\n" + partsTex(column.parts, look)))
-    return "\\noindent\n" + joined(boxes, "\\hfill\n")->replace("\\begin\{minipage\}\n", "\\begin\{minipage\}")
+    var boxes: list<string> = []
+    var bytes = 0
+    for column in columns {
+        let text = environment("minipage", "[t]\{" + "{(column.share * 9600)->round() / 10000}" + "\\linewidth\}\n" + partsTex(column.parts, look))
+        bytes = fits(bytes, text)
+        boxes->push(text)
+    }
+    return "\\noindent\n" + boxes->join("\\hfill\n")->replace("\\begin\{minipage\}\n", "\\begin\{minipage\}")
 }
 
 fn textTex(spans: list<Span>, align: string, look: Look): string {
@@ -1705,7 +1875,17 @@ fn partTex(made: Part, look: Look): string => match made {
     Part.pageBreak => "\\newpage"
 }
 
-fn partsTex(parts: list<Part>, look: Look): string => joined(parts->map(fn(made) => partTex(made, look)), "\n\n")
+fn partsTex(parts: list<Part>, look: Look): string {
+    var out: list<string> = []
+    var bytes = 0
+    for made in parts {
+        let text = partTex(made, look)
+        if text == "" { continue }
+        bytes = fits(bytes, text) + 2
+        out->push(text)
+    }
+    return out->join("\n\n")
+}
 
 fn runningTex(line: string, foot: bool, settings: Settings): string {
     if line == "" => return ""
@@ -1751,7 +1931,12 @@ export fn toLatex(self: Document): string {
     if settings.align == Align.left { out->push("\\raggedright") }
     if settings.align == Align.center { out->push("\\centering") }
     if settings.align == Align.right { out->push("\\raggedleft") }
-    for page in doc.pages { out->push(partsTex(page.parts, look)) }
+    var bytes = 0
+    for page in doc.pages {
+        let text = partsTex(page.parts, look)
+        bytes = fits(bytes, text)
+        out->push(text)
+    }
     out->push("\\end\{document\}")
     return joined(out, "\n") + "\n"
 }
