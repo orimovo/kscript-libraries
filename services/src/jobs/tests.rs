@@ -443,6 +443,27 @@ fn behind(jobs: &mut Jobs, task: &str) -> (String, i64) {
 }
 
 #[test]
+fn an_interval_says_when_it_is_over() {
+    each(|lab| {
+        let mut jobs = lab.open();
+        let asked = "queue.intervalEnd work task";
+        assert_eq!(ask(&mut jobs, asked), Err("missing"));
+        let now = |jobs: &mut Jobs| ask(jobs, "queue.now").unwrap()[0].parse::<i64>().unwrap();
+        let from = now(&mut jobs);
+        ask(&mut jobs, "queue.schedule work task data 60 3").unwrap();
+        let end: i64 = ask(&mut jobs, asked).unwrap()[0].parse().unwrap();
+        assert!((from + 59_000..=now(&mut jobs) + 60_001).contains(&end));
+        // It only looks, and only at this task.
+        assert_eq!(ask(&mut jobs, asked).unwrap(), [end.to_string()]);
+        assert_eq!(ask(&mut jobs, "queue.waiting work").unwrap()[0], "1");
+        for other in ["queue.intervalEnd work other", "queue.intervalEnd other task"] {
+            assert_eq!(ask(&mut jobs, other), Err("missing"));
+        }
+        assert_eq!(ask(&mut jobs, "queue.intervalEnd bad_ task"), Err("input"));
+    });
+}
+
+#[test]
 fn a_cron_tick_queues_one_job_for_all_servers() {
     each(|lab| {
         let mut jobs = lab.open();

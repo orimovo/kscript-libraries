@@ -241,6 +241,12 @@ function run.schedule(name, task, payload, most, interval, generation)
   return {'', id}
 end
 
+function run.intervalEnd(field)
+  local due = string.match(call('HGET', schedules, field) or '', '^%d+ (%d+)$')
+  if not due then return {'missing'} end
+  return {'', whole(due / 1000)}
+end
+
 function run.generation(name) return {'', (control(name))} end
 
 function run.switch(name, stop)

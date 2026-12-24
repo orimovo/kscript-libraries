@@ -95,6 +95,8 @@ trait Store: Send {
         interval: i64,
         generation: Option<i64>,
     ) -> Result<i64>;
+    /// When the interval of a task is over. Nothing for one that never started.
+    fn interval_end(&mut self, name: &str, task: &str) -> Result<Option<i64>>;
     fn generation(&mut self, name: &str) -> Result<i64>;
     fn switch(&mut self, name: &str, stopped: bool) -> Result<bool>;
 
@@ -319,6 +321,10 @@ impl Jobs {
                 bound(interval, 1, MONTH)?,
                 Some(bound(rest, 0, i64::MAX)?),
             )?),
+            ("intervalEnd", [name, task]) => {
+                let end = store.interval_end(queue(name)?, queue(task)?)?;
+                one(end.ok_or("missing")?)
+            }
             ("generation", [name]) => one(store.generation(queue(name)?)?),
             ("stop", [name]) => flag(store.switch(queue(name)?, true)?),
             ("resume", [name]) => flag(store.switch(queue(name)?, false)?),

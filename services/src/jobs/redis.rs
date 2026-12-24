@@ -241,6 +241,11 @@ impl Store for Redis {
         self.run(job.name, &args, &["skipped", "stopped"])?.number()
     }
 
+    fn interval_end(&mut self, name: &str, task: &str) -> Result<Option<i64>> {
+        let args = ["intervalEnd", &format!("{name} {task}")];
+        self.run(name, &args, &["missing"])?.number().map(Some)
+    }
+
     fn generation(&mut self, name: &str) -> Result<i64> {
         self.run(name, &["generation", name], &[])?.number()
     }

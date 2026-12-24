@@ -145,6 +145,12 @@ export fn dispatch(self: Spec, payload: Self, on: Self.queues? = null, delay: du
     return store.enqueue(target.name, stored(self, payload), seconds(delay), target.retries, key)
 }
 
+/// Support for `kscript run --jobs now`: the fields of a prepared job as its handler gets them.
+export fn fieldsOf(self: Spec, payload: string): any => decode(self, payload) ?? throw JobError "Unreadable job"
+
+/// Support for `kscript run --jobs now`. There is no ID, because nothing was queued.
+export fn ran(ok: bool): int => ok ? 0 : throw JobError "The handler of this job answered false"
+
 /// The same as `dispatch`, but as data: check it in a test, send it with `->send()` or
 /// `job.sendAll`, or put it in a `batch`. Nothing is queued yet.
 @example {

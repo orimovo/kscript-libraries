@@ -339,6 +339,17 @@ impl Store for Sqlite {
         Ok(id)
     }
 
+    fn interval_end(&mut self, name: &str, task: &str) -> Result<Option<i64>> {
+        self.0
+            .query_row(
+                "SELECT CAST(next_at*1000 AS INTEGER) FROM schedules WHERE name=?1 AND task=?2",
+                [name, task],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage)
+    }
+
     fn generation(&mut self, name: &str) -> Result<i64> {
         Ok(state(&self.0, name)?.0)
     }
