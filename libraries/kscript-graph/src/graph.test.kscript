@@ -154,7 +154,7 @@ fn testMalformedBlocksGiveTheLine() {
         ["a -> b\nc -> d (1", 2], ["a -> b:", 1], ["a -> b: 3", 1], ["a -> b: x 1 2", 1], ["a -> b: x 1,", 1],
         ["a -> b: from 1", 1], ["a -> b: to", 1], ["a -> b: x, x", 1], ["a -> b (1): weight 2", 1], ["a -> b: weight x", 1],
         ["a -> b: not", 1], ["a -> b: not x 1", 1], ["a: x", 1], ["a\n'b\nc'", 2], ["a\r\nb\rc -> ''", 3],
-        ["a -> b (99999999999999999999)", 1], ["99999999999999999999", 1], ["a -> b\nc -> 'd\\", 2], ["a \"b\"", 1]
+        ["a -> b (99999999999999999999)", 1], ["a\n99999999999999999999\u{a0}", 2], ["99999999999999999999", 1], ["a -> b\nc -> 'd\\", 2], ["a \"b\"", 1]
     ]
     for item in cases {
         assert(failure(fn() => graph.docblock(item[0]))?.line == item[1])
@@ -228,6 +228,14 @@ fn testLargerThanTheOldLimits() {
     let long = "x"->repeat(20000)
     assert(graph.docblock("a -- b\na -- {long}\n// {long}").nodes[2] == long)
     assert(failure(fn() => graph.docblock("a -- b\na -- {long}: toll"))?.line == 2)
+}
+
+fn testHubsOfAnySize() {
+    // 9,999 edges that all touch one node, with values and with weights, written from the hub.
+    let hub = graph.fromEdges((1..10000)->map(fn(i) => [0, i, {x: i}]))
+    assert(graph.edges(hub, from: 0)->map(.x) == (1..10000) and graph.edge(hub, 9999, 0)?.x == 9999)
+    let weighted = graph.fromEdges((1..10000)->map(fn(i) => [0, i, 2]), directed)
+    assert(graph.path(weighted, 0, 9999)?.cost == 2 and graph.neighbours(weighted, 9999, incoming) == [0])
 }
 
 fn testChangingAGraph() {
@@ -306,6 +314,17 @@ fn testCostsBelowZero() {
     assert(failure(fn() => graph.distances(graph.docblock("a -- b (-1)"), "a"))?.loop?.length == 3)
 }
 
+fn testALoopBesideTheWayDoesNotSpoilIt() {
+    // The loop x, y costs less each time round, but no route from a to c passes it.
+    let ahead = graph.docblock("a -> b (-1)\nb -> c (3)\nb -> x\nx -> y (-2)\ny -> x")
+    let behind = graph.docblock("a -> b (-1)\nb -> c (3)\nx -> b\nx -> y (-2)\ny -> x")
+    for net in [ahead, behind] {
+        assert(graph.path(net, "a", "c")?.cost == 2 and graph.paths(net, "a", "c")->map(.cost) == [2])
+    }
+    let through = graph.connect(ahead, "y", "c")
+    assert(failure(fn() => graph.path(through, "a", "c"))?.loop?.length == 3 and failure(fn() => graph.paths(through, "a", "c"))?.loop?.length == 3)
+}
+
 fn testGuessFindsTheSameRoute() {
     let field = graph.fromGrid(["....#....", ".##.#.##.", ".#..#..#.", ".#.....#.", "....#...."], open: ".")
     let from = graph.cell(0, 0)
@@ -328,6 +347,30 @@ fn testEveryRoute() {
     // Far too many routes to list, but the first few are quick.
     let field = graph.fromGrid((0..12)->map(fn(row) => ".............."))
     assert(graph.paths(field, graph.cell(0, 0), graph.cell(11, 13), limit: 5)->map(.steps) == [24, 24, 24, 24, 24])
+}
+
+fn testTiedRoutesAreTheSameEachWay() {
+    // b was added before c, so it wins the tie, also where edges have no weight and where c is written first.
+    let net = graph.fromEdges([["a"], ["b"], ["c"], ["a", ["c", "b"]], ["c", "d"], ["b", "d"]])
+    assert(graph.path(net, "a", "d")?.nodes == ["a", "b", "d"] and graph.path(net, "a", "d", by: fn(edge) => 1)?.nodes == ["a", "b", "d"])
+    // The first of several routes is the route of `path`.
+    let ring = graph.docblock("b -- a (2)\nb -- d (3)\nc -- a (3)\nc -- d (2)")
+    assert(graph.paths(ring, "c", "b")->map(.cost) == [5, 5] and graph.paths(ring, "c", "b")[0].nodes == graph.path(ring, "c", "b")?.nodes)
+    // Added up from the far end, 0.1, 0.2 and 0.3 give another float.
+    let line = graph.docblock("a -- b (0.3)\nb -- c (0.2)\nc -- d (0.1)")
+    let cost = graph.path(line, "a", "d")?.cost ?? 0
+    assert(graph.paths(line, "a", "d", within: cost)->map(.cost) == [cost] and graph.paths(line, "d", "a")[0].cost == graph.path(line, "d", "a")?.cost)
+}
+
+fn testManyRoutes() {
+    // On an open grid a great many routes tie, which must not make each of them slow to find.
+    let field = graph.fromGrid((0..45)->map(fn(row) => "."->repeat(45)))
+    let found = graph.paths(field, graph.cell(0, 0), graph.cell(44, 44), limit: 5)
+    assert(found->map(.steps) == [88, 88, 88, 88, 88] and found->map(.nodes)->unique().length == 5)
+    // 9 nodes that are all joined have 13,700 routes between two of them. A list holds 10,000.
+    let all = graph.fromEdges((0..8)->map(fn(i) => [i, (i + 1)..9]))
+    assert(failure(fn() => graph.paths(all, 0, 8)) != null)
+    assert(graph.paths(all, 0, 8, limit: 9)->map(.steps) == [1, 2, 2, 2, 2, 2, 2, 2, 3])
 }
 
 fn testLoops() {
@@ -398,6 +441,13 @@ fn testAnOrderNamesItsLoop() {
     assert(graph.order(graph.docblock("z -> y\nx -> w\nz -> w\nq")) == ["z", "y", "x", "w", "q"])
 }
 
+fn testALoopThroughEveryNode() {
+    // 10,000 nodes in a ring. A list has no room to name the first one again at the end.
+    let ring = graph.fromEdges((0..10000)->map(fn(i) => [i, (i + 1) % 10000]), directed)
+    assert(graph.topologicalOrder(ring) == null and failure(fn() => graph.order(ring))?.loop?.length == 10000)
+    assert(failure(fn() => graph.cycles(ring)) != null)
+}
+
 fn testGrid() {
     let field = graph.fromGrid(["S.#", "..#", "#.G"], open: ["S", ".", "G"])
     assert(field.nodes.length == 6 and field.nodes[0] == {row: 0, column: 0})
@@ -438,17 +488,21 @@ fn testDiagramsQuoteNames() {
     }
     assert(graph.text(graph.docblock("a -- b"), dot)->contains("n0 -- n1") and graph.text(graph.docblock("a -- b"), mermaid)->contains("n0 --- n1"))
     assert(graph.text(graph.docblock(""), mermaid) == "graph LR")
+    // Graphviz reads &lt; as <, so a name that holds one needs its & written as a code.
+    assert(graph.text(graph.fromEdges([["&lt;"]]), dot)->contains('"&amp;lt;"'))
 }
 
 fn testBlockTextReadsBack() {
     let blocks = [
         "", "a", "b -> b", "a -> b (2.5): toll, lanes 3, not open, by 'M4, west'\nc\nb -> a\nd -> c", "3 -- 1\n'3' -- 1.5 (0)\n-2",
+        "a -- b (4)\na -- a", "a -> c\nb -> d\nc -> d", "e\na -- d\na -- c\na -- b\nc -- b", "c -> a\nd -> c\nc -> b\na -> d\na -> b", "-9223372036854775808 -> 9223372036854775807",
         "'it\\'s' -- \"a \\\"b\\\" // c\\nnext \\\\ (x): y\"", "z\ny\nx -- z\ny -- x", "'true' -> 'not': is 'false', so '12'"
     ]
     for block in blocks {
         let net = graph.docblock(block)
         let again = graph.docblock(graph.text(net))
         assert(again.nodes == net.nodes and graph.edges(again) == graph.edges(net))
+        assert(net.nodes->map(fn(node) => graph.neighbours(again, node)) == net.nodes->map(fn(node) => graph.neighbours(net, node)))
     }
     let typed = graph.docblock(graph.text(graph.fromRecords(roads())))
     assert(graph.edge(typed, "London", "Reading") == {from: "London", to: "Reading", weight: 1, distance: 40, toll: true})

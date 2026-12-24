@@ -56,6 +56,7 @@ Each line is a node or an edge. A block uses `--` for two-way edges or `->` for 
 - A name with spaces, brackets, quotes, `//` or an operator needs single or double quotes. Inside quotes a backslash keeps the next character and `\n` is a line break.
 - A number without quotes is a number: `1`, `1.0` and `'1'` are three nodes.
 - A repeated edge replaces the earlier one and keeps its place.
+- Only flags have a value on every edge. When some edges leave out another value, ask with `edge->get("lanes") ?? 1`.
 - A fence with the import alias calls `graph.docblock(text)`, which you can call yourself. The text is read as data. Malformed text is a `GraphError` with its `line`.
 
 ## Your own records
@@ -81,7 +82,7 @@ echo graph.path(roads, "London", "Bath", by: .distance, where: fn(road) => not r
 | Build from | Call |
 | --- | --- |
 | Rows | `fromEdges(rows)` with `[node]`, `[from, to]`, `[from, to, 57]`, `[from, to, {distance: 57, toll: true}]` or `[from, [to, ...]]` |
-| Records | `fromRecords(records)`. Pass `nodes: names` for nodes without edges, or to type the nodes |
+| Records | `fromRecords(records)`. Pass `nodes: names` for nodes without edges, or to type the nodes. A field named `weight` must hold a number |
 | A grid | `fromGrid(grid, open: ".")`, shown below |
 
 All of them build two-way graphs. Pass `directed` to `fromEdges` and `fromRecords` for one-way edges. A node is text, a number, a boolean or a record. Two records with the same fields are the same node.
@@ -111,9 +112,9 @@ A route has `nodes`, `edges`, `steps` and `cost`. No route is `null`, and a node
 | `longest` | The most costly route of a one-way graph without loops | |
 | `guess: fn(node) => ...` | A cost left that is never too high, to search a large map faster | |
 
-`by` and `where` get the edge as it is read from the end you travel from. Costs may be below zero. A loop that costs less than nothing has no cheapest route, and the error names it.
+`by` and `where` get the edge as it is read from the end you travel from. Costs may be below zero. When a loop on the way costs less than nothing there is no cheapest route, and the error names the loop.
 
-When routes, trees or orders tie, the node added first wins, so a program gives the same answer each time it runs. `middle` gives all ties.
+Ties always go the same way, by the order the nodes were added, so a program gives the same answer each time it runs. The first of `paths` is the route that `path` gives. `middle` gives all ties.
 
 ## Change and draw
 
@@ -140,7 +141,7 @@ echo graph.text(net, mermaid)
 | `without(g, nodes)`, `only(g, nodes)` | Without these nodes, or with no others |
 | `reverse(g)` | One-way edges turned round |
 
-`text` escapes names and values for the format it writes, so data cannot change a diagram. `docblock` reads back what `text(g)` writes.
+`text` escapes names and values for the format it writes, so data cannot change a diagram. `docblock` reads back what `text(g)` writes, with the nodes and edges in the same order.
 
 ## Grids
 
@@ -175,24 +176,35 @@ The library sets no limit of its own. KScript limits one list to 10,000 items, o
 
 | Graph | Fits |
 | --- | --- |
-| Nodes | 10,000 |
-| Weighted edges between 10,000 nodes with short names | 80,000 one-way |
-| Edges with two named values | 20,000 |
+| Nodes with names of up to 30 characters | 10,000 |
+| Weighted edges between 10,000 nodes with short names | 80,000 one-way or 40,000 two-way |
+| Edges with two named values between them | 20,000 one-way or 15,000 two-way |
 | Records with four fields | 10,000 |
 | Open grid | 100 by 100, or 90 by 90 with corners and costs |
 
 | With 10,000 nodes and 40,000 weighted edges | Steps |
 | --- | --- |
-| Build from rows | 15 million |
+| Build from rows | 16 million |
 | Read from a block of 770 KB | 24 million |
-| Cheapest route across | 2.5 million |
-| Dependency order | 3.3 million |
+| Cheapest route across | 4 million |
+| Dependency order | 3.5 million |
 
 - A list holds 10,000 rows, so build a larger graph from the first list and add the rest with `extend`.
 - `edges(g)` returns one list. Above 10,000 edges, read them by node with `edges(g, from: node)`.
 - `neighbours(g, of, incoming)` and `edges(g, to: node)` read every edge of a one-way graph. To ask often, ask `reverse(g)` for `neighbours` instead.
-- `paths` and `cycles` can have more answers than anyone wants, so give a `limit`.
-- `middle` with `total` or `between` searches from every node. On an open grid of 484 cells `total` takes 26 million steps, and `between` needs a higher `--steps`.
+- `paths` and `cycles` can have more answers than anyone wants, so give a `limit`. More than 10,000 is an error without one.
+- `middle` with `total` or `between` searches from every node. On an open grid of 484 cells `total` takes 32 million steps, and `between` needs a higher `--steps`.
+
+## Moving from 0.1
+
+| 0.1 | Now |
+| --- | --- |
+| `graph.Graph` as a type | `graph.Graph<any, map>` |
+| `g.edges` in the order added | `graph.edges(g)`, by the node each edge leaves. A two-way edge is read from the node added first |
+| `neighbours(g, of, incoming)` in the order of the edges | In the order of the nodes |
+| `order(g)` took jobs as they became ready | Of the jobs that are ready, the one added first |
+| Costs below zero were refused | They are costs like any other |
+| At most 512 nodes, 1,024 edges and 8,192 characters | The sizes above |
 
 ## Checks
 
