@@ -130,3 +130,57 @@ export fn migrate(migrations: list): Schema => schema("sql.migrate", migrations)
 export fn verify(migrations: list): Schema => schema("sql.verify", migrations)
 /// Roll the schema back through the migrations down statements.
 export fn rollback(migrations: list): Schema => schema("sql.rollback", migrations)
+
+fn failed(code: string): map {
+    let reasons = {
+        transaction_expired: "The atomic function ran longer than its limit, so nothing of it was saved. Do slow work before it, or give it more time: ->atomic(limit: 20s)",
+        transaction_lost: "The database ended the connection, so nothing of the atomic function was saved",
+        transaction_depth: "Atomic functions call each other more than 8 deep",
+        unknown_outcome: "The connection broke while saving. Read the rows before you try again: they may be there",
+        host_version: "->atomic() needs KScript 0.17 or later",
+        operation: "->atomic() needs kscript-services 0.1.0-rc.17 or later",
+        denied: "This program may not use the database. Name the service with --service"
+    }
+    return {type: "Unavailable", message: reasons->get(code, "The database did not answer"), code: code}
+}
+
+fn step(operation: string, value: string): list<string> {
+    let reply = service.call([operation, value])
+    if not reply.ok => throw failed(reply.code)
+    return reply.values
+}
+
+/// Save everything the function writes, or nothing. Every call to the database during it takes part, also in functions that it calls. When it returns, all is saved. When it throws, all is undone and the error goes on.
+/// - limit: The longest it may take, at most 30s. After it everything is undone.
+/// - retries: How often it runs again when somebody else changed the same rows.
+export modifier atomic<T>(limit: duration = 5s, retries: int = 2) on fn(..): T {
+    if limit.ms < 1 or limit.ms > 30000 or retries < 0 or retries > 10 => throw SqlError "Use a limit up to 30s and at most 10 retries"
+    for attempt in 0..retries + 1 {
+        let begun = service.call(["sql.begin", "{limit.ms}"])
+        // Somebody else writes for longer than the database waits.
+        if begun.code == "sql_busy" { continue }
+        if not begun.ok => throw failed(begun.code)
+        let level = begun.values[0]
+        var open = true
+        try {
+            let result = next()
+            step("sql.commit", level)
+            open = false
+            return result
+        } catch failure {
+            open = false
+            let undone = step("sql.undo", level)
+            let reason = undone[1]
+            if undone[2] != "" => throw {
+                type: "InTransaction",
+                message: "{undone[2]} cannot be undone, so an atomic function may not call it. Call it after that function returns",
+                call: undone[2]
+            }
+            // Only the whole function can run again, never a part of it.
+            if reason != "sql_busy" or level != "1" => throw failure
+        } finally {
+            if open { step("sql.undo", level) }
+        }
+    }
+    throw {type: "Conflict", message: "Somebody else changed these rows at the same time. Read them again", code: "sql_busy"}
+}

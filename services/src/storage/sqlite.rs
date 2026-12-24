@@ -1,3 +1,4 @@
+use super::open::Levels;
 use super::{
     BIND, CACHE_SIZE, Driver, ERROR, INVALID, LIMIT, MAX_PARAMS, MAX_SQL, Request, Result, Rows,
     UNAVAILABLE, Value,
@@ -16,6 +17,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 const BUSY: Duration = Duration::from_secs(3);
+const STATEMENT: Duration = Duration::from_secs(5);
 /// How long a read that can be cancelled waits for a writer before it looks.
 const LOOK: Duration = Duration::from_millis(20);
 
@@ -50,7 +52,7 @@ fn authorize(ctx: AuthContext<'_>, internal: bool) -> Authorization {
         | DropTable { .. }
         | AlterTable { .. }
         | Reindex { .. } => true,
-        Transaction { .. } => internal,
+        Transaction { .. } | Savepoint { .. } => internal,
         Function { function_name } => matches!(
             function_name.to_ascii_lowercase().as_str(),
             "abs" | "avg" | "coalesce" | "count" | "date" | "datetime" | "glob" | "ifnull"
@@ -150,7 +152,7 @@ impl Sqlite {
         let start = Instant::now();
         self.db.progress_handler(
             10000,
-            Some(move || start.elapsed() > Duration::from_secs(5)),
+            Some(move || start.elapsed() > STATEMENT),
         );
         self.internal.store(false, Ordering::Relaxed);
         if !request.atomic() {
@@ -202,6 +204,87 @@ impl Sqlite {
         };
         self.db.busy_timeout(BUSY).map_err(error)?;
         result
+    }
+}
+
+impl Sqlite {
+    fn control(&mut self, text: &str) -> Result<()> {
+        self.internal.store(true, Ordering::Relaxed);
+        let result = self.db.execute_batch(text).map_err(error);
+        self.internal.store(false, Ordering::Relaxed);
+        result
+    }
+
+    /// A request in the open transaction. One that fails leaves nothing of
+    /// itself and everything before it.
+    pub(super) fn inside(
+        &mut self,
+        request: Request<'_>,
+        flight: Option<&Arc<Flight>>,
+        until: Instant,
+    ) -> Result<Vec<String>> {
+        let until = until.min(Instant::now() + STATEMENT);
+        let watched = flight.cloned();
+        self.db.progress_handler(
+            10000,
+            Some(move || {
+                Instant::now() >= until || watched.as_ref().is_some_and(|f| f.check().is_err())
+            }),
+        );
+        if matches!(request, Request::Query(_)) {
+            return request.apply(&mut &self.db);
+        }
+        self.control("SAVEPOINT _kscript")?;
+        let result = request.apply(&mut &self.db);
+        if self.alive() {
+            self.db.progress_handler(0, None::<fn() -> bool>);
+            self.control(if result.is_ok() {
+                "RELEASE _kscript"
+            } else {
+                "ROLLBACK TO _kscript; RELEASE _kscript"
+            })?;
+        }
+        result
+    }
+}
+
+impl Levels for Sqlite {
+    fn begin(&mut self, _: Duration) -> Result<()> {
+        // The write lock from the start: nothing it reads changes under it.
+        self.control("BEGIN IMMEDIATE")
+    }
+
+    fn commit(&mut self) -> Result<()> {
+        let result = self.control("COMMIT");
+        if result.is_err() {
+            self.abandon();
+        }
+        result
+    }
+
+    fn abandon(&mut self) {
+        self.db.progress_handler(0, None::<fn() -> bool>);
+        if self.alive() {
+            let _ = self.control("ROLLBACK");
+        }
+    }
+
+    fn mark(&mut self, level: usize) -> Result<()> {
+        self.control(&format!("SAVEPOINT _kscript{level}"))
+    }
+
+    fn keep(&mut self, level: usize) -> Result<()> {
+        self.control(&format!("RELEASE _kscript{level}"))
+    }
+
+    fn forget(&mut self, level: usize) -> Result<()> {
+        self.control(&format!(
+            "ROLLBACK TO _kscript{level}; RELEASE _kscript{level}"
+        ))
+    }
+
+    fn alive(&self) -> bool {
+        !self.db.is_autocommit()
     }
 }
 
