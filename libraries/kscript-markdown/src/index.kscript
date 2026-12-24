@@ -1204,6 +1204,8 @@ export fn html(source: string, headingIds: bool = false, ownHosts: list<string>?
 // marks still open give the look of each piece.
 fn wordsOf(text: string, options: Options): list<Span> {
     var spans: list<Span> = []
+    // Text comes in pieces, one for each mark that stayed text.
+    var held = Span(text: "", style: "", url: "")
     for part in portions(text) {
         let line = read(part, options)
         var styles = [""]
@@ -1219,8 +1221,18 @@ fn wordsOf(text: string, options: Options): list<Span> {
             let style = styles->last()
             let url = urls->last()
             if piece.kind == "text" {
-                spans->push(Span(text: piece.text->replace("\n", " "), style: style, url: url))
-            } else if piece.kind == "break" {
+                let words = piece.text->replace("\n", " ")
+                if held.style == style and held.url == url {
+                    held = Span(text: held.text + words, style: style, url: url)
+                } else {
+                    if held.text != "" { spans->push(held) }
+                    held = Span(text: words, style: style, url: url)
+                }
+                continue
+            }
+            if held.text != "" { spans->push(held) }
+            held = Span(text: "", style: "", url: "")
+            if piece.kind == "break" {
                 spans->push(Span(text: "\n", style: "", url: ""))
             } else if piece.kind == "code" or piece.kind == "picture" {
                 spans->push(Span(text: piece.text, style: style + (piece.kind == "code" ? "c" : "p"), url: piece.kind == "code" ? url : piece.url))
@@ -1234,6 +1246,7 @@ fn wordsOf(text: string, options: Options): list<Span> {
             }
         }
     }
+    if held.text != "" { spans->push(held) }
     return spans
 }
 

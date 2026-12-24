@@ -126,4 +126,4 @@ The largest of these take about 24 million of the 50 million steps a program has
 
 One paragraph has at most 9,000 words, 100,000 letters and 1,500 lines, and one word 9,000 letters.
 
-Tests: [pdf.test.kscript](../../tests/pdf.test.kscript) and [documents.py](../../tests/documents.py), which reads each file with its own strict reader. The pages were also opened and looked at in Preview and in Poppler. The letter widths come from Adobe's font metrics, with their [notice](src/fonts.kscript).
+Tests: [pdf.test.kscript](../../tests/pdf.test.kscript) and [documents.py](../../tests/documents.py), which reads each file with its own strict reader. The pages were also opened and looked at with Quick Look on a Mac and with Poppler. The letter widths come from Adobe's font metrics, with their [notice](src/fonts.kscript).

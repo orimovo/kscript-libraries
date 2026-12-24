@@ -7,6 +7,7 @@ reader, and read the changes in tests/fixtures/documents/*.txt.
 
 import argparse
 import base64
+from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,7 @@ from static_files import fetch, listening
 
 TESTS = Path(__file__).resolve().parent
 FIXTURES = TESTS / "fixtures/documents"
+MARKUP = r"""* # "><script>x</script> <!-- &amp; ]]> \write18{ls} $x$ %} `a` ~~b~~ [c](javascript:d) | e_f_ '^~g"""
 MARKS = ") Tj ET /F1 \\\\ (( >> endobj << /OpenAction 1 0 R >> stream \\\\) %"
 # The same mark wherever a caller can put a text.
 HOSTILE = '''import "kscript/document" as document
@@ -35,6 +37,26 @@ let part = document.part()->heading(mark)->text([mark, document.bold(mark), docu
 let doc = document.new(title: mark, author: mark, date: mark, subject: mark, keywords: mark, header: mark, footer: mark)->contents(title: mark)->add(part)
 io.replaceBytes("hostile.pdf", pdf.bytes(doc))
 io.replaceBytes("large.pdf", pdf.bytes(document.new()->heading("Many")->contents()->table(["a", "b", "c"], (0..1200)->map(fn(i) => ["Row {i}", i, document.bold("b")]))))
+'''
+# One document with a harmless word and with marks of every format in its place.
+FORMATS = '''import "kscript/document" as document
+import "kscript/io" as io
+
+fn made(mark: string): document.Document {
+    let photo = io.readBytes("photo.jpg")
+    let part = document.part()->heading(mark, id: "a")->text([mark, " ", document.bold(mark), " ", document.mono(mark), document.note(mark), " ", document.link(mark, "https://example.org/a?b=c&d=%22(e)"), document.ref("a")])
+        ->list([mark])->table([mark], [[mark]], caption: mark)->quote(mark, by: mark)->code(mark)
+        ->picture(photo, alt: mark, caption: mark)->picture(photo, alt: mark, path: mark)->markdown("**\\{a\\}** and `\\{a\\}`", {a: mark})
+    return document.new(title: mark, author: mark, date: mark, subject: mark, keywords: mark, header: '{title}', footer: 'Page {page}: {author}')->contents(title: mark)->add(part)
+}
+
+for name, mark in {plain: "word", marked: MARK} {
+    let doc = made(mark)
+    io.replaceText(name + ".html", doc->toHtml())
+    io.replaceText(name + ".md.html", document.new()->markdown(doc->toMarkdown())->toHtml())
+    io.replaceText(name + ".tex", doc->toLatex())
+    io.replaceText(name + ".txt", doc->toText())
+}
 '''
 SITE = '''import "kscript/document" as document
 import "kscript/pdf" as pdf
@@ -166,6 +188,47 @@ def hostile(program, data):
     assert all(len([line for line in page["texts"] if line[2][0][1] == "a"]) == 1 for page in large.pages[1:])
 
 
+class Tags(HTMLParser):
+    """The tags of a page with their attributes, and what is between them."""
+
+    def __init__(self, page):
+        super().__init__()
+        self.tags, self.words, self.values = [], [], []
+        self.feed(page)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        self.tags.append((tag, [name for name, _ in attrs]))
+        self.values += [value for _, value in attrs]
+
+    def handle_endtag(self, tag):
+        self.tags.append(tag)
+
+    def handle_data(self, data):
+        self.words.append(data)
+
+    def handle_comment(self, data):
+        raise AssertionError(data)
+
+
+def formats(program, data):
+    """Marks of a format in a text change no tag and no command of the file."""
+    program.run("--read", str(data), "--edit", str(data))
+    page = lambda name: Tags((data / name).read_text(encoding="utf-8"))
+    for end in (".html", ".md.html"):
+        plain, marked = page("plain" + end), page("marked" + end)
+        # The Markdown reader takes no link to a heading that starts with a sign.
+        shape = [[tag for tag in made.tags if end == ".html" or tag[0] != "a"] for made in (plain, marked)]
+        assert shape[0] == shape[1], [pair for pair in zip(*shape) if pair[0] != pair[1]][:3]
+        assert not any((value or "").startswith("javascript:") for value in marked.values), marked.values
+    # The first words of a list or line would be marks there.
+    assert MARKUP in "".join(page("marked.html").words) and MARKUP in page("marked.html").values
+    commands = lambda name: re.findall(r"\\(?:[A-Za-z]+|.)|(?<!\\)[{}$%&#^_~]", (data / name).read_text(encoding="utf-8"))
+    escapes = {"\\textbackslash", "\\textasciicircum", "\\textasciitilde", "\\textless", "\\textgreater", "\\textbar", "\\textquotedbl", "\\textasteriskcentered"}
+    added = set(commands("marked.tex")) - set(commands("plain.tex"))
+    assert added <= escapes | {"\\" + mark for mark in "{}$%&#_ "}, added
+
+
 def saved(app, kscript, data):
     """A new file, and the old one again, each with its own permission."""
     fresh = Program(kscript, app, "fresh.kscript")
@@ -231,7 +294,7 @@ def main():
         os.environ.update(KSCRIPT_HOME=str(root / "home"), KSCRIPT_ENV="prod")
         app = application(root / "app", ("component", "io", "mail", "pdf", "routes"), {
             "sample.kscript": (FIXTURES / "sample.kscript").read_text(encoding="utf-8"),
-            "hostile.kscript": HOSTILE.replace("MARK", MARKS), "files.kscript": FILES, "site.kscript": SITE, "mail.kscript": MAIL,
+            "hostile.kscript": HOSTILE.replace("MARK", MARKS), "formats.kscript": FORMATS.replace("MARK", json.dumps(MARKUP).replace("{", "\\{")), "files.kscript": FILES, "site.kscript": SITE, "mail.kscript": MAIL,
             "fresh.kscript": SAVE + 'io.writeBytes("a.pdf", made)\n', "over.kscript": SAVE + 'io.replaceBytes("a.pdf", made)\n',
             **{f"{name}.test.kscript": (TESTS / f"{name}.test.kscript").read_text(encoding="utf-8") for name in ("documents", "pdf")},
         })
@@ -243,6 +306,7 @@ def main():
         data.mkdir()
         (data / "photo.jpg").write_bytes(jpeg())
         hostile(Program(kscript, app, "hostile.kscript"), data)
+        formats(Program(kscript, app, "formats.kscript"), data)
         for name, content in broken().items():
             (data / name).write_bytes(content)
         told = dict(line.split(" ") for line in Program(kscript, app, "files.kscript").run("--read", str(data)).split("\n") if line)

@@ -73,7 +73,7 @@ echo Finding.view(owls)
 
 ## Markdown
 
-Longer text is easier to write as [Markdown](../kscript-markdown/README.md). `{name}` takes a value: text, a number, a list such as `["a ", document.bold("b")]`, or the bytes of a picture for `![An owl]({owl})`. Nothing in a value is read as Markdown.
+Longer text is easier to write as [Markdown](../kscript-markdown/README.md). `{name}` takes a value: text, a number, a list such as `["a ", document.bold("b")]`, or the bytes of a picture for `![An owl]({owl})`. Nothing in a value is read as Markdown, and braces in `code` stay as they are.
 
 ````kscript
 import "kscript/document" as document
@@ -113,7 +113,7 @@ Markdown and LaTeX point at a picture by its `path: "owl.png"`. Without one they
 | `margin: document.mm(20)`, `margins: {top:, right:, bottom:, left:}` | The room on each side |
 | `font: sans`, `size: 10`, `lineHeight: 1.4`, `align: justify`, `accent: "#1a5fb4"` | How it looks. Fonts are `serif`, `sans` and `mono` |
 | `numbered: true` | Headings count 1, 1.1, 1.1.1 |
-| `header: "Birds"`, `footer: 'Page {page} of {pages}'` | On every page of a PDF and LaTeX. A list has the left, the middle and the right side. `{title}`, `{author}` and `{date}` work too |
+| `header: "Birds"`, `footer: 'Page {page} of {pages}'` | On every page of a PDF and LaTeX. A list has the left, the middle and the right side. `{title}`, `{author}` and `{date}` work too, and other braces are an error. Put a text from a person in `title` and write `{title}` here |
 | `labels: {table: "Tabulka", figure: "Obrázek"}` | The words before a number |
 | `language: "cs"`, `date: "2026-05-03"`, `subject:`, `keywords:` | Properties of the file |
 

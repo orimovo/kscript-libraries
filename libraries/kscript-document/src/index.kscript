@@ -1326,7 +1326,9 @@ fn indented(text: string, first: string, rest: string): string => first + room(t
 fn marksOut(text: string): string {
     var out = room(text, ["\\", "`", "*", "_", "[", "]", "<", ">", "~", "|", "#"], 1)
     for mark in ["\\", "`", "*", "_", "[", "]", "<", ">", "~", "|", "#"] { out = out->replace(mark, "\\" + mark) }
-    if out->contains("&") and out->contains(";") { out = out->replace("&", "\\&") }
+    if out->contains("&") and out->contains(";") { out = room(out, ["&"], 1)->replace("&", "\\&") }
+    // Two of them hold maths on GitHub and elsewhere.
+    if out->countOf("$") > 1 { out = room(out, ["$"], 1)->replace("$", "\\$") }
     let first = out->slice(0, 1)
     if first in ["-", "+", "="] => return "\\" + out
     let digits = out->before(".")->before(")")
@@ -1457,8 +1459,8 @@ fn pictureMd(picture: Picture, look: Look): string {
 
 // A path is no address: what could end it or start a scheme is encoded.
 fn pathMd(path: string): string {
-    var out = path->replace("%", "%25")
-    for char, code in {" ": "%20", "(": "%28", ")": "%29", "<": "%3C", ">": "%3E", "\\": "%5C", "\"": "%22", ":": "%3A", "#": "%23", "?": "%3F"} {
+    var out = room(path, ["%", " ", "(", ")", "<", ">", "\\", "\"", ":", "#", "?", "&"], 2)->replace("%", "%25")
+    for char, code in {"&": "%26", " ": "%20", "(": "%28", ")": "%29", "<": "%3C", ">": "%3E", "\\": "%5C", "\"": "%22", ":": "%3A", "#": "%23", "?": "%3F"} {
         out = out->replace(char, code)
     }
     return out

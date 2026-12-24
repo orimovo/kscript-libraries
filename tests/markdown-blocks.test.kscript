@@ -10,7 +10,7 @@ fn shape(source: string, anyAddress: bool = false): list<string> {
 }
 
 assert(shape("# Birds\n\nA **very _old_** [word](/a)\nhere  \nthere") == [
-    "0 heading Birds", "0 text A |very [b]()|old[bi]()| |word[](/a)| |here|\n|there",
+    "0 heading Birds", "0 text A |very [b]()|old[bi]()| |word[](/a)| here|\n|there",
 ])
 assert(shape("- a\n  1. b\n- [x] c\n\n> d\n\n---") == [
     "0 bullets ", "1 item ", "2 text a", "2 numbers ", "3 item ", "4 text b", "1 item ", "2 text c", "0 quote ", "1 text d", "0 rule ",
@@ -18,6 +18,9 @@ assert(shape("- a\n  1. b\n- [x] c\n\n> d\n\n---") == [
 assert(shape("`a*b` ~~c~~ <me@e.org> [**d**`e`](#f) ![g](/h.png)") == [
     "0 text a*b[c]()| |c[s]()| |me@e.org[](mailto:me@e.org)| |d[b](#f)|e[c](#f)| |g[p](/h.png)",
 ])
+
+// Text of one look is one piece, whatever marks stayed text in it.
+assert(shape("a \\* b & c_d [ e **f \\_ g**") == ["0 text a * b & c_d [ e |f _ g[b]()"])
 
 let made = markdown.blocks("## Old birds \{#old\}\n\n3. a\n\n4. b\n\n```js\nlet a = 1\n```")
 assert(made->map(.level) == [2, 0, 3, 0, 0, 0, 0])
