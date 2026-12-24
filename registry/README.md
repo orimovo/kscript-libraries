@@ -50,8 +50,12 @@ Publish both new files alongside the verified release. The signature is 64 raw E
 An administrator of both repositories runs this once, signed in with `gh`:
 
 ```sh
-bash tools/publisher_key.sh
+bash tools/publisher_key.sh --1password Private
 ```
+
+`--1password VAULT` keeps a copy in that vault. It is saved and read back before GitHub changes. Leave it out to keep no copy. With several 1Password accounts, set `OP_ACCOUNT` to the right one.
+
+Every run makes a new key, so a run that stopped can leave an unused copy. Keep the one whose name ends with the value of `KSCRIPT_REGISTRY_PUBLIC_KEY`.
 
 | Setting | Where |
 | --- | --- |
@@ -59,6 +63,6 @@ bash tools/publisher_key.sh
 | `KSCRIPT_REGISTRY_PUBLIC_KEY`, `KSCRIPT_REGISTRY_SIGNER_TAG`, `KSCRIPT_REGISTRY_SIGNER_SHA256` | Variables of this repository |
 | `KSCRIPT_CATALOGUE_PUBLIC_KEY` | Variable of kscript-lang. Its releases accept only this publisher |
 
-The private key goes straight from memory to GitHub. It is never shown or saved, and nobody can read it back, so there is no copy to keep safe. It is stored last: if the command stops halfway, nothing can be signed, and the same command repairs it. If it is lost or leaked, run the command with `--replace`, publish a catalogue, raise `catalogue.json` in kscript-lang to it and release KScript. An installed KScript keeps the catalogue it has, and the update brings the new key and catalogue together. A leaked key can sign for older installations until they update. One that took a higher tag from the leaked key refuses the update as a rollback: uninstall it first.
+The private key goes straight from memory to 1Password and GitHub. It is never shown or written to a file, and nobody can read it back from GitHub. It is stored there last: if the command stops halfway, nothing can be signed, and the same command repairs it. If it is lost or leaked, run the command with `--replace`, publish a catalogue, raise `catalogue.json` in kscript-lang to it and release KScript. An installed KScript keeps the catalogue it has, and the update brings the new key and catalogue together. A leaked key can sign for older installations until they update. One that took a higher tag from the leaked key refuses the update as a rollback: uninstall it first.
 
 Restrict write access to the variables, the secret and the workflow. CI checks the channel, current branch head and signer digest before passing the seed to the pinned signer. The binary being shipped never receives the seed. The native builds add only their twelve programs, so they cannot replace the catalogue before it is signed. A separate step verifies the complete index against the public pin, channel, tag and staged assets before publication. Missing or partial configuration, mismatched keys or failed verification stop both channels. Previews stay off the latest stable channel.

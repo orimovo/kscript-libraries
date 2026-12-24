@@ -359,6 +359,18 @@ class PublisherKey(RegistryFixture):
         esac
     """
 
+    OP = """#!/usr/bin/env bash
+        ! env | grep -qE '=[0-9a-f]{64}$|^OP_(CONNECT_HOST|CONNECT_TOKEN|FORMAT|DEBUG)=' || exit 3
+        printf '%s\\n' "$*" >> "$FAKE_OP_LOG"
+        case "$1:$2" in
+          vault:get) [ "$3" = "$FAKE_VAULT" ] ;;
+          item:create) cat > "$FAKE_OP_ITEM"; cat "$FAKE_OP_ITEM"; [ -z "$FAKE_OP_REFUSE" ] || { cat "$FAKE_OP_ITEM" >&2; exit 1; } ;;
+          item:get) case "$*" in *" --reveal") ;; *) echo hidden; exit ;; esac
+                    [ -z "$FAKE_OP_CHANGED" ] && sed -E 's/.*"CONCEALED","value":"([^"]*)".*/\\1/' "$FAKE_OP_ITEM" || echo other ;;
+          *) exit 2 ;;
+        esac
+    """
+
     def setUp(self):
         super().setUp()
         self.release = self.root / "release"
@@ -366,7 +378,9 @@ class PublisherKey(RegistryFixture):
         tools = self.root / "bin"
         tools.mkdir()
         (tools / "gh").write_text(textwrap.dedent(self.GH))
-        (tools / "gh").chmod(0o755)
+        (tools / "op").write_text(textwrap.dedent(self.OP))
+        for name in ("gh", "op"):
+            (tools / name).chmod(0o755)
         for name in ASSETS:
             if name.startswith("kscript-registry-") and not name.endswith(".exe"):
                 shutil.copy(CLI, self.release / name)
@@ -374,6 +388,7 @@ class PublisherKey(RegistryFixture):
         sums = "".join(f"{self.linux}  {p.name}\n" for p in sorted(self.release.iterdir()))
         (self.release / "SHA256SUMS").write_text(sums)
         self.log, self.secret = self.root / "log", self.root / "secret"
+        self.op_log, self.item = self.root / "op-log", self.root / "item"
         # The real command pins a published release. Pin this one instead.
         text = (ROOT / "tools/publisher_key.sh").read_text()
         text, count = re.subn(r"(?m)^signer_sums=[0-9a-f]{64}$",
@@ -383,7 +398,9 @@ class PublisherKey(RegistryFixture):
         self.script.write_text(text)
         self.env = os.environ | dict(PATH=f"{tools}{os.pathsep}{os.environ['PATH']}", FAKE_REFUSE="",
                                      FAKE_EXISTING="", FAKE_FAIL="", FAKE_FOREIGN="", FAKE_RELEASE=str(self.release),
-                                     FAKE_LOG=str(self.log), FAKE_SECRET=str(self.secret))
+                                     FAKE_LOG=str(self.log), FAKE_SECRET=str(self.secret), FAKE_VAULT="Private",
+                                     FAKE_OP_LOG=str(self.op_log), FAKE_OP_ITEM=str(self.item), FAKE_OP_REFUSE="",
+                                     FAKE_OP_CHANGED="")
 
     def run_command(self, *args, fail=False, trace=False, changed=False, **values):
         command = ["bash", *(["-x"] if trace else []), str(self.script), *args]
@@ -412,6 +429,33 @@ class PublisherKey(RegistryFixture):
                 ("KSCRIPT_REGISTRY_SIGNER_SHA256", libraries, self.linux),
                 ("KSCRIPT_CATALOGUE_PUBLIC_KEY", compiler, public),
             })
+
+    def test_keeps_a_checked_copy_in_1password_when_told(self):
+        self.run_command()
+        self.assertFalse(self.op_log.exists())
+        for trace in (False, True):
+            self.op_log.unlink(missing_ok=True)
+            shown = self.run_command("--1password", "Private", trace=trace)
+            seed, item = self.secret.read_text(), json.loads(self.item.read_text())
+            public = self.command("public-key", seed=seed)
+            self.assertEqual([x["value"] for x in item["fields"]], [seed, public])
+            self.assertEqual(item["fields"][0]["type"], "CONCEALED")
+            self.assertIn(public, item["title"])
+            self.assertNotIn(seed, shown + self.op_log.read_text())
+
+    def test_github_stays_unchanged_without_the_copy_in_1password(self):
+        self.run_command("--1password", fail=True)
+        self.run_command("--1password", "--replace", fail=True)
+        self.run_command("--1password", "Other", fail=True)
+        for problem in ("FAKE_OP_REFUSE", "FAKE_OP_CHANGED"):
+            with self.subTest(problem=problem):
+                shown = self.run_command("--1password", "Private", fail=True, **{problem: "1"})
+                # The stand-in repeats what it was given in its error, as a real program might.
+                self.assertNotIn(json.loads(self.item.read_text())["fields"][0]["value"], shown)
+
+    def test_1password_settings_cannot_redirect_the_copy(self):
+        self.run_command("--1password", "Private", OP_CONNECT_HOST="http://127.0.0.1", OP_CONNECT_TOKEN="x",
+                         OP_FORMAT="json", OP_DEBUG="true")
 
     def test_the_same_command_repairs_a_run_that_stopped(self):
         steps = ("KSCRIPT_REGISTRY_SIGNER_TAG", "KSCRIPT_REGISTRY_SIGNER_SHA256", "KSCRIPT_CATALOGUE_PUBLIC_KEY",
