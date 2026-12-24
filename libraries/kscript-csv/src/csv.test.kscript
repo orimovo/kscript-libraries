@@ -75,6 +75,14 @@ fn testUneven() {
     let text = "1,2,3\n4\n\n5,6"
     assert(csv.decode(text).line == 2)
     assert(csv.decode(text, uneven).rows == [["1", "2", "3"], ["4"], ["5", "6"]])
+    // Blank lines before the first row count as lines, but not as rows.
+    for text in ["\n\r\na,b\n1,2", "\n\r\na,b\r\n\r\n1,2\n\n"] {
+        assert(csv.decode(text).rows == [["a", "b"], ["1", "2"]])
+        assert(csv.decode(text, uneven).rows == [["a", "b"], ["1", "2"]])
+    }
+    assert(csv.decode("\n\na,b\n\n1").line == 5)
+    assert(csv.decode("\n\na\n\n").rows == [[""], [""], ["a"], [""]])
+    assert(csv.decode("a,b\n\n\r\r\n").error == csv.Error.lineBreak)
 }
 
 fn testMarkAtStart() {
@@ -110,6 +118,10 @@ fn testLimits() {
     let full = csv.decode("{wide}\n{wide}\n{wide->slice(0, 48500)}")
     assert(full.error == csv.Error.limit and full.line == 3)
     assert(csv.encode([['"'->repeat(600000)]]).error == csv.Error.limit)
+    // Blank lines are no rows, so only their size counts.
+    for end in ["\n", "\r\n"] {
+        assert(csv.decode("a,b\n" + end->repeat(500000) + "1,2").rows == [["a", "b"], ["1", "2"]])
+    }
     let marks = csv.decode('"'->repeat(100000))
     assert(marks.rows[0][0].length == 49999)
 }

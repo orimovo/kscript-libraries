@@ -32,7 +32,7 @@ Check `error` before you use the data. It is null on success. `line` counts line
 | Cells | Always text, headings included. Spaces, leading zeroes and Unicode stay. `"007"` stays `"007"` |
 | Quotes | A quoted cell can hold separators and line breaks. Double a quote inside it. Quotes stand around a whole cell |
 | Rows | End with LF or CRLF. Output uses CRLF between rows |
-| Blank lines | Skipped in a table of several columns. One empty cell in a table of one column, which the writer spells `""` |
+| Blank lines | Skipped when the first row that is not blank has several cells. Otherwise one empty cell, which the writer spells `""` |
 | Row lengths | All the same, unless you pass `uneven` |
 | Byte order mark | Dropped at the start |
 | Formulas | Text such as `=1+1` is kept as it is and never run. A spreadsheet can run it, so check cells from strangers before you hand it one |

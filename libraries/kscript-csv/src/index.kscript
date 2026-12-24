@@ -85,6 +85,11 @@ export fn decode(text: string, separator: Separator = comma, uneven: bool = fals
     var quoteLine = 1
     // What the rows take up as one value: each cell and each row adds 2.
     var total = 0
+    // How many blank lines the table starts with. They are no rows if it turns
+    // out to have several columns. Then blank lines between rows are skipped.
+    var blanks = 0
+    var several = false
+    var skips = false
 
     let bad = control(text)
     if bad != null { return invalid(Error.character, text->slice(0, bad)->countOf("\n") + 1, "a control character") }
@@ -102,9 +107,19 @@ export fn decode(text: string, separator: Separator = comma, uneven: bool = fals
             line += part->countOf("\n")
             continue
         }
+        if skips and part->replace("\r\n", "")->replace("\n", "") == "" {
+            line += part->countOf("\n")
+            continue
+        }
         let lines = part->split("\n")
         for n in 0..lines.length {
             let ends = n < lines.length - 1
+            if skips and (lines[n] == "" or (ends and lines[n] == "\r")) {
+                line += ends ? 1 : 0
+                continue
+            }
+            if skips { rowLine = line }
+            skips = false
             let crlf = ends and lines[n]->endsWith("\r")
             let body = crlf ? lines[n]->slice(0, -1) : lines[n]
             let quotes = body->countOf('"')
@@ -175,7 +190,13 @@ export fn decode(text: string, separator: Separator = comma, uneven: bool = fals
             if inside { continue }
             // Nothing on the line, not even an empty cell in quotes.
             let blank = fresh and body == ""
-            if not blank or rows.length == 0 or rows[0].length == 1 {
+            if not several and blanks == rows.length and row.length > 1 {
+                // Only blank lines came before the first row of several columns.
+                rows = []
+                several = true
+            }
+            if blank and blanks == rows.length { blanks += 1 }
+            if not several or not blank {
                 if rows.length == maxItems() { return invalid(Error.limit, rowLine, "more than 10,000 rows") }
                 if not uneven and rows.length > 0 and row.length != rows[0].length {
                     return invalid(Error.columns, rowLine, "{row.length} instead of {rows[0].length} cells")
@@ -189,6 +210,7 @@ export fn decode(text: string, separator: Separator = comma, uneven: bool = fals
             held = []
             closed = false
             rowLine = line
+            skips = several
         }
         if held.length > 0 {
             cell += held->join("")
