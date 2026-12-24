@@ -315,9 +315,16 @@ fn delimiterAt(source: Source, from: int, command: string): Raw {
 
 // Words inside a formula. No command works in them.
 fn wordsIn(raw: string, command: string, source: Source, at: int): string {
-    if not raw->contains("\\") and not raw->contains("$") => return raw->replace("~", "\u00a0")
+    if not raw->contains("\\") and not raw->contains("$") and not raw->contains("\{") => return raw->replace("~", "\u00a0")
     var out = ""
     for token in tokensOf(raw).tokens {
+        // Braces group and show nothing, as in the `\{\}` that ends a name.
+        if token == "\{" or token == "\}" { continue }
+        let sign = {"\\textless": "<", "\\textgreater": ">", "\\textasciicircum": "^", "\\textasciitilde": "~", "\\textquotedbl": "\"", "\\textbackslash": "\\"}->get(token, "")
+        if sign != "" {
+            out += sign
+            continue
+        }
         if token == "$" or token->startsWith("\\") and not (token in ["\\\{", "\\\}", "\\%", "\\$", "\\#", "\\&", "\\_", "\\ "]) { fault("{command} takes words, and {token} is none. End the words before it", token, source, at) }
         out += token->startsWith("\\") ? token->slice(1) : token == "~" ? "\u00a0" : token
     }

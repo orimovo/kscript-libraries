@@ -16,6 +16,11 @@ fn testWritesWhatItRead() {
     let known = {'x^{2}+\alpha': 'x^2 + \alpha', '\frac12': '\frac{1}{2}', '-1+-2': '-1 + -2', 'f\'\'(x)': 'f\'\'(x)', '1{,}000': '1{,}000', 'α ≤ β': '\alpha \leq \beta',
         '\sqrt[3]{x}': '\sqrt[3]{x}', '\sum_{i}^n x_i': '\sum_i^n x_i', 'x \not= y': 'x \neq y', '\left\{ x \right.': '\left\{ x \right.', 'a_i^2': 'a_i^2', '\binom n k': '\binom{n}{k}',
         '\text{50\% of }x': '\text{50\% of }x', '\argmax_x f': '\operatorname*{argmax}_x f', '\int\limits_0^1': '\int\limits_0^1', '\alpha x': '\alpha x', '\mathrm{d}x': '\mathrm{d}x'}
+    // Signs in words come back as they were, and braces there show nothing.
+    for source in ['\text{a < b > c ^ " -- \{ \} \_}', '\text{a {b} \textless{}c}', '\text{``x\'\'}'] {
+        let read = latex.math(source)
+        assert(latex.math(latex.mathSource(read)) == read)
+    }
     for source, written in known {
         assert(latex.mathSource(latex.math(source)) == written)
         assert(latex.mathSource(latex.math(written)) == written)
