@@ -1,38 +1,91 @@
-# Reading fenced text
+# JSON, YAML and CSV as data
 
-Install `kscript/csv` and `kscript/convert`. Import the extension under an alias distinct from the fence labels. Each fence keeps its text until the call to `convert`. CSV uses the first row as column names by default. Use `not header` to keep every row as a list.
+`kscript/convert` reads text as lists, maps, numbers and text, and writes them back. Add `kscript/csv` too. Import it under a name that no fence label uses. A fence keeps its text until the call to `convert`.
 
 ````kscript
 import "kscript/convert" as formats
 
 let settings = ```yaml
 theme: dark
-size: 12
+size: 12          # a comment
 services:
-  - name: web
-    ports:
-      - 8080
-      - 8443
-  - name: cache
-    enabled: true
+- name: web
+  ports: [8080, 8443]
+  run: |
+    install
+    start
+- {name: cache, enabled: true, note: ~}
 ```
 let config = settings->convert(from: yaml)
 echo config.size
 echo config.services[0].ports
 echo config.services[1].enabled
 
-let prices = ```csv
-fruit,price
-apple,3
-plum,5
-```
-echo prices->convert(from: csv)[0].fruit
-echo prices->convert(from: csv, not header)[0]
+interface Fruit { fruit: string, price: float? }
+let prices = "fruit;price\napple;3.5\nplum;"
+let fruit: list<Fruit> = prices->convert(from: csv, separator: semicolon, numbers: ["price"])
+echo fruit[0].price
+echo prices->convert(from: csv, not header, separator: semicolon)[0]
 
 let order = '{"fruit":"apple","count":3}'->convert(from: json)
 echo order.count
-let fallback = "bad input"->convert(from: json) catch Json => err.type
-echo fallback
+
+fn read(text: string): any => text->convert(from: yaml) catch Yaml => "{err.message} ({err.line})"
+echo read("ports:\n  - 80\n  - &web 443")
 ````
 
-Inputs are limited to 8,192 characters. JSON accepts nested objects and arrays to depth 32 and rejects duplicate keys. YAML supports block maps and sequences nested up to 32 levels. Start at column one and indent children with spaces. Use plain keys and plain text, numbers, booleans, null or double-quoted JSON strings as values. An empty mapping value with no children stays an empty string. Blank lines and whole-line comments are ignored. Quote strings containing a colon followed by a space. Inline collections, anchors and multiline scalars are outside this subset. CSV uses the limits and quoting rules of `kscript/csv`. Conversion failures can be handled with `catch Json`, `catch Csv`, `catch Yaml` or `catch Limit`.
+```kscript
+import "kscript/convert" as formats
+
+let config = {name: "web", ports: [80, 443], ready: "yes", run: "install\nstart\n"}
+echo formats.encode(config, to: yaml)
+echo formats.encode(config, to: json, indented)
+echo formats.encode([{fruit: "apple", price: 3}], to: csv)
+```
+
+| Call | Gives |
+| --- | --- |
+| `text->convert(from: json)` | The value |
+| `text->convert(from: yaml)` | The value of one document |
+| `text->convert(from: csv)` | A list of maps under the names in the first row, all text |
+| `..., not header` | A list of lists, the first row included |
+| `..., numbers: ["price"]` | Numbers in those columns, and null for an empty cell |
+| `..., separator: semicolon` | Cells split at `comma`, `semicolon`, `tab` or `pipe`. `csv.separatorOf(text)` from `kscript/csv` finds the one a file uses |
+| `formats.encode(value, to: json, indented)` | JSON with two spaces a level. Compact without `indented` |
+| `formats.encode(value, to: yaml)` | YAML on lines. Text is quoted when a reader could take it for something else |
+| `formats.encode(rows, to: csv)` | CSV from a list of lists, or of maps. Names become the first row in order of the alphabet |
+
+What `encode` writes, `convert` reads back as the same value. CSV keeps no types, so its cells come back as text, and null as an empty cell. Fields marked `hidden` stay out, as they do with `toJson`.
+
+## YAML
+
+| Read | Refused with an error |
+| --- | --- |
+| Maps and lists by indentation, also a list at the indent of its key | Tabs as indentation |
+| `[a, b]` and `{a: 1}`, over several lines too | `[a: 1]`, `{a}` and `{a: }` |
+| Plain, `'single'` and `"double"` quoted text, over several lines too | A quote that is never closed, an unknown escape |
+| `|` and `>` with `-`, `+` or an indentation | Other marks after `|` and `>` |
+| Comments after a space or on their own line | |
+| `~`, `null`, `true`, `false` and decimal numbers | `007`, `0x1F`, `0o17`, `.inf`, `.nan` and whole numbers beyond 64 bits. Quote them |
+| One document, with `---` before and `...` after it | Several documents. Split the text first |
+| | Anchors (`&a`), aliases (`*a`), tags (`!t`), merge keys (`<<`), `? ` keys and a key that is there twice |
+
+`yes`, `no`, `on`, `off`, dates and times such as `12:30` are text. A key without a value is an empty string, and `- ` without a value is an error. A tag or formula is never run.
+
+## Errors and limits
+
+| Error | Reason |
+| --- | --- |
+| `Json`, `Yaml`, `Csv` | Text that cannot be read, or a value that is no table |
+| `Limit` | More than one value can hold |
+
+`err.message` says what is wrong and `err.line` where, counted from 1. JSON has no line, so it is null. A cell that holds no number gives `err.row`, with the heading as row 1.
+
+| Format | Most |
+| --- | --- |
+| All | 1 MiB of text, and of the value it becomes |
+| JSON | 48 levels, 10,000 items in one list or object, 100,000 values |
+| YAML | 48 levels, 10,000 items in one list or map, 10,000 lines |
+| CSV | 10,000 rows with the heading, 10,000 cells in a row. As maps, each row repeats the names, so read a table of many short cells with `not header` |
+
+These are the limits of a single value in KScript. Reading takes time in proportion to the text.
