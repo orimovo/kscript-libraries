@@ -183,7 +183,7 @@ routes {
 
 ## Read a request body
 
-A handler parameter typed by an interface, such as `input: NewBook`, takes a URL-encoded form or a JSON object. Both are checked against the interface before the handler runs, and text converts to the declared type in both.
+A handler parameter typed by an interface, such as `input: NewBook`, takes a URL-encoded form or a JSON object. Both are checked against the interface before the handler runs. A form sends only text, so each field is [read as its declared type](#forms). JSON has its own types: `{"pages":"412"}` is refused for an `int`.
 
 ```text
 POST /store  Content-Type: application/json  {"title":"Dune","pages":412}
@@ -198,35 +198,86 @@ POST /store  Content-Type: application/json  {"title":"Dune","pages":412}
 | JSON that is not an object, a malformed form, or another media type or charset | 422 with a message |
 | Over 524,288 bytes | 413 |
 
-### Lists in a form
+### Forms
 
-A name that a form sends more than once is a list. A field declared as one value refuses it.
+The declared type says how each field is read. Nothing is named twice.
 
 ```kscript
 import "kscript/routes" as routes
 
-struct NewNote { title: string, tags: list<string>, related?: list<int> }
+struct NewNote { title: string, tags: list<string>, related: list<int>, pinned: bool, remind?: int }
 fn store(input: NewNote): NewNote => input
 
 routes {
-    post("/notes", store)->form(lists: ["tags", "related"], numbers: ["related"])->bodyLimit(4096)
+    post("/notes", store)->bodyLimit(4096)
 }
 ```
 
-| Form | `tags` |
-| --- | --- |
-| `title=Tea&tags=hot&tags=green` | `["hot", "green"]`, with or without `->form` |
-| `title=Tea&tags=hot` | `["hot"]` |
-| `title=Tea` | `[]` |
+| Declared | Sent | Read as |
+| --- | --- | --- |
+| `tags: list<string>` | `tags=hot&tags=green`, `tags=hot`, nothing | `["hot", "green"]`, `["hot"]`, `[]` |
+| `related: list<int>` | `related=7` | `[7]` |
+| `remind?: int` | `remind=5`, `remind=`, nothing | `5`, not sent, not sent |
+| `pinned: bool` | `pinned=on`, nothing | `true`, `false` |
+| Any field that is not a list | The name twice | Refused |
 
-| Modifier | Use |
-| --- | --- |
-| `->form(lists: ["tags"])` | One value or none is a list too. A form cannot say so itself |
-| `->form(numbers: ["related"])` | The values of a list are numbers. A field with one value needs a name here only when it may be left blank, such as `age?: int` |
-| `->form(flags: ["gift"])` | An unchecked box is `false` |
-| `->bodyLimit(4096)` | 413 for a body over that many bytes, form, JSON or other. It can only lower the 524,288 the server reads |
+The [full rules](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#read-a-form) are in the language reference. `->bodyLimit(4096)` answers 413 for a body over that many bytes, form, JSON or other. It can only lower the 524,288 the server reads.
 
-A typed handler always answers JSON. To show the form again with its messages, use [`web.form`](../kscript-web/README.md#show-a-form-again).
+### Show a refused form again
+
+`->refused(page)` calls a page of your application when the form is refused. A browser gets the page with what was typed and a message at each field. Any other caller gets the JSON above.
+
+````kscript
+import "kscript/routes" as routes
+import "kscript/view" as view
+import "kscript/web" as web
+
+type Title with [string] { min: 1, max: 40 }
+struct NewBook { title: Title, pages: int, tags: list<string>, lent: bool, code: hidden string }
+
+view BookPage(form: web.Form) {
+    ```html
+    <form method="post" action="/books">
+      <p>{form->message()}</p>
+      <label>Title <input name="title" value="{form->old("title")}"></label> <p>{form->message("title")}</p>
+      <label>Pages <input name="pages" value="{form->old("pages")}"></label> <p>{form->message("pages")}</p>
+      <label><input type="checkbox" name="tags" value="old" checked={form->chosen("tags", "old")}> Old</label>
+      <label><input type="checkbox" name="lent" checked={form->chosen("lent", "true")}> Lent out</label>
+      <label>Code <input type="password" name="code"></label> <p>{form->message("code")}</p>
+      <button>Save</button>
+    </form>
+    ```
+}
+
+fn create(): view.Html => BookPage(web.fill({pages: 100}))
+
+fn store(input: NewBook): string {
+    if input.title == "Dune" => web.refuse("title", "That title is taken")
+    return "Saved {input.title}"
+}
+
+routes {
+    get("/books/new", create)
+    post("/books", store)->refused(BookPage)
+}
+````
+
+| Case | Answer |
+| --- | --- |
+| A field is missing or wrong | The page, 422. Without a browser JSON, 422 |
+| The handler calls `web.refuse("title", "…")`, or `saved->orRefuse()` of [kscript/orm](../kscript-orm/README.md#save-sort-count-and-page) | The same |
+| The form could not be read | The page with the message for the whole form, and the status 400, 413 or 415 |
+| A guard refuses | The guard's status. The body is not read |
+| Any other failure, `throw Validation "…"` included | Its bare status, as without a page |
+
+| Rule | Detail |
+| --- | --- |
+| The page | Takes one `web.Form`, and may take path segments, `request: http.Request` and values of a provider. It cannot take the body |
+| It returns | Markup of a view, or a `web.Response` for headers of its own. Its status 200 becomes that of the form. Any other status stays |
+| Shown again | Every declared field except `hidden` and `private` ones, uploads and names that read like a secret, [listed here](../kscript-web/README.md#show-a-form-again) |
+| ⚠️ A signed-in form | Call `auth.browserPost` first in the handler, as on any route. The page is not proof of who asks. Its next proof and [Referrer-Policy](../kscript-auth/README.md#referrer-policy) are the page's: return `routes.html(…)->withHeader("Referrer-Policy", auth.referrerPolicy)` |
+
+Needs a compiler with `->refused` (after 0.16.0). To read the form yourself, use [`web.form`](../kscript-web/README.md#show-a-form-again).
 
 ### Notes
 

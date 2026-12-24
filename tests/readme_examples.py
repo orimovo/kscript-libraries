@@ -31,9 +31,10 @@ INVENTORY = {
        "middleware net policy process query router search shared storage style test xml docs-site static-site",
     2: "ai crypto desktop docker html openapi providers redis release sql view convert job auth",
     3: "http i18n migration server io terminal web",
-    4: "calendar orm mail",
-    5: "",
-    6: "component queue routes",
+    4: "calendar mail",
+    5: "orm",
+    6: "component queue",
+    7: "routes",
 }
 # What a person types.
 TYPED = {"terminal:1": b"Joan\n2\nyes\n", "terminal:2": b"7\n42\n"}
@@ -166,7 +167,7 @@ assert(sql.migrate([sql.migration(1, [
     "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT NOT NULL, pages INTEGER NOT NULL, price REAL, shelf TEXT NOT NULL)"
 ], ["DROP TABLE books"])]).ok)
 '''
-    if case == "orm:4":
+    if case == "orm:5":
         return '''import "kscript/sql" as sql
 assert(sql.migrate([sql.migration(1, [
     "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)",
@@ -293,10 +294,22 @@ def exercise(cli, service, root, case, code, first):
                 verify(send(address, b"GET /sign-in HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"Sign in")
                 verify(send(address, b"GET /account HTTP/1.1\r\n" + HOST + b"\r\n"), 403)
             elif case == "routes:6":
-                for form, tags in ((b"title=Tea&tags=hot&tags=green", ["hot", "green"]), (b"title=Tea&tags=hot", ["hot"]), (b"title=Tea", [])):
-                    status, reply = submit(address, b"/notes", form)
-                    assert status == 200 and json.loads(reply) == {"title": "Tea", "tags": tags, "related": []}, reply
+                empty = {"title": "Tea", "tags": [], "related": [], "pinned": False}
+                for form, sent in ((b"&tags=hot&tags=green&remind=5", {"tags": ["hot", "green"], "remind": 5}),
+                                   (b"&tags=hot&related=7&pinned=on", {"tags": ["hot"], "related": [7], "pinned": True}), (b"&remind=", {})):
+                    status, reply = submit(address, b"/notes", b"title=Tea" + form)
+                    assert status == 200 and json.loads(reply) == {**empty, **sent}, reply
                 assert submit(address, b"/notes", b"title=" + b"a" * 4096)[0] == 413
+            elif case == "routes:7":
+                page = send(address, b"GET /books/new HTTP/1.1\r\n" + HOST + b"\r\n")
+                assert page.startswith(b"HTTP/1.1 200 ") and b'name="pages" value="100"' in page, page
+                status, page = submit(address, b"/books", b"title=%3CTea%3E&pages=x&tags=old&code=4711", b"Accept: text/html\r\n")
+                assert status == 422 and b'value="&lt;Tea&gt;"' in page and b'value="old" checked' in page and b"4711" not in page, page
+                status, reply = submit(address, b"/books", b"title=&pages=x&code=4711")
+                assert status == 422 and [problem["path"] for problem in json.loads(reply)["problems"]] == ["pages", "title"], reply
+                status, page = submit(address, b"/books", b"title=Dune&pages=412&code=4711", b"Accept: text/html\r\n")
+                assert status == 422 and b"That title is taken" in page and b"4711" not in page, page
+                assert submit(address, b"/books", b"title=Tea&pages=3&code=4711") == (200, b"Saved Tea")
             elif case == "web:3":
                 page = send(address, b"GET /books/new HTTP/1.1\r\n" + HOST + b"\r\n")
                 assert page.startswith(b"HTTP/1.1 200 ") and b'name="pages" value="100"' in page, page

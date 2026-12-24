@@ -662,9 +662,9 @@ export fn update(self: Model, id: any, changes: map? = null, named?: Self.Partia
     return labelled(item, sql.execute(text, params: clause.params), record.values, id)
 }
 
-/// The write itself when it was saved, and otherwise the end of the request: `Book->create(input)->orRefuse()`. A value another row has (`unique`) or a broken rule (`check`) throws `Validation` with the field it is about, which kscript/routes answers with 422, or with the page of `->refused(page)`. Anything else that stopped it is no fault of the input, so it throws `Unavailable`. A change of a row that is not there counts as saved, with `affected: 0`.
-export fn orRefuse(self: Mutation): Mutation {
-    if self.ok { return self }
+/// How many rows a write saved, or the end of the request when it was refused: `Book->create(input)->orRefuse()`. A value another row has (`unique`) or a broken rule (`check`) throws `Validation` with the field it is about, which kscript/routes answers with 422, or with the page of `->refused(page)`. Anything else that stopped it is no fault of the input, so it throws `Unavailable`. A change of a row that is not there gives 0.
+export fn orRefuse(self: Mutation): int {
+    if self.ok { return self.affected }
     let field = self.field ?? ""
     if field == "" or not (self.code in ["unique", "check"]) => throw Unavailable "Model write failed"
     throw {type: "Validation", message: "The database refused a field", errors: [{code: self.code, path: field, expected: ""}]}
