@@ -147,6 +147,8 @@ fn sentence(code: string, expected: string, fields: list<string>): string {
     if code == "KS_PRIVATE" => return "This field cannot be set."
     if fields.length > 0 => return "Check these fields together: {fields->join(", ")}."
     if code == "KS_ENUM" => return "Choose one of the listed values."
+    // The right type, such as 0 for `int with { min: 1 }`, but not an allowed value.
+    if code == "KS_REFINEMENT" => return "This value is too short, too long, out of range or not in the right form."
     let kind = expected->endsWith("?") ? expected->slice(0, expected.length - 1) : expected
     if kind == "list" or kind->endsWith("[]") => return "Send a list of values."
     let natives = {
@@ -157,13 +159,14 @@ fn sentence(code: string, expected: string, fields: list<string>): string {
         date: "Enter a date.", time: "Enter a time.", datetime: "Enter a date and time."
     }
     if natives->has(kind) => return natives[kind]
-    return code == "KS_REFINEMENT" ? "This value is too short, too long, out of range or not in the right form." : "This value is not in the right form."
+    return "This value is not in the right form."
 }
 
 fn toProblem(raw: map): Problem {
     let path = declared(raw->get("path", ""))
-    let expected = expectedType(raw)
     let code = declared(raw->get("code", ""))
+    // The type of a private field is as private as the field.
+    let expected = code == "KS_PRIVATE" ? "" : expectedType(raw)
     let named: list = raw->get("fields", []) catch => []
     let fields: list<string> = named->map(fn(name) => declared(name))->filter(fn(name) => name != "")->take(64)
     let found: Problem = {path: path, expected: expected, message: sentence(code, expected, fields), code: code}
@@ -382,8 +385,9 @@ fn number(raw: string): any {
 ///
 /// A form sends only text and says nothing about types. A name it sent more
 /// than once is a list. Name the rest: `lists` is always a list, of one value
-/// or none too, `numbers` is read as numbers and `flags` is a checkbox, false
-/// when it was not sent. JSON has its own types, so the names do not touch it.
+/// or none too, `numbers` is read as numbers, a blank one as not sent, and
+/// `flags` is a checkbox, false when it was not sent. JSON has its own types,
+/// so the names do not touch it.
 @example {
     import "kscript/http" as http
 
@@ -400,7 +404,7 @@ export fn body(request: http.Request, lists?: list<string>, numbers?: list<strin
     let known = media in ["application/json", "application/x-www-form-urlencoded"] and charset == "charset=utf-8"
     if not known or request.method in [http.Method.GET, http.Method.HEAD] => return unread(http.unsupportedMediaType, "Send application/json or application/x-www-form-urlencoded in UTF-8.")
     if media == "application/json" {
-        let value = request.body->parseJson() catch Type => return unread(http.badRequest, "This is not valid JSON, or it holds too much: at most 10000 items in one list or object, 100000 values and 48 levels.")
+        let value = request.body->parseJson() catch Type => return unread(http.badRequest, "This is not valid JSON, has a name twice or a number out of range, or holds too much: at most 10000 items in one list or object, 100000 values and 48 levels.")
         if value->type() != "map" => return unread(http.unprocessableContent, "Send one JSON object.")
         return {status: http.ok, values: value, message: ""}
     }
@@ -420,8 +424,10 @@ export fn body(request: http.Request, lists?: list<string>, numbers?: list<strin
     let numeric = numbers ?? []
     var fields = {}
     for key, values in sent {
+        let single = values.length == 1 and not (key in many)
         let typed = key in numeric ? values->map(fn(raw) => number(raw)) : values
-        fields = fields->set(key, values.length > 1 or key in many ? typed : typed[0])
+        // A browser sends an empty text for a number nobody filled in.
+        if not (single and key in numeric and values[0]->isBlank()) => fields = fields->set(key, single ? typed[0] : typed)
     }
     for key in many { if not fields->has(key) => fields = fields->set(key, []) }
     for key in flags ?? [] {
@@ -439,12 +445,15 @@ export fn body(request: http.Request, lists?: list<string>, numbers?: list<strin
 fn showable(name: string): bool {
     let plain = name->lower()->replace("_", "")->replace("-", "")
     let secrets = ["password", "passwd", "pwd", "passphrase", "passcode", "secret", "token", "csrf", "apikey", "cvv", "cvc", "onetimecode"]
-    return not name->startsWith("_") and secrets->count(fn(word) => plain->contains(word)) == 0
+    return not name->startsWith("_") and not (plain in ["pass", "pin", "otp"]) and secrets->count(fn(word) => plain->contains(word)) == 0
 }
 
 fn showing(values: map, names: list<string>): map {
     var shown = {}
-    for name in names { if showable(name) and values->has(name) => shown = shown->set(name, values[name]) }
+    for name in names {
+        // A value the application marked `hidden` stays out as well.
+        if showable(name) and values->has(name) and not values[name]->isHidden() => shown = shown->set(name, values[name])
+    }
     return shown
 }
 
@@ -481,7 +490,9 @@ export fn form(request: http.Request, keep?: list<string>, lists?: list<string>,
         return {browser: browser, status: read.status, values: null, shown: {}, problems: [reason]}
     }
     let values: map = read.values
-    return {browser: browser, status: http.ok, values: values, shown: showing(values, keep ?? []), problems: []}
+    // A number is shown as it was typed: 1.50 does not become 1.5.
+    let typed: map = posted and numbers != null ? body(request, lists: lists, flags: flags).values ?? {} : values
+    return {browser: browser, status: http.ok, values: values, shown: showing(typed, keep ?? []), problems: []}
 }
 
 /// A form filled by the application, for the first visit or an edit page. A

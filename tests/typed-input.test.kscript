@@ -91,6 +91,27 @@ assert(found[4].fields == ["from", "to"])
 assert(found->count(fn(p) => p.message == "") == 0)
 assert(problems({mail: "a@example.test"})->map(.path) == ["from", "rooms", "to"])
 
+// A value of the right type that breaks a rule is not told to be of that type.
+struct Room { beds: int with { min: 1 }, code: string with { min: 4 } }
+fn room(values: any): list<string> {
+    let room: Room = values catch Type => return web.problems(err)->map(.message)
+    return []
+}
+let ruled = room({beds: 0, code: "a"})
+let mistyped = room({beds: "x", code: 7})
+assert(ruled.length == 2 and mistyped.length == 2)
+assert(ruled[0] == ruled[1] and not (ruled[0] in mistyped))
+
+// A private field that a request names is refused without its type.
+struct Ledger { owner: string, note?: private string, code: hidden string }
+fn ledger(values: any): list<web.Problem> {
+    let ledger: Ledger = values catch Type => return web.problems(err)
+    return []
+}
+let closed = ledger({owner: "a", note: "x"})
+assert(closed->map(.path) == ["code", "note"])
+assert(closed->map(.expected) == ["string", ""])
+
 // A body is read once, for a form or JSON, and says why it could not be read.
 fn posted(body: string, type: string = "application/x-www-form-urlencoded", accept: string = "text/html"): http.Request {
     return {status: http.ok, method: http.Method.POST, path: "/", query: "", headers: {"content-type": type, accept: accept}, body: body}
@@ -106,6 +127,8 @@ for refused in [[posted("a=%zz"), http.badRequest], [posted("a"), http.badReques
     assert(result.status == refused[1] and result.values == null and result.message != "")
 }
 assert(web.body(posted("\{\"a\":[1]\}", type: "application/json"), lists: ["b"], numbers: ["a"]).values == {a: [1]})
+// A number nobody filled in was not sent. A blank text or item of a list was.
+assert(web.body(posted("a=&b=+&c=&d=&d=1&e="), lists: ["c"], numbers: ["a", "b", "c", "d"]).values == {c: [""], d: ["", 1], e: ""})
 
 // Only named fields are kept to show again, and never one that looks like a secret.
 let form = web.form(posted("title=a&note=b&password=p&newPassword=p&apiToken=t&_token=c&csrf=c&clientSecret=s"),
@@ -114,11 +137,19 @@ assert(form.browser and form.shown == {title: "a"})
 assert(form.values?.password == "p")
 assert(form->old("title") == "a" and form->old("note") == "" and form->old("password") == "")
 assert(not form->chosen("title", "b") and form->chosen("title", "a"))
-for name in ["userPassword", "db_pwd", "pass-phrase", "API_KEY", "card-cvc", "XCsrf", "_scope"] { assert(web.fill({n: 1}->set(name, "x")).shown == {n: 1}) }
+for name in ["userPassword", "db_pwd", "pass-phrase", "API_KEY", "card-cvc", "XCsrf", "_scope", "pass", "PIN", "otp"] { assert(web.fill({n: 1}->set(name, "x")).shown == {n: 1}) }
 assert(web.fill({password: "p", n: 3, on: true, tags: ["a", "b"]}).shown == {n: 3, on: true, tags: ["a", "b"]})
 assert(web.fill({tags: ["a"]})->chosen("tags", "a") and web.fill({n: 3})->old("n") == "3" and web.fill()->old("n") == "")
+assert(web.fill({passenger: "p", spin: 1}).shown == {passenger: "p", spin: 1})
+// A number is shown as it was typed, while the binding gets the number.
+let typed = web.form(posted("price=1.50&seats=07&ids=1.0&ids=2&lent=on"), keep: ["price", "seats", "ids", "lent"], numbers: ["price", "ids"], flags: ["lent"])
+assert(typed.values == {price: 1.5, seats: "07", ids: [1.0, 2], lent: true})
+assert(typed->old("price") == "1.50" and typed->chosen("ids", "1.0") and typed->chosen("lent", "true"))
 // A refused form keeps what may be shown, and nothing else.
 struct Card { number: hidden string with { min: 12 }, name: string with { min: 1 } }
+// An edit page can be filled from a record. Its hidden fields stay out.
+let stored: Card = {number: "411111111111", name: "Ada"}
+assert(web.fill(stored).shown == {name: "Ada"} and web.fill(stored)->old("number") == "")
 fn card(body: string): web.Form {
     let form = web.form(posted(body), keep: ["name"])
     let card: Card = form.values catch Type => return form->refused(err)

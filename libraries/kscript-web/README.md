@@ -55,7 +55,7 @@ fn create(ctx: web.Context): web.Response {
 }
 ```
 
-The reply lists every problem, and opens with the first one. It names declared fields and types, never submitted text.
+The reply lists every problem, up to 64, and opens with the first one. It names declared fields and types, never submitted text.
 
 ```json
 {
@@ -70,7 +70,7 @@ The reply lists every problem, and opens with the first one. It names declared f
 | Part | Meaning |
 | --- | --- |
 | `path` | The field, such as `lines[2].sku`. Empty for the data as a whole |
-| `expected` | The declared type |
+| `expected` | The declared type. Empty for a private field and for a query value |
 | `message` | For a person. The words may change between versions, so test `path` and `expected` |
 | `fields` | Only for a rule that compares fields, such as `["from", "to"]` |
 
@@ -124,20 +124,20 @@ A form sends only text, so the names say how to read it. `web.body(request, …)
 | Name | Reads as |
 | --- | --- |
 | `lists` | A list, also for one value or none. A name sent twice is always a list |
-| `numbers` | `int` or `float` |
+| `numbers` | `int` or `float`. A blank one counts as not sent, so it suits `pages?: int` |
 | `flags` | `true` or `false` for a checkbox, `false` when it was not sent |
 | `keep` | Fields the page may show again. Nothing else is |
 
 | Call | Gives |
 | --- | --- |
-| `form->old("title")` | The text to put back in the field |
+| `form->old("title")` | The text to put back in the field, as it was typed |
 | `form->chosen("tags", "old")` | Whether a box or option was chosen |
 | `form->message("title", "Give it a title")` | The message beside a field, in your own words if you pass them. Without a name, the message for the whole form |
 | `form->problem("title", "That title is taken")` | The form with a problem your code found |
 
-⚠️ List only fields that may be shown in `keep`. Leave out passwords, hidden inputs and `hidden` fields. A name that starts with `_` or contains `password`, `passwd`, `pwd`, `passphrase`, `passcode`, `secret`, `token`, `csrf`, `apikey`, `cvv`, `cvc` or `onetimecode` is never kept, even when listed. A handler that takes a typed parameter, such as `input: NewBook`, always answers JSON.
+⚠️ List only fields that may be shown in `keep`. Leave out passwords, hidden inputs and `hidden` fields: a posted text does not say that its field is hidden. A name that starts with `_`, is `pass`, `pin` or `otp`, or contains `password`, `passwd`, `pwd`, `passphrase`, `passcode`, `secret`, `token`, `csrf`, `apikey`, `cvv`, `cvc` or `onetimecode` is never kept, even when listed. A handler that takes a typed parameter, such as `input: NewBook`, always answers JSON.
 
-With the sign-in of [kscript/auth](../kscript-auth/README.md#browser-sessions), check `auth.browserPost` before you show the page again, and pass the proof it accepted to the page as its own parameter.
+With the sign-in of [kscript/auth](../kscript-auth/README.md#browser-sessions), check `auth.browserPost` before you show the page again, and pass the proof it accepted to the page as its own parameter. Send the page with its [Referrer-Policy](../kscript-auth/README.md#referrer-policy), as in `form->again(…)->withHeader("Referrer-Policy", auth.referrerPolicy)`, or the next post is refused.
 
 | Cannot be read | Status |
 | --- | --- |

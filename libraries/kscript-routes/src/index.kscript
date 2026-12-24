@@ -542,7 +542,9 @@ export fn reject(self: Scope, name: string): bool {
             return http.respond(request, kept ? body.status : http.unprocessableContent, web.unreadable(body.message), contentType: "application/json")
         }
     }
-    return http.respond(request, http.unprocessableContent, web.invalidInput({path: name, code: "KS_FIELD"}), contentType: "application/json")
+    // The compiler does not say which: the query has no such name, or its text does not convert.
+    let code = param(self, name) == null ? "KS_FIELD" : "KS_TYPE"
+    return http.respond(request, http.unprocessableContent, web.invalidInput({path: name, code: code}), contentType: "application/json")
 }
 
 /// A body that does not match the declared interface. The reply names each

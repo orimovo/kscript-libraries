@@ -285,6 +285,10 @@ def exercise(command, cwd, fixture):
             # A repeated control field is never a list. JSON says what is a list itself.
             refusal(address, b"/choices", b"title=T&_token=a&_token=b", FORM, error="unreadable")
             assert refusal(address, b"/choices", b'{"title":"T"}', JSON) == {"tags": "string[]"}
+            # A query value that does not convert is not reported as a missing one.
+            missing = json.loads(post(address, b"/choices", b"{}", JSON)[2])
+            wrong = json.loads(send(address, b"GET /paged?page=x HTTP/1.1\r\n" + HOST + b"\r\n").partition(b"\r\n\r\n")[2])
+            assert wrong["path"] == "page" and wrong["message"] not in {problem["message"] for problem in missing["problems"]}, wrong
             for path in (b"POST /closed", b"POST /closed/small"):
                 check(path, 403, headers=FORM, payload=b"title=T")
             # A guard after the modifier keeps the named lists.

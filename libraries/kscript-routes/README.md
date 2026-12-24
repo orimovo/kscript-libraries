@@ -193,7 +193,7 @@ POST /store  Content-Type: application/json  {"title":"Dune","pages":412}
 | --- | --- |
 | Fits the interface | The handler runs |
 | Wrong or missing fields | 422 with [every problem](../kscript-web/README.md#typed-input): path, expected type and a message |
-| JSON that does not parse, repeats a key, or holds over 48 levels, 10,000 items in one list or 100,000 values | 400 with a message |
+| JSON that does not parse, repeats a key, has a number out of range, or holds over 48 levels, 10,000 items in one list or 100,000 values | 400 with a message |
 | A form over 8,192 characters or 128 fields | 413 with a message |
 | JSON that is not an object, a malformed form, or another media type or charset | 422 with a message |
 | Over 524,288 bytes | 413 |
@@ -222,7 +222,7 @@ routes {
 | Modifier | Use |
 | --- | --- |
 | `->form(lists: ["tags"])` | One value or none is a list too. A form cannot say so itself |
-| `->form(numbers: ["related"])` | The values of a list are numbers. A field with one value needs no name here |
+| `->form(numbers: ["related"])` | The values of a list are numbers. A field with one value needs a name here only when it may be left blank, such as `age?: int` |
 | `->form(flags: ["gift"])` | An unchecked box is `false` |
 | `->bodyLimit(4096)` | 413 for a body over that many bytes, form, JSON or other. It can only lower the 524,288 the server reads |
 

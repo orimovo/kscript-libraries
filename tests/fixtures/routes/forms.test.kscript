@@ -21,6 +21,7 @@ struct Booking {
 fn choose(input: Choices): Choices => input
 policy Tagged(failure: http.notFound) { fn allowed(request: http.Request): bool => request.headers->get("x-tagged", "") == "1" }
 fn raw(): string => "raw"
+fn paged(page: int = 1): string => "page {page}"
 fn never(request: http.Request): bool => false
 
 // A page that shows its own form again. It lists what it may send back.
@@ -59,6 +60,7 @@ routes {
     post("/closed/small", choose)->use(never)->bodyLimit(1)
     post("/small", choose)->bodyLimit(200)
     post("/small/raw", raw)->bodyLimit(20)
+    get("/paged", paged)
     get("/book", create)
     post("/book", book)
 }
