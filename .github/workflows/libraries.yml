@@ -61,6 +61,7 @@ jobs:
       - run: test -z "$(git ls-files '*.vsix')"
       - run: python3 -B tests/builds.py
       - run: python3 -B tests/catalog.py
+      - run: python3 -B tests/programs.py
       - run: python3 -B tests/compiler_range.py
       - run: python3 -B tests/orm_sql.py
       - id: list
@@ -199,16 +200,24 @@ jobs:
           if-no-files-found: error
 
   # The window program. Its toolkit needs a newer compiler than the services.
-  # Not released yet: this only builds and tests it.
+  # Then an app is packed with it, looked into and opened, each on its own system.
   desktop:
+    needs: discover
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2022]
+        include:
+          - { os: ubuntu-24.04, platform: linux-x64 }
+          - { os: ubuntu-24.04-arm, platform: linux-arm64 }
+          - { os: macos-15-intel, platform: macos-x64 }
+          - { os: macos-15, platform: macos-arm64 }
+          - { os: windows-2022, platform: windows-x64 }
+          - { os: windows-11-arm, platform: windows-arm64 }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 40
     env:
       RUSTUP_TOOLCHAIN: 1.95.0
+      PLATFORM: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -216,10 +225,54 @@ jobs:
       - run: rustup toolchain install 1.95.0 --profile minimal --component clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          key: ${{ matrix.platform }}
           workspaces: desktop
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-      - run: cargo clippy --locked --all-targets --manifest-path desktop/Cargo.toml -- -D warnings
-      - run: cargo test --locked --manifest-path desktop/Cargo.toml
+      - name: Test and build the window program
+        shell: bash
+        run: bash tools/window_program.sh "$PLATFORM"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: native-desktop-${{ matrix.platform }}
+          path: target-artifacts
+          if-no-files-found: error
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: orimovo/kscript-lang
+          ref: ${{ needs.discover.outputs.compiler }}
+          path: toolchain
+          persist-credentials: false
+      - name: Open windows, and pack and open an app
+        shell: bash
+        run: bash tools/test_windows.sh "$PLATFORM"
+
+  # The digests of the programs that a command gets from this release. They are
+  # part of the catalogue, so its signature covers them.
+  programs:
+    needs: [catalog, companions, companion-linux, desktop]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: library-catalog
+          path: target/catalog
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: native-*
+          path: target/native
+          merge-multiple: true
+      # The maintenance release goes out as the reviewed base has it.
+      - if: ${{ !inputs.stable_editor }}
+        run: python3 -B tools/programs.py target/catalog target/native --tag "catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: release-catalog
+          path: target/catalog
+          if-no-files-found: error
 
   libraries:
     needs: [discover, catalog, companion-linux]
@@ -349,7 +402,7 @@ jobs:
   # The one check the shared Mergify queue requires (orimovo/mergify-config).
   ci-ok:
     if: always()
-    needs: [discover, build, catalog, companion-linux, companions, desktop, libraries, view-releases, relay, versions]
+    needs: [discover, build, catalog, companion-linux, companions, desktop, programs, libraries, view-releases, relay, versions]
     permissions:
       actions: read
     runs-on: ubuntu-24.04
@@ -373,7 +426,7 @@ jobs:
       - run: python3 -B tools/releases.py --publish
 
   publish:
-    needs: [tag, catalog, companions, companion-linux]
+    needs: [tag, catalog, programs]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
@@ -387,7 +440,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          name: library-catalog
+          name: release-catalog
           path: catalog
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -395,18 +448,23 @@ jobs:
           path: native
           merge-multiple: true
       - id: collect
-        name: Collect the six verified platform pairs
+        name: Collect the verified programs of the six systems
         working-directory: catalog
         run: |
           set -euo pipefail
           sha256sum --check --strict SHA256SUMS
-          for tool in services registry; do
+          for tool in services registry desktop; do
             for platform in linux-{x64,arm64} macos-{x64,arm64} windows-{x64,arm64}.exe; do
               # By name, so that a native build cannot replace the catalogue before it is signed.
               mv "../native/kscript-$tool-$platform" .
               sha256sum "kscript-$tool-$platform" >> SHA256SUMS
             done
           done
+          # What a command will look for is what goes out.
+          jq -r '.programs[]?[] | "\(.sha256)  \(.name)"' kscript-libraries-v1.json > "$RUNNER_TEMP/programs"
+          if [[ "$STABLE_EDITOR" != true || -s "$RUNNER_TEMP/programs" ]]; then
+            sha256sum --check --strict "$RUNNER_TEMP/programs"
+          fi
       - id: signer
         name: Check release eligibility and fetch the independently pinned signer
         env:
@@ -476,8 +534,8 @@ jobs:
           tag="catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
           shopt -s nullglob
           archives=(library-*.zip)
-          if (( ${#archives[@]} )); then
-            jq -e --arg tag "$tag" 'all(.artifacts[]; .tag == $tag)' kscript-libraries-v1.json || {
+          if (( ${#archives[@]} )) || [[ "$STABLE_EDITOR" != true ]]; then
+            jq -e --arg tag "$tag" 'all(.artifacts[]?, .programs[]?[]; .tag == $tag)' kscript-libraries-v1.json || {
               echo "Re-run all jobs to regenerate the catalogue for this attempt."
               exit 1
             }
@@ -486,4 +544,4 @@ jobs:
           gh release create "$tag" --verify-tag "${flags[@]}" \
             --title "KScript libraries $tag" \
             --notes "Libraries, extension and optional prebuilt tools from $GITHUB_SHA. Signed with Ed25519: verify with your independently pinned publisher key." \
-            kscript-libraries-v1.json kscript-ide.vsix SHA256SUMS kscript-services-* kscript-registry-* "${archives[@]}"
+            kscript-libraries-v1.json kscript-ide.vsix SHA256SUMS kscript-services-* kscript-registry-* kscript-desktop-* "${archives[@]}"

@@ -3,6 +3,7 @@
 
     python3 -B tests/desktop_samples.py KSCRIPT                  with a stand-in for the window program
     python3 -B tests/desktop_samples.py KSCRIPT WINDOW_PROGRAM   with real windows, for some seconds"""
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,10 @@ import tempfile
 import time
 
 from window import drawn, opening, ops, program, step
+from window_program import SOURCE
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import programs
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -163,6 +168,39 @@ echo ui.window("Card", card, cards.NoteCard.ui).open
     assert output.strip() == "true", output
 
 
+def released(kscript, folder, app, window):
+    """A rehearsal of a release: the command finds the window program by itself.
+    Its download is the one step left out, so the file is put where it would go."""
+    catalogue, native = folder / "release", folder / "native"
+    catalogue.mkdir()
+    native.mkdir()
+    data = Path(os.environ["KSCRIPT_CATALOG"]).read_bytes()
+    (catalogue / programs.CATALOG).write_bytes(data)
+    (catalogue / "SHA256SUMS").write_text(f"{sha256(data).hexdigest()}  {programs.CATALOG}\n")
+    here = f"{'macos' if sys.platform == 'darwin' else 'linux'}-{'arm64' if os.uname().machine in ('arm64', 'aarch64') else 'x64'}"
+    for name in programs.NAMES:
+        for system in programs.SYSTEMS:
+            file = native / (f"kscript-{name}-{system}" + (".exe" if "windows" in system else ""))
+            file.write_bytes(programs.HEAD[system.split("-")[0]] + b"stands in")
+    shutil.copy(window, native / f"kscript-desktop-{here}")
+    programs.add(catalogue, native, "catalog/1.1")
+    home = folder / "home"
+    entry = json.loads((catalogue / programs.CATALOG).read_bytes())["programs"]["desktop"][here]
+    place = home / "programs" / entry["sha256"]
+    place.mkdir(parents=True)
+    for part in (home, home / "programs", place):
+        part.chmod(0o700)
+    shutil.copy(window, place / "KScript")
+    (place / "KScript").chmod(0o700)
+    env = os.environ | {"KSCRIPT_CATALOG": str(catalogue / programs.CATALOG), "KSCRIPT_HOME": str(home)}
+    (app / "real.kscript").write_text(SOURCE)
+    for args in (["lock", "real.kscript"], ["real.kscript"], ["build", "real.kscript", "--app"]):
+        done = subprocess.run([kscript, *args], cwd=app, env=env, capture_output=True, text=True, timeout=120)
+        assert done.returncode == 0, (args, done)
+        if args == ["real.kscript"]:
+            assert done.stdout.split() == ["7,30", "30"], done
+
+
 def real(kscript, app, window):
     """Each sample opens and stays open until somebody closes it."""
     for name in ("counter", "recipes", "life"):
@@ -195,6 +233,9 @@ def main():
         if "KSCRIPT_CATALOG" in os.environ:
             made(kscript, folder, window)
             print("kscript make for windows ok")
+            if window:
+                released(kscript, folder, app, window)
+                print("a release with the window program ok")
 
 
 if __name__ == "__main__":
