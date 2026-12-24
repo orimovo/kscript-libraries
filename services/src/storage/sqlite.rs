@@ -1,7 +1,7 @@
 use super::open::Levels;
 use super::{
     BIND, CACHE_SIZE, Driver, ERROR, INVALID, LIMIT, MAX_PARAMS, MAX_SQL, Request, Result, Rows,
-    UNAVAILABLE, Value,
+    UNAVAILABLE, UNDONE, Value,
 };
 use crate::flight::Flight;
 use rusqlite::{
@@ -26,7 +26,10 @@ pub(super) struct Sqlite {
     internal: Arc<AtomicBool>,
 }
 
-fn error(e: rusqlite::Error) -> &'static str {
+/// Marks a file as a database of KScript: KSQL.
+pub(super) const ID: i32 = 0x4b53514c;
+
+pub(super) fn error(e: rusqlite::Error) -> &'static str {
     match e.sqlite_error_code() {
         Some(ErrorCode::ConstraintViolation) => "sql_constraint",
         Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => "sql_busy",
@@ -53,6 +56,14 @@ fn authorize(ctx: AuthContext<'_>, internal: bool) -> Authorization {
         | AlterTable { .. }
         | Reindex { .. } => true,
         Transaction { .. } | Savepoint { .. } => internal,
+        // These only tell how a table is made.
+        Pragma { pragma_name, .. } => {
+            internal
+                || matches!(
+                    pragma_name,
+                    "table_xinfo" | "index_list" | "index_xinfo" | "foreign_key_list"
+                )
+        }
         Function { function_name } => matches!(
             function_name.to_ascii_lowercase().as_str(),
             "abs" | "avg" | "coalesce" | "count" | "date" | "datetime" | "glob" | "ifnull"
@@ -93,8 +104,11 @@ impl Sqlite {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            if meta.mode() & 0o077 != 0 || meta.nlink() != 1 {
+            if meta.nlink() != 1 {
                 return Err(UNAVAILABLE);
+            }
+            if meta.mode() & 0o077 != 0 {
+                return Err(super::adopt::MODE);
             }
         }
         let mut db = Connection::open_with_flags(
@@ -108,7 +122,6 @@ impl Sqlite {
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(error)?;
-        const ID: i32 = 0x4b53514c; // KSQL
         match tx
             .query_row("PRAGMA application_id", [], |row| row.get::<_, i32>(0))
             .map_err(error)?
@@ -120,7 +133,7 @@ impl Sqlite {
                     })
                     .map_err(error)?;
                 if !empty {
-                    return Err("invalid_database");
+                    return Err(super::adopt::FOREIGN);
                 }
                 tx.pragma_update(None, "application_id", ID)
                     .map_err(error)?;
@@ -158,6 +171,22 @@ impl Sqlite {
         if !request.atomic() {
             return request.apply(&mut &self.db);
         }
+        let Request::Migrations(plan) = &request else {
+            return self.atomic(request, false);
+        };
+        if !plan.rebuilds() {
+            return self.atomic(request, false);
+        }
+        // It has no effect inside a transaction.
+        self.control("PRAGMA foreign_keys=OFF")?;
+        let result = self.atomic(request, true);
+        self.control("PRAGMA foreign_keys=ON")?;
+        result
+    }
+
+    /// With `unchecked`, SQLite looks at every foreign key once at the end.
+    fn atomic(&mut self, request: Request<'_>, unchecked: bool) -> Result<Vec<String>> {
+        let tentative = request.tentative();
         self.internal.store(true, Ordering::Relaxed);
         let tx = self
             .db
@@ -168,6 +197,12 @@ impl Sqlite {
         self.internal.store(true, Ordering::Relaxed);
         // A failed statement or commit rolls back on drop.
         let reply = result?;
+        if tentative && UNDONE.contains(&reply[0].as_str()) {
+            return Ok(reply);
+        }
+        if unchecked && super::adopt::broken(&tx)? {
+            return Err("sql_constraint");
+        }
         tx.commit().map_err(error)?;
         Ok(reply)
     }
@@ -339,7 +374,7 @@ impl Driver for &Connection {
     }
 
     fn query(&mut self, text: &str, args: &[Value<'_>]) -> Result<Rows> {
-        let mut stmt = prepare(self, text, args)?;
+        let stmt = prepare(self, text, args)?;
         if !stmt.readonly() {
             return Err(INVALID);
         }
@@ -356,5 +391,38 @@ impl Driver for &Connection {
             WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY type, name",
             &[],
         )
+    }
+
+    fn tables(&mut self) -> Result<Rows> {
+        self.query(
+            "SELECT name FROM sqlite_schema
+            WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name",
+            &[],
+        )
+    }
+
+    fn recorded(&mut self) -> Result<bool> {
+        let found = self.query(
+            "SELECT name FROM sqlite_schema WHERE name = '_kscript_migrations'",
+            &[],
+        )?;
+        Ok(!found.cells().is_empty())
+    }
+
+    // `Sqlite::run` turned the keys off before the transaction began.
+    fn rebuild(&mut self) -> Result<()> {
+        Ok(())
+    }
+
+    fn drop_table(&mut self, quoted: &str) -> Result<()> {
+        self.execute(&format!("DROP TABLE {quoted}"), &[]).map(|_| ())
+    }
+
+    fn describe(&mut self) -> Result<Vec<String>> {
+        super::adopt::describe(self)
+    }
+
+    fn differs(&mut self, statements: &[&str]) -> Result<Vec<String>> {
+        super::adopt::differs(self, statements)
     }
 }

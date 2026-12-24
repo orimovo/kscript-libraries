@@ -1,6 +1,7 @@
 use super::open::{Levels, UNKNOWN};
 use super::{
-    BIND, CACHE_SIZE, Driver, ERROR, INVALID, LIMIT, Request, Result, Rows, UNAVAILABLE, Value,
+    BIND, CACHE_SIZE, Driver, ERROR, INVALID, LIMIT, Request, Result, Rows, UNAVAILABLE, UNDONE,
+    Value,
 };
 use crate::flight::Flight;
 use postgres::{
@@ -39,6 +40,8 @@ pub(super) struct Postgres {
     attempt: Option<Attempt>,
     /// An attempt hung. Only a new process gets rid of it.
     pub(super) lost: bool,
+    /// On this machine, so not the database that other people use.
+    pub(super) local: bool,
     config: Config,
     tls: Option<MakeRustlsConnect>,
     cache: Cache,
@@ -231,6 +234,7 @@ impl Postgres {
             client: None,
             attempt: None,
             lost: false,
+            local,
             config,
             tls,
             cache: Cache::new(),
@@ -347,11 +351,15 @@ impl Postgres {
         } else {
             &mut self.cache
         };
+        let tentative = request.tentative();
         let reply = request.apply(&mut Session {
             client: &mut tx,
             cache,
         })?;
-        tx.commit().map_err(error)?;
+        // Dropping it rolls it back.
+        if !(tentative && UNDONE.contains(&reply[0].as_str())) {
+            tx.commit().map_err(error)?;
+        }
         Ok(reply)
     }
 }
@@ -610,6 +618,40 @@ impl<C: GenericClient> Driver for Session<'_, C> {
             JOIN pg_namespace ns ON ns.oid = rel.relnamespace
             WHERE ns.nspname = 'public' AND rel.relname <> '_kscript_migrations'
             ORDER BY 1, 3, 2, 4", &[])
+    }
+
+    fn tables(&mut self) -> Result<Rows> {
+        self.query(
+            "SELECT tablename::text AS name FROM pg_tables WHERE schemaname = 'public' ORDER BY 1",
+            &[],
+        )
+    }
+
+    fn recorded(&mut self) -> Result<bool> {
+        let found = self.query(
+            "SELECT to_regclass('public._kscript_migrations') IS NOT NULL AS found",
+            &[],
+        )?;
+        Ok(found.cells() == ["b1"])
+    }
+
+    // PostgreSQL changes a table in its place.
+    fn rebuild(&mut self) -> Result<()> {
+        Err(INVALID)
+    }
+
+    // Tables that point to each other cannot go in any order.
+    fn drop_table(&mut self, quoted: &str) -> Result<()> {
+        self.execute(&format!("DROP TABLE {quoted} CASCADE"), &[])
+            .map(|_| ())
+    }
+
+    fn describe(&mut self) -> Result<Vec<String>> {
+        Err(INVALID)
+    }
+
+    fn differs(&mut self, _: &[&str]) -> Result<Vec<String>> {
+        Err(INVALID)
     }
 }
 

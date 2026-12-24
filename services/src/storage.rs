@@ -1,5 +1,6 @@
 //! Each worker owns a connection and its prepared statements. No database URL,
 //! SQL error text, transaction handle or prepared statement crosses the wire.
+mod adopt;
 mod migrations;
 mod open;
 mod pg;
@@ -19,6 +20,8 @@ const ERROR: &str = "sql_error";
 const UNAVAILABLE: &str = "database_unavailable";
 /// Refused until the open transaction is over: nothing could undo it.
 pub const OPEN: &str = "transaction_open";
+/// The first field of a reply after which everything is undone.
+const UNDONE: [&str; 2] = ["refused", "dry"];
 const MAX_PARAMS: usize = 256;
 const MAX_SQL: usize = 65536;
 const CACHE_SIZE: usize = 64;
@@ -31,6 +34,9 @@ pub struct Storage {
 }
 
 enum Backend {
+    /// A SQLite file with tables that KScript did not make, or that other
+    /// people of this machine can open. Only `sql.adopt` reads it.
+    Closed(String),
     Sqlite(sqlite::Sqlite),
     Postgres(Box<pg::Postgres>),
 }
@@ -46,7 +52,11 @@ impl Storage {
         let backend = if url.starts_with("postgres://") || url.starts_with("postgresql://") {
             Backend::Postgres(Box::new(pg::Postgres::open(url, ca)?))
         } else if ca.is_none() && Path::new(url).is_absolute() {
-            Backend::Sqlite(sqlite::Sqlite::open(url)?)
+            match sqlite::Sqlite::open(url) {
+                Ok(db) => Backend::Sqlite(db),
+                Err(adopt::FOREIGN | adopt::MODE) => Backend::Closed(url.into()),
+                Err(code) => return Err(code),
+            }
         } else {
             return Err("invalid_database");
         };
@@ -80,6 +90,7 @@ impl Storage {
     pub fn expire(&mut self) {
         if let Some(open) = &mut self.open {
             match &mut self.backend {
+                Backend::Closed(_) => (),
                 Backend::Sqlite(db) => open.end(db, open::EXPIRED),
                 Backend::Postgres(db) => open.end(&mut **db, open::EXPIRED),
             }
@@ -93,13 +104,26 @@ impl Storage {
     }
 
     pub fn run(&mut self, fields: &[String], flight: Option<&Arc<Flight>>) -> Result<Vec<String>> {
-        let request = match Request::parse(fields)? {
+        let request = Request::parse(fields)?;
+        if let Backend::Closed(path) = &self.backend {
+            if let Request::Adopt(copy) = request {
+                let reply = adopt::adopt(path, copy)?;
+                self.backend = Backend::Sqlite(sqlite::Sqlite::open(path)?);
+                return Ok(reply);
+            }
+            // Another worker may have opened it since.
+            let opened = sqlite::Sqlite::open(path)?;
+            self.backend = Backend::Sqlite(opened);
+        }
+        let request = match request {
             Request::Control(step) => {
                 return match &mut self.backend {
+                    Backend::Closed(_) => Err(adopt::FOREIGN),
                     Backend::Sqlite(db) => Open::control(&mut self.open, db, step),
                     Backend::Postgres(db) => Open::control(&mut self.open, &mut **db, step),
                 };
             }
+            Request::Adopt(_) => return Err("adopted"),
             request => request,
         };
         if let Some(open) = &mut self.open {
@@ -109,6 +133,7 @@ impl Storage {
                 return Err(OPEN);
             }
             return match &mut self.backend {
+                Backend::Closed(_) => Err(adopt::FOREIGN),
                 Backend::Sqlite(db) => {
                     open.check(db)?;
                     let result = db.inside(request, flight, open.until);
@@ -121,13 +146,26 @@ impl Storage {
                 }
             };
         }
-        match &mut self.backend {
-            Backend::Sqlite(db) => match flight {
-                Some(flight) => db.read(request, flight),
-                None => db.run(request),
-            },
-            Backend::Postgres(db) => db.run(request, flight.map(Arc::as_ref), None),
+        let status = fields[0] == "sql.status";
+        let (reply, about) = match &mut self.backend {
+            Backend::Closed(_) => return Err(adopt::FOREIGN),
+            Backend::Sqlite(db) => {
+                let reply = match flight {
+                    Some(flight) => db.read(request, flight),
+                    None => db.run(request),
+                };
+                (reply, ["sqlite", "local"])
+            }
+            Backend::Postgres(db) => (
+                db.run(request, flight.map(Arc::as_ref), None),
+                ["postgres", if db.local { "local" } else { "remote" }],
+            ),
+        };
+        if !status {
+            return reply;
         }
+        let about = about.map(str::to_owned).into_iter();
+        reply.map(|reply| about.chain(reply).collect())
     }
 }
 
@@ -229,6 +267,18 @@ trait Driver {
     /// A write that yields rows. Callers run it inside a transaction.
     fn returning(&mut self, text: &str, args: &[Value<'_>]) -> Result<Rows>;
     fn schema(&mut self) -> Result<Rows>;
+    /// The names of every table, the history too.
+    fn tables(&mut self) -> Result<Rows>;
+    /// Whether a migration ever ran here.
+    fn recorded(&mut self) -> Result<bool>;
+    /// What a statement list does to foreign keys: see `migrations::REBUILD`.
+    fn rebuild(&mut self) -> Result<()>;
+    fn drop_table(&mut self, quoted: &str) -> Result<()>;
+    /// Every table in detail.
+    fn describe(&mut self) -> Result<Vec<String>>;
+    /// The tables that would not be as they are now if these statements had
+    /// made them.
+    fn differs(&mut self, statements: &[&str]) -> Result<Vec<String>>;
 }
 
 struct Statement<'a> {
@@ -243,6 +293,9 @@ enum Request<'a> {
     Transaction(Vec<Statement<'a>>),
     Migrations(migrations::Plan<'a>),
     Control(Control),
+    /// The name of the copy, without the folder.
+    Adopt(&'a str),
+    Describe,
 }
 
 fn count(fields: &mut Iter<'_, String>, max: usize) -> Result<usize> {
@@ -309,7 +362,9 @@ impl<'a> Request<'a> {
             "sql.begin" | "sql.commit" | "sql.undo" => {
                 Self::Control(Control::parse(op, fields.next().ok_or(INVALID)?)?)
             }
-            "sql.migrate" | "sql.rollback" | "sql.verify" => {
+            "sql.describe" => Self::Describe,
+            "sql.adopt" => Self::Adopt(fields.next().ok_or(INVALID)?),
+            "sql.migrate" | "sql.rollback" | "sql.verify" | "sql.status" | "sql.change" => {
                 Self::Migrations(migrations::Plan::parse(op, &mut fields)?)
             }
             _ => return Err(INVALID),
@@ -324,8 +379,13 @@ impl<'a> Request<'a> {
         // Returned rows can exceed a limit after the write. Roll back then.
         matches!(
             self,
-            Self::Returning(_) | Self::Transaction(_) | Self::Migrations(_)
+            Self::Returning(_) | Self::Transaction(_) | Self::Migrations(_) | Self::Describe
         )
+    }
+
+    /// Whether a reply means that nothing may be saved.
+    fn tentative(&self) -> bool {
+        matches!(self, Self::Migrations(_))
     }
 
     fn apply(self, db: &mut impl Driver) -> Result<Vec<String>> {
@@ -346,8 +406,9 @@ impl<'a> Request<'a> {
                 }
                 total
             }
-            Self::Migrations(plan) => plan.apply(db)?,
-            Self::Control(_) => return Err(INVALID),
+            Self::Migrations(plan) => return plan.answer(db),
+            Self::Describe => return db.describe(),
+            Self::Control(_) | Self::Adopt(_) => return Err(INVALID),
         };
         Ok(vec![affected.to_string()])
     }

@@ -154,6 +154,7 @@ fn short_reads_share_one_attempt_to_connect_again() {
         client: None,
         attempt: None,
         lost: false,
+        local: true,
         config: format!("postgresql://u:p@127.0.0.1:{port}/db")
             .parse()
             .unwrap(),
