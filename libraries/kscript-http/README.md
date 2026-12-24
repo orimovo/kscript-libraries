@@ -166,7 +166,7 @@ The server sends the file itself, so a slow client does not hold a worker. The [
 | Larger, up to 1 GiB | `receive(largest)` with room for it, or `accept(request)` once you know who asks. Needs `--write DIR`, where the form waits without a name until its request ends. `request.waiting` is its size until then |
 
 - Under `--serve` the program begins again once a large form is there. What runs before `accept` runs twice, so only look things up there.
-- A form that is not well made answers 400: another boundary, a missing end, a part without a name, a name in `filename*` only, base64 contents, or more than 256 parts.
+- A form that is not well made answers 400: another boundary, a missing end, a part without a name, a name in `filename*` only, base64 contents, more than 256 parts, or part heads of more than 64 KiB together.
 - A `text` over 32,768 bytes is null.
 
 ⚠️ The type says how a file begins, not that it is harmless. A picture can also be a zip, and an office file can hold macros. To scan files, save them under a folder nobody can fetch from, let a [job](../kscript-job/README.md) run the scanner, and move what is clean with `--edit`.

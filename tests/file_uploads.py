@@ -15,7 +15,16 @@ import time
 from file_answers import project
 from static_files import listening
 
-MAIN = """import "kscript/http" as http
+WHO = """import "kscript/http" as http
+
+export struct User { name: string }
+export fn provide(request: http.Request): User? {
+    let name = request->header("X-User")
+    return name == null ? null : User(name: name)
+}
+"""
+MAIN = """import "./who.kscript" as who
+import "kscript/http" as http
 import "kscript/routes" as routes
 import "kscript/web" as web
 
@@ -25,6 +34,8 @@ struct Photo with [http.Upload] {
 }
 struct Album { title: string, photo: Photo, more?: list<Photo>, note?: http.Upload }
 struct Single { file: http.Upload }
+struct Any with [http.Upload] { rule size <= 9223372036854775807 }
+struct Several { files: list<Any> }
 
 fn add(album: Album): map {
     let kept = album.photo->save("kept-" + album.photo.name)
@@ -40,6 +51,12 @@ fn shown(request: http.Request): web.Response {
     let album: Album = form.values catch Type => return page(form->refused(err))
     return routes.text(album.title)
 }
+fn several(input: Several): string => "{input.files.length}"
+fn mine(album: Album, id: int, user: who.User): string => "{id} {user.name} {album.photo.size}"
+fn trusted(user: who.User): bool => user.name == "ann"
+fn policed(album: Album, user: who.User): string->can(trusted) => "{user.name} {album.photo.size}"
+fn beside(request: http.Request, album: Album): string => "{request.parts?.length} {album.photo.size}"
+fn broken(request: http.Request): bool => request.headers["x-none"] == "1"
 fn home(): string => "home"
 fn keyed(request: http.Request): bool => request->header("X-Key") == "1"
 
@@ -53,6 +70,11 @@ routes {
     post("/shown", shown)
     post("/keyed", add)->use(keyed)
     post("/lower", add)->bodyLimit(2000)
+    post("/several", several)->form(lists: ["files"])
+    post("/mine/:id", mine)
+    post("/policed", policed)
+    post("/broken", add)->use(broken)
+    post("/beside", beside)
 }
 """
 PNG = b"\x89PNG\r\n\x1a\n\x00\xff"
@@ -189,6 +211,7 @@ def malformed(address):
         form(("Content-Disposition: form-data; name=\"file\"; name=\"b\"; filename=\"a\"", PNG)),
         form(("Content-Disposition: form-data; name=\"file\"; filename*=UTF-8''a.png", PNG)),
         form(text("file", b"\xff\xfe")), form(*[text("a", "x")] * 257),
+        form(*[text("a" * 7000, "x")] * 10),
     ]
     for body in bodies:
         status, _, reply = post(address, "/single", body)
@@ -247,8 +270,44 @@ def large(address, data):
     assert post(address, "/keyed", sent, sends=100)[0] == 403
     assert time.monotonic() - started < 3
     assert post(address, "/keyed", sent, headers={"X-Key": "1"})[0] == 200
+    # So do the other parameters of the handler and its own policy, in any order.
+    for target, user, status in [("/mine/7", None, 401), ("/mine/x", "ann", 404), ("/policed", None, 401), ("/policed", "bob", 403)]:
+        started = time.monotonic()
+        assert post(address, target, sent, headers={"X-User": user} if user else {}, sends=100)[0] == status, target
+        assert time.monotonic() - started < 3
+    size = str(len(big)).encode()
+    assert post(address, "/mine/7", sent, headers={"X-User": "ann"})[0::2] == (200, b"7 ann " + size)
+    assert post(address, "/policed", sent, headers={"X-User": "ann"})[0::2] == (200, b"ann " + size)
+    # The files of a list count too, and a limit no form can have.
+    assert post(address, "/several", form(*[file("files", "x", big)] * 2))[0::2] == (200, b"2")
     assert post(address, "/albums", sent[:-4] + b"----")[0] == 400
     assert set(data.iterdir()) == before | {data / "kept-big.png"}
+
+
+def crowded(address):
+    """Eight forms wait at once, and one more is asked to come again."""
+    sent = form(text("title", "t"), file("photo", "a.png", PNG + bytes(1_500_000)))
+    head = f"POST /albums HTTP/1.1\r\nHost: localhost\r\nContent-Type: multipart/form-data; boundary=----WebKitFormBoundaryx7\r\nContent-Length: {len(sent)}\r\n\r\n"
+
+    def until(wanted):
+        """The host sees a connection come or go a moment later."""
+        for _ in range(50):
+            status, fields, _ = post(address, "/albums", sent)
+            if status == wanted:
+                return fields
+            time.sleep(0.05)
+        raise AssertionError(status)
+
+    waiting = []
+    try:
+        for _ in range(12):
+            waiting.append(socket.create_connection(address, timeout=60))
+            waiting[-1].sendall(head.encode())
+        assert b"retry-after:" in until(503)
+    finally:
+        for stream in waiting:
+            stream.close()
+    until(200)
 
 
 def patient(address):
@@ -285,6 +344,7 @@ def main():
         assert done.returncode != 0 and json.loads(done.stdout)["diagnostics"][0]["code"] == "KS_PRIVATE", done
 
         app = project(root, MAIN)
+        (app / "who.kscript").write_text(WHO)
         subprocess.run([kscript, "lock", "main.kscript"], cwd=app, check=True, capture_output=True)
         native = root / ("site.exe" if os.name == "nt" else "site")
         subprocess.run([kscript, "build", "main.kscript", "--out", str(native), "--locked"], cwd=app, check=True, capture_output=True)
@@ -301,9 +361,20 @@ def main():
                 bodies(address)
                 large(address, data)
                 patient(address)
+                crowded(address)
+            # So does a program that answers one request and ends, where the
+            # form is read without beginning again.
+            photo = PNG + bytes(1_500_000)
+            sent = form(text("title", "t"), file("photo", "a.png", photo))
+            once = [[kscript, "run", "main.kscript"], [str(native)]][number] + ["--listen", "127.0.0.1:0", "--write", str(data)]
+            for run in (granted, once + ["--locked"] if number == 0 else once):
+                with listening(run, app) as address:
+                    assert post(address, "/beside", sent)[0::2] == (200, f"2 {len(photo)}".encode()), run
             # A name outside the folder fails the request, as does the grant.
-            with listening(granted, app, 1) as address:
+            with listening(granted, app, 2) as address:
                 assert post(address, "/outside", form(file("file", "x", b"x")))[0] == 500
+                # The client hears so although it still sends its form.
+                assert post(address, "/broken", form(text("title", "t"), file("photo", "a", bytes(2_500_000))))[0] == 500
             assert not (root / "out.bin").exists()
             with listening(command(), app, 1) as address:
                 assert post(address, "/albums", form(text("title", "t"), file("photo", "a", PNG)))[0] == 500

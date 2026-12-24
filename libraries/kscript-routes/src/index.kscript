@@ -307,8 +307,9 @@ export fn expectFiles(self: Scope, bytes: int): Scope {
     return size == null or self.selected or size > bytes + 65536 ? self : adding(self, "files", bytes)
 }
 
-/// Reads such a form after the guards of the route, so nobody they refuse
-/// sends a file. A route that was not chosen leaves nothing to the next.
+/// Reads such a form just before the typed body, so nobody whom a guard, a
+/// parameter such as `user: auth.User` or the handler's `->can` refuses sends a
+/// file. A route that was not chosen leaves nothing to the next.
 @internal
 export fn takeFiles(self: Scope): Scope {
     if self.files == null or self.request.waiting == null { return self }

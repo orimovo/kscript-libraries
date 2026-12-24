@@ -267,9 +267,10 @@ kscript serve main.kscript --write photos --read photos --locked
 | Files that the type does not name | They are dropped |
 
 - The largest form follows from the types. A file without a `rule size` line has 1 MiB, and a list has room for 16 files.
-- A form over 1 MiB waits below `--write` in a file without a name. Without that flag it answers 413. The guards of the route run first, so nobody they refuse sends a file. They run a second time when the form is there.
-- At most 8 large forms arrive at a time. One more answers 503 with `Retry-After`. A visitor who sends nothing for 5 seconds, or less than 16 KiB a second, is dropped.
+- A form over 1 MiB waits below `--write` in a file without a name. Without that flag it answers 413. The guards of the route run first, then the handler's other parameters such as `user: auth.User`, then its own `->can`. So nobody whom one of them refuses sends a file. All of them run a second time when the form is there.
+- At most 8 large forms are there at a time, from their first byte until their request ends, and at most 4 of them from one address. That second limit is off on a loopback listener and with `--socket-per-ip`, since a proxy sends all visitors from one address. One more answers 503 with `Retry-After`. A visitor who sends nothing for 5 seconds, or less than 16 KiB a second, is dropped.
 - In one-shot mode, without `--serve`, a form has the 5 seconds of its request.
+- `->save(name)` copies the file, and a request has 5 seconds. A form near 1 GiB needs a disk that writes that fast.
 - `web.form` reads such forms too, and puts a message beside the field of a file. It never sends a file back: the visitor chooses it again.
 
 ⚠️ `routes` checks no origin for a form with files either. See the note on `auth.browserPost` below.
