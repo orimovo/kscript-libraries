@@ -18,12 +18,15 @@ Save as `main.kscript`, run `kscript lock main.kscript`, review the graph and ru
 | `md.html(text, headingIds, ownHosts, tableClass)` | `view.Html`, for a slot of a view. No `unsafeRaw` needed |
 | `md.sections(text)` | The top-level headings as `{level, id, text}`, with the anchors `headingIds: true` writes. `text` is plain |
 | `md.render(text, headingIds)` | The same markup as a `string` |
+| `md.blocks(text, anyAddress)` | The text as values, for a program that draws it itself: `list<Block>` |
 
 | Option | Effect |
 | --- | --- |
 | `headingIds: true` | Each top-level heading gets an `id` |
 | `ownHosts: ["example.org"]` | Links to any other host get `rel="noopener"` |
 | `tableClass: "wide"` | Each table sits in `<div class="wide">` |
+
+A `Block` has a `kind` (`heading`, `text`, `bullets`, `numbers`, `item`, `quote`, `code`, `rule` or `table`) and a `depth`: what a list, item or quote holds comes right after it, one deeper. Its words are `spans`, each with a `text`, a `style` (`b`, `i`, `s`, `c`, or `p` for a picture) and a `url`. A table has `rows` of `cells`, and the side of each column in `label`. [kscript/document](../kscript-document/README.md) is made with it. `anyAddress: true` keeps every address, so check each `url` yourself then.
 
 Every tag is written in a typed view, so the compiler escapes each value and `kscript/view` checks each URL again.
 
