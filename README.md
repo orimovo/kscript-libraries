@@ -205,7 +205,7 @@ It does not change package versions. Bump them in a pull request. The compiler v
 | [kscript/query](libraries/kscript-query/README.md) | UTF-8 query pairs and optional form encoding | None |
 | [kscript/i18n](libraries/kscript-i18n/README.md) | Language selection, local paths, translated messages, and numbers, money and times written for people | None |
 | [kscript/http](libraries/kscript-http/README.md) | `Request`, `Method`, `StatusCode`, `receive`, `respond` | An explicit listener |
-| [kscript/graph](libraries/kscript-graph/README.md) | `Graph`, `Route`, graph literals, traversal and weighted paths | None |
+| [kscript/graph](libraries/kscript-graph/README.md) | Typed graphs from blocks, records or grids: routes, orders, loops, trees, and Mermaid and DOT text | None |
 | [kscript/mask](libraries/kscript-mask/README.md) | `Mask`, `Run`, mask literals, grid matching and captures | None |
 | [kscript/collections](libraries/kscript-collections/README.md) | Fold, find and sort lists, pad and trim text, percent-encode, code points and bit operations | None |
 | [kscript/math](libraries/kscript-math/README.md) | Angles, logarithms, roots, rounding to decimal places, divisors and factorials, with the same digits on every system | None |
@@ -222,12 +222,12 @@ After `kscript lib add kscript/graph`, save this as `route.test.kscript` and run
 import "kscript/graph" as graph
 
 fn testRoute() {
-    let roads: graph.Graph = ```graph
+    let roads = ```graph
 A -- B (2)
 B -- C (3)
 A -- C (9)
 ```
-    let route: graph.Route? = graph.path(roads, from: "A", to: "C")
+    let route = graph.path(roads, from: "A", to: "C")
     assert(route?.cost == 5)
 }
 ````
