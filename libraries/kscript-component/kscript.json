@@ -4,8 +4,9 @@
   "kind": "library",
   "version": "0.1.0-rc.8",
   "exports": { ".": "src/index.kscript" },
-  "parts": ["src/types.kscript"],
+  "parts": ["src/types.kscript", "src/client.kscript"],
   "dependencies": {
+    "kscript/query": { "shared": true },
     "kscript/html": { "shared": true },
     "kscript/http": { "shared": true },
     "kscript/view": { "shared": true },

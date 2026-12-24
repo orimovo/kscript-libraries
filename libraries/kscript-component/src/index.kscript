@@ -18,8 +18,8 @@ export const events: string = "live change blur address"
 export const policy: string = "default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
 
 // A page carries at most this much of one component, for at most 12 hours.
-const largest: int = 16384
-const lasts: int = 43200
+fn largest(): int => 16384
+fn lasts(): int => 43200
 
 // ---- The request ------------------------------------------------------------
 
@@ -106,18 +106,19 @@ export fn arrive(request: http.Request): http.Request {
     keep("page", {path: request.path, address: address(request.path, query), visitor: visitor(request.headers), parts: parts})
     if marks.length == 0 or request.method != http.Method.POST => return request
     let headers = request.headers->remove("content-type")->remove("content-length")
-    let shown: http.Request = {status: http.ok, method: http.Method.GET, path: request.path, query: query, headers: headers, body: ""}
+    let shown = fn(status: http.StatusCode): http.Request => {status: status, method: http.Method.GET, path: request.path, query: query, headers: headers, body: ""}
     let id = marks[0]->after("=")
-    if not local(request.headers) => return shown->with({status: http.forbidden})
+    if not local(request.headers) => return shown(http.forbidden)
     if request.waiting != null {
         keep("waiting", request)
         keep("press", {id: id, fields: {}, waits: request.waiting})
-        return shown
+        return shown(http.ok)
     }
     let fields = posted(request)
-    if fields == null => return shown->with({status: http.badRequest})
+    if fields == null => return shown(http.badRequest)
+    keep("sent", fields)
     keep("press", {id: id, fields: fields, waits: 0})
-    return shown
+    return shown(http.ok)
 }
 
 // ---- The seal ---------------------------------------------------------------
@@ -128,10 +129,9 @@ fn signed(scope: string, payload: string): string {
 }
 
 fn seal(scope: string, kept: map): string {
-    if kept.length == 0 and note("page") == null => return ""
     let payload = kept->toJson()
-    let size = payload->utf8Bytes().length
-    if size > largest {
+    let size = payload->toBytes().length
+    if size > largest() {
         var most = ""
         var most_size = 0
         for name, value in kept {
@@ -140,7 +140,7 @@ fn seal(scope: string, kept: map): string {
         }
         throw ComponentError "A page keeps at most 16 KiB of a component, and its field {most} is too large. Keep the id, and read the rest when the page is drawn"
     }
-    let made: string = hostSeal(signed(scope, payload), null, lasts)
+    let made = hostSeal(signed(scope, payload), null, lasts()) ?? ""
     return "1." + made->before(".") + "." + payload->toBase64Url() + "." + made->after(".")
 }
 
@@ -148,10 +148,10 @@ fn seal(scope: string, kept: map): string {
 // old, or was made for another visitor, page, component or version of it.
 fn opened(scope: string, sent: string): map? {
     let parts = sent->split(".")
-    if parts.length != 4 or parts[0] != "1" or sent.length > largest * 2 => return null
+    if parts.length != 4 or parts[0] != "1" or sent.length > largest() * 2 => return null
     let payload = parts[2]->fromBase64Url()
     if payload == null => return null
-    if hostSeal(signed(scope, payload), parts[1] + "." + parts[3], lasts) == null => return null
+    if hostSeal(signed(scope, payload), parts[1] + "." + parts[3], lasts()) == null => return null
     return payload->parseJson()
 }
 
@@ -174,21 +174,27 @@ export fn begin(name: string, version: string): Live {
     let above: list = note("above") ?? []
     var around = {}
     for item in above { around = around->set("_seal." + item.id, item.seal) }
-    var live: Live = {id: id, scope: scope, kept: {}, seal: "", around: around, pressed: false, call: "", typed: {}, set: {}, problems: {}}
-    if page == null or page.address == "" => return live
-    let next = note("next")
-    if next != null and next.id == id {
-        live = live->with({kept: next.kept, call: next.call, typed: next.typed, set: next.set, problems: next.problems})
-    } else {
-        let press = note("press")
-        let mine = press != null and press.id == id
-        let fields: map = press == null ? {} : press.fields
-        let sent = text(fields, mine ? "_seal" : "_seal." + id)
-        let kept = sent == "" ? null : opened(scope, sent)
-        if mine and press.waits == 0 and kept == null { outdated() }
-        live = live->with({kept: kept ?? {}, pressed: note("press")?.id == id})
+    var state = {kept: {}, call: "", typed: {}, set: {}, problems: {}}
+    var pressed = false
+    if page != null and page.address != "" {
+        let next = note("next")
+        if next != null and next.id == id {
+            state = next
+        } else {
+            let press = note("press") ?? false
+            let mine = press != false and press.id == id
+            let fields: map = note("sent") ?? {}
+            let sent = text(fields, mine ? "_seal" : "_seal." + id)
+            let kept = sent == "" ? null : opened(scope, sent)
+            pressed = mine
+            if mine and press.waits == 0 and kept == null {
+                outdated()
+                pressed = false
+            }
+            state = state->set("kept", kept ?? {})
+        }
     }
-    live = live->with({seal: seal(scope, live.kept)})
+    let live: Live = {id: id, scope: scope, kept: state.kept, seal: page == null ? "" : seal(scope, state.kept), around: around, pressed: pressed, call: state.call, typed: state.typed, set: state.set, problems: state.problems}
     keep("above", above->push({id: id, seal: live.seal}))
     return live
 }
@@ -304,7 +310,7 @@ fn offers(call: string, name: string, kind: string, choice: any) {
 
 /// One control with `bind={name}`, or an option of such a select.
 @internal
-export fn field(live: Live?, call: string, name: string, kind: string, value: any, choice: any, disabled: bool, words: string): map {
+export fn input(live: Live?, call: string, name: string, kind: string, value: any, choice: any, disabled: bool, words: string): map {
     let current = shown(live, call, name, value)
     if live != null and live.pressed and not disabled {
         let press: map = note("press")
@@ -313,7 +319,7 @@ export fn field(live: Live?, call: string, name: string, kind: string, value: an
         }
     }
     if kind == "option" => return {selected: chosen(current, choice)}
-    var written = {name: call == "" ? "_set." + name : name, "data-bind": words, "data-kind": kind}
+    var written = {name: call == "" ? "_set." + name : name, "data-bind": words == "" ? null : words}
     if kind == "text" { written = written->set("value", current == null ? "" : current) }
     if kind == "flag" { written = written->set("checked", current == true or "{current}" in ["on", "true", "1"]) }
     if kind == "many" or kind == "one" { written = written->set("checked", chosen(current, choice)) }
@@ -333,7 +339,7 @@ export fn content(live: Live?, call: string, name: string, value: any): string {
 
 view Problem(id: string, message: string) {
     ```html
-<span id="{id}" data-error aria-live="polite">{message}</span>
+<span id="{id}" data-error role="status" aria-live="polite">{message}</span>
     ```
 }
 
@@ -352,7 +358,8 @@ export fn problem(live: Live?, call: string, name: string): view.Html {
 @internal
 export fn wanted(live: Live): bool {
     if not live.pressed or note("press")?.id != live.id => return false
-    if note("offered") == true => return true
+    // Drawing again with what was typed is always allowed.
+    if note("offered") == true or call() == "" => return true
     keep("press", false)
     keep("status", http.forbidden)
     return false
@@ -478,8 +485,13 @@ export fn refused(live: Live, err: map) {
         let name = item.path->before(".")->before("[")
         if asked.length > 0 and not outside and not (name in asked) => continue
         let key = outside ? "set " + name : name
+        if problems->has(key) => continue
         let file = note("input " + name) in ["file", "files"] and item.code == "KS_REFINEMENT"
-        if not problems->has(key) { problems = problems->set(key, file ? "This file is too large or of another kind. Choose another one." : item.message) }
+        let value = outside ? set->get(name, null) : typed->get(name, null)
+        // Nobody filled it in, whatever its type says of blank text.
+        let blank = value != null and value->type() == "string" and value->isBlank() and item.code->startsWith("KS_")
+        let message = file ? "This file is too large or of another kind. Choose another one." : blank ? web.problems({path: name, code: "KS_FIELD"})[0].message : item.message
+        problems = problems->set(key, message)
     }
     over(asked.length > 0 ? http.ok : http.unprocessableContent, next->set("problems", problems))
 }
@@ -488,7 +500,7 @@ export fn refused(live: Live, err: map) {
 
 view Frame(live: Live, action: string, names: string, content: view.Html, script: string) {
     ```html
-<section id="live-{live.id}" data-live="{live.id}"><form id="live-{live.id}-f" method="post" action="{action}" hidden><input type="hidden" name="_seal" value="{live.seal}"><k:for name in live.around->keys()><input type="hidden" name="{name}" value="{live.around[name]}"></k:for><input type="hidden" name="_set" value="{names}"></form>{content}</section><k:if (script != "")><script type="module" src="/_live/{script}"></script></k:if>
+<section id="live-{live.id}" data-live="{live.id}"><form id="live-{live.id}-f" method="post" action="{action}" hidden><button name="_call" value=""></button><input type="hidden" name="_seal" value="{live.seal}"><k:for name in live.around->keys()><input type="hidden" name="{name}" value="{live.around[name]}"></k:for><input type="hidden" name="_set" value="{names}"></form>{content}</section><k:if (script != "")><script type="module" src="/_live/{script}"></script></k:if>
     ```
 }
 
@@ -511,7 +523,7 @@ export fn finish(live: Live, content: view.Html): view.Html {
     }
     let first = note("script") != true
     keep("script", true)
-    let written = Frame(live, target(live), names->join(" "), content, first and page.parts != true ? file : "")
+    let written = Frame(live, target(live), names->join(" "), content, first and page.parts != true ? clientFile : "")
     if outer {
         let before: string = note("parts") ?? ""
         let more: string = written
@@ -539,12 +551,13 @@ export fn reply(markup: string): Reply {
     let page = note("page")
     let left = note("press")
     let drawn = note("script") == true
-    // Nobody took the press: the page no longer draws that component.
-    let status: http.StatusCode = left != null and left != false ? http.conflict : note("status") ?? http.ok
+    // Nobody took the press: the page no longer draws that component. A press
+    // without a name asks for the page as it is.
+    let status: http.StatusCode = left != null and left != false and left.id != "" ? http.conflict : note("status") ?? http.ok
     let parts: string = note("parts") ?? ""
     return {status: status, body: page != null and page.parts == true ? parts : markup, live: drawn}
 }
 
 /// The browser client under its address, which names its contents.
 @internal
-export fn script(path: string): string? => path == "/_live/" + file ? client : null
+export fn script(path: string): string? => path == "/_live/" + clientFile ? clientText : null

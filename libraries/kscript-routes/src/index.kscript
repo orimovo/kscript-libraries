@@ -1,4 +1,5 @@
 import "kscript/policy" as policies
+import "kscript/component" as component
 import "kscript/router" as router
 import "kscript/http" as http
 import "kscript/middleware" as gate
@@ -38,7 +39,12 @@ export fn block(with: gate.Guard? = null, request: http.Request? = null): Scope 
     // Only the selected route says whether it takes a form of this size.
     let received: http.Request = given.waiting == null ? given : adding(given, "status", http.ok)
     // A path that does not decode answers 400 before any route or guard.
-    let incoming: http.Request = received.status == http.ok and codec.pathSegments(received.path) == null ? refused(received) : received
+    let decoded: http.Request = received.status == http.ok and codec.pathSegments(received.path) == null ? refused(received) : received
+    // The browser client of live components: no route chooses it or hides it.
+    if decoded.path->startsWith("/_live/") and decoded.status == http.ok {
+        return {request: decoded, status: http.notFound, selected: true, allow: [], prefix: "/", parents: [], params: {}}
+    }
+    let incoming = component.arrive(decoded)
     return {request: incoming, status: apply(incoming.status, with), selected: false, allow: [],
             prefix: "/", parents: [], params: {}}
 }
@@ -382,7 +388,28 @@ export fn handleText(self: Scope, value: string): bool {
 @internal
 export fn handleHtml(self: Scope, value: string): bool {
     if not matches(self) { return finish(self) }
-    return http.respond(self.request, http.ok, value, contentType: "text/html")
+    let page = component.reply(value)
+    return send(self.request, page, {}) ?? http.respond(self.request, page.status, page.body, contentType: "text/html")
+}
+
+/// Whether a component in the page changed while it was drawn. The compiler
+/// then runs the handler again, for a page with fresh data.
+@internal
+export fn redraws(self: Scope): bool => matches(self) and component.again()
+
+// A page with live components, under the policy that lets their client run.
+// Null when the application's `kscript.json` does not list that policy: the
+// page then goes out as any other, and works with plain form posts.
+fn send(request: http.Request, page: component.Reply, headers: map): bool? {
+    if not page.live or headers->has("content-security-policy") => return null
+    return http.respond(request, page.status, page.body, contentType: "text/html", headers: headers->set("content-security-policy", component.policy)) catch HttpResponse => null
+}
+
+fn script(request: http.Request): bool {
+    let text = component.script(request.path)
+    if text == null or not (request.method in [http.Method.GET, http.Method.HEAD]) => return http.respond(request, http.notFound)
+    let kept = http.respondBytes(request, text->toBytes(), "component.js", headers: {"cache-control": "public, max-age=31536000, immutable"}) catch HttpResponse => null
+    return kept ?? http.respondBytes(request, text->toBytes(), "component.js")
 }
 
 /// A handler returning data (a record, interface, list or map) gets a 200
@@ -572,6 +599,7 @@ export fn handleRefused(self: Scope, form: web.Form, page: web.Response): bool {
 /// Sends the reply for an unhandled request: the failure status, 405 with an Allow header when the path matched other methods, or 404. Returns whether the reply was sent.
 export fn finish(self: Scope): bool {
     let request = self.request
+    if request.status == http.ok and request.path->startsWith("/_live/") => return script(request)
     // The HTTP adapter rejects unsupported verbs before exposing a path.
     if request.status == http.methodNotAllowed {
         return http.respond(request, request.status, allow: "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
