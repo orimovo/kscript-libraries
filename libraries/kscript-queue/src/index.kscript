@@ -429,12 +429,28 @@ fn file(self: Queue) {
     let from = self.deadLetter
     if from == null => return
     // Each turn uses up an attempt, so this ends.
-    while true {
+    var more = true
+    while more {
         let held = reserve(from, 1)
-        if held == null => return
-        let released = retry(held, 0)
-        if not held.payload->startsWith(deadVersion + ":") => throw QueueError "The dead-letter queue also holds other jobs"
-        finishMove(held.payload)
+        if held == null { more = false } else {
+            let released = retry(held, 0)
+            if not held.payload->startsWith(deadVersion + ":") => throw QueueError "The dead-letter queue also holds other jobs"
+            finishMove(held.payload)
+        }
+    }
+    // A worker that died after it wrote the letter held its job for the rest of the lease, and the
+    // letter may have been filed by then. Jobs rarely fail in a queue that has a dead-letter queue.
+    let stayed = idsIn(self.name, 0, 1)
+    if stayed.length == 0 => return
+    // A letter is younger than its job.
+    var after = stayed[0]
+    while true {
+        let ids = idsIn(from, after, 100)
+        for id in ids {
+            finishMove(peek(from, id)?.payload ?? "")
+            after = id
+        }
+        if ids.length < 100 => return
     }
 }
 

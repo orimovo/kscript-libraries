@@ -68,6 +68,11 @@ class Store:
             numbers, now = f"(WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<{count}) SELECT i FROM n)", "0"
         self.rows(f"INSERT INTO jobs(name,payload,available_at,attempts,max_attempts) SELECT '{name}','{text}',{now},{attempts},1 FROM {numbers}")
 
+    def release(self):
+        """Let the lease of every job run out now, as if its worker had died long ago."""
+        ago = "interval '1 day'" if self.url else "86400"
+        self.rows(f"UPDATE jobs SET available_at = available_at - {ago} WHERE lease_hash IS NOT NULL")
+
     def rewind(self, minutes, *tasks):
         """Act as if the last calendar time of these tasks, or of all, was used up this long ago."""
         named = f" WHERE task IN ({','.join(repr(task) for task in tasks)})" if tasks else ""
