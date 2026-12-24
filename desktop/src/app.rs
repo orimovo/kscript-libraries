@@ -746,6 +746,8 @@ mod tests {
         assert_eq!(in_answer("ERROR", home), None);
     }
 
+    // A launcher with a path is written on the computer it is for.
+    #[cfg(unix)]
     #[test]
     fn a_launcher_quotes_the_path() {
         let entry = launcher(

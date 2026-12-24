@@ -169,7 +169,29 @@ fn tell(stopped: &Stopped) {
             }
         }
     });
-    run(&desk, &opened, &Arc::default());
+    let shown = run(&desk, &opened, &Arc::default());
+    // Without OpenGL, as over some remote desktops, only the system has windows.
+    #[cfg(windows)]
+    if !shown {
+        plain(&stopped.title, &stopped.text);
+    }
+    #[cfg(not(windows))]
+    let _ = shown;
+}
+
+/// The message window of the system, which needs nothing from this program.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn plain(title: &str, text: &str) {
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn MessageBoxW(owner: isize, text: *const u16, title: *const u16, kind: u32) -> i32;
+    }
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (title, text) = (wide(title), wide(text));
+    const ERROR_ICON: u32 = 0x10;
+    // SAFETY: both texts end in a zero and live until the call returns.
+    unsafe { MessageBoxW(0, text.as_ptr(), title.as_ptr(), ERROR_ICON) };
 }
 
 /// Puts the app into the menu of a Linux desktop, or takes it out.

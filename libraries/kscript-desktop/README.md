@@ -278,4 +278,5 @@ The window program is `desktop/` in this repository. It reads the fonts and the 
 | `python3 -B tests/window_program.py KSCRIPT WINDOW_PROGRAM` | Real windows, for two seconds. On Linux also the clipboard, and a computer without a screen |
 | `python3 -B tests/app_program.py KSCRIPT WINDOW_PROGRAM` | A packaged app: built, looked into with the tools of the system, opened, and broken. `--shell` opens it as a double click does |
 | `python3 -B tests/desktop_samples.py KSCRIPT [WINDOW_PROGRAM]` | The [samples](../../examples/desktop/README.md), and what `kscript make` writes |
+| `python3 -B tests/desktop_editor.py KSCRIPT` | What the editor offers and says |
 | `cargo test --manifest-path desktop/Cargo.toml` | Drawing, layout and events, without a screen |

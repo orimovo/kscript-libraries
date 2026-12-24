@@ -16,7 +16,7 @@ case "$RUNNER_OS" in
   Windows) runner=(python); ext=.exe ;;
 esac
 export PYTHONUTF8=1
-cargo build --locked --features host,fast-build --bin kscript --manifest-path toolchain/Cargo.toml
+cargo build --locked --features host,fast-build,lsp --bin kscript --manifest-path toolchain/Cargo.toml
 cli="toolchain/target/debug/kscript$ext"
 window="target-artifacts/kscript-desktop-$1$ext"
 # Artifacts and copies can lose it.
@@ -29,5 +29,6 @@ if [[ "$RUNNER_OS" != Windows ]]; then
   python3 -B tools/catalog.py --editor target/builds/library-ide/kscript-ide.vsix --output target/catalog \
     --compiler "$(python3 -c 'import tomllib; print(tomllib.load(open("toolchain/Cargo.toml","rb"))["package"]["version"])')"
   export KSCRIPT_CATALOG="$PWD/target/catalog/kscript-libraries-v1.json"
+  python3 -B tests/desktop_editor.py "$cli"
 fi
 "${runner[@]}" -B tests/desktop_samples.py "$cli" "$window"

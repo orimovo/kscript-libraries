@@ -90,10 +90,13 @@ fn serve(
     opened
 }
 
-/// Shows one window after another, on the first thread.
-fn run(desk: &Desk, opened: &mpsc::Receiver<u64>, program: &Arc<Program>) {
+/// Shows one window after another, on the first thread. False when one could
+/// not open.
+fn run(desk: &Desk, opened: &mpsc::Receiver<u64>, program: &Arc<Program>) -> bool {
+    let mut all = true;
     for serial in opened {
         let failed = screen::show(serial, desk, program).is_err();
+        all &= !failed;
         desk.dark();
         if let Some(pane) = desk.lock().pane(serial) {
             pane.failed = failed;
@@ -102,6 +105,7 @@ fn run(desk: &Desk, opened: &mpsc::Receiver<u64>, program: &Arc<Program>) {
             break;
         }
     }
+    all
 }
 
 fn main() {

@@ -6,7 +6,7 @@ set -euo pipefail
 platform=$1
 manifest=desktop/Cargo.toml
 cargo clippy --locked --all-targets --manifest-path "$manifest" -- -D warnings
-cargo test --locked --manifest-path "$manifest"
+cargo test --locked --no-fail-fast --manifest-path "$manifest"
 build=(cargo build --locked --release --manifest-path "$manifest" --target-dir target/window)
 ext=""
 case "$RUNNER_OS" in
