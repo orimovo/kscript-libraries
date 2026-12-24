@@ -1,18 +1,43 @@
 /// Session lifetime in seconds, from 1 second to 30 days.
 export type SessionSeconds with [int] { min: 1, max: 2592000 }
+/// Seconds without a visit after which a session ends, from five minutes to 30 days.
+export type IdleSeconds with [int] { min: 300, max: 2592000 }
+/// How long a new guest keeps the form session, from one minute to 30 days.
+export type GuestSeconds with [int] { min: 60, max: 2592000 }
+/// How long a named token works, up to ten years. Leave it out for a token without an end.
+export type TokenSeconds with [int] { min: 1, max: 315360000 }
+/// Accounts in one page of `accounts->list`.
+export type PageSize with [int] { min: 1, max: 100 }
 /// Shortest password length, in characters, the package documents for accounts.
 export const minimumPasswordLength: int = 15
 /// Session lifetime used when none is given, one hour.
 export const defaultSessionSeconds: SessionSeconds = 3600
+/// Life of a guest's form session when none is given, 15 minutes.
+export const defaultGuestSeconds: GuestSeconds = 900
 /// The `Referrer-Policy` for every page that holds a form for a `browser*` POST.
 /// Under the default `no-referrer` a browser posts `Origin: null`, which those
 /// calls refuse. This value tells only this site where a request came from.
 /// List it under `http.referrerPolicy` in the application's `kscript.json`.
 export const referrerPolicy: string = "same-origin"
-/// An account: numeric id, email address and an opaque 64 digit hex subject.
-export interface User { id: int, address: email, subject: string }
+/// An account: numeric id, email address and an opaque 64 digit hex subject. `name` and `facts` are
+/// text that your application keeps with it. Times are Unix milliseconds. `createdAt` is null for an
+/// account from before kscript-services 0.1.0-rc.18, and `verifiedAt` until the address is confirmed.
+export interface User {
+    id: int, address: email, subject: string, name: string, facts: map,
+    createdAt?: int, updatedAt?: int, verifiedAt?: int
+}
 /// A bearer session: user id, secret token and expiry time.
 export interface Session { userId: int, token: string, expiresAt: int }
+/// A named token, given once. `expiresAt` is null when it lasts until somebody revokes it.
+export interface NewToken { id: int, token: string, expiresAt?: int }
+/// A named token in a list. `ended` is what the provider's clock says. Nothing gives the token back.
+export interface Token { id: int, name: string, createdAt: int, lastUsedAt?: int, expiresAt?: int, ended: bool }
+/// When a bearer token ends. Both are null when it has no end.
+export interface Lifetime { expiresAt?: int, secondsLeft?: int }
+/// Who signed in, and the cookie to send.
+export interface SignIn { user: User, setCookie: string }
+/// A browser that you know again, signed in or not. Keep `id` with rows of your own. Send `cookie` when it is there.
+export interface Guest { id: string, cookie?: http.Cookie }
 /// Request identity state: no credentials, a valid session, or rejected credentials.
 export enum State { guest, authenticated, invalid }
 /// Who a request acts as. The user is set only when the state is authenticated.

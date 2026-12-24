@@ -1,5 +1,5 @@
 //! Exercise the raw provider trust boundary independently of the HTTP forms.
-use super::{AuthThrottle, Identity, digest, private_directory, publish, token};
+use super::{AuthThrottle, Identity, codes::Purpose, digest, mailer::publish, private_directory, token};
 use std::{fs, path::PathBuf};
 
 struct Private(PathBuf);
@@ -162,8 +162,8 @@ fn publish_never_overwrites_an_existing_message() {
     let dir = Private::new();
     let key = token().unwrap();
     let path = dir.0.join(format!("ks-reset-{key}.json"));
-    publish(&dir.0, &key, "first").unwrap();
-    assert!(publish(&dir.0, &key, "second").is_err());
+    publish(&dir.0, Purpose::Reset, &key, "first").unwrap();
+    assert!(publish(&dir.0, Purpose::Reset, &key, "second").is_err());
     assert_eq!(fs::read_to_string(path).unwrap(), "first");
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
     assert!(private_directory(&dir.0.join("missing")).is_err());
@@ -199,7 +199,7 @@ fn failed_spooling_rolls_back_without_disclosing_account_or_code() {
     // A directory can become unavailable between initial validation and
     // the exclusive file creation. Exercise that error without permissions.
     auth.outbox = Some(dir.0.join("missing"));
-    assert_eq!(auth.queue_recovery(secret, ADDRESS).unwrap(), missing);
+    assert_eq!(auth.mail_reset(Some(secret), ADDRESS).unwrap(), missing);
     let count: i64 = auth
         .db
         .query_row("SELECT count(*) FROM password_resets", [], |r| r.get(0))
