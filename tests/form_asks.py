@@ -217,6 +217,8 @@ def check(cli, provider, work):
             log.unlink(missing_ok=True)
             with listening(command, app) as (_, address):
                 exercise(App(address, log), stop, once)
+            # The next suite on this PostgreSQL database expects no migration.
+            once("teardown.test.kscript")
             print(f"Verified the ask lines on {name}, {'standalone' if native else 'VM'}", flush=True)
 
 
