@@ -58,7 +58,7 @@ NEEDS_HOST = {
     "release:2": "deployed health endpoint",
     "socket:1": "upgraded WebSocket connection",
 }
-DELEGATED = set("ai auth client crypto desktop job mail migration oidc orm queue schedule shared sql worker".split())
+DELEGATED = set("ai auth client crypto job mail migration oidc orm queue schedule shared sql worker".split())
 
 
 def inventory():

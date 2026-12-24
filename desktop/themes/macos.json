@@ -93,7 +93,11 @@
         }
       },
       "box": {
-        "radius": 8.0
+        "radius": 8.0,
+        "focus": {
+          "ring": "accent/50",
+          "ringWidth": 3.0
+        }
       },
       "select": {
         "height": 22.0,
@@ -191,6 +195,22 @@
           "background": "accent",
           "color": "#ffffff"
         }
+      },
+      "error": {
+        "size": 13.0,
+        "weight": "regular",
+        "color": "#7a1210",
+        "background": "#fde7e6",
+        "border": "#eaa9a5",
+        "borderWidth": 1.0,
+        "radius": 6.0,
+        "paddingX": 10.0,
+        "paddingY": 6.0
+      },
+      "problem": {
+        "size": 11.0,
+        "weight": "regular",
+        "color": "#b3261e"
       }
     }
   },
@@ -288,7 +308,11 @@
         }
       },
       "box": {
-        "radius": 8.0
+        "radius": 8.0,
+        "focus": {
+          "ring": "accent/50",
+          "ringWidth": 3.0
+        }
       },
       "select": {
         "height": 22.0,
@@ -386,6 +410,22 @@
           "background": "accent",
           "color": "#ffffff"
         }
+      },
+      "error": {
+        "size": 13.0,
+        "weight": "regular",
+        "color": "#ffffff",
+        "background": "#7a2320",
+        "border": "#a83a35",
+        "borderWidth": 1.0,
+        "radius": 6.0,
+        "paddingX": 10.0,
+        "paddingY": 6.0
+      },
+      "problem": {
+        "size": 11.0,
+        "weight": "regular",
+        "color": "#ff8a80"
       }
     }
   }

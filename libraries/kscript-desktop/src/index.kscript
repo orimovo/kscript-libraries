@@ -1,43 +1,27 @@
-import "kscript/service" as service
-
-fn show(op: string, title: string, message: string, seconds: Seconds): Answer {
-    if service.byteLength(title) > 128 or service.byteLength(message) > 2048 { return Answer.invalid }
-    let reply = service.call([op, title, message, "{seconds}"])
-    if not reply.ok {
-        if reply.code == "denied" { return Answer.denied }
-        if reply.code in ["input", "limit"] { return Answer.invalid }
-        if reply.code == "timeout" { return Answer.timeout }
-        return Answer.unavailable
-    }
-    if reply.values.length != 1 { return Answer.protocol }
-    if reply.values[0] == "accepted" { return Answer.accepted }
-    if reply.values[0] == "cancelled" { return Answer.cancelled }
-    if reply.values[0] == "timeout" { return Answer.timeout }
-    return Answer.protocol
-}
-
-/// Show a desktop alert and wait up to seconds. Returns an Answer and never throws for service failures.
-export fn alert(title: string, message: string, seconds: Seconds = 4): Answer {
-    return show("desktop.alert", title, message, seconds)
-}
-
-/// Ask the user to confirm on the desktop and wait up to seconds. Returns an Answer.
-export fn confirm(title: string, message: string, seconds: Seconds = 4): Answer {
-    return show("desktop.confirm", title, message, seconds)
-}
-
 fn part(kind: string, text: string, variant: string?, style: Style?, key: string?, more: map): map {
     return {kind: kind, text: text, variant: variant, style: style, key: key}->merge(more)
 }
 
-/// A line of text.
-export fn text(value: string, size?: float, bold: bool = false, variant?: string, style?: Style, key?: string): Element {
+/// Text. It goes on below when a line is full, unless `wrap` is false: then it
+/// ends in dots. `align` is where it stands between left and right.
+export fn text(value: string, size?: float, bold: bool = false, align?: TextAlign, wrap: bool = true, variant?: string, style?: Style, key?: string): Element {
     var own: map = {}
     if size != null { own = own->set("size", size) }
     if bold { own = own->set("weight", "bold") }
     let look: any = style ?? own
-    return Element(shown: {kind: "text", text: value, variant: variant, style: look, key: key})
+    return Element(shown: {kind: "text", text: value, align: align, wrap: wrap, variant: variant, style: look, key: key})
 }
+
+/// The title of the window, which can follow the state. It draws nothing.
+export fn title(value: string): Element => Element(shown: {kind: "title", text: value})
+
+/// Shows a few words when the pointer rests on an element.
+export fn tip(element: Element, text: string): Element => changed(element, element.shown->set("tooltip", text))
+
+fn changed(element: Element, shown: map): Element => Element(
+    shown: shown, children: element.children, onClick: element.onClick, onChange: element.onChange,
+    onEnter: element.onEnter, onLeave: element.onLeave, row: element.row, choices: element.choices,
+)
 
 /// A button. `onClick` returns the next state of the window.
 export fn button(label: string, onClick: fn(): any, primary: bool = false, disabled: bool = false, variant?: string, tooltip?: string, style?: Style, key?: string): Element {
@@ -45,17 +29,27 @@ export fn button(label: string, onClick: fn(): any, primary: bool = false, disab
     return Element(shown: part("button", label, kind, style, key, {disabled: disabled, tooltip: tooltip}), onClick: onClick)
 }
 
-/// A line to type in. `onChange` takes the new text and `onEnter` runs when
-/// Enter is pressed. Both return the next state. A screen reader speaks the label.
-export fn field(label: string, value: string, onChange: fn(string): any, onEnter?: function, placeholder: string = "", disabled: bool = false, variant?: string, style?: Style, key?: string): Element {
-    let more = {value: value, placeholder: placeholder, disabled: disabled}
-    return Element(shown: part("field", label, variant, style, key, more), onChange: onChange, onEnter: onEnter)
+/// A line to type in. `onChange` takes the text after every key and `onLeave`
+/// takes it without the space around it, once the person leaves the field or
+/// presses Enter. `onEnter` runs when Enter is pressed. All return the next
+/// state. A screen reader speaks the label.
+export fn field(label: string, value: string, onChange?: function, onLeave?: function, onEnter?: function, placeholder: string = "", disabled: bool = false, variant?: string, style?: Style, key?: string): Element {
+    let more = {value: value, placeholder: placeholder, disabled: disabled, live: onChange != null, leaves: onLeave != null}
+    return Element(shown: part("field", label, variant, style, key, more), onChange: onChange, onLeave: onLeave, onEnter: onEnter)
 }
 
 /// Several lines to type in.
-export fn area(label: string, value: string, onChange: fn(string): any, rows: int = 4, placeholder: string = "", disabled: bool = false, variant?: string, style?: Style, key?: string): Element {
-    let more = {value: value, rows: rows, placeholder: placeholder, disabled: disabled}
-    return Element(shown: part("area", label, variant, style, key, more), onChange: onChange)
+export fn area(label: string, value: string, onChange?: function, onLeave?: function, rows: int = 4, placeholder: string = "", disabled: bool = false, variant?: string, style?: Style, key?: string): Element {
+    let more = {value: value, rows: rows, placeholder: placeholder, disabled: disabled, live: onChange != null, leaves: onLeave != null}
+    return Element(shown: part("area", label, variant, style, key, more), onChange: onChange, onLeave: onLeave)
+}
+
+/// A line for a number. `onChange` takes each number that is typed and stands
+/// between `min` and `max`. The field itself says what is wrong with any other
+/// text. With a whole `step` only whole numbers count.
+export fn number(label: string, value: float, onChange: function, min: float = -1000000000, max: float = 1000000000, step: float = 1, placeholder: string = "", disabled: bool = false, variant?: string, style?: Style, key?: string): Element {
+    let more = {number: value, min: min, max: max, step: step, placeholder: placeholder, disabled: disabled}
+    return Element(shown: part("number", label, variant, style, key, more), onChange: onChange)
 }
 
 /// A box to tick. `onChange` takes whether it is ticked and returns the next state.
@@ -63,11 +57,22 @@ export fn checkbox(label: string, on: bool, onChange: fn(bool): any, disabled: b
     return Element(shown: part("check", label, variant, style, key, {on: on, disabled: disabled}), onChange: onChange)
 }
 
-/// A list to choose from. `onChange` takes the chosen option and returns the next state.
-export fn select(label: string, options: list<string>, chosen: string, onChange: fn(string): any, placeholder: string = "", disabled: bool = false, variant?: string, style?: Style, key?: string): Element {
-    let at = options->contains(chosen) ? options->indexOf(chosen) : null
-    let more = {options: options, chosen: at, placeholder: placeholder, disabled: disabled}
-    return Element(shown: part("select", label, variant, style, key, more), onChange: onChange)
+/// A choice for select, with a value that the person does not see.
+export fn choice(label: string, value: any): Choice => Choice(label: label, value: value)
+
+fn asChoice(option: any): Choice {
+    let label: string? = option catch => null
+    return label == null ? option : choice(label, label)
+}
+
+/// A list to choose from. Each option is a text or a `choice`. `onChange` takes
+/// the value of the chosen one and returns the next state.
+export fn select(label: string, options: list, chosen: any, onChange: function, placeholder: string = "", disabled: bool = false, variant?: string, style?: Style, key?: string): Element {
+    let choices: list<Choice> = options->map(fn(option) => asChoice(option))
+    let values = choices->map(fn(each) => each.value)
+    let at = values->contains(chosen) ? values->indexOf(chosen) : null
+    let more = {options: choices->map(fn(each) => each.label), chosen: at, placeholder: placeholder, disabled: disabled}
+    return Element(shown: part("select", label, variant, style, key, more), onChange: onChange, choices: choices)
 }
 
 /// A number to drag. `onChange` takes the new number and returns the next state.
@@ -76,20 +81,34 @@ export fn slider(label: string, value: float, onChange: fn(float): any, min: flo
     return Element(shown: part("slider", label, variant, style, key, more), onChange: onChange)
 }
 
-/// Runs `onTick` again and again, with `every` milliseconds between. It returns
+/// Runs `onTick` again and again, with `every` between, such as 1s. It returns
 /// the next state. A tick waits until the one before it is dealt with.
-export fn timer(every: int, onTick: fn(): any, running: bool = true, key?: string): Element {
-    return Element(shown: part("timer", "", null, null, key, {every: every, disabled: not running}), onClick: onTick)
+export fn timer(every: duration, onTick: fn(): any, running: bool = true, key?: string): Element {
+    if every < 16ms => throw Desktop "A timer needs 16ms or more"
+    let pause = (every / 1ms)->round()
+    return Element(shown: part("timer", "", null, null, key, {every: pause, disabled: not running}), onClick: onTick)
 }
 
-/// Puts elements below each other.
-export fn column(children: list<Element>, gap: int = 8, variant?: string, style?: Style, key?: string): Element {
-    return Element(shown: part("column", "", variant, style, key, {gap: gap}), children: children)
+/// Puts elements below each other. `align` moves them between left and right.
+/// With `scroll` the column takes the height that is left, and its content
+/// scrolls inside it.
+export fn column(children: list<Element>, gap: int = 8, align: Align = "start", scroll: bool = false, variant?: string, style?: Style, key?: string): Element {
+    return Element(shown: part("column", "", variant, style, key, {gap: gap, align: align, scroll: scroll}), children: children)
 }
 
-/// Puts elements next to each other.
-export fn row(children: list<Element>, gap: int = 8, variant?: string, style?: Style, key?: string): Element {
-    return Element(shown: part("row", "", variant, style, key, {gap: gap}), children: children)
+/// Puts elements next to each other. `align` moves them between top and bottom.
+/// With `wrap` those that do not fit go to a new line.
+export fn row(children: list<Element>, gap: int = 8, align: Align = "center", wrap: bool = false, variant?: string, style?: Style, key?: string): Element {
+    if wrap and align == Align.stretch => throw Desktop "A row that wraps has lines of different heights, so it cannot stretch. Leave out wrap or align: stretch"
+    return Element(shown: part("row", "", variant, style, key, {gap: gap, align: align, wrap: wrap}), children: children)
+}
+
+/// A long list. `row` takes a number from 0 and returns the element of that
+/// row, and only rows near the screen are asked for. `height` is that of one row.
+/// Put it in a column that scrolls.
+export fn list(count: int, row: fn(int): Element, height: float = 28, variant?: string, style?: Style, key?: string): Element {
+    if count < 0 or not (height > 0) => throw Desktop "A list needs a count from 0 and a height above 0"
+    return Element(shown: part("list", "", variant, style, key, {count: count, rowHeight: height}), row: row)
 }
 
 /// Puts elements in equal columns.
@@ -97,9 +116,12 @@ export fn grid(columns: int, children: list<Element>, gap: int = 8, variant?: st
     return Element(shown: part("grid", "", variant, style, key, {columns: columns, gap: gap}), children: children)
 }
 
-/// Draws a box around an element, for a background, a border or padding.
-export fn box(child: Element, variant?: string, style?: Style, key?: string): Element {
-    return Element(shown: part("box", "", variant, style, key, {gap: 0}), children: [child])
+/// Draws a box around an element, for a background, a border or padding. With
+/// `onClick` all of it is a button, such as a card, and `label` is what a screen
+/// reader says for it instead of the text inside.
+export fn box(child: Element, onClick?: function, label: string = "", disabled: bool = false, variant?: string, style?: Style, key?: string): Element {
+    let more = {gap: 0, clicks: onClick != null, disabled: disabled}
+    return Element(shown: part("box", label, variant, style, key, more), children: [child], onClick: onClick)
 }
 
 /// Leaves room between elements.
@@ -109,12 +131,16 @@ fn after(act: function, keep: function): function => fn() => keep(act())
 
 fn given(act: function, keep: function): function => fn(value) => keep(act(value))
 
+fn within(row: function, keep: function): function => fn(at) => nest(row(at), keep)
+
 /// Puts one component's look inside another. The events of `child` give the
 /// child's next state. `keep` takes it and returns the next state around it.
 export fn nest(child: Element, keep: function): Element {
     let click = child.onClick
     let change = child.onChange
     let enter = child.onEnter
+    let leave = child.onLeave
+    let row = child.row
     let children = child.children
     return Element(
         shown: child.shown,
@@ -122,11 +148,43 @@ export fn nest(child: Element, keep: function): Element {
         onClick: click == null ? null : after(click, keep),
         onChange: change == null ? null : given(change, keep),
         onEnter: enter == null ? null : after(enter, keep),
+        onLeave: leave == null ? null : given(leave, keep),
+        row: row == null ? null : within(row, keep),
+        choices: child.choices,
     )
 }
 
 /// Draws `look ui` of a component. The name is that of the import.
 export fn look(value: Element): Element => value
+
+// What the person saw of a list decides which of its rows are made. `seen`
+// holds the first and the last one by the place of the list, and the rows of a
+// screen above and below are made too, so that scrolling meets them.
+fn near(place: string, shown: map, seen: map): list<int> {
+    let at = seen->get(place, null)
+    let first = at == null ? 0 : at.first
+    let last = at == null ? 19 : at.last
+    let more = last - first + 1
+    let end = (last + 1 + more)->min(shown.count)
+    return [(first - more)->max(0)->min(end), end]
+}
+
+fn known(shown: map, at: int): any => shown->get("key", null) ?? at
+
+fn built(element: Element, seen: map, place: string): Element {
+    let row = element.row
+    if row != null {
+        let ends = near(place, element.shown, seen)
+        var rows: list<Element> = []
+        for at in ends[0]..ends[1] { rows = rows->push(built(row(at), seen, "{place}/{at}")) }
+        return Element(shown: element.shown->set("from", ends[0]), children: rows)
+    }
+    let children = element.children
+    if children == null { return element }
+    var next: list<Element> = []
+    for child in children { next = next->push(built(child, seen, "{place}/{known(child.shown, next.length)}")) }
+    return Element(shown: element.shown, children: next, onClick: element.onClick)
+}
 
 fn tree(element: Element): map {
     let children = element.children ?? []
@@ -138,77 +196,153 @@ fn tree(element: Element): map {
 // when the one at the end has been switched off.
 fn find(root: Element, path: list): Element? {
     var among: list<Element> = [root]
+    var count = 1
+    var from = 0
     var found = root
     for step in path {
-        if among.length != step.of { return null }
-        found = among[step.at]
+        let at = step.at - from
+        if count != step.of or at < 0 or at >= among.length { return null }
+        found = among[at]
         let shown = found.shown
         if shown.kind != step.kind or shown->get("key", null) != step->get("key", null) { return null }
         // The label, which is sent for an element without a key.
         let text = step->get("text", null)
         if text != null and text != shown->get("text", "") { return null }
         among = found.children ?? []
+        count = shown->get("count", among.length)
+        from = shown->get("from", 0)
     }
     return found.shown->get("disabled", false) ? null : found
 }
 
-fn ask(fields: list<string>): list<string> {
-    let reply = service.call(fields)
-    if not reply.ok => throw Desktop "The window program answered {reply.code}"
+fn refusal(code: string): string => code->startsWith("colour ") ? "There is no {code}" : {
+    "view": "A window cannot open another one while it is drawn. Open it from a handler, such as onClick",
+    "windows": "Too many windows are open, one over the other",
+    "limit": "A window holds up to 4,096 elements, 32 inside each other. Show a long list with ui.list",
+    "title": "A title has up to 256 bytes, and no control characters or marks that turn the text around",
+    "icon": "An icon is a PNG picture of up to 256 KB",
+    "closed": "No window is open",
+    "unavailable": "The window program could not open a window",
+}->get(code, "The window program answered {code}")
+
+fn ask(fields: list): list<string> {
+    let reply = hostOwn(fields)
+    if not reply.ok => throw Desktop "{refusal(reply.code)}"
     return reply.values
 }
 
-fn tell(fields: list<string>) {
-    let done = ask(fields)
-    if done.length > 0 => throw Desktop "The window program sent an answer nobody asked for"
+// The next state after an event, or null when it changes nothing. The range or
+// the options can be others than the person saw.
+fn answer(used: Element, event: map): any {
+    let shown = used.shown
+    let click = used.onClick
+    let change = used.onChange
+    let enter = used.onEnter
+    let leave = used.onLeave
+    if event.kind in ["click", "tick"] and click != null { return {state: click()} }
+    if event.kind == "enter" and enter != null { return {state: enter()} }
+    if event.kind == "leave" and leave != null { return {state: leave(event.value->trim())} }
+    if change == null { return null }
+    if event.kind == "change" { return {state: change(event.value)} }
+    if event.kind == "toggle" { return {state: change(event.on)} }
+    if event.kind in ["slide", "number"] and event.number >= shown.min and event.number <= shown.max {
+        let whole = event.kind == "number" and shown.step->floor() == shown.step
+        if whole and event.number->floor() != event.number { return null }
+        return {state: change(whole ? event.number->floor() : event.number)}
+    }
+    let choices = used.choices
+    if event.kind == "choose" and choices != null {
+        for each in choices { if each.label == event.value { return {state: change(each.value)} } }
+    }
+    return null
+}
+
+fn placed(path: list): string {
+    var place = ""
+    for step in path->slice(1, path.length) { place = "{place}/{known(step, step.at)}" }
+    return place
+}
+
+// Everything an event leads to. It runs as one guarded call, so that a failure
+// anywhere in it leaves the window with the state and the drawing it had.
+fn step(used: Element?, event: map, state: any, view: function, seen: map): map {
+    let next = used == null ? null : answer(used, event)
+    let now = next == null ? state : next.state
+    // ui.close was called on the way.
+    if ask(["window.view"]).length > 0 { return {state: now, closes: true} }
+    let shown = built(view(now), seen, "")
+    ask(["window.draw", tree(shown)->toJson(), "{event.n}"])
+    return {state: now, shown: shown, closes: false}
 }
 
 /// Opens a window and waits until it is closed. Returns the last state.
 /// `view` draws a state. It runs again after each event. `styles` changes every
 /// element of a kind, such as button, or of a variant, such as button.danger.
-/// When a handler throws, the window closes and the failure is yours to catch.
+///
+/// When a handler or a later drawing fails, the window says so and keeps the
+/// state it had. A handler can open another window: the first one waits below it
+/// until it is closed, and the handler gets its last state.
 export fn window<T>(title: string, state: T, view: fn(T): Element, width: Pixels = 480, height: Pixels = 320, frame?: Frame, styles?: map): T {
+    return opened(title, state, view, {width: width, height: height, styles: styles ?? {}}, frame)
+}
+
+fn opened<T>(title: string, state: T, view: fn(T): Element, size: map, frame: Frame?): T {
     var now = state
-    var shown = view(now)
-    var options: map = {width: width, height: height, title: title, styles: styles ?? {}, root: tree(shown)}
-    let given: map = frame == null ? {} : frame->toJson()->parseJson()
+    var seen: map = {}
+    ask(["window.view"])
+    var shown = built(text(""), seen, "")
+    try { shown = built(view(now), seen, "") } finally { ask(["window.end"]) }
+    var options: map = size->set("title", title)->set("root", tree(shown))
+    let icon = frame == null ? null : frame.icon
+    let given: map = frame == null ? {} : frame->set("icon", null)->toJson()->parseJson()
     for name, value in given { if value != null { options = options->set(name, value) } }
-    tell(["window.open", options->toJson()])
-    var open = true
-    try {
-        while true {
-            let events = ask(["window.next", "4000"])
-            if events.length > 0 {
-                let event = events[0]->parseJson()
-                if event.kind == "closed" {
-                    open = false
-                    return now
-                }
-                let used = find(shown, event.path)
-                if used != null {
-                    let click = used.onClick
-                    let change = used.onChange
-                    let enter = used.onEnter
-                    if event.kind in ["click", "tick"] and click != null { now = click() }
-                    if event.kind == "enter" and enter != null { now = enter() }
-                    if change != null {
-                        if event.kind == "change" { now = change(event.value) }
-                        if event.kind == "toggle" { now = change(event.on) }
-                        // The range or the options can be others than the person saw.
-                        if event.kind == "slide" and event.number >= used.shown.min and event.number <= used.shown.max { now = change(event.number) }
-                        if event.kind == "choose" and used.shown.options->contains(event.value) { now = change(event.value) }
-                    }
-                }
-                shown = view(now)
-                tell(["window.draw", tree(shown)->toJson(), "{event.n}"])
+    ask(icon == null ? ["window.open", options->toJson()] : ["window.open", options->toJson(), icon])
+    while true {
+        let reply = hostOwnWait(["window.next"])
+        if not reply.ok => throw Desktop "{refusal(reply.code)}"
+        let event: map = reply.values[0]->parseJson()
+        if event.kind == "closed" { return now }
+        if event.kind == "seen" { seen = seen->set(placed(event.path), {first: event.first, last: event.last}) }
+        let used = find(shown, event.path)
+        let result = hostGuard(fn() => step(used, event, now, view, seen))
+        if result.ok {
+            now = result.value.state
+            if result.value.closes {
+                ask(["window.close"])
+                return now
             }
+            shown = result.value.shown
+        } else {
+            ask(["window.error", result.message->slice(0, 2000), "{event.n}"])
         }
-    } finally {
-        // A handler or the view failed. A script that catches this has no use
-        // for a window nobody answers, and it may open another one.
-        if open { service.call(["window.close"]) }
     }
     return now
+}
+
+/// Closes the window whose handler calls it, and returns the state it is given:
+/// `ui.button("Done", fn() => ui.close(notes))`.
+export fn close<T>(state: T): T {
+    ask(["window.leave"])
+    return state
+}
+
+fn dialog<T>(title: string, state: T, view: fn(T): Element): T {
+    return opened(title, state, view, {width: 360, height: 120, styles: {}, dialog: true}, {resizable: false, minimizable: false, maximizable: false})
+}
+
+/// Shows a message and waits until the person has read it.
+export fn alert(message: string, title: string = "", ok: string = "OK") {
+    dialog(title, null, fn(state) => column([
+        text(message), row([button(ok, fn() => close(null), primary)]),
+    ], gap: 16, align: "end"))
+}
+
+/// Asks a question. True when the person chose `yes`, and false for `no` or a
+/// closed window.
+export fn confirm(question: string, yes: string = "Yes", no: string = "No", title: string = ""): bool {
+    return dialog(title, false, fn(state) => column([
+        text(question), row([button(no, fn() => close(false)), button(yes, fn() => close(true), primary)]),
+    ], gap: 16, align: "end"))
 }
 
 // The names a style block uses, and the field of Style each one sets.
@@ -219,7 +353,7 @@ fn property(name: string): string? => {
     "outline-color": "ring", "outline-width": "ringWidth", "opacity": "opacity",
     "width": "width", "height": "height", "min-width": "minWidth",
     "padding-x": "paddingX", "padding-y": "paddingY", "margin": "margin",
-    "font-size": "size", "font-weight": "weight",
+    "font-size": "size", "font-weight": "weight", "text-align": "align",
 }->get(name, null)
 
 fn declarations(body: string, rule: string): map {
@@ -234,6 +368,8 @@ fn declarations(body: string, rule: string): map {
         let colour = name in ["background", "backgroundEnd", "color", "border", "shadow", "ring"]
         if colour or name == "weight" {
             found = found->set(name, value)
+        } else if name == "align" {
+            found = found->set(name, {left: "start", right: "end"}->get(value, value))
         } else {
             let number = value->replace("px", "")
             if not number->isNumeric() => throw Style "{parts[0]->trim()} in {rule} takes a number"

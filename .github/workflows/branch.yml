@@ -170,3 +170,17 @@ jobs:
           save-if: false
       - run: cargo clippy --locked --all-targets --manifest-path desktop/Cargo.toml -- -D warnings
       - run: cargo test --locked --manifest-path desktop/Cargo.toml
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: orimovo/kscript-lang
+          ref: ${{ inputs.compiler || 'main' }}
+          path: toolchain
+          persist-credentials: false
+      - name: Open real windows on a private display
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -qq -y --no-install-recommends xvfb xauth libegl1 libgl1 libgl1-mesa-dri libxkbcommon-x11-0 libxi6 libxcursor1
+          cargo build --locked --release --manifest-path desktop/Cargo.toml
+          cargo build --locked --features host,fast-build --bin kscript --manifest-path toolchain/Cargo.toml
+          xvfb-run -a python3 -B tests/window_program.py toolchain/target/debug/kscript desktop/target/release/kscript-desktop
