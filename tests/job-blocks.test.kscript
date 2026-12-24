@@ -10,12 +10,16 @@ queue Dead {}
 queue Reading(retries: 2, backoff: 0s, lease: 30s, deadLetter: Dead, labels: {team: "books"}) {}
 queue Mail(retries: 1) {}
 
+error Boom { token: hidden string }
+fn secret(): hidden string => "hidden-token-text"
+
 job PlanReading(queues: [Reading, Mail]) {
     title: string,
     pages: Pages,
     note: string?
     fn handle(item: PlanReading): bool {
-        if item.title == "Boom" => throw Boom "private-message-text"
+        if item.title == "Boom" => throw Boom "why-it-broke" { token: secret() }
+        if item.title == "Quote" => throw Boom "token {secret()->reveal()}" { token: secret() }
         return item.pages < 500
     }
 }
@@ -24,6 +28,13 @@ job Other(queues: [Reading]) {
     id: int
     fn handle(item: Other): bool {
         return true
+    }
+}
+
+job Invite(queues: [Mail]) {
+    to: email, list: slug, wait: duration, copies: list<email>
+    fn handle(item: Invite): bool {
+        return item.to.domain == "books.test" and item.list == "june-list" and item.wait == 5m and item.copies.length == 1
     }
 }
 
@@ -58,13 +69,20 @@ assert(record?.code == "failed" and record?.attempts == 2 and record?.queue == "
 assert(record?.labels?.team == "books" and (record?.payload ?? "")->startsWith("kjob1:PlanReading:"))
 assert(dead() == null)
 
-// A handler that throws keeps only the error type in the record. Its message stays out.
+// A handler that throws keeps the error type, its message and the time in the record. The
+// outcome, which a worker may log, has no message.
 assert(PlanReading->dispatch(title: "Boom", pages: 3, note: null) > 0)
 assert(worker(queue: Reading, jobs: [PlanReading], maxIdlePolls: 2) { }.status == worker.Status.retried)
-assert(worker(queue: Reading, jobs: [PlanReading], maxIdlePolls: 2) { }.code == "threw")
+let broken = worker(queue: Reading, jobs: [PlanReading], maxIdlePolls: 2) { }
+assert(broken.code == "threw" and not "{broken}"->contains("why-it-broke"))
 let thrown = dead()
-assert(thrown?.code == "threw" and thrown?.error == "Boom")
-assert(not "{thrown}"->contains("private-message-text"))
+assert(thrown?.code == "threw" and thrown?.error == "Boom" and thrown?.message == "why-it-broke")
+assert((thrown?.at ?? 0) > 1700000000000)
+// A message that quotes a hidden field of its error is kept without that value.
+assert(PlanReading->dispatch(title: "Quote", pages: 3, note: null) > 0)
+for turn in 0..2 { assert(worker(queue: Reading, jobs: [PlanReading], maxIdlePolls: 2) { }.code == "threw") }
+let quoted = dead()
+assert(quoted?.error == "Boom" and (quoted?.message ?? "")->startsWith("token ") and not "{quoted}"->contains("hidden-token-text"))
 
 // A queue without a dead-letter target keeps the job as failed after its attempts.
 assert(PlanReading->dispatch(title: "Big", pages: 900, note: null, on: Mail) > 0)
@@ -94,6 +112,13 @@ for text in poison {
 }
 assert(codes == ["unclaimed", "unclaimed", "rejected", "rejected", "rejected", "rejected", "rejected", "rejected"])
 assert(worker(queue: Reading, jobs: [PlanReading], maxIdlePolls: 1) { }.status == worker.Status.idle)
+
+// Native text types travel as text and arrive as themselves. A stored text that is none is rejected.
+assert(Invite->dispatch(to: "ann@books.test", list: "june-list", wait: 5m, copies: ["bo@books.test"]) > 0)
+assert(worker(queue: Mail, jobs: [Invite], maxIdlePolls: 1) { }.status == worker.Status.done)
+assert(queue.enqueue("mail", 'kjob1:Invite:{"to":"nope","list":"june-list","wait":"5m","copies":[]}', maxAttempts: 1) > 0)
+assert(worker(queue: Mail, jobs: [Invite], maxIdlePolls: 1) { }.code == "rejected")
+assert(Mail->failures()->map(fn(item) => item.code) == ["failed", "rejected"] and Mail->forgetAll() == 2)
 
 // A job that does not list the worker's queue is refused before anything is reserved.
 assert(queue.enqueue("mail", 'kjob1:PlanReading:{"title":"a","pages":2,"note":null}') > 0)

@@ -1,0 +1,228 @@
+import "kscript/queue" as queue
+
+queue Letters {}
+queue Plain(retries: 2, backoff: 0s) {}
+queue Mailing(retries: 1, backoff: 0s, deadLetter: Letters, labels: {team: "books"}) {}
+queue Other(retries: 1, backoff: 0s, deadLetter: Letters) {}
+queue Huge(retries: 1, backoff: 0s, deadLetter: Letters) {}
+queue Slow(retries: 1, backoff: 5s) {}
+
+error Login { secret: hidden string }
+error Nested { inner: any }
+
+const reason: string = "gateway answered 503"
+
+fn refuse(text: string): queue.Answer => {ok: false, code: "http", error: "Refused", message: reason}
+fn accept(text: string): queue.Answer => {ok: true, code: ""}
+
+// Without a dead-letter queue the job stays failed in its own queue, now with its reason.
+let first = queue.enqueue("plain", "one", maxAttempts: 2)
+assert(queue.work(Plain, refuse, maxIdlePolls: 1).status == queue.Ended.retried)
+assert(Plain->failures() == [] and queue.failed("plain") == 0)
+let last = queue.work(Plain, refuse, maxIdlePolls: 1)
+assert(last.status == queue.Ended.retried and last.id == first and last.code == "http")
+let listed = Plain->failures()
+assert(listed.length == 1)
+assert(listed[0].id == first and listed[0].attempts == 2 and listed[0].code == "http")
+assert(listed[0].error == "Refused" and listed[0].message == reason and (listed[0].at ?? 0) > 1700000000000)
+assert(not listed[0].deadLettered)
+let seen = queue.inspectFailed("plain", first)
+assert(seen?.payload == "one" and seen?.message == reason and seen?.code == "http")
+// Run again: the attempts start afresh and the reason goes, so a second call changes nothing.
+assert(Plain->rerun(first) and not Plain->rerun(first) and Plain->failures() == [])
+let again = queue.work(Plain, accept, maxIdlePolls: 1)
+assert(again.status == queue.Ended.done and again.id == first)
+assert(queue.work(Plain, accept, maxIdlePolls: 1).status == queue.Ended.idle)
+
+// The row's own limit counts, even when it is lower than the block's.
+let short = queue.enqueue("plain", "short", maxAttempts: 1)
+assert(queue.work(Plain, refuse, maxIdlePolls: 1).status == queue.Ended.retried)
+assert(Plain->failures()->map(fn(item) => item.message) == [reason])
+assert(queue.retryFailed("plain", short) and queue.failed("plain") == 0)
+assert(queue.work(Plain, refuse, maxIdlePolls: 1).id == short)
+assert(queue.inspectFailed("plain", short)?.code == "http" and queue.forgetFailed("plain", short))
+
+// Text from a failure is cut and has no control or direction characters left.
+fn noisy(text: string): queue.Answer {
+    return {ok: false, code: "bad\ncode", error: "E"->repeat(5000), message: "a\u0000b\u001b[31m\u202e" + "x"->repeat(50000)}
+}
+let loud = queue.enqueue("plain", "loud", maxAttempts: 1)
+let outcome = queue.work(Plain, noisy, maxIdlePolls: 1)
+let cut = Plain->failures()[0]
+assert(cut.message.length <= queue.maxMessage and cut.error.length <= 100)
+for char in ["\u0000", "\u001b", "\u202e", "\n"] { assert(not (cut.message + cut.code)->contains(char)) }
+assert(Plain->forget(loud) and not Plain->forget(loud))
+
+// The value of a hidden field never reaches the store, even if a message quotes it.
+fn login(text: string): queue.Answer {
+    let secret: hidden string = "pa55-word"
+    throw Login "refused for {secret->reveal()}" { secret: secret }
+}
+let hiding = queue.enqueue("plain", "login", maxAttempts: 1)
+assert(queue.work(Plain, login, maxIdlePolls: 1).code == "threw")
+let kept = Plain->failures()[0]
+assert(kept.error == "Login" and kept.message != "" and not kept.message->contains("pa55-word"))
+assert(not "{queue.inspectFailed("plain", hiding)}"->contains("pa55-word"))
+assert(Plain->forgetAll() == 1 and Plain->failures() == [])
+// However deep it is in the error.
+fn deep(text: string): queue.Answer {
+    let secret: hidden string = "pa55-word"
+    var inner: any = secret
+    for level in 0..text->toInt() { inner = {next: inner} }
+    throw Nested "refused for {secret->reveal()}" { inner: inner }
+}
+for levels in ["1", "8", "40"] {
+    let nested = queue.enqueue("plain", levels, maxAttempts: 1)
+    assert(queue.work(Plain, deep, maxIdlePolls: 1).code == "threw")
+    let shown = queue.inspectFailed("plain", nested)
+    assert(shown?.error == "Nested" and not "{shown}"->contains("pa55-word") and Plain->forget(nested))
+}
+
+// With a dead-letter queue the letter carries the reason, and the job's own queue is empty.
+let lost = queue.enqueue("mailing", "to ann", maxAttempts: 1)
+assert(queue.work(Mailing, refuse, maxIdlePolls: 1).status == queue.Ended.deadLettered)
+assert(queue.enqueue("mailing", "to bo", maxAttempts: 1) > lost)
+assert(queue.work(Mailing, refuse, maxIdlePolls: 1).status == queue.Ended.deadLettered)
+assert(queue.enqueue("other", "elsewhere", maxAttempts: 1) > 0)
+assert(queue.work(Other, refuse, maxIdlePolls: 1).status == queue.Ended.deadLettered)
+assert(queue.failed("mailing") == 0)
+let letters = Mailing->failures()
+assert(letters.length == 2 and Other->failures().length == 1)
+for item in letters {
+    assert(item.deadLettered and item.code == "http" and item.message == reason and item.attempts == 1 and item.at != null)
+}
+assert(Mailing->failures(limit: 1) == [letters[0]])
+assert(Mailing->failures(after: letters[0].id) == [letters[1]])
+// A letter of another queue is out of reach.
+let foreign = Other->failures()[0].id
+assert(not Mailing->rerun(foreign) and not Mailing->forget(foreign) and Other->failures().length == 1)
+
+// Run one again. If the first try died between its two steps, the second makes no second job.
+assert(queue.enqueue("mailing", "to ann", maxAttempts: 1, key: "again-{letters[0].id}") > 0)
+// Two operators at once: while one queues the letter again, the other leaves it alone. When the first
+// dies, its ticket runs out.
+assert(queue.enqueue("ks-move-{letters[0].id}", "", maxAttempts: 100, key: "move") > 0)
+assert(queue.reserve("ks-move-{letters[0].id}", 1) != null)
+assert(not Mailing->rerun(letters[0].id) and Mailing->failures().length == 2)
+let second = queue.next(queue.worker("nothing", pollMilliseconds: 1000, maxIdlePolls: 3))
+assert(Mailing->rerun(letters[0].id) and not Mailing->rerun(letters[0].id))
+let ran = queue.work(Mailing, fn(text) => {ok: text == "to ann", code: "wrong"}, maxIdlePolls: 1)
+assert(ran.status == queue.Ended.done)
+assert(queue.work(Mailing, accept, maxIdlePolls: 1).status == queue.Ended.idle)
+
+// Run all again. Those that fail once more come back as new failures.
+assert(queue.enqueue("mailing", "to cy", maxAttempts: 1) > 0)
+assert(queue.work(Mailing, refuse, maxIdlePolls: 1).status == queue.Ended.deadLettered)
+assert(Mailing->rerunAll() == 2 and Mailing->failures() == [])
+for turn in 0..2 { assert(queue.work(Mailing, refuse, maxIdlePolls: 1).status == queue.Ended.deadLettered) }
+assert(Mailing->failures().length == 2)
+
+// A letter from an older worker has no message and no time. It is listed, and only removed
+// without an age, because nobody knows how old it is.
+let old = '{"queue":"mailing","job":"Digest","code":"threw","attempts":3,"error":"Boom","labels":{},"payload":"kjob1:Digest:{}"}'
+assert(queue.enqueue("letters", "kdead1:" + old, maxAttempts: 1, key: "dead-mailing-999999") > 0)
+let aged = Mailing->failures()->filter(fn(item) => item.job == "Digest")
+assert(aged.length == 1 and aged[0].error == "Boom" and aged[0].message == "" and aged[0].at == null and aged[0].attempts == 3)
+assert(Mailing->forgetAll(olderThan: 1h) == 0 and Mailing->failures().length == 3)
+
+// What does not parse is never listed, run or removed. It stays where it is.
+let forged = [
+    "kdead1:nope", "kdead1:[]", "kdead1:7",
+    'kdead1:{"queue":"mailing"}',
+    'kdead1:{"queue":"mailing","job":7,"code":"threw","attempts":1,"error":"","payload":"x"}',
+    'kdead1:{"queue":"mailing","job":"a","code":"threw","attempts":99999999999999999999,"error":"","payload":"x"}',
+    'kdead1:{"queue":["mailing"],"job":"a","code":"threw","attempts":1,"error":"","payload":"x"}'
+]
+for text in forged { assert(queue.enqueue("letters", text, maxAttempts: 1) > 0) }
+let wide = '{"queue":"mailing","job":"' + "j"->repeat(3000) + '","code":"a\\nb","attempts":-5,"error":"","message":"' + "m"->repeat(9000) + '","at":-1,"payload":"x"}'
+assert(queue.enqueue("letters", "kdead1:" + wide, maxAttempts: 1) > 0)
+let bounded = Mailing->failures()
+assert(bounded.length == 4)
+let far = bounded[3]
+assert(far.job.length <= 100 and far.message.length <= queue.maxMessage and far.attempts >= 1 and far.at == null and not far.code->contains("\n"))
+let untouched = queue.failed("letters")
+assert(Mailing->forgetAll() == 4 and Mailing->failures() == [])
+assert(queue.failed("letters") == untouched - 4 and queue.failed("letters") == forged.length + 1)
+
+// A job that is not a dead letter stops the listing instead of being hidden or used up.
+assert(queue.enqueue("letters", "a normal job", maxAttempts: 3) > 0)
+let stopped = Mailing->failures() catch QueueError => null
+assert(stopped == null)
+let normal = queue.reserve("letters")
+assert(normal?.payload == "a normal job")
+if normal != null { assert(queue.ack(normal)) }
+
+// A worker that died after writing the letter, or an older one that wrote it without the
+// message, leaves one letter and no second copy.
+let twice = queue.enqueue("mailing", "twice", maxAttempts: 2)
+assert(queue.enqueue("letters", 'kdead1:{"queue":"mailing","job":"","code":"http","attempts":1,"error":"","labels":{},"payload":"twice"}', maxAttempts: 1, key: "dead-mailing-{twice}") > 0)
+assert(queue.work(Mailing, refuse, maxIdlePolls: 1).status == queue.Ended.deadLettered)
+assert(Mailing->failures().length == 1 and Mailing->rerunAll() == 1)
+let single = queue.work(Mailing, fn(text) => {ok: text == "twice", code: "wrong"}, maxIdlePolls: 1)
+assert(single.status == queue.Ended.done and queue.work(Mailing, accept, maxIdlePolls: 1).status == queue.Ended.idle)
+
+// It died between the letter and the acknowledgement: the job counts as failed and has a letter.
+// Listing finishes the move, so the job is there once. A letter that names another job's ID but
+// has another payload removes nothing.
+let nothing = queue.worker("nothing", pollMilliseconds: 1000, maxIdlePolls: 3)
+let half = queue.enqueue("mailing", "half", maxAttempts: 1)
+let dying = queue.reserve("mailing", 1)
+assert(dying?.id == half)
+if dying != null { assert(queue.bury(Mailing, dying, {job: "", code: "http"})) }
+assert(queue.next(nothing) == null and queue.failed("mailing") == 1)
+let liar = 'kdead1:{"queue":"mailing","id":HALF,"job":"","code":"http","attempts":1,"error":"","payload":"other"}'->replace("HALF", "{half}")
+assert(queue.enqueue("letters", liar, maxAttempts: 1, key: "0") > 0)
+assert(Other->failures().length == 1 and queue.failed("mailing") == 0)
+assert(Mailing->failures().length == 2 and Mailing->forgetAll() == 2)
+let safe = queue.enqueue("mailing", "safe", maxAttempts: 1)
+assert(queue.reserve("mailing", 1) != null and queue.next(nothing) == null)
+assert(queue.enqueue("letters", liar->replace("{half}", "{safe}"), maxAttempts: 1) > 0)
+assert(Mailing->failures()->map(fn(item) => item.deadLettered) == [false, true] and Mailing->forgetAll() == 2)
+
+// A payload that leaves no room for the letter stays failed in its own queue, with its reason.
+let wideId = queue.enqueue("huge", "p"->repeat(65536), maxAttempts: 1)
+assert(queue.work(Huge, refuse, maxIdlePolls: 1).status == queue.Ended.retried)
+assert(Huge->failures()->map(fn(item) => item.id) == [wideId] and Huge->failures()[0].message == reason)
+assert(Huge->forgetAll() == 1)
+
+// Removing by age keeps what is younger, and the reason goes with the job.
+let young = queue.enqueue("slow", "young", maxAttempts: 1)
+assert(queue.work(Slow, refuse, maxIdlePolls: 1).status == queue.Ended.retried)
+assert(Slow->forgetAll(olderThan: 1h) == 0 and queue.inspectFailed("slow", young)?.message == reason)
+assert(queue.failed("ks-why-{young}") == 1)
+assert(Slow->forget(young) and queue.failed("ks-why-{young}") == 0)
+// The backoff after a last attempt keeps nothing from being removed.
+let next = queue.enqueue("slow", "next", maxAttempts: 1)
+assert(queue.work(Slow, refuse, maxIdlePolls: 1).status == queue.Ended.retried)
+assert(Slow->forgetAll() == 1 and Slow->failures() == [] and queue.failed("ks-why-{next}") == 0)
+let kind = queue.enqueue("slow", "kind", maxAttempts: 1)
+assert(queue.work(Slow, refuse, maxIdlePolls: 1).status == queue.Ended.retried)
+assert(queue.pruneFailed("slow", 0s) == 0 and queue.inspectFailed("slow", kind)?.message == reason)
+assert(Slow->rerun(kind) and queue.failed("ks-why-{kind}") == 0)
+assert(queue.work(Slow, accept, maxIdlePolls: 1).id == kind)
+
+// A worker died before the store counted the reason. It does not stand for the next failure.
+let stale = queue.enqueue("plain", "stale", maxAttempts: 1)
+let taken = queue.reserve("plain")
+assert(taken != null)
+if taken != null { assert(queue.retry(taken)) }
+assert(queue.enqueue("ks-why-{stale}", "kdead1:" + old, maxAttempts: 1, key: "why") > 0)
+assert(Plain->rerun(stale) and queue.work(Plain, refuse, maxIdlePolls: 1).id == stale)
+assert(queue.inspectFailed("plain", stale)?.code == "http" and Plain->forget(stale))
+
+// Emptying takes the jobs that are ready. Delayed, running and failed ones stay.
+let running = queue.enqueue("plain", "running")
+let held = queue.reserve("plain")
+let failing = queue.enqueue("plain", "failing", maxAttempts: 1)
+assert(queue.work(Plain, refuse, maxIdlePolls: 1).id == failing)
+assert(queue.enqueue("plain", "later", delaySeconds: 60) > 0)
+for n in 0..3 { assert(queue.enqueue("plain", "ready {n}") > 0) }
+assert(queue.clearReady("plain") == 3 and queue.clearReady("plain") == 0)
+assert(queue.failed("plain") == 1)
+if held != null { assert(held.id == running and queue.ack(held)) }
+
+// A prepared job is data until it is sent. Its key makes a repeat a no-op.
+let ready: queue.Prepared = {job: "note", queue: "plain", payload: "hi", attempts: 2, delaySeconds: 0, key: "note-1"}
+let sent = queue.send(ready)
+assert(queue.send(ready) == sent and queue.work(Plain, accept, maxIdlePolls: 1).id == sent)
+assert(queue.work(Plain, accept, maxIdlePolls: 1).status == queue.Ended.idle)
