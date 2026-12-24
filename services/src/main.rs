@@ -44,6 +44,8 @@ struct Config {
     mail: Option<identity::MailSettings>,
     #[serde(deserialize_with = "object")]
     codes: Option<identity::Lifetimes>,
+    #[serde(deserialize_with = "object")]
+    tokens: Option<identity::TokenLimits>,
     jobs: Option<String>,
     #[serde(deserialize_with = "shared::config")]
     shared: Option<shared::Config>,
@@ -127,7 +129,8 @@ impl Services {
             || c.auth_throttle.is_some()
             || c.accounts.is_some()
             || c.mail.is_some()
-            || c.codes.is_some();
+            || c.codes.is_some()
+            || c.tokens.is_some();
         if accounts && c.identity.is_none() {
             return Err("configuration");
         }
@@ -159,7 +162,8 @@ impl Services {
             .map(|path| {
                 identity::Identity::open(path, c.auth_throttle.unwrap_or_default())?
                     .with_recovery_outbox(c.recovery_outbox.as_deref())?
-                    .with_accounts(c.accounts, c.mail, c.codes)
+                    .with_accounts(c.accounts, c.mail, c.codes)?
+                    .with_tokens(c.tokens)
             })
             .transpose()?;
         let oidc = match (c.oidc, &identity) {

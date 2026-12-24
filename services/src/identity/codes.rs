@@ -1,8 +1,8 @@
 //! One-time codes that the provider mails: to sign in, to confirm an address
 //! and to change it. Only a digest is stored, and no reply carries a code.
 use super::{
-    Identity, NO_PASSWORD, QUEUED, RECOVERY_COOLDOWN, Reply, accounts, address, consume_guest,
-    digest, is_token, lifetime, mailer, pad, private_directory, require_guest, revoke, token,
+    Identity, Life, NO_PASSWORD, QUEUED, RECOVERY_COOLDOWN, Reply, accounts, address, digest,
+    is_token, mailer, pad, private_directory, revoke, token,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Deserialize;
@@ -335,7 +335,7 @@ impl Identity {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| "storage")?;
-        require_guest(&tx, secret)?;
+        self.guests.require(&tx, secret)?;
         let account: Option<(i64, String, String)> = tx
             .query_row(
                 "SELECT id,subject,address FROM users WHERE address=?1",
@@ -425,26 +425,27 @@ impl Identity {
         if !is_token(code) {
             return Err("credentials");
         }
-        let next = token()?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| "storage")?;
         let (values, messages) = match (purpose, args) {
-            ("signIn", [ttl, idle]) => {
-                let (ttl, idle) = lifetime(ttl, std::slice::from_ref(idle))?;
-                consume_guest(&tx, secret)?;
+            ("signIn", life) => {
+                let life = Life::read(life)?;
+                self.guests.spend(&tx, secret)?;
                 let (user, address) = take(&tx, Purpose::SignIn, code, &digest(secret))?;
                 unchanged(&tx, user, &address)?;
                 let messages = first_proof(&tx, user)?;
                 accounts::mark_verified(&tx, user)?;
-                accounts::open_browser(&tx, &next, user, ttl, idle, "code")?;
-                (vec![next, ttl.to_string()], messages)
+                (
+                    accounts::open_browser(&tx, Some(secret), user, &life, "code")?,
+                    messages,
+                )
             }
             ("verify", []) => {
                 // Any live session will do, such as a guest on another device.
                 if accounts::signed_in(&tx, secret).is_err() {
-                    require_guest(&tx, secret)?;
+                    self.guests.require(&tx, secret)?;
                 }
                 let (user, address) = take(&tx, Purpose::Verify, code, "")?;
                 unchanged(&tx, user, &address)?;
@@ -469,7 +470,8 @@ impl Identity {
 
 /// Anyone can make an account with somebody else's address and wait for the
 /// owner to sign in by mail. So the first mailed code of an address that was
-/// never confirmed ends every other way in: sessions, codes and the password.
+/// never confirmed ends every other way in: sessions, tokens, codes and the
+/// password.
 fn first_proof(db: &Connection, user: i64) -> Result<Vec<(Purpose, String)>, &'static str> {
     let changed = db
         .execute(
@@ -478,7 +480,7 @@ fn first_proof(db: &Connection, user: i64) -> Result<Vec<(Purpose, String)>, &'s
         )
         .map_err(|_| "storage")?;
     if changed == 1 {
-        return revoke(db, user);
+        return revoke(db, user, true);
     }
     removed(
         db,

@@ -1,9 +1,9 @@
 //! The account record, what a person changes on it, and the powers over other
 //! people's accounts that an operator can give to one application.
 use super::{
-    Identity, MAX_SESSION, NO_PASSWORD, Purpose, Reply, address, attempt_key, bound, digest,
-    hash_password, is_token, lifetime, mailer, own_profile, replace_password, revoke, token,
-    validate_new_password, verify_password,
+    Identity, Life, NO_PASSWORD, Purpose, Reply, address, attempt_key, bound, digest, guests,
+    hash_password, is_token, mailer, own_profile, replace_password, revoke, sweep_browsers, token,
+    tokens, validate_new_password, verify_password, with_tokens,
 };
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use serde::Deserialize;
@@ -52,6 +52,7 @@ pub(super) fn record(row: &Row<'_>, at: usize) -> rusqlite::Result<Vec<String>> 
 /// Adds what an older file lacks and drops nothing, so the older provider can
 /// still open it. Each column is checked on its own, as in `oidc.rs`.
 pub(super) fn migrate(db: &mut Connection) -> Result<(), &'static str> {
+    let guest_key = token()?;
     let run = |db: &mut Connection| -> rusqlite::Result<()> {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         for (table, name, definition) in [
@@ -64,6 +65,7 @@ pub(super) fn migrate(db: &mut Connection) -> Result<(), &'static str> {
             ("browsers", "seen_at", "REAL"),
             ("browsers", "auth_at", "REAL"),
             ("browsers", "method", "TEXT NOT NULL DEFAULT 'password'"),
+            ("browsers", "sid", "INTEGER"),
         ] {
             let found: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
@@ -93,8 +95,33 @@ pub(super) fn migrate(db: &mut Connection) -> Result<(), &'static str> {
                 name TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             ) STRICT;
+            CREATE UNIQUE INDEX IF NOT EXISTS browser_session ON browsers(sid);
+            CREATE TABLE IF NOT EXISTS session_values (
+                sid INTEGER NOT NULL REFERENCES browsers(sid) ON DELETE CASCADE,
+                key TEXT NOT NULL,
+                value TEXT NOT NULL,
+                flash INTEGER NOT NULL,
+                PRIMARY KEY(sid,key)
+            ) STRICT;
+            CREATE TABLE IF NOT EXISTS spent_guests (
+                digest TEXT PRIMARY KEY,
+                expires_at INTEGER NOT NULL
+            ) STRICT;
+            CREATE INDEX IF NOT EXISTS spent_expiry ON spent_guests(expires_at);
+            CREATE TABLE IF NOT EXISTS tokens (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                digest TEXT NOT NULL UNIQUE,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                abilities TEXT NOT NULL DEFAULT '*',
+                created_at INTEGER NOT NULL,
+                last_used_at INTEGER,
+                expires_at INTEGER
+            ) STRICT;
+            CREATE INDEX IF NOT EXISTS token_user ON tokens(user_id);
         ",
         )?;
+        guests::migrate(&tx, &guest_key)?;
         let version: i32 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version < VERSION {
             tx.pragma_update(None, "user_version", VERSION)?;
@@ -286,22 +313,40 @@ pub(super) fn set_address(
 }
 
 /// Opens a browser session with a secret that no request has carried before.
+/// It takes the values of a guest that the caller has just spent.
 pub(super) fn open_browser(
     db: &Connection,
-    secret: &str,
+    guest: Option<&str>,
     user: i64,
-    ttl: i64,
-    idle: Option<i64>,
+    life: &Life,
     method: &str,
-) -> Result<(), &'static str> {
-    db.execute(
-        "INSERT INTO browsers(digest,user_id,expires_at,idle_seconds,seen_at,auth_at,method)
-         VALUES(?1,?2,unixepoch('subsec')+?3,?4,iif(?4 IS NULL,NULL,unixepoch('subsec')),
-                unixepoch('subsec'),?5)",
-        params![digest(secret), user, ttl, idle, method],
-    )
-    .map_err(|_| "storage")?;
-    Ok(())
+) -> Reply {
+    let secret = token()?;
+    sweep_browsers(db)?;
+    let key = digest(&secret);
+    let guest = guest.map(digest).unwrap_or_default();
+    let run = || -> rusqlite::Result<usize> {
+        // A guest with values has a row. It becomes the session, so they come along.
+        let taken = db.execute(
+            "UPDATE browsers SET digest=?1 WHERE digest=?2 AND user_id IS NULL",
+            [&key, &guest],
+        )?;
+        if taken == 0 {
+            db.execute("INSERT INTO browsers(digest,expires_at) VALUES(?1,0)", [&key])?;
+        }
+        db.execute(
+            "UPDATE browsers SET user_id=?2,expires_at=unixepoch('subsec')+?3,idle_seconds=?4,
+                seen_at=iif(?4 IS NULL,NULL,unixepoch('subsec')),auth_at=unixepoch('subsec'),
+                method=?5 WHERE digest=?1",
+            params![key, user, life.ttl, life.idle, method],
+        )
+    };
+    run().map_err(|_| "storage")?;
+    let mut values = vec![secret, life.ttl.to_string()];
+    if life.full {
+        values.extend(find(db, user)?);
+    }
+    Ok(values)
 }
 
 pub(super) fn signed_in(db: &Connection, secret: &str) -> Result<i64, &'static str> {
@@ -358,7 +403,7 @@ fn remove(
     user: i64,
 ) -> Result<(Vec<String>, Vec<(Purpose, String)>), &'static str> {
     let account = find(db, user)?;
-    let mut messages = revoke(db, user)?;
+    let mut messages = revoke(db, user, true)?;
     messages.push((Purpose::Notice, mailer::notice_key(&account[2])));
     for scope in ["verify", "register"] {
         db.execute(
@@ -441,7 +486,7 @@ impl Identity {
     }
 
     /// One transaction, then the messages that it made useless.
-    fn change(
+    pub(super) fn change(
         &mut self,
         work: impl FnOnce(&Connection) -> Result<(Vec<String>, Vec<(Purpose, String)>), &'static str>,
     ) -> Reply {
@@ -510,7 +555,7 @@ impl Identity {
             "find" | "findAddress" | "findSubject" | "count" | "list" => Power::Read,
             "login" => Power::SignIn,
             "create" | "update" | "setAddress" | "setPassword" | "markVerified" | "signOut"
-            | "delete" => Power::Manage,
+            | "delete" | "tokens" | "revokeToken" => Power::Manage,
             "import" => Power::Import,
             _ => return Err("operation"),
         };
@@ -529,21 +574,26 @@ impl Identity {
             ("list", [after, limit]) => {
                 self.page(bound(after, 0, i64::MAX)?, bound(limit, 1, MAX_PAGE)?)
             }
-            ("login", [secret, id, ttl, idle]) => {
+            ("login", [secret, id, life @ ..]) => {
                 let id = identifier(id)?;
-                let (ttl, idle) = lifetime(ttl, std::slice::from_ref(idle))?;
-                debug_assert!(ttl <= MAX_SESSION);
+                let life = Life::read(life)?;
                 if !secret.is_empty() && !is_token(secret) {
                     return Err("input");
                 }
-                let next = token()?;
+                let guests = self.guests.clone();
                 self.change(|tx| {
                     find(tx, id)?;
-                    // Whatever this browser held before ends with it.
-                    tx.execute("DELETE FROM browsers WHERE digest=?1", [digest(secret)])
-                        .map_err(|_| "storage")?;
-                    open_browser(tx, &next, id, ttl, idle, "app")?;
-                    Ok((vec![next.clone(), ttl.to_string()], vec![]))
+                    // Whatever this browser held before ends with it. Only what
+                    // a guest kept goes along, never the values of an account.
+                    let guest = guests.live(tx, secret)?;
+                    if guest {
+                        guests.spend(tx, secret)?;
+                    } else {
+                        tx.execute("DELETE FROM browsers WHERE digest=?1", [digest(secret)])
+                            .map_err(|_| "storage")?;
+                    }
+                    let opened = open_browser(tx, guest.then_some(secret), id, &life, "app")?;
+                    Ok((opened, vec![]))
                 })
             }
             ("create", [email, password, name, facts, verified]) => {
@@ -607,12 +657,18 @@ impl Identity {
                 let id = identifier(id)?;
                 self.change(|tx| mark_verified(tx, id).map(|()| (vec![], vec![])))
             }
-            ("signOut", [id]) => {
+            ("signOut", [id, ends @ ..]) => {
                 let id = identifier(id)?;
+                let ends = with_tokens(ends)?;
                 self.change(|tx| {
                     find(tx, id)?;
-                    Ok((vec![], revoke(tx, id)?))
+                    Ok((vec![], revoke(tx, id, ends)?))
                 })
+            }
+            ("tokens", [id]) => tokens::list(&self.db, identifier(id)?),
+            ("revokeToken", [id, which]) => {
+                let id = identifier(id)?;
+                self.change(|tx| tokens::revoke(tx, id, which).map(|()| (vec![], vec![])))
             }
             ("delete", [id]) => {
                 let id = identifier(id)?;

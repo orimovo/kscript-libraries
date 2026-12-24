@@ -22,12 +22,16 @@ macro_rules! live {
 
 mod accounts;
 mod codes;
+mod guests;
 mod mailer;
+mod tokens;
+mod values;
 
 use codes::Purpose;
 pub use accounts::Access;
 pub use codes::Lifetimes;
 pub use mailer::Settings as MailSettings;
+pub use tokens::TokenLimits;
 
 pub struct Identity {
     db: Connection,
@@ -37,6 +41,8 @@ pub struct Identity {
     mail: Option<mailer::Mail>,
     codes: Lifetimes,
     access: Option<Access>,
+    guests: guests::Guests,
+    tokens: Option<TokenLimits>,
 }
 
 #[derive(serde::Deserialize)]
@@ -56,7 +62,6 @@ impl Default for AuthThrottle {
 }
 
 const MAX_PENDING_ATTEMPTS: i64 = 16_384;
-const GUEST_SECONDS: i64 = 900;
 const RECOVERY_COOLDOWN: i64 = 60;
 const MAX_SESSION: i64 = 2_592_000;
 const MIN_IDLE: i64 = 300;
@@ -496,6 +501,8 @@ impl Identity {
         .map_err(|_| "storage")?;
         accounts::migrate(&mut db)?;
         Ok(Self {
+            guests: guests::Guests::open(&db)?,
+            tokens: None,
             db,
             path: path.into(),
             throttle,
@@ -519,7 +526,7 @@ impl Identity {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| "storage")?;
         if let Some(secret) = guest {
-            require_guest(&tx, secret)?;
+            self.guests.require(&tx, secret)?;
         }
         tx.execute(
             "DELETE FROM auth_attempts WHERE id IN (
@@ -591,6 +598,16 @@ impl Identity {
         Ok(self)
     }
 
+    /// The operator's longest life of a named token. Without it a token can
+    /// last until somebody revokes it.
+    pub fn with_tokens(mut self, limits: Option<TokenLimits>) -> Result<Self, &'static str> {
+        if let Some(limits) = &limits {
+            limits.check()?;
+        }
+        self.tokens = limits;
+        Ok(self)
+    }
+
     pub fn call(&mut self, fields: &[String]) -> Reply {
         match fields {
             [op, email, password, profile @ ..] if op == "auth.register" => {
@@ -598,24 +615,23 @@ impl Identity {
                 Ok(short(created, 0, !profile.is_empty()))
             }
             [op, email, password, ttl] if op == "auth.login" => {
-                self.login(email, password, bound(ttl, 1, MAX_SESSION)?, None, None)
+                self.login(email, password, bound(ttl, 1, MAX_SESSION)?)
             }
             // A library that knows the full record asks for it by name.
             [op, token, version @ ..] if op == "auth.user" => {
                 let full = full(version)?;
                 Ok(short(self.user(token)?, 0, full))
             }
-            [op, token] if op == "auth.logout" => {
-                let changed = self
-                    .db
-                    .execute(
-                        "DELETE FROM sessions WHERE digest=?1 AND expires_at>unixepoch('subsec')",
-                        [digest(token)],
-                    )
-                    .map_err(|_| "storage")?;
-                Ok(vec![changed.to_string()])
+            [op, token] if op == "auth.logout" => self.logout(token),
+            [op, seconds @ ..] if op == "auth.beginBrowser" => {
+                let (secret, seconds) = self.guests.begin(seconds)?;
+                let proof = csrf(&secret);
+                Ok(vec![secret, seconds.to_string(), proof])
             }
-            [op] if op == "auth.beginBrowser" => self.begin_browser(),
+            [op, held @ ..] if op == "auth.guest" => guests::lasting(held),
+            [op, secret, args @ ..] if op.starts_with("auth.values.") => {
+                self.values(op, secret, args)
+            }
             [op, secret, version @ ..] if op == "auth.browser" => {
                 let full = full(version)?;
                 Ok(short(self.browser(secret)?, 1, full))
@@ -635,6 +651,8 @@ impl Identity {
                         | "auth.deleteAccount"
                         | "auth.requestCode"
                         | "auth.redeemCode"
+                        | "auth.token.create"
+                        | "auth.token.revoke"
                 ) =>
             {
                 proof(secret, submitted)?;
@@ -650,14 +668,16 @@ impl Identity {
                             other => other,
                         }
                     }
-                    ("auth.browserLogin", [email, password, ttl, idle @ ..]) => {
-                        let (ttl, idle) = lifetime(ttl, idle)?;
-                        self.login(email, password, ttl, idle, Some(secret))
+                    ("auth.browserLogin", [email, password, life @ ..]) => {
+                        let life = Life::read(life)?;
+                        self.by_password(email, password, Some(secret), |tx, user| {
+                            accounts::open_browser(tx, Some(secret), user, &life, "password")
+                        })
                     }
                     ("auth.browserRotate", []) => self.rotate(secret),
                     ("auth.browserLogout", []) => self.end_browser(secret),
-                    ("auth.browserLogout", [all]) if all == "everywhere" => {
-                        self.end_everywhere(secret)
+                    ("auth.browserLogout", [all, tokens @ ..]) if all == "everywhere" => {
+                        self.end_everywhere(secret, with_tokens(tokens)?)
                     }
                     ("auth.changePassword", [current, password]) => {
                         self.change_password(secret, current, password)
@@ -674,12 +694,15 @@ impl Identity {
                     ("auth.redeemCode", [purpose, code, args @ ..]) => {
                         self.redeem_code(secret, purpose, code, args)
                     }
+                    ("auth.token.create", args) => self.create_token(secret, args),
+                    ("auth.token.revoke", [id]) => self.revoke_token(secret, id),
                     _ => Err("operation"),
                 }
             }
             [op, key, args @ ..] if op.starts_with("auth.accounts.") => {
                 self.accounts(op, key, args)
             }
+            [op, args @ ..] => self.token_call(op, args),
             _ => Err("operation"),
         }
     }
@@ -701,23 +724,47 @@ impl Identity {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| "storage")?;
         if let Some(secret) = guest {
-            require_guest(&tx, secret)?;
+            self.guests.require(&tx, secret)?;
         }
         let created = accounts::insert(&tx, &address, &hash, &profile)?.ok_or("duplicate")?;
         tx.commit().map_err(|_| "storage")?;
         Ok(created)
     }
 
-    fn login(
+    fn login(&mut self, email: &str, password: &str, ttl: i64) -> Reply {
+        self.by_password(email, password, None, |tx, user| {
+            let token = token()?;
+            let expires: i64 = tx
+                .execute(
+                    "DELETE FROM sessions WHERE rowid IN
+                     (SELECT rowid FROM sessions WHERE expires_at<=unixepoch('subsec') LIMIT 128)",
+                    [],
+                )
+                .and_then(|_| {
+                    tx.query_row(
+                        "INSERT INTO sessions(digest,user_id,expires_at)
+                         VALUES(?1,?2,unixepoch('subsec')+?3)
+                         RETURNING CAST(round(expires_at*1000) AS INTEGER)",
+                        params![digest(&token), user, ttl],
+                        |row| row.get(0),
+                    )
+                })
+                .map_err(|_| "storage")?;
+            Ok(vec![user.to_string(), token, expires.to_string()])
+        })
+    }
+
+    /// Every way in with a password: a browser, a login for a program, or a
+    /// named token. `open` makes the credential in the same transaction.
+    fn by_password(
         &mut self,
         email: &str,
         password: &str,
-        ttl: i64,
-        idle: Option<i64>,
         guest: Option<&str>,
+        open: impl FnOnce(&Connection, i64) -> Reply,
     ) -> Reply {
         let start = Instant::now();
-        let result = self.verified_login(email, password, ttl, idle, guest);
+        let result = self.checked_password(email, password, guest, open);
         // One refusal also writes a mail. Hide the time that takes.
         if result == Err("credentials") && self.outbox.is_some() {
             pad(start, REFUSED);
@@ -725,13 +772,12 @@ impl Identity {
         result
     }
 
-    fn verified_login(
+    fn checked_password(
         &mut self,
         email: &str,
         password: &str,
-        ttl: i64,
-        idle: Option<i64>,
         guest: Option<&str>,
+        open: impl FnOnce(&Connection, i64) -> Reply,
     ) -> Reply {
         if password.is_empty() || password.len() > 1024 {
             return Err("credentials");
@@ -766,7 +812,6 @@ impl Identity {
             return Err("credentials");
         }
 
-        let token = token()?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -791,77 +836,34 @@ impl Identity {
         )
         .map_err(|_| "storage")?;
         if let Some(secret) = guest {
-            consume_guest(&tx, secret)?;
-            accounts::open_browser(&tx, &token, id, ttl, idle, "password")?;
-            tx.commit().map_err(|_| "storage")?;
-            return Ok(vec![token, ttl.to_string()]);
+            self.guests.spend(&tx, secret)?;
         }
-        tx.execute(
-            "DELETE FROM sessions WHERE rowid IN
-             (SELECT rowid FROM sessions WHERE expires_at<=unixepoch('subsec') LIMIT 128)",
-            [],
-        )
-        .map_err(|_| "storage")?;
-        let expires: i64 = tx.query_row(
-            "INSERT INTO sessions(digest,user_id,expires_at) VALUES(?1,?2,unixepoch('subsec')+?3)
-             RETURNING CAST(round(expires_at*1000) AS INTEGER)",
-            params![digest(&token), id, ttl], |row| row.get(0),
-        ).map_err(|_| "storage")?;
+        let opened = open(&tx, id)?;
         tx.commit().map_err(|_| "storage")?;
-        Ok(vec![id.to_string(), token, expires.to_string()])
-    }
-
-    fn user(&self, token: &str) -> Reply {
-        if token.len() != 64 {
-            return Err("missing");
-        }
-        let mut statement = self.db.prepare_cached(
-            concat!("SELECT ", accounts::columns!(), " FROM sessions s JOIN users u ON u.id=s.user_id
-             WHERE s.digest=?1 AND s.expires_at>unixepoch('subsec')"),
-        ).map_err(|_| "storage")?;
-        statement
-            .query_row([digest(token)], |row| accounts::record(row, 0))
-            .optional()
-            .map_err(|_| "storage")?
-            .ok_or("missing")
+        Ok(opened)
     }
 }
 
 impl Identity {
-    fn begin_browser(&mut self) -> Reply {
-        let secret = token()?;
-        let tx = self.db.transaction().map_err(|_| "storage")?;
-        tx.execute(
-            "DELETE FROM browsers WHERE rowid IN
-             (SELECT rowid FROM browsers WHERE expires_at<=unixepoch('subsec') LIMIT 128)",
-            [],
-        )
-        .map_err(|_| "storage")?;
-        tx.execute(
-            "INSERT INTO browsers(digest,expires_at) VALUES(?1,unixepoch('subsec')+?2)",
-            params![digest(&secret), GUEST_SECONDS],
-        )
-        .map_err(|_| "storage")?;
-        tx.commit().map_err(|_| "storage")?;
-        Ok(vec![
-            secret.clone(),
-            GUEST_SECONDS.to_string(),
-            csrf(&secret),
-        ])
+    fn browser(&self, secret: &str) -> Reply {
+        self.visit(secret).map(|(_, values)| values)
     }
 
-    fn browser(&self, secret: &str) -> Reply {
+    /// Gives the number that the session's values hang on, if it has any, with
+    /// the proof and the account.
+    fn visit(&self, secret: &str) -> Result<(Option<i64>, Vec<String>), &'static str> {
         if !is_token(secret) {
             return Err("credentials");
         }
         let key = digest(secret);
-        let (live, stale, values): (bool, bool, Vec<String>) = self
+        type Row = (bool, bool, Option<i64>, Vec<String>);
+        let row: Option<Row> = self
             .db
             .query_row(
                 concat!(
                     "SELECT ",
                     live!(),
-                    ",coalesce(seen_at<unixepoch('subsec')-?2,0),b.user_id IS NOT NULL,",
+                    ",coalesce(seen_at<unixepoch('subsec')-?2,0),b.user_id IS NOT NULL,b.sid,",
                     accounts::columns!(),
                     " FROM browsers b LEFT JOIN users u ON u.id=b.user_id WHERE b.digest=?1"
                 ),
@@ -869,14 +871,18 @@ impl Identity {
                 |row| {
                     let mut values = vec![csrf(secret)];
                     if row.get(2)? {
-                        values.extend(accounts::record(row, 3)?);
+                        values.extend(accounts::record(row, 4)?);
                     }
-                    Ok((row.get(0)?, row.get(1)?, values))
+                    Ok((row.get(0)?, row.get(1)?, row.get(3)?, values))
                 },
             )
             .optional()
-            .map_err(|_| "storage")?
-            .ok_or("credentials")?;
+            .map_err(|_| "storage")?;
+        let Some((live, stale, session, values)) = row else {
+            // Most guests have no row.
+            self.guests.require(&self.db, secret)?;
+            return Ok((None, vec![csrf(secret)]));
+        };
         if !live {
             self.db
                 .execute(
@@ -893,7 +899,7 @@ impl Identity {
                 [key],
             );
         }
-        Ok(values)
+        Ok((session, values))
     }
 
     fn rotate(&mut self, secret: &str) -> Reply {
@@ -977,7 +983,7 @@ impl Identity {
         let key = digest(code);
         // Reject guesses before Argon2. Recheck expiry and ownership under
         // the same write lock as consumption and session invalidation.
-        require_guest(&self.db, secret)?;
+        self.guests.require(&self.db, secret)?;
         reset_user(&self.db, &key)?;
         validate_new_password(password)?;
         let next = hash_password(password)?;
@@ -985,7 +991,9 @@ impl Identity {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| "storage")?;
-        consume_guest(&tx, secret)?;
+        self.guests.spend(&tx, secret)?;
+        tx.execute("DELETE FROM browsers WHERE digest=?1", [digest(secret)])
+            .map_err(|_| "storage")?;
         let user = reset_user(&tx, &key)?;
         let revoked = replace_password(&tx, user, &next)?;
         // The code went to the stored address and nowhere else.
@@ -995,13 +1003,13 @@ impl Identity {
         Ok(vec![])
     }
 
-    fn end_everywhere(&mut self, secret: &str) -> Reply {
+    fn end_everywhere(&mut self, secret: &str, tokens: bool) -> Reply {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| "storage")?;
         let user = accounts::signed_in(&tx, secret)?;
-        let revoked = revoke(&tx, user)?;
+        let revoked = revoke(&tx, user, tokens)?;
         tx.commit().map_err(|_| "storage")?;
         mailer::remove(self.outbox.as_deref(), &revoked);
         Ok(vec![])
@@ -1028,7 +1036,7 @@ impl Identity {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| "storage")?;
         if let Some(secret) = guest {
-            require_guest(&tx, secret)?;
+            self.guests.require(&tx, secret)?;
         }
         let candidate: Option<(i64, String, i64, Option<String>)> = tx
             .query_row(
@@ -1099,41 +1107,49 @@ fn short(mut values: Vec<String>, before: usize, full: bool) -> Vec<String> {
     values
 }
 
-/// The fixed end of a session and its quiet limit, both in seconds.
-fn lifetime(ttl: &str, idle: &[String]) -> Result<(i64, Option<i64>), &'static str> {
-    let ttl = bound(ttl, 1, MAX_SESSION)?;
-    match idle {
-        [] => Ok((ttl, None)),
-        [idle] if idle.is_empty() => Ok((ttl, None)),
-        [idle] => Ok((ttl, Some(bound(idle, MIN_IDLE, ttl)?))),
+/// Whether signing out everywhere ends the named tokens too.
+fn with_tokens(fields: &[String]) -> Result<bool, &'static str> {
+    match fields {
+        [] => Ok(false),
+        [tokens] if tokens == "tokens" => Ok(true),
         _ => Err("operation"),
     }
 }
 
-fn require_guest(db: &Connection, secret: &str) -> Result<(), &'static str> {
-    let guest: bool = db
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM browsers WHERE digest=?1 AND user_id IS NULL
-         AND expires_at>unixepoch('subsec'))",
-            [digest(secret)],
-            |row| row.get(0),
-        )
-        .map_err(|_| "storage")?;
-    if !guest {
-        return Err("credentials");
-    }
-    Ok(())
+/// The fixed end of a session and its quiet limit, both in seconds, and
+/// whether the answer carries the account.
+struct Life {
+    ttl: i64,
+    idle: Option<i64>,
+    full: bool,
 }
 
-fn consume_guest(db: &Connection, secret: &str) -> Result<(), &'static str> {
-    let changed = db.execute(
-        "DELETE FROM browsers WHERE digest=?1 AND user_id IS NULL AND expires_at>unixepoch('subsec')",
-        [digest(secret)]
-    ).map_err(|_| "storage")?;
-    if changed == 0 {
-        return Err("credentials");
+impl Life {
+    fn read(fields: &[String]) -> Result<Self, &'static str> {
+        let (ttl, idle, version) = match fields {
+            [ttl] => (ttl, "", &[][..]),
+            [ttl, idle, version @ ..] => (ttl, idle.as_str(), version),
+            [] => return Err("operation"),
+        };
+        let ttl = bound(ttl, 1, MAX_SESSION)?;
+        let idle = match idle {
+            "" => None,
+            idle => Some(bound(idle, MIN_IDLE, ttl)?),
+        };
+        let full = full(version)?;
+        Ok(Self { ttl, idle, full })
     }
-    Ok(())
+}
+
+/// Some rows whose time is over. Their values go with them.
+fn sweep_browsers(db: &Connection) -> Result<(), &'static str> {
+    db.execute(
+        "DELETE FROM browsers WHERE rowid IN
+         (SELECT rowid FROM browsers WHERE expires_at<=unixepoch('subsec') LIMIT 128)",
+        [],
+    )
+    .map(|_| ())
+    .map_err(|_| "storage")
 }
 
 fn reset_user(db: &Connection, key: &str) -> Result<i64, &'static str> {
@@ -1168,12 +1184,21 @@ fn replace_password(
         [attempt_key("verify", &address)],
     )
     .map_err(|_| "storage")?;
-    revoke(tx, user)
+    revoke(tx, user, true)
 }
 
-/// Ends every session of an account and its unused codes. Gives the messages
-/// to take out of the outbox once this is committed.
-fn revoke(db: &Connection, user: i64) -> Result<Vec<(Purpose, String)>, &'static str> {
+/// Ends every session of an account and its unused codes, and with `tokens`
+/// its named tokens. Gives the messages to take out of the outbox once this is
+/// committed.
+fn revoke(
+    db: &Connection,
+    user: i64,
+    tokens: bool,
+) -> Result<Vec<(Purpose, String)>, &'static str> {
+    if tokens {
+        db.execute("DELETE FROM tokens WHERE user_id=?1", [user])
+            .map_err(|_| "storage")?;
+    }
     db.execute("DELETE FROM sessions WHERE user_id=?1", [user])
         .map_err(|_| "storage")?;
     db.execute("DELETE FROM browsers WHERE user_id=?1", [user])

@@ -44,6 +44,7 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `recoveryOutbox` | Optional private directory for [one-time password recovery messages](../examples/browser-auth/README.md). Requires `identity`. Grant access to the trusted sender only and keep the directory outside application file grants. |
 | `mail` | [Links by mail](#mail-links-to-people) to sign in, confirm or change an address, and reset a password. Requires `recoveryOutbox` |
 | `codes` | How long each mailed code works, in seconds |
+| `tokens` | The [longest life of a named token](#limit-how-long-tokens-last). Requires `identity` |
 | `accounts` | [Powers over every account](#give-an-application-powers-over-accounts) for one application. Requires `identity` |
 | `oidc` | [Sign-in with an OpenID Connect provider](#sign-in-with-openid-connect). Requires `identity` |
 | `jobs` | [Persistent job queue](../libraries/kscript-queue/README.md) in its own SQLite file |
@@ -108,6 +109,19 @@ To override the defaults, supply both integers in the private provider configura
 
 The database holds up to 16,384 reservations, keyed by a digest of the operation and folded address. Protect these digests as sensitive data. Each new attempt removes up to 128 expired rows. At capacity, new checks and registrations fail closed until space becomes available. Public services should also limit traffic by client and in aggregate at the trusted proxy. The provider cannot identify the originating client. An attacker can spend another person's allowance, and a flood of distinct addresses can fill the shared limit.
 
+## Limit how long tokens last
+
+People make [named tokens](../libraries/kscript-auth/README.md#tokens-for-programs) that last until somebody revokes them. To give each new one an end, add `tokens` to the provider's configuration:
+
+```json
+{
+  "identity": "/srv/notebook/data/accounts.sqlite",
+  "tokens": { "maxSeconds": 7776000 }
+}
+```
+
+`maxSeconds` takes 1 to 315360000 (ten years). A longer or missing time becomes this one. Tokens from before the change keep their end.
+
 ## Mail links to people
 
 From 0.1.0-rc.18 the provider writes and sends the messages of [kscript/auth](../libraries/kscript-auth/README.md#links-by-mail). An application cannot choose the link, the sender or the text.
@@ -169,7 +183,7 @@ Put the digest in the provider's configuration. Leave out every power that the a
 | --- | --- |
 | `read` | Find, count and list accounts. Never a hash, session or code |
 | `signIn` | Open a browser session for any account, without its password |
-| `manage` | Create, change and delete accounts, set passwords, end sessions |
+| `manage` | Create, change and delete accounts, set passwords, end sessions, list and end named tokens |
 | `import` | Bring in accounts with an Argon2id hash |
 
 ⚠️ Keep `accounts.key` in a private folder, mode 0600, and give the application that folder with `--read`. An imported package can send frames to the provider, but it cannot read the file. To replace the key, change the digest and restart.
@@ -178,10 +192,14 @@ Put the digest in the provider's configuration. Leave out every power that the a
 
 | From | What happens on open |
 | --- | --- |
-| Before 0.1.0-rc.18 | New columns and tables. Accounts, passwords, sessions, bearer tokens and reset codes stay. Old accounts have no `createdAt` and count as not confirmed |
-| Back to 0.1.0-rc.16 | It opens the upgraded file. It does not know quiet limits, so such a session lives until its fixed end |
+| Before 0.1.0-rc.18 | New columns and tables. Accounts, passwords, sessions, bearer tokens and reset codes stay. Old accounts have no `createdAt` and count as not confirmed. A guest's form session stays too, and new ones have no row |
+| Back to 0.1.0-rc.16 | It opens the upgraded file. Guests start again, and named tokens and session values are not used. ⚠️ A password change there does not end the named tokens, which work again after the next update. It does not know quiet limits, so such a session lives until its fixed end |
 
-Update the provider before `kscript/auth` 0.1.0-rc.10. The new library throws with an older provider. An older library works with the new provider. Tests: `cargo test --locked --manifest-path services/Cargo.toml accounts_tests` opens [a file that 0.1.0-rc.16 made](../tests/fixtures/identity/make.py), and `python3 -B tests/accounts.py KSCRIPT SERVICE` runs the [accounts example](../examples/accounts/README.md).
+Update all workers together. An older one refuses the guests of a newer one.
+
+The file also holds the key that proves a guest's form session. Keep the file as private as before. With a copy of the key somebody can pretend to be a new guest, and no more than that.
+
+Update the provider before `kscript/auth` 0.1.0-rc.10. The new library throws with an older provider. An older library works with the new provider. Tests: `cargo test --locked --manifest-path services/Cargo.toml accounts_tests` opens [a file that 0.1.0-rc.16 made](../tests/fixtures/identity/make.py), and `python3 -B tests/accounts.py KSCRIPT SERVICE` and `python3 -B tests/sessions.py KSCRIPT SERVICE` run the [accounts](../examples/accounts/README.md) and [basket](../examples/basket/README.md) examples.
 
 ## Reads marked by the host
 

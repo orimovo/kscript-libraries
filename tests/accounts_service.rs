@@ -1500,3 +1500,6 @@ fn an_interrupted_upgrade_is_finished() {
         .unwrap();
     assert_eq!(version, 1);
 }
+
+#[path = "sessions_service.rs"]
+mod sessions;
