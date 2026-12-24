@@ -35,7 +35,7 @@ fn view(lab: Lab): ui.Element {
     let clear = fn() => at(lab, life.clear(world))
     let patterns = shapes.patterns()
     let about = patterns->has(world.pattern) ? patterns[world.pattern].about : "Your own pattern."
-    return ui.column(gap: 12, style: {paddingX: 16, paddingY: 16, background: "#0f172a"}, children: [
+    return ui.column(gap: 12, children: [
         ui.menu("Life", [
             ui.item(lab.playing ? "Pause" : "Play", play, keys: "mod+p", key: "play"),
             ui.item("Step", step, keys: "mod+right"),
@@ -78,4 +78,8 @@ fn view(lab: Lab): ui.Element {
     ])
 }
 
-ui.window("Life Lab", Lab(life.open("gliderGun")), view, width: 760, height: 720, frame: {scheme: "dark"})
+let night = ```ui
+window { background: #0f172a; }
+```
+
+ui.window("Life Lab", Lab(life.open("gliderGun")), view, width: 760, height: 720, frame: {scheme: "dark"}, styles: night)
