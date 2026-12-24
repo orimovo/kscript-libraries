@@ -1,8 +1,4 @@
-import "kscript/sql" as sql
+import "kscript/database" as database
 import "./schema.kscript" as schema
 
-let plan = schema.plan()
-let applied = sql.migrate(plan)
-if not applied.ok => throw Migration "Could not migrate the notebook"
-if not sql.verify(plan).ok => throw Migration "Notebook schema verification failed"
-echo applied.version
+echo database.migrate(schema.migrations())

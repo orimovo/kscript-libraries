@@ -1,0 +1,66 @@
+import "kscript/sql" as sql
+import "kscript/migration" as migration
+import "kscript/orm" as orm
+
+/// One migration that makes the tables of these models: `database.tables([Author, Book])`. Each table gets its key, columns, defaults, rules and unique fields, a foreign key with an index for each field that holds another model's ID, and the link table of a `ManyToMany`. The order of the list does not matter. A model that is not listed must have its table already. Throws ModelError when two models need each other's row first, or when the plan has more than 64 statements.
+export fn tables(models: list<orm.Model>): migration.Migration {
+    if models->isEmpty() => throw ModelError "Name at least one model"
+    var waiting: list<orm.Table> = []
+    var names = []
+    var links = []
+    for model in models {
+        let found = orm.layout(model)
+        for i in 0..found.length {
+            let table = found[i]
+            // Both sides of a many to many relation describe its link table.
+            if i > 0 and table.name in links { continue }
+            if table.name in names => throw ModelError "Two of these models use the same table"
+            names = names->push(table.name)
+            if i > 0 { links = links->push(table.name) }
+            waiting = waiting->push(table)
+        }
+    }
+    var steps = []
+    var late = []
+    var placed = []
+    var count = 0
+    while not waiting->isEmpty() {
+        let next = choose(waiting, placed, names)
+        let table = waiting[next]
+        placed = placed->push(table.name)
+        waiting = waiting->removeAt(next)
+        var columns = []
+        for column in table.columns {
+            let wait = column.references in names and not (column.references in placed)
+            if wait { late = late->push({kind: "lateReference", table: table.name, column: column.name, references: column.references, key: column.key, onDelete: column.onDelete}) }
+            if column.index { count += 1 }
+            columns = columns->push({name: column.name, kind: column.kind, size: 0, references: column.references, nullable: column.nullable, unique: column.unique, index: column.index, fallback: column.fallback, value: column.value, check: column.check, key: column.key, onDelete: column.onDelete, late: wait})
+        }
+        let numbered = table.columns->count(fn(column) => column.kind == "numbered") > 0
+        steps = steps->push({kind: "create", table: table.name, columns: columns, keys: numbered ? [] : table.keys, unique: table.unique})
+        count += 1
+    }
+    if count + late.length > 64 => throw ModelError "One migration takes at most 64 statements. Make a second one for some of the models"
+    return {name: "tables", side: "up", inside: false, group: "", target: "", columns: [], up: [steps, late]->flatten(), down: [], explicit: false}
+}
+
+// The first table whose rows can point to tables that are there. When tables
+// wait for each other, one with only fields that may be empty goes first.
+fn choose(waiting: list<orm.Table>, placed: list, names: list): int {
+    for soft in [false, true] {
+        for i in 0..waiting.length {
+            let table = waiting[i]
+            let missing = table.columns->filter(fn(column) => column.references in names and column.references != table.name and not (column.references in placed))
+            if missing->count(fn(column) => not (soft and column.nullable)) == 0 { return i }
+        }
+    }
+    throw ModelError "Two models need each other's row first, so no row could be saved. Let one of the fields be null, such as Author.Id?"
+}
+
+/// Brings the database up to date with these migrations, in order, and gives the version it now has: `database.migrate([database.tables([Author, Book])])`. A migration that ran before is not run again. Throws MigrationError when one cannot run; the version it stopped at stays.
+export fn migrate(migrations: list): int {
+    let done = sql.migrate(migration.plan(migrations, sql.dialect()))
+    if done.ok { return done.version }
+    let stale = done.code == "stale_schema"
+    throw {type: "MigrationError", message: stale ? "A migration that already ran is not the same any more, or the tables are not. Leave old migrations as they were, give tables() a copy of the models from that day, and write the change as a new migration" : "The migrations did not run", code: done.code, version: done.version}
+}

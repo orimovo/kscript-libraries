@@ -28,4 +28,56 @@ assert(sql.verify(first).ok and sql.verify(plan).code == "stale_schema")
 assert(sql.query('SELECT "note" FROM "books"').rows == [{note: null}])
 assert(sql.rollback(first).ok)
 assert(sql.verify(first).code == "stale_schema")
+
+// Keys the database numbers, and rows that point to each other's tables.
+migration shelves {
+    create("shelves") {
+        numberedId()
+        string("room")
+    }
+    create("boxes") {
+        numberedId("box")
+        reference("shelf_id", to: "shelves", onDelete: "cascade")
+        reference("spare_id", to: "shelves", onDelete: "setNull")->nullable()
+        reference("next_id", to: "boxes", key: "box")->nullable()
+    }
+}
+// A table as an older migration made it.
+migration old {
+    create("olds") {
+        bigInteger("id")->unique()
+        bigInteger("shelf_id")
+    }
+}
+migration numbered { numberKey("olds") }
+migration pointed { addReference("olds", "shelf_id", to: "shelves", onDelete: "cascade") }
+let postgres = dialect == "postgres"
+let steps = postgres ? [shelves, old, numbered, pointed] : [shelves, old]
+let keyed = migration.plan(steps, dialect)
+let half = migration.plan([shelves, old], dialect)
+assert(sql.migrate(half).ok)
+fn put(text: string): bool => sql.execute(text).ok
+assert(put("INSERT INTO shelves (room) VALUES ('a')") and put("INSERT INTO shelves (room) VALUES ('b')"))
+assert(put("INSERT INTO boxes (shelf_id, spare_id, next_id) VALUES (1, 2, 1)"))
+assert(not put("INSERT INTO boxes (shelf_id) VALUES (3)") and not put("INSERT INTO boxes (shelf_id, next_id) VALUES (1, 9)"))
+assert(put("DELETE FROM shelves WHERE id = 2") and sql.query("SELECT spare_id FROM boxes").rows == [{spare_id: null}])
+assert(put("INSERT INTO olds (id, shelf_id) VALUES (7, 1)"))
+assert(sql.migrate(keyed).ok and sql.verify(keyed).ok)
+if postgres {
+    // Numbers go on after the highest key that is there.
+    assert(put("INSERT INTO olds (shelf_id) VALUES (1)") and sql.query("SELECT max(id) AS id FROM olds").rows == [{id: 8}])
+    assert(not put("INSERT INTO olds (shelf_id) VALUES (5)"))
+}
+assert(put("DELETE FROM shelves WHERE id = 1") and sql.query("SELECT box FROM boxes").rows == [])
+assert(sql.query("SELECT id FROM olds").rows.length == (postgres ? 0 : 1))
+fn code(name: string, step: migration.Migration): bool {
+    let steps = migration.plan([step], name) catch MigrationError => return true
+    return false
+}
+migration never { create("nevers") { reference("a_id", to: "shelves", onDelete: "setNull") } }
+migration dropped { table("olds") { reference("a_id", to: "shelves")->nullable() } }
+assert(code("sqlite", pointed) and not code("postgres", pointed) and code("postgres", never) and code("sqlite", never))
+assert(not code("sqlite", dropped) and not code("postgres", dropped))
+if postgres { assert(sql.rollback(keyed).ok and sql.rollback(migration.plan([shelves, old, numbered], dialect)).ok) }
+assert(sql.rollback(half).ok and sql.rollback(migration.plan([shelves], dialect)).ok)
 echo "migration passed"

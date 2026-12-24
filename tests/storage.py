@@ -12,20 +12,22 @@ import shutil
 import subprocess
 import tempfile
 
+import newer
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def check(cli, provider, work, name="storage.test.kscript"):
     deps = {}
-    for slug in ("service", "sql", "orm"):
+    for slug in ("service", "sql", "orm", "migration", "database"):
         folder = f"kscript-{slug}"
         shutil.copytree(ROOT / "libraries" / folder, work / folder)
+        newer.loosen(work / folder)
         deps[f"kscript/{slug}"] = {"path": folder}
     app = work / "kscript.json"
     entry = work / name
-    for name in (entry.name, "storage-types.kscript"):
-        shutil.copyfile(ROOT / "tests" / name, work / name)
+    shutil.copyfile(ROOT / "tests" / name, entry)
     service = Path(shutil.copy2(provider, work))
     config = work / "kscript-services.json"
     config.touch(mode=0o600)
@@ -56,7 +58,7 @@ def check(cli, provider, work, name="storage.test.kscript"):
     deps["kscript/sql"]["service"] = True
     save_manifest()
     command("lock", error="KS_GRANT")
-    deps["kscript/orm"]["service"] = True
+    deps["kscript/orm"]["service"] = deps["kscript/database"]["service"] = True
     save_manifest()
     command("lock")
     command("check")
@@ -85,7 +87,7 @@ def check(cli, provider, work, name="storage.test.kscript"):
     for case in (
         'echo orm.model("books; DROP TABLE books", {id: orm.Field.integer})',
         'echo orm.model("books", {id: orm.Field.integer, "x,admin": orm.Field.text})',
-        'echo orm.delete({table: "books --", key: "id", fields: {id: orm.Field.integer}, nullable: []}, 7)',
+        'echo orm.schema({table: "books --", key: "id", fields: {id: orm.Field.integer}, nullable: []}, "sqlite")',
     ):
         entry.write_text(imports + case + "\n", encoding="utf-8")
         command("run", error="KS_THROW")
@@ -105,8 +107,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kscript", type=Path)
     parser.add_argument("provider", type=Path)
-    parser.add_argument("--entry", default="storage.test.kscript",
-                        help="storage-model.test.kscript needs a compiler with block-declared types")
+    parser.add_argument("--entry", default="storage.test.kscript")
     args = parser.parse_args()
+    if not newer.understands(args.kscript.resolve(strict=True)):
+        raise SystemExit
     with tempfile.TemporaryDirectory() as tmp:
         check(args.kscript.resolve(strict=True), args.provider.resolve(strict=True), Path(tmp).resolve(), args.entry)

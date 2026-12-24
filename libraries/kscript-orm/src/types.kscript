@@ -1,23 +1,25 @@
 /// Column kinds a model field can have.
 export enum Field { integer, text, real, boolean, email, uuid, slug }
-/// The compiler describes each field of a `model Book(table: "books") { … }`
-/// block. The library only receives these values, never the source.
-export interface FieldType { name: string, nullable: bool, refinement: string?, default: any, unique?: bool, rule?: list, hidden?: bool, relation?: Relation, targets?: list<string> }
-/// Table name, primary key, field kinds by name and the names of nullable fields. `targets` lists the models a field such as `Post.Id | Video.Id` can name. `defaults` holds the values `create` fills in. `match`, `order`, `load` and `reads` are what `where`, `orderBy` and `with` added.
-export interface Model { table: string, key: string, fields: map, nullable: list<string>, unique?: list<string>, rules?: map, hidden?: list<string>, relations?: map, load?: list<string>, match?: list, targets?: map, defaults?: map, order?: list, reads?: map }
-/// Result of a write: success flag, a failure code, the affected row count and the field that stopped it, if one did.
-export interface Mutation { ok: bool, code: string, affected: int, field?: string }
-/// Result of a single-row read: success flag, a failure code and the row, or null if absent.
-export interface Lookup { ok: bool, code: string, row: map? }
-/// Result of a multi-row read: success flag, a failure code and the rows.
-export interface Page { ok: bool, code: string, rows: list }
+/// The types the database fills in. `create` takes a record without them.
+export enum Filled { Id }
+/// Where the other row is, for a field that holds another model's ID.
+export interface Reference { table: string, key: string }
+/// The compiler describes each field of a `model Book { … }` block. The
+/// library only receives these values, never the source.
+export interface FieldType { name: string, nullable: bool, refinement: string?, default: any, hasDefault?: bool, filled?: bool, unique?: bool, cascade?: bool, setNull?: bool, rule?: list, hidden?: bool, references?: Reference, relation?: Relation, targets?: list<string> }
+/// Table name, primary key, field kinds by name and the names of nullable fields. `targets` lists the models a field such as `Post.Id | Video.Id` can name. `defaults` holds the values a field left out takes, `references` the row each ID leads to with its delete rule, and `numbered` says that the database numbers the key. `match`, `order` and `load` are what `where`, `orderBy` and `with` added.
+export interface Model { table: string, key: string, fields: map, nullable: list<string>, numbered?: bool, unique?: list<string>, rules?: map, hidden?: list<string>, relations?: map, references?: map, targets?: map, defaults?: map, match?: list, order?: list, load?: map }
 /// One page of rows with its place in all of them: the rows, the page number, the rows per page, how many rows match, the last page (at least 1), the numbers of the first and last row shown (0 when there are none) and whether another page follows.
 export struct Paged<T> { items: list<T>, page: int, perPage: int, total: int, lastPage: int, from: int, to: int, hasMore: bool }
 /// Rows per page, from 1 to 100.
 export type PageSize with [int] { min: 1, max: 100 }
 /// Number of rows to skip, zero or more.
 export type PageOffset with [int] { min: 0 }
-/// The type each model's own ID builds on: a positive integer.
+/// The type each model's own ID builds on: a positive integer. The database numbers it.
 export type Id with [int] { min: 1 }
-/// A relation field, described by the compiler: the record it is typed as, the other model's field that holds this model's ID, and the other model. For `ManyToMany`, `by` and `to` are the link table's columns for this model's ID and the other's, and `through` is the declared link model, if any. `key` and `toKey` are the fields those IDs come from. `target` is this model's name when the field `by` can hold another model's ID too.
+/// A relation field, described by the compiler: the record it is typed as, the field that holds the ID and the other model. For `HasMany` and `HasOne` that field is the other model's, for `BelongsTo` it is this one's. For `ManyToMany`, `by` and `to` are the link table's columns for this model's ID and the other's, and `through` is the declared link model, if any. `key` and `toKey` are the fields those IDs come from. `target` is this model's name when the field `by` can hold another model's ID too.
 export interface Relation { kind: string, by: string, target?: string, to?: string, key?: string, toKey?: string, model?: Model, through?: Model }
+/// One column of a model's table: its kind (`numbered`, `int`, `text`, `float` or `boolean`), a rule as SQL text, a default (`fallback` says there is one) and the row it points to.
+export interface Column { name: string, kind: string, nullable: bool, unique: bool, index: bool, check: string, fallback: bool, value: any, references: string, key: string, onDelete: string }
+/// A table a model needs. `keys` names the columns of its primary key, and each list in `unique` columns that are unique together.
+export interface Table { name: string, keys: list<string>, unique: list, columns: list<Column> }

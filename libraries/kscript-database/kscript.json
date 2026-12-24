@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "name": "kscript/database",
+  "kind": "library",
+  "version": "0.1.0-rc.1",
+  "kscript": ">=0.17.0",
+  "exports": { ".": "src/index.kscript" },
+  "dependencies": {
+    "kscript/migration": { "shared": true },
+    "kscript/orm": { "shared": true },
+    "kscript/sql": { "shared": true }
+  },
+  "capabilities": []
+}

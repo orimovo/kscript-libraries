@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # The packaged service and applications that use it, with a private PostgreSQL
-# socket. Linux only. Needs KSCRIPT_CATALOG. libraries.yml and branch.yml run it.
+# socket. Linux only. Needs KSCRIPT_CATALOG, and COMPILER_VERSION with
+# STABLE_EDITOR=true. libraries.yml and branch.yml run it.
 #   bash tools/test_services.sh toolchain/target/release/kscript SERVICE
 set -euo pipefail
 cli=$1
 service=$2
 chmod 700 "$service"
 if [[ "${STABLE_EDITOR:-}" == true ]]; then
-  python3 -B tools/catalog.py --editor target/catalog/kscript-ide.vsix --output target/test-catalog
+  python3 -B tools/catalog.py --editor target/catalog/kscript-ide.vsix --compiler "$COMPILER_VERSION" --output target/test-catalog
   export KSCRIPT_CATALOG="$PWD/target/test-catalog/kscript-libraries-v1.json"
 fi
 python3 -B tests/provider_dispatch.py "$cli"
@@ -39,11 +40,9 @@ export KSCRIPT_TEST_POSTGRES="postgresql://$(id -un)@$socket/kscript_test?sslmod
 python3 -B tests/storage.py "$cli" "$service"
 python3 -B tests/service_reads.py "$cli" "$service"
 python3 -B tests/redis_reads.py "$cli"
-python3 -B tests/storage.py "$cli" "$service" --entry storage-relations.test.kscript
-python3 -B tests/storage.py "$cli" "$service" --entry storage-many.test.kscript
-python3 -B tests/storage.py "$cli" "$service" --entry storage-where.test.kscript
-python3 -B tests/storage.py "$cli" "$service" --entry storage-targets.test.kscript
-python3 -B tests/storage.py "$cli" "$service" --entry storage-everyday.test.kscript
+for entry in relations many where targets everyday model tables plans; do
+  python3 -B tests/storage.py "$cli" "$service" --entry "storage-$entry.test.kscript"
+done
 python3 -B tests/orm_queries.py "$cli" "$service"
 python3 -B tests/migration.py "$cli" "$service"
 unset KSCRIPT_TEST_POSTGRES

@@ -1,6 +1,6 @@
 # kscript/migration
 
-Describe schema changes as blocks, one file per migration. The package renders SQL for SQLite or PostgreSQL and hands the plan to [kscript/sql](../kscript-sql/README.md).
+Describe schema changes as blocks, one file per migration. The package renders SQL for SQLite or PostgreSQL and hands the plan to [kscript/sql](../kscript-sql/README.md). With models, [kscript/database](../kscript-database/README.md) writes the first tables for you and runs the list.
 
 ## Write a migration
 
@@ -40,9 +40,36 @@ The block name is free. Columns are `id`, `string(name, length: 255)`, `text`, `
 | `create(table) { … }` | migration | `CREATE TABLE`, plus an index for each `->index()` |
 | `table(table) { … }` | migration | `ADD COLUMN` for each column, `dropColumn(name)`, `renameColumn(from, to)` |
 | `drop(table)`, `dropIfExists(table)`, `rename(from, to)` | migration | One statement each |
+| `numberKey(table, key: "id")` | migration | PostgreSQL numbers the rows of a table that an older migration made. New rows go on after the highest key. SQLite does so already |
+| `addReference(table, column, to: table, onDelete: "restrict")` | migration | A foreign key and an index for a column that is there. It fails when a row points to nothing. ⚠️ PostgreSQL only: SQLite throws `MigrationError`, because it can only make a foreign key together with its column |
 | `up() { … }` and `down() { … }` | migration | Explicit directions. Required when `up` drops anything |
 
 Without `down()`, the plan reverses `create`, `table` additions, and renames in the opposite order. A migration that drops data must say how to go back. Dropped data cannot be restored.
+
+## Point to another table
+
+```kscript
+import "kscript/migration" as migration
+
+export migration createShop {
+    create("authors") {
+        numberedId()
+        string("name")
+    }
+    create("books") {
+        numberedId()
+        reference("author_id", to: "authors", onDelete: "cascade")
+        reference("editor_id", to: "authors", onDelete: "setNull")->nullable()
+    }
+}
+```
+
+| Column | Is |
+| --- | --- |
+| `numberedId(name: "id")` | The key of a model with an `orm.Id`. The database numbers it and never uses a number twice |
+| `reference(name, to: table, key: "id", onDelete: "restrict")` | The key of a row in another table, with an index. `restrict` stops a delete of that row, `cascade` deletes this one too, `setNull` empties the column |
+
+`id` and `foreignId` stay as they were, so migrations that already ran keep their checksums.
 
 ## Run the plan
 

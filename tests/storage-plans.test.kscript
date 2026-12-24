@@ -1,0 +1,111 @@
+import "kscript/orm" as orm
+import "kscript/migration" as migration
+
+// A database remembers a checksum of each statement it ran. So a migration
+// that is written with these calls must give the same text for ever.
+enum State { draft, live }
+type Title with [string] { trim, min: 1, max: 60 }
+type Code with [string] { lower, max: 8, not: ["root", "it's"], pattern: '[a-z]+' }
+type Stars with [int] { min: 1, max: 5 }
+type Side with [string] { oneOf: ["left", "right"] }
+orm Author { id: orm.Id, name: Title(unique), mail: email?, posts: orm.HasMany<Post> }
+orm Post { id: orm.Id, author: Author.Id, title: Title = "New", code: Code, state: State = State.draft, stars: Stars?, side: Side, price: float = 1.5, live: bool = false, secret: hidden string = "s", ref: uuid, label: slug, tags: orm.ManyToMany<Tag> }
+orm Tag(table: "labels", key: "tag_id") { tag_id: orm.Id, name: string, posts: orm.ManyToMany<Post> }
+orm Note(key: "ref") { ref: uuid, about: Author.Id | Post.Id, text: string? }
+
+migration createBooks {
+    create("books") {
+        id()
+        string("title")->unique()
+        string("code", length: 8)->nullable()
+        text("body")->default("it's new")
+        integer("pages")->default(0)->index()
+        bigInteger("views")
+        boolean("live")->default(false)
+        float("price")->default(1.5)
+        foreignId("author_id", references: "authors")->index()
+        timestamps()
+    }
+}
+migration changeBooks {
+    up() {
+        table("books") {
+            string("owner")->default("nobody")
+            dropColumn("body")
+            renameColumn("code", to: "isbn")
+        }
+        rename("books", to: "volumes")
+        dropIfExists("drafts")
+        drop("old")
+    }
+    down() {
+        rename("volumes", to: "books")
+    }
+}
+migration addOwner {
+    table("authors") {
+        integer("age")->nullable()->index()
+        renameColumn("mail", to: "address")
+    }
+}
+
+let migrations = [createBooks, changeBooks, addOwner]
+fn statements(dialect: string, migrations: list): list<string> {
+    var found = [Author->schema(dialect), Post->schema(dialect), Tag->schema(dialect), Note->schema(dialect)]
+    let pages = orm.model("pages", {page_id: orm.Field.uuid, body: orm.Field.text, size: orm.Field.real}, key: "page_id", nullable: ["size"])
+    found = [found, Post->linkSchema(dialect), [orm.schema(pages, dialect)]]->flatten()
+    for step in migration.plan(migrations, dialect) { found = [found, step.up, step.down]->flatten() }
+    return found
+}
+
+assert(statements("sqlite", migrations) == [
+    "CREATE TABLE \"authors\" (\"id\" INTEGER PRIMARY KEY CHECK (\"id\" >= 1), \"mail\" TEXT, \"name\" TEXT NOT NULL UNIQUE CHECK (length(\"name\") >= 1 AND length(\"name\") <= 60))",
+    "CREATE TABLE \"posts\" (\"author\" INTEGER NOT NULL CHECK (\"author\" >= 1), \"code\" TEXT NOT NULL CHECK (length(\"code\") <= 8 AND \"code\" NOT IN ('it''s', 'root')), \"id\" INTEGER PRIMARY KEY CHECK (\"id\" >= 1), \"label\" TEXT NOT NULL, \"live\" BOOLEAN NOT NULL, \"price\" DOUBLE PRECISION NOT NULL, \"ref\" TEXT NOT NULL, \"secret\" TEXT NOT NULL, \"side\" TEXT NOT NULL CHECK (\"side\" IN ('left', 'right')), \"stars\" INTEGER CHECK (\"stars\" >= 1 AND \"stars\" <= 5), \"state\" TEXT NOT NULL CHECK (\"state\" IN ('draft', 'live')), \"title\" TEXT NOT NULL CHECK (length(\"title\") >= 1 AND length(\"title\") <= 60))",
+    "CREATE TABLE \"labels\" (\"name\" TEXT NOT NULL, \"tag_id\" INTEGER PRIMARY KEY CHECK (\"tag_id\" >= 1))",
+    "CREATE TABLE \"notes\" (\"about_type\" TEXT NOT NULL CHECK (\"about_type\" IN ('author', 'post')), \"about_id\" INTEGER NOT NULL, \"ref\" TEXT PRIMARY KEY NOT NULL, \"text\" TEXT)",
+    "CREATE TABLE \"post_tag\" (\"post\" INTEGER NOT NULL, \"tag\" INTEGER NOT NULL, PRIMARY KEY (\"post\", \"tag\"), UNIQUE (\"tag\", \"post\"))",
+    "CREATE TABLE \"pages\" (\"body\" TEXT NOT NULL, \"page_id\" TEXT PRIMARY KEY NOT NULL, \"size\" DOUBLE PRECISION)",
+    "CREATE TABLE \"books\" (\"id\" INTEGER PRIMARY KEY, \"title\" VARCHAR(255) NOT NULL UNIQUE, \"code\" VARCHAR(8), \"body\" TEXT NOT NULL DEFAULT 'it''s new', \"pages\" INTEGER NOT NULL DEFAULT 0, \"views\" BIGINT NOT NULL, \"live\" BOOLEAN NOT NULL DEFAULT FALSE, \"price\" DOUBLE PRECISION NOT NULL DEFAULT 1.5, \"author_id\" INTEGER NOT NULL REFERENCES \"authors\" (\"id\"), \"created_at\" TEXT, \"updated_at\" TEXT)",
+    "CREATE INDEX \"books_pages_index\" ON \"books\" (\"pages\")",
+    "CREATE INDEX \"books_author_id_index\" ON \"books\" (\"author_id\")",
+    "DROP TABLE \"books\"",
+    "ALTER TABLE \"books\" ADD COLUMN \"owner\" VARCHAR(255) NOT NULL DEFAULT 'nobody'",
+    "ALTER TABLE \"books\" DROP COLUMN \"body\"",
+    "ALTER TABLE \"books\" RENAME COLUMN \"code\" TO \"isbn\"",
+    "ALTER TABLE \"books\" RENAME TO \"volumes\"",
+    "DROP TABLE IF EXISTS \"drafts\"",
+    "DROP TABLE \"old\"",
+    "ALTER TABLE \"volumes\" RENAME TO \"books\"",
+    "ALTER TABLE \"authors\" ADD COLUMN \"age\" INTEGER",
+    "CREATE INDEX \"authors_age_index\" ON \"authors\" (\"age\")",
+    "ALTER TABLE \"authors\" RENAME COLUMN \"mail\" TO \"address\"",
+    "ALTER TABLE \"authors\" RENAME COLUMN \"address\" TO \"mail\"",
+    "DROP INDEX \"authors_age_index\"",
+    "ALTER TABLE \"authors\" DROP COLUMN \"age\""
+])
+assert(statements("postgres", migrations) == [
+    "CREATE TABLE \"authors\" (\"id\" BIGINT PRIMARY KEY CHECK (\"id\" >= 1), \"mail\" TEXT, \"name\" TEXT NOT NULL UNIQUE CHECK (char_length(\"name\") >= 1 AND char_length(\"name\") <= 60))",
+    "CREATE TABLE \"posts\" (\"author\" BIGINT NOT NULL CHECK (\"author\" >= 1), \"code\" TEXT NOT NULL CHECK (char_length(\"code\") <= 8 AND \"code\" NOT IN ('it''s', 'root')), \"id\" BIGINT PRIMARY KEY CHECK (\"id\" >= 1), \"label\" TEXT NOT NULL, \"live\" BOOLEAN NOT NULL, \"price\" DOUBLE PRECISION NOT NULL, \"ref\" TEXT NOT NULL, \"secret\" TEXT NOT NULL, \"side\" TEXT NOT NULL CHECK (\"side\" IN ('left', 'right')), \"stars\" BIGINT CHECK (\"stars\" >= 1 AND \"stars\" <= 5), \"state\" TEXT NOT NULL CHECK (\"state\" IN ('draft', 'live')), \"title\" TEXT NOT NULL CHECK (char_length(\"title\") >= 1 AND char_length(\"title\") <= 60))",
+    "CREATE TABLE \"labels\" (\"name\" TEXT NOT NULL, \"tag_id\" BIGINT PRIMARY KEY CHECK (\"tag_id\" >= 1))",
+    "CREATE TABLE \"notes\" (\"about_type\" TEXT NOT NULL CHECK (\"about_type\" IN ('author', 'post')), \"about_id\" BIGINT NOT NULL, \"ref\" TEXT PRIMARY KEY NOT NULL, \"text\" TEXT)",
+    "CREATE TABLE \"post_tag\" (\"post\" BIGINT NOT NULL, \"tag\" BIGINT NOT NULL, PRIMARY KEY (\"post\", \"tag\"), UNIQUE (\"tag\", \"post\"))",
+    "CREATE TABLE \"pages\" (\"body\" TEXT NOT NULL, \"page_id\" TEXT PRIMARY KEY NOT NULL, \"size\" DOUBLE PRECISION)",
+    "CREATE TABLE \"books\" (\"id\" BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, \"title\" VARCHAR(255) NOT NULL UNIQUE, \"code\" VARCHAR(8), \"body\" TEXT NOT NULL DEFAULT 'it''s new', \"pages\" INTEGER NOT NULL DEFAULT 0, \"views\" BIGINT NOT NULL, \"live\" BOOLEAN NOT NULL DEFAULT FALSE, \"price\" DOUBLE PRECISION NOT NULL DEFAULT 1.5, \"author_id\" BIGINT NOT NULL REFERENCES \"authors\" (\"id\"), \"created_at\" TEXT, \"updated_at\" TEXT)",
+    "CREATE INDEX \"books_pages_index\" ON \"books\" (\"pages\")",
+    "CREATE INDEX \"books_author_id_index\" ON \"books\" (\"author_id\")",
+    "DROP TABLE \"books\"",
+    "ALTER TABLE \"books\" ADD COLUMN \"owner\" VARCHAR(255) NOT NULL DEFAULT 'nobody'",
+    "ALTER TABLE \"books\" DROP COLUMN \"body\"",
+    "ALTER TABLE \"books\" RENAME COLUMN \"code\" TO \"isbn\"",
+    "ALTER TABLE \"books\" RENAME TO \"volumes\"",
+    "DROP TABLE IF EXISTS \"drafts\"",
+    "DROP TABLE \"old\"",
+    "ALTER TABLE \"volumes\" RENAME TO \"books\"",
+    "ALTER TABLE \"authors\" ADD COLUMN \"age\" INTEGER",
+    "CREATE INDEX \"authors_age_index\" ON \"authors\" (\"age\")",
+    "ALTER TABLE \"authors\" RENAME COLUMN \"mail\" TO \"address\"",
+    "ALTER TABLE \"authors\" RENAME COLUMN \"address\" TO \"mail\"",
+    "DROP INDEX \"authors_age_index\"",
+    "ALTER TABLE \"authors\" DROP COLUMN \"age\""
+])
+echo "storage passed"
