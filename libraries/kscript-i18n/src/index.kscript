@@ -108,8 +108,13 @@ fn message(messages: map, code: string, key: string, count: int?): string? {
     if found->has(key) {
         found = found[key]
     } else {
-        for part in key->split(".") {
-            found = found->type() == "map" ? found->get(part) : null
+        // Stop at the first missing part, however long the key is.
+        var rest = key
+        var more = true
+        while more and found != null {
+            found = found->type() == "map" ? found->get(rest->before(".")) : null
+            more = rest->contains(".")
+            rest = rest->after(".")
         }
     }
     if count != null and found->type() == "map" {
@@ -125,6 +130,7 @@ export fn translate(messages: map, key: string, locale: string, fallback: string
     let own = message(messages, locale, key, count)
     let text = own ?? message(messages, fallback, key, count)
     if text == null { return key }
+    if values == null and count == null { return text }
     var slots: map = values ?? {}
     if count != null and not slots->has("count") { slots = slots->set("count", number(count, own == null ? fallback : locale)) }
     // Split only the original text. A replacement containing another placeholder
@@ -317,7 +323,9 @@ export fn percent(fraction: int|float, locale: string, decimals: Decimals = 0): 
 
 // The signs a locale has for currencies. Any other is written as its code.
 // A dollar or yen sign alone is the reader's own, so the others are named.
-fn signs(language: string, region: string): map {
+fn signs(locale: string): map {
+    let language = known(locale)
+    let region = regionOf(locale)
     let common = {AUD: "A$", BRL: "R$", CAD: "CA$", CNY: "CN¥", EUR: "€", GBP: "£", HKD: "HK$", INR: "₹", JPY: "¥", KRW: "₩",
         MXN: "MX$", NZD: "NZ$", USD: "$", VND: "₫", XAF: "FCFA", XCD: "EC$", XOF: "F\u202fCFA", XPF: "CFPF"}
     if language == "en" {
@@ -355,7 +363,8 @@ fn signs(language: string, region: string): map {
         "ja" => common->merge({CNY: "元", JPY: "￥"}),
         "pt" => common->merge({AUD: "AU$", JPY: "JP¥", THB: "฿", USD: "US$"}),
         "ru" => common->set("THB", "฿"),
-        any => common->merge({AUD: "AU$", CNY: region in ["HK", "MO", "SG", "TW"] ? "CN¥" : "¥", JPY: region in ["HK", "MO", "TW"] ? "¥" : "JP¥",
+        // "¥" alone is the yen in traditional characters and the yuan in simplified ones.
+        any => common->merge({AUD: "AU$", CNY: traditional(locale) or region in ["HK", "MO", "SG"] ? "CN¥" : "¥", JPY: traditional(locale) ? "¥" : "JP¥",
             SGD: region == "SG" ? "$" : "SGD", USD: "US$"})
     }
 }
@@ -367,7 +376,7 @@ export fn money(amount: money, locale: string): string {
     let region = regionOf(locale)
     let text = amount->toString()
     let digits = unsigned(text)->slice(3)
-    let sign = signs(language, region)->get(amount.currency, amount.currency)
+    let sign = signs(locale)->get(amount.currency, amount.currency)
     let below = minus(text, digits)
     let written = grouped(digits, locale, price: true)
     let place = "{language}-{region}"

@@ -91,20 +91,23 @@ echo i18n.longDate("2026-12-03", "de")        // "3. Dezember 2026"
 
 ### Languages
 
-`de`, `en`, `es`, `fr`, `it`, `ja`, `pt`, `ru` and `zh`, with any subtags. Another locale fails with `LocaleError`. The number rules, currency signs and words follow Unicode CLDR 48.
+`de`, `en`, `es`, `fr`, `it`, `ja`, `pt`, `ru` and `zh`, with any subtags. Another locale fails with `LocaleError`. The number rules, currency signs and words follow the language's data in Unicode CLDR 48.
 
 | Regions with their own numbers or money | Example |
 | --- | --- |
-| `de-AT`, `de-CH`, `de-LI`, `fr-CH`, `it-CH` | `CHF 12'345.50` |
-| `en-IN`, `en-ZA` | `₹12,34,567.00` |
+| `de-AT`, `de-CH`, `de-LI`, `fr-CH`, `it-CH` | `CHF 12'345.50` in `de-CH`, `CHF 12.345,50` in `de-AT` |
+| `en-IN`, `en-ZA` | `₹12,34,567.00` in `en-IN`, `R 1 234,50` in `en-ZA` |
 | `en-AU`, `en-CA`, `en-NZ`, `en-SG` | `$5.00` is the local dollar, and `US$5.00` is the American one (`USD 5.00` in Australia) |
 | `en-GB` and English in most other countries | `US$5.00` and `JP¥1,235`, where `en` writes `$5.00` and `¥1,235` |
 | `es` in the Americas | `1,234.50` in Mexico, `1.234,50` in Argentina |
-| `fr-CA`, `fr-LU`, `fr-MA` | `5,00 $ US` |
+| `fr-CA`, `fr-LU`, `fr-MA` | `5,00 $ US` in `fr-CA`, `1.234,50 €` in `fr-LU` |
 | `pt-PT` and Portuguese outside Brazil | `1234,50 €` |
-| `zh-Hant`, `zh-TW`, `zh-HK`, `zh-MO`, `zh-SG` | `3 小時前` |
+| `zh-Hant`, `zh-TW`, `zh-HK`, `zh-MO` | `3 小時前`, and `¥5` is yen, where `zh` writes `¥5.00` for yuan |
+| `zh-SG` | `$5.00` is the local dollar, and the yuan is `CN¥5.00` |
 
-Any other region follows its language. English in Germany, for example, still writes `1,234.50`. A currency without a sign in that language is written as its code, such as `CHF 12.50`.
+Any other region follows its language. English in Germany, for example, still writes `1,234.50`. Words follow the language too, so Mexico reads `dentro de 2 meses` and Hong Kong `1 天前`. A currency without a sign in that language is written as its code, such as `CHF 12.50`.
+
+Italian, and Spanish and Portuguese in Europe, leave four digits together: `1234,50 €` in `es`, but `12.345,50 €`.
 
 ⚠️ Not covered: other date styles, time zones, names of currencies, languages and countries, ordinals in the feminine, and reading text such as `1.234,50` back into a number.
 
