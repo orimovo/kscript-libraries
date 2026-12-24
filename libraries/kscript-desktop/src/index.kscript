@@ -105,6 +105,29 @@ export fn box(child: Element, variant?: string, style?: Style, key?: string): El
 /// Leaves room between elements.
 export fn spacer(size: int = 8): Element => Element(shown: {kind: "spacer", gap: size})
 
+fn after(act: function, keep: function): function => fn() => keep(act())
+
+fn given(act: function, keep: function): function => fn(value) => keep(act(value))
+
+/// Puts one component's look inside another. The events of `child` give the
+/// child's next state. `keep` takes it and returns the next state around it.
+export fn nest(child: Element, keep: function): Element {
+    let click = child.onClick
+    let change = child.onChange
+    let enter = child.onEnter
+    let children = child.children
+    return Element(
+        shown: child.shown,
+        children: children == null ? null : children->map(fn(inner) => nest(inner, keep)),
+        onClick: click == null ? null : after(click, keep),
+        onChange: change == null ? null : given(change, keep),
+        onEnter: enter == null ? null : after(enter, keep),
+    )
+}
+
+/// Draws `look ui` of a component. The name is that of the import.
+export fn look(value: Element): Element => value
+
 fn tree(element: Element): map {
     let children = element.children ?? []
     return element.shown->set("children", children->map(fn(child) => tree(child)))

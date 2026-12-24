@@ -63,6 +63,20 @@ echo ui.window("Form", Form(), view)->toJson()
 '''
 
 
+NESTED = '''import "kscript/desktop" as ui
+struct Counter { count: int = 0, name: string = "" }
+fn counter(now: Counter): ui.Element => ui.row([
+    ui.button("+", fn() => Counter(count: now.count + 1, name: now.name)),
+    ui.field("Name", now.name, fn(value) => Counter(count: now.count, name: value), onEnter: fn() => Counter(count: 0, name: now.name)),
+])
+struct Pair { left: Counter, right: Counter }
+fn both(now: Pair): ui.Element => ui.column([
+    ui.nest(counter(now.left), fn(next: Counter) => Pair(left: next, right: now.right)),
+    ui.nest(ui.box(counter(now.right)), fn(next: Counter) => Pair(left: now.left, right: next)),
+])
+echo ui.window("Pair", Pair(left: Counter(), right: Counter()), both)->toJson()
+'''
+
 STYLED = '''import "kscript/desktop" as ui
 let theme = ```ui
 RULES
@@ -143,6 +157,16 @@ def main():
     assert json.loads(output) == {"name": "", "on": True, "size": 7.0, "pick": "b", "ticks": 1, "sent": "Ann"}, output
     opened = json.loads(calls[0][1])
     assert calls[0][0] == "window.open" and opened["title"] == "Form" and "system" not in opened
+    # An event deep inside a nested element changes only the state it belongs to.
+    right = [step(1, 2), step(0, 1)]
+    output, _ = play(kscript, NESTED, [
+        {"n": 1, "kind": "click", "path": [step(0, 2), step(0, 2)]},
+        {"n": 2, "kind": "click", "path": [*right, step(0, 2)]},
+        {"n": 3, "kind": "enter", "path": [*right, step(1, 2)]},
+        {"n": 4, "kind": "change", "path": [*right, step(1, 2)], "value": "R"},
+    ])
+    assert json.loads(output) == {"left": {"count": 1, "name": ""}, "right": {"count": 0, "name": "R"}}, output
+
     _, calls = play(kscript, FRAMED, [])
     opened = json.loads(calls[0][1])
     style = {k: v for k, v in opened.pop("root")["style"].items() if v is not None}

@@ -33,6 +33,35 @@ Declare the dependency with `"service": true`, as [below](#grant-a-display). The
 
 Give the rows of a list a `key`, such as `key: item.id`. A click made just before the list changed is then dropped instead of reaching the row that moved up.
 
+## Draw a component
+
+A [component](../kscript-component/README.md) can say how it looks in a window, beside its `html`. This needs a `kscript` with `look`, newer than 0.16.0.
+
+```text
+component Counter {
+    count: int = 0
+    action add() => {count: count + 1}
+
+    look ui => ui.button("Add one ({count})", add)
+}
+
+component Pair {
+    left: Counter
+    right: Counter
+    fn keepLeft(next: Counter) => {left: next}
+    fn keepRight(next: Counter) => {right: next}
+
+    look ui => ui.row([
+        ui.nest(Counter.ui(left), keepLeft),
+        ui.nest(Counter.ui(right), keepRight),
+    ])
+}
+
+ui.window("Counters", {left: {count: 0}, right: {count: 0}}, Pair.ui)
+```
+
+`ui.nest(element, keep)` puts one look inside another. `keep` takes the next state of the inner component and returns the next state around it.
+
 ## Style it
 
 A `ui` block changes every element of a kind, or a variant of it:
