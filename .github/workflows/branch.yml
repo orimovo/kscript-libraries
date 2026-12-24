@@ -124,8 +124,8 @@ jobs:
       - name: Test the packaged service and an application with a private PostgreSQL socket
         run: bash tools/test_services.sh toolchain/target/release/kscript target/native/release/kscript-services
 
-  # The native tools' own tests. The job is named as in libraries.yml, whose
-  # cache it reads.
+  # The native tools' own tests. This job and `desktop` have the names of the
+  # jobs in libraries.yml, because they read their caches.
   companion-linux:
     needs: start
     if: needs.start.outputs.run == 'true'
@@ -149,3 +149,23 @@ jobs:
           save-if: false
       - name: Compile and test the optional tools
         run: bash tools/companions.sh
+
+  # The window program. Its toolkit needs a newer compiler than the services.
+  desktop:
+    needs: start
+    if: needs.start.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      RUSTUP_TOOLCHAIN: 1.95.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.95.0 --profile minimal --component clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop
+          save-if: false
+      - run: cargo clippy --locked --all-targets --manifest-path desktop/Cargo.toml -- -D warnings
+      - run: cargo test --locked --manifest-path desktop/Cargo.toml

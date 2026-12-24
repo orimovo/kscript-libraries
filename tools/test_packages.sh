@@ -24,6 +24,7 @@ fi
 "$runner" -B tests/mask.py "$cli"
 "$runner" -B tests/collection_helpers.py "$cli"
 "$runner" -B tests/xml.py "$cli"
+"$runner" -B tests/window.py "$cli"
 "$runner" -B tests/terminal.py "$cli"
 "$runner" -B tests/providers.py "$cli"
 "$runner" -B tests/docker.py "$cli"

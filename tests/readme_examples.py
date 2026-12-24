@@ -25,11 +25,11 @@ PACKAGES = {p.name: p for tree in ("libraries", "providers") for p in (ROOT / tr
 # Make a disappeared fence or a new example that needs a fixture visible in CI.
 INVENTORY = {
     0: "debug docs ide job lsp mcp oidc service worker",
-    1: "auth backups cache caddy chrome client collections convert csv desktop fly graph io json kubernetes latex "
+    1: "auth backups cache caddy chrome client collections convert csv fly graph io json kubernetes latex "
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs service-plan socket systemd valkey "
        "middleware net policy process query router search shared storage style terminal test xml docs-site static-site",
-    2: "ai crypto docker html openapi providers redis release sql view web",
+    2: "ai crypto desktop docker html openapi providers redis release sql view web",
     3: "http i18n mail migration orm server",
     4: "calendar",
     5: "queue routes",
@@ -39,6 +39,7 @@ NEEDS_HOST = {
     "ai:2": "user's Ollama server",
     "client:1": "external HTTPS origin",
     "desktop:1": "interactive display",
+    "desktop:2": "interactive display",
     "mail:3": "mail submission",
     "net:1": "TCP echo service",
     "openapi:2": "client origin",
