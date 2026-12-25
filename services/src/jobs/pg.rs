@@ -207,7 +207,7 @@ impl Store for Postgres {
 
     fn give_up(&mut self, id: i64, lease: &str) -> Result<bool> {
         let sql = "UPDATE jobs SET attempts=max_attempts, lease_hash=NULL, available_at=clock_timestamp()
-             WHERE id=$1 AND lease_hash=$2 AND available_at>clock_timestamp()";
+             WHERE id=$1 AND lease_hash=$2";
         Ok(self.change(sql, &[&id, &lease])? > 0)
     }
 

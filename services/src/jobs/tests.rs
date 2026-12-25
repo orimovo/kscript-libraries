@@ -173,6 +173,17 @@ fn a_job_that_is_given_up_stays_where_it_is() {
             assert_eq!(held[2], attempt);
             run(&mut jobs, &["queue.retry", &id, &held[3], "0"]).unwrap();
         }
+        // A handler that ran past its lease still ends the job, unless another has it.
+        let id = add(&mut jobs, "late", "", "0", "5", "");
+        let old = ask(&mut jobs, "queue.reserve late 1").unwrap();
+        pause(1100);
+        let new = ask(&mut jobs, "queue.reserve late 1").unwrap();
+        let gone = run(&mut jobs, &["queue.giveUp", &id, &old[3]]);
+        assert_eq!(gone.unwrap(), ["0"]);
+        pause(1100);
+        let gone = run(&mut jobs, &["queue.giveUp", &id, &new[3]]);
+        assert_eq!(gone.unwrap(), ["1"]);
+        assert_eq!(ask(&mut jobs, "queue.reserve late 60"), Err("empty"));
     });
 }
 

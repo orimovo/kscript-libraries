@@ -233,7 +233,7 @@ impl Store for Sqlite {
 
     fn give_up(&mut self, id: i64, lease: &str) -> Result<bool> {
         let sql = "UPDATE jobs SET attempts=max_attempts, lease_hash=NULL, available_at=unixepoch('subsec')
-             WHERE id=?1 AND lease_hash=?2 AND available_at>unixepoch('subsec')";
+             WHERE id=?1 AND lease_hash=?2";
         Ok(self.change(sql, params![id, lease])? > 0)
     }
 

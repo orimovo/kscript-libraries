@@ -172,8 +172,9 @@ function run.retry(id, lease, delay)
 end
 
 function run.giveUp(id, lease)
-  local job = holding(id, lease)
-  if not job then return {'', 0} end
+  -- Also after the lease, while nobody else has taken the job.
+  local job = find(id)
+  if not job or job.lease ~= lease then return {'', 0} end
   anyway()
   job.lease, job.attempts = '-', job.most
   keep(id, job)

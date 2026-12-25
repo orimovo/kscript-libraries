@@ -73,7 +73,8 @@ trait Store: Send {
     ) -> Result<Taken>;
     fn ack(&mut self, id: i64, lease: &str) -> Result<bool>;
     fn retry(&mut self, id: i64, lease: &str, delay: i64) -> Result<bool>;
-    /// Ends a held job where it is: it counts as failed, with its ID and key.
+    /// Ends a job where it is: it counts as failed, with its ID and key. Also after the lease, while
+    /// nobody else has reserved the job.
     fn give_up(&mut self, id: i64, lease: &str) -> Result<bool>;
 
     fn failed(&mut self, name: &str) -> Result<i64>;
