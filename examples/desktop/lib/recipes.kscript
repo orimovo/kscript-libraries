@@ -1,0 +1,13 @@
+export struct Recipe { title: string, steps: list<string> }
+
+export fn pancakes(): Recipe => Recipe("Pancakes", [
+    "Whisk flour, eggs and milk",
+    "Rest the batter for 10 minutes",
+    "Fry in a hot buttered pan",
+])
+
+export fn flapjacks(): Recipe => Recipe("Flapjacks", [
+    "Melt butter, sugar and syrup",
+    "Stir in the oats",
+    "Bake for 20 minutes",
+])

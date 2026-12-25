@@ -57,7 +57,7 @@ The [notebook walkthrough](examples/notebook/README.md) builds an API with a pri
 | Routing, forms, validation and server-rendered actions | [text routes](libraries/kscript-routes/README.md), [http](libraries/kscript-http/README.md), [web](libraries/kscript-web/README.md), [middleware and guards](libraries/kscript-middleware/README.md) |
 | Outbound HTTP and HTTPS | [client](libraries/kscript-client/README.md) |
 | Deployment health checks and rollback | [release](libraries/kscript-release/README.md) |
-| Linux dialogs | [desktop](libraries/kscript-desktop/README.md) |
+| Windows with menus, and apps to open with a double click | [desktop](libraries/kscript-desktop/README.md), [samples](examples/desktop/README.md) |
 
 A package can keep its public contract in [src/types.kscript](libraries/kscript-web/src/types.kscript) and implementations in [src/index.kscript](libraries/kscript-web/src/index.kscript). The manifest lists declaration files under `parts`. Consumers import one namespace. The installer, pins and locks cover both files.
 
