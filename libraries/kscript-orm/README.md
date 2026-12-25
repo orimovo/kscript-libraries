@@ -130,6 +130,7 @@ It prints `true`, `0 1` and `1`.
 | The three times | `create`, `update` and `save` leave yours out, so a request cannot choose them. Bring in old times with SQL |
 | A table that is there | `timestamps()` and `softDeletes()` of [kscript/migration](../kscript-migration/README.md) add the columns. Old rows hold `null` |
 | Your own fields | `made: orm.CreatedAt?`, `changed: orm.UpdatedAt?` and `gone: orm.DeletedAt?` work without `with` |
+| ⚠️ The name `deleted_at` | Belongs to soft delete. A model that has it without soft delete is refused where it is declared. Add `with [orm.SoftDeletes]` and leave the field out, or name yours otherwise, such as `removed_at` |
 
 ## Find and filter
 
