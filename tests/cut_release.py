@@ -89,7 +89,7 @@ class Workflow(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
         self.assertIn('"$RELEASE_SHA" != "$GITHUB_SHA"', workflow)
         tag = workflow.split("\n  tag:\n")[1].split("\n  publish:\n")[0]
-        self.assertIn("needs: [libraries, versions]", tag)
+        self.assertIn("needs: [libraries, services, versions]", tag)
         self.assertIn("inputs.release_sha == github.sha", tag)
         self.assertIn("github.ref == 'refs/heads/main'", tag)
 
@@ -103,7 +103,7 @@ class Workflow(unittest.TestCase):
         self.assertEqual(jobs["required"] - jobs["branch"], {
             "discover", "build", "catalog", "programs", "versions", "companions", "relay", "cost",
             "ci-ok", "tag", "publish"})
-        for job in ("libraries", "desktop"):
+        for job in ("libraries", "services", "desktop"):
             section = re.search(rf"(?ms)^  {job}:$(.*?)(?=^  [\w-]+:$|\Z)", re.sub(r"(?m)^ *#.*$", "", required))
             section = " ".join(section[1].split())
             commands = set(re.findall(r"(?:cargo (?:test|build|clippy)|bash tools/\w+\.sh) .*?(?= - | \(| \w+: |$)", section))
