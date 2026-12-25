@@ -221,6 +221,24 @@ def guide(cli, provider, work):
     project.test(1)
     # Every model that a file imports is there, so the database can start empty.
     assert project.run("db", "make")["files"] == [], "the migration lacks something"
+    # The lines that the command prints work as they are, in that order.
+    project = Project(cli, provider, work / "next")
+    folder = work / "service"
+    folder.mkdir()
+    service = Path(shutil.copy2(provider, folder))
+    config = folder / "kscript-services.json"
+    config.touch(mode=0o600)
+    config.write_text(json.dumps({"database": str(folder / "app.db")}), encoding="utf-8")
+    lines = project.make("model", "Book", "title:string", "--all")["next"]
+    assert len(lines) == 6, lines
+    for line in lines:
+        words = [str(service) if word == "FILE" else word for word in shlex.split(line)[1:]]
+        if words[0] == "serve":
+            with listening([cli, *words, "--port", "0"], project.root) as (_, address):
+                assert call(address, "GET", "/books")[0] == 200
+        else:
+            project.run(*words)
+        count("lines that say what comes next")
 
 
 def composed(cli, provider, work):
