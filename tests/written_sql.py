@@ -1,4 +1,4 @@
-"""Text that a program built is no SQL, through any function that takes SQL.
+"""Text that a program built is no SQL, through the parameters that take SQL text.
 
 The list of those functions is read out of the packages: a new text parameter is
 either marked `written` and has a call below, or is named in NOT_SQL. One that

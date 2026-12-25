@@ -213,7 +213,7 @@ It is stored in the columns `target_type` and `target_id`. ⚠️ One column can
 
 ## Tables made before 0.1.0-rc.20
 
-`Book->schema(dialect)`, `Book->linkSchema(dialect)` and `orm.model(…)->schema(dialect)` give the same SQL as before. It is built SQL, which [`sql.migration`](../kscript-sql/README.md#sql-is-written-in-the-program) does not take: make tables with `database.tables([Book])`.
+`Book->schema(dialect)`, `Book->linkSchema(dialect)` and `orm.model(…)->schema(dialect)` give the same SQL as before. It is built SQL, which [`sql.migration`](../kscript-sql/README.md#written-sql) does not take: make tables with `database.tables([Book])`.
 
 | Old table | Do this |
 | --- | --- |
