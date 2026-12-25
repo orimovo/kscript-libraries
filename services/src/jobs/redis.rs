@@ -213,6 +213,10 @@ impl Store for Redis {
         .transpose()
     }
 
+    fn fail_waiting(&mut self, name: &str, id: i64) -> Result<bool> {
+        self.change(name, &["failWaiting", &id.to_string()])
+    }
+
     fn clear(&mut self, name: &str, limit: i64) -> Result<i64> {
         self.tables.begin();
         let (mut gone, mut passed) = (0, 0);
@@ -239,6 +243,11 @@ impl Store for Redis {
         let args = ["schedule", job.name, task, job.payload, &most, &interval];
         let args = with(&args, generation.as_deref());
         self.run(job.name, &args, &["skipped", "stopped"])?.number()
+    }
+
+    fn interval_end(&mut self, name: &str, task: &str) -> Result<Option<i64>> {
+        let args = ["intervalEnd", &format!("{name} {task}")];
+        self.run(name, &args, &["missing"])?.number().map(Some)
     }
 
     fn generation(&mut self, name: &str) -> Result<i64> {
