@@ -99,7 +99,7 @@ Items, quotes and lists hold blocks of any kind, each indented as far as the tex
 | `tel:` with a number | With `anyLinks` | No |
 | `//host`, `javascript:`, `data:`, `file:` and every other scheme | Never | Never |
 
-* An address has up to 1,024 characters. Brackets in pairs and `%` codes are part of it. White space, control characters, quotes, backslashes and user names are refused, also written with `%`. A `:` in the first part of a path would name a scheme, so write `./a:b.html`. A fragment outside plain ASCII is percent-encoded, which browsers decode.
+* An address has up to 1,024 characters. Brackets in pairs and `%` codes are part of it. White space, control characters, quotes, backslashes and user names are refused, also written with `%`, as are codes of codes more than three deep. A `:` in the first part of a path would name a scheme, so write `./a:b.html`. A fragment outside plain ASCII is percent-encoded, which browsers decode.
 * A bare address is linked in full or not at all, so it stays text beside anything that could be a part of it: `o'brien@example.org`, `https://example.org/a_(b)`, `https://example.org/1,234`.
 * A picture loads as soon as the page opens, so its host sees each reader. For text from strangers, limit hosts with the `img-src` rule of the page's content security policy. Check allowed domains separately when needed.
 
@@ -126,7 +126,7 @@ let block: view.Html = view.unsafeRaw(about)
 | Part | Limit |
 | --- | --- |
 | Whole text | 65,536 characters and 10,000 lines. `most` raises the characters to at most 262,144 |
-| A text over 65,536 characters | Also 20,000 marks of links, code, cells, formulas and backslashes together, and about 800,000 bytes of page. Ordinary guides are far below both |
+| A text over 65,536 characters | Also 20,000 marks of links, code, cells, formulas and backslashes together, 20,000 `(` and `%` together, and about 800,000 bytes of page. Ordinary guides are far below both |
 | Link definitions | 1,000, with 200,000 characters of addresses and titles. Their uses add at most 300,000 characters to a page |
 | One line | 9,999 characters |
 | Blocks | 10,000. Each list, item, quote and paragraph is one, so the longest list has 4,999 items |

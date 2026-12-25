@@ -142,6 +142,16 @@ try {{ let _ = {call} }} catch MarkdownError {{ }}
 echo "ok"
 ''', encoding="utf-8")
                 assert cli("run")["output"] == "ok", (mark, size, call)
+    # A page of headings with long addresses, deep in `%` codes, ends.
+    for url in ('"/%" + "25"->repeat(398)', '"/" + "a"->repeat(990)'):
+        entry.write_text(f'''import "kscript/markdown" as markdown
+
+let url = {url}
+let text = ("# [a](" + url + ") [a](" + url + ") [a](" + url + ")\\n")->repeat(80)
+let _ = markdown.render(text, headingIds: true, most: 262144)
+echo "ok"
+''', encoding="utf-8")
+        assert cli("run")["output"] == "ok", url
     validate("appdata", ("cache", "storage"), [
         'cache.memory()->put("key", "x", 0, 0s)',
         'cache.memory()->put("key", "x", 0, 1s, [""])',

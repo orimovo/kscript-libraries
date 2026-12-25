@@ -151,6 +151,8 @@ fn webCharacters(): string => "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVW
 
 // Whether each `(` and `[` has its pair, in order.
 fn paired(url: string): bool {
+    // Most addresses have no bracket, and the look takes a step a character.
+    if not url->contains("(") and not url->contains(")") and not url->contains("[") and not url->contains("]") => return true
     var open: list<string> = []
     for char in url->chars() {
         if char == "(" or char == "[" { open->push(char) }
@@ -163,32 +165,44 @@ fn paired(url: string): bool {
 
 fn hexDigit(char: string): int => "0123456789abcdef"->chars()->indexOf(char->lower())
 
-// The address as a server may read it: each `%` code undone, and again while
-// codes are left. Only the characters that matter are kept as themselves. Null
-// for a broken code, or one of a control character or `\`.
+// The address as a server may read it: each `%` code of an ASCII character
+// undone, and again for codes of codes, three deep. Other bytes stay codes.
+// Null when a code is broken or deeper, or stands for a control character, `\`
+// or a byte that no letter starts with.
 fn decoded(url: string): string? {
     var text = url
-    for turn in 0..400 {
+    for turn in 0..4 {
         let parts = text->split("%")
         if parts.length == 1 => return text
-        var out = parts[0]
+        // Gathered in a list: a text that grows costs its length each time.
+        var out: list<string> = [parts[0]]
         var undone = false
+        // The code just before, with nothing between.
+        var lead = 0
         for part in parts->skip(1) {
             let high = part.length < 2 ? -1 : hexDigit(part->slice(0, 1))
             let low = part.length < 2 ? -1 : hexDigit(part->slice(1, 2))
             if high < 0 or low < 0 {
                 // A `%` that was itself written with a code may stand alone.
                 if turn == 0 => return null
-                out += "%" + part
+                out->push("%" + part)
+                lead = 0
                 continue
             }
             let code = high * 16 + low
-            if code < 32 or code == 127 or code == 92 => return null
-            out += (code == 37 ? "%" : code == 47 ? "/" : code == 58 ? ":" : "x") + part->slice(2)
-            undone = true
+            // `C2 80` to `C2 9F` are control characters too.
+            if code < 32 or code == 127 or code == 92 or code == 192 or code == 193 or lead == 194 and code >= 128 and code <= 159 => return null
+            if code < 128 {
+                out->push(([code]->utf8Text() ?? "") + part->slice(2))
+                undone = true
+            } else {
+                out->push("%" + part)
+            }
+            lead = part.length == 2 ? code : 0
         }
-        if not undone => return out
-        text = out
+        let joined = out->join("")
+        if not undone => return joined
+        text = joined
     }
     return null
 }
@@ -240,8 +254,12 @@ fn beside(url: string): bool {
         let number = url->slice(4)
         return number->containsOnly("0123456789+-.()") and number->chars()->filter(fn(char) => "0123456789"->contains(char)).length > 0
     }
-    // Anything else is a path, and a `:` in its first part would name a scheme.
-    return not read->startsWith("//") and not read->before("/")->before("?")->before("#")->contains(":")
+    // Anything else is a path, and a `:` in its first part would name a scheme,
+    // as typed and as read.
+    for form in [url, read] {
+        if form->before("/")->before("?")->before("#")->contains(":") => return false
+    }
+    return not read->startsWith("//")
 }
 
 // Chinese, Japanese and Korean, written without spaces around an address.
@@ -437,12 +455,14 @@ fn target(chars: list<string>, from: int): Target? {
         if url.length > 1024 or "<\n"->contains(chars[at]) => return null
         if escaped(chars, at) {
             at += 1
-        } else if chars[at] == "(" and not angled {
-            // No address holds `](`, so half-written links are each read once.
-            if depth == 4 or url->endsWith("]") => return null
-            depth += 1
-        } else if chars[at] == ")" {
-            depth -= 1
+        } else if "()"->contains(chars[at]) and not angled {
+            if chars[at] == ")" {
+                depth -= 1
+            } else {
+                // No address holds `](`, so half-written links are each read once.
+                if depth == 4 or url->endsWith("]") => return null
+                depth += 1
+            }
         }
         url += chars[at]
         at += 1
@@ -665,8 +685,8 @@ fn bareAt(chars: list<string>, at: int): Found {
 // Whether an address may be used.
 fn allowed(url: string, picture: bool, options: Options): bool {
     if options.anyAddress => return url != ""
-    let more = options.anyLinks and beside(url)
-    return picture ? pictured(url) or more and not url->startsWith("tel:") : destination(url) or more
+    if picture ? pictured(url) : destination(url) => return true
+    return options.anyLinks and beside(url) and not (picture and url->startsWith("tel:"))
 }
 
 // The name of a link definition: case and the kind of space make no difference.
@@ -1266,7 +1286,8 @@ fn escapedSize(text: string): int {
 fn weigh(text: string): int {
     var marks = 0
     for mark in ["[", "]", "`", "@", "<", "|", "$", "\\", "https://"] { marks += text->countOf(mark) }
-    if marks > 20000 => return 800001
+    // Brackets and codes in addresses are read one at a time.
+    if marks > 20000 or text->countOf("(") + text->countOf("%") > 20000 => return 800001
     var size = escapedSize(text) + 40 * marks + 20 * text->countOf("\n")
     for mark in ["*", "_", "~"] { size += 10 * text->countOf(mark) }
     // Each keyword of KScript code sits in a `span`.

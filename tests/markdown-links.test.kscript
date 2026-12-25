@@ -30,6 +30,8 @@ let never = [
     "&#106;avascript:alert(1)", "&#x6A;avascript:alert(1)", "javascript&colon;alert(1)", "&#47;&#47;host",
     "//host", "%2F%2Fhost", "/%2F%2Fhost", "/%2Fhost", "\\\\host", "/\\host", "%5C%5Chost", "/%5Chost",
     "https://user:pw@example.org", "http://user@example.org", "https://a.example%2f@b.example", "https://a.example%40b.example", "http://%61.example",
+    "%2F:", "%3F:x", "/%25%30%64%25%30%61x", "/%25%35%43%25%35%43host", "/%25%32%46%25%32%46host", "%25%36%41avascript%25%33%41x",
+    "/%C2%85", "%C2%9F", "/%C2%80", "/%C2%25%38%35", "/%C0%AF/host", "/%25252525252541",
     "/a%0d%0ab", "/a%00", "a%09b", "a%7F", "/a%", "/a%2", "/a%zz", "a b.html", "/(a", "/a)", "/a[", "/([)]"
 ]
 for url in never {
@@ -38,6 +40,20 @@ for url in never {
         assert(not page->contains("<a ") and not page->contains("<img "))
     }
 }
+// Codes of codes are read a few levels deep, and a code of a printable
+// character or a letter of another script stays a link.
+for url in ["/%41%2541", "/%C3%A9%E2%82%AC", "/50%2525", "/a%C2%A0b"] {
+    assert(linked(url))
+}
+
+// An address deep in codes, or full of them, is read or refused. tests/portable.py
+// has a page full of them.
+for url in ["/%" + "25"->repeat(398), "/" + "%41"->repeat(330), "/%" + "2525"->repeat(150) + "41"] {
+    let text = ("# [a](" + url + ") [a](" + url + ") [a](" + url + ")\n")->repeat(5)
+    assert(markdown.render(text, headingIds: true, most: 262144).length > 0)
+    assert(markdown.render(text, headingIds: true, anyLinks: true, most: 262144).length > 0)
+}
+
 // The same without angle brackets.
 for text in ["[a](javascript:alert(1))", "[a](&#106;avascript:x)", "[a](javascript\\:x)", "[a](\\/\\/host)", "[a](a(((((b)))))) x"] {
     assert(not markdown.render(text, anyLinks: true)->contains("<a "))
