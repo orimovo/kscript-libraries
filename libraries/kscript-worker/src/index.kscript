@@ -97,21 +97,16 @@ fn attempt(jobs: list<kjob.Spec>, payload: string): Ran {
 }
 
 fn servePart(queue: store.Queue, jobs: list<kjob.Spec>, held: store.Job, item: kjob.Part): Outcome {
-    var counts = true
-    if held.attempts > 1 or item.resent {
-        // A batch ends only when this job is counted, so a worker died before acknowledging it, or
-        // the job ended while a repeated `batch` call sent it again.
-        let standing = kjob.standing(item)
-        if standing == kjob.Standing.ended => return settled(held)
-        // Without its batch it is still a job.
-        counts = standing == kjob.Standing.open
-    }
+    // A batch ends only when this job is counted, so a worker died before acknowledging it, or a
+    // sender sent it again after it ended.
+    let standing = kjob.standing(item)
+    if standing == kjob.Standing.ended => return settled(held)
+    // Without its batch it is still a job.
+    let counts = standing == kjob.Standing.open
     if held.attempts > tries(queue) {
-        // The worker died after it counted the job as done: only the end of the batch may be missing.
-        if counts and kjob.counted(item) == true {
-            kjob.mark(item, true)
-            return settled(held)
-        }
+        // The worker died after it counted the job. A failed one has its letter, which somebody may
+        // have run again by now.
+        if counts and kjob.counted(item) != null => return settled(held)
         return failedPart(queue, held, item, counts, {job: owner(jobs, item.payload), code: "lost"})
     }
     let ran = attempt(jobs, item.payload)

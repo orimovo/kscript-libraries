@@ -87,6 +87,7 @@ STEP = ENDING + 'echo worker(queue: Single, jobs: [Refuse], maxIdlePolls: 1) { }
 HALT = ENDING + 'echo queue.stop(Single.name)'
 RESUME = ENDING + 'echo queue.resume(Single.name)'
 ASK = ENDING + 'let state = job.progress("ending")\necho "{state?.waiting} {state?.done} {state?.failed}"'
+DROP = ENDING + 'echo job.forgetBatch("ending")'
 CLOSING = ENDING + 'echo job.batch("closing", [Refuse->prepare(n: 1)], whenFinished: Refuse->prepare(n: 2)).waiting'
 CLOSED = ENDING + 'let state = job.progress("closing")\necho "{state?.finished} {state?.failed}"'
 MANY = HEAD + 'echo "{Imports->failures(limit: 1).length} {queue.failed("letters")}"'
@@ -211,6 +212,19 @@ def exercise(cli, provider, root, place):
         assert run([step, "--service", service], folder).strip() == "failed"
         answer = meanwhile(ask, folder, "queue.failed ks-lost-", lambda: run([step, "--service", service], folder))
         assert answer == ["0", "0", "2"], answer
+
+        # The same, and somebody forgets the batch as well: then there is none.
+        db = store()
+        _, _, drop = program("drop", DROP)
+        assert run([begin, "--service", service], folder).strip() == "2"
+        assert run([step, "--service", service], folder).strip() == "failed"
+
+        def end():
+            run([step, "--service", service], folder)
+            assert run([drop, "--service", service], folder).strip() == "true"
+
+        answer = meanwhile(ask, folder, "queue.failed ks-lost-", end)
+        assert answer == ["null", "null", "null"], answer
 
         # A worker stops between the last mark and the last job of the batch. Whoever hears that the
         # batch has finished can count on that job, even when no worker comes back.
