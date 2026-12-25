@@ -231,8 +231,10 @@ impl Visits {
             )
             .map_err(storage)
         };
+        // What is left over goes with the next writes. A refusal here would
+        // hold for every visitor until a visit ends.
         let mut left = BATCH;
-        while full(&tx)? {
+        while left > 0 && full(&tx)? {
             let gone = tx
                 .execute(
                     "DELETE FROM visits WHERE id=(SELECT id FROM visits WHERE id<>?1 ORDER BY ends_ms LIMIT 1)",
@@ -240,7 +242,7 @@ impl Visits {
                 )
                 .map_err(storage)?;
             left -= 1;
-            if gone == 0 || left == 0 {
+            if gone == 0 {
                 return Err("limit");
             }
         }
@@ -332,6 +334,37 @@ mod tests {
         ask(&mut visits, &["visit.clear", id]).unwrap();
         let fresh = ask(&mut visits, &["visit.put", id, "cart", "1", "0"]).unwrap();
         assert!(&fresh[0] != id && fresh[1] == "1");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn many_small_visits_never_refuse_a_large_one() {
+        let dir = lab::folder("visits-small");
+        let mut visits = Visits::new(dir.join("visits.sqlite"));
+        ask(&mut visits, &["visit.put", "", "a", "1", "0"]).unwrap();
+        let db = visits.db.as_ref().unwrap();
+        db.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM n WHERE i<2000)
+             INSERT INTO visits(digest,moved_ms,ends_ms) SELECT i, moved_ms, ends_ms FROM n, visits;
+             INSERT OR IGNORE INTO kept SELECT id, 'a', '1', 2, NULL FROM visits;",
+        )
+        .unwrap();
+        visits.room.bytes = 5_000;
+        let held = |visits: &Visits| -> i64 {
+            let db = visits.db.as_ref().unwrap();
+            db.query_row("SELECT bytes FROM totals", [], |row| row.get(0))
+                .unwrap()
+        };
+        assert_eq!(held(&visits), 4_000);
+        let long = "x".repeat(MAX_VALUE);
+        let id = ask(&mut visits, &["visit.put", "", "b", &long, "0"])
+            .unwrap()
+            .remove(0);
+        // One write makes a part of the room, and the next ones the rest.
+        for _ in 0..4 {
+            ask(&mut visits, &["visit.put", &id, "b", &long, "0"]).unwrap();
+        }
+        assert!(held(&visits) <= 5_000);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

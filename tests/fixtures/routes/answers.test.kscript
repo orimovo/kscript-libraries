@@ -26,6 +26,11 @@ fn throws(request: http.Request, answer: web.Response): web.Response {
 }
 fn swaps(request: http.Request, answer: web.Response): web.Response => {status: answer.status, body: "other", contentType: answer.contentType, allow: "", fileName: answer.fileName, data: answer.data}
 
+fn visit(request: http.Request, answer: web.Response): web.Response {
+    http.addCookie({name: "visitor", value: "ann", maxAge: 60})
+    return answer
+}
+
 fn refuse(): bool => false
 fn allow(): bool => true
 fn guest(request: http.Request): bool => request->header("x-member") == null
@@ -58,6 +63,7 @@ fn gone(): web.Response => routes.text("This book is gone", status: 410)
 fn early(): web.Response => routes.text("later", status: 425)
 fn unnamed(): web.Response => routes.text("own", status: 299)
 fn empty(): web.Response => routes.text("", http.noContent)
+fn reset(): web.Response => routes.text("", status: 205)
 fn trace(): web.Response => routes.json({ok: true})->withHeader("X-Trace", "a1")
 fn encoded(): web.Response => routes.json("[1,2]")
 fn problem(): web.Response => routes.json({title: "Full"}, 409, type: "application/problem+json")
@@ -100,12 +106,14 @@ routes(after: app) {
     get("/throws", text)->after(throws)
     get("/swaps", pdf)->after(swaps)
     get("/static/:rest*", routes.files)->after(own)
+    get("/mine/:rest*", routes.files)->after(visit)
 
     get("/calendar", calendar)
     get("/gone", gone)
     get("/early", early)
     get("/unnamed", unnamed)
     get("/empty", empty)
+    get("/reset", reset)
     get("/trace", trace)
     get("/encoded", encoded)
     get("/problem", problem)

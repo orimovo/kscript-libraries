@@ -148,6 +148,16 @@ def saves(kscript, root, workers):
         becomes(site, "/books", b"fourth")
         assert version(site)["problem"] is None
 
+        # An emptied file does not take its packages out of the lock.
+        lock = (app.root / "kscript.dev.lock").read_bytes()
+        app.write("main.kscript", "")
+        site.until("still answers")
+        app.write("main.kscript", MAIN.replace("old", "whole"))
+        becomes(site, "/", b"whole")
+        assert (app.root / "kscript.dev.lock").read_bytes() == lock
+        app.write("main.kscript", MAIN)
+        becomes(site, "/", b"old")
+
         # It compiles and ends before it takes a request.
         app.write("main.kscript", MAIN.replace("shelf[0]", "shelf[3]"))
         site.until(r"main\.kscript:8 KS_INDEX")

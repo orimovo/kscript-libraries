@@ -78,7 +78,7 @@ def exercise(command, cwd):
         status, fields, _ = get(address, "/")
         assert status == 200
         assert one(fields, "cache-control") == "no-store"
-        assert one(fields, "referrer-policy") == "no-referrer"
+        assert one(fields, "referrer-policy") == "same-origin"
         assert one(fields, "cross-origin-opener-policy") == "same-origin"
         assert one(fields, "content-security-policy").startswith("default-src 'none'")
         none(fields, "set-cookie", "retry-after")

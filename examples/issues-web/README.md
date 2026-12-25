@@ -66,4 +66,4 @@ python3 -B tests/issues_web.py /path/to/kscript /path/to/kscript-services
 
 Add `--browser` for Chromium with scripts on and off. It needs Node with Playwright, and openssl.
 
-⚠️ Each page with a form sends `Referrer-Policy: same-origin`. With the default `no-referrer`, browsers post `Origin: null` and `kscript/auth` refuses the sign-in.
+⚠️ Each page sends `Referrer-Policy: same-origin`. With `no-referrer`, browsers post `Origin: null` and `kscript/auth` refuses the sign-in.

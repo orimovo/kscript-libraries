@@ -83,8 +83,7 @@ def browser(address):
         assert response.getheader("Cache-Control") == "no-store"
         assert response.getheader("X-Frame-Options") == "DENY"
         # Without this a real browser posts `Origin: null` and is refused.
-        holds = "<form" in body
-        assert response.getheader("Referrer-Policy") == ("same-origin" if holds else "no-referrer")
+        assert response.getheader("Referrer-Policy") == "same-origin"
         assert "<script>" not in body or path.startswith("/api/books/")
         assert not cookie or cookie.split("=", 1)[1] not in body
         if status < 400:

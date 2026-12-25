@@ -6,6 +6,7 @@ behind a proxy and the limits of a body, on the VM and in a standalone program.
 """
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -112,6 +113,8 @@ def answers(address, developing=False):
     assert ask(address, "/trace").get("x-trace") == "a1"
     empty = ask(address, "/empty")
     assert (empty.status, empty.get("content-length"), empty.body) == (204, None, b""), empty
+    reset = ask(address, "/reset")
+    assert (reset.status, reset.get("content-type"), reset.body) == (205, None, b""), reset
     moved = ask(address, "/moved")
     assert (moved.status, moved.get("location")) == (301, "/"), moved
     assert ask(address, "/type/fine").status == 200
@@ -132,6 +135,11 @@ def site(address):
     assert "sandbox" in ask(address, "/area/pdf").get("content-security-policy")
     css = ask(address, "/static/site.css")
     assert (css.status, css.get("x-trail"), css.body) == (200, "own,app", b"p { }\n"), css
+    # A cache for everybody never keeps the cookie of one visitor.
+    version = hashlib.sha256(b"p { }\n").hexdigest()
+    assert "public" in ask(address, "/static/site.css?v=" + version).get("cache-control")
+    mine = ask(address, "/mine/site.css?v=" + version)
+    assert (mine.status, mine.get("cache-control"), mine.get("set-cookie") is None) == (200, "no-store", False), mine
 
 
 def cors(address, developing):
@@ -338,6 +346,14 @@ def run(kscript, root):
         for cookie, status in (({}, 201), ({"Cookie": "a=1"}, 403)):
             assert ask(address, "/area/notes", "POST", {**JSON, "Sec-Fetch-Site": "cross-site", "Origin": "https://any.example", **cookie},
                        b'{"title":"a"}').status == status
+    # A listed site sends no cookie until the project says so. This site always does.
+    manifest({"corsOrigins": [SITE]})
+    cli("lock")
+    with listening(serve, app) as (_, address):
+        for headers, status in (({"Origin": SITE}, 201), ({"Origin": SITE, "Cookie": "a=1"}, 403),
+                                ({"Origin": SITE, "Cookie": "a=1", "Sec-Fetch-Site": "same-site"}, 403),
+                                ({"Origin": "http://localhost", "Cookie": "a=1"}, 201)):
+            assert ask(address, "/area/notes", "POST", {**JSON, **headers}, b'{"title":"a"}').status == status, headers
     print("Verified refused settings and an open interface", flush=True)
 
 

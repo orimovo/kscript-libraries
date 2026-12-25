@@ -254,8 +254,7 @@ routes {
         assert reply.getheader("Cache-Control") == "no-store"
         assert reply.getheader("X-Frame-Options") == "DENY"
         # Without this a real browser posts `Origin: null` and is refused.
-        holds = "<form" in text
-        assert reply.getheader("Referrer-Policy") == ("same-origin" if holds else "no-referrer")
+        assert reply.getheader("Referrer-Policy") == "same-origin"
         if reply.getheader("Content-Type").startswith("text/html"):
             assert "form-action 'self'" in reply.getheader("Content-Security-Policy")
         assert not any(value in text for value in [PASSWORD, CHANGED, RESET])

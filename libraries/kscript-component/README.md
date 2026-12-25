@@ -205,7 +205,7 @@ if component.asked(request, id) => return component.partial(component.enhanced(s
 - ⚠️ When the write is done but the fresh read fails, answer 503, never a 4xx. `page->refresh` does this for you. The client then reads again instead of reporting a refusal.
 - ⚠️ Answer the client directly. It treats a redirect as no answer and reads the component again.
 - ⚠️ `script-src 'self'` allows every script on your origin. Never serve users' uploads from it.
-- ⚠️ With `kscript/auth`, a page that holds a form must send `auth.referrerPolicy` (`same-origin`) as `Referrer-Policy`, declared under `http.referrerPolicy`. Otherwise the browser posts `Origin: null` and the application answers 403, with or without the client.
+- ⚠️ Never send `Referrer-Policy: no-referrer` with a page that holds a form. The browser then posts `Origin: null` and the application answers 403, with or without the client.
 
 Not built: changes shown before the server confirms them, and checking input while the user types.
 

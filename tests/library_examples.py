@@ -17,6 +17,11 @@ import tempfile
 from local_packages import LIBRARIES, drop_range
 
 
+# A test of a package has no provider, so an example that asks one ends with
+# KS_GRANT. tests/ai.py and tests/mail.py make the same calls with a provider.
+ASKS_PROVIDER = {"kscript-ai", "kscript-mail"}
+
+
 def main():
     kscript = str(Path(sys.argv[1]).resolve())
     total = 0
@@ -33,10 +38,18 @@ def main():
             codes = {item["code"] for item in document.get("diagnostics", [])}
             if not files and codes == {"KS_TEST_EMPTY"}:
                 continue
-            assert proc.returncode == 0, (package.name, proc.stdout[-4000:], proc.stderr[-1000:])
-            result = document["result"]
+            result = document.get("result")
+            assert result, (package.name, proc.stdout[-4000:], proc.stderr[-1000:])
+            # The text of an address such as app@example.test is no example.
+            if not files and result.get("error") == "KS_TEST_EMPTY":
+                continue
+            failed = [case for case in result["cases"] if not case["passed"]]
+            asks = [case for case in failed if package.name in ASKS_PROVIDER and case["name"].startswith("example:")
+                    and case["diagnostic"]["code"] == "KS_GRANT"]
+            assert failed == asks and (proc.returncode == 0) == (not failed), (
+                package.name, proc.stdout[-4000:], proc.stderr[-1000:])
             ran = {Path(case["file"]).name for case in result["cases"]}
-            assert result["failed"] == 0 and {path.name for path in files} <= ran, (package.name, ran)
+            assert {path.name for path in files} <= ran, (package.name, ran)
             total += result["passed"]
             print(f"{package.name}: {result['passed']}", flush=True)
     print(f"{total} tests and examples passed")

@@ -185,6 +185,7 @@ def check(address, public, extra, routed=False, post=405):
         "../secret.txt", "%2e%2e/secret.txt", "..%2fsecret.txt", "brand/../site.css",
         "brand//big.png", "site.css/", "x:site.css", "con.css",
         "nul.css", "link.css", "linked/big.png", "hard.txt", "may%20report.pdf", "%6day.pdf", "may.kscript", "may.ks.css", "may.ks.html",
+        "kscript.json", "brand/kscript.json", "kscript-services.json", "/site.css", "%3Fsite.css", "//site.css",
         "may.exe", "no-ending", "big%2eMP4", "brand%2Fbig.png", "a%0Ab.txt", "%C3%A9T%C3%A9.txt", "%FF.txt",
     ]
     for name in refused:
@@ -314,7 +315,8 @@ def main():
         (public / "brand" / "big.png").write_bytes(os.urandom(3 * 1024 * 1024 + 7))
         for name in ("empty.txt",):
             (public / name).write_bytes(b"")
-        for name in (".env", ".git/config.txt", "con.css", "nul.css", "may.kscript", "may.ks.css", "may.ks.html", "may.exe", "no-ending"):
+        for name in (".env", ".git/config.txt", "con.css", "nul.css", "may.kscript", "may.ks.css", "may.ks.html", "may.exe", "no-ending",
+                     "kscript.json", "brand/kscript.json", "kscript-services.json"):
             (public / name).write_text("secret")
         (public / "types").mkdir()
         for end in TYPES:

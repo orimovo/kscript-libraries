@@ -441,6 +441,10 @@ fn reserved(name: string, status: StatusCode): string {
     return ""
 }
 
+// Another site learns nothing. With `no-referrer` a browser would write
+// `Origin: null` on the forms of this site too, and `crossSite` refuses that.
+fn referrers(): string => "same-origin"
+
 // The headers an answer may set, as `siteHeaders` has them. A policy header
 // takes the strict value or one that kscript.json declares.
 fn checkedHeaders(headers: map, status: StatusCode): map {
@@ -449,7 +453,7 @@ fn checkedHeaders(headers: map, status: StatusCode): map {
     let site = siteHeaders()
     let policies = {
         "content-security-policy": ["default-src 'none'", "contentSecurityPolicy"], "cache-control": ["no-store", "cacheControl"],
-        "referrer-policy": ["no-referrer", "referrerPolicy"], "cross-origin-opener-policy": ["same-origin", "openerPolicy"],
+        "referrer-policy": [referrers(), "referrerPolicy"], "cross-origin-opener-policy": ["same-origin", "openerPolicy"],
         "permissions-policy": ["camera=(), microphone=(), geolocation=()", "permissionsPolicy"]
     }
     for key, value in headers {
@@ -463,7 +467,7 @@ fn checkedHeaders(headers: map, status: StatusCode): map {
         if policies->has(name) {
             let policy = policies[name]
             let given: list = site->get(name, ["", ""])
-            if text != policy[0] and text != given[1] and not declared(policy[1], text) => refuse("The header {key} needs this value in {policy[1]} of http in kscript.json")
+            if text != policy[0] and text != given[1] and not (name == "referrer-policy" and text == "no-referrer") and not declared(policy[1], text) => refuse("The header {key} needs this value in {policy[1]} of http in kscript.json")
         } else if name in ["retry-after", "ratelimit-limit", "ratelimit-remaining", "ratelimit-reset"] {
             if text.length > 9 or not decimal(text) => refuse("The header {key} needs a whole number")
         } else if name == "www-authenticate" and (status != unauthorized or not validChallenge(text)) {
@@ -491,7 +495,7 @@ fn trusted(path: string, origin: string): bool {
 // Whether a page of another site made the visitor's browser send this, so that
 // it must not change anything. Reading is always allowed: the browser keeps the
 // answer from the other page. An origin of `corsOrigins` is as good as this
-// site, and `"*"` is so without a cookie.
+// site, with a cookie only where `corsCredentials` lets it send one.
 fn crossSite(method: string, path: string, headers: map): bool {
     if method in [Method.GET, Method.HEAD, Method.OPTIONS] => return false
     let site = headers->get("sec-fetch-site", "")
@@ -505,7 +509,7 @@ fn crossSite(method: string, path: string, headers: map): bool {
         let plain = host->endsWith(usual) ? host->slice(0, host.length - usual.length) : host
         if plain != "" and (origin == "https://" + plain or origin == "http://" + plain) => return false
     }
-    return not trusted(path, origin) or (declared("corsOrigins", "*") and headers->has("cookie"))
+    return not trusted(path, origin) or (headers->has("cookie") and not declared("corsCredentials", "true"))
 }
 
 // The root manifest can hold both sign-in cookies to Strict. It never loosens
@@ -608,12 +612,12 @@ fn opening(request: Request, status: StatusCode, headers: map, frame: string, se
         if own->has("cache-control") => refuse("A cookie needs a Cache-Control of no-store or private")
         cache = "no-store"
     }
-    if file != null { cache = file }
+    if file != null { cache = extra == "" ? file : "no-store" }
     // The policy of the whole site is for its pages.
     let content = page or own->has("content-security-policy") ? chosen("content-security-policy", security) : security
     let from: string = request.headers->get("origin", "")
     let readable = trusted(request.path, from)
-    var fields = "Connection: close\r\nCache-Control: {cache}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: {chosen("referrer-policy", "no-referrer")}\r\nCross-Origin-Resource-Policy: {readable ? "cross-origin" : "same-origin"}\r\nCross-Origin-Opener-Policy: {chosen("cross-origin-opener-policy", "same-origin")}\r\nPermissions-Policy: {chosen("permissions-policy", "camera=(), microphone=(), geolocation=()")}\r\nX-Frame-Options: {frame}\r\nContent-Security-Policy: {content}\r\n"
+    var fields = "Connection: close\r\nCache-Control: {cache}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: {chosen("referrer-policy", referrers())}\r\nCross-Origin-Resource-Policy: {readable ? "cross-origin" : "same-origin"}\r\nCross-Origin-Opener-Policy: {chosen("cross-origin-opener-policy", "same-origin")}\r\nPermissions-Policy: {chosen("permissions-policy", "camera=(), microphone=(), geolocation=()")}\r\nX-Frame-Options: {frame}\r\nContent-Security-Policy: {content}\r\n"
     let written = ["content-security-policy", "cache-control", "referrer-policy", "cross-origin-opener-policy", "permissions-policy", "www-authenticate", "vary"]
     var names: list<string> = []
     for name, value in own {
@@ -718,7 +722,7 @@ export fn respond(request: Request, status: StatusCode, body: string = "", conte
         if not allowedLocation(location) => refuse("A redirect goes to a path of this site or to an origin in redirectOrigins of http in kscript.json")
         fields += "Location: {location}\r\n"
     }
-    if status in [noContent, 304] {
+    if status in [noContent, 205, 304] {
         if body != "" => refuse("A {status} answer has no body")
         return hostSend("HTTP/1.1 {line}\r\n{fields}\r\n")
     }
@@ -761,7 +765,9 @@ fn fileType(name: string): string {
     ]
     // The source of a component is no page and no style sheet.
     let source = name->endsWith(".ks.css") or name->endsWith(".ks.html")
-    if extension(name) in site and not source { return mediaType(name) }
+    // Settings that lie in the folder when all of the project is public.
+    let own = name->after("/", last)->startsWith("kscript.") or name->after("/", last)->startsWith("kscript-services")
+    if extension(name) in site and not source and not own { return mediaType(name) }
     if name->contains(".") { hostNote("Not served: {name}. This type is never served", false) }
     return ""
 }
@@ -814,7 +820,7 @@ fn fileOpening(request: Request, status: StatusCode, show: bool, headers: map?, 
 export fn respondBytes(request: Request, data: bytes, name: string, show: bool = false, status: StatusCode = ok, headers?: map, cookies?: list<Cookie>, setCookie: string = ""): bool {
     // As in `respond`, a failed server response has no body of its own.
     if status >= internalServerError => return respond(request, status, headers: headers ?? {})
-    if status < ok or redirects(status) or status in [noContent, 304, methodNotAllowed] => throw HttpResponse "This status has no file"
+    if status < ok or redirects(status) or status in [noContent, 205, 304, methodNotAllowed] => throw HttpResponse "This status has no file"
     let fields = fileOpening(request, status, show, headers, cookies, setCookie) + describing(name, show)
     let head = "HTTP/1.1 {reason(status)}\r\n{fields}Content-Length: {data.length}\r\n\r\n"
     return request.method == Method.HEAD ? hostSend(head) : hostSend(head, data)
@@ -905,7 +911,7 @@ export fn publicFile(request: Request): string? {
     let prefix = path->startsWith("/static/") ? "/static/" : "/"
     if request.status != ok or not (request.method in [Method.GET, Method.HEAD]) or not (path->after("/", last)->contains(".")) => return null
     let name = path->slice(prefix.length)
-    return fileType(name) != "" and hostFileInfo("/" + name) != null ? prefix : null
+    return fileType(name) != "" and hostFileInfo("?" + name) != null ? prefix : null
 }
 
 /// Serves GET and HEAD for files below the `--public` grant. Returns false,

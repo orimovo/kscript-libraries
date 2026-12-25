@@ -65,11 +65,11 @@ kscript serve main.kscript --public public --locked
 
 | Rule | Behaviour |
 | --- | --- |
-| Names | As on the disk, such as `Logo@2x.png` or `Über uns.pdf` (`/%C3%9Cber%20uns.pdf`), up to 200 bytes in 8 parts. No part starts with a dot. No links. |
+| Names | As on the disk, such as `Logo@2x.png` or `Über uns.pdf` (`/%C3%9Cber%20uns.pdf`), up to 200 bytes in 8 parts. No part starts with a dot. No links. `kscript.json`, `kscript-services.json` and the like are never served. |
 | Types | css, js, mjs, map, json, xml, webmanifest, html, txt, pdf, svg, png, webp, jpg, jpeg, gif, avif, ico, woff2, woff, ttf, otf, mp4, webm, mp3. The browser saves md, csv and zip. Anything else is 404, and your terminal says so while you develop. |
 | Size | Any. Above 16 MiB the `ETag` comes from the size and time of the file, and `?v=` does nothing. |
 | Parts | `Range` and `If-Range` work, so a player can jump. |
-| `?v=` | 10 or more leading characters of the file's SHA-256 give `public, max-age=31536000, immutable`. Otherwise `no-cache`. |
+| `?v=` | 10 or more leading characters of the file's SHA-256 give `public, max-age=31536000, immutable`. Otherwise `no-cache`. An answer that sets a cookie is `no-store`. |
 | Validation | `ETag` with `If-None-Match` answers 304. HEAD sends headers only. |
 
 With [kscript/routes](../kscript-routes/README.md#serve-static-files) you need no call: `public/robots.txt` is `/robots.txt`.
@@ -191,7 +191,7 @@ http.respond(request, http.ok, "ok", cookies: [{name: "theme", value: "dark", ma
 | --- | --- |
 | `Content-Security-Policy` | `default-src 'none'` or a manifest `contentSecurityPolicy` entry |
 | `Cache-Control` | `no-store` or a `cacheControl` entry |
-| `Referrer-Policy` | `no-referrer` or a `referrerPolicy` entry |
+| `Referrer-Policy` | `same-origin`, `no-referrer` or a `referrerPolicy` entry. ⚠️ With `no-referrer` the forms of the page answer 403 |
 | `Cross-Origin-Opener-Policy` | `same-origin` or an `openerPolicy` entry |
 | `Permissions-Policy` | the default or a `permissionsPolicy` entry |
 | `Retry-After`, `RateLimit-Limit`, `-Remaining`, `-Reset` | A whole number up to 9 digits |
