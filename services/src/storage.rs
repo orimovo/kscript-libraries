@@ -169,7 +169,7 @@ impl Storage {
         if migration && reply.as_ref().is_ok_and(failed) {
             let developing = std::env::var_os("KSCRIPT_DEVELOPING").is_some_and(|v| v == "1");
             if let Some(text) = said::shown(developing, about[1] == "local") {
-                eprintln!("The database says: {text}");
+                crate::wire::note(format!("the database says: {text}"));
             }
         }
         if !status {
@@ -188,9 +188,16 @@ mod said {
 
     static LAST: Mutex<String> = Mutex::new(String::new());
 
+    /// Cleaned as the host cleans what it prints.
     pub(super) fn keep(text: &str) {
+        let hidden = |c: char| {
+            c.is_control()
+                || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        };
         let text = text.chars().take(500);
-        let text = text.map(|c| if c.is_control() { ' ' } else { c }).collect();
+        let text = text
+            .map(|c| if hidden(c) { '\u{fffd}' } else { c })
+            .collect();
         *LAST.lock().unwrap_or_else(|e| e.into_inner()) = text;
     }
 
@@ -207,8 +214,9 @@ mod said {
     #[test]
     fn only_a_person_who_develops_on_this_machine_is_told() {
         for (developing, local) in [(false, true), (true, false), (false, false), (true, true)] {
-            keep("no such\ntable\u{1b}");
-            let expected = (developing && local).then(|| "no such table ".to_owned());
+            keep("no such\ntable\u{1b}\u{202e}\u{2028}\u{2029}\u{2066}");
+            let expected = (developing && local)
+                .then(|| format!("no such{0}table{0}{0}{0}{0}{0}", '\u{fffd}'));
             assert_eq!(shown(developing, local), expected);
             assert_eq!(shown(true, true), None);
         }

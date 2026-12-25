@@ -14,6 +14,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 import newer
@@ -99,6 +100,32 @@ class Project:
         process = self.start(*words, service=service)
         output, problems = process.communicate(timeout=120)
         return process.returncode, output, problems
+
+    def watched(self, *words):
+        """As `finish`, for a person at a terminal: the errors of the command are one."""
+        ours, theirs = os.openpty()
+        read = []
+
+        def drain():
+            while True:
+                try:
+                    chunk = os.read(ours, 4096)
+                except OSError:  # Linux says so when the other end is gone.
+                    return
+                if not chunk:
+                    return
+                read.append(chunk)
+
+        process = subprocess.Popen([self.cli, "db", *words, "--service", self.service], cwd=self.work, env=self.env,
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=theirs,
+                                   text=True, start_new_session=True)
+        os.close(theirs)
+        thread = threading.Thread(target=drain)
+        thread.start()
+        output, _ = process.communicate(timeout=120)
+        thread.join(timeout=30)
+        os.close(ours)
+        return process.returncode, output, b"".join(read).decode("utf-8", "replace")
 
     def db(self, *words, code=0, service=True):
         found, output, problems = self.finish(*words, service=service)
@@ -263,13 +290,17 @@ def migrations(project, postgres):
         wrong.write_text('import "kscript/migration" as migration\nexport migration wrong {\n'
                          f'    up() {{ create("extra") {{ numberedId() }}; statement("{up}") }}\n'
                          f'    down() {{ drop("extra"); statement("{down}") }}\n}}\n', encoding="utf-8")
-        found, output, problems = project.finish(*words)
-        said = json.loads(output)["result"]["text"]
-        assert found == 1 and "0006_wrong" in said and "sql_no_table" in said and re.search(r"\b2\b", said), said
-        assert "elsewhere" not in said, said
-        # The database's own text is for a person who develops, beside the
-        # result. It can quote a row, so CI does not get it.
-        assert ("elsewhere" in problems) == told, problems
+        # The database's own text is for a person who watches, beside the
+        # result. It can quote a row, so a pipe, a log and CI do not get it.
+        ran = [(project.finish, False)]
+        if hasattr(os, "openpty"):
+            ran.append((project.watched, told))
+        for run, shown in ran:
+            found, output, problems = run(*words)
+            said = json.loads(output)["result"]["text"]
+            assert found == 1 and "0006_wrong" in said and "sql_no_table" in said and re.search(r"\b2\b", said), said
+            assert "elsewhere" not in said, said
+            assert ("elsewhere" in problems) == shown, problems
 
     fine, bad, nothing = "UPDATE extra SET id = id", "UPDATE elsewhere SET id = id", "UPDATE books SET id = id WHERE id < 0"
     stopped(bad, nothing, "migrate")

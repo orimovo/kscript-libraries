@@ -5,6 +5,17 @@ const WITH_BYTES: usize = LIMIT + 64 * 1024;
 const FIELDS: usize = 8192;
 /// On the length of a field: it holds bytes and is the last one.
 const BYTES: u32 = 1 << 31;
+/// On the length of a field: a note for the person who develops, which is no
+/// value of the reply. A host knows it only if it set `KSCRIPT_DEVELOPING`.
+const NOTE: u32 = 1 << 30;
+thread_local! {
+    static NOTED: std::cell::Cell<String> = const { std::cell::Cell::new(String::new()) };
+}
+
+/// The next reply that this thread writes takes this note with it.
+pub(super) fn note(text: String) {
+    NOTED.set(text);
+}
 
 /// The fields of a frame, and the bytes at its end if it has any.
 pub(super) type Frame = (Vec<String>, Option<Vec<u8>>);
@@ -70,6 +81,12 @@ pub(super) fn write(output: &mut impl Write, response: super::Answer) -> Result<
         message.extend_from_slice(&(s.len() as u32).to_le_bytes());
         message.extend_from_slice(s.as_bytes());
     }
+    let note = NOTED.take();
+    let text = values.iter().map(|v| 4 + v.len()).sum::<usize>();
+    if code.is_empty() && !note.is_empty() && text + 8 + note.len() <= most {
+        message.extend_from_slice(&(note.len() as u32 | NOTE).to_le_bytes());
+        message.extend_from_slice(note.as_bytes());
+    }
     if let Some(data) = &data {
         message.extend_from_slice(&(data.len() as u32 | BYTES).to_le_bytes());
         message.extend_from_slice(data);
@@ -119,6 +136,28 @@ mod tests {
         );
         assert_eq!(next(), Some((vec!["".into()], Some(vec![]))));
         assert!(next().is_none());
+    }
+
+    // A note is beside the values of an answer: no error has one, and it is
+    // dropped before it makes a reply too large.
+    #[test]
+    fn a_note_goes_with_the_next_answer_only() {
+        let sent = |answer| {
+            let mut bytes = vec![];
+            write(&mut bytes, answer).unwrap();
+            bytes[4..].to_vec()
+        };
+        note("hi".into());
+        let marked = (2 | NOTE).to_le_bytes();
+        let expected = [&[0, 0, 0, 0, 1, 0, 0, 0, b'v'][..], &marked, b"hi"].concat();
+        assert_eq!(sent(Ok((vec!["v".into()], None))), expected);
+        let plain = vec![0, 0, 0, 0, 1, 0, 0, 0, b'v'];
+        assert_eq!(sent(Ok((vec!["v".into()], None))), plain);
+        note("hi".into());
+        assert_eq!(sent(Err("denied")).len(), 4 + "denied".len());
+        note("hi".into());
+        let large = vec!["a".repeat(LIMIT - 8)];
+        assert_eq!(sent(Ok((large, None))).len(), LIMIT);
     }
 
     // An older host reads frames of up to 1 MiB, and only asks for bytes if
