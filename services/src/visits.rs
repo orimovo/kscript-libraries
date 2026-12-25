@@ -280,6 +280,13 @@ mod tests {
         visits.call(&fields)
     }
 
+    /// Windows keeps a file that is open, so the store is closed before its
+    /// folder goes.
+    fn removed(dir: PathBuf, open: impl Sized) {
+        drop(open);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     fn later(visits: &mut Visits, ms: i64) {
         let db = visits.db.as_ref().unwrap();
         db.execute(
@@ -334,7 +341,7 @@ mod tests {
         ask(&mut visits, &["visit.clear", id]).unwrap();
         let fresh = ask(&mut visits, &["visit.put", id, "cart", "1", "0"]).unwrap();
         assert!(&fresh[0] != id && fresh[1] == "1");
-        std::fs::remove_dir_all(dir).unwrap();
+        removed(dir, (visits, other));
     }
 
     #[test]
@@ -365,7 +372,7 @@ mod tests {
             ask(&mut visits, &["visit.put", &id, "b", &long, "0"]).unwrap();
         }
         assert!(held(&visits) <= 5_000);
-        std::fs::remove_dir_all(dir).unwrap();
+        removed(dir, visits);
     }
 
     #[test]
@@ -418,7 +425,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(left, (1, 2));
-        std::fs::remove_dir_all(dir).unwrap();
+        removed(dir, visits);
     }
 
     #[test]
@@ -491,6 +498,6 @@ mod tests {
             ask(&mut visits, &["visit.put", &last, "a", "1", "0"]),
             Err("limit")
         );
-        std::fs::remove_dir_all(dir).unwrap();
+        removed(dir, visits);
     }
 }
