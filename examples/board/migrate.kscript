@@ -1,0 +1,4 @@
+import "kscript/database" as database
+import './model.kscript' { migrations }
+
+echo database.migrate(migrations())

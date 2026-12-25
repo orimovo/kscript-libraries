@@ -77,7 +77,7 @@ jobs:
     needs: start
     if: needs.start.outputs.run == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
     steps:

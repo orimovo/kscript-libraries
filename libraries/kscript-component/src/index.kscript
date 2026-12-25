@@ -11,11 +11,11 @@ export fn member(self: Spec, name: string): Spec => self
 /// such as `500ms` may follow it too. The compiler reads this list.
 export const events: string = "live change blur address"
 
-/// The Content-Security-Policy for a page with a live component. List this
-/// exact text under `http.contentSecurityPolicy` in the `kscript.json` of the
-/// application. It allows no inline script, no other site and no frame. Without
-/// it the page works with plain form posts.
-export const policy: string = "default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
+/// The events that `on:name=\{action\}` knows: the inputs that each one fills,
+/// and the words that may follow it. The compiler reads this list. `wait` allows
+/// a time such as `300ms`, `every1000` needs one of at least 1,000 ms, `limit`
+/// takes one after it, and `kind` is a name of your own for what is dragged.
+export const triggers: string = "click():limit,once submit(): dblclick():limit,once,self press(x,y):limit,once,self release(x,y):limit,once,self focus():wait,once blur():wait,once input(value):wait,limit change(value):wait,limit close():once cancel():once load(): visible():limit,once every():every1000 sort(item,at):kind drop(item,x,y):kind keydown(key):page,limit,once,self,ctrl,alt,shift,escape,enter,space,tab,backspace,delete,up,down,left,right,home,end,pageup,pagedown,f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,0,1,2,3,4,5,6,7,8,9"
 
 // A page carries at most this much of one component, for at most 12 hours.
 fn largest(): int => 16384
@@ -61,11 +61,12 @@ fn proven(headers: map): bool {
     return local(headers) and (site == "same-origin" or site == "" and headers->has("origin"))
 }
 
+fn allowed(address: string): bool => address.length <= 1900 and address->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~:/?#[]@!$&'()*+,;=%")
+
 fn address(path: string, query: string): string {
     let whole = query == "" ? path : path + "?" + query
-    let safe = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~:/?#[]@!$&'()*+,;=%"
-    if whole.length <= 1900 and whole->containsOnly(safe) => return whole
-    return path.length <= 1900 and path->containsOnly(safe) ? path : ""
+    if allowed(whole) => return whole
+    return allowed(path) ? path : ""
 }
 
 // The texts and files of a posted form, or null when it cannot be read. A name
@@ -123,7 +124,8 @@ export fn arrive(request: http.Request): http.Request {
     // Only the answer to a press leaves the rest of the page out.
     let parts = marks.length > 0 and request.method == http.Method.POST and request.headers->has("x-kscript-component")
     // The host may run this once more when all of a large form has arrived.
-    for name, value in {counts: {}, above: [], parts: "", again: false, script: false} { keep(name, value) }
+    for name, value in {counts: {}, above: [], parts: "", drawn: [], again: false, script: false, form: "", go: "", heard: false} { keep(name, value) }
+    anew()
     let host: string = request.headers->get("host", "")
     keep("page", {path: request.path, address: address(request.path, query), site: host->lower(), visitor: visitor(request.headers), proven: proven(request.headers), parts: parts})
     if marks.length == 0 or request.method != http.Method.POST => return request
@@ -145,6 +147,14 @@ export fn arrive(request: http.Request): http.Request {
     keep("pressed", id)
     return shown(http.ok)
 }
+
+// What the components were in an earlier drawing for this request counts no more.
+fn anew() {
+    let before: int = note("round") ?? 0
+    keep("round", before + 1)
+}
+
+fn stateName(id: string): string => "state {note("round")} {id}"
 
 // ---- The seal ---------------------------------------------------------------
 
@@ -201,11 +211,16 @@ fn opened(scope: string, given: map, sent: string): map? {
 
 // ---- Drawing ----------------------------------------------------------------
 
-fn numbered(name: string): string {
+// `counter-1` for the first of its kind. One that got records from the page is
+// named after their IDs, so it stays the same one wherever it is drawn. The name
+// is a digest, as the page may not show those IDs.
+fn numbered(name: string, records: list): string {
+    let named = records->filter(fn(record) => record != null).length > 0
+    let base = named ? name->lower() + "-" + (hostSeal(name + " " + records->toJson(), null, -1) ?? "")->slice(0, 12) : name->lower()
     let counts: map = note("counts") ?? {}
-    let count: int = counts->get(name, 0) + 1
-    keep("counts", counts->set(name, count))
-    return name->lower() + "-" + count->toString()
+    let count: int = counts->get(base, 0) + 1
+    keep("counts", counts->set(base, count))
+    return named and count == 1 ? base : base + "-" + count->toString()
 }
 
 // Whether the values that name a record are still the same. An action may have
@@ -222,24 +237,26 @@ fn same(before: map, now: map): bool {
 
 /// Starts to draw one component: which one it is on this page, what it kept and
 /// whether this request presses it. `given` holds what the page passed in and
-/// an action reads.
+/// an action reads, and `records` the IDs of the records among it.
 @internal
-export fn begin(name: string, version: string, given: map): Live {
-    let id = numbered(name)
+export fn begin(name: string, version: string, given: map, records: list): Live {
+    if (note("form") ?? "") != "" => throw ComponentError "{name} stands inside a form with on:submit, and a browser reads no form inside another. Put it before or after that form"
+    let id = numbered(name, records)
     let page = note("page")
     let scope = name + " " + version + " " + id
     let above: list = note("above") ?? []
     var around = {}
-    for item in above { around = around->set("_seal." + item, sealed(item)) }
+    for item in above { if changed(item) { around = around->set("_seal." + item, sealed(item)) } }
     var state = {kept: {}, call: "", typed: {}, set: {}, problems: {}}
     var pressed = false
     if page != null and page.address != "" {
-        let next = note("next")
-        if next != null and next.id == id {
-            if same(next.given, given) { state = next }
+        let press = note("press") ?? false
+        let mine = press != false and press.id == id
+        let before = note(stateName(id))
+        if before != null {
+            // Drawn before for this request, with what an action left since.
+            if same(before.given, given) { state = before; pressed = mine }
         } else {
-            let press = note("press") ?? false
-            let mine = press != false and press.id == id
             let fields: map = note("sent") ?? {}
             let sent = text(fields, mine ? "_seal" : "_seal." + id)
             let kept = sent == "" ? null : opened(scope, given, sent)
@@ -250,11 +267,21 @@ export fn begin(name: string, version: string, given: map): Live {
             }
             state = state->set("kept", kept ?? {})
         }
+        remember(id, given, state)
     }
     keep("seal " + id, page == null ? "" : seal(scope, given, state.kept))
+    keep("changed " + id, state.kept.length > 0)
+    keep("names " + id, [])
     keep("above", above->push(id))
     return {id: id, scope: scope, given: given, kept: state.kept, around: around, pressed: pressed, call: state.call, typed: state.typed, set: state.set, problems: state.problems}
 }
+
+fn remember(id: string, given: map, state: map) {
+    keep(stateName(id), {given: about(given, state.kept), kept: state.kept, call: state.call, typed: state.typed, set: state.set, problems: state.problems})
+}
+
+// One that is as the page function gave it need not travel.
+fn changed(id: string): bool => note("changed " + id) == true
 
 fn sealed(id: string): string => note("seal " + id) ?? ""
 
@@ -279,7 +306,11 @@ export fn kept(live: Live): map => live.kept
 @internal
 export fn stale(live: Live): map {
     if live.pressed { outdated() }
-    if note("page") != null { keep("seal " + live.id, seal(live.scope, live.given, {})) }
+    if note("page") != null {
+        remember(live.id, live.given, {kept: {}, call: "", typed: {}, set: {}, problems: {}})
+        keep("seal " + live.id, seal(live.scope, live.given, {}))
+        keep("changed " + live.id, false)
+    }
     return {}
 }
 
@@ -299,18 +330,65 @@ export fn called(action: string, given: map): string {
     return values.length == 0 ? action : action + " " + values->toJson()
 }
 
-fn offered(live: Live?, call: string, disabled: bool) {
+// `fills` names the inputs that the event itself brings, `kind` what it takes.
+fn offered(live: Live?, call: string, disabled: bool, fills: list<string>, kind: string) {
     let press = pressing(live)
-    if press == null or disabled => return
-    if text(press.fields, "_call") == call { keep("offered", true) }
+    if press == null or disabled or hearing(press) => return
+    if text(press.fields, "_call") != call => return
+    // One call may stand on the page more than once.
+    if kind == "" { keep("plain", true) } else {
+        let before = note("offered " + kind) ?? false
+        let whole: list = before == false ? fills : before->union(fills)
+        keep("offered " + kind, whole)
+    }
+    keep("offered", true)
 }
 
-/// A button that runs an action.
+/// A button that runs an action. `words` may say how often.
 @internal
-export fn press(live: Live?, call: string, disabled: bool): map {
-    if live == null => return {name: "_call", value: call}
-    offered(live, call, disabled)
-    return {name: "_call", value: call, form: "live-{live.id}-f", "data-on": "click"}
+export fn press(live: Live?, call: string, disabled: bool, words: string): map {
+    let mark = words == "" ? null : words
+    if live == null => return {name: "_call", value: call, "data-words": mark}
+    offered(live, call, disabled, [], "")
+    return {name: "_call", value: call, form: "live-{live.id}-f", "data-words": mark}
+}
+
+/// An element that runs actions by itself. Each of `heard` is the event with its
+/// words, the call, the inputs that the event fills and the kind that it takes.
+@internal
+export fn trigger(live: Live?, heard: list): map {
+    var lines: list<string> = []
+    for item in heard {
+        let event: string = item[0]
+        let call: string = item[1]
+        let fills: string = item[2]
+        let kind: string = item[3]
+        offered(live, call, false, fills->split(" ")->filter(fn(name) => name != ""), kind)
+        lines = lines->push([event, kind == "" ? "-" : kind, call]->join(" "))
+    }
+    return {"data-on": lines->join("\n")}
+}
+
+/// Something that a person can drag: `drag=\{card.id\}`. Only what the page
+/// shows now can be dropped or sorted.
+@internal
+export fn drag(live: Live?, kind: string, item: any): map {
+    if live != null and (note("press") ?? false) != false { keep("dragged " + kind + "=" + "{item}", true) }
+    return {draggable: "true", tabindex: "0", "aria-keyshortcuts": "Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight", "data-drag": kind, "data-item": "{item}"}
+}
+
+/// `on:done.Row.more=\{changed\}`: a `Row` inside this component, or anywhere
+/// on the `page`, finished that action. `takes` names the inputs of the call
+/// that it left open.
+@internal
+export fn listen(live: Live?, event: string, action: string, call: string, takes: string, page: bool): map {
+    let heard = note("heard") ?? false
+    if live == null or heard == false => return {}
+    if heard.name != event or heard.action != action or heard.id == live.id or not (page or live.id in heard.above) => return {}
+    var inputs = {}
+    for name in takes->split(" ") { if heard.inputs->has(name) { inputs = inputs->set(name, heard.inputs[name]) } }
+    keep("hears " + live.id, {call: call, inputs: inputs})
+    return {}
 }
 
 fn target(live: Live): string {
@@ -321,15 +399,23 @@ fn target(live: Live): string {
 
 /// The start tag of a form that runs an action.
 @internal
-export fn open(live: Live?, call: string, files: int): map {
-    let shape = {method: "post", "data-live-form": call, enctype: files > 0 ? "multipart/form-data" : null}
+export fn open(live: Live?, call: string, files: int, saves: string): map {
+    let shape = {method: "post", "data-live-form": call, "data-save": saves == "" ? null : saves, enctype: files > 0 ? "multipart/form-data" : null}
     if live == null => return shape
+    keep("form", call)
     if pressing(live) != null and files > (note("room") ?? 0) {
         keep("room", files)
         keep("room for", {id: live.id, call: call})
     }
-    offered(live, call, false)
+    offered(live, call, false, [], "")
     return shape->set("action", target(live))
+}
+
+/// The end of that form.
+@internal
+export fn close(live: Live?): map {
+    if live != null { keep("form", "") }
+    return {}
 }
 
 view Hidden(fields: map) {
@@ -391,6 +477,10 @@ export fn input(live: Live?, call: string, name: string, kind: string, value: an
         }
     }
     if kind == "option" => return {selected: chosen(current, choice)}
+    if live != null and call == "" {
+        let names: list = note("names " + live.id) ?? []
+        if not (name in names) { keep("names " + live.id, names->push(name)) }
+    }
     var written = {name: call == "" ? "_set." + name : name, "data-bind": words == "" ? null : words}
     if kind == "text" { written = written->set("value", current == null ? "" : current) }
     if kind == "flag" { written = written->set("checked", current == true or "{current}" in ["on", "true", "1"]) }
@@ -426,13 +516,36 @@ export fn problem(live: Live?, call: string, name: string): view.Html {
 // ---- One press --------------------------------------------------------------
 
 /// Whether to run the press: the page as it is drawn now, for this visitor,
-/// offers exactly that button or form.
+/// offers exactly that button, form or event. Or whether this component listens
+/// to the action that another one has just finished.
 @internal
 export fn wanted(live: Live): bool {
+    let hears = note("hears " + live.id) ?? false
+    if hears != false {
+        keep("hears " + live.id, false)
+        keep("press", {id: live.id, fields: {_call: hears.call}, waits: 0, heard: true, inputs: hears.inputs})
+        return true
+    }
     let press = note("press") ?? false
     if not live.pressed or press == false or press.id != live.id or press.waits > 0 => return false
     // Drawing again with what was typed is always allowed.
-    if note("offered") == true or call() == "" => return true
+    if call() == "" => return true
+    if note("offered") == true {
+        let kind = text(press.fields, "_kind")
+        if (note("offered " + kind) ?? false) == false or not press.fields->has("_kind") => return known(note("plain") == true)
+        // The item can stand in a component that is drawn after this one.
+        if not press.fields->has("_event.item") or note("dragged " + kind + "=" + text(press.fields, "_event.item")) == true => return true
+        if note("looked") != true {
+            keep("looked", true)
+            keep("again", true)
+            return false
+        }
+    }
+    return known(false)
+}
+
+fn known(offered: bool): bool {
+    if offered => return true
     keep("press", false)
     keep("status", http.forbidden)
     return false
@@ -470,6 +583,9 @@ fn read(prefix: string, call: string): map {
 @internal
 export fn fields(live: Live): map {
     keep("stage", "set")
+    // What the page function asked for before is not what the action asks for.
+    keep("go", "")
+    keep("file", false)
     let press: map = note("press")
     var found = read("_set.", "")
     // A browser does not send an empty tick box. `_set` says that all of these
@@ -504,11 +620,19 @@ export fn action(live: Live): string {
     return call()->before(" ")
 }
 
-/// The values in the call and the inputs of its form.
+/// The values in the call, the inputs of its form and those of the event.
 @internal
 export fn inputs(live: Live): map {
     let sent = call()
     var values: map = sent->contains(" ") ? sent->after(" ")->parseJson() : {}
+    let press: map = note("press")
+    if hearing(press) => return values->merge(press.inputs)
+    if press.fields->has("_kind") {
+        let fills = note("offered " + text(press.fields, "_kind")) ?? false
+        for name in fills == false ? [] : fills {
+            if press.fields->has("_event." + name) and not values->has(name) { values = values->set(name, text(press.fields, "_event." + name)) }
+        }
+    }
     let typed = read("", sent)
     for name, value in typed {
         // The page chose this value.
@@ -516,6 +640,8 @@ export fn inputs(live: Live): map {
         values = values->set(name, value)
     }
     keep("typed", typed)
+    // What another component may hear of it.
+    keep("told", values)
     return values
 }
 
@@ -527,10 +653,16 @@ fn checks(): list<string> => text((note("press"))->get("fields"), "_check")->spl
 @internal
 export fn runs(live: Live): bool => checks().length == 0
 
-fn over(status: http.StatusCode, next: map) {
-    keep("next", next)
-    keep("status", status)
+// A component that runs its action as another one finished.
+fn hearing(press: any): bool => press != false and press->has("heard")
+
+fn over(status: http.StatusCode, live: Live, next: map) {
+    let heard = hearing(note("press"))
     keep("press", false)
+    // One that listened changes nothing about how the press itself ended.
+    if heard and status != http.ok => return
+    if not heard { keep("status", status) }
+    remember(live.id, live.given, next)
     keep("again", true)
 }
 
@@ -549,14 +681,21 @@ fn repeated(values: map, prefix: string): map {
 export fn done(live: Live, set: map, patch: map) {
     if checks().length > 0 {
         let typed: map = note("typed") ?? {}
-        over(http.ok, {id: live.id, given: about(live.given, live.kept), kept: live.kept, call: call(), typed: repeated(typed, ""), set: {}, problems: {}})
+        over(http.ok, live, {kept: live.kept, call: call(), typed: repeated(typed, ""), set: {}, problems: {}})
         return
     }
+    if not hearing(note("press")) {
+        keep("told now", {name: live.scope->split(" ")->take(2)->join(" "), action: call()->before(" "), id: live.id, above: note("above") ?? [], inputs: note("told") ?? {}})
+    }
+    let next: string = note("go") ?? ""
+    if next != "" { keep("gone", next) }
+    let file = note("file") ?? false
+    if file != false { keep("given", file) }
     var kept = live.kept
     let sent: map = note("set") ?? {}
     for name, json in set { if sent->has(name) and json != "" { kept = kept->set(name, json->parseJson()) } }
     for name, json in patch { if json != "" { kept = kept->set(name, json->parseJson()) } }
-    over(http.ok, {id: live.id, given: about(live.given, kept), kept: kept, call: "", typed: {}, set: {}, problems: {}})
+    over(http.ok, live, {kept: kept, call: "", typed: {}, set: {}, problems: {}})
 }
 
 /// The action refused, or an input could not be read. Nothing changed.
@@ -564,8 +703,8 @@ export fn done(live: Live, set: map, patch: map) {
 export fn refused(live: Live, err: map) {
     let typed: map = note("typed") ?? {}
     let set: map = note("set") ?? {}
-    var next = {id: live.id, given: about(live.given, live.kept), kept: live.kept, call: call(), typed: repeated(typed, ""), set: repeated(set, "_set."), problems: {}}
-    if err.type == "Forbidden" { over(http.forbidden, next); return }
+    var next = {kept: live.kept, call: call(), typed: repeated(typed, ""), set: repeated(set, "_set."), problems: {}}
+    if err.type == "Forbidden" { over(http.forbidden, live, next); return }
     let asked = checks()
     let outside = note("stage") == "set"
     var problems = {}
@@ -581,14 +720,16 @@ export fn refused(live: Live, err: map) {
         let message = file ? tooLarge() : blank ? web.problems({path: name, code: "KS_FIELD"})[0].message : item.message
         problems = problems->set(key, message)
     }
-    over(asked.length > 0 ? http.ok : http.unprocessableContent, next->set("problems", problems))
+    over(asked.length > 0 ? http.ok : http.unprocessableContent, live, next->set("problems", problems))
 }
 
 // ---- The page ---------------------------------------------------------------
 
-view Frame(live: Live, action: string, names: string, content: view.Html, failed: bool, changed: bool, now: bool, script: string) {
+// The words for a press that failed stand in the outermost component, so that a
+// list of hundreds does not repeat them.
+view Frame(live: Live, action: string, names: string, content: view.Html, outer: bool, now: bool, script: string) {
     ```html
-<section id="live-{live.id}" data-live="{live.id}"><form id="live-{live.id}-f" method="post" action="{action}" hidden><button name="_call" value=""></button><input type="hidden" name="_seal" value="{sealed(live.id)}"><k:for name in live.around->keys()><input type="hidden" name="{name}" value="{live.around[name]}"></k:for><input type="hidden" name="_set" value="{names}"></form>{content}<k:if failed><p hidden data-show="failed" role="alert">This did not reach the site. Check the connection and try again.</p></k:if><k:if changed><p hidden={not now} data-show="changed" role="alert">This did not happen: something here has changed, or you may not do it. Look again and repeat it if you still want to.</p></k:if></section><k:if (script != "")><script type="module" src="/_live/{script}"></script></k:if>
+<section id="live-{live.id}" data-live="{live.id}"><form id="live-{live.id}-f" method="post" action="{action}" hidden><button name="_call" value=""></button><input type="hidden" name="_seal" value="{sealed(live.id)}"><k:for name in live.around->keys()><input type="hidden" name="{name}" value="{live.around[name]}"></k:for><input type="hidden" name="_set" value="{names}"></form>{content}<k:if outer><p hidden data-show="failed" data-own role="alert">Something went wrong, so this may not have happened. Load the page again to see.</p></k:if><k:if (outer or now)><p hidden={not now} data-show="changed" data-own role="alert">This did not happen: something here has changed, or you may not do it. Look again and repeat it if you still want to.</p></k:if></section><k:if (script != "")><script type="module" src="/_live/{script}"></script></k:if>
     ```
 }
 
@@ -600,24 +741,142 @@ export fn finish(live: Live, content: view.Html): view.Html {
     // Drawn by a program that serves no page.
     if page == null or page.address == "" => return content
     let above: list = note("above") ?? []
-    keep("above", above->take(above.length - 1))
     let outer = above.length == 1
-    // The boxes and lists outside a form, which a browser may not send.
-    let markup: string = content
-    var names: list = []
-    for part in markup->split(' name="_set.')->slice(1) {
-        let name = part->before('"')
-        if not (name in names) { names = names->push(name) }
-    }
-    let first = note("script") != true
-    keep("script", true)
-    let written = Frame(live, target(live), names->join(" "), content, not markup->contains('data-show="failed"'), not markup->contains('data-show="changed"'), note("pressed") == live.id and (note("status") ?? http.ok) in [http.forbidden, http.conflict], first and page.parts != true ? clientFile : "")
+    // The controls outside a form, as a browser does not send an empty box.
+    let names: list = note("names " + live.id) ?? []
+    // The outermost one brings the script, as the inside is replaced by a press.
+    let first = outer and note("script") != true
+    if outer { keep("script", true) }
+    let written = Frame(live, target(live), names->join(" "), content, outer, note("pressed") == live.id and (note("status") ?? http.ok) in [http.forbidden, http.conflict], first and page.parts != true ? clientFile : "")
     if outer {
         let before: string = note("parts") ?? ""
         let more: string = written
         keep("parts", before + more)
+        let drawn: list = note("drawn") ?? []
+        keep("drawn", drawn->push(sealed(live.id)))
     }
     return written
+}
+
+/// The component is drawn, or failed and the page goes on without it.
+@internal
+export fn ended(live: Live) {
+    let above: list = note("above") ?? []
+    if live.id in above { keep("above", above->take(above->indexOf(live.id))) }
+    keep("form", "")
+}
+
+// ---- A part that waits ------------------------------------------------------
+
+view Later(live: Live, words: string, action: string) {
+    ```html
+<form method="post" action="{action}" data-live-form="show">{hidden(live, "show")}<button data-on="visible - show">{words}</button></form>
+    ```
+}
+
+/// `Sales(year: 2026, later: "Loading sales")`: whether the part is drawn now.
+/// Else its text stands there, and a browser asks for the part when it comes
+/// into view.
+@internal
+export fn due(name: string, version: string): bool {
+    // Neither a program that serves no page nor a test has anybody who waits.
+    let page = note("page")
+    if page == null or page.address == "" => return true
+    let live = begin(name + "-later", version, {}, [])
+    var kept = live.kept
+    let press = note("press") ?? false
+    if live.pressed and press != false {
+        if call() == "show" { kept = {now: true} } else { keep("status", http.forbidden) }
+        keep("press", false)
+        remember(live.id, {}, {kept: kept, call: "", typed: {}, set: {}, problems: {}})
+        keep("seal " + live.id, seal(live.scope, {}, kept))
+        keep("changed " + live.id, kept.length > 0)
+    }
+    let laters: list = note("laters") ?? []
+    keep("laters", laters->push(live))
+    return kept->get("now", false) == true
+}
+
+fn framed(content: view.Html?, words: string): view.Html {
+    let laters: list = note("laters") ?? []
+    if laters.length == 0 => return content ?? Nothing()
+    let live: Live = laters->last()
+    keep("laters", laters->take(laters.length - 1))
+    let written = finish(live, content ?? Later(live, words, target(live)))
+    ended(live)
+    return written
+}
+
+view Nothing() {
+    ```html
+
+    ```
+}
+
+/// The text that stands there until then.
+@internal
+export fn waiting(words: string): view.Html => framed(null, words)
+
+/// The part, inside the element that a browser fills.
+@internal
+export fn arrived(content: view.Html): view.Html => framed(content, "")
+
+// ---- Going on ---------------------------------------------------------------
+
+/// Sends the browser on to another page of this site once the action is done:
+/// `component.go(routes.url(show, id: note.id))`. An address that answers with a
+/// file becomes a download, and the page stays.
+export fn go(address: string) {
+    let local = address->startsWith("/") and not address->startsWith("//")
+    if not local or not allowed(address) => throw ComponentError "go takes an address of this site, as in component.go(routes.url(show, id: 7))"
+    keep("go", address)
+}
+
+// Letters that turn others around could hide what kind of file it is.
+fn fileName(name: string): string {
+    let last = name->replace("\\", "/")->after("/", last)
+    var clean = ""
+    for char in last->slice(last.length > 200 ? last.length - 200 : 0)->chars() {
+        let known = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._"->contains(char)
+        if known { clean += char } else if not clean->endsWith("-") { clean += "-" }
+    }
+    while clean->startsWith("-") or clean->startsWith(".") { clean = clean->slice(1) }
+    return clean == "" ? "file" : clean
+}
+
+/// Gives the visitor a file that the action made, up to 512 KiB:
+/// `component.download("sales.csv", text->toBytes())`. For a larger one, `go` to
+/// a route that returns `routes.bytes`.
+export fn download(name: string, data: bytes) {
+    if data.length > 524288 => throw ComponentError "download takes at most 512 KiB. Let component.go lead to a route that returns routes.bytes"
+    keep("file", {name: fileName(name), data: data})
+}
+
+view Gone(address: string) {
+    ```html
+<a hidden data-go href="{address}"></a>
+    ```
+}
+
+view Given(name: string, data: string) {
+    ```html
+<a hidden data-go data-name="{name}" data-file="{data}"></a>
+    ```
+}
+
+view Links(script: string) {
+    ```html
+<span hidden data-links></span><k:if (script != "")><script type="module" src="/_live/{script}"></script></k:if>
+    ```
+}
+
+/// Follows the links of this site without a full load: write it once, in the
+/// layout. The script takes the next page and changes only what differs, so an
+/// element with `data-keep` and an `id`, such as a player, goes on.
+export fn links(): view.Html {
+    let first = note("script") != true
+    if note("page") != null { keep("script", true) }
+    return Links(first ? clientFile : "")
 }
 
 /// The request whose files wait, once this person may see the page and the page
@@ -636,7 +895,10 @@ export fn awaited(): http.Request? {
 fn unreceived(status: http.StatusCode) {
     let form = note("room for")
     let name: string = note("too large") ?? ""
-    over(status, {id: form.id, given: {}, kept: {}, call: form.call, typed: {}, set: {}, problems: {}->set(name, tooLarge())})
+    remember(form.id, {}, {kept: {}, call: form.call, typed: {}, set: {}, problems: {}->set(name, tooLarge())})
+    keep("status", status)
+    keep("press", false)
+    keep("again", true)
 }
 
 /// The page is drawn again with that request, as for any other press.
@@ -647,6 +909,7 @@ export fn received(whole: http.Request) {
         unreceived(whole.status == http.ok ? http.contentTooLarge : whole.status)
         return
     }
+    anew()
     keep("sent", fields)
     keep("press", (note("press"))->set("fields", fields)->set("waits", 0))
     keep("again", true)
@@ -660,8 +923,35 @@ export fn again(): bool {
     keep("counts", {})
     keep("above", [])
     keep("parts", "")
+    keep("drawn", [])
     keep("script", false)
+    keep("form", "")
+    keep("laters", [])
+    let press = note("press") ?? false
+    if press != false { for name in ["offered", "plain", "offered " + text(press.fields, "_kind")] { keep(name, false) } }
+    keep("heard", note("told now") ?? false)
+    keep("told now", false)
     return true
+}
+
+// A browser moves an element out of a table, and its part would be lost.
+fn placed(markup: string) {
+    let parts = markup->split('<section id="live-')
+    for part in parts->take(parts.length - 1) {
+        let before = part->trim()
+        if not before->endsWith(">") => continue
+        let tag = before->after("<", true)->before(">")->before(" ")->lower()
+        if tag in ["table", "thead", "tbody", "tfoot", "tr", "select", "/thead", "/tbody", "/tr", "/td", "/th"] => throw ComponentError "A component stands right inside <{tag}>, where a browser does not leave it. Put it in a td, li or div"
+    }
+}
+
+// Whether one of the components that were drawn stands in the page. It may have
+// been left out. Its seal says so, as an `id` such as `live-tips` may come from
+// anywhere, also from a visitor.
+fn holding(markup: string): bool {
+    let drawn: list = note("drawn") ?? []
+    for one in drawn { if markup->contains("{one}") => return true }
+    return false
 }
 
 /// The body and status for a page. A script that asked gets only the
@@ -669,15 +959,33 @@ export fn again(): bool {
 @internal
 export fn reply(markup: string): Reply {
     let page = note("page")
-    let left = note("press")
+    let left = note("press") ?? false
     let drawn = note("script") == true
+    if drawn { placed(markup) }
     // Nobody took the press: the page no longer draws that component. A press
     // without a name asks for the page as it is.
-    let status: http.StatusCode = left != null and left != false and left.id != "" ? http.conflict : note("status") ?? http.ok
-    let parts: string = note("parts") ?? ""
-    return {status: status, body: page != null and page.parts == true ? parts : markup, live: drawn}
+    let status: http.StatusCode = left != false and left.id != "" ? http.conflict : note("status") ?? http.ok
+    var parts: string = note("parts") ?? ""
+    let gone: string = status == http.ok ? note("gone") ?? "" : ""
+    let file = status == http.ok ? note("given") ?? false : false
+    let alone = page != null and page.parts == true
+    let live = holding(markup)
+    if alone and gone != "" { let more: string = Gone(gone); parts += more }
+    if alone and file != false { let more: string = Given(file.name, file.data->toBase64()); parts += more }
+    if alone => return {status: status, body: parts, live: live, client: drawn, location: "", file: null}
+    return {status: status, body: markup, live: live, client: drawn, location: gone, file: file == false ? null : file}
+}
+
+/// Where an action led, or the file that it made, when the page could not be drawn
+/// again: that action may have removed what the page shows.
+@internal
+export fn left(): Reply? {
+    if (note("gone") ?? "") == "" and (note("given") ?? false) == false => return null
+    keep("parts", "")
+    keep("press", false)
+    return reply("")
 }
 
 /// The browser client under its address, which names its contents.
 @internal
-export fn script(path: string): string? => path == "/_live/" + clientFile ? clientText : null
+export fn script(path: string): string? => path == "/_live/" + clientFile ? clientText : path == "/_live/" + moreFile ? moreText : null

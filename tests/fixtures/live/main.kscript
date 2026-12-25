@@ -3,6 +3,8 @@ import "kscript/http" as http
 import "kscript/routes" as routes
 import "kscript/view" as view
 import "kscript/web" as web
+import "./pages.kscript" as pages
+import "./parts.kscript" as parts
 
 // Own state, twice on one page.
 component Counter {
@@ -139,7 +141,7 @@ component Record {
     ```
 }
 
-fn records(ids: string = "1-2-3", likes: int = 0, code: string = "4711") => ```html
+fn records(ids: string = "1-2-3", likes: int = 0, code: string = "47~11") => ```html
     <k:for one in ids->split("-")>{Record(id: one->toInt(), likes: likes, code: code)}</k:for>
 ```
 
@@ -147,11 +149,11 @@ fn records(ids: string = "1-2-3", likes: int = 0, code: string = "4711") => ```h
 fn moved(request: http.Request): string {
     let press = component.arrive({status: http.ok, method: http.Method.POST, path: request.path, query: "_live=other-1", headers: request.headers, body: "_call=erase"})
     let whole = request.query == "whole"
-    let one = component.begin("Record", "1", whole ? {row: {id: 1}} : {id: 1, likes: 0})
+    let one = component.begin("Record", "1", whole ? {row: {id: 1}} : {id: 1, likes: 0}, [])
     component.done(one, {}, {open: "true"})
     let again = component.again()
     let next = request.query == "same" ? 1 : 2
-    let two = component.begin("Record", "1", whole ? {row: {id: next}} : {id: next, likes: 9})
+    let two = component.begin("Record", "1", whole ? {row: {id: next}} : {id: next, likes: 9}, [])
     return two.kept->toJson()
 }
 
@@ -172,6 +174,48 @@ routes(after: told) {
     get("/text", counted)
     get("/records", records)
     get("/moved", moved)
+    get("/nested", parts.nested)
+    get("/keys", parts.keys)
+    get("/clock", parts.clock)
+    get("/endless", parts.endless)
+    get("/lazy", parts.lazy)
+    get("/board", parts.board)
+    get("/note", parts.note)
+    get("/going", parts.going)
+    get("/file", parts.file)
+    get("/one", parts.one)
+    get("/two", parts.two)
+    get("/wrong/:kind", parts.wrong)
+    get("/many/:size", parts.many)
+    get("/repeating/:kind", parts.repeating)
+    get("/beside", parts.beside)
+    get("/reader/:id", parts.reader)
+    get("/reader-text/:id", parts.readerText)
+    get("/item/:id", parts.item)
+    get("/moving", parts.moving)
+    get("/turning", parts.turning)
+    get("/scripted", parts.scripted)
+    get("/pages/maybe", pages.maybe)
+    get("/pages/strict", pages.strict)
+    get("/pages/wide", pages.wide)
+    get("/pages/lost", pages.lost)
+    get("/pages/lostLit", pages.lostLit)
+    get("/pages/missing/:rest*", pages.missing)
+    get("/pages/down", pages.down)
+    get("/pages/thrown", pages.thrown)
+    get("/pages/caught", pages.caught)
+    get("/pages/unused", pages.unused)
+    get("/pages/quoted", pages.quoted)
+    get("/pages/data", pages.data)
+    get("/pages/onward", pages.onward)
+    get("/pages/linked", pages.linked)
+    get("/pages/named/:id", pages.named)
+    get("/pages/swapped/:id", pages.swapped)
+    get("/pages/theirs", pages.theirs)
+    get("/pages/whole", pages.whole)
+    get("/kept/:name", pages.kept)
+    get("/renamed/:name", pages.renamed)
+    get("/made/:name", pages.made)
 }
 
 fn counted(): string => "plain"

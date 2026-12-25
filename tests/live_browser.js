@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const playwright = require("playwright");
 
-const { origin, folder, refused } = JSON.parse(fs.readFileSync(0, "utf8"));
+const { origin, folder } = JSON.parse(fs.readFileSync(0, "utf8"));
 const component = (page, id) => page.locator(`#live-${id}`);
 const focused = locator => locator.evaluate(node => document.activeElement === node);
 const LIVE = /[?&]_live=/;
@@ -18,6 +18,10 @@ async function until(check, what) {
     }
     assert.fail(what);
 }
+
+// Without the client, a click or a key that sends a form loads another page. A key
+// does not wait for it, so nothing is asked of the page before the new one is there.
+const loads = (page, act) => Promise.all([page.waitForEvent("load"), act()]);
 
 async function open(browser, at, options) {
     const context = await browser.newContext(options);
@@ -41,9 +45,11 @@ async function done(page) {
 const text = (page, selector) => page.locator(selector).textContent();
 const counts = page => page.getByRole("button", { name: /Count is/ }).allTextContents();
 
+const parts = require("./live_parts_browser.js")({ origin, open, done, until, loads, text, component, focused, LIVE });
+
 async function presses(browser) {
     const page = await open(browser, "/");
-    await page.evaluate(() => { window.same = document.querySelector("#live-counter-1 button[data-on]"); });
+    await page.evaluate(() => { window.same = document.querySelector("#live-counter-1 button[value=add]"); });
     const first = component(page, "counter-1").getByRole("button");
     // Three quick clicks count three, each from the answer of the last.
     await page.route(LIVE, async route => { await new Promise(done => setTimeout(done, 150)); await route.fallback(); });
@@ -58,7 +64,7 @@ async function presses(browser) {
     await page.keyboard.press("Space");
     await until(async () => (await counts(page))[0] === "Count is 5", "the keyboard");
     assert.ok(await focused(first));
-    assert.ok(await page.evaluate(() => window.same === document.querySelector("#live-counter-1 button[data-on]")));
+    assert.ok(await page.evaluate(() => window.same === document.querySelector("#live-counter-1 button[value=add]")));
     // The other component keeps its own state through all of it.
     await component(page, "counter-2").getByRole("button").click();
     await until(async () => (await counts(page)).join() === "Count is 5,Count is 6", "both components");
@@ -231,31 +237,82 @@ async function files(browser, name) {
     await done(page);
 }
 
-// The same pages with scripts off, and with a policy that refuses the script.
-async function plain(browser, options) {
-    const page = await open(browser, "/", options);
+// A page with a component runs the scripts of its site. None of them may be a
+// file that a visitor sent or named.
+async function sent(browser) {
+    const page = await open(browser, "/");
+    const names = ["a.js", "a.mjs", "a.JS", "a.cjs", "a.txt", "a.json", "a.html", "a.svg", "a.xml", "a", "a.js.txt"];
+    for (const name of names) fs.writeFileSync(path.join(folder, name), "window.ran = true");
+    fs.writeFileSync(path.join(folder, "sent.txt"), "window.ran = true");
+    const run = (source, type) => page.evaluate(async ([source, type]) => {
+        const script = Object.assign(document.createElement("script"), { type, src: source });
+        const end = await new Promise(done => { script.onload = script.onerror = event => done(event.type); document.head.append(script); });
+        return [end, window.ran === true];
+    }, [source, type]);
+    // The client itself shows that this way of asking works.
+    const client = await page.locator("script[src]").getAttribute("src");
+    assert.deepEqual(await run(client + "?again", "module"), ["load", false]);
+    for (const where of ["kept", "renamed", "made"]) {
+        for (const name of names) {
+            for (const type of ["", "module"]) assert.deepEqual(await run(`/${where}/${name}`, type), ["error", false], `${where} ${name} ${type}`);
+        }
+    }
+    // Neither is text, data or a page with words of a visitor, nor a worker that would stay.
+    for (const at of ["/text", "/pages/data", "/pages/quoted", "/search?query=window.ran=true"]) {
+        for (const type of ["", "module"]) assert.deepEqual(await run(at, type), ["error", false], `${at} ${type}`);
+    }
+    assert.equal(await page.evaluate(async () => {
+        const kept = navigator.serviceWorker && await navigator.serviceWorker.register("/made/a.js").then(() => true, () => false);
+        const ran = await new Promise(done => {
+            const worker = new Worker("/made/a.js");
+            worker.onerror = () => done(false);
+            worker.onmessage = () => done(true);
+        });
+        return Boolean(kept || ran);
+    }), false);
+    for (const name of [...names, "sent.txt"]) fs.rmSync(path.join(folder, name), { force: true });
+    await page.context().close();
+}
+
+// The same pages with scripts off, and without the script.
+async function plain(browser, scripts) {
+    const page = await open(browser, "/pages/strict", { javaScriptEnabled: scripts });
+    if (scripts) {
+        // The policy of this page refuses the script, and each press still works.
+        const alone = component(page, "lamp-1").getByRole("button");
+        // The browser's own event says so. Not each browser writes it to the console.
+        await page.addInitScript(() => document.addEventListener("securitypolicyviolation", event => (window.refused ??= []).push(event.blockedURI)));
+        await page.reload();
+        await until(() => page.evaluate(() => (window.refused ?? []).some(uri => uri.includes("/_live/"))), "the refused script");
+        assert.equal(await page.evaluate(() => history.state), null);
+        await loads(page, () => alone.click());
+        assert.equal(await alone.textContent(), "Lamp is true");
+        // The script of the other pages does not arrive.
+        await page.route("**/_live/*.js", route => route.abort());
+    }
+    await page.goto(origin + "/");
     const first = component(page, "counter-1").getByRole("button", { name: /Count is/ });
-    await first.click();
-    await first.press("Enter");
+    await loads(page, () => first.click());
+    await loads(page, () => first.press("Enter"));
     assert.equal((await counts(page))[0], "Count is 2");
     await page.goto(origin + "/basket");
-    await page.getByRole("button", { name: 'Remove Apple & "pear"' }).click();
+    await loads(page, () => page.getByRole("button", { name: 'Remove Apple & "pear"' }).click());
     assert.equal(await text(page, "#last"), 'Apple & "pear" of Bo');
     await page.goto(origin + "/search");
     await page.getByRole("searchbox").fill("che");
     await page.getByRole("combobox").selectOption("name");
-    await page.getByRole("searchbox").press("Enter");
+    await loads(page, () => page.getByRole("searchbox").press("Enter"));
     assert.equal(await text(page, "#count"), "1 found");
     assert.equal(await text(page, "#sort"), "name false");
     await page.goto(origin + "/order");
     await page.getByRole("textbox", { name: "Title" }).fill("T");
-    await page.getByRole("button", { name: "Save" }).click();
+    await loads(page, () => page.getByRole("button", { name: "Save" }).click());
     assert.equal(await page.getByRole("textbox", { name: "Title" }).getAttribute("aria-invalid"), "true");
     assert.equal(await page.getByRole("textbox", { name: "Title" }).inputValue(), "T");
     await page.getByRole("textbox", { name: "Title" }).fill("Tea");
     await page.getByRole("spinbutton", { name: "Seats" }).fill("2");
     await page.getByRole("radio", { name: "Large" }).check();
-    await page.getByRole("button", { name: "Save" }).click();
+    await loads(page, () => page.getByRole("button", { name: "Save" }).click());
     assert.equal(await text(page, "#saved"), "Tea|2|null||false|large||");
     await page.context().close();
 }
@@ -265,10 +322,10 @@ async function plain(browser, options) {
     for (const name of (process.env.BROWSERS ?? "chromium").split(",")) {
         const browser = await playwright[name].launch({ executablePath: process.env[name.toUpperCase() + "_EXECUTABLE_PATH"] });
         try {
-            const cases = refused ? {} : { presses, lists, typing, forms, files };
-            cases.plain = () => plain(browser, { javaScriptEnabled: refused === true });
+            const cases = { presses, lists, typing, forms, files, ...parts, sent, off: () => plain(browser, false), missing: () => plain(browser, true) };
             // One run says everything that fails.
             for (const [what, run] of Object.entries(cases)) {
+                if (process.env.CASES && !process.env.CASES.split(",").includes(what)) continue;
                 await run(browser, name).catch(error => { failed = true; console.error(`${name}, ${what}:`, error); });
             }
         } finally {

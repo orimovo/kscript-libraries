@@ -42,7 +42,7 @@ view Home(name: string, policy: string) {
     <h1 title="{policy}">Hello, {name}!</h1>{Badge(text: "new <1>")}
     ```
 }
-fn home(request: web.http.Request): web.view.Html => Home("world", web.component.policy)
+fn home(request: web.http.Request): web.view.Html => Home("world", web.http.livePolicy)
 fn health(): web.app.Response => web.routes.json('{"ok":true}')
 fn plain(): web.app.Response => web.routes.html(web.html.escape("<b>"), web.http.created)
 
@@ -143,7 +143,7 @@ def check_project(kscript, root):
         with listening(command, app) as (_, address):
             page = send(address, get % b"/")
             assert page.startswith(b"HTTP/1.1 200 "), page
-            for part in (b">Hello, world!</h1>", b"script-src", b"<b>new &lt;1&gt;</b>", b'value="clear"'):
+            for part in (b">Hello, world!</h1>", b"\r\nContent-Security-Policy: default-src 'none'; script-src 'self'; ", b"<b>new &lt;1&gt;</b>", b'value="clear"'):
                 assert part in page, (part, page)
             verify(send(address, get % b"/health"), 200, b'{"ok":true}', mime=b"application/json")
             plain = send(address, get % b"/plain")

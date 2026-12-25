@@ -480,17 +480,51 @@ export fn redraws(self: Scope): bool {
 fn isPage(answer: web.Response): bool => answer.contentType->before(";")->trim()->lower() == "text/html"
 
 // A page with the status that its components ask for, such as 422 when one
-// refused what was typed. `after:` sees that status too.
+// refused what was typed, or where an action leads. `after:` sees that too.
 fn drawn(answer: web.Response): web.Response {
-    let status = isPage(answer) and answer.status == http.ok ? component.reply("").status : http.ok
-    return status == http.ok ? answer : adding(answer, "status", status)
+    if not isPage(answer) => return onward() ?? answer
+    let shown = component.reply("")
+    if not shown.client and shown.status == http.ok => return onward() ?? answer
+    if shown.location != "" or shown.file != null {
+        // The headers were for the page. Its cookies still count.
+        let next = adding(leading(shown), "cookies", answer.cookies)
+        return adding(next, "setCookie", answer.setCookie)
+    }
+    let own = answer.status == http.ok ? shown.status : answer.status
+    return own == answer.status ? answer : adding(answer, "status", own)
+}
+
+// For a browser that runs no script an action leads to an address or a file.
+// The script gets the parts of the page, which say it.
+fn leading(shown: component.Reply): web.Response {
+    if shown.location != "" => return adding(status(http.seeOther), "location", shown.location)
+    let file = shown.file
+    return file == null ? reply(shown.body, "text/html", shown.status) : bytes(file.data, file.name)
+}
+
+// An action is over and leads on, though its page cannot be drawn any more.
+fn onward(): web.Response? {
+    let left = component.left()
+    return left == null ? null : leading(left)
+}
+
+// A page goes out under the policy that lets the browser client run only when it
+// holds a live component. Any other page keeps the strict policy.
+fn page(request: http.Request, status: http.StatusCode, shown: component.Reply, contentType: string, headers: map, cookies: list<http.Cookie>, setCookie: string): bool {
+    if shown.live => return http.respondLive(request, status, shown.body, headers: headers, cookies: cookies, setCookie: setCookie)
+    // The client alone, for `component.links()`, needs the line in `kscript.json`.
+    if shown.client and shown.body->contains("src=\"/_live/") and not headers->has("Content-Security-Policy") {
+        let sent = http.respond(request, status, shown.body, contentType: contentType, headers: headers->set("Content-Security-Policy", http.livePolicy), cookies: cookies, setCookie: setCookie) catch HttpResponse => null
+        if sent != null => return sent
+    }
+    return http.respond(request, status, shown.body, contentType: contentType, headers: headers, cookies: cookies, setCookie: setCookie)
 }
 
 // The browser client of live components, whose address names its contents.
 fn script(request: http.Request): web.Response {
     let text = component.script(request.path)
     if text == null or not (request.method in [http.Method.GET, http.Method.HEAD]) => return status(http.notFound)
-    return adding(adding(reply("", "text/javascript", http.ok), "fileName", "component.js"), "data", text->toBytes())
+    return reply("", "text/javascript", http.ok)
 }
 
 /// A handler returning data (a record, interface, list or map) gets a 200
@@ -500,7 +534,7 @@ export fn handleJson(self: Scope, value: any): web.Response => matches(self) ? r
 
 /// A handler returning `Redirect` answers with its status and Location.
 @internal
-export fn handleRedirect(self: Scope, value: Redirect): web.Response => matches(self) ? asResponse(value) : finish(self)
+export fn handleRedirect(self: Scope, value: Redirect): web.Response => matches(self) ? onward() ?? asResponse(value) : finish(self)
 
 /// Serves the files of the `--public` folder, such as
 /// `get("/static/:rest*", routes.files)`. The part `:rest*` matched is the file
@@ -521,7 +555,7 @@ export fn handleFiles(self: Scope, value: Files): web.Response => matches(self) 
 /// matched. A server error keeps no body unless `failure` built the response.
 export fn handle(self: Scope, value: web.Response): web.Response {
     if not matches(self) { return finish(self) }
-    return value.status >= http.internalServerError and value.expose != true ? adding(value, "body", "") : drawn(value)
+    return value.status >= http.internalServerError ? onward() ?? (value.expose == true ? value : adding(value, "body", "")) : drawn(value)
 }
 
 /// Whether this request belongs to a route that a guard or a limit refused.
@@ -537,6 +571,13 @@ export fn send(self: Scope, answer: web.Response): bool {
     let cookies: list<http.Cookie> = answer.cookies ?? []
     let asset = answer.asset
     let name = answer.fileName
+    if request.path->startsWith("/_live/") and answer.status == http.ok and answer.contentType == "text/javascript" {
+        // The text is that of the library, whatever `after:` made of the answer.
+        let text = component.script(request.path) ?? ""
+        // kscript.json may not list a value that keeps it for this long.
+        let sent = http.respondScript(request, text, headers: headers->set("Cache-Control", "public, max-age=31536000, immutable")) catch HttpResponse => null
+        return sent ?? http.respondScript(request, text, headers: headers)
+    }
     if answer.body != "" and (asset != null or name != null) => throw RouteContract "An answer with a file has no other body"
     if asset != null and answer.status == http.ok {
         // While files need no route, only `finish` names one. A handler or an
@@ -550,32 +591,18 @@ export fn send(self: Scope, answer: web.Response): bool {
         let show: bool = answer.show ?? false
         let data = answer.data
         if data != null {
-            if request.path->startsWith("/_live/") and answer.status == http.ok {
-                // kscript.json may not list a value that keeps it for this long.
-                let kept = headers->set("Cache-Control", "public, max-age=31536000, immutable")
-                let sent = http.respondBytes(request, data, name, headers: kept, cookies: cookies) catch HttpResponse => null
-                if sent != null => return sent
-            }
             return http.respondBytes(request, data, name, show, answer.status, headers: headers, cookies: cookies, setCookie: cookie)
         }
         return http.respondFile(request, answer.file, name, show, headers: headers, cookies: cookies, setCookie: cookie)
     }
-    let expose: bool = answer.expose ?? false
-    var body = answer.status >= http.internalServerError and not expose ? "" : answer.body
+    var body = answer.status >= http.internalServerError and answer.expose != true ? "" : answer.body
     if isPage(answer) and answer.status < http.internalServerError {
-        let page = component.reply(body)
-        body = page.body
-        // The policy that lets the client of live components run. When
-        // kscript.json does not list it, the page goes out as any other and
-        // works with plain form posts.
-        if page.live and not headers->has("Content-Security-Policy") {
-            let own = headers->set("Content-Security-Policy", component.policy)
-            let sent = http.respond(request, answer.status, body, contentType: answer.contentType, headers: own, cookies: cookies, setCookie: cookie) catch HttpResponse => null
-            if sent != null => return sent
-        }
+        let shown = component.reply(body)
+        if shown.client or shown.live => return page(request, answer.status, shown, answer.contentType, headers, cookies, cookie)
+        body = shown.body
     }
     let allow = answer.allow == "" ? "GET, HEAD" : answer.allow
-    return http.respond(request, answer.status, body, contentType: answer.contentType, allow: allow, location: answer.location ?? "", setCookie: cookie, headers: headers, cookies: cookies, expose: expose)
+    return http.respond(request, answer.status, body, contentType: answer.contentType, allow: allow, location: answer.location ?? "", setCookie: cookie, headers: headers, cookies: cookies, expose: answer.expose ?? false)
 }
 
 fn reply(body: string, contentType: string, status: http.StatusCode): web.Response {
@@ -814,6 +841,8 @@ fn with(answer: web.Response, headers: map, expose: bool): web.Response {
 /// message and the fields. Any other error sends its status alone.
 @internal
 export fn fail(self: Scope, err: map): web.Response {
+    let next = onward()
+    if next != null => return next
     let kind = err.type
     // `web.refuse` and a refused write name the fields they mean.
     let named: list = err->get("errors", []) catch => []
@@ -834,6 +863,8 @@ export fn fail(self: Scope, err: map): web.Response {
 /// reply but the 404 is JSON with a message that says what to do.
 export fn reject(self: Scope, name: string): web.Response {
     let request = self.request
+    let next = onward()
+    if next != null => return next
     if self.params->has(name) { return status(http.notFound) }
     if name == "body" and not (request.method in [http.Method.GET, http.Method.HEAD]) {
         let body = web.body(self.request)
@@ -859,6 +890,8 @@ export fn invalid(self: Scope, err: map): web.Response {
 /// `user: auth.User` without a valid bearer token. With `to:` on the group a
 /// browser goes to that page.
 export fn unauthorized(self: Scope, name: string): web.Response {
+    let next = onward()
+    if next != null => return next
     let to = self.to
     if to == null or not asksPage(self.request) => return status(http.unauthorized)
     if fromLink(self.request) => return openAgain(self.request)
