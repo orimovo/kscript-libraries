@@ -1,17 +1,14 @@
-// kscript/component client. Optional: every form it touches is a real POST form
-// that works without it. It sends that same form, then puts the server's answer
-// in place. It never retries a POST, builds markup or shows a guessed result.
+// kscript/component client. Optional: every button and form here is a real POST
+// that works without it. It sends that same form with `fetch` and puts the
+// answer in place. It never builds markup, guesses a result or sends twice.
 //
-// It acts only inside `[data-live-key]`, which `component.enhanced` and
-// `component.region` write. Remove this script to turn it off.
-const TIMEOUT = 10000;
-const REVISION = /^(0|[1-9][0-9]{0,18})$/;
-const REGION = "[data-live-key]";
-// A region holding any of these keeps the browser's own form handling.
-const UNSUPPORTED = "script,iframe,frame,object,embed,base,meta,link,style,template,input[type=file],input[type=image]," + REGION;
+// After a change, run `python3 -B tools/live_client.py`.
+const REGION = "[data-live]";
+const WAIT = 30000;
+const STILL = { preventScroll: true };
 
-// An input called `action` hides that property of its form, and a form called
-// `importNode` hides that one of the document. Read both through the prototypes.
+// An input called `attributes` or `id` hides that property of its form. Read
+// each one through the prototype.
 const getter = (type, name) => {
     const read = Object.getOwnPropertyDescriptor(type.prototype, name).get;
     return node => read.call(node);
@@ -26,86 +23,30 @@ const nodeType = getter(Node, "nodeType");
 const nextSibling = getter(Node, "nextSibling");
 const attributes = getter(Element, "attributes");
 const attribute = method(Element, "getAttribute");
-const setAttribute = method(Element, "setAttribute");
+const put = method(Element, "setAttribute");
 const removeAttribute = method(Element, "removeAttribute");
 const closest = method(Element, "closest");
-const select = method(Element, "querySelectorAll");
+const pick = method(Element, "querySelectorAll");
+const select = (node, what) => [...pick(node, what)];
 const insertBefore = method(Node, "insertBefore");
 const removeChild = method(Node, "removeChild");
-const selectAll = method(Document, "querySelectorAll");
-const importNode = method(Document, "importNode");
-const activeElement = getter(Document, "activeElement");
-const listen = method(EventTarget, "addEventListener");
 
-// The message line belongs to this client, so an update leaves it alone.
-const isStatus = node => nodeType(node) === 1 && attribute(node, "data-live-status") !== null;
-const revisionOf = region => BigInt(attribute(region, "data-live-revision"));
+const all = selector => [...document.querySelectorAll(selector)];
+const listening = () => all("[data-on]");
+const idOf = node => attribute(node, "data-live");
+const regions = () => all(REGION);
+const listen = (types, run, capture) => types.split(" ").forEach(type => document.addEventListener(type, run, capture));
+const region = id => regions().find(node => idOf(node) === id);
+const own = (node, id) => idOf(closest(node, REGION) ?? node) === id;
+const base = id => document.getElementById(`live-${id}-f`);
+const seal = id => base(id)?.querySelector("input[name=_seal]")?.value ?? "";
+const words = control => (attribute(control, "data-bind") ?? "").split(" ");
+const bare = control => (attribute(control, "name") ?? "").replace("_set.", "");
 
-// A region this client can replace safely: one address on this site, a plain
-// revision, no active content and no repeated identity.
-function usable(region) {
-    const url = attribute(region, "data-live-url") ?? "";
-    if (!url.startsWith("/") || new URL(url, location.href).origin !== location.origin) return false;
-    if (!REVISION.test(attribute(region, "data-live-revision") ?? "")) return false;
-    if (select(region, UNSUPPORTED).length) return false;
-    const seen = new Set();
-    for (const node of [region, ...select(region, "*")]) {
-        for (const { name, value } of attributes(node)) {
-            if (name.startsWith("on")) return false;
-            if (name !== "id" && name !== "data-key") continue;
-            if (seen.has(name + " " + value)) return false;
-            seen.add(name + " " + value);
-        }
-    }
-    return true;
-}
+// ---- Controls ---------------------------------------------------------------
 
-// The only region with this key, or null when it is missing, repeated or not
-// usable.
-function find(scope, key) {
-    const found = [...selectAll(scope, REGION)].filter(node => attribute(node, "data-live-key") === key);
-    return found.length === 1 && usable(found[0]) ? found[0] : null;
-}
-
-async function ask(url, key, body) {
-    const response = await fetch(url, {
-        method: body ? "POST" : "GET",
-        body,
-        headers: { Accept: "text/html", "X-KScript-Component": key },
-        mode: "same-origin",
-        credentials: "same-origin",
-        cache: "no-store",
-        // A redirect says nothing about the change, and a 307 would post again.
-        redirect: "error",
-        signal: AbortSignal.timeout(TIMEOUT),
-    });
-    const html = (response.headers.get("content-type") ?? "").startsWith("text/html");
-    const text = await response.text();
-    // Scripts in a parsed document never run.
-    const region = html ? find(new DOMParser().parseFromString(text, "text/html"), key) : null;
-    return { status: response.status, region };
-}
-
-// Send once. Only an answer that proves the result counts. Otherwise read the
-// current state, because the first request may still have been saved.
-async function exchange(region, key, url, body) {
-    const before = revisionOf(region);
-    try {
-        const { status, region: next } = await ask(url, key, body);
-        if (status === 200 && next && revisionOf(next) > before) return { outcome: "saved", next };
-        if (status === 409 && next && revisionOf(next) >= before) return { outcome: "conflict", next };
-        if (status === 422 && next && revisionOf(next) >= before) return { outcome: "invalid", next };
-        if (status >= 400 && status < 500 && ![408, 409, 422].includes(status)) return { outcome: "refused", next: null };
-    } catch { /* No answer. Fall through. */ }
-    try {
-        const { status, region: next } = await ask(attribute(region, "data-live-url"), key);
-        if (status === 200 && next && revisionOf(next) >= before) return { outcome: "uncertain", next };
-    } catch { /* Still no answer. Keep what is shown. */ }
-    return { outcome: "uncertain", next: null };
-}
-
-const controls = scope => [...select(scope, "input,textarea,select")];
 const checkable = control => control.type === "checkbox" || control.type === "radio";
+const controls = scope => select(scope, "input,textarea,select").filter(control => control.type !== "hidden");
 
 function valueOf(control) {
     if (control.localName === "select") return JSON.stringify([...control.options].filter(o => o.selected).map(o => o.value));
@@ -118,6 +59,7 @@ function defaultOf(control) {
         const shown = chosen.length || control.multiple || control.size > 1 ? chosen : [...control.options].slice(0, 1);
         return JSON.stringify((control.multiple ? shown : shown.slice(-1)).map(o => o.value));
     }
+    if (control.type === "file") return "";
     return checkable(control) ? String(control.defaultChecked) : control.defaultValue;
 }
 
@@ -127,54 +69,47 @@ function setValue(control, value) {
         const chosen = JSON.parse(value);
         for (const option of control.options) option.selected = chosen.includes(option.value);
     } else if (checkable(control)) control.checked = value === "true";
-    else control.value = value;
+    // A page cannot choose a file, only take the choice back.
+    else if (control.type !== "file" || value === "") control.value = value;
 }
 
-const ownKey = node => attribute(node, "data-key") ?? attribute(node, "id");
+// ---- Putting an answer in place ---------------------------------------------
+
+const ownKey = node => attribute(node, "id") || attribute(node, "data-key") || attribute(node, "data-item");
 
 // What makes an element the same one after an update: its own key, else the
-// action of a form or the name of a control. A form of a declared component
-// also counts its own hidden values, such as the ID of a row.
+// call of a form or button, or the name of a control.
 function label(node) {
     const name = nodeName(node);
     if (nodeType(node) !== 1) return name;
-    const own = ownKey(node);
-    if (own !== null) return `${name} key ${own}`;
-    const field = attribute(node, "name") ?? "";
+    const key = ownKey(node);
+    if (key) return `${name} #${key}`;
     const value = attribute(node, "value") ?? "";
-    if (name === "FORM") {
-        const hidden = [...select(node, "input[type=hidden]")].map(input => [attribute(input, "name"), attribute(input, "value")]);
-        const declared = hidden.some(([key]) => key === "_scope");
-        const kept = hidden.filter(([key]) => key === "_action" || (declared && key !== "_scope" && key !== "_token"));
-        return `${name} ${JSON.stringify(kept)} ${attribute(node, "action") ?? ""}`;
-    }
-    if (name === "INPUT") return `${name} ${node.type} ${field} ${checkable(node) ? value : ""}`;
-    if (name === "BUTTON") return `${name} ${field} ${value}`;
-    if (name === "OPTION") return `${name} ${node.value}`;
-    return name === "TEXTAREA" || name === "SELECT" ? `${name} ${field}` : name;
+    if (name === "FORM") return `${name} ${attribute(node, "data-live-form") ?? attribute(node, "action")}`;
+    if (name === "OPTION") return `${name} ${value}`;
+    if (name === "INPUT") return `${name} ${node.type} ${node.name} ${checkable(node) ? value : ""}`;
+    if (name === "BUTTON") return `${name} ${node.name} ${value}`;
+    return name === "TEXTAREA" || name === "SELECT" ? `${name} ${node.name}` : name;
 }
 
-const editable = node => nodeType(node) !== 1 ? [] : [node, ...select(node, "*")].filter(part =>
-    ["INPUT", "TEXTAREA", "SELECT"].includes(nodeName(part)) && attribute(part, "type") !== "hidden");
+const holds = "input:not([type=hidden]),textarea,select,button[value],form";
 
-// The labels of two lists of siblings. Where siblings share one and hold inputs,
-// what they hold tells them apart. If it cannot, they get none and are replaced,
-// so a draft is lost rather than moved to another record.
+// The labels of two lists of siblings. Where some share one and hold inputs or
+// buttons, what they hold tells them apart, so that no draft or focus moves to
+// another record. If that cannot, they are replaced.
 function identify(...lists) {
     const names = new Map(lists.flat().map(node => [node, label(node)]));
-    const repeated = () => {
-        const found = new Set();
+    const settle = change => {
+        const twice = new Set();
         for (const list of lists) {
             const seen = new Set();
-            for (const node of list) (seen.has(names.get(node)) ? found : seen).add(names.get(node));
+            for (const node of list) (seen.has(names.get(node)) ? twice : seen).add(names.get(node));
         }
-        return node => found.has(names.get(node)) && nodeType(node) === 1 && ownKey(node) === null && editable(node).length > 0;
+        for (const [node, name] of names) {
+            if (twice.has(name) && nodeType(node) === 1 && !ownKey(node) && (checkable(node) || select(node, holds).length)) names.set(node, change(node));
+        }
     };
-    const settle = change => {
-        const unclear = repeated();
-        for (const node of [...names.keys()].filter(unclear)) names.set(node, change(node));
-    };
-    settle(node => `${label(node)} holds ${JSON.stringify([...select(node, "form"), ...editable(node)].map(label))}`);
+    settle(node => `${label(node)} ${select(node, holds).map(label)}`);
     settle(() => null);
     return names;
 }
@@ -184,19 +119,21 @@ function morph(from, to) {
         if (from.nodeValue !== to.nodeValue) from.nodeValue = to.nodeValue;
         return;
     }
-    // Opening a `<details>` is the user's choice, so an update never undoes it.
-    const held = name => name === "open" && nodeName(from) === "DETAILS";
+    // A player or a map goes on: the author says that nothing in here changes.
+    if (attribute(from, "data-keep") !== null && attribute(to, "data-keep") !== null) return;
+    // A person opened it, so an update never closes it.
+    const held = name => name === "open" && ["DETAILS", "DIALOG"].includes(nodeName(from));
     for (const { name } of [...attributes(from)]) if (attribute(to, name) === null && !held(name)) removeAttribute(from, name);
-    for (const { name, value } of attributes(to)) if (attribute(from, name) !== value) setAttribute(from, name, value);
-    const old = [...childNodes(from)].filter(node => !isStatus(node));
-    const fresh = [...childNodes(to)].filter(node => !isStatus(node));
+    for (const { name, value } of attributes(to)) if (attribute(from, name) !== value) put(from, name, value);
+    const old = [...childNodes(from)];
+    const fresh = [...childNodes(to)];
     const names = identify(old, fresh);
     const waiting = new Map();
     for (const node of old) waiting.set(names.get(node), [...(waiting.get(names.get(node)) ?? []), node]);
-    const plan = fresh.map(node => ({ node, kept: names.get(node) === null ? undefined : waiting.get(names.get(node))?.shift() }));
+    const plan = fresh.map(node => [node, names.get(node) === null ? undefined : waiting.get(names.get(node))?.shift()]);
     for (const rest of waiting.values()) for (const node of rest) removeChild(from, node);
-    let at = [...childNodes(from)].find(node => !isStatus(node)) ?? null;
-    for (const { node, kept } of plan) {
+    let at = childNodes(from)[0] ?? null;
+    for (const [node, kept] of plan) {
         if (kept) morph(kept, node);
         const placed = kept ?? node;
         if (placed === at) at = nextSibling(at);
@@ -206,121 +143,514 @@ function morph(from, to) {
 
 function selectionOf(control) {
     try {
-        return control.selectionStart === null || control.selectionStart === undefined ? null
-            : [control.selectionStart, control.selectionEnd, control.selectionDirection];
+        return typeof control.selectionStart === "number" ? [control.selectionStart, control.selectionEnd, control.selectionDirection] : null;
     } catch { return null; }
 }
 
-function focusRegion(region) {
-    setAttribute(region, "tabindex", "-1");
-    region.focus({ preventScroll: true });
-}
-
-// Put the server's markup in place. Keep the focused element, its selection and
-// every edit that has not been saved. `sent` holds the values of a saved form.
-function update(region, next, sent) {
-    const active = region.contains(activeElement(document)) ? activeElement(document) : null;
+// The server's markup in place. The focus, the selection and what a person typed
+// since stay. `sent` holds the values that the server took.
+function update(node, next, sent) {
+    const active = node.contains(document.activeElement) ? document.activeElement : null;
     const range = active && selectionOf(active);
     const drafts = new Map();
-    for (const control of controls(region)) {
+    for (const control of controls(node)) {
         const value = valueOf(control);
-        if (value !== defaultOf(control) && sent?.get(control) !== value) drafts.set(control, value);
+        if (value !== defaultOf(control) && sent.get(control) !== value) drafts.set(control, value);
     }
-    morph(region, importNode(document, next, true));
-    for (const control of controls(region)) setValue(control, drafts.get(control) ?? defaultOf(control));
+    const seen = new Set(select(node, "[autofocus]"));
+    for (const part of select(next, "script,style")) part.remove();
+    drawing = true;
+    morph(node, document.importNode(next, true));
+    drawing = false;
+    for (const control of controls(node)) {
+        const [mine, shown] = [drafts.get(control), defaultOf(control)];
+        // Only blank space differs where somebody types: the next word follows.
+        if (control === active && range && mine === undefined && valueOf(control) !== shown && valueOf(control).trim() === shown.trim()) control.defaultValue = control.value;
+        else setValue(control, mine ?? shown);
+    }
+    const wants = select(node, "[autofocus]").find(part => !seen.has(part));
+    if (wants) return wants.focus();
     if (!active) return;
-    if (region.contains(active)) {
-        if (activeElement(document) !== active) active.focus({ preventScroll: true });
-        if (activeElement(document) === active) {
-            const now = range && selectionOf(active);
-            if (now && now.some((part, i) => part !== range[i])) active.setSelectionRange(...range);
-            return;
-        }
+    // What was dragged by its keys can stand in another list now.
+    const moved = !node.contains(active) && attribute(active, "data-item") !== null
+        && select(node, "[data-item]").find(part => ["data-item", "data-drag"].every(name => attribute(part, name) === attribute(active, name)));
+    if (moved) return focusAgain(moved);
+    if (node.contains(active)) {
+        if (document.activeElement !== active) focusAgain(active);
+        const now = range && selectionOf(active);
+        if (now && String(now) !== String(range)) active.setSelectionRange(...range);
     }
-    focusRegion(region);
+    // It is gone, or can no longer take the focus.
+    if (document.activeElement !== active) {
+        put(node, "tabindex", "-1");
+        focusAgain(node);
+    }
 }
 
-function announce(region, outcome) {
-    const status = [...childNodes(region)].find(isStatus);
-    if (status) status.textContent = outcome ? attribute(region, `data-live-${outcome}`) ?? "" : "";
+// The focus was there before, so no `on:focus` hears of it.
+function focusAgain(part) {
+    drawing = true;
+    part.focus(STILL);
+    drawing = false;
 }
 
-const busy = new Set();
+// `data-show="busy"`, `"failed"` and `"changed"`, in the form that was sent or
+// else in the component around it. The library's own words show only where the
+// author wrote none.
+function show(node, id, call, state) {
+    const mine = part => {
+        const form = closest(part, "[data-live-form]");
+        return attribute(part, "data-show") === state && (!form || attribute(form, "data-live-form") === call);
+    };
+    const parts = select(node, "[data-show]").filter(part => own(part, id) && !["unsent", "offline"].includes(attribute(part, "data-show")));
+    let written = parts.some(part => mine(part) && attribute(part, "data-own") === null);
+    let top = node;
+    while (closest(top.parentElement, REGION)) top = closest(top.parentElement, REGION);
+    // The library's own words stand in the outermost component.
+    for (const part of new Set([...parts, ...select(top, "[data-own]").filter(part => own(part, idOf(top)))])) {
+        const shown = mine(part) && !(written && attribute(part, "data-own") !== null);
+        part.toggleAttribute("hidden", !shown);
+        written ||= shown;
+    }
+}
 
-async function send(region, key, url, form, body) {
-    const action = body.get("_action") ?? "";
-    const sent = new Map(controls(form).map(control => [control, valueOf(control)]));
-    // `disabled` would drop the focus, so mark the buttons and refuse a second
-    // submit in the listener.
-    const buttons = [...select(region, "button,input[type=submit]")].map(node => [node, attribute(node, "aria-disabled")]);
-    for (const [node] of buttons) setAttribute(node, "aria-disabled", "true");
-    setAttribute(region, "aria-busy", "true");
-    announce(region, "saving");
-    let result = { outcome: "uncertain", next: null };
+// `data-show="unsent"`: something here is typed and not sent. `"offline"`: the
+// browser has no connection.
+function signs() {
+    for (const part of document.querySelectorAll("[data-show=unsent],[data-show=offline]")) {
+        const scope = closest(part, "[data-live-form]") ?? closest(part, REGION);
+        const on = attribute(part, "data-show") === "offline" ? !navigator.onLine
+            : scope && controls(scope).some(control => valueOf(control) !== defaultOf(control));
+        part.toggleAttribute("hidden", !on);
+    }
+}
+
+// ---- Sending ----------------------------------------------------------------
+
+let composing = false;
+let drawing = false;
+let pressing = false;
+let settled = () => {};
+const quiet = () => { if (!composing && !pressing) settled(); };
+
+// An update waits until a word is written and a button is let go: the click
+// would otherwise land on something else.
+const idle = () => composing || pressing ? new Promise(done => { settled = done; }) : null;
+
+const waiting = [];
+const timers = new Map();
+let running = null;
+// The page that is shown, its number and its address. After the back button
+// the browser has another address until that page has come.
+let page = 0;
+let here = "";
+const address = () => location.pathname + location.search;
+
+function entries(form, button) {
+    const list = [...new FormData(form)].filter(([name]) => !name.startsWith("_seal") && name !== "_call");
+    return button ? [...list, ["_call", attribute(button, "value") ?? ""]] : list;
+}
+
+// Every changed component goes along, so that all of them are drawn as they are.
+function bodyOf(press) {
+    const files = press.files;
+    const body = files ? new FormData() : new URLSearchParams();
+    for (const [name, value] of press.fields) {
+        if (files) body.append(name, value);
+        else if (typeof value === "string") body.append(name, value.replace(/\r\n?|\n/g, "\r\n"));
+    }
+    // The components around it first, and only what differs from the page as
+    // the server draws it. The payload `e30` is an empty one.
+    const node = region(press.id);
+    const rank = part => part === node ? 0 : part.contains(node) ? 1 : 2;
+    const parts = regions().filter(part => part === node || !seal(idOf(part)).includes(".e30."));
+    for (const part of parts.sort((a, b) => rank(a) - rank(b)).slice(0, 256)) {
+        const id = idOf(part);
+        body.append(id === press.id ? "_seal" : `_seal.${id}`, seal(id));
+    }
+    return body;
+}
+
+// A request of the browser's own kind that also tells how much has left.
+function ask(url, body, progress) {
+    return new Promise((done, failed) => {
+        const request = new XMLHttpRequest();
+        request.open("POST", url);
+        request.setRequestHeader("Accept", "text/html");
+        request.setRequestHeader("X-KScript-Component", "1");
+        if (progress) request.upload.onprogress = event => event.lengthComputable && progress(event.loaded / event.total * 100);
+        else request.timeout = WAIT;
+        request.onload = () => done(request);
+        request.onerror = request.ontimeout = request.onabort = failed;
+        request.send(body);
+    });
+}
+
+function addressOf(id) {
+    const url = new URL(here, location.href);
+    url.searchParams.set("_live", id);
+    return url.pathname + url.search;
+}
+
+const remember = () => here === address() && history.replaceState({ ...history.state, live: regions().map(node => [idOf(node), seal(idOf(node))]) }, "");
+
+// `bind.address`: the page's address says what is shown.
+function writeAddress() {
+    if (here !== address()) return;
+    const url = new URL(location.href);
+    for (const control of document.querySelectorAll("[data-bind~=address]")) {
+        if (checkable(control) && !control.checked && control.type === "radio") continue;
+        const value = checkable(control) ? (control.checked ? control.value : "") : control.value;
+        if (value) url.searchParams.set(bare(control), value);
+        else url.searchParams.delete(bare(control));
+    }
+    if (url.href !== location.href) history.replaceState(history.state, "", url);
+    here = address();
+}
+
+// Where an action leads, or the file that it made.
+function goOn(link) {
+    const data = attribute(link, "data-file");
+    if (data === null) return visit(link.href);
+    const file = document.createElement("a");
+    file.href = URL.createObjectURL(new Blob([Uint8Array.from(atob(data), char => char.charCodeAt(0))]));
+    file.download = attribute(link, "data-name");
+    file.click();
+    setTimeout(() => URL.revokeObjectURL(file.href), WAIT);
+}
+
+async function send(press) {
+    if (press.visit) return more.open(press);
+    // A button of the page before is not the same one here.
+    if (press.page !== page) return;
+    const { id, call } = press;
+    const node = region(id);
+    // The button or form is gone, so nobody can mean it any more.
+    const still = press.on ? press.on.isConnected && heard(press.on).some(on => on.call === call)
+        : call === "" || (node && select(node, "[name=_call]").some(part => part.value === call && !part.disabled));
+    if (id && !(node && still)) return;
+    const bars = node ? select(node, "[data-progress]") : [];
+    if (node && !press.quiet) {
+        for (const part of [node, press.button]) if (part) put(part, "aria-busy", "true");
+        show(node, id, call, "busy");
+    }
+    let answer = null;
     try {
-        result = await exchange(region, key, url, body);
-    } finally {
-        removeAttribute(region, "aria-busy");
-        for (const [node, was] of buttons) {
-            if (was === null) removeAttribute(node, "aria-disabled");
-            else setAttribute(node, "aria-disabled", was);
+        answer = await ask(addressOf(id), bodyOf(press), press.files && (part => { for (const bar of bars) bar.value = part; }));
+    } catch { /* The page cannot know whether it arrived, so it says so and sends nothing again. */ }
+    await idle();
+    if (answer && !answer.responseURL.includes("_live=")) return location.assign(answer.responseURL);
+    const html = answer?.getResponseHeader("content-type")?.startsWith("text/html");
+    const drawn = html && new DOMParser().parseFromString(answer.responseText, "text/html");
+    const parts = html ? [...drawn.querySelectorAll(REGION)] : [];
+    const { status } = answer ?? {};
+    if (status === 413 && node) {
+        // Nobody read what came with it, so the answer knows only what is wrong.
+        for (const next of parts.flatMap(part => select(part, "[aria-invalid]"))) {
+            const id = attribute(next, "aria-describedby");
+            const shown = document.getElementById(id);
+            const control = controls(node).find(part => part.form === shown?.closest("form") && part.name === next.name);
+            if (!control) continue;
+            shown.textContent = next.ownerDocument.getElementById(id).textContent;
+            for (const name of ["aria-invalid", "aria-describedby"]) put(control, name, attribute(next, name));
         }
-        busy.delete(key);
+        parts.length = 0;
     }
-    if (!region.isConnected) return;
-    const { outcome, next } = result;
-    try {
-        if (next) update(region, next, outcome === "saved" ? sent : null);
-    } catch (error) {
-        // Never leave the progress message, or claim a result that is not shown.
-        announce(region, "uncertain");
-        throw error;
+    const taken = status === 200 && !press.check ? press.sent : new Map();
+    for (const next of parts) {
+        const now = region(idOf(next));
+        if (now && !next.parentElement.closest(REGION)) update(now, next, taken);
     }
-    announce(region, outcome);
-    if (outcome === "invalid" && region.contains(activeElement(document))) {
-        select(region, "[aria-invalid=true]")[0]?.focus();
+    // Without an answer nothing here is new, and nothing asks again by itself.
+    if (parts.length) settle(true);
+    const link = drawn && drawn.querySelector("body>[data-go]");
+    if (link) goOn(link);
+    // What the page shows is gone, perhaps by this very action.
+    else if ([404, 410].includes(status) && !parts.length && !press.quiet && !press.auto) return location.reload();
+    if (!node?.isConnected) return;
+    for (const part of [node, press.button]) if (part) removeAttribute(part, "aria-busy");
+    // A timer that did not get through tries again by itself.
+    if (!press.quiet || parts.length) show(node, id, call, parts.length || link ? ([403, 409].includes(status) && !press.quiet ? "changed" : "") : status === 413 ? "" : "failed");
+    for (const bar of bars) removeAttribute(bar, "value");
+    if (status === 200) writeAddress();
+    if (parts.length) remember();
+    if (!press.quiet && !press.auto && [413, 422].includes(status) && node.contains(document.activeElement)) {
+        select(node, "[aria-invalid=true]").find(control => own(control, id))?.focus();
     }
-    if (outcome === "saved") {
-        region.dispatchEvent(new CustomEvent("component:saved", {
-            bubbles: true, detail: { id: key, action, revision: attribute(region, "data-live-revision") },
-        }));
+    node.dispatchEvent(new CustomEvent("live:drawn", { bubbles: true, detail: { id, call, status } }));
+}
+
+async function push(press) {
+    press.page = page;
+    if (press.key) {
+        const same = waiting.findIndex(other => other.key === press.key);
+        if (same >= 0) waiting.splice(same, 1);
+    }
+    if (waiting.length > 31) return press.quiet || show(region(press.id), press.id, press.call, "failed");
+    waiting.push(press);
+    if (running) return;
+    while ((running = waiting.shift())) {
+        try { await send(running); } catch (error) { reportError(error); }
     }
 }
 
-// The address and body the browser would have sent, or null to leave this form
-// to the browser.
-function submission(form, button) {
-    const plain = (node, name, allowed) => allowed.includes((attribute(node, name) ?? "").toLowerCase());
-    if (!plain(form, "method", ["post"]) || !plain(form, "target", ["", "_self"])) return null;
-    if (!plain(form, "enctype", ["", "application/x-www-form-urlencoded"])) return null;
-    if (button && ["formaction", "formmethod", "formtarget", "formenctype"].some(name => attribute(button, name) !== null)) return null;
-    const url = new URL(attribute(form, "action") || location.href, location.href);
-    if (url.origin !== location.origin) return null;
-    const body = new URLSearchParams();
-    const lines = text => text.replace(/\r\n?|\n/g, "\r\n");
-    for (const [name, value] of new FormData(form)) {
-        if (typeof value !== "string") return null;
-        body.append(lines(name), lines(value));
-    }
-    const pressed = button && attribute(button, "name");
-    if (pressed) body.append(pressed, attribute(button, "value") ?? "");
-    return { url: url.href, body };
+const later = (key, wait, run) => {
+    clearTimeout(timers.get(key));
+    timers.set(key, setTimeout(run, wait));
+};
+
+// What a control outside a form sends, or the check of one inside a form.
+function changed(control) {
+    const node = closest(control, REGION);
+    const form = control.form;
+    if (!node || !form || !control.isConnected) return;
+    const id = idOf(node);
+    const call = attribute(form, "data-live-form") ?? "";
+    const name = bare(control);
+    const fields = entries(form).filter(([, value]) => typeof value === "string");
+    const sent = new Map(controls(node).map(part => [part, valueOf(part)]));
+    push({ id, call, fields: [...fields, ["_call", call], ...(call ? [["_check", name]] : [])], sent, check: call !== "", key: `${id} ${call} ${name}` });
 }
 
-listen(document, "submit", event => {
+const span = word => {
+    const [, count, unit] = /^(\d+)(ms|s)$/.exec(word) ?? [];
+    return count && count * (unit === "s" ? 1000 : 1);
+};
+
+const typing = event => {
+    const control = event.target;
+    if (!control.matches?.("[data-bind]")) return;
+    const list = words(control);
+    const node = closest(control, REGION);
+    if (!node) return;
+    const key = `${idOf(node)} ${bare(control)}`;
+    if (event.type === "input" && list.includes("live") && !event.isComposing) {
+        const wait = list.map(span).find(Boolean);
+        const at = control.localName === "select" || checkable(control) ? 0 : 250;
+        later(key, wait ?? at, () => changed(control));
+    }
+    const left = event.type === "focusout" && list.includes("blur") && (valueOf(control) !== defaultOf(control) || attribute(control, "aria-invalid"));
+    if (left || (event.type === "change" && list.includes("change"))) later(key, 0, () => changed(control));
+};
+
+listen("input change focusout", typing);
+
+// Sends a form, or the component's own one, which each button outside a form uses.
+function submit(node, form, call, extra) {
+    const id = idOf(node);
+    for (const [name, timer] of timers) if (name.startsWith(`${id} `)) clearTimeout(timer);
+    const mine = form !== base(id);
+    const fields = [...entries(form), ["_call", call], ...(mine ? entries(base(id)) : [])];
+    const sent = new Map(controls(node).filter(part => part.form === form || part.form === base(id)).map(part => [part, valueOf(part)]));
+    push({ id, call, fields, sent, key: mine ? `${id} form ${call}` : null, files: attribute(form, "enctype") === "multipart/form-data", ...extra });
+}
+
+listen("submit", event => {
     const form = event.target;
-    const region = closest(form, REGION);
-    if (event.defaultPrevented || !region) return;
-    const key = attribute(region, "data-live-key");
-    // One change at a time for each component. This also absorbs a double click.
-    if (busy.has(key)) {
-        event.preventDefault();
-        return;
-    }
-    if (find(document, key) !== region) return;
-    const sending = submission(form, event.submitter);
-    if (!sending) return;
+    const button = event.submitter;
+    const node = closest(form, REGION);
+    const own = node && (attribute(form, "data-live-form") ?? (attribute(form, "id") === `live-${idOf(node)}-f` ? "" : null));
+    if (event.defaultPrevented || !node || own === null) return;
     event.preventDefault();
-    busy.add(key);
-    send(region, key, sending.url, form, sending.body);
+    const call = own || (button ? attribute(button, "value") : "") || "";
+    // A double click sends a form once. Every press of a button counts.
+    if (own && [running, ...waiting].some(press => press?.key === `${idOf(node)} form ${call}` && !press.auto)) return;
+    if (button && !allows(button, "click", (attribute(button, "data-words") ?? "").split("."))) return;
+    submit(node, form, call, { button });
 });
+
+// ---- Events -----------------------------------------------------------------
+
+// Each line of `data-on`: the event with its words, what it takes, the call.
+const heard = node => (attribute(node, "data-on") ?? "").split("\n").filter(Boolean).map(line => {
+    const [event, kind, ...call] = line.split(" ");
+    const [type, ...words] = event.split(".");
+    return { event, type, words, kind, call: call.join(" ") };
+});
+
+// `.once` and `.limit.1s`, for each element.
+let ran = new WeakMap();
+function allows(node, event, words) {
+    const times = ran.get(node) ?? {};
+    ran.set(node, times);
+    const limit = span(words[words.indexOf("limit") + 1]) ?? 0;
+    const last = times[event];
+    if (last !== undefined && (words.includes("once") || Date.now() - last < limit)) return false;
+    times[event] = Date.now();
+    return true;
+}
+
+// What happens again by itself or while typing replaces the one before it.
+const repeats = ["input", "change", "focus", "blur", "every", "visible", "load"];
+
+function fire(node, on, values = {}) {
+    const { event, type, words, kind, call } = on;
+    const place = closest(node, REGION);
+    if (!place) return;
+    const id = idOf(place);
+    const key = repeats.includes(type) ? `${id} on ${event} ${call}` : null;
+    const run = () => {
+        if (!node.isConnected || !allows(node, event, words)) return;
+        const form = base(id);
+        const sent = new Map(controls(place).filter(part => part.form === form).map(part => [part, valueOf(part)]));
+        const more = Object.entries(values).map(([name, value]) => [`_event.${name}`, String(value)]);
+        push({ id, call, on: node, key, sent, quiet: type === "every", fields: [...entries(form), ["_call", call], ["_kind", kind], ...more] });
+    };
+    const wait = type !== "every" && !words.includes("limit") && (words.map(span).find(Boolean) ?? (type === "input" && 250));
+    if (wait) later(key, wait, run);
+    else run();
+}
+
+const others = ["page", "limit", "once", "self"];
+const keyed = word => !others.includes(word) && !span(word);
+
+function pressed(event, words) {
+    const held = { ctrl: event.ctrlKey || event.metaKey, alt: event.altKey, shift: event.shiftKey };
+    const key = event.key.toLowerCase().replace(" ", "space").replace("arrow", "");
+    const wanted = words.filter(word => keyed(word) && !(word in held));
+    if (!wanted.length && !words.some(word => word in held)) return true;
+    return (!wanted.length || wanted[0] === key) && Object.keys(held).every(name => held[name] === words.includes(name));
+}
+
+// Where a point is in an element, with what is scrolled away.
+function within(node, x, y) {
+    const box = node.getBoundingClientRect();
+    return { x: Math.round(x - box.left + node.scrollLeft), y: Math.round(y - box.top + node.scrollTop) };
+}
+
+function hear(event) {
+    const { target } = event;
+    const type = { pointerdown: "press", pointerup: "release", focusin: "focus", focusout: "blur" }[event.type] ?? event.type;
+    if (drawing || event.isComposing || nodeType(target) !== 1) return;
+    const nodes = [];
+    for (let node = closest(target, "[data-on]"); node; node = node.parentElement && closest(node.parentElement, "[data-on]")) nodes.push(node);
+    // What has the focus takes the key first: a field what somebody types, a
+    // button or link what presses it.
+    const taken = !(event.ctrlKey || event.metaKey || event.altKey || event.key === "Escape")
+        && target.matches("input,textarea,select,[contenteditable]" + (["Enter", " "].includes(event.key) ? ",a,button,summary" : ""));
+    if (type === "keydown") for (const node of all('[data-on*=".page"]')) if (!nodes.includes(node)) nodes.push(node);
+    for (const node of nodes) for (const on of heard(node)) {
+        const { words } = on;
+        if (on.type !== type || (words.includes("self") && node !== target)) continue;
+        if (["focus", "blur"].includes(type) && node.contains(event.relatedTarget)) continue;
+        if (["close", "cancel"].includes(type) && node !== target) continue;
+        const values = {};
+        if (type === "keydown") {
+            const whole = words.includes("page");
+            if (!(whole || node.contains(target)) || !pressed(event, words)) continue;
+            if (taken && node !== target && (whole || words.some(keyed))) continue;
+            values.key = event.key;
+            if (words.some(word => keyed(word) && word !== "tab")) event.preventDefault();
+            // One that is held down runs as often as it is answered.
+            if (event.repeat && running) continue;
+        }
+        if (["press", "release"].includes(type)) {
+            Object.assign(values, within(node, event.clientX, event.clientY));
+        }
+        if (["input", "change"].includes(type)) values.value = checkable(target) && !target.checked ? "" : target.value;
+        fire(node, on, values);
+    }
+}
+listen("keydown dblclick focusin focusout input change pointerdown pointerup", hear);
+listen("close cancel", hear, true);
+
+// `on:input.1s=\{save\}` beside `on:submit`: the form sends itself.
+const saves = event => {
+    const form = event.target.form;
+    const node = form && closest(form, REGION);
+    const [type, ...words] = (node && attribute(form, "data-save") || "").split(".");
+    if (type !== event.type) return;
+    const call = attribute(form, "data-live-form");
+    later(`${idOf(node)} save ${call}`, words.map(span).find(Boolean) ?? (type === "input" ? 1000 : 0), () => form.isConnected && submit(node, form, call, { auto: true }));
+};
+for (const type of ["input", "change"]) {
+    document.addEventListener(type, saves);
+    document.addEventListener(type, signs);
+}
+for (const type of ["online", "offline"]) addEventListener(type, signs);
+
+const clocks = new Map();
+let started = new WeakSet();
+const watcher = new IntersectionObserver(entries => {
+    for (const { target, isIntersecting } of entries) if (isIntersecting) for (const on of heard(target)) if (on.type === "visible") fire(target, on);
+});
+
+const placeOf = node => {
+    let top = 0;
+    for (let part = node; part; part = part.offsetParent) top += part.offsetTop || 0;
+    return top;
+};
+
+// After each drawing: starts what runs by itself, and stops what is gone.
+function settle(drawn) {
+    signs();
+    widen();
+    const now = new Set();
+    for (const node of listening()) for (const on of heard(node)) {
+        if (on.type === "load" && !started.has(node)) started.add(node) && fire(node, on);
+        if (on.type === "visible") {
+            // One that more has moved down asks again if it is still in view.
+            const place = placeOf(node);
+            if (drawn && node.live === place) continue;
+            node.live = place;
+            watcher.unobserve(node);
+            watcher.observe(node);
+        }
+        if (on.type === "every") {
+            const id = idOf(closest(node, REGION));
+            const key = `${id} ${on.event} ${on.call}`;
+            now.add(key);
+            if (clocks.has(key)) continue;
+            clocks.set(key, setInterval(() => {
+                const at = listening().find(part => own(part, id) && heard(part).some(other => other.event === on.event && other.call === on.call));
+                // Nothing queues behind itself, and a page that nobody sees rests.
+                if (at && !document.hidden && navigator.onLine && ![running, ...waiting].some(press => press?.quiet && press.call === on.call && press.on === at)) fire(at, on);
+            }, span(on.words[0])));
+        }
+    }
+    for (const [key, clock] of clocks) if (!now.has(key)) {
+        clearInterval(clock);
+        clocks.delete(key);
+    }
+}
+
+listen("compositionstart", () => { composing = true; });
+listen("compositionend", event => { composing = false; quiet(); typing({ type: "input", target: event.target }); });
+// Only the main button clicks, and a menu can take the end of a press.
+listen("pointerdown", event => { pressing = event.button === 0; }, true);
+// The click comes right after the button is let go.
+listen("pointerup pointercancel contextmenu", () => setTimeout(() => { pressing = false; quiet(); }), true);
+
+// ---- More -------------------------------------------------------------------
+
+// Dragging, dropped files and links live in a file of their own, which only a
+// page that has them asks for.
+let more = null;
+const visit = (url, back) => more?.linked() ? push({ visit: url, back }) : location.assign(url);
+function widen() {
+    if (more || !document.querySelector("[data-drag],[data-drop],[data-links]")) return;
+    more = {
+        linked: () => false,
+        ready: import("MORE").then(({ start }) => {
+            more = { ...more, ...start({ heard, fire, arrive, visit, within, morph, controls, setValue, defaultOf, attribute, put, removeAttribute, closest, select, nodeType, shown: () => here, release: () => { pressing = false; } }) };
+        }, reportError),
+    };
+}
+
+// A page has come. When the browser went back to it, it is as it first was: it
+// gets what it kept, and what runs once on a page has run.
+function arrive(back) {
+    page++;
+    here = address();
+    const kept = back && history.state?.live;
+    for (const [id, text] of kept || []) {
+        const field = base(id)?.querySelector("input[name=_seal]");
+        if (field) field.value = text;
+    }
+    started = new WeakSet(kept ? listening() : []);
+    ran = new WeakMap();
+    settle(false);
+    if (kept) push({ id: "", call: "", fields: [["_call", ""]], sent: new Map() });
+    else remember();
+}
+arrive(performance.getEntriesByType("navigation")[0]?.type === "back_forward");

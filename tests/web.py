@@ -121,7 +121,8 @@ def verify(data, status, expected=None, mime=b"text/plain; charset=utf-8", head_
     assert b"Content-Security-Policy: " + policy in lines, head
     assert b"X-Content-Type-Options: nosniff" in lines, head
     assert b"X-Frame-Options: " + (b"SAMEORIGIN" if components else b"DENY") in lines, head
-    assert b"Referrer-Policy: no-referrer" in lines, head
+    # With `no-referrer` a browser posts the forms of this site as `Origin: null`.
+    assert b"Referrer-Policy: same-origin" in lines, head
     assert b"Cross-Origin-Resource-Policy: same-origin" in lines, head
     assert b"Cross-Origin-Opener-Policy: same-origin" in lines, head
     assert b"Permissions-Policy: camera=(), microphone=(), geolocation=()" in lines, head
@@ -199,6 +200,16 @@ def api(command, cwd):
         frames = send(address, OK.replace(b"/ ", b"/frames "))
         verify(frames, 200, b"frame", b"text/html; charset=utf-8", components=True)
         assert b"Set-Cookie:" not in frames
+        # This program has no `http` in kscript.json: an answer has the strict
+        # headers, and a challenge and a cookie still go with it.
+        for route, own in ((b"/guest", False), (b"/unauthorized", True)):
+            answer = send(address, OK.replace(b"/ ", route + b" "))
+            verify(answer, 401)
+            lines = answer.partition(b"\r\n\r\n")[0].split(b"\r\n")
+            assert b"WWW-Authenticate: Bearer" in lines and (b"Retry-After: 5" in lines) == own, answer
+        answer = send(address, OK.replace(b"/ ", b"/theme "))
+        verify(answer, 200, b"kept")
+        assert b"Set-Cookie: theme=dark; Path=/; Max-Age=60; Secure; SameSite=Strict; HttpOnly" in answer, answer
         # Neither an explicit body nor a session change should escape a 5xx.
         for route, status in [(b"/failure", 500), (b"/unavailable", 503)]:
             for method in (b"GET", b"HEAD"):
@@ -300,6 +311,13 @@ def check(kscript, root):
 let req = http.receive()
 if req.path == "/frames" {
     assert(http.respond(req, http.ok, "frame", "text/html", components: true))
+} else if req.path == "/unauthorized" {
+    assert(http.respond(req, http.unauthorized, headers: {"Retry-After": "5"}))
+} else if req.path == "/guest" {
+    assert(http.respond(req, http.unauthorized))
+} else if req.path == "/theme" {
+    http.addCookie({name: "theme", value: "dark", maxAge: 60})
+    assert(http.respond(req, http.ok, "kept"))
 } else if req.path == "/failure" {
     let secret = req.headers->get("authorization")
     let cookie = "__Host-kscript=" + "a"->repeat(64) + "; Path=/; Max-Age=60; Secure; HttpOnly; SameSite=Strict"

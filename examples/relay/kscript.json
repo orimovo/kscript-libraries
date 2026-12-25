@@ -1,6 +1,8 @@
 {
   "schemaVersion": 1,
   "dependencies": {
+    "kscript/component": { "path": "kscript-component" },
+    "kscript/view": { "path": "kscript-view" },
     "kscript/crypto": { "path": "kscript-crypto", "service": true },
     "kscript/oidc": { "path": "kscript-oidc", "service": true },
     "kscript/shared": { "path": "kscript-shared", "service": true },

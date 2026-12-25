@@ -1,5 +1,9 @@
 //! Per-worker, origin-scoped HTTP transport. All callers, including raw
 //! service messages, go through the same checks before opening a connection.
+mod later;
+
+pub(crate) use later::Later;
+
 use crate::flight::{CANCELLED, Flight};
 use reqwest::{
     Method, Url,
@@ -91,6 +95,14 @@ struct Ask<'a> {
     limit: usize,
     body: Vec<u8>,
     headers: &'a [String],
+}
+
+/// The same after it was checked.
+struct Checked {
+    method: Method,
+    url: Url,
+    headers: HeaderMap,
+    duration: Duration,
 }
 
 impl Client {
@@ -198,17 +210,12 @@ impl Client {
 
     /// The status, an empty text and the headers, then the body.
     fn send(&mut self, ask: Ask, flight: Option<&Arc<Flight>>) -> Result<(Vec<String>, Vec<u8>)> {
-        let known = matches!(
-            ask.method,
-            "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS"
-        );
-        if !known || (!ask.body.is_empty() && matches!(ask.method, "GET" | "HEAD")) {
-            return Err("input");
-        }
-        let url = self.allowed(ask.url)?;
-        let duration = Duration::from_millis(number(ask.timeout, 4000)? as u64);
-        let method = Method::from_bytes(ask.method.as_bytes()).map_err(|_| "input")?;
-        let headers = request_headers(ask.headers)?;
+        let Checked {
+            method,
+            url,
+            headers,
+            duration,
+        } = self.checked(&ask, 4000)?;
         self.stop_parts();
         let (runtime, client) = self.transport()?;
         let request = client.request(method, url).headers(headers).body(ask.body);
@@ -227,6 +234,22 @@ impl Client {
             self.disconnect();
         }
         result
+    }
+
+    fn checked(&self, ask: &Ask, longest: usize) -> Result<Checked> {
+        let known = matches!(
+            ask.method,
+            "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS"
+        );
+        if !known || (!ask.body.is_empty() && matches!(ask.method, "GET" | "HEAD")) {
+            return Err("input");
+        }
+        Ok(Checked {
+            url: self.allowed(ask.url)?,
+            duration: Duration::from_millis(number(ask.timeout, longest)? as u64),
+            method: Method::from_bytes(ask.method.as_bytes()).map_err(|_| "input")?,
+            headers: request_headers(ask.headers)?,
+        })
     }
 
     /// Starts an answer that the host takes in parts, and stops the last one.

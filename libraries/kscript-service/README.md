@@ -10,7 +10,9 @@ The reviewed adapter exposes `call(fields: list<string>): Reply` and `byteLength
 | `save(fields, name, timeout)` | Asks for an answer of any size and creates a file with it | The same, `"write": true` and `--write` |
 | `replace(fields, name, timeout)` | The same over a file that is there | The same, `"edit": true` and `--edit` |
 
-`read` also takes `http.requestBytes` with `GET` or `HEAD`. A provider too old for one of these is sent nothing, and `reply.code` is `unavailable`. The values of a saved answer are the status, the size, the SHA-256 and then the headers.
+`read` also takes `http.requestBytes` and `http.start` with `GET` or `HEAD`, and `http.wait`. A provider too old for one of these is sent nothing, and `reply.code` is `unavailable`. The values of a saved answer are the status, the size, the SHA-256 and then the headers.
+
+`inRequest()` is true while the program answers a web request, which has five seconds. A library uses it to refuse work that takes longer.
 
 ⚠️ This version needs a compiler newer than 0.16.0, and reads need `kscript-services` 0.1.0-rc.15 or later. An older provider answers every read with `operation`, so update the provider first.
 

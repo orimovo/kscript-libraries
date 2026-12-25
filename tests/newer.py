@@ -40,18 +40,6 @@ def understands(cli):
     return found
 
 
-def live(cli):
-    """Whether components keep their own state in this compiler.
-
-    It refuses the components of this tree, so their tests run on every other one.
-    They go away together with this function when the new kscript/component lands.
-    """
-    found = subprocess.run([cli, "explain", "KS_SECRET"], capture_output=True).returncode == 0
-    if found:
-        print("Skipped: this compiler needs the next kscript/component")
-    return found
-
-
 def loosen(folder):
     """Let a copied package run on a branch compiler that still has the old number."""
     path = folder / "kscript.json"

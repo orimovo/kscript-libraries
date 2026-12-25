@@ -82,7 +82,7 @@ The [account example](../../examples/browser-auth/README.md) includes sign-up, l
 1. Dispatch an accepted `http.Request`. Supply the configured public HTTPS origin, including any nondefault port, in lowercase with no trailing slash. Preserve Host and Origin through a trusted TLS proxy. Never derive this setting from a request.
 2. On GET call `auth.browser(request, origin)` once. Check `view.identity->isSignedIn()` or `view.identity->isGuest()`. Reject `State.invalid`. A missing cookie starts an anonymous form session of 15 minutes, or `guestSeconds`. [Nothing is stored](#guests) for it. An unknown, expired or revoked session is invalid and returns a clearing cookie. Malformed or duplicate session cookies and mixed Authorization headers are rejected.
 3. Pass `view.setCookie` directly to `http.respond(..., setCookie: view.setCookie)` even when clearing a stale cookie. Only `view.csrf` goes in the hidden form field. Never put the complete view, the cookie or the request into rendered HTML or logs.
-4. Send `auth.referrerPolicy` (`same-origin`) as the `Referrer-Policy` of every page that holds such a form, and declare it in the root manifest. See [Referrer-Policy](#referrer-policy).
+4. Never send `Referrer-Policy: no-referrer` with a page that holds such a form. See [Referrer-Policy](#referrer-policy).
 5. On POST use the decoded form body and reject duplicate or unexpected fields. Call one of the helpers below with `request, origin, csrf` followed by the listed arguments. They check the accepted request, Host, exact Origin, same-origin fetch metadata when present, a live cookie and a session-bound CSRF proof. Supply the submitted proof from the form. Do not substitute a fresh server-side value.
 
 | Helper | Additional arguments | Success |
@@ -123,16 +123,21 @@ For failed validation, the cookie helpers return null, the boolean helpers retur
 
 ```kscript
 import "kscript/auth" as auth
+import "kscript/http" as http
 import "kscript/routes" as routes
 
 fn account(): string => "Your account"
 fn signIn(): string => "Sign in"
+fn enter(request: http.Request): routes.Redirect => routes.next(request, home)
 
 routes {
-    get("/account", account)->use(auth.member)
-    get("/sign-in", signIn)->use(auth.visitor)
+    get("/account", account)->use(auth.member, to: signIn)->name(home)
+    get("/sign-in", signIn)->use(auth.guest, to: account)
+    post("/sign-in", enter)
 }
 ```
+
+`to:` sends a refused browser to that page, and with `next` [back again](../kscript-routes/README.md#send-people-to-the-sign-in-page). Use `auth.guest` for a sign-in page: it opens for everybody without a live session. `auth.visitor` also refuses a broken cookie, so such a browser would go from one page to the other and back.
 
 | Request | `auth.member` | `auth.visitor` |
 | --- | --- | --- |
@@ -143,7 +148,7 @@ routes {
 | No token, and sent from another site by `Sec-Fetch-Site` or `Origin` | No | No |
 | A write with a cookie and no `Origin` | No | No |
 
-A refused request answers 403. Pass `failure: http.unauthorized` to `use` for 401.
+Without `to:` a refused request answers 403. With it a program gets 401. `failure: http.unauthorized` sets the status yourself.
 
 - The guards need no origin. They compare with `https://` and the `Host` header, so keep that header through a proxy.
 - ⚠️ A guard is not a form proof. A handler that changes something for a cookie still calls `browserPost(request, origin, csrf)`.
@@ -152,17 +157,10 @@ A refused request answers 403. Pass `failure: http.unauthorized` to `use` for 40
 
 ### Referrer-Policy
 
-⚠️ Without this, real browsers get 403 on every form. `kscript/http` sends `no-referrer` by default, and a browser then posts `Origin: null`.
-
-| Where | What |
-| --- | --- |
-| Root `kscript.json` | `"http": {"referrerPolicy": ["same-origin"]}` |
-| Each page with a form | `routes.html(body)->withHeader("Referrer-Policy", auth.referrerPolicy)` |
+⚠️ With `no-referrer` a browser posts `Origin: null`, and every form gets 403. `kscript/http` 0.3.0-rc.7 or later sends `same-origin` on every page, so you write nothing.
 
 - `same-origin` sends nothing to other sites. Your own site sees the full URL, so keep secrets out of URLs.
-- Leave the other pages on the default.
-- If the manifest entry is missing, the page does not load: the connection closes without an answer and stderr logs `KS_THROW`. A proxy usually shows that as 502.
-- `auth.referrerPolicy` needs `kscript/auth` 0.1.0-rc.9 or later.
+- With an older `kscript/http`, list `"http": {"referrerPolicy": ["same-origin"]}` in the root `kscript.json` and add `->withHeader("Referrer-Policy", auth.referrerPolicy)` to each page with a form.
 
 ### SameSite
 

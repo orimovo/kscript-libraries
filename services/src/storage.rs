@@ -24,7 +24,7 @@ const UNAVAILABLE: &str = "database_unavailable";
 /// Refused until the open transaction is over: nothing could undo it.
 pub const OPEN: &str = "transaction_open";
 /// The first field of a reply after which everything is undone.
-const UNDONE: [&str; 2] = ["refused", "dry"];
+const UNDONE: [&str; 3] = ["refused", "dry", "failed"];
 const MAX_PARAMS: usize = 256;
 const MAX_SQL: usize = 65536;
 const CACHE_SIZE: usize = 64;
@@ -376,7 +376,8 @@ impl<'a> Request<'a> {
             }
             "sql.describe" => Self::Describe,
             "sql.adopt" => Self::Adopt(fields.next().ok_or(INVALID)?),
-            "sql.migrate" | "sql.rollback" | "sql.verify" | "sql.status" | "sql.change" => {
+            "sql.migrate" | "sql.rollback" | "sql.verify" | "sql.status" | "sql.change"
+            | "sql.apply" => {
                 Self::Migrations(migrations::Plan::parse(op, &mut fields)?)
             }
             _ => return Err(INVALID),

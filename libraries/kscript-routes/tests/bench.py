@@ -31,7 +31,7 @@ def source(scoped):
 
 def benchmark(cli, root):
     deps = {}
-    for slug in ("routes", "http", "middleware", "policy", "router", "web", "query"):
+    for slug in ("routes", "http", "middleware", "policy", "router", "web", "query", "component", "view", "html"):
         package = PACKAGE.parent / ("kscript-" + slug)
         shutil.copytree(package, root / package.name)
         deps["kscript/" + slug] = {"path": package.name}

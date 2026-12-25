@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "kscript/auth",
   "kind": "library",
-  "version": "0.1.0-rc.16",
+  "version": "0.1.0-rc.20",
   "exports": { ".": "src/index.kscript" },
   "parts": ["src/types.kscript"],
   "dependencies": {"kscript/service": {"shared": true}, "kscript/http": {"shared": true}},

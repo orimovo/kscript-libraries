@@ -114,10 +114,55 @@ fn exercise(url: &str) {
     assert_eq!(status(&mut db, &both), ["local", "same", "0"]);
 }
 
+// `sql.apply` says which statement of which version stopped a change, and
+// nothing of it is kept. `sql.change` keeps answering with the code alone.
+fn stops(url: &str) {
+    let mut db = Storage::open(url).unwrap();
+    let bad: &[&str] = &[
+        "2",
+        "2",
+        "CREATE TABLE ch_more (id INTEGER PRIMARY KEY)",
+        "ALTER TABLE ch_books DROP COLUMN absent",
+        "1",
+        "DROP TABLE ch_missing",
+    ];
+    let change = |db: &mut Storage, op: &str, about: &[&str], plan: &[&str]| {
+        call(db, &join(&[&[op], about, plan]))
+    };
+    let up = ["up", "0", "0", "0", "0"];
+    let both = join(&[ONE, bad]);
+    let failed = ["failed", "2", "2", "sql_no_column"];
+    assert_eq!(change(&mut db, "sql.apply", &up, ONE).unwrap(), ["done", "1"]);
+    assert_eq!(change(&mut db, "sql.apply", &up, &both).unwrap(), failed);
+    assert_eq!(change(&mut db, "sql.apply", &["up", "1", "0", "0", "0"], &both).unwrap(), failed);
+    assert_eq!(change(&mut db, "sql.change", &up, &both).unwrap_err(), "sql_no_column");
+    // The table of the first statement went with the rest.
+    let more = ["sql.query", "SELECT id FROM ch_more", "0"];
+    assert_eq!(call(&mut db, &more).unwrap_err(), "sql_no_table");
+    assert_eq!(change(&mut db, "sql.apply", &up, ONE).unwrap(), ["done", "1"]);
+
+    // The way back stops the same way.
+    let back: &[&str] = &["2", "1", "CREATE TABLE ch_more (id INTEGER PRIMARY KEY)", "1", "DROP TABLE ch_missing"];
+    let plan = join(&[ONE, back]);
+    assert_eq!(change(&mut db, "sql.apply", &up, &plan).unwrap(), ["done", "2"]);
+    let down = ["down", "0", "2", "1", "0"];
+    assert_eq!(
+        change(&mut db, "sql.apply", &down, &plan).unwrap(),
+        ["failed", "2", "1", "sql_no_table"]
+    );
+    assert_eq!(change(&mut db, "sql.apply", &up, &plan).unwrap(), ["done", "2"]);
+}
+
 #[test]
 fn a_person_changes_the_tables_on_sqlite() {
     let scratch = Scratch::new("change");
     exercise(&scratch.path());
+}
+
+#[test]
+fn a_stopped_change_says_where_on_sqlite() {
+    let scratch = Scratch::new("stops");
+    stops(&scratch.path());
 }
 
 #[test]
@@ -128,6 +173,8 @@ fn a_person_changes_the_tables_on_postgres() {
     let empty = "DROP SCHEMA public CASCADE; CREATE SCHEMA public";
     outside.batch_execute(empty).unwrap();
     exercise(&url);
+    outside.batch_execute(empty).unwrap();
+    stops(&url);
     outside.batch_execute(empty).unwrap();
 }
 
@@ -241,7 +288,7 @@ fn a_name_without_a_column_is_never_a_text() {
         "UPDATE ch_books SET title = 'x' WHERE \"gone\" <> ''",
     ] {
         let op = if text.starts_with('S') { "sql.query" } else { "sql.execute" };
-        assert_eq!(call(&mut db, &[op, text, "0"]).unwrap_err(), "sql_error", "{text}");
+        assert_eq!(call(&mut db, &[op, text, "0"]).unwrap_err(), "sql_no_column", "{text}");
     }
     assert_eq!(rows(&mut db, "ch_books"), "i1");
 }

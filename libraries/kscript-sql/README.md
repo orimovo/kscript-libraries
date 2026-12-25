@@ -91,7 +91,7 @@ let result = sql.transaction([
 if not result.ok or result.affected != 2 => throw ExampleError "Unexpected number of affected rows"
 ```
 
-`transaction` takes a list that is ready and sends it once. It accepts 1–128 writes. The service commits all writes or rolls them back together on error. An update that matches zero rows succeeds. Inspect `ok` and `code` before using results. Codes include `sql_bind`, `sql_constraint`, `sql_columns`, `sql_limit`, `sql_busy`, `sql_type`, `invalid_sql` and `sql_error`. A transport failure after a commit can leave its outcome unknown. Use a unique operation identifier before retrying writes.
+`transaction` takes a list that is ready and sends it once. It accepts 1–128 writes. The service commits all writes or rolls them back together on error. An update that matches zero rows succeeds. Inspect `ok` and `code` before using results. Codes include `sql_bind`, `sql_constraint`, `sql_columns`, `sql_limit`, `sql_busy`, `sql_type`, `invalid_sql`, `sql_no_table`, `sql_no_column`, `sql_syntax` and `sql_error`, which is any other refusal. A code never carries the database's own text. From `kscript-services` 0.1.0-rc.30 the last three say what is wrong. A transport failure after a commit can leave its outcome unknown. Use a unique operation identifier before retrying writes.
 
 ## Read, decide and write as one change
 

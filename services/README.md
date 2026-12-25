@@ -46,6 +46,7 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `ai` | [Models, keys and limits](#ask-a-model). Without it only a test has answers |
 | `accountMail` | [Links by mail](#mail-links-to-people) to sign in, confirm or change an address, and reset a password. Requires `recoveryOutbox` |
 | `state` | File for what the provider keeps itself, such as mail for a worker and questions to a model. Default: `kscript-services-state.sqlite` beside the executable, made on first use |
+| `visits` | File for what [`kscript/session`](../libraries/kscript-session/README.md) keeps for visitors. Default: `kscript-services-visits.sqlite` beside the executable, made on the first value |
 | `codes` | How long each mailed code works, in seconds |
 | `tokens` | The [longest life of a named token](#limit-how-long-tokens-last). Requires `identity` |
 | `accounts` | [Powers over every account](#give-an-application-powers-over-accounts) for one application. Requires `identity` |
@@ -367,6 +368,24 @@ From 0.1.0-rc.20. A plan is the version, the up statements and the down statemen
 On SQLite, a run that makes a table again or drops one looks at every foreign key once at the end (`sql_reference`), not at each statement. `REBUILD note,age` stands before the statements of such a copy and names the columns it leaves out. A column that is missing and not named stops it (`sql_column`), and the other indexes are made again.
 
 SQLite does not read `"note"` as a text when there is no such column, except in a migration. A text with the character `\u0000` is refused (`sql_bind`). Tests: [tests_change.rs](src/storage/tests_change.rs) and [database_command.py](../tests/database_command.py).
+
+## Answers that take long
+
+From 0.1.0-rc.23 a request can go on after the frame that started it, up to 15 minutes. Any provider process with the same state file can read the answer.
+
+| Frame | Reply |
+| --- | --- |
+| `http.start` and the fields of `http.requestBytes` | `running` and a random id |
+| `http.wait`, id, milliseconds up to 4,000 | `running`, or the answer as `http.requestBytes` has it |
+
+| Limit | Value |
+| --- | --- |
+| At once | 8 for each provider, then `busy` |
+| Kept | An hour, or a minute after it was read. Then `gone` |
+| All answers | 64 MiB. The oldest one that is done goes first, otherwise `full` |
+| Ended while it waited | `lost`, and never sent again |
+
+⚠️ The state file holds the answers as plain text until they go. It never holds a request, its headers or its address. Tests: [client_later.rs](../tests/client_later.rs) and [client_waits.py](../tests/client_waits.py).
 
 ## Bytes and large answers
 

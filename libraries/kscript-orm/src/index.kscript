@@ -792,6 +792,9 @@ fn unavailable(code: string): map {
         sql_limit: "These rows hold more than 1 MiB. Read fewer at a time, with where and paginate",
         schema_mismatch: "A stored row does not fit the model",
         sql_error: "The database refused the statement. Check that a migration made the table with the columns of the model",
+        sql_no_table: "The table of the model is not in the database. Check that a migration made it",
+        sql_no_column: "A column of the model is not in the database. Check that a migration made it",
+        sql_syntax: "The database cannot read the statement",
         sql_bind: "The database cannot take one of these values. A text may not hold the character \\u0000",
         denied: "This program may not use the database. Name the service with --service"
     }
