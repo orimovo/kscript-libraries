@@ -351,6 +351,21 @@ export fn form(self: Scope): map? => posted(self.request) ? web.body(self.reques
 /// body that cannot be read gives `null`, which the compiler turns into `reject`.
 export fn input(self: Scope): map? => posted(self.request) ? null : web.body(self.request).values
 
+fn jsonSent(request: http.Request): bool {
+    let mime = request.headers->get("content-type", "")->lower()
+    return mime->before(";")->trim() == "application/json" and (not mime->contains(";") or mime->after(";")->trim() == "charset=utf-8")
+}
+
+/// The JSON list of the body, for a route with `->reads([RepoApi])` and a
+/// handler such as `store(repos: list<Repo>)`. The compiler checks each item.
+/// Null for any other body.
+@internal
+export fn inputList(self: Scope): list? {
+    if not jsonSent(self.request) => return null
+    let value = self.request.body->parseJson() catch Type => return null
+    return value->type() == "list" ? value : null
+}
+
 /// A typed handler parameter reads its path segment
 /// first, then the first query pair with the same name. The compiler
 /// converts the text to the declared type before the handler runs.
@@ -655,6 +670,14 @@ export fn fail(self: Scope, err: map): bool {
 export fn reject(self: Scope, name: string): bool {
     let request = self.request
     if self.params->has(name) { return http.respond(request, http.notFound) }
+    if name == "body[]" {
+        // It says why a body cannot be read, and expects an object otherwise.
+        let body = web.body(request)
+        let unread = body.status == http.badRequest and jsonSent(request)
+        let status = unread ? body.status : http.unprocessableContent
+        let message = unread ? body.message : "Send one JSON list as application/json."
+        return http.respond(request, status, web.unreadable(message), contentType: "application/json")
+    }
     if name == "body" and not (request.method in [http.Method.GET, http.Method.HEAD]) {
         let body = web.body(self.request)
         if body.values == null {

@@ -56,12 +56,12 @@ EXPOSED = [
 ]
 
 
-def ask(address, path, method="GET", accept="application/json", data=None):
+def ask(address, path, method="GET", accept="application/json", data=None, kind="application/json"):
     """Status, status line, headers in lower case and body of one request."""
-    payload = b"" if data is None else json.dumps(data).encode()
+    payload = b"" if data is None else data if isinstance(data, bytes) else json.dumps(data).encode()
     head = f"{method} {path} HTTP/1.1\r\n".encode() + HOST + f"Accept: {accept}\r\n".encode()
     if payload:
-        head += b"Content-Type: application/json\r\n"
+        head += f"Content-Type: {kind}\r\n".encode()
     raw = send(address, head + b"Content-Length: %d\r\n\r\n" % len(payload) + payload)
     top, _, body = raw.partition(b"\r\n\r\n")
     line, *fields = top.decode().split("\r\n")
@@ -98,6 +98,28 @@ def exercise(command, cwd):
         found = sorted(item["path"] for item in json.loads(body)["problems"])
         assert (status, found) == (422, ["owner.login", "stargazers_count", "top-topics"]), body
         assert "many" not in body, body
+
+        # A list of them, with the place of each problem.
+        status, _, _, body = ask(address, "/repos/all", "POST", data=[repo, repo], kind="application/json; charset=utf-8")
+        assert (status, body) == (200, "2"), body
+        assert ask(address, "/repos/all", "POST", data=[])[3] == "0"
+        assert ask(address, "/repos/all", "POST", data=[repo] * 1500)[3] == "1500"
+        status, _, _, body = ask(address, "/repos/all", "POST", data=[repo, broken, None, "many"])
+        found = sorted(item["path"] for item in json.loads(body)["problems"])
+        paths = ["[1].owner.login", "[1].stargazers_count", "[1].top-topics", "[2]", "[3]"]
+        assert (status, found) == (422, paths), body
+        assert "many" not in body, body
+        for data, kind, wanted in [
+            (repo, "application/json", 422),
+            (b"[1,", "application/json", 400),
+            (json.dumps([0] * 10_001).encode(), "application/json", 400),
+            (b"name=a", "application/x-www-form-urlencoded", 422),
+            ([repo], "text/plain", 422),
+            ([repo], "application/json; charset=latin1", 422),
+            (None, "application/json", 422),
+        ]:
+            status, _, _, body = ask(address, "/repos/all", "POST", data=data, kind=kind)
+            assert (status, json.loads(body)["error"]) == (wanted, "unreadable"), (data, kind, body)
 
         # A key that a strict mapping does not know is no field to fill in.
         status, _, _, body = ask(address, "/owners", "POST", data={"user": {"login": "a", "is-admin": True}, "<b>": 1})
