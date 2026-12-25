@@ -609,6 +609,19 @@ fn testDrawsPictures() {
     assert(refused(fn() => graph.svg(graph.fromEdges([["a"]]), at: [{node: "a", x: 1001, y: 0}])))
 }
 
+// What would not fit in one value is refused before it is made.
+fn testRefusesWhatWouldNotFit() {
+    let joined = graph.fromEdges((0..142)->map(fn(a) => [a, (0..142)->map(fn(b) => b)]), directed)
+    assert(refused(fn() => graph.svg(joined)))
+    let apart = graph.fromEdges((0..20)->map(fn(i) => [i]))
+    let named = graph.fromEdges((0..70)->map(fn(i) => ["n{i}" + "x"->repeat(97)]))
+    assert(refused(fn() => graph.matches(named, apart, limit: 1000)))
+    assert(graph.matches(named, apart, limit: 100).length == 100)
+    let wide = graph.fromEdges((0..70)->map(fn(i) => ["n{i}" + "😀"->repeat(97)]))
+    assert(refused(fn() => graph.matches(wide, apart, limit: 1000)))
+    assert(graph.matches(graph.fromEdges((0..70)->map(fn(i) => [i])), apart, limit: 1000).length == 1000)
+}
+
 fn testFindsPatterns() {
     let g = graph.fromEdges([["a", "b"], ["b", "c"]])
     let pair = graph.fromEdges([["x", "y"]])

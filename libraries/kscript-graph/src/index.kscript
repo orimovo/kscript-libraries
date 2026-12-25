@@ -2124,6 +2124,8 @@ export fn matches<N, E>(self: Graph<N, E>, pattern: Graph<any, map>, limit: int 
     if self.directed { reach = joinedTo(self) }
     let everyone = (0..count)->map(fn(a) => a)
     var found: list<map> = []
+    // The bytes of the names in `found`: the whole answer is one value.
+    var weight = 0
     var groups: map = {}
     var choices: list<list<int>> = []
     var chosen: list<int> = []
@@ -2179,6 +2181,8 @@ export fn matches<N, E>(self: Graph<N, E>, pattern: Graph<any, map>, limit: int 
         let group = images->sortBy(fn(a) => a)->join(",")
         if groups->has(group) { continue }
         groups[group] = true
+        for i in 0..size { weight += "{pattern.nodes[order[i]]}{self.nodes[images[i]]}"->toBytes().length + 16 }
+        if weight > 500000 { refuse("The matches are too large to return. Give a lower limit") }
         var names: map = {}
         for i in 0..size { names["{pattern.nodes[order[i]]}"] = self.nodes[images[i]] }
         found->push(names)
@@ -2309,6 +2313,14 @@ fn layered<N, E>(self: Graph<N, E>): list<list<int>> {
 export fn svg<N, E>(self: Graph<N, E>, at: list<Place<N>>? = null, title: string = "Graph"): string {
     let count = self.nodes.length
     if count > 200 { refuse("A picture has at most 200 nodes. Draw a part of the graph with only") }
+    // Counted before anything is made of them.
+    var total = 0
+    for a in 0..count {
+        for b in peersOf(self, a) {
+            if self.directed or b >= a { total += 1 }
+        }
+        if total > 1000 { refuse("A picture has at most 1,000 edges. Draw a part of the graph with only") }
+    }
     var places: list<list<int>> = []
     if at == null {
         places = layered(self)
@@ -2375,7 +2387,6 @@ export fn svg<N, E>(self: Graph<N, E>, at: list<Place<N>>? = null, title: string
         for index in 0..peers.length {
             let b: int = peers[index]
             if not self.directed and b < a { continue }
-            if lines.length == 1000 { refuse("A picture has at most 1,000 edges. Draw a part of the graph with only") }
             var label = ""
             if self.index.plain {
                 let cost = costAt(self, a, index)
