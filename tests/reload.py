@@ -123,6 +123,8 @@ def saves(kscript, root, workers):
                 answer = site.ask("/")
                 if answer.status != 200:
                     wrong.append(answer)
+                # Without a pause a fast Mac runs out of ports: each stays taken for a while.
+                time.sleep(0.005)
         visitors = [threading.Thread(target=visitor) for _ in range(3)]
         [each.start() for each in visitors]
         app.write("books.kscript", BOOKS.replace("first", "second"))
