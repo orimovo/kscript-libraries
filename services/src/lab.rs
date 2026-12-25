@@ -18,6 +18,14 @@ pub(crate) fn redis_ca() -> Option<String> {
     std::env::var("KSCRIPT_TEST_REDIS_CA").ok()
 }
 
+/// An empty folder that only this test uses. The test removes it.
+pub(crate) fn folder(name: &str) -> PathBuf {
+    let name = format!("kscript-{name}-{}", &token().unwrap()[..12]);
+    let folder = std::env::temp_dir().canonicalize().unwrap().join(name);
+    std::fs::create_dir(&folder).unwrap();
+    folder
+}
+
 /// One empty store, removed after the test.
 pub(crate) struct Lab {
     pub(crate) kind: Kind,
@@ -30,11 +38,8 @@ pub(crate) struct Lab {
 impl Lab {
     pub(crate) fn file(store: &'static str) -> Self {
         let name = token().unwrap()[..12].to_owned();
-        let folder = std::env::temp_dir().canonicalize().unwrap();
-        let folder = folder.join(format!("kscript-{store}-{name}"));
-        std::fs::create_dir(&folder).unwrap();
         Self {
-            kind: Kind::File(folder.join("store.db")),
+            kind: Kind::File(folder(store).join("store.db")),
             name,
             store,
         }

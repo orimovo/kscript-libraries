@@ -35,14 +35,21 @@ INVENTORY = {
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs service-plan socket systemd valkey "
        "middleware net policy process query router search shared storage style test xml docs-site static-site timezone zip",
-    2: "ai convert crypto desktop docker html invoice job latex math openapi providers redis release schedule view word",
+    2: "convert crypto desktop docker html invoice job latex math openapi providers redis release schedule view word",
     3: "client database i18n server sql terminal web",
     4: "calendar graph http io orm pdf",
-    5: "mail migration",
-    6: "component document",
+    5: "ai migration",
+    6: "component document mail",
     7: "queue",
     8: "auth",
     11: "routes",
+}
+# What the model says to each example of kscript/ai.
+SAID = {
+    "ai:1": '"The Loire"',
+    "ai:2": '{category: "bug", urgency: 4, summary: "Blank", order: null}',
+    "ai:3": '"never", ai.says("Sent", when: "order 42")',
+    "ai:4": 'ai.says("Tea is", stop: length)',
 }
 # The files that an example saves, and how they start.
 SAVES = {"word:1": {"birds.docx": b"PK"}, "zip:1": {"may.zip": b"PK"}, "invoice:1": {"invoice.pdf": b"%P", "invoice.docx": b"PK"}}
@@ -51,13 +58,11 @@ PICTURE = b"\x89PNG\r\n\x1a\n\x00\xff"
 # What a person types.
 TYPED = {"terminal:1": b"Joan\n2\nyes\n", "terminal:2": b"7\n42\n"}
 NEEDS_HOST = {
-    "ai:2": "user's Ollama server",
     "client:1": "external HTTPS origin",
     "client:2": "external HTTPS origin",
     "client:3": "external HTTPS origin",
     "desktop:1": "interactive display",
     "desktop:2": "interactive display",
-    "mail:3": "mail submission",
     "net:1": "TCP echo service",
     "openapi:2": "client origin",
     "process:1": "trusted executable",
@@ -128,11 +133,7 @@ def project(app, sources, ahead):
 
 def context(case, code, first):
     # Supply the surrounding declarations documented for excerpts. Keep the
-    # example text intact, including the replacement line in the AI guide.
-    if case == "ai:2":
-        return first.split("let reply =")[0] + code
-    if case == "mail:3":
-        return first + 'let apiKey = "fixture"\nlet origin = "https://api.sendgrid.com"\n' + code
+    # example text intact.
     if case == "openapi:2":
         return 'import "kscript/client" as client\n' + first + 'let origin = "https://example.test"\n' + code
     if case in ("sql:2", "view:2"):
@@ -167,6 +168,8 @@ def prepare(case):
     # examples at their documented limits, exercising the immediate stop path.
     if case in ("queue:2", "queue:3"):
         return 'import "kscript/queue" as queue\nassert(queue.stop("reports"))\n'
+    if case in SAID:
+        return f'import "kscript/ai" as ai\nai.fake([{SAID[case]}])\n'
     if case == "routes:8":
         return '''import "kscript/sql" as sql
 assert(sql.migrate([sql.migration(1, [
@@ -217,6 +220,8 @@ def exercise(cli, version, ahead, service, root, case, code, first):
     entry = "main.kscript"
     if case in {"test:1", "chrome:1"}:
         entry = "math.test.kscript" if case == "test:1" else "chrome.test.kscript"
+    elif case in ("ai:5", "mail:5"):
+        entry = "asserts.test.kscript"
     elif case in {"auth:1", "html:1", "component:3", "component:4", "component:5", "component:6", "release:1", "web:2"}:
         # Compile the original excerpt as application code first. Only the
         # generated probe is allowed to include test assertions.
@@ -224,23 +229,24 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         entry = "probe.test.kscript"
     grants = []
     # A file of kscript db is no program: it asks for nothing.
-    if case.startswith(("crypto:", "queue:", "schedule:", "shared:", "sql:", "orm:", "database:2", "database:3")) or case in ("component:3", "job:1", "mail:5", "migration:5", "routes:8"):
+    if case.startswith(("ai:", "crypto:", "queue:", "schedule:", "shared:", "sql:", "orm:", "mail:", "database:2", "database:3")) or case in ("component:3", "job:1", "migration:5", "routes:8"):
         db = app / "data.sqlite"
         config = {"database": str(db)}
+        if case.startswith("ai:"):
+            config = {}
         if case.startswith("crypto:"):
             config = {"crypto": True}
         if case.startswith(("queue:", "job:", "mail:", "schedule:")):
             config = {"jobs": str(db)}
+        if case.startswith("mail:"):
+            config["mail"] = {"from": {"email": "shop@shop.test"}, "allowFrom": ["billing@shop.test"],
+                              "mailers": {"bulk": {"transport": "smtp", "host": "127.0.0.1", "encryption": "none"}}}
         if case.startswith("shared:"):
             config = {"shared": {"path": str(db)}}
         if case == "routes:8":
             config["shared"] = {"path": str(app / "shared.sqlite")}
         (root / "kscript-services.json").write_text(json.dumps(config), encoding="utf-8")
         grants = ["--service", service]
-    if case == "mail:4":
-        (app / "data").mkdir()
-        (app / "data/invoice.pdf").write_bytes(b"%PDF-1.7\n\xff")
-        grants = ["--read", app / "data"]
     if case in ("io:1", "storage:1"):
         data = app / "data"
         folder = data / "notes" if case == "storage:1" else data

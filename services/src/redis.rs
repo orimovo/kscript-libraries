@@ -10,7 +10,7 @@ pub use keys::{Keys, Settings, settings};
 
 use crate::{
     jobs::slug,
-    storage::pg::{authority, trusting},
+    private::{authority, tls},
 };
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned, pki_types::ServerName};
 use std::{
@@ -133,14 +133,15 @@ impl Target {
             return Err(BAD);
         }
         let tls = if matches!(url.scheme(), "rediss" | "valkeys") {
-            let config = match place.ca {
-                Some(path) => authority(path).map_err(|_| BAD)?,
+            let roots = match place.ca {
+                Some(path) => authority(path).ok_or(BAD)?,
                 None => {
                     let mut roots = RootCertStore::empty();
                     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-                    trusting(roots).map_err(|_| BAD)?
+                    roots
                 }
             };
+            let config = tls(roots).ok_or(BAD)?;
             let name = match &host {
                 Host::Address(address) => ServerName::from(*address),
                 Host::Name(name) => ServerName::try_from(name.clone()).map_err(|_| BAD)?,

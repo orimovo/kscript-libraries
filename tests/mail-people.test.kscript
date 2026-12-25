@@ -1,0 +1,44 @@
+import "kscript/mail" as mail
+
+mail.fake()
+let note = mail.compose(to: "ann@books.test", name: "Ann", subject: "Tea", text: "At four?")
+    ->from("shop@books.test", name: "Büro Books")
+    ->to("bo@books.test")
+    ->cc("cy@books.test", name: "Cy")
+    ->bcc("dee@books.test")
+    ->replyTo("help@books.test", name: "Help")
+assert(note.from?.name == "Büro Books" and note.to[0].name == "Ann" and note.replyTo?.email == "help@books.test")
+assert(note.to->map(fn(one) => "{one.email}") == ["ann@books.test", "bo@books.test"])
+
+// Everybody gets it once, however the address is written.
+let again = note->to("ANN@books.test")->cc("cy@books.test")->bcc("Dee@books.test")
+assert(again.to.length == 2 and again.cc.length == 1 and again.bcc.length == 1)
+assert(again->send().accepted)
+let sent = mail.sent(to: "dee@books.test")
+assert(sent.length == 1 and sent[0].from?.name == "Büro Books" and sent[0].cc[0].name == "Cy")
+for person in ["ann@books.test", "bo@books.test", "cy@books.test", "dee@books.test"] { assert(mail.hasSent(person)) }
+assert(not mail.hasSent("eve@books.test") and mail.sent(to: "eve@books.test").length == 0)
+
+// A copy in secret for somebody who sees the mail anyway is no secret, and no second mail.
+assert(mail.compose(to: "ann@books.test", subject: "Two", text: "x")->bcc("ann@books.test")->send().accepted)
+assert(mail.sent()[1].bcc.length == 0 and mail.sent()[1].from?.name == "The Shop")
+
+// At most fifty people, wherever they are.
+var many = mail.compose(to: "ann@books.test", subject: "Many", text: "x")
+for number in 1..30 { many = many->to("reader{number}@books.test") }
+for number in 30..50 { many = many->bcc("reader{number}@books.test") }
+assert(many.to.length + many.bcc.length == 50 and many->send().accepted)
+let over = many->cc("one@books.test") catch MailError => null
+assert(over == null)
+
+// A name is one line of plain text, so it cannot look like an address or add a header.
+for name in ["Ann\r\nBcc: spy@books.test", "Ann <boss@books.test>", "a\"b", "Ann\u202e", "Ann\u0000", "a"->repeat(129)] {
+    let named = note->from("shop@books.test", name: name) catch MailError => null
+    assert(named == null)
+}
+
+// Only a sender that the operator allows, and one mailer that the operator set up.
+let other = note->from("boss@books.test")->send()
+assert(not other.accepted and other.code == "sender" and other.via == "")
+assert(note->send(mailer: "nobody").code == "mailer")
+assert(mail.sent().length == 3)
