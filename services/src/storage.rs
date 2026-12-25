@@ -47,13 +47,13 @@ enum Backend {
 impl Storage {
     #[cfg(test)]
     fn open(url: &str) -> Result<Self> {
-        Self::open_with(url, None)
+        Self::open_with(url, None, false)
     }
 
     /// `ca` names the only authority to trust for a PostgreSQL TLS connection.
-    pub fn open_with(url: &str, ca: Option<&str>) -> Result<Self> {
+    pub fn open_with(url: &str, ca: Option<&str>, private: bool) -> Result<Self> {
         let backend = if url.starts_with("postgres://") || url.starts_with("postgresql://") {
-            Backend::Postgres(Box::new(pg::Postgres::open(url, ca)?))
+            Backend::Postgres(Box::new(pg::Postgres::open(url, ca, private)?))
         } else if ca.is_none() && Path::new(url).is_absolute() {
             match sqlite::Sqlite::open(url) {
                 Ok(db) => Backend::Sqlite(db),

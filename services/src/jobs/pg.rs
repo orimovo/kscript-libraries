@@ -56,7 +56,11 @@ macro_rules! now {
 }
 
 impl Postgres {
-    pub(super) fn open(url: &str, ca: Option<&str>, name: Option<&str>) -> Result<Self> {
+    pub(super) fn open(
+        url: &str,
+        ca: (Option<&str>, bool),
+        name: Option<&str>,
+    ) -> Result<Self> {
         Tables::open(url, ca, &schema("jobs", name)?, &STEPS).map(Self)
     }
 

@@ -85,7 +85,7 @@ fn plain(text: &str) -> Result<String> {
 }
 
 /// Whether a password may go to this address without TLS.
-fn near(address: IpAddr, private: bool) -> bool {
+pub(crate) fn near(address: IpAddr, private: bool) -> bool {
     match address.to_canonical() {
         IpAddr::V4(ip) => ip.is_loopback() || private && ip.is_private(),
         IpAddr::V6(ip) => ip.is_loopback() || private && ip.is_unique_local(),

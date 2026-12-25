@@ -135,7 +135,7 @@ pub struct Place {
     pub url: String,
     pub ca: Option<String>,
     pub name: Option<String>,
-    /// `privateNetwork` of the configuration, for Redis without TLS.
+    /// `privateNetwork` of the configuration, for a server without TLS.
     pub private: bool,
 }
 
@@ -225,7 +225,7 @@ impl Jobs {
     pub fn open_with(place: Place) -> Result<Self> {
         let name = place.name.as_deref();
         if place.url.starts_with("postgres://") || place.url.starts_with("postgresql://") {
-            let store = pg::Postgres::open(&place.url, place.ca.as_deref(), name)?;
+            let store = pg::Postgres::open(&place.url, (place.ca.as_deref(), place.private), name)?;
             return Ok(Self(Box::new(store)));
         }
         if crate::redis::named(&place.url) {
