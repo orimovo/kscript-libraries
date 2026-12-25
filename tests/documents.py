@@ -300,13 +300,13 @@ def main():
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp).resolve()
         os.environ.update(KSCRIPT_HOME=str(root / "home"), KSCRIPT_ENV="prod")
-        app = application(root / "app", ("component", "io", "mail", "pdf", "routes"), {
+        app = application(root / "app", ("component", "io", "mail", "pdf", "routes", "word"), {
             "sample.kscript": (FIXTURES / "sample.kscript").read_text(encoding="utf-8"),
             "hostile.kscript": HOSTILE.replace("MARK", MARKS), "formats.kscript": FORMATS.replace("MARK", json.dumps(MARKUP).replace("{", "\\{")), "files.kscript": FILES, "site.kscript": SITE, "mail.kscript": MAIL,
             "fresh.kscript": SAVE + 'io.writeBytes("a.pdf", made)\n', "over.kscript": SAVE + 'io.replaceBytes("a.pdf", made)\n',
-            **{f"{name}.test.kscript": (TESTS / f"{name}.test.kscript").read_text(encoding="utf-8") for name in ("documents", "documents-limits", "documents-visitor", "pdf")},
+            **{f"{name}.test.kscript": (TESTS / f"{name}.test.kscript").read_text(encoding="utf-8") for name in ("documents", "documents-latex", "documents-limits", "documents-visitor", "pdf")},
         })
-        for name in ("documents", "documents-limits", "documents-visitor", "pdf"):
+        for name in ("documents", "documents-latex", "documents-limits", "documents-visitor", "pdf"):
             test = Program(kscript, app, f"{name}.test.kscript")
             assert test.run().strip() == test.standalone(root).strip() == name
         pages(Program(kscript, app, "sample.kscript"), root, args.update)

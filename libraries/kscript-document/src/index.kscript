@@ -1,4 +1,4 @@
-import "kscript/latex" as latex
+import "kscript/latex" as maths
 import "kscript/markdown" as md
 
 @internal
@@ -154,7 +154,7 @@ fn spanOf(value: map, style: string, to: string, part: int): Span {
 // A formula written again from what was read, so nothing else can be in it.
 fn formulaOf(source: string, part: int): string {
     var found = ""
-    try { found = latex.mathSource(latex.math(source)) } catch latex.MathError as err { wrong(part, "the formula '{source->slice(0, 80)}' cannot be read. {err.message}") }
+    try { found = maths.mathSource(maths.math(source)) } catch maths.MathError as err { wrong(part, "the formula '{source->slice(0, 80)}' cannot be read. {err.message}") }
     // Every format reads it again, and spaces and braces can make it longer.
     if found.length > 2000 { wrong(part, "the formula '{source->slice(0, 80)}' has {found.length} characters with its spaces, and at most 2000 fit. Write it as several") }
     return found
@@ -978,6 +978,665 @@ export fn markdown(self: Document, source: string, values: map? = null, down: in
     return add(self, converted(within(self), blocks, 0, blocks.length, slots), down: down)
 }
 
+// LaTeX
+
+// The text comes from anywhere. It is read as data: no command defines another,
+// reads a file or runs, and one that is not known here is an error.
+
+// The characters of one text, its commands, braces and lines, and how deep
+// lists, quotes and groups go. A level of them takes up to 3 calls.
+@internal
+export const MOST_LATEX: int = 65536
+@internal
+export const MOST_TOKENS: int = 9000
+@internal
+export const MOST_NEST: int = 12
+
+// The text in pieces that lose nothing: a command as `\section*`, a mark such
+// as `\{` or `$`, a line end, and the words between. An empty one stands at the
+// end. `tokens` is read by place, so a list of them must fit.
+fn latexTokens(source: string): list<string> {
+    var tokens: list<string> = []
+    var held = ""
+    var state = ""
+    var from = 0
+    let marks = "\{\}[]$%~\n\\"
+    while from < source.length {
+        for char in source->slice(from, from + 8000)->chars() {
+            if tokens.length >= MOST_TOKENS { tooLarge("commands, braces and lines", tokens.length + 1, MOST_TOKENS, "Write the rest as a second document.") }
+            if state == "\\" {
+                held += char
+                if LETTERS->contains(char) {
+                    state = "name"
+                    continue
+                }
+                tokens->push(held)
+                held = ""
+                state = ""
+                continue
+            }
+            if state == "name" {
+                if LETTERS->contains(char) {
+                    held += char
+                    continue
+                }
+                state = ""
+                if char == "*" {
+                    tokens->push(held + char)
+                    held = ""
+                    continue
+                }
+                tokens->push(held)
+                held = ""
+            }
+            if marks->contains(char) {
+                if held != "" { tokens->push(held) }
+                held = ""
+                if char == "\\" {
+                    held = char
+                    state = "\\"
+                } else {
+                    tokens->push(char)
+                }
+                continue
+            }
+            held += char
+            // Words are cut after a space, so a dash or a quote mark stays whole.
+            if held.length >= 200 and char == " " or held.length >= 4000 {
+                tokens->push(held)
+                held = ""
+            }
+        }
+        from += 8000
+    }
+    if held != "" { tokens->push(held) }
+    tokens->push("")
+    return tokens
+}
+
+// What is read: the tokens, the pictures that figures name, and the number of
+// the first part for errors.
+struct Reading { tokens: list<string>, pictures: map, part: int }
+struct Parts { doc: Document, at: int }
+struct Run { spans: list<Span>, at: int }
+
+fn lineOf(reading: Reading, at: int): int => reading.tokens->slice(0, at)->countOf("\n") + 1
+
+fn latexWrong(reading: Reading, at: int, problem: string): string {
+    return wrong(reading.part, "line {lineOf(reading, at)} of the LaTeX: {problem}")
+}
+
+fn unread(reading: Reading, at: int, what: string): string {
+    return latexWrong(reading, at, "{what->slice(0, 60)} is not LaTeX that a document reads here. Write that part with calls of the document, or leave it out")
+}
+
+fn isSpace(token: string): bool => token != "" and token != "\n" and token->isBlank()
+
+fn isWords(token: string): bool => token != "" and not token->startsWith("\\") and not "\{\}[]$%~\n"->contains(token)
+
+fn spaced(reading: Reading, from: int): int {
+    var at = from
+    while isSpace(reading.tokens[at]) { at += 1 }
+    return at
+}
+
+// Past a comment, which takes the end of its line with it.
+fn commented(reading: Reading, from: int): int {
+    var at = from
+    while not (reading.tokens[at] in ["", "\n"]) { at += 1 }
+    return reading.tokens[at] == "" ? at : at + 1
+}
+
+// Past spaces, line ends and comments.
+fn blanked(reading: Reading, from: int): int {
+    var at = from
+    while true {
+        let token = reading.tokens[at]
+        if token == "%" {
+            at = commented(reading, at)
+        } else if token == "\n" or isSpace(token) {
+            at += 1
+        } else {
+            return at
+        }
+    }
+    return at
+}
+
+// The next token that is `mark`, outside a comment.
+fn closing(reading: Reading, from: int, mark: string, what: string): int {
+    var at = from
+    while reading.tokens[at] != mark {
+        if reading.tokens[at] == "" { latexWrong(reading, from - 1, "{what} is never closed with {mark}") }
+        at = reading.tokens[at] == "%" ? commented(reading, at) : at + 1
+    }
+    return at
+}
+
+// The `\}` of the group that opens at `open`. In an address `%` is a letter.
+fn braced(reading: Reading, open: int, comments: bool = true): int {
+    var deep = 0
+    var at = open
+    while true {
+        let token = reading.tokens[at]
+        if token == "" { latexWrong(reading, open, "a \{ is never closed with \}") }
+        if comments and token == "%" {
+            at = commented(reading, at)
+            continue
+        }
+        if token == "\{" { deep += 1 }
+        if token == "\}" {
+            deep -= 1
+            if deep == 0 => return at
+        }
+        at += 1
+    }
+    return at
+}
+
+// The `\{` of a command's text, after the command at `at`.
+fn opened(reading: Reading, at: int): int {
+    let open = spaced(reading, at + 1)
+    let command: string = reading.tokens[at]
+    if reading.tokens[open] != "\{" { latexWrong(reading, at, "{command} needs its text in braces: {command}\{...\}") }
+    return open
+}
+
+fn raw(reading: Reading, from: int, to: int): string => reading.tokens->slice(from, to)->join("")
+
+// Past an `[option]`, or the same place.
+fn optioned(reading: Reading, from: int): int {
+    let at = spaced(reading, from)
+    return reading.tokens[at] == "[" ? closing(reading, at + 1, "]", "an option") + 1 : from
+}
+
+// The `\end\{name\}` of an environment whose text is used as written.
+fn ending(reading: Reading, from: int, name: string): int {
+    let tokens = reading.tokens
+    var at = from
+    while tokens[at] != "" {
+        if tokens[at] == "\\end" and tokens[at + 1] == "\{" and tokens[at + 2] == name and tokens[at + 3] == "\}" => return at
+        at += 1
+    }
+    latexWrong(reading, from, "\\begin\{{name}\} has no \\end\{{name}\}")
+    return at
+}
+
+// An id of a LaTeX label. `eq:area` and `fig.owl` become `eq-area` and `fig-owl`.
+fn labelId(label: string): string {
+    var id = ""
+    for char in label->trim()->slice(0, 60)->chars() {
+        id += (LETTERS + DIGITS + "_-")->contains(char) ? char : "-"
+    }
+    return id != "" and LETTERS->contains(id->slice(0, 1)) ? id : "id-" + id
+}
+
+fn idAt(reading: Reading, at: int): string {
+    let open = opened(reading, at)
+    return labelId(raw(reading, open + 1, braced(reading, open)))
+}
+
+fn worded(spans: list<Span>, text: string, style: string, to: string): list<Span> {
+    var out = spans
+    var words = text
+    while words->contains("  ") { words = words->replace("  ", " ") }
+    if words->startsWith(" ") and (out.length == 0 or out[out.length - 1].text->endsWith(" ") or out[out.length - 1].text->endsWith("\n")) {
+        words = words->slice(1)
+    }
+    if words == "" => return out
+    if out.length > 0 {
+        let last = out[out.length - 1]
+        if last.style == style and style != "$" and last.to == to and last->get("note", null) == null and last.text != "" {
+            out[out.length - 1] = spanFrom(last.text + words, style, to)
+            return out
+        }
+    }
+    out->push(spanFrom(words, style, to))
+    return out
+}
+
+fn ligatured(text: string): string {
+    if not (text->contains("-") or text->contains("`") or text->contains("'")) => return text
+    return text->replace("---", "—")->replace("--", "–")->replace("``", "“")->replace("''", "”")
+}
+
+// What stands between two marks of a formula, without comments.
+fn mathBetween(reading: Reading, from: int, to: int): string {
+    var out: list<string> = []
+    var at = from
+    while at < to {
+        let token = reading.tokens[at]
+        if token == "%" {
+            at = commented(reading, at)
+            continue
+        }
+        out->push(token == "\n" ? " " : token)
+        at += 1
+    }
+    return out->join("")->trim()
+}
+
+// The words of the tokens between two places, in one look.
+fn latexRun(reading: Reading, from: int, to: int, style: string, link: string, spans: list<Span>, depth: int): list<Span> {
+    if depth > MOST_NEST { latexWrong(reading, from, "the text is more than {MOST_NEST} groups deep") }
+    var out = spans
+    var at = from
+    while at < to {
+        let read = latexPiece(reading, at, style, link, out, depth)
+        out = read.spans
+        at = read.at
+    }
+    return out
+}
+
+fn formulaSpan(reading: Reading, from: int, to: int, link: string, spans: list<Span>): Run {
+    var out = spans
+    out->push(spanFrom(formulaOf(mathBetween(reading, from, to), reading.part), "$", link))
+    return Run(spans: out, at: to + 1)
+}
+
+// The text of the group of a command, and the place after it.
+fn argument(reading: Reading, at: int, style: string, link: string, spans: list<Span>, depth: int): Run {
+    let open = opened(reading, at)
+    let close = braced(reading, open)
+    return Run(spans: latexRun(reading, open + 1, close, style, link, spans, depth + 1), at: close + 1)
+}
+
+fn addressAt(reading: Reading, open: int, close: int): string {
+    let written = raw(reading, open + 1, close)->trim()->replace("\\%", "%")->replace("\\#", "#")->replace("\\_", "_")->replace("\\&", "&")
+    let target = address(written)
+    if target == "" { latexWrong(reading, open, "the link '{written->slice(0, 80)}' has to start with https://, http:// or mailto:") }
+    return target
+}
+
+// A word of running text, a group, a formula in the line or a command.
+fn latexPiece(reading: Reading, at: int, style: string, link: string, spans: list<Span>, depth: int): Run {
+    let token = reading.tokens[at]
+    if token == "%" => return Run(spans: spans, at: commented(reading, at))
+    if token == "~" => return Run(spans: worded(spans, "\u00a0", style, link), at: at + 1)
+    if token == "\n" => return Run(spans: spans.length == 0 ? spans : worded(spans, " ", style, link), at: spaced(reading, at + 1))
+    if token == "\{" {
+        let close = braced(reading, at)
+        return Run(spans: latexRun(reading, at + 1, close, style, link, spans, depth + 1), at: close + 1)
+    }
+    if token == "\}" { latexWrong(reading, at, "a \} has no \{ before it") }
+    if token == "$" => return formulaSpan(reading, at + 1, closing(reading, at + 1, "$", "the formula opened with $"), link, spans)
+    if not token->startsWith("\\") => return Run(spans: worded(spans, ligatured(token), style, link), at: at + 1)
+    if token == "\\(" => return formulaSpan(reading, at + 1, closing(reading, at + 1, "\\)", "the formula opened with \\("), link, spans)
+    if token == "\\\\" {
+        var out = spans
+        out->push(spanFrom("\n", style, link))
+        return Run(spans: out, at: optioned(reading, at + 1))
+    }
+    if token in ["\\ ", "\\,", "\\;", "\\\n"] => return Run(spans: worded(spans, " ", style, link), at: at + 1)
+    if token in ["\\%", "\\&", "\\#", "\\_", "\\$", "\\\{", "\\\}"] => return Run(spans: worded(spans, token->slice(1), style, link), at: at + 1)
+    if token == "\\textbf" => return argument(reading, at, style->contains("b") ? style : style + "b", link, spans, depth)
+    if token in ["\\textit", "\\emph"] => return argument(reading, at, style->contains("i") ? style : style + "i", link, spans, depth)
+    if token == "\\texttt" => return argument(reading, at, style->contains("m") ? style : style + "m", link, spans, depth)
+    if token in ["\\underline", "\\textrm", "\\textsf", "\\mbox"] => return argument(reading, at, style, link, spans, depth)
+    if token == "\\href" or token == "\\url" {
+        let open = opened(reading, at)
+        let close = braced(reading, open, comments: false)
+        let target = addressAt(reading, open, close)
+        if token == "\\url" => return Run(spans: worded(spans, raw(reading, open + 1, close)->trim()->replace("\\", ""), style, target), at: close + 1)
+        let words = spaced(reading, close + 1)
+        if reading.tokens[words] != "\{" { latexWrong(reading, at, "\\href needs an address and words: \\href\{...\}\{...\}") }
+        let end = braced(reading, words)
+        return Run(spans: latexRun(reading, words + 1, end, style, target, spans, depth + 1), at: end + 1)
+    }
+    if token in ["\\ref", "\\eqref", "\\autoref"] {
+        let id = idAt(reading, at)
+        var out = token == "\\eqref" ? worded(spans, "(", style, link) : spans
+        out->push(spanFrom("", style, "#" + id))
+        if token == "\\eqref" { out = worded(out, ")", style, link) }
+        return Run(spans: out, at: braced(reading, opened(reading, at)) + 1)
+    }
+    if token == "\\footnote" {
+        let inner = argument(reading, at, "", "", [], depth)
+        var out = spans
+        let note: Span = {text: "", style: style, to: "", note: inner.spans}
+        out->push(note)
+        return Run(spans: out, at: inner.at)
+    }
+    if token == "\\label" => return Run(spans: spans, at: braced(reading, opened(reading, at)) + 1)
+    if token in ["\\cite", "\\citep", "\\citet"] { latexWrong(reading, at, "a document has no bibliography for {token}. Write the source in the text, or in a \\footnote") }
+    let word = token == "\\LaTeX" ? "LaTeX" : token == "\\TeX" ? "TeX" : token == "\\ldots" or token == "\\dots" ? "…" : token == "\\textbackslash" ? "\\" : token == "\\quad" or token == "\\qquad" ? " " : ""
+    if word == "" and not (token in ["\\noindent", "\\centering"]) { unread(reading, at, token) }
+    // A command word takes the space after it, and an empty group ends it.
+    var out = word == "" ? spans : worded(spans, word, style, link)
+    if reading.tokens[at + 1] == "\{" and reading.tokens[at + 2] == "\}" => return Run(spans: out, at: at + 3)
+    let next = reading.tokens[at + 1]
+    if not isWords(next) => return Run(spans: out, at: at + 1)
+    var rest = next
+    while rest->startsWith(" ") { rest = rest->slice(1) }
+    return Run(spans: worded(out, ligatured(rest), style, link), at: at + 2)
+}
+
+fn flushed(doc: Document, spans: list<Span>, centred: bool): Document {
+    var out = spans
+    if out.length > 0 {
+        let last = out[out.length - 1]
+        if last.style != "$" and last->get("note", null) == null and last.text->endsWith(" ") {
+            out[out.length - 1] = spanFrom(last.text->slice(0, last.text.length - 1), last.style, last.to)
+        }
+    }
+    if out->filter(fn(span) => not span.text->isBlank() or span.to != "" or span->get("note", null) != null).length == 0 => return doc
+    return text(doc, out, align: centred ? Align.center : null)
+}
+
+fn displayed(doc: Document, source: string, id: string, counted: bool, part: int): Document {
+    let clean = formulaOf(source, part)
+    // -1 asks for a number without an id to point at.
+    return put(doc, Part.formula(source: clean, id: idOf(id, part), number: counted and id == "" ? -1 : 0), clean.length * (MOST_BYTES->divFloor(MOST_FORMULAS) + 2) + id.length * 2 + 160)
+}
+
+fn equation(reading: Reading, from: int, to: int, name: string, doc: Document): Document {
+    var source: list<string> = []
+    var id = ""
+    var at = from
+    while at < to {
+        let token = reading.tokens[at]
+        if token == "\\label" {
+            id = idAt(reading, at)
+            at = braced(reading, opened(reading, at)) + 1
+        } else if token == "%" {
+            at = commented(reading, at)
+        } else {
+            source->push(token == "\n" ? " " : token)
+            at += 1
+        }
+    }
+    var body = source->join("")->trim()
+    if name->startsWith("align") { body = "\\begin\{aligned}" + body + "\\end\{aligned}" }
+    return displayed(doc, body, id, not name->endsWith("*") and name != "displaymath", reading.part)
+}
+
+// The place of a command in a figure, or -1.
+fn commandAt(reading: Reading, from: int, to: int, command: string): int {
+    var at = from
+    while at < to {
+        if reading.tokens[at] == command => return at
+        at = reading.tokens[at] == "%" ? commented(reading, at) : at + 1
+    }
+    return -1
+}
+
+fn figure(reading: Reading, from: int, to: int, doc: Document): Document {
+    let image = commandAt(reading, from, to, "\\includegraphics")
+    if image < 0 { latexWrong(reading, from, "a figure needs its image: \\includegraphics\{file.png\}") }
+    let after = optioned(reading, image + 1)
+    let options = after == image + 1 ? "" : raw(reading, spaced(reading, image + 1) + 1, after - 1)
+    let open = spaced(reading, after)
+    if reading.tokens[open] != "\{" { latexWrong(reading, image, "\\includegraphics needs the name of its file in braces") }
+    let name = raw(reading, open + 1, braced(reading, open))->trim()
+    let data = reading.pictures->get(name, null)
+    if data->type() != "bytes" { latexWrong(reading, image, "the picture '{name->slice(0, 80)}' was not passed. Read the file and pass pictures: \{\"its name\": its bytes\}") }
+    var share = 0.0
+    if options->contains("width=") {
+        let width = options->after("width=")->before(",")->trim()
+        for unit in ["\\textwidth", "\\linewidth"] {
+            if width->endsWith(unit) {
+                let factor = width->slice(0, width.length - unit.length)->trim()
+                share = factor == "" ? 1.0 : factor->toNumber(-1) * 1.0
+            }
+        }
+    }
+    var caption: list<Span> = []
+    let says = commandAt(reading, from, to, "\\caption")
+    if says >= 0 {
+        let start = optioned(reading, says + 1) - 1
+        let words = opened(reading, start)
+        caption = latexRun(reading, words + 1, braced(reading, words), "", "", [], 1)
+    }
+    let label = commandAt(reading, from, to, "\\label")
+    let alt = said(caption)->isBlank() ? name : said(caption)
+    return picture(doc, data, alt: alt, caption: caption, width: share, path: name, id: label < 0 ? "" : idAt(reading, label))
+}
+
+// The place after `\end\{name\}`, which has to stand at `at`.
+fn closed(reading: Reading, at: int, name: string): int {
+    if reading.tokens[at] != "\\end" { latexWrong(reading, at, "\\begin\{{name}\} has no \\end\{{name}\}") }
+    let open = opened(reading, at)
+    let close = braced(reading, open)
+    let found = raw(reading, open + 1, close)->trim()
+    if found != name { latexWrong(reading, at, "\\begin\{{name}\} is closed by \\end\{{found->slice(0, 40)}\}") }
+    return close + 1
+}
+
+fn texEnvironment(reading: Reading, at: int, doc: Document, depth: int, centred: bool): Parts {
+    let open = opened(reading, at)
+    let close = braced(reading, open)
+    let name = raw(reading, open + 1, close)->trim()
+    let from = close + 1
+    if name == "document" or name == "center" {
+        let read = latexParts(reading, from, name, false, doc, depth + 1, centred or name == "center")
+        return Parts(doc: read.doc, at: closed(reading, read.at, name))
+    }
+    if name == "quote" or name == "quotation" {
+        let read = latexParts(reading, from, name, false, within(doc), depth + 1, false)
+        return Parts(doc: quote(doc, read.doc), at: closed(reading, read.at, name))
+    }
+    if name == "itemize" or name == "enumerate" {
+        var items: list = []
+        var place = blanked(reading, from)
+        while reading.tokens[place] == "\\item" {
+            let read = latexParts(reading, place + 1, name, true, within(doc), depth + 1, false)
+            items->push(read.doc)
+            place = read.at
+        }
+        if items.length == 0 { latexWrong(reading, place, "only \\item can start the text of \\begin\{{name}\}") }
+        return Parts(doc: list(doc, items, style: name == "enumerate" ? ListStyle.numbers : ListStyle.bullets), at: closed(reading, place, name))
+    }
+    let known = name in ["verbatim", "figure", "equation", "equation*", "displaymath", "align", "align*"]
+    if not known { unread(reading, at, "\\begin\{{name}\}") }
+    let end = ending(reading, from, name)
+    if name == "verbatim" {
+        var body = raw(reading, from, end)
+        while body->startsWith("\n") { body = body->slice(1) }
+        while body->endsWith("\n") { body = body->slice(0, body.length - 1) }
+        return Parts(doc: code(doc, body), at: end + 4)
+    }
+    if name == "figure" => return Parts(doc: figure(reading, from, end, doc), at: end + 4)
+    return Parts(doc: equation(reading, from, end, name, doc), at: end + 4)
+}
+
+fn levelOf(command: string): int => command == "\\section" ? 1 : command == "\\subsection" ? 2 : command == "\\subsubsection" ? 3 : 0
+
+// Parts up to the `\end` of the environment, or in a list up to the next
+// `\item`. Both are left for the caller.
+fn latexParts(reading: Reading, from: int, inside: string, inList: bool, into: Document, depth: int, centred: bool): Parts {
+    if depth > MOST_NEST { latexWrong(reading, from, "lists, quotes and other environments are more than {MOST_NEST} deep") }
+    var doc = into
+    var spans: list<Span> = []
+    // The levels of the sections that are open, so a lone `\subsection` is one
+    // of the first level.
+    var levels: list<int> = []
+    var at = from
+    while true {
+        if spans.length == 0 {
+            while reading.tokens[at] == "\n" or isSpace(reading.tokens[at]) { at += 1 }
+        }
+        let token = reading.tokens[at]
+        if token == "" {
+            if inside != "" { latexWrong(reading, at, "\\begin\{{inside}\} has no \\end\{{inside}\}") }
+            break
+        }
+        if token == "\\end" or token == "\\item" and inList { break }
+        if token == "\n" or token == "%" {
+            // A line with nothing on it ends a paragraph.
+            let next = token == "%" ? commented(reading, at) : at + 1
+            let first = spaced(reading, next)
+            if reading.tokens[first] == "\n" {
+                doc = flushed(doc, spans, centred)
+                spans = []
+                at = first
+            } else {
+                if token == "\n" and spans.length > 0 { spans = worded(spans, " ", "", "") }
+                at = first
+            }
+            continue
+        }
+        let display = token == "\\[" or token == "$" and reading.tokens[at + 1] == "$"
+        let name = token->endsWith("*") ? token->slice(0, token.length - 1) : token
+        let level = levelOf(name)
+        let block = display or level > 0 or token in ["\\begin", "\\par", "\\newpage", "\\clearpage", "\\pagebreak", "\\tableofcontents", "\\hrule", "\\documentclass", "\\usepackage", "\\item", "\\smallskip", "\\medskip", "\\bigskip"]
+        if not block {
+            let read = latexPiece(reading, at, "", "", spans, 0)
+            spans = read.spans
+            at = read.at
+            continue
+        }
+        doc = flushed(doc, spans, centred)
+        spans = []
+        if display {
+            let start = token == "\\[" ? at + 1 : at + 2
+            let mark = token == "\\[" ? "\\]" : "$"
+            let end = closing(reading, start, mark, "the formula opened on its own line")
+            if mark == "$" and reading.tokens[end + 1] != "$" { latexWrong(reading, at, "the formula opened with $$ is never closed with $$") }
+            doc = displayed(doc, mathBetween(reading, start, end), "", false, reading.part)
+            at = mark == "$" ? end + 2 : end + 1
+        } else if level > 0 {
+            let words = argument(reading, at, "", "", [], 0)
+            while levels.length > 0 and levels->last() >= level { levels->pop() }
+            levels->push(level)
+            var after = blanked(reading, words.at)
+            var id = ""
+            if reading.tokens[after] == "\\label" {
+                id = idAt(reading, after)
+                after = braced(reading, opened(reading, after)) + 1
+            }
+            doc = heading(doc, words.spans, level: levels.length, id: id, numbered: name == token)
+            at = after
+        } else if token == "\\begin" {
+            let read = texEnvironment(reading, at, doc, depth, centred)
+            doc = read.doc
+            at = read.at
+        } else if token == "\\documentclass" or token == "\\usepackage" {
+            // A whole file was passed: its settings are those of the document.
+            let open = spaced(reading, optioned(reading, at + 1))
+            if reading.tokens[open] != "\{" { latexWrong(reading, at, "{token} needs a name in braces") }
+            at = braced(reading, open) + 1
+        } else {
+            if token == "\\item" { latexWrong(reading, at, "\\item works only inside \\begin\{itemize\} or \\begin\{enumerate\}") }
+            if token == "\\newpage" or token == "\\clearpage" or token == "\\pagebreak" { doc = pageBreak(doc) }
+            if token == "\\tableofcontents" { doc = contents(doc) }
+            if token == "\\hrule" { doc = rule(doc) }
+            if token == "\\smallskip" { doc = space(doc, 3) }
+            if token == "\\medskip" { doc = space(doc, 6) }
+            if token == "\\bigskip" { doc = space(doc, 12) }
+            at += 1
+        }
+    }
+    return Parts(doc: flushed(doc, spans, centred), at: at)
+}
+
+// The letters of all formulas. Reading them is the slow part.
+fn latexFormulas(tokens: list<string>): int {
+    var letters = 0
+    var inside = false
+    var verbatim = false
+    for i in 0..tokens.length {
+        let token = tokens[i]
+        if token == "verbatim" and i > 1 and tokens[i - 1] == "\{" { verbatim = tokens[i - 2] == "\\begin" }
+        if verbatim { continue }
+        if token == "$" or token == "\\[" or token == "\\]" or token == "\\(" or token == "\\)" {
+            inside = not inside
+        } else if token in ["equation", "equation*", "displaymath", "align", "align*"] and i > 1 and tokens[i - 1] == "\{" {
+            inside = tokens[i - 2] == "\\begin"
+        } else if inside {
+            letters += token.length
+        }
+    }
+    return letters
+}
+
+/// Parts from LaTeX: sections, paragraphs, lists, quotes, code, formulas, figures, footnotes, references and the usual text commands.
+/// Text of a whole `.tex` file works too: `\documentclass` and `\usepackage` are passed over. Nothing in it runs or reads a file.
+/// A figure takes its picture from `pictures`, by the name in `\includegraphics`. `down` lowers the headings by that many levels.
+/// Throws DocumentError for a command or environment that is not read, with its line, and TooLarge over 65,536 characters or 9,000 commands, braces and lines.
+@example {
+    let doc = document.new(numbered: true)->latex('\section{Bees} We counted \textbf{40}.')
+    assert(doc->toText() == "1 Bees\n======\n\nWe counted 40.\n")
+}
+export fn latex(self: Document, source: string, pictures: map? = null, down: int = 0): Document {
+    let at = next(self)
+    if source.length > MOST_LATEX { tooLarge("letters in one LaTeX text", source.length, MOST_LATEX, "Read it in parts.") }
+    let ready = plain(source->replace("\r\n", "\n")->replace("\r", "\n")->replace("\t", "    "))
+    let reading = Reading(tokens: latexTokens(ready), pictures: pictures ?? {}, part: at)
+    let letters = latexFormulas(reading.tokens)
+    if letters > MOST_FORMULAS { tooLarge("letters in formulas", letters, MOST_FORMULAS, "Write the rest as a second document.") }
+    let read = latexParts(reading, 0, "", false, down == 0 ? self : within(self), 0, false)
+    if reading.tokens[read.at] != "" { latexWrong(reading, read.at, "an \\end has no \\begin before it") }
+    return down == 0 ? read.doc : add(self, read.doc, down: down)
+}
+
+// Counting
+
+// Text without code and formulas, whose letters are not words.
+fn prose(spans: list<Span>): string => spans->filter(fn(span) => not (span.style->contains("m") or span.style->contains("$")))->map(.text)->join("")
+
+// A word is what spaces part and has a letter or digit. The text is taken in
+// pieces, so the list of them stays short.
+fn wordCount(text: string): int {
+    let whole = text->replace("\n", " ")->replace("\u00a0", " ")
+    var count = 0
+    var from = 0
+    while from < whole.length {
+        var pieces = whole->slice(from, from + 16000)->split(" ")
+        var step = 16000
+        if from + step < whole.length and pieces.length > 1 {
+            step -= pieces->last().length
+            pieces->pop()
+        }
+        count += pieces->filter(fn(piece) => piece->words().length > 0).length
+        from += step
+    }
+    return count
+}
+
+fn wordsInParts(parts: list<Part>): int {
+    var count = 0
+    for made in parts {
+        count += match made {
+            Part.heading(spans, any, any, any, any) => wordCount(prose(spans)),
+            Part.text(spans, any) => wordCount(prose(spans)),
+            Part.items(items, any, any) => wordsInItems(items),
+            Part.quote(parts, by) => wordsInParts(parts) + wordCount(prose(by)),
+            Part.table(table) => wordsInTable(table),
+            Part.picture(picture) => wordCount(prose(picture.caption)),
+            Part.columns(columns) => wordsInColumns(columns),
+            any => 0
+        }
+    }
+    return count
+}
+
+fn wordsInItems(items: list<Item>): int {
+    var count = 0
+    for item in items { count += wordCount(prose(item.spans)) + wordsInParts(item.parts) }
+    return count
+}
+
+fn wordsInColumns(columns: list<Column>): int {
+    var count = 0
+    for column in columns { count += wordsInParts(column.parts) }
+    return count
+}
+
+fn wordsInTable(table: Table): int {
+    var count = wordCount(prose(table.caption))
+    for row in 0..table.cells.length->divFloor(table.columns) {
+        for column in 0..table.columns { count += wordCount(prose(cell(table, row, column))) }
+    }
+    return count
+}
+
+/// How many words the parts have, without formulas and code. The title and the lines below it are not parts, and footnotes are not counted.
+@example {
+    assert(document.new()->text(["Two words, ", document.math('x = 1'), "."])->words() == 2)
+}
+export fn words(self: Document): int => wordsInParts(partsOf(self))
+
 // Numbers, references and footnotes
 
 // The headings, tables, pictures and formulas of some parts, in the order of the page.
@@ -1035,7 +1694,7 @@ fn markOf(made: Part): Mark => match made {
     Part.heading(spans, level, id, any, counted) => Mark(kind: "h", id: id, level: level, counted: counted, text: said(spans)->replace("\n", " ")),
     Part.table(table) => Mark(kind: "t", id: table.id, level: 0, counted: table.id != "" or table.caption.length > 0, text: ""),
     Part.picture(picture) => Mark(kind: "p", id: picture.id, level: 0, counted: picture.id != "" or picture.caption.length > 0, text: ""),
-    Part.formula(any, id, any) => Mark(kind: "f", id: id, level: 0, counted: id != "", text: ""),
+    Part.formula(any, id, number) => Mark(kind: "f", id: id, level: 0, counted: id != "" or number != 0, text: ""),
     any => Mark(kind: "", id: "", level: 0, counted: false, text: "")
 }
 
@@ -1181,9 +1840,10 @@ fn donePicture(picture: Picture, turn: Turn, at: int): Done {
     return Done(made: Part.picture(picture: Picture(data: picture.data, kind: picture.kind, width: picture.width, height: picture.height, alt: picture.alt, caption: below.spans, share: picture.share, path: picture.path, align: picture.align, id: picture.id, number: counted ? turn.pictures + 1 : 0)), turn: next, notes: below.notes)
 }
 
-fn doneFormula(source: string, id: string, turn: Turn): Done {
-    let next = Turn(headings: turn.headings, targets: turn.targets, heading: turn.heading, tables: turn.tables, pictures: turn.pictures, formulas: turn.formulas + (id == "" ? 0 : 1), notes: turn.notes)
-    return Done(made: Part.formula(source: source, id: id, number: id == "" ? 0 : turn.formulas + 1), turn: next, notes: [])
+fn doneFormula(source: string, id: string, wanted: int, turn: Turn): Done {
+    let counted = id != "" or wanted != 0
+    let next = Turn(headings: turn.headings, targets: turn.targets, heading: turn.heading, tables: turn.tables, pictures: turn.pictures, formulas: turn.formulas + (counted ? 1 : 0), notes: turn.notes)
+    return Done(made: Part.formula(source: source, id: id, number: counted ? turn.formulas + 1 : 0), turn: next, notes: [])
 }
 
 fn settledPart(made: Part, turn: Turn, at: int): Done => match made {
@@ -1194,7 +1854,7 @@ fn settledPart(made: Part, turn: Turn, at: int): Done => match made {
     Part.columns(columns) => doneColumns(columns, turn, at),
     Part.table(table) => doneTable(table, turn, at),
     Part.picture(picture) => donePicture(picture, turn, at),
-    Part.formula(source, id, any) => doneFormula(source, id, turn),
+    Part.formula(source, id, number) => doneFormula(source, id, number, turn),
     any => Done(made: made, turn: turn, notes: [])
 }
 
@@ -1381,7 +2041,7 @@ fn room(text: string, marks: list<string>, most: int): string {
 fn escaped(text: string): string => room(text, ["&", "<", ">", '"', "'"], 5)->replace("&", "&amp;")->replace("<", "&lt;")->replace(">", "&gt;")->replace('"', "&quot;")->replace("'", "&#39;")
 
 fn spanHtml(span: Span): string {
-    if span.style == "$" => return linkHtml(span.to, latex.mathml(span.text))
+    if span.style == "$" => return linkHtml(span.to, maths.mathml(span.text))
     if span.style == "n" => return '<sup><a class="note" id="from.' + span.to + '" href="#note.' + span.to + '">' + span.to + "</a></sup>"
     var html = room(escaped(span.text), ["\n"], 3)->replace("\n", "<br>")
     for mark in span.style->chars() {
@@ -1396,7 +2056,7 @@ fn linkHtml(url: string, html: string): string {
     return to == "" ? html : '<a href="' + escaped(to) + '">' + html + "</a>"
 }
 
-fn formulaHtml(source: string, id: string, number: int): string => '<div class="formula"' + idHtml(id) + ">" + latex.mathml(source, block: true) + (number == 0 ? "" : '<span class="number">(' + "{number}" + ")</span>") + "</div>"
+fn formulaHtml(source: string, id: string, number: int): string => '<div class="formula"' + idHtml(id) + ">" + maths.mathml(source, block: true) + (number == 0 ? "" : '<span class="number">(' + "{number}" + ")</span>") + "</div>"
 
 fn spansHtml(spans: list<Span>): string {
     var out: list<string> = []
@@ -2173,7 +2833,7 @@ fn partTex(made: Part, look: Look): string => match made {
     Part.code(text, any) => codeTex(text),
     Part.table(table) => tableTex(table, look),
     Part.picture(picture) => pictureTex(picture, look),
-    Part.formula(source, id, any) => id == "" ? "\\[" + source + "\\]" : environment("equation", "\\label\{" + id + "\}" + source),
+    Part.formula(source, id, number) => number == 0 ? "\\[" + source + "\\]" : environment("equation", (id == "" ? "" : "\\label\{" + id + "\}") + source),
     Part.contents(title, depth) => "\{\\setcounter\{tocdepth\}\{{depth}\}\\renewcommand\{\\contentsname\}\{" + texOf(title) + "\}\\tableofcontents\}",
     Part.columns(columns) => columnsTex(columns, look),
     Part.space(gap) => "\\vspace*\{" + points(gap) + "\}",

@@ -64,6 +64,8 @@ Each gives a document, so every call below works on it, and every format takes i
 | `->columns([left, right], widths: [2, 1])` | Text or parts side by side |
 | `->add(part, down: 1)` | Everything of another document or part. `down` lowers its headings |
 | `->lines(["a", "b"])`, `->pageBreak()`, `->rule()`, `->space(document.mm(10))` | Lines, a new page, a line across, some room |
+| `->latex(text, pictures:, down:)` | [LaTeX](#latex) as parts |
+| `->words()` | How many words the parts have, without formulas and code |
 
 | Words inside a text, heading, cell or entry | |
 | --- | --- |
@@ -138,6 +140,50 @@ echo letter->toText()
 
 One call takes 65,536 characters. `down: 1` lowers its headings. `^[A note]` is a footnote, `$x^2$` a formula, and `[#all]` the number of the part with that id. Contents and page breaks are calls, not Markdown.
 
+## LaTeX
+
+`->latex(text)` reads LaTeX into parts, so a paper becomes HTML, Markdown, PDF or Word without a LaTeX engine.
+
+```kscript
+import "kscript/document" as document
+import "kscript/pdf" as pdf
+
+let paper = document.article(title: "Bees")->latex(```text
+\section{Results}\label{sec:results}
+Bees visited \textbf{40} flowers, or $n = 40$.
+\begin{itemize}
+  \item Clover
+  \item Thyme
+\end{itemize}
+```)
+echo paper->toMarkdown()
+echo paper->words()
+echo pdf.pages(paper)
+```
+
+For a `.tex` file write `->latex(io.readText("paper.tex"))`, with `import "kscript/io" as io` and `--read`. To save, give the bytes of `pdf.bytes` or `word.bytes` to `io.writeBytes`.
+
+| Read | Commands |
+| --- | --- |
+| Sections | `\section`, `\subsection`, `\subsubsection`, with `*` for no number |
+| Text | `\textbf \textit \emph \texttt \underline \textrm \textsf \mbox`, `\href`, `\url`, `\footnote`, `\\`, `~`, `--`, ` ``…'' `, `% comments` |
+| Signs | `\% \& \# \_ \$ \{ \}`, `\LaTeX \TeX \ldots \dots \textbackslash \quad \qquad` |
+| Formulas | `$…$`, `\(…\)`, `\[…\]`, `$$…$$`, `equation`, `align`, `displaymath`, with [these commands](../kscript-latex/README.md#formulas) |
+| Environments | `itemize`, `enumerate`, `quote`, `quotation`, `center`, `verbatim`, `figure`, `document` |
+| References | `\label`, `\ref`, `\eqref`, `\autoref`. A label such as `eq:area` becomes the id `eq-area` |
+| Layout | `\tableofcontents`, `\newpage`, `\clearpage`, `\hrule`, `\smallskip \medskip \bigskip`, `\par` |
+
+| Rule | Detail |
+| --- | --- |
+| Anything else | A `DocumentError` with its line, such as for `\input`, `\def`, `\maketitle`, a table or `\cite`. Nothing is dropped without a word |
+| Title | `\documentclass` and `\usepackage` are passed over. Set the title and author on the document |
+| Figures | A text cannot read files. Pass `pictures: {"owl.png": bytes}` for `\includegraphics{owl.png}` |
+| Numbers | Sections count with `numbered: true`, which `article` and `report` set. `equation` and `align` always count |
+| Headings | `down: 1` lowers them |
+| Size | 65,536 characters, 9,000 commands, braces and lines, and 12 groups or environments inside each other |
+
+A ` ```latex ` block of [kscript/latex](../kscript-latex/README.md) holds up to 8,192 characters. Use ` ```text ` for a longer paper.
+
 ## Formats
 
 | Call | Gives |
@@ -182,4 +228,4 @@ try {
 }
 ```
 
-LaTeX output was read and checked, but not compiled in our tests. It is made for Western letters: Arabic, Chinese or an emoji needs another engine and font. Tests: [documents.test.kscript](../../tests/documents.test.kscript) and [documents.py](../../tests/documents.py).
+LaTeX output was read and checked, but not compiled in our tests. It is made for Western letters: Arabic, Chinese or an emoji needs another engine and font. Tests: [documents.test.kscript](../../tests/documents.test.kscript), [documents-latex.test.kscript](../../tests/documents-latex.test.kscript) and [documents.py](../../tests/documents.py).
