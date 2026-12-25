@@ -492,6 +492,33 @@ def empty_postgres(url, name):
     return urllib.parse.urlsplit(url)._replace(path=f"/{name}").geturl()
 
 
+def guests(cli, provider, project):
+    """Without sign-in a guest reads and changes nothing, on both executors. Then the owner opens the policies."""
+    exe = project.root.with_suffix(".closed")
+    project.run("lock", "main.kscript")
+    project.run("lock", "main.kscript", "--env", "dev")
+    project.run("build", "main.kscript", "--out", exe, "--locked")
+    folder = project.root.with_name(f"{project.root.name}-closed")
+    folder.mkdir()
+    service = Path(shutil.copy2(provider, folder))
+    config = folder / "kscript-services.json"
+    config.touch(mode=0o600)
+    config.write_text(json.dumps({"database": str(folder / "app.db")}), encoding="utf-8")
+    project.run("db", "migrate", "--service", str(service))
+    for command in ([exe, "--serve", "--listen", "127.0.0.1:0", "--service", str(service)],
+                    [cli, "serve", "main.kscript", "--port", "0", "--service", str(service), "--locked"]):
+        with listening(command, project.root) as (_, address):
+            assert call(address, "GET", "/api/books")[0] == 200
+            for method, path in (("POST", "/api/books"), ("POST", "/api/categories")):
+                for data in ({"title": "A", "author_id": 1}, {}):
+                    assert call(address, method, path, data)[0] == 403, (method, path, data)
+        count("programs in which a guest changed nothing")
+    for policy in (project.root / "policies").glob("*.kscript"):
+        text = policy.read_text(encoding="utf-8")
+        assert text.count("=> false") == 3, text
+        policy.write_text(text.replace("=> false", "=> true"), encoding="utf-8")
+
+
 def served(cli, provider, work, postgres=None):
     """The files on both executors, with a database that stays."""
     name, fields = MODELS["every type"]
@@ -500,6 +527,7 @@ def served(cli, provider, work, postgres=None):
     project.make("model", name, *fields, "--all")
     project.make("model", "Author", "name:string", "--migration", "--controller")
     project.make("model", "Book", "title:string", "author:Author", "--all")
+    guests(cli, provider, project)
     signed = Project(cli, provider, work / "signed", MAIN, SIGNED, PLAIN | {"kscript/auth"})
     signed.make("model", "Book", "title:string", "--all")
     signed.put("seed.kscript", SEED)

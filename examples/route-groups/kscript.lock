@@ -72,8 +72,8 @@
       "manifest": {
         "listenDelegated": true,
         "name": "kscript/routes",
-        "sha256": "49d2bc65ef0015c631d5ee47396f5b8f4933d75f8723513d74b36972de0fc177",
-        "version": "0.6.0-rc.17"
+        "sha256": "53f69b959c1e636ac44599122e4ea4ca36cf3d2e1c6ac77c2ff274487806601f",
+        "version": "0.6.0-rc.19"
       },
       "sha256": "1d692e07582fdbb819306bec95a2f2093d3119321f1736937798277cffd9d74e"
     },

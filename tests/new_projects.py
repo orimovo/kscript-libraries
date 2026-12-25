@@ -220,6 +220,25 @@ def ask(address, path, data=None, form=None):
         return error.code, error.read().decode()
 
 
+def guests(address, pages):
+    """Without sign-in a guest reads, and changes nothing."""
+    assert ask(address, "/api/notes")[0] == 200
+    for data in ({"text": "Milk"}, {}):
+        status, body = ask(address, "/api/notes", data)
+        assert status == 403, (status, body)
+    if pages:
+        assert ask(address, "/")[0] == 200 and ask(address, "/", form={"text": "Milk"})[0] == 403
+    assert json.loads(ask(address, "/api/notes")[1])["total"] == 0
+
+
+def opened(root):
+    """The owner lets guests change notes, as the guide of the project says."""
+    file = root / "policies/note.kscript"
+    text = file.read_text(encoding="utf-8")
+    assert text.count("=> false") == 3, text
+    file.write_text(text.replace("=> false", "=> true"), encoding="utf-8")
+
+
 def notes(address, text, pages):
     """Saves a note and reads it, with a request and with the form."""
     assert ask(address, "/api/health") == (200, "ok")
@@ -260,6 +279,14 @@ def one_command(install):
     text = (project.root / "README.md").read_text(encoding="utf-8")
     assert " ".join(serve) in commands(text) and "{{" not in text, text
     line = [cli, *serve[1:], "--port", "0"]
+    closed = project.root.with_name(f"shop-closed{SUFFIX}")
+    project.run("build", "main.kscript", "--out", str(closed), "--locked")
+    with serving(line, project.root, install.env) as (address, said):
+        assert any("0001_create_notes" in each for each in said), said
+        guests(address, True)
+        tried["servers"] += 1
+    shutil.rmtree(project.root / ".kscript/services")
+    opened(project.root)
     with serving(line, project.root, install.env) as (address, said):
         assert any("0001_create_notes" in each for each in said), said
         notes(address, "Milk", True)
@@ -279,6 +306,7 @@ def one_command(install):
     project.run("lock", "--env", "dev")
     with serving(line, project.root, install.env) as (address, said):
         assert any("0002_" in each for each in said) and not any("0001_" in each for each in said), said
+        # A model without a policy asks nobody, and the command said so.
         assert ask(address, "/api/books", {"title": "Dune"})[0] == 201
     broken = project.root / "database/migrations/0003_broken.kscript"
     broken.write_text('import "kscript/migration" as migration\n\nexport migration broken {\n    rename("nothing", "something")\n}\n')
@@ -294,9 +322,12 @@ def one_command(install):
         assert not any("0001_" in each for each in said) and ask(address, "/api/notes")[0] == 503
     # As a built program, with the migrations run by the command.
     project.run("db", "migrate", "--service", str(program))
+    env = install.env | {"KSCRIPT_ENV": "prod"}
+    with serving([str(closed), "--serve", "--listen", "127.0.0.1:0", "--service", str(program)], install.work, env) as (address, _):
+        guests(address, True)
+        tried["built programs"] += 1
     built = project.root.with_name(f"shop-built{SUFFIX}")
     project.run("build", "main.kscript", "--out", str(built), "--locked")
-    env = install.env | {"KSCRIPT_ENV": "prod"}
     with serving([str(built), "--serve", "--listen", "127.0.0.1:0", "--service", str(program)], install.work, env) as (address, _):
         notes(address, "Bread", True)
         tried["built programs"] += 1
@@ -346,7 +377,7 @@ def plan_of(project, target, database):
     """What is planned for a target, checked against the choices of the project."""
     made = project.run("make", "docker" if target == "docker" else "deploy", *([] if target == "docker" else ["--to", target]), "--add")
     file = f"environments/{'docker' if target == 'docker' else 'production'}.kscript"
-    assert file in made["files"] and any("policies/note.kscript" in note for note in made["notes"]) == (database != "none"), made
+    assert file in made["files"] and not any("policies/note.kscript" in note for note in made["notes"]), made
     text = (project.root / file).read_text(encoding="utf-8")
     assert "{{" not in text and not any(word in json.dumps(made) for word in project.secrets())
     for line in made["next"]:
@@ -477,6 +508,8 @@ def deployments(install, quick):
     open_ = Project(install, "open", "--api")
     routes = open_.root / "routes/api.kscript"
     named = lambda file: file in " ".join(open_.run("make", "deploy", "--to", "fly", "--add", "--dry-run")["notes"])
+    assert not named("policies/note.kscript")
+    opened(open_.root)
     assert named("policies/note.kscript") and not named("routes/api.kscript")
     text = routes.read_text(encoding="utf-8").replace("routes {\n", 'routes {\n    post("/clear", clear)\n', 1)
     routes.write_text(text.replace("fn health()", 'fn clear(): string => "gone"\n\nfn health()'), encoding="utf-8")
@@ -490,6 +523,7 @@ def deployments(install, quick):
             other = other.replace(name, "NAME")
         assert ours == other, (ours, other)
     assert new.check(True) > 0
+    opened(new.root)
     # Two places to deploy to, and still one that `kscript serve` means.
     with serving([str(install.cli), "serve", "--port", "0", "--service", "local"], new.root, install.env) as (address, _):
         notes(address, "Milk", False)
@@ -500,6 +534,7 @@ def deployments(install, quick):
 def as_the_image_does(project):
     """Builds both programs as the image does, and starts them in its order."""
     install, bin_ = project.install, project.root.with_name("image")
+    opened(project.root)
     bin_.mkdir()
     for entry, name in (("main.kscript", "worker"), ("database/migrate.kscript", "migrate")):
         project.run("build", entry, "--out", str(bin_ / f"{name}{SUFFIX}"), "--env", "prod", "--locked")
@@ -528,6 +563,7 @@ environment live(extends: production) { run(as: site, entry: "main.kscript") }
 def production(install):
     """The local service never starts for production, whoever names it."""
     project = Project(install, "guarded", "--api")
+    opened(project.root)
     made = project.root / ".kscript"
     project.run("lib", "add", "kscript/run")
     (project.root / "environments").mkdir()
@@ -601,6 +637,7 @@ def database(given, password):
 
 def postgres(install, given):
     project = Project(install, "orders", "--api", "--database", "postgres")
+    opened(project.root)
     values = project.root / ".env"
     line = [str(install.cli), "serve", "--port", "0", "--service", "local"]
     if WINDOWS:

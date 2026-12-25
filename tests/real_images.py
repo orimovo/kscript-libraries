@@ -130,11 +130,12 @@ def beside(cli, root, env, service):
 
 def new_project(cli, service, root):
     """`kscript make app` with PostgreSQL, and the command that its guide names, twice."""
-    from new_projects import Install, ask, serving
+    from new_projects import Install, ask, opened, serving
 
     root.mkdir()
     install = Install(Path(cli), service, root)
     made = install.run("make", "app", "shop", "--api", "--database", "postgres", "--docker", "--port", "18750")
+    opened(root / "shop")
     [line] = [line for line in made["next"] if line.startswith("kscript serve")]
     volumes = set(docker("volume", "ls", "--quiet").split())
     try:

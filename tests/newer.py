@@ -34,7 +34,7 @@ def understands(cli):
     with tempfile.TemporaryDirectory() as tmp:
         for name, source in (("library.kscript", LIBRARY), ("main.kscript", PROGRAM)):
             (Path(tmp) / name).write_text(source, encoding="utf-8")
-        found = subprocess.run([cli, "check", "main.kscript"], cwd=tmp, capture_output=True).returncode == 0
+        found = subprocess.run([str(Path(cli).resolve()), "check", "main.kscript"], cwd=tmp, capture_output=True).returncode == 0
     if not found:
         print("Skipped: the models of this tree need the next KScript release")
     return found
