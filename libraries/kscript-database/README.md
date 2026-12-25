@@ -101,7 +101,7 @@ echo database.migrate()
 | --- | --- |
 | `refused` | Something would be lost. The message names it |
 | `stale_schema` | A file changed after it ran, stands before one that ran, or somebody changed the tables. The message says which |
-| Another code | The database refused a step. The message names the file, the statement of it and the code, such as `sql_no_column`. Never the database's own text, which can quote a row. The statement's number is its place in what `--plan` shows. Needs `kscript-services` 0.1.0-rc.30 |
+| Another code | The database refused a step. The message names the file, the statement of it and the code, such as `sql_no_column`. The database's own text can quote a row, so it is not in the message: `kscript db` writes it beside the result only for a database on this machine, outside production and CI. The statement's number is its place in what `--plan` shows. Needs `kscript-services` 0.1.0-rc.30 |
 
 ```kscript
 import "kscript/orm" as orm
