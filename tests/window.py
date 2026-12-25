@@ -159,6 +159,17 @@ fn view(now: More): ui.Element => ui.column([
 echo ui.window("More", More(), view)->toJson()
 '''
 
+# Lists in the rows of a list, which gets a new key now and then.
+LISTS = '''import "kscript/desktop" as ui
+fn deep(name: string): ui.Element => ui.column([ui.list(1000, fn(at) => ui.text("{at}"))], key: name)
+fn view(n: int): ui.Element => ui.column([
+    ui.button("Next", fn() => n + 1),
+    ui.column([ui.list(2, fn(at) => deep(["a", "b"][at]), key: "n{n}")], scroll),
+    ui.button("Back", fn() => 0),
+])
+echo ui.window("Lists", 0, view)
+'''
+
 LIST = '''import "kscript/desktop" as ui
 fn view(now: int): ui.Element => ui.column([
     ui.text("{now}"),
@@ -553,6 +564,19 @@ def main():
     assert output == "507", output
     rows = [drawn(calls, at)["children"][1]["children"][0] for at in range(4)]
     assert [(each["from"], len(each["children"])) for each in rows] == [(490, 30), (490, 30), (99990, 10), (99990, 10)]
+
+    # A list inside a row with a key follows the person too.
+    inner = [TOP, step(1, 3, "column"), step(0, 1, "list", key="n0"), step(1, 2, "column", key="b"), step(0, 1, "list")]
+    outer = lambda key: [TOP, step(1, 3, "column"), step(0, 1, "list", key=key)]
+    other = lambda n, at, label: {"n": n, "kind": "click", "path": [TOP, step(at, 3, "button", label)]}
+    _, calls, _ = play(kscript, LISTS, [
+        {"n": 1, "kind": "seen", "path": inner, "first": 500, "last": 509},
+        # Another list takes its place. What was seen of the first one is not
+        # kept for ever, so that one starts at its top when it is back.
+        other(2, 0, "Next"), {"n": 3, "kind": "seen", "path": outer("n1"), "first": 0, "last": 1}, other(4, 2, "Back"),
+    ])
+    rows = lambda at: drawn(calls, at)["children"][1]["children"][0]["children"][1]["children"][0]["from"]
+    assert [rows(at) for at in range(4)] == [490, 0, 0, 0], calls
 
     # Too much for one window ends neither the window nor the script.
     more = {"kind": "click", "path": [TOP, step(1, 2, "button", "More")]}

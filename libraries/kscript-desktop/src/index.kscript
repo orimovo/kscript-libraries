@@ -194,7 +194,10 @@ fn built(element: Element, seen: map, place: string): Element {
     if row != null {
         let ends = near(place, element.shown, seen)
         var rows: list<Element> = []
-        for at in ends[0]..ends[1] { rows = rows->push(built(row(at), seen, "{place}/{at}")) }
+        for at in ends[0]..ends[1] {
+            let made = row(at)
+            rows = rows->push(built(made, seen, "{place}/{known(made.shown, at)}"))
+        }
         return Element(shown: element.shown->set("from", ends[0]), children: rows)
     }
     let children = element.children
@@ -202,6 +205,19 @@ fn built(element: Element, seen: map, place: string): Element {
     var next: list<Element> = []
     for child in children { next = next->push(built(child, seen, "{place}/{known(child.shown, next.length)}")) }
     return Element(shown: element.shown, children: next, onClick: element.onClick)
+}
+
+// What the person saw of the lists that are still there. A window stays open for
+// hours, and a list with a new key every time would add to it for ever.
+fn still(element: Element, place: string, seen: map): map {
+    let here = seen->get(place, null)
+    var kept: map = here == null or element.shown.kind != "list" ? {} : {}->set(place, here)
+    let children = element.children ?? []
+    let from = element.shown->get("from", 0)
+    for at in 0..children.length {
+        for name, value in still(children[at], "{place}/{known(children[at].shown, from + at)}", seen) { kept = kept->set(name, value) }
+    }
+    return kept
 }
 
 fn tree(element: Element): map {
@@ -330,7 +346,7 @@ fn opened<T>(title: string, state: T, view: fn(T): Element, size: map, frame: Fr
         if not reply.ok => throw Desktop "{refusal(reply.code)}"
         let event: map = reply.values[0]->parseJson()
         if event.kind == "closed" { return now }
-        if event.kind == "seen" { seen = seen->set(placed(event.path), {first: event.first, last: event.last}) }
+        if event.kind == "seen" { seen = still(shown, "", seen)->set(placed(event.path), {first: event.first, last: event.last}) }
         let used = find(shown, event.path)
         let result = hostGuard(fn() => step(used, event, now, view, seen))
         if result.ok {
