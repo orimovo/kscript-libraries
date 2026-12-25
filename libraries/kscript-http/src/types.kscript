@@ -1,12 +1,14 @@
 export type StatusCode with [int] { min: 100, max: 599 }
 export enum Method { GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS }
-export enum SameSite { Strict, Lax }
+export enum SameSite { Strict, Lax, None }
 export type CookieAge with [int] { min: 0, max: 31536000 }
-// Path=/ is always set, and so is Secure: `secure: false` is only for a browser
-// on this computer while developing. sameSite defaults to Strict and httpOnly
-// to true. A domain must be listed in the root manifest's http.cookieDomains.
+// `path` is Path=/ unless said otherwise. Secure is set: `secure: false` is only
+// for a browser on this computer while developing. sameSite defaults to Strict
+// and httpOnly to true. ⚠️ With `sameSite: SameSite.None` the browser sends the
+// cookie with requests from any site, and it must stay Secure. A domain must be
+// listed in the root manifest's http.cookieDomains.
 // Without maxAge the browser forgets the cookie when it closes, and 0 deletes it.
-export interface Cookie { name: string, value: string, maxAge?: CookieAge, sameSite?: SameSite, httpOnly?: bool, domain?: string, secure?: bool }
+export interface Cookie { name: string, value: string, maxAge?: CookieAge, sameSite?: SameSite, httpOnly?: bool, domain?: string, secure?: bool, path?: string }
 /// A file below the `--read` folder, from `file(name)`. It is sent only while
 /// it still has this size and age.
 export struct File {

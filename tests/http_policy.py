@@ -29,7 +29,8 @@ POLICY = {
 BAD_HEADERS = ("cors", "server", "refresh", "sniff", "letters", "empty", "cookie", "length", "encoding", "connection", "type", "frame", "location", "crlf", "lf",
                "nul", "name", "oversize", "csp", "cache", "referrer", "opener", "permissions", "wrong-key",
                "challenge-status", "challenge", "duplicate")
-BAD_COOKIES = ("name", "reserved", "reserved-case", "value", "crlf", "domain", "subdomain", "host-domain", "twice", "many")
+BAD_COOKIES = ("name", "reserved", "reserved-case", "value", "crlf", "domain", "subdomain", "host-domain", "twice", "many",
+               "none-sign-in", "path", "path-attribute", "path-host")
 BAD_SESSIONS = ("none", "lower", "upper", "missing", "twice", "crlf", "space")
 BAD_REDIRECTS = ("host", "suffix", "userinfo", "port", "query", "crlf", "http", "relative")
 

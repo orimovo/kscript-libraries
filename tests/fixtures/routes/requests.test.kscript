@@ -12,6 +12,7 @@ fn listed(page: int = 1, draft: string = "no"): string => "{page} [{draft}]"
 fn keep(): web.Response => routes.text("ok")
     ->addCookie({name: "visit", value: "a b;é%20"})
     ->addCookie({name: "plain", value: "a-b.c", maxAge: 60})
+    ->addCookie({name: "embed", value: "1", sameSite: http.SameSite.None, path: "/widget"})
 fn kept(request: http.Request): string => http.cookie(request, "visit") ?? "-"
 fn fresh(): web.Response => routes.text("the same")->withHeader("Cache-Control", "private, no-cache")
 fn changing(): web.Response => routes.text("never kept")

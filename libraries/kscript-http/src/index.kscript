@@ -323,7 +323,7 @@ export fn receive(largest: int = 0): Request {
         if not raw->containsOnly("\t !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz\u007b|}~") { return rejected(badRequest, method) }
         let name = key->lower()
         if headers->has(name) or name == "transfer-encoding" or name == "upgrade" {
-            if name == "transfer-encoding" { hostTell("A request with Transfer-Encoding answers 400: the client has to send Content-Length", false) }
+            if name == "transfer-encoding" { hostTell("A request with this Transfer-Encoding answers 400: the server reads only chunked, alone and without Content-Length", false) }
             return rejected(badRequest, method)
         }
         headers = headers->set(name, raw->trim())
@@ -644,7 +644,10 @@ fn cookieLines(cookies: list<Cookie>): string {
         if domain != "" {
             if lower->startsWith("__host-") or not declared("cookieDomains", domain) => throw HttpResponse "Cookie domain is not allowed"
         }
-        let id = "{name};{domain}"
+        let path: string = cookie.path ?? "/"
+        if not path->startsWith("/") or path.length > 256 or not path->containsOnly(letters + "-._~/%") => throw HttpResponse "A cookie path starts with / and has letters, digits and -._~%"
+        if path != "/" and lower->startsWith("__host-") => throw HttpResponse "A __Host- cookie has the path /"
+        let id = key(cookie)
         if id in seen => throw HttpResponse "Duplicate cookie"
         seen = seen->push(id)
         let age = cookie.maxAge == null ? "" : "; Max-Age={cookie.maxAge ?? 0}"
@@ -654,7 +657,10 @@ fn cookieLines(cookies: list<Cookie>): string {
         let hidden: bool = cookie.httpOnly ?? true
         let plain = cookie.secure == false
         if plain and not isDeveloping() => throw HttpResponse "A cookie without Secure is for developing on this computer"
-        var line = "Set-Cookie: {name}={value}; Path=/{age}{plain ? "" : "; Secure"}; SameSite={site}"
+        // Another site sends such a cookie, so no sign-in and no plain one has it.
+        if site == SameSite.None and plain => throw HttpResponse "A cookie with SameSite=None must be Secure"
+        if site == SameSite.None and lower->startsWith("__host-oidc") => throw HttpResponse "A sign-in cookie never has SameSite=None"
+        var line = "Set-Cookie: {name}={value}; Path={path}{age}{plain ? "" : "; Secure"}; SameSite={site}"
         if hidden { line += "; HttpOnly" }
         if domain != "" { line += "; Domain={domain}" }
         lines += line + "\r\n"
@@ -662,12 +668,18 @@ fn cookieLines(cookies: list<Cookie>): string {
     return lines
 }
 
+// Two cookies are one when name, domain and path are.
+fn key(cookie: Cookie): string {
+    let path: string = cookie.path ?? "/"
+    return "{cookie.name};{cookie.domain ?? ""}{path == "/" ? "" : ";" + path}"
+}
+
 /// Adds a cookie to the answer of this request, whichever function sends it. A
-/// later one with the same name and domain takes its place, and a server error
+/// later one with the same name, domain and path takes its place, and a server error
 /// sends none. At most 8. Throws once the answer has been sent.
 export fn addCookie(cookie: Cookie) {
     let line = cookieLines([cookie])
-    if not hostCookie("{cookie.name};{cookie.domain ?? ""}", line) => throw HttpResponse "No cookie can be added: the answer has been sent, or has 8 already"
+    if not hostCookie(key(cookie), line) => throw HttpResponse "No cookie can be added: the answer has been sent, or has 8 already"
 }
 
 /// The value of a cookie that this request has added until now.

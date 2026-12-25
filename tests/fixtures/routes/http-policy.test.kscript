@@ -39,6 +39,10 @@ fn badCookie(kind: string): web.Response {
     if kind == "domain" => return oneCookie("a", "1", "evil.test")
     if kind == "subdomain" => return oneCookie("a", "1", "sub.outcoded.test")
     if kind == "host-domain" => return oneCookie("__Host-a", "1", "outcoded.test")
+    if kind == "none-sign-in" => return routes.text("ok")->addCookie({name: "__Host-oidc-login", value: "1", sameSite: http.SameSite.None})
+    if kind == "path" => return routes.text("ok")->addCookie({name: "a", value: "1", path: "x"})
+    if kind == "path-attribute" => return routes.text("ok")->addCookie({name: "a", value: "1", path: "/a; Domain=evil.test"})
+    if kind == "path-host" => return routes.text("ok")->addCookie({name: "__Host-a", value: "1", path: "/a"})
     if kind == "twice" => return oneCookie("a", "1", "")->addCookie(cookie("a", "2", 60, ""))
     var many = routes.text("ok")
     for i in 1..10 { many = many->addCookie(cookie("c{i}", "1", 60, "")) }

@@ -49,6 +49,7 @@ def cookies(address):
     assert lines == [
         "visit=a%20b%3B%C3%A9%2520; Path=/; Secure; SameSite=Strict; HttpOnly",
         "plain=a-b.c; Path=/; Max-Age=60; Secure; SameSite=Strict; HttpOnly",
+        "embed=1; Path=/widget; Secure; SameSite=None; HttpOnly",
     ], lines
     for sent, seen in (("visit=a%20b%3B%C3%A9%2520", "a b;é%20"), ("visit=100%", "100%"), ("visit=%zz", "%zz"),
                        ("visit=%C3", "%C3"), ("visit=a; visit=b", "-"), ("other=1", "-")):
@@ -108,8 +109,24 @@ def held_back(address):
         answer = exchange(expect)
         assert answer.startswith(b"HTTP/1.1 200") and answer.endswith(b"\r\n\r\n4"), answer
     assert exchange(b"nothing").startswith(b"HTTP/1.1 417")
-    chunked = ask(address, "/notes", "POST", {**FORM, "Transfer-Encoding": "chunked"})
-    assert chunked.status == 400, chunked
+
+
+def chunks(address):
+    def exchange(more, body):
+        with socket.create_connection(address, timeout=10) as client:
+            client.sendall(b"POST /notes HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+                           b"Transfer-Encoding: chunked\r\n" + more + b"\r\n" + body)
+            got = b""
+            while chunk := client.recv(65536):
+                got += chunk
+            return got
+
+    answer = exchange(b"", b"5\r\ntext=\r\n4\r\nheld\r\n0\r\n\r\n")
+    assert answer.startswith(b"HTTP/1.1 200") and answer.endswith(b"\r\n\r\n4"), answer
+    for more, body, status in ((b"Content-Length: 5\r\n", b"", b"400"), (b"", b"5;x=1\r\ntext=\r\n0\r\n\r\n", b"400"),
+                               (b"", b"fffffff\r\n", b"413")):
+        answer = exchange(more, body)
+        assert answer.startswith(b"HTTP/1.1 " + status), (more, body, answer)
 
 
 def run(kscript, root):
@@ -149,6 +166,7 @@ def run(kscript, root):
             tags(address)
             forms(address, 8192)
             held_back(address)
+            chunks(address)
             assert server.poll() is None
         print(f"Verified requests on {name}", flush=True)
 
