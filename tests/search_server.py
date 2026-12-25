@@ -22,6 +22,7 @@ KEY = "test-key-0123456789abcdef"
 # Texts that would open the filter if a quote or a backslash ended its quotes.
 TRICK = 'x" OR pages > 0 OR shelf = "'
 SLASH = 'a\\" OR pages > 0 OR shelf = "\\'
+BACK = "b\\c"
 MAIN = r"""import "kscript/search-server" as searchserver
 
 struct Book { id: int, title: string, shelf: string, pages: int, code: hidden string }
@@ -39,7 +40,7 @@ echo books
 done(books, books->configure(searchable: ["title"], filterable: ["pages", "shelf"], sortable: ["pages"]))
 let rows = [
     Book(id: 1, title: "Dune", shelf: "a", pages: 412, code: "hush"),
-    Book(id: 2, title: "Emma", shelf: "b", pages: 474, code: "hush"),
+    Book(id: 2, title: "Emma", shelf: BACK, pages: 474, code: "hush"),
     Book(id: 3, title: "Dune Messiah", shelf: TRICK, pages: 256, code: "hush")
 ]
 done(books, books->put(rows) ?? 0)
@@ -52,6 +53,8 @@ echo ids(books->find("", filter: "shelf = ?", values: [SLASH]))
 let second = books->find("", sort: ["pages:asc"], limit: 2, page: "2")
 echo "{ids(second)} {second.total} {second.page}/{second.lastPage} {second.hasMore}"
 echo books->find("emma", page: "-1 OR 1").page
+echo ids(books->find("", filter: "shelf = ?", values: [BACK]))
+echo ids(books->find("", filter: "shelf = ?", values: [" A "]))
 echo books->status().documents
 done(books, books->forget(2))
 echo books->status().documents
@@ -67,12 +70,23 @@ fn refused(books: searchserver.Index, what: string): string {
     if what == "sort" { let done = books->find("x", sort: ["pages:asc,title:desc"]) catch searchserver.SearchServerError => return err.code }
     if what == "id" { let done = books->forget("1/../../keys") catch searchserver.SearchServerError => return err.code }
     if what == "map" { let done = books->find("x", filter: "shelf = ?", values: [{a: 1}]) catch searchserver.SearchServerError => return err.code }
+    if what == "single" { let done = books->find("x", filter: "shelf = '?'", values: ["a"]) catch searchserver.SearchServerError => return err.code }
+    if what == "double" { let done = books->find("x", filter: "shelf = \"?\"", values: ["a"]) catch searchserver.SearchServerError => return err.code }
+    if what == "escaped" { let done = books->find("x", filter: "shelf = \"\\?\"", values: ["a"]) catch searchserver.SearchServerError => return err.code }
+    if what == "long" { let done = books->find("x", filter: "shelf = ?", values: ["\\"->repeat(600000)]) catch searchserver.SearchServerError => return err.code }
+    if what == "many" {
+        var many: list<string> = []
+        for i in 0..100 { many = many->push("x"->repeat(1000)) }
+        let done = books->find("x", filter: "shelf IN ?", values: [many]) catch searchserver.SearchServerError => return err.code
+    }
+    if what == "null" { let done = books->forget(null) catch searchserver.SearchServerError => return err.code }
     return "answered"
 }
 echo refused(searchserver.index("books", url: ORIGIN, key: "wrong-key-0123456789"), "key")
-for what in ["filter", "values", "sort", "id", "map"] { echo refused(books, what) }
+for what in ["filter", "values", "sort", "id", "map", "single", "double", "escaped", "long", "many", "null"] { echo refused(books, what) }
 """
-REFUSED = ["invalid_api_key 403", "filter", "filter", "sort", "invalid_document_id", "filter"]
+REFUSED = ["invalid_api_key 403", "filter", "filter", "sort", "invalid_document_id", "filter",
+           "filter", "filter", "filter", "filter", "filter", "invalid_document_id"]
 
 
 class Fake(BaseHTTPRequestHandler):
@@ -113,7 +127,7 @@ def run(kscript, provider, origin, work):
         deps[f"kscript/{slug}"] = {"path": f"kscript-{slug}"}
     deps["kscript/client"]["service"] = deps["kscript/search-server"]["service"] = True
     (app / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "dependencies": deps}))
-    source = MAIN.replace("ORIGIN", json.dumps(origin)).replace("KEY,", json.dumps(KEY) + ",").replace("TRICK", json.dumps(TRICK)).replace("SLASH", json.dumps(SLASH))
+    source = MAIN.replace("ORIGIN", json.dumps(origin)).replace("KEY,", json.dumps(KEY) + ",").replace("TRICK", json.dumps(TRICK)).replace("SLASH", json.dumps(SLASH)).replace("BACK", json.dumps(BACK))
     (app / "main.kscript").write_text(source)
     service = Path(shutil.copy2(provider, private / Path(provider).name))
     config = private / "kscript-services.json"
@@ -179,7 +193,7 @@ def real(kscript, provider, work):
         lines = run(kscript, provider, origin, work)
     finally:
         subprocess.run([docker, "stop", name], capture_output=True, timeout=120)
-    expected = ["null", "[3]", "[1, 3]", "[1]", "[3]", "[]", "[2] 3 2/2 false", "1", "3", "2", "[2]", "0", *REFUSED]
+    expected = ["null", "[3]", "[1, 3]", "[1]", "[3]", "[]", "[2] 3 2/2 false", "1", "[]", "[1]", "3", "2", "[2]", "0", *REFUSED]
     assert lines[1:] == expected, lines
     print("kscript/search-server works with the pinned Meilisearch image")
 

@@ -83,10 +83,11 @@ export fn fill(self: Index, rows: list): int? {
     return put(self, rows) ?? emptied
 }
 
-/// Removes one document by its key.
+/// Removes one document by its key: a number or a text.
 export fn forget(self: Index, id: any): int {
+    let kind = id->type()
     let text = "{id}"
-    if not text->matches(/^[A-Za-z0-9_-]+$/) => throw SearchServerError(message: "This is not a key of a document", code: "invalid_document_id", status: 0)
+    if not (kind in ["int", "string", "slug", "uuid"]) or not text->matches(/^[A-Za-z0-9_-]{1,511}$/) => throw SearchServerError(message: "This is not a key of a document", code: "invalid_document_id", status: 0)
     return queued(send(self, http.Method.DELETE, at(self, "/documents/" + text)))
 }
 
@@ -102,24 +103,68 @@ export fn configure(self: Index, searchable: list<string>? = null, filterable: l
     return queued(send(self, http.Method.PATCH, at(self, "/settings"), body: settings->toJson()))
 }
 
+fn unfit(message: string) {
+    throw SearchServerError(message: message, code: "filter", status: 0)
+}
+
+// Checked while a filter grows: a text past the limit of a value ends the
+// program where no `catch` reaches.
+fn bounded(size: int) {
+    if size > 65536 => unfit("A filter holds at most 65536 characters")
+}
+
 // A value as the filter language reads it. Each backslash and quote is paired
 // with a backslash, so no text ends its quotes.
 fn literal(value: any): string {
     let kind = value->type()
     if kind in ["int", "float", "bool"] { return "{value}" }
-    if kind == "list" { return "[" + value->map(fn(part) => literal(part))->join(", ") + "]" }
+    if kind == "list" {
+        var parts: list<string> = []
+        var size = 0
+        for part in value {
+            let written = literal(part)
+            size += written.length + 2
+            bounded(size)
+            parts = parts->push(written)
+        }
+        return "[" + parts->join(", ") + "]"
+    }
     if kind in ["string", "slug", "email", "uuid"] {
         let text = "{value}"
+        if text.length > 1000 => unfit("A text in a filter holds at most 1000 characters")
         return "\"" + text->replace("\\", "\\\\")->replace("\"", "\\\"") + "\""
     }
     throw SearchServerError(message: "A filter takes texts, numbers, booleans and lists of them", code: "filter", status: 0)
 }
 
+// The quotes of a value come with the value, so a `?` within quotes of the
+// filter itself is refused.
+fn unquoted(filter: string) {
+    var quote = ""
+    var skip = false
+    for letter in filter->chars() {
+        if letter == "?" and quote != "" => unfit("Write ? without quotes around it")
+        if skip {
+            skip = false
+        } else if quote == "" {
+            if letter == "\"" or letter == "'" { quote = letter }
+        } else if letter == "\\" {
+            skip = true
+        } else if letter == quote {
+            quote = ""
+        }
+    }
+}
+
 fn filtered(filter: string, values: list): string {
+    unquoted(filter)
     let parts = filter->split("?")
     if parts.length != values.length + 1 => throw SearchServerError(message: "A filter needs one value for each ?", code: "filter", status: 0)
     var text: string = parts[0]
-    for i in 0..values.length { text = text + literal(values[i]) + parts[i + 1] }
+    for i in 0..values.length {
+        text = text + literal(values[i]) + parts[i + 1]
+        bounded(text.length)
+    }
     return text
 }
 
@@ -133,7 +178,7 @@ fn pageNumber(raw: any): int {
 }
 
 /// Searches, with typos forgiven and the best match first: `books->find(q, filter: "pages > ? AND shelf = ?", values: [100, shelf], sort: ["pages:desc"], page: page)`. No text finds everything.
-/// - filter: Written in the program. Each `?` takes one of `values`, so text of a visitor stays a value.
+/// - filter: Written in the program. Each `?` takes one of `values`, so text of a visitor stays a value. Write no quotes around a `?`. `=` and `IN` ignore letter case, outer spaces and character width.
 /// - sort: `field:asc` or `field:desc`, for fields that `configure` made sortable.
 export fn find(self: Index, text: string?, filter: written string? = null, values: list? = null, sort: list<string>? = null, limit: PageSize = 20, page: any = 1): Found {
     let number = pageNumber(page)

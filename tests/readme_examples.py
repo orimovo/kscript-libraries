@@ -37,7 +37,7 @@ INVENTORY = {
        "router run rustfs search service-plan session shared socket static-site storage style systemd test "
        "timezone valkey website xml zip",
     2: "convert crypto html invoice latex math openapi process providers redis release schedule settings "
-       "test-app view word",
+       "search-server test-app view word",
     3: "database desktop docker i18n job sql terminal web",
     4: "calendar graph http orm pdf",
     5: "ai client migration server",
@@ -75,9 +75,11 @@ NEEDS_HOST = {
     "redis:1": "Redis server",
     "redis:2": "Redis server",
     "release:2": "deployed health endpoint",
+    "search-server:1": "Meilisearch server",
+    "search-server:2": "Meilisearch server",
     "socket:1": "upgraded WebSocket connection",
 }
-DELEGATED = set("ai auth client crypto database job mail migration oidc orm queue redis schedule session shared sql worker".split())
+DELEGATED = set("ai auth client crypto database job mail migration oidc orm queue redis schedule search-server session shared sql worker".split())
 
 
 def inventory():
@@ -144,6 +146,8 @@ def context(case, code, first):
         return 'import "kscript/client" as client\n' + first + 'let origin = "https://example.test"\n' + code
     if case in ("sql:2", "view:2"):
         return first + code
+    if case == "search-server:2":
+        return first + 'let q = "dune"\nlet page = "1"\n' + code
     if case == "routes:3":
         return 'import "kscript/routes" as routes\n' + code
     return code + {
@@ -274,6 +278,8 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         (data / "film.mp4").write_bytes(PICTURE * 200000)
         (data / "server.log").write_text("GET /\nGET /tea failed\n" * 60000, encoding="utf-8")
         grants = ["--read", data, "--edit", data]
+    if case.startswith("search-server:"):
+        (app / ".env").write_text("SEARCH_KEY=a-key-of-the-example\n", encoding="utf-8")
     (app / entry).write_text(source, encoding="utf-8")
 
     def run(*args, denied=None):
