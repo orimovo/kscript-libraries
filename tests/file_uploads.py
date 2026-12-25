@@ -245,14 +245,24 @@ def bodies(address):
     assert post(address, "/raw", largest + b"x", "image/png")[0] == 413
 
 
+def stays(data, wanted):
+    """On Windows the file that a large body waits in goes a moment after the answer."""
+    for _ in range(100):
+        found = set(data.iterdir())
+        if found == wanted:
+            return
+        time.sleep(0.05)
+    raise AssertionError(found ^ wanted)
+
+
 def large(address, data):
     big = PNG + os.urandom(2_900_000)
-    before = set(data.iterdir())
+    before = {path for path in data.iterdir() if not path.name.startswith(".kscript-")}
     sent = form(text("title", "Big"), file("photo", "big.png", big), file("note", "n", b"\xff" * 900_000))
     status, _, body = post(address, "/albums", sent)
     assert status == 200 and json.loads(body)["kept"], (status, body)
     assert (data / "kept-big.png").read_bytes() == big
-    assert set(data.iterdir()) == before | {data / "kept-big.png"}
+    stays(data, before | {data / "kept-big.png"})
     # One file is too large for its type, and the others make room for it.
     assert problems(address, "/albums", text("title", "t"), file("photo", "a", PNG + b"\0" * 3_000_000)) == ["photo"]
     # A whole file as a value, which the answer has around it a little more.
@@ -281,7 +291,7 @@ def large(address, data):
     # The files of a list count too, and a limit no form can have.
     assert post(address, "/several", form(*[file("files", "x", big)] * 2))[0::2] == (200, b"2")
     assert post(address, "/albums", sent[:-4] + b"----")[0] == 400
-    assert set(data.iterdir()) == before | {data / "kept-big.png"}
+    stays(data, before | {data / "kept-big.png"})
 
 
 def crowded(address):
