@@ -18,9 +18,9 @@ The test runs the site in the VM and as a standalone program, on loopback, with 
 
 ## Run it
 
-1. Copy both files. Install the packages that [`tests/accounts.py`](../../tests/accounts.py) lists in `WEB`. Add `"service": true` to `kscript/auth`, `"listen": true` to `kscript/routes`, and `"http": {"referrerPolicy": ["same-origin"]}` to the root manifest.
-2. Set `origin` to the public HTTPS address of the site, and put a TLS proxy in front that keeps `Host`, `Origin` and the `Sec-Fetch` headers.
-3. Set up the provider for [links by mail](../../services/README.md#mail-links-to-people), with the same address as `site`.
+1. Copy both files. Install the packages that [`tests/accounts.py`](../../tests/accounts.py) lists in `WEB`. Add `"service": true` to `kscript/auth`, `"listen": true` to `kscript/routes`, and `"http": {"origin": "https://accounts.example", "referrerPolicy": ["same-origin"]}` to the root manifest.
+2. Use your own public HTTPS address as `origin`, and put a TLS proxy in front that keeps `Host`, `Origin` and the `Sec-Fetch` headers.
+3. Set up the provider for [links by mail](../../services/README.md#mail-links-to-people), with the same address as `site`. While you develop with `--env local` that can be `http://localhost:8000` without `sendgrid`: the messages stay in the outbox.
 
 ```sh
 kscript lock main.kscript

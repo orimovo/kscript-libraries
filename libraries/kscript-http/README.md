@@ -110,6 +110,7 @@ Save this handler as `main.kscript`, refresh the lock and run `kscript serve --l
 | `body` | UTF-8 text of the declared byte length. An absent Content-Length means an empty body. |
 | `bytes` | The body when it is not text, such as a picture sent on its own. `body` is then empty, and otherwise this is null. A type that says text, such as JSON or a plain form, must be UTF-8 or answers 400. |
 | `parts` | The fields of a [form with files](#take-a-form-with-files). `body` is then empty. |
+| `site` | The `http.origin` of `kscript.json` when the request came to it, and an empty text when it came to another host. Null without that key. See [the address of the site](#the-address-of-the-site). |
 
 `http.respond(request, status, body, contentType, allow)` defaults to an empty body, `text/plain` and `GET, HEAD`. Use named arguments to skip defaults. Supported response types are `text/plain`, `text/html`, `application/json` and `application/xml`. Supply valid encoded data for that type. Escape untrusted values in HTML. Encoding a response as JSON or XML remains the application's responsibility.
 
@@ -198,6 +199,21 @@ Any other name, a repeated name, a control or non-ASCII character or a longer va
 `cookies:` takes up to 8 `http.Cookie` records. `Secure` and `Path=/` are fixed, `sameSite` defaults to `Strict` (or `Lax`), `httpOnly` defaults to `true` and `maxAge` is at most one year. `domain` must be a `cookieDomains` entry. Names starting `__Host-kscript` are reserved for `setCookie:`. A reply with any cookie needs `no-store` or a `private…` cache value.
 
 `location:` also takes `https://` URLs whose origin is a `redirectOrigins` entry. The [manifest form](https://github.com/orimovo/kscript-lang/blob/main/docs/security.md#loosening-http-defaults) is in the security guide. Only the root application can declare it.
+
+## The address of the site
+
+`"http": {"origin": "https://shop.example"}` in the root `kscript.json` names the public address. An environment can have its own. `request.site` then says whether a request came to it.
+
+| Request | `request.site` |
+| --- | --- |
+| `Host: shop.example` | `https://shop.example` |
+| Another name, another port or another spelling | An empty text |
+| Without `origin` in `kscript.json` | Null |
+| `http://localhost`, `127.0.0.1` or `[::1]`, from this computer, for a program that runs from source with `--env local` or `--env dev` | `http://localhost:8000` |
+
+- The `Host` header is only compared. `X-Forwarded-Host` is never read.
+- A request with `Forwarded`, `Via`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto` or `X-Real-IP` is not from this computer.
+- Only on such a localhost address, cookies lose `Secure`, and `__Host-NAME` is `local-8000-NAME` in the browser. Your code reads and writes `__Host-NAME`. A built program never does this.
 
 ## Deploy behind a reverse proxy
 

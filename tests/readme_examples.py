@@ -39,7 +39,7 @@ INVENTORY = {
     5: "mail orm",
     6: "component",
     7: "queue",
-    8: "auth",
+    9: "auth",
     10: "routes",
 }
 # Not UTF-8 text.
@@ -305,7 +305,7 @@ def exercise(cli, version, service, root, case, code, first):
         run("test", entry)
     elif case == "web:2":
         run("test", entry)
-    elif case.startswith(("http:", "web:", "routes:")) or case == "auth:3":
+    elif case.startswith(("http:", "web:", "routes:")) or case in ("auth:3", "auth:4"):
         public = []
         if case == "http:2":
             (app / "public").mkdir()
@@ -336,6 +336,10 @@ def exercise(cli, version, service, root, case, code, first):
                     else:
                         verify(reply, status, body)
             elif case == "auth:3":
+                # Nobody is signed in, so the handler never runs.
+                verify(send(address, b"GET /me HTTP/1.1\r\n" + HOST + b"\r\n"), 401)
+                verify(send(address, b"POST /me HTTP/1.1\r\n" + HOST + b"Content-Length: 0\r\n\r\n"), 401)
+            elif case == "auth:4":
                 # Nobody is signed in, so no session service is needed.
                 verify(send(address, b"GET /sign-in HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"Sign in")
                 verify(send(address, b"GET /account HTTP/1.1\r\n" + HOST + b"\r\n"), 403)

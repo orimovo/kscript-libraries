@@ -19,8 +19,8 @@ The test runs the shop in the VM and as a standalone program, on loopback, with 
 
 ## Run it
 
-1. Copy the four files. Install the packages that [`tests/sessions.py`](../../tests/sessions.py) lists in `WEB`. Add `"service": true` to `kscript/auth` and `kscript/sql`, `"listen": true` to `kscript/routes`, and `"http": {"referrerPolicy": ["same-origin"]}` to the root manifest.
-2. Set `origin` to the public HTTPS address, and put a TLS proxy in front that keeps `Host`, `Origin` and the `Sec-Fetch` headers.
+1. Copy the four files. Install the packages that [`tests/sessions.py`](../../tests/sessions.py) lists in `WEB`. Add `"service": true` to `kscript/auth` and `kscript/sql`, `"listen": true` to `kscript/routes`, and `"http": {"origin": "https://shop.example", "referrerPolicy": ["same-origin"]}` to the root manifest.
+2. Use your own public HTTPS address as `origin`, and put a TLS proxy in front that keeps `Host`, `Origin` and the `Sec-Fetch` headers. To look around on your own computer, run from source with `--env local` and open `http://localhost`.
 3. Give the [provider](../../services/README.md) an `identity` and a `database` file.
 
 ```sh

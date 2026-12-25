@@ -28,7 +28,7 @@ Visit [the sample shelf](http://127.0.0.1:8000/) or [its French version](http://
 
 ## Run the private shelf
 
-Set `origin` in [main.kscript](main.kscript) to the fixed public HTTPS origin. Forward Host, Origin, fetch metadata and cookies unchanged through a trusted TLS proxy. Keep the listener private. Follow the [browser account guidance](../../libraries/kscript-auth/README.md#browser-sessions), including address verification and request limits before opening registration to the public.
+Set `http.origin` in [kscript.json](kscript.json) to the fixed public HTTPS origin. Forward Host, Origin, fetch metadata and cookies unchanged through a trusted TLS proxy. Keep the listener private. Follow the [browser account guidance](../../libraries/kscript-auth/README.md#browser-sessions), including address verification and request limits before opening registration to the public.
 
 Give each process its own trusted provider executable with a private `kscript-services.json` beside it. Use absolute paths outside the project. Use the following configuration for the web provider.
 

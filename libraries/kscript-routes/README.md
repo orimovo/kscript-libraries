@@ -387,7 +387,7 @@ kscript serve main.kscript --write photos --read photos --locked
 
 ### Notes
 
-Only `application/json` with no charset or `charset=utf-8` is read as JSON. A guard runs before the body is read. `routes` checks no origin for either body kind, so a signed-in route still calls `auth.browserPost(request, origin, input.csrf)`. For a list or other JSON root, ask for `request: http.Request` and call `request.body->parseJson()`.
+Only `application/json` with no charset or `charset=utf-8` is read as JSON. A guard runs before the body is read. `routes` checks no origin for either body kind, so a signed-in route asks for [`user: auth.User`](../kscript-auth/README.md#the-signed-in-user), which checks them, or calls `auth.browserPost(request, input.csrf)`. For a list or other JSON root, ask for `request: http.Request` and call `request.body->parseJson()`.
 
 JSON bodies need a compiler with `text->parseJson()`, newer than 0.5.0.
 

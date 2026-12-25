@@ -40,8 +40,8 @@ fn signUp(address: email, password: string): auth.User? {
     return auth.register(address, password, name: "Jo", facts: {plan: "free"})
 }
 
-fn canPost(request: auth.BrowserRequest, origin: string): bool {
-    return auth.verified(auth.browser(request, origin).identity.user)
+fn canPost(request: auth.BrowserRequest): bool {
+    return auth.verified(auth.browser(request).identity.user)
 }
 ```
 
@@ -65,8 +65,8 @@ The parser accepts the case-insensitive scheme `Bearer`, one space and exactly 6
 
 | Where | Bearer token | Session cookie |
 | --- | --- | --- |
-| A handler or guard that asks for `user: auth.User`, as in `group(use: auth.signedIn)` | Any method | GET and HEAD |
-| `auth.identify(request, origin, csrf)` | Any method | GET and HEAD. Any other method also needs the exact origin and the `csrf` proof of a page |
+| A handler or guard that asks for `user: auth.User`, as in `group(use: auth.signedIn)` | Any method | [Any method](#the-signed-in-user). A write also needs the proof of a page |
+| `auth.identify(request, csrf)` | Any method | The same, with the proof that you pass |
 
 - Both credentials in one request are invalid. So is a cookie on a request that another site started.
 - `->use(auth.guest)` refuses a person with a live session cookie. A cookie that ended does not keep anybody from the sign-in page.
@@ -77,13 +77,67 @@ The parser accepts the case-insensitive scheme `Bearer`, one space and exactly 6
 
 ## Browser sessions
 
+### The address of the site
+
+Browser accounts need the public address, so that a visitor cannot choose whose cookies count. Put it in the root `kscript.json` and run `kscript lock`.
+
+```json
+{
+  "schemaVersion": 1,
+  "http": { "origin": "https://shop.example", "referrerPolicy": ["same-origin"] },
+  "environments": {
+    "staging": { "origin": "https://staging.shop.example" },
+    "local": { "default": true }
+  }
+}
+```
+
+| Request | Session cookie |
+| --- | --- |
+| To this address | Counts |
+| To another name or port, whatever `X-Forwarded-Host` says | Counts for nothing: `State.invalid`, 401 |
+| To `http://localhost`, `127.0.0.1` or `[::1]` with any port, while you run from source with `--env local` or `--env dev` on the same computer | Counts. A built program never does this |
+| Without `origin` and not on localhost | `browser` and the forms throw and name `http.origin`. `user: auth.User` answers 401 |
+
+- A proxy must keep `Host`, `Origin` and the `Sec-Fetch` headers.
+- ⚠️ A container or a forwarded port counts as another computer. So does a proxy that adds `X-Forwarded-For`, `Forwarded`, `Via` or `X-Real-IP`.
+- On localhost the browser holds `local-8000-kscript` in place of `__Host-kscript`, without `Secure`, because Safari drops the real one there. The port keeps two programs apart. Your code always sees `__Host-kscript`.
+
+### The signed-in user
+
+```kscript
+import "kscript/auth" as auth
+import "kscript/routes" as routes
+
+interface Rename { name: string }
+
+fn me(user: auth.User): string => "Hello {user.name}"
+fn rename(user: auth.User, input: Rename): string => "{user.name} becomes {input.name}"
+
+routes {
+    get("/me", me)
+    post("/me", rename)
+}
+```
+
+| Request with a cookie | What it needs |
+| --- | --- |
+| GET, HEAD | This site. `Sec-Fetch-Site` is absent, `none` or `same-origin` |
+| Any other method | Also `Origin` of this site, and the proof `view.csrf` of a page: one form field `csrf`, or the header `X-CSRF-Token` |
+
+- Anything else is 401 and the handler does not run. Two `csrf` fields, or a field and a header that differ, are no proof.
+- A bearer token and a cookie together are 401.
+- ⚠️ A form with files over 1 MiB is not read yet when the user is looked up. Send the header with such a form.
+
+### Pages and forms
+
 The [account example](../../examples/browser-auth/README.md) includes sign-up, login, protected forms, session rotation, sign-out, password changes and recovery. Use the matching HTTP adapter and identity provider. Existing identity databases gain separate browser and recovery tables on open. Existing bearer sessions remain valid until expiry, logout or a password change.
 
-1. Dispatch an accepted `http.Request`. Supply the configured public HTTPS origin, including any nondefault port, in lowercase with no trailing slash. Preserve Host and Origin through a trusted TLS proxy. Never derive this setting from a request.
-2. On GET call `auth.browser(request, origin)` once. Check `view.identity->isSignedIn()` or `view.identity->isGuest()`. Reject `State.invalid`. A missing cookie starts an anonymous form session of 15 minutes, or `guestSeconds`. [Nothing is stored](#guests) for it. An unknown, expired or revoked session is invalid and returns a clearing cookie. Malformed or duplicate session cookies and mixed Authorization headers are rejected.
+1. Dispatch an accepted `http.Request` of `kscript/http` 0.3.0-rc.8 or later. Its `site` says whether it came to the [address of the site](#the-address-of-the-site).
+2. On GET call `auth.browser(request)` once. Check `view.identity->isSignedIn()` or `view.identity->isGuest()`. Reject `State.invalid`. A missing cookie starts an anonymous form session of 15 minutes, or `guestSeconds`. [Nothing is stored](#guests) for it. An unknown, expired or revoked session is invalid and returns a clearing cookie. Malformed or duplicate session cookies and mixed Authorization headers are rejected.
 3. Pass `view.setCookie` directly to `http.respond(..., setCookie: view.setCookie)` even when clearing a stale cookie. Only `view.csrf` goes in the hidden form field. Never put the complete view, the cookie or the request into rendered HTML or logs.
 4. Send `auth.referrerPolicy` (`same-origin`) as the `Referrer-Policy` of every page that holds such a form, and declare it in the root manifest. See [Referrer-Policy](#referrer-policy).
-5. On POST use the decoded form body and reject duplicate or unexpected fields. Call one of the helpers below with `request, origin, csrf` followed by the listed arguments. They check the accepted request, Host, exact Origin, same-origin fetch metadata when present, a live cookie and a session-bound CSRF proof. Supply the submitted proof from the form. Do not substitute a fresh server-side value.
+5. On POST use the decoded form body and reject duplicate or unexpected fields. Call one of the helpers below with `request, csrf` followed by the listed arguments. They check the accepted request, the site, the exact Origin, same-origin fetch metadata when present, a live cookie and a session-bound CSRF proof. Supply the submitted proof from the form. Do not substitute a fresh server-side value.
 
 | Helper | Additional arguments | Success |
 | --- | --- | --- |
@@ -145,10 +199,9 @@ routes {
 
 A refused request answers 403. Pass `failure: http.unauthorized` to `use` for 401.
 
-- The guards need no origin. They compare with `https://` and the `Host` header, so keep that header through a proxy.
-- ⚠️ A guard is not a form proof. A handler that changes something for a cookie still calls `browserPost(request, origin, csrf)`.
-- For the user in a handler, call `auth.browser(request, origin)`, or ask for `user: auth.User` when only tokens are used.
-- `auth.signedIn` and `auth.guest` read bearer tokens only, as before.
+- A cookie needs the [address of the site](#the-address-of-the-site). Without it only bearer tokens are members, and only a request without `Origin` is a visitor.
+- ⚠️ A guard is not a form proof. A handler that changes something for a cookie still calls `browserPost(request, csrf)`.
+- For the user in a handler ask for [`user: auth.User`](#the-signed-in-user).
 
 ### Referrer-Policy
 
@@ -181,26 +234,37 @@ Under `Lax` a top-level link from another site carries the cookie. Never change 
 ```kscript
 import "kscript/auth" as auth
 
-fn theme(request: auth.BrowserRequest, origin: string, wanted: string): string {
-    let session = auth.session(request, origin)
-    if session->put("theme", wanted) => session->flash("note", "Theme saved.")
-    return session->value("theme", "light")
+struct Basket { items: list<int>, note?: string }
+
+fn add(request: auth.BrowserRequest, id: int): int {
+    let session = auth.session(request)
+    let basket = session->value("basket", Basket(items: []))
+    let items = basket.items->push(id)
+    if session->put("basket", Basket(items: items, note: basket.note)) => session->flash("saved", true)
+    return items.length
 }
 ```
 
 | Call | Answer |
 | --- | --- |
-| `value(key, fallback)` | The text, or `fallback` |
-| `put(key, text)` | True when it is kept |
-| `flash(key, text)` | As `put`. The value goes at its first read, for a message after a redirect |
-| `pull(key, fallback)` | The text, which is then removed |
+| `value(key, fallback)` | The value, as the type of `fallback`, or `fallback` |
+| `put(key, value)` | True when it is kept |
+| `flash(key, value)` | As `put`. The value goes at its first read, for a message after a redirect |
+| `pull(key, fallback)` | As `value`, and the value is then removed |
 | `exists(key)`, `forget(key)` | True when it was there |
-| `all()`, `flush()` | A map of everything, and how many values it removed |
+| `all()`, `flush()` | A map of everything as plain data, and how many values it removed |
+
+| Value | What happens |
+| --- | --- |
+| Text, number, bool, null, enum, list, map, struct | Kept as JSON |
+| One that does not fit the type of `fallback`, for example after you changed a struct | `fallback`, never an error. The text `"5"` is not the number 5 |
+| A hidden or private field, at any depth | `put` and `flash` throw `AuthValue` with the name of the field, and keep nothing |
+| A function, or `bytes` | The same |
 
 - The values belong to the session. They stay when `browserRotate` changes the cookie, and a guest's come along at sign-in. They end with the session. A password reset starts a new one.
-- A value is text. Keep a list as `items->toJson()` and read it with `->parseJson()`.
-- A key has 1 to 64 characters from `a-zA-Z0-9_.-`, and starts with no `_`. A session keeps 32 values, 4,096 bytes each and 16 KiB together.
-- The handle uses the cookie of `request`. On a visitor's first page, and right after a sign-in, pass the new cookie: `auth.session(request, origin, view.setCookie)`.
+- A key has 1 to 64 characters from `a-zA-Z0-9_.-`, and starts with no `_`. A session keeps 32 values, 4,096 bytes of JSON each and 16 KiB together. Over a limit `put` is false.
+- A text that an older version kept is not JSON, so it reads as `fallback`.
+- The handle uses the cookie of `request`. On a visitor's first page, and right after a sign-in, pass the new cookie: `auth.session(request, view.setCookie)`.
 - Without a session, or for a request from another site, `put` is false and `value` gives the fallback.
 - Up to 65,536 guests at once can keep values. After that `put` is false for the next guest, and nobody loses anything.
 
@@ -210,8 +274,8 @@ fn theme(request: auth.BrowserRequest, origin: string, wanted: string): string {
 import "kscript/auth" as auth
 import "kscript/sql" as sql
 
-fn signIn(request: auth.BrowserRequest, origin: string, csrf: string, address: email, password: string): string? {
-    let done = auth.attempt(request, origin, csrf, address, password)
+fn signIn(request: auth.BrowserRequest, csrf: string, address: email, password: string): string? {
+    let done = auth.attempt(request, csrf, address, password)
     if done == null => return null
     // One statement for each table with rows of a guest.
     sql.execute("UPDATE items SET owner=$2 WHERE owner=$1", params: [auth.guestId(request).id, done.user.subject])
@@ -236,8 +300,8 @@ The [basket example](../../examples/basket/README.md) uses all of this.
 ```kscript
 import "kscript/auth" as auth
 
-fn make(request: auth.BrowserRequest, origin: string, csrf: string, password: string): string {
-    let made = auth.createToken(request, origin, csrf, "deploy", password)
+fn make(request: auth.BrowserRequest, csrf: string, password: string): string {
+    let made = auth.createToken(request, csrf, "deploy", password)
     // Show it now. Nothing gives it back.
     return made?.token ?? ""
 }
@@ -251,10 +315,10 @@ fn left(token: string): string {
 
 | Call | Who | Answer |
 | --- | --- | --- |
-| `createToken(request, origin, csrf, name, password, ttlSeconds)` | The signed-in person, with the password | `{id, token, expiresAt}`, or null |
+| `createToken(request, csrf, name, password, ttlSeconds)` | The signed-in person, with the password | `{id, token, expiresAt}`, or null |
 | `token(address, password, name, ttlSeconds)` | A program without a browser | The same |
-| `tokens(request, origin)` | The signed-in person, on a GET | `id`, `name`, `createdAt`, `lastUsedAt`, `expiresAt` and `ended` of each. Never the token |
-| `revokeToken(request, origin, csrf, id)` | The signed-in person | False for an id that is not theirs |
+| `tokens(request)` | The signed-in person, on a GET | `id`, `name`, `createdAt`, `lastUsedAt`, `expiresAt` and `ended` of each. Never the token |
+| `revokeToken(request, csrf, id)` | The signed-in person | False for an id that is not theirs |
 | `logout(token)` | Whoever holds it | True when it was live |
 | `lifetime(token)` | Whoever holds it | `{expiresAt, secondsLeft}`, or null for a token that ended or never was. Also for a token of `login` |
 
@@ -276,18 +340,18 @@ The provider makes the code, stores only its digest and writes the message. No a
 | Change the address | `requestAddress(…, address, password)` | `/change-address` | `changeAddress(…, code)`, signed in to that account |
 | Choose a new password | `requestRecovery(…, address)` | `/reset-password` | `resetPassword(…, code, password)` |
 
-Each call starts with `request, origin, csrf`, as the other POST helpers. The page of a link shows a button. The POST of that button uses the code. Mail scanners open links, but they press no buttons.
+Each call starts with `request, csrf`, as the other POST helpers. The page of a link shows a button. The POST of that button uses the code. Mail scanners open links, but they press no buttons.
 
 ```kscript
 import "kscript/auth" as auth
 import "kscript/web" as web
 
-fn mailMe(request: auth.BrowserRequest, origin: string, csrf: string, address: email): bool {
-    return auth.requestLogin(request, origin, csrf, address)
+fn mailMe(request: auth.BrowserRequest, csrf: string, address: email): bool {
+    return auth.requestLogin(request, csrf, address)
 }
 
-fn signIn(request: auth.BrowserRequest, origin: string, input: web.Validation): string? {
-    return auth.loginWithCode(request, origin, input.values.csrf, input.values.code)
+fn signIn(request: auth.BrowserRequest, input: web.Validation): string? {
+    return auth.loginWithCode(request, input.values.csrf, input.values.code)
 }
 ```
 
@@ -311,7 +375,7 @@ An account can have no password, for example after an import. `requestAddress` a
 
 `browser` refuses a page that another site opened, and a `Strict` cookie stays home on such a visit. So check `fromLink` first on the page of a link. Answer with a page that holds one button to the same address. That second visit comes from your own site.
 
-| Visit | `auth.fromLink(request, origin)` |
+| Visit | `auth.fromLink(request)` |
 | --- | --- |
 | A link in webmail | True |
 | A link in a mail program, a bookmark, your own page | False |
@@ -342,7 +406,7 @@ fn show() {
 | --- | --- | --- |
 | `read` | `find(id)`, `findAddress(address)`, `findSubject(subject)` | The user, or null |
 | | `count()`, `list(after, limit)` | `list` gives up to 100, oldest first. Pass the last `id` as `after` |
-| `signIn` | `login(request, origin, id, ttlSeconds, sameSite, idleSeconds)` | A session cookie for a person you identified, or null |
+| `signIn` | `login(request, id, ttlSeconds, sameSite, idleSeconds)` | A session cookie for a person you identified, or null |
 | `manage` | `create(address, password, name, facts, verified)` | The user, or null when the address is taken |
 | | `update(id, name, facts)`, `setAddress(id, address)`, `setPassword(id, password)`, `markVerified(id)`, `signOut(id, tokens)` | False when it did not happen |
 | | `tokens(id)`, `revokeToken(id, tokenId)` | The [named tokens](#tokens-for-programs) of the account, and false for an unknown one |

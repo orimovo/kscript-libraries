@@ -50,7 +50,7 @@ Give each process its own private directory holding its own copy of `kscript-ser
 
 PostgreSQL has not been exercised by the check below, so test these rights before deploying.
 
-Set `origin` in `main.kscript` to the HTTPS address in front of the server. The proxy must pass `Host` through unchanged, or every request answers 403. The notices table stands in for a notification service. Keep delivery idempotent when you replace it.
+Set `http.origin` in `kscript.json` to the HTTPS address in front of the server. The proxy must pass `Host` through unchanged, or every request answers 403. The notices table stands in for a notification service. Keep delivery idempotent when you replace it.
 
 A notice that fails three times stays in the failed queue and the worker then exits with an error. Fix the cause and call `queue.retryFailed("notices", id)` for the IDs from `queue.failedIds`.
 

@@ -17,7 +17,7 @@ kscript test
 | `--public public` | Serves `public/component.js`. Everything in that folder is public |
 | A listener | `kscript serve` uses `127.0.0.1` only |
 
-1. Set `origin` in `main.kscript` to your HTTPS address. Browsers must reach the app through that address, so put a TLS proxy in front.
+1. Set `http.origin` in `kscript.json` to your HTTPS address and run `kscript lock`. Browsers must reach the app through that address, so put a TLS proxy in front. To try it on your own computer, start with `--env local` and open `http://localhost`.
 2. Give each process its own folder with its own copy of `kscript-services` and its settings ([keys and database rights](https://github.com/orimovo/kscript-libraries/blob/main/examples/issues-web/README.md#configure)).
 3. Run `migrate.kscript` once, then create accounts with `auth.register` and add each to `members`.
 4. Start the server, and run `worker.kscript` on a schedule.
