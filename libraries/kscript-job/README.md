@@ -136,7 +136,7 @@ job Shorten(queues: [Covers]) {
     title: string,
     length: int
     fn handle(item: Shorten): bool {
-        echo item.title->take(item.length)
+        echo item.title->slice(0, item.length)
         return item.length > 0
     }
 }

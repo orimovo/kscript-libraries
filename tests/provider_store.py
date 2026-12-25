@@ -170,7 +170,7 @@ class RedisStore(Store):
             if queue != name:
                 continue
             attempts = int(attempts) + 1
-            sets = [self.key(f"{{}}:{name}").format(part) for part in ("open", "openIds", "openHeld", "spent", "spentIds", "spentHeld")]
+            sets = [self.key(f"{part}:{name}") for part in ("open", "openIds", "openHeld", "spent", "spentIds", "spentHeld")]
             place = sets[:3] if attempts < int(most) else sets[3:]
             self.ask(["HSET", self.key("jobs"), number, f"{queue} {attempts} {most} gone {key}"], *(["ZREM", each, number] for each in sets),
                      ["ZADD", place[0], later, number], ["ZADD", place[1], number, number], ["ZADD", place[2], later, number])
