@@ -1,6 +1,6 @@
 # test_packages.sh and test_services.sh source this. Every `python3` and `python`
-# of a list goes through it: each test is named with its time, and the list ends
-# with the ten slowest.
+# of a list goes through it: each test is named with its time. A list ends with
+# `list_slowest`, which names the ten slowest.
 #
 # KSCRIPT_TEST_PART is one part of a list, so that CI can run the parts side by
 # side, here and in kscript-lang. Empty runs all. `rest` has every test that is
@@ -10,6 +10,7 @@ list_queues="tests/queue_insight.py tests/queue_ops.py tests/schedule.py tests/s
 # Seconds after which a test is a warning in the run.
 list_slow=120
 list_times=""
+list_skipped=0
 
 case "${KSCRIPT_TEST_PART:-}" in
   "" | deaths | queues | rest) ;;
@@ -39,6 +40,7 @@ list_python() {
   done
   # What a list builds with its own tools, every part needs.
   if [[ -n "${KSCRIPT_TEST_PART:-}" && "$name" != tools/* && "$part" != "$KSCRIPT_TEST_PART" ]]; then
+    list_skipped=$((list_skipped + 1))
     return 0
   fi
   list_python3 "$@" || code=$?
@@ -55,9 +57,15 @@ list_python() {
 python3() { list_python "$@"; }
 python() { list_python "$@"; }
 
+# No trap on EXIT: with one, the bash 3.2 of macOS ends a list that it cannot
+# finish, such as at an unset variable, with success.
 list_slowest() {
-  [[ -n "$list_times" ]] || return 0
+  if [[ -z "$list_times" ]]; then
+    [[ -n "${KSCRIPT_TEST_PART:-}" ]] || return 0
+    echo "The part $KSCRIPT_TEST_PART ran no test." >&2
+    return 1
+  fi
+  [[ $list_skipped == 0 ]] || echo "Left to the other parts: $list_skipped tests" >&2
   echo "The slowest tests:" >&2
   printf '%s' "$list_times" | sort -rn | sed -n '1,10p' >&2
 }
-trap list_slowest EXIT

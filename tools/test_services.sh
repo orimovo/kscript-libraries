@@ -49,7 +49,7 @@ finish() {
   fi
   echo "Test databases in memory: $(du -sh "$memory" | cut -f1) on $(stat -f -c %T "$memory")"
   rm -rf "$memory"
-  list_slowest
+  list_slowest || code=1
   exit "$code"
 }
 trap finish EXIT

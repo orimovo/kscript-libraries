@@ -48,4 +48,6 @@ fi
 "$runner" -B tests/docs.py "$cli"
 "$runner" -B tests/ide/grammar.py "$cli"
 "$runner" -B tests/ide/check.py "$cli" --editor
+"$runner" -B tests/test_list.py
 "$runner" -B tests/library_examples.py "$cli"
+list_slowest

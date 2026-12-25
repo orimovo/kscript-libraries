@@ -113,6 +113,15 @@ class Workflow(unittest.TestCase):
                 self.assertTrue(command in " ".join(branch.split()), f"{command}: not in branch.yml")
         self.assertIn("bash tools/companions.sh", branch)
 
+    def test_each_part_of_the_service_tests_has_a_job(self):
+        lists = (ROOT / "tools/test_list.sh").read_text()
+        parts = {*re.findall(r'(?m)^list_(\w+)="tests/', lists), "rest"}
+        self.assertEqual(len(parts), 3)
+        for name in ("libraries", "branch"):
+            workflow = (ROOT / f".github/workflows/{name}.yml").read_text()
+            matrix = re.search(r"(?m)^        part: \[(.*)\]$", workflow)[1]
+            self.assertEqual(set(matrix.split(", ")), parts, name)
+
     def test_only_the_required_run_reports_the_required_check(self):
         # The queue and GitHub find a check by its name, so a smaller run with a
         # job of that name could let a hardly tested commit through.
