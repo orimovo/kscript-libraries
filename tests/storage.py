@@ -37,7 +37,13 @@ def check(cli, provider, work, name="storage.test.kscript"):
         deps[f"kscript/{slug}"] = {"path": folder}
     app = work / "kscript.json"
     entry = work / name
-    entry.write_text(written((ROOT / "tests" / name).read_text(encoding="utf-8")), encoding="utf-8")
+    source = written((ROOT / "tests" / name).read_text(encoding="utf-8"))
+    entry.write_text(source, encoding="utf-8")
+    for slug in ("calendar", "clock"):
+        if f'import "kscript/{slug}"' in source:
+            shutil.copytree(ROOT / "libraries" / f"kscript-{slug}", work / f"kscript-{slug}")
+            newer.loosen(work / f"kscript-{slug}")
+            deps[f"kscript/{slug}"] = {"path": f"kscript-{slug}"}
     service = Path(shutil.copy2(provider, work))
     config = work / "kscript-services.json"
     config.touch(mode=0o600)

@@ -404,3 +404,37 @@ fn testLastCron() {
     assert(calendar.lastCron("@daily", null) == null)
     assert(refuses(fn() => calendar.lastCron("60 * * * *", null)))
 }
+
+// A value that does not fit the type throws when it is read from data.
+fn refusedCron(text: string): bool {
+    let _: calendar.Cron = text catch Type => return true
+    return false
+}
+fn refusedPattern(text: string): bool {
+    let _: calendar.DatePattern = text catch Type => return true
+    return false
+}
+
+fn testCronType() {
+    let nine: calendar.Cron = "0 9 * * mon-fri"
+    assert(calendar.nextCron(nine, calendar.parseDateTime("2026-11-21T10:00:00Z")) != null)
+    for good in ["*/15 * * * *", "5/20 8-9,17 * * *", "0 0 29 2 *", "0 0 13 * FRI", "0 0 * * 7", "@Daily", "  0  0 1 jan sun "] {
+        assert(not refusedCron(good))
+        // What the type takes, the schedule reader takes.
+        let next = calendar.nextCron(good, calendar.parseDateTime("2026-01-01T00:00:00Z"))
+    }
+    for bad in ["", "* * * *", "* * * * * *", "60 * * * *", "* 24 * * *", "* * 0 * *", "* * 32 * *", "* * * 13 *",
+                "* * * * 8", "*/0 * * * *", "* * * foo *", "@often", "1,,2 * * * *"] {
+        assert(refusedCron(bad))
+    }
+}
+
+fn testDatePatternType() {
+    for good in ["dd/MM/yyyy", "d MMMM yyyy", "yyyy-MM-dd'T'HH:mm:ssK", "h:mm tt", "dddd, d MMM yy", "%d", "HH 'o''clock'", "yyyy\\y", "H:mm zzz"] {
+        assert(not refusedPattern(good))
+        assert(calendar.formatDateTimeAs(calendar.parseDateTime("2026-07-05T06:07:08Z"), good) != null)
+    }
+    for bad in ["", "DD/MM/yyyy", "dd/MM/YYYY", "y", "at HH", "zz", "'open"] {
+        assert(refusedPattern(bad))
+    }
+}

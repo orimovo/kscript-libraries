@@ -76,10 +76,15 @@ def text(zones):
 def source():
     zones = {name: changes(name) for name in available_timezones() if name not in ("Factory", "localtime")}
     names, places, lists = text(zones)
+    valid = ", ".join(f'"{name}"' for name in ["UTC", *sorted(set(zones) - {"UTC"})])
     return f'''// Written by tools/generate.py. Do not edit.
 
 /// The release of the IANA time zone database this version of the package holds.
 export const release: string = "{release()}"
+
+/// A zone name of this release, or UTC, for a setting: `timezone: timezone.Zone = "UTC"`. A name
+/// that is none of them stops the program before it starts.
+export type Zone with [string] {{ oneOf: [{valid}] }}
 
 /// The name of each zone with the number of its place, as `;name=place;`.
 export const zoneNames: string = ";{';'.join(names)};"
