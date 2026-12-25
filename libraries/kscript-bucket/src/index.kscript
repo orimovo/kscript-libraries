@@ -1,0 +1,198 @@
+import "kscript/service" as service
+
+/// A bucket operation that did not happen. `code` says why, see the README.
+export error BucketError { code: string }
+
+/// A file in a bucket, or a folder that `list` found. `modified` is in UTC, as
+/// `2015-10-21T07:28:00Z`. A list has no `type`.
+export struct Item { key: string, folder: bool, size: int, modified: string, type: string }
+
+// The host gives each call five seconds, and a page five in all.
+fn time(): string => service.inRequest() ? "4000" : "4500"
+
+fn failed(code: string) => throw BucketError(message: "The bucket did not do it ({code})", code: code)
+
+fn done(reply: service.Reply): list<string> {
+    if not reply.ok { failed(reply.code) }
+    return reply.values
+}
+
+/// One entry of `buckets` in the settings of the provider. See `open`.
+export struct Bucket {
+    name: string
+    timeout: duration
+
+    fn frame(operation: string, rest: list<string>): list<string> {
+        var fields = ["bucket.{operation}", this.name, time()]
+        for field in rest { fields->push(field) }
+        return fields
+    }
+
+    fn ask(operation: string, rest: list<string> = []): list<string> {
+        return done(service.call(this->frame(operation, rest)))
+    }
+
+    fn send(operation: string, rest: list<string>, data: bytes): list<string> {
+        return done(service.callBytes(this->frame(operation, rest), data))
+    }
+
+    /// Stores a text of up to 1 MiB, over a file that has this key. The type
+    /// comes from the end of the key when you give none.
+    fn put(key: string, text: string, type: string = "") {
+        this->send("put", [key, type], text->toBytes())
+    }
+
+    /// As `put`, with bytes such as a picture.
+    fn putBytes(key: string, data: bytes, type: string = "") {
+        this->send("put", [key, type], data)
+    }
+
+    /// The bytes of a file of up to 1 MiB, or null when nothing has this key.
+    /// For a larger one see `download`.
+    fn readBytes(key: string): bytes? {
+        let reply = service.callBytes(["bucket.get", this.name, time(), key], ""->toBytes())
+        if done(reply)[0] != "1" { return null }
+        return reply.data
+    }
+
+    /// The text of a file, or null when nothing has this key.
+    fn read(key: string): string? {
+        let data = this->readBytes(key)
+        if data == null { return null }
+        return data->utf8Text() ?? failed("encoding")
+    }
+
+    /// Size, type and age of a file, or null when nothing has this key.
+    fn info(key: string): Item? {
+        let values = this->ask("head", [key])
+        if values[0] != "1" { return null }
+        return Item(key: key, folder: false, size: values[1]->toInt(0), modified: values[3], type: values[2])
+    }
+
+    fn exists(key: string): bool => this->info(key) != null
+
+    /// What is in a folder, `""` for the whole bucket. With `deep` also what is
+    /// in its folders. Folders come first. Stops at `limit`, up to 10,000.
+    fn list(folder: string = "", deep: bool = false, limit: int = 1000): list<Item> {
+        if limit < 1 or limit > 10000 { failed("input") }
+        let prefix = folder == "" or folder->endsWith("/") ? folder : "{folder}/"
+        var found: list<Item> = []
+        var token = ""
+        while true {
+            let values = this->ask("list", [prefix, deep ? "1" : "0", token])
+            for entry in values->skip(1)->chunk(4) {
+                if found.length == limit { return found }
+                // The marker of an empty folder is the folder that was asked.
+                if entry[1] == prefix { continue }
+                found->push(Item(key: entry[1], folder: entry[0] == "d", size: entry[2]->toInt(0), modified: entry[3], type: ""))
+            }
+            token = values[0]
+            if token == "" { return found }
+        }
+        return found
+    }
+
+    /// Deletes a file. Nothing with this key is no failure.
+    fn delete(key: string) {
+        this->ask("delete", [key])
+    }
+
+    /// Deletes every file of a folder and says how many.
+    fn deleteFolder(folder: string): int {
+        if folder == "" { failed("input") }
+        let prefix = folder->endsWith("/") ? folder : "{folder}/"
+        var count = 0
+        var token = ""
+        while true {
+            let values = this->ask("list", [prefix, "1", token])
+            for entry in values->skip(1)->chunk(4) {
+                this->delete(entry[1])
+                count += 1
+            }
+            token = values[0]
+            if token == "" { return count }
+        }
+        return count
+    }
+
+    /// Marks an empty folder, so that `list` shows it.
+    fn createFolder(folder: string) {
+        this->put(folder->endsWith("/") ? folder : "{folder}/", "")
+    }
+
+    /// Copies inside the bucket, without fetching the file.
+    fn copy(from: string, to: string) {
+        this->ask("copy", [from, to])
+    }
+
+    fn move(from: string, to: string) {
+        if from == to { return }
+        this->copy(from, to)
+        this->delete(from)
+    }
+
+    /// Makes the bucket. False when it is there already.
+    fn create(): bool => this->ask("create")[0] == "1"
+
+    fn signed(method: string, key: string, expires: duration): string {
+        return this->ask("sign", [method, key, "{expires.ms->divFloor(1000)}"])[0]
+    }
+
+    /// An address that opens this one file for a while, without the key.
+    /// Up to 7 days. Whoever has the address has the file.
+    fn link(key: string, expires: duration = 10m): string => this->signed("GET", key, expires)
+
+    /// An address that a browser or another program can `PUT` this file to.
+    fn uploadLink(key: string, expires: duration = 10m): string => this->signed("PUT", key, expires)
+
+    /// Stores a file of any size, piece by piece: `pieces(from)` gives the bytes
+    /// from that position, and none at the end. Says how many there were.
+    fn upload(key: string, pieces: fn(int): bytes, type: string = ""): int {
+        var id = ""
+        var sent = 0
+        try {
+            while true {
+                let piece = pieces(sent)
+                if piece.length == 0 and id != "" { break }
+                id = this->send("add", [id, key, type], piece)[0]
+                sent += piece.length
+                if piece.length == 0 { break }
+            }
+            this->ask("finish", [id])
+        } catch failure {
+            // A failure of the provider has ended the upload there already.
+            if id != "" { service.call(["bucket.abort", this.name, time(), id]) }
+            throw
+        }
+        return sent
+    }
+
+    /// Fetches a file of any size into the folder of --write, and says its size.
+    /// A name that is taken is `exists`. Needs "write" for this package.
+    fn download(key: string, to: string, maxBytes: int = 67108864): int {
+        let wait = this.timeout
+        return stored(service.save(["bucket.download", this.name, key, "{maxBytes}"], to, wait))
+    }
+
+    /// As `download`, over a file that is there, below --edit. Needs "edit".
+    fn downloadOver(key: string, to: string, maxBytes: int = 67108864): int {
+        let wait = this.timeout
+        return stored(service.replace(["bucket.download", this.name, key, "{maxBytes}"], to, wait))
+    }
+}
+
+fn stored(reply: service.Reply): int {
+    if not reply.ok { failed(reply.code) }
+    // Then the size, the digest and the headers of the answer.
+    let status = reply.values[0]
+    if status == "404" { failed("missing") }
+    if status == "403" { failed("denied") }
+    if status != "200" { failed("refused") }
+    return reply.values[1]->toInt(0)
+}
+
+/// The bucket that the settings of the provider call `name`. `timeout` is how
+/// long `download` may take. Every other request has at most 4.5 s.
+export fn open(name: string = "files", timeout: duration = 5m): Bucket {
+    return Bucket(name: name, timeout: timeout)
+}

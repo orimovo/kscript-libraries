@@ -1,0 +1,23 @@
+# Files in a bucket, forms, tries, redirects and cookies
+
+Parity bunch A11. ⚠️ Security: a new provider operation that holds a secret, signs requests and reads XML from a server. An independent reader is needed before this lands.
+
+| Change | Detail |
+| --- | --- |
+| New [kscript/bucket](../libraries/kscript-bucket/README.md) | S3 API: put, read, list, copy, move, delete, folders, create, signed links, large files both ways |
+| `kscript-services` 0.1.0-rc.33 | `buckets` settings, `bucket.*`, `http.add`, `http.drop`, `http.startHeld`, `http.pause` |
+| `kscript/client` 0.1.0-rc.9 | `postForm`, `upload`, `retry`, `follow`, cookie jar, `reason`, `get(headers:)` |
+
+| Check | Command |
+| --- | --- |
+| Bucket, VM and standalone | `python3 -B tests/bucket.py KSCRIPT SERVICE` |
+| Forms, tries, redirects, cookies | `python3 -B tests/client_web.py KSCRIPT SERVICE` |
+| Long waits and large answers (row 06-060) | `tests/client_waits.py`, `tests/client_files.py` |
+| Signatures against the published AWS examples | `cargo test --manifest-path services/Cargo.toml --bin kscript-services bucket` |
+
+| Gap | Detail |
+| --- | --- |
+| Real servers | S3, RustFS and MinIO are not tried. The tests use a loopback server that checks each signature |
+| `AWS_*` variables | Not read: the provider gets no variables from the host |
+| Upload speed | Each part of 8 MiB has 4.5 s |
+| Linux, Windows | Run on macOS only |
