@@ -68,6 +68,22 @@ class Store:
             numbers, now = f"(WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<{count}) SELECT i FROM n)", "0"
         self.rows(f"INSERT INTO jobs(name,payload,available_at,attempts,max_attempts) SELECT '{name}','{text}',{now},{attempts},1 FROM {numbers}")
 
+    def hold(self, name):
+        """Lease every job of this queue to a worker that has died since. `release` ends that."""
+        later = "clock_timestamp() + interval '1 day'" if self.url else "unixepoch('subsec') + 86400"
+        self.rows(f"UPDATE jobs SET attempts = attempts + 1, lease_hash = 'gone', available_at = {later} WHERE name = '{name}'")
+
+    def release(self):
+        """Let the lease of every job run out now, as if its worker had died long ago."""
+        ago = "interval '1 day'" if self.url else "86400"
+        self.rows(f"UPDATE jobs SET available_at = available_at - {ago} WHERE lease_hash IS NOT NULL")
+
+    def backdate(self, number, payload):
+        """Give a failed job another text, and act as if it failed a day ago."""
+        ago = "interval '1 day'" if self.url else "86400"
+        text = payload.replace("'", "''")
+        self.rows(f"UPDATE jobs SET payload = '{text}', available_at = available_at - {ago} WHERE id = {number}")
+
     def rewind(self, minutes, *tasks):
         """Act as if the last calendar time of these tasks, or of all, was used up this long ago."""
         named = f" WHERE task IN ({','.join(repr(task) for task in tasks)})" if tasks else ""
@@ -127,22 +143,54 @@ class RedisStore(Store):
     def rows(self, sql):
         with closing(self.tables()) as db:
             before = dict(db.execute("SELECT id, name FROM jobs")) if self.kind == "jobs" else {}
+            keyed = db.execute("SELECT id, name, dedup_key FROM jobs WHERE dedup_key IS NOT NULL").fetchall() if self.kind == "jobs" else []
             found = db.execute(sql).fetchall()
             left = dict(db.execute("SELECT id, name FROM jobs")) if self.kind == "jobs" else {}
         gone = [["HDEL", self.key(part), number] for number in before.keys() - left for part in ("jobs", "payloads")]
         gone += [["ZREM", self.key(f"{part}:{before[number]}"), number] for number in before.keys() - left
                  for part in ("open", "spent", "openIds", "spentIds", "openHeld", "spentHeld")]
+        gone += [["HDEL", self.key(f"keys:{name}"), key] for number, name, key in keyed if number not in left]
         self.ask(*gone)
         return [tuple("" if value is None else str(value) for value in row) for row in found]
 
     def add(self, name, payload, count, attempts=0):
-        place, first = "spent" if attempts else "open", 1_000_000
+        place = "spent" if attempts else "open"
+        # Below the numbers of the store, and never one that is there.
+        first = max([1_000_000, *(int(each) + 1 for each in self.ask(["HKEYS", self.key("jobs")])[0] if int(each) < 10**12)])
         ids = range(first, first + count)
         for some in (ids[at:at + 1000] for at in range(0, count, 1000)):
             self.ask(["HSET", self.key("jobs"), *(part for each in some for part in (each, f"{name} {attempts} 1 - "))],
                      ["HSET", self.key("payloads"), *(part for each in some for part in (each, payload))],
                      ["ZADD", self.key(f"{place}:{name}"), *(part for each in some for part in (1, each))],
                      ["ZADD", self.key(f"{place}Ids:{name}"), *(part for each in some for part in (each, each))])
+
+    def lease(self, change):
+        """Change when the lease of every job that a worker holds ends, in microseconds."""
+        for part in ("open", "spent"):
+            for held in self.ask(["KEYS", self.key(f"{part}Held:*")])[0]:
+                name = held.decode().removeprefix(self.key(f"{part}Held:"))
+                for number, _ in zip(*[iter(self.ask(["ZRANGE", held, 0, -1, "WITHSCORES"])[0])] * 2):
+                    self.ask(*(["ZINCRBY", self.key(f"{place}:{name}"), change, number] for place in (part, f"{part}Held")))
+
+    def hold(self, name):
+        later = int(self.ask(["TIME"])[0][0]) * 1_000_000 + 86_400_000_000
+        rows = self.ask(["HGETALL", self.key("jobs")])[0]
+        for number, row in zip(rows[::2], rows[1::2]):
+            queue, attempts, most, _, key = row.decode().split(" ", 4)
+            if queue != name:
+                continue
+            attempts = int(attempts) + 1
+            sets = [self.key(f"{part}:{name}") for part in ("open", "openIds", "openHeld", "spent", "spentIds", "spentHeld")]
+            place = sets[:3] if attempts < int(most) else sets[3:]
+            self.ask(["HSET", self.key("jobs"), number, f"{queue} {attempts} {most} gone {key}"], *(["ZREM", each, number] for each in sets),
+                     ["ZADD", place[0], later, number], ["ZADD", place[1], number, number], ["ZADD", place[2], later, number])
+
+    def release(self):
+        self.lease(-86_400_000_000)
+
+    def backdate(self, number, payload):
+        name = self.ask(["HGET", self.key("jobs"), number])[0].decode().split(" ")[0]
+        self.ask(["HSET", self.key("payloads"), number, payload], ["ZINCRBY", self.key(f"spent:{name}"), -86_400_000_000, number])
 
     def rewind(self, minutes, *tasks):
         self.tables().close()

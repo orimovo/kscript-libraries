@@ -52,10 +52,10 @@ fn main(words?: list<string>): int => schedule.run(words, [
 | --- | --- |
 | `kscript schedule` | Keeps running and says what it did. Ctrl-C ends it |
 | `kscript schedule once` | Does what is due and ends, for cron or a systemd timer |
-| `kscript schedule list` | Each task and when it is next. Changes nothing |
+| `kscript schedule list` | Each task and when it is next. Changes nothing. For a task with `every:` it needs `kscript-services` 0.1.0-rc.28 |
 | `kscript schedule run clean-up` | Does one task now. Its times stay as they are |
 
-It takes the options of `kscript run`, so add `--service /srv/app/kscript-services`. The command starts the file again about every 15 minutes, each time with a new step budget and the file as it is by then. A scheduler that failed after it had begun is tried again after 10 seconds.
+It takes the options of `kscript run`, so add `--service /srv/app/kscript-services`, or `--service local` while you develop. The command starts the file again about every 15 minutes, each time with a new step budget and the file as it is by then. A scheduler that failed after it had begun is tried again after 10 seconds.
 
 On a server, build the file and let systemd keep it running:
 

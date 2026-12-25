@@ -238,9 +238,23 @@ fn told(result: Line) {
     echo "{shown("UTC", seconds())} {result.name}: {text}"
 }
 
-// Asks the store for nothing but the time, so looking changes nothing.
+// When the time of an interval is over, in seconds, and zero when it never started. Null when an
+// older kscript-services cannot say.
+fn intervalEnd(self: Task): int? {
+    let reply = service.call(["queue.intervalEnd", "{self.queue}", "{self.name}"])
+    if reply.code == "missing" => return 0
+    if reply.code == "operation" => return null
+    need(reply)
+    return reply.values.length == 1 ? reply.values[0]->toInt(0)->divFloor(1000) : null
+}
+
+// Only asks the store, so looking changes nothing.
 fn listed(self: Task, now: int): string {
-    if self.cron == "" => return "{self.name}  every {1s * self.everySeconds}"
+    if self.cron == "" {
+        let end = intervalEnd(self)
+        let next = end == null ? "" : end <= now ? "  next now" : "  next {shown("UTC", end)}"
+        return "{self.name}  every {1s * self.everySeconds}{next}"
+    }
     let next = timezone.nextCron(self.cron, self.zone, now, now + 300000000)
     return "{self.name}  {self.cron}  {self.zone}  next {next == null ? "never" : shown(self.zone, next)}"
 }

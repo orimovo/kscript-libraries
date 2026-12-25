@@ -100,6 +100,26 @@ These controls coordinate managed runs. Producers, direct `reserve` and `schedul
 
 Run `python3 -B tests/workers.py /path/to/kscript /path/to/kscript-services` from the repository root for the [locked VM and standalone tests](../../tests/workers.py).
 
+## Look at your queues
+
+`kscript queue` knows the queue blocks that the main program imports.
+
+```sh
+kscript queue --service local
+```
+
+| Command | What it does |
+| --- | --- |
+| `kscript queue` | Ready, delayed, running and failed jobs of each queue |
+| `kscript queue list [QUEUE]` | The jobs that wait |
+| `kscript queue failed [QUEUE]` | The failed jobs, and why |
+| `kscript queue show ID` | One job with its fields |
+| `kscript queue retry ID` or `--all` | Runs a failed job again |
+| `kscript queue delete ID` or `--all` | Deletes a failed job |
+| `kscript queue clear QUEUE` | Deletes the jobs that wait, also the delayed ones |
+
+`clear` and `delete --all` say how many jobs they would delete, and do it with `--yes`. Only `show` prints fields. A list has up to 100 jobs of each queue. `--after ID` shows the next ones. `--json` gives the same as data. The exit code is 0, 1 when nothing was found and 2 for wrong words. It is refused with `KSCRIPT_ENV=prod`.
+
 ## Failed jobs, and why
 
 `work` runs one job of a queue block with your function. It tries again after `backoff` and keeps the reason when the attempts are used up. For typed jobs use [kscript/worker](../kscript-worker/README.md), which keeps the same reasons.
@@ -129,9 +149,9 @@ echo "Running {Exports->rerunAll()} again"
 | Call on a queue block | What it does |
 | --- | --- |
 | `Exports->failures(after: 0, limit: 20)` | Failed jobs, oldest first, up to 100 a page: `id`, `job`, `attempts`, `code`, `error`, `message`, `at`, `deadLettered`. No payload |
-| `Exports->rerun(id)`, `Exports->rerunAll()` | Queues one or all again with fresh attempts. When two processes do this at once, one of them queues the job and the other skips it |
-| `Exports->forget(id)`, `Exports->forgetAll()` | Deletes one or all for good |
-| `Exports->forgetAll(olderThan: 7d)` | Deletes those that failed at least that long ago |
+| `Exports->rerun(id)`, `Exports->rerunAll()` | Queues one or all again with fresh attempts. When two processes do this at once, one of them queues the job and the other skips it, also while a listing moves it |
+| `Exports->forget(id)`, `Exports->forgetAll()` | Deletes one or all for good, but not a job that another process is running again right now |
+| `Exports->forgetAll(olderThan: 7d)` | Deletes those that failed at least that long ago, each counted once |
 | `queue.fail(Exports, held, {job: "", code: "http"})` | Records a failed attempt of a job you reserved yourself |
 
 They cover the jobs kept in the queue and those in its dead-letter queue. Letters of other queues are left alone.
@@ -140,11 +160,12 @@ They cover the jobs kept in the queue and those in its dead-letter queue. Letter
 | --- | --- |
 | Reason | `code`, the error's type and its message, cut to 32, 100 and 500 characters and without control characters. `at` is the store's time in milliseconds |
 | Hidden values | A `hidden` value cannot be put in a message. If your code reveals one that is also a field of the error, it is replaced by `[hidden]`. Text made from it, such as a part or its capitals, is not found |
-| No reason | `code` is empty when the worker died in its last attempt, or an older version wrote the job |
-| Dead-letter queue | ⚠️ Listing takes the letters out of reach of a worker on that queue. Use these calls or your own worker there, not both. Keep other jobs out of it, or the calls throw `QueueError` |
-| Safe to repeat | A process that dies halfway never loses a job. At worst it runs twice, so make the work idempotent. A `rerun` that died can be repeated after 30 seconds |
+| No reason | `code` is empty when the worker died in its last attempt, or an older version wrote the job. With a dead-letter queue, listing moves such a job there, so it gets a new `id`. `rerun` and `forget` move it too and go on with its letter, so the old `id` works until somebody has listed the failed jobs |
+| Dead-letter queue | ⚠️ Listing takes the letters out of reach of a worker on that queue. Use these calls or your own worker there, not both. Jobs there that are no letters stay as they are: no attempt is used and none is deleted. A listing reads each of them that waits, so better give them a queue of their own |
+| Older `kscript-services` | With a dead-letter queue the calls need 0.1.0-rc.27. Before that they throw a `QueueError` whose `needs` field has that version when a new letter waits there |
+| Safe to repeat | A process that dies halfway never loses a job. At worst it runs twice, so make the work idempotent. A `rerun` that died can be repeated after 30 seconds. List the failed jobs first, as the job can have a new `id`. If somebody removes the job instead, it can still run once. When a worker died right after it wrote a letter, the job also counts as failed in its own queue, from the end of its lease until somebody lists the failed jobs. If somebody ran or removed the letter before that lease ended, the job is listed again, without a reason. The same happens when `forgetAll(olderThan:)` removes a job while somebody else is moving it. ⚠️ The same happens when a listing, `rerun` or `forget` is suspended for more than 30 seconds while it moves a job, and somebody else runs that job meanwhile. A job of a batch is listed twice when its workers died 100 times, once of them right after the letter |
 
-Tests: [queue-insight.test.kscript](../../tests/queue-insight.test.kscript), and [queue_insight.py](../../tests/queue_insight.py), which kills workers at random.
+Tests: [queue-insight.test.kscript](../../tests/queue-insight.test.kscript), and [queue_insight.py](../../tests/queue_insight.py), which kills workers at random, and [worker_deaths.py](../../tests/worker_deaths.py), which kills them at each call.
 
 ## Jobs that wait
 
@@ -162,7 +183,7 @@ echo "Deleted {Exports->clear()}"
 
 | Call on a queue block | What it does |
 | --- | --- |
-| `Exports->counts()` | `ready`, `delayed`, `running`, `batch` and `failed`. `batch` counts the unfinished jobs of a [batch](../kscript-job/README.md#many-jobs-at-once), which wait in a lane of their own |
+| `Exports->counts()` | `ready`, `delayed`, `running`, `batch` and `failed`. `batch` counts the jobs of a [batch](../kscript-job/README.md#many-jobs-at-once), which wait in a lane of their own, also one that a dead worker finished and the next worker removes |
 | `Exports->size()` | All of them but the failed ones |
 | `Exports->waiting(after: 0, limit: 20)` | Ready and delayed jobs by ID, up to 100 a page: `id`, `job`, `attempts`, `dueIn`. No payload, and no jobs of a batch |
 | `queue.inspectWaiting("exports", id)` | One of them with its `payload` and `maxAttempts`, or null |
@@ -190,7 +211,7 @@ for id in ids {
 
 - `failedIds(name, after: 0, limit: 20)` lists failed IDs in ascending order. Request 1 to 100 per page and use the last ID as the next exclusive cursor. A running scan can miss an earlier job that fails later. Restart at zero to refresh.
 - `inspectFailed(name, id)` returns the ID, payload and attempt count, with `job`, `code`, `error`, `message` and `at` when a [reason](#failed-jobs-and-why) was kept, or null if the job is no longer failed in this queue. Treat payloads as sensitive. Inspection never returns a lease, lease digest or deduplication key.
-- After reviewing the failure, call `retryFailed(name, id)` to reset the attempt count and make the same job ready. The key, ID, payload and attempt limit are preserved. A new reservation issues a fresh lease. Call `forgetFailed(name, id)` to permanently delete the failure and release its key.
+- After reviewing the failure, call `retryFailed(name, id)` to reset the attempt count and make the same job ready. The key, ID, payload and attempt limit are preserved. A new reservation issues a fresh lease. Call `forgetFailed(name, id)` to permanently delete the failure and release its key. These two take a name, so they do not know a dead-letter queue: for a queue block with one use `rerun` and `forget`.
 - Both mutations return false for an absent job, another queue, an active lease or a job with attempts remaining. Each checks eligibility and writes atomically. A failure can change between inspection and a mutation.
 - `pruneFailed(name, olderThan: 7d)` permanently deletes this queue's failures at least that old and returns the count. A job's age runs from its last lease deadline or scheduled retry time, rounded up to whole seconds. It needs `kscript-services` `0.1.0-rc.10` or newer. Pruning a failed scheduled job unblocks its schedule. Nothing prunes on its own, so call it from the worker or a periodic task.
 
