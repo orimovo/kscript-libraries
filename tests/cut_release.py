@@ -98,10 +98,10 @@ class Workflow(unittest.TestCase):
         jobs = {name: set(re.findall(r"(?m)^  ([\w-]+):$", text.split("\njobs:\n", 1)[1]))
                 for name, text in (("required", required), ("branch", branch))}
         # The branch run builds the catalogue inside its libraries job. It leaves
-        # out other systems, released compilers, costs and the release itself. Add a new
+        # out other systems, released compilers and the release itself. Add a new
         # job to branch.yml or, when it does not belong there, to this list.
         self.assertEqual(jobs["required"] - jobs["branch"], {
-            "discover", "build", "catalog", "versions", "companions", "view-releases", "relay", "cost",
+            "discover", "build", "catalog", "versions", "companions", "view-releases", "relay",
             "ci-ok", "tag", "publish"})
         for job in ("libraries", "desktop"):
             section = re.search(rf"(?ms)^  {job}:$(.*?)(?=^  [\w-]+:$|\Z)", re.sub(r"(?m)^ *#.*$", "", required))

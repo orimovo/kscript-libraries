@@ -140,6 +140,51 @@ jobs:
       - name: Test the packaged service and an application with a private PostgreSQL socket
         run: bash tools/test_services.sh toolchain/target/release/kscript target/native/release/kscript-services
 
+  # The size and speed of deployed applications, with these libraries and the
+  # compiler of this run: the job `cost` in libraries.yml always takes the
+  # compiler of main. Only by hand and for trains, so that other pushes stay quick.
+  cost:
+    needs: start
+    if: needs.start.outputs.run == 'true' && (github.event_name == 'workflow_dispatch' || startsWith(github.ref_name, 'feat/train-'))
+    env:
+      KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
+      KSCRIPT_FAST_TARGET: x86_64-unknown-linux-musl
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: orimovo/kscript-lang
+          ref: ${{ needs.start.outputs.compiler }}
+          path: toolchain
+          persist-credentials: false
+      - name: Say which compiler this measures with
+        run: git -C toolchain log -1 --format='kscript-lang %h, %s' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build the catalogue
+        run: |
+          set -euo pipefail
+          for library in $(python3 -B tools/builds.py --list | jq -r '.[]'); do
+            python3 -B tools/builds.py "$library" --output "target/builds/library-$library"
+          done
+          python3 -B tools/catalog.py --editor target/builds/library-ide/kscript-ide.vsix --builds target/builds \
+            --tag "catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" --output target/catalog \
+            --compiler "$(python3 -c 'import tomllib; print(tomllib.load(open("toolchain/Cargo.toml","rb"))["package"]["version"])')"
+      - name: Install the instruction profiler
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends valgrind
+      - name: Build kscript as it is released
+        working-directory: toolchain
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --locked --release --features host,mcp,fmt,lsp,debug,ide,fast-build --bins
+      - name: Compare deployed web applications with their baseline
+        working-directory: toolchain
+        run: python3 -B tools/deployed.py --kscript target/release/kscript --backends fast
+
   # The native tools' own tests. This job and `desktop` have the names of the
   # jobs in libraries.yml, because they read their caches.
   companion-linux:
