@@ -76,6 +76,17 @@ for n in 0..4 { assert(session->put("k{n}", "x"->repeat(4000))) }
 assert(not session->put("k4", "x"->repeat(4000)))
 session->flush()
 
+// The declared type decides what is read, also with null as the fallback.
+for wrong in ["text", "7x", [1], {a: 1}, true, 1.5] {
+    assert(session->put("kind", wrong))
+    let n: int? = session->value("kind", null)
+    assert(n == null)
+}
+assert(session->put("kind", 7))
+let seven: int? = session->pull("kind", null)
+assert(seven == 7 and not session->has("kind"))
+session->flush()
+
 // A hidden value stops the call by the name of its field, and keeps nothing.
 let card = Card(name: "a", pin: "s3cret-value")
 let key: hidden string = "s3cret-value"
