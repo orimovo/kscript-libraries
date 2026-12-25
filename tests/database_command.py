@@ -343,6 +343,70 @@ def careful(project):
     project.db("status")
 
 
+def seeders(project):
+    """The files of database/seeders fill the database, in the order of their names."""
+    (project.work / "models.kscript").write_text('import "kscript/orm" as orm\nexport orm Book { id: orm.Id, title: string(unique) }\n', encoding="utf-8")
+    project.models('import "./models.kscript" { Book }')
+    project.db("make", service=False)
+    folder = project.work / "database" / "seeders"
+    folder.mkdir(parents=True)
+
+    def seeder(name, work):
+        (folder / f"{name}.kscript").write_text(
+            'import "kscript/database" as seeder\nimport "kscript/orm" as orm\nimport "../../models.kscript" { Book }\n\n'
+            f'export seeder {name.split("_")[1]} {{\n    fn run() {{ {work} }}\n}}\n', encoding="utf-8")
+
+    seeder("2_later", 'if Book->count() == 0 => throw Missing "the first did not run"; Book->create(title: "Emma")')
+    seeder("1_first", 'Book->create(title: "Dune")')
+    count = "echo Book->count()"
+    # A PostgreSQL database holds what an earlier project left.
+    project.db("fresh", "--lose", "all")
+    assert project.run(count) == "0"
+
+    said = project.db("seed", "--plan")["text"]
+    assert said.index("1_first") < said.index("2_later") and project.run(count) == "0", said
+    said = project.db("seed")["text"]
+    assert said.index("1_first") < said.index("2_later") and project.run(count) == "2", said
+    # The first one that fails stops the run, and says which.
+    said = project.db("seed", code=1)["text"]
+    assert "1_first" in said and "2_later" not in said and project.run(count) == "2", said
+
+    # Empty again and filled again, with one command.
+    assert "1_first" in project.db("fresh", "--plan", "--seed", "--lose", "all")["text"]
+    assert project.run(count) == "2"
+    project.db("fresh", "--seed", "--lose", "all")
+    assert project.run(count) == "2"
+
+    project.db("fresh", "--lose", "all")
+    project.db("seed", "1_first")
+    assert project.run(count) == "1"
+    for words in (("seed", "1_nothing"), ("seed", "1_first", "2_later"), ("seed", "--seed"), ("status", "--seed")):
+        project.db(*words, code=1 if words == ("seed", "1_nothing") else 2)
+    assert project.run(count) == "1"
+    assert project.run('echo database.seed("2_later")->join(",")\necho Book->count()') == "2_later\n2"
+
+    # Not into tables that are not up to date.
+    (project.files / "0002_later.kscript").write_text('import "kscript/migration" as migration\nexport migration later { create("later") { numberedId() } }\n', encoding="utf-8")
+    project.db("fresh", "--plan", "--lose", "all")
+    project.db("seed", code=1)
+    assert project.run('try { database.seed() } catch MigrationError as failure { echo failure.code }') == "waiting"
+    assert project.run(count) == "2"
+    # One migration and then the seeders, also when nothing waits.
+    project.db("migrate", "--seed", code=1)
+    project.db("check")
+    project.db("fresh", "--lose", "all")
+    project.db("migrate", "--seed")
+    assert project.run(count) == "2"
+
+    # Never in production.
+    project.env["KSCRIPT_ENV"] = "prod"
+    found, _, _ = project.finish("seed")
+    assert found != 0
+    del project.env["KSCRIPT_ENV"]
+    project.db("fresh", "--lose", "all")
+    project.db("rollback", "--steps", "2")
+
+
 def adopted(project, path):
     connection = sqlite3.connect(path)
     connection.executescript(FOREIGN)
@@ -410,6 +474,9 @@ if __name__ == "__main__":
                 project = Project(binary, services, place, url or str(place / "app.db"))
                 project.sqlite = None if url else place / "app.db"
                 careful(project)
+            with tempfile.TemporaryDirectory() as folder:
+                place = Path(folder).resolve()
+                seeders(Project(binary, services, place, url or str(place / "app.db")))
             print(f"{kind}: migrations were written, run, stopped and undone with every row")
     with tempfile.TemporaryDirectory() as folder:
         place = Path(folder).resolve()
