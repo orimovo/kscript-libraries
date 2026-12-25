@@ -14,6 +14,12 @@ fn quoted(name: string): string {
     return '"' + name + '"'
 }
 
+// A new pointer to a row reads `deleted_at` as the mark of a deleted one, so
+// the name means nothing else.
+fn reserved(item: Model, name: string) {
+    if name == "deleted_at" and (item.stamps ?? {})->get("deleted", "") != name => throw ModelError "deleted_at belongs to soft delete. Add with [orm.SoftDeletes] and leave the field out, or give it another name"
+}
+
 fn checked(item: Model): Model {
     if not identifier(item.table) or not item.fields->has(item.key) => throw ModelError "Invalid table or missing primary key"
     if item.fields->keys().length > 64 or (item.key in item.nullable) => throw ModelError "Use at most 64 fields and a nonnullable key"
@@ -21,6 +27,7 @@ fn checked(item: Model): Model {
     for name in item.hidden ?? [] { if not item.fields->has(name) => throw ModelError "Unknown hidden field" }
     for name, value in item.fields {
         if not identifier(name) => throw ModelError "Invalid field name"
+        reserved(item, name)
         let kind: Field = value
         if name == item.key { if not (kind in [Field.integer, Field.text, Field.uuid, Field.slug]) => throw ModelError "Invalid primary key type" }
     }
@@ -114,6 +121,7 @@ export fn field(self: Model, name: string, type: FieldType): Model {
             item = stamped(item, name, type)
         }
     }
+    reserved(item, name)
     if type.nullable { item = item->set("nullable", item.nullable->push(name)) }
     if type.unique == true { item = item->set("unique", (item.unique ?? [])->push(name)) }
     // The compiler's value rules as data: [min, max, oneOf, fold, pattern, ...values].
