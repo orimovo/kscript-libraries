@@ -1297,6 +1297,30 @@ fn mail_settings_are_checked_before_anything_is_sent() {
     ] {
         assert!(with(&|m| m["site"] = json!(site)).is_err(), "{site}");
     }
+    // The site of a person who develops. It mails nobody.
+    for site in ["http://localhost", "http://127.0.0.1:8000", "http://[::1]:1"] {
+        assert_eq!(with(&|m| m["site"] = json!(site)), Ok(()), "{site}");
+        let sendgrid = json!({"origin": "https://api.sendgrid.com", "key": "made-up"});
+        let sent = with(&|m| {
+            m["site"] = json!(site);
+            m["sendgrid"] = sendgrid.clone();
+        });
+        assert!(sent.is_err(), "{site}");
+    }
+    for site in [
+        "http://localhost:0",
+        "http://localhost:08",
+        "http://localhost:65536",
+        "http://localhost.example",
+        "http://localhost@shop.example",
+        "http://localhost:80@shop.example",
+        "http://localhost/",
+        "http://localhost.",
+        "HTTP://localhost",
+        "https://localhost:8000/",
+    ] {
+        assert!(with(&|m| m["site"] = json!(site)).is_err(), "{site}");
+    }
     for path in [
         "in",
         "//other.example",
