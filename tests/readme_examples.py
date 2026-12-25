@@ -68,6 +68,7 @@ INVENTORY = {
     "kubernetes": 1,
     "latex": 2,
     "lets-encrypt": 1,
+    "log": 2,
     "lsp": 0,
     "mail": 6,
     "mailpit": 1,
