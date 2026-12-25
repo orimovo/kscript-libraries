@@ -24,6 +24,8 @@ CARRIES = {"fly", "kubernetes"}
 # Docker reads the restart policy and the required names from the run setup.
 EXTRA = {"docker": ', restart: "unless-stopped", require: ["APP_KEY"]'}
 PORT = {"docker": "port", "fly": "port", "kubernetes": "port", "server": "sitePort", "systemd": "sitePort"}
+# These targets run the application alone, and never leave a service out without a word.
+BESIDE = "provide(mailpit)"
 PROGRAMS = {"server": "ssh", "systemd": "ssh", "fly": "flyctl", "kubernetes": "kubectl", "docker": "docker"}
 
 
@@ -179,14 +181,16 @@ def check(cli, root):
     for slug, declared in (
             ("fly", 'require: ["LOST_KEY"]'), ("kubernetes", 'require: ["LOST_KEY"]'),
             ("systemd", 'require: ["LOST_KEY"]'), ("systemd", 'set: {LOST_KEY: "one"}'),
+            ("fly", BESIDE), ("kubernetes", BESIDE), ("systemd", BESIDE),
             ("server", 'require: ["LOST_KEY"]'), ("server", 'set: {LOST_KEY: "one"}'), ("docker", 'set: {LOST_KEY: "one"}')):
         folder = root / f"{slug}-listed"
         before = (folder / "environments.kscript").read_text(encoding="utf-8")
         cases = before.split("    env(", 1)
         (folder / "environments.kscript").write_text(
-            f"{cases[0]}    env({declared})\n{cases[1].split(chr(10), 1)[1]}", encoding="utf-8")
+            f"{cases[0]}    {declared if declared == BESIDE else f'env({declared})'}\n{cases[1].split(chr(10), 1)[1]}", encoding="utf-8")
         run(folder, "deploy", "--lock")
-        run(folder, "deploy", "--env", "staging", "--plan", error="KS_THROW", names="LOST_KEY")
+        run(folder, "deploy", "--env", "staging", "--plan", error="KS_THROW",
+            names="mailpit" if declared == BESIDE else "LOST_KEY")
         (folder / "environments.kscript").write_text(before, encoding="utf-8")
     allowed(run, project)
     print(f"{len(SETTINGS)} destinations matched their registrations and dispatched to mocks.")

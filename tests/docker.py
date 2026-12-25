@@ -56,6 +56,24 @@ EXPECTED = [
         "build": {"context": "${DEPLOY_ROOT:?required}", "dockerfile_inline": 'FROM base\nCMD ["a\\\\b", "$$HOME"]\n'},
         "volumes": [{"type": "volume", "source": "data-0", "target": "/data"}],
     }}, "volumes": {"data-0": {"name": "shop_data"}}},
+    # A secret is a file of this machine: its value is in no variable, no command and not in this document.
+    {"name": "beside", "services": {
+        "worker": {
+            **BASE, "restart": "on-failure", "ports": ["127.0.0.1:8080:8080"], "secrets": ["STORE_PASSWORD"],
+            "environment": {"KSCRIPT_ENV": "prod", "TOKEN": "${TOKEN:?required}", "STORE_PASSWORD_FILE": "/run/secrets/STORE_PASSWORD"},
+            "depends_on": {"store": {"condition": "service_healthy"}, "own": {"condition": "service_started"}},
+        },
+        "store": {
+            "image": WORKER, "pull_policy": "missing", "restart": "unless-stopped", "security_opt": ["no-new-privileges:true"],
+            "user": "70:70", "cap_drop": ["ALL"], "read_only": True, "tmpfs": ["/run/store"], "mem_limit": "64m",
+            "environment": {"NAME": "a$$b", "STORE_PASSWORD_FILE": "/run/secrets/STORE_PASSWORD"}, "secrets": ["STORE_PASSWORD"],
+            "command": ["run", "$$X"], "volumes": [{"type": "volume", "source": "service-store", "target": "/data"}],
+            "healthcheck": {"test": ["CMD", "ask", "$$Y"], "interval": "2s", "timeout": "5s", "retries": 60},
+        },
+        "own": {"image": CACHE, "pull_policy": "missing", "restart": "unless-stopped",
+                "security_opt": ["no-new-privileges:true"], "ports": ["127.0.0.1:90:80"]},
+    }, "volumes": {"service-store": {}},
+     "secrets": {"STORE_PASSWORD": {"file": "${DEPLOY_ROOT:?required}/.secrets/STORE_PASSWORD"}}},
 ]
 
 
@@ -130,6 +148,12 @@ let own = docker.destination(simple.setup->merge({name: "built", required: [], h
 assert(own.args == ["compose", "--project-name", "built", "--file", "-", "up", "--detach", "--build", "--wait"])
 assert(own.required == [docker.root])
 echo own.input
+let secretFile = {image: image, ports: ["5432:5432"], user: "70:70", readOnly: true, temp: ["/run/store"], data: "/data",
+    memory: "64m", variables: {NAME: "a$b"}, secretFiles: {STORE_PASSWORD_FILE: "STORE_PASSWORD"}, command: ["run", "$X"], ready: ["ask", "$Y"]}
+let beside = docker.destination(simple.setup->merge({name: "beside", health: {}, providers: ["store"],
+    required: ["TOKEN", "STORE_PASSWORD"], services: {store: secretFile, own: {image: cache, ports: ["90:80"]}}}), image: image)
+assert(beside.required == ["TOKEN", docker.root])
+echo beside.input
 """ + "\n".join(checks))
     cli("lock")
     graph = cli("tree", "--why", "kscript/docker")
@@ -167,7 +191,13 @@ echo own.input
                      ["PATH"], ["HOME"], ["LD_PRELOAD"], ["DYLD_INSERT_LIBRARIES"],
                      ["DOCKER_HOST"], ["COMPOSE_FILE"], ["A=B"], [42], ["A" * 129], [f"K{i}" for i in range(65)]],
         "services": [{"worker": {"image": CACHE}}, {"db": {"image": "db:latest"}},
-                     {"db": {"image": CACHE, "command": "id"}}, {"db:bad": {"image": CACHE}}],
+                     {"db": {"image": CACHE, "privileged": True}}, {"db:bad": {"image": CACHE}},
+                     {"db": {"image": CACHE, "variables": {"DB_PASSWORD": "x"}}}, {"db": {"image": CACHE, "variables": {"A": 1}}},
+                     {"db": {"image": CACHE, "secretFiles": {"A": "../b"}}}, {"db": {"image": CACHE, "secretFiles": {"A": "B"}, "variables": {"A": "c"}}},
+                     {"db": {"image": CACHE, "user": "0:0"}}, {"db": {"image": CACHE, "user": "root"}},
+                     {"db": {"image": CACHE, "temp": ["/a:exec"]}}, {"db": {"image": CACHE, "data": "/a/../b"}},
+                     {"db": {"image": CACHE, "ports": ["0.0.0.0:90:80"]}}, {"db": {"image": CACHE, "ports": ["90"]}},
+                     {"db": {"image": CACHE, "memory": "lots"}}],
         "health": [{"path": "/"}],
     }.items():
         for value in values:

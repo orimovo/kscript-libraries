@@ -1,7 +1,7 @@
 // The provider setup can carry additional fields. Project only these into Compose.
 export interface Setup {
     name: string, kind: string, entry: string, port: int, restart: string,
-    services: map, required: list, health: map
+    services: map, required: list, health: map, providers?: list
 }
 
 fn checkPart(part: string) {
@@ -21,14 +21,25 @@ fn checkImage(image: string) {
     if not parts[1]->containsOnly("0123456789abcdef") => throw Deployment "Image digest must use lowercase hexadecimal digits"
 }
 
-fn environment(required: list): map {
+fn checkKey(key: any) {
+    if not (key->type() == "string" and key.length > 0 and key.length <= 128) => throw Deployment "Environment keys require 1 to 128 characters"
+    let first = "ABCDEFGHIJKLMNOPQRSTUVWXYZ_"
+    if not first->contains(key->chars()[0]) => throw Deployment "Invalid initial character in an environment key"
+    if not key->containsOnly(first + "0123456789") => throw Deployment "Invalid environment key character"
+}
+
+// `files` has the secrets that a companion shares with the application. Those
+// come as a file, and only its path stands in the environment.
+fn environment(required: list, files: list): map {
     if required.length > 64 => throw Deployment "At most 64 environment keys are supported"
     var result = {"KSCRIPT_ENV": "prod"}
     for key in required {
-        if not (key->type() == "string" and key.length > 0 and key.length <= 128) => throw Deployment "Environment keys require 1 to 128 characters"
-        let first = "ABCDEFGHIJKLMNOPQRSTUVWXYZ_"
-        if not (first->contains(key->chars()[0]) and not result->has(key)) => throw Deployment "Invalid initial character or duplicate environment key"
-        if not key->containsOnly(first + "0123456789") => throw Deployment "Invalid environment key character"
+        checkKey(key)
+        if result->has(key) => throw Deployment "Duplicate environment key"
+        if key in files {
+            result = result->set(key + "_FILE", secret(key))
+            continue
+        }
         // The CLI receives these names too. Reject process and Compose controls.
         if (key in ["PATH", "HOME", "USERPROFILE", "APPDATA", "SYSTEMROOT", "COMSPEC", "PATHEXT", "GCONV_PATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"]) => throw Deployment "Reserved environment key"
         for prefix in ["LD_", "DYLD_", "DOCKER_", "COMPOSE_", "XDG_", "GODEBUG", "CURL_"] {
@@ -60,6 +71,84 @@ fn healthcheck(health: map, port: int): map {
         timeout: health.timeout->toString() + "s",
         retries: health.tries
     }
+}
+
+fn secret(name: string): string => "/run/secrets/" + name
+
+// Compose reads "$$" as one dollar sign and would fill in a single one.
+fn plain(text: any): string {
+    if not (text->type() == "string" and text.length <= 4096) => throw Deployment "Expected text of at most 4096 characters"
+    return text->replace("$", "$$")
+}
+
+fn both(first: list, second: list): list {
+    var all = first
+    for item in second { all = all->push(item) }
+    return all
+}
+
+fn shared(spec: map): list<string> {
+    var names = []
+    for key, name in spec->get("secretFiles") ?? {} {
+        checkKey(key)
+        checkKey(name)
+        names = names->push(name)
+    }
+    return names->unique()
+}
+
+// A service of `provide(..)` or `service(..)`, with the limits that `kscript run` gives it.
+fn companion(name: string, spec: any, published: bool): map {
+    if spec->type() != "map" or not spec->has("image") => throw Deployment "A companion service needs an image"
+    for key in spec->keys() {
+        if not (key in ["command", "data", "image", "memory", "ports", "readOnly", "ready", "secretFiles", "temp", "user", "variables"]) => throw Deployment "Unknown field {key} of a companion service"
+    }
+    if spec.image->type() != "string" => throw Deployment "Companion service image must be text"
+    checkImage(spec.image)
+    // An image alone is one that somebody put on this machine.
+    if spec->keys() == ["image"] => return {image: spec.image, pull_policy: "never"}
+    var result = {image: spec.image, pull_policy: "missing", restart: "unless-stopped", security_opt: ["no-new-privileges:true"]}
+    var env = {}
+    for key, text in spec->get("variables") ?? {} {
+        checkKey(key)
+        for end in ["PASSWORD", "SECRET", "TOKEN", "KEY"] {
+            if key->endsWith(end) => throw Deployment "{key} would show its value to everybody who can use Docker. Name it in secretFiles:"
+        }
+        env = env->set(key, plain(text))
+    }
+    for key, name in spec->get("secretFiles") ?? {} {
+        if env->has(key) => throw Deployment "{key} has a value and is also in secretFiles:"
+        env = env->set(key, secret(name))
+    }
+    if env.length > 0 { result = result->set("environment", env) }
+    let secrets = shared(spec)
+    if secrets.length > 0 { result = result->set("secrets", secrets) }
+    if spec->has("command") { result = result->set("command", spec.command->map(plain)) }
+    if spec->has("ready") {
+        result = result->set("healthcheck", {test: both(["CMD"], spec.ready->map(plain)), interval: "2s", timeout: "5s", retries: 60})
+    }
+    if spec->has("user") {
+        let ids = spec.user->split(":")
+        if ids.length != 2 or ids->filter(fn(id) => id.length == 0 or id.length > 6 or not id->containsOnly("0123456789") or id->startsWith("0")).length > 0 => throw Deployment "Give the user as UID:GID, and never root"
+        result = result->merge({user: spec.user, cap_drop: ["ALL"]})
+    }
+    if spec->get("readOnly") == true { result = result->set("read_only", true) }
+    if spec->has("memory") { result = result->set("mem_limit", limit(spec.memory)) }
+    let temp = spec->get("temp") ?? []
+    for path in temp { checkMount(path) }
+    if temp.length > 0 { result = result->set("tmpfs", temp) }
+    if spec->has("data") {
+        checkMount(spec.data)
+        result = result->set("volumes", [{type: "volume", source: "service-" + name, target: spec.data}])
+    }
+    if published and spec->has("ports") {
+        result = result->set("ports", spec.ports->map(fn(pair) {
+            let ends = pair->split(":")
+            if ends.length != 2 or ends->filter(fn(end) => end->toInt(0) < 1 or end->toInt(0) > 65535 or not end->containsOnly("0123456789")).length > 0 => throw Deployment "Expected host:container port mapping"
+            return "127.0.0.1:" + pair
+        }))
+    }
+    return result
 }
 
 // Encode the closed set of fields constructed below. No arbitrary setup map is emitted.
@@ -94,18 +183,19 @@ fn checkMount(path: string) {
     }
 }
 
+fn limit(memory: string): string {
+    if not (memory.length >= 2 and memory.length <= 7 and not memory->startsWith("0") and (memory->endsWith("m") or memory->endsWith("g"))) => throw Deployment "Specify memory in m or g"
+    if not memory->slice(0, -1)->containsOnly("0123456789") => throw Deployment "Expected digits before memory unit"
+    return memory
+}
+
 fn hosted(worker: map, host: Host): map {
     var result = worker
     if host.container != "" {
         checkPart(host.container)
         result = result->set("container_name", host.container)
     }
-    let memory = host.memory
-    if memory != "" {
-        if not (memory.length >= 2 and memory.length <= 7 and not memory->startsWith("0") and (memory->endsWith("m") or memory->endsWith("g"))) => throw Deployment "Specify memory in m or g"
-        if not memory->slice(0, -1)->containsOnly("0123456789") => throw Deployment "Expected digits before memory unit"
-        result = result->set("mem_limit", memory)
-    }
+    if host.memory != "" { result = result->set("mem_limit", limit(host.memory)) }
     let networks = host.networks ?? []
     if networks.length > 16 or networks->unique() != networks => throw Deployment "Join at most 16 distinct networks"
     if networks.length > 0 {
@@ -155,12 +245,15 @@ export fn compose(setup: Setup, image: string, host: Host? = null, build: string
     for part in stem->split("/") { checkPart(part) }
     if not (setup.kind in ["script", "service", "site"]) => throw Deployment "Unknown process kind"
     if not (setup.restart in ["no", "on-failure", "always", "unless-stopped"]) => throw Deployment "Unsupported restart policy"
+    let files = secretNames(setup)
     var worker = {
         image: image, pull_policy: "never", restart: setup.restart,
-        environment: environment(setup.required),
+        environment: environment(setup.required, files),
         read_only: true, user: "65532:65532", cap_drop: ["ALL"],
         security_opt: ["no-new-privileges:true"]
     }
+    let own = setup.required->filter(fn(key) => key in files)
+    if own.length > 0 { worker = worker->set("secrets", own) }
     if build != "" { worker = built(worker, setup.name, build) }
     if setup.kind == "site" {
         let port = setup.port
@@ -176,26 +269,44 @@ export fn compose(setup: Setup, image: string, host: Host? = null, build: string
     let names = setup.services->keys()
     if names.length > 32 => throw Deployment "At most 32 companion services are supported"
     var services = {}
+    var volumes = {}
+    var waits = {}
     for name in names {
         checkPart(name)
         if name == "worker" => throw Deployment "The worker service name is reserved"
-        let service = setup.services[name]
-        if not (service->type() == "map" and service->keys() == ["image"]) => throw Deployment "Companion services require only an image field"
-        if service.image->type() != "string" => throw Deployment "Companion service image must be text"
-        checkImage(service.image)
-        services = services->set(name, {image: service.image, pull_policy: "never"})
+        let spec = setup.services[name]
+        // What `provide` starts is for the application alone.
+        let service = companion(name, spec, not (name in (setup.providers ?? [])))
+        services = services->set(name, service)
+        if service->has("volumes") { volumes = volumes->set("service-" + name, {}) }
+        waits = waits->set(name, {condition: service->has("healthcheck") ? "service_healthy" : "service_started"})
     }
-    if names.length > 0 { worker = worker->set("depends_on", names) }
-    if host == null => return encode({name: setup.name, services: services->set("worker", worker)})
-    var document = {name: setup.name, services: services->set("worker", hosted(worker, host))}
-    let networks = host.networks ?? []
+    if names.length > 0 {
+        let ready = waits->values()->filter(fn(wait) => wait.condition == "service_healthy").length > 0
+        worker = worker->set("depends_on", ready ? waits : names)
+    }
+    var document = {name: setup.name, services: services->set("worker", host == null ? worker : hosted(worker, host))}
+    if files.length > 0 {
+        var secrets = {}
+        for name in files { secrets = secrets->set(name, {file: '${' + root + ':?required}/.secrets/' + name}) }
+        document = document->set("secrets", secrets)
+    }
+    let networks = host?.networks ?? []
     if networks.length > 0 { document = document->set("networks", declared("shared-", networks)->set("default", {})) }
-    let volumes = host.volumes ?? {}
+    let kept = host?.volumes ?? {}
     // What a build of this machine saves is made with it. Any other volume is there already.
-    if volumes.length > 0 {
-        document = document->set("volumes", declared("data-", volumes->keys(), build == ""))
-    }
+    volumes = volumes->merge(declared("data-", kept->keys(), build == ""))
+    if volumes.length > 0 { document = document->set("volumes", volumes) }
     return encode(document)
+}
+
+// The secrets of every companion, each a file in `.secrets` of the project.
+fn secretNames(setup: Setup): list<string> {
+    var names = []
+    for name, spec in setup.services {
+        if spec->type() == "map" { names = both(names, shared(spec)) }
+    }
+    return names->unique()
 }
 
 export fn argv(action: string): list {
@@ -240,13 +351,20 @@ export fn block(
     }, image, host)
 }
 
+// The names whose values Compose reads. A secret is a file, so it is not one of them.
+fn forwarded(target: Environment): list {
+    let files = secretNames(target.setup)
+    let names = target.setup.required->filter(fn(key) => not (key in files))
+    return target.build == "" and files.length == 0 ? names : names->push(root)->unique()
+}
+
 export fn deploy(name: string, target: Environment): map {
     if not (name === target.setup.name) => throw Deployment "Selected name does not match the setup"
     return {
         program: "docker",
         args: ["compose", "--project-name", name, "--file", "-", "up", "--detach", target.build == "" ? "--no-build" : "--build", "--wait"],
         input: compose(target.setup, target.image, target.host, target.build),
-        required: target.build == "" ? target.setup.required : target.setup.required->push(root)->unique()
+        required: forwarded(target)
     }
 }
 
