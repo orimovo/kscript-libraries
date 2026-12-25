@@ -129,7 +129,7 @@ impl Tables {
     /// A program that finds more steps than it knows works on.
     pub(crate) fn open(
         url: &str,
-        ca: Option<&str>,
+        (ca, private): (Option<&str>, bool),
         schema: &str,
         steps: &'static [&'static str],
     ) -> Result<Self, &'static str> {
@@ -141,7 +141,7 @@ impl Tables {
              SET search_path = {schema}, pg_temp; SET application_name = '{schema}';"
         );
         let mut tables = Self {
-            target: Target::new(url, ca, &setup).map_err(|_| "configuration")?,
+            target: Target::new(url, ca, &setup, private).map_err(|_| "configuration")?,
             client: None,
             cache: HashMap::new(),
             heard: None,

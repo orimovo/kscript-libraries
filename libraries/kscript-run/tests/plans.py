@@ -28,7 +28,7 @@ def test(cli, root):
         shutil.copytree(source, root / source.name)
         deps["kscript/" + slug] = {"path": source.name}
     (root / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "dependencies": deps}), encoding="utf-8")
-    env = dict(os.environ, KSCRIPT_HOME=str(root / "home"), KSCRIPT_ENV="ci", MYSQL_PASSWORD="never-print")
+    env = dict(os.environ, KSCRIPT_HOME=str(root / "home"), KSCRIPT_ENV="ci", DATABASE_PASSWORD="never-print")
     entry = root / "plans.test.kscript"
 
     def invoke(command, *args, error=None):
@@ -44,11 +44,12 @@ def test(cli, root):
             return report["result"]
 
     good = example(PACKAGE) + '''
-assert(staging->missing([]) == ["MYSQL_PASSWORD"])
+assert(staging->missing([]) == ["DATABASE_PASSWORD"])
 assert(local.settings.database.connections.main.host == "127.0.0.1")
 assert(staging.settings.database.connections.main.host == "mysql")
-assert(launch.services.mailpit.ports == ["1025:1025", "8025:8025"])
-assert(environment.plan("staging", ready).required == ["MYSQL_PASSWORD"])
+assert(launch.services.postgres.variables.POSTGRES_DB == "shop" and launch.services.postgres.image == environment.postgresImage)
+assert(site->provide(environment.mailpit).services.mailpit.ports == ["1025:1025", "8025:8025"])
+assert(environment.plan("staging", ready).required == ["DEPLOY_ROOT"])
 assert(base.entry == "" and base.kind == "script" and base.port == 0 and base.runtime == "host")
 assert(local.port == 8080 and local.settings.mail.mailers.mailpit.port == 1025 and staging.health.path == "/up")
 assert(staging.settings.database.connections.main.database == "staging")
@@ -57,7 +58,7 @@ assert(staging->without([environment.mySql]).required == [])
 let explicit = local->env(set: {MODE: "debug"}, require: ["MODE", "TOKEN", "TOKEN"], file: ".env.local")
 let child = environment.block("child", explicit)->env(set: {MODE: "child"}, require: ["TOKEN"])
 assert(child.variables.MODE == "child" and explicit.variables.MODE == "debug" and child.envFile == ".env.local")
-assert(child->missing(["MYSQL_PASSWORD"]) == ["TOKEN"] and child->missing(["TOKEN", "MYSQL_PASSWORD"]) == [])
+assert(child->missing(["DATABASE_PASSWORD"]) == ["TOKEN"] and child->missing(["TOKEN", "DATABASE_PASSWORD"]) == [])
 let first = explicit->config({app: {debug: true, title: "Shop"}})->steps(before: ["first"])
 let second = environment.block("stage", first)->config({app: {debug: false}})->steps(before: ["second"], after: ["stop"])
 assert(second.settings.app == {debug: false, title: "Shop"} and first.settings.app.debug)
@@ -68,22 +69,27 @@ assert(job.serviceName == "sync" and job.reload and job.args == ["one"])
 let changed = job->provide([environment.mailpit, environment.mySql, environment.mySql])
 assert(changed.providers == ["mailpit", "mysql"])
 let sidecar = job->service(name: "db", image: image)
-assert(sidecar.services.db == {image: image} and job.services == {})
+assert(sidecar.services.db == {image: image} and not job.services->has("db"))
 let custom = site->service("db", image, ports: ["13306:3306"], variables: {MODE: "debug"},
     command: ["server", "two words"], ready: ["probe", "--quiet"], data: "/db/data",
-    memory: "128m", readOnly: true, required: ["DB_KEY"])
+    memory: "128m", readOnly: true, secretFiles: {DB_KEY_FILE: "DB_KEY"}, user: "70:70", temp: ["/run/db"])
 assert(custom.services.db == {
     image: image, ports: ["13306:3306"], variables: {MODE: "debug"}, command: ["server", "two words"],
-    ready: ["probe", "--quiet"], data: "/db/data", memory: "128m", readOnly: true, required: ["DB_KEY"]
+    ready: ["probe", "--quiet"], data: "/db/data", memory: "128m", readOnly: true, secretFiles: {DB_KEY_FILE: "DB_KEY"},
+    user: "70:70", temp: ["/run/db"]
 })
 let managed = custom->provide([environment.mySql], images: {mysql: image})
 let inherited = environment.block("test-app", managed)
 assert(inherited.services.mysql.variables.MYSQL_DATABASE == "test_app")
 assert(managed.services.mysql.variables.MYSQL_DATABASE == "local")
-assert(managed.services.mysql.required == ["MYSQL_PASSWORD", "MYSQL_ROOT_PASSWORD"])
-assert(managed.required == ["MYSQL_PASSWORD"])
+assert(managed.services.mysql.secretFiles == {MYSQL_PASSWORD_FILE: "DATABASE_PASSWORD", MYSQL_ROOT_PASSWORD_FILE: "DATABASE_ROOT_PASSWORD"})
+assert(managed.required == ["DATABASE_PASSWORD"])
 assert(inherited->without([environment.mySql]).services == custom.services)
-assert(inherited->provide([environment.mySql]).services == custom.services)
+assert(inherited->provide([environment.mySql], external: true).services == custom.services)
+let own = site->provide([environment.postgres, environment.redis], images: {postgres: image}, database: "shop")
+assert(own.services.postgres.image == image and own.services.redis.image == environment.redisImage)
+assert(own.services.postgres.variables.POSTGRES_DB == "shop" and own.settings.database.connections.main.database == "shop")
+assert(environment.block("other", own).services.postgres.variables.POSTGRES_DB == "shop")
 let mixed = first->steps(before: [["tool", "two words"], "last"], after: [["stop"]])
 assert(mixed.before == ["first", ["tool", "two words"], "last"] and mixed.after == [["stop"]])
 assert(environment.plan("staging", ready) == destination)
@@ -107,19 +113,24 @@ echo "checked"
     for slug in [*DATA, *OTHERS]:
         source = 'import "kscript/run" as setup\n'
         if slug in DATA:
+            # The providers name a password after the database, and an environment names it once.
+            same = f'assert(defaults.settings == environment.settings(target))\nassert(defaults->run(in: setup.docker).settings == environment.settings(target, local: false))\n'
+            SAME = "" if slug in ("mysql", "mariadb", "postgres") else same
             source += f'''import "kscript/{slug}" as environment
 let image = "registry.example.org/team/db@sha256:" + "a"->repeat(64)
 let target = environment.block("staging", image)
-let defaults = setup.block("staging", {{}})->provide([setup.{DATA[slug]}])
-assert(defaults.settings == environment.settings(target) and defaults.services == {{}})
+let defaults = setup.block("staging", {{}})->provide([setup.{DATA[slug]}], external: true)
+{SAME}assert(defaults.services == {{}})
 let key = setup.{DATA[slug]}
 let provided = defaults->provide([key], images: {{}}->set(key, image))
 let spec = provided.services[key]
 assert(spec.image == image and spec.ready.length > 0 and spec.ports.length > 0)
 assert(spec.ports[0] == target.port->toString() + ":" + target.port->toString())
-assert((spec->get("required") ?? []) == environment.deploy("staging", target).required)
+assert((spec->get("secretFiles") ?? {{}})->keys().length == environment.deploy("staging", target).required.length)
+assert(setup.block("staging", {{}})->provide(key).services[key] == spec->set("image", setup.{DATA[slug]}Image))
+for name, value in spec->get("variables") ?? {{}} {{ assert(not name->endsWith("PASSWORD") and not name->endsWith("KEY")) }}
 assert(provided->without([key]).services == {{}})
-assert(defaults->run(in: setup.docker).settings == environment.settings(target, local: false))
+{SAME}assert(defaults->run(in: setup.docker).services == {{}})
 '''
         else:
             source += example(PROVIDERS / ("kscript-" + slug))
@@ -152,8 +163,15 @@ assert(setup.plan("staging", ready) == request)
         'site->service("db", image, data: "relative")',
         'site->service("db", image, memory: "1m --privileged")',
         'site->service("db", image, variables: {MODE: 1})',
-        'site->service("db", image, variables: {MODE: "x"}, required: ["MODE"])',
-        'site->service("db", image, required: ["--env"])',
+        'site->service("db", image, variables: {MODE: "x"}, secretFiles: {MODE: "DB_KEY"})',
+        'site->service("db", image, variables: {DB_PASSWORD: "x"})', 'site->service("db", image, variables: {API_TOKEN: "x"})',
+        'site->service("db", image, secretFiles: {"--env": "DB_KEY"})', 'site->service("db", image, secretFiles: {DB_FILE: "../key"})',
+        'site->service("db", image, secretFiles: {DB_FILE: 1})',
+        'site->service("db", image, user: "root")', 'site->service("db", image, user: "0:0")', 'site->service("db", image, user: "70")',
+        'site->service("db", image, temp: ["tmp"])', 'site->service("db", image, temp: ["/tmp", "/tmp"])', 'site->service("db", image, temp: ["/a:exec"])',
+        'base->provide(environment.redis, image: image, external: true)', 'base->provide([environment.redis], images: {redis: image}, external: true)',
+        'base->provide(environment.postgres, database: "Shop")', 'base->provide(environment.postgres, database: "")',
+        'base->provide(environment.postgres, database: "a b")', 'base->provide(environment.postgres, database: "1a")',
         'site->service("db", image, command: [""])',
         'site->service("db", image, ready: ["--privileged"])',
         'base->steps(before: [" "])', 'base->steps(after: [[]])',

@@ -49,7 +49,12 @@ fn cachedSession(): web.Response => routes.text("ok")->withHeader("Cache-Control
 fn badAge(): web.Response => routes.text("ok")->addCookie(cookie("a", "1", "31536001"->toInt(), ""))
 
 fn badHeader(kind: string): web.Response {
-    if kind == "unknown" => return header("X-Powered-By", "kscript")
+    if kind == "cors" => return header("Access-Control-Allow-Origin", "*")
+    if kind == "server" => return header("Server", "kscript")
+    if kind == "refresh" => return header("Refresh", "0; url=https://evil.test/")
+    if kind == "sniff" => return header("X-Content-Type-Options", "none")
+    if kind == "letters" => return header("X-Name", "café")
+    if kind == "empty" => return header("X-Name", "")
     if kind == "cookie" => return header("Set-Cookie", "a=1")
     if kind == "length" => return header("Content-Length", "0")
     if kind == "encoding" => return header("Transfer-Encoding", "chunked")
@@ -61,7 +66,7 @@ fn badHeader(kind: string): web.Response {
     if kind == "lf" => return header("RateLimit", "a\nX-Injected: 1")
     if kind == "nul" => return header("RateLimit", "a\u{0}")
     if kind == "name" => return header("Retry-After: 1\r\nX-Injected", "1")
-    if kind == "oversize" => return header("RateLimit-Policy", "1"->repeat(257))
+    if kind == "oversize" => return header("RateLimit-Policy", "1"->repeat(4097))
     if kind == "csp" => return header("Content-Security-Policy", "default-src *")
     if kind == "cache" => return header("Cache-Control", "public, max-age=31536000")
     if kind == "referrer" => return header("Referrer-Policy", "unsafe-url")

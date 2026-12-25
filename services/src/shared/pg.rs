@@ -224,7 +224,7 @@ fn evict(step: &mut Step<'_>, max: Limits, entry: &Entry<'_>) -> Outcome<bool> {
 impl Postgres {
     pub(super) fn open(
         url: &str,
-        ca: Option<&str>,
+        ca: (Option<&str>, bool),
         name: Option<&str>,
         max: Limits,
     ) -> Result<Self> {

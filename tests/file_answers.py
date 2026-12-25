@@ -14,7 +14,7 @@ import tempfile
 from static_files import fetch, listening
 
 LIBRARIES = Path(__file__).resolve().parents[1] / "libraries"
-PACKAGES = "http io middleware policy query router routes web".split()
+PACKAGES = "component html http io middleware policy query router routes view web".split()
 MAIN = """import "kscript/http" as http
 import "kscript/io" as io
 import "kscript/routes" as routes
@@ -54,7 +54,9 @@ KINDS = {
     "mp4": "video/mp4", "webm": "video/webm", "txt": "text/plain; charset=utf-8",
 }
 SAVED = {
-    "svg": "image/svg+xml; charset=utf-8", "html": "text/html; charset=utf-8", "js": "text/javascript; charset=utf-8",
+    "svg": "image/svg+xml; charset=utf-8", "html": "text/html; charset=utf-8",
+    # `<script src>` runs a download too, so a script does not say that it is one.
+    "js": "application/octet-stream", "mjs": "application/octet-stream",
     "csv": "text/csv; charset=utf-8", "json": "application/json", "zip": "application/zip", "gz": "application/gzip",
     "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "mov": "video/quicktime",

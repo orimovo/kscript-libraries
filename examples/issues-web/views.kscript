@@ -1,13 +1,13 @@
 import "kscript/component" as component
 import "kscript/view" as view
+import "./close.kscript" as closing
 import "./store.kscript" as store
 
-// `enhanced` loads the optional client. Every page works without it.
-view Site(title: string, content: view.Html, enhanced: bool = false) {
+view Site(title: string, content: view.Html) {
     ```html
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><title>{title}</title><k:if enhanced><script type="module" src="/static/component.js"></script></k:if></head>
+<head><meta charset="utf-8"><title>{title}</title></head>
 <body><main>{content}</main></body>
 </html>
     ```
@@ -33,21 +33,31 @@ export view IssuePage(record: store.Record, csrf: string, message: string = "") 
     ```
 }
 
-// The component describes the change. Only `close` can be called from a page,
-// and it takes no input. The store owns the write.
+// The page passes in the record, read again for every drawing, and who asks.
+// Neither goes to the browser. The button sends back the team and the revision
+// that it was drawn with, so nobody closes something else than they saw.
 component IssueCard {
-    issue: store.Issue
-    editor: bool
+    record: store.Record
+    subject: string
+    message: string = ""
 
-    action close() => {issue: {id: issue.id, title: issue.title, closed: true}}
+    action close(team: int, revision: int) {
+        // The store owns the write.
+        let result = closing.closeIssue(store.Database(), subject, record.issue.id, team, revision)
+        if result == store.WriteResult.saved => return {message: ""}
+        if result == store.WriteResult.denied { throw Forbidden "This person may not close it" }
+        if result == store.WriteResult.unavailable => return {message: "This could not be saved. Try again."}
+        return {message: "This issue changed. Check it and try again."}
+    }
 
     ```html
-<article data-key="issue-{issue.id}">
-<h1>{issue.title}</h1>
-<k:if issue.closed>
+<article>
+<h1>{record.issue.title}</h1>
+<k:if (message != "")><p role="alert">{message}</p></k:if>
+<k:if record.issue.closed>
 <p role="status">Closed</p>
-<k:else if editor />
-<button type="submit" on={close}>Close issue</button>
+<k:else if record.editor />
+<button on:click={close(record.team, record.revision)}>Close issue</button>
 <k:else />
 <p role="status">Open</p>
 </k:if>
@@ -55,31 +65,10 @@ component IssueCard {
     ```
 }
 
-/// The issue after `action`, or null when the component declares no such
-/// action or the input is not exactly what it takes.
-export fn changed(record: store.Record, action: string, input: map): store.Issue? {
-    let named: IssueCard.Action = action catch Type => return null
-    let next = IssueCard.apply({issue: record.issue, editor: record.editor}, named, input) catch Validation => return null
-    return next.issue
-}
-
-/// The card's name on the page. The optional client sends it back.
-export fn cardId(record: store.Record): string => "issue{record.issue.id}"
-
-/// The card, inside a form when the caller may act on it. The region lets the
-/// optional client replace the card alone.
-export fn card(record: store.Record, csrf: string): view.Html {
-    let content = IssueCard.view({issue: record.issue, editor: record.editor})
-    let shown = record.issue.closed or not record.editor ? content
-        : component.form("/cards/{record.issue.id}/close", {csrf: csrf, team: record.team, revision: record.revision}, content)
-    return component.region(cardId(record), record.revision, "/cards/{record.issue.id}", shown)
-}
-
-export view CardPage(record: store.Record, card: view.Html, message: string = "") {
+export view CardPage(record: store.Record, subject: string) {
     ```html
-<k:layout Site(title: record.issue.title, enhanced: true) />
-<k:if (message != "")><p role="alert">{message}</p></k:if>
-{card}
+<k:layout Site(title: record.issue.title) />
+{IssueCard(record: record, subject: subject)}
     ```
 }
 

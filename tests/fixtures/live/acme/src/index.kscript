@@ -1,0 +1,21 @@
+import "kscript/component" as component
+import "kscript/http" as http
+import "kscript/view" as view
+
+export component Badge {
+    seen: bool = false
+    action see() => {seen: true}
+    ```html
+    <button on:click={see}>Badge {seen}</button>
+    ```
+}
+
+export fn words() => ```html
+    <p>Words of a package</p>
+```
+
+export view Page() {
+    ```html
+    <h1>A page of a package</h1>
+    ```
+}

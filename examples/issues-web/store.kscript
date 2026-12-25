@@ -5,7 +5,7 @@ export interface Issue { id: int, title: string, closed: bool }
 // The team and revision stay beside the public record, never inside it.
 export interface Record { issue: Issue, team: int, revision: int, editor: bool }
 export interface Lookup { available: bool, record: Record? }
-export enum WriteResult { saved, conflict, denied, missing, refused, unavailable }
+export enum WriteResult { saved, conflict, denied, missing, unavailable }
 
 /// What the application needs from storage. `Database` serves the pages and a
 /// recording fake serves the tests. A struct meets this by having the methods.

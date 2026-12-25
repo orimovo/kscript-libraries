@@ -10,10 +10,13 @@ fn refused(code: string): Prepared => {code: code, fields: []}
 /// Larger bodies go as bytes: a frame of text has no room for them.
 fn wide(size: int): bool => size > 524288
 
+/// What one call to the provider can wait for. A longer request runs on a thread there.
+fn slow(timeout: duration): bool => timeout.ms > 4000
+
 fn prepare(operation: string, method: http.Method, url: string, body: string, headers: list<list<string>>?, timeout: duration, maxBytes: int): Prepared {
     if wide(service.byteLength(body)) { return refused("limit") }
     // One value holds 1 MiB, and an answer is its headers as well.
-    if timeout.ms < 1 or timeout.ms > 4000 or maxBytes < 1 or maxBytes > 917504 { return refused("input") }
+    if timeout.ms < 1 or timeout.ms > 900000 or maxBytes < 1 or maxBytes > 917504 { return refused("input") }
     return complete([operation, method, url, "{timeout.ms}", "{maxBytes}", body], url, headers)
 }
 
@@ -35,21 +38,37 @@ fn complete(start: list<string>, url: string, headers: list<list<string>>?): Pre
 // GET and HEAD only. Never share a function that also calls service.call: a
 // parallel entry is refused when anything it can reach may write.
 fn fetch(method: http.Method, url: string, headers: list<list<string>>?, timeout: duration, maxBytes: int): Response {
-    if wide(maxBytes) { return textual(fetchBytes(method, url, headers, timeout, maxBytes)) }
+    if slow(timeout) or wide(maxBytes) { return textual(fetchBytes(method, url, headers, timeout, maxBytes)) }
     let ready = prepare("http.request", method, url, "", headers, timeout, maxBytes)
     if ready.code != "" { return failure(ready.code) }
     return decode(service.read(ready.fields))
 }
 
 fn fetchBytes(method: http.Method, url: string, headers: list<list<string>>?, timeout: duration, maxBytes: int): BytesResponse {
-    let ready = prepare("http.requestBytes", method, url, "", headers, timeout, maxBytes)
+    let long = slow(timeout)
+    let ready = prepare(long ? "http.start" : "http.requestBytes", method, url, "", headers, timeout, maxBytes)
     if ready.code != "" { return failedBytes(ready.code) }
-    return decodeBytes(service.read(ready.fields))
+    if long { patient() }
+    let reply = service.read(ready.fields)
+    return long ? waited(reply) : decodeBytes(reply)
 }
 
-/// Sends one HTTP request through the host service and returns a Response. Enforces limits on headers, URL, body (up to 1 MiB), timeout (up to 4 s) and response size (524,288 bytes unless maxBytes says up to 917,504); a failure returns ok false with a code instead of throwing.
+fn patient() {
+    if service.inRequest() => throw ClientError(message: "A page has five seconds. Use client.start here and client.result in a later request, or a timeout of up to 4s", code: "page")
+}
+
+// The provider is asked again until it has the answer, a failure or the end of the time.
+fn waited(started: service.Reply): BytesResponse {
+    var reply = started
+    while reply.ok and reply.values.length == 2 and reply.values[0] == "running" {
+        reply = service.read(["http.wait", reply.values[1], "4000"])
+    }
+    return decodeBytes(reply)
+}
+
+/// Sends one HTTP request through the host service and returns a Response. Enforces limits on headers, URL, body (up to 1 MiB), timeout (up to 15 minutes, and 4 s in a page) and response size (524,288 bytes unless maxBytes says up to 917,504); a failure returns ok false with a code instead of throwing.
 export fn request(method: http.Method, url: string, body: string = "", headers: list<list<string>>? = null, timeout: duration = 3.5s, maxBytes: int = 524288): Response {
-    if wide(maxBytes) or wide(service.byteLength(body)) { return textual(requestBytes(method, url, body->toBytes(), headers, timeout, maxBytes)) }
+    if slow(timeout) or wide(maxBytes) or wide(service.byteLength(body)) { return textual(requestBytes(method, url, body->toBytes(), headers, timeout, maxBytes)) }
     let ready = prepare("http.request", method, url, body, headers, timeout, maxBytes)
     if ready.code != "" { return failure(ready.code) }
     return decode(service.call(ready.fields))
@@ -57,9 +76,47 @@ export fn request(method: http.Method, url: string, body: string = "", headers: 
 
 /// As request, with bytes in both directions, such as a picture or a zip. `body->utf8Text()` is the text of an answer that is text.
 export fn requestBytes(method: http.Method, url: string, body: bytes, headers: list<list<string>>? = null, timeout: duration = 3.5s, maxBytes: int = 524288): BytesResponse {
-    let ready = prepare("http.requestBytes", method, url, "", headers, timeout, maxBytes)
+    let long = slow(timeout)
+    let ready = prepare(long ? "http.start" : "http.requestBytes", method, url, "", headers, timeout, maxBytes)
     if ready.code != "" { return failedBytes(ready.code) }
-    return decodeBytes(service.callBytes(ready.fields, body))
+    if long { patient() }
+    let reply = service.callBytes(ready.fields, body)
+    return long ? waited(reply) : decodeBytes(reply)
+}
+
+/// Names a request that `start` sent. Keep it in a session, a page or a job. Whoever has it can read the answer.
+export type Task with [string] { pattern: '[0-9a-f]{64}' }
+
+/// A request that `start` did not send. `code` says why, see the README.
+export error ClientError { code: string }
+
+/// Sends a request and does not wait for the answer: `result` gives it to a later request of any worker, for an hour. It is sent once. Throws ClientError when it was not sent.
+export fn start(method: http.Method, url: string, body: string = "", headers: list<list<string>>? = null, timeout: duration = 2m, maxBytes: int = 524288): Task {
+    return startBytes(method, url, body->toBytes(), headers, timeout, maxBytes)
+}
+
+/// As start, with a body of bytes.
+export fn startBytes(method: http.Method, url: string, body: bytes, headers: list<list<string>>? = null, timeout: duration = 2m, maxBytes: int = 524288): Task {
+    let ready = prepare("http.start", method, url, "", headers, timeout, maxBytes)
+    if ready.code != "" { return unsent(ready.code) }
+    let reply = service.callBytes(ready.fields, body)
+    if not reply.ok { return unsent(reply.code) }
+    if reply.values.length != 2 { return unsent("protocol") }
+    return reply.values[1]
+}
+
+fn unsent(code: string): Task => throw ClientError(message: "The request was not sent ({code})", code: code)
+
+/// The answer to a request that `start` sent, or null while there is none. After it was read it stays for a minute, and then its code is `gone`.
+export fn result(task: Task): Response? {
+    let answer = resultBytes(task)
+    return answer == null ? null : textual(answer)
+}
+
+/// As result, with the body as it came.
+export fn resultBytes(task: Task): BytesResponse? {
+    let reply = service.read(["http.wait", task, "0"])
+    return reply.ok and reply.values.length == 2 and reply.values[0] == "running" ? null : decodeBytes(reply)
 }
 
 /// Fetches the bytes of a file on another server, up to 917,504 of them. A parallel entry may call it. For a larger one see download.
@@ -113,6 +170,7 @@ fn failedBytes(code: string): BytesResponse {
 }
 
 fn textual(answer: BytesResponse): Response {
+    if answer.status == null { return failure(answer.code) }
     let text = answer.body->utf8Text()
     if text == null { return failure("encoding") }
     return {ok: answer.ok, code: answer.code, status: answer.status, headers: answer.headers, body: text}

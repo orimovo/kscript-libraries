@@ -24,6 +24,8 @@ CARRIES = {"fly", "kubernetes"}
 # Docker reads the restart policy and the required names from the run setup.
 EXTRA = {"docker": ', restart: "unless-stopped", require: ["APP_KEY"]'}
 PORT = {"docker": "port", "fly": "port", "kubernetes": "port", "server": "sitePort", "systemd": "sitePort"}
+# These targets run the application alone, and never leave a service out without a word.
+BESIDE = "provide(mailpit)"
 PROGRAMS = {"server": "ssh", "systemd": "ssh", "fly": "flyctl", "kubernetes": "kubectl", "docker": "docker"}
 
 
@@ -110,6 +112,54 @@ def allowed(run, project):
     plan("server-many", "server", site(secrets=many), error="KS_THROW")
 
 
+def beside(run, project):
+    """What `provide(..)` starts goes to the server with the application, and its password as a file."""
+    build = ('build: target.Build(repository: "ghcr.io/acme/shop", base: "docker.io/library/debian@sha256:" + "a"->repeat(64), '
+             'entry: "web.kscript", compiler: {version: "0.17.0", sha256: "c"->repeat(64)}, '
+             'services: target.Services(release: "catalog/9.1", sha256: "d"->repeat(64)SERVICES))')
+
+    def deployed(name, declared, services="", more="", **expect):
+        folder = project(name, ["kscript/run", "kscript/server"], (
+            'import "kscript/run" as environment\nimport "kscript/server" as target\nenvironment prod {\n'
+            f'    run(as: site, entry: "web.kscript", port: 8080)\n    {declared}\n'
+            f'    deploy(to: target(folder: "/srv/shop", access: target.Access(), project: "shop", {build.replace("SERVICES", services)}{more}))\n}}\n'))
+        return run(folder, "deploy", "--env", "prod", "--plan", **expect)
+
+    found = deployed("server-beside", 'provide([postgres, redis], database: "shop")')
+    text = json.dumps(found)
+    request = json.loads(found["steps"][-1]["input"])
+    assert request["secretFiles"] == ["DATABASE_PASSWORD", "REDIS_PASSWORD"], request
+    assert request["values"] == {} and request["secrets"] == [] and "PASSWORD" not in " ".join(found.get("passEnv", [])), found
+    database, cache, worker = (request["containers"][name] for name in ("postgres", "redis", "worker"))
+    assert database["variables"]["POSTGRES_USER"] == "app" and database["variables"]["POSTGRES_DB"] == "shop", database
+    assert database["secretFiles"] == {"POSTGRES_PASSWORD_FILE": "DATABASE_PASSWORD"} and database["ready"], database
+    assert database["volumes"] == {"postgres-data": "/var/lib/postgresql/data"} and not database["publish"], database
+    assert cache["command"] and cache["ready"] and not cache["publish"], cache
+    # The application asked for neither, but its kscript-services needs both.
+    assert worker["secretFiles"] == {"DATABASE_PASSWORD_FILE": "DATABASE_PASSWORD", "REDIS_PASSWORD_FILE": "REDIS_PASSWORD"}, worker
+    [config] = [line.split("'")[1] for line in found["steps"][0]["input"].splitlines() if line.startswith("RUN echo ")]
+    assert json.loads(config) == {
+        "database": "postgresql://app@shop-postgres:5432/shop", "databasePasswordFile": "/run/secrets/DATABASE_PASSWORD",
+        "redis": "redis://shop-redis:6379", "redisPasswordFile": "/run/secrets/REDIS_PASSWORD", "privateNetwork": True}, config
+    assert "postgresql://app:" not in text
+    # Nothing is started for one that runs elsewhere, and an own address stays.
+    apart = deployed("server-external", "provide(postgres, external: true)", ', database: "postgresql://app@db.example.org/shop?sslmode=require"')
+    apart = json.loads(apart["steps"][-1]["input"])
+    assert set(apart["containers"]) == {"worker"} and apart["secretFiles"] == ["DATABASE_PASSWORD"], apart
+    # A service of your own needs a user, because no container on a server runs as root.
+    own = 'service("search", image: "docker.io/acme/search@sha256:" + "e"->repeat(64)USER, secretFiles: {SEARCH_KEY_FILE: "SEARCH_KEY"})'
+    deployed("server-root", own.replace("USER", ""), ', stores: ["shared"]', ', volumes: {data: "/data"}', error="KS_THROW", names="search")
+    listed = deployed("server-own", own.replace("USER", ', user: "1000:1000"'), ', stores: ["shared"]', ', volumes: {data: "/data"}')
+    listed = json.loads(listed["steps"][-1]["input"])
+    assert "secretFiles" not in listed["containers"]["worker"] and listed["secretFiles"] == ["SEARCH_KEY"], listed
+    for number, (services, more) in enumerate((
+            (', database: "postgresql://app:open@shop-postgres/shop"', ""), (', database: "/data/shop.sqlite"', ""),
+            (', database: "postgresql://app@db/shop", stores: ["database"]', ', volumes: {data: "/data"}'),
+            (", redis: \"redis://cache/'; id\"", ""),
+            ("", ', services: {postgres: target.Container(image: "docker.io/acme/db@sha256:" + "a"->repeat(64))}'))):
+        deployed(f"server-wrong-{number}", "provide(postgres)", services, more, error="KS_THROW")
+
+
 def check(cli, root):
     env = dict(os.environ, KSCRIPT_HOME=str(root / "home"), KSCRIPT_ENV="ci")
     # A compiler up to 0.16.0 stops at the same place, and does not repeat what a package says.
@@ -179,16 +229,19 @@ def check(cli, root):
     for slug, declared in (
             ("fly", 'require: ["LOST_KEY"]'), ("kubernetes", 'require: ["LOST_KEY"]'),
             ("systemd", 'require: ["LOST_KEY"]'), ("systemd", 'set: {LOST_KEY: "one"}'),
+            ("fly", BESIDE), ("kubernetes", BESIDE), ("systemd", BESIDE),
             ("server", 'require: ["LOST_KEY"]'), ("server", 'set: {LOST_KEY: "one"}'), ("docker", 'set: {LOST_KEY: "one"}')):
         folder = root / f"{slug}-listed"
         before = (folder / "environments.kscript").read_text(encoding="utf-8")
         cases = before.split("    env(", 1)
         (folder / "environments.kscript").write_text(
-            f"{cases[0]}    env({declared})\n{cases[1].split(chr(10), 1)[1]}", encoding="utf-8")
+            f"{cases[0]}    {declared if declared == BESIDE else f'env({declared})'}\n{cases[1].split(chr(10), 1)[1]}", encoding="utf-8")
         run(folder, "deploy", "--lock")
-        run(folder, "deploy", "--env", "staging", "--plan", error="KS_THROW", names="LOST_KEY")
+        run(folder, "deploy", "--env", "staging", "--plan", error="KS_THROW",
+            names="mailpit" if declared == BESIDE else "LOST_KEY")
         (folder / "environments.kscript").write_text(before, encoding="utf-8")
     allowed(run, project)
+    beside(run, project)
     print(f"{len(SETTINGS)} destinations matched their registrations and dispatched to mocks.")
 
 

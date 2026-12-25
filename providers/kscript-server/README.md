@@ -82,9 +82,10 @@ let policy = server.policy(target)
 | `build` | Builds an image from the folder in `DEPLOY_ROOT`, pushes it tagged with `DEPLOY_RELEASE`, and deploys the digest that the registry gave it |
 | `build.entry`, `programs` | A site compiled to `/app/worker`, and programs compiled to `/app/bin/NAME`. `compiler` pins the release archive by SHA-256. Commit the production lock of each entry |
 | `build.environment` | The environment that the programs are built for. In a `kscript/run` block it is the name of the block |
-| `build.copy`, `folders`, `packages` | Files to copy (`{container path: project path}`), writable folders, Debian packages. `.env*` and `.git` never reach the image |
+| `build.copy`, `folders`, `packages` | Files to copy (`{container path: project path}`), writable folders, Debian packages. `.env*`, `.secrets`, `.git` and `.kscript` never reach the image |
 | `registry` | Names of the login variables, `GHCR_USER` and `GHCR_TOKEN`. The server pulls with its own read-only login in `/etc/kscript/docker`. `pull: true` sends this one instead, for the deployment only. ⚠️ Use that only with a token that cannot push |
-| `services` | Companions: `{front: server.Container(...)}` with an image or a build of its own |
+| `services` | Companions: `{front: server.Container(...)}` with an image or a build of its own. See [a database](#a-database-beside-the-application) |
+| `secretFiles` | Secrets that the application reads as a file. `KEY_FILE` holds the path. The server makes each one once |
 | `container`, `networks` | A fixed container name, and networks that already exist on the server |
 | `volumes`, `mounts` | `{volume: path}` to write, `{path: folder}` for a read-only folder below `folder` |
 | `publish` | Off. `true` also publishes the port on 127.0.0.1 of the server |
@@ -94,13 +95,87 @@ let policy = server.policy(target)
 
 The application may read each name in `variables`, `values` and `secrets`, because the command of the image has `--read-env` for it. That is at most 16 names. Give `build.command` for another command. A server that ran an earlier plan needs the names of `values` in its policy too, so install the new `server.policy(target)`.
 
-⚠️ Put `.env*` in `.dockerignore`. The programs hold nothing of such a file and the image has none, but the files still go to the Docker machine that builds.
+⚠️ Put `.env*` and `.secrets` in `.dockerignore`. The programs and the image hold nothing of them, but the files still go to the Docker machine that builds.
 
 Containers run read-only with a writable `/tmp`, as a user that is not root, with no capabilities. An image needs `curl` for `health`. A compiled image has it.
 
 `action: "rollback"` starts the release before. It needs only `name`, `folder` and the access. ⚠️ It uses the values of the last deployment.
 
 If a deployment fails, the release before comes back with the containers, networks and mounts that it had, also when the policy has changed since. If that fails too, the application is down: look at the server.
+
+### Save data
+
+An application that uses `--service` needs the `kscript-services` program in its image, and its migrations.
+
+```kscript
+import "kscript/server" as server
+
+let target = server {
+    name: "shop", folder: "/srv/shop", access: server.Access(), registry: server.Registry(),
+    sitePort: 8000, health: "/api/health", publish: true, volumes: {data: "/data"},
+    build: server.Build(
+        repository: "ghcr.io/acme/shop", entry: "main.kscript",
+        programs: {migrate: "database/migrate.kscript"}, migrate: "migrate",
+        base: "docker.io/library/debian@sha256:" + "a"->repeat(64),
+        compiler: {version: "0.17.0", sha256: "c"->repeat(64)},
+        services: server.Services(release: "catalog/576.1", sha256: "d"->repeat(64), stores: ["database"])
+    )
+}
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `services.release`, `sha256` | The tag of a library catalogue, and the sum of its `kscript-services-linux-x64` (or `-arm64`). The build stops at another sum |
+| `services.stores` | `database`, `jobs` and `shared`, each a SQLite file in `/data`. That folder has to be a volume |
+| `services.database`, `redis` | An address without a password: `postgresql://app@shop-database:5432/shop`. The password is the secret file `DATABASE_PASSWORD` or `REDIS_PASSWORD` |
+| None of these | The configuration lies on the server: `mounts: {"/app/service/kscript-services.json": "kscript-services.json"}`. Write it there before the first deployment, for user 65532 with mode 0600 |
+| `migrate` | One of `programs`. It runs before the application at each start, and a failure keeps the new release from starting |
+
+- A password is refused in the image, as everybody who can pull it can read it. After `?` an address of a database takes `sslmode`, `connect_timeout` and `application_name`, and one of Redis nothing.
+- ⚠️ A rollback starts the release before with the tables of the new one. No migration goes back by itself.
+- ⚠️ No backup is made of the volume.
+- `server.recipe(build, port: 8000, folders: ["/data"])` gives the Dockerfile, for [Docker on your own machine](../kscript-docker/README.md#build-on-this-machine).
+
+`kscript make deploy --to server` writes such a file for a project.
+
+### A database beside the application
+
+In a run environment, `provide(postgres, database: "shop")` is all of it. The same image, user and check run on the server, and `kscript-services` finds the address by itself. In full:
+
+```kscript
+import "kscript/server" as server
+
+let target = server {
+    name: "shop", folder: "/srv/shop", access: server.Access(), sitePort: 8080,
+    image: "registry.example.org/acme/shop@sha256:" + "a"->repeat(64),
+    services: {
+        database: server.Container(
+            image: "docker.io/library/postgres@sha256:" + "b"->repeat(64), user: "70:70",
+            volumes: {data: "/var/lib/postgresql/data"}, temp: ["/run/postgresql"],
+            variables: {POSTGRES_DB: "shop", POSTGRES_USER: "app"},
+            secretFiles: {POSTGRES_PASSWORD_FILE: "DATABASE_PASSWORD"},
+            ready: ["pg_isready", "-h", "127.0.0.1", "-U", "app"]
+        )
+    },
+    secretFiles: ["DATABASE_PASSWORD"]
+}
+let plan = server.deploy("shop", target)
+let policy = server.policy(target)
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `variables` | Open values of this container. The plan shows them. A name that ends in `PASSWORD`, `SECRET`, `TOKEN` or `KEY` is refused |
+| `secretFiles` | `{VARIABLE: "SECRET"}`: the variable holds the path `/run/secrets/SECRET` |
+| `ready` | A command in the container. The application starts when it succeeds. Name an address such as `127.0.0.1`: PostgreSQL answers on its socket before it is set up |
+| `command`, `temp` | Another command, and folders in memory |
+
+- The address of a container is `NAME-CONTAINER`, here `shop-database`. No port is opened on the server.
+- The server makes a missing secret once, 32 random bytes, in `FOLDER/.secrets/`. Only the containers that name it can read it. It is not in the plan, a label, a log or `docker inspect`, and stays the same through releases and rollbacks.
+- For a secret that somebody gave you, write the file before the first deployment: `install -d -m 700 .secrets`, then the file with mode 0444. The receiver never changes a file that is there.
+- ⚠️ To change the password of a database, change it in the database first (`ALTER ROLE app PASSWORD ..`), then in the file, and deploy.
+- ⚠️ Install the new receiver first, then the new policy. An older one refuses these settings and leaves everything running.
+- ⚠️ No backup is made of the volume.
 
 ### Upload files and run a task
 
@@ -145,7 +220,7 @@ Check with `python3 -B providers/kscript-server/tests/stack.py /path/to/kscript`
 
 ## Deploy from a run environment
 
-Inside a [`kscript/run`](../../libraries/kscript-run/README.md) environment, `deploy(to: server(host: "stage.example.org", folder: "/srv/shop", image: pin))` lowers to `server.destination(setup: ...)` on a compiler with [F13](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f13--deploy-inside-the-environment-block). It takes the same settings as the registration without `name`. The setup supplies the name, or `project:` does when the server knows it by another one, and `sitePort` defaults to the site port. ⚠️ A setup with services is refused. The plan matches a registration with the same settings. A child environment must repeat `deploy`.
+Inside a [`kscript/run`](../../libraries/kscript-run/README.md) environment, `deploy(to: server(host: "stage.example.org", folder: "/srv/shop", image: pin))` lowers to `server.destination(setup: ...)` on a compiler with [F13](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f13--deploy-inside-the-environment-block). It takes the same settings as the registration without `name`. The setup supplies the name, or `project:` does when the server knows it by another one, and `sitePort` defaults to the site port. What `provide(..)` and `service(..)` start runs beside the application. The plan matches a registration with the same settings. A child environment must repeat `deploy`.
 
 | In the environment block | What reaches the app |
 | --- | --- |

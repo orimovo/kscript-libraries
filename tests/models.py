@@ -9,7 +9,7 @@ import time
 from letters import Application
 
 AI = ("ai", "service")
-SITE = (*AI, "routes", "policy", "router", "http", "middleware", "query", "web", "html", "json")
+SITE = (*AI, "routes", "policy", "router", "http", "middleware", "query", "web", "html", "json", "component", "view")
 KEY = "loopback-key-5521"
 
 

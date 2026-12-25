@@ -1,643 +1,991 @@
-import "kscript/html" as html
 import "kscript/http" as http
+import "kscript/query" as codec
 import "kscript/view" as view
 import "kscript/web" as web
-
-/// The compiler describes each field of a `component Name { … }` block. The
-/// library only receives these values, never the source or a function.
-export interface FieldType { name: string, nullable: bool, refinement: string?, default: any }
-/// A declared component. The compiler generates `Name.view` and `Name.apply`.
-export interface Spec { name: string }
 
 export fn block(name: string): Spec => {name: name}
 export fn field(self: Spec, name: string, type: FieldType): Spec => self
 export fn member(self: Spec, name: string): Spec => self
 
-/// The field a submit button fills. `view.control` writes the same name.
-export const actionField: string = "_action"
+/// The words that may follow `bind.`, which the browser client acts on. A wait
+/// such as `500ms` may follow it too. The compiler reads this list.
+export const events: string = "live change blur address"
 
-/// A posted component form, split by who may read each part. `action` is still
-/// the client's text: bind it to `Name.Action`, which holds only the declared
-/// actions. `input` holds every other field, and `Name.apply` refuses one the
-/// action does not declare. When `ok` is false the other parts are empty.
-export interface Submission { ok: bool, action: string, controls: map, input: map }
+/// The events that `on:name=\{action\}` knows: the inputs that each one fills,
+/// and the words that may follow it. The compiler reads this list. `wait` allows
+/// a time such as `300ms`, `every1000` needs one of at least 1,000 ms, `limit`
+/// takes one after it, and `kind` is a name of your own for what is dragged.
+export const triggers: string = "click():limit,once submit(): dblclick():limit,once,self press(x,y):limit,once,self release(x,y):limit,once,self focus():wait,once blur():wait,once input(value):wait,limit change(value):wait,limit close():once cancel():once load(): visible():limit,once every():every1000 sort(item,at):kind drop(item,x,y):kind keydown(key):page,limit,once,self,ctrl,alt,shift,escape,enter,space,tab,backspace,delete,up,down,left,right,home,end,pageup,pagedown,f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,0,1,2,3,4,5,6,7,8,9"
 
-/// Splits the values of a checked form body. `controls` names the fields the
-/// application put beside the component, such as its CSRF token and revision.
-/// Each of them and the action must have been sent.
-export fn submission(values: map, controls: list<string>): Submission {
-    if controls->contains(actionField) => throw ComponentError "A control cannot use the action field"
-    let refused: Submission = {ok: false, action: "", controls: {}, input: {}}
-    if not values->has(actionField) => return refused
-    let action: string = values[actionField] catch Type => return refused
-    var input = values->remove(actionField)
-    var found = {}
-    for name in controls {
-        if not input->has(name) => return refused
-        found = found->set(name, input[name])
-        input = input->remove(name)
-    }
-    return {ok: true, action: action, controls: found, input: input}
+// A page carries at most this much of one component, for at most 12 hours.
+fn largest(): int => 16384
+fn lasts(): int => 43200
+fn mostInputs(): int => 512
+
+// ---- The request ------------------------------------------------------------
+
+fn note(name: string): any => hostNote(name, null)
+fn keep(name: string, value: any) { hostNote(name, value) }
+
+fn personal(cookie: string): bool {
+    let name = cookie->before("=")->lower()
+    if name->contains("csrf") or name->contains("xsrf") => return false
+    for end in ["session", "sessionid", "sessid", "sid", "auth", "token", "guest"] { if name->endsWith(end) => return true }
+    return name in ["__host-kscript", "visit", "__host-visit"]
 }
 
-view Posted(path: string, controls: map, content: view.Html) {
-    ```html
-<form method="post" action="{path}" accept-charset="UTF-8">
-<k:for name in controls->keys()><input type="hidden" name="{name}" value="{controls[name]}">
-</k:for>{content}
-</form>
-    ```
+// The cookies and the header that say who is asking. A seal belongs to them,
+// so nobody can use the one of somebody else.
+fn visitor(headers: map): string {
+    let sent: string = headers->get("cookie", "")
+    let named = sent->split(";")->map(fn(part) => part->trim())->filter(fn(part) => personal(part))
+    let bearer: string = headers->get("authorization", "")
+    return named->join(";") + ";" + bearer
 }
 
-/// Puts a component's view inside a real form that posts to `path` on this
-/// site, with one hidden field per control. It works without a script.
-export fn form(path: string, controls: map, content: view.Html): view.Html {
-    if not path->startsWith("/") or path->startsWith("//") => throw ComponentError "A component form posts to a path on this site"
-    if controls->has(actionField) => throw ComponentError "A control cannot use the action field"
-    let markup: string = content
-    let plain = markup->lower()
-    // A nested form, or an end tag, would leave the buttons outside this one.
-    if plain->contains("<form") or plain->contains("</form") => throw ComponentError "A component inside a form holds no form"
-    return Posted(path, controls, content)
+fn nobody(): string => visitor({})
+
+// A press comes from a page of this site. A browser says so, and the seal has to
+// fit the visitor as well.
+fn local(headers: map): bool {
+    let site: string = headers->get("sec-fetch-site", "")
+    if site != "" => return site in ["same-origin", "none"]
+    let origin = headers->get("origin", null)
+    return origin == null or "{origin}"->after("://") == headers->get("host", "")
 }
 
-// Server-rendered instances, forms and the request lifecycle. The application
-// builds the action list at run time.
-
-/// Builds a form field record. Throws Component when the name is not a valid field name.
-export fn input(name: string, label: string, value: string = "", error: string = ""): Field {
-    if not web.fieldName(name) => throw Component "Invalid field name"
-    return {name: name, label: label, value: value, error: error}
+// Whether the browser says that a page of this site sent it. No header at all is
+// enough for `local`, but not for a seal that belongs to nobody.
+fn proven(headers: map): bool {
+    let site: string = headers->get("sec-fetch-site", "")
+    return local(headers) and (site == "same-origin" or site == "" and headers->has("origin"))
 }
 
-fn validToken(token: string): bool {
-    return token.length == 64 and token->containsOnly("0123456789abcdef")
+fn allowed(address: string): bool => address.length <= 1900 and address->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~:/?#[]@!$&'()*+,;=%")
+
+fn address(path: string, query: string): string {
+    let whole = query == "" ? path : path + "?" + query
+    if allowed(whole) => return whole
+    return allowed(path) ? path : ""
 }
 
-/// Renders a POST form with hidden action and token inputs and one labelled text input per field.
-/// Labels, values and errors are HTML-escaped. Throws Component for an invalid action, token or field.
-export fn inputForm(action: string, token: string, fields: list, submit: string): string {
-    if not web.fieldName(action) => throw Component "Invalid action name"
-    return markup(action, token, fields, submit)
-}
-
-// Callers construct action keys from checked identifiers and decimal revisions.
-// Post to this document. Each input has a visible label.
-fn markup(action: string, token: string, fields: list, submit: string): string {
-    if not validToken(token) or fields.length > 126 => throw Component "Expected a valid form token and at most 126 fields"
-    var body = '<form method="post" accept-charset="UTF-8">'
-    body += '<input type="hidden" name="_action" value="' + action + '">'
-    body += '<input type="hidden" name="_token" value="' + token + '">'
-    var names = {}
-    var size = submit.length
-    if size > 65536 => throw Component "Submit label exceeds form size limit"
-    for item in fields {
-        let entry: Field = item
-        size += entry.label.length + entry.value.length + entry.error.length
-        if size > 65536 or not web.fieldName(entry.name) or names->has(entry.name) => throw Component "Oversized form or invalid or repeated field"
-        names = names->set(entry.name, true)
-        body += "<label>" + html.escape(entry.label)
-        body += '<input type="text" name="' + entry.name + '" value="' + html.escape(entry.value) + '"'
-        if entry.error != "" {
-            body += ' aria-invalid="true"><span role="alert">' + html.escape(entry.error) + "</span>"
-        } else {
-            body += ">"
+// The texts and files of a posted form, or null when it cannot be read. A name
+// sent more than once is a list.
+fn posted(request: http.Request): map? {
+    var pairs: list = []
+    let parts = request.parts
+    if parts != null {
+        for part in parts {
+            let file = part.file
+            if file == null and part.text == null => return null
+            pairs = pairs->push([part.name, file ?? part.text])
         }
-        body += "</label>"
-    }
-    return body + '<button type="submit">' + html.escape(submit) + "</button></form>"
-}
-
-// Compare the full token. The caller supplies a per-session CSRF token from
-// trusted state. Never use an authentication credential as the form token.
-fn accepts(token: string, supplied: string): bool {
-    if not validToken(token) or not validToken(supplied) { return false }
-    var matches = 0
-    for i in 0..64 {
-        if token[i] == supplied[i] { matches += 1 }
-    }
-    return matches == 64
-}
-
-// The fields of an action with declared inputs. A name sent twice is a list of
-// texts, which only an input declared as a list accepts. A control field is
-// never one.
-fn typed(request: http.Request): web.Validation {
-    let form = web.form(request)
-    let fields = form.values
-    if fields == null { return web.invalid(form.status, "encoding") }
-    for name in fields->keys() {
-        if not web.fieldName(name) and not (name in ["_action", "_token", "_scope"]) { return web.invalid(http.badRequest, "name") }
-    }
-    return {ok: true, status: http.ok, values: fields, errors: {}}
-}
-
-fn posted(request: http.Request, token: string, declared: bool = false): web.Validation {
-    if request.status != http.ok { return web.invalid(request.status, "route") }
-    if request.method != http.Method.POST { return web.invalid(http.forbidden, "action") }
-    let site = request.headers->get("sec-fetch-site", "")
-    if not (site in ["", "same-origin", "none"]) { return web.invalid(http.forbidden, "origin") }
-    let data = declared ? typed(request) : web.read(request)
-    if not data.ok { return data }
-    let fields = data.values
-    if not accepts(token, fields->get("_token", "")) {
-        return web.invalid(http.forbidden, "action")
-    }
-    return {ok: true, status: http.ok, values: fields->remove("_token"), errors: {}}
-}
-
-/// Validates a posted form: route, POST method, same-origin fetch metadata, matching CSRF token and action name.
-/// Returns the checked field values, or a failed Validation.
-export fn submit(request: http.Request, action: string, token: string, rules: list): web.Validation {
-    let data = posted(request, token)
-    if not data.ok { return data }
-    if not web.fieldName(action) or data.values->get("_action", "") != action {
-        return web.invalid(http.forbidden, "action")
-    }
-    return web.check(data.values->remove("_action"), rules)
-}
-
-/// A binding supplies both the visible input and its validation rule. State
-/// stays on the server. Only these inputs may arrive with the action.
-export fn bind(rule: web.Rule, label: string, value: string = "", error: string = ""): Binding {
-    return {rule: rule, label: label, value: value, error: error}
-}
-
-/// Declares a named component action with a submit label and optional input bindings.
-export fn action(name: string, submit: string, bindings: list? = null): Action {
-    return {name: name, submit: submit, bindings: bindings ?? []}
-}
-
-/// Declares an instance with an ID, server-side state and its actions.
-export fn instance(id: string, state: map, actions: list): Instance {
-    return {id: id, state: state, actions: actions}
-}
-
-/// The key of one declared component. Use a CSRF token from trusted state,
-/// specific to this session and component.
-export fn key(id: string, token: string, revision: Revision): Key {
-    if not web.fieldName(id) or not validToken(token) => throw Component "Expected a valid component ID and form token"
-    return {id: id, token: token, revision: revision}
-}
-
-view Fields(token: string, scope: string) {
-    ```html
-<input type="hidden" name="_token" value="{token}"><input type="hidden" name="_scope" value="{scope}">
-    ```
-}
-
-/// The hidden fields of a component's form. `<form on:submit={name}>` prints
-/// them itself. Write `{component.fields(key)}` in a `<form method="post">` of
-/// your own. A component without a form gets one around it.
-export fn fields(key: Key): view.Html => Fields(key.token, scopeOf(key))
-
-fn scopeOf(key: Key): string => "{key.id}.{key.revision}"
-
-/// Puts a declared component (`component Name { … }`) into the page lifecycle,
-/// scoped to one instance at one revision. `content` is `Name.view(state)`.
-/// `allowed` names the actions this user may call now: decide it from your
-/// permission check, never from the markup. A view that offers any other
-/// action is refused. With none, the markup is shown without a form.
-export fn declared(key: Key, state: map, allowed: list<string>, content: view.Html): Snapshot {
-    let card: Declared = {id: key.id, state: state, allowed: allowed, content: content}
-    return {status: http.ok, components: [], token: key.token, revision: key.revision, declared: card}
-}
-
-// A record can bypass the factory, so check it before each use.
-fn checkedCard(card: Declared): Declared {
-    if not web.fieldName(card.id) or card.allowed.length > 128 => throw Component "Invalid component ID or too many actions"
-    for name in card.allowed {
-        if not web.fieldName(name) or card.allowed->count(fn(other) => other == name) != 1 => throw Component "Invalid or repeated action"
-    }
-    return card
-}
-
-view Section(id: string, content: view.Html) {
-    ```html
-<section id="live-{id}">{content}</section>
-    ```
-}
-
-view Wrapped(hidden: view.Html, content: view.Html) {
-    ```html
-<form method="post" accept-charset="UTF-8">{hidden}{content}</form>
-    ```
-}
-
-fn occurrences(text: string, part: string): int => text->split(part).length - 1
-
-/// The markup of a declared component, ready to place in a page of your own.
-/// Throws Component when a form lacks its hidden fields or when the view offers
-/// an action outside `allowed`.
-export fn content(snapshot: Snapshot): view.Html {
-    let checked = markupOf(snapshot)
-    return Section(instanceId(snapshot), checked)
-}
-
-// The checked markup of a declared component, before the section around it.
-fn markupOf(snapshot: Snapshot): view.Html {
-    let given = snapshot.declared
-    if given == null => throw Component "Expected a snapshot from component.declared"
-    let card = checkedCard(given)
-    if checkedStatus(snapshot) != http.ok => throw Component "Expected a complete snapshot"
-    let key = key(card.id, snapshot.token, snapshot.revision ?? 0)
-    let hidden: string = fields(key)
-    // Escaped text holds no `<` and no quote, so a value cannot add to what is
-    // counted here.
-    let markup: string = card.content
-    let offered = markup->split('name="_action" value="')->slice(1)
-    if occurrences(markup, 'name="_action"') != offered.length => throw Component "Write each action of a component with on= on a button"
-    for rest in offered {
-        let name = rest->before('"')
-        if not card.allowed->contains(name) => throw Component "The view offers an action this user may not call"
-    }
-    let pieces = markup->split("<form")
-    if occurrences(markup->lower(), "<form") != pieces.length - 1 => throw Component "Write form tags in lower case"
-    // Outside a form a button does nothing and a token has no use.
-    let bare = pieces.length == 1
-    if pieces[0]->contains(hidden) or (not bare and pieces[0]->contains('name="_action"')) => throw Component "Put component.fields and each action inside a form"
-    if bare {
-        // Nothing to post means no form and no token either.
-        return offered.length == 0 ? card.content : Wrapped(fields(key), card.content)
-    }
-    for piece in pieces->slice(1) { checkForm(piece, hidden) }
-    return card.content
-}
-
-// The lower-case attribute names of one start tag, read as a browser reads them
-// from after its name. A quoted value may hold `>` and a user's long text, so it
-// is skipped whole.
-fn attributes(tag: string): list<string> {
-    var names: list<string> = []
-    var rest = tag
-    var state = "before"
-    var name = ""
-    while rest != "" {
-        var next = rest->before(">").length
-        for mark in ['"', "'"] { next = rest->slice(0, next)->before(mark).length }
-        let stop = rest->slice(next, next + 1)
-        for char in (rest->slice(0, next) + stop)->chars() {
-            let blank = [" ", "\t", "\n", "\r", "\u{c}"]->contains(char)
-            if char == ">" {
-                if state == "name" or state == "after" { names = names->push(name->lower()) }
-                return names
-            }
-            if state == "value" {
-                if char == '"' or char == "'" { state = "quoted" } else if not blank { state = "unquoted" }
-            } else if state == "unquoted" {
-                if blank { state = "before" }
-            } else if state == "before" {
-                if not blank and char != "/" {
-                    name = char
-                    state = "name"
-                }
-            } else if char == "=" or char == "/" {
-                names = names->push(name->lower())
-                state = char == "=" ? "value" : "before"
-            } else if blank {
-                state = "after"
-            } else if state == "after" {
-                names = names->push(name->lower())
-                name = char
-                state = "name"
-            } else { name += char }
-        }
-        rest = rest->slice(next + 1)
-        if state == "quoted" {
-            rest = rest->after(stop)
-            state = "before"
-        }
-    }
-    return names
-}
-
-// One form of a component, from after `<form` up to the next one. It posts to
-// this site and carries its hidden fields once.
-fn checkForm(piece: string, hidden: string) {
-    if not piece->contains("</form>") => throw Component "Close each form in a component"
-    let inside = piece->before("</form>")
-    let after = piece->after("</form>")
-    if not inside->startsWith(' method="post"') or occurrences(inside, hidden) != 1 {
-        throw Component 'Start each form in a component with <form on:submit=, or <form method="post"> and component.fields(key)'
-    }
-    let names = attributes(inside)
-    let targets = names->count(fn(name) => name == "action")
-    if targets > 0 {
-        let rest = inside->slice(' method="post"'.length)->trim()
-        // Any other spelling or place would skip the check of the path.
-        if targets > 1 or names[1] != "action" or not rest->startsWith('action="') => throw Component 'Write action="/path" straight after method="post"'
-        let target = rest->slice('action="'.length)
-        // A browser drops tabs and line ends, decodes references and reads
-        // a backslash as `/`. Any of those next would name another site.
-        let next = target->slice(1, 2)
-        if not target->startsWith("/") or ["/", "\\", "&", "\t", "\n", "\r"]->contains(next) => throw Component "A component form posts to a path on this site"
-    }
-    if after->contains(hidden) or after->contains('name="_action"') => throw Component "Put component.fields and each action inside a form"
-}
-
-// Check the full declaration before dispatch, even on a match. Structural
-// records can bypass the factories. A dot cannot be part of either name.
-fn checked(components: list): list {
-    var ids = {}
-    var count = 0
-    for item in components {
-        let instance: Instance = item
-        if not web.fieldName(instance.id) or ids->has(instance.id) => throw Component "Invalid or repeated component ID"
-        ids = ids->set(instance.id, true)
-        var names = {}
-        count += instance.actions.length
-        if instance.actions.length == 0 or count > 128 => throw Component "Each component requires an action and the page permits at most 128"
-        for entry in instance.actions {
-            let control: Action = entry
-            if not web.fieldName(control.name) or names->has(control.name) => throw Component "Invalid or repeated action"
-            names = names->set(control.name, true)
-            if control.bindings.length > 126 => throw Component "An action permits at most 126 bindings"
-            var fields = {}
-            for value in control.bindings {
-                let binding: Binding = value
-                let rule = binding.rule
-                if not web.fieldName(rule.name) or fields->has(rule.name) or rule.minLength > rule.maxLength => throw Component "Invalid or repeated field binding"
-                fields = fields->set(rule.name, true)
-            }
-        }
-    }
-    return components
-}
-
-/// A frame posts to its own document. The adjacent link works even when a
-/// browser or embedding policy blocks frames. Only allow local route prefixes.
-export fn frame(id: string, title: string, base: string = "/live"): string {
-    if not web.fieldName(id) or title->isBlank() or title.length > 256 => throw Component "Invalid frame ID or title"
-    if not base->startsWith("/") or base.length + id.length + 1 > 2048 => throw Component "Expected an absolute frame path up to 2048 characters"
-    let parts = base->slice(1)->split("/")
-    if parts.length > 31 => throw Component "Frame path exceeds 31 segments"
-    for part in parts {
-        if part in ["", ".", ".."] or not part->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~") => throw Component "Invalid frame path segment"
-    }
-    let path = base + "/" + id
-    let label = html.escape(title)
-    return '<iframe name="live-' + id + '" title="' + label + '" sandbox="allow-forms allow-same-origin" src="' + path + '"></iframe>' +
-        '<a href="' + path + '">Open ' + label + '</a>'
-}
-
-fn sections(components: list, token: string, suffix: string): string {
-    var body = ""
-    for instance in checked(components) {
-        body += '<section id="live-' + instance.id + '">'
-        for control in instance.actions {
-            let fields = control.bindings->map(fn(binding) => input(binding.rule.name, binding.label, binding.value, binding.error))
-            body += markup(instance.id + "." + control.name + suffix, token, fields, control.submit)
-        }
-        body += "</section>"
-    }
-    return body
-}
-
-/// Renders every component as a section with one form per action.
-export fn render(components: list, token: string): string => sections(components, token, "")
-
-/// The version belongs to this instance, so a sibling can remain untouched.
-export fn fragment(instance: Instance, token: string, revision: Revision): string {
-    return sections([instance], token, ".{revision}")
-}
-
-fn rejected(input: web.Validation): Event {
-    return {id: "", state: {}, action: "", input: input}
-}
-
-// Compare canonical decimal strings so hostile input cannot overflow.
-fn validRevision(value: string): bool {
-    if value == "" or value.length > 19 or not value->containsOnly("0123456789") { return false }
-    if value.length > 1 and value->startsWith("0") { return false }
-    return value.length < 19 or value <= "9223372036854775807"
-}
-
-// A declared component posts its action's own name. The instance and the
-// revision travel beside it in `_scope`. Its inputs stay unchecked text:
-// `Name.apply` refuses one that is missing, mistyped or not declared.
-fn deliverDeclared(request: http.Request, given: Declared, token: string, revision: Revision): Event {
-    let card = checkedCard(given)
-    let data = posted(request, token, declared: true)
-    if not data.ok { return rejected(data) }
-    let denied = rejected(web.invalid(http.forbidden, "action"))
-    let scope: string = data.values->get("_scope", "")
-    if not scope->startsWith(card.id + ".") { return denied }
-    let seen = scope->slice(card.id.length + 1)
-    if not validRevision(seen) { return denied }
-    // Before the action: the change may be why it is no longer allowed.
-    if seen != "{revision}" { return rejected(web.invalid(http.conflict, "stale")) }
-    let name: string = data.values->get("_action", "")
-    if not card.allowed->contains(name) { return denied }
-    let input: web.Validation = {ok: true, status: http.ok, values: data.values->remove("_action")->remove("_scope"), errors: {}}
-    return {id: card.id, state: card.state, action: name, input: input}
-}
-
-fn deliver(request: http.Request, components: list, token: string, revision: Revision?): Event {
-    let data = posted(request, token)
-    if not data.ok { return rejected(data) }
-    let key = data.values->get("_action", "")
-    for instance in checked(components) {
-        for control in instance.actions {
-            let name = instance.id + "." + control.name
-            if revision != null {
-                if not key->startsWith(name + ".") { continue }
-                let seen = key->slice(name.length + 1)
-                if not validRevision(seen) { return rejected(web.invalid(http.forbidden, "action")) }
-                if seen != "{revision}" { return rejected(web.invalid(http.conflict, "stale")) }
-            } else if key != name {
+    } else {
+        if request.body->countOf("&") >= mostInputs() => return null
+        for pair in request.body->split("&") {
+            if pair == "" => continue
+            // A seal is longer than other text, and holds nothing to decode.
+            if pair->startsWith("_seal") {
+                pairs = pairs->push([pair->before("="), pair->after("=")])
                 continue
             }
-            let input = web.check(data.values->remove("_action"), control.bindings->map(.rule))
-            if not input.ok { return rejected(input) }
-            return {id: instance.id, state: instance.state, action: control.name, input: input}
+            let read = codec.decode(pair, form: true)
+            if read.error != null or read.pairs.length != 1 => return null
+            pairs = pairs->push(read.pairs[0])
         }
     }
-    return rejected(web.invalid(http.forbidden, "action"))
-}
-
-/// Matches a posted action against the declared components and validates its inputs.
-/// Returns an Event, or a rejected Event carrying the failed Validation.
-export fn dispatch(request: http.Request, components: list, token: string): Event {
-    return deliver(request, components, token, null)
-}
-
-/// Select the authorized instance from the route, never from the submitted
-/// action. The application must also check this revision in its atomic write.
-export fn update(request: http.Request, instance: Instance, token: string, revision: Revision): Event {
-    return deliver(request, [instance], token, revision)
-}
-
-/// The application supplies authorized components and performs any writes.
-/// Keep the lifecycle independent of storage and host permissions.
-export fn snapshot(components: list, token: string): Snapshot {
-    return {status: http.ok, components: components, token: token, revision: null}
-}
-
-/// Builds a Snapshot of one component instance at a given revision.
-export fn scoped(instance: Instance, token: string, revision: Revision): Snapshot {
-    return {status: http.ok, components: [instance], token: token, revision: revision}
-}
-
-/// Builds an empty Snapshot for an error status. Throws Component when the status is below 400.
-export fn unavailable(status: http.StatusCode = http.serviceUnavailable): Snapshot {
-    if status < http.badRequest => throw Component "Unavailable components require an error status"
-    return {status: status, components: [], token: "", revision: null}
-}
-
-fn failed(status: http.StatusCode): Page {
-    return {snapshot: unavailable(status), status: status, errors: {}, change: null, reload: false}
-}
-
-fn ready(snapshot: Snapshot, status: http.StatusCode, errors: map): Page {
-    return {snapshot: snapshot, status: status, errors: errors, change: null, reload: false}
-}
-
-fn checkedStatus(snapshot: Snapshot): http.StatusCode {
-    if snapshot.status >= http.badRequest { return snapshot.status }
-    if snapshot.status != http.ok or not validToken(snapshot.token) { return http.serviceUnavailable }
-    if snapshot.declared != null { return snapshot.revision == null or snapshot.components.length != 0 ? http.serviceUnavailable : http.ok }
-    if snapshot.revision != null and snapshot.components.length != 1 { return http.serviceUnavailable }
-    return http.ok
-}
-
-/// Only a validated submission exposes a change. Keep the authorized instance
-/// for a stale form or field error so a component document can offer a retry.
-export fn open(request: http.Request, snapshot: Snapshot): Page {
-    if request.status != http.ok { return failed(request.status) }
-    let loaded = checkedStatus(snapshot)
-    if loaded != http.ok { return failed(loaded) }
-    if request.method in [http.Method.GET, http.Method.HEAD] { return ready(snapshot, http.ok, {}) }
-    let card = snapshot.declared
-    let event = card == null ? deliver(request, snapshot.components, snapshot.token, snapshot.revision)
-        : deliverDeclared(request, card, snapshot.token, snapshot.revision ?? 0)
-    if event.input.ok {
-        let change: Change = {
-            id: event.id, state: event.state, action: event.action,
-            values: event.input.values, token: snapshot.token, revision: snapshot.revision
-        }
-        return {snapshot: snapshot, status: http.ok, errors: {}, change: change, reload: false}
+    if pairs.length > mostInputs() => return null
+    var sent = {}
+    for pair in pairs {
+        let name: string = pair[0]
+        if name->contains("\u0000") => return null
+        let before: list = sent->get(name, [])
+        sent = sent->set(name, before->push(pair[1]))
     }
-    let status = event.input.status
-    if snapshot.revision != null and status in [http.conflict, http.unprocessableContent] {
-        return ready(snapshot, status, event.input.errors)
-    }
-    return failed(status)
+    var fields = {}
+    for name, values in sent { fields = fields->set(name, values.length == 1 ? values[0] : values) }
+    return fields
 }
 
-/// Which inputs `Name.apply` refused, from the caught `Validation`: each name
-/// with its failed check, such as `{label: "KS_REFINEMENT"}`. Pass it to
-/// `refused`. A failure of the whole input is under `_request`.
-export fn inputErrors(failure: map): map {
-    let given = failure->get("errors", [])
-    // An application may throw its own `{name: message}`.
-    let named: map? = given catch Type => null
-    if named != null => return named
-    let listed: list = given catch Type => return {_request: failure->get("type", "Validation")}
+fn text(fields: map, name: string): string {
+    let value = fields->get(name, "")
+    return value->type() == "string" ? value : ""
+}
+
+/// Notes who asks for which page. A press, which posts to the page's own
+/// address with `?_live=`, then goes on as a request for that page: its route,
+/// guards and models are asked as for the page itself.
+@internal
+export fn arrive(request: http.Request): http.Request {
+    if request.status != http.ok => return request
+    let pairs = request.query->split("&")
+    let marks = pairs->filter(fn(pair) => pair->startsWith("_live="))
+    let query = marks.length == 0 ? request.query : pairs->filter(fn(pair) => not pair->startsWith("_live="))->join("&")
+    // Only the answer to a press leaves the rest of the page out.
+    let parts = marks.length > 0 and request.method == http.Method.POST and request.headers->has("x-kscript-component")
+    // The host may run this once more when all of a large form has arrived.
+    for name, value in {counts: {}, above: [], parts: "", drawn: [], again: false, script: false, form: "", go: "", heard: false} { keep(name, value) }
+    anew()
+    let host: string = request.headers->get("host", "")
+    keep("page", {path: request.path, address: address(request.path, query), site: host->lower(), visitor: visitor(request.headers), proven: proven(request.headers), parts: parts})
+    if marks.length == 0 or request.method != http.Method.POST => return request
+    let headers = request.headers->remove("content-type")->remove("content-length")
+    let shown = fn(status: http.StatusCode): http.Request => {status: status, method: http.Method.GET, path: request.path, query: query, headers: headers, body: "",
+        ip: request.ip, scheme: request.scheme, visitor: request.visitor, crossSite: request.crossSite}
+    let id = marks[0]->after("=")
+    if not local(request.headers) => return shown(http.forbidden)
+    if request.waiting != null {
+        // The page says how much its form takes, so it is drawn first.
+        keep("waiting", request)
+        keep("press", {id: id, fields: {}, waits: request.waiting})
+        return shown(http.ok)
+    }
+    let fields = posted(request)
+    if fields == null => return shown(http.badRequest)
+    keep("sent", fields)
+    keep("press", {id: id, fields: fields, waits: 0})
+    keep("pressed", id)
+    return shown(http.ok)
+}
+
+// What the components were in an earlier drawing for this request counts no more.
+fn anew() {
+    let before: int = note("round") ?? 0
+    keep("round", before + 1)
+}
+
+fn stateName(id: string): string => "state {note("round")} {id}"
+
+// ---- The seal ---------------------------------------------------------------
+
+// Neither the address, a header nor JSON holds a line end, so no two of these
+// texts are the same.
+fn signed(scope: string, visitor: string, payload: string): string {
+    let page: map = note("page")
+    return [scope, page.site, page.path, visitor, payload]->join("\n")
+}
+
+// What the page passed in, less what the component changed since.
+fn about(given: map, kept: map): map {
     var found = {}
-    for item in listed {
-        let read: InputError? = item catch Type => null
-        let error: InputError = read ?? {path: "", code: "Validation", expected: ""}
-        // `title.first` is a fault of the input `title`.
-        let name = error.path->before(".")->before("[")
-        let key = name == "" ? "_request" : name
-        if not found->has(key) { found = found->set(key, error.code) }
+    for name, value in given { if not kept->has(name->before(".")) { found = found->set(name, value) } }
+    return found
+}
+
+fn seal(scope: string, given: map, kept: map): string {
+    let payload = kept->toJson()
+    let size = payload->toBytes().length
+    if size > largest() {
+        var most = ""
+        var most_size = 0
+        for name, value in kept {
+            let length = value->toJson().length
+            if length > most_size { most = name; most_size = length }
+        }
+        throw ComponentError "A page keeps at most 16 KiB of a component, and its field {most} is too large. Keep the id, and read the rest when the page is drawn"
+    }
+    let page: map = note("page")
+    let made = hostSeal(signed(scope + " " + about(given, kept)->toJson(), page.visitor, payload), null, lasts()) ?? ""
+    return "1." + made->before(".") + "." + payload->toBase64Url() + "." + made->after(".")
+}
+
+// The changed fields that a seal holds. Null for one that was changed, is too
+// old, or was made for another visitor, page, component or version of it, or
+// for other values that the page passed in.
+fn opened(scope: string, given: map, sent: string): map? {
+    let parts = sent->split(".")
+    if parts.length != 4 or parts[0] != "1" or sent.length > largest() * 2 => return null
+    let payload = parts[2]->fromBase64Url()
+    if payload == null => return null
+    // Its text is only used to make the signature that it has to have.
+    let kept = payload->parseJson() catch => null
+    if kept == null or kept->type() != "map" => return null
+    let whole = scope + " " + about(given, kept)->toJson()
+    let page: map = note("page")
+    // The first page of a visitor may bring the cookie that then names them.
+    for who in page.proven == true ? [page.visitor, nobody()] : [page.visitor] {
+        if hostSeal(signed(whole, who, payload), parts[1] + "." + parts[3], lasts()) != null => return kept
+    }
+    return null
+}
+
+// ---- Drawing ----------------------------------------------------------------
+
+// `counter-1` for the first of its kind. One that got records from the page is
+// named after their IDs, so it stays the same one wherever it is drawn. The name
+// is a digest, as the page may not show those IDs.
+fn numbered(name: string, records: list): string {
+    let named = records->filter(fn(record) => record != null).length > 0
+    let base = named ? name->lower() + "-" + (hostSeal(name + " " + records->toJson(), null, -1) ?? "")->slice(0, 12) : name->lower()
+    let counts: map = note("counts") ?? {}
+    let count: int = counts->get(base, 0) + 1
+    keep("counts", counts->set(base, count))
+    return named and count == 1 ? base : base + "-" + count->toString()
+}
+
+// Whether the values that name a record are still the same. An action may have
+// removed one, and the next has its place on the page now.
+fn same(before: map, now: map): bool {
+    for name, value in before {
+        let last = name->split(".")->last()
+        if (last == "id" or last->endsWith("Id")) and now->has(name) and now[name] != value => return false
+        let other = now->get(name)
+        if value->type() == "map" and other->type() == "map" and not same(value, other) => return false
+    }
+    return true
+}
+
+/// Starts to draw one component: which one it is on this page, what it kept and
+/// whether this request presses it. `given` holds what the page passed in and
+/// an action reads, and `records` the IDs of the records among it.
+@internal
+export fn begin(name: string, version: string, given: map, records: list): Live {
+    if (note("form") ?? "") != "" => throw ComponentError "{name} stands inside a form with on:submit, and a browser reads no form inside another. Put it before or after that form"
+    let id = numbered(name, records)
+    let page = note("page")
+    let scope = name + " " + version + " " + id
+    let above: list = note("above") ?? []
+    var around = {}
+    for item in above { if changed(item) { around = around->set("_seal." + item, sealed(item)) } }
+    var state = {kept: {}, call: "", typed: {}, set: {}, problems: {}}
+    var pressed = false
+    if page != null and page.address != "" {
+        let press = note("press") ?? false
+        let mine = press != false and press.id == id
+        let before = note(stateName(id))
+        if before != null {
+            // Drawn before for this request, with what an action left since.
+            if same(before.given, given) { state = before; pressed = mine }
+        } else {
+            let fields: map = note("sent") ?? {}
+            let sent = text(fields, mine ? "_seal" : "_seal." + id)
+            let kept = sent == "" ? null : opened(scope, given, sent)
+            pressed = mine
+            if mine and press.waits == 0 and kept == null {
+                outdated()
+                pressed = false
+            }
+            state = state->set("kept", kept ?? {})
+        }
+        remember(id, given, state)
+    }
+    keep("seal " + id, page == null ? "" : seal(scope, given, state.kept))
+    keep("changed " + id, state.kept.length > 0)
+    keep("names " + id, [])
+    keep("above", above->push(id))
+    return {id: id, scope: scope, given: given, kept: state.kept, around: around, pressed: pressed, call: state.call, typed: state.typed, set: state.set, problems: state.problems}
+}
+
+fn remember(id: string, given: map, state: map) {
+    keep(stateName(id), {given: about(given, state.kept), kept: state.kept, call: state.call, typed: state.typed, set: state.set, problems: state.problems})
+}
+
+// One that is as the page function gave it need not travel.
+fn changed(id: string): bool => note("changed " + id) == true
+
+fn sealed(id: string): string => note("seal " + id) ?? ""
+
+// The press that this component has yet to answer.
+fn pressing(live: Live?): map? {
+    if live == null or not live.pressed => return null
+    let press = note("press") ?? false
+    return press == false ? null : press
+}
+
+// The press is over: this page is not the one it was made on.
+fn outdated() {
+    keep("press", false)
+    keep("status", http.conflict)
+}
+
+/// The changed fields, for the compiler to check by their types.
+@internal
+export fn kept(live: Live): map => live.kept
+
+/// What the page kept no longer fits the component, so it starts again.
+@internal
+export fn stale(live: Live): map {
+    if live.pressed { outdated() }
+    if note("page") != null {
+        remember(live.id, live.given, {kept: {}, call: "", typed: {}, set: {}, problems: {}})
+        keep("seal " + live.id, seal(live.scope, live.given, {}))
+        keep("changed " + live.id, false)
+    }
+    return {}
+}
+
+@internal
+export fn unkept(field: string): string {
+    throw ComponentError "The field {field} changed in an action, and a page cannot hold a value of its type. Keep its id, or change the stored data"
+}
+
+// ---- What the markup asks for ------------------------------------------------
+
+/// The text of a call with values, which the browser sends back letter for
+/// letter: `remove \{"id":7\}`.
+@internal
+export fn called(action: string, given: map): string {
+    var values = {}
+    for name, value in given { if value != null { values = values->set(name, value) } }
+    return values.length == 0 ? action : action + " " + values->toJson()
+}
+
+// `fills` names the inputs that the event itself brings, `kind` what it takes.
+fn offered(live: Live?, call: string, disabled: bool, fills: list<string>, kind: string) {
+    let press = pressing(live)
+    if press == null or disabled or hearing(press) => return
+    if text(press.fields, "_call") != call => return
+    // One call may stand on the page more than once.
+    if kind == "" { keep("plain", true) } else {
+        let before = note("offered " + kind) ?? false
+        let whole: list = before == false ? fills : before->union(fills)
+        keep("offered " + kind, whole)
+    }
+    keep("offered", true)
+}
+
+/// A button that runs an action. `words` may say how often.
+@internal
+export fn press(live: Live?, call: string, disabled: bool, words: string): map {
+    let mark = words == "" ? null : words
+    if live == null => return {name: "_call", value: call, "data-words": mark}
+    offered(live, call, disabled, [], "")
+    return {name: "_call", value: call, form: "live-{live.id}-f", "data-words": mark}
+}
+
+/// An element that runs actions by itself. Each of `heard` is the event with its
+/// words, the call, the inputs that the event fills and the kind that it takes.
+@internal
+export fn trigger(live: Live?, heard: list): map {
+    var lines: list<string> = []
+    for item in heard {
+        let event: string = item[0]
+        let call: string = item[1]
+        let fills: string = item[2]
+        let kind: string = item[3]
+        offered(live, call, false, fills->split(" ")->filter(fn(name) => name != ""), kind)
+        lines = lines->push([event, kind == "" ? "-" : kind, call]->join(" "))
+    }
+    return {"data-on": lines->join("\n")}
+}
+
+/// Something that a person can drag: `drag=\{card.id\}`. Only what the page
+/// shows now can be dropped or sorted.
+@internal
+export fn drag(live: Live?, kind: string, item: any): map {
+    if live != null and (note("press") ?? false) != false { keep("dragged " + kind + "=" + "{item}", true) }
+    return {draggable: "true", tabindex: "0", "aria-keyshortcuts": "Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight", "data-drag": kind, "data-item": "{item}"}
+}
+
+/// `on:done.Row.more=\{changed\}`: a `Row` inside this component, or anywhere
+/// on the `page`, finished that action. `takes` names the inputs of the call
+/// that it left open.
+@internal
+export fn listen(live: Live?, event: string, action: string, call: string, takes: string, page: bool): map {
+    let heard = note("heard") ?? false
+    if live == null or heard == false => return {}
+    if heard.name != event or heard.action != action or heard.id == live.id or not (page or live.id in heard.above) => return {}
+    var inputs = {}
+    for name in takes->split(" ") { if heard.inputs->has(name) { inputs = inputs->set(name, heard.inputs[name]) } }
+    keep("hears " + live.id, {call: call, inputs: inputs})
+    return {}
+}
+
+fn target(live: Live): string {
+    let page: map = note("page") ?? {address: ""}
+    let address: string = page.address
+    return address + (address->contains("?") ? "&" : "?") + "_live=" + live.id
+}
+
+/// The start tag of a form that runs an action.
+@internal
+export fn open(live: Live?, call: string, files: int, saves: string): map {
+    let shape = {method: "post", "data-live-form": call, "data-save": saves == "" ? null : saves, enctype: files > 0 ? "multipart/form-data" : null}
+    if live == null => return shape
+    keep("form", call)
+    if pressing(live) != null and files > (note("room") ?? 0) {
+        keep("room", files)
+        keep("room for", {id: live.id, call: call})
+    }
+    offered(live, call, false, [], "")
+    return shape->set("action", target(live))
+}
+
+/// The end of that form.
+@internal
+export fn close(live: Live?): map {
+    if live != null { keep("form", "") }
+    return {}
+}
+
+view Hidden(fields: map) {
+    ```html
+<k:for name in fields->keys()><input type="hidden" name="{name}" value="{fields[name]}"></k:for>
+    ```
+}
+
+@internal
+export fn hidden(live: Live?, call: string): view.Html {
+    if live == null => return Hidden({_call: call})
+    return Hidden(live.around->set("_seal", sealed(live.id))->set("_call", call))
+}
+
+fn label(call: string): string {
+    var name = ""
+    for char in call->chars() { name += "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"->contains(char) ? char : "-" }
+    return name
+}
+
+fn problemId(live: Live, call: string, name: string): string => "live-{live.id}-" + (call == "" ? "" : label(call) + "-") + name + "-error"
+
+// What is wrong with an input, only in the form whose press said so.
+fn wrong(live: Live, call: string, name: string): string {
+    let key = call == "" ? "set " + name : name
+    return call == "" or live.call == call ? live.problems->get(key, "") : ""
+}
+
+// What a person typed in a refused form, else the value of the field.
+fn shown(live: Live?, call: string, name: string, value: any): any {
+    if live == null => return value
+    let typed = call == "" ? live.set : live.call == call ? live.typed : {}
+    return typed->has(name) ? typed[name] : value
+}
+
+fn chosen(value: any, choice: any): bool {
+    if value == null => return false
+    if value->type() != "list" => return "{value}" == "{choice}"
+    for item in value { if "{item}" == "{choice}" => return true }
+    return false
+}
+
+// The page offers this input, and for a choice this value.
+fn offers(call: string, name: string, kind: string, choice: any) {
+    let key = call == "" ? "_set." + name : name
+    keep("input " + key, kind)
+    if kind in ["many", "one", "option"] { keep("choice " + key + "=" + "{choice}", true) }
+}
+
+/// One control with `bind={name}`, or an option of such a select.
+@internal
+export fn input(live: Live?, call: string, name: string, kind: string, value: any, choice: any, disabled: bool, words: string): map {
+    let current = shown(live, call, name, value)
+    let press = pressing(live)
+    if press != null and kind in ["file", "files"] and note("waiting") != null and note("too large") == null { keep("too large", name) }
+    if press != null and not disabled {
+        if call == "" or text(press.fields, "_call") == call {
+            if kind == "option" { keep("choice " + (call == "" ? "_set." : "") + name + "=" + "{choice}", true) } else { offers(call, name, kind, choice) }
+        }
+    }
+    if kind == "option" => return {selected: chosen(current, choice)}
+    if live != null and call == "" {
+        let names: list = note("names " + live.id) ?? []
+        if not (name in names) { keep("names " + live.id, names->push(name)) }
+    }
+    var written = {name: call == "" ? "_set." + name : name, "data-bind": words == "" ? null : words}
+    if kind == "text" { written = written->set("value", current == null ? "" : current) }
+    if kind == "flag" { written = written->set("checked", current == true or "{current}" in ["on", "true", "1"]) }
+    if kind == "many" or kind == "one" { written = written->set("checked", chosen(current, choice)) }
+    if live == null => return written
+    if call == "" { written = written->set("form", "live-{live.id}-f") }
+    if wrong(live, call, name) != "" { written = written->set("aria-invalid", "true")->set("aria-describedby", problemId(live, call, name)) }
+    return written
+}
+
+/// The text inside `<textarea bind=\{notes\}>`. A browser drops the first line
+/// end, so there is always one to drop.
+@internal
+export fn content(live: Live?, call: string, name: string, value: any): string {
+    let current = shown(live, call, name, value)
+    return "\n" + (current == null ? "" : "{current}")
+}
+
+view Problem(id: string, message: string) {
+    ```html
+<span id="{id}" data-error role="status" aria-live="polite">{message}</span>
+    ```
+}
+
+/// `\{error(title)\}`: what is wrong with this input. It is always there, so a
+/// screen reader hears the text arrive.
+@internal
+export fn problem(live: Live?, call: string, name: string): view.Html {
+    if live == null => return Problem("", "")
+    return Problem(problemId(live, call, name), wrong(live, call, name))
+}
+
+// ---- One press --------------------------------------------------------------
+
+/// Whether to run the press: the page as it is drawn now, for this visitor,
+/// offers exactly that button, form or event. Or whether this component listens
+/// to the action that another one has just finished.
+@internal
+export fn wanted(live: Live): bool {
+    let hears = note("hears " + live.id) ?? false
+    if hears != false {
+        keep("hears " + live.id, false)
+        keep("press", {id: live.id, fields: {_call: hears.call}, waits: 0, heard: true, inputs: hears.inputs})
+        return true
+    }
+    let press = note("press") ?? false
+    if not live.pressed or press == false or press.id != live.id or press.waits > 0 => return false
+    // Drawing again with what was typed is always allowed.
+    if call() == "" => return true
+    if note("offered") == true {
+        let kind = text(press.fields, "_kind")
+        if (note("offered " + kind) ?? false) == false or not press.fields->has("_kind") => return known(note("plain") == true)
+        // The item can stand in a component that is drawn after this one.
+        if not press.fields->has("_event.item") or note("dragged " + kind + "=" + text(press.fields, "_event.item")) == true => return true
+        if note("looked") != true {
+            keep("looked", true)
+            keep("again", true)
+            return false
+        }
+    }
+    return known(false)
+}
+
+fn known(offered: bool): bool {
+    if offered => return true
+    keep("press", false)
+    keep("status", http.forbidden)
+    return false
+}
+
+fn refuse(name: string) { throw Forbidden "The page offers no such input: {name}" }
+
+// The sent texts of the inputs that this page offers under `prefix`.
+fn read(prefix: string, call: string): map {
+    let press: map = note("press")
+    let fields: map = press.fields
+    var found = {}
+    for key, value in fields {
+        let mine = prefix == "" ? not key->startsWith("_") : key->startsWith(prefix)
+        if not mine => continue
+        let name = key->slice(prefix.length)
+        let kind = note("input " + key)
+        if kind == null { refuse(name) }
+        if kind in ["many", "one", "select", "selects"] {
+            let values: list = value->type() == "list" ? value : [value]
+            for item in values {
+                // The empty choice of a select stands for none.
+                if note("choice " + key + "=" + "{item}") != true { refuse(name) }
+            }
+        } else if not (kind in ["file", "files"]) and value->type() != "string" {
+            // The page has one input of this name, which sends one text.
+            refuse(name)
+        }
+        found = found->set(name, value)
     }
     return found
 }
 
-/// Refuses a pending change whose input breaks a rule of the application, such
-/// as a `Validation` from `Name.apply`. Nothing was written, so nothing reloads.
-/// The page answers 422, and a scoped one keeps `errors` for its document.
-export fn refused(self: Page, errors: map? = null): Page {
-    if self.change == null { return failed(http.internalServerError) }
-    if self.snapshot.revision == null { return failed(http.unprocessableContent) }
-    return ready(self.snapshot, http.unprocessableContent, errors ?? {})
-}
-
-/// A scoped conflict needs a fresh revision before the user can retry. Never
-/// redispatch the POST during a refresh or render pre-write data as a success.
-export fn saved(self: Page, write: Write): Page {
-    if self.change == null { return failed(http.internalServerError) }
-    if not write.ok or not (write.affected in [0, 1]) { return failed(http.serviceUnavailable) }
-    if write.affected != 1 and self.snapshot.revision == null { return failed(http.conflict) }
-    let status = write.affected == 1 ? http.ok : http.conflict
-    return {snapshot: self.snapshot, status: status, errors: {}, change: null, reload: true}
-}
-
-fn instanceId(snapshot: Snapshot): string {
-    let card = snapshot.declared
-    if card != null { return card.id }
-    let id: string = snapshot.components[0].id
-    return id
-}
-
-/// Swaps in a fresh Snapshot after a write.
-/// Fails the page when no reload is pending, the snapshot is invalid, the component changed or the revision did not advance.
-/// After a successful save every failure is 503: the change is stored, so a 4xx would look like a refusal of it.
-export fn refresh(self: Page, snapshot: Snapshot): Page {
-    if not self.reload { return failed(http.internalServerError) }
-    let loaded = checkedStatus(snapshot)
-    if loaded != http.ok { return failed(self.status == http.ok ? http.serviceUnavailable : loaded) }
-    let previous = self.snapshot
-    if (previous.revision == null) != (snapshot.revision == null) { return failed(http.serviceUnavailable) }
-    if snapshot.revision != null {
-        if (previous.declared == null) != (snapshot.declared == null) or instanceId(previous) != instanceId(snapshot) { return failed(http.serviceUnavailable) }
-        if self.status == http.ok and snapshot.revision <= (previous.revision ?? 0) { return failed(http.serviceUnavailable) }
+/// The fields that controls outside a form changed.
+@internal
+export fn fields(live: Live): map {
+    keep("stage", "set")
+    // What the page function asked for before is not what the action asks for.
+    keep("go", "")
+    keep("file", false)
+    let press: map = note("press")
+    var found = read("_set.", "")
+    // A browser does not send an empty tick box. `_set` says that all of these
+    // controls came with the press.
+    if press.fields->has("_set") {
+        for name in text(press.fields, "_set")->split(" ") {
+            if name == "" or found->has(name) => continue
+            let kind = note("input _set." + name)
+            if kind == "flag" { found = found->set(name, "false") }
+            if kind == "many" or kind == "selects" { found = found->set(name, []) }
+        }
     }
-    return ready(snapshot, self.status, {})
+    keep("set", found)
+    // The page has to hold it, so this is said before the action runs.
+    var whole = live.kept
+    var longest = ""
+    for name, value in found {
+        whole = whole->set(name, value)
+        if longest == "" or value->toJson().length > found[longest]->toJson().length { longest = name }
+    }
+    if longest != "" and whole->toJson()->toBytes().length > largest() {
+        throw {type: "Validation", message: "The page cannot hold this much", errors: [{code: "", path: longest, expected: "", message: "This text is too long."}]}
+    }
+    return found
 }
 
-/// Renders the page as an HTML response.
-/// Answers a bare error while a change or reload is still pending or the page failed.
-export fn reply(self: Page, request: http.Request): web.Response {
-    let ctx: web.Context = {request: request, status: request.status, name: "", params: {}, allow: ""}
-    if self.change != null or self.reload { return ctx->error() }
-    if self.status != http.ok { return ctx->error(self.status) }
-    let snapshot = self.snapshot
-    if snapshot.declared != null { return ctx->html(content(snapshot)) }
-    let suffix = snapshot.revision == null ? "" : ".{snapshot.revision}"
-    return ctx->html(sections(snapshot.components, snapshot.token, suffix))
+fn call(): string => text((note("press"))->get("fields"), "_call")
+
+@internal
+export fn action(live: Live): string {
+    keep("stage", "action")
+    return call()->before(" ")
 }
 
-// The optional browser client. Without it every form below still posts and the
-// page still answers, so nothing here may be needed for a change to work.
+/// The values in the call, the inputs of its form and those of the event.
+@internal
+export fn inputs(live: Live): map {
+    let sent = call()
+    var values: map = sent->contains(" ") ? sent->after(" ")->parseJson() : {}
+    let press: map = note("press")
+    if hearing(press) => return values->merge(press.inputs)
+    if press.fields->has("_kind") {
+        let fills = note("offered " + text(press.fields, "_kind")) ?? false
+        for name in fills == false ? [] : fills {
+            if press.fields->has("_event." + name) and not values->has(name) { values = values->set(name, text(press.fields, "_event." + name)) }
+        }
+    }
+    let typed = read("", sent)
+    for name, value in typed {
+        // The page chose this value.
+        if values->has(name) { refuse(name) }
+        values = values->set(name, value)
+    }
+    keep("typed", typed)
+    // What another component may hear of it.
+    keep("told", values)
+    return values
+}
 
-/// The Content-Security-Policy for a page that loads the client from this site.
-/// List this exact text under `http.contentSecurityPolicy` in the application's
-/// `kscript.json`, and send it only with pages that load the client. It allows
-/// no inline script, no other site and no frame.
-export const policy: string = "default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
+fn tooLarge(): string => "This file is too large or of another kind. Choose another one."
 
-view Region(id: string, revision: Revision, url: string, content: view.Html, messages: Messages) {
+fn checks(): list<string> => text((note("press"))->get("fields"), "_check")->split(" ")->filter(fn(name) => name != "")
+
+/// Whether the action runs. Leaving an input only checks what was typed.
+@internal
+export fn runs(live: Live): bool => checks().length == 0
+
+// A component that runs its action as another one finished.
+fn hearing(press: any): bool => press != false and press->has("heard")
+
+fn over(status: http.StatusCode, live: Live, next: map) {
+    let heard = hearing(note("press"))
+    keep("press", false)
+    // One that listened changes nothing about how the press itself ended.
+    if heard and status != http.ok => return
+    if not heard { keep("status", status) }
+    remember(live.id, live.given, next)
+    keep("again", true)
+}
+
+// Texts to show again. A password or a file is never sent back.
+fn repeated(values: map, prefix: string): map {
+    var found = {}
+    for name, value in values {
+        let kind = note("input " + prefix + name)
+        if not (kind in ["secret", "file", "files"]) { found = found->set(name, value) }
+    }
+    return found
+}
+
+/// The action is done. The page is drawn again with fresh data.
+@internal
+export fn done(live: Live, set: map, patch: map) {
+    if checks().length > 0 {
+        let typed: map = note("typed") ?? {}
+        over(http.ok, live, {kept: live.kept, call: call(), typed: repeated(typed, ""), set: {}, problems: {}})
+        return
+    }
+    if not hearing(note("press")) {
+        keep("told now", {name: live.scope->split(" ")->take(2)->join(" "), action: call()->before(" "), id: live.id, above: note("above") ?? [], inputs: note("told") ?? {}})
+    }
+    let next: string = note("go") ?? ""
+    if next != "" { keep("gone", next) }
+    let file = note("file") ?? false
+    if file != false { keep("given", file) }
+    var kept = live.kept
+    let sent: map = note("set") ?? {}
+    for name, json in set { if sent->has(name) and json != "" { kept = kept->set(name, json->parseJson()) } }
+    for name, json in patch { if json != "" { kept = kept->set(name, json->parseJson()) } }
+    over(http.ok, live, {kept: kept, call: "", typed: {}, set: {}, problems: {}})
+}
+
+/// The action refused, or an input could not be read. Nothing changed.
+@internal
+export fn refused(live: Live, err: map) {
+    let typed: map = note("typed") ?? {}
+    let set: map = note("set") ?? {}
+    var next = {kept: live.kept, call: call(), typed: repeated(typed, ""), set: repeated(set, "_set."), problems: {}}
+    if err.type == "Forbidden" { over(http.forbidden, live, next); return }
+    let asked = checks()
+    let outside = note("stage") == "set"
+    var problems = {}
+    for item in web.problems(err) {
+        let name = item.path->before(".")->before("[")
+        if asked.length > 0 and not outside and not (name in asked) => continue
+        let key = outside ? "set " + name : name
+        if problems->has(key) => continue
+        let file = note("input " + name) in ["file", "files"] and item.code == "KS_REFINEMENT"
+        let value = outside ? set->get(name, null) : typed->get(name, null)
+        // Nobody filled it in, whatever its type says of blank text.
+        let blank = value != null and value->type() == "string" and value->isBlank() and item.code->startsWith("KS_")
+        let message = file ? tooLarge() : blank ? web.problems({path: name, code: "KS_FIELD"})[0].message : item.message
+        problems = problems->set(key, message)
+    }
+    over(asked.length > 0 ? http.ok : http.unprocessableContent, live, next->set("problems", problems))
+}
+
+// ---- The page ---------------------------------------------------------------
+
+// The words for a press that failed stand in the outermost component, so that a
+// list of hundreds does not repeat them.
+view Frame(live: Live, action: string, names: string, content: view.Html, outer: bool, now: bool, script: string) {
     ```html
-<section id="live-{id}" data-live-key="{id}" data-live-revision="{revision}" data-live-url="{url}" data-live-saving="{messages.saving}" data-live-saved="{messages.saved}" data-live-conflict="{messages.conflict}" data-live-invalid="{messages.invalid}" data-live-refused="{messages.refused}" data-live-uncertain="{messages.uncertain}">{content}<p role="status" data-live-status></p></section>
+<section id="live-{live.id}" data-live="{live.id}"><form id="live-{live.id}-f" method="post" action="{action}" hidden><button name="_call" value=""></button><input type="hidden" name="_seal" value="{sealed(live.id)}"><k:for name in live.around->keys()><input type="hidden" name="{name}" value="{live.around[name]}"></k:for><input type="hidden" name="_set" value="{names}"></form>{content}<k:if outer><p hidden data-show="failed" data-own role="alert">Something went wrong, so this may not have happened. Load the page again to see.</p></k:if><k:if (outer or now)><p hidden={not now} data-show="changed" data-own role="alert">This did not happen: something here has changed, or you may not do it. Look again and repeat it if you still want to.</p></k:if></section><k:if (script != "")><script type="module" src="/_live/{script}"></script></k:if>
     ```
 }
 
-/// Marks `content` so that the optional client may send its forms and replace
-/// it in place. `url` is the path on this site whose GET answers with this same
-/// region. Use `enhanced` for a snapshot from `component.declared`.
-export fn region(id: string, revision: Revision, url: string, content: view.Html, messages?: Messages): view.Html {
-    if not web.fieldName(id) => throw Component "Invalid component ID"
-    if not url->startsWith("/") or url.length > 2048 or not url->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/-._~?=&%") or url->contains("//") => throw Component "A component is read from a path on this site"
-    return Region(id, revision, url, content, messages ?? Messages())
+/// The component in the page, inside the element that the browser client keeps
+/// up to date.
+@internal
+export fn finish(live: Live, content: view.Html): view.Html {
+    let page = note("page")
+    // Drawn by a program that serves no page.
+    if page == null or page.address == "" => return content
+    let above: list = note("above") ?? []
+    let outer = above.length == 1
+    // The controls outside a form, as a browser does not send an empty box.
+    let names: list = note("names " + live.id) ?? []
+    // The outermost one brings the script, as the inside is replaced by a press.
+    let first = outer and note("script") != true
+    if outer { keep("script", true) }
+    let written = Frame(live, target(live), names->join(" "), content, outer, note("pressed") == live.id and (note("status") ?? http.ok) in [http.forbidden, http.conflict], first and page.parts != true ? clientFile : "")
+    if outer {
+        let before: string = note("parts") ?? ""
+        let more: string = written
+        keep("parts", before + more)
+        let drawn: list = note("drawn") ?? []
+        keep("drawn", drawn->push(sealed(live.id)))
+    }
+    return written
 }
 
-/// `content(snapshot)` marked for the optional client. See `region`.
-export fn enhanced(snapshot: Snapshot, url: string, messages?: Messages): view.Html {
-    let checked = markupOf(snapshot)
-    return region(instanceId(snapshot), snapshot.revision ?? 0, url, checked, messages)
+/// The component is drawn, or failed and the page goes on without it.
+@internal
+export fn ended(live: Live) {
+    let above: list = note("above") ?? []
+    if live.id in above { keep("above", above->take(above->indexOf(live.id))) }
+    keep("form", "")
 }
 
-/// True when the optional client asks for this one component instead of a page.
-/// It chooses how to answer and never what is allowed.
-export fn asked(request: http.Request, id: string): bool => request.headers->get("x-kscript-component", "") == id
+// ---- A part that waits ------------------------------------------------------
 
-/// The answer to the optional client: one marked component with the status of
-/// the change. Use it only when `asked` is true, after the same checks and the
-/// same fresh read as for a page.
-export fn partial(content: view.Html, status: http.StatusCode = http.ok): web.Response {
-    if not (status in [http.ok, http.conflict, http.unprocessableContent]) => throw Component "A component answers with 200, 409 or 422"
-    let body: string = content
-    return {status: status, body: body, contentType: "text/html", allow: ""}
+view Later(live: Live, words: string, action: string) {
+    ```html
+<form method="post" action="{action}" data-live-form="show">{hidden(live, "show")}<button data-on="visible - show">{words}</button></form>
+    ```
 }
+
+/// `Sales(year: 2026, later: "Loading sales")`: whether the part is drawn now.
+/// Else its text stands there, and a browser asks for the part when it comes
+/// into view.
+@internal
+export fn due(name: string, version: string): bool {
+    // Neither a program that serves no page nor a test has anybody who waits.
+    let page = note("page")
+    if page == null or page.address == "" => return true
+    let live = begin(name + "-later", version, {}, [])
+    var kept = live.kept
+    let press = note("press") ?? false
+    if live.pressed and press != false {
+        if call() == "show" { kept = {now: true} } else { keep("status", http.forbidden) }
+        keep("press", false)
+        remember(live.id, {}, {kept: kept, call: "", typed: {}, set: {}, problems: {}})
+        keep("seal " + live.id, seal(live.scope, {}, kept))
+        keep("changed " + live.id, kept.length > 0)
+    }
+    let laters: list = note("laters") ?? []
+    keep("laters", laters->push(live))
+    return kept->get("now", false) == true
+}
+
+fn framed(content: view.Html?, words: string): view.Html {
+    let laters: list = note("laters") ?? []
+    if laters.length == 0 => return content ?? Nothing()
+    let live: Live = laters->last()
+    keep("laters", laters->take(laters.length - 1))
+    let written = finish(live, content ?? Later(live, words, target(live)))
+    ended(live)
+    return written
+}
+
+view Nothing() {
+    ```html
+
+    ```
+}
+
+/// The text that stands there until then.
+@internal
+export fn waiting(words: string): view.Html => framed(null, words)
+
+/// The part, inside the element that a browser fills.
+@internal
+export fn arrived(content: view.Html): view.Html => framed(content, "")
+
+// ---- Going on ---------------------------------------------------------------
+
+/// Sends the browser on to another page of this site once the action is done:
+/// `component.go(routes.url(show, id: note.id))`. An address that answers with a
+/// file becomes a download, and the page stays.
+export fn go(address: string) {
+    let local = address->startsWith("/") and not address->startsWith("//")
+    if not local or not allowed(address) => throw ComponentError "go takes an address of this site, as in component.go(routes.url(show, id: 7))"
+    keep("go", address)
+}
+
+// Letters that turn others around could hide what kind of file it is.
+fn fileName(name: string): string {
+    let last = name->replace("\\", "/")->after("/", last)
+    var clean = ""
+    for char in last->slice(last.length > 200 ? last.length - 200 : 0)->chars() {
+        let known = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._"->contains(char)
+        if known { clean += char } else if not clean->endsWith("-") { clean += "-" }
+    }
+    while clean->startsWith("-") or clean->startsWith(".") { clean = clean->slice(1) }
+    return clean == "" ? "file" : clean
+}
+
+/// Gives the visitor a file that the action made, up to 512 KiB:
+/// `component.download("sales.csv", text->toBytes())`. For a larger one, `go` to
+/// a route that returns `routes.bytes`.
+export fn download(name: string, data: bytes) {
+    if data.length > 524288 => throw ComponentError "download takes at most 512 KiB. Let component.go lead to a route that returns routes.bytes"
+    keep("file", {name: fileName(name), data: data})
+}
+
+view Gone(address: string) {
+    ```html
+<a hidden data-go href="{address}"></a>
+    ```
+}
+
+view Given(name: string, data: string) {
+    ```html
+<a hidden data-go data-name="{name}" data-file="{data}"></a>
+    ```
+}
+
+view Links(script: string) {
+    ```html
+<span hidden data-links></span><k:if (script != "")><script type="module" src="/_live/{script}"></script></k:if>
+    ```
+}
+
+/// Follows the links of this site without a full load: write it once, in the
+/// layout. The script takes the next page and changes only what differs, so an
+/// element with `data-keep` and an `id`, such as a player, goes on.
+export fn links(): view.Html {
+    let first = note("script") != true
+    if note("page") != null { keep("script", true) }
+    return Links(first ? clientFile : "")
+}
+
+/// The request whose files wait, once this person may see the page and the page
+/// has a form for as many. The one who takes requests reads it and gives it to
+/// `received`.
+@internal
+export fn awaited(): http.Request? {
+    let press = note("press") ?? false
+    if press == false or press.waits == 0 => return null
+    let room: int = note("room") ?? 0
+    if room > 0 and press.waits <= room + 65536 => return note("waiting")
+    if room == 0 { outdated() } else { unreceived(http.contentTooLarge) }
+    return null
+}
+
+fn unreceived(status: http.StatusCode) {
+    let form = note("room for")
+    let name: string = note("too large") ?? ""
+    remember(form.id, {}, {kept: {}, call: form.call, typed: {}, set: {}, problems: {}->set(name, tooLarge())})
+    keep("status", status)
+    keep("press", false)
+    keep("again", true)
+}
+
+/// The page is drawn again with that request, as for any other press.
+@internal
+export fn received(whole: http.Request) {
+    let fields = whole.status == http.ok ? posted(whole) : null
+    if fields == null {
+        unreceived(whole.status == http.ok ? http.contentTooLarge : whole.status)
+        return
+    }
+    anew()
+    keep("sent", fields)
+    keep("press", (note("press"))->set("fields", fields)->set("waits", 0))
+    keep("again", true)
+}
+
+/// True once after a press: the page is drawn again.
+@internal
+export fn again(): bool {
+    if note("again") != true => return false
+    keep("again", false)
+    keep("counts", {})
+    keep("above", [])
+    keep("parts", "")
+    keep("drawn", [])
+    keep("script", false)
+    keep("form", "")
+    keep("laters", [])
+    let press = note("press") ?? false
+    if press != false { for name in ["offered", "plain", "offered " + text(press.fields, "_kind")] { keep(name, false) } }
+    keep("heard", note("told now") ?? false)
+    keep("told now", false)
+    return true
+}
+
+// A browser moves an element out of a table, and its part would be lost.
+fn placed(markup: string) {
+    let parts = markup->split('<section id="live-')
+    for part in parts->take(parts.length - 1) {
+        let before = part->trim()
+        if not before->endsWith(">") => continue
+        let tag = before->after("<", true)->before(">")->before(" ")->lower()
+        if tag in ["table", "thead", "tbody", "tfoot", "tr", "select", "/thead", "/tbody", "/tr", "/td", "/th"] => throw ComponentError "A component stands right inside <{tag}>, where a browser does not leave it. Put it in a td, li or div"
+    }
+}
+
+// Whether one of the components that were drawn stands in the page. It may have
+// been left out. Its seal says so, as an `id` such as `live-tips` may come from
+// anywhere, also from a visitor.
+fn holding(markup: string): bool {
+    let drawn: list = note("drawn") ?? []
+    for one in drawn { if markup->contains("{one}") => return true }
+    return false
+}
+
+/// The body and status for a page. A script that asked gets only the
+/// components, as nothing else on the page has changed.
+@internal
+export fn reply(markup: string): Reply {
+    let page = note("page")
+    let left = note("press") ?? false
+    let drawn = note("script") == true
+    if drawn { placed(markup) }
+    // Nobody took the press: the page no longer draws that component. A press
+    // without a name asks for the page as it is.
+    let status: http.StatusCode = left != false and left.id != "" ? http.conflict : note("status") ?? http.ok
+    var parts: string = note("parts") ?? ""
+    let gone: string = status == http.ok ? note("gone") ?? "" : ""
+    let file = status == http.ok ? note("given") ?? false : false
+    let alone = page != null and page.parts == true
+    let live = holding(markup)
+    if alone and gone != "" { let more: string = Gone(gone); parts += more }
+    if alone and file != false { let more: string = Given(file.name, file.data->toBase64()); parts += more }
+    if alone => return {status: status, body: parts, live: live, client: drawn, location: "", file: null}
+    return {status: status, body: markup, live: live, client: drawn, location: gone, file: file == false ? null : file}
+}
+
+/// Where an action led, or the file that it made, when the page could not be drawn
+/// again: that action may have removed what the page shows.
+@internal
+export fn left(): Reply? {
+    if (note("gone") ?? "") == "" and (note("given") ?? false) == false => return null
+    keep("parts", "")
+    keep("press", false)
+    return reply("")
+}
+
+/// The browser client under its address, which names its contents.
+@internal
+export fn script(path: string): string? => path == "/_live/" + clientFile ? clientText : path == "/_live/" + moreFile ? moreText : null

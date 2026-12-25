@@ -106,6 +106,77 @@ impl Secret {
     }
 }
 
+const MAX_PASSWORD: u64 = 4096;
+
+/// The text of a file that Docker, Kubernetes or a person put there for this
+/// program. Another user may have to read it, so its folder keeps others out.
+/// A link has to stay in that folder.
+fn mounted(path: &str) -> Option<String> {
+    let path = Path::new(path);
+    if !path.is_absolute() {
+        return None;
+    }
+    let real = path.canonicalize().ok()?;
+    let meta = real.metadata().ok()?;
+    if !real.starts_with(path.parent()?.canonicalize().ok()?) || !meta.is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::mode(&meta) & 0o022 != 0 {
+        return None;
+    }
+    let mut data = vec![];
+    let open = fs::File::open(&real).ok()?;
+    // One more than allowed shows a file that is too long.
+    open.take(MAX_PASSWORD + 1).read_to_end(&mut data).ok()?;
+    let text = String::from_utf8(data).ok().filter(|t| t.len() as u64 <= MAX_PASSWORD)?;
+    let line = text.strip_suffix('\n').unwrap_or(&text);
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    (!line.is_empty() && !line.chars().any(char::is_control)).then(|| line.to_owned())
+}
+
+/// Puts the password of a file into the address that has none. The setting is
+/// told when something is wrong, and never what the file holds.
+pub(crate) fn password(
+    setting: &str,
+    url: Option<&mut String>,
+    file: Option<String>,
+) -> Result<(), &'static str> {
+    let Some(file) = file else {
+        return Ok(());
+    };
+    let wrong = |why: &str| {
+        eprintln!("{setting}: {why}");
+        "configuration"
+    };
+    let url = url.ok_or_else(|| wrong("there is no address that needs a password"))?;
+    let (scheme, rest) = url
+        .split_once("://")
+        .ok_or_else(|| wrong("the address is a file, and has no password"))?;
+    let place = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (user, host) = match rest[..place].rsplit_once('@') {
+        Some((user, host)) => (user, host),
+        None => ("", &rest[..place]),
+    };
+    let mut options = rest[place..].split(['?', '&']).skip(1);
+    if user.contains(':') || options.any(|option| option.starts_with("password=")) {
+        return Err(wrong("the address has a password already. Leave one of them out"));
+    }
+    let text = mounted(&file).ok_or_else(|| {
+        wrong("expected a file with one line of at most 4096 bytes, that only its owner can change")
+    })?;
+    let mut written = String::new();
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() {
+            written.push(byte.into());
+        } else {
+            written.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    *url = format!("{scheme}://{user}:{written}@{host}{}", &rest[place..]);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,6 +222,62 @@ mod tests {
             assert!(from(&link).is_err());
             fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
             assert!(secret.read().is_err());
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_password_file_completes_the_address() {
+        let dir = folder("password");
+        let path = dir.join("PASSWORD");
+        let give = |url: &str, path: &Path| {
+            let mut url = url.to_owned();
+            let file = Some(path.to_str().unwrap().to_owned());
+            password("databasePasswordFile", Some(&mut url), file).map(|()| url)
+        };
+        for (text, written) in [
+            ("abc", "abc"),
+            ("abc\n", "abc"),
+            ("abc\r\n", "abc"),
+            ("a:b@c/d%é ", "a%3Ab%40c%2Fd%25%C3%A9%20"),
+        ] {
+            fs::write(&path, text).unwrap();
+            assert_eq!(
+                give("postgresql://app@db:5432/shop?sslmode=disable", &path).unwrap(),
+                format!("postgresql://app:{written}@db:5432/shop?sslmode=disable")
+            );
+            assert_eq!(
+                give("redis://db", &path).unwrap(),
+                format!("redis://:{written}@db")
+            );
+        }
+        // Exactly at the limit, and one over it.
+        fs::write(&path, "x".repeat(4096)).unwrap();
+        assert!(give("redis://db", &path).is_ok());
+        for bad in ["", "\n", "a\nb", "abc\n\n", "a\0", &"x".repeat(4097)] {
+            fs::write(&path, bad).unwrap();
+            assert!(give("redis://db", &path).is_err(), "{:?}", bad.len());
+        }
+        fs::write(&path, "abc").unwrap();
+        for url in ["postgresql://app:own@db/shop", "postgresql://app:@db/shop", "postgresql://app@db/shop?password=own", "postgresql://app@db/shop?sslmode=disable&password=own", "/data/shop.sqlite"] {
+            assert!(give(url, &path).is_err(), "{url}");
+        }
+        assert!(password("jobsPasswordFile", None, Some("/x".into())).is_err());
+        assert!(give("redis://db", Path::new("PASSWORD")).is_err());
+        assert!(give("redis://db", &dir).is_err());
+        assert!(give("redis://db", &dir.join("none")).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            // Kubernetes has a link to the version of today beside it.
+            symlink("PASSWORD", dir.join("inside")).unwrap();
+            assert!(give("redis://db", &dir.join("inside")).is_ok());
+            let own = dir.join("own");
+            fs::create_dir(&own).unwrap();
+            symlink("../PASSWORD", own.join("outside")).unwrap();
+            assert!(give("redis://db", &own.join("outside")).is_err());
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).unwrap();
+            assert!(give("redis://db", &path).is_err());
         }
         fs::remove_dir_all(dir).unwrap();
     }

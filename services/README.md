@@ -38,7 +38,8 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | Property | Authority |
 | --- | --- |
 | `database` | [SQL](../libraries/kscript-sql/README.md) and [typed models](../libraries/kscript-orm/README.md) for a private SQLite file or PostgreSQL role |
-| `databaseCa` | Certificate authority for [PostgreSQL over TLS](../libraries/kscript-sql/README.md), required for any host other than loopback |
+| `databaseCa` | Certificate authority for [PostgreSQL over TLS](../libraries/kscript-sql/README.md), required for any host other than loopback, or a `privateNetwork` |
+| `databasePasswordFile`, `jobsPasswordFile`, `redisPasswordFile` | The [file with the password](#a-password-in-a-file) of that address. In `shared` it is `passwordFile` |
 | `identity` | [Accounts and sessions](../libraries/kscript-auth/README.md) in their own SQLite file |
 | `authThrottle` | Optional [password attempt limits](#limit-password-attempts) shared by all workers using the same `identity` database |
 | `recoveryOutbox` | Optional private directory for [one-time password recovery messages](../examples/browser-auth/README.md). Requires `identity`. Grant access to the trusted sender only and keep the directory outside application file grants. |
@@ -46,6 +47,7 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `ai` | [Models, keys and limits](#ask-a-model). Without it only a test has answers |
 | `accountMail` | [Links by mail](#mail-links-to-people) to sign in, confirm or change an address, and reset a password. Requires `recoveryOutbox` |
 | `state` | File for what the provider keeps itself, such as mail for a worker and questions to a model. Default: `kscript-services-state.sqlite` beside the executable, made on first use |
+| `visits` | File for what [`kscript/session`](../libraries/kscript-session/README.md) keeps for visitors. Default: `kscript-services-visits.sqlite` beside the executable, made on the first value |
 | `codes` | How long each mailed code works, in seconds |
 | `tokens` | The [longest life of a named token](#limit-how-long-tokens-last). Requires `identity` |
 | `accounts` | [Powers over every account](#give-an-application-powers-over-accounts) for one application. Requires `identity` |
@@ -54,12 +56,30 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `jobsCa`, `jobsName` | Certificate authority for that server, and a name to keep several queues apart in one database |
 | `shared` | [Cache, locks and limits](#share-state-between-workers) shared by all workers, in its own SQLite file, in PostgreSQL or in Redis |
 | `redis` | [Values, counters and lists](../libraries/kscript-redis/README.md) in Redis or Valkey |
-| `privateNetwork` | Set to true to allow `redis://` without TLS to private addresses as well as this machine, such as on a container network |
+| `privateNetwork` | Set to true to allow Redis and PostgreSQL without TLS on private addresses as well as this machine, such as on a container network |
 | `origins` | Array of exact [HTTP client origins](../libraries/kscript-client/README.md) |
 | `crypto` | Set to true for [password hashing, random tokens, HMAC-SHA256 and Ed25519](../libraries/kscript-crypto/README.md) |
 | `desktop` | Explicit local [Linux display](../libraries/kscript-desktop/README.md) for short, public dialogs |
 
 The service rejects unknown configuration fields, disabled operations and SQLite files with tables that it did not make, until [`kscript db adopt`](../libraries/kscript-database/README.md#start-with-a-database-that-has-tables) takes one over. Protect PostgreSQL with a dedicated least-privilege role.
+
+## A password in a file
+
+Docker, Kubernetes and `kscript/server` give a program its password as a file. Leave it out of the address and name the file.
+
+```json
+{
+  "database": "postgresql://app@database:5432/shop",
+  "databasePasswordFile": "/run/secrets/DATABASE_PASSWORD",
+  "privateNetwork": true
+}
+```
+
+| Rule | |
+| --- | --- |
+| The file | One line of at most 4,096 bytes, read at each start. One line end is removed |
+| Who may read it | Anybody that its folder lets in. Only the owner may change it |
+| Refused | A password in the address too, an empty or missing file, a link out of its folder. The error names the setting and never the content |
 
 ## Sign in with OpenID Connect
 
@@ -367,6 +387,24 @@ From 0.1.0-rc.20. A plan is the version, the up statements and the down statemen
 On SQLite, a run that makes a table again or drops one looks at every foreign key once at the end (`sql_reference`), not at each statement. `REBUILD note,age` stands before the statements of such a copy and names the columns it leaves out. A column that is missing and not named stops it (`sql_column`), and the other indexes are made again.
 
 SQLite does not read `"note"` as a text when there is no such column, except in a migration. A text with the character `\u0000` is refused (`sql_bind`). Tests: [tests_change.rs](src/storage/tests_change.rs) and [database_command.py](../tests/database_command.py).
+
+## Answers that take long
+
+From 0.1.0-rc.23 a request can go on after the frame that started it, up to 15 minutes. Any provider process with the same state file can read the answer.
+
+| Frame | Reply |
+| --- | --- |
+| `http.start` and the fields of `http.requestBytes` | `running` and a random id |
+| `http.wait`, id, milliseconds up to 4,000 | `running`, or the answer as `http.requestBytes` has it |
+
+| Limit | Value |
+| --- | --- |
+| At once | 8 for each provider, then `busy` |
+| Kept | An hour, or a minute after it was read. Then `gone` |
+| All answers | 64 MiB. The oldest one that is done goes first, otherwise `full` |
+| Ended while it waited | `lost`, and never sent again |
+
+⚠️ The state file holds the answers as plain text until they go. It never holds a request, its headers or its address. Tests: [client_later.rs](../tests/client_later.rs) and [client_waits.py](../tests/client_waits.py).
 
 ## Bytes and large answers
 

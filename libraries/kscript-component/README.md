@@ -1,366 +1,423 @@
 # kscript/component
 
-Server-rendered forms and typed pieces of a page. Each interaction submits an ordinary HTML form and works with JavaScript disabled. Import it as `component`, next to `kscript/view`.
+Live pieces of a page, written only in KScript. A component keeps its own values between clicks. You write no store, no route, no token and no JavaScript.
 
-Add the shared packages alongside it: `kscript/html`, `kscript/view` and [the web dependencies](../kscript-web/README.md).
-
-| You have | Use |
-| --- | --- |
-| Actions known when you write the code | [`action` methods](#declared-actions), checked by the compiler |
-| The same, with revisions, conflicts and field errors handled | [A declared component in the page lifecycle](#a-declared-component-in-the-page-lifecycle) |
-| One component replaced without a page load, when scripts are on | [The optional client](#update-in-place-with-the-optional-client) |
-| Actions the application picks for each user and row | [An action list built at run time](#instances-built-at-run-time) |
-
-## Declared actions
-
-A piece of a page with typed state, and the actions a page may call on it.
-
-⚠️ Preview. It needs a compiler with `action` in components, newer than 0.10.0.
+⚠️ Preview. It needs a compiler newer than 0.16.0.
 
 ````kscript
 import "kscript/component" as component
+import "kscript/routes" as routes
 import "kscript/view" as view
 
-struct Issue { id: int, title: string, closed: bool }
-
-component IssueCard {
-    issue: Issue
-
-    action close() => {issue: Issue(id: issue.id, title: issue.title, closed: true)}
-
+component Counter {
+    count: int = 0
+    action add() => {count: count + 1}
     ```html
-    <article><h1>{issue.title}</h1><button on={close}>Close issue</button></article>
+    <button on:click={add}>Count is {count}</button>
     ```
 }
 
-let card: IssueCard = {issue: Issue(id: 7, title: "Tea", closed: false)}
-echo component.form("/issues/7/close", {csrf: "token", revision: 12}, IssueCard.view(card))
+fn home() => ```html
+    <h1>Hello</h1>{Counter()}
+```
 
-// In the handler, after the session, CSRF token and permission checks.
-let sent = component.submission({_action: "close", csrf: "token", revision: "12"}, ["csrf", "revision"])
-let action: IssueCard.Action = sent.action
-let next = IssueCard.apply(card, action, sent.input)
-echo next.issue.closed
+routes { get("/", home) }
 ````
 
-| Piece | Behaviour |
+Put as many on a page as you like: `{Counter()}{Counter(count: 5)}`. Each keeps its own values. One that keeps nothing needs no field.
+
+The [task board](../../examples/board/README.md) uses most of this page: dragging, saving by itself, search, keys and an export.
+
+Add the packages with `kscript lib add`: `kscript/routes`, `kscript/component`, `kscript/view`, `kscript/html` and [the web dependencies](../kscript-web/README.md). There is nothing to set up.
+
+One line in `kscript.json` is worth adding. It lets a browser keep the script, which it otherwise asks for on each page:
+
+```json
+{ "http": { "cacheControl": ["public, max-age=31536000, immutable"] } }
+```
+
+`kscript/routes` sends a page with a live component under a policy that also allows the scripts and requests of the same site. Inline scripts and other sites stay refused. A page without one keeps the [strict policy](../kscript-http/README.md). ⚠️ A `Content-Security-Policy` in [`headers`](../kscript-http/README.md#for-every-answer) of `kscript.json` replaces both. Give it `script-src 'self'` and `connect-src 'self'`, or the components work without their script.
+
+On such a page the browser runs the scripts of your site, which are the `.js` files of `--public`. A file that you send with `routes.file` or `routes.bytes` is never one of them, whatever a visitor called it. ⚠️ So do not copy files of visitors into `--public`.
+
+## What you write
+
+| In the markup | What it does |
 | --- | --- |
-| `action name(..)` | The only member a page can call. A plain `fn` is a helper: naming it in `on={…}` is `KS_VIEW` |
-| `Name.view(state)` | `view.Html`, escaped like any typed view |
-| `Name.apply(state, action, input)` | The next state. It stores nothing. An undeclared, missing or mistyped input throws `Validation` |
-| `Name.Action` | Only the declared actions. Binding any other posted text to it fails |
-| `component.form(path, controls, content)` | A POST form to a path on this site, with one hidden field per control. Content holding another form is refused |
-| `component.submission(values, controls)` | Splits a form body into action, controls and input. `ok` is false when a control or the action is missing |
+| `on:click={add}` on a button | Runs `action add()` |
+| `on:click={remove(item.id)}` | Runs it with values that the page chose |
+| `<form on:submit={save}>` | Runs it with what the person typed |
+| `bind={title}` inside such a form | One input for the parameter `title` |
+| `bind={query}` outside a form | One input for the field `query`. The next press sends it |
+| `bind.live={query}` | Draws again 250 ms after the last key, or at once for a select or a tick box |
+| `bind.live.500ms={query}` | The same, with another wait |
+| `bind.change={query}` | Draws again when the value is complete |
+| `bind.blur={title}` | Checks the input when the person leaves it |
+| `bind.live={query} bind.address` | Also puts the value in the address of the page, so a link or a reload keeps it |
+| `on:click={draw}` | Draws again and does nothing else, for people without JavaScript |
+| `{error(title)}` | What is wrong with that input |
 
-### What the application still does
+| `on:keydown.escape={close}` | Runs an action [when something happens](#when-something-happens) |
+| `drag.card={card.id}`, `on:sort.card={place}` | [Drag and sort](#drag-and-sort) |
+| `on:done.Row.add={heard}` | [Hears another component](#components-in-components) |
+| `{Sales(year: 2026, later: "Loading sales")}` | Draws that part [when a person gets to it](#parts-that-load-later) |
 
-Sign-in, the CSRF and origin check, loading the state from its own store, permission, the revision check and the write. Never build the state from the request.
+An action returns the fields that change. Return nothing to keep them all.
 
-A field cannot be `view.Html` yet. Pass such content to the page's view instead.
+## A button with values
 
-Form values are text. An action parameter can be `string`, a refinement of it, a native text type or an [`int`](#a-declared-component-in-the-page-lifecycle).
-
-The [issue tracker](../../examples/issues-web/README.md) runs one set of HTTP tests against a hand-written form and a component.
-
-## A declared component in the page lifecycle
-
-`component.declared` puts a `component Name { … }` through the same `open`, `saved`, `refresh` and `reply` as an instance built at run time. The library then checks the origin, form token, instance, revision and allowed action.
-
-⚠️ `on:submit`, `bind`, `computed`, `int` inputs and `inputErrors` need a compiler newer than 0.13.0.
+No form and no hidden field for each row.
 
 ````kscript
 import "kscript/component" as component
-import "kscript/http" as http
+import "kscript/routes" as routes
 import "kscript/view" as view
-import "kscript/web" as web
 
-type Label with [string] { trim, min: 1, max: 64 }
-interface Row { id: string, label: string, count: int, editor: bool, revision: component.Revision, csrf: string }
+struct Item { id: int, name: string }
 
-component CounterCard {
-    label: string
-    count: int
-    editor: bool
+fn stock(): list<Item> => [{id: 1, name: "Tea"}, {id: 2, name: "Bread"}]
 
-    action add(by: int) => {count: count + by}
-    action rename(label: Label) => {label: label->toString()}
-
+component Basket {
+    gone: list<int> = []
+    computed items(): list<Item> => stock()->filter(fn(item) => not (item.id in gone))
+    action remove(id: int) => {gone: gone->push(id)}
     ```html
-    <form on:submit={add}><input bind={by} value="1"><button>Count is {count}</button></form>
-    <k:if editor>
-      <form on:submit={rename}><input bind={label} value="{label}"><button>Rename</button></form>
-    </k:if>
+    <ul><k:for item in items()>
+    <li data-key="{item.id}">{item.name} <button on:click={remove(item.id)}>Remove {item.name}</button></li>
+    </k:for></ul>
     ```
 }
 
-fn cardOf(row: Row): CounterCard => {label: row.label, count: row.count, editor: row.editor}
+fn basket() => ```html
+    <h1>Basket</h1>{Basket()}
+```
 
-fn present(row: Row): component.Snapshot {
-    let key = component.key(row.id, row.csrf, row.revision)
-    let allowed: list<string> = row.editor ? ["add", "rename"] : ["add"]
-    return component.declared(key, row, allowed, CounterCard.view(cardOf(row), key))
+routes { get("/basket", basket) }
+````
+
+`data-key` tells the browser which row is which, so the focus stays on the right one. The server runs `remove(1)` only if the page, drawn again for this person, still has that button. Nobody can send `remove(99)`, or press a button that is disabled or hidden from them.
+
+## Search while typing
+
+````kscript
+import "kscript/component" as component
+import "kscript/routes" as routes
+import "kscript/view" as view
+
+fn books(): list<string> => ["Dune", "Emma", "Ulysses"]
+
+component Search {
+    query: string = ""
+    computed found(): list<string> => books()->filter(fn(title) => title->lower()->contains(query->lower()))
+    ```html
+    <label>Search <input type="search" bind.live={query} bind.address></label>
+    <button on:click={draw}>Search</button>
+    <p role="status">{found().length} found</p>
+    <ul><k:for title in found()><li>{title}</li></k:for></ul>
+    ```
 }
 
-fn act(page: component.Page, row: Row, action: CounterCard.Action, input: map, save: fn(Row, CounterCard): component.Write): component.Page {
-    let next: CounterCard = CounterCard.apply(cardOf(row), action, input) catch Validation => return page->refused(component.inputErrors(err))
-    return page->saved(save(row, next))
-}
+fn search(query: string = "") => ```html
+    <h1>Books</h1>{Search(query: query)}
+```
 
-// `load` and `save` are your own store, scoped to the signed-in user. `save`
-// must check the permission and `row.revision` again in the write itself.
-fn counter(request: http.Request, load: fn(): Row, save: fn(Row, CounterCard): component.Write): web.Response {
-    let row = load()
-    var page = component.open(request, present(row))
-    let change = page.change
-    if change != null {
-        let action: CounterCard.Action = change.action
-        page = act(page, row, action, change.values, save)
+routes { get("/search", search) }
+````
+
+The page function takes `query` from the address and passes it on, so `/search?query=dune` works as a link.
+
+## A form with typed inputs
+
+The types of the action check the form. A refused form keeps what was typed and says what is wrong beside each input.
+
+````kscript
+import "kscript/component" as component
+import "kscript/routes" as routes
+import "kscript/view" as view
+
+type Title with [string] { min: 3, max: 20 }
+type Seats with [int] { min: 1, max: 10 }
+enum Size { small, large }
+
+component Order {
+    saved: string = ""
+    action add(title: Title, seats: Seats, notes: string, gift: bool, size: Size, tags: list<string>) {
+        return {saved: "{title}, {seats} seats, {size}"}
     }
-    if page.reload { page = page->refresh(present(load())) }
-    return page->reply(request)
+    ```html
+    <form on:submit={add}>
+    <p><label>Title <input bind.blur={title}></label> {error(title)}</p>
+    <p><label>Seats <input type="number" bind={seats}></label> {error(seats)}</p>
+    <p><label>Notes <textarea bind={notes}></textarea></label></p>
+    <p><label><input type="checkbox" bind={gift}> Gift</label></p>
+    <fieldset><legend>Size</legend>
+    <label><input type="radio" value="small" bind={size}> Small</label>
+    <label><input type="radio" value="large" bind={size}> Large</label> {error(size)}</fieldset>
+    <p><label>Tags <select multiple bind={tags}><option value="new">New</option><option value="old">Old</option></select></label></p>
+    <button>Save</button>
+    </form>
+    <p role="status">{saved}</p>
+    ```
 }
+
+fn order() => ```html
+    <h1>Order</h1>{Order()}
+```
+
+routes { get("/order", order) }
 ````
 
-| Piece | Behaviour |
+| Control | Type |
 | --- | --- |
-| `component.key(id, token, revision)` | What each form carries. Use a CSRF token for this session and component |
-| `<form on:submit={name}>` | A real POST form for one action, with its hidden fields. Then `Name.view(state, key)` takes the key. `on:submit` comes first in the tag |
-| `bind={label}` | Names an input of that form's action, checked by the compiler. It does not write the value |
-| `component.fields(key)` | The same hidden fields for a `<form method="post">` you write yourself. Both are checked the same way |
-| `component.declared(key, state, allowed, content)` | A `Snapshot`. `allowed` lists the actions this user may call, from your permission check |
-| `component.inputErrors(err)` | Which inputs failed, such as `{label: "KS_REFINEMENT"}`, from the caught `Validation` |
-| `page->refused(errors)` | 422 for input that `Name.apply` refused. Nothing was written |
-| `component.content(snapshot)` | The markup as `view.Html`, to place in your own page |
+| Text, `textarea`, `type="email"`, `type="date"` and the like | `string`, `int`, `float`, or a type with rules |
+| `type="number"` | `int` or `float`. An `int?` left blank is `null` |
+| One tick box | `bool` |
+| Tick boxes with a `value`, or `select multiple` | `list<string>`, `list<int>` or a list of an enum |
+| Radio buttons or a `select` | An enum, `string` or `int`. Only a value that the page offers is taken |
+| `type="file"`, with `multiple` for a list | `http.Upload` or `list<http.Upload>` |
+| `type="password"` | `string`, only in a form. It is never sent back to the page, and neither is what was typed into an input of a `hidden` type |
 
-| Request | Answer |
+The build refuses a control that does not fit its type, and names the one that does.
+
+## When something happens
+
+Write `on:EVENT={action}` on any element. The call is checked when you build, like that of a button.
+
+````kscript
+import "kscript/component" as component
+import "kscript/routes" as routes
+import "kscript/view" as view
+
+component Notes {
+    text: string = ""
+    open: bool = false
+    saved: int = 0
+    action save(text: string) => {text: text, saved: saved + 1}
+    action show() => {open: true}
+    action hide() => {open: false}
+    ```html
+    <div on:keydown.ctrl.k.page={show} on:keydown.escape.page={hide}>
+    <form on:submit={save} on:input.1s={save}>
+    <label>Note <textarea bind={text}></textarea></label> <button>Save</button>
+    <span hidden data-show="unsent">Not saved yet</span>
+    </form>
+    <p role="status">Saved {saved} times</p>
+    <k:if open><p>Control K opens this, and Escape closes it.</p></k:if>
+    </div>
+    ```
+}
+
+fn notes() => ```html
+    <h1>Notes</h1>{Notes()}
+```
+
+routes { get("/notes", notes) }
+````
+
+| Event | When | Fills |
+| --- | --- | --- |
+| `keydown`, with keys such as `.enter`, `.escape`, `.up`, `.ctrl.k`, `.shift.tab` | The key is pressed in it. With `.page` anywhere. A field keeps the keys that somebody types in it, and a button or link keeps Enter and Space | `key` |
+| `input`, `change` | Something in it is typed or chosen. `input` waits 250 ms | `value` |
+| `focus`, `blur` | The focus comes into it, or leaves all of it | |
+| `press`, `release` | The pointer goes down or up on it | `x`, `y`, from its top left corner, with what is scrolled away |
+| `dblclick` | Two clicks | |
+| `close`, `cancel` | A `<dialog>` closes | |
+| `load` | It is on the page for the first time. A page that a [link](#go-on-after-an-action) brings is a new one | |
+| `visible` | It comes into view, and again when more has come above it and it is still in view. One that failed waits until it comes into view again | |
+| `every.5s` | Every 5 seconds, from 1 second | |
+| `click` | Only on a `<button>`, so that a keyboard and a page without the script have it too | |
+
+An action that takes `key: string` or `value: string` gets it by that name: `on:keydown={say}`.
+
+| Word | Effect |
 | --- | --- |
-| Wrong token, origin, instance, or an action outside `allowed` | 403, before the component runs |
-| An older revision | 409, even when the action is no longer allowed |
-| Input the action does not accept | 422 once you call `refused` |
+| `.500ms`, `.2s` | Waits until it has been quiet for that long |
+| `.limit.2s` | Runs at once, and then not again for that long |
+| `.once` | Runs once for each element |
+| `.self` | Not for something inside it |
+| `on:input.1s={save}` on a form with `on:submit={save}` | The form saves itself |
 
-An action reads its inputs like [any form](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#read-a-form), by the declared type.
+`every` stops when its element is no longer drawn. It rests while nobody sees the page and while there is no connection.
 
-| Input | Read as |
+## Components in components
+
+Each keeps its own values. A component hears what another has done with `on:done.NAME.ACTION`:
+
+````kscript
+import "kscript/component" as component
+import "kscript/routes" as routes
+import "kscript/view" as view
+
+component Row {
+    id: int
+    count: int = 0
+    action add(times: int) => {count: count + times}
+    ```html
+    <button on:click={add(1)}>Row {id} is {count}</button>
+    ```
+}
+
+component Rows {
+    total: int = 0
+    action heard(times: int) => {total: total + times}
+    ```html
+    <ul on:done.Row.add={heard}><k:for id in [1, 2]><li>{Row(id: id)}</li></k:for></ul>
+    <p role="status">{total} in all</p>
+    ```
+}
+
+fn rows() => ```html
+    <h1>Rows</h1>{Rows()}
+```
+
+routes { get("/rows", rows) }
+````
+
+| Rule | Detail |
 | --- | --- |
-| `by: int` | Whole decimals such as `12` or `-3`, never `012`, `+3`, `3.0` or a space |
-| `price: float` | `12` or `12.5` |
-| `live: bool` | `on`, `true` or `1`, and `off`, `false` or `0`. Not sent is `false` |
-| `tags: list<string>` | One value or none is a list too. A refused item is named, as in `tags[1]` |
-| `by?: int` left blank | ⚠️ Refused, unlike in a form of a route. Use a second action, or a text input |
+| Which one is heard | Every `Row` inside this component. `on:done.Row.add.page` hears each one on the page |
+| What it gets | The inputs of the same name, here `times`. Give others in the call: `heard(times: 1)` |
+| A hidden input | Is never told. The build says so |
+| When it runs | After the action, for the person who pressed, in the same answer. Not after one that was refused |
+| One that hears does not set off others | So two components cannot go round in a circle |
+| Rows that move | A component is known by the `id` that it gets, or that of its record. It keeps its values when the list is sorted, and loses them when the record is gone |
+| Where it may stand | Not in a form with `on:submit`, and not right inside a `<table>` or `<tr>`: put it in a `<td>` |
 
-`float`, `bool` and list inputs need a compiler after 0.16.0. `bind` does not know a checkbox yet, and it names all inputs of a form or none, so write `name` on each input of such a form.
+## Drag and sort
 
-- A component without a `<form>` gets one around all of it. Pressing a button then sends every input, and `Name.apply` refuses inputs its action does not declare. Give each action its own form when they take different inputs.
-- ⚠️ The revision check here only refuses a page that is already old. Two requests can pass it together, so `save` must update only where the stored revision still matches, and return `affected: 0` otherwise.
-- A form without `component.fields`, one that posts to another site, or a view that offers an action outside `allowed` throws `Component` instead of rendering.
-- A component cannot hold `formaction`, `formmethod` or `<base>`, which is a `KS_VIEW` build error. ⚠️ Markup from `view.unsafeRaw` or another `view` is yours to check.
-- One snapshot holds one declared component. For several on a page, give each its own route, as the [declared counter example](examples/declared-counters.kscript) does with frames.
+````kscript
+import "kscript/component" as component
+import "kscript/routes" as routes
+import "kscript/view" as view
 
-`python3 -B tests/reactive.py` runs one set of HTTP tests against that example and the one built at run time.
+component List {
+    order: list<int> = [1, 2, 3]
+    action place(item: int, at: int) => {order: order->filter(fn(one) => one != item)->insert(at, item)}
+    action erase(item: int) => {order: order->filter(fn(one) => one != item)}
+    ```html
+    <ol on:sort.card={place}><k:for n in order><li drag.card={n}>Card {n}</li></k:for></ol>
+    <p on:drop.card={erase}>Drop a card here to remove it</p>
+    ```
+}
 
-## Update in place with the optional client
+fn cards() => ```html
+    <h1>Cards</h1>{List()}
+```
 
-`client/component.js` sends the same forms and replaces one component instead of the page. Nothing depends on it: with scripts off, or if it fails to load, every form still posts.
+routes { get("/cards", cards) }
+````
 
-⚠️ Preview. The [example](examples/enhanced-counters.kscript) uses `bind` and `on:submit`, so it needs a compiler newer than 0.13.0.
-
-| Step | Do this |
+| Rule | Detail |
 | --- | --- |
-| 1 | Copy `client/component.js` into a folder that you serve with `http.serveFile` and `--public` |
-| 2 | Put `<script type="module" src="/static/component.js"></script>` in the page's `<head>` |
-| 3 | List the text of `component.policy` under `http.contentSecurityPolicy` in the application's `kscript.json`, and send it as the `Content-Security-Policy` of that page only |
-| 4 | Render each component with `component.enhanced(snapshot, url)`. A GET of `url` must answer with that same component |
-| 5 | Give each form its own `action="/path"` after `on:submit` when a page holds several components |
-| 6 | Answer the client with `component.partial(content, status)` when `component.asked(request, id)` is true, else as before |
+| `drag.card={n}` | What is dragged, and its value. `card` is a name that you choose |
+| `on:sort.card={place}` | Gets `item`, and `at`: its place in the list when the item itself is taken out |
+| `on:drop.card={erase}` | Gets `item`, and `x` and `y` in the place if the action takes them. By keyboard that is the middle |
+| More than one list | Say which: `on:sort.card={place(column: "done")}` |
+| Who may drop what | Only an item that the page shows this person, and only where the page takes it. Else 403 |
+| By keyboard | Alt with an arrow key moves the item in its list, or to the next one. A screen reader hears the new place |
+| ⚠️ By touch | Phones do not drag. Give each item buttons as well |
+| For your style sheet | `data-dragging` on the item, `data-over` on the place, `data-before` and `data-after` where it would land |
+
+## Parts that load later
+
+`{Sales(year: year, later: "Loading sales")}` puts the text there first. The part, with its arguments, runs when the text comes into view. Without the script the text is a button.
+
+## Go on after an action
+
+| Write in the action | Effect |
+| --- | --- |
+| `component.go(routes.url(show, id: note.id))` | The browser goes to that page of this site. An address that answers with a file becomes a download. It also works when the action removed what the page shows |
+| `component.download("sales.csv", text->toBytes())` | Gives a file of up to 512 KiB. Other letters than `a-z`, `0-9`, `.` and `_` in the name become `-` |
+
+`{component.links()}` once in your layout follows the links of the site without a full load. What has `data-keep` and an `id`, such as a player, goes on. `data-full` on a link loads that page as usual. Write it, or `download`, on a link to a file. A page with other styles or scripts is loaded in full. ⚠️ A page that has the links and no live component keeps the strict policy, so its links load as usual. To change that, list the text of `http.livePolicy` as `contentSecurityPolicy` in `kscript.json`.
+
+## Files
 
 ```text
-// After the same checks, write and fresh read for both.
-if component.asked(request, id) => return component.partial(component.enhanced(shown, url), status)
+struct Photo with [http.Upload] { rule size <= 3000000 }
+
+action add(photo: Photo) { let kept = photo->save(photo.name) ... }
+
+<form on:submit={add} data-drop>
+<label>Photo <input type="file" bind={photo} accept="image/*"></label> {error(photo)}
+<button>Send</button> <progress hidden data-show="busy" data-progress max="100" aria-label="Sent"></progress>
+</form>
 ```
 
-| Piece | Behaviour |
+The rule on `size` sets how much the server takes, for this form only. `data-drop` also takes files that are dropped on the form. Choose the folder with `--write`, as for [any upload](../kscript-routes/README.md).
+
+## What the person sees
+
+| Mark | Effect |
 | --- | --- |
-| `component.enhanced(snapshot, url, messages?)` | `component.content`, marked for the client |
-| `component.region(id, revision, url, content, messages?)` | The same marks around markup that is not a snapshot, as in the [issue tracker](../../examples/issues-web/README.md) |
-| `component.asked(request, id)` | True when the client asks for this one component. It picks the form of the answer. ⚠️ It proves nothing about the sender |
-| `component.partial(content, status)` | 200, 409 or 422 with the one component |
-| `component.Messages` | The texts for each outcome. Pass your own to translate them |
+| `data-show="busy"` | Shown while a press is on its way. The section also has `aria-busy` |
+| `data-show="failed"` | Shown when no good answer came. ⚠️ The action may still have run. There is one already, so write it only to choose the words |
+| `data-show="changed"` | Shown when the press was refused, as something had changed. There is one already |
+| `data-show="unsent"` | Shown while something in the form, or outside forms, is typed and not yet sent |
+| `data-show="offline"` | Shown while the browser has no connection |
+| `data-progress` on `<progress>` | Counts the bytes of a file |
+| `aria-busy="true"` | On the component and the pressed button while a press is on its way |
+| `data-keep` | Nothing in this element is changed by an update |
+| `autofocus` | An input that an action brings in gets the focus |
+| `data-error` on the text of `{error(name)}` | For your style sheet. The input gets `aria-invalid` and `aria-describedby` |
 
-### What the user sees
+The focus, the text in other inputs, scroll places and open `<details>` stay as they are. A second press waits for the first, and the script never sends one again by itself. When the page of a press is gone, such as that of a removed note, the browser loads the address again.
 
-| Case | With the client | Without it |
-| --- | --- | --- |
-| Loading | The component is marked busy and announced. A second press is ignored until the answer arrives | The browser's own loading |
-| Saved | The new state, in place. Focus, selection and unsaved text elsewhere stay | A redirect to the page |
-| 409 | The latest state, with the user's text kept. Pressing again tries once more | The page with a message and the latest state |
-| 422 | The first field with `aria-invalid="true"` gets the focus. The text stays | The page with the error |
-| Other 4xx | A message. Nothing else changes | The error page |
-| No answer, 5xx, or an answer the client cannot trust | It reads the current state from `url` once. It never sends the POST again | The browser's error page |
+## What the server does
 
-- One change at a time for each component. Others on the page are not held up.
-- It drops an answer with an older revision, another or a repeated ID, a script, a frame or an `on…` attribute.
-- After an answer that confirms a change, the component dispatches `component:saved` with `{id, action, revision}`.
-- An element keeps its identity through `data-key`, `id`, a form's action or a control's name. Give repeated rows a `data-key`. Rows that cannot be told apart are replaced, and their unsaved text is lost.
-- The browser handles these forms itself: a `target`, a file input, another encoding, or a component that holds a frame, a script, a style or another component.
-- ⚠️ When the write is done but the fresh read fails, answer 503, never a 4xx. `page->refresh` does this for you. The client then reads again instead of reporting a refusal.
-- ⚠️ Answer the client directly. It treats a redirect as no answer and reads the component again.
-- ⚠️ `script-src 'self'` allows every script on your origin. Never serve users' uploads from it.
-- ⚠️ With `kscript/auth`, a page that holds a form must send `auth.referrerPolicy` (`same-origin`) as `Referrer-Policy`, declared under `http.referrerPolicy`. Otherwise the browser posts `Origin: null` and the application answers 403, with or without the client.
+A press posts to the page itself. The [page function](../kscript-routes/README.md) runs again, with its guards, for the person who asks.
 
-Not built: changes shown before the server confirms them, and checking input while the user types.
-
-Check: `python3 -B tests/component_client.py CLI SERVICES`, with `--browser` for Chromium.
-
-## Instances built at run time
-
-`component.instance` takes an ID, server-side state and a list of actions. The library checks the request against that list. It needs no `component Name { … }` block.
-
-### Handle a request
-
-The [full-page example](../../tests/webstack-site.test.kscript) checks the session with [route middleware](../kscript-middleware/README.md) before calling this handler. The [counter model](../../examples/counter-model/src/index.kscript) loads only that owner's counters and declares the actions the owner can use.
-
-```kscript
-import "example/counters" as model
-import "kscript/component" as component
-import "kscript/web" as web
-
-fn counters(ctx: web.Context, session: model.Session): web.Response {
-    if not ctx->isReady() { return ctx->error(ctx.status) }
-    var page: component.Page = component.open(ctx.request, session->load())
-    if page.change != null { page = page->saved(session->save(page.change)) }
-    if page.reload { page = page->refresh(session->load()) }
-    return page->reply(ctx.request)
-}
-```
-
-The model's `load` method returns a `component.Snapshot`. Use `component.snapshot(components, token)` for a page or `component.scoped(instance, token, revision)` for a single component. Return `component.unavailable()` on a storage error or `component.unavailable(http.forbidden)` if access has been revoked.
-
-- `component.open` leaves `page.change` empty on GET, HEAD and rejected requests. Only a valid POST produces a `component.Change`. It contains the server's ID, state, action, CSRF token and optional revision alongside validated field values.
-- Save atomically with the session, resource, permissions and any revision checked in the write. Return a `component.Write` with `ok` and `affected`. A failed write returns 503. Zero matching rows produce a conflict. A single changed row requires a reload.
-- `refresh` accepts fresh state without dispatching the POST again. A scoped success needs the same instance and a higher revision. A scoped write conflict also requests a reload so the app can show the latest state with status 409. After a successful save, a failed or invalid read answers 503 whatever its own status: the change is stored, only the page is missing. After a conflict it keeps its status.
-- `reply` renders the current controls on success and a generic error otherwise. A pending write or reload cannot render a stale success. The [component example](examples/counters.kscript) wraps the controls in a document and shows field errors and conflict messages.
-
-The example applications delegate the service to `example/counters` and `kscript/sql` in their manifests. The model's single-cookie lookup serves disposable test sessions. Use your application's authenticated session in production. The [lifecycle tests](../../tests/component-lifecycle.test.kscript) exercise `kscript/component` without any host grants.
-
-### Update one component
-
-The [counter example](examples/counters.kscript) embeds two independently editable counters on the same page. Typing a draft name on the right and clicking the left counter preserves the draft and the parent page. Each counter is a sandboxed same-origin HTML document. The browser replaces just that document after a click. Each frame adds a GET on initial load. Changes from other tabs appear on the next request.
-
-Use `kscript/http` 0.2.1-rc.6 or later. Give each instance a unique [field name](../kscript-web/README.md) and an accessible title. Compose the rendered frames into a trusted HTML template.
-
-~~~~kscript
-import "kscript/html" as html
-import "kscript/component" as component
-
-export fn dashboard(): string {
-    let page = ```html
-<main>
-  <h1>Counters</h1>
-  {{>left}}
-  {{>right}}
-</main>
-```
-    let left = component.frame("left", "Tea counter")
-    let right = component.frame("right", "Coffee counter")
-    return html.compose(page, {}, {left: left, right: right})
-}
-~~~~
-
-Send both the parent and component documents with `http.respond(request, http.ok, body, "text/html", components: true)`. This allows same-origin frames and form submissions while blocking scripts. Use the actual status for error pages. A link beside each frame opens the same endpoint as a regular page for browsers that block embedded documents.
-
-Map GET and POST to `/live/:id`. To use a different local prefix, pass `base: "/some/path"` to `component.frame` and change the routes to match. Load the instance by authenticated session and route ID. Never choose it from submitted form data.
-
-For direct control over dispatch and rendering, use the lower-level functions.
-
-1. On GET, render `component.fragment(instance, token, revision)` in the component document. Use a server-side CSRF token specific to this session and instance. Keep a nonnegative integer `component.Revision` for this instance.
-2. On POST, reload authorized state and call `component.update(ctx.request, instance, token, revision)`. It accepts only the declared actions and bindings for this instance. The hidden action key includes its revision, for example `left.increment.0`. Check `event.input.ok` before writing. A mismatched revision returns 409 with `_request` set to `stale`. Render the latest state with a message so the user can review and retry.
-3. Check the session, ID and revision again in the write and increment the revision atomically. If another request won the race, return 409. Reload the instance and render its new controls. Only the application owns persistence and authorization.
-
-Run `python3 -B tests/reactive.py /path/to/kscript /path/to/kscript-services` from the repository root. The test creates disposable SQLite sessions and checks both the locked VM and standalone build.
-
-For real clicks, append `--browser` with Node, Playwright and Chromium installed. The optional driver loads `playwright` from Node's module path. Set `CHROMIUM_EXECUTABLE_PATH` to select a local browser. The test disables JavaScript in the page and checks independent frame navigation, preservation of unsaved inputs, stale forms and the direct link.
-
-### Render a full page with two instances
-
-This independent example separates rendering from event handling. Give each instance a stable ID and the current state for this user. Declare only the actions the user can perform now.
-
-```kscript
-import "kscript/component" as component
-import "kscript/web" as web
-
-interface ClickCounter { id: string, count: int }
-enum CounterAction { increment }
-
-fn counter(state: ClickCounter): component.Instance {
-    let button = component.action(CounterAction.increment, "Count is {state.count}")
-    return component.instance(state.id, state, [button])
-}
-
-fn counters(left: int, right: int): list {
-    return [counter({id: "left", count: left}), counter({id: "right", count: right})]
-}
-
-export fn page(left: int, right: int, token: string): string {
-    return component.render(counters(left, right), token)
-}
-
-export fn click(ctx: web.Context, left: int, right: int, token: string): component.Event {
-    return component.dispatch(ctx.request, counters(left, right), token)
-}
-```
-
-On GET, `page(0, 5, token)` renders two buttons. A click on the first posts `_action=left.increment` and `_token`. On POST, reload the user's current counts and call `click`. Check `event.input.ok` before writing. On success, `event.id` is `"left"` and `let state: ClickCounter = event.state` recovers the server record. Increment that user's left counter in storage, reload both values and call `page` again. The buttons now show 1 and 5. A failed event carries the status and errors in `event.input` and leaves the ID, action, state and input values empty.
-
-For an editable label, pass `[component.bind(web.rule("label", maxLength: 64), "Name", label)]` as the third argument to `component.action`. Each binding supplies the visible text input and the rule for that action. Read the validated value from `event.input.values.label`. An action without bindings rejects every extra field.
-
-- Pass the same set of authorized instances to render and dispatch. Each ID must be unique on the page and each action name unique within its instance. Use [web field names](../kscript-web/README.md) for both. The library checks declarations and rejects ambiguous names. Each instance needs at least one action. A page can have up to 128 actions.
-- State remains in the application. Only the labels, field values, errors and button text you choose to display reach the page alongside the action key and CSRF token. The library escapes these display strings and never evaluates action names as code.
-- Dispatch accepts POST only and applies the same route, origin, CSRF and input checks as `component.submit`. A token can be replayed while valid. Enforce authorization again when writing and use atomic updates for concurrent clicks.
-- This is a full-page interaction. The library has no automatic state store or component discovery. The [optional client](#update-in-place-with-the-optional-client) only works with declared components.
-
-### Standalone forms
-
-Put these two helpers in their own module. On GET, call `render` with the current title and session token. On POST, pass the request context and the expected token to `save`. The caller owns the database write.
-
-```kscript
-import "kscript/component" as component
-import "kscript/web" as web
-
-export fn render(title: string, token: string, error: string = ""): string {
-    let field = component.input("title", "Title", title, error)
-    return component.inputForm("save", token, [field], "Save")
-}
-
-export fn save(ctx: web.Context, token: string): web.Validation {
-    return component.submit(ctx.request, "save", token, [web.rule("title", maxLength: 80)])
-}
-```
-
-`component.inputForm` posts to the current page. The action name is a fixed identifier, never a URL or executable expression. Labels, values, field errors and submit text are HTML-escaped. Use up to 126 unique text fields and 65,536 characters of display data. The [web input limits](../kscript-web/README.md) apply to the encoded submission including both hidden fields.
-
-`component.submit` checks the route, method, browser fetch context when present, action name and CSRF token, then validates the remaining fields. Perform a write only when `result.ok` is true. Render the updated state or use `result.errors` to show errors beside each input. Requests can be replayed while a token is valid. For one-time actions, consume a token or enforce an idempotency key in the same transaction as the write.
-
-### Run the example
-
-The [integration example](../../tests/webstack-site.test.kscript) serves two counters per session at `/counters` and a separate title form at `/notes/7`. The [test harness](../../tests/webstack.py) creates two disposable sessions, gives each a separate cookie and CSRF token, and uses [SQL](../kscript-sql/README.md) for the counters.
-
-Run `python3 -B tests/webstack.py /path/to/kscript /path/to/kscript-services` to exercise the locked VM and standalone build.
-
-## Moving from kscript/live
-
-`kscript/live` is now part of this package.
-
-| Was | Now |
+| Rule | Reason |
 | --- | --- |
-| `import "kscript/live" as live` | `import "kscript/component" as component` |
-| `live.field`, `live.form` | `component.input`, `component.inputForm` |
-| `live.component`, `live.Component` | `component.instance`, `component.Instance` |
-| `live(…) { on(…) }`, `live.Input`, `live.Live` | Removed. Use `open`, `saved`, `refresh` and `reply`, and branch on `page.change.action` |
-| Other names | Unchanged |
+| The page function runs twice for each press, and up to four times | Once to see what the page offers, once to draw the result. Once more for files over 1 MiB, for a component that [hears another](#components-in-components), or for an item dragged from a component further down. Keep changes in actions, never in the page function |
+| Only fields that changed travel, signed, in the page | What the page passed in is read again each time |
+| What the page passed in and an action reads must still be the same | Else 409. `Row(id: 1)` never removes the row that took its place. Name the field that says which record it is `id`, or let its name end in `Id` |
+| The text is bound to the component, the page and the person | A person is a cookie whose name ends in `session`, `sessionid`, `sessid`, `sid`, `auth`, `token` or `guest`, that of `kscript/auth` or `kscript/session`, or the `Authorization` header |
+| ⚠️ With a session cookie of another name, a page is not bound to a person | Somebody who has a copy of it can press it, with their own rights |
+| ⚠️ A page with a form never sends `Referrer-Policy: no-referrer` | The browser then posts `Origin: null` and the application answers 403, with or without the client |
+| ⚠️ A cookie of those names that changes with every page | Every press is then refused. Keep its value for the session |
+| At most 16 KiB for each component, for 12 hours | Keep an id in a field, and read the rest when the page is drawn |
+| ⚠️ A page of at most 1 MiB, with at most 256 changed components | A larger page is a 500. Show long lists in parts. Above 256, the others start again |
+| ⚠️ The text is signed, not secret | A person can read a changed field in the source of the page |
+| A `hidden` field, a `private` one and a model that is not `exposed` never travel | The build says so, and names the field |
+| ⚠️ Inside the 12 hours a page can be sent again | It is checked against the data of that moment. Pass a revision for a change that may happen once, as the [issue tracker](../../examples/issues-web/README.md) does |
 
-⚠️ The removed block also turned a handler's error into a status. Now:
+The key is made at each start. With more than one process, or to keep pages open over a restart, set `KSCRIPT_SECRET` to at least 32 random bytes. A short one stops the start.
 
-- Outside a `routes` block, catch `Forbidden`, `NotFound`, `Validation` and `Conflict` yourself and answer with `ctx->error(status)`. An uncaught error sends no response.
-- Call `saved` only for an action you handled. Leave any other change pending, so `reply` answers 500.
+| Answer | When |
+| --- | --- |
+| 200 | It ran. The page is drawn with fresh data |
+| 422 | An input is wrong. Nothing changed |
+| 403 | The page does not offer that press to this person, or the action threw `Forbidden` |
+| 409 | The page is too old, of another person, no longer has the component or now shows another record there |
+| 400 | One text of a plain form is over 8,192 bytes as sent, or there are over 512 inputs. A letter outside ASCII counts 6 bytes or more |
+| 413 | The files are larger than the form takes |
 
-Rendered markup is unchanged, including the `live-` prefix on section and frame names and the default `/live` frame path.
+## Without JavaScript
+
+Buttons and forms work as plain forms. Typing, dragging and the other events need the script, so give what matters a button too. A press loads the page again with the new values. The components around the pressed one keep theirs, and others on the page start again. On a site without TLS that is not `localhost`, a browser hides where a plain form comes from, so it is refused.
+
+The script is [one file](client/component.js) without dependencies, 25.2 kB as sent before compression. [Another](client/more.js) of 7.3 kB comes only on a page with `drag`, `data-drop` or `component.links()`. `kscript/routes` serves both under addresses that name their contents.
+
+## Test a component
+
+`Counter.apply` runs an action and returns the next values. `Counter.view` draws them. Neither needs a server.
+
+````kscript
+import "kscript/component" as component
+import "kscript/view" as view
+
+component Counter {
+    count: int = 0
+    action add() => {count: count + 1}
+    ```html
+    <button on:click={add}>Count is {count}</button>
+    ```
+}
+
+let now: Counter = {count: 1}
+let next = Counter.apply(now, Counter.Action.add, {})
+echo next.count
+````
+
+A component can also say how it looks in a [terminal](../kscript-terminal/README.md) or a [window](../kscript-desktop/README.md).

@@ -34,6 +34,8 @@ const MAX_EVICTIONS: i64 = 8_192;
 pub struct Config {
     pub path: Option<String>,
     pub url: Option<String>,
+    /// The file with the password that `url` leaves out.
+    pub password_file: Option<String>,
     ca: Option<String>,
     name: Option<String>,
     #[serde(default = "entries")]
@@ -181,7 +183,7 @@ impl Shared {
                 };
                 Box::new(redis::Redis::open(place, name, limits)?)
             }
-            (None, Some(url)) => Box::new(pg::Postgres::open(&url, ca, name, limits)?),
+            (None, Some(url)) => Box::new(pg::Postgres::open(&url, (ca, private), name, limits)?),
             _ => return Err("configuration"),
         }))
     }

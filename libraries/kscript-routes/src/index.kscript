@@ -1,4 +1,5 @@
 import "kscript/policy" as policies
+import "kscript/component" as component
 import "kscript/router" as router
 import "kscript/http" as http
 import "kscript/middleware" as gate
@@ -15,7 +16,8 @@ export interface Redirect { location: string, status: http.StatusCode, setCookie
 /// another handler or confuse a guard's 404 with an unmatched route.
 export interface Scope {
     request: http.Request, status: http.StatusCode, selected: bool, allow: list<string>,
-    prefix: string, parents: list, params: map, limit?: BodyLimit, files?: int, paused?: bool
+    prefix: string, parents: list, params: map, limit?: BodyLimit, files?: int, paused?: bool,
+    anySite?: bool, to?: string, location?: string, again?: bool
 }
 /// The most bytes one route reads, for `->bodyLimit(4096)`. It can only lower
 /// what the route reads without it: 917,504 bytes, or what the files of its
@@ -38,7 +40,12 @@ export fn block(with: gate.Guard? = null, request: http.Request? = null): Scope 
     // Only the selected route says whether it takes a form of this size.
     let received: http.Request = given.waiting == null ? given : adding(given, "status", http.ok)
     // A path that does not decode answers 400 before any route or guard.
-    let incoming: http.Request = received.status == http.ok and codec.pathSegments(received.path) == null ? refused(received) : received
+    let decoded: http.Request = received.status == http.ok and codec.pathSegments(received.path) == null ? refused(received) : received
+    // The browser client of live components: no route chooses it or hides it.
+    if decoded.path->startsWith("/_live/") and decoded.status == http.ok {
+        return {request: decoded, status: http.notFound, selected: true, allow: [], prefix: "/", parents: [], params: {}}
+    }
+    let incoming = component.arrive(decoded)
     return {request: incoming, status: apply(incoming.status, with), selected: false, allow: [],
             prefix: "/", parents: [], params: {}}
 }
@@ -78,11 +85,16 @@ fn join(prefix: string, path: string): string {
     assert(version(request))
     assert(input(7) == "Challenge 7")
 }
-export fn group(self: Scope, prefix: string, guard: gate.Guard? = null): Scope {
+///
+/// `after: stamp` sees every answer of these routes, `to: signIn` beside `use:`
+/// is where a refused page goes, and `anySite: true` lets pages of other sites
+/// post here, as a webhook or a form for the public needs.
+export fn group(self: Scope, prefix: string, guard: gate.Guard? = null, anySite: bool = false): Scope {
     if self.selected { return self }
-    let parent = {prefix: self.prefix, status: self.status}
+    let open: bool = self.anySite ?? false
+    let parent = {prefix: self.prefix, status: self.status, anySite: open}
     return {request: self.request, status: apply(self.status, guard), selected: false, allow: self.allow,
-            prefix: join(self.prefix, prefix), parents: self.parents->push(parent), params: {}}
+            prefix: join(self.prefix, prefix), parents: self.parents->push(parent), params: {}, anySite: open or anySite}
 }
 
 /// Closes the innermost group, restoring the prefix and status from before it. Does nothing once a route is selected.
@@ -90,7 +102,7 @@ export fn leaveGroup(self: Scope): Scope {
     if self.selected { return self }
     let parent = self.parents[self.parents.length - 1]
     return {request: self.request, status: parent.status, selected: false, allow: self.allow,
-            prefix: parent.prefix, parents: self.parents->take(self.parents.length - 1), params: {}}
+            prefix: parent.prefix, parents: self.parents->take(self.parents.length - 1), params: {}, anySite: parent.anySite}
 }
 
 fn restrict(self: Scope, guard: gate.Guard): Scope {
@@ -104,11 +116,82 @@ fn restrict(self: Scope, guard: gate.Guard): Scope {
 /// The compiler lowers `->use(check)` and `group(prefix, use: check)` to an
 /// application call of `check(…)` once the route matches, then
 /// passes the decision here. This library never holds or calls the function.
+///
+/// `to: signIn` sends a browser that asks for a page to that route, with this
+/// page as `next`. Anything else gets `failure`: 403, or 401 with `to`. The
+/// compiler writes the path of the route, and `back: false` on a page that
+/// others are sent to. A link on another site opens the page once more, because
+/// `auth.member` does not count a cookie on such a request.
 @internal
-export fn guardUse(self: Scope, allowed: bool, failure: gate.FailureStatus = http.forbidden): Scope {
-    if allowed or not matches(self) { return self }
-    return restrict(self, gate.guard(false, failure))
+export fn guardUse(self: Scope, allowed: bool, failure: gate.FailureStatus? = null, to?: string, back: bool = true): Scope {
+    if not matches(self) { return self }
+    if allowed { return back and to != null ? adding(self, "to", to) : self }
+    let usual = back and to != null ? http.unauthorized : http.forbidden
+    let refused = restrict(self, gate.guard(false, failure ?? usual))
+    if to == null or not asksPage(self.request) { return refused }
+    if fromLink(self.request) { return adding(refused, "again", true) }
+    return adding(refused, "location", back ? signIn(self.request, to) : wanted(self.request, to))
 }
+
+// Whether a browser asks for a page, so that a redirect helps.
+fn asksPage(request: http.Request): bool {
+    let headers = request.headers
+    return request.method in [http.Method.GET, http.Method.HEAD] and headers->get("accept", "")->lower()->contains("text/html") and
+        headers->get("sec-fetch-dest", "document") == "document"
+}
+
+// Whether another site opened the page. The browser says so after a redirect too.
+fn fromLink(request: http.Request): bool {
+    return request.headers->get("sec-fetch-site", "") in ["cross-site", "same-site"] and http.isLocalPath(address(request))
+}
+
+fn address(request: http.Request): string => request.query == "" ? request.path : request.path + "?" + request.query
+
+// Opens the same address again. That visit comes from this site.
+fn openAgain(request: http.Request): web.Response {
+    let to = address(request)->replace("&", "&amp;")->replace("\"", "&quot;")->replace("<", "&lt;")->replace(">", "&gt;")
+    return reply("<!doctype html><title>...</title><meta http-equiv=\"refresh\" content=\"0;url={to}\"><a href=\"{to}\">{to}</a>", "text/html", http.ok)
+}
+
+// The page to go to, and this one to come back to.
+fn signIn(request: http.Request, to: string): string {
+    let page = to + "?next=" + encode(address(request))
+    return page.length > 2048 ? to : page
+}
+
+// `next` of the query when it is a path of this site.
+fn wanted(request: http.Request, home: string): string {
+    let decoded = codec.decode(request.query)
+    if decoded.error != null { return home }
+    for pair in decoded.pairs {
+        if pair[0] == "next" {
+            let page = pair[1]
+            return http.isLocalPath(page) ? page : home
+        }
+    }
+    return home
+}
+
+/// Where a sign-in goes once it worked: the page that sent the visitor to it,
+/// or `home`. `next` of the query counts only as a path of this site.
+@example {
+    import "kscript/http" as http
+
+    fn home(): string => "home"
+    fn show(id: int): string => "book " + id->toString()
+
+    fn app() {
+        routes {
+            get("/", home)->name(homePage)
+            get("/books/:id", show)
+        }
+    }
+
+    fn from(query: string): http.Request => {status: 200, method: "POST", path: "/sign-in", query: query, headers: {}, body: ""}
+    assert((routes.next(from("next=%2Fbooks%2F7"), homePage)).location == "/books/7")
+    assert((routes.next(from("next=%2F%2Fevil.example"), homePage)).location == "/")
+}
+export fn next(request: http.Request, home: RouteName): Redirect => {location: wanted(request, url(home)), status: http.seeOther}
 
 /// `->can(ability)` reads like Laravel's `can` middleware (F16). It is the same
 /// lazy guard as `->use`, answering 403 by default. The compiler calls the
@@ -166,12 +249,16 @@ fn select(self: Scope, methods: list<http.Method>, path: string): Scope {
         if not (method in allow) { allow = allow->push(method) }
         if get and not (http.Method.HEAD in allow) { allow = allow->push(http.Method.HEAD) }
     }
-    if selected {
-        return {request: self.request, status: self.status, selected: true, allow: [],
+    // A browser asks about every method of a path. No route answers that.
+    if selected and not http.isPreflight(self.request) {
+        http.routed(pattern)
+        // Before the guards, so another site learns nothing about a visitor.
+        let own = self.anySite == true or web.sameSite(self.request)
+        return {request: self.anySite == true ? adding(self.request, "crossSite", null) : self.request, status: own ? self.status : http.forbidden, selected: true, allow: [],
                 prefix: self.prefix, parents: self.parents, params: params, files: self.files}
     }
     return {request: self.request, status: self.status, selected: false, allow: allow,
-            prefix: self.prefix, parents: self.parents, params: {}}
+            prefix: self.prefix, parents: self.parents, params: {}, anySite: self.anySite ?? false}
 }
 
 @example {
@@ -351,6 +438,21 @@ export fn form(self: Scope): map? => posted(self.request) ? web.body(self.reques
 /// body that cannot be read gives `null`, which the compiler turns into `reject`.
 export fn input(self: Scope): map? => posted(self.request) ? null : web.body(self.request).values
 
+fn jsonSent(request: http.Request): bool {
+    let mime = request.headers->get("content-type", "")->lower()
+    return mime->before(";")->trim() == "application/json" and (not mime->contains(";") or mime->after(";")->trim() == "charset=utf-8")
+}
+
+/// The JSON list of the body, for a route with `->reads([RepoApi])` and a
+/// handler such as `store(repos: list<Repo>)`. The compiler checks each item.
+/// Null for any other body.
+@internal
+export fn inputList(self: Scope): list? {
+    if not jsonSent(self.request) => return null
+    let value = self.request.body->parseJson() catch Type => return null
+    return value->type() == "list" ? value : null
+}
+
 /// A typed handler parameter reads its path segment
 /// first, then the first query pair with the same name. The compiler
 /// converts the text to the declared type before the handler runs.
@@ -371,68 +473,162 @@ export fn pathParam(self: Scope, name: string): string? => self.params->has(name
 /// A handler returning text gets a 200 plain-text reply. A handler returning
 /// a web.Response chooses its status and content type. A server error never
 /// exposes its body, as in kscript/web.
-export fn handleText(self: Scope, value: string): bool {
-    if not matches(self) { return finish(self) }
-    return http.respond(self.request, http.ok, value)
-}
+export fn handleText(self: Scope, value: string): web.Response => matches(self) ? reply(value, "text/plain", http.ok) : finish(self)
 
 /// A handler returning a `kscript/view` `View` gets a 200 HTML reply. The
 /// compiler renders the view and picks this hook only when the program holds a
 /// view library, so routes never imports one. Only a view reaches it.
 @internal
-export fn handleHtml(self: Scope, value: string): bool {
-    if not matches(self) { return finish(self) }
-    return http.respond(self.request, http.ok, value, contentType: "text/html")
+export fn handleHtml(self: Scope, value: string): web.Response => matches(self) ? drawn(reply(value, "text/html", http.ok)) : finish(self)
+
+/// Whether a component in the page changed while it was drawn. The compiler
+/// then runs the handler again, for a page with fresh data.
+@internal
+export fn redraws(self: Scope): bool {
+    if not matches(self) => return false
+    // Files wait until this person may see the page that takes them.
+    let waiting = component.awaited()
+    if waiting != null { component.received(http.accept(waiting)) }
+    return component.again()
+}
+
+fn isPage(answer: web.Response): bool => answer.contentType->before(";")->trim()->lower() == "text/html"
+
+// A page with the status that its components ask for, such as 422 when one
+// refused what was typed, or where an action leads. `after:` sees that too.
+fn drawn(answer: web.Response): web.Response {
+    if not isPage(answer) => return onward() ?? answer
+    let shown = component.reply("")
+    if not shown.client and shown.status == http.ok => return onward() ?? answer
+    if shown.location != "" or shown.file != null {
+        // The headers were for the page. Its cookies still count.
+        let next = adding(leading(shown), "cookies", answer.cookies)
+        return adding(next, "setCookie", answer.setCookie)
+    }
+    let own = answer.status == http.ok ? shown.status : answer.status
+    return own == answer.status ? answer : adding(answer, "status", own)
+}
+
+// For a browser that runs no script an action leads to an address or a file.
+// The script gets the parts of the page, which say it.
+fn leading(shown: component.Reply): web.Response {
+    if shown.location != "" => return adding(status(http.seeOther), "location", shown.location)
+    let file = shown.file
+    return file == null ? reply(shown.body, "text/html", shown.status) : bytes(file.data, file.name)
+}
+
+// An action is over and leads on, though its page cannot be drawn any more.
+fn onward(): web.Response? {
+    let left = component.left()
+    return left == null ? null : leading(left)
+}
+
+// A page goes out under the policy that lets the browser client run only when it
+// holds a live component. Any other page keeps the strict policy.
+fn page(request: http.Request, status: http.StatusCode, shown: component.Reply, contentType: string, headers: map, cookies: list<http.Cookie>, setCookie: string): bool {
+    if shown.live => return http.respondLive(request, status, shown.body, headers: headers, cookies: cookies, setCookie: setCookie)
+    // The client alone, for `component.links()`, needs the line in `kscript.json`.
+    if shown.client and shown.body->contains("src=\"/_live/") and not headers->has("Content-Security-Policy") {
+        let sent = http.respond(request, status, shown.body, contentType: contentType, headers: headers->set("Content-Security-Policy", http.livePolicy), cookies: cookies, setCookie: setCookie) catch HttpResponse => null
+        if sent != null => return sent
+    }
+    return http.respond(request, status, shown.body, contentType: contentType, headers: headers, cookies: cookies, setCookie: setCookie)
+}
+
+// The browser client of live components, whose address names its contents.
+fn script(request: http.Request): web.Response {
+    let text = component.script(request.path)
+    if text == null or not (request.method in [http.Method.GET, http.Method.HEAD]) => return status(http.notFound)
+    return reply("", "text/javascript", http.ok)
 }
 
 /// A handler returning data (a record, interface, list or map) gets a 200
 /// JSON reply. The declared result type picks this hook, never the value.
 @internal
-export fn handleJson(self: Scope, value: any): bool {
-    if not matches(self) { return finish(self) }
-    return http.respond(self.request, http.ok, value->toJson(), contentType: "application/json")
-}
+export fn handleJson(self: Scope, value: any): web.Response => matches(self) ? reply(value->toJson(), "application/json", http.ok) : finish(self)
 
 /// A handler returning `Redirect` answers with its status and Location.
 @internal
-export fn handleRedirect(self: Scope, value: Redirect): bool {
-    if not matches(self) { return finish(self) }
-    return http.respond(self.request, value.status, location: value.location, setCookie: value.setCookie ?? "")
-}
+export fn handleRedirect(self: Scope, value: Redirect): web.Response => matches(self) ? onward() ?? asResponse(value) : finish(self)
 
 /// Serves the files of the `--public` folder, such as
 /// `get("/static/:rest*", routes.files)`. The part `:rest*` matched is the file
-/// name. A missing file answers 404.
+/// name. A missing file answers 404. A program that names this function sends
+/// no file of the folder without a route.
 export fn files(request: http.Request, rest: string): Files {
-    let path = request.path
-    return {prefix: path->endsWith("/" + rest) ? path->slice(0, path.length - rest.length) : path + "/"}
+    // The path has the name as it was sent, such as `May%20report.pdf`.
+    let sent = request.path->split("/")
+    return {prefix: rest == "" ? request.path + "/" : sent->slice(0, sent.length - rest->split("/").length)->join("/") + "/"}
 }
 
-/// A handler returning `Files` sends the file itself, so nothing is sent after it.
+/// A handler returning `Files` sends the file itself, with the headers that
+/// `after:` adds.
 @internal
-export fn handleFiles(self: Scope, value: Files): bool {
+export fn handleFiles(self: Scope, value: Files): web.Response => matches(self) ? adding(reply("", "text/plain", http.ok), "asset", value.prefix) : finish(self)
+
+/// The web.Response of the selected route. Falls back to finish when no route
+/// matched. A server error keeps no body unless `failure` built the response.
+export fn handle(self: Scope, value: web.Response): web.Response {
     if not matches(self) { return finish(self) }
-    // The adapter sends its own 404, and nothing for a path outside the prefix.
-    return http.serveFile(self.request, value.prefix) or http.respond(self.request, http.notFound)
+    return value.status >= http.internalServerError ? onward() ?? (value.expose == true ? value : adding(value, "body", "")) : drawn(value)
 }
 
-/// Sends a web.Response for the selected route with its status, content type and location. A body is dropped for any server error status unless `failure` built the response. Falls back to finish when no route matched.
-export fn handle(self: Scope, value: web.Response): bool {
-    if not matches(self) { return finish(self) }
-    let name = value.fileName
-    if name != null {
-        let show: bool = value.show ?? false
-        let data = value.data
-        if data != null => return http.respondBytes(self.request, data, name, show, value.status, headers: value.headers ?? {}, cookies: value.cookies ?? [], setCookie: value.setCookie ?? "")
-        return http.respondFile(self.request, value.file, name, show, headers: value.headers ?? {}, cookies: value.cookies ?? [], setCookie: value.setCookie ?? "")
+/// Whether this request belongs to a route that a guard or a limit refused.
+@internal
+export fn settled(self: Scope): bool => self.selected and not matches(self)
+
+/// Sends the answer, whichever hook made it and whatever `after:` made of it.
+/// Nothing is sent after it. Returns whether it was sent.
+@internal
+export fn send(self: Scope, answer: web.Response): bool {
+    let request = self.request
+    let headers: map = answer.headers ?? {}
+    let cookies: list<http.Cookie> = answer.cookies ?? []
+    let asset = answer.asset
+    let name = answer.fileName
+    if request.path->startsWith("/_live/") and answer.status == http.ok and answer.contentType == "text/javascript" {
+        // The text is that of the library, whatever `after:` made of the answer.
+        let text = component.script(request.path) ?? ""
+        // kscript.json may not list a value that keeps it for this long.
+        let sent = http.respondScript(request, text, headers: headers->set("Cache-Control", "public, max-age=31536000, immutable")) catch HttpResponse => null
+        return sent ?? http.respondScript(request, text, headers: headers)
     }
-    let expose: bool = value.expose ?? false
-    let body = value.status >= http.internalServerError and not expose ? "" : value.body
-    return http.respond(self.request, value.status, body, contentType: value.contentType, location: value.location ?? "", setCookie: value.setCookie ?? "", headers: value.headers ?? {}, cookies: value.cookies ?? [], expose: expose)
+    if answer.body != "" and (asset != null or name != null) => throw RouteContract "An answer with a file has no other body"
+    if asset != null and answer.status == http.ok {
+        // While files need no route, only `finish` names one. A handler or an
+        // `after:` that does would guard a file with an open second address.
+        if autoFiles() and (self.selected or not (asset in ["/", "/static/"])) => throw RouteContract "Answer with routes.files to send a file of the --public folder"
+        // The adapter sends its own 404, and nothing for a path outside the prefix.
+        return http.serveFile(request, asset, headers: headers, cookies: cookies) or http.respond(request, http.notFound, headers: headers)
+    }
+    let cookie: string = answer.setCookie ?? ""
+    if name != null {
+        let show: bool = answer.show ?? false
+        let data = answer.data
+        if data != null {
+            return http.respondBytes(request, data, name, show, answer.status, headers: headers, cookies: cookies, setCookie: cookie)
+        }
+        return http.respondFile(request, answer.file, name, show, headers: headers, cookies: cookies, setCookie: cookie)
+    }
+    var body = answer.status >= http.internalServerError and answer.expose != true ? "" : answer.body
+    if isPage(answer) and answer.status < http.internalServerError {
+        let shown = component.reply(body)
+        if shown.client or shown.live => return page(request, answer.status, shown, answer.contentType, headers, cookies, cookie)
+        body = shown.body
+    }
+    let allow = answer.allow == "" ? "GET, HEAD" : answer.allow
+    return http.respond(request, answer.status, body, contentType: answer.contentType, allow: allow, location: answer.location ?? "", setCookie: cookie, headers: headers, cookies: cookies, expose: answer.expose ?? false)
 }
 
 fn reply(body: string, contentType: string, status: http.StatusCode): web.Response {
     return {status: status, body: body, contentType: contentType, allow: ""}
+}
+
+// An answer that is its status alone.
+fn status(code: http.StatusCode): web.Response => reply("", "text/plain", code)
+
+fn redirects(status: http.StatusCode) {
+    if not (status in [http.movedPermanently, http.found, http.seeOther, http.temporaryRedirect, http.permanentRedirect]) => throw RouteContract "Expected a redirect status"
 }
 
 /// A redirect to a named route, such as `redirect(bookPage, id: 7)`.
@@ -454,7 +650,7 @@ fn reply(body: string, contentType: string, status: http.StatusCode): web.Respon
     assert(reply.location == "/books/7")
 }
 export fn redirect(name: RouteName, status: http.StatusCode = http.seeOther, values?: map): Redirect {
-    if not (status in [http.found, http.seeOther, http.temporaryRedirect, http.permanentRedirect]) => throw RouteContract "Expected a redirect status"
+    redirects(status)
     let target = url(name, values)
     if target.length > 2048 => throw RouteContract "Redirect target exceeds 2048 characters"
     return {location: target, status: status}
@@ -486,7 +682,8 @@ export fn asResponse(self: Redirect): web.Response {
 }
 
 /// Adds one response header, such as `->withHeader("Retry-After", "30")`.
-/// kscript/http accepts only its listed names and values.
+/// Headers that the server or another setting owns are refused, and so is a
+/// policy looser than kscript.json allows.
 export fn withHeader(self: web.Response, name: string, value: string): web.Response {
     let headers: map = self.headers ?? {}
     return adding(self, "headers", headers->set(name, value))
@@ -501,7 +698,7 @@ export fn addCookie(self: web.Response, cookie: http.Cookie): web.Response {
 /// A redirect to another https origin. kscript/http sends it only when the
 /// root manifest lists that origin in http.redirectOrigins.
 export fn external(target: string, status: http.StatusCode = http.seeOther): Redirect {
-    if not (status in [http.found, http.seeOther, http.temporaryRedirect, http.permanentRedirect]) => throw RouteContract "Expected a redirect status"
+    redirects(status)
     if not target->startsWith("https://") => throw RouteContract "Expected an https target"
     return {location: target, status: status}
 }
@@ -515,12 +712,24 @@ export fn failure(encoded: string, status: http.StatusCode = http.serviceUnavail
     return withHeader(response, "Retry-After", "{retryAfter}")
 }
 
-/// Builds a plain-text web.Response with the given body and status.
-export fn text(body: string, status: http.StatusCode = http.ok): web.Response => reply(body, "text/plain", status)
+/// Builds a plain-text web.Response with the given body and status. `type` names another text type, such as `text/csv`.
+@example {
+    let feed = routes.text("BEGIN:VCALENDAR", type: "text/calendar; charset=utf-8")
+    assert(feed.status == 200 and feed.contentType == "text/calendar; charset=utf-8")
+    assert((routes.text("This book is gone", status: 410)).status == 410)
+}
+export fn text(body: string, status: http.StatusCode = http.ok, type: string = "text/plain"): web.Response => reply(body, type, status)
 /// Builds an HTML web.Response with the given markup and status. The markup is not escaped here.
-export fn html(markup: string, status: http.StatusCode = http.ok): web.Response => reply(markup, "text/html", status)
-/// Builds a JSON web.Response from already encoded text and the given status.
-export fn json(encoded: string, status: http.StatusCode = http.ok): web.Response => reply(encoded, "application/json", status)
+export fn html(markup: string, status: http.StatusCode = http.ok, type: string = "text/html"): web.Response => reply(markup, type, status)
+/// Builds a JSON web.Response from a value, or from text that is JSON already. `type` names another JSON type, such as `application/problem+json`.
+@example {
+    let made = routes.json({ok: true})->withHeader("X-Trace", "a1")
+    assert(made.body == "\{\"ok\":true\}" and made.contentType == "application/json")
+    assert((routes.json("[1,2]")).body == "[1,2]")
+}
+export fn json(value: any, status: http.StatusCode = http.ok, type: string = "application/json"): web.Response {
+    return reply(value->type() == "string" ? value : value->toJson(), type, status)
+}
 
 /// Answers with bytes the program made, such as an invoice as a PDF. The end of
 /// `name` decides the type, and the browser saves the file under that name.
@@ -566,30 +775,38 @@ export fn refusedHtml(self: Scope, markup: string): web.Response => reply(markup
 /// body could not be read. A page that returns `routes.html(…)->withHeader(…)`
 /// keeps its headers and cookies, and a status of its own other than 200.
 @internal
-export fn handleRefused(self: Scope, form: web.Form, page: web.Response): bool {
+export fn handleRefused(self: Scope, form: web.Form, page: web.Response): web.Response {
     return handle(self, page.status == http.ok ? adding(page, "status", form.status) : page)
 }
 
-/// Sends the reply for an unhandled request: the failure status, 405 with an Allow header when the path matched other methods, or 404. Returns whether the reply was sent.
-export fn finish(self: Scope): bool {
+/// The answer of an unhandled request: the failure status, 405 with an Allow header when the path matched other methods, or 404.
+export fn finish(self: Scope): web.Response {
     let request = self.request
+    if request.status == http.ok and request.path->startsWith("/_live/") => return script(request)
     // The HTTP adapter rejects unsupported verbs before exposing a path.
-    if request.status == http.methodNotAllowed {
-        return http.respond(request, request.status, allow: "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
-    }
-    if request.status != http.ok {
-        return http.respond(request, request.status, headers: request.status == http.serviceUnavailable ? {"Retry-After": "5"} : {})
-    }
-    if request.waiting != null and self.status == http.ok and self.files == null { return http.respond(request, http.contentTooLarge) }
+    if request.status == http.methodNotAllowed => return adding(status(request.status), "allow", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
+    if request.status == http.serviceUnavailable => return withHeader(status(request.status), "Retry-After", "5")
+    if request.status != http.ok => return status(request.status)
+    if request.waiting != null and self.status == http.ok and self.files == null => return status(http.contentTooLarge)
     let limit = self.limit
-    if self.selected and limit != null {
-        let body = "\{\"error\":\"too_large\",\"message\":\"This body is larger than this address reads.\",\"limit\":{limit}\}"
-        return http.respond(request, self.status, body, contentType: "application/json")
+    if self.selected and limit != null => return reply("\{\"error\":\"too_large\",\"message\":\"This body is larger than this address reads.\",\"limit\":{limit}\}", "application/json", self.status)
+    if self.selected {
+        if self.again == true => return openAgain(request)
+        let location = self.location
+        return location == null ? status(self.status) : adding(status(http.seeOther), "location", location)
     }
-    if self.selected { return http.respond(request, self.status) }
-    if self.allow.length > 0 { return http.respond(request, http.methodNotAllowed, allow: self.allow->join(", ")) }
-    return http.respond(request, http.notFound)
+    if self.allow.length > 0 => return adding(status(http.methodNotAllowed), "allow", self.allow->join(", "))
+    // A route wins over a file of the --public folder.
+    let asset = autoFiles() ? http.publicFile(request) : null
+    return asset == null ? status(http.notFound) : adding(status(http.ok), "asset", asset)
 }
+
+/// Whether a path without a route may answer with a file of the `--public`
+/// folder. The compiler makes this true for a program that names neither
+/// `files` nor `Files` of this library, nor `http.serveFile`. A file that such
+/// a program guards would otherwise have a second address without the guard.
+@internal
+export fn autoFiles(): bool => false
 
 // Errors of the language and the libraries by their names. Their messages can
 // hold anything, so a visitor gets the status alone.
@@ -612,11 +829,11 @@ fn wait(err: map): string {
 
 // What `exposed` sends: the message and the declared fields. `toJson` leaves
 // out hidden ones.
-fn shown(self: Scope, err: map, status: http.StatusCode, headers: map): bool {
+fn shown(self: Scope, err: map, status: http.StatusCode, headers: map): web.Response {
     let message: string = err.message
     let expose = status >= http.internalServerError
     if self.request.headers->get("accept", "")->lower()->contains("text/html") {
-        return http.respond(self.request, status, message, headers: headers, expose: expose and message != "")
+        return with(reply(message, "text/plain", status), headers, expose and message != "")
     }
     var fields = {}
     for key, value in err {
@@ -625,7 +842,12 @@ fn shown(self: Scope, err: map, status: http.StatusCode, headers: map): bool {
     let data = fields->toJson()
     let rest = data == "\{\}" ? "" : ",\"data\":" + data
     let body = "\{\"error\":{err.type->toJson()},\"message\":{message->toJson()}{rest}\}"
-    return http.respond(self.request, status, body, contentType: "application/json", headers: headers, expose: expose)
+    return with(reply(body, "application/json", status), headers, expose)
+}
+
+fn with(answer: web.Response, headers: map, expose: bool): web.Response {
+    let full = adding(answer, "headers", headers)
+    return expose ? adding(full, "expose", true) : full
 }
 
 /// A catchable failure thrown by a selected handler or a guard. Fatal codes
@@ -633,7 +855,9 @@ fn shown(self: Scope, err: map, status: http.StatusCode, headers: map): bool {
 /// `error Name(status: 409, exposed)` allows, or null. Only `exposed` sends the
 /// message and the fields. Any other error sends its status alone.
 @internal
-export fn fail(self: Scope, err: map): bool {
+export fn fail(self: Scope, err: map): web.Response {
+    let next = onward()
+    if next != null => return next
     let kind = err.type
     // `web.refuse` and a refused write name the fields they mean.
     let named: list = err->get("errors", []) catch => []
@@ -641,43 +865,58 @@ export fn fail(self: Scope, err: map): bool {
     let answer: map = err->get("#answer", null) ?? {}
     // A Type failure inside a handler is the server's own bug: 500 with no
     // body. Request input is rejected earlier through `invalid` (422).
-    let status: http.StatusCode = answer->get("status", known("{kind}"))
-    let seconds = status == http.internalServerError ? "" : wait(err)
+    let code: http.StatusCode = answer->get("status", known("{kind}"))
+    let seconds = code == http.internalServerError ? "" : wait(err)
     let headers = seconds == "" ? {} : {"Retry-After": seconds}
-    if answer->get("exposed", false) == true => return shown(self, err, status, headers)
-    return http.respond(self.request, status, headers: headers)
+    if answer->get("exposed", false) == true => return shown(self, err, code, headers)
+    return adding(status(code), "headers", headers)
 }
 
 /// A handler parameter that is missing or does not convert. A path parameter
 /// answers 404 because the URL names nothing. A JSON body that does not parse
 /// answers 400 and a form over its limit 413. Other input answers 422. Each
 /// reply but the 404 is JSON with a message that says what to do.
-export fn reject(self: Scope, name: string): bool {
+export fn reject(self: Scope, name: string): web.Response {
     let request = self.request
-    if self.params->has(name) { return http.respond(request, http.notFound) }
+    let next = onward()
+    if next != null => return next
+    if self.params->has(name) { return status(http.notFound) }
+    if name == "body[]" {
+        // It says why a body cannot be read, and expects an object otherwise.
+        let body = web.body(request)
+        let unread = body.status == http.badRequest and jsonSent(request)
+        let answered = unread ? body.status : http.unprocessableContent
+        let message = unread ? body.message : "Send one JSON list as application/json."
+        return reply(web.unreadable(message), "application/json", answered)
+    }
     if name == "body" and not (request.method in [http.Method.GET, http.Method.HEAD]) {
         let body = web.body(self.request)
         if body.values == null {
             let json = request.headers->get("content-type", "")->lower()->before(";")->trim() == "application/json"
             let kept = body.status == http.contentTooLarge or (json and body.status == http.badRequest)
-            return http.respond(request, kept ? body.status : http.unprocessableContent, web.unreadable(body.message), contentType: "application/json")
+            return reply(web.unreadable(body.message), "application/json", kept ? body.status : http.unprocessableContent)
         }
     }
     // The compiler does not say which: the query has no such name, or its text does not convert.
     let code = param(self, name) == null ? "KS_FIELD" : "KS_TYPE"
-    return http.respond(request, http.unprocessableContent, web.invalidInput({path: name, code: code}), contentType: "application/json")
+    return reply(web.invalidInput({path: name, code: code}), "application/json", http.unprocessableContent)
 }
 
 /// A body that does not match the declared interface. The reply names each
 /// field that failed with its expected type and a message, never the input. A
 /// body nobody was asked about, because its budget was spent, answers 429.
-export fn invalid(self: Scope, err: map): bool {
-    let status = self.paused == true ? http.tooManyRequests : http.unprocessableContent
-    return http.respond(self.request, status, web.invalidInput(err), contentType: "application/json")
+export fn invalid(self: Scope, err: map): web.Response {
+    return reply(web.invalidInput(err), "application/json", self.paused == true ? http.tooManyRequests : http.unprocessableContent)
 }
 
 /// A provider returned nothing for a parameter that needs a value, such as
-/// `user: auth.User` without a valid bearer token.
-export fn unauthorized(self: Scope, name: string): bool {
-    return http.respond(self.request, http.unauthorized)
+/// `user: auth.User` without a valid bearer token. With `to:` on the group a
+/// browser goes to that page.
+export fn unauthorized(self: Scope, name: string): web.Response {
+    let next = onward()
+    if next != null => return next
+    let to = self.to
+    if to == null or not asksPage(self.request) => return status(http.unauthorized)
+    if fromLink(self.request) => return openAgain(self.request)
+    return adding(status(http.seeOther), "location", signIn(self.request, to))
 }
