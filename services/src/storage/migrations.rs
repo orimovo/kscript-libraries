@@ -176,6 +176,8 @@ fn run(db: &mut impl Driver, statements: &[&str]) -> std::result::Result<(), Sto
     while let Some(text) = statements.get(at) {
         at += 1;
         let step = at;
+        // Only what this statement says is told.
+        super::said::forget();
         let here = |code| (step, code);
         let Some(dropped) = rebuilt(text) else {
             db.execute(text, &[]).map_err(here)?;
