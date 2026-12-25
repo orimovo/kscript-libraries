@@ -2,6 +2,7 @@
   "main": "main.kscript",
   "schemaVersion": 1,
   "dependencies": {
+    "kscript/component": { "path": "kscript-component" },
     "kscript/document": { "path": "kscript-document" },
     "kscript/html": { "path": "kscript-html" },
     "kscript/http": { "path": "kscript-http" },
