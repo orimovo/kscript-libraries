@@ -40,9 +40,9 @@ INVENTORY = {
     3: "client database i18n server sql terminal web",
     4: "calendar graph http io orm pdf",
     5: "mail migration",
-    6: "component document",
+    6: "document",
     7: "queue",
-    8: "auth",
+    8: "auth component",
     10: "routes",
 }
 # The files that an example saves, and how they start.
@@ -285,7 +285,7 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         run("test", entry)
     elif case == "web:2":
         run("test", entry)
-    elif case.startswith(("http:", "web:", "routes:")) or case in ("auth:3", "component:1", "component:2", "component:3", "component:4", "pdf:2", "word:2"):
+    elif case.startswith(("http:", "web:", "routes:")) or case in ("auth:3", "component:1", "component:2", "component:3", "component:4", "component:5", "component:6", "component:7", "pdf:2", "word:2"):
         public = []
         if case == "http:2":
             (app / "public").mkdir()
@@ -367,13 +367,18 @@ def exercise(cli, version, ahead, service, root, case, code, first):
                     "component:2": (b"/basket", 'remove {"id":1}', b"", b"Remove Tea", b"Remove Bread"),
                     "component:3": (b"/search", "", b"&_set.query=du&_set=query", b"Emma", b"Dune"),
                     "component:4": (b"/order", "add", b"&title=Tea+time&seats=2&notes=&size=small&tags=new", b"small", b"Tea time, 2 seats, small"),
+                    "component:5": (b"/notes", "save", b"&text=Tea", b"Saved 0 times", b"Saved 1 times"),
+                    "component:6": (b"/rows", 'add {"times":1}', b"", b"0 in all", b"1 in all"),
+                    "component:7": (b"/cards", "place", b"&_kind=card&_event.item=3&_event.at=0", b"Card 1", b"Card 3"),
                 }[case]
                 page = send(address, b"GET " + path + b" HTTP/1.1\r\n" + HOST + b"\r\n")
                 assert page.startswith(b"HTTP/1.1 200 ") and before in page, page
-                target, seal = (re.search(pattern, page)[1] for pattern in (rb'action="([^"]+)"', rb'name="_seal" value="([^"]+)"'))
+                # The first row stands in the list, which has the form before.
+                inside = 1 if case == "component:6" else 0
+                target, seal = (re.findall(pattern, page)[inside] for pattern in (rb'action="([^"]+)"', rb'name="_seal" value="([^"]+)"'))
                 form = b"_seal=" + seal + b"&" + urlencode({"_call": call}).encode() + typed
                 status, page = submit(address, unescape(target.decode()).encode(), form)
-                assert status == 200 and after in page and (case in ("component:1", "component:4") or before not in page), page
+                assert status == 200 and after in page and (case in ("component:1", "component:4", "component:7") or before not in page), page
             elif case == "routes:5":
                 verify(send(address, b"GET /latest HTTP/1.1\r\n" + HOST + b"\r\n"), 303, b"",
                        location=b"/books/7?tab=notes")

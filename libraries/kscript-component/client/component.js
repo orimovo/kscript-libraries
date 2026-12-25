@@ -4,7 +4,8 @@
 //
 // After a change, run `python3 -B tools/live_client.py`.
 const REGION = "[data-live]";
-const TIMEOUT = 30000;
+const WAIT = 30000;
+const STILL = { preventScroll: true };
 
 // An input called `attributes` or `id` hides that property of its form. Read
 // each one through the prototype.
@@ -168,16 +169,16 @@ function update(node, next, sent) {
     // What was dragged by its keys can stand in another list now.
     const moved = !node.contains(active) && attribute(active, "data-item") !== null
         && select(node, "[data-item]").find(part => ["data-item", "data-drag"].every(name => attribute(part, name) === attribute(active, name)));
-    if (moved) return moved.focus({ preventScroll: true });
+    if (moved) return moved.focus(STILL);
     if (node.contains(active)) {
-        if (document.activeElement !== active) active.focus({ preventScroll: true });
+        if (document.activeElement !== active) active.focus(STILL);
         const now = range && selectionOf(active);
         if (now && String(now) !== String(range)) active.setSelectionRange(...range);
     }
     // It is gone, or can no longer take the focus.
     if (document.activeElement !== active) {
         put(node, "tabindex", "-1");
-        node.focus({ preventScroll: true });
+        node.focus(STILL);
     }
 }
 
@@ -261,7 +262,7 @@ function ask(url, body, progress) {
         request.setRequestHeader("Accept", "text/html");
         request.setRequestHeader("X-KScript-Component", "1");
         if (progress) request.upload.onprogress = event => event.lengthComputable && progress(event.loaded / event.total * 100);
-        else request.timeout = TIMEOUT;
+        else request.timeout = WAIT;
         request.onload = () => done(request);
         request.onerror = request.ontimeout = request.onabort = failed;
         request.send(body);
@@ -296,7 +297,7 @@ function goOn(link) {
     file.href = URL.createObjectURL(new Blob([Uint8Array.from(atob(data), char => char.charCodeAt(0))]));
     file.download = attribute(link, "data-name");
     file.click();
-    setTimeout(() => URL.revokeObjectURL(file.href), TIMEOUT);
+    setTimeout(() => URL.revokeObjectURL(file.href), WAIT);
 }
 
 async function send(press) {
@@ -470,7 +471,7 @@ function fire(node, on, values = {}) {
         const more = Object.entries(values).map(([name, value]) => [`_event.${name}`, String(value)]);
         push({ id, call, on: node, key, sent, quiet: type === "every", fields: [...entries(form), ["_call", call], ["_kind", kind], ...more] });
     };
-    const wait = type !== "every" && !words.includes("limit") && words.map(span).find(Boolean);
+    const wait = type !== "every" && !words.includes("limit") && (words.map(span).find(Boolean) ?? (type === "input" && 250));
     if (wait) later(key, wait, run);
     else run();
 }

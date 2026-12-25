@@ -11,7 +11,7 @@
       "manifest": {
         "name": "kscript/component",
         "parts": {
-          "client.kscript": "984292f052c83add70a4986fb17eb3e0f6cafba190bd67545ae1bef6d00a0953",
+          "client.kscript": "74965fd3b51978749d4beb25acd75d551cebd0fb82dd71ca1aa71cd8d2c6b8b1",
           "types.kscript": "dac308f49ae19abb97a92b3ddc7c5eae5bc1b372dd8a1779fdcd4394ca9c331e"
         },
         "sha256": "398ef4856c08e41107f6ca250b03f3c0eb39fed4a06bc398685409f0c5ba465d",

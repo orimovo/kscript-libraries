@@ -56,6 +56,11 @@ The first line is the text of `component.policy`. It allows no inline script and
 | `on:click={draw}` | Draws again and does nothing else, for people without JavaScript |
 | `{error(title)}` | What is wrong with that input |
 
+| `on:keydown.escape={close}` | Runs an action [when something happens](#when-something-happens) |
+| `drag.card={card.id}`, `on:sort.card={place}` | [Drag and sort](#drag-and-sort) |
+| `on:done.Row.add={heard}` | [Hears another component](#components-in-components) |
+| `{Sales(year: 2026, later: "Loading sales")}` | Draws that part [when a person gets to it](#parts-that-load-later) |
+
 An action returns the fields that change. Return nothing to keep them all.
 
 ## A button with values
@@ -173,6 +178,158 @@ routes { get("/order", order) }
 
 The build refuses a control that does not fit its type, and names the one that does.
 
+## When something happens
+
+Write `on:EVENT={action}` on any element. The call is checked when you build, like that of a button.
+
+````kscript
+import "kscript/component" as component
+import "kscript/routes" as routes
+import "kscript/view" as view
+
+component Notes {
+    text: string = ""
+    open: bool = false
+    saved: int = 0
+    action save(text: string) => {text: text, saved: saved + 1}
+    action show() => {open: true}
+    action hide() => {open: false}
+    ```html
+    <div on:keydown.ctrl.k.page={show} on:keydown.escape.page={hide}>
+    <form on:submit={save} on:input.1s={save}>
+    <label>Note <textarea bind={text}></textarea></label> <button>Save</button>
+    <span hidden data-show="unsent">Not saved yet</span>
+    </form>
+    <p role="status">Saved {saved} times</p>
+    <k:if open><p>Control K opens this, and Escape closes it.</p></k:if>
+    </div>
+    ```
+}
+
+fn notes() => ```html
+    <h1>Notes</h1>{Notes()}
+```
+
+routes { get("/notes", notes) }
+````
+
+| Event | When | Fills |
+| --- | --- | --- |
+| `keydown`, with keys such as `.enter`, `.escape`, `.up`, `.ctrl.k`, `.shift.tab` | The key is pressed in it. With `.page` anywhere, except while somebody types | `key` |
+| `input`, `change` | Something in it is typed or chosen. `input` waits 250 ms | `value` |
+| `focus`, `blur` | The focus comes into it, or leaves all of it | |
+| `press`, `release` | The pointer goes down or up on it | `x`, `y` |
+| `dblclick` | Two clicks | |
+| `close`, `cancel` | A `<dialog>` closes | |
+| `load` | It is on the page for the first time | |
+| `visible` | It comes into view, and again when more has come and it is still in view | |
+| `every.5s` | Every 5 seconds, from 1 second | |
+| `click` | Only on a `<button>`, so that a keyboard and a page without the script have it too | |
+
+An action that takes `key: string` or `value: string` gets it by that name: `on:keydown={say}`.
+
+| Word | Effect |
+| --- | --- |
+| `.500ms`, `.2s` | Waits until it has been quiet for that long |
+| `.limit.2s` | Runs at once, and then not again for that long |
+| `.once` | Runs once for each element |
+| `.self` | Not for something inside it |
+| `on:input.1s={save}` on a form with `on:submit={save}` | The form saves itself |
+
+`every` stops when its element is no longer drawn. It rests while nobody sees the page and while there is no connection.
+
+## Components in components
+
+Each keeps its own values. A component hears what another has done with `on:done.NAME.ACTION`:
+
+````kscript
+import "kscript/component" as component
+import "kscript/routes" as routes
+import "kscript/view" as view
+
+component Row {
+    id: int
+    count: int = 0
+    action add(times: int) => {count: count + times}
+    ```html
+    <button on:click={add(1)}>Row {id} is {count}</button>
+    ```
+}
+
+component Rows {
+    total: int = 0
+    action heard(times: int) => {total: total + times}
+    ```html
+    <ul on:done.Row.add={heard}><k:for id in [1, 2]><li>{Row(id: id)}</li></k:for></ul>
+    <p role="status">{total} in all</p>
+    ```
+}
+
+fn rows() => ```html
+    <h1>Rows</h1>{Rows()}
+```
+
+routes { get("/rows", rows) }
+````
+
+| Rule | Detail |
+| --- | --- |
+| Which one is heard | Every `Row` inside this component. `on:done.Row.add.page` hears each one on the page |
+| What it gets | The inputs of the same name, here `times`. Give others in the call: `heard(times: 1)` |
+| A hidden input | Is never told. The build says so |
+| When it runs | After the action, for the person who pressed, in the same answer. Not after one that was refused |
+| One that hears does not set off others | So two components cannot go round in a circle |
+| Rows that move | A component is known by the `id` that it gets, or that of its record. It keeps its values when the list is sorted, and loses them when the record is gone |
+| Where it may stand | Not in a form with `on:submit`, and not right inside a `<table>` or `<tr>`: put it in a `<td>` |
+
+## Drag and sort
+
+````kscript
+import "kscript/component" as component
+import "kscript/routes" as routes
+import "kscript/view" as view
+
+component List {
+    order: list<int> = [1, 2, 3]
+    action place(item: int, at: int) => {order: order->filter(fn(one) => one != item)->insert(at, item)}
+    action erase(item: int) => {order: order->filter(fn(one) => one != item)}
+    ```html
+    <ol on:sort.card={place}><k:for n in order><li drag.card={n}>Card {n}</li></k:for></ol>
+    <p on:drop.card={erase}>Drop a card here to remove it</p>
+    ```
+}
+
+fn cards() => ```html
+    <h1>Cards</h1>{List()}
+```
+
+routes { get("/cards", cards) }
+````
+
+| Rule | Detail |
+| --- | --- |
+| `drag.card={n}` | What is dragged, and its value. `card` is a name that you choose |
+| `on:sort.card={place}` | Gets `item`, and `at`: its place in the list when the item itself is taken out |
+| `on:drop.card={erase}` | Gets `item` |
+| More than one list | Say which: `on:sort.card={place(column: "done")}` |
+| Who may drop what | Only an item that the page shows this person, and only where the page takes it. Else 403 |
+| By keyboard | Alt with an arrow key moves the item in its list, or to the next one. A screen reader hears the new place |
+| ⚠️ By touch | Phones do not drag. Give each item buttons as well |
+| For your style sheet | `data-dragging` on the item, `data-over` on the place, `data-before` and `data-after` where it would land |
+
+## Parts that load later
+
+`{Sales(year: year, later: "Loading sales")}` puts the text there first. The part, with its arguments, runs when the text comes into view. Without the script the text is a button.
+
+## Go on after an action
+
+| Write in the action | Effect |
+| --- | --- |
+| `component.go(routes.url(show, id: note.id))` | The browser goes to that page of this site. An address that answers with a file becomes a download |
+| `component.download("sales.csv", text->toBytes())` | Gives a file of up to 512 KiB |
+
+`{component.links()}` once in your layout follows the links of the site without a full load. What has `data-keep` and an `id`, such as a player, goes on. `data-full` on a link loads that page as usual.
+
 ## Files
 
 ```text
@@ -195,7 +352,12 @@ The rule on `size` sets how much the server takes, for this form only. `data-dro
 | `data-show="busy"` | Shown while a press is on its way. The section also has `aria-busy` |
 | `data-show="failed"` | Shown when the press did not arrive. There is one already, so write it only to choose the words |
 | `data-show="changed"` | Shown when the press was refused, as something had changed. There is one already |
+| `data-show="unsent"` | Shown while something in the form, or outside forms, is typed and not yet sent |
+| `data-show="offline"` | Shown while the browser has no connection |
 | `data-progress` on `<progress>` | Counts the bytes of a file |
+| `aria-busy="true"` | On the component and the pressed button while a press is on its way |
+| `data-keep` | Nothing in this element is changed by an update |
+| `autofocus` | An input that an action brings in gets the focus |
 | `data-error` on the text of `{error(name)}` | For your style sheet. The input gets `aria-invalid` and `aria-describedby` |
 
 The focus, the text in other inputs, scroll places and open `<details>` stay as they are. A second press waits for the first, and nothing is ever sent twice.
@@ -206,7 +368,7 @@ A press posts to the page itself. The [page function](../kscript-routes/README.m
 
 | Rule | Reason |
 | --- | --- |
-| The page function runs twice for each press, and three times for files over 1 MiB | Once to see what the page offers, once to draw the result. Keep changes in actions, never in the page function |
+| The page function runs twice for each press, and up to four times | Once to see what the page offers, once to draw the result. Once more for files over 1 MiB, for a component that [hears another](#components-in-components), or for an item dragged from a component further down. Keep changes in actions, never in the page function |
 | Only fields that changed travel, signed, in the page | What the page passed in is read again each time |
 | What the page passed in and an action reads must still be the same | Else 409. `Row(id: 1)` never removes the row that took its place. Name the field that says which record it is `id`, or let its name end in `Id` |
 | The text is bound to the component, the page and the person | A person is a cookie whose name ends in `session`, `sessionid`, `sessid`, `sid`, `auth`, `token` or `guest`, that of `kscript/auth`, or the `Authorization` header |
@@ -230,9 +392,9 @@ The key is made at each start. With more than one process, or to keep pages open
 
 ## Without JavaScript
 
-Everything above works as plain forms, apart from typing, leaving and dropping, which need the script. A press loads the page again with the new values. Values of other components on the page start again. On a site without TLS that is not `localhost`, a browser hides where a plain form comes from, so it is refused.
+Buttons and forms work as plain forms. Typing, dragging and the other events need the script, so give what matters a button too. A press loads the page again with the new values. The components around the pressed one keep theirs, and others on the page start again. On a site without TLS that is not `localhost`, a browser hides where a plain form comes from, so it is refused.
 
-The script is [one file](client/component.js) without dependencies, 15,642 bytes as sent. `kscript/routes` serves it under an address that names its contents.
+The script is [one file](client/component.js) without dependencies, 24.0 kB as sent before compression. [Another](client/more.js) of 7.1 kB comes only on a page with `drag`, `data-drop` or `component.links()`. `kscript/routes` serves both under addresses that name their contents.
 
 ## Test a component
 
