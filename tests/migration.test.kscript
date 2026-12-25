@@ -13,8 +13,8 @@ assert(sql.migrate(plan).version == 2)
 assert(sql.migrate(plan).version == 2)
 assert(sql.verify(plan).ok and sql.verify(first).code == "stale_schema")
 
-// The list form with the same statements shares the checksums.
-let list = [sql.migration(1, plan[0].up, plan[0].down), sql.migration(2, plan[1].up, plan[1].down)]
+// The steps of a plan, put together as a list.
+let list = [plan[0], plan[1]]
 assert(sql.verify(list).ok)
 
 let saved = sql.execute('INSERT INTO "books" ("title", "pages") VALUES ($1, $2)', params: ["Dune", 412])
@@ -56,19 +56,19 @@ let steps = postgres ? [shelves, old, numbered, pointed] : [shelves, old, pointe
 let keyed = migration.plan(steps, dialect)
 let half = migration.plan([shelves, old], dialect)
 assert(sql.migrate(half).ok)
-fn put(text: string): bool => sql.execute(text).ok
-assert(put("INSERT INTO shelves (room) VALUES ('a')") and put("INSERT INTO shelves (room) VALUES ('b')"))
-assert(put("INSERT INTO boxes (shelf_id, spare_id, next_id) VALUES (1, 2, 1)"))
-assert(not put("INSERT INTO boxes (shelf_id) VALUES (3)") and not put("INSERT INTO boxes (shelf_id, next_id) VALUES (1, 9)"))
-assert(put("DELETE FROM shelves WHERE id = 2") and sql.query("SELECT spare_id FROM boxes").rows == [{spare_id: null}])
-assert(put("INSERT INTO olds (id, shelf_id) VALUES (7, 1)"))
+fn put(done: sql.Mutation): bool => done.ok
+assert(put(sql.execute("INSERT INTO shelves (room) VALUES ('a')")) and put(sql.execute("INSERT INTO shelves (room) VALUES ('b')")))
+assert(put(sql.execute("INSERT INTO boxes (shelf_id, spare_id, next_id) VALUES (1, 2, 1)")))
+assert(not put(sql.execute("INSERT INTO boxes (shelf_id) VALUES (3)")) and not put(sql.execute("INSERT INTO boxes (shelf_id, next_id) VALUES (1, 9)")))
+assert(put(sql.execute("DELETE FROM shelves WHERE id = 2")) and sql.query("SELECT spare_id FROM boxes").rows == [{spare_id: null}])
+assert(put(sql.execute("INSERT INTO olds (id, shelf_id) VALUES (7, 1)")))
 assert(sql.migrate(keyed).ok and sql.verify(keyed).ok)
 if postgres {
     // Numbers go on after the highest key that is there.
-    assert(put("INSERT INTO olds (shelf_id) VALUES (1)") and sql.query("SELECT max(id) AS id FROM olds").rows == [{id: 8}])
+    assert(put(sql.execute("INSERT INTO olds (shelf_id) VALUES (1)")) and sql.query("SELECT max(id) AS id FROM olds").rows == [{id: 8}])
 }
-assert(not put("INSERT INTO olds (id, shelf_id) VALUES (9, 5)"))
-assert(put("DELETE FROM shelves WHERE id = 1") and sql.query("SELECT box FROM boxes").rows == [])
+assert(not put(sql.execute("INSERT INTO olds (id, shelf_id) VALUES (9, 5)")))
+assert(put(sql.execute("DELETE FROM shelves WHERE id = 1")) and sql.query("SELECT box FROM boxes").rows == [])
 assert(sql.query("SELECT id FROM olds").rows == [])
 fn code(name: string, step: migration.Migration): bool {
     let steps = migration.plan([step], name) catch MigrationError => return true
