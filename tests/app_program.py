@@ -86,7 +86,7 @@ def look(path):
         said = json.loads(ok(["powershell", "-NoProfile", "-Command",
                               "Add-Type -AssemblyName System.Drawing; $i = (Get-Item $env:APP).VersionInfo;"
                               "$c = [System.Drawing.Icon]::ExtractAssociatedIcon($env:APP).ToBitmap().GetPixel(16, 3);"
-                              "@{n=$i.ProductName; v=$i.FileVersion; d=$i.FileDescription; b=[int]$c.B; r=[int]$c.R} | ConvertTo-Json -Compress"],
+                              "@{n=$i.ProductName; v=$i.FileVersion; d=$i.FileDescription; b=[int]$c.B; r=[int]$c.R; a=[int]$c.A} | ConvertTo-Json -Compress"],
                              env=os.environ | {"APP": str(exe)}))
         # The icon of KScript is violet at its edge, and that of any program is not.
         assert (said["n"], said["v"], said["d"]) == ("Test Notes", "1.2.3", "Test Notes") and said["b"] > said["r"], said
