@@ -305,6 +305,14 @@ impl Store for Sqlite {
             .map_err(storage)
     }
 
+    fn fail_waiting(&mut self, name: &str, id: i64) -> Result<bool> {
+        let sql = format!(
+            "UPDATE jobs SET attempts=max_attempts,lease_hash=NULL,available_at=unixepoch('subsec')
+             WHERE {WAITING} AND id=?2"
+        );
+        Ok(self.change(&sql, params![name, id])? > 0)
+    }
+
     fn clear(&mut self, name: &str, limit: i64) -> Result<i64> {
         let sql =
             format!("DELETE FROM jobs WHERE id IN (SELECT id FROM jobs WHERE {WAITING} LIMIT ?2)");

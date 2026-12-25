@@ -327,6 +327,17 @@ def queues(app):
     assert app.queue("clear", "Later")["count"] == 4 and app.counts()["later"][1] == 4
     assert app.queue("clear", "Later", "--yes")["count"] == 4
     assert app.counts() == {"reading": (1, 0, 0, 0), "later": empty, "lost": empty, "mail": empty}
+    # A dead-letter queue may have jobs of its own. None of the three uses up an attempt of them.
+    app.run("mail")
+    app.work_once([app.cli, "worker", "--queue", "Mail"], 1)
+    app.store.add("lost", 'kjob1:Resize:{"n":1}', 3)
+    own = lambda: [(each["id"], each["attempts"]) for each in app.queue("list", "Lost")["jobs"] if each["job"] == "Resize"]
+    before = own()
+    assert [attempts for _, attempts in before] == [0, 0, 0]
+    assert len(app.queue("failed")["jobs"]) == 2 and own() == before
+    assert app.queue("retry", "--all")["count"] == 2 and own() == before
+    app.work_once([app.cli, "worker", "--queue", "Mail"], 1)
+    assert app.queue("delete", "--all", "--yes")["count"] == 2 and own() == before
     # A second page.
     app.store.add("later", "kjob1:Resize:{}", 101)
     page = app.queue("list", "later")

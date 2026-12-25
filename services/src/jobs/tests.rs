@@ -285,6 +285,52 @@ fn waiting_jobs_are_counted_listed_and_cleared() {
 }
 
 #[test]
+fn a_waiting_job_is_given_up_by_its_id_and_no_other_changes() {
+    each(|lab| {
+        let mut jobs = lab.open();
+        let first = add(&mut jobs, "work", "first", "0", "1", "");
+        let other = add(&mut jobs, "work", "other", "0", "3", "key");
+        let later = add(&mut jobs, "work", "later", "100", "2", "");
+        let fail = |jobs: &mut Jobs, name: &str, id: &str| {
+            run(jobs, &["queue.failWaiting", name, id]).unwrap()[0] == "1"
+        };
+        assert!(!fail(&mut jobs, "elsewhere", &other));
+        for id in [&other, &later] {
+            assert!(fail(&mut jobs, "work", id));
+            assert!(!fail(&mut jobs, "work", id));
+        }
+        let ids = ask(&mut jobs, "queue.failedIds work 0 100").unwrap();
+        assert_eq!(ids, [other.as_str(), &later]);
+        let seen = run(&mut jobs, &["queue.inspectFailed", "work", &other]);
+        assert_eq!(seen.unwrap(), ["other", "3"]);
+        // The key stays taken, and a run again starts afresh.
+        assert_eq!(add(&mut jobs, "work", "other", "0", "3", "key"), other);
+        run(&mut jobs, &["queue.retryFailed", "work", &other]).unwrap();
+        let held = ask(&mut jobs, "queue.reserve work 60").unwrap();
+        assert_eq!((&held[0], held[2].as_str()), (&first, "1"));
+        let held = ask(&mut jobs, "queue.reserve work 60").unwrap();
+        assert_eq!((&held[0], held[2].as_str()), (&other, "1"));
+        // A worker keeps the job that it holds.
+        assert!(!fail(&mut jobs, "work", &first) && !fail(&mut jobs, "work", &other));
+        let done = run(&mut jobs, &["queue.ack", &other, &held[3]]);
+        assert_eq!(done.unwrap(), ["1"]);
+        // Of many who ask at once, workers included, one gets it.
+        let last = add(&mut jobs, "rush", "last", "0", "1", "");
+        let got = race(lab, |jobs, turn| {
+            let line = format!("queue.failWaiting rush {last}");
+            let fields = if turn % 2 == 0 {
+                line.as_str()
+            } else {
+                "queue.reserve rush 60"
+            };
+            let fields: Vec<_> = fields.split(' ').collect();
+            matches!(patient(jobs, &fields), Ok(reply) if reply[0] != "0")
+        });
+        assert_eq!(got.iter().filter(|won| **won).count(), 1);
+    });
+}
+
+#[test]
 fn a_long_queue_is_cleared_in_bounded_steps() {
     each(|lab| {
         let mut jobs = lab.open();
@@ -581,6 +627,7 @@ fn malformed_fields_are_refused_by_every_store() {
             &["queue.waitingIds", "work", "0", "101"],
             &["queue.waitingIds", "work", "-1", "1"],
             &["queue.inspectWaiting", "work", "0"],
+            &["queue.failWaiting", "work", "0"],
             &["queue.clear", "Work"],
             &["queue.cronState", "work", "bad task"],
             &[

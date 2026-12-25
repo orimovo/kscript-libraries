@@ -213,6 +213,10 @@ impl Store for Redis {
         .transpose()
     }
 
+    fn fail_waiting(&mut self, name: &str, id: i64) -> Result<bool> {
+        self.change(name, &["failWaiting", &id.to_string()])
+    }
+
     fn clear(&mut self, name: &str, limit: i64) -> Result<i64> {
         self.tables.begin();
         let (mut gone, mut passed) = (0, 0);

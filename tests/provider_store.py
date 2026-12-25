@@ -148,7 +148,9 @@ class RedisStore(Store):
         return [tuple("" if value is None else str(value) for value in row) for row in found]
 
     def add(self, name, payload, count, attempts=0):
-        place, first = "spent" if attempts else "open", 1_000_000
+        place = "spent" if attempts else "open"
+        # Below the numbers of the store, and never one that is there.
+        first = max([1_000_000, *(int(each) + 1 for each in self.ask(["HKEYS", self.key("jobs")])[0] if int(each) < 10**12)])
         ids = range(first, first + count)
         for some in (ids[at:at + 1000] for at in range(0, count, 1000)):
             self.ask(["HSET", self.key("jobs"), *(part for each in some for part in (each, f"{name} {attempts} 1 - "))],
