@@ -151,7 +151,8 @@ def exercise(cli, provider, root):
         request(press, 403, dict(edit, _call="delete"), token)
         request(press, 409, edit, second)
         request(press, 403, edit, token, site="cross-site")
-        request(press, 422, [*edit.items(), ("body", "two")], token)
+        # No form of the page sends a field twice.
+        request(press, 403, [*edit.items(), ("body", "two")], token)
         request(press, 422, dict(edit, body=""), token)
         request(press, 403, dict(edit, owner="other"), token)
         request("/editor", 405, edit, token)
