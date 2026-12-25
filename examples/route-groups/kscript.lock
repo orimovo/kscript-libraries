@@ -139,7 +139,7 @@
       },
       "manifest": {
         "name": null,
-        "sha256": "21d3a3628779e92abd55e89d2046958342a79408c68dea1bdb861ebffdf53e46",
+        "sha256": "8ebf0f5a9bb087cf2250b75dc04fdfdef47e249835f0b325c97c5a2ea41012a9",
         "version": null
       }
     },
@@ -150,7 +150,7 @@
       },
       "manifest": {
         "name": null,
-        "sha256": "21d3a3628779e92abd55e89d2046958342a79408c68dea1bdb861ebffdf53e46",
+        "sha256": "8ebf0f5a9bb087cf2250b75dc04fdfdef47e249835f0b325c97c5a2ea41012a9",
         "version": null
       }
     }
