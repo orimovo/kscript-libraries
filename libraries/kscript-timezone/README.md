@@ -24,6 +24,22 @@ echo timezone.instantsOf("Europe/London", {year: 2026, month: 10, day: 25}, {hou
 | `spanAt(zone, at)` | The offset, since when and until when it holds, and the ones on either side |
 | `exists(zone)`, `release` | Whether the name is known, and the IANA release the package holds |
 
+## The zone of a project
+
+Declare one setting of the type `timezone.Zone`. Give it in `.env`, such as `TIMEZONE=Europe/London`, or in `kscript.json`.
+
+```kscript
+import "kscript/calendar" as calendar
+import "kscript/settings" as settings
+import "kscript/timezone" as timezone
+
+settings App { timezone: timezone.Zone = "UTC" }
+
+echo calendar.formatDateTime(timezone.local(App.timezone, 1782887400))
+```
+
+It prints `2026-07-01T06:30:00Z`. With `TIMEZONE=Europe/Londn` the program does not start.
+
 | About | Rule |
 | --- | --- |
 | Names | Every name of the IANA database, exactly as written there. Another one is a `ZoneError` with the name in `zone` |

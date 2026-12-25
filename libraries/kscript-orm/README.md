@@ -82,6 +82,56 @@ It prints `stay 1` and `taken: guest`.
 | ⚠️ Data from outside | JSON and forms never take a default. A field that is missing there is refused |
 | ⚠️ IDs have gaps | PostgreSQL uses up a number when a `create` fails |
 
+## Time stamps and soft deletes
+
+Add `with [..]` to a model. The library keeps the times, and `delete` then keeps the row.
+
+```kscript
+import "kscript/orm" as orm
+import "kscript/database" as database
+
+orm Post with [orm.Timestamps, orm.SoftDeletes] { id: orm.Id, title: string }
+database.migrate([database.tables([Post])])
+
+let post = Post->create(title: "Hello")
+echo post.created_at == post.updated_at
+
+Post->delete(post.id)
+echo "{Post->count()} {Post->withDeleted()->count()}"
+
+Post->restore(post.id)
+echo Post->count()
+```
+
+It prints `true`, `0 1` and `1`.
+
+| `with [..]` | Fields | What happens |
+| --- | --- | --- |
+| `orm.Timestamps` | `created_at`, `updated_at` | `create` writes both. `update`, `save`, `delete` and `restore` move `updated_at` |
+| `orm.SoftDeletes` | `deleted_at` | `delete` writes it. Every read, count, relation and `ask` line leaves the row out |
+
+| Call | Result |
+| --- | --- |
+| `Post->touch(id)` | The row with `updated_at` set to now |
+| `Post->withDeleted()->find(id)` | Reads deleted rows too |
+| `Post->onlyDeleted()->rows(20)` | Only the deleted rows |
+| `Post->restore(id)` | Takes a delete back. True, or false when there was nothing to take back |
+| `Post->forceDelete(id)` | Removes the row for good |
+
+| Good to know | |
+| --- | --- |
+| A time | Text in UTC, `2026-12-25T10:00:00Z`, so it sorts by time: `Post->latest(.created_at)` |
+| ⚠️ A unique value | Stays taken by a deleted row |
+| ⚠️ A person's data | A soft delete keeps it. Use `forceDelete` when it must go |
+| ⚠️ Rows that point to it | A soft delete leaves them, also with `cascade`: `cascade` and `setNull` run only on `forceDelete` |
+| ⚠️ Tokens and memberships | Those of a deleted owner are still there. Check the owner too: `User->find(token.user_id)` is null |
+| A new pointer to it | `create` and `update` refuse the ID of a deleted row (`Validation`), and `link` throws `NotFound`. A column that is not `deleted_at` is known only through a `BelongsTo` |
+| `with` and a relation | A deleted row is not loaded. Say `from: Post->withDeleted()` to load it |
+| The three times | `create`, `update` and `save` leave yours out, so a request cannot choose them. Bring in old times with SQL |
+| A table that is there | `timestamps()` and `softDeletes()` of [kscript/migration](../kscript-migration/README.md) add the columns. Old rows hold `null` |
+| Your own fields | `made: orm.CreatedAt?`, `changed: orm.UpdatedAt?` and `gone: orm.DeletedAt?` work without `with` |
+| ⚠️ The name `deleted_at` | Belongs to soft delete. A model that has it without soft delete is refused where it is declared. Add `with [orm.SoftDeletes]` and leave the field out, or name yours otherwise, such as `removed_at` |
+
 ## Find and filter
 
 | Call | Result |
