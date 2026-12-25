@@ -539,6 +539,9 @@ export fn send(self: Scope, answer: web.Response): bool {
     let name = answer.fileName
     if answer.body != "" and (asset != null or name != null) => throw RouteContract "An answer with a file has no other body"
     if asset != null and answer.status == http.ok {
+        // While files need no route, only `finish` names one. A handler or an
+        // `after:` that does would guard a file with an open second address.
+        if autoFiles() and (self.selected or not (asset in ["/", "/static/"])) => throw RouteContract "Answer with routes.files to send a file of the --public folder"
         // The adapter sends its own 404, and nothing for a path outside the prefix.
         return http.serveFile(request, asset, headers: headers, cookies: cookies) or http.respond(request, http.notFound, headers: headers)
     }

@@ -103,7 +103,7 @@
         "sha256": "df6404edc9d241d54304c6c219f62deb3b7806677d0d71fea573bbdb1e5724f1",
         "version": "0.6.0-rc.18"
       },
-      "sha256": "7b11a2489f2f6316e64e7bdf38db21d8b7a6c1d6d479a50468366e7636741d90"
+      "sha256": "f2098d5cc85cf7fac6d40823131ccd0a8519f2e7e6e2b8a57f14beee1441e826"
     },
     "kscript-view/src/index.kscript": {
       "imports": {
@@ -125,7 +125,7 @@
       "manifest": {
         "name": "kscript/web",
         "parts": {
-          "types.kscript": "60e387237010d8fcee64f65f666f76c2e62c43512284dec30796ce1eee5a5a06"
+          "types.kscript": "e6d1694b53827017d7a547a2d19563e8ed1512b0d9cd6e5e8fa96cedef0384c5"
         },
         "sha256": "0438a7edc180a8b5b087670f36778c3db3b584709a4ee60ec6b07c9c25b03635",
         "version": "0.1.0-rc.23"

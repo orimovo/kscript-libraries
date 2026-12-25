@@ -145,6 +145,21 @@ if not (known(request) and http.serveFile(request, "/private/")) {
 """,
     },
 }
+# These name no files route, so the folder is still served by itself. A handler
+# or an `after:` that names the folder in its answer sends nothing.
+BY_HAND = {
+    "answer": BEHIND.replace("routes.files", "shelf") + """
+fn shelf(): web.Response => {status: 200, body: "", contentType: "text/plain", allow: "", asset: "/private/"}
+""",
+    "after": BEHIND.replace("routes.files)", "shelf)->after(add)") + """
+fn shelf(): string => ""
+fn add(request: http.Request, answer: web.Response): web.Response => answer->set("asset", "/private/")
+""",
+}
+# A file that the program can read itself is only sent by its own route.
+READS = BEHIND.replace("routes.files", "shelf") + """
+fn shelf(rest: string): web.Response => routes.file(http.file(rest))
+"""
 # Every address that automatic serving would answer, and some odd ones.
 UNGUARDED = [
     "/plan.png", "/static/plan.png", "/static/brand/plan.png", "/brand/plan.png", "/plan.png?v=1", "/static/plan.png?a=b",
@@ -422,6 +437,37 @@ def check_own(kscript, root, run):
             check_guarded(address, name)
 
 
+def check_less(kscript, root, run):
+    """No way around the rule: an answer by hand, or a folder that is also below --read."""
+    public = root / "both"
+    (public / "own").mkdir(parents=True)
+    for path in ("site.css", "own/plan.png"):
+        (public / path).write_bytes(b"secret plan")
+    head = HEAD + 'import "kscript/web" as web\n\n'
+    for name, source in BY_HAND.items():
+        app = project(root, f"hand-{name}", {"main.kscript": head + source})
+        run(kscript, "lock", "main.kscript", cwd=app)
+        with listening([kscript, "serve", "main.kscript", "--port", "0", "--public", str(public), "--locked"], app, failures=1) as address:
+            assert fetch(address, "/site.css")[0] == 200, name
+            assert fetch(address, "/private/site.css")[0] == 403, name
+            assert fetch(address, "/private/site.css", headers={"X-User": "ann"})[0::2] == (500, b""), name
+
+    app = project(root, "reads", {"main.kscript": head + READS})
+    run(kscript, "lock", "main.kscript", cwd=app)
+    native = root / ("reads.exe" if os.name == "nt" else "reads-site")
+    run(kscript, "build", "main.kscript", "--out", str(native), "--locked", cwd=app)
+    for command, last in (([kscript, "serve", "main.kscript", "--port", "0"], ["--locked"]), ([str(native), "--serve", "--listen", "127.0.0.1:0"], [])):
+        # The --read folder, whether /site.css has an address of its own, and what only the guard sends.
+        for read, open_, name in ((public / "own", 200, "plan.png"), (public, 404, "own/plan.png"), (root, 404, "both/own/plan.png")):
+            with listening([*command, "--public", str(public), "--read", str(read), *last], app) as address:
+                for path in ("/own/plan.png", "/static/own/plan.png"):
+                    assert fetch(address, path)[0] == 404, (command, read, path)
+                for path in ("/site.css", "/static/site.css"):
+                    assert fetch(address, path)[0] == open_, (command, read, path)
+                assert fetch(address, f"/private/{name}")[0] == 403, (command, read)
+                assert fetch(address, f"/private/{name}", headers={"X-User": "ann"})[0::2] == (200, b"secret plan"), (command, read)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("kscript")
@@ -492,6 +538,7 @@ def main():
             check_routes(address, public, args.public)
 
         check_own(kscript, root, run)
+        check_less(kscript, root, run)
 
         plain = project(root, "plain")
         (plain / "main.kscript").write_text(PLAIN, encoding="utf-8")

@@ -450,6 +450,8 @@ Write a route to put the files behind a guard or below another path. `get("/stat
 | The type `routes.Files` | `fn shelf(): routes.Files => {prefix: "/private/"}` |
 | `http.serveFile` | A check of your own around it |
 
+A file below the `--read` folder has no address of its own either, because only your handler knows who may have it. `kscript serve --read . --public public` therefore serves nothing without a route: give `--read` a folder of its own. A handler never writes the field `asset` of a `web.Response`: return `routes.files`.
+
 For public files beside private ones, add a second route such as `get("/static/:rest*", routes.files)`. Both serve the whole `--public` folder, so keep private files out of it: put them below `--read` and answer with [`routes.file`](#return-a-response) behind the guard. The files get the types and cache rules of [`http.serveFile`](../kscript-http/README.md). Guards and prefixes work as on any route.
 
 | Request | Reply |
