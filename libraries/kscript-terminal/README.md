@@ -23,11 +23,12 @@ A script you run yourself needs no flag for this.
 | Call | Gives back |
 | --- | --- |
 | `ask(question, default, min = 0)` | A line of text without the spaces around it. `min` is the fewest characters |
-| `askInt(question, default, min, max)` | A whole number |
-| `askNumber(question, default, min, max)` | A number such as `2.5` |
-| `askEmail(question, default)` | An `email` |
+| `askInt(question, default, min, max, again)` | A whole number |
+| `askNumber(question, default, min, max, again)` | A number such as `2.5` |
+| `askEmail(question, default, again)` | An `email` |
+| `askAs(question, read, default, again)` | Any type, see below |
 | `password(question)` | A `hidden string`. It is not shown while it is typed |
-| `confirm(question, default)` | True for `y` or `yes`, false for `n` or `no` |
+| `confirm(question, default, again)` | True for `y` or `yes`, false for `n` or `no` |
 | `choose(question, options, default)` | One option of a numbered menu |
 | `chooseMany(question, options, default, min = 0)` | A list of options, for an answer such as `1, 3` |
 
@@ -36,24 +37,36 @@ A script you run yourself needs no flag for this.
 - The answers can come from a pipe or a file, one on each line: `kscript tea.kscript < answers.txt`. The questions then go to standard error.
 - When there is no more input, a question gives its `default` or throws `NoAnswer`. So do 100 answers in a row that do not fit.
 
-For a type of your own, ask and convert.
+- `again:` is your own line for an answer that does not fit: `askInt("How many guests?", min: 1, again: "One guest or more, please.")`.
+
+### A type of your own
+
+`askAs` asks until the answer has the type that you write at the `fn`.
 
 ```kscript
 import "kscript/terminal" as terminal
 
 type Age with [int] { min: 18, max: 120 }
 
-fn askAge(): Age {
-    for attempt in 0..3 {
-        let age: Age? = terminal.askInt("How old are you?") catch Type => null
-        if age != null => return age
-        terminal.printError(terminal.text("You must be 18 or older."))
-    }
-    throw TooYoung "No age that fits"
-}
-
-echo askAge()
+let age = terminal.askAs("How old are you?", fn(typed): Age => typed->toInt(),
+    again: "You must be 18 or older.")
+echo "Born in {2026 - age} or so"
 ```
+
+```text
+How old are you? ten
+You must be 18 or older.
+How old are you? 12
+You must be 18 or older.
+How old are you? 21
+```
+
+| Case | Result |
+| --- | --- |
+| The answer does not have the type, or the function throws `Validation` | Asked again |
+| The line before the next question | The message of the type's rule, when it has one. Else `again:`. Else the message of your `Validation`. Never what was typed |
+| Any other failure in the function | Goes on to your script |
+| The function is a named one: `askAs("Age?", readAge)` | ⚠️ A result that breaks its type ends the script. Write `fn(typed): Age => readAge(typed)` and let `readAge` return an `int` |
 
 ### Where a question is refused
 
@@ -114,6 +127,8 @@ terminal.print(RecipeCard.terminal(card))
 ```
 
 Printing needs no permission, for a package as well.
+
+`askAs` and `again:` need 0.1.0-rc.3.
 
 Needs a compiler newer than 0.16.0. An older one rejects this package.
 The minimal CLI (`--production`) has no host operations and rejects it too, as it does `kscript/io`.

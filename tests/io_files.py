@@ -17,6 +17,10 @@ NAMES = "a.txt b.TXT notes.md old/a.txt old/deep/c.log old/deep/ab.txt".split()
 # when it changes any.
 CASES = [
     ("echo io.readTextOrNull('none')\necho io.readTextOrNull('no/file')\necho io.readTextOrNull('a.txt')", EDIT, "null\nnull\na.txt", None),
+    # A first start without the file, and a log that grows.
+    ("let theme = io.readTextOrNull('theme.txt') ?? 'light'\necho theme\nif not io.exists('theme.txt') { io.writeText('theme.txt', 'dark') }\n"
+     "echo io.readTextOrNull('theme.txt') ?? 'light'\nio.appendText('app.log', \"one\\n\")\nio.appendText('app.log', \"two\\n\")\n"
+     "echo io.readText('app.log')->trim()->lines()->join(' ')", EDIT, "light\ndark\none two", [*NAMES, "theme.txt", "app.log"]),
     ("echo io.exists('a.txt')\necho io.exists('old')\necho io.exists('none')", EDIT, "true\ntrue\nfalse", None),
     ('let found = io.info("old/a.txt")\necho "{found?.name} {found?.folder} {found?.size} {(found?.changed ?? 0) > 1}"\necho io.info("none")',
      EDIT, "old/a.txt false 9 true\nnull", None),
@@ -55,6 +59,7 @@ if os.name != "nt":
         ("// LINK\necho io.copy('old', 'new') catch NotCopied => err.name", EDIT, "old", None),
         ('// LINK\nlet found = io.list("old")\necho "{found.items.length} {found.more} {found.skipped}"', EDIT, "2 false 1", None),
         ("// LINK\necho io.readTextOrNull('old/link')", EDIT, "KS_GRANT", None),
+        ("// LINK\necho io.exists('old/link')", EDIT, "KS_GRANT", None),
         ("// LINK\nio.delete('old', all)", EDIT, "KS_GRANT", None),
     ]
 PATTERNS = {
