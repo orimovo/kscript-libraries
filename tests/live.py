@@ -366,7 +366,8 @@ def chosen(cli, root):
     app = project(root, "chosen")
     main = app / "main.kscript"
     source = main.read_text(encoding="utf-8")
-    call = "http.respondLive({status: http.ok, method: http.Method.GET, path: \"/\", query: \"\", headers: {}, body: \"\"}, http.ok, \"x\")"
+    given = "({status: http.ok, method: http.Method.GET, path: \"/\", query: \"\", headers: {}, body: \"\"}, http.ok, \"x\")"
+    call = "http.respondLive" + given
     package = app / "acme"
     (package / "src").mkdir(parents=True)
     (package / "kscript.json").write_text(json.dumps(dict(schemaVersion=1, name="acme/pages", kind="library", version="1.0.0", exports={".": "src/index.kscript"},
@@ -384,8 +385,9 @@ def chosen(cli, root):
         return found[0]["code"] if found else None
 
     assert code("", "export fn page(): bool => true\n") is None
-    for own, theirs in ((f"fn mine(): bool => {call}\n", "export fn page(): bool => true\n"), ("let mine = http.respondLive\n", "export fn page(): bool => true\n"),
-                        ("", f"export fn page(): bool => {call}\n"), ("", "export fn page() { let send = http.respondLive }\n")):
+    for own, theirs in ((f"fn mine(): bool => {call}\n", "export fn page(): bool => true\n"), (f"fn mine() {{ let send = http.respondLive\n send{given} }}\n", "export fn page(): bool => true\n"), ("fn mine() => [1]->map(http.respondLive)\n", "export fn page(): bool => true\n"),
+                        ("fn mine(): any => http.respondLive\n", "export fn page(): bool => true\n"), ("", "export fn page(): any => {send: http.respondLive}\n"),
+                        ("", f"export fn page(): bool => {call}\n"), ("", f"export fn page() {{ let send = http.respondLive\n send{given} }}\n")):
         assert code(own, theirs) == "KS_GRANT", (own, theirs)
 
 
