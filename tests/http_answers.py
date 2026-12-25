@@ -252,7 +252,7 @@ def peers(command, cwd):
 def run(kscript, root):
     app = root / "app"
     deps = {}
-    for slug in ("routes", "http", "middleware", "policy", "router", "web", "query"):
+    for slug in ("routes", "http", "middleware", "policy", "router", "web", "query", "component", "view", "html"):
         shutil.copytree(SOURCE / ("kscript-" + slug), app / ("kscript-" + slug))
         deps["kscript/" + slug] = {"path": "kscript-" + slug}
     deps["kscript/routes"]["listen"] = True

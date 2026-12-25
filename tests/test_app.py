@@ -181,7 +181,8 @@ REQUESTS = [
     ("POST", "/people", FORM, "name=Bob&key=x", 200),
     ("POST", "/raw", {}, "12345678", 200),
     ("POST", "/raw", {}, "123456789", 413),
-    ("POST", "/raw", {"Content-Length": "3"}, "tea", 400),
+    ("POST", "/raw", {"Content-Length": "3"}, "tea", 200),
+    ("POST", "/raw", {"Content-Length": "3", "content-length": "3"}, "tea", 400),
     ("POST", "/raw", {"Transfer-Encoding": "chunked"}, "tea", 400),
     ("POST", "/raw", {"Expect": "100-continue"}, "tea", 417),
     ("DELETE", "/people", {}, "", 405),
@@ -389,7 +390,7 @@ def check_same_answers(kscript, root):
             if "Sec-Fetch-Site" not in headers:
                 # A test asks as a page of the app does.
                 lines.append("Sec-Fetch-Site: same-origin")
-            if body or method != "GET":
+            if "Content-Length" not in headers and (body or method != "GET"):
                 lines.append(f"Content-Length: {len(body)}")
             answer = send(address, ("\r\n".join(lines) + "\r\n\r\n" + body).encode()).decode()
             head, _, text = answer.partition("\r\n\r\n")
