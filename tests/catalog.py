@@ -26,6 +26,8 @@ class Catalog(unittest.TestCase):
         # Keep both channel tests independent of the checkout's current versions.
         for path in self.libs.glob("kscript-*/kscript.json"):
             data = json.loads(path.read_bytes())
+            # A package's compiler range has its own test.
+            data.pop("kscript", None)
             path.write_text(json.dumps(data | {"version": "1.2.3+build-1"}))
         (self.root / "tools").mkdir()
         for tool in ("catalog.py", "compiler_range.py", "releases.py", "editor_update.py"):

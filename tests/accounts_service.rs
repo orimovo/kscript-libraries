@@ -1254,19 +1254,16 @@ fn an_account_without_a_password_takes_as_long_to_refuse() {
     register(&mut auth, JO);
     app(&store, &mut auth, "create", &[ALEX, "", "", "{}", "0"]).unwrap();
     let mut time = |email: &str| {
-        (0..3)
-            .map(|_| {
-                let start = Instant::now();
-                assert_eq!(
-                    call(&mut auth, &["auth.login", email, other_phrase(), "60"]),
-                    Err("credentials")
-                );
-                start.elapsed()
-            })
-            .min()
-            .unwrap()
+        let start = Instant::now();
+        assert_eq!(
+            call(&mut auth, &["auth.login", email, other_phrase(), "60"]),
+            Err("credentials")
+        );
+        start.elapsed()
     };
-    let (known, without) = (time(JO), time(ALEX));
+    // In turns, so that a busy moment of the machine slows both.
+    let (known, without): (Vec<_>, Vec<_>) = (0..5).map(|_| (time(JO), time(ALEX))).unzip();
+    let (known, without) = (*known.iter().min().unwrap(), *without.iter().min().unwrap());
     assert!(without * 2 > known, "{without:?} against {known:?}");
 }
 

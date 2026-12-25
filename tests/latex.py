@@ -64,6 +64,12 @@ def check(kscript, root):
     assert cli("run")["output"] == expected
     native("example", expected)
 
+    entry = app / "formulas.test.kscript"
+    shutil.copyfile(ROOT / "tests" / "latex.test.kscript", entry)
+    cli("lock")
+    assert cli("run")["output"].strip() == "latex"
+    native("formulas", "latex")
+
     entry = app / "main.test.kscript"
     probe("")
     cli("lock")

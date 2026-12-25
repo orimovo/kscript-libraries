@@ -6,6 +6,10 @@ import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parent
+# Types that a later compiler brings. The grammar has them before that compiler
+# is out, so its check passes with both. Take a type out once the oldest
+# supported KScript has it.
+LATER = {"regex"}
 
 
 def generate(cli, check=False):
@@ -37,7 +41,7 @@ def generate(cli, check=False):
     emit("snippets.json", {k: v for k, v in snippets.items() if k not in tests})
     emit("tests.json", tests)
     grammar = json.loads((ROOT / "grammar.json").read_text(encoding="utf-8"))
-    names = sorted(set(request("describe")["types"]) - {"null"} | {"any"})
+    names = sorted(set(request("describe")["types"]) - {"null"} | {"any"} | LATER)
     for rule in grammar["patterns"]:
         if rule.get("name") == "support.type.kscript":
             rule["match"] = r"\b(" + "|".join(map(re.escape, names)) + r")\b"

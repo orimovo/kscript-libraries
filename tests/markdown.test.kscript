@@ -67,7 +67,8 @@ for label in ["x\"onload=y", "a<b", "a/b", "a'b", "é", "x"->repeat(33)] {
 
 // Tables need no mark at the ends of a row, but one between or beside the cells.
 same("a | b\n--- | ---\n1 | 2\nc", "<table><thead><tr><th>a</th><th>b</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr><tr><td>c</td></tr></tbody></table>")
-same("intro\n| a |\n|:-:|\n> b", "<p>intro</p><table><thead><tr><th>a</th></tr></thead><tbody></tbody></table><blockquote><p>b</p></blockquote>")
+same("intro\n| a |\n|:-:|\n> b", "<p>intro</p><table><thead><tr><th align=\"center\">a</th></tr></thead><tbody></tbody></table><blockquote><p>b</p></blockquote>")
+same("| a | b | c |\n|:--|:-:|--:|\n| 1 | 2 | 3 | 4 |\n| 5 |", "<table><thead><tr><th>a</th><th align=\"center\">b</th><th align=\"right\">c</th></tr></thead><tbody><tr><td>1</td><td align=\"center\">2</td><td align=\"right\">3</td></tr><tr><td>5</td></tr></tbody></table>")
 same("| a \\| *b* |\n|---|", "<table><thead><tr><th>a | <em>b</em></th></tr></thead><tbody></tbody></table>")
 
 // Web addresses. They are linked in full or not at all.

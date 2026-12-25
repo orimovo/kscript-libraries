@@ -1,0 +1,16 @@
+import "kscript/invoice" as invoice
+import "kscript/pdf" as pdf
+import "kscript/routes" as routes
+import "kscript/web" as web
+import "./orders.kscript" as orders
+
+// The browser saves the PDF as Invoice-42.pdf.
+fn download(id: int): web.Response {
+    let bill = orders.invoiceOf(id)
+    if bill == null => return routes.text("There is no order {id}", status: 404)
+    return routes.bytes(pdf.bytes(bill->document(accent: "#1a5fb4")), "Invoice-{id}.pdf")
+}
+
+routes {
+    get("/invoices/:id", download)
+}

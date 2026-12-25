@@ -79,7 +79,9 @@ class Registry(RegistryFixture):
                 dict(name="kscript-ide", publisher="orimovo", version=manifest["version"])))
         bundle = self.root / "catalog"
         channel = subprocess.check_output([sys.executable, "-B", ROOT / "tools/catalog.py",
-                                           "--editor", editor, "--output", bundle], text=True).strip()
+                                           "--editor", editor, "--output", bundle,
+                                           # Every package, whichever release it waits for.
+                                           "--compiler", "1000.0.0"], text=True).strip()
         for name in ASSETS:
             (bundle / name).write_bytes(name.encode())
         release = self.sign(channel=channel, source=bundle)
