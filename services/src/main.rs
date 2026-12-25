@@ -229,6 +229,15 @@ impl Services {
         })
     }
 
+    /// No rollback takes back what `op` does outside the database, so an open
+    /// transaction refuses it and keeps nothing.
+    pub(crate) fn outside(&mut self, op: &str) -> Result<(), &'static str> {
+        match self.database.as_mut().is_some_and(|db| db.refuses(op)) {
+            true => Err(storage::OPEN),
+            false => Ok(()),
+        }
+    }
+
     /// Any frame. Only `http.requestBytes` takes and returns bytes.
     fn answer(
         &mut self,
@@ -241,6 +250,7 @@ impl Services {
             _ => args,
         };
         if named.first().is_some_and(|op| op == "http.requestBytes") {
+            self.outside(&named[0])?;
             return self.client.as_mut().ok_or("denied")?.bytes(
                 named,
                 data.unwrap_or_default(),
@@ -274,12 +284,9 @@ impl Services {
             .first()
             .and_then(|s| s.split_once('.'))
             .ok_or("operation")?;
-        // No rollback takes these back. A digest and JSON change nothing.
-        if !matches!(domain, "sql" | "crypto")
-            && args[0] != "http.jsonString"
-            && self.database.as_mut().is_some_and(|db| db.refuses(&args[0]))
-        {
-            return Err(storage::OPEN);
+        // A digest and JSON change nothing.
+        if !matches!(domain, "sql" | "crypto") && args[0] != "http.jsonString" {
+            self.outside(&args[0])?;
         }
         match domain {
             "desktop" => self.desktop.as_ref().ok_or("denied")?.call(args),
