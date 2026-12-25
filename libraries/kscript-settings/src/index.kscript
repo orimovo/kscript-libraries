@@ -1,0 +1,177 @@
+/// The compiler describes each field of a `settings App { … }` block. The
+/// library only receives these values, never the source.
+export interface FieldType { name: string, nullable: bool, refinement: string?, default: any }
+
+/// A declared block. `App` stands for its values, `App.port`, and for the
+/// block itself where a function of this library takes one.
+export interface Settings { name: string }
+
+/// Why a setting cannot be used.
+export enum Reason { missing, invalid, secretInFile, unknownKey }
+
+/// One thing that is wrong, in names. It never holds the value.
+export interface Problem { field: string, variable: string?, reason: Reason, from: string? }
+
+/// Where a setting has its value from.
+export interface Source { field: string, variable: string?, from: string }
+
+/// The settings of the program are not complete. `problems` lists all of them.
+export error Invalid { problems: list<Problem> }
+
+/// `settings App { name: string = "Shop", port: int = 8080, databaseUrl: hidden string }`.
+/// A field with a default or a `?` may be left out. `prefix: "mail"` reads
+/// `MAIL_*` and the values under `"mail"`.
+export fn block(name: string, prefix: string = ""): Settings => {name: name}
+
+/// Every field is one setting. The compiler reads its type and default.
+export fn field(self: Settings, name: string, type: FieldType): Settings => self
+
+/// The environment this program runs in, such as `production`, or null.
+export fn environment(): string? => hostSettings().environment
+
+fn declared(name: string): list => hostSettings().blocks->get(name).fields
+
+// `mail.from` in nested maps, or null.
+fn at(values: any, path: string): any {
+    var found: any = values
+    for key in path->split(".") {
+        if found->type() != "map" => return null
+        found = found->get(key)
+    }
+    return found
+}
+
+// The same path under the prefix of its block.
+fn key(name: string, path: string): string {
+    let prefix = hostSettings().blocks->get(name).prefix
+    return prefix == null ? path : "{prefix}.{path}"
+}
+
+interface Given { value: any, from: string }
+
+// The text of one variable: what the environment sets, else what the host
+// found in the process or a `.env` file.
+fn text(field: map): Given? {
+    if field.variable == null => return null
+    let set = hostSettings().set->get(field.variable)
+    if set != null => return {value: set, from: "env(set:)"}
+    let found = hostSetting(field.variable)
+    return found == null ? null : {value: found.value, from: found.from}
+}
+
+// A value of kscript.json or `config({..})`, nearest first.
+fn committed(name: string, field: map): Given? {
+    let path = key(name, field.field)
+    for layer in hostSettings().layers {
+        let value = at(layer.values, path)
+        if value != null => return {value: value, from: layer.from}
+    }
+    return null
+}
+
+fn overridden(name: string): map => hostSettingKept("test {name}") ?? {}
+
+/// For the compiler: the text each field was given. It turns them into the
+/// declared types.
+export fn texts(name: string): map {
+    var found: map = {}
+    for field in declared(name) { found = found->set(field.field, text(field)?.value) }
+    return found
+}
+
+// Put a value at `mail.from`.
+fn placed(values: map, keys: list<string>, value: any): map {
+    if keys.length == 1 => return values->set(keys[0], value)
+    let inner = values->get(keys[0]) ?? {}
+    return values->set(keys[0], placed(inner, keys->slice(1, keys.length), value))
+}
+
+fn says(problem: Problem, type: string): string {
+    if problem.reason == Reason.missing {
+        if problem.variable == null => return "{problem.field} is missing. Give it a value under \"settings\" in kscript.json"
+        if hostSettings().built => return "{problem.field} is missing. Start the program with --read-env {problem.variable}"
+        let name = environment()
+        let place = "{problem.field} is missing. Put {problem.variable}=.. in {name == null ? ".env" : ".env.{name}"}"
+        if hostSettings().reason == "test" => return "{place}, or give the test a value with settings.override"
+        return "{place}, or allow the shell's with --read-env {problem.variable}"
+    }
+    return "{problem.field} is not {type}. {problem.variable ?? problem.field} comes from {problem.from ?? "?"}"
+}
+
+// Whether nothing gives this group, or a group inside it, a value.
+fn empty(group: string, filled: list<string>): bool {
+    for each in filled {
+        if each == group or each->startsWith("{group}.") => return false
+    }
+    return true
+}
+
+/// For the compiler: the values of a block, from the nearest source of each.
+export fn settle(name: string, given: map, parsed: map): map {
+    let test = overridden(name)
+    var values: map = {}
+    var problems: list<Problem> = []
+    var lines: list<string> = []
+    // Without any value of its own a nullable group is null.
+    var filled: list<string> = []
+    var waiting: list<map> = []
+    for field in declared(name) {
+        let path = field.field
+        let keys = path->split(".")
+        let forced = at(test, path)
+        var value: any = null
+        if forced != null {
+            value = forced
+        } else if given->get(path) != null {
+            value = parsed->get(path)
+            if value == null {
+                let problem = Problem(field: path, variable: field.variable, reason: Reason.invalid, from: text(field)?.from)
+                problems->push(problem)
+                lines->push(says(problem, field.type))
+            }
+        } else {
+            value = committed(name, field)?.value
+        }
+        if value != null {
+            if field.group != null { filled->push(field.group) }
+            values = placed(values, keys, value)
+        } else {
+            waiting->push(field)
+        }
+    }
+    for field in waiting {
+        let path = field.field
+        // Said already.
+        if given->get(path) != null and at(test, path) == null => continue
+        if field.group != null and empty(field.group, filled) {
+            values = placed(values, field.group->split("."), null)
+            continue
+        }
+        if field.required {
+            let problem = Problem(field: path, variable: field.variable, reason: Reason.missing, from: null)
+            problems->push(problem)
+            lines->push(says(problem, field.type))
+            continue
+        }
+        values = placed(values, path->split("."), field.default)
+    }
+    if problems.length > 0 => throw Invalid "{name}: {lines->join("\n{name}: ")}" {problems: problems}
+    return values
+}
+
+/// Where each setting has its value from: `test`, `env(set:)`, `process`, a
+/// `.env` file, `config`, `kscript.json` or `default`. Never a value.
+export fn sources(self: Settings): list<Source> {
+    let test = overridden(self.name)
+    var found: list<Source> = []
+    for field in declared(self.name) {
+        var from = text(field)?.from ?? committed(self.name, field)?.from
+        if at(test, field.field) != null { from = "test" }
+        found->push(Source(field: field.field, variable: field.variable, from: from ?? (field.default == null ? "none" : "default")))
+    }
+    return found
+}
+
+/// Other values for one test case: `settings.override(App, {port: 9000})`.
+/// They end with the case. Only a `.test.kscript` file may call it.
+export fn override(self: Settings, values: map): bool => hostSettingOverride(self.name, values)

@@ -104,6 +104,10 @@ echo book.attributes.id
 echo xml.write(book)
 ```
 
+## Settings
+
+[kscript/settings](libraries/kscript-settings/README.md) gives an application its settings as one typed value, from the environment, a `.env` file, `kscript.json` or a default. It needs a KScript release after 0.16.0.
+
 ## Terminal and files
 
 [kscript/terminal](libraries/kscript-terminal/README.md) asks for text, numbers, passwords and choices, and prints coloured text. A script you run yourself needs no flag for it.

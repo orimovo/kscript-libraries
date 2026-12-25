@@ -35,7 +35,7 @@ INVENTORY = {
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs service-plan socket systemd valkey "
        "middleware net policy process query router search shared storage style test xml docs-site static-site timezone zip",
-    2: "convert crypto desktop docker html invoice job latex math openapi providers redis release schedule view word",
+    2: "convert crypto desktop docker html invoice job latex math openapi providers redis release schedule settings view word",
     3: "client database i18n server sql terminal web",
     4: "calendar graph http io orm pdf",
     5: "ai migration",
