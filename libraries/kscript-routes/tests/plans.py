@@ -271,6 +271,16 @@ def exercise(command, cwd, fixture):
                 assert (found, mime) == (status, b"application/json"), (payload, found, mime, body)
                 return json.loads(body)
 
+            # A field with a default may be left out. A form sends nothing for a box
+            # without a tick or a list without a choice, so those stay false and empty.
+            filled = {"name": "A", "role": "member", "seats": 2, "gift": True, "tags": [], "note": "none"}
+            assert chosen(b"/join", b'{"name":"A"}', headers=JSON) == filled
+            given = {"name": "A", "role": "admin", "seats": 5, "gift": False, "tags": ["x"], "note": None}
+            assert chosen(b"/join", json.dumps(given).encode(), headers=JSON) == given
+            assert chosen(b"/join", b"name=A") == {**filled, "gift": False}
+            assert chosen(b"/join", b"name=A&seats=5&gift=on") == {**filled, "seats": 5}
+            assert refusal(address, b"/join", b"{}", JSON) == {"name": "Title"}
+            assert refusal(address, b"/join", b'{"name":"A","role":null}', JSON) == {"role": "string"}
             # A name sent more than once is a list, on any route.
             assert chosen(b"/plain", b"title=T&tags=a+b&tags=c%26d&colors=red&colors=blue") == {
                 "title": "T", "tags": ["a b", "c&d"], "colors": ["red", "blue"]}
