@@ -390,12 +390,48 @@ fn stored(item: Model, given: map): map {
     return values
 }
 
+// The values without the times. This package writes them, and a request or a
+// record that was read may hold its own.
+fn untimed(item: Model, values: map): map {
+    var given = values
+    for name in (item.stamps ?? {})->values() { given = given->remove(name) }
+    return given
+}
+
+// A deleted row is still in its table, so the database takes its ID. This SQL
+// holds while the row that an ID names is not a deleted one, and is empty for a
+// field that needs no test. A table without the column answers from the outer one.
+fn live(item: Model, name: string, slot: string): string {
+    let to: map? = (item.references ?? {})->get(name, null)
+    if to == null { return "" }
+    var column = "deleted_at"
+    for _, found in item.relations ?? {} {
+        let relation: Relation = found
+        if relation.kind != "BelongsTo" or relation.by != name { continue }
+        let other = relation.model
+        if other == null { continue }
+        column = (other.stamps ?? {})->get("deleted", "")
+    }
+    if column == "" { return "" }
+    let mark = quoted(column)
+    return "(SELECT COUNT(*) FROM (SELECT NULL AS " + mark + ") AS fallback WHERE (SELECT CASE WHEN " + mark + " IS NULL THEN 0 ELSE 1 END FROM " + quoted(to["table"]) + " WHERE " + quoted(to["key"]) + " = " + slot + " LIMIT 1) = 1) = 0"
+}
+
+// The first field that names a deleted row, to say why a write changed nothing.
+fn lost(item: Model, values: map): string? {
+    for name, value in values {
+        let test = value == null ? "" : live(item, name, "$1")
+        if test != "" and answered(sql.query("SELECT 1 AS n WHERE " + test, params: [value])).length == 0 { return name }
+    }
+    return null
+}
+
 // What a web handler answers with 422: the field and why.
 fn refusal(path: string, code: string): map {
     return {type: "Validation", message: "The database refused a value", path: path, errors: [{path: path, code: code, expected: ""}]}
 }
 
-/// Saves one new row and gives it back with its ID: `let book = Book->create(title: "Dune")`, or a whole record as `Book->create(book)`. A field left out takes its default. The values are checked by the rules of the model before anything is saved. A value another row has, or an ID that leads to no row, throws Validation with `errors`. A primary key you chose yourself that is taken throws Conflict.
+/// Saves one new row and gives it back with its ID: `let book = Book->create(title: "Dune")`, or a whole record as `Book->create(book)`. A field left out takes its default. The values are checked by the rules of the model before anything is saved. A value another row has, or an ID that leads to no row or to a deleted one, throws Validation with `errors`. A primary key you chose yourself that is taken throws Conflict.
 export fn create(self: Model, values: Self.New): Self {
     let item = unfiltered(self)
     let given = timed(item, stored(item, values), ["created", "updated"], moment())
@@ -403,9 +439,19 @@ export fn create(self: Model, values: Self.New): Self {
     let names = row->keys()->map(quoted)->join(", ")
     var slots = []
     for i in 0..row->keys().length { slots = slots->push("$" + (i + 1)->toString()) }
-    let tail = names == "" ? " DEFAULT VALUES" : " (" + names + ") VALUES (" + slots->join(", ") + ")"
+    var tests = []
+    var place = 0
+    for name, value in row {
+        place += 1
+        let test = value == null ? "" : live(item, name, "$" + place->toString())
+        if test != "" { tests = tests->push(test) }
+    }
+    // A row that names others is written only while none of them is deleted.
+    let chosen = tests->isEmpty() ? " VALUES (" + slots->join(", ") + ")" : " SELECT " + slots->join(", ") + " WHERE " + tests->join(" AND ")
+    let tail = names == "" ? " DEFAULT VALUES" : " (" + names + ")" + chosen
     let saved = written(item, "INSERT INTO " + quoted(item.table) + tail, row->values())
     if saved == null => throw refused(item, given, null)
+    if saved.rows.length == 0 => throw refusal(lost(item, given) ?? item.key, "reference")
     return saved.rows[0]
 }
 
@@ -452,32 +498,18 @@ fn numbers(item: Model): bool {
     return found.length > 0
 }
 
-/// Changes the named fields of one row and gives the row back: `Book->update(book.id, pages: 412)`. The other fields stay as they are. No row with that key, or none the conditions allow, throws NotFound. A value another row has, or an ID that leads to no row, throws Validation with `errors`. A rule of the model that the row would break, also with a field you did not name, throws and changes nothing.
+/// Changes the named fields of one row and gives the row back: `Book->update(book.id, pages: 412)`. The other fields stay as they are. No row with that key, or none the conditions allow, throws NotFound. A value another row has, or an ID that leads to no row, throws Validation with `errors`, and so does the ID of a deleted row. The times of [orm.Timestamps] and [orm.SoftDeletes] are left out of the changes. A rule of the model that the row would break, also with a field you did not name, throws and changes nothing.
 export fn update(self: Model, id: any, changes: Self.Partial): Self {
     let item = checked(self)
     let key = keyValue(item, id)
     for name in changes->keys() { if not item.fields->has(name) => throw ModelError "Not a stored field" }
-    var given: map = changes
-    for what in ["created", "updated", "deleted"] {
-        let name: string? = (item.stamps ?? {})->get(what, null)
-        if name == null or not given->has(name) { continue }
-        // A record written back holds null here. That is not a change.
-        if given[name] == null {
-            given = given->remove(name)
-        } else if what == "deleted" {
-            throw ModelError "delete and restore write this field"
-        }
-    }
-    return changed(item, key, stored(item, given))
+    return changed(item, key, stored(item, untimed(item, changes)))
 }
 
 /// Saves every field of a record under its key and gives the row back: `Book->save(book->set("title", "Emma"))`. The whole record is checked, also the rules between its fields. No row with that key throws NotFound. The other failures are those of `update`.
 export fn save(self: Model, values: Self): Self {
     let item = checked(self)
-    // The times are this package's, and a record holds the ones it was read with.
-    var given: map = values
-    for name in (item.stamps ?? {})->values() { given = given->remove(name) }
-    return changed(item, keyValue(item, values[item.key]), stored(item, given))
+    return changed(item, keyValue(item, values[item.key]), stored(item, untimed(item, values)))
 }
 
 fn changed(item: Model, key: any, given: map): map {
@@ -493,6 +525,14 @@ fn changed(item: Model, key: any, given: map): map {
     let open = unchecked(item, values)
     var bound: Clause = clause
     for rule in open { bound = held(item, rule, values, bound) }
+    var place = 0
+    for name, value in row {
+        place += 1
+        let slot = "$" + place->toString()
+        let test = value == null ? "" : live(item, name, slot)
+        // A row that already names a row stays as it is.
+        if test != "" { bound = {text: bound.text + " AND (" + quoted(name) + " = " + slot + " OR " + test + ")", params: bound.params} }
+    }
     let saved = written(item, "UPDATE " + quoted(item.table) + " SET " + updates->join(", ") + bound.text, bound.params)
     if saved == null => throw refused(item, values, key)
     if saved.rows.length > 0 { return saved.rows[0] }
@@ -502,6 +542,8 @@ fn changed(item: Model, key: any, given: map): map {
         let test = held(item, rule, values, found)
         if one(item, found) and not one(item, test) => throw ruleBroken(rule, values)
     }
+    let gone = lost(item, values)
+    if gone != null and one(item, byKey(item, key)) => throw refusal(gone, "reference")
     throw NotFound "No row with this key"
 }
 
@@ -613,6 +655,8 @@ fn said(item: Model, terms: list<string>, values: map, params: list): Clause {
 export fn delete(self: Model, id: any): bool {
     let item = checked(self)
     if not (item.stamps ?? {})->has("deleted") { return erased(item, id) }
+    // After onlyDeleted() there is no live row to delete.
+    if item.trash == "only" { return false }
     let now = moment()
     return marked(item->remove("trash"), id, timed(item, {}, ["deleted", "updated"], now))
 }
@@ -624,10 +668,11 @@ export fn restore(self: Model, id: any): bool {
     return marked(item, id, timed(item, {}, ["updated"], moment())->set(name, null))
 }
 
-/// Removes one row for good, deleted or not, and says whether there was one. Use it for a person's own data, which a soft delete keeps. Other rows are treated as by [delete].
+/// Removes one row for good, deleted or not (after `onlyDeleted()` only a deleted one), and says whether there was one. Use it for a person's own data, which a soft delete keeps. Other rows are treated as by [delete].
 export fn forceDelete(self: Model, id: any): bool {
     let item = checked(self)
-    return erased((item.stamps ?? {})->has("deleted") ? item->set("trash", "with") : item, id)
+    let narrowed = not (item.stamps ?? {})->has("deleted") or item.trash == "only"
+    return erased(narrowed ? item : item->set("trash", "with"), id)
 }
 
 /// Sets `updated_at` of one row to now and gives the row back. No row with that key throws NotFound.
@@ -1504,14 +1549,16 @@ export fn linkSchema(self: Model, dialect: string): list<string> {
     return statements
 }
 
-/// Links two rows by a `ManyToMany` relation without a link model: `Post->link(1, .tags, 7)`. False when they were linked already. A missing row throws NotFound. With a link model, create a row of that model.
+/// Links two rows by a `ManyToMany` relation without a link model: `Post->link(1, .tags, 7)`. False when they were linked already. A missing or deleted row throws NotFound. With a link model, create a row of that model.
 export fn link(self: Model, id: any, relation: Self.Field, other: any): bool {
     let item = unfiltered(self)
     let found = hiddenLink(item, relation)
     let target = partner(found)
     let params = [keyValue(item, id), keyValue(target, other)]
     let text = "INSERT INTO " + quoted(linkTable(item, found)) + " (" + quoted(found.by) + ", " + quoted(found.to ?? "") + ") SELECT a." + quoted(item.key) + ", b." + quoted(target.key) + " FROM " + quoted(item.table) + " AS a CROSS JOIN " + quoted(target.table) + " AS b WHERE a." + quoted(item.key) + " = $1 AND b." + quoted(target.key) + " = $2"
-    let result = sql.execute(text, params: params)
+    var live = ""
+    for test in [hiding(item, "a."), hiding(target, "b.")] { if test != "" { live += " AND " + test } }
+    let result = sql.execute(text + live, params: params)
     // The pair is the table's key, so only a second one is refused.
     if not result.ok and result.code == "sql_constraint" { return false }
     if not result.ok => throw unavailable(result.code)

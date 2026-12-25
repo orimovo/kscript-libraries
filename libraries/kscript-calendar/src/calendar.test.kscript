@@ -434,7 +434,7 @@ fn testDatePatternType() {
         assert(not refusedPattern(good))
         assert(calendar.formatDateTimeAs(calendar.parseDateTime("2026-07-05T06:07:08Z"), good) != null)
     }
-    for bad in ["", "DD/MM/yyyy", "dd/MM/YYYY", "y", "at HH", "zz", "'open"] {
+    for bad in ["", "DD/MM/yyyy", "dd/MM/YYYY", "y", "at HH", "zz", "'open", "d", "H", "T", "...", "'only text'", "T Z /"] {
         assert(refusedPattern(bad))
     }
 }

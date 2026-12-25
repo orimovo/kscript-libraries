@@ -10,6 +10,15 @@
 | `shortDate`, `mediumDate`, `fullDate`, `shortTime`; ⚠️ `longDate` puts the month first in en-US | kscript/i18n | `tests/i18n.py` |
 | `timezone.Zone`, for a setting | kscript/timezone | `tests/timezone.py` |
 
+## After the review
+
+| Finding | Now |
+| --- | --- |
+| `onlyDeleted()` then `delete` or `forceDelete` reached a live row | Both return false |
+| `update(id, record)` wrote the old `updated_at` back | The three times are left out of `update` |
+| `link` and `create` took the ID of a deleted row | `link` throws `NotFound`; `create` and `update` throw `Validation`. The test is part of the write, so it costs no query |
+| `calendar.DatePattern` took `d`, `...` and `T` | Refused. A run that is too long is still found when it is used |
+
 ## Checked here
 
 On macOS arm64 with KScript 0.17.0: the storage tests on SQLite and PostgreSQL 17, `orm_queries`, `form_asks`, `migration`, `database_command`, `written_sql`, `orm_sql`, `i18n`, `timezone`, `localized`, the calendar example and `readme_examples`. Linux and Windows run in CI.
@@ -21,3 +30,4 @@ On macOS arm64 with KScript 0.17.0: the storage tests on SQLite and PostgreSQL 1
 | A field that `with [..]` brings in gives the library no type name, so `orm` reads its field name | The compiler passes a rule number. Fix in kscript-lang |
 | `timezone.here()` of the proposal does not exist | A library cannot read a setting. The application declares one of the type `timezone.Zone` |
 | A soft delete of a row does not reach rows that point to it | As meant. `forceDelete` runs `cascade` and `setNull` |
+| A deleted column under another name is known only through a `BelongsTo` | A reference holds a table and a key, no more |

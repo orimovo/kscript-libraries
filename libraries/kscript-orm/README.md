@@ -123,9 +123,11 @@ It prints `true`, `0 1` and `1`.
 | A time | Text in UTC, `2026-12-25T10:00:00Z`, so it sorts by time: `Post->latest(.created_at)` |
 | ⚠️ A unique value | Stays taken by a deleted row |
 | ⚠️ A person's data | A soft delete keeps it. Use `forceDelete` when it must go |
-| ⚠️ Rows that point to it | A soft delete leaves them: `cascade` and `setNull` run only on `forceDelete` |
+| ⚠️ Rows that point to it | A soft delete leaves them, also with `cascade`: `cascade` and `setNull` run only on `forceDelete` |
+| ⚠️ Tokens and memberships | Those of a deleted owner are still there. Check the owner too: `User->find(token.user_id)` is null |
+| A new pointer to it | `create` and `update` refuse the ID of a deleted row (`Validation`), and `link` throws `NotFound`. A column that is not `deleted_at` is known only through a `BelongsTo` |
 | `with` and a relation | A deleted row is not loaded. Say `from: Post->withDeleted()` to load it |
-| `created_at`, `updated_at` | `create` and `save` never take yours. `update(id, created_at: …)` does, to bring in old data |
+| The three times | `create`, `update` and `save` leave yours out, so a request cannot choose them. Bring in old times with SQL |
 | A table that is there | `timestamps()` and `softDeletes()` of [kscript/migration](../kscript-migration/README.md) add the columns. Old rows hold `null` |
 | Your own fields | `made: orm.CreatedAt?`, `changed: orm.UpdatedAt?` and `gone: orm.DeletedAt?` work without `with` |
 

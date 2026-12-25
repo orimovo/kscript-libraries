@@ -8,7 +8,7 @@
         "sha256": "723fdeab7197ca19492c0a2848e81fc69ef2e830f88bc23c9558845f0bdafb61",
         "version": "0.1.0-rc.6"
       },
-      "sha256": "f0249e357e5a4c17f9c709283dbd03c53e672345e6cc9744325c41a70119dd0e"
+      "sha256": "e5e139c0577b25e3106b699604a43b2994c60fa087a6a639fed61c3bc89cbec0"
     },
     "main.kscript": {
       "imports": {
