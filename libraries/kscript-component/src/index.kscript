@@ -15,7 +15,7 @@ export const events: string = "live change blur address"
 /// and the words that may follow it. The compiler reads this list. `wait` allows
 /// a time such as `300ms`, `every1000` needs one of at least 1,000 ms, `limit`
 /// takes one after it, and `kind` is a name of your own for what is dragged.
-export const triggers: string = "click():limit,once submit(): dblclick():limit,once,self press(x,y):limit,once,self release(x,y):limit,once,self focus():wait,once blur():wait,once input(value):wait,limit change(value):wait,limit close():once cancel():once load(): visible():limit,once every():every1000 sort(item,at):kind drop(item):kind keydown(key):page,limit,once,self,ctrl,alt,shift,escape,enter,space,tab,backspace,delete,up,down,left,right,home,end,pageup,pagedown,f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,0,1,2,3,4,5,6,7,8,9"
+export const triggers: string = "click():limit,once submit(): dblclick():limit,once,self press(x,y):limit,once,self release(x,y):limit,once,self focus():wait,once blur():wait,once input(value):wait,limit change(value):wait,limit close():once cancel():once load(): visible():limit,once every():every1000 sort(item,at):kind drop(item,x,y):kind keydown(key):page,limit,once,self,ctrl,alt,shift,escape,enter,space,tab,backspace,delete,up,down,left,right,home,end,pageup,pagedown,f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,0,1,2,3,4,5,6,7,8,9"
 
 /// The Content-Security-Policy for a page with a live component. List this
 /// exact text under `http.contentSecurityPolicy` in the `kscript.json` of the
@@ -734,7 +734,7 @@ export fn refused(live: Live, err: map) {
 // list of hundreds does not repeat them.
 view Frame(live: Live, action: string, names: string, content: view.Html, outer: bool, now: bool, script: string) {
     ```html
-<section id="live-{live.id}" data-live="{live.id}"><form id="live-{live.id}-f" method="post" action="{action}" hidden><button name="_call" value=""></button><input type="hidden" name="_seal" value="{sealed(live.id)}"><k:for name in live.around->keys()><input type="hidden" name="{name}" value="{live.around[name]}"></k:for><input type="hidden" name="_set" value="{names}"></form>{content}<k:if outer><p hidden data-show="failed" data-own role="alert">This did not reach the site. Check the connection and try again.</p></k:if><k:if (outer or now)><p hidden={not now} data-show="changed" data-own role="alert">This did not happen: something here has changed, or you may not do it. Look again and repeat it if you still want to.</p></k:if></section><k:if (script != "")><script type="module" src="/_live/{script}"></script></k:if>
+<section id="live-{live.id}" data-live="{live.id}"><form id="live-{live.id}-f" method="post" action="{action}" hidden><button name="_call" value=""></button><input type="hidden" name="_seal" value="{sealed(live.id)}"><k:for name in live.around->keys()><input type="hidden" name="{name}" value="{live.around[name]}"></k:for><input type="hidden" name="_set" value="{names}"></form>{content}<k:if outer><p hidden data-show="failed" data-own role="alert">Something went wrong, so this may not have happened. Load the page again to see.</p></k:if><k:if (outer or now)><p hidden={not now} data-show="changed" data-own role="alert">This did not happen: something here has changed, or you may not do it. Look again and repeat it if you still want to.</p></k:if></section><k:if (script != "")><script type="module" src="/_live/{script}"></script></k:if>
     ```
 }
 
@@ -746,7 +746,6 @@ export fn finish(live: Live, content: view.Html): view.Html {
     // Drawn by a program that serves no page.
     if page == null or page.address == "" => return content
     let above: list = note("above") ?? []
-    keep("above", above->take(above.length - 1))
     let outer = above.length == 1
     // The controls outside a form, as a browser does not send an empty box.
     let names: list = note("names " + live.id) ?? []
@@ -760,6 +759,14 @@ export fn finish(live: Live, content: view.Html): view.Html {
         keep("parts", before + more)
     }
     return written
+}
+
+/// The component is drawn, or failed and the page goes on without it.
+@internal
+export fn ended(live: Live) {
+    let above: list = note("above") ?? []
+    if live.id in above { keep("above", above->take(above->indexOf(live.id))) }
+    keep("form", "")
 }
 
 // ---- A part that waits ------------------------------------------------------
@@ -798,7 +805,9 @@ fn framed(content: view.Html?, words: string): view.Html {
     if laters.length == 0 => return content ?? Nothing()
     let live: Live = laters->last()
     keep("laters", laters->take(laters.length - 1))
-    return finish(live, content ?? Later(live, words, target(live)))
+    let written = finish(live, content ?? Later(live, words, target(live)))
+    ended(live)
+    return written
 }
 
 view Nothing() {
@@ -826,12 +835,24 @@ export fn go(address: string) {
     keep("go", address)
 }
 
+// Letters that turn others around could hide what kind of file it is.
+fn fileName(name: string): string {
+    let last = name->replace("\\", "/")->after("/", last)
+    var clean = ""
+    for char in last->slice(last.length > 200 ? last.length - 200 : 0)->chars() {
+        let known = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._"->contains(char)
+        if known { clean += char } else if not clean->endsWith("-") { clean += "-" }
+    }
+    while clean->startsWith("-") or clean->startsWith(".") { clean = clean->slice(1) }
+    return clean == "" ? "file" : clean
+}
+
 /// Gives the visitor a file that the action made, up to 512 KiB:
 /// `component.download("sales.csv", text->toBytes())`. For a larger one, `go` to
 /// a route that returns `routes.bytes`.
 export fn download(name: string, data: bytes) {
     if data.length > 524288 => throw ComponentError "download takes at most 512 KiB. Let component.go lead to a route that returns routes.bytes"
-    keep("file", {name: name, data: data})
+    keep("file", {name: fileName(name), data: data})
 }
 
 view Gone(address: string) {
@@ -945,6 +966,16 @@ export fn reply(markup: string): Reply {
     if alone and file != false { let more: string = Given(file.name, file.data->toBase64()); parts += more }
     if alone => return {status: status, body: parts, live: drawn, location: "", file: null}
     return {status: status, body: markup, live: drawn, location: gone, file: file == false ? null : file}
+}
+
+/// Where an action led, or the file that it made, when the page could not be drawn
+/// again: that action may have removed what the page shows.
+@internal
+export fn left(): Reply? {
+    if (note("gone") ?? "") == "" and (note("given") ?? false) == false => return null
+    keep("parts", "")
+    keep("press", false)
+    return reply("")
 }
 
 /// The browser client under its address, which names its contents.

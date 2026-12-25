@@ -162,24 +162,36 @@ function update(node, next, sent) {
     drawing = true;
     morph(node, document.importNode(next, true));
     drawing = false;
-    for (const control of controls(node)) setValue(control, drafts.get(control) ?? defaultOf(control));
+    for (const control of controls(node)) {
+        const [mine, shown] = [drafts.get(control), defaultOf(control)];
+        // Only blank space differs where somebody types: the next word follows.
+        if (control === active && range && mine === undefined && valueOf(control) !== shown && valueOf(control).trim() === shown.trim()) control.defaultValue = control.value;
+        else setValue(control, mine ?? shown);
+    }
     const wants = select(node, "[autofocus]").find(part => !seen.has(part));
     if (wants) return wants.focus();
     if (!active) return;
     // What was dragged by its keys can stand in another list now.
     const moved = !node.contains(active) && attribute(active, "data-item") !== null
         && select(node, "[data-item]").find(part => ["data-item", "data-drag"].every(name => attribute(part, name) === attribute(active, name)));
-    if (moved) return moved.focus(STILL);
+    if (moved) return focusAgain(moved);
     if (node.contains(active)) {
-        if (document.activeElement !== active) active.focus(STILL);
+        if (document.activeElement !== active) focusAgain(active);
         const now = range && selectionOf(active);
         if (now && String(now) !== String(range)) active.setSelectionRange(...range);
     }
     // It is gone, or can no longer take the focus.
     if (document.activeElement !== active) {
         put(node, "tabindex", "-1");
-        node.focus(STILL);
+        focusAgain(node);
     }
+}
+
+// The focus was there before, so no `on:focus` hears of it.
+function focusAgain(part) {
+    drawing = true;
+    part.focus(STILL);
+    drawing = false;
 }
 
 // `data-show="busy"`, `"failed"` and `"changed"`, in the form that was sent or
@@ -228,6 +240,11 @@ const idle = () => composing || pressing ? new Promise(done => { settled = done;
 const waiting = [];
 const timers = new Map();
 let running = null;
+// The page that is shown, its number and its address. After the back button
+// the browser has another address until that page has come.
+let page = 0;
+let here = "";
+const address = () => location.pathname + location.search;
 
 function entries(form, button) {
     const list = [...new FormData(form)].filter(([name]) => !name.startsWith("_seal") && name !== "_call");
@@ -270,15 +287,16 @@ function ask(url, body, progress) {
 }
 
 function addressOf(id) {
-    const url = new URL(location.href);
+    const url = new URL(here, location.href);
     url.searchParams.set("_live", id);
     return url.pathname + url.search;
 }
 
-const remember = () => history.replaceState({ ...history.state, live: regions().map(node => [idOf(node), seal(idOf(node))]) }, "");
+const remember = () => here === address() && history.replaceState({ ...history.state, live: regions().map(node => [idOf(node), seal(idOf(node))]) }, "");
 
 // `bind.address`: the page's address says what is shown.
 function writeAddress() {
+    if (here !== address()) return;
     const url = new URL(location.href);
     for (const control of document.querySelectorAll("[data-bind~=address]")) {
         if (checkable(control) && !control.checked && control.type === "radio") continue;
@@ -287,6 +305,7 @@ function writeAddress() {
         else url.searchParams.delete(bare(control));
     }
     if (url.href !== location.href) history.replaceState(history.state, "", url);
+    here = address();
 }
 
 // Where an action leads, or the file that it made.
@@ -302,6 +321,8 @@ function goOn(link) {
 
 async function send(press) {
     if (press.visit) return more.open(press);
+    // A button of the page before is not the same one here.
+    if (press.page !== page) return;
     const { id, call } = press;
     const node = region(id);
     // The button or form is gone, so nobody can mean it any more.
@@ -320,8 +341,8 @@ async function send(press) {
     await idle();
     if (answer && !answer.responseURL.includes("_live=")) return location.assign(answer.responseURL);
     const html = answer?.getResponseHeader("content-type")?.startsWith("text/html");
-    const page = html && new DOMParser().parseFromString(answer.responseText, "text/html");
-    const parts = html ? [...page.querySelectorAll(REGION)] : [];
+    const drawn = html && new DOMParser().parseFromString(answer.responseText, "text/html");
+    const parts = html ? [...drawn.querySelectorAll(REGION)] : [];
     const { status } = answer ?? {};
     if (status === 413 && node) {
         // Nobody read what came with it, so the answer knows only what is wrong.
@@ -340,13 +361,16 @@ async function send(press) {
         const now = region(idOf(next));
         if (now && !next.parentElement.closest(REGION)) update(now, next, taken);
     }
-    settle(parts.length > 0);
-    const link = page && page.querySelector("body>[data-go]");
+    // Without an answer nothing here is new, and nothing asks again by itself.
+    if (parts.length) settle(true);
+    const link = drawn && drawn.querySelector("body>[data-go]");
     if (link) goOn(link);
+    // What the page shows is gone, perhaps by this very action.
+    else if ([404, 410].includes(status) && !parts.length && !press.quiet && !press.auto) return location.reload();
     if (!node?.isConnected) return;
     for (const part of [node, press.button]) if (part) removeAttribute(part, "aria-busy");
     // A timer that did not get through tries again by itself.
-    if (!press.quiet || parts.length) show(node, id, call, parts.length ? ([403, 409].includes(status) ? "changed" : "") : status === 413 ? "" : "failed");
+    if (!press.quiet || parts.length) show(node, id, call, parts.length || link ? ([403, 409].includes(status) && !press.quiet ? "changed" : "") : status === 413 ? "" : "failed");
     for (const bar of bars) removeAttribute(bar, "value");
     if (status === 200) writeAddress();
     if (parts.length) remember();
@@ -357,6 +381,7 @@ async function send(press) {
 }
 
 async function push(press) {
+    press.page = page;
     if (press.key) {
         const same = waiting.findIndex(other => other.key === press.key);
         if (same >= 0) waiting.splice(same, 1);
@@ -444,7 +469,7 @@ const heard = node => (attribute(node, "data-on") ?? "").split("\n").filter(Bool
 });
 
 // `.once` and `.limit.1s`, for each element.
-const ran = new WeakMap();
+let ran = new WeakMap();
 function allows(node, event, words) {
     const times = ran.get(node) ?? {};
     ran.set(node, times);
@@ -477,13 +502,20 @@ function fire(node, on, values = {}) {
 }
 
 const others = ["page", "limit", "once", "self"];
+const keyed = word => !others.includes(word) && !span(word);
 
 function pressed(event, words) {
     const held = { ctrl: event.ctrlKey || event.metaKey, alt: event.altKey, shift: event.shiftKey };
     const key = event.key.toLowerCase().replace(" ", "space").replace("arrow", "");
-    const wanted = words.filter(word => !others.includes(word) && !(word in held) && !span(word));
+    const wanted = words.filter(word => keyed(word) && !(word in held));
     if (!wanted.length && !words.some(word => word in held)) return true;
     return (!wanted.length || wanted[0] === key) && Object.keys(held).every(name => held[name] === words.includes(name));
+}
+
+// Where a point is in an element, with what is scrolled away.
+function within(node, x, y) {
+    const box = node.getBoundingClientRect();
+    return { x: Math.round(x - box.left + node.scrollLeft), y: Math.round(y - box.top + node.scrollTop) };
 }
 
 function hear(event) {
@@ -492,9 +524,11 @@ function hear(event) {
     if (drawing || event.isComposing || nodeType(target) !== 1) return;
     const nodes = [];
     for (let node = closest(target, "[data-on]"); node; node = node.parentElement && closest(node.parentElement, "[data-on]")) nodes.push(node);
-    // `.page` hears a key wherever the focus is, but not what somebody types.
-    const typed = target.matches("input,textarea,select,[contenteditable]") && !(event.ctrlKey || event.metaKey || event.altKey || event.key === "Escape");
-    if (type === "keydown") for (const node of listening()) if (!nodes.includes(node)) nodes.push(node);
+    // What has the focus takes the key first: a field what somebody types, a
+    // button or link what presses it.
+    const taken = !(event.ctrlKey || event.metaKey || event.altKey || event.key === "Escape")
+        && target.matches("input,textarea,select,[contenteditable]" + (["Enter", " "].includes(event.key) ? ",a,button,summary" : ""));
+    if (type === "keydown") for (const node of all('[data-on*=".page"]')) if (!nodes.includes(node)) nodes.push(node);
     for (const node of nodes) for (const on of heard(node)) {
         const { words } = on;
         if (on.type !== type || (words.includes("self") && node !== target)) continue;
@@ -502,14 +536,16 @@ function hear(event) {
         if (["close", "cancel"].includes(type) && node !== target) continue;
         const values = {};
         if (type === "keydown") {
-            if (!(node.contains(target) || (words.includes("page") && !typed)) || !pressed(event, words)) continue;
+            const whole = words.includes("page");
+            if (!(whole || node.contains(target)) || !pressed(event, words)) continue;
+            if (taken && node !== target && (whole || words.some(keyed))) continue;
             values.key = event.key;
-            if (words.some(word => !others.includes(word) && word !== "tab" && !span(word))) event.preventDefault();
+            if (words.some(word => keyed(word) && word !== "tab")) event.preventDefault();
+            // One that is held down runs as often as it is answered.
+            if (event.repeat && running) continue;
         }
         if (["press", "release"].includes(type)) {
-            const box = node.getBoundingClientRect();
-            values.x = Math.round(event.clientX - box.left);
-            values.y = Math.round(event.clientY - box.top);
+            Object.assign(values, within(node, event.clientX, event.clientY));
         }
         if (["input", "change"].includes(type)) values.value = checkable(target) && !target.checked ? "" : target.value;
         fire(node, on, values);
@@ -534,10 +570,16 @@ for (const type of ["input", "change"]) {
 for (const type of ["online", "offline"]) addEventListener(type, signs);
 
 const clocks = new Map();
-const started = new WeakSet();
+let started = new WeakSet();
 const watcher = new IntersectionObserver(entries => {
     for (const { target, isIntersecting } of entries) if (isIntersecting) for (const on of heard(target)) if (on.type === "visible") fire(target, on);
 });
+
+const placeOf = node => {
+    let top = 0;
+    for (let part = node; part; part = part.offsetParent) top += part.offsetTop || 0;
+    return top;
+};
 
 // After each drawing: starts what runs by itself, and stops what is gone.
 function settle(drawn) {
@@ -547,10 +589,10 @@ function settle(drawn) {
     for (const node of listening()) for (const on of heard(node)) {
         if (on.type === "load" && !started.has(node)) started.add(node) && fire(node, on);
         if (on.type === "visible") {
-            // One that is still in view after more has come asks again.
-            const size = closest(node, REGION)?.textContent;
-            if (drawn && node.live === size) continue;
-            node.live = size;
+            // One that more has moved down asks again if it is still in view.
+            const place = placeOf(node);
+            if (drawn && node.live === place) continue;
+            node.live = place;
             watcher.unobserve(node);
             watcher.observe(node);
         }
@@ -574,9 +616,10 @@ function settle(drawn) {
 
 listen("compositionstart", () => { composing = true; });
 listen("compositionend", event => { composing = false; quiet(); typing({ type: "input", target: event.target }); });
-listen("pointerdown", () => { pressing = true; }, true);
+// Only the main button clicks, and a menu can take the end of a press.
+listen("pointerdown", event => { pressing = event.button === 0; }, true);
 // The click comes right after the button is let go.
-listen("pointerup pointercancel", () => setTimeout(() => { pressing = false; quiet(); }), true);
+listen("pointerup pointercancel contextmenu", () => setTimeout(() => { pressing = false; quiet(); }), true);
 
 // ---- More -------------------------------------------------------------------
 
@@ -589,20 +632,25 @@ function widen() {
     more = {
         linked: () => false,
         ready: import("MORE").then(({ start }) => {
-            more = { ...more, ...start({ heard, fire, settle, remember, restore, visit, morph, controls, setValue, defaultOf, attribute, put, removeAttribute, closest, select, nodeType, release: () => { pressing = false; } }) };
+            more = { ...more, ...start({ heard, fire, arrive, visit, within, morph, controls, setValue, defaultOf, attribute, put, removeAttribute, closest, select, nodeType, shown: () => here, release: () => { pressing = false; } }) };
         }, reportError),
     };
 }
 
-// The browser went back to this page and drew it as it first was.
-function restore() {
-    if (!history.state?.live) return remember();
-    for (const [id, text] of history.state.live) {
+// A page has come. When the browser went back to it, it is as it first was: it
+// gets what it kept, and what runs once on a page has run.
+function arrive(back) {
+    page++;
+    here = address();
+    const kept = back && history.state?.live;
+    for (const [id, text] of kept || []) {
         const field = base(id)?.querySelector("input[name=_seal]");
         if (field) field.value = text;
     }
-    push({ id: "", call: "", fields: [["_call", ""]], sent: new Map() });
+    started = new WeakSet(kept ? listening() : []);
+    ran = new WeakMap();
+    settle(false);
+    if (kept) push({ id: "", call: "", fields: [["_call", ""]], sent: new Map() });
+    else remember();
 }
-settle(false);
-if (performance.getEntriesByType("navigation")[0]?.type === "back_forward") restore();
-else remember();
+arrive(performance.getEntriesByType("navigation")[0]?.type === "back_forward");

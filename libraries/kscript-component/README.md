@@ -217,14 +217,14 @@ routes { get("/notes", notes) }
 
 | Event | When | Fills |
 | --- | --- | --- |
-| `keydown`, with keys such as `.enter`, `.escape`, `.up`, `.ctrl.k`, `.shift.tab` | The key is pressed in it. With `.page` anywhere, except while somebody types | `key` |
+| `keydown`, with keys such as `.enter`, `.escape`, `.up`, `.ctrl.k`, `.shift.tab` | The key is pressed in it. With `.page` anywhere. A field keeps the keys that somebody types in it, and a button or link keeps Enter and Space | `key` |
 | `input`, `change` | Something in it is typed or chosen. `input` waits 250 ms | `value` |
 | `focus`, `blur` | The focus comes into it, or leaves all of it | |
-| `press`, `release` | The pointer goes down or up on it | `x`, `y` |
+| `press`, `release` | The pointer goes down or up on it | `x`, `y`, from its top left corner, with what is scrolled away |
 | `dblclick` | Two clicks | |
 | `close`, `cancel` | A `<dialog>` closes | |
-| `load` | It is on the page for the first time | |
-| `visible` | It comes into view, and again when more has come and it is still in view | |
+| `load` | It is on the page for the first time. A page that a [link](#go-on-after-an-action) brings is a new one | |
+| `visible` | It comes into view, and again when more has come above it and it is still in view. One that failed waits until it comes into view again | |
 | `every.5s` | Every 5 seconds, from 1 second | |
 | `click` | Only on a `<button>`, so that a keyboard and a page without the script have it too | |
 
@@ -312,7 +312,7 @@ routes { get("/cards", cards) }
 | --- | --- |
 | `drag.card={n}` | What is dragged, and its value. `card` is a name that you choose |
 | `on:sort.card={place}` | Gets `item`, and `at`: its place in the list when the item itself is taken out |
-| `on:drop.card={erase}` | Gets `item` |
+| `on:drop.card={erase}` | Gets `item`, and `x` and `y` in the place if the action takes them. By keyboard that is the middle |
 | More than one list | Say which: `on:sort.card={place(column: "done")}` |
 | Who may drop what | Only an item that the page shows this person, and only where the page takes it. Else 403 |
 | By keyboard | Alt with an arrow key moves the item in its list, or to the next one. A screen reader hears the new place |
@@ -327,10 +327,10 @@ routes { get("/cards", cards) }
 
 | Write in the action | Effect |
 | --- | --- |
-| `component.go(routes.url(show, id: note.id))` | The browser goes to that page of this site. An address that answers with a file becomes a download |
-| `component.download("sales.csv", text->toBytes())` | Gives a file of up to 512 KiB |
+| `component.go(routes.url(show, id: note.id))` | The browser goes to that page of this site. An address that answers with a file becomes a download. It also works when the action removed what the page shows |
+| `component.download("sales.csv", text->toBytes())` | Gives a file of up to 512 KiB. Other letters than `a-z`, `0-9`, `.` and `_` in the name become `-` |
 
-`{component.links()}` once in your layout follows the links of the site without a full load. What has `data-keep` and an `id`, such as a player, goes on. `data-full` on a link loads that page as usual.
+`{component.links()}` once in your layout follows the links of the site without a full load. What has `data-keep` and an `id`, such as a player, goes on. `data-full` on a link loads that page as usual. Write it, or `download`, on a link to a file. A page with other styles or scripts is loaded in full.
 
 ## Files
 
@@ -352,7 +352,7 @@ The rule on `size` sets how much the server takes, for this form only. `data-dro
 | Mark | Effect |
 | --- | --- |
 | `data-show="busy"` | Shown while a press is on its way. The section also has `aria-busy` |
-| `data-show="failed"` | Shown when the press did not arrive. There is one already, so write it only to choose the words |
+| `data-show="failed"` | Shown when no good answer came. ⚠️ The action may still have run. There is one already, so write it only to choose the words |
 | `data-show="changed"` | Shown when the press was refused, as something had changed. There is one already |
 | `data-show="unsent"` | Shown while something in the form, or outside forms, is typed and not yet sent |
 | `data-show="offline"` | Shown while the browser has no connection |
@@ -362,7 +362,7 @@ The rule on `size` sets how much the server takes, for this form only. `data-dro
 | `autofocus` | An input that an action brings in gets the focus |
 | `data-error` on the text of `{error(name)}` | For your style sheet. The input gets `aria-invalid` and `aria-describedby` |
 
-The focus, the text in other inputs, scroll places and open `<details>` stay as they are. A second press waits for the first, and nothing is ever sent twice.
+The focus, the text in other inputs, scroll places and open `<details>` stay as they are. A second press waits for the first, and the script never sends one again by itself. When the page of a press is gone, such as that of a removed note, the browser loads the address again.
 
 ## What the server does
 
@@ -377,6 +377,7 @@ A press posts to the page itself. The [page function](../kscript-routes/README.m
 | ⚠️ With a session cookie of another name, a page is not bound to a person | Somebody who has a copy of it can press it, with their own rights |
 | ⚠️ A cookie of those names that changes with every page | Every press is then refused. Keep its value for the session |
 | At most 16 KiB for each component, for 12 hours | Keep an id in a field, and read the rest when the page is drawn |
+| ⚠️ A page of at most 1 MiB, with at most 256 changed components | A larger page is a 500. Show long lists in parts. Above 256, the others start again |
 | ⚠️ The text is signed, not secret | A person can read a changed field in the source of the page |
 | A `hidden` field, a `private` one and a model that is not `exposed` never travel | The build says so, and names the field |
 | ⚠️ Inside the 12 hours a page can be sent again | It is checked against the data of that moment. Pass a revision for a change that may happen once, as the [issue tracker](../../examples/issues-web/README.md) does |
@@ -396,7 +397,7 @@ The key is made at each start. With more than one process, or to keep pages open
 
 Buttons and forms work as plain forms. Typing, dragging and the other events need the script, so give what matters a button too. A press loads the page again with the new values. The components around the pressed one keep theirs, and others on the page start again. On a site without TLS that is not `localhost`, a browser hides where a plain form comes from, so it is refused.
 
-The script is [one file](client/component.js) without dependencies, 24.0 kB as sent before compression. [Another](client/more.js) of 7.1 kB comes only on a page with `drag`, `data-drop` or `component.links()`. `kscript/routes` serves both under addresses that name their contents.
+The script is [one file](client/component.js) without dependencies, 25.2 kB as sent before compression. [Another](client/more.js) of 7.3 kB comes only on a page with `drag`, `data-drop` or `component.links()`. `kscript/routes` serves both under addresses that name their contents.
 
 ## Test a component
 

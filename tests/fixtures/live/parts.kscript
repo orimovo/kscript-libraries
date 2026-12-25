@@ -1,4 +1,6 @@
 import "kscript/component" as component
+import "kscript/http" as http
+import "kscript/io" as io
 import "kscript/routes" as routes
 import "kscript/view" as view
 import "kscript/web" as web
@@ -49,12 +51,15 @@ component Keys {
     action say(what: string) => {last: what, times: times + 1}
     action typed(value: string) => {last: "typed " + value}
     action point(x: int, y: int) => {last: "at " + (x >= 0 and y >= 0 and x < 2000 ? "point" : "nowhere")}
+    action deep(x: int, y: int) => {last: y > 500 ? "deep" : "shallow"}
     ```html
     <label>Field <input on:keydown.escape={say("escape")} on:keydown.enter={key} on:input.200ms={typed}></label>
     <label>Choice <select on:change={typed}><option value="one">One</option><option value="two">Two</option></select></label>
     <div id="box" on:focus={say("in")} on:blur={say("out")}><label>First <input name="first"></label><label>Second <input name="second"></label></div>
     <p on:keydown.ctrl.k.page={say("palette")} on:keydown.j.page={say("next")}></p>
     <button on:click.once={say("once")}>Once</button> <button on:click.limit.5s={say("limited")}>Limited</button>
+    <div id="row" on:keydown.delete={say("deleted")} on:keydown.enter={say("entered")} tabindex="0"><input name="cell" aria-label="Cell"><button on:click={say("chosen")}>Choose</button></div>
+    <div id="scroll" on:press={deep}><p>Long</p></div>
     <div id="pad" on:dblclick={say("double")} on:press={point}>Pad</div>
     <dialog aria-label="Box" on:close={say("closed")}><button>In it</button></dialog>
     <p id="last" on:load={say("loaded")}>{last}</p><p id="times">{times}</p>
@@ -116,16 +121,18 @@ export fn lazy(year: int = 2026) => ```html
 component Board {
     left: list<int> = [1, 2, 3]
     right: list<int> = [4]
+    spot: string = "Nowhere"
     action place(item: int, at: int, column: string) {
         let rest = (column == "left" ? left : right)->filter(fn(one) => one != item)
         let new = rest->insert(at, item)
         return column == "left" ? {left: new, right: right->filter(fn(one) => one != item)} : {right: new, left: left->filter(fn(one) => one != item)}
     }
+    action put(item: int, x: int, y: int) => {spot: "{item} " + (x > 0 and y > 0 and x < 2000 and y < 100 ? "inside" : "outside")}
     action erase(item: int) => {left: left->filter(fn(one) => one != item), right: right->filter(fn(one) => one != item)}
     ```html
     <ol id="left" on:sort.card={place(column: "left")}><k:for n in left><li drag.card={n}>Card {n}</li></k:for></ol>
     <ol id="right" on:sort.card={place(column: "right")}><k:for n in right><li drag.card={n}>Card {n}</li></k:for></ol>
-    <p id="bin" on:drop.card={erase}>Bin</p>
+    <p id="bin" on:drop.card={erase}>Bin</p><p id="spot" on:drop.card={put}>{spot}</p>
     ```
 }
 
@@ -134,7 +141,7 @@ export fn board() => ```html
 ```
 
 // A form that saves itself, with the signs that go with it.
-type Text with [string] { max: 20 }
+type Text with [string] { trim, max: 20 }
 
 component Note {
     text: string = ""
@@ -173,7 +180,7 @@ export fn file(): web.Response => routes.bytes("tea,2\n"->toBytes(), "sales.csv"
 
 view Shell(title: string, content: view.Html) {
     ```html
-    <nav><a href="/one">One</a> <a href="/two?page=2">Two</a> <a href="/order">Order</a> <a href="/file">File</a></nav>
+    <nav><a href="/one">One</a> <a href="/two?page=2">Two</a> <a href="/scripted">Scripted</a> <a href="/order">Order</a> <a href="/file">File</a></nav>
     <div id="player" data-keep>Song</div><main><h1>{title}</h1>{content}</main>{component.links()}
     ```
 }
@@ -196,4 +203,133 @@ export fn wrong(kind: string) => ```html
 
 export fn many(size: int) => ```html
     <k:for n in 0..size>{Row(id: n)}</k:for>
+```
+
+// It counts how often it was seen, and nothing makes it move.
+component Seen {
+    times: int = 0
+    action seen() => {times: times + 1}
+    ```html
+    <p id="seen" on:visible={seen}>Seen {times} times</p>
+    ```
+}
+
+fn broken(): int { throw {type: "Odd", message: "no part"} }
+
+component Never {
+    action fail() { let none = broken() }
+    ```html
+    <p on:visible={fail} on:load={fail}>Never</p>
+    ```
+}
+
+component Failing {
+    ```html
+    <p>{broken()}</p>
+    ```
+}
+
+export fn repeating(kind: string) => ```html
+    <h1>Seen</h1><k:if (kind == "seen")>{Seen()}</k:if><k:if (kind == "fails")>{Never()}</k:if><k:if (kind == "later")>{Failing(later: "Loading")}</k:if>
+```
+
+view Sorry() {
+    ```html
+    <p>Not there now</p>
+    ```
+}
+
+view Beside(part: view.Html) {
+    ```html
+    <h1>Beside</h1>{part}{Tally()}{Seen()}
+    ```
+}
+
+// The page goes on without the part that failed.
+export fn beside(): view.Html {
+    let part = Outer() catch => Sorry()
+    return Beside(part)
+}
+
+component Outer {
+    text: string = ""
+    action save(text: string) => {text: text}
+    ```html
+    <form on:submit={save}><input bind={text}>{broken()}</form>
+    ```
+}
+
+// A record whose own page removes it.
+component Reader {
+    id: int
+    action erase() { let kept = io.writeText("gone-{id}", "x"); component.go("/order") }
+    action take() { let kept = io.writeText("gone-{id}", "x"); component.download("last \u202egpj.csv", "x"->toBytes()) }
+    action only() { let kept = io.writeText("gone-{id}", "x") }
+    ```html
+    <button on:click={erase}>Erase</button> <button on:click={take}>Take</button> <button on:click={only}>Only</button>
+    ```
+}
+
+fn reading(id: int): view.Html {
+    if io.exists("gone-{id}") { throw {type: "NotFound", message: "no such record"} }
+    return Reader(id: id)
+}
+
+export fn reader(id: int): view.Html => reading(id)
+export fn readerText(id: int): web.Response => io.exists("gone-{id}") ? routes.text("gone", http.notFound) : routes.html(Reader(id: id))
+
+// The one that gets the focus takes the first place.
+component Turning {
+    turned: bool = false
+    action turn() => {turned: not turned}
+    ```html
+    <ul><k:for name in turned ? ["b", "a"] : ["a", "b"]><li data-key="{name}"><input id="turn-{name}" aria-label="{name}" on:focus={turn}></li></k:for></ul>
+    ```
+}
+
+export fn turning() => ```html
+    <h1>Turning</h1>{Turning()}
+```
+
+view Scripted() {
+    ```html
+    <h1>Scripted</h1>{Tally()}{component.links()}<script src="/static/own.js"></script>
+    ```
+}
+
+export fn scripted(): view.Html => Scripted()
+
+component Visit {
+    n: int
+    loads: int = 0
+    note: string = ""
+    action loaded() => {loads: loads + 1}
+    action mark(n: int) => {note: "marked {n}"}
+    action touch() => {note: "touched"}
+    ```html
+    <p id="visit" on:load={loaded}>Item {n}, {loads} loads</p><button on:click={mark(n)}>Mark</button><button on:click={touch}>Touch</button><p id="note">{note}</p>
+    <label>Filter <input bind.live.50ms={note} bind.address></label>
+    ```
+}
+
+view Visits(n: int) {
+    ```html
+    <nav><a href="/item/1">First</a> <a href="/item/2">Second</a> <a href="/file" download>Get</a></nav><h1>Item {n}</h1>{Visit(n: n)}{component.links()}
+    ```
+}
+
+export fn item(id: int): view.Html => Visits(id)
+
+// What the page passes in changes at each request.
+component Moving {
+    now: string
+    seen: string = ""
+    action look() => {seen: now}
+    ```html
+    <p id="moving" on:every.1s={look}>{seen}</p>
+    ```
+}
+
+export fn moving(request: http.Request) => ```html
+    <h1>Moving</h1>{Moving(now: request->header("X-Now") ?? "0")}
 ```

@@ -146,6 +146,41 @@ def going(site):
     assert status == 500 and headers["Location"] is None
 
 
+def gone(site):
+    """The action removed the record that its page shows. It still leads on."""
+    script = {"X_KScript_Component": "1"}
+    number = iter(range(1, 100))
+
+    def press(label, at="/reader/", **headers):
+        path = at + str(next(number))
+        status, _, page = site.ask(path)
+        assert status == 200
+        answer = site.press(page, *buttons(page)[label], path=path, **headers)
+        assert site.ask(path)[0] == 404
+        return answer
+
+    for at in ("/reader/", "/reader-text/"):
+        status, headers, _ = press("Erase", at)
+        assert status == 303 and headers["Location"] == "/order"
+        status, _, parts = press("Erase", at, **script)
+        assert status == 200 and re.search(r'<a hidden data-go href="([^"]+)">', parts)[1] == "/order"
+        status, headers, body = press("Take", at)
+        assert (status, body) == (200, "x") and headers["Content-Disposition"].startswith("attachment")
+        status, _, parts = press("Take", at, **script)
+        # The name is as clean as that of any other file.
+        name = re.search(r'data-name="([^"]*)" data-file="eA=="', parts)[1]
+        assert status == 200 and name.isascii() and name.endswith(".csv")
+        assert press("Only", at)[0] == press("Only", at, **script)[0] == 404
+
+
+def beside(site):
+    """A part that fails takes nothing with it that stands beside it."""
+    page = site.ask("/beside")[2]
+    assert "Not there now" in page and page.count("<script") == 1 and page.count("data-show=\"failed\"") == 2
+    status, _, parts = site.press(page, "seen-1", "seen", {"_kind": "-"}, path="/beside", X_KScript_Component="1")
+    assert status == 200 and "Seen 1 times" in parts and "data-live=\"tally-1\"" in parts
+
+
 def misplaced(site):
     assert [site.ask("/wrong/" + kind)[0] for kind in ("none", "form", "table")] == [200, 500, 500]
 
@@ -162,5 +197,5 @@ def large(site):
 
 
 def parts(site):
-    for case in (nested, filled, moved, later, going, misplaced, large):
+    for case in (nested, filled, moved, later, going, gone, beside, misplaced, large):
         case(site)

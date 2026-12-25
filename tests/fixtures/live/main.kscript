@@ -181,6 +181,14 @@ routes {
     get("/two", parts.two)
     get("/wrong/:kind", parts.wrong)
     get("/many/:size", parts.many)
+    get("/repeating/:kind", parts.repeating)
+    get("/beside", parts.beside)
+    get("/reader/:id", parts.reader)
+    get("/reader-text/:id", parts.readerText)
+    get("/item/:id", parts.item)
+    get("/moving", parts.moving)
+    get("/turning", parts.turning)
+    get("/scripted", parts.scripted)
 }
 
 fn counted(): string => "plain"

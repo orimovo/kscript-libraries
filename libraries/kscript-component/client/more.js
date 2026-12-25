@@ -3,7 +3,7 @@
 const TIMEOUT = 30000;
 
 export function start(client) {
-const { heard, fire, settle, remember, restore, visit, morph, controls, setValue, defaultOf, attribute, put, removeAttribute, closest, select, nodeType, release } = client;
+const { heard, fire, arrive, visit, within, shown, morph, controls, setValue, defaultOf, attribute, put, removeAttribute, closest, select, nodeType, release } = client;
 
 // ---- Dragging ---------------------------------------------------------------
 
@@ -47,6 +47,11 @@ document.addEventListener("dragstart", event => {
 });
 const over = event => {
     if (!dragged) return;
+    // An update has taken it away meanwhile.
+    if (!dragged.isConnected) {
+        dragged = null;
+        return mark();
+    }
     const kind = kindOf(dragged);
     const list = taking(event.target, kind);
     if (!list) return mark();
@@ -54,7 +59,7 @@ const over = event => {
     const on = takes(list, kind);
     const at = on.type === "sort" ? placeAt(items(list, kind).filter(item => item !== dragged), event.clientX, event.clientY) : undefined;
     mark(list, at);
-    if (event.type === "drop") fire(list, on, { item: attribute(dragged, "data-item"), ...(at === undefined ? {} : { at }) });
+    if (event.type === "drop") fire(list, on, { item: attribute(dragged, "data-item"), ...(at === undefined ? within(list, event.clientX, event.clientY) : { at }) });
 };
 for (const type of ["dragover", "drop"]) document.addEventListener(type, over);
 document.addEventListener("dragend", () => {
@@ -80,7 +85,8 @@ document.addEventListener("keydown", event => {
     const there = items(list, kind);
     const at = beside ? there.length : there.indexOf(node) + step;
     if (!beside && (on.type !== "sort" || at < 0 || at >= there.length)) return;
-    fire(list, on, { item: attribute(node, "data-item"), ...(on.type === "sort" ? { at } : {}) });
+    const box = list.getBoundingClientRect();
+    fire(list, on, { item: attribute(node, "data-item"), ...(on.type === "sort" ? { at } : within(list, box.left + box.width / 2, box.top + box.height / 2)) });
     say(`${at + 1} / ${there.length + (beside ? 1 : 0)}`);
 });
 
@@ -116,21 +122,24 @@ for (const type of ["dragover", "dragleave", "drop"]) document.addEventListener(
 
 const linked = () => document.querySelector("[data-links]");
 
+// The styles and scripts of a page. They stay loaded, and no update runs one.
+const files = page => String(select(page, "link[rel=stylesheet],script[src]").map(part => attribute(part, "href") ?? attribute(part, "src")));
+const loaded = files(document.documentElement);
+
 // Within the site the next page comes without a full load. It waits in the queue
 // of the presses, so that nothing is lost on the way.
 async function open({ visit: url, back }) {
     let answer = null;
     try { answer = await fetch(url, { headers: { Accept: "text/html" }, signal: AbortSignal.timeout(TIMEOUT) }); } catch { /* The browser says what is wrong. */ }
     const html = answer?.headers.get("content-type")?.startsWith("text/html") && !answer.headers.get("content-disposition");
+    if (answer && !html) answer.body?.cancel();
     const next = html && new DOMParser().parseFromString(await answer.text(), "text/html");
-    const sheets = page => String([...page.querySelectorAll("link[rel=stylesheet]")].map(link => attribute(link, "href")));
     // Another site, a file, or a page of another kind: the browser goes there.
-    if (!next || new URL(answer.url).origin !== location.origin || !next.querySelector("[data-links]") || sheets(next) !== sheets(document)) return location.assign(url);
+    if (!next || new URL(answer.url).origin !== location.origin || !next.querySelector("[data-links]") || files(next.documentElement) !== loaded) return location.assign(url);
     if (!back) {
         history.replaceState({ ...history.state, top: scrollY }, "");
         history.pushState({}, "", answer.url + new URL(url, location.href).hash);
     }
-    shownAt = location.pathname + location.search;
     document.title = next.title;
     document.documentElement.lang = next.documentElement.lang;
     for (const part of select(next.body, "script,style")) part.remove();
@@ -142,20 +151,18 @@ async function open({ visit: url, back }) {
     const start = ["[autofocus]", "h1", "main", "body"].map(what => document.querySelector(what)).find(Boolean);
     if (!start.matches("[autofocus]")) put(start, "tabindex", "-1");
     start.focus({ preventScroll: true });
-    settle(false);
-    back ? restore() : remember();
+    arrive(back);
 }
 
-let shownAt = location.pathname + location.search;
 document.addEventListener("click", event => {
     const link = nodeType(event.target) === 1 && closest(event.target, "a[href]");
     if (!link || !linked() || event.defaultPrevented || event.button || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    if (link.origin !== location.origin || link.download || (link.target && link.target !== "_self") || closest(link, "[data-full]")) return;
-    if (link.hash && link.pathname + link.search === shownAt) return;
+    if (link.origin !== location.origin || link.hasAttribute("download") || (link.target && link.target !== "_self") || closest(link, "[data-full]")) return;
+    if (link.hash && link.pathname + link.search === shown()) return;
     event.preventDefault();
     visit(link.href);
 });
-addEventListener("popstate", () => { if (location.pathname + location.search !== shownAt) visit(location.href, true); });
+addEventListener("popstate", () => { if (location.pathname + location.search !== shown()) visit(location.href, true); });
 
 return { linked, open };
 }

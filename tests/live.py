@@ -37,7 +37,7 @@ def project(root, name, policy=True):
     app = root / name
     shutil.copytree(ROOT / "tests/fixtures/live", app)
     deps = {}
-    for package in "component html http middleware policy query router routes view web".split():
+    for package in "component html http io middleware policy query router routes view web".split():
         shutil.copytree(ROOT / f"libraries/kscript-{package}", app / f"kscript-{package}")
         deps["kscript/" + package] = {"path": "kscript-" + package}
     deps["kscript/routes"]["listen"] = True
@@ -389,7 +389,7 @@ def main():
                                          ("built", [exe, "--serve", "--listen", "127.0.0.1:0"], root, [])):
             kept = root / ("files-" + kind)
             kept.mkdir()
-            with listening([*command, "--write", kept, *last], cwd) as (_, address):
+            with listening([*command, "--write", kept, "--read", kept, *last], cwd) as (_, address):
                 site = Site(address)
                 seals(site)
                 records(site)

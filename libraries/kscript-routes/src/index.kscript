@@ -415,6 +415,13 @@ fn live(request: http.Request, status: http.StatusCode, page: component.Reply, h
     return http.respond(request, status, page.body, contentType: "text/html", headers: headers->set("Content-Security-Policy", component.policy), cookies: cookies, setCookie: setCookie) catch HttpResponse => null
 }
 
+// An action is over and leads on, though its page cannot be drawn any more.
+fn onward(request: http.Request): bool? {
+    let page = component.left()
+    if page == null => return null
+    return live(request, page.status, page, {}, [], "") ?? http.respond(request, page.status, page.body, contentType: "text/html")
+}
+
 fn script(request: http.Request): bool {
     let text = component.script(request.path)
     if text == null or not (request.method in [http.Method.GET, http.Method.HEAD]) => return http.respond(request, http.notFound)
@@ -434,7 +441,7 @@ export fn handleJson(self: Scope, value: any): bool {
 @internal
 export fn handleRedirect(self: Scope, value: Redirect): bool {
     if not matches(self) { return finish(self) }
-    return http.respond(self.request, value.status, location: value.location, setCookie: value.setCookie ?? "")
+    return onward(self.request) ?? http.respond(self.request, value.status, location: value.location, setCookie: value.setCookie ?? "")
 }
 
 /// Serves the files of the `--public` folder, such as
@@ -470,6 +477,8 @@ export fn handle(self: Scope, value: web.Response): bool {
         if sent != null => return sent
         if page.live or page.status != http.ok => return http.respond(self.request, status, page.body, contentType: "text/html", headers: value.headers ?? {}, cookies: value.cookies ?? [], setCookie: value.setCookie ?? "")
     }
+    let next = onward(self.request)
+    if next != null => return next
     let expose: bool = value.expose ?? false
     let body = value.status >= http.internalServerError and not expose ? "" : value.body
     return http.respond(self.request, value.status, body, contentType: value.contentType, location: value.location ?? "", setCookie: value.setCookie ?? "", headers: value.headers ?? {}, cookies: value.cookies ?? [], expose: expose)
@@ -639,6 +648,8 @@ export fn finish(self: Scope): bool {
 /// err.message, and fatal codes never reach this hook.
 @internal
 export fn fail(self: Scope, err: map): bool {
+    let next = onward(self.request)
+    if next != null => return next
     let kind = err.type
     // `web.refuse` and a refused write name the fields they mean.
     let named: list = err->get("errors", []) catch => []
@@ -658,6 +669,8 @@ export fn fail(self: Scope, err: map): bool {
 /// reply but the 404 is JSON with a message that says what to do.
 export fn reject(self: Scope, name: string): bool {
     let request = self.request
+    let next = onward(request)
+    if next != null => return next
     if self.params->has(name) { return http.respond(request, http.notFound) }
     if name == "body" and not (request.method in [http.Method.GET, http.Method.HEAD]) {
         let body = web.body(self.request)
@@ -683,5 +696,5 @@ export fn invalid(self: Scope, err: map): bool {
 /// A provider returned nothing for a parameter that needs a value, such as
 /// `user: auth.User` without a valid bearer token.
 export fn unauthorized(self: Scope, name: string): bool {
-    return http.respond(self.request, http.unauthorized)
+    return onward(self.request) ?? http.respond(self.request, http.unauthorized)
 }

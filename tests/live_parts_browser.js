@@ -139,6 +139,8 @@ module.exports = ({ origin, open, done, until, text, component, focused, LIVE })
         await stand([1, 2], [4, 3]);
         await card(4).dragTo(page.locator("#bin"));
         await stand([1, 2], [3]);
+        await card(1).dragTo(page.locator("#spot"));
+        await is(page, "#spot", "1 inside");
         assert.equal(await page.locator("[data-over],[data-before],[data-after],[data-dragging]").count(), 0);
         // The keyboard does the same, and the card keeps the focus.
         await card(1).focus();
@@ -202,6 +204,7 @@ module.exports = ({ origin, open, done, until, text, component, focused, LIVE })
         const [given] = await Promise.all([page.waitForEvent("download"), button(page, "Give").click()]);
         assert.equal(fs.readFileSync(await given.path(), "utf8"), "tea,1\n");
         await Promise.all([saves(page, name), button(page, "Fetch").click()]);
+        if (name === "webkit") await page.goto(origin + "/going");
         // A new input that asks for the focus has it, and what is kept stays.
         await button(page, "Edit").click();
         await is(page, "#count", "1");
@@ -233,6 +236,13 @@ module.exports = ({ origin, open, done, until, text, component, focused, LIVE })
         await button(page, "Row 1 is 2").waitFor();
         // A file is a download, a page of another layout a full load.
         await Promise.all([saves(page, name), page.getByRole("link", { name: "File" }).click()]);
+        if (name === "webkit") await page.goto(origin + "/one");
+        // So is one with a script of its own.
+        await page.getByRole("link", { name: "Scripted" }).click();
+        await is(page, "h1", "Scripted");
+        assert.equal(await page.evaluate(() => window.stays), undefined);
+        await page.goto(origin + "/one");
+        await page.evaluate(() => { window.stays = true; });
         await page.getByRole("link", { name: "Order" }).click();
         await is(page, "h1", "Order");
         assert.equal(await page.evaluate(() => window.stays), undefined);
@@ -259,5 +269,148 @@ module.exports = ({ origin, open, done, until, text, component, focused, LIVE })
         await page.context().close();
     }
 
-    return { nested, events, clock, views, dragging, signs, going, links, still };
+    // What failed, or changes nothing in the page, is asked for once.
+    async function repeating(browser) {
+        for (const [kind, posts] of [["seen", 1], ["fails", 2], ["later", 1]]) {
+            const page = await open(browser, "/repeating/" + kind);
+            await until(() => page.posts.length >= posts, "the first press");
+            await page.waitForTimeout(700);
+            assert.equal(page.posts.length, posts, kind);
+            await done(page);
+        }
+    }
+
+    // A key is for what has the focus first.
+    async function keys(browser) {
+        const page = await open(browser, "/keys");
+        await is(page, "#last", "loaded");
+        const cell = page.getByRole("textbox", { name: "Cell" });
+        await cell.fill("abc");
+        await cell.press("Home");
+        await page.keyboard.press("Delete");
+        assert.equal(await cell.inputValue(), "bc");
+        await page.keyboard.press("Enter");
+        await page.waitForTimeout(200);
+        assert.equal(await text(page, "#last"), "loaded");
+        await button(page, "Choose").press("Enter");
+        await is(page, "#last", "chosen");
+        await button(page, "Choose").press("Delete");
+        await is(page, "#last", "deleted");
+        await page.locator("#row").press("Enter");
+        await is(page, "#last", "entered");
+        // A key that is held down waits for its answers.
+        await page.route(LIVE, async route => { await new Promise(end => setTimeout(end, 100)); await route.fallback(); });
+        await page.locator("#row").focus();
+        const before = page.posts.length;
+        for (let i = 0; i < 40; i++) await page.keyboard.down("j");
+        await page.keyboard.up("j");
+        await is(page, "#last", "next");
+        await page.waitForTimeout(300);
+        assert.ok(page.posts.length - before < 20, String(page.posts.length - before));
+        assert.equal(await page.locator("[data-show]:visible").count(), 0);
+        await page.unroute(LIVE);
+        // The place counts what is scrolled away.
+        await page.evaluate(() => {
+            const box = document.querySelector("#scroll");
+            Object.assign(box.style, { height: "50px", overflow: "auto" });
+            box.firstElementChild.style.height = "2000px";
+            box.scrollTop = 900;
+        });
+        await page.locator("#scroll").click({ position: { x: 5, y: 5 } });
+        await is(page, "#last", "deep");
+        await done(page);
+    }
+
+    // What the client does with the focus and the pointer is no event of a person.
+    async function pointers(browser) {
+        const page = await open(browser, "/turning");
+        await page.locator("#turn-b").focus();
+        await until(async () => (await page.locator("li input").first().getAttribute("id")) === "turn-b", "the new place");
+        await page.waitForTimeout(300);
+        assert.equal(page.posts.length, 1);
+        assert.ok(await focused(page.locator("#turn-b")));
+        // A menu may take the end of a right click.
+        await page.goto(origin + "/search");
+        await page.locator("h1").hover();
+        await page.mouse.down({ button: "right" });
+        await page.getByRole("searchbox", { name: "Search" }).focus();
+        await page.keyboard.type("bre");
+        await is(page, "#count", "1 found");
+        await done(page);
+    }
+
+    // The record is gone, so the page is too.
+    async function gone(browser, name) {
+        const id = { chromium: 900, firefox: 910, webkit: 920 }[name] + (await browser.version()).length * 1000 + Math.floor(Math.random() * 1e6);
+        const page = await open(browser, "/reader/" + id);
+        await button(page, "Erase").click();
+        await page.waitForURL(origin + "/order");
+        await page.goto(origin + "/reader/" + (id + 1));
+        const loaded = page.waitForResponse(response => response.status() === 404 && response.request().method() === "GET");
+        await button(page, "Only").click();
+        await loaded;
+        assert.equal(page.posts.length, 2);
+        await done(page);
+    }
+
+    // Another page of the same kind by a link is a page of its own.
+    async function items(browser, name) {
+        const page = await open(browser, "/item/1");
+        await is(page, "#visit", "Item 1, 1 loads");
+        await page.waitForFunction(() => performance.getEntriesByType("resource").some(entry => entry.name.includes("/_live/more.")));
+        await page.getByRole("link", { name: "Second" }).click();
+        await is(page, "#visit", "Item 2, 1 loads");
+        // A press belongs to the page that it was made on, also if the person
+        // has gone back since.
+        await page.route(LIVE, async route => { await new Promise(end => setTimeout(end, 400)); await route.fallback(); });
+        await page.getByRole("textbox", { name: "Filter" }).fill("tea");
+        await page.waitForTimeout(150);
+        await button(page, "Mark").click();
+        await page.goBack();
+        await is(page, "#visit", "Item 1, 1 loads");
+        assert.ok(page.posts.slice(2, 4).every(post => new URL(post.url()).pathname === "/item/2"), page.posts.map(post => post.url()).join());
+        assert.equal(page.url(), origin + "/item/1");
+        await page.unroute(LIVE);
+        // A button of the page that somebody leaves presses nothing on the next.
+        await page.route(/\/item\/2$/, async route => { await new Promise(end => setTimeout(end, 300)); await route.fallback(); });
+        await page.getByRole("link", { name: "Second" }).click();
+        await button(page, "Touch").click();
+        await is(page, "#visit", "Item 2, 1 loads");
+        await page.waitForTimeout(200);
+        assert.equal(await text(page, "#note"), "");
+        // The browser asks once for a file that a link gives.
+        if (name !== "webkit") {
+            const asked = [];
+            page.on("request", request => { if (request.url().endsWith("/file")) asked.push(request); });
+            await Promise.all([page.waitForEvent("download"), page.getByRole("link", { name: "Get" }).click()]);
+            assert.ok(asked.length < 2);
+        }
+        await done(page);
+    }
+
+    // A timer whose page has moved on says nothing to a person who did nothing.
+    async function moving(browser) {
+        const page = await open(browser, "/moving");
+        let now = 0;
+        await page.route(LIVE, route => route.continue({ headers: { ...route.request().headers(), "x-now": String(++now) } }));
+        await until(async () => {
+            assert.equal(await page.locator("[data-show=changed]:visible").count(), 0);
+            return page.posts.length > 2;
+        }, "the clock");
+        await done(page);
+    }
+
+    // A form that saves itself leaves the space that somebody has just typed.
+    async function spaces(browser) {
+        const page = await open(browser, "/note");
+        await page.getByRole("textbox", { name: "Text" }).click();
+        await page.keyboard.type("green ");
+        await is(page, "#saved", "1 green");
+        await until(() => page.locator("#unsent").isHidden(), "the end of the sign");
+        await page.keyboard.type("tea");
+        await is(page, "#saved", "2 green tea");
+        await done(page);
+    }
+
+    return { nested, events, repeating, keys, pointers, gone, items, moving, spaces, clock, views, dragging, signs, going, links, still };
 };
