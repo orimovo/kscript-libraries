@@ -11,13 +11,13 @@
       "manifest": {
         "name": "kscript/component",
         "parts": {
-          "client.kscript": "4d1512bcb0b5fe70386006635400f13d164369bbf544d63bbc484080976f1360",
-          "types.kscript": "d37a2b0c395b5caac958a34e77a9d5bf7b11797775d9a3902d1e7066cb6fb4c5"
+          "client.kscript": "984292f052c83add70a4986fb17eb3e0f6cafba190bd67545ae1bef6d00a0953",
+          "types.kscript": "dac308f49ae19abb97a92b3ddc7c5eae5bc1b372dd8a1779fdcd4394ca9c331e"
         },
-        "sha256": "5d2e64d440ac9314772ad3892b41a953ac93568426fdbc3ed45fefd4da93df40",
-        "version": "0.1.0-rc.9"
+        "sha256": "398ef4856c08e41107f6ca250b03f3c0eb39fed4a06bc398685409f0c5ba465d",
+        "version": "0.1.0-rc.10"
       },
-      "sha256": "7ab09fa3208ab57db8ffc54e61c359d1f57028ae8752b578502022de1fa2af1e"
+      "sha256": "ec1e2db4d163b70c260161937bb8a7fee56deb5adc1f00ab336bf2844c5bd5a1"
     },
     "kscript-html/src/index.kscript": {
       "imports": {},
@@ -100,10 +100,10 @@
       "manifest": {
         "listenDelegated": true,
         "name": "kscript/routes",
-        "sha256": "abb629395bae58bc9436ad84dbdc3a819afa00fa551431dd8014bbb031410f06",
-        "version": "0.6.0-rc.14"
+        "sha256": "27f1310e5377e8bb7461db930aac47efade8a9d62959a7dd80b5d069f6cc5b88",
+        "version": "0.6.0-rc.15"
       },
-      "sha256": "8aecd0a0e29d68565cbbb6c7294442dbf1349aa1a0567e6bb7be28e355457763"
+      "sha256": "9bd4d6c2abfe80371032833f7f93e5bfbb76636dfb22a53fcceefcc8ed4e7732"
     },
     "kscript-view/src/index.kscript": {
       "imports": {
@@ -111,10 +111,10 @@
       },
       "manifest": {
         "name": "kscript/view",
-        "sha256": "5d39da6da9bb9d3e758c3c44f6f2ff5a58326ac186afecf069b7ef6d985f81cd",
-        "version": "0.1.0-rc.9"
+        "sha256": "656ba937d07ab99e97337f7462545c46cfc025b5da014766df9b3a1f52704378",
+        "version": "0.1.0-rc.10"
       },
-      "sha256": "7aaba82e71fa964fe9276f70101fe1ad630e7afe9e64a91035aa5dba92522c01"
+      "sha256": "cca520e783f8f15c97dafcfaf661a9061445dca85b929b299f33cd7d94af2992"
     },
     "kscript-web/src/index.kscript": {
       "imports": {

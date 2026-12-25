@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 from urllib.parse import urlencode
 
+import newer
 from browser_auth import configure, sign_in_with_chromium
 from web import listening
 from webstack import FORM, ROOT, SUFFIX, run
@@ -34,6 +35,7 @@ def prepare(cli, app):
     for name, dep in spec["dependencies"].items():
         if name.startswith("kscript/"):
             shutil.copytree(ROOT / "libraries" / dep["path"], app / dep["path"])
+            newer.loosen(app / dep["path"])
     # Remove each service delegation independently.
     for dep in spec["dependencies"].values():
         if dep.pop("service", False):
@@ -224,6 +226,8 @@ if __name__ == "__main__":
     parser.add_argument("provider", type=Path)
     parser.add_argument("--browser", action="store_true")
     args = parser.parse_args()
+    if not newer.understands(args.cli.resolve()):
+        raise SystemExit
     with tempfile.TemporaryDirectory() as directory:
         verify(args.cli.resolve(), args.provider.resolve(), Path(directory).resolve(), args.browser)
     print("Reading list passed locked VM, standalone, guards, persistence, worker and package replacement")

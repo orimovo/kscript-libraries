@@ -8,7 +8,7 @@ The extension looks for `~/.kscript/bin/kscript` (`kscript.exe` on Windows). For
 
 - **KScript: New Script** creates a `.kscript` file with a runnable example. **New Project** runs `kscript make app` with the chosen CLI, API, full-stack or web profile in a new directory. Neither command overwrites an existing file or directory.
 - **Run Script** (Ctrl+F5) saves the active file and runs it as a terminal task. Runtime errors stay in the terminal.
-- **Debug Script** or **Start Debugging** (F5) launches the active file with `kscript debug --env dev`. Choose **KScript** if prompted. The generated launch configuration uses `${file}` and requires a developer CLI with debugger support.
+- **Debug Script** or **Start Debugging** (F5) launches the active file with `kscript debug --env dev`. Choose **KScript** if prompted. See [Debug a program](#debug-a-program).
 - **Check File** saves the active file and checks its dependency graph. Errors appear in Problems. A message about a different file includes its path.
 - **Format Document** formats the current buffer through the developer CLI. Review and save the result normally.
 - **Run Tests** discovers `*.test.kscript` files across the workspace. Use **Run Tests in This File** or select a file in the Testing view. The CLI executes a file at a time. The Testing output lists individual cases, output and failures. A dirty test file is saved before execution.
@@ -20,11 +20,46 @@ The extension looks for `~/.kscript/bin/kscript` (`kscript.exe` on Windows). For
 
 Set `kscript.codeLens.enabled` to `false` to hide Run, Debug, test and reference actions above the code.
 
+## Debug a program
+
+Click in the margin for a breakpoint and press F5. A program that reads files, connects or answers web requests needs rights. List them in `.vscode/launch.json`:
+
+```json
+{
+  "type": "kscript", "request": "launch", "name": "Shop",
+  "program": "${workspaceFolder}/main.kscript",
+  "grants": ["--read", "data", "--listen", "127.0.0.1:8000"]
+}
+```
+
+A project cannot give itself a right. Before the program starts, the editor lists what it asks for, with full paths:
+
+| Answer | Meaning |
+| --- | --- |
+| **Allow Once** | For this start |
+| **Always for This Folder** | Until a right, the program or the folder changes. Not offered for `--exec`, `--service` and `--edit` |
+| **Cancel** | Nothing starts |
+
+**KScript: Forget Rights Given While Debugging** makes the editor ask again.
+
+| Field | Meaning |
+| --- | --- |
+| `program` | A `.kscript` file of the project, or the open one |
+| `args` | Words for the script's `main` |
+| `stopOnEntry` | Pause at the first statement |
+| `grants` | `--read`, `--write`, `--edit`, `--public`, `--read-env`, `--connect`, `--listen`, `--port`, `--serve`, `--service`, `--exec` |
+| `cwd` | A folder of the project. Without it, the folder of the nearest `kscript.json` |
+| `env` | Values for names that `--read-env` allows |
+| `environment` | `dev` or `local` |
+| `locked` | Stop when the lock differs |
+
+`${env:NAME}` is refused: use `"grants": ["--read-env", "NAME"]`, so that you are asked.
+
 ## Exploring code
 
 With a current developer CLI and `kscript/lsp` 0.2.0, the editor provides completion details, signature help, type and parameter hints, semantic highlighting, folding, the Outline, hover documentation and links to relative KScript imports. Use F12 to jump to a definition, **Go to Type Definition** for a type, Shift+F12 to find references and F2 to rename a symbol. The lightbulb offers eligible `let` and `var` fixes. Go to Symbol in Workspace searches open KScript buffers by default. Renaming a script within its directory updates direct relative imports in open buffers in that directory.
 
-Open **KScript** in the activity bar to follow the caret or highlighted completion. **Search Docs** finds built-in types, properties and methods offline. Selecting a result pins the entry. Open the popup to inspect a worked example and follow links between entries. Use the pin button to resume following the caret. On VS Code versions with MCP providers, the extension also offers **KScript Docs** to agent clients. The CLI checks the project's tool selection before serving its read-only catalogue.
+Open **KScript** in the activity bar to follow the caret or highlighted completion. **Search Docs** finds built-in types, properties and methods offline. Selecting a result pins the entry. Open the popup to inspect a worked example and follow links between entries. Use the pin button to resume following the caret. The extension also offers the assistant server `kscript mcp` to agents, one for each trusted folder: as **KScript Docs** in VS Code, as `kscript` in Cursor. The CLI checks the project's tool selection first. No settings file is written.
 
 The extension uses `kscript lsp --env dev` over local standard I/O. Click **KScript** in the status bar to see the connection log. Run **KScript: Restart Language Server** after replacing the executable. Older servers continue to provide completion and diagnostics.
 
@@ -34,13 +69,22 @@ The server handles up to 64 open files and 1 MiB per message. Only trust reviewe
 
 ### Navigate a project
 
-With a developer CLI supporting project navigation, run **KScript: Select Project for Navigation** and choose the trusted folder containing your entry scripts. This grants the language server read access for this session using `kscript lsp --workspace FOLDER --env dev`. Opening a document never grants access. Choose **Open files only** to stop indexing.
+The language server reads the folders of a trusted window, up to 8 of them (`kscript lsp --workspace FOLDER --env dev`). It never runs or writes your files.
+
+| You want | Do this |
+| --- | --- |
+| Problems in closed files that an open one imports | Nothing. They are listed under their own file |
+| One folder only, for this session | **KScript: Select Project for Navigation** |
+| Open files only, for this session | The same command, **Open files only** |
+| Open files only, always | Set `kscript.project.auto` to `false` in your user settings |
+
+A workspace cannot set `kscript.project.auto`, and opening a document never adds a folder. Without a folder, an import of a closed file is marked as information and the rest of the file is still checked.
 
 F12 on an import opens its module. Go to Symbol in Workspace, definitions, direct references and rename now include closed sources in the checked graphs. Unsaved buffers take precedence. F2 previews edits after rechecking the affected graphs. If you rename a script in the same directory, the editor can update checked relative imports in closed files too. Review the edits and refresh affected development locks before committing. The server never runs scripts or writes files.
 
-The server considers the first 64 non-hidden top-level scripts in filename order in directories with up to 4,096 entries. Each entry must pass development selection, any existing development lock and compilation. The snapshot includes resolved imports and contract parts, up to 512 files and 4 MiB of source across graphs. Keep paths stationary. Linked paths, stale closed sources and conflicting declarations can block edits. F2 supports up to 1,024 occurrences within the message budget. Field and enum member renames, exported parameter labels and extension methods are excluded.
+The server holds up to 8 projects. In each it starts from the first 64 scripts beside `kscript.json` and from the tests, and reads up to 512 files and 4 MiB. Linked paths and conflicting declarations can block edits. F2 supports up to 1,024 occurrences within the message budget. Field and enum member renames, exported parameter labels and extension methods are excluded.
 
-Run **KScript: Restart Language Server** after saving changes to disk, moving files or changing dependencies. Use **Check File** to check the saved graph.
+New, renamed, deleted and changed files are followed by themselves. A server older than the extension reads the project once: run **KScript: Restart Language Server** there after a change on disk.
 
 ## Maintainers
 
@@ -69,7 +113,7 @@ Type `f` on a blank statement line inside a function and select **for** or **for
 
 ### Edit library blocks
 
-Save your direct imports and run **KScript: Select Project for Navigation** in a trusted workspace. Choose the project folder so the developer CLI can resolve the imported signatures. Repeat after changing imports. With a CLI supporting library blocks, request completion in a named header such as `model User(`, after a field name and colon, or after `fn ` inside the model. Accept a method to start editing its body.
+In a trusted workspace the server resolves the imported signatures. With a CLI supporting library blocks, request completion in a named header such as `model User(`, after a field name and colon, or after `fn ` inside the model. Accept a method to start editing its body.
 
 For an imported library named `policy`, start `export policy SignedIn { fn al` and request completion. If the library declares `requiredAllowed(self: Policy, verified: bool): bool`, accepting the method inserts `allowed(verified: bool)` and puts the cursor in its body. An existing return annotation or body stays intact. The method runs when called. For example, another file can import the same library and the policy file as `policies`, bind `let guard = policies.SignedIn()` and call `guard->allowed(true)`.
 

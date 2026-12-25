@@ -346,6 +346,41 @@ jobs:
           chmod 700 target/native/kscript-services-linux-x64
           python3 -B examples/relay/check.py toolchain/target/release/kscript target/native/kscript-services-linux-x64
 
+  # What the web libraries cost a deployed application: instructions to start and
+  # for each request, and memory. kscript-lang measures the same against the same
+  # baseline, but only once a catalogue is published. Then it is too late: the
+  # raise fails, and every later library waits behind it.
+  cost:
+    needs: [discover, catalog]
+    env:
+      KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
+      KSCRIPT_FAST_TARGET: x86_64-unknown-linux-musl
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: orimovo/kscript-lang
+          ref: ${{ needs.discover.outputs.compiler }}
+          path: toolchain
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: library-catalog
+          path: target/catalog
+      - name: Install the instruction profiler
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends valgrind
+      - name: Build kscript as it is released
+        working-directory: toolchain
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --locked --release --features host,mcp,fmt,lsp,debug,ide,fast-build --bins
+      - name: Compare deployed web applications with their baseline
+        working-directory: toolchain
+        run: python3 -B tools/deployed.py --kscript target/release/kscript --backends fast
+
   versions:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -361,7 +396,7 @@ jobs:
   # The one check the shared Mergify queue requires (orimovo/mergify-config).
   ci-ok:
     if: always()
-    needs: [discover, build, catalog, companion-linux, companions, desktop, libraries, view-releases, relay, versions]
+    needs: [discover, build, catalog, companion-linux, companions, desktop, libraries, view-releases, relay, cost, versions]
     permissions:
       actions: read
     runs-on: ubuntu-24.04

@@ -6,7 +6,7 @@ Optional source packages for [KScript](https://github.com/orimovo/kscript-lang).
 | --- | --- |
 | [kscript/run](libraries/kscript-run/README.md) | Named environments, startup steps, reloads and managed services |
 | [kscript/convert](libraries/kscript-convert/README.md) | Read and write JSON, YAML and CSV as lists and maps, with the line of an error |
-| [kscript/mcp](libraries/kscript-mcp/src/index.kscript) | JSON-RPC replies and read-only catalogue discovery |
+| [kscript/mcp](libraries/kscript-mcp/src/index.kscript) | The assistant server of `kscript mcp`: search and read the docs, look names up, check, format and run code |
 | [kscript/lsp](libraries/kscript-lsp/src/index.kscript) | Language server capabilities, signatures, navigation, refactors, tokens and editor replies |
 | [kscript/chrome](libraries/kscript-chrome/README.md) | Chrome syntax highlighting for GitHub and web examples |
 | [kscript/ide](libraries/kscript-ide/README.md) | VS Code extension with generated snippets, Add Import, Make, offline docs, tests and debugger |
@@ -38,7 +38,7 @@ The [notebook walkthrough](examples/notebook/README.md) builds an API with a pri
 
 | Application need | Packages |
 | --- | --- |
-| Database transactions, migrations and typed models | [sql](libraries/kscript-sql/README.md), [migration](libraries/kscript-migration/README.md), [orm](libraries/kscript-orm/README.md) |
+| Database transactions, migrations and typed models | [sql](libraries/kscript-sql/README.md), [migration](libraries/kscript-migration/README.md), [orm](libraries/kscript-orm/README.md), [database](libraries/kscript-database/README.md) for the tables of your models |
 | Browser sessions with values, tokens for programs, mailed sign-in links, account recovery and administration, random tokens and password hashing | [auth](libraries/kscript-auth/README.md), [crypto](libraries/kscript-crypto/README.md), [account forms and separate mail sender](examples/browser-auth/README.md), [sign-in links and account settings](examples/accounts/README.md), [a guest's basket and tokens for programs](examples/basket/README.md) |
 | API contracts, route listings and JSON strings | [openapi](libraries/kscript-openapi/README.md), [json](libraries/kscript-json/README.md) |
 | Invoices, reports and letters as PDF, Word, HTML, Markdown or plain text | [document](libraries/kscript-document/README.md), [pdf](libraries/kscript-pdf/README.md), [word](libraries/kscript-word/README.md), [invoice](libraries/kscript-invoice/README.md), from KScript 0.17.0. See [an invoice to download and to save](examples/invoice/README.md) |

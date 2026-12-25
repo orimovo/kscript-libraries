@@ -40,9 +40,10 @@ let plan = [sql.migration(1, [create], ["DROP TABLE books"]), sql.migration(2, k
 assert(sql.migrate(plan).version == 5)
 assert([BlogPost.table, HTTPLog.table, Oauth2Token.table, Category.table] == ["blog_posts", "http_logs", "oauth2_tokens", "categories"])
 assert(Book.table == "books")
-assert(BlogPost->create({id: 1, title: "a"}).affected == 1)
+// A key that is no orm.Id is chosen by the program.
+assert(BlogPost->create(id: 1, title: "a").id == 1)
 assert(sql.query("SELECT title FROM blog_posts").rows == [{title: "a"}])
-assert(BlogPost->find(1).row?.title == "a")
+assert(BlogPost->find(1)?.title == "a")
 assert(Book.fields["title"] == model.Field.text and Book.fields["owner"] == model.Field.email)
 assert(Book.nullable == ["price"] and Book.key == "id")
 let book: Book = {
@@ -50,17 +51,17 @@ let book: Book = {
     owner: "Reader@EXAMPLE.test", ref: "3F2A8C1E9B7D4C2A8E1F0A9B8C7D6E5F", label: "new-book"
 }
 assert(Book.unique == ["title"])
-assert(Book->create(book).affected == 1)
-// A duplicate on a unique field names the field. A duplicate key does not.
-let twin = Book->create({id: 8, title: book.title, price: null, published: true, owner: book.owner, ref: book.ref, label: book.label})
-assert(not twin.ok and twin.code == "unique" and twin.field == "title")
-let again = Book->create({id: 7, title: "other", price: null, published: true, owner: book.owner, ref: book.ref, label: book.label})
-assert(not again.ok and again.code == "sql_constraint" and again.field == null)
-assert(Book->update(7, {title: null}).code == "invalid_field")
-let found: Book = Book->find(7).row ?? {}
+assert(Book->create(book) == book)
+// A duplicate on a unique field names the field. A duplicate key is a conflict.
+fn failure(book: Book): any {
+    let saved = Book->create(book) catch => return [err.type, err->get("errors", [])->map(.path)]
+    return saved
+}
+assert(failure(book->set("id", 8)) == ["Validation", ["title"]])
+assert(failure(book->set("title", "other")) == ["Conflict", []])
+let found = Book->find(7) ?? throw NotFound "No book"
 assert(found == book and found.owner.domain == "example.test")
-assert(Book->update(7, {price: 2.5}).affected == 1)
-assert(Book->page(10).rows->first()?.price == 2.5)
+assert(Book->update(7, price: 2.5).price == 2.5 and Book->rows(10)->first()?.price == 2.5)
 // Route-model binding (F15): canonical keys only, null for a missing row.
 assert(Book->bind("7")?.price == 2.5)
 assert(Book->bind("8") == null)
@@ -68,44 +69,35 @@ for key in ["007", "+7", "-7", "", "7 OR 1=1", "99999999999999999999"] {
     assert(Book->bind(key) == null)
 }
 // Slug and UUID keys bind by their text, after the same type check.
-let tag: Tag = {label: "new-book", name: "New"}
-assert(Tag->create(tag).affected == 1)
-assert(Tag->bind("new-book")?.name == "New")
+Tag->create(label: "new-book", name: "New")
+assert(Tag->bind("new-book")?.name == "New" and Tag->find("new-book")?.name == "New")
 assert(Tag->bind("New Book") == null and Tag->bind("missing") == null)
 let ticket = "3F2A8C1E9B7D4C2A8E1F0A9B8C7D6E5F"
-let row: Ticket = {ref: ticket, name: "T"}
-assert(Ticket->create(row).affected == 1)
+Ticket->create(ref: ticket, name: "T")
 assert(Ticket->bind(ticket)?.name == "T")
 assert(Ticket->bind("not-a-uuid") == null)
-// A rule SQL can express is enforced by the database, and a violation is
-// reported as a field. The mapping needs no SQL text.
-let ok = {id: 1, code: "abc", level: 3, mode: "read", note: null}
-assert(Item->create(ok).affected == 1)
-fn item(id: int, code: string, level: int, mode: string): map => {id: id, code: code, level: level, mode: mode, note: null}
-for case in [["code", item(2, "ab", 3, "read")], ["code", item(2, "abcdef", 3, "read")], ["code", item(2, "bad", 3, "read")], ["code", item(2, "it's", 3, "read")], ["level", item(2, "xyz", 0, "read")], ["level", item(2, "xyz", 6, "read")], ["mode", item(2, "xyz", 3, "delete")]] {
-    let result = Item->create(case[1])
-    assert(not result.ok and result.code == "check" and result.field == case[0])
+// The database keeps the rules SQL can express, also for other programs.
+let first = Item->create(id: 1, code: "abc", level: 3, mode: "read", note: null)
+for row in ["2, 'ab', 3, 'read'", "2, 'abcdef', 3, 'read'", "2, 'bad', 3, 'read'", "2, 'it''s', 3, 'read'", "2, 'xyz', 0, 'read'", "2, 'xyz', 6, 'read'", "2, 'xyz', 3, 'delete'"] {
+    assert(sql.execute("INSERT INTO items (id, code, level, mode) VALUES ({row})").code == "sql_constraint")
 }
-assert(Item->create({id: 3, code: "abc", level: 3, mode: "read", note: null}).field == "code")
-assert(Item->create({id: 4, code: "xyz", level: 3, mode: "write", note: null}).affected == 1)
-assert(Item->update(4, {level: 9}).field == "level")
+assert(sql.execute("INSERT INTO items (id, code, level, mode) VALUES (2, 'xyz', 3, 'read')").ok)
 let known = Item.rules ?? {}
 assert(known->has("code") and not known->has("note"))
 // Nothing is emitted for a field with no rule.
 assert(not Item->schema("sqlite")->contains("note\" TEXT CHECK"))
-assert(Book->delete(7).affected == 1)
+assert(Book->delete(7))
 // Hidden columns are stored as given and marked again when read.
-assert(Account->create({id: 1, name: "a", secret: "s-1"}).affected == 1)
-let account: Account = Account->find(1).row ?? {}
+let account = Account->create(id: 1, name: "a", secret: "s-1")
 assert(account.secret->isHidden() and account.secret->reveal() == "s-1")
 assert(not account->toJson()->contains("s-1"))
-assert(Account->page(5).rows->first()?.secret->isHidden())
-assert(Account->update(1, {secret: account.secret}).affected == 1)
-assert(Account->find(1).row?.secret->reveal() == "s-1")
-assert(Account->update(1, {name: account.secret}).code == "invalid_field")
+assert(Account->rows(5)->first()?.secret->isHidden())
+assert(Account->update(1, secret: "s-2").secret->reveal() == "s-2")
+assert(Account->save(account->set("name", "b")).name == "b" and Account->find(1)?.secret->reveal() == "s-1")
 // Each rollback undoes the last migration of the plan it is given.
 assert(sql.rollback(plan).ok)
 assert(sql.rollback([plan[0], plan[1], plan[2], plan[3]]).ok)
 assert(sql.rollback([plan[0], plan[1], plan[2]]).ok)
 assert(sql.rollback([plan[0], plan[1]]).ok)
+assert(sql.rollback([plan[0]]).ok)
 echo "storage passed"

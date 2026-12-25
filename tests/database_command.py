@@ -1,0 +1,383 @@
+"""kscript db: write, run, undo and check migrations, and open a SQLite file of another program.
+
+    python3 -B tests/database_command.py KSCRIPT SERVICES
+
+Set KSCRIPT_TEST_POSTGRES to a disposable empty PostgreSQL database to include it.
+"""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+
+import newer
+
+ROOT = Path(__file__).resolve().parents[1]
+HEAD = 'import "kscript/orm" as orm\nimport "kscript/database" as database\n'
+FIRST = """
+orm Author { id: orm.Id, name: string(unique), books: orm.HasMany<Book> }
+orm Book { id: orm.Id, author_id: Author.Id(cascade), title: string, pages: int?, note: string? = null, tags: orm.ManyToMany<Tag> }
+orm Tag { id: orm.Id, name: string, books: orm.ManyToMany<Book> }
+"""
+# A renamed field, a new required one, another delete rule, one that is no
+# longer empty, one that is unique now, and a new table.
+SECOND = """
+orm Author { id: orm.Id, name: string(unique), born: int, books: orm.HasMany<Book> }
+orm Book { id: orm.Id, author_id: Author.Id, title: string(unique), pages: int = 7, text: string? = null, tags: orm.ManyToMany<Tag> }
+orm Tag { id: orm.Id, name: string = "it's \\"new\\" \\{tag\\} \\\\", books: orm.ManyToMany<Book> }
+orm Loan { id: orm.Id, book_id: Book.Id?(setNull) = null }
+"""
+ROWS = """
+let ada = Author->create(name: "Ada")
+let dune = Book->create(author_id: ada.id, title: "Dune", pages: null, note: "worm")
+Book->create(author_id: ada.id, title: "Emma", pages: 3)
+let tag = Tag->create(name: "old")
+Book->link(dune.id, .tags, tag.id)
+"""
+# What a C# program left behind: its own history, a pivot, names in another
+# style, a table that no step can say, and a view.
+FOREIGN = """
+CREATE TABLE "kscript_migrations" ("name" TEXT NOT NULL PRIMARY KEY, "applied_at" TEXT NOT NULL);
+INSERT INTO kscript_migrations VALUES ('first', '2025-01-01T00:00:00Z');
+CREATE TABLE "users" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "email" TEXT NOT NULL COLLATE NOCASE, "name" TEXT, "active" INTEGER DEFAULT 1 NOT NULL, "score" REAL DEFAULT 0.5 NOT NULL, "created_at" TEXT NOT NULL);
+CREATE UNIQUE INDEX "ux_users_email" ON "users" ("email");
+CREATE TABLE "posts" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, "user_id" INTEGER NOT NULL, "title" TEXT DEFAULT 'It''s' NOT NULL, CONSTRAINT "fk_posts_user" FOREIGN KEY ("user_id") REFERENCES "users" ("id") ON DELETE CASCADE);
+CREATE INDEX "ix_posts_user_id" ON "posts" ("user_id");
+CREATE TABLE "post_tag" ("post_id" INTEGER NOT NULL, "tag" TEXT NOT NULL, PRIMARY KEY ("post_id", "tag"), FOREIGN KEY ("post_id") REFERENCES "posts" ("id") ON DELETE CASCADE);
+CREATE TABLE "Odd Name" ("a" BLOB, "b" INTEGER GENERATED ALWAYS AS (length("a")) VIRTUAL);
+CREATE VIEW "names" AS SELECT name FROM users;
+INSERT INTO users (email, name, active, created_at) VALUES ('A@x.test', 'Ada', 1, '2025-01-01'), ('b@x.test', NULL, 0, '2025-01-02');
+INSERT INTO posts (user_id, title) VALUES (1, 'One'), (2, 'Two');
+DELETE FROM posts WHERE id = 2;
+INSERT INTO post_tag VALUES (1, 'x');
+INSERT INTO "Odd Name" (a) VALUES (x'0102');
+"""
+USERS = """
+orm User { id: orm.Id, email: string(unique), name: string?, active: bool = true, score: float = 0.5, created_at: string, posts: orm.HasMany<Post> }
+orm Post { id: orm.Id, user_id: User.Id(cascade), title: string = "It's", views: int = 0 }
+"""
+
+
+class Project:
+    def __init__(self, cli, provider, work, database):
+        self.cli, self.work = cli, work
+        dependencies = {}
+        for slug in ("service", "sql", "orm", "migration", "database"):
+            folder = f"kscript-{slug}"
+            shutil.copytree(ROOT / "libraries" / folder, work / folder)
+            newer.loosen(work / folder)
+            dependencies[f"kscript/{slug}"] = {"path": folder}
+            if slug in ("sql", "orm", "database"):
+                dependencies[f"kscript/{slug}"]["service"] = True
+        (work / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "dependencies": dependencies}))
+        self.service = Path(shutil.copy2(provider, work))
+        config = work / "kscript-services.json"
+        config.touch(mode=0o600)
+        config.write_text(json.dumps({"database": database}))
+        self.env = dict(os.environ, KSCRIPT_HOME=str(work / "home"))
+        for name in ("KSCRIPT_TEST_POSTGRES", "KSCRIPT_ENV"):
+            self.env.pop(name, None)
+        self.files = work / "database" / "migrations"
+
+    def models(self, source):
+        # The command never runs what the program itself does.
+        (self.work / "main.kscript").write_text(f'{HEAD}{source}\nthrow Missing "the program ran"\n', encoding="utf-8")
+        self.source = source
+
+    def start(self, *words, service=True):
+        grant = ["--service", self.service] if service else []
+        return subprocess.Popen([self.cli, "db", *words, *grant], cwd=self.work, env=self.env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+
+    def finish(self, *words, service=True):
+        process = self.start(*words, service=service)
+        output, problems = process.communicate(timeout=120)
+        return process.returncode, output, problems
+
+    def db(self, *words, code=0, service=True):
+        found, output, problems = self.finish(*words, service=service)
+        assert found == code, (words, output, problems)
+        return json.loads(output)["result"]
+
+    def run(self, source, *extra):
+        (self.work / "app.kscript").write_text(f"{HEAD}{self.source}\n{source}\n", encoding="utf-8")
+        for words in (["lock", "app.kscript"], ["app.kscript", "--service", self.service, "--locked"]):
+            done = subprocess.run([self.cli, *words], cwd=self.work, env=self.env, capture_output=True, text=True, timeout=120)
+            assert done.returncode == 0, done
+        return done.stdout.strip()
+
+    def last(self):
+        return max(self.files.iterdir()).read_text(encoding="utf-8")
+
+
+def migrations(project, postgres):
+    project.models(FIRST)
+    assert project.db("make", service=False)["files"] == ["database/migrations/0001_create_tables.kscript"]
+    project.db("check", "--models", service=False)
+    project.db("check", code=1)
+    project.db("migrate", "--plan")
+    project.db("check", code=1)
+    assert project.db("migrate")["files"] == []
+    project.db("check")
+    project.run(ROWS)
+    show = "echo Author->rows(9)->toJson()\necho Book->rows(9)->toJson()\necho Tag->rows(9)->toJson()\necho Tag->with([.books])->rows(9)[0].books.items->map(fn(item: Book): int => item.id)"
+    before = project.run(show)
+
+    project.models(SECOND)
+    project.db("check", "--models", code=1, service=False)
+    # Nobody but the person knows what these two mean.
+    refused = project.db("make", code=1, service=False)
+    assert refused["files"] == [] and len(list(project.files.iterdir())) == 1
+    project.db("make", "--rename", "books.note=books.text", code=1, service=False)
+    # A number for a column that can be empty, so the rows there now fit.
+    made = project.db("make", "second", "--rename", "books.note=books.text", "--fill", "authors.born=1900", service=False)
+    assert made["files"] == ["database/migrations/0002_second.kscript"]
+    project.db("check", "--models", service=False)
+    project.db("status")
+
+    # Stopped in the middle: a slow step after the change of every table.
+    digits = ", ".join(f"({digit})" for digit in range(10))
+    slow = ("SELECT pg_sleep(60)::text AS slept" if postgres else
+            f"WITH d(i) AS (VALUES {digits}) SELECT count(*) AS found FROM {', '.join('d AS ' + name for name in 'abcdefghjk')}")
+    waiting = project.files / "0003_slow.kscript"
+    waiting.write_text('import "kscript/migration" as migration\nexport migration slow {\n    up() {\n'
+                       '        create("halfway") { numberedId() }\n'
+                       f'        statement("CREATE TABLE copied AS {slow}")\n    }}\n    down() {{ drop("halfway") }}\n}}\n', encoding="utf-8")
+    process = project.start("migrate")
+    time.sleep(2)
+    assert process.poll() is None, process.communicate()
+    os.killpg(process.pid, 9)
+    process.communicate()
+    # The server needs a moment to notice that the program is gone.
+    for _ in range(20):
+        finished, _, _ = project.finish("status")
+        if finished == 0:
+            break
+        time.sleep(1)
+    found = project.run("echo database.status()->toJson()")
+    assert json.loads(found) == {"version": 1, "waiting": ["0002_second", "0003_slow"]}, found
+    waiting.unlink()
+    project.db("migrate")
+    project.db("check")
+    after = project.run("echo Author->find(1)?.born\necho Book->rows(9)->map(fn(item: Book): list => [item.text, item.pages])->toJson()\necho Tag->create().name")
+    assert after.split("\n") == ["1900", '[["worm",7],[null,3]]', 'it\'s "new" {tag} \\'], after
+
+    # Undone with every row, once someone says that the new field may go.
+    project.db("rollback", code=1)
+    project.db("check")
+    project.db("rollback", "--plan", "--lose", "authors.born")
+    project.db("rollback", "--lose", "authors.born")
+    project.models(FIRST)
+    project.run("Tag->delete(2)")
+    changed = project.run(show)
+    # The empty number got a value, and that is not undone.
+    assert changed == before.replace('"pages":null', '"pages":7'), (before, changed)
+
+    # A list from code runs, and a program that was built has the files in it.
+    project.models(SECOND)
+    (project.work / "app.kscript").write_text(HEAD + 'echo database.status().waiting->join(",")\necho database.migrate()\necho database.rollback(lose: ["authors.born"])\necho database.migrate()\n')
+    built = project.work / "app"
+    for words in (["lock", "app.kscript"], ["build", "app.kscript", "--out", built]):
+        done = subprocess.run([project.cli, *words], cwd=project.work, env=project.env, capture_output=True, text=True)
+        assert done.returncode == 0, done
+    shutil.move(project.files, project.work / "away")
+    done = subprocess.run([built, "--service", project.service], cwd=project.work, env=project.env, capture_output=True, text=True)
+    assert (done.returncode, done.stdout) == (0, "0002_second\n2\n1\n2\n"), done
+    shutil.move(project.work / "away", project.files)
+
+    # A file in the wrong place, and one that changed after it ran.
+    early = project.files / "0001_a.kscript"
+    early.write_text('import "kscript/migration" as migration\nexport migration a { create("early") { numberedId() } }\n')
+    project.db("status", code=1)
+    project.db("migrate", code=1)
+    early.unlink()
+    second = project.files / "0002_second.kscript"
+    kept = second.read_text(encoding="utf-8")
+    second.write_text(kept.replace("fill(1900)", "fill(1901)"), encoding="utf-8")
+    project.db("migrate", code=1)
+    second.write_text(kept, encoding="utf-8")
+    project.db("check")
+
+    # A person waits longer for a large table than a program for its query.
+    if postgres:
+        slept = project.files / "0003_slept.kscript"
+        slept.write_text('import "kscript/migration" as migration\nexport migration slept { up() { statement("CREATE TABLE slept AS SELECT pg_sleep(6)::text AS slept") }; down() { drop("slept") } }\n')
+        project.db("migrate")
+        project.db("rollback", "--lose", "slept")
+        slept.unlink()
+
+    # A field, a table and a many-to-many table that go.
+    project.models(SECOND.replace(", tags: orm.ManyToMany<Tag>", "").replace(", books: orm.ManyToMany<Book>", "").replace(", text: string? = null", "").split("orm Loan")[0])
+    project.db("make", "--drop", "books.text", "--drop", "book_tag", service=False)
+    assert "down()" in project.last() and "loans" not in project.last()
+    project.db("migrate", code=1)
+    project.db("migrate", "--lose", "books.text", code=1)
+    project.db("check", code=1)
+    project.db("migrate", "--lose", "books.text", "--lose", "book_tag")
+    project.db("check")
+    project.db("rollback")
+    project.db("migrate")
+
+    # A table with a new name keeps its rows.
+    held = project.run("echo Tag->rows(9)->toJson()")
+    assert held != "[]"
+    project.models(project.source.replace("Tag", "Label"))
+    project.db("make", "named", "--rename", "tags=labels", service=False)
+    project.db("migrate")
+    assert project.run("echo Label->rows(9)->toJson()") == held
+    project.db("rollback")
+    project.db("migrate")
+    project.db("check")
+
+    # One that a row stops leaves everything as it was, and says which.
+    (project.files / "0005_checked.kscript").write_text('import "kscript/migration" as migration\nexport migration checked { table("books") { bigInteger("pages")->check("pages > 5")->change() } }\n')
+    failed = project.db("migrate", code=1)
+    assert "0005_checked" in failed["text"]
+    project.db("status")
+    assert project.run("echo Book->count()") == "2"
+    project.run('Book->update(2, pages: 6)')
+    project.db("migrate")
+
+    project.db("fresh", code=1)
+    assert project.run("echo Book->count()") == "2"
+    project.db("fresh", "--plan", "--lose", "all")
+    assert project.run("echo Book->count()") == "2"
+    project.db("fresh", "--lose", "all")
+    assert project.run("echo Book->count()") == "0"
+    project.db("rollback", "--steps", "9", code=1)
+    project.db("rollback", "--steps", "5")
+    project.db("unknown", code=2)
+    project.db("migrate", "--unknown", code=2)
+
+
+def careful(project):
+    """What a person did not ask for, or did not know, is never lost."""
+    # Each starts from the first migration and what it made.
+    def started(changes):
+        project.db("fresh", "--lose", "all")
+        project.run(ROWS)
+        project.models(changes)
+        return {file.name for file in project.files.iterdir()}
+
+    def write(name, text):
+        (project.files / f"{name}.kscript").write_text(f'import "kscript/migration" as migration\nexport migration {name.split("_")[1]} {{ {text} }}\n', encoding="utf-8")
+
+    project.models(FIRST)
+    project.db("make", service=False)
+    project.db("migrate")
+    renamed = FIRST.replace(', note: string? = null', "").replace("name: string(unique),", "name: string(unique), bio: string? = null,")
+    files = started(renamed)
+    for words in (
+        # A value cannot move to another table, or onto something that is there.
+        ("--rename", "books.note=authors.bio"), ("--rename", "books.note=books.title"), ("--rename", "books=authors"),
+        ("--rename", "books=shelf.books"), ("--drop", "book.note"), ("--drop", "books.nota"),
+    ):
+        project.db("make", *words, code=1, service=False)
+    project.models(FIRST.replace("title: string,", "title: string, sold: bool,"))
+    project.db("make", "--fill", "books.sold=yes", code=1, service=False)
+    # A type that changed is a change, also when no step can do it.
+    project.models(FIRST.replace("title: string,", "title: int,"))
+    project.db("make", code=1, service=False)
+    project.db("check", "--models", code=1, service=False)
+    project.db("check", code=1)
+    assert {file.name for file in project.files.iterdir()} == files
+
+    # A table that others point to: their rows stay, whatever was said yes to.
+    project.models(FIRST)
+    write("0002_parent", 'up() { drop("authors") }; down() { create("authors") { numberedId(); text("name")->unique() } }')
+    project.db("migrate", "--lose", "authors", code=1)
+    assert project.run("echo Book->count()") == "2"
+    # A column and an index that only a statement() knows.
+    write("0002_parent", 'up() { statement("ALTER TABLE books ADD COLUMN own TEXT DEFAULT 5"); statement("CREATE UNIQUE INDEX one_own ON books (title) WHERE id > 1") }; down() { statement("DROP INDEX one_own"); statement("ALTER TABLE books DROP COLUMN own") }')
+    project.db("migrate")
+    write("0003_wide", 'table("books") { text("title")->nullable()->change() }')
+    if project.sqlite:
+        project.db("migrate", code=1)
+        with sqlite3.connect(project.sqlite) as found:
+            assert found.execute("SELECT DISTINCT own FROM books").fetchall() == [("5",)]
+        write("0003_wide", 'up() { statement("ALTER TABLE books DROP COLUMN own"); table("books") { text("title")->nullable()->change() } }; down() { statement("ALTER TABLE books ADD COLUMN own TEXT DEFAULT 5") }')
+        project.db("migrate", "--lose", "wide")
+        with sqlite3.connect(project.sqlite) as found:
+            assert found.execute("SELECT count(*) FROM sqlite_schema WHERE name = 'one_own'").fetchone() == (1,)
+    else:
+        project.db("migrate")
+    project.db("status")
+
+
+def adopted(project, path):
+    connection = sqlite3.connect(path)
+    connection.executescript(FOREIGN)
+    connection.close()
+    os.chmod(path, 0o600)
+    original = path.read_bytes()
+
+    def rows():
+        with sqlite3.connect(path) as found:
+            names = [row[0] for row in found.execute("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_kscript_%'")]
+            return {name: found.execute(f'SELECT * FROM "{name}" ORDER BY 1').fetchall() for name in names}
+
+    held = rows()
+    project.models(USERS)
+    # Nothing touches a file that nobody handed over.
+    for words in (["status"], ["migrate"], ["check"], ["fresh", "--lose", "all"]):
+        project.db(*words, code=1)
+    assert path.read_bytes() == original
+    # Stopped before the file was written: the next run goes on.
+    project.db("adopt")
+    shutil.rmtree(project.files)
+    assert project.db("adopt")["files"] == ["database/migrations/0001_existing.kscript"]
+    copies = [found for found in path.parent.iterdir() if found.name.startswith(path.name + ".")]
+    assert len(copies) == 1 and rows() == held
+    with sqlite3.connect(copies[0]) as copy:
+        assert copy.execute("SELECT count(*) FROM users").fetchone() == (2,)
+    project.db("status")
+    project.db("adopt", code=1)
+    project.db("make", service=False)
+    project.db("migrate")
+    project.db("check")
+    assert project.run('echo User->where(.email == "A@x.test")->rows(1)[0].name\necho Post->create(user_id: 1).id') == "Ada\n3"
+    # Undone, the tables are as they were found.
+    project.db("rollback", "--lose", "posts.views")
+    found = rows()
+    assert found.pop("posts") == [(1, 1, "One"), (3, 1, "It's")] and held.pop("posts") and found == held
+    # The first migration makes the same database elsewhere.
+    path.unlink()
+    project.db("migrate")
+    assert set(rows()) == set(held) | {"posts"}
+    # Two copies of one file never replace each other, and a broken one is left alone.
+    path.unlink()
+    path.write_bytes(original)
+    os.chmod(path, 0o600)
+    shutil.rmtree(project.files)
+    project.db("adopt")
+    assert len([found for found in path.parent.iterdir() if found.name.startswith(path.name + ".")]) == 2
+    path.write_bytes(original[: len(original) // 2])
+    project.db("adopt", code=1)
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Run Python with assertions enabled")
+    binary, services = (Path(argument).resolve(strict=True) for argument in sys.argv[1:3])
+    if not newer.understands(binary):
+        raise SystemExit
+    for kind, url in (("SQLite", None), ("PostgreSQL", os.environ.get("KSCRIPT_TEST_POSTGRES"))):
+        if kind == "SQLite" or url:
+            with tempfile.TemporaryDirectory() as folder:
+                place = Path(folder).resolve()
+                migrations(Project(binary, services, place, url or str(place / "app.db")), bool(url))
+            with tempfile.TemporaryDirectory() as folder:
+                place = Path(folder).resolve()
+                project = Project(binary, services, place, url or str(place / "app.db"))
+                project.sqlite = None if url else place / "app.db"
+                careful(project)
+            print(f"{kind}: migrations were written, run, stopped and undone with every row")
+    with tempfile.TemporaryDirectory() as folder:
+        place = Path(folder).resolve()
+        adopted(Project(binary, services, place, str(place / "app.db")), place / "app.db")
+    print("SQLite: a file of another program was taken over with every row")

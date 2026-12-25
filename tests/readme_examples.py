@@ -20,6 +20,7 @@ import tempfile
 from urllib.parse import urlencode
 
 from document_files import font
+import newer
 from web import HOST, listening, send, verify
 
 
@@ -35,11 +36,11 @@ INVENTORY = {
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs service-plan socket systemd valkey "
        "middleware net policy process query router search shared storage style test xml docs-site static-site schedule timezone zip",
-    2: "ai crypto desktop docker html invoice latex openapi providers redis release sql view convert job math word",
-    3: "web client i18n migration server terminal",
-    4: "io http calendar graph pdf",
-    5: "component mail orm",
-    6: "document",
+    2: "ai convert crypto desktop docker html invoice job latex math openapi providers redis release view word",
+    3: "client database i18n server sql terminal web",
+    4: "calendar graph http io orm pdf",
+    5: "mail migration",
+    6: "component document",
     7: "queue",
     8: "auth",
     10: "routes",
@@ -66,7 +67,7 @@ NEEDS_HOST = {
     "release:2": "deployed health endpoint",
     "socket:1": "upgraded WebSocket connection",
 }
-DELEGATED = set("ai auth client crypto desktop job mail migration oidc orm queue schedule shared sql worker".split())
+DELEGATED = set("ai auth client crypto database desktop job mail migration oidc orm queue schedule shared sql worker".split())
 
 
 def inventory():
@@ -99,7 +100,7 @@ def inventory():
     print(f"{len(found)} packages, {dict(totals)} fenced examples")
 
 
-def project(app, sources):
+def project(app, sources, ahead):
     # Use only the imported packages and their shared dependencies.
     deps = {}
     pending = re.findall(r'^import "(kscript/[^"]+)"', sources, re.M)
@@ -112,6 +113,8 @@ def project(app, sources):
         spec = json.loads((path / "kscript.json").read_text(encoding="utf-8"))
         assert spec["name"] == name
         shutil.copytree(path, app / path.name)
+        if ahead:
+            newer.loosen(app / path.name)
         deps[name] = {"path": path.name}
         if slug in ("routes", "socket"):
             deps[name]["listen"] = True
@@ -153,34 +156,14 @@ def prepare(case):
     # examples at their documented limits, exercising the immediate stop path.
     if case in ("queue:2", "queue:3"):
         return 'import "kscript/queue" as queue\nassert(queue.stop("reports"))\n'
-    if case == "orm:1":
+    if case == "routes:8":
         return '''import "kscript/sql" as sql
 assert(sql.migrate([sql.migration(1, [
-    "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT NOT NULL)"
-], ["DROP TABLE books"])]).ok)
-'''
-    if case == "orm:2":
-        return '''import "kscript/sql" as sql
-assert(sql.migrate([sql.migration(1, [
-    "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT NOT NULL, price REAL)"
-], ["DROP TABLE books"])]).ok)
-'''
-    if case == "orm:3":
-        return '''import "kscript/sql" as sql
-assert(sql.migrate([sql.migration(1, [
-    "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT NOT NULL, pages INTEGER NOT NULL, price REAL, shelf TEXT NOT NULL)"
-], ["DROP TABLE books"])]).ok)
-'''
-    if case == "orm:5":
-        return '''import "kscript/sql" as sql
-assert(sql.migrate([sql.migration(1, [
-    "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)",
-    "CREATE TABLE posts (id INTEGER PRIMARY KEY, author INTEGER NOT NULL, title TEXT NOT NULL)",
-    "CREATE TABLE comments (id INTEGER PRIMARY KEY, post INTEGER NOT NULL, text TEXT NOT NULL)",
-    "CREATE TABLE profiles (id INTEGER PRIMARY KEY, user INTEGER NOT NULL UNIQUE, bio TEXT NOT NULL)",
-    "INSERT INTO users VALUES (1, 'Sam')",
-    "INSERT INTO posts VALUES (1, 1, 'Tea')"
-], ["DROP TABLE profiles", "DROP TABLE comments", "DROP TABLE posts", "DROP TABLE users"])]).ok)
+    "CREATE TABLE teams (id INTEGER PRIMARY KEY, name TEXT NOT NULL)",
+    "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, team INTEGER NOT NULL)",
+    "INSERT INTO teams VALUES (7, 'Red')",
+    "INSERT INTO users VALUES (1, 'ann@example.test', 7)"
+], ["DROP TABLE users", "DROP TABLE teams"])]).ok)
 '''
     if case == "routes:8":
         return '''import "kscript/sql" as sql
@@ -205,7 +188,7 @@ def waits(app, version):
     return any("kscript" in spec and not satisfies(version, spec["kscript"]) for spec in specs)
 
 
-def exercise(cli, version, service, root, case, code, first):
+def exercise(cli, version, ahead, service, root, case, code, first):
     """Returns False for an example that this KScript is too old for."""
     app = root / case.replace(":", "-")
     app.mkdir()
@@ -221,7 +204,7 @@ def exercise(cli, version, service, root, case, code, first):
         (app / "policies.kscript").write_text(source, encoding="utf-8")
         dependencies = source
         source = 'import "./policies.kscript" as policies\necho policies.HasAnswer().name\n'
-    project(app, source + dependencies)
+    project(app, source + dependencies, ahead)
     entry = "main.kscript"
     if case in {"test:1", "chrome:1"}:
         entry = "math.test.kscript" if case == "test:1" else "chrome.test.kscript"
@@ -231,7 +214,8 @@ def exercise(cli, version, service, root, case, code, first):
         (app / entry).write_text(code, encoding="utf-8")
         entry = "probe.test.kscript"
     grants = []
-    if case.startswith(("crypto:", "queue:", "schedule:", "shared:", "sql:", "orm:")) or case in ("job:1", "mail:5", "migration:3", "routes:8"):
+    # A file of kscript db is no program: it asks for nothing.
+    if case.startswith(("crypto:", "queue:", "schedule:", "shared:", "sql:", "orm:", "database:2", "database:3")) or case in ("job:1", "mail:5", "migration:5", "routes:8"):
         db = app / "data.sqlite"
         config = {"database": str(db)}
         if case.startswith("crypto:"):
@@ -276,12 +260,13 @@ def exercise(cli, version, service, root, case, code, first):
     def run(*args, denied=None):
         proc = subprocess.run([cli, *args], cwd=app, input=TYPED.get(case, b""), capture_output=True, timeout=30)
         if denied:
-            assert proc.returncode and json.loads(proc.stdout)["diagnostics"][0]["code"] == denied, (case, proc)
+            assert proc.returncode and json.loads(proc.stdout)["diagnostics"][0]["code"] in denied, (case, proc)
         else:
             assert proc.returncode == 0, (case, proc)
 
     if waits(app, version):
-        run("lock", entry, denied="KS_PACKAGE_VERSION")
+        # An example may be written in syntax that this KScript does not have yet.
+        run("lock", entry, denied=("KS_PACKAGE_VERSION", "KS_SYNTAX"))
         print(f"Checked that {case} is refused before the KScript release it needs")
         return False
     if entry == "probe.test.kscript":
@@ -294,7 +279,7 @@ def exercise(cli, version, service, root, case, code, first):
     run("lock", entry)
     run("check", entry, "--locked")
     if case in NEEDS_HOST:
-        run("run", entry, "--locked", denied="KS_GRANT")
+        run("run", entry, "--locked", denied=("KS_GRANT",))
         print(f"Checked {case} and verified grant denial ({NEEDS_HOST[case]})")
     elif case in {"test:1", "chrome:1"}:
         run("test", entry)
@@ -352,12 +337,12 @@ def exercise(cli, version, service, root, case, code, first):
                 assert status == 422 and b"That title is taken" in page and b"4711" not in page, page
                 assert submit(address, b"/books", b"title=Tea&pages=3&code=4711") == (200, b"Saved Tea")
             elif case == "routes:8":
-                status, reply = submit(address, b"/users", b"id=2&email=ann%40example.test&team=99")
+                status, reply = submit(address, b"/users", b"email=ann%40example.test&team=99")
                 assert status == 422 and [problem["path"] for problem in json.loads(reply)["problems"]] == ["email", "team"], reply
                 for _ in range(18):
-                    assert submit(address, b"/users", b"id=2&email=bob%40example.test&team=99")[0] == 422
-                assert submit(address, b"/users", b"id=2&email=bob%40example.test&team=7") == (200, b"Saved bob@example.test")
-                assert submit(address, b"/users", b"id=3&email=eve%40example.test&team=7")[0] == 429
+                    assert submit(address, b"/users", b"email=bob%40example.test&team=99")[0] == 422
+                assert submit(address, b"/users", b"email=bob%40example.test&team=7") == (200, b"Saved bob@example.test")
+                assert submit(address, b"/users", b"email=eve%40example.test&team=7")[0] == 429
             elif case == "web:3":
                 page = send(address, b"GET /books/new HTTP/1.1\r\n" + HOST + b"\r\n")
                 assert page.startswith(b"HTTP/1.1 200 ") and b'name="pages" value="100"' in page, page
@@ -467,6 +452,7 @@ if __name__ == "__main__":
         cases = list(inventory())
         cli = args.kscript.resolve(strict=True)
         version = json.loads(subprocess.check_output([cli, "context", "--json"]))["result"]["version"]
-        checked = sum(exercise(cli, version, service, root, case, code, first) for case, code, first in cases)
+        ahead = newer.understands(cli)
+        checked = sum(exercise(cli, version, ahead, service, root, case, code, first) for case, code, first in cases)
         print(f"Checked {checked} of {len(cases)} KScript examples, ran {checked - len(NEEDS_HOST)} to completion, "
               f"verified {len(NEEDS_HOST)} grant denials")
