@@ -11,13 +11,13 @@
       "manifest": {
         "name": "kscript/component",
         "parts": {
-          "client.kscript": "74965fd3b51978749d4beb25acd75d551cebd0fb82dd71ca1aa71cd8d2c6b8b1",
+          "client.kscript": "a18936e690cf3c42f6ba700d625e21c9eb11b44f3f92dd12221937f3d7974b17",
           "types.kscript": "dac308f49ae19abb97a92b3ddc7c5eae5bc1b372dd8a1779fdcd4394ca9c331e"
         },
         "sha256": "398ef4856c08e41107f6ca250b03f3c0eb39fed4a06bc398685409f0c5ba465d",
         "version": "0.1.0-rc.10"
       },
-      "sha256": "ec1e2db4d163b70c260161937bb8a7fee56deb5adc1f00ab336bf2844c5bd5a1"
+      "sha256": "f707e19fef46381fc613c45b579ecdb1b8ab7d3ac8c78c94f2d2b8b733be2835"
     },
     "kscript-html/src/index.kscript": {
       "imports": {},
@@ -103,7 +103,7 @@
         "sha256": "27f1310e5377e8bb7461db930aac47efade8a9d62959a7dd80b5d069f6cc5b88",
         "version": "0.6.0-rc.15"
       },
-      "sha256": "9bd4d6c2abfe80371032833f7f93e5bfbb76636dfb22a53fcceefcc8ed4e7732"
+      "sha256": "d2b105c1b7658459c47e3d4da3a41b368c62d7dddef92cdfa931b0edb9205409"
     },
     "kscript-view/src/index.kscript": {
       "imports": {
