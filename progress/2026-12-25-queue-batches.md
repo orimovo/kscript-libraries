@@ -11,11 +11,14 @@
 | --- | --- |
 | A batch of two or more is tested on a draft pull request | `merge_conditions` asks `ci-ok` of that draft |
 | The batch lands as one squash commit for each pull request | Only the last of them is the tree that was tested |
+| A lone pull request behind `main` is tested on a draft, not updated on its own branch | One that already holds `main` still merges on its own run |
+| Two pull requests of one batch give one package the same new version | The batch can pass, then a run on `main` refuses the version that another run has tagged. Bump it |
 | A change to the shared rule in mergify-config | It does not reach this repository |
 
 ## Checks
 
-- The file loads as YAML.
+- The file loads as YAML, and only `batch_size` differs from the shared rule.
+- Mergify calls the new configuration valid on pull request 226. That says nothing about the plan.
 
 Not verified:
 
