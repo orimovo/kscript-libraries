@@ -43,7 +43,29 @@ Run `kscript deploy --list` and `kscript deploy --env staging --plan` to inspect
 
 ### Networks, volumes and memory
 
-`networks: ["edge"]` and `volumes: {shop_data: "/data"}` join networks and mount volumes that already exist on that Docker host. `memory: "512m"` limits the container and `container: "shop-web"` names it. All four also work in `docker(...)` of a run environment. To build an image, mount a folder or deploy to a server, use [kscript/server](../kscript-server/README.md#build-and-run-a-whole-site).
+`networks: ["edge"]` and `volumes: {shop_data: "/data"}` join networks and mount volumes that already exist on that Docker host. `memory: "512m"` limits the container and `container: "shop-web"` names it. All four also work in `docker(...)` of a run environment. To mount a folder or deploy to a server, use [kscript/server](../kscript-server/README.md#build-and-run-a-whole-site).
+
+### Build on this machine
+
+`docker(build: ...)` takes a Dockerfile in place of `image`. [kscript/server](../kscript-server/README.md#save-data) writes one, so the image is the one that your server gets.
+
+```kscript
+import "kscript/run" as environment
+import "kscript/docker" as docker
+import "kscript/server" as server
+
+environment shop {
+    run(as: site, entry: "main.kscript", port: 8000)
+    check("/api/health")
+    deploy(to: docker(volumes: {shop_data: "/data"}, build: server.recipe(server.Build(
+        repository: "docker.io/local/shop", entry: "main.kscript",
+        base: "docker.io/library/debian@sha256:" + "a"->repeat(64),
+        compiler: {version: "0.17.0", sha256: "c"->repeat(64)}
+    ), port: 8000, folders: ["/data"])))
+}
+```
+
+Set `DEPLOY_ROOT` to the full path of the project and give `--pass-env DEPLOY_ROOT`. Compose builds from that folder, so list `.env*` in `.dockerignore`. The first run makes the volumes, and `docker compose down` keeps them. `kscript make docker` writes such a file for a project. The first build can take longer than the 300 seconds of one deployment. Run it again then: Docker keeps the finished steps.
 
 ### Deploy from a run environment
 

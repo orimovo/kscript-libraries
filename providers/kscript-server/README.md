@@ -96,6 +96,40 @@ Containers run read-only with a writable `/tmp`, as a user that is not root, wit
 
 If a deployment fails, the release before comes back with the containers, networks and mounts that it had, also when the policy has changed since. If that fails too, the application is down: look at the server.
 
+### Save data
+
+An application that uses `--service` needs the `kscript-services` program in its image, and its migrations.
+
+```kscript
+import "kscript/server" as server
+
+let target = server {
+    name: "shop", folder: "/srv/shop", access: server.Access(), registry: server.Registry(),
+    sitePort: 8000, health: "/api/health", publish: true, volumes: {data: "/data"},
+    build: server.Build(
+        repository: "ghcr.io/acme/shop", entry: "main.kscript",
+        programs: {migrate: "database/migrate.kscript"}, migrate: "migrate",
+        base: "docker.io/library/debian@sha256:" + "a"->repeat(64),
+        compiler: {version: "0.17.0", sha256: "c"->repeat(64)},
+        services: server.Services(release: "catalog/576.1", sha256: "d"->repeat(64), stores: ["database"])
+    )
+}
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `services.release`, `sha256` | The tag of a library catalogue, and the sum of its `kscript-services-linux-x64` (or `-arm64`). The build stops at another sum |
+| `services.stores` | `database`, `jobs` and `shared`, each a SQLite file in `/data`. That folder has to be a volume |
+| No `stores` | The configuration lies on the server: `mounts: {"/app/service/kscript-services.json": "kscript-services.json"}`. Write it there before the first deployment, for user 65532 with mode 0600. Use this for PostgreSQL |
+| `migrate` | One of `programs`. It runs before the application at each start, and a failure keeps the new release from starting |
+
+- An address or a password is refused in `stores`, as everybody who can pull an image can read it.
+- ⚠️ A rollback starts the release before with the tables of the new one. No migration goes back by itself.
+- ⚠️ No backup is made of the volume.
+- `server.recipe(build, port: 8000, folders: ["/data"])` gives the Dockerfile, for [Docker on your own machine](../kscript-docker/README.md#build-on-this-machine).
+
+`kscript make deploy --to server` writes such a file for a project.
+
 ### Upload files and run a task
 
 ```kscript

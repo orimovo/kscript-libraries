@@ -50,6 +50,12 @@ EXPECTED = [
     }}, "networks": {"default": {}, "shared-0": {"external": True, "name": "edge"},
                      "shared-1": {"external": True, "name": "db_net"}},
      "volumes": {"data-0": {"external": True, "name": "shop_data"}}},
+    # Built on this machine: a dollar sign stays one, and the volume is made with it.
+    {"name": "built", "services": {"worker": {
+        **BASE, "restart": "on-failure", "ports": ["127.0.0.1:8080:8080"], "image": "built:local", "pull_policy": "build",
+        "build": {"context": "${DEPLOY_ROOT:?required}", "dockerfile_inline": 'FROM base\nCMD ["a\\\\b", "$$HOME"]\n'},
+        "volumes": [{"type": "volume", "source": "data-0", "target": "/data"}],
+    }}, "volumes": {"data-0": {"name": "shop_data"}}},
 ]
 
 
@@ -119,6 +125,11 @@ echo docker.deploy("joined", docker {
     name: "joined", image: image, networks: ["edge", "db_net"], volumes: {shop_data: "/data"},
     memory: "512m", container: "shop-web"
 }).input
+let recipe = "FROM base\\nCMD [\\"a\\\\\\\\b\\", \\"$HOME\\"]\\n"
+let own = docker.destination(simple.setup->merge({name: "built", required: [], health: {}}), volumes: {shop_data: "/data"}, build: recipe)
+assert(own.args == ["compose", "--project-name", "built", "--file", "-", "up", "--detach", "--build", "--wait"])
+assert(own.required == [docker.root])
+echo own.input
 """ + "\n".join(checks))
     cli("lock")
     graph = cli("tree", "--why", "kscript/docker")
@@ -130,6 +141,9 @@ echo docker.deploy("joined", docker {
 
     bad = [
         'docker { name: "other", image: image, setup: plan }',
+        'docker.destination(plan, image: image, build: "FROM base")',
+        'docker.destination(plan)',
+        'docker.destination(plan, build: "RUN id")',
         'docker { name: "production", image: image, setup: plan, port: 8090 }',
         'docker { name: "production", image: "acme/job:latest" }',
         'docker.compose(plan, "acme/job:latest")',

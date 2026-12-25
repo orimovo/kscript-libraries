@@ -114,6 +114,47 @@ echo server.deploy("shop", tied)->toJson()
     # rrsync puts its own folder before the path.
     assert tied["steps"][0]["args"][-1] == "ubuntu@${host:SITE_HOST}:./${part:SHOP_VERSION}/"
 
+    # What the application saves: kscript-services with its files in a volume, and the migrations first.
+    parts = ('repository: "ghcr.io/acme/shop", base: base, entry: "web.kscript", programs: {migrate: "database/migrate.kscript"}, '
+             'migrate: "migrate", compiler: {version: "0.14.0", sha256: "c"->repeat(64)}, services: SERVICES')
+    services = 'server.Services(release: "catalog/576.1", sha256: "d"->repeat(64), stores: ["database", "shared"])'
+    kept = parts.replace("SERVICES", services)
+    mounted = parts.replace("SERVICES", 'server.Services(release: "catalog/576.1", sha256: "d"->repeat(64))')
+    saved = ('server {{ name: "shop", folder: "/opt/shop", host: "x.example.org", sitePort: 8080, registry: server.Registry(), '
+             'build: server.Build({}), {} }}')
+    one, two, three = map(json.loads, run(f'''
+echo server.deploy("shop", {saved.format(kept, 'volumes: {data: "/data"}')})->toJson()
+echo server.deploy("shop", {saved.format(mounted, "mounts: {" + '"/app/service/kscript-services.json": "kscript-services.json"' + "}")})->toJson()
+echo [server.recipe(server.Build({kept}), port: 8080, folders: ["/data"])]->toJson()
+''').splitlines())
+    first, second = (next(s["input"] for s in plan["steps"] if "--tag" in s["args"]) for plan in (one, two))
+    assert three == [first.replace("FROM ", "FROM --platform=linux/amd64 ")]
+    lines = first.splitlines()
+    file = "https://github.com/orimovo/kscript-libraries/releases/download/catalog%2F576.1/kscript-services-linux-x64"
+    assert f"ADD --checksum=sha256:{HEX['d']} {file} /app/service/kscript-services" in lines
+    [config] = [line.split("'")[1] for line in lines if line.startswith("RUN echo ")]
+    assert json.loads(config) == {"database": "/data/database.sqlite", "shared": {"path": "/data/shared.sqlite"}}
+    assert any("chmod 600 /app/service/kscript-services.json" in line for line in lines)
+    command = json.loads(lines[-1].removeprefix("CMD "))
+    assert command[:2] == ["/bin/sh", "-c"] and lines[-2] == "USER 65532:65532"
+    before, app = command[2].split(" && exec ")
+    assert before == "/app/bin/migrate --service /app/service/kscript-services"
+    assert app == "/app/worker --serve --listen-public 0.0.0.0:8080 --service /app/service/kscript-services"
+    # A configuration of the server is no part of the image.
+    assert "RUN echo" not in second and json.loads(two["steps"][-1]["input"])["containers"]["worker"]["mounts"] == {
+        "/app/service/kscript-services.json": "kscript-services.json"}
+    wrong = [saved.format(kept, 'memory: "1g"'), saved.format(mounted, 'memory: "1g"'),
+             saved.format(kept.replace('"d"->repeat(64)', '""'), 'volumes: {data: "/data"}'),
+             saved.format(kept.replace('"d"->repeat(64)', '"D"->repeat(64)'), 'volumes: {data: "/data"}')]
+    wrong += [saved.format(kept.replace(old, new), 'volumes: {data: "/data"}') for old, new in [
+        ('"catalog/576.1"', '"latest"'), ('"catalog/576.1"', '"catalog/../../x"'), ('"catalog/576.1"', '"catalog/1..2"'),
+        ('"shared"]', '"postgresql://app:secret@db.example.org/shop"]'), ('"shared"]', '"database"]'),
+        ('"shared"])', '"shared"], folder: "/data; id")'), ('migrate: "migrate"', 'migrate: "other"'),
+        ('migrate: "migrate"', 'command: ["/app/worker"], migrate: "migrate"')]]
+    for target in wrong:
+        run(f"echo server.policy({target})", error="KS_THROW")
+    run(f"echo server.recipe(server.Build({kept}), port: 8080)", error="KS_THROW")
+
     build = 'server.policy(server {{ name: "shop", folder: "/opt/shop", host: "x.example.org", build: server.Build({}) }})'
     good = 'repository: "ghcr.io/acme/shop", base: base, copy: {"/app": "public"}'
     plain = 'server.policy(server {{ name: "shop", folder: "/opt/shop", host: "x.example.org", image: base, {} }})'
@@ -145,7 +186,7 @@ echo server.deploy("shop", tied)->toJson()
             'server.deploy("other", target)']
     for call in bad:
         run("echo " + call, error="KS_THROW")
-    print(f"A container deployment planned {len(steps)} steps on the locked VM and refused {len(bad)} invalid settings.")
+    print(f"A container deployment planned {len(steps)} steps on the locked VM and refused {len(bad) + len(wrong) + 1} invalid settings.")
     return request, policy
 
 

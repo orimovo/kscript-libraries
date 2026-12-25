@@ -16,11 +16,18 @@ export interface Access {
 }
 /// A compiler release: its version and the SHA-256 of its `kscript-linux-*-dev.zip`.
 export interface Compiler { version: string, sha256: string }
-/// An image to build and push before the deployment. `base` is pinned by digest.
+/// The `kscript-services` program for what the application saves. `release` is the tag of a library catalogue, and `sha256`
+/// belongs to its `kscript-services-linux-*` file. Each of `stores` is a SQLite file in `folder`, which has to be a volume.
+/// Without stores the program reads a configuration that lies on the server, mounted at `servicesConfig`.
+export interface Services { release: string, sha256: string, stores: list<string>? = null, folder: string = "/data" }
+/// Where the image holds the configuration of `kscript-services`. Only the server knows one with a password.
+export const servicesConfig: string = "/app/service/kscript-services.json"
+/// An image to build and push before the deployment. `base` is pinned by digest. `migrate` names the program of `programs`
+/// that runs before the application at each start.
 export interface Build {
     repository: string, base: string, project: string = ".", entry: string = "", programs: map? = null,
     copy: map? = null, folders: list<string>? = null, packages: list<string>? = null, command: list<string>? = null,
-    compiler: Compiler? = null, platform: string = "linux/amd64",
+    compiler: Compiler? = null, services: Services? = null, migrate: string = "", platform: string = "linux/amd64",
     rootVar: string = "DEPLOY_ROOT", releaseVar: string = "DEPLOY_RELEASE"
 }
 /// One container. The application itself is the container `worker`.
@@ -176,6 +183,26 @@ fn checkBuild(build: Build) {
         if not (name.length > 0 and name.length <= 63 and name->containsOnly("abcdefghijklmnopqrstuvwxyz0123456789+-.") and not name->startsWith("-")) => throw Deployment "Invalid package name"
     }
     words(texts(build.command))
+    let services = build.services
+    if services != null { checkServices(services) }
+    if build.migrate != "" {
+        if not (pairs(build.programs)->has(build.migrate) and build.entry != "" and texts(build.command).length == 0) => throw Deployment "migrate names one of the programs, before an entry without a command of its own"
+    }
+}
+
+fn checkServices(services: Services) {
+    let number = services.release->replace("catalog/", "")
+    if not (services.release == "catalog/" + number and number.length > 0 and number.length <= 32 and number->containsOnly("0123456789.") and not number->contains("..")) => throw Deployment "Use the tag of a library catalogue such as catalog/576.1"
+    if not (services.sha256.length == 64 and services.sha256->containsOnly("0123456789abcdef")) => throw Deployment "Pin kscript-services by SHA-256"
+    path(services.folder)
+    let stores = texts(services.stores)
+    // Names only. An address can hold a password, and everybody who can pull an image can read it.
+    if stores->unique() != stores or stores->filter(fn(name) => not (name in ["database", "jobs", "shared"])).length > 0 => throw Deployment "Expected the stores database, jobs or shared"
+}
+
+// Without a volume each deployment starts with nothing.
+fn kept(services: Services, folders: list) {
+    if not (services.folder in folders) => throw Deployment "Mount a volume at the folder of the stores"
 }
 
 fn checkContainer(name: string, spec: Container) {
@@ -204,6 +231,12 @@ fn checkContainer(name: string, spec: Container) {
     for at, from in pairs(spec.mounts) {
         inside(at)
         relative(from)
+    }
+    let services = build?.services
+    if services != null {
+        if texts(services.stores).length > 0 { kept(services, pairs(spec.volumes)->values()) } else {
+            if not pairs(spec.mounts)->has(servicesConfig) => throw Deployment "Name stores for kscript-services, or mount its configuration at servicesConfig"
+        }
     }
     checkMemory(spec.memory)
     if not (spec.restart in ["no", "on-failure", "always", "unless-stopped"]) => throw Deployment "Unsupported restart policy"
@@ -428,6 +461,42 @@ export fn policy(target: Environment): string {
     }->toJson()
 }
 
+// The configuration of the stores. Its alphabet needs no quoting in a shell.
+fn stored(services: Services): string {
+    var settings = {}
+    for name in texts(services.stores) {
+        let file = services.folder + "/" + name + ".sqlite"
+        settings = settings->set(name, name == "shared" ? {path: file} : file)
+    }
+    return settings->toJson()
+}
+
+fn provider(build: Build, services: Services, user: string): list<string> {
+    let cpu = build.platform == "linux/amd64" ? "x64" : "arm64"
+    let file = "https://github.com/orimovo/kscript-libraries/releases/download/" + services.release->replace("/", "%2F") + "/kscript-services-linux-" + cpu
+    var lines = ["FROM " + build.base + " AS services", "USER 0:0"]
+    lines = lines->push("ADD --checksum=sha256:" + services.sha256 + " " + file + " /app/service/kscript-services")
+    if texts(services.stores).length > 0 {
+        lines = lines->push("RUN echo '" + stored(services) + "' > " + servicesConfig + " && chmod 600 " + servicesConfig)
+    }
+    return lines->push("RUN chmod 700 /app/service /app/service/kscript-services && chown -R " + user + " /app/service")
+}
+
+/// The Dockerfile of a build, for `docker(build:)` of kscript/docker. The application listens on `port`, and each of
+/// `folders` is a volume of its own.
+export fn recipe(build: Build, port: SitePort = 0, folders: list<string>? = null): string {
+    checkBuild(build)
+    var volumes = {}
+    for folder in texts(folders) {
+        inside(folder)
+        volumes = volumes->set("v" + volumes.length->toString(), folder)
+    }
+    let services = build.services
+    if services != null and texts(services.stores).length > 0 { kept(services, texts(folders)) }
+    // No command line names the platform here, and the programs in it fit one CPU.
+    return dockerfile(build, Container(build: build, port: port, volumes: volumes))->replace("FROM " + build.base, "FROM --platform=" + build.platform + " " + build.base)
+}
+
 fn dockerfile(build: Build, spec: Container): string {
     let compiler = build.compiler
     let compiled = build.entry != "" or pairs(build.programs).length > 0
@@ -449,18 +518,25 @@ fn dockerfile(build: Build, spec: Container): string {
         if build.entry != "" { lines = lines->push(compile(build.entry, "/app/worker")) }
         for name, entry in pairs(build.programs) { lines = lines->push(compile(entry, "/app/bin/" + name)) }
     }
+    let services = build.services
+    if services != null { lines = joined(lines, provider(build, services, spec.user)) }
     lines = lines->push("FROM " + build.base, "USER 0:0")
     if compiled or texts(build.packages).length > 0 {
         lines = lines->push(install + joined(["ca-certificates", "curl"], texts(build.packages))->unique()->join(" ") + clean)
     }
     lines = lines->push("COPY --from=files /stage/ /")
     if compiled { lines = lines->push("COPY --from=build /app/ /app/") }
+    if services != null { lines = lines->push("COPY --from=services --chown=" + spec.user + " /app/service/ /app/service/") }
     for folder in folders { lines = lines->push("RUN " + ["chown", spec.user, folder]->toJson()) }
     lines = lines->push("USER " + spec.user)
     var command = texts(build.command)
     if command.length == 0 and build.entry != "" {
         command = ["/app/worker"]
         if spec.port > 0 { command = joined(command, ["--serve", "--listen-public", "0.0.0.0:" + spec.port->toString()]) }
+        let service = services == null ? [] : ["--service", "/app/service/kscript-services"]
+        command = joined(command, service)
+        // The application takes the place of the shell, so it gets the signal to stop.
+        if build.migrate != "" { command = ["/bin/sh", "-c", joined(["/app/bin/" + build.migrate], service)->join(" ") + " && exec " + command->join(" ")] }
     }
     if command.length > 0 { lines = lines->push("CMD " + command->toJson()) }
     return lines->join("\n") + "\n"

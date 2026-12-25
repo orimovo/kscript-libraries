@@ -234,7 +234,7 @@ def guide(cli, provider, work):
     lines = project.make("model", "Book", "title:string", "--all")["next"]
     assert len(lines) == 6, lines
     for line in lines:
-        words = [str(service) if word == "FILE" else word for word in shlex.split(line)[1:]]
+        words = [str(service) if word == "local" else word for word in shlex.split(line)[1:]]
         if words[0] == "serve":
             with listening([cli, *words, "--port", "0"], project.root) as (_, address):
                 assert call(address, "GET", "/books")[0] == 200

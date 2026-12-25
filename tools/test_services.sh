@@ -53,6 +53,7 @@ python3 -B tests/database_command.py "$cli" "$service"
 postgres=$KSCRIPT_TEST_POSTGRES
 unset KSCRIPT_TEST_POSTGRES
 python3 -B tests/make_files.py "$cli" "$service" "$postgres"
+python3 -B tests/new_projects.py "$cli" "$service"
 # With a Redis server of its own beside the file and PostgreSQL.
 redis=(python3 -B tests/redis_server.py python3 -B)
 python3 -B tests/identity.py "$cli" "$service"
