@@ -36,6 +36,12 @@ pub(super) struct Sqlite {
 pub(super) const ID: i32 = 0x4b53514c;
 
 pub(super) fn error(e: rusqlite::Error) -> &'static str {
+    match &e {
+        rusqlite::Error::SqliteFailure(_, Some(text)) => super::said::keep(text),
+        // Its own display adds the whole statement.
+        rusqlite::Error::SqlInputError { msg, .. } => super::said::keep(msg),
+        _ => super::said::keep(&e.to_string()),
+    }
     match e.sqlite_error_code() {
         Some(ErrorCode::ConstraintViolation) => "sql_constraint",
         Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => "sql_busy",
