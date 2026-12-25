@@ -19,10 +19,12 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 MAC, WINDOWS = sys.platform == "darwin", sys.platform == "win32"
 ID = "app.kscript.test-notes"
+LIBRARIES = ("desktop", "io", "process")
 
 # What it leaves in its folder is the proof that it ran, wherever its output is.
 SOURCE = '''import "kscript/desktop" as ui
 import "kscript/io" as io
+import "kscript/process" as process
 
 fn view(count: int): ui.Element => ui.column([
     ui.menu("File", [ui.item("Add", fn() => count + 1, keys: "mod+n")]),
@@ -33,6 +35,8 @@ fn view(count: int): ui.Element => ui.column([
 fn main(words?: list<string>) {
     let files = words ?? []
     echo "said"
+    // Its own output carries the calls to the window.
+    process.run(["by a program"], show: true)
     let last = ui.window("Notes", 0, view, width: 220, height: 120)
     io.replaceText("start.txt", "{last} {files->join(",")}")
     io.writeText("ran-{last}.txt", "done")
@@ -57,19 +61,21 @@ def ok(command, **more):
 
 
 def project(folder, app):
-    for name in ("desktop", "io"):
+    for name in LIBRARIES:
         shutil.copytree(ROOT / f"libraries/kscript-{name}", folder / f"kscript-{name}")
-    dependencies = {f"kscript/{name}": {"path": f"kscript-{name}"} for name in ("desktop", "io")}
+    dependencies = {f"kscript/{name}": {"path": f"kscript-{name}"} for name in LIBRARIES}
     (folder / "kscript.json").write_text(json.dumps(
         {"schemaVersion": 1, "main": "notes.kscript", "dependencies": dependencies, "app": app}))
-    (folder / "notes.kscript").write_text(SOURCE)
+    # Windows has no small program that only prints its words.
+    lines = [line for line in SOURCE.splitlines(True) if not WINDOWS or "process" not in line]
+    (folder / "notes.kscript").write_text("".join(lines))
     (folder / "start.txt").write_text("first")
     (folder / "more").mkdir()
     (folder / "more/ä b.txt").write_text("more", encoding="utf-8")
 
 
 APP = {"name": "Test Notes", "version": "1.2.3", "id": ID, "files": ["start.txt", "more"],
-       "rights": {"read": "data", "edit": "data"}}
+       "rights": {"read": "data", "edit": "data"} | ({} if WINDOWS else {"exec": "/bin/echo"})}
 
 
 def look(path):
@@ -172,7 +178,7 @@ def main():
         path = Path(shutil.move(path, there / path.name))
         exe, inside, program = start_of(path)
         code, _, said = run([exe, "a b.txt", "--edit", "/"], env=env)
-        assert code == 0 and "said" in said, (code, said)
+        assert code == 0 and "said" in said and (WINDOWS or "by a program" in said), (code, said)
         # What follows the name reaches the script as its words, also an option.
         assert (data / "start.txt").read_text() == "5 a b.txt,--edit,/", (data / "start.txt").read_text()
         assert (data / "more/ä b.txt").exists() and (data / "ran-5.txt").exists()
