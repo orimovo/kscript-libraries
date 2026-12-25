@@ -113,7 +113,8 @@ Browser accounts need the public address, so that a visitor cannot choose whose 
 | Without `origin` and not on localhost | `browser` and the forms throw and name `http.origin`. `user: auth.User` answers 401 |
 
 - A proxy must keep `Host`, `Origin` and the `Sec-Fetch` headers.
-- ⚠️ A container or a forwarded port counts as another computer. So does a proxy that adds `X-Forwarded-For`, `Forwarded`, `Via` or `X-Real-IP`.
+- A container counts as another computer. So does a proxy that adds `X-Forwarded-For`, `Forwarded`, `Via` or `X-Real-IP`.
+- ⚠️ A tunnel that adds no such header, such as `ssh -R` or the port forwarding of an editor, counts as this computer. Whoever reaches it can use your local accounts.
 - On localhost the browser holds `local-8000-kscript` in place of `__Host-kscript`, without `Secure`, because Safari drops the real one there. The port keeps two programs apart. Your code always sees `__Host-kscript`.
 
 ### The signed-in user
@@ -468,15 +469,18 @@ The account gets a mail when a passkey is added or removed. The last passkey of 
 ⚠️ No mailed link opens an account that has only passkeys. `requestLogin` and `requestRecovery` then mail a hint without a code, and your page gets the same answer as always.
 
 1. `requestPasskeyRecovery(…, address)` gives a cookie to send, the same for every address. The person needs a [confirmed address](#links-by-mail).
-2. The mail has two links. The one to go on works after 24 hours, for 24 hours, once, and only in the browser that asked. The other one stops it, from any browser. Signing in with the passkey stops it too.
+2. The mail has two links. The one to go on works after 24 hours, for 24 hours, once, and only in the browser that asked. The other one stops it, from any browser. Signing in with the passkey stops it too. ⚠️ If the owner does neither, whoever can read the mailbox gets in after the wait.
 3. `recoveryWait(request, code)` gives the seconds until the link works, 0 when it does, and null for a wrong one. Then show the form of `PasskeyUse.recover`.
 4. `recoverWithPasskey` adds the new passkey, and ends every session and token of the account. The person signs in with it.
 
-An account with a password gets the usual reset link in place of this.
+- One question at a time: while a link waits or works, the next one sends no mail. After a stop nobody can ask until that link would have ended, except the browser that stopped it, while its page is open. So a stranger who always asks first keeps nobody out.
+- ⚠️ The lost passkey still works. Let the person remove it from the list.
+- An account with a password gets the usual reset link in place of this. A new password keeps the passkeys, so show the list after a reset too.
 
 | Limit | |
 | --- | --- |
 | A wrong, old, used or foreign answer | Always null or false. Do not tell the person which |
+| Sign-up with an address that has an account | Null too. ⚠️ Somebody with a sound passkey can still conclude from it that the address is taken |
 | The options | Work for five minutes and once. The script fetches the page again for new ones |
 | Browsers without passkeys, or without JavaScript | Offer another way in, such as a password |
 | ⚠️ Somebody signs up with a stranger's address and a passkey | The owner cannot open that account by mail. The operator deletes it with [`accounts`](#reach-every-account) |
