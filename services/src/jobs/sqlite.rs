@@ -305,6 +305,14 @@ impl Store for Sqlite {
             .map_err(storage)
     }
 
+    fn fail_waiting(&mut self, name: &str, id: i64) -> Result<bool> {
+        let sql = format!(
+            "UPDATE jobs SET attempts=max_attempts,lease_hash=NULL,available_at=unixepoch('subsec')
+             WHERE {WAITING} AND id=?2"
+        );
+        Ok(self.change(&sql, params![name, id])? > 0)
+    }
+
     fn clear(&mut self, name: &str, limit: i64) -> Result<i64> {
         let sql =
             format!("DELETE FROM jobs WHERE id IN (SELECT id FROM jobs WHERE {WAITING} LIMIT ?2)");
@@ -337,6 +345,17 @@ impl Store for Sqlite {
         ).map_err(storage)?;
         tx.commit().map_err(storage)?;
         Ok(id)
+    }
+
+    fn interval_end(&mut self, name: &str, task: &str) -> Result<Option<i64>> {
+        self.0
+            .query_row(
+                "SELECT CAST(next_at*1000 AS INTEGER) FROM schedules WHERE name=?1 AND task=?2",
+                [name, task],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage)
     }
 
     fn generation(&mut self, name: &str) -> Result<i64> {

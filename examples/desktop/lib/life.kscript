@@ -1,0 +1,134 @@
+// The rules of Conway's Game of Life, with nothing about a window.
+import "./patterns.kscript" as shapes
+
+export const columns = 40
+export const rows = 24
+
+export struct World {
+    // One number for each cell, row by row: 1 is alive.
+    cells: list<int>,
+    // The last boards, to see when one comes back.
+    seen: list<string>,
+    pattern: string = "custom",
+    wrap: bool = true,
+    generation: int = 0,
+    births: int = 0,
+    deaths: int = 0,
+    // Where the random soup goes on.
+    random: string = "",
+}
+
+export struct Summary { alive: int, density: float, status: string }
+
+fn seed(): string => "4b536372697074204c696665204c6162"->randomGenerator()
+
+fn blank(): list<int> => (0..columns * rows)->map(fn(at) => 0)
+
+/// A board that starts to count again, with the settings of the one before.
+export fn begin(world: World, cells: list<int>, pattern: string = "custom"): World {
+    return world->set("cells", cells)->set("pattern", pattern)->set("seen", [cells->join("")])
+        ->set("generation", 0)->set("births", 0)->set("deaths", 0)
+}
+
+export fn clear(world: World): World => begin(world, blank())
+
+/// A named pattern in the middle of the board.
+export fn choose(world: World, name: string): World {
+    var cells = blank()
+    let lines = shapes.patterns()[name].rows
+    let top = ((rows - lines.length) / 2)->floor()
+    let left = ((columns - lines[0].length) / 2)->floor()
+    for row in 0..lines.length {
+        for column in 0..lines[row].length {
+            if lines[row]->slice(column, column + 1) == "O" { cells[(top + row) * columns + left + column] = 1 }
+        }
+    }
+    return begin(world, cells, name)
+}
+
+export fn open(name: string): World => choose(World([], [], random: seed()), name)
+
+/// The cell a person clicked, dead or alive.
+export fn flip(world: World, at: int): World {
+    var cells = world.cells
+    cells[at] = 1 - cells[at]
+    return begin(world, cells)->set("generation", world.generation)
+}
+
+/// About `percent` of the cells alive.
+export fn soup(world: World, percent: int): World {
+    var random = world.random
+    var cells: list<int> = []
+    for at in 0..columns * rows {
+        let draw = random->randomInt(1, 100)
+        random = draw.next
+        cells->push(draw.value <= percent ? 1 : 0)
+    }
+    return begin(world, cells, "soup")->set("random", random)
+}
+
+/// The next generation. A cell lives with three neighbours, or with two when it
+/// was alive.
+fn next(cells: list<int>, wrap: bool): list<int> {
+    let last = columns - 1
+    // The sum of every three cells above each other.
+    var sums: list<int> = []
+    for row in 0..rows {
+        let above = row > 0 ? row - 1 : rows - 1
+        let below = row < rows - 1 ? row + 1 : 0
+        for column in 0..columns {
+            var sum = cells[row * columns + column]
+            if wrap or row > 0 { sum = sum + cells[above * columns + column] }
+            if wrap or row < rows - 1 { sum = sum + cells[below * columns + column] }
+            sums->push(sum)
+        }
+    }
+    var after: list<int> = []
+    for row in 0..rows {
+        let start = row * columns
+        for column in 0..columns {
+            let alive = cells[start + column]
+            var around = sums[start + column] - alive
+            if column > 0 { around = around + sums[start + column - 1] } else if wrap { around = around + sums[start + last] }
+            if column < last { around = around + sums[start + column + 1] } else if wrap { around = around + sums[start] }
+            after->push(around == 3 or alive == 1 and around == 2 ? 1 : 0)
+        }
+    }
+    return after
+}
+
+/// Some generations on. It stops when nothing is left alive.
+export fn advance(world: World, generations: int = 1): World {
+    var cells = world.cells
+    var seen = world.seen
+    var births = world.births
+    var deaths = world.deaths
+    var done = 0
+    while done < generations and cells->contains(1) {
+        let after = next(cells, world.wrap)
+        for at in 0..cells.length {
+            if after[at] > cells[at] { births = births + 1 }
+            if after[at] < cells[at] { deaths = deaths + 1 }
+        }
+        cells = after
+        seen->push(after->join(""))
+        if seen.length > 12 { seen->removeAt(0) }
+        done = done + 1
+    }
+    return world->set("cells", cells)->set("seen", seen)->set("births", births)->set("deaths", deaths)
+        ->set("generation", world.generation + done)
+}
+
+fn status(world: World, alive: int): string {
+    if alive == 0 => return "Extinct"
+    let boards = world.seen->reverse()
+    for back in 1..boards.length {
+        if boards[back] == boards[0] => return back == 1 ? "Still life" : "Oscillating, period {back}"
+    }
+    return "Evolving"
+}
+
+export fn summary(world: World): Summary {
+    let alive = world.cells->sum()
+    return Summary(alive, (alive * 1000 / world.cells.length)->round() / 10, status(world, alive))
+}

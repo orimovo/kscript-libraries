@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Real windows and a packaged app, with the window program of this run and the
+# compiler in toolchain/. Needs RUNNER_OS. The windows close by themselves.
+# Nothing is installed.
+#   bash tools/test_windows.sh linux-x64
+set -euo pipefail
+runner=(python3)
+ext=""
+case "$RUNNER_OS" in
+  Linux)
+    sudo apt-get update -qq
+    sudo apt-get install -qq -y --no-install-recommends desktop-file-utils libegl1 libgl1 libgl1-mesa-dri libglib2.0-bin \
+      libxcursor1 libxi6 libxkbcommon-x11-0 xauth xclip xdotool xvfb
+    runner=(xvfb-run -a python3)
+    ;;
+  Windows) runner=(python); ext=.exe ;;
+esac
+export PYTHONUTF8=1
+cargo build --locked --features host,fast-build,lsp --bin kscript --manifest-path toolchain/Cargo.toml
+cli="toolchain/target/debug/kscript$ext"
+window="target-artifacts/kscript-desktop-$1$ext"
+# Artifacts and copies can lose it.
+chmod +x "$window"
+# These computers have no graphics card, and Windows itself only OpenGL 1.1.
+# MSYS2, which the runner brings, has Mesa, which draws without a card.
+if [[ "$RUNNER_OS" == Windows ]]; then
+  case "$1" in
+    *-arm64) place=clangarm64; package=mingw-w64-clang-aarch64-mesa ;;
+    *) place=ucrt64; package=mingw-w64-ucrt-x86_64-mesa ;;
+  esac
+  msys=/c/msys64
+  if [[ ! -x "$msys/usr/bin/pacman.exe" ]]; then
+    echo "::warning::No window was opened: this computer has no OpenGL 2 and no MSYS2 to get it from"
+    exit 0
+  fi
+  "$msys/usr/bin/pacman.exe" -Sy --noconfirm --needed "$package"
+  # The window program is started without a PATH, so all of it stands beside it.
+  gl="$PWD/target/gl"
+  mkdir -p "$gl"
+  cp "$msys/$place/bin/"*.dll "$window" "$gl/"
+  # Mesa tries Direct3D 12 first, and that driver ends the program without a
+  # card. kscript passes on no driver name, so a library without that interface
+  # stands in its place, and Mesa draws by itself. A packaged app reads the name.
+  cp /c/Windows/System32/version.dll "$gl/d3d12.dll"
+  export GALLIUM_DRIVER=llvmpipe
+  window="$gl/${window##*/}"
+  KSCRIPT_TEST_GL="$(cygpath -w "$gl")"
+  export KSCRIPT_TEST_GL
+fi
+"${runner[@]}" -B tests/window_program.py "$cli" "$window"
+"${runner[@]}" -B tests/app_program.py "$cli" "$window" --shell
+# The stand-in and the packages of the editor need a Unix shell.
+if [[ "$RUNNER_OS" != Windows ]]; then
+  python3 -B tools/builds.py ide --output target/builds/library-ide
+  python3 -B tools/catalog.py --editor target/builds/library-ide/kscript-ide.vsix --output target/catalog \
+    --compiler "$(python3 -c 'import tomllib; print(tomllib.load(open("toolchain/Cargo.toml","rb"))["package"]["version"])')"
+  export KSCRIPT_CATALOG="$PWD/target/catalog/kscript-libraries-v1.json"
+  python3 -B tests/desktop_editor.py "$cli"
+fi
+"${runner[@]}" -B tests/desktop_samples.py "$cli" "$window"

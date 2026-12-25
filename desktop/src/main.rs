@@ -1,142 +1,133 @@
 // Keep a console from opening beside the window on Windows.
 #![cfg_attr(windows, windows_subsystem = "windows")]
-//! The process a script talks to. Windows belong to the first thread on
-//! macOS, so others read the script's calls and answer them.
-use eframe::egui::{self, Theme, ViewportBuilder, ViewportCommand};
+//! The process a script talks to. `kscript` starts it for a script, and a person
+//! starts it as a packaged app, which then starts the script. Windows belong to
+//! the first thread on macOS, so others read the script's calls and answer them.
+mod opened;
+mod screen;
+
+use eframe::egui::IconData;
 use kscript_desktop::{
-    desk::{Calls, Desk},
-    style::{Look, System},
-    tree::{Scheme, Titlebar, Window},
-    view::{View, fonts},
+    app::App,
+    desk::{Calls, Desk, PATIENCE},
     wire,
 };
-use mundy::{Interest, Preferences, Subscription};
-use std::{io, sync::mpsc, thread};
+use std::{
+    io::{Read, Write},
+    process::{Child, ExitStatus},
+    sync::{Arc, Mutex, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
 
-struct App {
-    window: Window,
-    view: View,
-    desk: Desk,
-    /// Somebody closed the window, so the program goes on.
-    closing: bool,
-    /// Follows the accent colour of the system while the window is open.
-    _accent: Subscription,
+/// Whose windows these are.
+#[derive(Default)]
+struct Program {
+    /// Nothing for a script that `kscript` runs.
+    app: Option<App>,
+    icon: Option<Arc<IconData>>,
+    script: Mutex<Option<Child>>,
 }
 
-impl eframe::App for App {
-    /// Runs before each frame, and also while the window is hidden.
-    fn logic(&mut self, context: &egui::Context, _: &mut eframe::Frame) {
-        if self.desk.lock().close {
-            context.send_viewport_cmd(ViewportCommand::Close);
-        }
-        self.closing |= context.input(|input| input.viewport().close_requested());
+impl Program {
+    fn name(&self) -> Option<&str> {
+        self.app.as_ref().map(|app| app.name.as_str())
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        let (accent, full) = {
-            let mut shared = self.desk.lock();
-            self.view.renew(ui, &mut self.window.root, &mut shared.root);
-            (shared.accent, shared.events.full())
-        };
-        let dark = match self.window.scheme {
-            Scheme::Dark => true,
-            Scheme::Light => false,
-            Scheme::System => ui.ctx().system_theme() == Some(Theme::Dark),
-        };
-        let system = self.window.system.unwrap_or(System::here());
-        let look = Look::new(system, dark, accent, &self.window.styles);
-        if full {
-            ui.disable();
-        }
-        for event in self.view.show(ui, &look, &self.window.root) {
-            self.desk.change(|shared| shared.events.push(event));
+    /// Ends the script of an app at once.
+    fn kill(&self) {
+        let mut script = self
+            .script
+            .lock()
+            .unwrap_or_else(|broken| broken.into_inner());
+        if let Some(mut child) = script.take() {
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
 
-    /// macOS ends the process after this when a person quits from the menu.
-    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
-        if !self.closing {
-            self.desk.quit();
+    /// Lets the script of an app finish, and ends one that does not.
+    fn last(&self) -> Option<ExitStatus> {
+        let mut script = self
+            .script
+            .lock()
+            .unwrap_or_else(|broken| broken.into_inner());
+        let mut child = script.take()?;
+        let until = Instant::now() + PATIENCE;
+        loop {
+            if let Some(status) = child.try_wait().ok()? {
+                return Some(status);
+            }
+            if Instant::now() > until {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            thread::sleep(Duration::from_millis(10));
         }
     }
 }
 
-fn show(window: Window, desk: &Desk) -> eframe::Result {
-    let mut viewport = ViewportBuilder::default()
-        .with_title(&window.title)
-        .with_inner_size([window.width, window.height])
-        .with_resizable(window.resizable)
-        .with_minimize_button(window.minimizable)
-        .with_maximize_button(window.maximizable)
-        .with_decorations(window.titlebar == Titlebar::System);
-    if window.min_width.or(window.min_height).is_some() {
-        let side = |n: Option<f32>| n.unwrap_or(1.0);
-        viewport = viewport.with_min_inner_size([side(window.min_width), side(window.min_height)]);
+/// Answers a script over its two streams. `ended` runs once there is none.
+fn serve(
+    desk: &Desk,
+    mut input: impl Read + Send + 'static,
+    mut output: impl Write + Send + 'static,
+    ended: impl Fn() + Send + Sync + 'static,
+) -> mpsc::Receiver<u64> {
+    let (windows, opened) = mpsc::channel();
+    let (sent, asked) = mpsc::sync_channel(1);
+    let mut calls = Calls::new(desk.clone(), windows);
+    let ended = Arc::new(ended);
+    let done = ended.clone();
+    thread::spawn(move || {
+        while let Some(call) = wire::read(&mut input) {
+            if sent.send(call).is_err() {
+                break;
+            }
+        }
+        drop(sent);
+        // The script ended, and its window goes with it at once, also while a
+        // call waits for an event.
+        done();
+    });
+    thread::spawn(move || {
+        for call in asked {
+            if calls.reply(&mut output, call).is_err() {
+                break;
+            }
+        }
+        ended();
+    });
+    opened
+}
+
+/// Shows one window after another, on the first thread. False when one could
+/// not open.
+fn run(desk: &Desk, opened: &mpsc::Receiver<u64>, program: &Arc<Program>) -> bool {
+    let mut all = true;
+    for serial in opened {
+        let failed = screen::show(serial, desk, program).is_err();
+        all &= !failed;
+        desk.dark();
+        if let Some(pane) = desk.lock().pane(serial) {
+            pane.failed = failed;
+        }
+        if !desk.closed(serial, PATIENCE) {
+            break;
+        }
     }
-    if window.max_width.or(window.max_height).is_some() {
-        let side = |n: Option<f32>| n.unwrap_or(f32::INFINITY);
-        viewport = viewport.with_max_inner_size([side(window.max_width), side(window.max_height)]);
-    }
-    let options = eframe::NativeOptions {
-        viewport,
-        ..Default::default()
-    };
-    let title = window.title.clone();
-    let desk = desk.clone();
-    eframe::run_native(
-        &title,
-        options,
-        Box::new(move |creation| {
-            creation.egui_ctx.set_fonts(fonts());
-            desk.lock().context = Some(creation.egui_ctx.clone());
-            let changed = desk.clone();
-            let accent = Preferences::subscribe(Interest::AccentColor, move |now: Preferences| {
-                changed.change(|shared| {
-                    shared.accent = now.accent_color.0.map(|colour| {
-                        let [red, green, blue, _] = colour.to_u8_array();
-                        egui::Color32::from_rgb(red, green, blue)
-                    });
-                });
-            });
-            Ok(Box::new(App {
-                window,
-                view: View::default(),
-                desk,
-                closing: false,
-                _accent: accent,
-            }))
-        }),
-    )
+    all
 }
 
 fn main() {
-    let desk = Desk::default();
-    let (windows, opened) = mpsc::channel();
-    let (sent, asked) = mpsc::sync_channel::<Vec<String>>(1);
-    let mut calls = Calls::new(desk.clone(), windows);
-    thread::spawn(move || {
-        let mut input = io::stdin().lock();
-        while let Some(fields) = wire::read(&mut input) {
-            if sent.send(fields).is_err() {
-                break;
-            }
-        }
-        // The script ended, and its window goes with it at once, also while a
-        // call waits for an event.
-        std::process::exit(0);
-    });
-    thread::spawn(move || {
-        let mut output = io::stdout().lock();
-        for fields in asked {
-            if calls.reply(&mut output, &fields).is_err() {
-                break;
-            }
-        }
-        std::process::exit(0);
-    });
-    for window in opened {
-        let failed = show(window, &desk).is_err();
-        desk.lock().failed = failed;
-        desk.closed();
+    // `kscript` says so when it is the one that starts this.
+    if std::env::var_os("KSCRIPT_STDIN").is_none() {
+        opened::start();
+        return;
     }
+    let desk = Desk::default();
+    let (input, output) = (std::io::stdin(), std::io::stdout());
+    let opened = serve(&desk, input, output, || std::process::exit(0));
+    run(&desk, &opened, &Arc::default());
 }

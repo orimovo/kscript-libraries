@@ -296,6 +296,16 @@ impl Store for Postgres {
         })
     }
 
+    fn fail_waiting(&mut self, name: &str, id: i64) -> Result<bool> {
+        let sql = concat!(
+            "UPDATE jobs SET attempts=max_attempts, lease_hash=NULL, available_at=clock_timestamp()
+             WHERE ",
+            waiting!(),
+            " AND id=$2"
+        );
+        Ok(self.change(sql, &[&name, &id])? > 0)
+    }
+
     fn clear(&mut self, name: &str, limit: i64) -> Result<i64> {
         // A worker that takes one of them right now keeps it.
         let sql = concat!(
@@ -338,6 +348,15 @@ impl Store for Postgres {
                 &[&job.name, &task, &id, &interval],
             )?;
             Ok(id)
+        })
+    }
+
+    fn interval_end(&mut self, name: &str, task: &str) -> Result<Option<i64>> {
+        self.0.single(|step| {
+            // The row of a first tick that is under way has no time yet.
+            let sql = "SELECT (extract(epoch FROM next_at)*1000)::bigint FROM schedules
+                 WHERE name=$1 AND task=$2 AND isfinite(next_at)";
+            Ok(step.row(sql, &[&name, &task])?.map(|row| row.get(0)))
         })
     }
 
