@@ -137,11 +137,13 @@ class RedisStore(Store):
     def rows(self, sql):
         with closing(self.tables()) as db:
             before = dict(db.execute("SELECT id, name FROM jobs")) if self.kind == "jobs" else {}
+            keyed = db.execute("SELECT id, name, dedup_key FROM jobs WHERE dedup_key IS NOT NULL").fetchall() if self.kind == "jobs" else []
             found = db.execute(sql).fetchall()
             left = dict(db.execute("SELECT id, name FROM jobs")) if self.kind == "jobs" else {}
         gone = [["HDEL", self.key(part), number] for number in before.keys() - left for part in ("jobs", "payloads")]
         gone += [["ZREM", self.key(f"{part}:{before[number]}"), number] for number in before.keys() - left
                  for part in ("open", "spent", "openIds", "spentIds", "openHeld", "spentHeld")]
+        gone += [["HDEL", self.key(f"keys:{name}"), key] for number, name, key in keyed if number not in left]
         self.ask(*gone)
         return [tuple("" if value is None else str(value) for value in row) for row in found]
 

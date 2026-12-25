@@ -395,7 +395,7 @@ def exercise(cli, provider, root, place):
     db.add("letters", "kdead1:" + letter, 300, attempts=1)
     assert stop(first, 100) is None, "a listing of one job makes 100 calls"
     db.drop()
-    print(f"Batches and failed jobs passed in {'PostgreSQL' if place else 'SQLite'} with programs that stopped at {places_seen} places")
+    print(f"Batches and failed jobs passed in {place.split(':')[0] if place else 'a file'} with programs that stopped at {places_seen} places")
 
 
 if __name__ == "__main__":
