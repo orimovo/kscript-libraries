@@ -23,24 +23,10 @@ impl Colour {
         if text.starts_with('#') {
             return Color32::from_hex(text).ok().map(Self::Fixed);
         }
-        let (r, g, b) = match text {
-            "transparent" => return Some(Self::Fixed(Color32::TRANSPARENT)),
-            "black" => (0, 0, 0),
-            "white" => (255, 255, 255),
-            "gray" | "grey" => (128, 128, 128),
-            "red" => (255, 59, 48),
-            "orange" => (255, 149, 0),
-            "yellow" => (255, 204, 0),
-            "green" => (52, 199, 89),
-            "teal" => (48, 176, 199),
-            "blue" => (0, 122, 255),
-            "indigo" => (88, 86, 214),
-            "purple" => (175, 82, 222),
-            "pink" => (255, 45, 85),
-            "brown" => (162, 132, 94),
-            _ => return None,
-        };
-        Some(Self::Fixed(Color32::from_rgb(r, g, b)))
+        if text == "transparent" {
+            return Some(Self::Fixed(Color32::TRANSPARENT));
+        }
+        crate::names::named(text).map(Self::Fixed)
     }
 
     pub fn resolve(self, accent: Color32) -> Color32 {
@@ -54,13 +40,18 @@ impl Colour {
 impl<'de> Deserialize<'de> for Colour {
     fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
         let text = String::deserialize(input)?;
-        Self::parse(&text).ok_or_else(|| serde::de::Error::custom("unknown colour"))
+        // `tree::refused` hands these words to the script.
+        Self::parse(&text).ok_or_else(|| {
+            let name: String = text.chars().filter(char::is_ascii_alphanumeric).collect();
+            serde::de::Error::custom(format!("colour-{name}"))
+        })
     }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Weight {
+    Light,
     #[default]
     Regular,
     Medium,
@@ -68,10 +59,11 @@ pub enum Weight {
 }
 
 impl Weight {
-    pub const ALL: [Self; 3] = [Self::Regular, Self::Medium, Self::Bold];
+    pub const ALL: [Self; 4] = [Self::Light, Self::Regular, Self::Medium, Self::Bold];
 
     pub fn family(self) -> FontFamily {
         match self {
+            Self::Light => FontFamily::Name("light".into()),
             Self::Regular => FontFamily::Proportional,
             Self::Medium => FontFamily::Name("medium".into()),
             Self::Bold => FontFamily::Name("bold".into()),
@@ -81,11 +73,21 @@ impl Weight {
     /// The value of a variable font's `wght` axis.
     pub fn axis(self) -> f32 {
         match self {
+            Self::Light => 300.0,
             Self::Regular => 400.0,
             Self::Medium => 510.0,
             Self::Bold => 700.0,
         }
     }
+}
+
+/// Where text stands between left and right.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextAlign {
+    Start,
+    Center,
+    End,
 }
 
 macro_rules! overlaid {
@@ -134,6 +136,7 @@ overlaid!(
         margin: f32,
         size: f32,
         weight: Weight,
+        align: TextAlign,
     }
 );
 
@@ -163,6 +166,7 @@ struct Written {
     margin: Option<f32>,
     size: Option<f32>,
     weight: Option<Weight>,
+    align: Option<TextAlign>,
     background: Option<Colour>,
     background_end: Option<Colour>,
     color: Option<Colour>,
@@ -210,6 +214,7 @@ impl Written {
             margin: self.margin,
             size: self.size,
             weight: self.weight,
+            align: self.align,
         }
     }
 

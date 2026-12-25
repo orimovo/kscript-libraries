@@ -32,6 +32,7 @@ fi
 "$runner" -B tests/math_functions.py "$cli"
 "$runner" -B tests/xml.py "$cli"
 "$runner" -B tests/window.py "$cli"
+"$runner" -B tests/desktop_samples.py "$cli"
 "$runner" -B tests/terminal.py "$cli"
 "$runner" -B tests/settings.py "$cli"
 "$runner" -B tests/io_files.py "$cli"

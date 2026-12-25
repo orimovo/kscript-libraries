@@ -1,0 +1,7 @@
+import "kscript/desktop" as ui
+
+/// One figure: a small label over its value.
+export fn stat(label: string, value: string): ui.Element => ui.column(gap: 2, children: [
+    ui.text(label->upper(), style: {size: 11, color: "#64748b"}),
+    ui.text(value, style: {size: 16, weight: "bold", color: "#e2e8f0"}),
+])

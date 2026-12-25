@@ -34,12 +34,12 @@ def source(name):
     return (TESTS / f"delivery-{name}{suffix}").read_text(encoding="utf-8")
 
 
-def check(kscript, provider, root, http, x11):
+def check(kscript, provider, root, http):
     # Install the checkout's exact sources using an isolated developer CLI.
     binary = shutil.copy2(kscript, root / ("kscript" + SUFFIX))
     service = Path(shutil.copy2(provider, root / provider.name))
     config = root / "kscript-services.json"
-    packages = ["docker", "providers", "release", "http", "service", "client", "desktop"]
+    packages = ["docker", "providers", "release", "http", "service", "client"]
     files = {}
     for package in packages:
         folder = LIBRARIES.parent / "providers" if package == "docker" else LIBRARIES
@@ -166,36 +166,6 @@ def check(kscript, provider, root, http, x11):
     cli("check", entry.name, error="KS_IMPORT")
     print("Deployment and rollback commands passed with an isolated executable and six loopback probes.")
 
-    app = root / "desktop"
-    app.mkdir()
-    install(["service", "desktop"])
-    entry = app / "main.test.kscript"
-    marker = root / "injected"
-    example = source("desktop").replace("touch FILE", "touch " + marker.as_posix())
-    entry.write_text(example, encoding="utf-8")
-    cli("lock", entry.name, error="KS_GRANT")
-    grant("desktop")
-    cli("lock", entry.name)
-    drift("desktop", entry)
-    entry.write_text(example.replace("seconds: 1", "seconds: 5"), encoding="utf-8")
-    cli("check", entry.name, "--locked", error="KS_REFINEMENT")
-    entry.write_text('import "kscript/desktop" as desktop\n'
-                     'assert(desktop.alert("T", "M") == desktop.Answer.denied)\n', encoding="utf-8")
-    configure()
-    cli("run", entry.name, "--service", service, "--locked")
-    if x11:
-        configure(desktop=dict(backend="x11", display=os.environ["DISPLAY"],
-                               xauthority=os.environ["XAUTHORITY"]))
-    else:
-        # Remote displays fail closed before any subprocess is launched.
-        configure(desktop=dict(backend="x11", display="remote:0", xauthority="/dev/null"))
-        example = example.replace("Answer.timeout", "Answer.unavailable")
-    entry.write_text(example, encoding="utf-8")
-    for show in programs("prod"):
-        assert show() == "desktop passed" and not marker.exists()
-    print("Desktop grants, limits and literal message data passed on locked VM and standalone."
-          + (" Ran X11 dialogs under Xvfb." if x11 else " Native rendering skipped. Use --x11 on Linux."))
-
 
 if __name__ == "__main__":
     if not __debug__:
@@ -203,19 +173,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kscript", type=Path)
     parser.add_argument("service", type=Path)
-    parser.add_argument("--x11", action="store_true", help="exercise Linux xmessage under a private Xvfb")
-    parser.add_argument("--under-xvfb", action="store_true", help=argparse.SUPPRESS)
     options = parser.parse_args()
-    if options.x11:
-        raise SystemExit(subprocess.call(["xvfb-run", "-a", sys.executable, "-B", __file__,
-                                         options.kscript, options.service, "--under-xvfb"]))
     with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Health) as server:
         server.paths = []
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
             check(options.kscript.resolve(strict=True), options.service.resolve(strict=True),
-                  Path(tmp).resolve(), server, options.under_xvfb)
+                  Path(tmp).resolve(), server)
         finally:
             server.shutdown()
             thread.join()
