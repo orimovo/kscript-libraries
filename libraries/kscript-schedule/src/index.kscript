@@ -131,26 +131,26 @@ fn receipt(self: Task, taken: Taken): Line {
     return line(self, Reason.none, id)
 }
 
-// The function that had the last turn, so that the next look begins after it, and how many times in
-// a row `once` has ended early. One job holds both, in a queue that nobody reserves from.
+// The function that had the last turn, so that the next look begins after it, and the one that had
+// the first turn of this `once`. One job holds both, in a queue that nobody reserves from.
 fn turns(): slug => "ks-turns"
-interface Turn { last: string, passes: int }
+interface Turn { last: string, first: string }
 
 fn lastTurn(): Turn {
     let ids = asked(["queue.waitingIds", "{turns()}", "0", "1"])
     need(ids)
-    if ids.values.length == 0 => return {last: "", passes: 0}
+    if ids.values.length == 0 => return {last: "", first: ""}
     let found = asked(["queue.inspectWaiting", "{turns()}", ids.values[0]])
     // Another scheduler took a turn in between.
-    if found.code == "missing" => return {last: "", passes: 0}
+    if found.code == "missing" => return {last: "", first: ""}
     need(found)
     let said = found.values[0]->split(" ")
-    return {last: said[0], passes: said.length > 1 ? said[1]->toInt(0) : 0}
+    return {last: said[0], first: said.length > 1 ? said[1] : ""}
 }
 
-fn tookTurn(name: string, passes: int) {
+fn tookTurn(name: string, first: string) {
     let cleared = numbers(["queue.clear", "{turns()}"], 1)
-    need(asked(["queue.enqueue", "{turns()}", "{name} {passes}", "0", "1", ""]))
+    need(asked(["queue.enqueue", "{turns()}", "{name} {first}", "0", "1", ""]))
 }
 
 // Job tasks first, for they only queue. Then the functions, from the one after the last that had a
@@ -164,11 +164,19 @@ fn ordered(tasks: list<Task>, last: string): list<Task> {
 
 fn functions(tasks: list<Task>): int => tasks->count(fn(task) => task.run != null)
 
+// Whether the next function of these has had no turn in this `once`.
+fn untried(tasks: list<Task>, first: string): bool {
+    for task in tasks {
+        if task.run != null => return "{task.name}" != first
+    }
+    return false
+}
+
 fn ran(self: Task, result: Line): bool => self.run != null and result.reason in [Reason.none, Reason.threw]
 
 // One task, if it is due. Only a queue that is not stopped takes a tick, and the store checks that
-// in the same step.
-fn fire(self: Task, passes: int = 0): Line {
+// in the same step. `first` is the function that had the first turn, if one had.
+fn fire(self: Task, first: string = ""): Line {
     let place = ["{self.queue}", "{self.name}"]
     if self.everySeconds > 0 {
         let taken = take([["queue.tick"], place, [self.payload, "{self.everySeconds}", "{self.attempts}", "{generation(self.queue)}"]]->flatten())
@@ -188,16 +196,19 @@ fn fire(self: Task, passes: int = 0): Line {
     let current = "{generation(self.queue)}"
     let run = self.run
     if run == null => return receipt(self, take([["queue.cronFire"], place, [self.payload, "{self.attempts}"], ticks, [self.overlap ? "1" : "0", current]]->flatten()))
+    // The task's time begins before its hold does, so it is over no later than the hold.
+    hostRunning("{self.name}", 1s * self.leaseSeconds)
     let held = take([["queue.cronHold"], place, ticks, ["{self.leaseSeconds}", current]]->flatten())
-    if held.reason != "" => return line(self, refused(held.reason))
-    tookTurn("{self.name}", passes)
-    // The host names the task when the run has no steps left.
-    hostRunning("{self.name}")
+    if held.reason != "" {
+        hostRunning("", 0s)
+        return line(self, refused(held.reason))
+    }
+    tookTurn("{self.name}", first == "" ? "{self.name}" : first)
     try { let result = run() } catch err {
-        hostRunning("")
+        hostRunning("", 0s)
         return line(self, Reason.threw, null, queues.thrown(err).error ?? "")
     }
-    hostRunning("")
+    hostRunning("", 0s)
     // Zero when it took longer than its lease and another scheduler has the tick now.
     let kept = numbers([["queue.cronDone"], place, [held.value, "{tick * 1000}"]]->flatten(), 1)
     return line(self, Reason.none)
@@ -210,31 +221,32 @@ fn check(tasks: list<Task>) {
 
 interface Looked { lines: list<Line>, more: bool }
 
-// Looks at each task once. With `alone` it ends after a function has run while others are still to
-// be looked at, so that each starts with all the steps of a run.
+// Looks at each task once. With `alone` it ends after a function has run while others have had no
+// turn, so that each starts with all the steps and time of a run.
 fn look(tasks: list<Task>, alone: bool): Looked {
     check(tasks)
-    let many = functions(tasks)
-    let turn: Turn = many > 1 ? lastTurn() : {last: "", passes: 0}
+    // Whether rounds of this `once` have been here before.
+    let follows = alone and hostRunning("", 0s)
+    let turn: Turn = follows or functions(tasks) > 1 ? lastTurn() : {last: "", first: ""}
     let order = ordered(tasks, turn.last)
+    var first = follows ? turn.first : ""
     var found: map = {}
     var more = false
-    var worked = false
     for i in 0..order.length {
-        let task = order[i]
-        // Once for each function at most, or two that keep failing would never let it end.
-        let ends = alone and turn.passes < many and functions(order->skip(i + 1)) > 0
-        let result = fire(task, ends ? turn.passes + 1 : 0)
+        let task: Task = order[i]
+        // It had its turn in this `once`, as had those after it. So one whose time is up is not
+        // started again, though its hold ended with its time.
+        if task.run != null and "{task.name}" == first => break
+        let result = fire(task, first)
         found = found->set("{task.name}", result)
         if ran(task, result) {
-            worked = true
-            if ends {
+            if first == "" { first = "{task.name}" }
+            if alone and untried(order->skip(i + 1), first) {
                 more = true
                 break
             }
         }
     }
-    if alone and turn.passes > 0 and not worked { tookTurn(turn.last, 0) }
     let seen = tasks->filter(fn(task) => found->get("{task.name}") != null)
     let lines: list<Line> = seen->map(fn(task) => found->get("{task.name}"))
     return {lines: lines, more: more}
@@ -339,12 +351,12 @@ fn listed(self: Task, now: int): string {
 fn now(self: Task): Line {
     let run = self.run
     if run == null => return line(self, Reason.none, queues.enqueue(self.queue, self.payload, 0, self.attempts))
-    hostRunning("{self.name}")
+    hostRunning("{self.name}", 1s * self.leaseSeconds)
     try { let result = run() } catch err {
-        hostRunning("")
+        hostRunning("", 0s)
         return line(self, Reason.threw, null, queues.thrown(err).error ?? "")
     }
-    hostRunning("")
+    hostRunning("", 0s)
     return line(self, Reason.none)
 }
 
@@ -359,6 +371,9 @@ fn now(self: Task): Line {
 /// A round, and a pass of `once`, ends after a function has run while others wait, so that each
 /// function starts with all the steps of a run. `kscript schedule` and a built `schedule.kscript`
 /// begin the next at once.
+///
+/// A function's `lease` is also its time. One that is not done by then is stopped, also when it only
+/// waits, so give a long one a longer `lease`.
 ///
 /// The answer is an exit code: 0 done or stopped, 1 a task failed, 2 wrong words, 75 start me again,
 /// 76 start me again after a task failed.

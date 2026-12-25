@@ -24,7 +24,7 @@ from provider_store import Store, places
 
 ROOT = Path(__file__).resolve().parents[1]
 NAMES = ("calendar", "convert", "csv", "job", "json", "queue", "schedule", "service", "timezone")
-GRANTED = ("job", "queue", "schedule")
+GRANTED = ("job", "queue", "schedule", "service")
 HEAD = '''import "kscript/job" as job
 import "kscript/queue" as queue
 import "kscript/schedule" as schedule
@@ -81,6 +81,15 @@ ENDLESS = function("stuck", "    var n = 0\n    while true { n = (n + 1) % 1000 
 QUICK = [function(name, marked(name)) for name in ("first", "second")]
 # Each takes more than a third of the steps of a run, and less than half.
 BUSY = [function(name, marked(name, "    var n = 0\n    while n < 2000000 { n += 1 }\n")) for name in ("one", "two", "three")]
+
+
+# Only waits, so it uses no steps. Each turn leaves a mark. Then one that waits longer than that
+# one's lease, and has a lease long enough for it.
+PAUSE = 'let reply = service.call(["queue.wait", "1000"])'
+WAITS = [
+    function("stuck", f'    while true {{\n        let id = queue.enqueue("beats", "x")\n        {PAUSE}\n    }}', ", lease: 5s"),
+    function("patient", marked("patient", f"    for turn in 0..8 {{ {PAUSE} }}\n"), ", lease: 20s"),
+    *QUICK]
 
 
 def program_of(functions):
@@ -147,7 +156,7 @@ def exercise(cli, provider, root, address, native):
         (folder / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "dependencies": {
             f"kscript/{lib}": {"path": f"kscript-{lib}", **({"service": True} if lib in GRANTED else {})} for lib in NAMES}}), encoding="utf-8")
         # A test takes no words.
-        source = folder / ("schedule.kscript" if name in ("words", "stuck", "busy") else "main.test.kscript")
+        source = folder / ("schedule.kscript" if name in ("words", "stuck", "busy", "waits") else "main.test.kscript")
         source.write_text(text, encoding="utf-8")
         binary = folder / ("run.exe" if os.name == "nt" else "run")
         run([cli, "lock", source])
@@ -172,13 +181,18 @@ def exercise(cli, provider, root, address, native):
 
     def once(name, native):
         """One `once` of the system's timer: the built program, or `kscript schedule`, and both begin
-        the next round by themselves. The exit code, the tasks that the output has and those that a
-        log line names."""
-        args = [*([commands[name][native][0]] if native else [cli, "schedule"]), "once", "--service", service]
-        done = subprocess.run(args, cwd=root / name, env=env, capture_output=True, timeout=300)
-        seen = set(re.findall(r" ([a-z]+): done", done.stdout.decode("utf-8")))
-        lines = [json.loads(line) for line in done.stderr.decode("utf-8").splitlines() if line.startswith("{")]
-        return done.returncode, seen, [line["task"] for line in lines if line.get("logger") == "schedule"]
+        the next round by themselves. The exit code, the tasks that the output has and what the log
+        lines say: each task, with the setting that gives it more."""
+        done = subprocess.run(timed(name, native), cwd=root / name, env=env, capture_output=True, timeout=300)
+        return ended(done.returncode, done.stdout, done.stderr)
+
+    def timed(name, native):
+        return [*([commands[name][native][0]] if native else [cli, "schedule"]), "once", "--service", service]
+
+    def ended(code, output, errors):
+        seen = set(re.findall(r" ([a-z]+): done", output.decode("utf-8")))
+        lines = [json.loads(line) for line in errors.decode("utf-8").splitlines() if line.startswith("{")]
+        return code, seen, [(line["task"], line["setting"]) for line in lines if line.get("logger") == "schedule"]
 
     def hourly(native):
         """When `list` says that the interval is over. Nothing when it is due now."""
@@ -195,6 +209,7 @@ def exercise(cli, provider, root, address, native):
     for name, text in (("due", tasks + DUE), ("loop", HEAD + LOOP), ("words", HEAD + WORDS.replace("minutely", '"* * * * *"')), ("stop", HEAD + STOP), ("resume", HEAD + RESUME),
                        ("stuck", HEAD + program_of([ENDLESS, *QUICK]).replace("HOURLY", hourly_cron)),
                        ("busy", HEAD + program_of(BUSY).replace("HOURLY", hourly_cron)),
+                       ("waits", 'import "kscript/service" as service\n' + HEAD + program_of(WAITS).replace("HOURLY", hourly_cron)),
                        ("switch", HEAD + SWITCH), ("clear", HEAD + CLEAR), ("old", HEAD + OLD)):
         program(name, text)
     config.write_text("{}", encoding="utf-8")
@@ -321,11 +336,11 @@ def exercise(cli, provider, root, address, native):
     assert once("stuck", native)[0] == 0
     store.rewind(61)
     code, _, named = once("stuck", native)
-    assert code != 0 and named == ["stuck"], (code, named)
+    assert code != 0 and named == [("stuck", "--steps")], (code, named)
     # As a timer starts it, when the hold of the endless one is over.
     time.sleep(21)
     code, _, named = once("stuck", native)
-    assert code != 0 and named == ["stuck"] and cleaned() == ["first", "second"], (code, named, cleaned())
+    assert code != 0 and named == [("stuck", "--steps")] and cleaned() == ["first", "second"], (code, named, cleaned())
     store.drop()
 
     # Each function starts with all the steps of a run.
@@ -335,6 +350,37 @@ def exercise(cli, provider, root, address, native):
     code, seen, named = once("busy", native)
     assert code == 0 and named == [] and seen == {"one", "two", "three"}, (code, seen, named)
     assert cleaned() == ["one", "three", "two"], cleaned()
+    store.drop()
+
+    # A task's lease is also its time, also for one that only waits.
+    store = Store(place).write(config)
+    assert once("waits", native)[0] == 0
+    store.rewind(61)
+
+    def beats():
+        return int(store.rows("SELECT count(*) FROM jobs WHERE name='beats'")[0][0])
+
+    with subprocess.Popen(timed("waits", native), cwd=root / "waits", env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as first:
+        try:
+            time.sleep(9)
+            # Its hold is over, so another scheduler may start it. The first one has stopped.
+            stopped = beats()
+            time.sleep(3)
+            assert stopped > 0 and beats() == stopped, (stopped, beats())
+            output, errors = first.communicate(timeout=120)
+        finally:
+            first.kill()
+    code, _, named = ended(first.returncode, output, errors)
+    assert code != 0 and named == [("stuck", "lease")], (code, named)
+    # The others run in the same `once`, also the one that needs longer than the stopped one had. A
+    # built program ends with the task that it stopped.
+    assert native or cleaned() == ["first", "patient", "second"], cleaned()
+    # `once` gives it one turn, though its hold ended with its time.
+    assert beats() == stopped, (stopped, beats())
+    # As the timer starts it again.
+    code, _, named = once("waits", native)
+    assert code != 0 and named == [("stuck", "lease")], (code, named)
+    assert cleaned() == ["first", "patient", "second"], cleaned()
     store.drop()
 
     # An older provider needs no second round.
