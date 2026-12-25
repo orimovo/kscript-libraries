@@ -48,7 +48,8 @@ fn rejected(status: StatusCode, method: string = ""): Request {
 fn listed(key: string): list<string> {
     let policy = hostPolicy()
     var values: list<string> = []
-    if policy == "" { return values }
+    // Without the key no line is looked at.
+    if policy == "" or not policy->contains(key) { return values }
     for line in policy->split("\n") {
         if line->startsWith(key + "\t") { values = values->push(line->slice(key.length + 1)) }
     }
@@ -250,7 +251,6 @@ fn usualBody(): int => 917504
 /// Takes one request. A form with files that is larger than 1 MiB is refused
 /// with 413 unless it holds at most `largest` bytes: see `accept`.
 export fn receive(largest: int = 0): Request {
-    let most = limit("bodyLimit", usualBody())
     let head = hostReceive("\r\n\r\n")
     if head->countOf("\r\n") > 102 { return rejected(requestHeaderFieldsTooLarge) }
     let lines = head->split("\r\n")
@@ -282,10 +282,9 @@ export fn receive(largest: int = 0): Request {
         path = target->before("?")
         query = target->after("?")
     }
-    let peer = hostPeer()
-    var asked = {status: ok, method: method, path: path, query: query, headers: headers, body: ""}
-    if peer != null { asked = asked->merge(peer) }
-    if crossSite(method, path, headers) { asked = asked->set("crossSite", true) }
+    // The host adds who asks: `ip`, `scheme` and `visitor`.
+    var asked = hostPeer({status: ok, method: method, path: path, query: query, headers: headers, body: ""})
+    if method != Method.GET and crossSite(method, path, headers) { asked = asked->set("crossSite", true) }
     // From here a refusal knows who asked, so a page of another site can read it.
     fn refusal(status: StatusCode): Request => asked->set("status", status)
     if headers->has("expect") { return refusal(expectationFailed) }
@@ -300,10 +299,12 @@ export fn receive(largest: int = 0): Request {
     if not supported { return refusal(methodNotAllowed) }
     let mark = size == 0 ? "" : boundary(headers)
     if mark == null { return refusal(badRequest) }
-    let allowed = mark == "" ? most : limit("uploadLimit", 1073741824)
-    if size > allowed {
-        hostTell("{method} {path} sent {size} bytes and {mark == "" ? "bodyLimit" : "uploadLimit"} allows {allowed}. It is in http of kscript.json", false)
-        return refusal(contentTooLarge)
+    if size > 0 {
+        let allowed = mark == "" ? limit("bodyLimit", usualBody()) : limit("uploadLimit", 1073741824)
+        if size > allowed {
+            hostTell("{method} {path} sent {size} bytes and {mark == "" ? "bodyLimit" : "uploadLimit"} allows {allowed}. It is in http of kscript.json", false)
+            return refusal(contentTooLarge)
+        }
     }
     if size > 1048576 {
         let form: Request = refusal(contentTooLarge)->set("waiting", size)
@@ -313,7 +314,7 @@ export fn receive(largest: int = 0): Request {
     if mark == "" and (size == 0 or textual(headers)) {
         let body = hostReceiveBytes(size)
         if body == null { return refusal(badRequest) }
-        return asked->set("body", body)
+        return body == "" ? asked : asked->set("body", body)
     }
     let raw = hostReceiveRaw(size)
     if raw == null { return refusal(badRequest) }
@@ -339,23 +340,10 @@ export fn origin(self: Request): string => "{self.scheme ?? "http"}://{self.head
 // The status line. A status that nobody registered has no words of its own.
 fn reason(status: int): string {
     if status == ok { return "200 OK" }
-    let words = {
-        "201": "Created", "202": "Accepted", "203": "Non-Authoritative Information", "204": "No Content", "205": "Reset Content",
-        "206": "Partial Content", "207": "Multi-Status", "208": "Already Reported", "226": "IM Used",
-        "300": "Multiple Choices", "301": "Moved Permanently", "302": "Found", "303": "See Other", "304": "Not Modified",
-        "305": "Use Proxy", "307": "Temporary Redirect", "308": "Permanent Redirect",
-        "400": "Bad Request", "401": "Unauthorized", "402": "Payment Required", "403": "Forbidden", "404": "Not Found",
-        "405": "Method Not Allowed", "406": "Not Acceptable", "407": "Proxy Authentication Required", "408": "Request Timeout",
-        "409": "Conflict", "410": "Gone", "411": "Length Required", "412": "Precondition Failed", "413": "Content Too Large",
-        "414": "URI Too Long", "415": "Unsupported Media Type", "416": "Range Not Satisfiable", "417": "Expectation Failed",
-        "421": "Misdirected Request", "422": "Unprocessable Content", "423": "Locked", "424": "Failed Dependency",
-        "425": "Too Early", "426": "Upgrade Required", "428": "Precondition Required", "429": "Too Many Requests",
-        "431": "Request Header Fields Too Large", "451": "Unavailable For Legal Reasons",
-        "500": "Internal Server Error", "501": "Not Implemented", "502": "Bad Gateway", "503": "Service Unavailable",
-        "504": "Gateway Timeout", "505": "HTTP Version Not Supported", "506": "Variant Also Negotiates",
-        "507": "Insufficient Storage", "508": "Loop Detected", "511": "Network Authentication Required"
-    }
-    return "{status} {words->get("{status}", "")}"
+    // One text and not a map, which every program would hold in memory.
+    let words = "\n201 Created\n202 Accepted\n203 Non-Authoritative Information\n204 No Content\n205 Reset Content\n206 Partial Content\n207 Multi-Status\n208 Already Reported\n226 IM Used\n300 Multiple Choices\n301 Moved Permanently\n302 Found\n303 See Other\n304 Not Modified\n305 Use Proxy\n307 Temporary Redirect\n308 Permanent Redirect\n400 Bad Request\n401 Unauthorized\n402 Payment Required\n403 Forbidden\n404 Not Found\n405 Method Not Allowed\n406 Not Acceptable\n407 Proxy Authentication Required\n408 Request Timeout\n409 Conflict\n410 Gone\n411 Length Required\n412 Precondition Failed\n413 Content Too Large\n414 URI Too Long\n415 Unsupported Media Type\n416 Range Not Satisfiable\n417 Expectation Failed\n421 Misdirected Request\n422 Unprocessable Content\n423 Locked\n424 Failed Dependency\n425 Too Early\n426 Upgrade Required\n428 Precondition Required\n429 Too Many Requests\n431 Request Header Fields Too Large\n451 Unavailable For Legal Reasons\n500 Internal Server Error\n501 Not Implemented\n502 Bad Gateway\n503 Service Unavailable\n504 Gateway Timeout\n505 HTTP Version Not Supported\n506 Variant Also Negotiates\n507 Insufficient Storage\n508 Loop Detected\n511 Network Authentication Required\n"
+    let after = words->after("\n{status} ")
+    return after == words ? "{status} " : "{status} {after->before("\n")}"
 }
 
 // Only a canonical host-only session cookie may cross this boundary.
@@ -593,51 +581,72 @@ export fn cookie(self: Request, name: string): string? {
 /// Never true for a built program.
 export fn isDeveloping(): bool => hostTell("", false)
 
+// The value of a policy header: the answer's own, then the one of kscript.json.
+fn chosen(own: map, site: map, name: string, strict: string): string {
+    let given: list? = own->get(name, null) ?? site->get(name, null)
+    return given == null ? strict : given[1]
+}
+
 // What every reply says after its status line. The caller adds what describes
 // its own body. The answer's own header comes before one of kscript.json.
 fn opening(request: Request, status: StatusCode, headers: map, frame: string, security: string, cookies: list<Cookie>, setCookie: string, page: bool = false, file: string? = null): string {
     let serverError = status >= internalServerError
-    let own = checkedHeaders(headers, status)
-    let site = siteHeaders()
-    // A server error keeps the strict policy whatever the handler asked for.
-    fn chosen(name: string, strict: string): string {
-        if serverError => return strict
-        let given: list = own->get(name, null) ?? site->get(name, ["", strict])
-        return given[1]
-    }
-    let extra = hostCookies() + cookieLines(cookies)
-    var cache = chosen("cache-control", "no-store")
-    // A shared cache must never store a reply that sets a cookie.
-    if (extra != "" or setCookie != "") and not cache->contains("no-store") and not cache->startsWith("private") {
-        if own->has("cache-control") => refuse("A cookie needs a Cache-Control of no-store or private")
-        cache = "no-store"
-    }
-    if file != null { cache = extra == "" ? file : "no-store" }
-    // The policy of the whole site is for its pages.
-    let content = page or own->has("content-security-policy") ? chosen("content-security-policy", security) : security
-    let from: string = request.headers->get("origin", "")
-    let readable = trusted(request.path, from)
-    var fields = "Connection: close\r\nCache-Control: {cache}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: {chosen("referrer-policy", referrers())}\r\nCross-Origin-Resource-Policy: {readable ? "cross-origin" : "same-origin"}\r\nCross-Origin-Opener-Policy: {chosen("cross-origin-opener-policy", "same-origin")}\r\nPermissions-Policy: {chosen("permissions-policy", "camera=(), microphone=(), geolocation=()")}\r\nX-Frame-Options: {frame}\r\nContent-Security-Policy: {content}\r\n"
-    let written = ["content-security-policy", "cache-control", "referrer-policy", "cross-origin-opener-policy", "permissions-policy", "www-authenticate", "vary"]
-    var names: list<string> = []
-    for name, value in own {
-        if not (name in written) {
-            fields += "{value[0]}: {value[1]}\r\n"
-            names = names->push(value[0])
+    let extra = cookies.length == 0 ? hostCookies() : hostCookies() + cookieLines(cookies)
+    var cache = "no-store"
+    var referrer = referrers()
+    var opener = "same-origin"
+    var permissions = "camera=(), microphone=(), geolocation=()"
+    var content = security
+    var resource = "same-origin"
+    var challenge = "Bearer"
+    var more = ""
+    // Only a header of the answer, or `headers` or `corsOrigins` in
+    // kscript.json, changes a line above or adds one.
+    let policy = hostPolicy()
+    if not headers->isEmpty() or (policy != "" and (policy->contains("headers\t") or policy->contains("corsOrigins\t"))) {
+        let own = checkedHeaders(headers, status)
+        let site = siteHeaders()
+        // A server error keeps the strict policy whatever the handler asked for.
+        if not serverError {
+            cache = chosen(own, site, "cache-control", cache)
+            referrer = chosen(own, site, "referrer-policy", referrer)
+            opener = chosen(own, site, "cross-origin-opener-policy", opener)
+            permissions = chosen(own, site, "permissions-policy", permissions)
+            // The policy of the whole site is for its pages.
+            if page or own->has("content-security-policy") { content = chosen(own, site, "content-security-policy", security) }
         }
+        // A cache-control of the answer itself is refused, not quietly replaced.
+        if (extra != "" or setCookie != "") and own->has("cache-control") and not cache->contains("no-store") and not cache->startsWith("private") { refuse("A cookie needs a Cache-Control of no-store or private") }
+        let written = ["content-security-policy", "cache-control", "referrer-policy", "cross-origin-opener-policy", "permissions-policy", "www-authenticate", "vary"]
+        var names: list<string> = []
+        for name, value in own {
+            if not (name in written) {
+                more += "{value[0]}: {value[1]}\r\n"
+                names = names->push(value[0])
+            }
+        }
+        for name, value in site {
+            if not (name in written) and not own->has(name) { more += "{value[0]}: {value[1]}\r\n" }
+        }
+        let from: string = request.headers->get("origin", "")
+        let readable = trusted(request.path, from)
+        let varies: list = own->get("vary", null) ?? site->get("vary", ["", ""])
+        let across = listed("corsOrigins")
+        let vary = across.length == 0 ? varies[1] : (varies[1] == "" ? "Origin" : varies[1] + ", Origin")
+        if vary != "" { more += "Vary: {vary}\r\n" }
+        if readable {
+            resource = "cross-origin"
+            more += "Access-Control-Allow-Origin: {"*" in across ? "*" : from}\r\n"
+            if declared("corsCredentials", "true") { more += "Access-Control-Allow-Credentials: true\r\n" }
+            if names.length > 0 { more += "Access-Control-Expose-Headers: {names->join(", ")}\r\n" }
+        }
+        let asks: list = own->get("www-authenticate", ["", challenge])
+        challenge = asks[1]
     }
-    for name, value in site {
-        if not (name in written) and not own->has(name) { fields += "{value[0]}: {value[1]}\r\n" }
-    }
-    let varies: list = own->get("vary", null) ?? site->get("vary", ["", ""])
-    let across = listed("corsOrigins")
-    let vary = across.length == 0 ? varies[1] : (varies[1] == "" ? "Origin" : varies[1] + ", Origin")
-    if vary != "" { fields += "Vary: {vary}\r\n" }
-    if readable {
-        fields += "Access-Control-Allow-Origin: {"*" in across ? "*" : from}\r\n"
-        if declared("corsCredentials", "true") { fields += "Access-Control-Allow-Credentials: true\r\n" }
-        if names.length > 0 { fields += "Access-Control-Expose-Headers: {names->join(", ")}\r\n" }
-    }
+    // A shared cache must never store a reply that sets a cookie.
+    if (extra != "" or setCookie != "") and not cache->contains("no-store") and not cache->startsWith("private") { cache = "no-store" }
+    if file != null { cache = extra == "" ? file : "no-store" }
+    var fields = "Connection: close\r\nCache-Control: {cache}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: {referrer}\r\nCross-Origin-Resource-Policy: {resource}\r\nCross-Origin-Opener-Policy: {opener}\r\nPermissions-Policy: {permissions}\r\nX-Frame-Options: {frame}\r\nContent-Security-Policy: {content}\r\n{more}"
     if not serverError { fields += extra }
     if setCookie != "" {
         if not validSessionCookie(setCookie) => throw HttpResponse "Invalid session cookie"
@@ -645,8 +654,7 @@ fn opening(request: Request, status: StatusCode, headers: map, frame: string, se
     }
     // The default bearer challenge names no realm and carries no detail.
     if status == unauthorized {
-        let challenge: list = own->get("www-authenticate", ["", "Bearer"])
-        fields += "WWW-Authenticate: {challenge[1]}\r\n"
+        fields += "WWW-Authenticate: {challenge}\r\n"
     }
     return fields
 }
@@ -682,7 +690,8 @@ fn validType(value: string): bool {
 /// JSON or plain text of a deliberate server error. Without it that stays generic.
 export fn respond(request: Request, status: StatusCode, body: string = "", contentType: string = "text/plain", allow: string = "GET, HEAD", setCookie: string = "", components: bool = false, location: string = "", headers?: map, cookies?: list<Cookie>, expose: bool = false): bool {
     if status < ok => refuse("An answer has a status from 200 to 599")
-    if not validType(contentType) => refuse("A type reads like text/calendar or text/csv; charset=utf-8")
+    let usual = contentType == "text/plain" or contentType == "text/html" or contentType == "application/json"
+    if not usual and not validType(contentType) => refuse("A type reads like text/calendar or text/csv; charset=utf-8")
     if status == forbidden and request.crossSite == true { hostTell("Request refused: crossSite", true) }
     if status == methodNotAllowed and request.status == ok and request.method == Method.OPTIONS => return options(request, allow)
     let line = reason(status)
@@ -690,7 +699,7 @@ export fn respond(request: Request, status: StatusCode, body: string = "", conte
     // server response. A HEAD reply describes the same public representation.
     // `expose` is a deliberate public body and changes nothing else.
     let serverError = status >= internalServerError
-    let media = contentType->before(";")->trim()->lower()
+    let media = usual ? contentType : contentType->before(";")->trim()->lower()
     if expose and (not serverError or not (media in ["application/json", "text/plain"]) or body == "") => throw HttpResponse "Only a server error can expose JSON or plain text"
     let failed = serverError and not expose
     let mime = failed ? "text/plain" : contentType
@@ -728,7 +737,7 @@ export fn respond(request: Request, status: StatusCode, body: string = "", conte
     }
     let text = failed or (status >= badRequest and body == "") ? line->trim() : body
     let size = hostByteLength(text)
-    let suffix = mime->lower()->startsWith("text/") and not mime->contains(";") ? "; charset=utf-8" : ""
+    let suffix = (usual ? mime : mime->lower())->startsWith("text/") and not mime->contains(";") ? "; charset=utf-8" : ""
     let payload = request.method == Method.HEAD ? "" : text
     return hostSend("HTTP/1.1 {line}\r\n{fields}Content-Type: {mime}{suffix}\r\nContent-Length: {size}\r\n\r\n{payload}")
 }
