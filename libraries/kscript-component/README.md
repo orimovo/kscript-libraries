@@ -210,7 +210,8 @@ A press posts to the page itself. The [page function](../kscript-routes/README.m
 | Only fields that changed travel, signed, in the page | What the page passed in is read again each time |
 | What the page passed in and an action reads must still be the same | Else 409. `Row(id: 1)` never removes the row that took its place. Name the field that says which record it is `id`, or let its name end in `Id` |
 | The text is bound to the component, the page and the person | A person is a cookie whose name ends in `session`, `sessionid`, `sessid`, `sid`, `auth`, `token` or `guest`, that of `kscript/auth`, or the `Authorization` header |
-| ⚠️ With a session cookie of another name, a page is not bound to a person | Somebody who has a copy of it can press it, with their own rights |
+| ⚠️ With a session cookie of another name, a page is not bound to a person | Somebody who has a copy of it can press it, with their own rights. The cookie of `kscript/session` is one of these, because a press may be what starts it |
+| ⚠️ A page with a form never sends `Referrer-Policy: no-referrer` | The browser then posts `Origin: null` and the application answers 403, with or without the client |
 | ⚠️ A cookie of those names that changes with every page | Every press is then refused. Keep its value for the session |
 | At most 16 KiB for each component, for 12 hours | Keep an id in a field, and read the rest when the page is drawn |
 | ⚠️ The text is signed, not secret | A person can read a changed field in the source of the page |

@@ -35,15 +35,15 @@ INVENTORY = {
     1: "backups cache caddy chrome collections csv fly json kubernetes "
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs service-plan socket systemd valkey "
-       "middleware net policy process query router search shared storage style test website xml docs-site static-site timezone zip",
+       "middleware net policy process query router search session shared storage style test website xml docs-site static-site timezone zip",
     2: "convert crypto desktop docker html invoice job latex math openapi providers redis release schedule settings test-app view word",
-    3: "client database i18n server sql terminal web",
+    3: "database i18n server sql terminal web",
     4: "calendar graph http io orm pdf",
-    5: "ai component migration",
+    5: "ai client component migration",
     6: "document mail",
     7: "queue",
     8: "auth",
-    11: "routes",
+    12: "routes",
 }
 # What the model says to each example of kscript/ai.
 SAID = {
@@ -62,6 +62,8 @@ NEEDS_HOST = {
     "client:1": "external HTTPS origin",
     "client:2": "external HTTPS origin",
     "client:3": "external HTTPS origin",
+    "client:4": "external HTTPS origin",
+    "client:5": "external HTTPS origin",
     "desktop:1": "interactive display",
     "desktop:2": "interactive display",
     "net:1": "TCP echo service",
@@ -72,7 +74,7 @@ NEEDS_HOST = {
     "release:2": "deployed health endpoint",
     "socket:1": "upgraded WebSocket connection",
 }
-DELEGATED = set("ai auth client crypto database desktop job mail migration oidc orm queue redis schedule shared sql worker".split())
+DELEGATED = set("ai auth client crypto database desktop job mail migration oidc orm queue redis schedule session shared sql worker".split())
 
 
 def inventory():
@@ -121,7 +123,7 @@ def project(app, sources, ahead):
         if ahead:
             newer.loosen(app / path.name)
         deps[name] = {"path": path.name}
-        if slug in ("routes", "socket"):
+        if slug in ("routes", "session", "socket"):
             deps[name]["listen"] = True
         if slug in DELEGATED:
             deps[name]["service"] = True
@@ -211,10 +213,10 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         entry = "probe.test.kscript"
     grants = []
     # A file of kscript db is no program: it asks for nothing.
-    if case.startswith(("ai:", "crypto:", "queue:", "schedule:", "shared:", "sql:", "orm:", "mail:", "database:2", "database:3")) or case in ("job:1", "migration:5", "routes:8"):
+    if case.startswith(("ai:", "crypto:", "queue:", "schedule:", "session:", "shared:", "sql:", "orm:", "mail:", "database:2", "database:3")) or case in ("job:1", "migration:5", "routes:8"):
         db = app / "data.sqlite"
         config = {"database": str(db)}
-        if case.startswith("ai:"):
+        if case.startswith(("ai:", "session:")):
             config = {}
         if case.startswith("crypto:"):
             config = {"crypto": True}
@@ -282,13 +284,13 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         run("test", entry)
     elif case == "web:2":
         run("test", entry)
-    elif case.startswith(("http:", "web:", "website:", "routes:")) or case in ("auth:3", "component:1", "component:2", "component:3", "component:4", "pdf:2", "word:2"):
+    elif case.startswith(("http:", "web:", "website:", "routes:", "session:")) or case in ("auth:3", "component:1", "component:2", "component:3", "component:4", "pdf:2", "word:2"):
         public = []
         if case == "http:2":
             (app / "public").mkdir()
             (app / "public" / "site.css").write_bytes(b"body {}")
             public = ["--public", "public"]
-        if case in ("http:4", "routes:9", "routes:11"):
+        if case in ("http:4", "routes:9", "routes:12"):
             data = app / "data"
             (data / "reports").mkdir(parents=True)
             (data / "film.mp4").write_bytes(PICTURE * 200000)
@@ -300,6 +302,9 @@ def exercise(cli, version, ahead, service, root, case, code, first):
                 request = b"POST /echo HTTP/1.1\r\n" + HOST
                 verify(send(address, request + b"Content-Length: 3\r\n\r\ntea"), 200, b"tea")
                 verify(send(address, request + b"\r\n"), 422)
+            elif case == "session:1":
+                verify(send(address, b"POST /cart/7 HTTP/1.1\r\n" + HOST + b"Content-Length: 0\r\n\r\n"), 303, b"", location=b"/cart")
+                verify(send(address, b"GET /cart HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"0 books")
             elif case == "routes:2":
                 verify(send(address, b"GET /ping HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"pong")
                 verify(send(address, b"POST /ping HTTP/1.1\r\n" + HOST + b"\r\n"), 405, allow=b"GET, HEAD")
@@ -315,7 +320,16 @@ def exercise(cli, version, ahead, service, root, case, code, first):
             elif case == "auth:3":
                 # Nobody is signed in, so no session service is needed.
                 verify(send(address, b"GET /sign-in HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"Sign in")
-                verify(send(address, b"GET /account HTTP/1.1\r\n" + HOST + b"\r\n"), 403)
+                verify(send(address, b"GET /account HTTP/1.1\r\n" + HOST + b"\r\n"), 401)
+                page = b" HTTP/1.1\r\n" + HOST + b"Accept: text/html\r\n\r\n"
+                verify(send(address, b"GET /account" + page), 303, b"", location=b"/sign-in?next=%2Faccount")
+            elif case == "routes:11":
+                page = b" HTTP/1.1\r\n" + HOST + b"Accept: text/html\r\n"
+                verify(send(address, b"GET /orders?page=2" + page + b"\r\n"), 303, b"", location=b"/sign-in?next=%2Forders%3Fpage%3D2")
+                verify(send(address, b"GET /orders HTTP/1.1\r\n" + HOST + b"\r\n"), 401)
+                verify(send(address, b"GET /sign-in?next=%2Forders" + page + b"X-User: ann\r\n\r\n"), 303, b"", location=b"/orders")
+                verify(send(address, b"POST /sign-in?next=%2F%2Fevil.example HTTP/1.1\r\n" + HOST + b"Content-Length: 0\r\n\r\n"), 303, b"", location=b"/")
+                assert b"\r\nX-Served-By: books\r\n" in send(address, b"GET /missing" + page + b"\r\n")
             elif case == "routes:6":
                 empty = {"title": "Tea", "tags": [], "related": [], "pinned": False}
                 for form, sent in ((b"&tags=hot&tags=green&remind=5", {"tags": ["hot", "green"], "remind": 5}),
@@ -399,7 +413,7 @@ def exercise(cli, version, ahead, service, root, case, code, first):
                 status, reply = submit(address, b"/seats/7", b"")
                 assert status == 409 and json.loads(reply)["data"] == {"seat": 7}, reply
                 assert b"41" not in submit(address, b"/seats/41", b"")[1]
-            elif case == "routes:11":
+            elif case == "routes:12":
                 for target, name in ((b"/sums.csv", b"sums.csv"), (b"/film", b"film.mp4"), (b"/reports/may", b"Report-may.pdf")):
                     reply = send(address, b"GET " + target + b" HTTP/1.1\r\n" + HOST + b"\r\n")
                     assert reply.startswith(b"HTTP/1.1 200 ") and b'filename="%s"' % name in reply, reply[:900]

@@ -260,11 +260,11 @@ def exercise(command, cwd, fixture):
             foreign = kind + b"Origin: https://evil.example\r\n"
             body(403, book, path=b"/guarded", headers=foreign)
             body(403, b"{", path=b"/guarded", headers=foreign)
-            body(303, book, path=b"/guarded", headers=kind + b"Origin: https://example.test\r\n",
+            body(303, book, path=b"/guarded", headers=kind + b"Origin: https://localhost\r\n",
                  expected=b"", location=b"/books/3")
             preflight = send(address, b"OPTIONS /store HTTP/1.1\r\n" + HOST
                              + b"Origin: https://evil.example\r\nAccess-Control-Request-Method: POST\r\n\r\n")
-            assert preflight.startswith(b"HTTP/1.1 405") and b"Access-Control-" not in preflight, preflight
+            assert preflight.startswith(b"HTTP/1.1 204") and b"Access-Control-" not in preflight, preflight
         elif fixture == "forms":
             def chosen(path, payload, status=200, headers=FORM):
                 found, mime, body = post(address, path, payload, headers)
@@ -421,7 +421,7 @@ def exercise(command, cwd, fixture):
             check(b"GET /special", 200, b"ordinary")
             check(b"HEAD /special", 200, b"special")
             check(b"POST /special", 405, allow=b"HEAD, GET")
-            check(b"OPTIONS /notes", 405, allow=b"GET, HEAD, POST, PUT, PATCH, DELETE")
+            check(b"OPTIONS /notes", 204, b"", allow=b"GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
             check(b"GET /Notes", 404)
             # Literals compare with the decoded segment.
             check(b"GET /two%20words", 200, b"literal")

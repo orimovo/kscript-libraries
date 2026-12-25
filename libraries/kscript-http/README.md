@@ -65,11 +65,14 @@ kscript serve main.kscript --public public --locked
 
 | Rule | Behaviour |
 | --- | --- |
-| Names | Lowercase letters, digits, `.`, `_` and `-`, up to 8 segments. No leading dot, percent escape or link. |
-| Types | css, js, mjs, svg, txt, webmanifest, woff, woff2, png, webp, jpg, jpeg, gif, avif, ico. Anything else is 404. |
-| Size | Up to 16 MiB per file. |
-| `?v=` | 10 or more leading characters of the file's SHA-256 give `public, max-age=31536000, immutable`. Otherwise `no-cache`. |
+| Names | As on the disk, such as `Logo@2x.png` or `Über uns.pdf` (`/%C3%9Cber%20uns.pdf`), up to 200 bytes in 8 parts. No part starts with a dot. No links. `kscript.json`, `kscript-services.json` and the like are never served. |
+| Types | css, js, mjs, map, json, xml, webmanifest, html, txt, pdf, svg, png, webp, jpg, jpeg, gif, avif, ico, woff2, woff, ttf, otf, mp4, webm, mp3. The browser saves md, csv and zip. Anything else is 404, and your terminal says so while you develop. |
+| Size | Any. Above 16 MiB the `ETag` comes from the size and time of the file, and `?v=` does nothing. |
+| Parts | `Range` and `If-Range` work, so a player can jump. |
+| `?v=` | 10 or more leading characters of the file's SHA-256 give `public, max-age=31536000, immutable`. Otherwise `no-cache`. An answer that sets a cookie is `no-store`. |
 | Validation | `ETag` with `If-None-Match` answers 304. HEAD sends headers only. |
+
+With [kscript/routes](../kscript-routes/README.md#serve-static-files) you need no call: `public/robots.txt` is `/robots.txt`.
 
 Everything under the folder is public, and `--public` may not overlap `--write`. Replace files by renaming a new one into place.
 
@@ -110,10 +113,14 @@ Save this handler as `main.kscript`, refresh the lock and run `kscript serve --l
 | `body` | UTF-8 text of the declared byte length. An absent Content-Length means an empty body. |
 | `bytes` | The body when it is not text, such as a picture sent on its own. `body` is then empty, and otherwise this is null. A type that says text, such as JSON or a plain form, must be UTF-8 or answers 400. |
 | `parts` | The fields of a [form with files](#take-a-form-with-files). `body` is then empty. |
+| `ip`, `scheme`, `visitor` | Who asks. See [Behind a reverse proxy](#deploy-behind-a-reverse-proxy). |
+| `crossSite` | A page of another site made the browser send this change. `kscript/routes` and `kscript/web` answer it with 403 for you. |
 
-`http.respond(request, status, body, contentType, allow)` defaults to an empty body, `text/plain` and `GET, HEAD`. Use named arguments to skip defaults. Supported response types are `text/plain`, `text/html`, `application/json` and `application/xml`. Supply valid encoded data for that type. Escape untrusted values in HTML. Encoding a response as JSON or XML remains the application's responsibility.
+`request->origin()` is the origin of this site, such as `https://shop.example`. `request->isPreflight()` is true for the question of a browser before a request of another site. `respond` answers it from `corsOrigins`.
 
-The [status list](src/status.kscript) names 200, 201, 202, 204, the common client errors, 500 and 503. Any other status from 400 to 599 works as a number, such as `410`. An empty error body uses the status line text. A 405 response includes the validated `allow` list. A HEAD response includes the GET byte length and omits the body. Use an empty body for 204. Existing callers of `http.send(status, html)` can use that HTML shortcut for GET pages. Switch to `respond` for HEAD or other methods.
+`http.respond(request, status, body, contentType, allow)` defaults to an empty body, `text/plain` and `GET, HEAD`. Use named arguments to skip defaults. `contentType` is any type, such as `text/calendar; charset=utf-8`. Supply valid encoded data for that type. Escape untrusted values in HTML. Encoding a response as JSON or XML remains the application's responsibility.
+
+The [status list](src/status.kscript) names 200, 201, 202, 204, the common client errors, 500 and 503. Any other status from 200 to 599 works as a number, such as `410` or `226`. An empty error body uses the status line text. 204 and 304 have no body. A 405 response includes the validated `allow` list. A HEAD response includes the GET byte length and omits the body. Use an empty body for 204. Existing callers of `http.send(status, html)` can use that HTML shortcut for GET pages. Switch to `respond` for HEAD or other methods.
 
 The adapter sends a server error, 500 to 599, as its status line and discards the body and cookies you give it. The one exception is `expose: true` with JSON or plain text that is not empty, for an outage you want the client to read. Never set it for an error that you caught, because its message can hold anything. To let a visitor read an error, [declare it](../kscript-routes/README.md#errors) with `exposed`. A handler can still supply a public 4xx response, such as a form with escaped validation messages. Keep stack traces, private paths, request headers and account details out of those messages.
 
@@ -175,10 +182,8 @@ Check: `python3 -B tests/file_uploads.py /path/to/kscript`.
 
 ## Headers, cookies and external redirects
 
-These need a compiler with `hostPolicy` support. Defaults are unchanged.
-
 ```kscript fragment
-http.respond(request, http.tooManyRequests, headers: {"Retry-After": "30"})
+http.respond(request, http.tooManyRequests, headers: {"Retry-After": "30", "X-Trace": "a1"})
 http.respond(request, http.ok, "ok", cookies: [{name: "theme", value: "dark", maxAge: 86400, sameSite: http.SameSite.Lax, httpOnly: false}])
 ```
 
@@ -186,40 +191,77 @@ http.respond(request, http.ok, "ok", cookies: [{name: "theme", value: "dark", ma
 | --- | --- |
 | `Content-Security-Policy` | `default-src 'none'` or a manifest `contentSecurityPolicy` entry |
 | `Cache-Control` | `no-store` or a `cacheControl` entry |
-| `Referrer-Policy` | `no-referrer` or a `referrerPolicy` entry |
+| `Referrer-Policy` | `same-origin`, `no-referrer` or a `referrerPolicy` entry. ⚠️ With `no-referrer` the forms of the page answer 403 |
 | `Cross-Origin-Opener-Policy` | `same-origin` or an `openerPolicy` entry |
 | `Permissions-Policy` | the default or a `permissionsPolicy` entry |
-| `Retry-After`, `RateLimit-Limit`, `-Remaining`, `-Reset` | up to 9 digits |
-| `RateLimit`, `RateLimit-Policy` | up to 256 printable characters |
+| `Retry-After`, `RateLimit-Limit`, `-Remaining`, `-Reset` | A whole number up to 9 digits |
 | `WWW-Authenticate` | `Bearer realm="…"` or `Basic realm="…"`, on 401 only |
+| Written by the server: `Content-Length`, `Date`, `Connection` and the like | Refused |
+| `Content-Type`, `Set-Cookie`, `Location` | Refused. Use `contentType:`, `cookies:` and `location:` |
+| `Access-Control-*`, `Cross-Origin-Resource-Policy` | Refused. Use `corsOrigins` below |
+| Any other name | Up to 4,096 printable ASCII characters |
 
-Any other name, a repeated name, a control or non-ASCII character or a longer value throws `HttpResponse`. A server error keeps only `Retry-After` and `RateLimit*`.
+A repeated name, a control or non-ASCII character or a longer value throws `HttpResponse`, and the message says what to use instead. A server error keeps the strict policies.
+
+### For every answer
+
+The `http` object in the `kscript.json` of the application holds for every answer, also for files and errors.
+
+```json
+{
+  "http": {
+    "headers": {"Content-Security-Policy": "default-src 'self'", "X-Served-By": "books"},
+    "corsOrigins": ["https://app.example.com"],
+    "corsPaths": ["/api"],
+    "bodyLimit": "64KB",
+    "uploadLimit": "20MB"
+  }
+}
+```
+
+The [HTTP guide](https://github.com/orimovo/kscript-lang/blob/main/docs/http.md#the-same-headers-on-every-answer) explains each key. They need a compiler after 0.16.0. Check: `python3 -B tests/http_answers.py /path/to/kscript`.
+
+### Cookies and redirects
 
 `cookies:` takes up to 8 `http.Cookie` records. `Secure` and `Path=/` are fixed, `sameSite` defaults to `Strict` (or `Lax`), `httpOnly` defaults to `true` and `maxAge` is at most one year. `domain` must be a `cookieDomains` entry. Names starting `__Host-kscript` are reserved for `setCookie:`. A reply with any cookie needs `no-store` or a `private…` cache value.
+
+A function that does not write the answer adds a cookie too:
+
+```kscript fragment
+http.addCookie({name: "theme", value: "dark", maxAge: 86400})
+let theme = http.cookie(request, "theme") ?? "light"
+```
+
+| Rule | |
+| --- | --- |
+| Goes with | The next answer that is sent. A 500 has none |
+| The same name again | The last one wins |
+| At most | 8 with those of `cookies:` |
 
 `location:` also takes `https://` URLs whose origin is a `redirectOrigins` entry. The [manifest form](https://github.com/orimovo/kscript-lang/blob/main/docs/security.md#loosening-http-defaults) is in the security guide. Only the root application can declare it.
 
 ## Deploy behind a reverse proxy
 
 * Keep the listener on loopback when the proxy runs on the same machine. To bind a particular IPv4 interface on a private network, replace `--port` or `--listen` with `--listen-public IPV4:PORT` and restrict ingress to the proxy. Wildcard, multicast and broadcast addresses are rejected. A listener grant provides no filesystem access.
-* Terminate TLS and enforce authentication, size, rate and connection limits at the proxy. Buffer the request there. Forward HTTP/1.1 with a single Host header and a Content-Length for bodies. Disable upstream retries for non-idempotent operations. The handler cannot assume the client received its reply.
+* Name the proxy with `--trust-proxy 127.0.0.1`, or its network, or `env:NAME` for a secret that it sends as `X-Proxy-Secret`. Then `request.ip` is the address of the visitor and `request.scheme` is `https`. Without the flag `X-Forwarded-For` counts for nothing, because anybody can write it. Count visitors by `request.visitor`, which is the /64 network for IPv6.
+* Terminate TLS and enforce authentication, size, rate and connection limits at the proxy. Buffer the request there. Forward HTTP/1.1 with the Host header of the visitor and a Content-Length for bodies. Disable upstream retries for non-idempotent operations. The handler cannot assume the client received its reply.
 * The service uses one worker by default. Add `--workers 4` after `--serve` to share one listener across up to four workers. Valid counts are 1 to 32. Keep `--locked` last. A worker startup failure can reduce the pool size and is logged to stderr. Use a process supervisor to collect stderr and restart failed processes. A readiness probe can call `/health`. It checks the handler independently of filesystem access.
 * With `--serve`, the host reuses the compiled program and listener across idle periods. Each accepted connection gets fresh locals, output and instruction limits. Each invocation runs the entry script from the beginning, so call `receive()` before any file, process or network effects. Multiple workers reject those effects before a connection is accepted. Budget for simultaneous requests accessing the same granted files. Per-request `echo` output is discarded. Runtime failures close only that socket and log the error code to stderr. Configuration and bind failures still stop startup.
 * A five-second deadline starts on acceptance in service mode. The host checks network transfers, polls execution every 1,024 steps and checks between synchronous file operations. A blocking file operation or one expensive instruction can overrun the deadline. A stalled or disconnected client cannot renew the deadline with partial writes.
-* Request headers are limited to 64 KiB, 100 fields and 8,192 characters per line. Bodies are limited to 917,504 bytes, and [forms with files](#take-a-form-with-files) have their own limit. A text response including headers must fit in 1 MiB. Reject duplicate fields, transfer encodings, Expect, protocol upgrades and nonempty GET or HEAD bodies. A transport failure such as an incomplete or oversized header frame may close the connection without a response. The package does not support keep-alive, streaming, TLS or HTTP/2.
+* Request headers are limited to 64 KiB, 100 fields and 8,192 characters per line. Bodies are limited to 917,504 bytes or `bodyLimit`, and [forms with files](#take-a-form-with-files) have their own limit. A text response including headers must fit in 1 MiB. Reject duplicate fields, transfer encodings, Expect, protocol upgrades and nonempty GET or HEAD bodies. A transport failure such as an incomplete or oversized header frame may close the connection without a response. The package does not support keep-alive, streaming, TLS or HTTP/2.
 
 To upgrade to the 0.2 adapter, update the CLI and the reviewed package together, then regenerate the application's lock with `kscript lock web.kscript` and review the diff. A changed adapter cannot use the raw host calls. From the repository root, run `python3 -B tests/web.py /path/to/kscript` to exercise VM and standalone handlers on loopback.
 
 ## Reading a status
 
-Use `request->header("Authorization")` to look up a field case-insensitively, and `request->isMethod(http.Method.POST)` for the verb. On a `http.StatusCode`, the methods `isInformational()`, `isSuccessful()`, `isRedirect()`, `isClientError()`, `isServerError()` and `isError()` classify a received code. These cover all five status classes. The [response writer](src/index.kscript) accepts only the codes it has a reason phrase for. The [constants](src/status.kscript) also include inbound category boundaries. Only an application entry may call this host adapter. Imported libraries can read its constants and types without acquiring host grants.
+Use `request->header("Authorization")` to look up a field case-insensitively, and `request->isMethod(http.Method.POST)` for the verb. On a `http.StatusCode`, the methods `isInformational()`, `isSuccessful()`, `isRedirect()`, `isClientError()`, `isServerError()` and `isError()` classify a received code. These cover all five status classes. The [constants](src/status.kscript) also include inbound category boundaries. Only an application entry may call this host adapter. Imported libraries can read its constants and types without acquiring host grants.
 
 ## Browser responses
 
 All responses disable MIME sniffing, referrer disclosure, camera, microphone and geolocation access. They set same-origin resource and opener policies. The default framing policy is `DENY`. HTML pages disable scripts, forbid changes to the base URL and allow forms to submit only to the same origin. On trusted component pages, `http.respond(request, http.ok, page, "text/html", components: true)` also permits same-origin frames and sets `X-Frame-Options` to `SAMEORIGIN`.
 
-A redirect status (302, 303, 307 or 308) requires `location:`, and any other status refuses it. Without a declared [redirect origin](#headers-cookies-and-external-redirects) the adapter accepts only a path on this origin, such as `/books/7?tab=a`, with at most 2,048 characters of unreserved, reserved or valid `%XX` text. It refuses `//host`, an empty or dot segment, a scheme, a backslash, spaces and control characters. Prefer `ctx->redirect(name, …)` from [kscript/routes](../kscript-routes/README.md#redirect-to-a-named-route), which builds the path from a route name.
+A redirect status (301, 302, 303, 307 or 308) requires `location:`, and any other status refuses it. Without a declared [redirect origin](#headers-cookies-and-external-redirects) the adapter accepts only a path on this origin, such as `/books/7?tab=a`, with at most 2,048 characters of unreserved, reserved or valid `%XX` text. It refuses `//host`, an empty or dot segment, a scheme, a backslash, spaces and control characters. Prefer `ctx->redirect(name, …)` from [kscript/routes](../kscript-routes/README.md#redirect-to-a-named-route), which builds the path from a route name.
 
-This HTTP listener sends no Strict-Transport-Security header. Configure HSTS at the public HTTPS endpoint when appropriate.
+This HTTP listener sends no Strict-Transport-Security header by itself. Add it to [`headers`](#for-every-answer) once your whole site uses HTTPS.
 
 For browser authentication, pass the session helper's entire cookie value as `setCookie:`. The adapter accepts only the host-only `__Host-kscript` cookie, with a lowercase 64-character hexadecimal ID, path `/`, a lifetime of 1 to 2,592,000 seconds, `Secure`, `HttpOnly` and `SameSite=Lax` or `Strict`. With `"http": {"sessionSameSite": ["Strict"]}` in the root manifest, the adapter sends `Strict` for this cookie and for `__Host-oidc-session`. Deletion requires an empty ID and zero lifetime. `setCookie:` accepts no extra attributes. Use `cookies:` for other cookies. Serve the public endpoint over HTTPS.

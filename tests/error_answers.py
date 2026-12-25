@@ -82,7 +82,7 @@ def exercise(command, cwd):
             assert (status, json.loads(body), headers.get("retry-after")) == (wanted, document, retry), (path, status, body)
             assert headers["content-type"].startswith("application/json"), (path, headers)
             status, line, headers, body = ask(address, path, accept=BROWSER)
-            assert (status, body) == (wanted, document["message"] or line), (path, status, body)
+            assert (status, body) == (wanted, document["message"] or line.strip()), (path, status, body)
             assert headers["content-type"].startswith("text/plain"), (path, headers)
             assert ask(address, path, "HEAD")[3] == "", path
 

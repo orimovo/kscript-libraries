@@ -15,9 +15,9 @@ export const defaultSessionSeconds: SessionSeconds = 3600
 /// Life of a guest's form session when none is given, 15 minutes.
 export const defaultGuestSeconds: GuestSeconds = 900
 /// The `Referrer-Policy` for every page that holds a form for a `browser*` POST.
-/// Under the default `no-referrer` a browser posts `Origin: null`, which those
-/// calls refuse. This value tells only this site where a request came from.
-/// List it under `http.referrerPolicy` in the application's `kscript.json`.
+/// Under `no-referrer` a browser posts `Origin: null`, which those calls refuse.
+/// This value tells only this site where a request came from. `kscript/http`
+/// 0.3.0-rc.7 or later sends it by itself.
 export const referrerPolicy: string = "same-origin"
 /// An account: numeric id, email address and an opaque 64 digit hex subject. `name` and `facts` are
 /// text that your application keeps with it. Times are Unix milliseconds. `createdAt` is null for an

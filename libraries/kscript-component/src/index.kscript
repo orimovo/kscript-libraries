@@ -128,7 +128,8 @@ export fn arrive(request: http.Request): http.Request {
     keep("page", {path: request.path, address: address(request.path, query), site: host->lower(), visitor: visitor(request.headers), proven: proven(request.headers), parts: parts})
     if marks.length == 0 or request.method != http.Method.POST => return request
     let headers = request.headers->remove("content-type")->remove("content-length")
-    let shown = fn(status: http.StatusCode): http.Request => {status: status, method: http.Method.GET, path: request.path, query: query, headers: headers, body: ""}
+    let shown = fn(status: http.StatusCode): http.Request => {status: status, method: http.Method.GET, path: request.path, query: query, headers: headers, body: "",
+        ip: request.ip, scheme: request.scheme, visitor: request.visitor, crossSite: request.crossSite}
     let id = marks[0]->after("=")
     if not local(request.headers) => return shown(http.forbidden)
     if request.waiting != null {

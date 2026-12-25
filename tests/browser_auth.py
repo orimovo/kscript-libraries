@@ -189,7 +189,8 @@ def exercise(cli, provider, root, receiver, browser=False):
     assert source.count(routed) == 1
     source = source.replace(routed, routed + '    post("/json", jsonPage)\n    get("/strict", strictHome)\n    post("/strict-login", strictLogin)\n    post("/strict-rotate", strictRotate)\n'
                                              + "".join(f'    {method}("/{guard}", passed)->use(auth.{guard})\n' for guard in ("member", "visitor")
-                                                       for method in ("get", "post", "delete"))).replace("routes {\n", """interface Proof { csrf: string }
+                                                       for method in ("get", "post", "delete"))
+                                             + '    get("/enter", enter)->use(auth.guest, to: home)\n    group("/mine", use: auth.member, to: enter) { get("/page", mine) }\n').replace("routes {\n", """interface Proof { csrf: string }
 fn strictHome(request: http.Request): web.Response {
     let view = auth.browser(request, origin, sameSite: http.SameSite.Strict)
     return cookied(routes.text("ok"), view.setCookie)
@@ -207,6 +208,8 @@ fn strictRotate(request: http.Request): web.Response {
     return issued(auth.browserRotate(request, origin, csrf, sameSite: http.SameSite.Strict))
 }
 fn passed(): string => "passed"
+fn enter(): string => "enter"
+fn mine(user: auth.User): string => "mine {user.id}"
 fn jsonPage(request: http.Request, input: Proof): web.Response {
     let identity = auth.browserPost(request, origin, input.csrf)
     return identity->isSignedIn() ? routes.text("Private page") : reply(http.forbidden)
@@ -251,8 +254,7 @@ routes {
         assert reply.getheader("Cache-Control") == "no-store"
         assert reply.getheader("X-Frame-Options") == "DENY"
         # Without this a real browser posts `Origin: null` and is refused.
-        holds = "<form" in text
-        assert reply.getheader("Referrer-Policy") == ("same-origin" if holds else "no-referrer")
+        assert reply.getheader("Referrer-Policy") == "same-origin"
         if reply.getheader("Content-Type").startswith("text/html"):
             assert "form-action 'self'" in reply.getheader("Content-Security-Policy")
         assert not any(value in text for value in [PASSWORD, CHANGED, RESET])
@@ -285,6 +287,40 @@ routes {
             client.close()
             assert reply.status == (200 if passes else 403), (guard, method, headers, reply.status)
             assert not reply.headers.get_all("Set-Cookie") and (body == b"passed") == (passes and method != "HEAD"), (guard, body)
+
+    def pages(guest, signed, key):
+        """Where a browser ends up when a page needs somebody who is signed in, or nobody."""
+        def visit(path, cookie, **headers):
+            steps, site = [], headers.pop("site", "none")
+            for _ in range(4):
+                fields = {"Host": HOST, "Accept": "text/html", "Sec-Fetch-Site": site, "Sec-Fetch-Dest": "document", **headers}
+                client = http.client.HTTPConnection(*address, timeout=18)
+                client.request("GET", path, None, fields if cookie is None else {**fields, "Cookie": cookie})
+                reply = client.getresponse()
+                body = reply.read().decode()
+                client.close()
+                again = re.search('content="0;url=([^"]+)"', body)
+                if reply.status == 303:
+                    path = reply.getheader("Location")
+                elif again:
+                    path, site = again[1], "same-origin"
+                else:
+                    return reply.status, body.rstrip("0123456789"), steps
+                steps.append(path)
+            raise AssertionError(steps)
+
+        asked = "/enter?next=%2Fmine%2Fpage"
+        for cookie in (None, guest[0], NAME + "=" + "e" * 64):
+            assert visit("/mine/page", cookie) == (200, "enter", [asked])
+            assert visit("/mine/page", cookie, site="cross-site") == (200, "enter", ["/mine/page", asked])
+        assert visit("/mine/page", signed[0]) == (200, "mine ", [])
+        assert visit(asked, signed[0]) == (200, "mine ", ["/mine/page"])
+        # A signed-in person who follows a link in webmail.
+        assert visit("/mine/page", signed[0], site="cross-site") == (200, "mine ", ["/mine/page"])
+        assert visit(asked, signed[0], site="same-site") == (200, "mine ", [asked, "/mine/page"])
+        assert visit("/mine/page", None, **key) == (200, "mine ", [])
+        bad = visit("/mine/page", None, Authorization="Bearer bad", Accept="*/*")
+        assert bad == (401, "401 Unauthorized", []), bad
 
     def ready_guards(guest, signed, account_id):
         ours = {"Origin": ORIGIN, "Sec-Fetch-Site": "same-origin"}
@@ -327,6 +363,7 @@ routes {
                 guarded(False, False, signed[0], method=method, **origin)
                 if origin:
                     guarded(False, False, method=method, **origin)
+        pages(guest, signed, key)
         # Looking never starts a session or ends one.
         assert db("SELECT count(*) FROM browsers") == before
         assert post("/private", signed)[0] == "Private page"
