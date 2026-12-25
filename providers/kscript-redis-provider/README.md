@@ -20,16 +20,19 @@ The server uses append-only persistence on a named volume at `/data`. The image 
 echo environment.settings(target, local: false)->toJson(pretty: true)
 ```
 
-Put the lines in the private [kscript-services.json](../../services/README.md#install-a-provider) of the application, and write the password where `PASSWORD` stands. The plan never holds it. ⚠️ The plan has no TLS, so from a container Redis needs `privateNetwork: true`. It also lets PostgreSQL, and every other Redis or Valkey address of the application, go without TLS to private addresses. `settings` prints that beside the lines. From a container of the same network:
+Put the lines in the private [kscript-services.json](../../services/README.md#install-a-provider) of the application, and write the password where `PASSWORD` stands. The plan never holds it. From a container of the same network, `settings` prints:
 
 ```json
 {
-  "privateNetwork": true,
-  "redis": "redis://:PASSWORD@redis:6379",
-  "jobs": "redis://:PASSWORD@redis:6379/1",
-  "shared": {"url": "redis://:PASSWORD@redis:6379/2"}
+  "redis": "rediss://:PASSWORD@redis:6379",
+  "jobs": "rediss://:PASSWORD@redis:6379/1",
+  "shared": {"url": "rediss://:PASSWORD@redis:6379/2"}
 }
 ```
+
+The plan has no TLS: without TLS on a private network, write `redis://` and add `privateNetwork: true` yourself, which also lets PostgreSQL connect without TLS on private addresses.
+
+⚠️ So the `rediss://` lines work only with TLS of your own in front of the server ([a certificate of your own authority](../../services/README.md#redis-or-valkey) needs naming). `privateNetwork` allows every other Redis or Valkey address of the application without TLS too.
 
 With `local: true`, the default, the address is `redis://:PASSWORD@127.0.0.1:6379` with the published port, for a program on the same machine. `PASSWORD` is the value of `REDIS_PASSWORD`. `kscript-services check` says whether it works. Take only the lines that the application needs: [values](../../libraries/kscript-redis/README.md), [jobs](../../libraries/kscript-queue/README.md) or [shared state](../../libraries/kscript-shared/README.md).
 

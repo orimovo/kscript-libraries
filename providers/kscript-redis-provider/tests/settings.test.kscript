@@ -16,7 +16,14 @@ echo plan.input
 let isolated = environment {
     name: "local", image: image, passwordEnv: "", cache: false, queue: false
 }
-assert(environment.settings(isolated, local: false) == {redis: "redis://redis:6379", privateNetwork: true})
+// Beside the server the lines use TLS, and none of them opens plain connections.
+let beside = environment.settings(target, local: false)
+assert(not beside->has("privateNetwork") and not environment.settings(isolated, local: false)->has("privateNetwork"))
+assert(beside == {
+    redis: "rediss://:PASSWORD@redis:6379",
+    jobs: "rediss://:PASSWORD@redis:6379/1",
+    shared: {url: "rediss://:PASSWORD@redis:6379/2"}
+})
 let noAuth = environment.deploy("local", isolated)
 assert(noAuth.required == [] and not noAuth.input->contains("requirepass"))
 assert(not noAuth.input->contains("CLI_AUTH"))
