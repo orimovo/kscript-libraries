@@ -50,7 +50,7 @@ python3 -B tests/migration.py "$cli" "$service"
 python3 -B tests/database_command.py "$cli" "$service"
 postgres=$KSCRIPT_TEST_POSTGRES
 unset KSCRIPT_TEST_POSTGRES
-python3 -B tests/make_files.py "$cli" "$service"
+python3 -B tests/make_files.py "$cli" "$service" "$postgres"
 python3 -B tests/identity.py "$cli" "$service"
 python3 -B tests/browser_auth.py "$cli" "$service"
 python3 -B tests/accounts.py "$cli" "$service"

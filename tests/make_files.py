@@ -1,12 +1,13 @@
 """What `kscript make` writes, with the packages it writes for.
 
-Run `python3 -B tests/make_files.py KSCRIPT SERVICES`. Every file must compile,
+Run `python3 -B tests/make_files.py KSCRIPT SERVICES [postgresql://...]`. Every file must compile,
 read as the formatter writes it, and pass the test beside it. One set of files
 then answers requests on the VM and as a built program. Needs no network and no
 account. `--quick` tries fewer combinations.
 """
 
 import argparse
+from functools import partial
 import itertools
 import json
 import os
@@ -16,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 
 import newer
 from web import HOST, listening, send
@@ -442,7 +444,13 @@ def requests(address, base):
     assert "note" not in "".join(everything) and "kept back" not in "".join(everything), everything
 
 
-def served(cli, provider, work):
+def empty_postgres(url, name):
+    """A new database on the server of this address."""
+    subprocess.run(["psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-c", f"CREATE DATABASE {name}", url], check=True, timeout=30)
+    return urllib.parse.urlsplit(url)._replace(path=f"/{name}").geturl()
+
+
+def served(cli, provider, work, postgres=None):
     """The files on both executors, with a database that stays."""
     name, fields = MODELS["every type"]
     project = Project(cli, provider, work / "served", API)
@@ -458,14 +466,14 @@ def served(cli, provider, work):
         app.run("lock", "main.kscript", "--env", "dev")
         exe = app.root.with_suffix(".exe")
         app.run("build", "main.kscript", "--out", exe, "--locked")
-        for native in (False, True):
-            folder = app.root.with_name(f"{app.root.name}-{native}")
+        for native, server in itertools.product((False, True), (None, postgres) if postgres else (None,)):
+            folder = app.root.with_name(f"{app.root.name}-{native}-{server is not None}")
             folder.mkdir()
             service = Path(shutil.copy2(provider, folder))
             config = folder / "kscript-services.json"
             config.touch(mode=0o600)
-            config.write_text(json.dumps({"database": str(folder / "app.db"), "identity": str(folder / "people.db")}),
-                              encoding="utf-8")
+            database = empty_postgres(server, f"make_{app.root.name}_{native}".lower()) if server else str(folder / "app.db")
+            config.write_text(json.dumps({"database": database, "identity": str(folder / "people.db")}), encoding="utf-8")
             app.run("db", "migrate", "--service", str(service))
             seeder = "database/seeders/books.kscript"
             app.run("lock", seeder)
@@ -502,7 +510,7 @@ def served(cli, provider, work):
                     assert status == 422, (status, body)
                     assert call(address, "DELETE", "/api/books/1")[0] == 204
                     assert call(address, "DELETE", "/api/authors/1")[0] == 204
-            count(f"programs that answered, {'built' if native else 'on the VM'}")
+            count(f"programs that answered, {'built' if native else 'on the VM'}, with {'PostgreSQL' if server else 'SQLite'}")
 
 
 def main():
@@ -511,6 +519,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("kscript", type=Path)
     parser.add_argument("provider", type=Path)
+    parser.add_argument("postgres", nargs="?", help="also serve with new databases on this server, made with psql")
     parser.add_argument("--quick", action="store_true")
     parser.add_argument("--only", help="one of refusals, questions, pages, guide, composed, served, libraries, models and flags")
     args = parser.parse_args()
@@ -525,8 +534,8 @@ def main():
         if probe.returncode != 0:
             print("Skipped: kscript make with fields needs the next KScript release")
             return
-        parts = {"refusals": refusals, "questions": questions, "pages": pages, "guide": guide, "composed": composed, "served": served,
-                 "libraries": libraries}
+        parts = {"refusals": refusals, "questions": questions, "pages": pages, "guide": guide, "composed": composed,
+                 "served": partial(served, postgres=args.postgres), "libraries": libraries}
         for name, part in parts.items():
             if args.only in (None, name):
                 part(cli, provider, work)
