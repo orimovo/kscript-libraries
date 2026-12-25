@@ -62,6 +62,9 @@ component Keys {
     <div id="scroll" on:press={deep}><p>Long</p></div>
     <div id="pad" on:dblclick={say("double")} on:press={point}>Pad</div>
     <dialog aria-label="Box" on:close={say("closed")}><button>In it</button></dialog>
+    <div id="own" on:dblclick.self={say("own")}><span id="inner">Inner</span> Own</div><div id="lift" on:release={say("released")}>Lift</div>
+    <button popovertarget="tip">Tip</button><div id="tip" popover>Seen {times} <button on:click={say("tip")}>Again</button></div>
+    <textarea data-grow aria-label="Grows" rows="2"></textarea><textarea aria-label="Stays" rows="2"></textarea>
     <p id="last" on:load={say("loaded")}>{last}</p><p id="times">{times}</p>
     ```
 }

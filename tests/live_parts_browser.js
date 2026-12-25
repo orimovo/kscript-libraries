@@ -79,6 +79,45 @@ module.exports = ({ origin, open, done, until, loads, text, component, focused, 
         await page.evaluate(() => document.querySelector("dialog").showModal());
         await page.keyboard.press("Escape");
         await is(page, "#last", "closed");
+        // Not for something inside it, and when a button is let go.
+        const sent = page.posts.length;
+        await page.locator("#inner").dblclick();
+        await page.waitForTimeout(200);
+        assert.equal(page.posts.length, sent);
+        await page.locator("#own").dblclick({ position: { x: 300, y: 5 } });
+        await is(page, "#last", "own");
+        await page.locator("#lift").click();
+        await is(page, "#last", "released");
+        await done(page);
+    }
+
+    // What a component draws over the page stays open, and a tall text field
+    // stays tall, while it is drawn again. A script of the site hears each press.
+    async function overlays(browser) {
+        const page = await open(browser, "/keys");
+        await is(page, "#last", "loaded");
+        await page.evaluate(() => {
+            window.heard = [];
+            for (const type of ["live:send", "live:drawn"]) document.addEventListener(type, event => window.heard.push([type, event.detail.call, event.detail.status ?? null]));
+        });
+        const grows = page.getByRole("textbox", { name: "Grows" });
+        const height = field => field.evaluate(node => node.offsetHeight);
+        const low = await height(grows);
+        await grows.fill("1\n2\n3\n4\n5\n6\n7\n8");
+        const stays = page.getByRole("textbox", { name: "Stays" });
+        await stays.fill("1\n2\n3\n4\n5\n6\n7\n8");
+        const tall = await height(grows);
+        assert.ok(tall > low * 2, `${low} then ${tall}`);
+        assert.equal(await height(stays), low);
+        await button(page, "Tip").click();
+        await button(page, "Again").click();
+        await is(page, "#last", "tip");
+        assert.ok(await page.locator("#tip").isVisible());
+        assert.equal(await height(grows), tall);
+        const call = 'say {"what":"tip"}';
+        assert.deepEqual(await page.evaluate(() => window.heard), [["live:send", call, null], ["live:drawn", call, 200]]);
+        await grows.fill("");
+        assert.equal(await height(grows), low);
         await done(page);
     }
 
@@ -427,5 +466,5 @@ module.exports = ({ origin, open, done, until, loads, text, component, focused, 
         await done(page);
     }
 
-    return { nested, events, repeating, keys, pointers, gone, items, moving, spaces, clock, views, dragging, signs, going, links, still };
+    return { nested, events, overlays, repeating, keys, pointers, gone, items, moving, spaces, clock, views, dragging, signs, going, links, still };
 };
