@@ -42,7 +42,7 @@ INVENTORY = {
     6: "component document",
     7: "queue",
     8: "auth",
-    10: "routes",
+    11: "routes",
 }
 # The files that an example saves, and how they start.
 SAVES = {"word:1": {"birds.docx": b"PK"}, "zip:1": {"may.zip": b"PK"}, "invoice:1": {"invoice.pdf": b"%P", "invoice.docx": b"PK"}}
@@ -300,7 +300,7 @@ def exercise(cli, version, ahead, service, root, case, code, first):
             (app / "public").mkdir()
             (app / "public" / "site.css").write_bytes(b"body {}")
             public = ["--public", "public"]
-        if case in ("http:4", "routes:9", "routes:10"):
+        if case in ("http:4", "routes:9", "routes:11"):
             data = app / "data"
             (data / "reports").mkdir(parents=True)
             (data / "film.mp4").write_bytes(PICTURE * 200000)
@@ -394,6 +394,11 @@ def exercise(cli, version, ahead, service, root, case, code, first):
                 photo = send(address, b"GET /photos/cat.png HTTP/1.1\r\n" + HOST + b"\r\n")
                 assert photo.endswith(b"\r\n\r\n" + PICTURE) and b"Content-Type: image/png" in photo, photo
             elif case == "routes:10":
+                assert submit(address, b"/seats/3", b"") == (200, b"Booked")
+                status, reply = submit(address, b"/seats/7", b"")
+                assert status == 409 and json.loads(reply)["data"] == {"seat": 7}, reply
+                assert b"41" not in submit(address, b"/seats/41", b"")[1]
+            elif case == "routes:11":
                 for target, name in ((b"/sums.csv", b"sums.csv"), (b"/film", b"film.mp4"), (b"/reports/may", b"Report-may.pdf")):
                     reply = send(address, b"GET " + target + b" HTTP/1.1\r\n" + HOST + b"\r\n")
                     assert reply.startswith(b"HTTP/1.1 200 ") and b'filename="%s"' % name in reply, reply[:900]
