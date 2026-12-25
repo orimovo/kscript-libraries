@@ -1,7 +1,24 @@
 export interface Result { code: int, output: string, errors: string }
 
-// The caller grants one trusted executable with --exec. Each string is one argument.
-// Returns the exit code and captured UTF-8 streams as code, output and errors.
-// The program is stopped with KS_PROCESS_TIMEOUT after `timeout`: 5s unless set,
-// at least 1ms and at most 15m. A request or run deadline can stop it sooner.
-export fn run(args: list<string>, timeout: duration = 5s): Result => hostProcess(args, timeout)
+// A line end that `echo` writes itself.
+fn whole(text: string): string => text->endsWith("\n") ? text->slice(0, text.length - 1) : text
+
+/// Runs a program that was granted with `--exec`. Each string is one argument.
+/// Gives its exit code and what it wrote, as UTF-8 text.
+///
+/// `program` is its name, when several were granted. It starts in `folder`,
+/// below `--read` or else `--write`, or beside itself without one.
+/// It gets the variables in `env` and those of this program that `keep` names
+/// and `--read-env` granted, and `input` to read. With `show` it writes to the
+/// terminal while it runs, and both texts are empty.
+///
+/// It is stopped with KS_PROCESS_TIMEOUT after `timeout`, at most 15m. A
+/// deadline of the request or of the run can stop it sooner.
+export fn run(args: list<string>, timeout: duration = 5s, program?: string, folder?: string, env?: map, keep?: list<string>, input?: string, show: bool = false): Result {
+    let done: Result = hostProcess(args, timeout, {program: program, folder: folder, env: env, keep: keep, input: input, show: show})
+    if not show => return done
+    // The host gives the texts where the terminal is not this program's own.
+    if done.output != "" { echo whole(done.output) }
+    if done.errors != "" { hostPrintError(whole(done.errors)) }
+    return {code: done.code, output: "", errors: ""}
+}
