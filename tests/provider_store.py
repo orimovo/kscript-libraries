@@ -78,6 +78,12 @@ class Store:
         ago = "interval '1 day'" if self.url else "86400"
         self.rows(f"UPDATE jobs SET available_at = available_at - {ago} WHERE lease_hash IS NOT NULL")
 
+    def backdate(self, number, payload):
+        """Give a failed job another text, and act as if it failed a day ago."""
+        ago = "interval '1 day'" if self.url else "86400"
+        text = payload.replace("'", "''")
+        self.rows(f"UPDATE jobs SET payload = '{text}', available_at = available_at - {ago} WHERE id = {number}")
+
     def rewind(self, minutes, *tasks):
         """Act as if the last calendar time of these tasks, or of all, was used up this long ago."""
         named = f" WHERE task IN ({','.join(repr(task) for task in tasks)})" if tasks else ""
@@ -181,6 +187,10 @@ class RedisStore(Store):
 
     def release(self):
         self.lease(-86_400_000_000)
+
+    def backdate(self, number, payload):
+        name = self.ask(["HGET", self.key("jobs"), number])[0].decode().split(" ")[0]
+        self.ask(["HSET", self.key("payloads"), number, payload], ["ZINCRBY", self.key(f"spent:{name}"), -86_400_000_000, number])
 
     def rewind(self, minutes, *tasks):
         self.tables().close()

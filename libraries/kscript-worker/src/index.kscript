@@ -121,8 +121,9 @@ fn opened(queue: store.Queue, jobs: list<kjob.Spec>, held: store.Job): Taken {
 fn closed(self: Taken, ran: Ran): Outcome {
     let item = self.item
     if item == null => return ran.ok ? settled(self.held) : failed(self.queue, self.held, ran.reason)
-    // It ran before, and what came of it then counts. So there is no second letter for it.
-    if not ran.ok and self.counts and item.resent and countedBefore(item) => return settled(self.held)
+    // It ran before, or another worker had it after this one's lease. What was counted then counts, so there
+    // is no second letter for it.
+    if not ran.ok and self.counts and (item.resent or store.late(self.held)) and countedBefore(item) => return settled(self.held)
     if not ran.ok => return failedPart(self.queue, self.held, item, self.counts, ran.reason)
     if self.counts { kjob.mark(item, true) }
     return settled(self.held)

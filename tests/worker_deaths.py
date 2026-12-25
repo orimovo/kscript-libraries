@@ -664,6 +664,85 @@ def exercise(cli, provider, root, place, only=None):
             assert removed[0] + len(queued) == jobs, (call, removed, queued)
         raise AssertionError("one click makes 100 calls")
 
+    def aged_while_run():
+        # Somebody runs an old letter again and is slow. `forgetAll(olderThan:)` leaves it alone, or it is gone.
+        lose, clicks = program("lose-final", LOST_ALONE), program("again-final", click("rerun", "Final"))
+        removes = program("aged-final", HEAD + "echo Final->forgetAll(olderThan: 1s)")
+        for turn in range(1, 100):
+            db.rows("DELETE FROM jobs")
+            run(lose, "--service", service)
+            (letter, text), = db.rows("SELECT id, payload FROM jobs WHERE name = 'ks-dead-final'")
+            old = json.dumps(json.loads(text.removeprefix("kdead1:")) | {"at": 1000})
+            db.backdate(letter, f"kdead1:{old}")
+            db.add("todo", letter, 1)
+            removed = []
+            call = stop(clicks, turn, lambda: removed.append(int(run(removes, "--service", service))))
+            if call is None:
+                return turn - 1
+            queued = db.rows("SELECT payload FROM jobs WHERE name = 'final'")
+            assert removed[0] + len(queued) == 1, (call, removed, queued)
+        raise AssertionError("one click makes 100 calls")
+
+    def aged_once():
+        # A job that failed and has its letter already is one job. Its letter is new, and the other job is a day old.
+        lose, removes = program("lose", LOST), program("aged-brittle", HEAD + "echo Brittle->forgetAll(olderThan: 1h)")
+        run(lose, "--service", service)
+        db.release()
+        assert run(removes, "--service", service).split() == ["1"]
+        assert int(run(look, "--service", service)) == 1
+        return 0
+
+    def late_worker():
+        # A handler takes longer than the lease of the last attempt. Somebody runs the failed job again before
+        # the worker is back with its failure. It is one job then, and not one more letter.
+        short = HEAD + "queue Short(retries: 1, backoff: 0s, lease: 1s, deadLetter: Letters) {}\n"
+        serves = program("short", short + '''let id = queue.enqueue("short", "x", maxAttempts: 1)
+let done = queue.work(Short, fn(text) => {ok: false, code: "late"}, maxIdlePolls: 1)''')
+        reruns, left = program("again-short", short + "echo Short->rerunAll()"), program("left-short", short + "echo Short->failures().length")
+
+        def others():
+            time.sleep(1.1)
+            assert run(reruns, "--service", service).split() == ["1"]
+
+        # The first call after the handler.
+        calls = [None]
+        while calls[-1] != "queue.now":
+            db.rows("DELETE FROM jobs")
+            calls.append(stop(serves, len(calls)))
+        db.rows("DELETE FROM jobs")
+        stop(serves, len(calls) - 1, others)
+        queued = db.rows("SELECT id FROM jobs WHERE name = 'short'")
+        assert len(queued) == 1 and run(left, "--service", service).split() == ["0"], queued
+        return 1
+
+    def late_part():
+        # The same for a job of a batch. The next worker gives it up as lost, and that counts.
+        short = HEAD + "queue Short(retries: 1, backoff: 0s, lease: 1s, deadLetter: Letters) {}\n" + '''job Slow(queues: [Short]) {
+    number: int
+    fn handle(item: Slow): bool => false
+}
+'''
+        sends = program("send-slow", short + 'let state = job.batch("late", (0..2)->map(fn(number) => Slow->prepare(number: number)))')
+        one = "let done = worker(queue: Short, jobs: [Slow], maxIdlePolls: 1) { }\n"
+        serves, left = program("one-slow", short + one), program("left-slow", short + "echo Short->failures().length")
+        # In one program: a call of the slow one may take 5 seconds.
+        rest = program("rest-slow", short + "for turn in 0..2 { " + one.strip() + " }\necho Short->rerunAll()\necho Short->clear()")
+
+        def others():
+            time.sleep(1.1)
+            assert run(rest, "--service", service).split() == ["2", "2"]
+
+        calls = [None]
+        while calls[-1] != "queue.now":
+            db.rows("DELETE FROM jobs")
+            run(sends, "--service", service)
+            calls.append(stop(serves, len(calls)))
+        db.rows("DELETE FROM jobs")
+        run(sends, "--service", service)
+        stop(serves, len(calls) - 1, others)
+        assert run(left, "--service", service).split() == ["0"]
+        return 1
+
     def other_jobs(verb):
         # While somebody looks at the failed jobs, a worker of the dead-letter queue takes the first letter.
         # The jobs there that are no letters keep their attempts and their order.
@@ -717,6 +796,7 @@ def exercise(cli, provider, root, place, only=None):
         "refused-rerun": lambda: refused_by_the_dead("rerun"), "refused-forget": lambda: refused_by_the_dead("forget"), "used-up": used_up,
         "removed-while-run": lambda: removed_while_run("Brittle", LOST, "letters", 2),
         "removed-while-run-alone": lambda: removed_while_run("Final", LOST_ALONE, "ks-dead-final", 1),
+        "aged-while-run": aged_while_run, "aged-once": aged_once, "late-worker": late_worker, "late-part": late_part,
         "other-jobs-failures": lambda: other_jobs("failures"),
         "other-jobs-rerun": lambda: other_jobs("rerunAll"),
         "other-jobs-forget": lambda: other_jobs("forgetAll"),

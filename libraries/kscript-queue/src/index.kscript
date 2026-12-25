@@ -315,14 +315,24 @@ fn written(self: Queue, held: Job, reason: Reason, key: string = ""): int? {
     return id ?? 0
 }
 
+/// Support for `kscript/worker`. Whether the lease of a reserved job is over, so that others can have it.
+export fn late(held: Job): bool => now() >= held.expiresAt
+
 /// Records a failed attempt of a job you reserved. The job is retried after the queue's
 /// `backoff`. After its last attempt it moves to the queue's dead-letter queue, or stays failed
 /// in its own queue when there is none, and the reason is kept with it.
 export fn fail(self: Queue, held: Job, reason: Reason): Ended {
-    if self.deadLetter != null and held.attempts >= self.retries and bury(self, held, reason) {
+    if self.deadLetter != null and held.attempts >= self.retries {
+        // After the lease others can have moved the job and run it again. A letter would double it.
+        let over = late(held)
+        let desk = over ? ticket(held.id) : null
+        let lost = over and (desk == null or peek(self.name, held.id) == null)
+        let buried = not lost and bury(self, held, reason)
         // With the lease gone the job may already count as failed. The letter replaces it.
-        if ack(held) or changed(["queue.forgetFailed", "{self.name}", "{held.id}"]) => return Ended.deadLettered
-        return Ended.retried
+        let moved = buried and (ack(held) or changed(["queue.forgetFailed", "{self.name}", "{held.id}"]))
+        if desk != null { let free = ack(desk) }
+        if moved => return Ended.deadLettered
+        if lost or buried => return Ended.retried
     }
     let delay = seconds(self.backoff)
     let released = retry(held, delay)
@@ -445,8 +455,9 @@ fn wholeSeconds(olderThan: duration): PruneSeconds {
 /// Discards the failed jobs of one queue whose last attempt is at least `olderThan` old, and
 /// releases their keys. Ages run from that attempt's lease deadline or retry time, so a job is
 /// kept at least this long. Returns how many were removed.
-export fn pruneFailed(name: slug, olderThan: duration): int {
-    let age = wholeSeconds(olderThan)
+export fn pruneFailed(name: slug, olderThan: duration): int => pruned(name, places(name), wholeSeconds(olderThan))
+
+fn pruned(name: slug, from: list<slug>, age: PruneSeconds): int {
     // A reason is written right after its job failed, so one this old belongs to a job that goes.
     // Take it first: without its job nothing would point to it.
     var after = 0
@@ -455,11 +466,11 @@ export fn pruneFailed(name: slug, olderThan: duration): int {
         let ids = idsIn(name, after, 100)
         more = ids.length == 100
         for id in ids {
-            let pruned = counted(["queue.pruneFailed", "{whyName(id)}", "{age}"])
+            let gone = counted(["queue.pruneFailed", "{whyName(id)}", "{age}"])
             after = id
         }
     }
-    return places(name)->map(fn(place) => counted(["queue.pruneFailed", "{place}", "{age}"]))->sum()
+    return from->map(fn(place) => counted(["queue.pruneFailed", "{place}", "{age}"]))->sum()
 }
 
 // ---- Failed jobs of a queue block, wherever they are ----
@@ -674,9 +685,12 @@ export fn rerunAll(self: Queue): int => each(self, fn(item) => rerun(self, item.
 export fn forgetAll(self: Queue, olderThan: duration = 0s): int {
     let age = wholeSeconds(olderThan)
     if age == 0 => return each(self, fn(item) => forget(self, item.id))
-    let removed = pruneFailed(self.name, olderThan)
+    // End the moves first, or a job that has its letter already counts twice.
+    file(self)
+    // Somebody can be running a letter again, so each of those goes by its ticket.
+    let removed = pruned(self.name, places(self.name)->filter(fn(place) => not place->startsWith("ks-dead-")), age)
     let limit = now() - age * 1000
-    return removed + each(self, fn(item) => item.deadLettered and (item.at ?? limit + 1) <= limit and forget(self, item.id))
+    return removed + each(self, fn(item) => (item.at ?? limit + 1) <= limit and forget(self, item.id))
 }
 
 /// Removes the jobs that are ready to run and returns how many. Delayed, running and failed
