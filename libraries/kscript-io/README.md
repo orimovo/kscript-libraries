@@ -21,7 +21,7 @@ kscript copy.kscript --read input --write output
 | `--write DIR` | Create files and folders in it. Nothing that is there changes |
 | `--edit DIR` | Create, and also replace, extend, move and delete in it |
 
-`--edit` does not include reading. Give the same folder to `--read` for that.
+`--edit` does not include reading. Give the same folder to `--read` for that. For settings and data of the program itself there are [folders of its own](#folders-of-your-program).
 
 ## Change files
 
@@ -38,7 +38,24 @@ echo io.readText("log.txt")
 kscript count.kscript --read data --edit data
 ```
 
-`replaceText` writes the new text beside the file and gives it the name in one step, so nobody finds half a file, also after a crash or on a full disk. `appendText` adds to the file itself. A full disk can keep the first part of what it adds.
+`replaceText` writes the new text beside the file and gives it the name in one step, so nobody finds half a file, also after a crash or on a full disk. `writeText` and `copy` do the same for a new file. `appendText` adds to the file itself. A full disk can keep the first part of what it adds.
+
+### Several programs, one file
+
+| At the same time | What you can rely on |
+| --- | --- |
+| One replaces, others read | Each reads all of the old text or all of the new |
+| Several append | Every text is kept, in one piece. Which comes first is open. A reader can see the start of a long one |
+| Several create, copy or move a file to one name | One gets the name, the others `KS_EXISTS` |
+| Several move or delete one file | One moves it, the others get `KS_FILE_MISSING`. `delete` gives `false` when it is gone |
+| One appends, another replaces, moves or deletes | The added text can go with the old file |
+| Two read a number, add one and replace it | ⚠️ One of the two is lost, as reading and replacing are two steps. Append a line for each, or use a [database](../kscript-database/README.md) |
+
+| Where | |
+| --- | --- |
+| Linux and macOS | All of this, on a disk of the computer itself. On a network disk, texts that two computers append can mix |
+| Windows | The same between KScript programs. ⚠️ Another program, such as an editor or a virus scanner, can hold a file so that nobody replaces, moves or deletes it. The call tries for a second and then stops with `KS_IO` |
+| A disk such as exFAT | A new file can be there empty for a moment |
 
 ## A long file, line by line
 
@@ -129,20 +146,70 @@ echo io.delete("old", all)
 - A listing holds about 6,000 files and folders, fewer when their names are long. `more` is true when it ends early. The limit counts what was looked at, not what fits the pattern.
 - A name can hold control characters. Print names that others chose with `terminal.text(file.name)` of [kscript/terminal](../kscript-terminal/README.md).
 - `copy` and `move` refuse a name that is taken. Delete it first.
-- `copy` of a folder throws `NotCopied` before it creates anything when the folder holds a link, or more than one listing. When it stops later, such as on a full disk, what it copied stays.
+- `skipped` counts links, special files, names that no call accepts and, on Linux and macOS, folders inside that the system does not let you list.
+- `copy` of a folder throws `NotCopied` before it creates anything when a listing of it would skip something, such as a link, or would not hold all of it. When it stops later, such as on a full disk, what it copied stays.
+
+## Folders of your program
+
+`io.app` gives a folder that the system keeps for your program, wherever it is started. The first call makes it.
+
+```kscript
+import "kscript/io" as io
+
+let settings = io.app("config")
+let theme = settings->readOrNull("theme.txt") ?? "light"
+settings->replace("theme.txt", theme)
+io.app("logs")->append("notes.log", "started with {theme}\n")
+echo settings.path
+```
+
+```sh
+kscript notes.kscript --app-data
+```
+
+| `io.app(..)` | For | macOS | Linux |
+| --- | --- | --- | --- |
+| `"config"` | Settings | `~/Library/Application Support/NAME` | `~/.config/NAME` |
+| `"data"` | What the person made | The same folder | `~/.local/share/NAME` |
+| `"state"` | Such as the last window | The same folder | `~/.local/state/NAME` |
+| `"cache"` | What can be made again | `~/Library/Caches/NAME` | `~/.cache/NAME` |
+| `"logs"` | Logs | `~/Library/Logs/NAME` | `~/.local/state/NAME/logs` |
+
+On Windows `config` is in `%APPDATA%\NAME` and the others are in `%LOCALAPPDATA%\NAME`.
+
+⚠️ On macOS `config`, `data` and `state` are one folder. Do not use one file name for two of them. Elsewhere a folder can be inside another one, such as `logs` in `state` on Linux: a list of `state` shows it, and `delete("logs", all: true)` there removes the logs.
+
+| Call | Result |
+| --- | --- |
+| `.path` | Where the folder is, to show it |
+| `->read(name)`, `->readOrNull(name)` | The text of a file |
+| `->bytes(name, from = 0, length?)` | The bytes, or a part of them |
+| `->lines(name)` | The lines, for a `for` loop |
+| `->write(name, text)`, `->writeBytes(name, data)` | Creates a file. A name that is taken is refused |
+| `->replace(name, text)`, `->replaceBytes(name, data)` | Replaces or creates a file in one step |
+| `->append(name, text)` | Adds to a file or creates it |
+| `->exists`, `->info`, `->list`, `->createFolder`, `->move`, `->delete` | As the calls above |
+| `->copy(from, to)` | Copies one file |
+
+- NAME is the `name` in `kscript.json`, such as `acme/notes`. Without a name there it is `kscript/` and the file name of the script, so two scripts called `notes.kscript` share a folder. `main.kscript` and `index.kscript` need the name in `kscript.json`: `KS_APP_NAME`.
+- A folder with files is yours only with the empty file `.kscript-app` in it. Without it you get `KS_APP_FOLDER`, and nothing in the folder changes. Did you put your files back from a backup that left it out? Make that file again.
+- Two starts of a program share the folders. See [several programs, one file](#several-programs-one-file).
+- `KSCRIPT_APP_DATA=/absolute/folder` puts all five below that folder instead. Choose a folder that nobody else can write to.
+- `kscript test --app-data` gives each test file empty ones and deletes them afterwards.
 
 ## When a call is refused
 
-These stop the script. Test with `exists` first when a file may be missing.
+These stop the script. Use `readTextOrNull` when a file may be missing: another program can delete it after a test with `exists`.
 
 | Code | Reason |
 | --- | --- |
-| `KS_GRANT` | No flag for this, a name outside the folder, or a link |
+| `KS_GRANT` | No flag for this, a name outside the folder, a link, or on Linux and macOS a folder that the system does not let you list |
 | `KS_EDIT` | The call changes something and there is only `--write` |
 | `KS_EXISTS` | The name is taken |
 | `KS_FILE_MISSING` | Nothing has the name, or its folder is missing |
 | `KS_NOT_EMPTY` | `delete` of a full folder without `all` |
-| `KS_FILE_CHANGED` | `lines` of a file that was replaced or became shorter during the loop |
+| `KS_FILE_CHANGED` | `lines` of a file that was replaced or became shorter during the loop, or a name that other programs change without a pause for a second |
+| `KS_IO` | The disk refused, or on Windows another program holds the file |
 | `KS_UTF8` | `readText` or `lines` of a file that is not UTF-8 text |
 | `KS_VALUE_LIMIT` | A text or a part over 1 MiB, a line of nearly 1 MiB, or a copy over 64 MiB |
 

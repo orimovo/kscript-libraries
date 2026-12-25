@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent
 # Types that a later compiler brings. The grammar has them before that compiler
 # is out, so its check passes with both. Take a type out once the oldest
 # supported KScript has it.
-LATER = {"regex"}
+LATER = {"date", "datetime", "regex", "url"}
 
 
 def generate(cli, check=False):
