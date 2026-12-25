@@ -131,9 +131,44 @@ fn receipt(self: Task, taken: Taken): Line {
     return line(self, Reason.none, id)
 }
 
+// The function that had the last turn, so that the next look begins after it, and how many times in
+// a row `once` has ended early. One job holds both, in a queue that nobody reserves from.
+fn turns(): slug => "ks-turns"
+interface Turn { last: string, passes: int }
+
+fn lastTurn(): Turn {
+    let ids = asked(["queue.waitingIds", "{turns()}", "0", "1"])
+    need(ids)
+    if ids.values.length == 0 => return {last: "", passes: 0}
+    let found = asked(["queue.inspectWaiting", "{turns()}", ids.values[0]])
+    // Another scheduler took a turn in between.
+    if found.code == "missing" => return {last: "", passes: 0}
+    need(found)
+    let said = found.values[0]->split(" ")
+    return {last: said[0], passes: said.length > 1 ? said[1]->toInt(0) : 0}
+}
+
+fn tookTurn(name: string, passes: int) {
+    let cleared = numbers(["queue.clear", "{turns()}"], 1)
+    need(asked(["queue.enqueue", "{turns()}", "{name} {passes}", "0", "1", ""]))
+}
+
+// Job tasks first, for they only queue. Then the functions, from the one after the last that had a
+// turn: one that never ends cannot keep the others waiting.
+fn ordered(tasks: list<Task>, last: string): list<Task> {
+    let jobs = tasks->filter(fn(task) => task.run == null)
+    let calls = tasks->filter(fn(task) => task.run != null)
+    let from = calls->map(fn(task) => "{task.name}")->indexOf(last) + 1
+    return [jobs, calls->skip(from), calls->take(from)]->flatten()
+}
+
+fn functions(tasks: list<Task>): int => tasks->count(fn(task) => task.run != null)
+
+fn ran(self: Task, result: Line): bool => self.run != null and result.reason in [Reason.none, Reason.threw]
+
 // One task, if it is due. Only a queue that is not stopped takes a tick, and the store checks that
 // in the same step.
-fn fire(self: Task): Line {
+fn fire(self: Task, passes: int = 0): Line {
     let place = ["{self.queue}", "{self.name}"]
     if self.everySeconds > 0 {
         let taken = take([["queue.tick"], place, [self.payload, "{self.everySeconds}", "{self.attempts}", "{generation(self.queue)}"]]->flatten())
@@ -155,7 +190,14 @@ fn fire(self: Task): Line {
     if run == null => return receipt(self, take([["queue.cronFire"], place, [self.payload, "{self.attempts}"], ticks, [self.overlap ? "1" : "0", current]]->flatten()))
     let held = take([["queue.cronHold"], place, ticks, ["{self.leaseSeconds}", current]]->flatten())
     if held.reason != "" => return line(self, refused(held.reason))
-    try { let result = run() } catch err { return line(self, Reason.threw, null, queues.thrown(err).error ?? "") }
+    tookTurn("{self.name}", passes)
+    // The host names the task when the run has no steps left.
+    hostRunning("{self.name}")
+    try { let result = run() } catch err {
+        hostRunning("")
+        return line(self, Reason.threw, null, queues.thrown(err).error ?? "")
+    }
+    hostRunning("")
     // Zero when it took longer than its lease and another scheduler has the tick now.
     let kept = numbers([["queue.cronDone"], place, [held.value, "{tick * 1000}"]]->flatten(), 1)
     return line(self, Reason.none)
@@ -166,12 +208,41 @@ fn check(tasks: list<Task>) {
     if tasks->map(fn(task) => "{task.name}")->unique().length != tasks.length => throw ScheduleError "Two tasks have the same name"
 }
 
+interface Looked { lines: list<Line>, more: bool }
+
+// Looks at each task once. With `alone` it ends after a function has run while others are still to
+// be looked at, so that each starts with all the steps of a run.
+fn look(tasks: list<Task>, alone: bool): Looked {
+    check(tasks)
+    let many = functions(tasks)
+    let turn: Turn = many > 1 ? lastTurn() : {last: "", passes: 0}
+    let order = ordered(tasks, turn.last)
+    var found: map = {}
+    var more = false
+    var worked = false
+    for i in 0..order.length {
+        let task = order[i]
+        // Once for each function at most, or two that keep failing would never let it end.
+        let ends = alone and turn.passes < many and functions(order->skip(i + 1)) > 0
+        let result = fire(task, ends ? turn.passes + 1 : 0)
+        found = found->set("{task.name}", result)
+        if ran(task, result) {
+            worked = true
+            if ends {
+                more = true
+                break
+            }
+        }
+    }
+    if alone and turn.passes > 0 and not worked { tookTurn(turn.last, 0) }
+    let seen = tasks->filter(fn(task) => found->get("{task.name}") != null)
+    let lines: list<Line> = seen->map(fn(task) => found->get("{task.name}"))
+    return {lines: lines, more: more}
+}
+
 /// Look at every task once, do what is due and return one line for each, in their order. Start it
 /// each minute from the system's own scheduler, on as many servers as you like.
-export fn runDue(tasks: list<Task>): list<Line> {
-    check(tasks)
-    return tasks->map(fn(task) => fire(task))
-}
+export fn runDue(tasks: list<Task>): list<Line> => look(tasks, false).lines
 
 /// Keep doing what is due until `stop`, or for `maxTicks` looks. Returns how often a task fired.
 /// `report` is called with each line that says more than idle or taken.
@@ -181,7 +252,8 @@ export fn work(tasks: list<Task>, report?: fn(Line): any, pollMilliseconds: queu
 
 interface Round { fired: int, stopped: bool }
 
-fn round(tasks: list<Task>, pollMilliseconds: queues.PollMilliseconds, maxTicks: queues.PollLimit, report?: fn(Line): any): Round {
+// With `alone` the round also ends after a function has run.
+fn round(tasks: list<Task>, pollMilliseconds: queues.PollMilliseconds, maxTicks: queues.PollLimit, report?: fn(Line): any, alone: bool = false): Round {
     check(tasks)
     let current = generation(desk())
     // When each task can be due next, in seconds of the store's clock. It is asked about only then.
@@ -194,12 +266,16 @@ fn round(tasks: list<Task>, pollMilliseconds: queues.PollMilliseconds, maxTicks:
         // No job is ever in this queue: it only says whether the loops are stopped.
         if take(["queue.poll", "{desk()}", "1", "{current}"]).reason == "stopped" => return {fired: fired, stopped: true}
         let now = numbers(["queue.now"], 1)[0]->divFloor(1000)
-        for task in tasks {
+        let wanted = tasks->filter(fn(task) => due->get("{task.name}", 0) <= now)
+        // The order matters only where two functions are wanted.
+        let last = functions(wanted) > 1 ? lastTurn().last : ""
+        for task in ordered(tasks, last) {
             if due->get("{task.name}", 0) <= now {
                 let result = fire(task)
                 if result.fired { fired += 1 }
                 if report != null and not (result.reason in [Reason.idle, Reason.taken]) { let seen = report(result) }
                 due = due->set("{task.name}", later(task, result.reason, now))
+                if alone and ran(task, result) => return {fired: fired, stopped: false}
             }
         }
     }
@@ -263,7 +339,12 @@ fn listed(self: Task, now: int): string {
 fn now(self: Task): Line {
     let run = self.run
     if run == null => return line(self, Reason.none, queues.enqueue(self.queue, self.payload, 0, self.attempts))
-    try { let result = run() } catch err { return line(self, Reason.threw, null, queues.thrown(err).error ?? "") }
+    hostRunning("{self.name}")
+    try { let result = run() } catch err {
+        hostRunning("")
+        return line(self, Reason.threw, null, queues.thrown(err).error ?? "")
+    }
+    hostRunning("")
     return line(self, Reason.none)
 }
 
@@ -275,7 +356,12 @@ fn now(self: Task): Line {
 ///   list        show the tasks and when each is next, and change nothing
 ///   run NAME    do one task now
 ///
-/// The answer is an exit code: 0 done or stopped, 1 a task failed, 2 wrong words, 75 start me again.
+/// A round, and a pass of `once`, ends after a function has run while others wait, so that each
+/// function starts with all the steps of a run. `kscript schedule` and a built `schedule.kscript`
+/// begin the next at once.
+///
+/// The answer is an exit code: 0 done or stopped, 1 a task failed, 2 wrong words, 75 start me again,
+/// 76 start me again after a task failed.
 ///
 /// ```kscript fragment
 /// fn main(words?: list<string>): int => schedule.run(words, [
@@ -286,7 +372,7 @@ export fn run(words: list<string>?, tasks: list<Task>, maxTicks: queues.PollLimi
     check(tasks)
     let asked = words ?? []
     if asked.length == 0 {
-        if not round(tasks, 1000, maxTicks, told).stopped => return 75
+        if not round(tasks, 1000, maxTicks, told, true).stopped => return 75
         echo "Stopped. schedule.resume() lets it start again."
         return 0
     }
@@ -296,8 +382,11 @@ export fn run(words: list<string>?, tasks: list<Task>, maxTicks: queues.PollLimi
         return 0
     }
     var done: list<Line> = []
+    var more = false
     if asked == ["once"] {
-        done = runDue(tasks)
+        let looked = look(tasks, true)
+        done = looked.lines
+        more = looked.more
     } else {
         let found = tasks->filter(fn(task) => asked.length == 2 and asked[0] == "run" and "{task.name}" == asked[1])
         if found.length == 0 {
@@ -307,5 +396,7 @@ export fn run(words: list<string>?, tasks: list<Task>, maxTicks: queues.PollLimi
         done = [now(found[0])]
     }
     for each in done { told(each) }
-    return done->count(fn(each) => each.reason == Reason.threw) > 0 ? 1 : 0
+    let failed = done->count(fn(each) => each.reason == Reason.threw) > 0
+    if more => return failed ? 76 : 75
+    return failed ? 1 : 0
 }
