@@ -16,7 +16,7 @@ from web import HOST, SOURCE, listening, send
 
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures/routes/errors.test.kscript"
-PACKAGES = ("routes", "http", "middleware", "policy", "router", "web", "query", "json")
+PACKAGES = ("routes", "http", "middleware", "policy", "router", "web", "query", "json", "component", "view", "html")
 BROWSER = "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"
 # Path, status, Retry-After. None of these sends a body of its own.
 SILENT = [

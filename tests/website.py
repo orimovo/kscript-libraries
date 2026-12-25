@@ -34,18 +34,15 @@ component Badge {
     text: string
     action clear() => {text: ""}
     ```html
-    <b>{text}</b><button on={clear}>Clear</button>
+    <b>{text}</b><button on:click={clear}>Clear</button>
     ```
 }
-view Home(name: string, form: web.view.Html) {
+view Home(name: string, policy: string) {
     ```html
-    <h1>Hello, {name}!</h1>{form}
+    <h1 title="{policy}">Hello, {name}!</h1>{Badge(text: "new <1>")}
     ```
 }
-fn home(request: web.http.Request): web.view.Html {
-    let badge: Badge = {text: "new <1>"}
-    return Home("world", web.component.form("/clear", {csrf: "token"}, Badge.view(badge)))
-}
+fn home(request: web.http.Request): web.view.Html => Home("world", web.component.policy)
 fn health(): web.app.Response => web.routes.json('{"ok":true}')
 fn plain(): web.app.Response => web.routes.html(web.html.escape("<b>"), web.http.created)
 
@@ -146,7 +143,7 @@ def check_project(kscript, root):
         with listening(command, app) as (_, address):
             page = send(address, get % b"/")
             assert page.startswith(b"HTTP/1.1 200 "), page
-            for part in (b"<h1>Hello, world!</h1>", b"<b>new &lt;1&gt;</b>", b'value="clear"', b'action="/clear"'):
+            for part in (b">Hello, world!</h1>", b"script-src", b"<b>new &lt;1&gt;</b>", b'value="clear"'):
                 assert part in page, (part, page)
             verify(send(address, get % b"/health"), 200, b'{"ok":true}', mime=b"application/json")
             plain = send(address, get % b"/plain")
