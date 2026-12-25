@@ -247,12 +247,12 @@ def bodies(address):
 
 def stays(data, wanted):
     """On Windows the file that a large body waits in goes a moment after the answer."""
-    for _ in range(100):
+    for _ in range(40):
         found = set(data.iterdir())
         if found == wanted:
             return
         time.sleep(0.05)
-    raise AssertionError(found ^ wanted)
+    raise AssertionError({"found": sorted(path.name for path in found), "wanted": sorted(path.name for path in wanted)})
 
 
 def large(address, data):
