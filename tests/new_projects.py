@@ -436,10 +436,10 @@ def deployments(install, quick):
     # Each file that lets everybody change the data is named, also a route that asks nobody.
     open_ = Project(install, "open", "--api")
     routes = open_.root / "routes/api.kscript"
-    asked = "->can(notePolicy.Note.delete)"
     named = lambda file: file in " ".join(open_.run("make", "deploy", "--to", "fly", "--add", "--dry-run")["notes"])
     assert named("policies/note.kscript") and not named("routes/api.kscript")
-    routes.write_text(routes.read_text(encoding="utf-8").replace(asked, ""), encoding="utf-8")
+    text = routes.read_text(encoding="utf-8").replace("routes {\n", 'routes {\n    post("/clear", clear)\n', 1)
+    routes.write_text(text.replace("fn health()", 'fn clear(): string => "gone"\n\nfn health()'), encoding="utf-8")
     assert named("routes/api.kscript")
     # The choices of a new project are the same files.
     new = Project(install, "server-sqlite2", "--api", "--cache", "--docker", "--deploy", "server")
