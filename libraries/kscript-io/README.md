@@ -159,7 +159,7 @@ kscript notes.kscript --app-data
 
 On Windows `config` is in `%APPDATA%\NAME` and the others are in `%LOCALAPPDATA%\NAME`.
 
-⚠️ On macOS `config`, `data` and `state` are one folder. Do not use one file name for two of them.
+⚠️ On macOS `config`, `data` and `state` are one folder. Do not use one file name for two of them. Elsewhere a folder can be inside another one, such as `logs` in `state` on Linux: a list of `state` shows it, and `delete("logs", all: true)` there removes the logs.
 
 | Call | Result |
 | --- | --- |
@@ -176,7 +176,7 @@ On Windows `config` is in `%APPDATA%\NAME` and the others are in `%LOCALAPPDATA%
 - NAME is the `name` in `kscript.json`, such as `acme/notes`. Without a name there it is `kscript/` and the file name of the script, so two scripts called `notes.kscript` share a folder. `main.kscript` and `index.kscript` need the name in `kscript.json`: `KS_APP_NAME`.
 - A folder with files is yours only with the empty file `.kscript-app` in it. Without it you get `KS_APP_FOLDER`, and nothing in the folder changes. Did you put your files back from a backup that left it out? Make that file again.
 - Two starts of a program share the folders. `replace` is one step, so nobody reads half a file, and the last one wins. Two that `append` to one file both keep their lines.
-- `KSCRIPT_APP_DATA=/absolute/folder` puts all five below that folder instead.
+- `KSCRIPT_APP_DATA=/absolute/folder` puts all five below that folder instead. Choose a folder that nobody else can write to.
 - `kscript test --app-data` gives each test file empty ones and deletes them afterwards.
 
 ## When a call is refused
