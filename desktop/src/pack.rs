@@ -321,14 +321,18 @@ fn secret(value: &serde_json::Value) -> bool {
 }
 
 /// What a project keeps for itself: `.env`, `.env.NAME`, `NAME.env`, `.envrc`
-/// and the copies that editors and people make of them, such as `.env~`.
+/// and the copies that editors and people make of them, such as `live.env.bak`.
+/// The rule is that of `build.files` in kscript-lang.
 fn private(path: &Path) -> bool {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let name = name.to_ascii_lowercase();
     let name = name.trim_matches('#');
-    let more = name.strip_prefix(".env").unwrap_or("none");
-    let other = !more.starts_with(|c: char| c.is_alphanumeric());
-    name != ".env.example" && (other || more == "rc" || name.ends_with(".env"))
+    let env = |part: &str| {
+        let more = part.strip_prefix("env");
+        let more = more.map(|more| more.strip_prefix("rc").unwrap_or(more));
+        more.is_some_and(|more| !more.starts_with(char::is_alphabetic))
+    };
+    name != ".env.example" && name.split('.').skip(1).any(env)
 }
 
 /// The same for a path that "files" names, with the folders on its way. A
@@ -811,6 +815,13 @@ mod tests {
             ".#.env",
             "#.env#",
             ".env.d/live",
+            "live.env~",
+            "live.env.bak",
+            "live.env2",
+            "live.env copy",
+            "live.envrc-old",
+            ".envrc~",
+            ".envrc.bak",
         ] {
             let path = project.0.join("more").join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
