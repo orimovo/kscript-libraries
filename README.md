@@ -48,6 +48,7 @@ The [notebook walkthrough](examples/notebook/README.md) builds an API with a pri
 | Managed workers, interval schedules, retries, and failed jobs with their reasons | [queue](libraries/kscript-queue/README.md) |
 | Jobs and functions at calendar times in a time zone | [schedule](libraries/kscript-schedule/README.md) |
 | Months, periods, patterns and cron lines, the time in another place | [calendar](libraries/kscript-calendar/README.md), [timezone](libraries/kscript-timezone/README.md) |
+| Log lines with fields, as text or JSON | [log](libraries/kscript-log/README.md) |
 | Random numbers, picks and tokens | [random](libraries/kscript-random/README.md) |
 | Typed jobs, queue blocks, workers and batches, `job Name(queues: [Q]) { fields }` | [job](libraries/kscript-job/README.md), [worker](libraries/kscript-worker/README.md) |
 | Typed HTML views, `view Name(book: Book) { … }`, and the document around a page | [view](libraries/kscript-view/README.md) |

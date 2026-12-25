@@ -1,0 +1,36 @@
+import "./index.kscript" as log
+
+fn testEveryLevelIsKept() {
+    log.debug("a")
+    log.info("b", {id: 4, took: 12ms})
+    log.warn("c")
+    log.error("d")
+    let all = log.entries()
+    assert(all->map(fn(entry: log.Entry) => entry.level) == ["debug", "info", "warn", "error"])
+    assert(all->map(fn(entry: log.Entry) => entry.message) == ["a", "b", "c", "d"])
+    assert(all[1].fields == {id: 4, took: 12ms} and all[1].name == null)
+}
+
+fn testALoggerAddsItsNameAndFields() {
+    let db = log.named("db")->with({table: "books", tries: 1})
+    db->warn("slow query", {took: 2s, tries: 2})
+    db->with({shard: 3})->named("replica")->info("ready")
+    log.with({job: 7})->error("failed")
+    let all = log.entries()
+    assert(all[0].name == "db" and all[0].fields == {table: "books", tries: 2, took: 2s})
+    assert(all[1].name == "replica" and all[1].fields == {table: "books", tries: 1, shard: 3})
+    assert(all[2].name == null and all[2].fields == {job: 7})
+}
+
+struct Account { name: string, key: hidden string }
+
+fn testAHiddenValueIsNotInAnEntry() {
+    let key: hidden string = "s3cret"
+    log.info("account", {account: Account(name: "Ann", key: key), key: key})
+    let fields = log.entries()[0].fields
+    assert(fields->toJson() == "\{\"account\":\{\"key\":\"<hidden>\",\"name\":\"Ann\"},\"key\":\"<hidden>\"}")
+}
+
+fn testInfoIsTheFirstLevelThatIsWritten() {
+    assert(not log.enabled("debug") and log.enabled("info") and log.enabled("error"))
+}

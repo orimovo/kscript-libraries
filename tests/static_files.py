@@ -86,12 +86,12 @@ def listening(command, cwd, failures=0):
             yield ("127.0.0.1", int(match[1]))
             # A line follows the reply that it is about.
             until = time.monotonic() + 5
-            while b"".join(log).count(b"Request failed") < failures and time.monotonic() < until:
+            while b"".join(log).count(b"\"request failed\"") < failures and time.monotonic() < until:
                 time.sleep(0.02)
         finally:
             server.kill()
         reader.join()
-        assert b"".join(log).count(b"Request failed") == failures, log
+        assert b"".join(log).count(b"\"request failed\"") == failures, log
 
 
 def fetch(address, target, method="GET", headers=None):
