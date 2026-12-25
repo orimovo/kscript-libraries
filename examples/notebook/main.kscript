@@ -100,7 +100,6 @@ view EditorPage(owner: string, body: string) {
 }
 
 fn editor(user: auth.User): web.Response => routes.html(EditorPage(user.subject, note(user).body))
-}
 
 routes {
     // The health check must work without opening an identity store.
