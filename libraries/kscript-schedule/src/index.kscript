@@ -41,9 +41,16 @@ fn asked(fields: list<string>): service.Reply {
     return reply
 }
 
+fn need(reply: service.Reply) {
+    if reply.ok => return
+    let why = reply.code == "denied" ? "Set `jobs` in kscript-services.json" : "The store did not do this: {reply.code}. Run kscript-services check, which says what to change"
+    throw ScheduleError(message: why, code: reply.code)
+}
+
 fn numbers(fields: list<string>, count: int): list<int> {
     let reply = asked(fields)
-    if not reply.ok or reply.values.length != count => throw ScheduleError "Invalid answer from the store"
+    need(reply)
+    if reply.values.length != count => throw ScheduleError "Invalid answer from the store"
     let values = reply.values->map(fn(text) => text->toInt(-1))
     if values->count(fn(value) => value < 0) > 0 => throw ScheduleError "Invalid number from the store"
     return values
@@ -57,7 +64,8 @@ interface Taken { value: string, reason: string }
 fn take(fields: list<string>): Taken {
     let reply = asked(fields)
     if not reply.ok and reply.code in ["skipped", "overlap", "stopped", "empty"] => return {value: "", reason: reply.code}
-    if not reply.ok or reply.values.length != 1 or reply.values[0] == "" => throw ScheduleError "Expected a schedule receipt"
+    need(reply)
+    if reply.values.length != 1 or reply.values[0] == "" => throw ScheduleError "Expected a schedule receipt"
     return {value: reply.values[0], reason: ""}
 }
 
@@ -168,6 +176,12 @@ export fn runDue(tasks: list<Task>): list<Line> {
 /// Keep doing what is due until `stop`, or for `maxTicks` looks. Returns how often a task fired.
 /// `report` is called with each line that says more than idle or taken.
 export fn work(tasks: list<Task>, report?: fn(Line): any, pollMilliseconds: queues.PollMilliseconds = 1000, maxTicks: queues.PollLimit = 3600): int {
+    return round(tasks, pollMilliseconds, maxTicks, report).fired
+}
+
+interface Round { fired: int, stopped: bool }
+
+fn round(tasks: list<Task>, pollMilliseconds: queues.PollMilliseconds, maxTicks: queues.PollLimit, report?: fn(Line): any): Round {
     check(tasks)
     let current = generation(desk())
     // When each task can be due next, in seconds of the store's clock. It is asked about only then.
@@ -175,11 +189,10 @@ export fn work(tasks: list<Task>, report?: fn(Line): any, pollMilliseconds: queu
     var fired = 0
     for turn in 0..maxTicks {
         if turn > 0 {
-            let waited = asked(["queue.wait", "{pollMilliseconds}"])
-            if not waited.ok => throw ScheduleError "The scheduler could not wait"
+            need(asked(["queue.wait", "{pollMilliseconds}"]))
         }
         // No job is ever in this queue: it only says whether the loops are stopped.
-        if take(["queue.poll", "{desk()}", "1", "{current}"]).reason == "stopped" => return fired
+        if take(["queue.poll", "{desk()}", "1", "{current}"]).reason == "stopped" => return {fired: fired, stopped: true}
         let now = numbers(["queue.now"], 1)[0]->divFloor(1000)
         for task in tasks {
             if due->get("{task.name}", 0) <= now {
@@ -190,7 +203,7 @@ export fn work(tasks: list<Task>, report?: fn(Line): any, pollMilliseconds: queu
             }
         }
     }
-    return fired
+    return {fired: fired, stopped: false}
 }
 
 fn later(self: Task, reason: Reason, now: int): int {
@@ -205,3 +218,80 @@ fn later(self: Task, reason: Reason, now: int): int {
 export fn stop(): bool => queues.stop(desk())
 /// Lets new `work` loops start again. Returns true if the state changed.
 export fn resume(): bool => queues.resume(desk())
+
+// Seconds of the store's clock, as people of a zone read them.
+fn shown(zone: string, at: int): string {
+    let moment = timezone.local(zone, at)
+    return "{calendar.formatDate(moment.date)} {calendar.formatTime(moment.time)} {calendar.formatOffset(moment.offsetMinutes)}"
+}
+
+fn seconds(): int => numbers(["queue.now"], 1)[0]->divFloor(1000)
+
+// What a person wants to know. A task that did nothing has nothing to say.
+fn told(result: Line) {
+    if result.reason in [Reason.idle, Reason.taken] => return null
+    var text = "done"
+    if result.id != null { text = "queued job {result.id}" }
+    if result.reason == Reason.threw { text = "failed: {result.error}" }
+    if result.reason == Reason.overlap { text = "left out, the last job is not done" }
+    if result.reason == Reason.stopped { text = "waits, its queue is stopped" }
+    echo "{shown("UTC", seconds())} {result.name}: {text}"
+}
+
+// Asks the store for nothing but the time, so looking changes nothing.
+fn listed(self: Task, now: int): string {
+    if self.cron == "" => return "{self.name}  every {1s * self.everySeconds}"
+    let next = timezone.nextCron(self.cron, self.zone, now, now + 300000000)
+    return "{self.name}  {self.cron}  {self.zone}  next {next == null ? "never" : shown(self.zone, next)}"
+}
+
+// Leaves the task's times alone: the next one comes as if nobody had asked.
+fn now(self: Task): Line {
+    let run = self.run
+    if run == null => return line(self, Reason.none, queues.enqueue(self.queue, self.payload, 0, self.attempts))
+    try { let result = run() } catch err { return line(self, Reason.threw, null, queues.thrown(err).error ?? "") }
+    return line(self, Reason.none)
+}
+
+/// What `kscript schedule` runs. `main` gives it the words behind the command and returns its answer.
+///
+///   no words    keep doing what is due for `maxTicks` seconds. `kscript schedule` then starts it again,
+///               with a new step budget and the files as they are by then
+///   once        do what is due and end, for the system's own timer
+///   list        show the tasks and when each is next, and change nothing
+///   run NAME    do one task now
+///
+/// The answer is an exit code: 0 done or stopped, 1 a task failed, 2 wrong words, 75 start me again.
+///
+/// ```kscript fragment
+/// fn main(words?: list<string>): int => schedule.run(words, [
+///     schedule.call("clean-up", cleanUp, cron: "*/10 * * * *")
+/// ])
+/// ```
+export fn run(words: list<string>?, tasks: list<Task>, maxTicks: queues.PollLimit = 900): int {
+    check(tasks)
+    let asked = words ?? []
+    if asked.length == 0 {
+        if not round(tasks, 1000, maxTicks, told).stopped => return 75
+        echo "Stopped. schedule.resume() lets it start again."
+        return 0
+    }
+    if asked == ["list"] {
+        let at = seconds()
+        for task in tasks { echo listed(task, at) }
+        return 0
+    }
+    var done: list<Line> = []
+    if asked == ["once"] {
+        done = runDue(tasks)
+    } else {
+        let found = tasks->filter(fn(task) => asked.length == 2 and asked[0] == "run" and "{task.name}" == asked[1])
+        if found.length == 0 {
+            echo "Use no words, once, list or run NAME. The names are {tasks->map(fn(task) => "{task.name}")->join(", ")}."
+            return 2
+        }
+        done = [now(found[0])]
+    }
+    for each in done { told(each) }
+    return done->count(fn(each) => each.reason == Reason.threw) > 0 ? 1 : 0
+}

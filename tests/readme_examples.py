@@ -34,8 +34,8 @@ INVENTORY = {
     1: "backups cache caddy chrome collections csv fly json kubernetes "
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs service-plan socket systemd valkey "
-       "middleware net policy process query router search shared storage style test xml docs-site static-site schedule timezone zip",
-    2: "ai convert crypto desktop docker html invoice job latex math openapi providers redis release view word",
+       "middleware net policy process query router search shared storage style test xml docs-site static-site timezone zip",
+    2: "ai convert crypto desktop docker html invoice job latex math openapi providers redis release schedule view word",
     3: "client database i18n server sql terminal web",
     4: "calendar graph http io orm pdf",
     5: "mail migration",
@@ -66,7 +66,7 @@ NEEDS_HOST = {
     "release:2": "deployed health endpoint",
     "socket:1": "upgraded WebSocket connection",
 }
-DELEGATED = set("ai auth client crypto database desktop job mail migration oidc orm queue schedule shared sql worker".split())
+DELEGATED = set("ai auth client crypto database desktop job mail migration oidc orm queue redis schedule shared sql worker".split())
 
 
 def inventory():
@@ -421,7 +421,9 @@ def exercise(cli, version, ahead, service, root, case, code, first):
             else:
                 verify(send(address, b"GET /status HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"ready")
     else:
-        run("run", entry, *grants, "--locked")
+        # The loop of this one would go on for 15 minutes.
+        words = ["list"] if case == "schedule:2" else []
+        run("run", entry, *words, *grants, "--locked")
         if case in ("io:1", "storage:1"):
             name, expected = ("reply.txt", "Copied tea") if case == "storage:1" else ("copy.txt", "tea")
             assert (folder / name).read_text(encoding="utf-8") == expected

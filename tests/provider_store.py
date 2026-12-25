@@ -1,17 +1,24 @@
-"""The queue or shared state of a test, kept in a private SQLite file or in a disposable PostgreSQL database."""
+"""The queue or shared state of a test, kept in a private SQLite file, or in a disposable PostgreSQL database or Redis."""
 
 from contextlib import closing
 import csv
 import io
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
 import uuid
 
+from redis_server import Client
+
 
 class Store:
-    """`place` is a folder for the file, or the address of a PostgreSQL database."""
+    """`place` is a folder for the file, or the address of a PostgreSQL database or of Redis."""
+
+    def __new__(cls, place, *_):
+        redis = isinstance(place, str) and place.startswith("redis")
+        return super().__new__(RedisStore if redis else cls)
 
     def __init__(self, place, kind="jobs"):
         self.kind = kind
@@ -23,11 +30,14 @@ class Store:
     def write(self, config, **more):
         """Make this the store of the provider with this configuration file."""
         if self.kind == "shared":
-            chosen = {"shared": {"url": self.url, "name": self.name} if self.url else {"path": str(self.path)}}
+            chosen = {"shared": {"url": self.url, "name": self.name, **self.ca()} if self.url else {"path": str(self.path)}}
         else:
-            chosen = {"jobs": self.url, "jobsName": self.name} if self.url else {"jobs": str(self.path)}
+            chosen = {"jobs": self.url, "jobsName": self.name, **self.ca("jobsCa")} if self.url else {"jobs": str(self.path)}
         config.write_text(json.dumps(chosen | more), encoding="utf-8")
         return self
+
+    def ca(self, name="ca"):
+        return {}
 
     def exists(self):
         if self.url:
@@ -68,6 +78,86 @@ class Store:
             self.rows(f"DROP SCHEMA IF EXISTS {self.schema} CASCADE")
 
 
+class RedisStore(Store):
+    """Shows the keys as the tables that the other stores have, see services/src/jobs/redis.rs."""
+
+    # Everything at one moment.
+    LOOK = "local found = {} for i, key in ipairs(KEYS) do found[i] = redis.call('TYPE', key).ok == 'hash' and redis.call('HGETALL', key) or {} end return found"
+
+    def __init__(self, place, kind="jobs"):
+        super().__init__(place, kind)
+        self.base = "{%s}:" % self.schema
+
+    def ca(self, name="ca"):
+        return {name: os.environ["KSCRIPT_TEST_REDIS_CA"]} if self.url.startswith("rediss") else {}
+
+    def ask(self, *commands):
+        # The address of the provider has only the rights that a store needs.
+        client = Client(os.environ["KSCRIPT_TEST_REDIS_ADMIN"], os.environ.get("KSCRIPT_TEST_REDIS_CA"))
+        with closing(client):
+            return [client.ask(*command) for command in commands]
+
+    def key(self, name):
+        return self.base + name
+
+    def exists(self):
+        return self.ask(["EXISTS", self.key("meta")]) == [1]
+
+    def tables(self):
+        names = ["values"] if self.kind == "shared" else ["jobs", "payloads", "crons", "schedules"]
+        found = self.ask(["EVAL", self.LOOK, len(names), *map(self.key, names)])[0]
+        found = [dict(zip(row[::2], row[1::2])) for row in [[text.decode() for text in row] for row in found]]
+        db = sqlite3.connect(":memory:")
+        if self.kind == "shared":
+            db.execute("CREATE TABLE entries (key TEXT)")
+            db.executemany("INSERT INTO entries VALUES (?)", ((key,) for key in found[0]))
+            return db
+        db.execute("CREATE TABLE jobs (id INTEGER PRIMARY KEY, name TEXT, attempts INTEGER, max_attempts INTEGER, lease_hash TEXT, dedup_key TEXT, payload TEXT)")
+        db.execute("CREATE TABLE schedules (task TEXT)")
+        db.execute("CREATE TABLE crons (task TEXT)")
+        db.executemany("INSERT INTO crons VALUES (?)", ((task,) for task in found[2]))
+        db.executemany("INSERT INTO schedules VALUES (?)", ((task,) for task in found[3]))
+        jobs, payloads, self.crons = found[0], found[1], found[2]
+        assert jobs.keys() == payloads.keys()
+        for number, row in jobs.items():
+            name, attempts, most, lease, key = row.split(" ", 4)
+            db.execute("INSERT INTO jobs VALUES (?,?,?,?,?,?,?)", (int(number), name, int(attempts), int(most), None if lease == "-" else lease, key or None, payloads[number]))
+        return db
+
+    def rows(self, sql):
+        with closing(self.tables()) as db:
+            before = dict(db.execute("SELECT id, name FROM jobs")) if self.kind == "jobs" else {}
+            found = db.execute(sql).fetchall()
+            left = dict(db.execute("SELECT id, name FROM jobs")) if self.kind == "jobs" else {}
+        gone = [["HDEL", self.key(part), number] for number in before.keys() - left for part in ("jobs", "payloads")]
+        gone += [["ZREM", self.key(f"{part}:{before[number]}"), number] for number in before.keys() - left
+                 for part in ("open", "spent", "openIds", "spentIds", "openHeld", "spentHeld")]
+        self.ask(*gone)
+        return [tuple("" if value is None else str(value) for value in row) for row in found]
+
+    def add(self, name, payload, count, attempts=0):
+        place, first = "spent" if attempts else "open", 1_000_000
+        ids = range(first, first + count)
+        for some in (ids[at:at + 1000] for at in range(0, count, 1000)):
+            self.ask(["HSET", self.key("jobs"), *(part for each in some for part in (each, f"{name} {attempts} 1 - "))],
+                     ["HSET", self.key("payloads"), *(part for each in some for part in (each, payload))],
+                     ["ZADD", self.key(f"{place}:{name}"), *(part for each in some for part in (1, each))],
+                     ["ZADD", self.key(f"{place}Ids:{name}"), *(part for each in some for part in (each, each))])
+
+    def rewind(self, minutes, *tasks):
+        self.tables().close()
+        for field, row in self.crons.items():
+            if not tasks or field.split(" ")[1] in tasks:
+                cursor, rest = row.split(" ", 1)
+                self.ask(["HSET", self.key("crons"), field, f"{int(cursor) - minutes * 60000} {rest}"])
+
+    def drop(self):
+        keys = self.ask(["KEYS", self.key("*")])[0]
+        if keys:
+            self.ask(["DEL", *keys])
+
+
 def places(folder, arguments):
-    """The stores to test: a file, and the PostgreSQL database named on the command line."""
-    return [folder, *arguments]
+    """The stores to test: a file, the PostgreSQL database named on the command line, and the Redis of redis_server.py."""
+    redis = os.environ.get("KSCRIPT_TEST_REDIS")
+    return [folder, *arguments, *([redis] if redis else [])]

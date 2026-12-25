@@ -47,9 +47,11 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `tokens` | The [longest life of a named token](#limit-how-long-tokens-last). Requires `identity` |
 | `accounts` | [Powers over every account](#give-an-application-powers-over-accounts) for one application. Requires `identity` |
 | `oidc` | [Sign-in with an OpenID Connect provider](#sign-in-with-openid-connect). Requires `identity` |
-| `jobs` | [Persistent job queue](../libraries/kscript-queue/README.md) in its own SQLite file or in [PostgreSQL](#where-jobs-are-kept) |
-| `jobsCa`, `jobsName` | Certificate authority for that PostgreSQL server, and a name to keep several queues apart in one database |
-| `shared` | [Cache, locks and limits](#share-state-between-workers) shared by all workers, in its own SQLite file or in PostgreSQL |
+| `jobs` | [Persistent job queue](../libraries/kscript-queue/README.md) in its own SQLite file, in [PostgreSQL](#where-jobs-are-kept) or in [Redis](#redis-or-valkey) |
+| `jobsCa`, `jobsName` | Certificate authority for that server, and a name to keep several queues apart in one database |
+| `shared` | [Cache, locks and limits](#share-state-between-workers) shared by all workers, in its own SQLite file, in PostgreSQL or in Redis |
+| `redis` | [Values, counters and lists](../libraries/kscript-redis/README.md) in Redis or Valkey |
+| `privateNetwork` | Set to true to allow `redis://` without TLS to private addresses as well as this machine, such as on a container network |
 | `origins` | Array of exact [HTTP client origins](../libraries/kscript-client/README.md) |
 | `crypto` | Set to true for [password hashing, random tokens, HMAC-SHA256 and Ed25519](../libraries/kscript-crypto/README.md) |
 | `desktop` | Explicit local [Linux display](../libraries/kscript-desktop/README.md) for short, public dialogs |
@@ -302,6 +304,7 @@ Tests: [service_cancel.rs](../tests/service_cancel.rs).
 | --- | --- | --- |
 | An absolute path | One server | A SQLite file of its own |
 | `postgresql://user:password@host/database` | Several servers, from 0.1.0-rc.17 | Any host but loopback needs TLS, as for [`database`](../libraries/kscript-sql/README.md) |
+| `rediss://user:password@host:6380`, or `valkeys://` | Several servers, from 0.1.0-rc.21 | [Redis 6.2 or newer, or Valkey](#redis-or-valkey) |
 
 ```json
 {
@@ -332,7 +335,7 @@ Every store keeps the same promises. [One set of tests](src/jobs/tests.rs) check
 
 | Start says | Meaning |
 | --- | --- |
-| `configuration` | A malformed address, a missing `jobsCa`, a bad `jobsName`, or a role that is also the one of `database` |
+| `configuration` | A malformed address, a missing `jobsCa` for PostgreSQL, a bad `jobsName`, or a role that is also the one of `database` |
 | `store_schema` | The role may not create or use its schema or tables |
 | `store_format` | A newer version changed the tables in a way this one cannot work with |
 | `storage` | Not UTF-8, or tables that are no job store |
@@ -345,6 +348,69 @@ Every store keeps the same promises. [One set of tests](src/jobs/tests.rs) check
 | ⚠️ Text | From 0.1.0-rc.17 a payload or key with the character U+0000 is refused with `input`, in every store, as PostgreSQL cannot hold it |
 
 There is no tool to move jobs from one store to another. Let the workers finish the old store first.
+
+## Redis or Valkey
+
+A queue, shared state and [kscript/redis](../libraries/kscript-redis/README.md) can each have a server. The addresses have [one form](../libraries/kscript-redis/README.md#address).
+
+```json
+{
+  "jobs": "rediss://shop:replace-me@redis.example.org:6380",
+  "jobsName": "shop",
+  "shared": {"url": "rediss://shop:replace-me@redis.example.org:6380", "name": "shop"},
+  "redis": "rediss://pages:replace-me@redis.example.org:6380/1"
+}
+```
+
+```sh
+./kscript-services check
+```
+
+This connects to each of them and says what to change. The service itself connects at the first call, and again after a lost connection, so a program goes on when the server is back. `jobsCa` and `ca` are only for a certificate of your own authority.
+
+| About | Rule |
+| --- | --- |
+| Version | Redis 6.2 or newer, or Valkey, without cluster mode. A hosted cluster works when its endpoint hides it |
+| Failover | Use one name that follows the primary. Sentinel is not asked |
+| Memory | `maxmemory-policy noeviction` for jobs and shared state. An `allkeys-…` policy is refused, as the server could drop jobs and locks |
+| No memory left | New jobs and values are refused with `store_full`. Workers still take, retry and finish jobs, which makes room |
+| Persistence | `appendonly yes`, or a restart empties the queue |
+| Keys | Everything is below `{kscript_jobs}:` and `{kscript_shared}:`, or `{kscript_jobs_shop}:` with a name. kscript/redis cannot open these |
+| Pauses | One operation removes at most 1,000 jobs or values at a time, so others wait for a few milliseconds at most |
+
+⚠️ **Redis answers before a job is safe on disk.** PostgreSQL answers after. So a queue in Redis keeps its promises only while the server keeps its data:
+
+| When | What can happen |
+| --- | --- |
+| The server crashes with `appendonly yes` | The last second is lost: a new job is missing, or a finished one runs again. With `appendfsync always` nothing is lost, and each write is slower |
+| It restarts without persistence | All jobs, locks and counts are gone |
+| It fails over to a replica that was behind | As in a crash, and a lock can be held twice, or a limit counts too low |
+| The reply to `dispatch` is lost | Unknown whether the job was added. Dispatch again with the same `key:` and there is only one |
+
+If no job may be lost, use PostgreSQL or `appendfsync always`.
+
+### Rights on a Redis server
+
+Give each address a user of its own with these rights and no more.
+
+```text
+ACL SETUSER shop  on >replace-me ~{kscript_* +@read +@write -@dangerous +evalsha +eval +time +info +ping +select
+ACL SETUSER pages on >replace-me ~page:* +get +mget +set +del +exists +pexpire +pttl +incrby +rpush +lpop +lrange +ping +select
+```
+
+The first is for `jobs` and `shared`, the second for `redis` with keys that begin with `page:`. The [tests](../tests/redis_server.py) run with the same rights.
+
+| `check` or a call says | Change |
+| --- | --- |
+| `unavailable` | The server does not run, or the host or port is wrong. Some servers also just hang up or stay silent when only one side uses TLS |
+| `login` | User or password |
+| `permission` | The rights above |
+| `tls` | `rediss://` for a server with TLS and `redis://` for one without, a certificate that fits the name, or `ca` |
+| `cluster`, `database` | A server without cluster mode, or a database that is there |
+| `store_eviction` | `maxmemory-policy noeviction` |
+| `store_full` | The server has no memory left |
+| `store_version`, `store_format` | A newer server, or a newer `kscript-services` |
+| `store_info` | The right `+info` |
 
 ## Share state between workers
 
@@ -362,15 +428,16 @@ Each connection gets a fresh VM, so [kscript/shared](../libraries/kscript-shared
 | --- | --- | --- |
 | `"path": "/srv/app/data/shared.sqlite"` | One server | A SQLite file of its own |
 | `"url": "postgresql://user:password@host/database"` | Several servers, from 0.1.0-rc.17 | The rules of a [queue in PostgreSQL](#where-jobs-are-kept): `ca` for any host but loopback, `name` to keep several apart, a role that is not the one of `database`, and a schema of its own, `kscript_shared` or `kscript_shared_shop` |
+| `"url": "rediss://user:password@host:6380"` | Several servers, from 0.1.0-rc.21 | [Redis or Valkey](#redis-or-valkey), with `ca` and `name` as above |
 
 The same program runs with either. Workers and servers that name the same place share state, which survives restarts. Give all of them the same three limits.
 
-- The cache holds at most `maxEntries` values and `maxBytes` of value data. Expired values go first, then those closest to expiry. A value is at most 1,000,000 bytes. One write evicts a bounded number of values, 8,192 in a file: a large value that needs more is refused, keeps the space it freed and succeeds on a later try.
+- The cache holds at most `maxEntries` values and `maxBytes` of value data. Expired values go first, then those closest to expiry. A value is at most 1,000,000 bytes. One write evicts a bounded number of values, 8,192 in a file and 8,000 in Redis: a large value that needs more is refused, keeps the space it freed and succeeds on a later try.
 - Stored values are cache data and can be evicted at any time. Keep records that must survive in a database. `put` and `forget` ignore locks, so only writers that use `save` are fenced.
 - Locks and limit counters each hold at most `maxKeys` keys. A full table refuses new locks and hits, and a new limit key stays refused until a window ends, up to its `per`. Live leases and counts are never evicted.
 - A lease lasts at most 60 seconds and a wait at most 2 seconds. Waiting polls without holding a database lock and is not first come, first served.
 - Keys and lease tokens are stored as SHA-256 digests. Key digests are unsalted, so addresses and other guessable keys can be recovered. Protect the store. **Values are stored as plain text.** Keep secrets out.
-- Expiry follows the clock of the host, or of the PostgreSQL server. Stepping it back keeps leases, values and windows alive longer. Stepping it forward ends them early.
+- Expiry follows the clock of the host, or of the PostgreSQL or Redis server. Stepping it back keeps leases, values and windows alive longer. Stepping it forward ends them early.
 - Every service-enabled library in the application can read and change every key. Key prefixes are not a boundary.
 - Recent writes to a file can be lost on power failure. The request deadline still applies: a timed-out call may already have counted or taken a lease.
 - Anyone who can create many distinct keys can fill a table. Prefer keys for signed-in users and limit clients at the proxy too.
