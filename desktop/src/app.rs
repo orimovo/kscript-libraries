@@ -7,12 +7,12 @@ use std::{
     collections::BTreeMap,
     ffi::OsString,
     fs, io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 /// The description beside the program. `pack.rs` writes it.
 pub const FILE: &str = "app.json";
-const LIMIT: u64 = 256 * 1024;
+pub const LIMIT: u64 = 256 * 1024;
 
 /// A folder of the person, by a name that is the same on every system.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -212,7 +212,13 @@ impl Here {
             Some(resources) => (resources, folder.to_owned()),
             None => (folder.join("app"), folder.join("app")),
         };
-        let name = exe.file_stem().unwrap_or_default().to_string_lossy();
+        // The folder of a bundle has the name a person knows.
+        let known = if inside.ends_with("Resources") {
+            folder.ancestors().nth(2).unwrap_or(exe)
+        } else {
+            exe
+        };
+        let name = known.file_stem().unwrap_or_default().to_string_lossy();
         let path = inside.join(FILE);
         if !path.exists() {
             return Err(Stopped::new(
@@ -283,6 +289,9 @@ impl Here {
         let data = &places.data;
         fs::create_dir_all(data).map_err(|e| failed(&data.display().to_string(), e))?;
         for given in &self.app.files {
+            if !plain(given) {
+                return Err(Self::damaged(name));
+            }
             let from = self.inside.join("files").join(given);
             copy_new(&from, &data.join(given)).map_err(|e| failed(given, e))?;
         }
@@ -298,15 +307,17 @@ impl Here {
                 Folder::Data => Some(data.clone()),
                 other => (places.known)(other),
             };
-            let path = path.filter(|path| path.is_dir()).ok_or_else(|| {
+            let found = path.filter(|path| path.is_dir() && !self.wider(folder, path, places));
+            let path = found.ok_or_else(|| {
                 let missing = folder.words(&self.app.id, SYSTEM);
                 Stopped::new(
                     format!("{name} could not start"),
                     format!("It needs {missing}, which is not there."),
                 )
             })?;
-            // It could change its own rights, for the next time it opens.
-            if flag == "--edit" && self.stands_in(&path) {
+            // It could change its own rights, for the next time it opens, or put
+            // a library of the system beside its program.
+            if flag != "--read" && self.stands_in(&path) {
                 let place = folder.words(&self.app.id, SYSTEM);
                 return Err(Stopped::new(
                     format!("Move {name} somewhere else"),
@@ -346,8 +357,15 @@ impl Here {
     }
 
     fn stands_in(&self, folder: &Path) -> bool {
-        let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
         real(&self.inside).starts_with(real(folder))
+    }
+
+    /// A Linux desktop leaves out a folder by moving it to the home folder. The
+    /// person reads its name, and not that it would be everything they have.
+    fn wider(&self, folder: Folder, path: &Path, places: &Places) -> bool {
+        let home = (places.known)(Folder::Home);
+        !matches!(folder, Folder::Data | Folder::Home)
+            && home.is_some_and(|home| real(&home).starts_with(real(path)))
     }
 
     /// kscript-services reads its settings beside itself. The copy stands outside
@@ -380,6 +398,11 @@ impl Here {
     }
 }
 
+/// Where a path leads, through every link.
+pub fn real(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
+}
+
 /// Settings can hold a password, so only this person reads them.
 fn private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut options = fs::OpenOptions::new();
@@ -397,6 +420,13 @@ fn filled(value: &mut serde_json::Value, data: &str) {
         serde_json::Value::Object(all) => all.values_mut().for_each(|value| filled(value, data)),
         _ => {}
     }
+}
+
+/// Whether a path of `files` leads nowhere else on any system: `C:x` is a drive
+/// on Windows.
+pub fn plain(given: &str) -> bool {
+    let part = |part: Component| matches!(part, Component::Normal(_));
+    !given.is_empty() && !given.contains(['\\', ':']) && Path::new(given).components().all(part)
 }
 
 /// Copies what is not there yet. A file the person changed stays.
@@ -519,7 +549,18 @@ pub const HIDDEN: u32 = 0x0800_0000;
 
 /// The entry of an app in the menu of a Linux desktop. `from` is where the app
 /// is, and without it the entry looks beside itself.
-pub fn launcher(app: &App, from: Option<&Path>) -> String {
+pub fn launcher(app: &App, from: Option<&Path>) -> io::Result<String> {
+    // Another line would be another setting of the entry.
+    let odd = |folder: &Path| {
+        folder
+            .to_str()
+            .is_none_or(|path| path.contains(char::is_control))
+    };
+    if from.is_some_and(odd) {
+        return Err(io::Error::other(
+            "The name of a folder it is in has a line break or is no text",
+        ));
+    }
     let name = &app.name;
     let quoted = |text: &str| {
         let mut out = String::from("\"");
@@ -552,10 +593,10 @@ pub fn launcher(app: &App, from: Option<&Path>) -> String {
             )
         }
     };
-    format!(
+    Ok(format!(
         "[Desktop Entry]\nType=Application\nName={name}\nExec={exec}\nIcon={icon}\nTerminal=false\nStartupWMClass={}\nX-AppVersion={}\n",
         app.id, app.version
-    )
+    ))
 }
 
 #[cfg(test)]
@@ -696,6 +737,76 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_that_is_all_a_person_has_is_not_named_documents() {
+        let at = folder("wider");
+        let home = at.join("home");
+        fs::create_dir_all(home.join("Documents")).unwrap();
+        let here = |rights| Here::find(&laid(&at, &app(rights))).unwrap();
+        let moved = |to: &Path| {
+            let (home, to) = (home.clone(), to.to_owned());
+            Places {
+                known: Box::new(move |of| {
+                    Some(if of == Folder::Home { &home } else { &to }.clone())
+                }),
+                ..places(&at)
+            }
+        };
+        for rights in [
+            Rights {
+                read: Some(Folder::Documents),
+                ..Rights::default()
+            },
+            Rights {
+                edit: Some(Folder::Downloads),
+                ..Rights::default()
+            },
+        ] {
+            let app = here(rights);
+            for wide in [home.join(""), home.join("Documents/.."), at.clone()] {
+                assert!(app.prepare(&moved(&wide)).is_err(), "{}", wide.display());
+            }
+            assert!(app.prepare(&moved(&home.join("Documents"))).is_ok());
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&home, home.join("all")).unwrap();
+            let app = here(Rights {
+                read: Some(Folder::Documents),
+                ..Rights::default()
+            });
+            assert!(app.prepare(&moved(&home.join("all"))).is_err());
+        }
+        fs::remove_dir_all(at).unwrap();
+    }
+
+    #[test]
+    fn an_app_makes_no_files_beside_itself() {
+        let at = folder("beside");
+        let write = Rights {
+            write: Some(Folder::Documents),
+            ..Rights::default()
+        };
+        let here = Here::find(&laid(&at.join("Documents/tools"), &app(write))).unwrap();
+        assert!(here.prepare(&places(&at)).is_err());
+        fs::remove_dir_all(at).unwrap();
+    }
+
+    #[test]
+    fn files_go_only_into_the_folder_of_the_app() {
+        for path in ["", "../x", "/x", "a/../../x", "C:x", "C:/x", "a\\x"] {
+            assert!(!plain(path), "{path}");
+        }
+        assert!(plain("a/b c/ä.txt"));
+        let at = folder("outside");
+        fs::write(at.join("app-secret"), "x").unwrap();
+        let mut told = app(Rights::default());
+        told.files = vec!["../../app-secret".into()];
+        let here = Here::find(&laid(&at, &told)).unwrap();
+        assert!(here.prepare(&places(&at)).is_err());
+        fs::remove_dir_all(at).unwrap();
+    }
+
+    #[test]
     fn the_service_and_its_settings_stand_outside_the_data() {
         let at = folder("service");
         let mut told = app(Rights {
@@ -753,10 +864,13 @@ mod tests {
         let entry = launcher(
             &app(Rights::default()),
             Some(Path::new("/opt/my $apps/100%")),
-        );
+        )
+        .unwrap();
         assert!(
             entry.contains("Exec=\"/opt/my \\\\$apps/100%%/Notes\"\n"),
             "{entry}"
         );
+        let more = Path::new("/opt/a\nExec=other");
+        assert!(launcher(&app(Rights::default()), Some(more)).is_err());
     }
 }

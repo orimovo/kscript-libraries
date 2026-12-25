@@ -15,7 +15,7 @@ use kscript_desktop::{
     view::{Event, View, fonts},
 };
 use mundy::{Interest, Preferences, Subscription};
-use std::{num::NonZeroUsize, sync::Arc, thread};
+use std::{num::NonZeroUsize, sync::Arc, thread, time::Duration};
 
 /// Shown for a program that has no icon of its own.
 const ICON: &[u8] = include_bytes!("../assets/icon.png");
@@ -428,7 +428,11 @@ impl eframe::App for App {
                     ui.ctx().send_viewport_cmd(ViewportCommand::CancelClose);
                 } else if closed {
                     shown.end(desk);
-                    leave(desk.clone(), shown.serial);
+                    let program = program.clone();
+                    leave(desk.clone(), shown.serial, PATIENCE, move || {
+                        program.kill();
+                        std::process::exit(0);
+                    });
                 }
             });
         }
@@ -464,13 +468,13 @@ impl eframe::App for App {
 }
 
 /// A window is closed. A script that is busy for too long after that ends.
-fn leave(desk: Desk, serial: u64) {
+fn leave(desk: Desk, serial: u64, patience: Duration, end: impl FnOnce() + Send + 'static) {
     if let Some(pane) = desk.lock().pane(serial) {
         pane.gone = true;
     }
     thread::spawn(move || {
-        if !desk.closed(serial, PATIENCE) {
-            std::process::exit(0);
+        if !desk.closed(serial, patience) {
+            end();
         }
     });
 }
@@ -608,6 +612,32 @@ mod tests {
         } else {
             assert_eq!(border.decorations, Some(false));
         }
+    }
+
+    /// The script of an app is a process of its own, which goes on without the
+    /// window program when nobody ends it.
+    #[cfg(unix)]
+    #[test]
+    fn a_script_that_never_ends_goes_with_its_closed_window() {
+        let desk = Desk::default();
+        let mut script = std::process::Command::new("/bin/sleep");
+        let program = Arc::new(Program::default());
+        *program.script.lock().unwrap() = Some(script.arg("60").spawn().unwrap());
+        let (windows, _opened) = std::sync::mpsc::channel();
+        let fields = ["window.open", "{}"].map(str::to_owned).to_vec();
+        let mut calls = Calls::new(desk.clone(), windows);
+        calls
+            .reply(&mut vec![], Asked { fields, data: None })
+            .unwrap();
+        let serial = desk.lock().panes[0].serial;
+        let (ended, end) = std::sync::mpsc::channel();
+        let shared = program.clone();
+        leave(desk, serial, Duration::from_millis(20), move || {
+            shared.kill();
+            ended.send(()).unwrap();
+        });
+        end.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(program.script.lock().unwrap().is_none());
     }
 
     #[test]

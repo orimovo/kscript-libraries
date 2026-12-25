@@ -9,7 +9,7 @@ use crate::app::{self, App, Digests, Folder, Rights, Tool};
 use serde::Deserialize;
 use std::{
     fs, io,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 /// Everything in the `files` of an app together.
@@ -127,6 +127,21 @@ fn words(main: &Path) -> String {
     parts.collect::<Vec<_>>().join(" ")
 }
 
+/// Marks that let text read another way than it is.
+fn turns(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Whether Windows takes the name for a device.
+fn device(name: &str) -> bool {
+    let first = name.split('.').next().unwrap_or_default();
+    let first = first.trim_end().to_ascii_lowercase();
+    matches!(first.as_str(), "con" | "prn" | "aux" | "nul")
+        || first.len() == 4
+            && (first.starts_with("com") || first.starts_with("lpt"))
+            && first.ends_with(|c: char| c.is_ascii_digit())
+}
+
 /// The name is that of a file on each system, and stands in a launcher.
 fn named(name: &str) -> Result<()> {
     let fault = |why: &str| {
@@ -134,8 +149,9 @@ fn named(name: &str) -> Result<()> {
             "The name \"{name}\" {why}. Write one such as \"name\": \"Notes\""
         ))
     };
-    if name.is_empty() || name.chars().count() > 64 {
-        return fault("needs 1 to 64 characters");
+    // A file name has up to 255 bytes, and here with an ending.
+    if name.is_empty() || name.chars().count() > 64 || name.len() > 200 {
+        return fault("needs 1 to 64 characters, and up to 200 bytes");
     }
     let odd = |c: char| {
         c.is_control()
@@ -143,23 +159,16 @@ fn named(name: &str) -> Result<()> {
                 c,
                 '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '`' | '$' | '%'
             )
-            || matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+            || turns(c)
+            // No XML file can hold them, such as the one of macOS.
+            || matches!(c, '\u{FFFE}' | '\u{FFFF}')
     };
     if name.chars().any(odd) || name.starts_with(['.', ' ', '-']) || name.ends_with(['.', ' ']) {
         return fault("cannot be the name of a file on every system");
     }
-    let first = name
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .trim_end()
-        .to_ascii_lowercase();
-    let device = matches!(first.as_str(), "con" | "prn" | "aux" | "nul")
-        || first.len() == 4
-            && (first.starts_with("com") || first.starts_with("lpt"))
-            && first.ends_with(|c: char| c.is_ascii_digit());
-    // The folder beside the program has this name.
-    if device || name.eq_ignore_ascii_case("app") || name.eq_ignore_ascii_case("program") {
+    // What stands beside the program has these names.
+    let ours = |own: &&str| name.eq_ignore_ascii_case(own);
+    if device(name) || ["app", "program", "service"].iter().any(ours) {
         return fault("is taken by the system or by KScript");
     }
     Ok(())
@@ -183,7 +192,7 @@ fn identified(id: &str) -> Result<()> {
             && !part.starts_with('-')
             && !part.ends_with('-')
     };
-    if id.len() <= 128 && id.contains('.') && id.split('.').all(part) {
+    if id.len() <= 128 && id.contains('.') && id.split('.').all(part) && !device(id) {
         return Ok(());
     }
     Err(format!(
@@ -205,19 +214,13 @@ fn slug(name: &str) -> String {
 
 /// A path of the project, which leads nowhere else.
 fn inside(root: &Path, given: &str, setting: &str) -> Result<PathBuf> {
-    let path = Path::new(given);
-    let plain = !given.contains('\\')
-        && path
-            .components()
-            .all(|part| matches!(part, Component::Normal(_)))
-        && path.components().next().is_some();
-    if !plain {
+    if !app::plain(given) {
         return Err(format!(
             "\"{setting}\" names a file of this project by its path from kscript.json, and \"{given}\" is none"
         ));
     }
     let mut at = root.to_owned();
-    for part in path.components() {
+    for part in Path::new(given).components() {
         at.push(part);
         let meta = fs::symlink_metadata(&at)
             .map_err(|_| format!("There is no {given}, which \"{setting}\" in \"app\" names"))?;
@@ -263,7 +266,7 @@ fn sound(rights: &Rights, target: Target) -> Result<()> {
             };
             absolute
                 && !path.split(['/', '\\']).any(|part| part == "..")
-                && !path.chars().any(char::is_control)
+                && !path.chars().any(|c| c.is_control() || turns(c))
         });
         if !known || !whole {
             return Err(format!(
@@ -485,6 +488,7 @@ pub fn pack(asked: Asked) -> Result<Packed> {
         window: load(&asked.window)?,
         services: settings,
         root: &asked.root,
+        out: &asked.out,
     };
     let done = parts.lay(&made, app).and_then(|app| {
         let old = work.join("old");
@@ -534,6 +538,7 @@ struct Parts<'a> {
     /// kscript-services and its settings.
     services: Option<(Vec<u8>, Vec<u8>)>,
     root: &'a Path,
+    out: &'a Path,
 }
 
 impl Parts<'_> {
@@ -548,6 +553,12 @@ impl Parts<'_> {
         let mut left = FILES;
         for given in &app.files {
             let from = self::inside(self.root, given, "files")?;
+            // It would be copied into itself.
+            if app::real(self.out).starts_with(app::real(&from)) {
+                return Err(format!(
+                    "\"files\" names {given}, and the app is built in there. Name what it needs, or choose another folder with --out"
+                ));
+            }
             copy_all(&from, &inside.join("files").join(given), &mut left)?;
         }
         write(&inside.join("icon.png"), &self.image.png(256)?)?;
@@ -571,6 +582,9 @@ impl Parts<'_> {
             write(&inside.join("service.json"), settings)?;
         }
         let text = serde_json::to_vec_pretty(&app).map_err(|error| error.to_string())?;
+        if text.len() as u64 > app::LIMIT {
+            return Err("\"files\" has too many names. Name the folder they are in".into());
+        }
         write(&inside.join(app::FILE), &text)?;
         match system {
             "macos" => {
@@ -588,7 +602,9 @@ impl Parts<'_> {
                 write(&to.join(format!("{}.png", app.name)), &self.image.png(256)?)?;
                 program(
                     &to.join(format!("{}.desktop", app.name)),
-                    app::launcher(&app, None).as_bytes(),
+                    app::launcher(&app, None)
+                        .map_err(|error| error.to_string())?
+                        .as_bytes(),
                 )?;
             }
         }
@@ -602,6 +618,13 @@ pub(crate) fn escaped(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
+/// The program of an app for macOS. The system looks for one with an accent
+/// under another spelling, and then calls the signature broken. A person sees
+/// the name of the folder.
+fn runs(name: &str) -> &str {
+    if name.is_ascii() { name } else { "app" }
+}
+
 fn plist(app: &App) -> String {
     let mut out = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n",
@@ -609,7 +632,7 @@ fn plist(app: &App) -> String {
     for (key, value) in [
         ("CFBundleName", app.name.as_str()),
         ("CFBundleDisplayName", &app.name),
-        ("CFBundleExecutable", &app.name),
+        ("CFBundleExecutable", runs(&app.name)),
         ("CFBundleIdentifier", &app.id),
         ("CFBundleVersion", &app.version),
         ("CFBundleShortVersionString", &app.version),
@@ -624,4 +647,128 @@ fn plist(app: &App) -> String {
         );
     }
     out + "  <key>NSHighResolutionCapable</key>\n  <true/>\n</dict>\n</plist>\n"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    /// A project with a build for Linux, which takes any file as a program.
+    struct Project(PathBuf);
+
+    impl Drop for Project {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl Project {
+        fn new(label: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("ks-pack-{label}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(root.join("more")).unwrap();
+            fs::write(root.join("program"), "program").unwrap();
+            fs::write(root.join("more/note.txt"), "note").unwrap();
+            Self(root)
+        }
+
+        fn pack(&self, app: Value) -> Result<Packed> {
+            let program = self.0.join("program");
+            pack(Asked {
+                app: Some(app),
+                root: self.0.clone(),
+                main: "notes.kscript".into(),
+                out: self.0.join("dist"),
+                target: "linux-x64".into(),
+                window: program.clone(),
+                service: Some(program.clone()),
+                program,
+            })
+        }
+    }
+
+    #[test]
+    fn a_name_is_that_of_a_file_beside_the_others() {
+        let long = "\u{96EA}".repeat(60);
+        let wide = "\u{1F4DD}".repeat(60);
+        for name in [
+            "Service",
+            "program",
+            "APP",
+            "nul",
+            "Com1.x",
+            "a/b",
+            "a:b",
+            "a\nb",
+            ".a",
+            "a ",
+            "a\u{202E}b",
+            "a\u{061C}b",
+            "a\u{FFFF}",
+            "",
+            &wide,
+        ] {
+            assert!(named(name).is_err(), "{name:?}");
+        }
+        for name in ["Notes", "Büro & Söhne's", "Service Desk", &long] {
+            assert!(named(name).is_ok(), "{name:?}");
+        }
+        assert!(identified("con.notes").is_err() && identified("app.con").is_ok());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_accepts_an_app_with_any_name() {
+        let project = Project::new("named");
+        let own = std::env::current_exe().unwrap();
+        for name in ["B\u{FC}ro", "\u{96EA}", "Bu\u{308}ro", "Notes & more"] {
+            let packed = pack(Asked {
+                app: Some(json!({"name": name, "id": "app.kscript.test", "files": ["more"]})),
+                root: project.0.clone(),
+                main: "notes.kscript".into(),
+                out: project.0.join("dist"),
+                target: "macos-arm64".into(),
+                program: own.clone(),
+                window: own.clone(),
+                service: None,
+            });
+            let path = packed.unwrap().path;
+            let done = std::process::Command::new("/usr/bin/codesign")
+                .args(["--verify", "--deep", "--strict"])
+                .arg(&path)
+                .output();
+            assert!(done.unwrap().status.success(), "{name}");
+            let here = app::Here::find(&path.join("Contents/MacOS").join(runs(name))).unwrap();
+            assert_eq!(here.app.name, name);
+            assert!(here.checked().is_ok());
+        }
+    }
+
+    #[test]
+    fn files_of_an_app_are_inside_the_project_and_not_the_app_itself() {
+        let project = Project::new("files");
+        assert!(project.pack(json!({"files": ["more"]})).is_ok());
+        for path in [
+            "dist",
+            "..",
+            "/etc",
+            "more/../more",
+            "C:evil/x",
+            "more\\note.txt",
+        ] {
+            assert!(project.pack(json!({"files": [path]})).is_err(), "{path}");
+        }
+        // Nothing half done is left.
+        assert_eq!(fs::read_dir(project.0.join("dist")).unwrap().count(), 1);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/etc", project.0.join("more/link")).unwrap();
+            assert!(project.pack(json!({"files": ["more"]})).is_err());
+            assert!(project.pack(json!({"files": ["more/link/hosts"]})).is_err());
+        }
+        // A description too large to be read again.
+        let many = vec!["more/note.txt"; 20_000];
+        assert!(project.pack(json!({"files": many})).is_err());
+    }
 }

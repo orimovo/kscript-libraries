@@ -202,7 +202,7 @@ fn launcher(app: &App, exe: &Path, add: bool) -> std::io::Result<()> {
     let path = folder.join(format!("{}.desktop", app.id));
     if add {
         fs::create_dir_all(&folder)?;
-        fs::write(&path, app::launcher(app, exe.parent()))?;
+        fs::write(&path, app::launcher(app, exe.parent())?)?;
     } else if path.exists() {
         fs::remove_file(&path)?;
     }

@@ -34,6 +34,18 @@ impl Program {
         self.app.as_ref().map(|app| app.name.as_str())
     }
 
+    /// Ends the script of an app at once.
+    fn kill(&self) {
+        let mut script = self
+            .script
+            .lock()
+            .unwrap_or_else(|broken| broken.into_inner());
+        if let Some(mut child) = script.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
     /// Lets the script of an app finish, and ends one that does not.
     fn last(&self) -> Option<ExitStatus> {
         let mut script = self

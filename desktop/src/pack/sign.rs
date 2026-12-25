@@ -303,7 +303,10 @@ pub fn bundle(at: &Path, app: &App, window: Vec<u8>) -> Result<()> {
         &contents.join("_CodeSignature/CodeResources"),
         &seal.resources,
     )?;
-    super::program(&contents.join("MacOS").join(&app.name), &program)
+    super::program(
+        &contents.join("MacOS").join(super::runs(&app.name)),
+        &program,
+    )
 }
 
 #[test]
