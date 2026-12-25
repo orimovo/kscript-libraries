@@ -710,9 +710,12 @@ fn an_operator_limits_how_long_tokens_last() {
     register(&mut auth, JO);
     for (asked, most) in [("", 3600), ("7200", 3600), ("600", 600)] {
         let args = ["auth.token.login", JO, phrase(), "cli", asked];
+        // Hashing the password takes seconds on a slow machine, so the end is
+        // measured from both sides of the call.
+        let before = now();
         let made = call(&mut auth, &args).unwrap();
-        let left = made[2].parse::<i64>().unwrap() / 1000 - now();
-        assert!((most - 3..=most + 1).contains(&left), "{asked}: {left}");
+        let end = made[2].parse::<i64>().unwrap() / 1000;
+        assert!((before + most..=now() + most).contains(&end), "{asked}: {end}");
     }
 }
 

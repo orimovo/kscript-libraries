@@ -560,10 +560,8 @@ def served(cli, provider, work, postgres=None):
             database = empty_postgres(server, f"make_{app.root.name}_{native}".lower()) if server else str(folder / "app.db")
             config.write_text(json.dumps({"database": database, "identity": str(folder / "people.db")}), encoding="utf-8")
             app.run("db", "migrate", "--service", str(service))
-            seeder = "database/seeders/books.kscript"
-            app.run("lock", seeder)
             for _ in range(2):
-                app.run("run", seeder, "--service", str(service))
+                app.run("db", "seed", "--service", str(service))
             token = None
             if app is signed:
                 app.run("lock", "seed.kscript")
