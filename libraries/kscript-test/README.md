@@ -14,6 +14,8 @@ fn testDiscount() {
 
 See [assertions](src/index.kscript) and the [package tests](src/assertions.test.kscript). Test code uses the ordinary module and lock rules, with the test file's directory as its application root.
 
-The built-in `assert(condition)` is available only in `.test.kscript` files. The helpers above throw `TestFailure` with a description of the failed comparison. From KScript 0.17.0 the report also shows the expected and the actual value.
+The built-in `assert(condition)` is available only in `.test.kscript` files. The helpers above throw `TestFailure` with a description of the failed comparison. From KScript 0.17.0 the report also shows the expected and the actual value, each cut after 2,000 characters.
+
+A `hidden` or `private` value is shown as `<hidden>`. ⚠️ Any other text is shown, also a secret that you read from the environment as plain text. Give it the type `hidden string`.
 
 To ask your app for a page in a test, use [kscript/test-app](../kscript-test-app/README.md).
