@@ -169,8 +169,10 @@ fn chosen(all: list<store.Queue>, names: string?): list<store.Queue>? {
     return found
 }
 
+fn jobsOf(queue: store.Queue, jobs: list<kjob.Spec>): list<string> => jobs->filter(fn(spec) => listed(queue, spec))->map(fn(spec) => spec.name)
+
 fn listedLine(queue: store.Queue, jobs: list<kjob.Spec>): string {
-    let names = jobs->filter(fn(spec) => listed(queue, spec))->map(fn(spec) => spec.name)->join(", ")
+    let names = jobsOf(queue, jobs)->join(", ")
     return "{queue.name}  {queue.retries} attempts, {queue.backoff} apart, lease {queue.lease}  {names}"
 }
 
@@ -186,7 +188,11 @@ export fn take(jobs: list<kjob.Spec>, command: string?, names: string?, log: str
         return nothing(2)
     }
     if command == "list" {
-        for queue in queues { echo listedLine(queue, jobs) }
+        if log == "json" {
+            echo {queues: queues->map(fn(each) => {queue: "{each.name}", attempts: each.retries, backoffSeconds: seconds(each.backoff), leaseSeconds: seconds(each.lease), jobs: jobsOf(each, jobs)})}->toJson()
+        } else {
+            for queue in queues { echo listedLine(queue, jobs) }
+        }
         return nothing(0)
     }
     // The first queue that has a job goes first, as in the order that was asked for.

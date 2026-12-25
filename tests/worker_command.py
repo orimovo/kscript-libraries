@@ -198,6 +198,8 @@ def jobs(app, workers):
         app.call(*worker, "sometimes", code=2)
         out, _ = app.call(*worker, "list")
         assert all(name in out for name in ("Resize", "Send", "reading", "later", "mail"))
+        out, _ = app.call(*worker, "list", *(["--json"] if worker[0] == app.cli else ["--log", "json"]))
+        assert {each["queue"]: each["jobs"] for each in json.loads(out)["queues"]} == {"reading": ["Resize"], "later": ["Resize"], "mail": ["Send"]}
         # A handler without its right stops the worker, and the job stays.
         lost = int(app.run("add")[0])
         assert "KS_GRANT" in "".join(app.call(*worker, "once", code=3, read=False))
@@ -207,8 +209,15 @@ def jobs(app, workers):
         assert app.work_once(worker) == [] and app.queue("failed", "Reading")["jobs"][-1]["id"] == lost
         app.queue("retry", lost)
         assert app.work_once(worker) == [("Resize", lost, 1, "done", "")]
-        # A stored job that this program does not have any more.
+        # Long numbers: the largest that has room, one more, and the digits of a text.
+        largest = 'kjob1:Resize:{"file":"size.txt","n":9223372036854775807}'
+        text = 'kjob1:Send:{"to":"no \\\\\\" 01234567890123456789012","token":"x"}'
+        for queue, payload, reason in (("reading", largest, ""), ("reading", largest.replace("7}", "8}"), "rejected"), ("mail", text, "Refused")):
+            app.fresh()
+            app.store.add(queue, payload, 1)
+            assert [line[4] for line in app.work_once(worker, 1 if reason else 0)] == [reason], payload
         app.fresh()
+        # A stored job that this program does not have any more.
         app.store.add("reading", "kjob1:Gone:{}", 1)
         assert [line[3:] for line in app.work_once(worker, 1)] == [("failed", "unclaimed")]
         # A batch: its last job runs after both, though one of them failed.

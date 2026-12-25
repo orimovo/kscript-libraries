@@ -34,11 +34,11 @@ kscript run main.kscript --service local
 kscript worker once --service local
 ```
 
-`kscript worker` without `once` keeps running. See [its words and rules](https://github.com/orimovo/kscript-lang/blob/main/docs/queues.md#run-the-jobs). On a server, build it with `kscript build worker --out worker`. It needs KScript with `kscript worker` and this package from 0.2.0-rc.4.
+`kscript worker` without `once` keeps running. See [its words and rules](https://github.com/orimovo/kscript-lang/blob/main/docs/queues.md#run-the-jobs). On a server, build it with `kscript build worker --out worker`, and see [what then differs](https://github.com/orimovo/kscript-lang/blob/main/docs/queues.md#on-a-server). It needs KScript with `kscript worker` and this package from 0.2.0-rc.4.
 
 | About `kscript worker` | Rule |
 | --- | --- |
-| Which jobs | Every job in a file that the main program imports, and in the main program |
+| Which jobs | Every job in a file that the main program imports, and in the main program. None that a package declares |
 | Which rights | Your program calls the handler, so it has the rights that you give the command, such as `--read covers` |
 | Which queue goes first | The one that is first in `--queue Mail,Reading`. A later one gets a turn when the ones before it have nothing ready |
 | What it shows | The job, its number, the attempt and why it failed, by code or type. Never a field or a message |
