@@ -2,7 +2,7 @@
 
 Add a book, ask a worker to calculate the reading time and open the same book as JSON. The [web entry](main.kscript) is a `routes` block with one handler per page, account sessions and ownership checks. After a successful route match, the [browser policy](policies.kscript) rejects Authorization headers on all routes except the public previews. The [model](books.kscript) limits books to 1–10,000 pages. The [page](page.kscript) renders English and French HTML without browser scripts.
 
-Use a developer CLI built with host support, typed library blocks and native slug constants, plus the matching [service provider](../../services/README.md). From the library checkout, try the complete flow with disposable accounts on private loopback.
+Use a developer CLI from KScript 0.17.0 with host support, plus the matching [service provider](../../services/README.md). From the library checkout, try the complete flow with disposable accounts on private loopback.
 
 ```sh
 python3 -B tests/fullstack.py /path/to/kscript /path/to/kscript-services

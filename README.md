@@ -6,7 +6,7 @@ Optional source packages for [KScript](https://github.com/orimovo/kscript-lang).
 | --- | --- |
 | [kscript/run](libraries/kscript-run/README.md) | Named environments, startup steps, reloads and managed services |
 | [kscript/convert](libraries/kscript-convert/README.md) | Read and write JSON, YAML and CSV as lists and maps, with the line of an error |
-| [kscript/mcp](libraries/kscript-mcp/src/index.kscript) | JSON-RPC replies and read-only catalogue discovery |
+| [kscript/mcp](libraries/kscript-mcp/src/index.kscript) | The assistant server of `kscript mcp`: search and read the docs, look names up, check, format and run code |
 | [kscript/lsp](libraries/kscript-lsp/src/index.kscript) | Language server capabilities, signatures, navigation, refactors, tokens and editor replies |
 | [kscript/chrome](libraries/kscript-chrome/README.md) | Chrome syntax highlighting for GitHub and web examples |
 | [kscript/ide](libraries/kscript-ide/README.md) | VS Code extension with generated snippets, Add Import, Make, offline docs, tests and debugger |
@@ -38,13 +38,17 @@ The [notebook walkthrough](examples/notebook/README.md) builds an API with a pri
 
 | Application need | Packages |
 | --- | --- |
-| Database transactions, migrations and typed models | [sql](libraries/kscript-sql/README.md), [migration](libraries/kscript-migration/README.md), [orm](libraries/kscript-orm/README.md) |
+| One import for a normal page: views, components, routes, requests and responses | [website](libraries/kscript-website/README.md), from KScript 0.17.0 |
+| Database transactions, migrations and typed models | [sql](libraries/kscript-sql/README.md), [migration](libraries/kscript-migration/README.md), [orm](libraries/kscript-orm/README.md), [database](libraries/kscript-database/README.md) for the tables of your models |
 | Browser sessions with values, tokens for programs, mailed sign-in links, account recovery and administration, random tokens and password hashing | [auth](libraries/kscript-auth/README.md), [crypto](libraries/kscript-crypto/README.md), [account forms and separate mail sender](examples/browser-auth/README.md), [sign-in links and account settings](examples/accounts/README.md), [a guest's basket and tokens for programs](examples/basket/README.md) |
 | API contracts, route listings and JSON strings | [openapi](libraries/kscript-openapi/README.md), [json](libraries/kscript-json/README.md) |
+| Invoices, reports and letters as PDF, Word, HTML, Markdown or plain text | [document](libraries/kscript-document/README.md), [pdf](libraries/kscript-pdf/README.md), [word](libraries/kscript-word/README.md), [invoice](libraries/kscript-invoice/README.md), from KScript 0.17.0. See [an invoice to download and to save](examples/invoice/README.md) |
 | Markdown and scoped styles | [markdown](libraries/kscript-markdown/README.md), [style](libraries/kscript-style/README.md) |
+| Test helpers, and tests that ask your app for a page | [test](libraries/kscript-test/README.md), [test-app](libraries/kscript-test-app/README.md) from KScript 0.17.0 |
 | Offline guide and library reference for `kscript docs` | [docs](libraries/kscript-docs/README.md) |
 | Ranked search, cache entries and disk storage | [search](libraries/kscript-search/README.md), [cache](libraries/kscript-cache/README.md), [storage](libraries/kscript-storage/README.md) |
-| Queued mail and chat model adapters | [mail](libraries/kscript-mail/README.md), [ai](libraries/kscript-ai/README.md) |
+| Mail through SMTP or SendGrid, from a queue, with files, caught in tests, and failures by mail | [mail](libraries/kscript-mail/README.md) |
+| Language models: answers, checked values and tools | [ai](libraries/kscript-ai/README.md) |
 | Managed workers, interval schedules, retries, and failed jobs with their reasons | [queue](libraries/kscript-queue/README.md) |
 | Jobs and functions at calendar times in a time zone | [schedule](libraries/kscript-schedule/README.md) |
 | Months, periods, patterns and cron lines, the time in another place | [calendar](libraries/kscript-calendar/README.md), [timezone](libraries/kscript-timezone/README.md) |
@@ -59,12 +63,6 @@ The [notebook walkthrough](examples/notebook/README.md) builds an API with a pri
 | Linux dialogs | [desktop](libraries/kscript-desktop/README.md) |
 
 A package can keep its public contract in [src/types.kscript](libraries/kscript-web/src/types.kscript) and implementations in [src/index.kscript](libraries/kscript-web/src/index.kscript). The manifest lists declaration files under `parts`. Consumers import one namespace. The installer, pins and locks cover both files.
-
-## Planned
-
-| Item | Waits for |
-| --- | --- |
-| Redis list support for the queue driver (`queue Reading(driver: redis)`) | List commands (push, pop, move) in [redis](libraries/kscript-redis/README.md), which has string keys only. Today `driver` offers `service` alone |
 
 ## Run a server-rendered page
 
@@ -110,6 +108,10 @@ let book = xml.read('<book id="7">Tea &amp; coffee</book>')
 echo book.attributes.id
 echo xml.write(book)
 ```
+
+## Settings
+
+[kscript/settings](libraries/kscript-settings/README.md) gives an application its settings as one typed value, from the environment, a `.env` file, `kscript.json` or a default. It needs a KScript release after 0.16.0.
 
 ## Terminal and files
 
@@ -172,7 +174,7 @@ The [provider library](libraries/kscript-providers/README.md) builds structured 
 
 ## LaTeX docblocks
 
-Import [kscript/latex](libraries/kscript-latex/README.md) as `latex` to validate the supported subset of TeX syntax in matching fenced blocks. The [example](examples/latex/main.kscript) returns the original text including backslashes. It does not run TeX or make a document safe for external processing. Use the KScript compiler at `f9a24cb` or later.
+Import [kscript/latex](libraries/kscript-latex/README.md) as `latex` to validate the supported subset of TeX syntax in matching fenced blocks, and to turn a formula into MathML. The [example](examples/latex/main.kscript) returns the original text including backslashes. It does not run TeX or make a document safe for external processing. Use the KScript compiler at `f9a24cb` or later.
 
 ## Editor, debugger and tests
 
@@ -207,6 +209,11 @@ It does not change package versions. Bump them in a pull request. The compiler v
 | [kscript/calendar](libraries/kscript-calendar/README.md) | Read, write, move and compare dates, with patterns, UTC offsets and cron schedules | None |
 | [kscript/timezone](libraries/kscript-timezone/README.md) | Offsets of every IANA time zone from 2000 to 2040, and cron lines that follow summer time | None |
 | [kscript/csv](libraries/kscript-csv/README.md) | CSV reading and writing with quoted fields and a choice of separator | None |
+| [kscript/document](libraries/kscript-document/README.md) | A document from parts, written as HTML, Markdown, LaTeX or text | None |
+| [kscript/pdf](libraries/kscript-pdf/README.md) | A document as the bytes of a PDF file, without another program | None |
+| [kscript/word](libraries/kscript-word/README.md) | A document as a Word file that a person can go on with | None |
+| [kscript/invoice](libraries/kscript-invoice/README.md) | An invoice from its items: amounts, tax, total and balance | None |
+| [kscript/zip](libraries/kscript-zip/README.md) | Files in one archive, as bytes | None |
 | [kscript/query](libraries/kscript-query/README.md) | UTF-8 query pairs and optional form encoding | None |
 | [kscript/i18n](libraries/kscript-i18n/README.md) | Language selection, local paths, translated messages, and numbers, money and times written for people | None |
 | [kscript/http](libraries/kscript-http/README.md) | `Request`, `Method`, `StatusCode`, `receive`, `respond` | An explicit listener |
@@ -216,7 +223,7 @@ It does not change package versions. Bump them in a pull request. The compiler v
 | [kscript/math](libraries/kscript-math/README.md) | Angles, logarithms, roots, rounding to decimal places, divisors and factorials, with the same digits on every system | None |
 | [kscript/process](libraries/kscript-process/README.md) | `run` returns a `Result` with exit code and UTF-8 streams | One trusted executable with `--exec` |
 | [kscript/net](libraries/kscript-net/README.md) | `line` and `exchange` for bounded text over TCP | One private or loopback IP and port with `--connect` |
-| [kscript/redis](libraries/kscript-redis/README.md) | `get`, `set`, expiry, counters, delete and ping over plaintext RESP2 | Same endpoint grant, trusted network only |
+| [kscript/redis](libraries/kscript-redis/README.md) | Values, counters and lists in Redis or Valkey, with a password and TLS | `kscript-services` with a [`redis` address](libraries/kscript-redis/README.md#address) |
 | [kscript/providers](libraries/kscript-providers/README.md) | `Provider`, `Environment`, `Development` and `Deployment` plans | None |
 
 Save examples that call `assert()` as `.test.kscript` files, including the [Chrome escaping check](libraries/kscript-chrome/README.md#publish-a-sample-from-kscript). In application code, use a refined type to constrain an argument or throw a named error when a request cannot proceed.
@@ -262,7 +269,7 @@ The script runs with Bash from the package root. Write all deliverables under th
 python3 -B tools/builds.py --list
 python3 -B tools/builds.py ide --output target/editor
 python3 -B tests/builds.py
-python3 -B tools/catalog.py --editor target/editor/kscript-ide.vsix --output target/catalog
+python3 -B tools/catalog.py --editor target/editor/kscript-ide.vsix --compiler 0.17.0 --output target/catalog
 python3 -B tests/catalog.py
 ```
 

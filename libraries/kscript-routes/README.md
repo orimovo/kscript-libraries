@@ -266,7 +266,7 @@ routes {
 | Case | Answer |
 | --- | --- |
 | A field is missing or wrong | The page, 422. Without a browser JSON, 422 |
-| The handler calls `web.refuse("title", "…")`, or `saved->orRefuse()` of [kscript/orm](../kscript-orm/README.md#save-sort-count-and-page) | The same |
+| The handler calls `web.refuse("title", "…")`, or `Book->create(…)` of [kscript/orm](../kscript-orm/README.md#save) is refused | The same |
 | The form could not be read | The page with the message for the whole form, and the status 400, 413 or 415 |
 | A guard or `->bodyLimit` refuses | Its own answer, without the page |
 | Any other failure, `throw Validation "…"` included | [Its status](#errors), as without a page |
@@ -294,7 +294,6 @@ orm Team(table: "teams") { id: orm.Id, name: string }
 orm User(table: "users") { id: orm.Id, email: email(unique), team: Team.Id }
 
 struct Signup {
-    id: int
     email: email
     team: Team.Id
     ask email free in User.email
@@ -309,7 +308,7 @@ fn budget(request: http.Request): bool {
 }
 
 fn signup(input: Signup): string {
-    User->create(input)->orRefuse()
+    User->create(input)
     return "Saved {input.email}"
 }
 
@@ -324,7 +323,7 @@ routes {
 | The email is not an email | 422. Only the team is asked about |
 | `budget` answers `false` | 429 with one problem for the whole form, and no question. With another problem in the form, 422 with that one |
 | The database does not answer | 503 without a body |
-| Someone takes the email in between | The index refuses the write, and `orRefuse()` answers 422 at `email` |
+| Someone takes the email in between | The index refuses the write, and `create` answers 422 at `email` |
 
 | Rule | Detail |
 | --- | --- |

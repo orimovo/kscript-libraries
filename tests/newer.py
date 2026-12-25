@@ -1,0 +1,62 @@
+"""Tests of packages that need the next KScript release.
+
+kscript/orm and kscript/database say so with a "kscript" range. Their tests are
+skipped on an older compiler. A branch of kscript-lang understands them before
+its version number changes, so ask the compiler and not its number.
+"""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+from releases import packages
+
+LIBRARY = """export interface Model { table: string }
+export interface FieldType { name: string, nullable: bool, refinement: string?, default: any }
+export fn block(name: string): Model => {table: name}
+export fn field(self: Model, name: string, type: FieldType): Model => self
+export fn where(self: Model, test: Self.Filter): Model => self
+"""
+PROGRAM = """import "./library.kscript" as model
+model Book { id: int }
+echo Book->where(.id > 1).table
+"""
+
+
+def understands(cli):
+    """Whether this compiler has what the models of this tree use."""
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, source in (("library.kscript", LIBRARY), ("main.kscript", PROGRAM)):
+            (Path(tmp) / name).write_text(source, encoding="utf-8")
+        found = subprocess.run([cli, "check", "main.kscript"], cwd=tmp, capture_output=True).returncode == 0
+    if not found:
+        print("Skipped: the models of this tree need the next KScript release")
+    return found
+
+
+def loosen(folder):
+    """Let a copied package run on a branch compiler that still has the old number."""
+    path = folder / "kscript.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if data.pop("kscript", None):
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def catalogue(output):
+    """The catalogue under test with the packages that its compiler version left out."""
+    data = json.loads(Path(os.environ["KSCRIPT_CATALOG"]).read_text(encoding="utf-8"))
+    for folder in packages(ROOT / "libraries").values():
+        name = f"{folder.name}/kscript.json"
+        if name in data["files"]:
+            continue
+        spec = json.loads((folder / "kscript.json").read_text(encoding="utf-8"))
+        spec.pop("kscript")
+        data["files"][name] = json.dumps(spec)
+        for part in ["src/index.kscript", *spec.get("parts", [])]:
+            data["files"][f"{folder.name}/{part}"] = (folder / part).read_bytes().decode("utf-8")
+    output.write_text(json.dumps(data), encoding="utf-8")

@@ -1,0 +1,241 @@
+import "kscript/document" as docs
+import "kscript/i18n" as i18n
+
+/// An invoice that cannot be made as asked. `field` is the part to change, such as `tax`, and the message says how.
+export error InvoiceError { field: string }
+
+/// The words of an invoice. The ones of your language are there for de, en, es, fr, it and pt.
+export struct Labels {
+    title: string = "Invoice", number: string = "Invoice number", date: string = "Date", due: string = "Due", to: string = "Bill to",
+    description: string = "Description", quantity: string = "Quantity", price: string = "Unit price", amount: string = "Amount",
+    tax: string = "VAT", subtotal: string = "Subtotal", total: string = "Total", paid: string = "Paid", balance: string = "Balance due"
+}
+
+/// A line of an invoice. `thousandths` is the quantity times 1,000, and `rate` the tax in hundredths of a percent, or -1 for none.
+export struct Line { description: string, price: money, thousandths: int, rate: int }
+
+/// An invoice. Its functions give a new one with the line or payment added.
+export struct Invoice {
+    number: private set string, date: private set string, due: private set string, from: private set string, to: private set string,
+    locale: private set string, rate: private set int, included: private set bool, notes: private set string,
+    lines: private set list<Line>, payments: private set list<money>
+}
+
+/// The tax of one rate: `net` is what it is worked out on. `rate` is in percent.
+export struct Tax { rate: float, net: money, tax: money }
+/// The sums of an invoice. `lines` has the amount of each line, in their order.
+export struct Totals { lines: list<money>, subtotal: money, taxes: list<Tax>, tax: money, total: money, paid: money, balance: money }
+
+// Money counts in whole pennies, up to 19 digits, and the tax multiplies a sum
+// by up to 10,000 before it divides. So a sum has at most 900,000,000,000,000.
+fn tooLarge(sum: money): bool {
+    let text = "{sum}"
+    let pennies = (sum.amount < 0 ? 0 - sum.amount : sum.amount) / 900000000000000
+    let decimals = text->contains(".") ? text->after(".").length : 0
+    return pennies * [1, 10, 100, 1000, 10000][decimals > 4 ? 4 : decimals] > 1
+}
+
+fn wrong(field: string, problem: string): InvoiceError {
+    throw InvoiceError "{problem}" { field: field }
+}
+
+fn rateOf(tax: float?): int {
+    if tax == null => return -1
+    let rate = tax < 0 or tax > 100 ? -1 : (tax * 100)->round()
+    if rate < 0 or rate / 100 != tax { wrong("tax", "The tax {tax} has to be a percentage from 0 to 100 with at most two decimals, such as 20 or 5.5") }
+    return rate
+}
+
+fn dayOf(field: string, text: string): date {
+    let day: date = text catch Type => throw InvoiceError "The {field} '{text}' has to be a day written as 2026-05-03" { field: field }
+    return day
+}
+
+/// Starts an invoice.
+///
+/// - date, due: days such as `2026-05-03`. `due` can stay empty
+/// - from, to: the names and addresses, with a line for each of their lines
+/// - tax: the percentage for every line that names none, such as `20`. Without one there is no tax
+/// - pricesIncludeTax: true when the price of a line holds its tax already
+/// - locale: the language and place for money and dates: de, en, es, fr, it, ja, pt, ru or zh, such as `en-GB`
+///
+/// Throws InvoiceError for a day that does not exist and a tax out of 0 to 100.
+@example {
+    let bill = invoice.new(number: "7", date: "2026-05-03", from: "Ann", to: "Joe", tax: 20)->item("Tea", GBP2.50, quantity: 4)
+    assert(bill->totals().total == GBP12.00)
+}
+export fn new(number: string, date: string, from: string, to: string, due: string = "", locale: string = "en-GB", tax: float? = null, pricesIncludeTax: bool = false, notes: string = ""): Invoice {
+    if number->trim() == "" { wrong("number", "An invoice needs a number") }
+    let day = dayOf("date", date)
+    if due != "" and dayOf("due", due) < day { wrong("due", "The invoice is due on {due}, before its date {day}") }
+    // Money and dates are written by the rules of the locale, so an unknown one stops here.
+    i18n.longDate(day, locale)
+    return Invoice(number: number, date: "{day}", due: due, from: from, to: to, locale: locale, rate: rateOf(tax), included: pricesIncludeTax, notes: notes, lines: [], payments: [])
+}
+
+fn currencyOf(self: Invoice): string => self.lines.length > 0 ? self.lines[0].price.currency : self.payments.length > 0 ? self.payments[0].currency : ""
+
+fn same(self: Invoice, amount: money, field: string): money {
+    let known = currencyOf(self)
+    if known != "" and amount.currency != known { wrong("currency", "The {field} is in {amount.currency}, and the invoice in {known}. Make one invoice for each currency") }
+    return amount
+}
+
+/// Adds a line. `quantity` can have up to three decimals, and a price below 0 is a discount.
+/// `tax` is the percentage of this line, for one that differs from the others.
+/// Throws InvoiceError for another currency than the line before.
+export fn item(self: Invoice, description: string, price: money, quantity: float = 1, tax: float? = null): Invoice {
+    let count = quantity < 0 or quantity > 1000000000 ? -1 : (quantity * 1000)->round()
+    if count < 0 or count / 1000 != quantity { wrong("quantity", "The quantity {quantity} of '{description->slice(0, 80)}' has to be from 0 to 1000000000, with at most three decimals") }
+    if self.lines.length >= 2000 { wrong("items", "An invoice has at most 2000 lines. Make a second one") }
+    let one = same(self, price, "price of '{description->slice(0, 80)}'")
+    // Money counts in whole pennies, up to 19 digits.
+    if one.amount * count > 1000000000000000 or one.amount * count < -1000000000000000 { wrong("price", "The price of '{description->slice(0, 80)}' times its quantity is too large") }
+    return Invoice(number: self.number, date: self.date, due: self.due, from: self.from, to: self.to, locale: self.locale, rate: self.rate, included: self.included, notes: self.notes,
+        lines: self.lines->push(Line(description: description, price: one, thousandths: count, rate: tax == null ? self.rate : rateOf(tax))), payments: self.payments)
+}
+
+/// Takes a payment off the balance. Several add up.
+export fn paid(self: Invoice, amount: money): Invoice {
+    let one = same(self, amount, "payment")
+    if self.payments.length >= 2000 { wrong("payments", "An invoice has at most 2000 payments. Add some of them up") }
+    if tooLarge(one) { wrong("payment", "The payment {one} is too large") }
+    return Invoice(number: self.number, date: self.date, due: self.due, from: self.from, to: self.to, locale: self.locale, rate: self.rate, included: self.included, notes: self.notes, lines: self.lines, payments: self.payments->push(one))
+}
+
+/// The sums. A line is its price times its quantity, rounded to a whole penny, with a half away from 0.
+/// The tax is worked out once for each rate, on the sum of its lines, and rounded the same way.
+/// Throws InvoiceError for an invoice without lines.
+export fn totals(self: Invoice): Totals {
+    if self.lines.length == 0 { wrong("items", "The invoice has no lines. Add one with ->item(\"Tea\", GBP2.50)") }
+    let none = self.lines[0].price * 0
+    let amounts = self.lines->map(fn(line) => line.price * line.thousandths / 1000)
+    var rates: list<int> = []
+    var sums: list<money> = []
+    var sum = none
+    for i in 0..amounts.length {
+        sum += amounts[i]
+        if tooLarge(sum) { wrong("price", "The sum of the lines is too large") }
+        let rate = self.lines[i].rate
+        if rate < 0 { continue }
+        if not rates->contains(rate) {
+            rates->push(rate)
+            sums->push(none)
+        }
+        for r in 0..rates.length {
+            if rates[r] == rate { sums[r] = sums[r] + amounts[i] }
+        }
+    }
+    var taxes: list<Tax> = []
+    var tax = none
+    for r in 0..rates.length {
+        let own = self.included ? sums[r] * rates[r] / (10000 + rates[r]) : sums[r] * rates[r] / 10000
+        taxes->push(Tax(rate: rates[r] / 100, net: self.included ? sums[r] - own : sums[r], tax: own))
+        tax += own
+    }
+    var paid = none
+    for payment in self.payments { paid += payment }
+    let total = self.included ? sum : sum + tax
+    return Totals(lines: amounts, subtotal: total - tax, taxes: taxes, tax: tax, total: total, paid: paid, balance: total - paid)
+}
+
+/// The words of an invoice in a language, to change some: `invoice.labels("fr")->set("title", "Facture proforma")`.
+export fn labels(locale: string): Labels => match locale->lower()->before("-") {
+    "de" => Labels(title: "Rechnung", number: "Rechnungsnummer", date: "Datum", due: "Fällig am", to: "Rechnung an", description: "Beschreibung", quantity: "Menge", price: "Einzelpreis", amount: "Betrag", tax: "MwSt.", subtotal: "Zwischensumme", total: "Gesamtbetrag", paid: "Bezahlt", balance: "Offener Betrag"),
+    "es" => Labels(title: "Factura", number: "Número de factura", date: "Fecha", due: "Vencimiento", to: "Facturar a", description: "Descripción", quantity: "Cantidad", price: "Precio unitario", amount: "Importe", tax: "IVA", subtotal: "Subtotal", total: "Total", paid: "Pagado", balance: "Saldo pendiente"),
+    "fr" => Labels(title: "Facture", number: "Numéro de facture", date: "Date", due: "Échéance", to: "Facturé à", description: "Description", quantity: "Quantité", price: "Prix unitaire", amount: "Montant", tax: "TVA", subtotal: "Sous-total", total: "Total", paid: "Payé", balance: "Solde à payer"),
+    "it" => Labels(title: "Fattura", number: "Numero fattura", date: "Data", due: "Scadenza", to: "Intestata a", description: "Descrizione", quantity: "Quantità", price: "Prezzo unitario", amount: "Importo", tax: "IVA", subtotal: "Imponibile", total: "Totale", paid: "Pagato", balance: "Saldo dovuto"),
+    "pt" => Labels(title: "Fatura", number: "Número da fatura", date: "Data", due: "Vencimento", to: "Faturado a", description: "Descrição", quantity: "Quantidade", price: "Preço unitário", amount: "Valor", tax: "IVA", subtotal: "Subtotal", total: "Total", paid: "Pago", balance: "Saldo em dívida"),
+    any => Labels()
+}
+
+fn percent(rate: float, locale: string): string {
+    let hundredths = (rate * 100)->round()
+    return i18n.percent(rate / 100, locale, hundredths % 100 == 0 ? 0 : hundredths % 10 == 0 ? 1 : 2)
+}
+
+// An address with its first line in bold.
+fn addressed(text: string): list => text->contains("\n") ? [docs.bold(text->before("\n")), "\n" + text->after("\n")] : [docs.bold(text)]
+
+// How much room a column needs for its longest text, in letters. Long text goes over some lines.
+fn room(texts: list<string>): float {
+    var most = 4
+    for text in texts {
+        for part in text.length <= 24 ? [text] : text->split(" ") {
+            if part.length > most { most = part.length }
+        }
+    }
+    return (most > 32 ? 32 : most) + 3.0
+}
+
+/// The invoice as a document, for `pdf.bytes`, `word.bytes`, `->toHtml()` and the other formats of kscript/document.
+/// Add to it, or put it into another document with `->add`.
+///
+/// - logo: the bytes of a PNG or JPEG file, for the right side of the top
+/// - labels: words of your own, from `invoice.labels`
+/// - paper, font, accent: as for `document.new`
+///
+/// Throws InvoiceError for an invoice without lines, and document.DocumentError.
+export fn document(self: Invoice, accent: string = "", logo: bytes? = null, font: docs.Font = sans, paper: docs.Paper = a4, labels: Labels? = null): docs.Document {
+    let words = labels ?? labelsOf(self.locale)
+    let sums = totals(self)
+    let shown = fn(amount: money): string => i18n.money(amount, self.locale)
+    let day = fn(text: string): string => i18n.longDate(dayOf("date", text), self.locale)
+    var doc = docs.new(title: words.title + " " + self.number, author: self.from->before("\n"), date: self.date, language: self.locale, titleBlock: false, accent: accent, font: font, paper: paper, size: 10, footer: ['{title}', "", '{page} / {pages}'])
+    let title = docs.part()->heading(words.title, numbered: false)
+    if logo == null { doc->add(title) } else { doc->columns([title, docs.part()->picture(logo, alt: self.from->before("\n"), align: right, width: 0.5)]) }
+    var facts = [[words.number, self.number], [words.date, day(self.date)]]
+    if self.due != "" { facts->push([words.due, day(self.due)]) }
+    let about = facts->map(fn(fact) => [docs.bold(fact[0] + ": "), fact[1]])
+    doc->columns([docs.part()->text(addressed(self.from)), docs.part()->lines(about, align: right)])
+    doc->text([docs.bold(words.to), "\n" + self.to])
+
+    // A column for the tax only where the lines differ in it.
+    let several = sums.taxes.length > 1 or sums.taxes.length == 1 and self.lines->filter(fn(line) => line.rate < 0).length > 0
+    var rows: list = []
+    var counts = [words.quantity]
+    var amounts = [words.amount]
+    for i in 0..self.lines.length {
+        let line = self.lines[i]
+        let count = line.thousandths % 1000 == 0 ? i18n.number(line.thousandths->divFloor(1000), self.locale) : i18n.number(line.thousandths / 1000, self.locale)
+        counts->push(count)
+        amounts->push(shown(sums.lines[i]))
+        let start = [line.description, count, shown(line.price)]
+        rows->push((several ? start->push(line.rate < 0 ? "–" : percent(line.rate / 100, self.locale)) : start)->push(amounts->last() ?? ""))
+    }
+    let gap = several ? ["", "", ""] : ["", ""]
+    var foot: list<list<string>> = []
+    if sums.taxes.length > 0 {
+        foot->push([words.subtotal, shown(sums.subtotal)])
+        for one in sums.taxes { foot->push([words.tax + " " + percent(one.rate, self.locale), shown(one.tax)]) }
+    }
+    let total = foot.length
+    foot->push([words.total, shown(sums.total)])
+    if self.payments.length > 0 {
+        foot->push([words.paid, shown(sums.paid)])
+        foot->push([words.balance, shown(sums.balance)])
+    }
+    for i in 0..foot.length {
+        let row = foot[i]
+        var line: list = gap
+        for cell in row { line->push(i == total or i == total + 2 ? docs.bold(cell) : cell) }
+        rows->push(line)
+        amounts->push(row[1])
+    }
+    // The words of the sums stand in the column before the amounts, so it has to hold both.
+    let names = foot->map(fn(row) => row[0])
+    let prices = self.lines->map(fn(line) => shown(line.price))->push(words.price)
+    let needs = several ? [room(counts), room(prices), room(names->push(words.tax)), room(amounts)] : [room(counts), room(prices->union(names)), room(amounts)]
+    let left = 88 - needs->sum()
+    var widths = [left < 24 ? 24.0 : left]
+    for need in needs { widths->push(need) }
+    let head = (several ? [words.description, words.quantity, words.price, words.tax] : [words.description, words.quantity, words.price])->push(words.amount)
+    let sides = (0..head.length)->map(fn(c) => c == 0 ? docs.Align.left : docs.Align.right)
+    doc->space(docs.mm(3))
+    doc->table(head, rows, align: sides, widths: widths, foot: foot.length)
+    if self.notes != "" { doc->text(self.notes) }
+    return doc
+}
+
+// `labels` is the name of a parameter there.
+fn labelsOf(locale: string): Labels => labels(locale)

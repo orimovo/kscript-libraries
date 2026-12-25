@@ -16,6 +16,8 @@ fi
 "$runner" -B tests/middleware.py "$cli"
 "$runner" -B tests/typed_input.py "$cli"
 "$runner" -B tests/router.py "$cli"
+"$runner" -B tests/website.py "$cli"
+"$runner" -B tests/test_app.py "$cli"
 "$runner" -B tests/i18n.py "$cli"
 "$runner" -B tests/localized.py "$cli"
 "$runner" -B examples/calendar/check.py "$cli"
@@ -31,6 +33,7 @@ fi
 "$runner" -B tests/xml.py "$cli"
 "$runner" -B tests/window.py "$cli"
 "$runner" -B tests/terminal.py "$cli"
+"$runner" -B tests/settings.py "$cli"
 "$runner" -B tests/io_files.py "$cli"
 "$runner" -B tests/static_files.py "$cli"
 "$runner" -B tests/file_answers.py "$cli"
@@ -38,8 +41,10 @@ fi
 "$runner" -B tests/providers.py "$cli"
 "$runner" -B tests/docker.py "$cli"
 "$runner" -B tests/latex.py "$cli"
+"$runner" -B tests/documents.py "$cli"
+"$runner" -B tests/office.py "$cli"
 "$runner" -B tests/debug.py "$cli"
 "$runner" -B tests/docs.py "$cli"
 "$runner" -B tests/ide/grammar.py "$cli"
 "$runner" -B tests/ide/check.py "$cli" --editor
-"$cli" test libraries
+"$runner" -B tests/library_examples.py "$cli"

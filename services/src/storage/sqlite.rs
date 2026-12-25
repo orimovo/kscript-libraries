@@ -1,10 +1,15 @@
+use super::migrations::Plan;
+use super::open::Levels;
 use super::{
-    BIND, CACHE_SIZE, Driver, ERROR, INVALID, LIMIT, MAX_PARAMS, MAX_SQL, Request, Result, Rows,
-    UNAVAILABLE, Value,
+    BIND, CACHE_SIZE, Driver, ERROR, INVALID, LIMIT, LONG, MAX_PARAMS, MAX_SQL, Request, Result, Rows,
+    UNAVAILABLE, UNDONE, Value,
 };
 use crate::flight::Flight;
 use rusqlite::{
     CachedStatement, Connection, ErrorCode, OpenFlags, TransactionBehavior,
+    config::DbConfig::{
+        SQLITE_DBCONFIG_DQS_DML, SQLITE_DBCONFIG_ENABLE_FKEY, SQLITE_DBCONFIG_LEGACY_ALTER_TABLE,
+    },
     hooks::{AuthAction, AuthContext, Authorization},
     limits::Limit::*,
     types::ValueRef,
@@ -16,6 +21,9 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 const BUSY: Duration = Duration::from_secs(3);
+/// Another worker ran a migration before the transaction began.
+const MOVED: &str = "moved";
+const STATEMENT: Duration = Duration::from_secs(5);
 /// How long a read that can be cancelled waits for a writer before it looks.
 const LOOK: Duration = Duration::from_millis(20);
 
@@ -24,7 +32,10 @@ pub(super) struct Sqlite {
     internal: Arc<AtomicBool>,
 }
 
-fn error(e: rusqlite::Error) -> &'static str {
+/// Marks a file as a database of KScript: KSQL.
+pub(super) const ID: i32 = 0x4b53514c;
+
+pub(super) fn error(e: rusqlite::Error) -> &'static str {
     match e.sqlite_error_code() {
         Some(ErrorCode::ConstraintViolation) => "sql_constraint",
         Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => "sql_busy",
@@ -50,7 +61,19 @@ fn authorize(ctx: AuthContext<'_>, internal: bool) -> Authorization {
         | DropTable { .. }
         | AlterTable { .. }
         | Reindex { .. } => true,
-        Transaction { .. } => internal,
+        Transaction { .. } | Savepoint { .. } => internal,
+        // These only tell how a table is made.
+        Pragma { pragma_name, .. } => {
+            internal
+                || matches!(
+                    pragma_name,
+                    "table_xinfo"
+                        | "index_list"
+                        | "index_xinfo"
+                        | "foreign_key_list"
+                        | "foreign_key_check"
+                )
+        }
         Function { function_name } => matches!(
             function_name.to_ascii_lowercase().as_str(),
             "abs" | "avg" | "coalesce" | "count" | "date" | "datetime" | "glob" | "ifnull"
@@ -91,8 +114,11 @@ impl Sqlite {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            if meta.mode() & 0o077 != 0 || meta.nlink() != 1 {
+            if meta.nlink() != 1 {
                 return Err(UNAVAILABLE);
+            }
+            if meta.mode() & 0o077 != 0 {
+                return Err(super::adopt::MODE);
             }
         }
         let mut db = Connection::open_with_flags(
@@ -103,10 +129,13 @@ impl Sqlite {
         db.busy_timeout(BUSY).map_err(error)?;
         db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;")
             .map_err(error)?;
+        // Else "note" is the text note when there is no column note, and a
+        // condition on it finds every row.
+        db.set_db_config(SQLITE_DBCONFIG_DQS_DML, false)
+            .map_err(error)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(error)?;
-        const ID: i32 = 0x4b53514c; // KSQL
         match tx
             .query_row("PRAGMA application_id", [], |row| row.get::<_, i32>(0))
             .map_err(error)?
@@ -118,7 +147,7 @@ impl Sqlite {
                     })
                     .map_err(error)?;
                 if !empty {
-                    return Err("invalid_database");
+                    return Err(super::adopt::FOREIGN);
                 }
                 tx.pragma_update(None, "application_id", ID)
                     .map_err(error)?;
@@ -148,24 +177,79 @@ impl Sqlite {
 
     pub(super) fn run(&mut self, request: Request<'_>) -> Result<Vec<String>> {
         let start = Instant::now();
+        let limit = match &request {
+            Request::Migrations(plan) if plan.patient() => LONG,
+            _ => STATEMENT,
+        };
         self.db.progress_handler(
             10000,
-            Some(move || start.elapsed() > Duration::from_secs(5)),
+            Some(move || start.elapsed() > limit),
         );
         self.internal.store(false, Ordering::Relaxed);
         if !request.atomic() {
             return request.apply(&mut &self.db);
         }
+        if let Request::Migrations(plan) = &request {
+            return self.migrate(plan);
+        }
+        self.atomic(|db| request.apply(db))
+    }
+
+    fn migrate(&mut self, plan: &Plan<'_>) -> Result<Vec<String>> {
+        // Migrations of before may have a text in double quotes.
+        self.db
+            .set_db_config(SQLITE_DBCONFIG_DQS_DML, true)
+            .map_err(error)?;
+        let result = loop {
+            let now = version(&self.db);
+            let unchecked = plan.rebuilds(now);
+            // It has no effect inside a transaction.
+            if unchecked {
+                self.control("PRAGMA foreign_keys=OFF")?;
+            }
+            let result = self.atomic(|db| {
+                if now != version(db) {
+                    return Err(MOVED);
+                }
+                let reply = plan.answer(db)?;
+                // One look at every foreign key at the end.
+                if unchecked && !UNDONE.contains(&reply[0].as_str()) && super::adopt::broken(db)? {
+                    return Err("sql_reference");
+                }
+                Ok(reply)
+            });
+            if unchecked {
+                self.control("PRAGMA foreign_keys=ON")?;
+            }
+            if result != Err(MOVED) {
+                break result;
+            }
+        };
+        self.db.flush_prepared_statement_cache();
+        self.db
+            .set_db_config(SQLITE_DBCONFIG_DQS_DML, false)
+            .map_err(error)?;
+        result
+    }
+
+    /// Saves what `work` writes, unless it fails or its reply says otherwise.
+    fn atomic(
+        &mut self,
+        work: impl FnOnce(&mut &Connection) -> Result<Vec<String>>,
+    ) -> Result<Vec<String>> {
         self.internal.store(true, Ordering::Relaxed);
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(error)?;
         self.internal.store(false, Ordering::Relaxed);
-        let result = request.apply(&mut &*tx);
+        let result = work(&mut &*tx);
         self.internal.store(true, Ordering::Relaxed);
         // A failed statement or commit rolls back on drop.
         let reply = result?;
+        if UNDONE.contains(&reply[0].as_str()) {
+            return Ok(reply);
+        }
         tx.commit().map_err(error)?;
         Ok(reply)
     }
@@ -203,6 +287,103 @@ impl Sqlite {
         self.db.busy_timeout(BUSY).map_err(error)?;
         result
     }
+}
+
+impl Sqlite {
+    fn control(&mut self, text: &str) -> Result<()> {
+        self.internal.store(true, Ordering::Relaxed);
+        let result = self.db.execute_batch(text).map_err(error);
+        self.internal.store(false, Ordering::Relaxed);
+        result
+    }
+
+    /// A request in the open transaction. One that fails leaves nothing of
+    /// itself and everything before it.
+    pub(super) fn inside(
+        &mut self,
+        request: Request<'_>,
+        flight: Option<&Arc<Flight>>,
+        until: Instant,
+    ) -> Result<Vec<String>> {
+        let until = until.min(Instant::now() + STATEMENT);
+        let watched = flight.cloned();
+        self.db.progress_handler(
+            10000,
+            Some(move || {
+                Instant::now() >= until || watched.as_ref().is_some_and(|f| f.check().is_err())
+            }),
+        );
+        if matches!(request, Request::Query(_)) {
+            return request.apply(&mut &self.db);
+        }
+        self.control("SAVEPOINT _kscript")?;
+        let result = request.apply(&mut &self.db);
+        if self.alive() {
+            self.db.progress_handler(0, None::<fn() -> bool>);
+            self.control(if result.is_ok() {
+                "RELEASE _kscript"
+            } else {
+                "ROLLBACK TO _kscript; RELEASE _kscript"
+            })?;
+        }
+        result
+    }
+}
+
+impl Levels for Sqlite {
+    fn begin(&mut self, _: Duration) -> Result<()> {
+        // The write lock from the start: nothing it reads changes under it.
+        self.control("BEGIN IMMEDIATE")
+    }
+
+    fn commit(&mut self) -> Result<()> {
+        let result = self.control("COMMIT");
+        if result.is_err() {
+            self.abandon();
+        }
+        result
+    }
+
+    fn abandon(&mut self) {
+        self.db.progress_handler(0, None::<fn() -> bool>);
+        if self.alive() {
+            let _ = self.control("ROLLBACK");
+        }
+    }
+
+    fn mark(&mut self, level: usize) -> Result<()> {
+        self.control(&format!("SAVEPOINT _kscript{level}"))
+    }
+
+    fn keep(&mut self, level: usize) -> Result<()> {
+        self.control(&format!("RELEASE _kscript{level}"))
+    }
+
+    fn forget(&mut self, level: usize) -> Result<()> {
+        self.control(&format!(
+            "ROLLBACK TO _kscript{level}; RELEASE _kscript{level}"
+        ))
+    }
+
+    fn alive(&self) -> bool {
+        !self.db.is_autocommit()
+    }
+}
+
+/// How many migrations ran. 0 when none did, or when nobody can tell.
+fn version(db: &Connection) -> usize {
+    let text = "SELECT max(version) FROM _kscript_migrations";
+    let found = db.query_row(text, [], |row| row.get::<_, Option<i64>>(0));
+    let found = found.ok().flatten().unwrap_or(0);
+    usize::try_from(found).unwrap_or(0)
+}
+
+/// The names of the columns of a table.
+fn columns(mut db: &Connection, table: &str) -> Result<Vec<String>> {
+    let rows = db.query(&format!("PRAGMA table_xinfo(\"{table}\")"), &[])?;
+    let width = rows.fields[0].parse::<usize>().unwrap();
+    let names = rows.cells().chunks(width).map(|row| row[1][1..].to_owned());
+    Ok(names.collect())
 }
 
 fn prepare<'a>(db: &'a Connection, text: &str, args: &[Value<'_>]) -> Result<CachedStatement<'a>> {
@@ -256,7 +437,7 @@ impl Driver for &Connection {
     }
 
     fn query(&mut self, text: &str, args: &[Value<'_>]) -> Result<Rows> {
-        let mut stmt = prepare(self, text, args)?;
+        let stmt = prepare(self, text, args)?;
         if !stmt.readonly() {
             return Err(INVALID);
         }
@@ -273,5 +454,72 @@ impl Driver for &Connection {
             WHERE name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY type, name",
             &[],
         )
+    }
+
+    fn tables(&mut self) -> Result<Rows> {
+        self.query(
+            "SELECT name FROM sqlite_schema
+            WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name",
+            &[],
+        )
+    }
+
+    fn recorded(&mut self) -> Result<bool> {
+        let found = self.query(
+            "SELECT name FROM sqlite_schema WHERE name = '_kscript_migrations'",
+            &[],
+        )?;
+        Ok(!found.cells().is_empty())
+    }
+
+    fn rebuild(
+        &mut self,
+        table: &str,
+        dropped: &str,
+        statements: &[&str],
+        rename: &str,
+    ) -> Result<()> {
+        // `Sqlite::run` turned the keys off before the transaction began.
+        if self.db_config(SQLITE_DBCONFIG_ENABLE_FKEY).map_err(error)? {
+            return Err("sql_busy");
+        }
+        let before = columns(self, table)?;
+        // Those that a statement() made too. They go with the table.
+        let indexes = self.query(
+            "SELECT sql FROM sqlite_schema
+            WHERE type = 'index' AND tbl_name = $1 AND sql IS NOT NULL ORDER BY name",
+            &[Value::Text(table)],
+        )?;
+        for text in statements {
+            self.execute(text, &[])?;
+        }
+        // Else a view that reads this table stops it.
+        self.set_db_config(SQLITE_DBCONFIG_LEGACY_ALTER_TABLE, true)
+            .map_err(error)?;
+        let renamed = self.execute(rename, &[]);
+        self.set_db_config(SQLITE_DBCONFIG_LEGACY_ALTER_TABLE, false)
+            .map_err(error)?;
+        renamed?;
+        let after = columns(self, table)?;
+        let told: Vec<_> = dropped.split(',').collect();
+        if before.iter().any(|name| !after.contains(name) && !told.contains(&name.as_str())) {
+            return Err("sql_column");
+        }
+        for text in indexes.cells() {
+            self.execute(&text[1..], &[])?;
+        }
+        Ok(())
+    }
+
+    fn drop_table(&mut self, quoted: &str) -> Result<()> {
+        self.execute(&format!("DROP TABLE {quoted}"), &[]).map(|_| ())
+    }
+
+    fn describe(&mut self) -> Result<Vec<String>> {
+        super::adopt::describe(self)
+    }
+
+    fn differs(&mut self, statements: &[&str]) -> Result<Vec<String>> {
+        super::adopt::differs(self, statements)
     }
 }

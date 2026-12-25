@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "kscript/docs",
   "kind": "library",
-  "version": "0.3.5",
+  "version": "0.3.7",
   "exports": {
     ".": "src/index.kscript"
   },

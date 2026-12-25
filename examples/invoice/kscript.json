@@ -1,0 +1,24 @@
+{
+  "main": "main.kscript",
+  "schemaVersion": 1,
+  "dependencies": {
+    "kscript/document": { "path": "kscript-document" },
+    "kscript/html": { "path": "kscript-html" },
+    "kscript/http": { "path": "kscript-http" },
+    "kscript/i18n": { "path": "kscript-i18n" },
+    "kscript/invoice": { "path": "kscript-invoice" },
+    "kscript/io": { "path": "kscript-io" },
+    "kscript/latex": { "path": "kscript-latex" },
+    "kscript/markdown": { "path": "kscript-markdown" },
+    "kscript/middleware": { "path": "kscript-middleware" },
+    "kscript/pdf": { "path": "kscript-pdf" },
+    "kscript/policy": { "path": "kscript-policy" },
+    "kscript/query": { "path": "kscript-query" },
+    "kscript/router": { "path": "kscript-router" },
+    "kscript/routes": { "path": "kscript-routes", "listen": true },
+    "kscript/view": { "path": "kscript-view" },
+    "kscript/web": { "path": "kscript-web" },
+    "kscript/word": { "path": "kscript-word" },
+    "kscript/zip": { "path": "kscript-zip" }
+  }
+}

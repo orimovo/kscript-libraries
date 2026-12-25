@@ -71,8 +71,9 @@ def exercise(cli, root):
     project(use, [], code="KS_GRANT")
     project(use, ["clock"], code="KS_GRANT")
     project('random.fix("x")', ["random"], code="KS_TEST_ONLY")
-    for call in ("let low = random.int(6, 1)", "let none: list<int> = []\nlet one = random.pick(none)", "let long = random.token(1025)"):
-        project(call, ["random"], code="KS_ARGUMENT", at="run")
+    for call in ("random.int(6, 1)", "random.pick([])", "random.token(1025)"):
+        project(f"let drawn = {call}", ["random"], code="KS_THROW", at="run")
+        project(f"let drawn = {call} catch random.RandomError => null\nmust(drawn == null)", ["random"])
     print("Random values agree on the VM and standalone, and a package needs the right")
 
 

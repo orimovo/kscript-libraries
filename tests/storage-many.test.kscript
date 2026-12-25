@@ -1,5 +1,7 @@
 import "kscript/sql" as sql
 import "kscript/orm" as orm
+import "kscript/migration" as migration
+import "kscript/database" as database
 
 orm Post(table: "posts") { id: orm.Id, title: string, tags: orm.ManyToMany<Tag>, pinned: orm.ManyToMany<Tag>(through: Pin) }
 orm Tag(table: "tags") { id: orm.Id, name: string, note: hidden string, posts: orm.ManyToMany<Post> }
@@ -39,80 +41,86 @@ fn clashes(): bool {
 let dialect = sql.dialect()
 assert(clashes())
 assert(misplaced(true) and misplaced(false))
-let tables = [Post->schema(dialect), Tag->schema(dialect), Pin->schema(dialect), User->schema(dialect), Letter->schema(dialect), Follow->schema(dialect)]
 // The hidden table is the same from both sides. A link model has its own schema.
 let links = Post->linkSchema(dialect)
 assert(links.length == 1 and links[0]->contains("\"post_tag\""))
 assert(User->linkSchema(dialect) == [] and Pin->linkSchema(dialect) == [])
 assert(Tag->linkSchema(dialect)[0]->contains("\"post_tag\""))
-let plan = [sql.migration(1, [tables, links]->flatten(), ["DROP TABLE post_tag", "DROP TABLE follows", "DROP TABLE letters", "DROP TABLE users", "DROP TABLE pins", "DROP TABLE tags", "DROP TABLE posts"])]
-assert(sql.migrate(plan).ok)
+let plan = [database.tables([Post, Tag, Pin, User, Letter, Follow])]
+assert(database.migrate(plan) == 1)
 
-for id in 1..4 { assert(Post->create({id: id, title: "p{id}"}).affected == 1) }
-for id in 1..4 { assert(Tag->create({id: id, name: "t{id}", note: "n{id}"}).affected == 1) }
-assert(Post->link(1, .tags, 2).affected == 1)
-assert(Post->link(1, .tags, 1).affected == 1)
+for id in 1..4 { Post->create(title: "p{id}") }
+for id in 1..4 { Tag->create(name: "t{id}", note: "n{id}") }
+assert(Post->link(1, .tags, 2) and Post->link(1, .tags, 1))
 // The other side writes the same table.
-assert(Tag->link(2, .posts, 3).affected == 1)
-assert(Post->link(1, .tags, 2).code == "sql_constraint")
-assert(Post->link(1, .tags, 99).affected == 0 and Post->link(99, .tags, 1).affected == 0)
-assert(Post->link("1", .tags, 1).code == "invalid_field" and Post->link(1, .tags, "1 OR 1=1").code == "invalid_field")
+assert(Tag->link(2, .posts, 3))
+assert(not Post->link(1, .tags, 2))
+fn missing(post: any, tag: any): string {
+    let done = Post->link(post, .tags, tag) catch => return err.type
+    return ""
+}
+fn ids(rows: list): list => rows->map(fn(row) => row.id)
 
-let post: Post = Post->with([.tags])->find(1).row ?? {}
-assert(post.tags->all()->map(fn(tag) => tag.id) == [1, 2])
+let post = Post->with([.tags])->find(1) ?? throw NotFound "No post"
+assert(ids(post.tags->all()) == [1, 2])
 assert(not post.pinned.loaded and not post.tags.items[0].posts.loaded)
 // A linked row hides what the model hides and carries no column of the link.
-let first = (Post->with([.tags])->find(1).row ?? {}).tags.items[0]
+let first = post.tags.items[0]
 assert(first.note->isHidden() and first->keys() == ["id", "name", "note", "posts"])
 fn json(value: any): any => value->toJson()->parseJson()
 assert(json(post) == {id: 1, title: "p1", tags: [{id: 1, name: "t1"}, {id: 2, name: "t2"}]})
-let tag: Tag = Tag->with([.posts])->find(2).row ?? {}
-assert(tag.posts->all()->map(fn(post) => post.id) == [1, 3])
-let page: list<Post> = Post->with([.tags])->page(10).rows
-assert(page->map(fn(post) => post.tags.items.length) == [2, 0, 1])
-fn unread(post: Post): bool {
+let tag = Tag->with([.posts])->find(2) ?? throw NotFound "No tag"
+assert(ids(tag.posts->all()) == [1, 3])
+assert(Post->with([.tags])->rows(10)->map(fn(post) => post.tags.items.length) == [2, 0, 1])
+// Across the link and back.
+let deep = Post->with([.tags.posts], from: Post->latest())->find(1) ?? throw NotFound "No post"
+assert(deep.tags->all()->map(fn(tag) => ids(tag.posts->all())) == [[1], [3, 1]])
+fn unread(id: int): bool {
+    let post = Post->find(id) ?? throw NotFound "No post"
     let rows = post.pinned->all() catch NotLoaded => return true
     return false
 }
-assert(unread(post))
+assert(unread(1))
 
 // A link model may hold a pair twice. The relation holds each row once.
-for id in 1..4 { assert(Pin->create({id: id, tag: id < 3 ? 3 : 1, post: 1, reason: "r"}).affected == 1) }
-let pinned: Post = Post->with([.pinned])->find(1).row ?? {}
-assert(pinned.pinned->all()->map(fn(tag) => tag.id) == [1, 3])
+for id in 1..4 { Pin->create(tag: id < 3 ? 3 : 1, post: 1, reason: "r") }
+let pinned = Post->with([.pinned])->find(1) ?? throw NotFound "No post"
+assert(ids(pinned.pinned->all()) == [1, 3])
 fn refused(field: string): bool {
     if field == "pinned" { let done = Post->link(1, .pinned, 1) catch ModelError => return true }
     if field == "title" { let done = Post->unlink(1, .title, 1) catch ModelError => return true }
     return false
 }
 assert(refused("pinned") and refused("title"))
+assert(Post->unlink(1, .tags, 1) and not Post->unlink(1, .tags, 1))
+assert(Tag->find(1) != null)
 
-assert(Post->unlink(1, .tags, 1).affected == 1 and Post->unlink(1, .tags, 1).affected == 0)
-assert(Tag->find(1).row != null)
+// Deleting a row takes its links with it and leaves the other side.
+assert(Tag->link(3, .posts, 2) and Tag->link(3, .posts, 3))
+assert(Post->delete(3) and Tag->with([.posts])->rows(10)->map(fn(tag) => ids(tag.posts->all())) == [[], [1], [2]])
 
 // Two fields linking one model, and a model linked to itself.
-for id in 1..4 { assert(User->create({id: id}).affected == 1) }
-assert(Letter->create({id: 1, author: 1, reader: 2}).affected == 1)
-assert(Letter->create({id: 2, author: 1, reader: null}).affected == 1)
-assert(Letter->create({id: 3, author: 2, reader: 1}).affected == 1)
-let user: User = User->with([.written, .received])->find(1).row ?? {}
-assert(user.written->all()->map(fn(letter) => letter.id) == [1, 2])
-assert(user.received->all()->map(fn(letter) => letter.id) == [3])
-assert(Follow->create({id: 1, follower: 1, followed: 2}).affected == 1)
-assert(Follow->create({id: 2, follower: 3, followed: 1}).affected == 1)
-let me: User = User->with([.following, .followers])->find(1).row ?? {}
-assert(me.following->all()->map(fn(user) => user.id) == [2])
-assert(me.followers->all()->map(fn(user) => user.id) == [3])
+for id in 1..4 { User->create({}) }
+Letter->create(author: 1, reader: 2)
+Letter->create(author: 1, reader: null)
+Letter->create(author: 2, reader: 1)
+let user = User->with([.written, .received])->find(1) ?? throw NotFound "No user"
+assert(ids(user.written->all()) == [1, 2] and ids(user.received->all()) == [3])
+Follow->create(follower: 1, followed: 2)
+Follow->create(follower: 3, followed: 1)
+let me = User->with([.following, .followers])->find(1) ?? throw NotFound "No user"
+assert(ids(me.following->all()) == [2] and ids(me.followers->all()) == [3])
 
-// One row over the limit fails the read instead of cutting the list short.
-let extra = 100..(100 + orm.relatedRows)
-for part in extra->chunk(200) {
-    let rows = part->map(fn(id) => "({id}, 't', 'n')")->join(", ")
-    assert(sql.execute("INSERT INTO tags (id, name, note) VALUES " + rows).affected == part.length)
+// More links than one answer holds, for two owners that share rows.
+for part in (100..3100)->chunk(400) {
+    assert(sql.execute("INSERT INTO tags (id, name, note) VALUES " + part->map(fn(id) => "({id}, 't', 'n')")->join(", ")).ok)
 }
-assert(sql.execute("INSERT INTO post_tag (post, tag) SELECT 2, id FROM tags WHERE id >= 100").affected == orm.relatedRows)
-assert(Post->with([.tags])->find(2).ok)
-assert(Post->link(2, .tags, 1).affected == 1)
-assert(Post->with([.tags])->find(2).code == "relation_limit")
-assert(sql.rollback(plan).ok)
+assert(sql.execute("INSERT INTO posts (id, title) VALUES (50, 'x'), (51, 'y')").ok)
+assert(sql.execute("INSERT INTO post_tag (post, tag) SELECT p.id, t.id FROM tags AS t CROSS JOIN posts AS p WHERE t.id >= 100 AND p.id >= 50").ok)
+for post in Post->with([.tags], from: Tag->orderBy(.name)->latest())->where(.id >= 50)->rows(10) {
+    assert(ids(post.tags->all()) == (100..3100)->reverse())
+}
+let done = [missing(1, 9999), missing(99, 1), missing("1", 1), missing(1, "1 OR 1=1")]
+assert(done == ["NotFound", "NotFound", "Type", "Type"])
+assert(sql.rollback(migration.plan(plan, dialect)).ok)
 echo "storage passed"

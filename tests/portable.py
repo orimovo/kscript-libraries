@@ -117,8 +117,8 @@ def exercise(kscript, root):
         ('markdown.destination("javascript:hello")', "KS_PRIVATE"),
         ('markdown.pictured("https://example.org/a.png")', "KS_PRIVATE"),
     ])
-    # Each file fills the step budget of one run.
-    for name in ("markdown-lines", "markdown-limits"):
+    # The first two fill the step budget of a run.
+    for name in ("markdown-lines", "markdown-limits", "markdown-blocks"):
         load(name, ("markdown",))
         assert cli("run")["output"] == build(name)() == name
     validate("appdata", ("cache", "storage"), [

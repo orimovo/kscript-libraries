@@ -1,53 +1,94 @@
-# Use Redis string keys and counters
+# kscript/redis
 
-Run `kscript lib add kscript/redis` in a KScript application with the matching developer CLI with host support. This package is self-contained. Save the following as `main.kscript` and use a disposable local Redis database for the example.
+Values, counters and lists in Redis or Valkey. For a cache that works with any store use [kscript/shared](../kscript-shared/README.md), and for jobs [kscript/queue](../kscript-queue/README.md).
 
 ```kscript
 import "kscript/redis" as redis
 
-if not redis.ping() => throw ExampleError "Unexpected PING reply"
-let key = "demo:greeting"
-if not redis.set(key, "Hello, José!\r\n", ttlSeconds: 60) => throw ExampleError "Unable to store greeting"
-if redis.get(key) != "Hello, José!\r\n" => throw ExampleError "Unexpected greeting"
-if not redis.delete(key) => throw ExampleError "Unable to remove greeting"
-if redis.get(key) != null => throw ExampleError "Greeting still present"
+redis.set("greeting", "Hello", ttl: 10m)
+echo redis.get("greeting") ?? "Nothing there"
+
+let visits = redis.increment("visits")
+echo "{visits} visits"
+```
+
+The address belongs to the server, not to the program. Put it in `kscript-services.json` beside [kscript-services](../../services/README.md#install-a-provider), which only you may read (mode 0600).
+
+```json
+{ "redis": "rediss://shop:PASSWORD@redis.example.org:6380/1" }
 ```
 
 ```sh
-kscript lock main.kscript
-kscript run main.kscript --connect 127.0.0.1:6379 --locked
-kscript build main.kscript --out ./demo --locked
-./demo --connect 127.0.0.1:6379
+kscript lib add kscript/redis
+kscript run main.kscript --service /srv/app/kscript-services
 ```
 
-| Function | Result |
-| --- | --- |
-| `ping()` | Returns true on PONG. |
-| `get(key)` | Returns the stored string, including an empty string, or null for a missing key. |
-| `set(key, value, ttlSeconds: 0)` | Replaces the value and returns true. Zero or omitted TTL removes any previous expiry. A positive TTL sets expiry in seconds with the same SET command. |
-| `exists(key)` | Returns true if the key exists. |
-| `delete(key)` | Returns true if the key was removed. |
-| `expire(key, seconds)` | Sets a positive expiry and returns false for a missing key. |
-| `increment(key)` | Uses INCR and returns the new signed integer. A missing key becomes 1. |
+Give `kscript/redis` the right `"service": true` in `kscript.json`. `kscript-services check` says whether the server can be reached, and what to change if not.
 
-`ping`, `get` and `exists` may be entries of a [`parallel` block](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#parallel-blocks). The others can write, so they are refused there (`KS_PARALLEL`).
+## Calls
+
+| Call | Result |
+| --- | --- |
+| `get(key)` | The text, or null |
+| `getMany(keys)` | A map with the text of each key that is there, in one step |
+| `set(key, value, ttl:, ifAbsent:)` | True when stored. Without `ttl` it stays. With `ifAbsent: true` only a free key is taken |
+| `delete(key)`, `exists(key)` | Whether the key was there |
+| `expire(key, ttl)` | Gives a key an end. False when there is none |
+| `timeLeft(key)` | A duration, or null for a key without an end or one that is not there |
+| `increment(key, by:)` | The new number. `by` is 1 unless told otherwise, and may be negative |
+| `append(key, value)` | Adds to the end of a list and returns its length |
+| `takeFirst(key)` | Takes the first text out of a list, or null |
+| `items(key, from:, limit:)` | Part of a list, 100 texts unless told otherwise, at most 1000 |
+| `ping()` | True when the server answers |
+
+## When Redis is away
+
+Every call throws a `RedisError`, which `catch` sees. So a page can go on without its cache.
 
 ```kscript
 import "kscript/redis" as redis
 
-let page = parallel {
-    title: redis.get("page:title"),
-    draft: redis.exists("page:draft")
-}
-echo page.title ?? "Untitled"
+fn report(): string => "Worked out again"
+
+let kept = redis.get("report") catch redis.RedisError => null
+echo kept ?? report()
 ```
 
-⚠️ Version 0.1.3 needs a KScript release after 0.13.0. An older compiler refuses the package (`KS_CALL`), and a whole library catalogue that holds it (`KS_CATALOG_INCOMPATIBLE`).
+| `code` | Meaning |
+| --- | --- |
+| `unavailable` | No answer within 4 seconds. ⚠️ A write may still have happened, and is not sent again |
+| `login` | Wrong user or password |
+| `tls` | No safe connection, or a certificate that does not fit the name |
+| `cluster` | The server is part of a cluster. Use one without cluster mode, or an endpoint that hides it |
+| `configuration` | The address needs TLS, or names a database that is not there |
+| `wrong_type` | The key holds another kind of value, or bytes that are not text |
+| `limit` | More than 1,000,000 bytes, or no memory left on the server |
+| `denied` | No `redis` in the configuration, or this user may not do that |
+| `failed` | Anything else |
 
-## Protocol and limits
+No message holds the address, the user, the password or words of the server.
 
-Keys and values are UTF-8 text. RESP2 bulk strings use byte lengths so embedded line breaks stay inside a single argument. Each operation opens a fresh TCP connection and sends one command followed by QUIT. The adapter reads through EOF and checks both replies, including the byte count of a returned value. Redis errors and malformed replies stop the script. Only a valid null bulk reply denotes a missing key. A failed or timed-out write may have succeeded on the server. Take care before repeating an increment.
+## Address
 
-Only the entry script can call the reviewed adapter. Supply the [same explicit endpoint grant as TCP](../kscript-net/README.md#grant-one-destination) at runtime. The grant covers the entire endpoint, including raw TCP if the application also imports the network adapter. Use an isolated, trusted Redis endpoint. This client requires RESP2, QUIT and access to the default database without AUTH. It sends plaintext and has no TLS, cluster redirects, subscriptions or connection pooling.
+| `redis` in `kscript-services.json` | For |
+| --- | --- |
+| `"redis://127.0.0.1:6379"` | A server on this machine. `valkey://` and `valkeys://` mean the same as `redis://` and `rediss://` |
+| `"rediss://user:PASSWORD@host:6380/1"` | Any other server, with TLS. `/1` is the database. A character such as `@` in a password is written `%40` |
+| `{"url": "rediss://…", "ca": "/srv/app/ca.pem"}` | A certificate of your own authority. Without `ca` the public ones are trusted |
+| `{"url": "…", "name": "shop"}` | Puts `shop:` in front of every key |
+| `"privateNetwork": true` beside it, with `"redis": "redis://:PASSWORD@redis:6379"` | A private network without TLS, such as a container network. Every address of the name must be private |
 
-The request and reply each have a 1 MiB ceiling including framing and QUIT. A five-second deadline covers each exchange or the remaining request budget in a service handler. A read past its deadline closes its connection and is not sent again. Missing grants, deadlines, invalid UTF-8 and oversized frames fail with the TCP adapter's error codes.
+TLS always checks the certificate and the name. There is no switch for that. Without TLS a public address is refused.
+
+The [user of the server](../../services/README.md#rights-on-a-redis-server) needs only the commands above. Tests: [redis.py](../../tests/redis.py) and the [rules for addresses and replies](../../services/src/redis/tests.rs).
+
+## Changes in 0.2.0
+
+| Before | Now |
+| --- | --- |
+| `--connect 127.0.0.1:6379` and `"connect": true` | `redis` in `kscript-services.json`, `--service` and `"service": true` |
+| `set(key, value, ttlSeconds: 60)`, `expire(key, 60)` | `ttl: 60s`, `expire(key, 60s)` |
+| Reads in a `parallel` block | `getMany`. In a `parallel` block they are `KS_PARALLEL` now |
+| A failure ended the program | A `RedisError` |
+
+Not here: publish and subscribe, streams, scripts of your own, clusters and Sentinel, and more than one server for each application.

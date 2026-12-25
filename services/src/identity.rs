@@ -1,11 +1,13 @@
 //! The service owns password verification, the clock and token generation.
 //! No identity query, path or credential is taken from application SQL.
+use crate::mail::Mailer;
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
 use hmac::{Hmac, KeyInit, Mac};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -408,7 +410,7 @@ fn crypto_basic(fields: &[String]) -> Reply {
 
 // Match KScript's ASCII email boundary, including when a direct service call
 // bypasses the typed package. Keep the original local part for display.
-fn address(text: &str) -> Result<String, &'static str> {
+pub(super) fn address(text: &str) -> Result<String, &'static str> {
     let (local, domain) = text.split_once('@').ok_or("input")?;
     let domain = domain.to_ascii_lowercase();
     let (_, tld) = domain.rsplit_once('.').ok_or("input")?;
@@ -588,7 +590,7 @@ impl Identity {
     pub fn with_accounts(
         mut self,
         access: Option<Access>,
-        mail: Option<MailSettings>,
+        mail: Option<(MailSettings, Option<Arc<Mailer>>)>,
         codes: Option<Lifetimes>,
     ) -> Result<Self, &'static str> {
         if let Some(access) = &access {
@@ -597,9 +599,9 @@ impl Identity {
         if let Some(codes) = codes {
             self.codes = codes.checked()?;
         }
-        if let Some(settings) = mail {
+        if let Some((settings, mailer)) = mail {
             let dir = self.outbox.as_deref().ok_or("configuration")?;
-            self.mail = Some(mailer::Mail::open(settings, dir, &self.path)?);
+            self.mail = Some(mailer::Mail::open(settings, mailer, dir, &self.path)?);
         }
         self.access = access;
         Ok(self)

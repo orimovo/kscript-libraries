@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # The packaged service and applications that use it, with a private PostgreSQL
-# socket. Linux only. Needs KSCRIPT_CATALOG. libraries.yml and branch.yml run it.
+# socket. Linux only. Needs KSCRIPT_CATALOG, and COMPILER_VERSION with
+# STABLE_EDITOR=true. libraries.yml and branch.yml run it.
 #   bash tools/test_services.sh toolchain/target/release/kscript SERVICE
 set -euo pipefail
 cli=$1
 service=$2
 chmod 700 "$service"
 if [[ "${STABLE_EDITOR:-}" == true ]]; then
-  python3 -B tools/catalog.py --editor target/catalog/kscript-ide.vsix --output target/test-catalog
+  python3 -B tools/catalog.py --editor target/catalog/kscript-ide.vsix --compiler "$COMPILER_VERSION" --output target/test-catalog
   export KSCRIPT_CATALOG="$PWD/target/test-catalog/kscript-libraries-v1.json"
 fi
 python3 -B tests/provider_dispatch.py "$cli"
@@ -18,6 +19,7 @@ for package in server systemd; do
 done
 python3 -B providers/kscript-server/tests/stack.py "$cli"
 python3 -B tests/deploy_steps.py "$cli"
+python3 -B tests/destinations.py "$cli"
 python3 -B providers/kscript-docs-site/tests/check.py "$cli"
 python3 -B providers/kscript-static-site/tests/check.py "$cli"
 for package in fly kubernetes backups; do
@@ -38,32 +40,43 @@ socket=$(python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[
 export KSCRIPT_TEST_POSTGRES="postgresql://$(id -un)@$socket/kscript_test?sslmode=disable"
 python3 -B tests/storage.py "$cli" "$service"
 python3 -B tests/service_reads.py "$cli" "$service"
-python3 -B tests/redis_reads.py "$cli"
-python3 -B tests/storage.py "$cli" "$service" --entry storage-relations.test.kscript
-python3 -B tests/storage.py "$cli" "$service" --entry storage-many.test.kscript
-python3 -B tests/storage.py "$cli" "$service" --entry storage-where.test.kscript
-python3 -B tests/storage.py "$cli" "$service" --entry storage-targets.test.kscript
-python3 -B tests/storage.py "$cli" "$service" --entry storage-everyday.test.kscript
+# Ubuntu's own package. The tests start a server of their own beside it.
+command -v redis-server || { sudo apt-get update -q; sudo apt-get install -y --no-install-recommends redis-server; }
+# With a Redis server of its own beside the file and PostgreSQL.
+redis=(python3 -B tests/redis_server.py python3 -B)
+python3 -B tests/redis.py "$cli" "$service"
+for entry in relations many where targets everyday model tables plans atomic changes; do
+  python3 -B tests/storage.py "$cli" "$service" --entry "storage-$entry.test.kscript"
+done
+"${redis[@]}" tests/atomic.py "$cli" "$service"
 python3 -B tests/orm_queries.py "$cli" "$service"
 python3 -B tests/form_asks.py "$cli" "$service"
 python3 -B tests/migration.py "$cli" "$service"
+python3 -B tests/database_command.py "$cli" "$service"
 postgres=$KSCRIPT_TEST_POSTGRES
 unset KSCRIPT_TEST_POSTGRES
 python3 -B tests/identity.py "$cli" "$service"
 python3 -B tests/browser_auth.py "$cli" "$service"
 python3 -B tests/accounts.py "$cli" "$service"
+python3 -B tests/test_app.py "$cli" "$service"
 python3 -B tests/sessions.py "$cli" "$service"
 python3 -B tests/oidc.py "$cli" "$service"
 python3 -B tests/portable.py "$cli"
 python3 -B tests/openapi.py "$cli" "$service"
 python3 -B tests/client_files.py "$cli" "$service"
 python3 -B tests/mail.py "$cli" "$service"
+python3 -B tests/mail_modes.py "$cli" "$service"
+python3 -B tests/mail_smtp.py "$cli" "$service"
 python3 -B tests/ai.py "$cli" "$service"
+python3 -B tests/library_examples.py "$cli" "$service"
+python3 -B tests/ai_slow.py "$cli" "$service"
+python3 -B tests/ai_errors.py "$cli" "$service"
+python3 -B tests/ai_config.py "$cli" "$service"
 python3 -B tests/queue_ops.py "$cli" "$service"
-python3 -B tests/queue_insight.py "$cli" "$service" "$postgres"
-python3 -B tests/workers.py "$cli" "$service" "$postgres"
-python3 -B tests/schedule.py "$cli" "$service" "$postgres"
-python3 -B tests/shared_state.py "$cli" "$service" "$postgres"
+"${redis[@]}" tests/queue_insight.py "$cli" "$service" "$postgres"
+"${redis[@]}" tests/workers.py "$cli" "$service" "$postgres"
+"${redis[@]}" tests/schedule.py "$cli" "$service" "$postgres"
+"${redis[@]}" tests/shared_state.py "$cli" "$service" "$postgres"
 python3 -B tests/job_blocks.py "$cli" "$service"
 python3 -B tests/view_render.py "$cli"
 python3 -B tests/view_page.py "$cli"

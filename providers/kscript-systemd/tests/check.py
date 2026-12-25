@@ -82,7 +82,9 @@ echo rollback.input
         "user": ["root", "x@y", "-R"], "port": [0, 65536], "sitePort": [-1, 0, 65536],
         "folder": ["", "/", "a/b", "/../etc", "/a;id", "/a//b", "/foo%H", "/x\n"],
         "health": ["//host", "/../a", "/x?q=y", "/x;id"], "restart": ["always;id"],
-        "secrets": [["APP_KEY=bad"], ["PATH"], ["a"], ["1APP"], ["A", "A"], ["K" * 129]],
+        "secrets": [["APP_KEY=bad"], ["PATH"], ["a"], ["1APP"], ["A", "A"], ["K" * 129],
+                    [f"KEY_{number}" for number in range(17)]],
+        "variables": [["DATABASE_URL=bad"], ["HOME"], ["a"], ["B", "B"], ["APP_KEY"]],
         "keep": [0, 33], "wait": [0, 91], "action": ["rollback", "deploy;id"],
         "release": ["", "HEAD", "../release", "1" * 11, "A" * 40], "unit": ["../tmp", "shop.service", "-h"],
         "memory": ["256", "0M", "-1M", "128M\\nExecStart=id"], "runAs": ["root", "ubuntu", "-R"],
@@ -150,6 +152,15 @@ def recovery(folder, request):
     for line in ["User=kscript", "ProtectSystem=strict", "ReadWritePaths=/srv/shop/data", "MemoryMax=256M",
                  "NoNewPrivileges=yes", "Restart=on-failure"]:
         assert line in unit.splitlines()
+    # The program reads what its unit allows. The values of `variables` lie in a file of the operator.
+    assert unit.count("--read-env") == 1 and " --read-env APP_KEY\n" in unit
+    assert "/etc/kscript/systemd/" not in unit
+    named = dict(policy, variables=["DATABASE_URL"])
+    unit = receiver.unit_file(named)
+    assert " --read-env APP_KEY --read-env DATABASE_URL\n" in unit
+    assert "EnvironmentFile=/etc/kscript/systemd/staging.env" in unit.splitlines()
+    for names in (["PATH"], ["APP_KEY"], ["A", "A"], ["a"], "A", [f"KEY_{number}" for number in range(16)]):
+        refused(receiver.unit_file, dict(policy, variables=names))
     history = folder / receiver.HISTORY
     secret = folder / ".secret"
     rollback = dict(request, action="rollback", release="")
@@ -174,8 +185,12 @@ def recovery(folder, request):
         for changes in [
             {"action": "upload"}, {"version": True}, {"folder": "/"}, {"command": "id"},
             {"secrets": ["BAD"]}, {"release": "../bad"}, {"release": unknown}, rollback,
+            {"variables": ["DATABASE_URL"]},
         ]:
             refused(deploy, **changes)
+        # Both sides must name the same variables.
+        refused(receiver.receive, named, dict(request))
+        refused(receiver.receive, named, dict(request, variables=["OTHER"]))
         run.assert_not_called()
         assert not list(folder.iterdir())
         refused(receiver.unit_file, dict(policy, unit="--help"))

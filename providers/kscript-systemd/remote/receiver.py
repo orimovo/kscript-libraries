@@ -17,6 +17,7 @@ import time
 
 POLICY = Path("/etc/kscript/systemd.json")
 FIELDS = {"version", "name", "folder", "sitePort", "health", "restart", "secrets", "keep", "wait", "unit", "runAs", "memory"}
+OPTIONAL = {"variables"}
 HISTORY = ".releases.history"
 ENV = {"PATH": "/usr/bin:/bin"}
 
@@ -67,7 +68,7 @@ def read_policy():
 
 
 def validate(policy):
-    require(isinstance(policy, dict) and set(policy) == FIELDS | {"approved"})
+    require(isinstance(policy, dict) and set(policy) - OPTIONAL == FIELDS | {"approved"})
     for key in ("version", "sitePort", "keep", "wait"):
         require(type(policy[key]) is int)
     require(policy["version"] == 1)
@@ -79,8 +80,10 @@ def validate(policy):
     require(policy["restart"] in ("no", "always", "on-failure", "unless-stopped"))
     if policy["health"]:
         require(policy["sitePort"] and re.fullmatch(r"/|(/[a-z0-9_-]+)+", policy["health"]))
-    names = policy["secrets"]
-    require(isinstance(names, list) and len(names) == len(set(names)) <= 64)
+    require(isinstance(policy["secrets"], list) and isinstance(policy.get("variables", []), list))
+    # A program reads at most 16 variables.
+    names = policy["secrets"] + policy.get("variables", [])
+    require(len(names) == len(set(names)) <= 16)
     for name in names:
         require(re.fullmatch(r"[A-Z_][A-Z_0-9]{0,127}", name) and name not in ("HOME", "PATH", "KSCRIPT_ENV"))
     require(re.fullmatch("[a-z0-9][a-z0-9-]{0,62}", policy["unit"]))
@@ -127,11 +130,16 @@ def unit_file(policy):
     start = f"{folder}/current/worker"
     if port:
         start += f" --serve --listen 127.0.0.1:{port}"
+    variables = policy.get("variables", [])
+    for name in policy["secrets"] + variables:
+        start += f" --read-env {name}"
+    # Only root reads this file. A program that misses a value does not start.
+    given = [f"EnvironmentFile=/etc/kscript/systemd/{policy['name']}.env"] if variables else []
     lines = [
         "[Unit]", "Wants=network-online.target", "After=network-online.target",
         "", "[Service]", "Type=simple", "User=" + policy["runAs"],
         f"WorkingDirectory={folder}/current", f"Environment=HOME={folder}/data",
-        "Environment=KSCRIPT_ENV=prod", f"EnvironmentFile={folder}/.secret",
+        "Environment=KSCRIPT_ENV=prod", f"EnvironmentFile={folder}/.secret", *given,
         f"ExecStart={start}", f"Restart={restart}", "RestartSec=2",
         "NoNewPrivileges=yes", "PrivateTmp=yes", "ProtectSystem=strict",
         "ProtectHome=yes", f"ReadWritePaths={folder}/data",
@@ -184,10 +192,10 @@ def activate(folder, policy, release):
 
 def receive(policy, request):
     validate(policy)
-    require(isinstance(request, dict) and set(request) == FIELDS | {"action", "release"})
+    require(isinstance(request, dict) and set(request) - OPTIONAL == FIELDS | {"action", "release"})
     # Compare encoded scalar types too, so a boolean cannot stand in for 1.
-    for field in FIELDS:
-        require(json.dumps(request[field]) == json.dumps(policy[field]))
+    for field in FIELDS | OPTIONAL:
+        require(json.dumps(request.get(field, [])) == json.dumps(policy.get(field, [])))
     action, candidate = request["action"], request["release"]
     allowed = policy["approved"]
     require(isinstance(candidate, str))

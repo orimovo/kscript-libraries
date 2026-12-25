@@ -142,4 +142,3 @@ Declare `kscript/job` with `"service": true` beside `kscript/queue`. A job reach
 | A fake that catches `->dispatch` in `kscript test` | A service stand-in in the test runner, which has no `--service` today |
 | A required field missing from `dispatch` as a compile error | Today it is `KS_THROW` before anything is queued |
 | `dispatch(item, on:)` with the payload as one value | Named fields are the typed form for now |
-| Jobs in Redis or Valkey | A store for them in `kscript-services` |

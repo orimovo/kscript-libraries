@@ -9,6 +9,18 @@ fn testBoundsAreIncluded() {
     assert(far != random.int(-9223372036854775807, 9223372036854775807))
 }
 
+fn failed(run: fn(): any): bool {
+    let value = run() catch random.RandomError => return true
+    return false
+}
+
+fn testWhatCannotBeDrawnIsAnErrorToCatch() {
+    let none: list<int> = []
+    assert(failed(fn() => random.int(6, 1)) and failed(fn() => random.pick(none)))
+    assert(failed(fn() => random.token(0)) and failed(fn() => random.token(1025)))
+    assert(not failed(fn() => random.token(1024)) and not failed(fn() => random.int(1, 1)))
+}
+
 fn testFractionStaysBelowOne() {
     var total = 0.0
     for turn in 0..500 {

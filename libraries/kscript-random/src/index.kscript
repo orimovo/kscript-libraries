@@ -1,16 +1,26 @@
+/// A range without a number, a list without an item, or a token without a length.
+export error RandomError { }
+
 /// A whole number from `from` to `to`, both included, each as likely as the other.
-/// Fails with KS_ARGUMENT when `to` is below `from`.
 ///
 /// ```kscript fragment
 /// let dice = random.int(1, 6)
 /// ```
-export fn int(from: int, to: int): int => hostRandom(from, to)
+@throws(RandomError)
+export fn int(from: int, to: int): int {
+    if to < from => throw RandomError "No number is from {from} to {to}. The lower one comes first"
+    return hostRandom(from, to)
+}
 
 /// A number from 0 up to, and never, 1.
 export fn fraction(): float => hostRandom(0, 9007199254740991) / 9007199254740992.0
 
-/// One item of a list. Fails with KS_ARGUMENT for an empty list.
-export fn pick<T>(items: list<T>): T => items[hostRandom(0, items.length - 1)]
+/// One item of a list.
+@throws(RandomError)
+export fn pick<T>(items: list<T>): T {
+    if items.length == 0 => throw RandomError "An empty list has no item to pick"
+    return items[hostRandom(0, items.length - 1)]
+}
 
 /// The items in another order. Every order is as likely.
 export fn shuffle<T>(items: list<T>): list<T> {
@@ -26,8 +36,10 @@ export fn shuffle<T>(items: list<T>): list<T> {
 }
 
 /// Text that nobody can guess, for a link or a key: `bytes` random bytes as base64url, so letters,
-/// digits, `-` and `_`. Use 16 bytes or more. Fails with KS_ARGUMENT above 1,024.
+/// digits, `-` and `_`. Use 16 bytes or more, up to 1,024.
+@throws(RandomError)
 export fn token(bytes: int = 32): string {
+    if bytes < 1 or bytes > 1024 => throw RandomError "A token has 1 to 1024 random bytes, not {bytes}"
     return hostEntropy(bytes)->toBase64()->replace("+", "-")->replace("/", "_")->replace("=", "")
 }
 

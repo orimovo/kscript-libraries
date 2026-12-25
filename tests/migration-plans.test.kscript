@@ -1,0 +1,52 @@
+import "kscript/migration" as migration
+
+// The text of a migration that ran is part of the history of a database, so
+// what these steps render never changes. A newer step may.
+migration books {
+    create("books") {
+        id()
+        string("title")->unique()
+        string("shelf", length: 12)->nullable()->index()
+        integer("pages")->default(1)
+        bigInteger("sold")->default(0)
+        boolean("open")->default(true)
+        float("price")->nullable()
+        text("note")->nullable()
+        timestamps()
+    }
+}
+migration owner {
+    table("books") {
+        string("owner", length: 64)->index()->default("no'body")
+        renameColumn("note", "summary")
+        foreignId("next", references: "books")->nullable()
+        integer("rank")->nullable()
+    }
+    rename("books", "novels")
+}
+migration cut {
+    up() {
+        table("novels") {
+            dropColumn("rank")
+            dropColumn("price")
+        }
+        dropIfExists("olds")
+        create("notes") {
+            id()
+            text("text")
+        }
+        drop("notes")
+    }
+    down() {
+        table("novels") {
+            float("price")->nullable()
+            integer("rank")->nullable()->index()
+            dropColumn("shelf")
+        }
+        create("notes") {
+            text("text")->unique()
+        }
+    }
+}
+let plans = ["sqlite", "postgres"]->map(fn(dialect: migration.Dialect): list => migration.plan([books, owner, cut], dialect))
+echo plans->toJson()

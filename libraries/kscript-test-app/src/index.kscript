@@ -1,0 +1,62 @@
+/// What the app answered. `body` is empty when the bytes are not text.
+export struct Reply { status: int, headers: list<list<string>>, body: string, bytes: bytes }
+
+fn invalid(reason: string) => throw TestFailure "The request is not valid: {reason}"
+
+// The host sends this text as it is, so a value must not start a line of its own.
+fn oneLine(text: string): bool => not text->contains("\r") and not text->contains("\n")
+
+fn token(text: string): bool {
+    return text != "" and text->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
+}
+
+/// Ask the app of the project for an answer, with any method. A map or list as `json` becomes the body.
+export fn request(method: string, path: string, body: string = "", json: any = null, headers: map? = null): Reply {
+    if not token(method) => invalid("method")
+    if not path->startsWith("/") or path->contains(" ") or not oneLine(path) => invalid("path")
+    if json != null and body != "" => invalid("use body or json, not both")
+    let content = json == null ? body : json->toJson()
+    var lines = ["{method} {path} HTTP/1.1"]
+    var named = []
+    let given = headers ?? {}
+    for name in given->keys() {
+        let value = "{given[name]}"
+        if not token(name) or not oneLine(value) => invalid("header {name}")
+        named->push(name->lower())
+        lines->push("{name}: {value}")
+    }
+    if not named->contains("host") => lines->push("Host: localhost")
+    if json != null and not named->contains("content-type") => lines->push("Content-Type: application/json")
+    if content != "" or method != "GET" => lines->push("Content-Length: {content->toBytes().length}")
+    let answer = hostTestRequest(lines->join("\r\n") + "\r\n\r\n" + content)
+    if not answer.head->startsWith("HTTP/") => throw TestFailure "The app ended without an answer"
+    let rows = answer.head->split("\r\n")
+    var fields = []
+    for row in rows->skip(1) {
+        let colon = row->indexOf(":")
+        if colon > 0 => fields->push([row->slice(0, colon)->lower(), row->slice(colon + 1)->trim()])
+    }
+    return Reply(status: rows[0]->split(" ")[1]->toInt(), headers: fields, body: answer.body->utf8Text() ?? "", bytes: answer.body)
+}
+
+/// Ask for a page.
+export fn get(path: string, headers: map? = null): Reply => request("GET", path, headers: headers)
+/// Send a body, or a map or list as `json`.
+export fn post(path: string, body: string = "", json: any = null, headers: map? = null): Reply => request("POST", path, body, json, headers)
+/// Replace something.
+export fn put(path: string, body: string = "", json: any = null, headers: map? = null): Reply => request("PUT", path, body, json, headers)
+/// Change a part of something.
+export fn patch(path: string, body: string = "", json: any = null, headers: map? = null): Reply => request("PATCH", path, body, json, headers)
+/// Remove something.
+export fn delete(path: string, headers: map? = null): Reply => request("DELETE", path, headers: headers)
+
+/// The first header with this name in any letter case, or null.
+export fn header(self: Reply, name: string): string? {
+    let key = name->lower()
+    for pair in self.headers {
+        if pair[0] == key => return pair[1]
+    }
+    return null
+}
+/// The body as data. Give it a type to have it checked: `let person: Person = reply->json()`.
+export fn json(self: Reply): any => self.body->parseJson()

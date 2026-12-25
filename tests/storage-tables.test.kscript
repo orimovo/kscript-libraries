@@ -1,0 +1,128 @@
+import "kscript/sql" as sql
+import "kscript/orm" as orm
+import "kscript/migration" as migration
+import "kscript/database" as database
+
+type Title with [string] { trim, min: 1, max: 20 }
+// Listed in no useful order, with two tables that point to each other and one
+// that points to itself.
+orm Note { id: orm.Id, book_id: Book.Id, text: string = "it's \\ new" }
+orm Author {
+    id: orm.Id,
+    name: string(unique),
+    chief_id: Author.Id?(setNull) = null,
+    best_id: Book.Id?(setNull) = null,
+    books: orm.HasMany<Book>
+}
+orm Book {
+    id: orm.Id,
+    author_id: Author.Id(cascade),
+    title: Title = "New",
+    pages: int = 10,
+    ratio: float = 0.5,
+    tags: orm.ManyToMany<Tag>
+}
+orm Tag { id: orm.Id, name: string, books: orm.ManyToMany<Book> }
+
+let dialect = sql.dialect()
+let plan = [database.tables([Note, Book, Author, Tag])]
+assert(database.migrate(plan) == 1)
+let ada = Author->create(name: "Ada")
+let eve = Author->create(name: "Eve", chief_id: ada.id)
+let dune = Book->create(author_id: ada.id)
+assert(dune.title == "New" and dune.pages == 10 and dune.ratio == 0.5)
+let emma = Book->create(author_id: eve.id, title: "Emma")
+let best = Author->update(ada.id, best_id: emma.id)
+let note = Note->create(book_id: emma.id)
+assert(note.text == "it's \\ new")
+let tag = Tag->create(name: "t")
+assert(Book->link(dune.id, .tags, tag.id) and Book->link(emma.id, .tags, tag.id))
+
+fn count(table: string): int => sql.query("SELECT COUNT(*) AS n FROM " + table).rows[0].n
+fn stays(id: int): bool {
+    let done = Book->delete(id) catch Conflict => return true
+    return false
+}
+// Restrict: a note keeps its book. Cascade: books go with their author, and
+// links with either side. setNull: the field becomes empty.
+assert(stays(emma.id) and Book->find(emma.id) != null)
+assert(Note->delete(note.id) and Book->delete(emma.id))
+assert(Author->find(ada.id)?.best_id == null and count("book_tag") == 1)
+assert(Author->delete(ada.id) and Book->find(dune.id) == null and count("book_tag") == 0)
+assert(Author->find(eve.id)?.chief_id == null and Tag->find(tag.id) != null)
+
+// Rows that point to each other do not stop a rollback.
+let zoe = Author->create(name: "Zoe")
+let last = Book->create(author_id: zoe.id)
+assert(Author->update(zoe.id, best_id: last.id, chief_id: zoe.id).best_id == last.id)
+assert(sql.rollback(migration.plan(plan, dialect)).ok)
+assert(database.migrate(plan) == 1)
+
+// The same with written migrations. A model finds its table by name.
+export orm Shelf(table: "shelves") { id: orm.Id, room: string }
+export orm Box(table: "boxes") { id: orm.Id, shelf_id: Shelf.Id, spare_id: Shelf.Id? = null, size: int = 3 }
+migration createShelves {
+    create("shelves") {
+        numberedId()
+        string("room")
+    }
+    create("boxes") {
+        numberedId()
+        reference("shelf_id", to: "shelves", onDelete: "cascade")
+        reference("spare_id", to: "shelves", onDelete: "setNull")->nullable()
+        integer("size")->default(3)
+    }
+}
+let more = [plan[0], createShelves]
+assert(database.migrate(more) == 2)
+let shelf = Shelf->create(room: "a")
+let spare = Shelf->create(room: "b")
+let box = Box->create(shelf_id: shelf.id, spare_id: spare.id)
+assert(Shelf->delete(spare.id) and Box->find(box.id)?.spare_id == null)
+assert(Shelf->delete(shelf.id) and Box->find(box.id) == null)
+
+// A foreign key for a column that is there. Only PostgreSQL can add one.
+migration createOld {
+    create("olds") {
+        id()
+        bigInteger("shelf_id")
+    }
+}
+migration addKey { addReference("olds", "shelf_id", to: "shelves") }
+fn planned(dialect: string, step: migration.Migration): bool {
+    let steps = migration.plan([step], dialect) catch MigrationError => return false
+    return true
+}
+assert(planned("postgres", addKey) and not planned("sqlite", addKey))
+let all = dialect == "postgres" ? [more[0], more[1], createOld, addKey] : [more[0], more[1], createOld]
+assert(database.migrate(all) == all.length)
+let lost = sql.execute("INSERT INTO olds (shelf_id) VALUES (99)")
+assert(lost.ok == (dialect == "sqlite"))
+
+// A plan that changed after it ran is refused before anything runs.
+fn code(migrations: list): string {
+    let version = database.migrate(migrations) catch MigrationError => return err.code
+    return ""
+}
+assert(code([database.tables([Note, Book, Author]), createShelves]) == "stale_schema")
+
+// What no table can keep is refused when the model is read.
+export orm Both { id: orm.Id, a_id: Author.Id?(cascade, setNull) }
+export orm Full { id: orm.Id, a_id: Author.Id(setNull) }
+export orm Free { id: orm.Id, size: int(cascade) }
+export orm Two { id: orm.Id, other: orm.Id }
+export orm Egg { id: orm.Id, hen_id: Hen.Id }
+export orm Hen { id: orm.Id, egg_id: Egg.Id }
+fn refused(what: string): bool {
+    if what == "two rules" { let model = Both() catch ModelError => return true }
+    if what == "never null" { let model = Full() catch ModelError => return true }
+    if what == "no id" { let model = Free() catch ModelError => return true }
+    if what == "two numbers" { let model = Two() catch ModelError => return true }
+    if what == "first" { let plan = database.tables([Egg(), Hen()]) catch ModelError => return true }
+    if what == "nothing" { let plan = database.tables([]) catch ModelError => return true }
+    if what == "condition" { let plan = database.tables([Hen()->where(id: 1)]) catch ModelError => return true }
+    return false
+}
+for what in ["two rules", "never null", "no id", "two numbers", "first", "nothing", "condition"] { assert(refused(what)) }
+for size in (1..all.length + 1)->reverse() { assert(sql.rollback(migration.plan(all->take(size), dialect)).ok) }
+echo "storage passed"

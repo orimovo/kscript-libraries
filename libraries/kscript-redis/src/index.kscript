@@ -1,68 +1,138 @@
-export type TtlSeconds with [int] { min: 0 }
-export type ExpirySeconds with [int] { min: 1 }
+import "kscript/service" as service
 
-// RESP2 uses UTF-8 byte counts so CRLF inside a key or value stays data.
-fn bulk(value: string): string {
-    let size = hostByteLength(value)
-    return "$" + "{size}\r\n{value}\r\n"
+/// Why Redis did not do something. `code` is one of:
+///   unavailable    no answer in time. A write may still have happened
+///   login          the user or the password is wrong
+///   tls            no safe connection, or a certificate that does not fit
+///   cluster        this server is part of a cluster
+///   configuration  the address cannot be used
+///   wrong_type     the key holds something else, or bytes that are not text
+///   limit          too large, too many, or no memory left on the server
+///   denied         no `redis` in kscript-services.json, or not allowed for this user or key
+///   failed         anything else
+export error RedisError { code: string }
+
+/// Name of a value, counter or list. At most 1024 bytes.
+export type Key with [string] { min: 1, max: 1024 }
+/// Items of one answer, from 1 to 1000.
+export type PageSize with [int] { min: 1, max: 1000 }
+/// Items to skip.
+export type Position with [int] { min: 0, max: 4294967295 }
+
+interface Trouble { code: string, message: string }
+
+// What a code of the service means here, and what to do about it. The service passes on nothing
+// that the server says, so no message can hold an address or a password.
+fn trouble(code: string): Trouble {
+    let place = "`redis` in kscript-services.json"
+    if code == "unavailable" => return {code: code, message: "Redis did not answer. Check that it runs and the address of {place}, with rediss:// only for a server with TLS. A write may still have happened"}
+    if code == "login" => return {code: code, message: "Redis refused the login. Check the user and password of {place}"}
+    if code == "tls" => return {code: code, message: "No safe connection to Redis. {place} begins with rediss:// only for a server with TLS, and its certificate must fit the host name"}
+    if code == "cluster" => return {code: code, message: "This Redis is part of a cluster. Use one without cluster mode, or an endpoint that hides it"}
+    if code == "configuration" => return {code: code, message: "The address of {place} needs TLS. Use rediss://, or set privateNetwork for a private address"}
+    if code == "database" => return {code: "configuration", message: "Redis has no database with the number at the end of the address of {place}"}
+    if code == "wrong_type" => return {code: code, message: "This key holds another type of value"}
+    if code == "encoding" => return {code: "wrong_type", message: "This key holds bytes that are not text"}
+    if code == "full" => return {code: "limit", message: "Redis has no memory left"}
+    if code in ["limit", "frame"] => return {code: "limit", message: "Too large. A value has at most 1000000 bytes, and an answer about as many"}
+    if code == "permission" => return {code: "denied", message: "This Redis user may not do that. Check its permissions"}
+    if code == "denied" => return {code: code, message: "Set {place}. No key may begin with \{kscript_"}
+    return {code: "failed", message: "Redis did not do this. It needs kscript-services 0.1.0-rc.21 or newer"}
 }
 
-fn request(args: list<string>): string {
-    var data = "*{args.length}\r\n"
-    for arg in args { data += bulk(arg) }
-    return answer(hostExchange("{data}*1\r\n$4\r\nQUIT\r\n", ""))
+fn asked(fields: list<string>): list<string> {
+    let reply = service.call(fields)
+    if reply.ok => return reply.values
+    let why = trouble(reply.code)
+    throw RedisError(message: why.message, code: why.code)
 }
 
-// The host writes this request itself and refuses any command but PING, GET
-// and EXISTS, so a parallel entry may call it.
-fn read(args: list<string>): string => answer(hostRedisRead(args))
-
-fn answer(wire: string): string {
-    if not wire->endsWith("\r\n+OK\r\n") => throw RedisError "Missing Redis QUIT acknowledgement"
-    return wire->slice(0, -7)
+fn one(fields: list<string>): string {
+    let values = asked(fields)
+    if values.length != 1 => throw RedisError "Unexpected answer" { code: "failed" }
+    return values[0]
 }
 
-export fn ping(): bool {
-    if read(["PING"]) != "+PONG" => throw RedisError "Expected PONG"
-    return true
+fn maybe(fields: list<string>): string? {
+    let values = asked(fields)
+    return values.length == 0 ? null : values[0]
 }
 
-// Compare the complete byte count instead of splitting the value into lines.
-export fn get(key: string): string? {
-    let reply = read(["GET", key])
-    if reply == "$-1" { return null }
-    if not reply->contains("\r\n") => throw RedisError "Missing bulk string length"
-    let value = reply->after("\r\n")
-    let size = hostByteLength(value)
-    if reply->before("\r\n") != "$" + "{size}" => throw RedisError "Incorrect bulk string length"
-    return value
+// At least a millisecond, at most ten years.
+fn lifetime(ttl: duration): string {
+    if ttl.ms < 1 or ttl.ms > 315360000000 => throw RedisError "A lifetime is from 1ms to 3650d" { code: "limit" }
+    return "{ttl.ms}"
 }
 
-export fn set(key: string, value: string, ttlSeconds: TtlSeconds = 0): bool {
-    if ttlSeconds == 0 {
-        if request(["SET", key, value]) != "+OK" => throw RedisError "Redis rejected SET"
-    } else {
-        if request(["SET", key, value, "EX", "{ttlSeconds}"]) != "+OK" => throw RedisError "Redis rejected SET with expiry"
+/// True when the server answers.
+@throws(RedisError)
+export fn ping(): bool => one(["redis.ping"]) == "1"
+
+/// The text of a key, or null when there is none.
+@throws(RedisError)
+export fn get(key: Key): string? => maybe(["redis.get", "{key}"])
+
+/// The texts of many keys in one step, by key. A key that is not there is left out.
+///
+/// ```kscript fragment
+/// let found = redis.getMany(["title", "draft"])
+/// echo found->get("title", "Untitled")
+/// ```
+@throws(RedisError)
+export fn getMany(keys: list<Key>): map {
+    if keys.length == 0 => return {}
+    let values = asked([["redis.getMany"], keys->map(fn(key) => "{key}")]->flatten())
+    if values.length != keys.length * 2 => throw RedisError "Unexpected answer" { code: "failed" }
+    var found: map = {}
+    for at in 0..keys.length {
+        if values[at * 2] == "1" { found = found->set("{keys[at]}", values[at * 2 + 1]) }
     }
-    return true
+    return found
 }
 
-fn changed(reply: string): bool {
-    if not (reply == ":0" or reply == ":1") => throw RedisError "Expected zero or one changed key"
-    return reply == ":1"
+/// Stores a text and returns true. Without `ttl` it stays, even if the old one had an end.
+/// With `ifAbsent` it only takes a free key, and false means that somebody was first.
+///
+/// ```kscript fragment
+/// redis.set("greeting", "hello", ttl: 10m)
+/// ```
+@throws(RedisError)
+export fn set(key: Key, value: string, ttl: duration? = null, ifAbsent: bool = false): bool {
+    return one(["redis.set", "{key}", value, ttl == null ? "0" : lifetime(ttl), ifAbsent ? "1" : "0"]) == "1"
 }
 
-export fn exists(key: string): bool => changed(read(["EXISTS", key]))
-export fn delete(key: string): bool => changed(request(["DEL", key]))
+/// Removes a key. False means that there was none.
+@throws(RedisError)
+export fn delete(key: Key): bool => one(["redis.delete", "{key}"]) == "1"
 
-export fn expire(key: string, seconds: ExpirySeconds): bool {
-    return changed(request(["EXPIRE", key, "{seconds}"]))
+@throws(RedisError)
+export fn exists(key: Key): bool => one(["redis.exists", "{key}"]) == "1"
+
+/// Lets a key end after `ttl`. False means that there was none.
+@throws(RedisError)
+export fn expire(key: Key, ttl: duration): bool => one(["redis.expire", "{key}", lifetime(ttl)]) == "1"
+
+/// How long a key still lasts, or null when it is not there or has no end.
+@throws(RedisError)
+export fn timeLeft(key: Key): duration? {
+    let left = maybe(["redis.timeLeft", "{key}"])
+    return left == null ? null : 1ms * left->toInt(0)
 }
 
-export fn increment(key: string): int {
-    let reply = request(["INCR", key])
-    if not (reply->startsWith(":") and reply.length <= 21) => throw RedisError "Expected an integer reply"
-    let value = reply->slice(1)->toInt(0)
-    if reply != ":{value}" => throw RedisError "Invalid integer encoding"
-    return value
+/// Counts up in one step and returns the new number. A key that is not there starts at 0.
+@throws(RedisError)
+export fn increment(key: Key, by: int = 1): int => one(["redis.increment", "{key}", "{by}"])->toInt(0)
+
+/// Adds a text to the end of a list and returns how many it has now.
+@throws(RedisError)
+export fn append(key: Key, value: string): int => one(["redis.append", "{key}", value])->toInt(0)
+
+/// Takes the first text out of a list, or null when it is empty. Of many callers one gets it.
+@throws(RedisError)
+export fn takeFirst(key: Key): string? => maybe(["redis.takeFirst", "{key}"])
+
+/// Part of a list, without taking anything out.
+@throws(RedisError)
+export fn items(key: Key, from: Position = 0, limit: PageSize = 100): list<string> {
+    return asked(["redis.items", "{key}", "{from}", "{limit}"])
 }

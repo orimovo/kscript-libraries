@@ -25,7 +25,7 @@ echo "{winner} threw {dice}, then drew {cards[0]}"
 | Source | The system's own generator, for every call. There is no other to fall back on |
 | Your own files | Need no right |
 | A package | Needs `"random"` in the `host` list of its entry in your `kscript.json`, or its call is `KS_GRANT` |
-| `int(6, 1)`, `pick([])`, more than 1,024 bytes | `KS_ARGUMENT` |
+| `int(6, 1)`, `pick([])`, a token of 0 or of more than 1,024 bytes | `RandomError`. `random.pick(names) catch random.RandomError => "nobody"` goes on |
 
 ## In a test
 

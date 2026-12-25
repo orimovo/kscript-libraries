@@ -1,6 +1,11 @@
 use super::{BIND, INVALID, Storage};
 use std::path::PathBuf;
 
+#[path = "tests_atomic.rs"]
+mod atomic;
+#[path = "tests_change.rs"]
+mod change;
+
 struct Scratch(PathBuf);
 
 impl Scratch {
@@ -286,7 +291,9 @@ fn do_not_adopt_existing_databases() {
     }
     db.execute_batch("CREATE TABLE sentinel(v INTEGER); INSERT INTO sentinel VALUES (7)")
         .unwrap();
-    assert!(matches!(Storage::open(&path), Err("invalid_database")));
+    let mut storage = Storage::open(&path).unwrap();
+    let migrate = call(&mut storage, FIRST);
+    assert_eq!(migrate.unwrap_err(), "not_adopted");
     for (sql, expected) in [("PRAGMA application_id", 0), ("SELECT v FROM sentinel", 7)] {
         assert_eq!(
             db.query_row(sql, [], |r| r.get::<_, i32>(0)).unwrap(),

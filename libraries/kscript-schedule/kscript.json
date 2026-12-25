@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "kscript/schedule",
   "kind": "library",
-  "version": "0.1.0-rc.3",
+  "version": "0.1.0-rc.5",
   "exports": { ".": "src/index.kscript" },
   "dependencies": {
     "kscript/calendar": {"shared": true},
