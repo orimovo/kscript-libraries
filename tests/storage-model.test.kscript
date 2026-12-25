@@ -36,7 +36,9 @@ let create = "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT UNIQUE NOT 
 let keyed = ["CREATE TABLE tags (label TEXT PRIMARY KEY, name TEXT NOT NULL)", "CREATE TABLE tickets (ref TEXT PRIMARY KEY, name TEXT NOT NULL)"]
 let dialect = sql.dialect()
 let rules = [Item->schema(dialect)]
-let plan = [sql.migration(1, [create], ["DROP TABLE books"]), sql.migration(2, keyed, ["DROP TABLE tickets", "DROP TABLE tags"]), sql.migration(3, rules, ["DROP TABLE items"]), sql.migration(4, [Account->schema(dialect)], ["DROP TABLE accounts"]), sql.migration(5, [BlogPost->schema(dialect)], ["DROP TABLE blog_posts"])]
+// SQL that a model built goes in a migration value made by hand: sql.migration()
+// takes only written SQL.
+let plan = [sql.migration(1, [create], ["DROP TABLE books"]), sql.migration(2, keyed, ["DROP TABLE tickets", "DROP TABLE tags"]), {version: 3, up: rules, down: ["DROP TABLE items"]}, {version: 4, up: [Account->schema(dialect)], down: ["DROP TABLE accounts"]}, {version: 5, up: [BlogPost->schema(dialect)], down: ["DROP TABLE blog_posts"]}]
 assert(sql.migrate(plan).version == 5)
 assert([BlogPost.table, HTTPLog.table, Oauth2Token.table, Category.table] == ["blog_posts", "http_logs", "oauth2_tokens", "categories"])
 assert(Book.table == "books")
@@ -78,8 +80,15 @@ assert(Ticket->bind(ticket)?.name == "T")
 assert(Ticket->bind("not-a-uuid") == null)
 // The database keeps the rules SQL can express, also for other programs.
 let first = Item->create(id: 1, code: "abc", level: 3, mode: "read", note: null)
-for row in ["2, 'ab', 3, 'read'", "2, 'abcdef', 3, 'read'", "2, 'bad', 3, 'read'", "2, 'it''s', 3, 'read'", "2, 'xyz', 0, 'read'", "2, 'xyz', 6, 'read'", "2, 'xyz', 3, 'delete'"] {
-    assert(sql.execute("INSERT INTO items (id, code, level, mode) VALUES ({row})").code == "sql_constraint")
+// rules() is open to the program, so a term that it made up is never SQL.
+fn forgedRefused(): bool {
+    let done = Item->rules([".code", ".level", "; DROP TABLE items"])->update(1, code: "xyz") catch ModelError => return true
+    return false
+}
+assert(forgedRefused())
+assert(Item->find(1)?.code == "abc")
+for row in [[2, "ab", 3, "read"], [2, "abcdef", 3, "read"], [2, "bad", 3, "read"], [2, "it's", 3, "read"], [2, "xyz", 0, "read"], [2, "xyz", 6, "read"], [2, "xyz", 3, "delete"]] {
+    assert(sql.execute("INSERT INTO items (id, code, level, mode) VALUES ($1, $2, $3, $4)", params: row).code == "sql_constraint")
 }
 assert(sql.execute("INSERT INTO items (id, code, level, mode) VALUES (2, 'xyz', 3, 'read')").ok)
 let known = Item.rules ?? {}

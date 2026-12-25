@@ -33,7 +33,7 @@ migration numbered {
     numberKey("books")
 }
 let step = migration.plan([numbered], sql.dialect())[0]
-let more = [plan, [sql.migration(3, step.up, step.down)]]->flatten()
+let more = [plan, [step->merge({version: 3})]]->flatten()
 assert(sql.execute("INSERT INTO books VALUES (6, 'Old', NULL, true, 'a@b.test', $1, 'old')", params: [ref]).ok)
 if sql.dialect() == "postgres" {
     let failed = add(title, owner, ref, label) catch Unavailable => err.code
@@ -72,19 +72,12 @@ assert(sql.executeReturning("UPDATE books SET title='x'").code == "invalid_sql")
 // A reply that fits the provider can still be too large for a script once
 // every row repeats its column names. The write must not survive that.
 // PostgreSQL cuts names at 63 bytes, so long values carry the rest of the size.
-var columns = "title AS a"
-for i in 0..99 { columns = columns + ", title AS c{i}" + "x"->repeat(55) }
-let head = "INSERT INTO books (id, title, published, owner, ref, label) VALUES "
-let pad = "t"->repeat(100)
-var values = "(101, '{pad}101', true, 'o', 'r', 'l')"
-for i in 102..171 { values = values + ", ({i}, '{pad}{i}', true, 'o', 'r', 'l')" }
-let wide = sql.executeReturning("{head}{values} RETURNING {columns}")
+// storage.py writes these two out: SQL stands written in a program.
+let wide = sql.executeReturning("WIDE_INSERT")
 assert(not wide.ok and wide.code == "sql_limit")
 assert(sql.query("SELECT id FROM books WHERE id > 100").rows == [])
 // Under the limit still loads in the script.
-var most = "(101, '{pad}101', true, 'o', 'r', 'l')"
-for i in 102..151 { most = most + ", ({i}, '{pad}{i}', true, 'o', 'r', 'l')" }
-let fits = sql.executeReturning("{head}{most} RETURNING {columns}")
+let fits = sql.executeReturning("FITTING_INSERT")
 assert(fits.ok and fits.rows.length == 50)
 // A stored value that does not fit the model is not handed on.
 let broken = Book->find(101) catch Unavailable => err.code

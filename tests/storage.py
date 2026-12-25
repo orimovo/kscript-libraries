@@ -18,6 +18,16 @@ import newer
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def written(source):
+    """The large statements of the test, written out as a program has them."""
+    columns = ["title AS a"] + [f"title AS c{i}" + "x" * 55 for i in range(99)]
+    for name, end in (("WIDE_INSERT", 171), ("FITTING_INSERT", 151)):
+        rows = [f"({i}, '{'t' * 100}{i}', true, 'o', 'r', 'l')" for i in range(101, end)]
+        source = source.replace(name, "INSERT INTO books (id, title, published, owner, ref, label) VALUES "
+                                + ", ".join(rows) + " RETURNING " + ", ".join(columns))
+    return source
+
+
 def check(cli, provider, work, name="storage.test.kscript"):
     deps = {}
     for slug in ("service", "sql", "orm", "migration", "database"):
@@ -27,7 +37,7 @@ def check(cli, provider, work, name="storage.test.kscript"):
         deps[f"kscript/{slug}"] = {"path": folder}
     app = work / "kscript.json"
     entry = work / name
-    shutil.copyfile(ROOT / "tests" / name, entry)
+    entry.write_text(written((ROOT / "tests" / name).read_text(encoding="utf-8")), encoding="utf-8")
     service = Path(shutil.copy2(provider, work))
     config = work / "kscript-services.json"
     config.touch(mode=0o600)

@@ -112,9 +112,7 @@ let me = User->with([.following, .followers])->find(1) ?? throw NotFound "No use
 assert(ids(me.following->all()) == [2] and ids(me.followers->all()) == [3])
 
 // More links than one answer holds, for two owners that share rows.
-for part in (100..3100)->chunk(400) {
-    assert(sql.execute("INSERT INTO tags (id, name, note) VALUES " + part->map(fn(id) => "({id}, 't', 'n')")->join(", ")).ok)
-}
+assert(sql.execute("INSERT INTO tags (id, name, note) WITH d(i) AS (VALUES (0), (1), (2), (3), (4), (5), (6), (7), (8), (9)), n(id) AS (SELECT a.i * 1000 + b.i * 100 + c.i * 10 + e.i FROM d a, d b, d c, d e) SELECT id, 't', 'n' FROM n WHERE id >= 100 AND id <= 3099").ok)
 assert(sql.execute("INSERT INTO posts (id, title) VALUES (50, 'x'), (51, 'y')").ok)
 assert(sql.execute("INSERT INTO post_tag (post, tag) SELECT p.id, t.id FROM tags AS t CROSS JOIN posts AS p WHERE t.id >= 100 AND p.id >= 50").ok)
 for post in Post->with([.tags], from: Tag->orderBy(.name)->latest())->where(.id >= 50)->rows(10) {
