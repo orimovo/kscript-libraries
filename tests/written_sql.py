@@ -1,7 +1,8 @@
 """Text that a program built is no SQL, through any function that takes SQL.
 
 The list of those functions is read out of the packages: a new text parameter is
-either marked `written` and has a call below, or is named in NOT_SQL.
+either marked `written` and has a call below, or is named in NOT_SQL. One that
+takes a list, a map or any value is named in UNMARKED or BOUND.
 """
 import json
 import re
@@ -50,6 +51,24 @@ NOT_SQL = set("""
     orm.schema.dialect sql.adopt.ending
 """.split())
 
+# A list, map or value of any type can hold text too. These take migrations and
+# their losses, which the compiler does not check: see docs/security.md of KScript.
+UNMARKED = set("""
+    database.migrate.migrations migration.after.op migration.after.state
+    migration.losses.migrations migration.plan.migrations migration.replay.migrations
+    migration.reversed.op migration.reversed.state sql.change.losses sql.change.migrations
+    sql.migrate.migrations sql.rollback.migrations sql.status.migrations sql.verify.migrations
+""".split())
+
+# The same types where every text in them is bound or quoted.
+BOUND = set("""
+    migration.modifyDefault.value migration.modifyFill.value orm.askExists.except
+    orm.askExists.values orm.askFree.except orm.askFree.values orm.delete.id orm.find.id
+    orm.link.id orm.link.other orm.model.fields orm.paginate.page orm.unlink.id
+    orm.unlink.other orm.update.id sql.execute.params sql.executeReturning.params
+    sql.query.params sql.statement.params
+""".split())
+
 
 def parameters(source):
     """(function, parameter, type) of every exported function."""
@@ -82,7 +101,7 @@ def parameters(source):
 
 
 def exported_text():
-    marked, plain = set(), set()
+    marked, plain, open_kinds = set(), set(), set()
     for package in PACKAGES:
         folder = ROOT / "libraries" / f"kscript-{package}"
         manifest = json.loads((folder / "kscript.json").read_text(encoding="utf-8"))
@@ -91,13 +110,17 @@ def exported_text():
                 if re.search(r"\bstring\b", kind):
                     found = marked if kind.startswith("written ") else plain
                     found.add(f"{package}.{function}.{name}")
-    return marked, plain
+                elif re.search(r"\b(any|map|list(?!<))\b", kind):
+                    open_kinds.add(f"{package}.{function}.{name}")
+    return marked, plain, open_kinds
 
 
 def check(cli, work):
-    marked, plain = exported_text()
+    marked, plain, open_kinds = exported_text()
     assert marked == set(CALLS), ("marked parameters changed", marked ^ set(CALLS))
     assert plain == NOT_SQL, ("say whether these take SQL", plain ^ NOT_SQL)
+    known = UNMARKED | BOUND
+    assert open_kinds == known, ("say whether these can hold SQL", open_kinds ^ known)
 
     deps = {}
     for slug in ("service", *PACKAGES):
