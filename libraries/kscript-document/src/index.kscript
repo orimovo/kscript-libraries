@@ -993,7 +993,7 @@ export const MOST_TOKENS: int = 9000
 export const MOST_NEST: int = 12
 // Each piece of a link holds its address: the bytes of all of them together.
 @internal
-export const MOST_LINKED: int = 400000
+export const MOST_LINKED: int = 200000
 
 // The text in pieces that lose nothing: a command as `\section*`, a mark such
 // as `\{` or `$`, a line end, and the words between. An empty one stands at the
@@ -1700,7 +1700,7 @@ fn latexCost(reading: Reading): Cost {
 /// Text of a whole `.tex` file works too: `\documentclass` and `\usepackage` are passed over. Nothing in it runs or reads a file.
 /// A figure takes its picture from `pictures`, by the name in `\includegraphics`, and holds nothing but it, its caption and label. `down` lowers the headings by that many levels.
 /// Throws DocumentError for a command or environment that is not read, with its line, and TooLarge over 65,536 characters, 9,000 commands, braces and lines,
-/// 40,000 letters in formulas or 400,000 bytes of link addresses.
+/// 40,000 letters in formulas or 200,000 bytes of link addresses.
 @example {
     let doc = document.new(numbered: true)->latex('\section{Bees} We counted \textbf{40}.')
     assert(doc->toText() == "1 Bees\n======\n\nWe counted 40.\n")

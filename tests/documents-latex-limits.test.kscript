@@ -40,6 +40,8 @@ for unit in ["\\(", "\\[", "$", "\\begin\{", "\\url\{", "\\href\{a}\{", "%$\n\\(
 }
 assert(wrong("\\begin\{"->repeat(2000) + "\}"->repeat(2000)) >= 0)
 assert(wrong("\\href\{https://a.org}\{"->repeat(1400) + "\}"->repeat(1400)) >= 0)
+// Many short pieces of a link reach the step limit before the value limit.
+assert(large("\\href\{https://a.org/" + "x"->repeat(30) + "}\{" + "a\\\\"->repeat(4400) + "}") == "bytes of link addresses")
 // A figure holds an image, a caption and a label. Anything else would be lost.
 fn refused(inside: string, picture: bytes): bool {
     try { read("\\begin\{figure}" + inside + "\\end\{figure}", {"owl.png": picture}) } catch document.DocumentError as err { return true }
