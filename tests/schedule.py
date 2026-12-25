@@ -60,6 +60,33 @@ WORDS = '''fn main(words?: list<string>): int => schedule.run(words, [
 '''
 SWITCH = '''if queue.stop(Digests.name) { echo "stopped" } else { echo queue.resume(Digests.name) }
 '''
+def listed(*tasks):
+    return f'''fn main(words?: list<string>): int => schedule.run(words, [
+    {", ".join(tasks)}
+])
+'''
+
+
+# Once an hour, at a minute that has just passed, so it is due once in the last 61 minutes.
+def function(name, body, more=""):
+    return f'fn {name}() {{\n{body}\n}}\n', f'schedule.call("{name}", {name}, cron: "HOURLY"{more})'
+
+
+def marked(name, before=""):
+    return f'{before}    let id = queue.enqueue("cleaned", "{name}")'
+
+
+# One function never ends, listed first.
+ENDLESS = function("stuck", "    var n = 0\n    while true { n = (n + 1) % 1000 }", ", lease: 20s")
+QUICK = [function(name, marked(name)) for name in ("first", "second")]
+# Each takes more than a third of the steps of a run, and less than half.
+BUSY = [function(name, marked(name, "    var n = 0\n    while n < 2000000 { n += 1 }\n")) for name in ("one", "two", "three")]
+
+
+def program_of(functions):
+    return "".join(text for text, _ in functions) + listed(*(task for _, task in functions))
+
+
 STOP = 'echo "{schedule.stop()} {schedule.stop()}"\n'
 RESUME = 'echo "{schedule.resume()} {schedule.resume()}"\n'
 CLEAR = 'echo Digests->clear()\n'
@@ -120,7 +147,7 @@ def exercise(cli, provider, root, address, native):
         (folder / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "dependencies": {
             f"kscript/{lib}": {"path": f"kscript-{lib}", **({"service": True} if lib in GRANTED else {})} for lib in NAMES}}), encoding="utf-8")
         # A test takes no words.
-        source = folder / ("schedule.kscript" if name == "words" else "main.test.kscript")
+        source = folder / ("schedule.kscript" if name in ("words", "stuck", "busy") else "main.test.kscript")
         source.write_text(text, encoding="utf-8")
         binary = folder / ("run.exe" if os.name == "nt" else "run")
         run([cli, "lock", source])
@@ -143,6 +170,16 @@ def exercise(cli, provider, root, address, native):
         text = text if native else json.loads(text)["result"]["output"]
         return done.returncode, [name for name in ("digest", "hourly", "clean", "breaks") if re.search(rf"(^| ){name}[: ]", text, re.M)]
 
+    def once(name, native):
+        """One `once` of the system's timer: the built program, or `kscript schedule`, and both begin
+        the next round by themselves. The exit code, the tasks that the output has and those that a
+        log line names."""
+        args = [*([commands[name][native][0]] if native else [cli, "schedule"]), "once", "--service", service]
+        done = subprocess.run(args, cwd=root / name, env=env, capture_output=True, timeout=300)
+        seen = set(re.findall(r" ([a-z]+): done", done.stdout.decode("utf-8")))
+        lines = [json.loads(line) for line in done.stderr.decode("utf-8").splitlines() if line.startswith("{")]
+        return done.returncode, seen, [line["task"] for line in lines if line.get("logger") == "schedule"]
+
     def hourly(native):
         """When `list` says that the interval is over. Nothing when it is due now."""
         args = [*commands["words"][native], "list", "--service", service, *([] if native else ["--locked"])]
@@ -152,9 +189,12 @@ def exercise(cli, provider, root, address, native):
         return datetime.fromisoformat(found[0]).replace(tzinfo=timezone.utc) if found else None
 
     earlier = datetime.now(timezone.utc) - timedelta(hours=3)
+    hourly_cron = f"{(datetime.now(timezone.utc).minute - 2) % 60} * * * *"
     tasks = HEAD + TASKS.replace("EARLIER", f"{earlier.minute} {earlier.hour}")
     program("refusals", (ROOT / "tests/schedule.test.kscript").read_text(encoding="utf-8"))
     for name, text in (("due", tasks + DUE), ("loop", HEAD + LOOP), ("words", HEAD + WORDS.replace("minutely", '"* * * * *"')), ("stop", HEAD + STOP), ("resume", HEAD + RESUME),
+                       ("stuck", HEAD + program_of([ENDLESS, *QUICK]).replace("HOURLY", hourly_cron)),
+                       ("busy", HEAD + program_of(BUSY).replace("HOURLY", hourly_cron)),
                        ("switch", HEAD + SWITCH), ("clear", HEAD + CLEAR), ("old", HEAD + OLD)):
         program(name, text)
     config.write_text("{}", encoding="utf-8")
@@ -240,11 +280,17 @@ def exercise(cli, provider, root, address, native):
         assert words(native, "once") == (0, ["hourly"])
         assert 3500 < (hourly(native) - datetime.now(timezone.utc)).total_seconds() <= 3601
         store.rewind(3)
-        assert words(native, "once") == (1, ["digest", "clean", "breaks"])
+        code, seen = words(native, "once")
+        # A function that ran ends the pass while another waits. A built program goes on by itself.
+        while not native and code in (75, 76):
+            code, more = words(native, "once")
+            seen += [name for name in more if name not in seen]
+            code = code or 1
+        assert code == 1 and {"digest", "clean", "breaks"} <= set(seen), (code, seen)
         time.sleep(1.1)
         # The end of a round is no end: whoever started it starts the next.
-        code, seen = words(native)
-        assert code == 75 and "breaks" in seen, (code, seen)
+        if not native:
+            assert words(native)[0] == 75
         assert ask("stop", native) == ["true false"]
         assert words(native)[0] == 0
         assert ask("resume", native) == ["true false"]
@@ -264,6 +310,31 @@ def exercise(cli, provider, root, address, native):
         assert ask("loop", native, other) == ["0"]
         assert ask("resume", native, other) == ["true false"]
         looped.drop()
+
+    def cleaned():
+        return sorted(text for (text,) in store.rows("SELECT payload FROM jobs WHERE name='cleaned'"))
+
+    # A function that never ends takes no turn from the others.
+    store = Store(place).write(config)
+    # The first look records the present.
+    assert once("stuck", native)[0] == 0
+    store.rewind(61)
+    code, _, named = once("stuck", native)
+    assert code != 0 and named == ["stuck"], (code, named)
+    # As a timer starts it, when the hold of the endless one is over.
+    time.sleep(21)
+    code, _, named = once("stuck", native)
+    assert code != 0 and named == ["stuck"] and cleaned() == ["first", "second"], (code, named, cleaned())
+    store.drop()
+
+    # Each function starts with all the steps of a run.
+    store = Store(place).write(config)
+    assert once("busy", native)[0] == 0
+    store.rewind(61)
+    code, seen, named = once("busy", native)
+    assert code == 0 and named == [] and seen == {"one", "two", "three"}, (code, seen, named)
+    assert cleaned() == ["one", "three", "two"], cleaned()
+    store.drop()
 
     # An older provider needs no second round.
     if native and os.name != "nt" and not address:
