@@ -13,6 +13,10 @@ on:
         description: "Publish this exact main commit. Set by the Cut release workflow"
         type: string
         default: ""
+      compiler:
+        description: "Test with this branch of kscript-lang in place of its main. Never publishes"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -41,12 +45,18 @@ jobs:
             echo "::error::Main moved after the release preview, or this is not main. Run Cut release again."
             exit 1
           fi
+      # What is published was tested with the main of kscript-lang, never with a branch.
+      - name: Refuse another compiler for a run that can publish
+        if: inputs.compiler != '' && (github.ref == 'refs/heads/main' || inputs.stable_editor || inputs.release_sha != '')
+        run: |
+          echo "::error::Only the test run of a branch can use another compiler."
+          exit 1
       # kscript-lang main is already gated by its own CI. Resolve it once so
       # every job in this run builds and filters against the same commit.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: orimovo/kscript-lang
-          ref: main
+          ref: ${{ inputs.compiler || 'main' }}
           path: compiler
           persist-credentials: false
       - id: compiler
