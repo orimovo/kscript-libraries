@@ -38,7 +38,7 @@ One line in `kscript.json` is worth adding. It lets a browser keep the script, w
 
 `kscript/routes` sends a page with a live component under a policy that also allows the scripts and requests of the same site. Inline scripts and other sites stay refused. A page without one keeps the [strict policy](../kscript-http/README.md). ⚠️ A `Content-Security-Policy` in [`headers`](../kscript-http/README.md#for-every-answer) of `kscript.json` replaces both. Give it `script-src 'self'` and `connect-src 'self'`, or the components work without their script.
 
-On such a page the browser runs the scripts of your site, which are the `.js` files of `--public`. A file that you send with `routes.file` or `routes.bytes` is never one of them, whatever a visitor called it. ⚠️ So do not copy files of visitors into `--public`.
+On such a page the browser runs the scripts of your site, which are the `.js` files of `--public`. A file that you send with `routes.file` or `routes.bytes` is never one of them. ⚠️ So do not copy files of visitors into `--public`.
 
 ## What you write
 
@@ -373,14 +373,14 @@ A press posts to the page itself. The [page function](../kscript-routes/README.m
 | Only fields that changed travel, signed, in the page | What the page passed in is read again each time |
 | What the page passed in and an action reads must still be the same | Else 409. `Row(id: 1)` never removes the row that took its place. Name the field that says which record it is `id`, or let its name end in `Id` |
 | The text is bound to the component, the page and the person | A person is a cookie whose name ends in `session`, `sessionid`, `sessid`, `sid`, `auth`, `token` or `guest`, that of `kscript/auth` or `kscript/session`, or the `Authorization` header |
-| ⚠️ With a session cookie of another name, a page is not bound to a person | Somebody who has a copy of it can press it, with their own rights |
+| ⚠️ Give your session cookie one of those names | Only such a cookie, or the `Authorization` header, binds a page to a person |
 | ⚠️ A page with a form never sends `Referrer-Policy: no-referrer` | The browser then posts `Origin: null` and the application answers 403, with or without the client |
 | ⚠️ A cookie of those names that changes with every page | Every press is then refused. Keep its value for the session |
 | At most 16 KiB for each component, for 12 hours | Keep an id in a field, and read the rest when the page is drawn |
 | ⚠️ A page of at most 1 MiB, with at most 256 changed components | A larger page is a 500. Show long lists in parts. Above 256, the others start again |
 | ⚠️ The text is signed, not secret | A person can read a changed field in the source of the page |
 | A `hidden` field, a `private` one and a model that is not `exposed` never travel | The build says so, and names the field |
-| ⚠️ Inside the 12 hours a page can be sent again | It is checked against the data of that moment. Pass a revision for a change that may happen once, as the [issue tracker](../../examples/issues-web/README.md) does |
+| ⚠️ Pass a revision for a change that may happen once, as the [issue tracker](../../examples/issues-web/README.md) does | A page holds for 12 hours, and each press is checked against the data of that moment |
 
 The key is made at each start. With more than one process, or to keep pages open over a restart, set `KSCRIPT_SECRET` to at least 32 random bytes. A short one stops the start.
 

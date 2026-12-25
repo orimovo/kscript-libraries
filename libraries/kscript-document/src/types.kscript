@@ -43,7 +43,7 @@ export struct Table { columns: int, cells: list<string>, marked: map, align: str
 /// `kind` is `png` or `jpeg`, `width` and `height` are in pixels. `share` is a part of the text width, or 0 for the size of the picture.
 export struct Picture { data: bytes, kind: string, width: int, height: int, alt: string, caption: list<Span>, share: float, path: string, align: Align, id: string, number: int }
 
-/// A part of a document. `number` is empty or 0 until `settled` counts it.
+/// A part of a document. `number` is empty or 0 until `settled` counts it, and -1 on a formula that is to have a number without an id.
 export enum Part {
     heading(spans: list<Span>, level: int, id: string, number: string, counted: bool)
     text(spans: list<Span>, align: string)

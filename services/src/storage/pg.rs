@@ -160,6 +160,9 @@ fn error(e: postgres::Error) -> &'static str {
         Some(code) if code.starts_with("23") => "sql_constraint",
         Some("55P03" | "40P01" | "40001") => "sql_busy",
         Some("57014") => LIMIT,
+        Some("42P01") => "sql_no_table",
+        Some("42703") => "sql_no_column",
+        Some("42601") => "sql_syntax",
         _ if e.is_closed() => UNAVAILABLE,
         _ => ERROR,
     }

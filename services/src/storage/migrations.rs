@@ -1,5 +1,5 @@
 use super::adopt::words;
-use super::{Driver, INVALID, Iter, Result, Value, count, sql};
+use super::{Driver, INVALID, Iter, Result, UNAVAILABLE, Value, count, sql};
 use sha2::{Digest, Sha256};
 
 const STALE: &str = "stale_schema";
@@ -37,6 +37,24 @@ struct Change<'a> {
     /// A query that finds a row when this version would lose data, unless the
     /// person said yes to it.
     losses: Vec<(usize, &'a str)>,
+    /// `sql.apply`: a statement that fails is named in the reply.
+    told: bool,
+}
+
+/// The place of the statement that stopped a version, from 1, and why.
+type Stopped = (usize, &'static str);
+
+impl Change<'_> {
+    /// `sql.apply` says which statement stopped the change, in a reply that
+    /// the caller undoes. A database that is busy or gone answers with its
+    /// code, as for any request: it is tried again.
+    fn stopped(&self, version: usize, (step, code): Stopped) -> Result<Vec<String>> {
+        if !self.told || matches!(code, "sql_busy" | UNAVAILABLE) {
+            return Err(code);
+        }
+        let failed = ["failed", &version.to_string(), &step.to_string(), code];
+        Ok(failed.map(str::to_owned).to_vec())
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -50,7 +68,7 @@ enum Action {
 }
 
 impl<'a> Change<'a> {
-    fn parse(fields: &mut Iter<'a, String>) -> Result<Self> {
+    fn parse(fields: &mut Iter<'a, String>, told: bool) -> Result<Self> {
         let action = match fields.next().map(String::as_str) {
             Some("up") => Action::Up,
             Some("down") => Action::Down,
@@ -74,6 +92,7 @@ impl<'a> Change<'a> {
             from,
             take,
             losses,
+            told,
         })
     }
 }
@@ -152,19 +171,22 @@ fn record(db: &mut impl Driver, version: usize, checksum: &str) -> Result<()> {
     Ok(())
 }
 
-fn run(db: &mut impl Driver, statements: &[&str]) -> Result<()> {
+fn run(db: &mut impl Driver, statements: &[&str]) -> std::result::Result<(), Stopped> {
     let mut at = 0;
     while let Some(text) = statements.get(at) {
         at += 1;
+        let step = at;
+        let here = |code| (step, code);
         let Some(dropped) = rebuilt(text) else {
-            db.execute(text, &[])?;
+            db.execute(text, &[]).map_err(here)?;
             continue;
         };
         let rest = &statements[at..];
         let len = rest.iter().position(|text| text.starts_with(RENAME));
-        let len = len.ok_or(INVALID)?;
+        let len = len.ok_or(INVALID).map_err(here)?;
         let table = rest[len][RENAME.len()..].trim_matches('"');
-        db.rebuild(table, dropped, &rest[..len], rest[len])?;
+        db.rebuild(table, dropped, &rest[..len], rest[len])
+            .map_err(here)?;
         at += len + 1;
     }
     Ok(())
@@ -184,7 +206,7 @@ fn tables(db: &mut impl Driver) -> Result<Vec<String>> {
 impl<'a> Plan<'a> {
     pub(super) fn parse(op: &'a str, fields: &mut Iter<'a, String>) -> Result<Self> {
         let change = match op {
-            "sql.change" => Some(Change::parse(fields)?),
+            "sql.change" | "sql.apply" => Some(Change::parse(fields, op == "sql.apply")?),
             _ => None,
         };
         let mut steps = Vec::new();
@@ -319,7 +341,9 @@ impl<'a> Plan<'a> {
                 }
                 for (index, step) in self.steps.iter().enumerate().skip(from) {
                     lose(db, index + 1)?;
-                    run(db, &step.up)?;
+                    if let Err(stopped) = run(db, &step.up) {
+                        return change.stopped(index + 1, stopped);
+                    }
                     record(db, index + 1, &step.checksum())?;
                 }
                 current = Some(self.steps.len());
@@ -332,7 +356,9 @@ impl<'a> Plan<'a> {
                 }
                 for version in (to + 1..=from).rev() {
                     lose(db, version)?;
-                    run(db, &self.steps[version - 1].down)?;
+                    if let Err(stopped) = run(db, &self.steps[version - 1].down) {
+                        return change.stopped(version, stopped);
+                    }
                     db.execute(
                         "DELETE FROM _kscript_migrations WHERE version = $1",
                         &[Value::Int(version as i64)],
@@ -434,7 +460,7 @@ impl<'a> Plan<'a> {
                 if current == 0 || current != self.steps.len() {
                     return Err(STALE);
                 }
-                run(db, &self.steps[current - 1].down)?;
+                run(db, &self.steps[current - 1].down).map_err(|(_, code)| code)?;
                 if rows[(current - 1) * 3 + 2] != format!("t{}", schema(db)?) {
                     return Err(STALE);
                 }
@@ -446,7 +472,7 @@ impl<'a> Plan<'a> {
             }
             _ => {
                 for (index, step) in self.steps.iter().enumerate().skip(current) {
-                    run(db, &step.up)?;
+                    run(db, &step.up).map_err(|(_, code)| code)?;
                     record(db, index + 1, &step.checksum())?;
                 }
                 Ok(self.steps.len() as u64)

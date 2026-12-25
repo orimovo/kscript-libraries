@@ -101,7 +101,42 @@ export interface Progress { version: int, waiting: list<string> }
 
 // The compiler fills both in with what the project has.
 fn migrationFiles(): list<map> => projectBlocks("migrations")
+fn seederFiles(): list<map> => projectBlocks("seeders")
 fn modelBlocks(): list<map> => projectBlocks("kscript/orm")
+
+/// What fills the database. A file in `database/seeders` exports one: `export seeder books { fn run() { .. } }`.
+export interface Seeder { name: string }
+
+/// Start a seeder with the given name.
+export fn block(name: string): Seeder => {name: name}
+
+/// A seeder says what it saves in `fn run()`, with models or SQL.
+export fn requiredRun(self: Seeder) {}
+
+/// Runs the seeders of `database/seeders` in the order of their file names, or only the one of the file `name`, and gives the names that ran. It stops at the first that throws, and what was saved before stays.
+export fn seed(name: string? = null): list<string> {
+    let list = blocks()
+    if inspected(list).ran.length < list.length => throw {type: "MigrationError", message: "Migrations wait. Run them first", code: "waiting"}
+    var names: list<string> = []
+    for item in chosen(name) {
+        planted(item)
+        names = names->push(item.file)
+    }
+    return names
+}
+
+fn chosen(name: string?): list<map> {
+    let files = seederFiles()
+    if name == null { return files }
+    let found = files->filter(fn(item: map): bool => item.file == name)
+    if found->isEmpty() => throw {type: "MigrationError", message: "There is no seeder {name} in database/seeders", code: "seeder"}
+    return found
+}
+
+fn planted(item: map) {
+    let seeder: Seeder = item.block
+    seeder->run()
+}
 
 fn blocks(): list => migrationFiles()->map(fn(item: map): any => item.block)
 fn nameOf(files: list<map>, at: int): string => at < files.length ? files[at].file : "number {at + 1}"
@@ -138,6 +173,9 @@ fn problem(code: string): map {
         denied: "Name the program that opens the database: --service FILE",
         invalid_sql: "A statement does something that a migration may not do, such as a PRAGMA, a trigger or two statements in one text",
         sql_busy: "Somebody else is writing to the database. Try again",
+        sql_no_table: "A statement names a table that is not there",
+        sql_no_column: "A statement names a column that is not there",
+        sql_syntax: "The database cannot read a statement",
         sql_limit: "The migrations are too long for one run, or one took too long",
         stale_schema: "The migrations or the tables changed while this ran. Look with: kscript db status",
         sql_constraint: "A row that is there does not fit the new tables. Give it a value first, or use ->fill(..)",
@@ -158,6 +196,12 @@ fn changed(action: sql.Action, list: list, now: sql.Status, to: int, lose: list<
     if done.ok { return [] }
     if done.code != "refused" {
         let failed = problem(done.code)
+        // Never the database's own text, which can quote a row.
+        if done.at > 0 {
+            let files = migrationFiles()
+            let file = files.length == list.length ? nameOf(files, done.at - 1) : "Migration {done.at}"
+            throw failed->set("message", "{file}, statement {done.step}: {failed.message} ({done.code})")
+        }
         let name = action == "up" and not dry ? stopped(list, now, to) : ""
         throw failed->set("message", name == "" ? failed.message : "{name}: {failed.message}")
     }
@@ -187,11 +231,13 @@ fn usage(): string => [
     "  make [NAME]            Write a migration for what changed in the models",
     "  check                  Fail when something waits, or the models changed",
     "  fresh                  Drop every table and run all migrations again",
+    "  seed [NAME]            Fill the database: every seeder, or one",
     "  adopt                  Start with a SQLite file that has tables already",
     "",
     "  --plan                 Show what would happen and change nothing",
     "  --lose NAME            Yes, delete this: a table or books.note",
     "  --production           Yes, change a database on another machine",
+    "  --seed                 With migrate and fresh: run the seeders afterwards",
     "  --models               With check: look at the models only, without a database",
     "  --empty                With make: a file to write your own SQL in",
     "",
@@ -211,24 +257,27 @@ fn said(lines: list<string>, exitCode: int = 0): map => {text: lines->join("\n")
 export fn command(words: list<string>): map {
     let given = words->first() ?? "help"
     let options = parsed(words->skip(1))
-    if options == null or not (given in ["status", "migrate", "rollback", "make", "check", "fresh", "adopt"]) { return said([usage()], exitCode: given in ["help", "--help", "-h"] ? 0 : 2) }
-    let wanted: map = options ?? {}
+    let known = given in ["status", "migrate", "rollback", "make", "check", "fresh", "adopt", "seed"]
+    let wanted: map = options ?? {seed: false, names: []}
+    let misplaced = wanted.seed and not (given in ["migrate", "fresh"]) or given == "seed" and wanted.names.length > 1
+    if options == null or not known or misplaced { return said([usage()], exitCode: given in ["help", "--help", "-h"] ? 0 : 2) }
     try {
         if given == "make" { return make(wanted) }
         if given == "status" { return showStatus() }
         if given == "check" { return check(wanted) }
         if given == "adopt" { return adopt() }
+        if given == "seed" { return sow(wanted) }
         return act(given, wanted)
     } catch MigrationError as failure { return said([failure.message], exitCode: 1) }
 }
 
 fn parsed(words: list<string>): map? {
-    var found = {names: [], lose: [], drop: [], rename: {}, fill: {}, steps: 1, plan: false, production: false, empty: false, models: false}
+    var found = {names: [], lose: [], drop: [], rename: {}, fill: {}, steps: 1, plan: false, production: false, empty: false, models: false, seed: false}
     var i = 0
     while i < words.length {
         let word: string = words[i]
         i += 1
-        if word in ["--plan", "--production", "--empty", "--models"] {
+        if word in ["--plan", "--production", "--empty", "--models", "--seed"] {
             found = found->set(word->slice(2), true)
             continue
         }
@@ -286,13 +335,13 @@ fn act(given: string, options: map): map {
             return said(both(["This would delete every row of:"], done.tables->map(fn(name: string): string => "  {name}"))->push("Nothing was changed. To go on: --lose all"), exitCode: 1)
         }
         if not done.ok => throw problem(done.code)
-        return said(["{word == "" ? "Dropped" : "Would drop"} every table and {word == "" ? "ran" : "run"} {counted(list.length)}"])
+        return followed(["{word == "" ? "Dropped" : "Would drop"} every table and {word == "" ? "ran" : "run"} {counted(list.length)}"], options)
     }
     let from = now.ran.length
     let up = given == "migrate"
     let to = up ? list.length : from - options.steps
     if to < 0 or (not up and options.steps < 1) { return said(["Only {counted(from)} ran"], exitCode: 1) }
-    if from == to { return said(["Nothing waits. {counted(from)} ran"]) }
+    if from == to { return followed(["Nothing waits. {counted(from)} ran"], options) }
     let refused = changed(up ? "up" : "down", list, now, to, options.lose, options.plan)
     if not refused->isEmpty() { return said(refused, exitCode: 1) }
     var lines: list<string> = []
@@ -304,6 +353,38 @@ fn act(given: string, options: map): map {
             let at = files->map(fn(entry: map): string => entry.file)->indexOf(item.file)
             for text in up ? plan[at].up : plan[at].down { lines = lines->push(text->startsWith("REBUILD") ? "  -- Copies a table, and checks every reference at the end" : "  {text}") }
         }
+    }
+    return followed(lines, options)
+}
+
+// --- Seeders ---
+
+fn sow(options: map): map {
+    let files = chosen(options.names->first())
+    let list = blocks()
+    let now = inspected(list)
+    if now.ran.length < list.length { return said(["Migrations wait. Run: kscript db migrate"], exitCode: 1) }
+    if now.remote and not options.production and not options.plan {
+        return said(["This database is on another machine. Look first with --plan, then say --production"], exitCode: 1)
+    }
+    return sown([], files, options.plan)
+}
+
+// What a change said, and after --seed what the seeders did.
+fn followed(lines: list<string>, options: map): map => options.seed ? sown(lines, chosen(null), options.plan) : said(lines)
+
+fn sown(before: list<string>, files: list<map>, plan: bool): map {
+    var lines = before
+    if files->isEmpty() { return said(lines->push("There are no seeders. Write one with: kscript make seeder NAME")) }
+    for item in files {
+        if plan {
+            lines = lines->push("Would seed {item.file}")
+            continue
+        }
+        try { planted(item) } catch failure {
+            return said(both(lines, ["{item.file} failed: {failure.message}", "What was saved before that stays"]), exitCode: 1)
+        }
+        lines = lines->push("Seeded {item.file}")
     }
     return said(lines)
 }

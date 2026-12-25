@@ -1,0 +1,148 @@
+import "kscript/document" as document
+import "kscript/pdf" as pdf
+import "kscript/word" as word
+
+fn read(source: string, pictures: map? = null): document.Document => document.new(numbered: true)->latex(source, pictures: pictures)
+
+// The number of the part that an error names, or -1 without an error.
+fn wrong(source: string): int {
+    try { document.settled(read(source)) } catch document.DocumentError as err { return err.part }
+    return -1
+}
+
+fn large(source: string): string {
+    try { read(source) } catch document.TooLarge as err { return err.unit }
+    return ""
+}
+
+fn has(text: string, piece: string) {
+    if not text->contains(piece) { echo "Missing: {piece}" }
+    assert(text->contains(piece))
+}
+
+let paper: string = ```text
+\documentclass[11pt]{article}
+\usepackage{amsmath}
+\begin{document}
+\tableofcontents
+\section{Gliders}\label{sec:gliders}
+A glider moves \textbf{one \emph{cell}} every \( 4 \)
+generations, or $c/4$ --- see~\ref{sec:methods} and \eqref{eq:growth}.% a note
+It costs \$5 \& 10\% of a \LaTeX{} run.\footnote{Down and to the \texttt{right}.}
+
+``Quoted'' on a \LaTeX\ line,\\
+and a second line to \href{https://example.org/a%20b}{a \textit{site}} and \url{https://example.org/}.
+
+\subsection*{No number}
+\begin{itemize}
+  \item Measure
+  \item Compare
+  \begin{enumerate}
+    \item twice
+  \end{enumerate}
+\end{itemize}
+\subsection{Methods}\label{sec:methods}
+\begin{equation}\label{eq:growth}
+  N(t) = N_0 e^{rt}
+\end{equation}
+\begin{equation}
+  a = b
+\end{equation}
+\begin{equation*}
+  c = d
+\end{equation*}
+\begin{align}
+  x &= 1 \\
+  y &= 2
+\end{align}
+\[ \frac{1}{2} \]
+$$ z^2 $$
+\begin{quote}
+Life is \underline{universal}.
+\end{quote}
+\begin{center}
+Middle.
+\end{center}
+\begin{verbatim}
+  if x < 1 % not a comment
+      \section{not a heading}
+\end{verbatim}
+\hrule
+\bigskip
+\newpage
+The last page.
+\end{document}
+```
+
+let doc = read(paper)
+let markdown = doc->toMarkdown()
+for piece in [
+    "# 1 Gliders", "## No number", "## 1.1 Methods",
+    "](#11-methods)", "It costs \\$5 & 10% of a LaTeX run.",
+    "“Quoted” on a LaTeX", "https://example.org/a%20b", "- Measure", "1. twice", "\\tag\{1}", "\\tag\{2}", "\\tag\{3}",
+    "\\begin\{aligned}", "  if x < 1 % not a comment\n      \\section\{not a heading}", "> Life is universal.", "Middle.", "[^1]: Down and to the `right`."
+] { has(markdown, piece) }
+assert(not markdown->contains("a note") and not markdown->contains("documentclass") and not markdown->contains("\\tag\{4}"))
+assert(not markdown->contains("\n\ngenerations"))
+
+let html = doc->toHtml(fragment: true)
+for piece in ['id="sec-gliders"', '<a href="#sec-methods">1.1</a>', '(<a href="#eq-growth">1</a>)', '<em><strong>cell</strong></em>', '<math', "universal", 'href="https://example.org/a%20b"'] { has(html, piece) }
+has(doc->toLatex(), "\\begin\{equation}")
+assert(pdf.pages(doc) >= 2)
+assert(pdf.bytes(doc)->slice(0, 4)->utf8Text() == "%PDF")
+assert(word.bytes(doc)->slice(0, 2)->utf8Text() == "PK")
+
+// A lone subsection starts at the first level, and `down` lowers what was read.
+has(read('\subsection{Alone}')->toMarkdown(), "# 1 Alone")
+has(document.new()->heading("Top")->latex('\section{Under}', down: 1)->toMarkdown(), "## Under")
+
+// A figure takes its picture from the call, as a text cannot read files.
+let owl = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="->fromBase64() ?? ""->toBytes()
+let figure: string = ```text
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.5\textwidth]{owl.png}
+  \caption{An \textbf{owl}}
+  \label{fig:owl}
+\end{figure}
+See \ref{fig:owl}.
+```
+let drawn = read(figure, {"owl.png": owl})
+has(drawn->toMarkdown(), "![An owl](owl.png)")
+has(drawn->toMarkdown(), "See 1.")
+has(drawn->toHtml(fragment: true), 'See <a href="#fig-owl">1</a>.')
+has(drawn->toLatex(), "0.5\\linewidth")
+assert(wrong(figure) == 1)
+
+// Words: not commands, maths or code.
+assert(read('\section{Two words} We counted \emph{bees} where $n = 40$ in \texttt{x = 1}.')->words() == 7)
+assert(read("\\begin\{verbatim}\na b c\n\\end\{verbatim}")->words() == 0)
+assert(document.new()->markdown("- one **two**\n\n| a | b |\n|---|---|\n| c | d e |\n\nfoo*bar*.")->words() == 8)
+assert(document.new()->text("owl "->repeat(30000))->words() == 30000)
+// A run of spaces, hard ones too, is no more than one list holds.
+assert(document.new()->text("a" + " "->repeat(20000) + "b")->words() == 2)
+assert(read("a" + "\u00a0"->repeat(20000) + "b")->words() == 2)
+
+// Whatever is not read is an error, and nothing is dropped without a word.
+for source in [
+    '\input{secret}', '\def\a{b}', '\begin{tikzpicture}\end{tikzpicture}', '\begin{itemize} One \end{itemize}', '\item One', '\cite{a}',
+    '\textbf{open', 'closed}', '$open', '\( open', '\[ open', '\begin{quote} open', '\begin{quote}\end{center}', '\end{quote}', '\begin{verbatim} open',
+    '\href{javascript:alert(1)}{x}', '\textbf x', '\ref{nothing}', '\section{}', 'a \- b', 'a \begin{quote}', '\textbf{\section{a}}',
+    '\begin{figure}\end{figure}', '\begin{equation}\input{x}\end{equation}', '$\def$', '\\( x \\)\\[', '\begin{', '\section{a', '\footnote{\footnote{a}}'
+] {
+    let part = wrong(source)
+    if part < 0 { echo "No error: {source}" }
+    assert(part >= 0)
+}
+// Huge and hostile texts stop with an error before the runtime stops them.
+assert(large("x"->repeat(65537)) == "letters in one LaTeX text")
+assert(large("\{"->repeat(20000)) == "commands, braces and lines")
+assert(wrong("\{"->repeat(4000) + "\}"->repeat(4000)) >= 0)
+assert(wrong("\\begin\{quote}"->repeat(500)) >= 0)
+assert(wrong("\\textbf\{"->repeat(500) + "\}"->repeat(500)) >= 0)
+assert(large("$" + "x+"->repeat(25000) + "$") == "letters in formulas")
+// The largest text that is taken, in plain words and in commands.
+assert(read("owl "->repeat(16000))->words() == 16000)
+assert(read('\textbf{an owl} and\par '->repeat(1200))->words() == 3600)
+assert(read('Text ^ _ # & <script> {grouped} 100 \% \{\} [x]')->toText() == "Text ^ _ # & <script> grouped 100 % \{\} [x]\n")
+echo "documents-latex"
