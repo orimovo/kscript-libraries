@@ -32,7 +32,7 @@ echo sent.accepted
 
 | Part | Rule |
 | --- | --- |
-| `text`, `html` | One is enough. From HTML alone the provider makes the text. Escape what people typed, or use a [`mail` block](#a-mail-with-a-name) |
+| `text`, `html` | One is enough. From HTML alone the provider makes the text, for a very long one its first 100 KiB. A long newsletter goes whole, up to the size below. Escape what people typed, or use a [`mail` block](#a-mail-with-a-name) |
 | `from` | Optional when the settings name a sender. Any other sender must be in `mail.allowFrom` |
 | `to`, `cc`, `bcc` | 50 people together. The same address twice counts once. Nobody sees `bcc` |
 | `attach(name, data)` | 8 files, 716,800 bytes together: `io.readBytes("may.pdf")` from [kscript/io](../kscript-io/README.md), or text with `->toBytes()`. The end of the name gives the type. ⚠️ For a larger file, send a link |
