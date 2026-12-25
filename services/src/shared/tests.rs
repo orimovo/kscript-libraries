@@ -400,7 +400,7 @@ fn malformed_input_is_refused() {
             vec!["shared.get", &long],
             vec!["shared.put", "k", "v", "0"],
             vec!["shared.put", "k", "v", "604800001"],
-            vec!["shared.lock", "k", "60001", "0"],
+            vec!["shared.lock", "k", "86400001", "0"],
             vec!["shared.lock", "k", "1000", "2001"],
             vec!["shared.take", "k", "0", "1000", "1"],
             vec!["shared.take", "k", "1", "1000", "-1"],
