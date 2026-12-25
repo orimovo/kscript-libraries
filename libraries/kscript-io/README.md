@@ -40,6 +40,30 @@ kscript count.kscript --read data --edit data
 
 `replaceText` writes the new text beside the file and gives it the name in one step, so nobody finds half a file, also after a crash or on a full disk. `appendText` adds to the file itself. A full disk can keep the first part of what it adds.
 
+## A long file, line by line
+
+One text holds up to 1 MiB. `io.lines` reads a longer file in parts, and the loop holds one part at a time.
+
+```kscript
+import "kscript/io" as io
+
+var failed = 0
+for line in io.lines("server.log") {
+    if line->contains("failed") { failed += 1 }
+}
+echo failed
+```
+
+```sh
+kscript count.kscript --read logs
+```
+
+- One line holds a little less than 1 MiB: its file's name and place count too.
+- Lines end with `\n` or `\r\n`. A line end at the end of the file makes no empty line. An empty file has none.
+- The loop ends where the file ended when it began, also when something is added meanwhile. A second loop starts at the first line again.
+- `KS_FILE_CHANGED`: the name belongs to another file now, or the file became shorter.
+- A script ends with `KS_STEP_LIMIT` after 50,000,000 steps. The loop above takes about 12 for each line. For a file of millions of lines give more with `--steps N --deadline SECONDS`.
+
 ## Pictures, PDFs and other bytes
 
 A file that is not UTF-8 text is read and written as [`bytes`](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#bytes).
@@ -86,6 +110,7 @@ echo io.delete("old", all)
 | --- | --- |
 | `readText(name)` | The text |
 | `readTextOrNull(name)` | The text, or null when nothing has the name |
+| `lines(name)` | The lines, for a `for` loop |
 | `writeText(name, text)` | Creates a file. `true` |
 | `replaceText(name, text)` | Replaces or creates a file |
 | `appendText(name, text)` | Adds to a file or creates it |
@@ -117,8 +142,9 @@ These stop the script. Test with `exists` first when a file may be missing.
 | `KS_EXISTS` | The name is taken |
 | `KS_FILE_MISSING` | Nothing has the name, or its folder is missing |
 | `KS_NOT_EMPTY` | `delete` of a full folder without `all` |
-| `KS_UTF8` | `readText` of a file that is not UTF-8 text |
-| `KS_VALUE_LIMIT` | A text or a part over 1 MiB, or a copy over 64 MiB |
+| `KS_FILE_CHANGED` | `lines` of a file that was replaced or became shorter during the loop |
+| `KS_UTF8` | `readText` or `lines` of a file that is not UTF-8 text |
+| `KS_VALUE_LIMIT` | A text or a part over 1 MiB, a line of nearly 1 MiB, or a copy over 64 MiB |
 
 Links, hard links and special files are never followed, read or changed. The [rules of the host](https://github.com/orimovo/kscript-lang/blob/main/docs/security.md#changing-files) say what it checks and what it cannot prevent.
 

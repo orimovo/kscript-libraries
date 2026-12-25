@@ -34,11 +34,11 @@ INVENTORY = {
     1: "backups cache caddy chrome collections csv fly json kubernetes "
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs service-plan socket systemd valkey "
-       "middleware net policy process query router search shared storage style test website xml docs-site static-site timezone zip",
-    2: "convert crypto desktop docker html invoice job latex math openapi providers redis release schedule settings test-app view word",
+       "middleware net policy query router search shared storage style test website xml docs-site static-site timezone zip",
+    2: "convert crypto desktop docker html invoice job latex math openapi process providers redis release schedule settings test-app view word",
     3: "client database i18n server sql terminal web",
-    4: "calendar graph http io orm pdf",
-    5: "ai migration",
+    4: "calendar graph http orm pdf",
+    5: "ai io migration",
     6: "component document mail",
     7: "queue",
     8: "auth",
@@ -259,16 +259,26 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         for name in ("Regular", "Bold"):
             (data / f"fonts/{name}.ttf").write_bytes(font(name=name))
         grants = ["--read", data, "--edit", data]
+    if case == "process:2":
+        site = app / "site"
+        subprocess.run(["git", "init", "-q", site], check=True)
+        who = ["-c", "user.name=Ann", "-c", "user.email=ann@example.com", "-c", "commit.gpgsign=false"]
+        for text in ("water", "tea"):
+            subprocess.run(["git", "-C", site, *who, "commit", "-q", "--allow-empty", "-m", text], check=True)
+        for name in ("git", "sort"):
+            grants += ["--exec", f"{name}={Path(shutil.which(name)).resolve()}"]
+        grants += ["--read", app]
     if case in SAVES:
         data = app / "data"
         data.mkdir()
         grants = ["--edit", data]
-    if case in ("io:2", "io:3", "io:4"):
+    if case in ("io:2", "io:3", "io:4", "io:5"):
         data = app / "data"
         (data / "sub").mkdir(parents=True)
         (data / "sub/name.txt").write_text("tea", encoding="utf-8")
         (data / "cat.png").write_bytes(PICTURE)
         (data / "film.mp4").write_bytes(PICTURE * 200000)
+        (data / "server.log").write_text("GET /\nGET /tea failed\n" * 60000, encoding="utf-8")
         grants = ["--read", data, "--edit", data]
     (app / entry).write_text(source, encoding="utf-8")
 
@@ -278,6 +288,7 @@ def exercise(cli, version, ahead, service, root, case, code, first):
             assert proc.returncode and json.loads(proc.stdout)["diagnostics"][0]["code"] in denied, (case, proc)
         else:
             assert proc.returncode == 0, (case, proc)
+        return proc
 
     if waits(app, version):
         # An example may be written in syntax that this KScript does not have yet.
@@ -434,7 +445,10 @@ def exercise(cli, version, ahead, service, root, case, code, first):
     else:
         # The loop of this one would go on for 15 minutes.
         words = ["list"] if case == "schedule:2" else []
-        run("run", entry, *words, *grants, "--locked")
+        done = run("run", entry, *words, *grants, "--locked")
+        if case == "process:2":
+            lines = json.loads(done.stdout)["result"]["output"].splitlines()
+            assert lines[:2] == ["tea", "water"] and len(lines) > 2, lines
         if case in ("io:1", "storage:1"):
             name, expected = ("reply.txt", "Copied tea") if case == "storage:1" else ("copy.txt", "tea")
             assert (folder / name).read_text(encoding="utf-8") == expected
@@ -444,9 +458,9 @@ def exercise(cli, version, ahead, service, root, case, code, first):
             assert {path.name: path.read_bytes()[:2] for path in data.iterdir()} == SAVES[case]
         if case == "io:2":
             assert (data / "count.txt").read_text(encoding="utf-8") == "1"
-        if case == "io:3":
-            assert (data / "copy.png").read_bytes() == PICTURE and (data / "backup.mp4").read_bytes() == PICTURE * 200000
         if case == "io:4":
+            assert (data / "copy.png").read_bytes() == PICTURE and (data / "backup.mp4").read_bytes() == PICTURE * 200000
+        if case == "io:5":
             assert not any(data.rglob("*.txt"))
     return True
 
@@ -471,6 +485,8 @@ if __name__ == "__main__":
         cli = args.kscript.resolve(strict=True)
         version = json.loads(subprocess.check_output([cli, "context", "--json"]))["result"]["version"]
         ahead = newer.understands(cli)
+        if newer.live(cli):
+            cases = [case for case in cases if not case[0].startswith("component:")]
         checked = sum(exercise(cli, version, ahead, service, root, case, code, first) for case, code, first in cases)
         print(f"Checked {checked} of {len(cases)} KScript examples, ran {checked - len(NEEDS_HOST)} to completion, "
               f"verified {len(NEEDS_HOST)} grant denials")
