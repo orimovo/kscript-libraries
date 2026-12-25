@@ -38,12 +38,12 @@ INVENTORY = {
        "timezone valkey website xml zip",
     2: "convert crypto html invoice latex math openapi process providers redis release schedule settings "
        "test-app view word",
-    3: "database desktop docker i18n job sql terminal web",
+    3: "bucket database desktop docker i18n job sql terminal web",
     4: "calendar graph http orm pdf",
-    5: "ai client migration server",
+    5: "ai migration server",
     6: "io mail",
     7: "document queue",
-    8: "component",
+    8: "client component",
     10: "auth",
     12: "routes",
 }
@@ -66,6 +66,12 @@ NEEDS_HOST = {
     "client:3": "external HTTPS origin",
     "client:4": "external HTTPS origin",
     "client:5": "external HTTPS origin",
+    "client:6": "external HTTPS origin",
+    "client:7": "external HTTPS origin",
+    "client:8": "external HTTPS origin",
+    "bucket:1": "S3 server",
+    "bucket:2": "S3 server",
+    "bucket:3": "S3 server",
     "desktop:1": "interactive display",
     "desktop:2": "interactive display",
     "desktop:3": "interactive display",
@@ -77,7 +83,7 @@ NEEDS_HOST = {
     "release:2": "deployed health endpoint",
     "socket:1": "upgraded WebSocket connection",
 }
-DELEGATED = set("ai auth client crypto database job mail migration oidc orm queue redis schedule session shared sql worker".split())
+DELEGATED = set("ai auth bucket client crypto database job mail migration oidc orm queue redis schedule session shared sql worker".split())
 
 
 def inventory():
@@ -130,8 +136,10 @@ def project(app, sources, ahead):
             deps[name]["listen"] = True
         if slug in DELEGATED:
             deps[name]["service"] = True
-        if slug == "client" and "client.download(" in sources:
+        if slug == "client" and "client.download(" in sources or slug == "bucket" and "->download(" in sources:
             deps[name]["write"] = True
+        if slug in ("bucket", "client") and "io.readBytes(" in sources:
+            deps[name]["handlers"] = True
         pending.extend(spec["dependencies"])
     manifest = {"schemaVersion": 1, "dependencies": deps}
     (app / "kscript.json").write_text(json.dumps(manifest), encoding="utf-8")
