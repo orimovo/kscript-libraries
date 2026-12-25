@@ -1,12 +1,13 @@
 """Run scheduled jobs and functions on the VM and standalone, from many processes at once.
 
 Run with python3 -B tests/schedule.py /path/to/kscript /path/to/kscript-services [postgresql://...].
-The store is a private SQLite file, then the disposable PostgreSQL database, then the Redis of redis_server.py.
+The stores are a private SQLite file, the disposable PostgreSQL database and the Redis of redis_server.py.
+They are tested side by side, because each waits for real minutes.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
-from itertools import product
 import json
 import os
 from pathlib import Path
@@ -94,7 +95,8 @@ while request := frame(sys.stdin.buffer):
 '''
 
 
-def exercise(cli, provider, root, addresses):
+def exercise(cli, provider, root, address):
+    root.mkdir()
     private = root / "provider"
     private.mkdir(mode=0o700)
     service = Path(shutil.copy2(provider, private))
@@ -164,7 +166,8 @@ def exercise(cli, provider, root, addresses):
         if left < seconds:
             time.sleep(left + 0.1)
 
-    for place, native in product(places(private, addresses), (False, True)):
+    place = address or private
+    for native in (False, True):
         # A loop runs through real minutes meanwhile, with a provider of its own.
         aside = Path(tempfile.mkdtemp(dir=root))
         other = Path(shutil.copy2(service, aside))
@@ -262,18 +265,23 @@ def exercise(cli, provider, root, addresses):
             assert ask("resume", native, other) == ["true false"]
             looped.drop()
 
-    if os.name != "nt":
+    if os.name != "nt" and not address:
         relay = private / "older"
         relay.write_text(RELAY.replace("PYTHON", sys.executable).replace("SERVICE", repr(str(service))), encoding="utf-8")
         relay.chmod(0o700)
         subprocess.run([relay], stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
         store = Store(private).write(config)
         assert ask("old", True, relay) == ["ran", "ScheduleError 0.1.0-rc.17"] + ["QueueError 0.1.0-rc.17"] * 3 + ["true"]
-    print("Calendar times, intervals, functions, stops and the loop passed on the VM and standalone")
 
 
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Run Python with assertions enabled")
     with tempfile.TemporaryDirectory() as directory:
-        exercise(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(directory).resolve(), sys.argv[3:])
+        stores, root = places(None, sys.argv[3:]), Path(directory).resolve()
+        with ThreadPoolExecutor(len(stores)) as pool:
+            rounds = [pool.submit(exercise, Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), root / str(at), store)
+                      for at, store in enumerate(stores)]
+            for each in rounds:
+                each.result()
+    print(f"Calendar times, intervals, functions, stops and the loop passed in {len(stores)} stores on the VM and standalone")
