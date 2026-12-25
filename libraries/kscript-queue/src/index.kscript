@@ -250,6 +250,7 @@ export fn keep(name: slug, text: string, key: string, delaySeconds: DelaySeconds
 
 /// Support for `kscript/job`. Uses up the one attempt of each record that waits in this queue.
 export fn settle(name: slug, delaySeconds: DelaySeconds = 0) {
+    stores()
     for turn in 0..10000 {
         let held = reserve(name, 1)
         if held == null => return
