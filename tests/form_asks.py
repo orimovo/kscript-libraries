@@ -17,6 +17,7 @@ import sys
 import tempfile
 from urllib.parse import urlencode
 
+import newer
 from web import HOST, listening, send
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -182,6 +183,7 @@ def check(cli, provider, work):
     deps = {}
     for slug in PACKAGES:
         shutil.copytree(ROOT / "libraries" / f"kscript-{slug}", app / f"kscript-{slug}")
+        newer.loosen(app / f"kscript-{slug}")
         deps[f"kscript/{slug}"] = {"path": f"kscript-{slug}"}
     for slug in ("sql", "orm", "shared"):
         deps[f"kscript/{slug}"]["service"] = True

@@ -26,6 +26,8 @@ class Catalog(unittest.TestCase):
         # Keep both channel tests independent of the checkout's current versions.
         for path in self.libs.glob("kscript-*/kscript.json"):
             data = json.loads(path.read_bytes())
+            # A package's compiler range has its own test.
+            data.pop("kscript", None)
             path.write_text(json.dumps(data | {"version": "1.2.3+build-1"}))
         (self.root / "tools").mkdir()
         for tool in ("catalog.py", "compiler_range.py", "releases.py", "editor_update.py"):
@@ -85,7 +87,9 @@ class Catalog(unittest.TestCase):
         # Every source of the example ships, and every package it names is here.
         for path in (ROOT / "examples/issues-web").glob("*.kscript"):
             self.assertEqual(files["_starter/issues/" + path.name], path.read_bytes().decode())
-        for dep in json.loads(files["_starter/issues/kscript.json"])["dependencies"].values():
+        named = json.loads(files["_starter/issues/kscript.json"])["dependencies"]
+        self.assertNotIn("path", named.pop("kscript/mcp"))
+        for dep in named.values():
             self.assertIn(dep["path"] + "/src/index.kscript", files)
         # A missing source is an error, not a smaller starter.
         (self.root / "examples/issues-web/STARTER.md").unlink()

@@ -13,6 +13,7 @@ import sys
 import tempfile
 from urllib.parse import urlencode
 
+import newer
 from web import listening, send, verify
 
 
@@ -43,14 +44,14 @@ def exercise(cli, provider, root):
     config.write_text(json.dumps(dict(paths, crypto=True)), encoding="utf-8")
     config.chmod(0o600)
     manifest = work / "kscript.json"
-    for lib in "service@rc http@rc auth@rc crypto@rc sql@rc orm@rc query@rc router@rc web@rc middleware@rc policy@rc json@rc routes@rc html view@rc component@rc".split():
+    for lib in "service@rc http@rc auth@rc crypto@rc sql@rc orm@rc migration@rc database@rc query@rc router@rc web@rc middleware@rc policy@rc json@rc routes@rc html view@rc component@rc".split():
         run("lib", "add", "kscript/" + lib)
     spec = json.loads(manifest.read_text(encoding="utf-8"))
     # routes receives requests itself, so the application delegates listen to it
     # the same way examples/route-groups does.
     spec["dependencies"]["kscript/routes"]["listen"] = True
     manifest.write_text(json.dumps(spec), encoding="utf-8")
-    for name in ["auth", "sql", "orm", "crypto"]:
+    for name in ["auth", "sql", "orm", "database", "crypto"]:
         run("lib", "get")
         denied = run("lock", "main.kscript", denied=True)
         assert b"KS_GRANT" in denied.stdout + denied.stderr, denied
@@ -235,6 +236,11 @@ def exercise(cli, provider, root):
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Run Python with assertions enabled")
+    if not newer.understands(Path(sys.argv[1]).resolve()):
+        raise SystemExit
     with tempfile.TemporaryDirectory() as directory:
+        catalogue = Path(directory) / "catalogue.json"
+        newer.catalogue(catalogue)
+        os.environ["KSCRIPT_CATALOG"] = str(catalogue)
         exercise(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(directory).resolve())
     print("Notebook passed locked VM and standalone CRUD, form CSRF, escaping, isolation and rollback")

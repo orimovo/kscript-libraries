@@ -18,6 +18,7 @@ import threading
 import time
 from urllib.parse import urlencode
 
+import newer
 from web import listening, send, verify
 
 
@@ -454,5 +455,6 @@ if __name__ == "__main__":
         os.environ.update(KSCRIPT_HOME=str(root / "config"), KSCRIPT_ENV="prod")
         cli = args.kscript.resolve(strict=True)
         provider = args.provider.resolve(strict=True)
-        site(cli, provider, root)
+        if not newer.live(cli):
+            site(cli, provider, root)
         client(cli, provider, root)

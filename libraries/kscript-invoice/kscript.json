@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "name": "kscript/invoice",
+  "kind": "library",
+  "version": "0.1.1",
+  "exports": { ".": "src/index.kscript" },
+  "dependencies": {
+    "kscript/document": {"shared": true},
+    "kscript/i18n": {"shared": true}
+  },
+  "capabilities": []
+}

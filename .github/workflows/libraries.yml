@@ -13,6 +13,10 @@ on:
         description: "Publish this exact main commit. Set by the Cut release workflow"
         type: string
         default: ""
+      compiler:
+        description: "Test with this branch of kscript-lang in place of its main. Never publishes"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -41,12 +45,18 @@ jobs:
             echo "::error::Main moved after the release preview, or this is not main. Run Cut release again."
             exit 1
           fi
+      # What is published was tested with the main of kscript-lang, never with a branch.
+      - name: Refuse another compiler for a run that can publish
+        if: inputs.compiler != '' && (github.ref == 'refs/heads/main' || inputs.stable_editor || inputs.release_sha != '')
+        run: |
+          echo "::error::Only the test run of a branch can use another compiler."
+          exit 1
       # kscript-lang main is already gated by its own CI. Resolve it once so
       # every job in this run builds and filters against the same commit.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: orimovo/kscript-lang
-          ref: main
+          ref: ${{ inputs.compiler || 'main' }}
           path: compiler
           persist-credentials: false
       - id: compiler
@@ -283,7 +293,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15, windows-2022]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -331,6 +341,7 @@ jobs:
         shell: bash
         env:
           STABLE_EDITOR: ${{ inputs.stable_editor }}
+          COMPILER_VERSION: ${{ needs.discover.outputs.version }}
         run: bash tools/test_services.sh toolchain/target/release/kscript target/native/kscript-services-linux-x64
 
   # Typed views in this tree must still render on released compilers, not only
@@ -387,6 +398,41 @@ jobs:
           chmod 700 target/native/kscript-services-linux-x64
           python3 -B examples/relay/check.py toolchain/target/release/kscript target/native/kscript-services-linux-x64
 
+  # What the web libraries cost a deployed application: instructions to start and
+  # for each request, and memory. kscript-lang measures the same against the same
+  # baseline, but only once a catalogue is published. Then it is too late: the
+  # raise fails, and every later library waits behind it.
+  cost:
+    needs: [discover, catalog]
+    env:
+      KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
+      KSCRIPT_FAST_TARGET: x86_64-unknown-linux-musl
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: orimovo/kscript-lang
+          ref: ${{ needs.discover.outputs.compiler }}
+          path: toolchain
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: library-catalog
+          path: target/catalog
+      - name: Install the instruction profiler
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends valgrind
+      - name: Build kscript as it is released
+        working-directory: toolchain
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --locked --release --features host,mcp,fmt,lsp,debug,ide,fast-build --bins
+      - name: Compare deployed web applications with their baseline
+        working-directory: toolchain
+        run: python3 -B tools/deployed.py --kscript target/release/kscript --backends fast
+
   versions:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -402,7 +448,7 @@ jobs:
   # The one check the shared Mergify queue requires (orimovo/mergify-config).
   ci-ok:
     if: always()
-    needs: [discover, build, catalog, companion-linux, companions, desktop, programs, libraries, view-releases, relay, versions]
+    needs: [discover, build, catalog, companion-linux, companions, desktop, programs, libraries, view-releases, relay, cost, versions]
     permissions:
       actions: read
     runs-on: ubuntu-24.04

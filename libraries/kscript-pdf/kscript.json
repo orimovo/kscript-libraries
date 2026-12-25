@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "name": "kscript/pdf",
+  "kind": "library",
+  "version": "0.1.2",
+  "exports": { ".": "src/index.kscript" },
+  "parts": ["src/types.kscript", "src/fonts.kscript"],
+  "dependencies": {
+    "kscript/document": {"shared": true},
+    "kscript/latex": {"shared": true}
+  },
+  "capabilities": []
+}

@@ -1,6 +1,11 @@
 import "kscript/sql" as sql
 import "kscript/orm" as orm
-import "./storage-types.kscript" as records
+import "kscript/migration" as migration
+
+// A table that was made with written SQL, before the model.
+orm Book {
+    id: orm.Id, title: string(unique), price: float?, published: bool, owner: email, ref: uuid, label: slug
+}
 
 let create = "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT UNIQUE NOT NULL, price DOUBLE PRECISION, published BOOLEAN NOT NULL, owner TEXT NOT NULL, ref TEXT NOT NULL, label TEXT NOT NULL)"
 let first = sql.migration(1, [create], ["DROP TABLE books"])
@@ -15,30 +20,32 @@ assert(sql.verify(plan).ok and sql.verify([first]).code == "stale_schema")
 let edited = sql.migration(1, [create], ["DROP TABLE IF EXISTS books"])
 assert(sql.migrate([edited, index]).code == "stale_schema")
 
-let books: orm.Model = orm.model("books", {
-    id: orm.Field.integer, title: orm.Field.text, price: orm.Field.real,
-    published: orm.Field.boolean, owner: orm.Field.email, ref: orm.Field.uuid, label: orm.Field.slug
-}, nullable: ["price"])
 let title = "雪\n'); DROP TABLE books; --"
-let book: records.Book = {
-    id: 7, title: title, price: null, published: true,
-    owner: "Reader@EXAMPLE.test", ref: "3F2A8C1E9B7D4C2A8E1F0A9B8C7D6E5F", label: "new-book"
+let label: slug = "new-book"
+let owner: email = "Reader@EXAMPLE.test"
+let ref: uuid = "3F2A8C1E9B7D4C2A8E1F0A9B8C7D6E5F"
+fn add(title: string, owner: email, ref: uuid, label: slug): Book {
+    return Book->create(title: title, price: null, published: true, owner: owner, ref: ref, label: label)
 }
-let created: orm.Mutation = books->create(book)
-assert(created.ok and created.affected == 1)
-assert(books->create(book).code == "sql_constraint")
-assert(books->update(7, {id: 9}).code == "invalid_field")
-assert(books->update(7, {admin: true}).code == "invalid_field")
-assert(books->update(7, {published: 1}).code == "invalid_field")
-assert(books->update(7, {title: null}).code == "invalid_field")
-assert(books->find("7").code == "invalid_field")
-let found: orm.Lookup = books->find(7)
-assert(found.ok and found.row == book)
-let loaded: records.Book = found.row ?? {}
-assert(loaded.owner.domain == "example.test" and loaded.ref.version == 4)
-assert(books->page(10).rows == [book] and books->page(10, offset: 1).rows == [])
-assert(books->update(7, {published: false, price: 2.5}).affected == 1)
-let after: records.Book = books->find(7).row ?? {}
+// SQLite numbers an integer key. This PostgreSQL table does not until a
+// migration says so, and the failure says which.
+migration numbered {
+    numberKey("books")
+}
+let step = migration.plan([numbered], sql.dialect())[0]
+let more = [plan, [sql.migration(3, step.up, step.down)]]->flatten()
+assert(sql.execute("INSERT INTO books VALUES (6, 'Old', NULL, true, 'a@b.test', $1, 'old')", params: [ref]).ok)
+if sql.dialect() == "postgres" {
+    let failed = add(title, owner, ref, label) catch Unavailable => err.code
+    assert(failed == "not_numbered")
+}
+assert(sql.migrate(more).version == 3)
+let book = add(title, owner, ref, label)
+assert(book.id == 7 and book.title == title and book.price == null and book.published)
+assert(book.owner.domain == "example.test" and book.ref.version == 4)
+assert(Book->find(7) == book and Book->find(8) == null)
+assert(Book->rows(10)->map(fn(row) => row.id) == [6, 7] and Book->rows(10, offset: 2) == [])
+let after = Book->update(7, published: false, price: 2.5)
 assert(after.price == 2.5 and not after.published and after.title == title)
 
 let result: sql.Rows = sql.query("SELECT id, title FROM books WHERE title=$2 AND id=$1", params: [7, title])
@@ -53,11 +60,11 @@ let change = sql.statement("UPDATE books SET title=$1 WHERE id=$2", params: ["Ch
 let fail = sql.statement("UPDATE books SET title=NULL WHERE id=$1", params: [7])
 let failed = sql.transaction([change, fail])
 assert(not failed.ok and failed.code == "sql_constraint" and failed.affected == 0)
-assert(books->find(7).row == after)
+assert(Book->find(7) == after)
 let restore = sql.statement("UPDATE books SET price=NULL WHERE id=$1", params: [7])
 assert(sql.transaction([change, restore]).affected == 2)
-let committed: records.Book = books->find(7).row ?? {}
-assert(committed.title == "Changed" and committed.price == null)
+let committed = Book->find(7)
+assert(committed?.title == "Changed" and committed?.price == null)
 let renamed = sql.executeReturning("UPDATE books SET title=$1 WHERE id=$2 RETURNING id, title", params: ["Renamed", 7])
 assert(renamed.ok and renamed.rows == [{id: 7, title: "Renamed"}])
 assert(sql.query("UPDATE books SET title='x' RETURNING id").code == "invalid_sql")
@@ -79,11 +86,12 @@ var most = "(101, '{pad}101', true, 'o', 'r', 'l')"
 for i in 102..151 { most = most + ", ({i}, '{pad}{i}', true, 'o', 'r', 'l')" }
 let fits = sql.executeReturning("{head}{most} RETURNING {columns}")
 assert(fits.ok and fits.rows.length == 50)
+// A stored value that does not fit the model is not handed on.
+let broken = Book->find(101) catch Unavailable => err.code
+assert(broken == "schema_mismatch")
 assert(sql.execute("DELETE FROM books WHERE id > 100").affected == 50)
-assert(books->delete(7).affected == 1)
-assert(books->delete(7).affected == 0)
-let missing = books->find(7)
-assert(missing.ok and missing.row == null)
+assert(Book->delete(7) and not Book->delete(7))
+assert(sql.rollback(more).version == 2)
 assert(sql.rollback(plan).version == 1)
 assert(sql.verify([first]).ok and sql.verify(plan).code == "stale_schema")
 assert(sql.rollback([first]).ok)

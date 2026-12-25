@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "name": "kscript/database",
+  "kind": "library",
+  "version": "0.1.0-rc.2",
+  "exports": { ".": "src/index.kscript" },
+  "folders": ["database/migrations"],
+  "commands": { "db": { "program": "command" } },
+  "dependencies": {
+    "kscript/migration": { "shared": true },
+    "kscript/orm": { "shared": true },
+    "kscript/sql": { "shared": true }
+  },
+  "capabilities": []
+}

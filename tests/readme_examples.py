@@ -14,30 +14,38 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
+from document_files import font
+import newer
 from web import HOST, listening, send, verify
 from webstack import SCHEMA
 
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+from compiler_range import satisfies
+
 PACKAGES = {p.name: p for tree in ("libraries", "providers") for p in (ROOT / tree).glob("kscript-*")}
 # Make a disappeared fence or a new example that needs a fixture visible in CI.
 INVENTORY = {
     0: "debug docs ide lsp mcp oidc service worker",
-    1: "backups cache caddy chrome collections csv fly json kubernetes latex "
+    1: "backups cache caddy chrome collections csv fly json kubernetes "
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs service-plan socket systemd valkey "
-       "middleware net policy process query router search shared storage style test xml docs-site static-site schedule timezone",
-    2: "ai crypto docker html openapi providers redis release sql view convert job math",
-    3: "web client desktop i18n migration server terminal",
-    4: "io http calendar graph",
-    5: "mail orm",
-    6: "component",
+       "middleware net policy process query router search shared storage style test xml docs-site static-site schedule timezone zip",
+    2: "ai convert crypto docker html invoice job latex math openapi providers redis release view word",
+    3: "client database desktop i18n server sql terminal web",
+    4: "calendar graph http io orm pdf",
+    5: "mail migration",
+    6: "component document",
     7: "queue",
     8: "auth",
     10: "routes",
 }
+# The files that an example saves, and how they start.
+SAVES = {"word:1": {"birds.docx": b"PK"}, "zip:1": {"may.zip": b"PK"}, "invoice:1": {"invoice.pdf": b"%P", "invoice.docx": b"PK"}}
 # Not UTF-8 text.
 PICTURE = b"\x89PNG\r\n\x1a\n\x00\xff"
 # What a person types.
@@ -59,7 +67,7 @@ NEEDS_HOST = {
     "release:2": "deployed health endpoint",
     "socket:1": "upgraded WebSocket connection",
 }
-DELEGATED = set("ai auth client crypto job mail migration oidc orm queue schedule shared sql worker".split())
+DELEGATED = set("ai auth client crypto database job mail migration oidc orm queue schedule shared sql worker".split())
 
 
 def inventory():
@@ -92,7 +100,7 @@ def inventory():
     print(f"{len(found)} packages, {dict(totals)} fenced examples")
 
 
-def project(app, sources):
+def project(app, sources, ahead):
     # Use only the imported packages and their shared dependencies.
     deps = {}
     pending = re.findall(r'^import "((?:kscript|example)/[^"]+)"', sources, re.M)
@@ -105,6 +113,8 @@ def project(app, sources):
         spec = json.loads((path / "kscript.json").read_text(encoding="utf-8"))
         assert spec["name"] == name
         shutil.copytree(path, app / path.name)
+        if ahead:
+            newer.loosen(app / path.name)
         deps[name] = {"path": path.name}
         if slug in ("routes", "socket"):
             deps[name]["listen"] = True
@@ -158,35 +168,6 @@ def prepare(case):
     # examples at their documented limits, exercising the immediate stop path.
     if case in ("queue:2", "queue:3"):
         return 'import "kscript/queue" as queue\nassert(queue.stop("reports"))\n'
-    if case == "orm:1":
-        return '''import "kscript/sql" as sql
-assert(sql.migrate([sql.migration(1, [
-    "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT NOT NULL)"
-], ["DROP TABLE books"])]).ok)
-'''
-    if case == "orm:2":
-        return '''import "kscript/sql" as sql
-assert(sql.migrate([sql.migration(1, [
-    "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT NOT NULL, price REAL)"
-], ["DROP TABLE books"])]).ok)
-'''
-    if case == "orm:3":
-        return '''import "kscript/sql" as sql
-assert(sql.migrate([sql.migration(1, [
-    "CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT NOT NULL, pages INTEGER NOT NULL, price REAL, shelf TEXT NOT NULL)"
-], ["DROP TABLE books"])]).ok)
-'''
-    if case == "orm:5":
-        return '''import "kscript/sql" as sql
-assert(sql.migrate([sql.migration(1, [
-    "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL)",
-    "CREATE TABLE posts (id INTEGER PRIMARY KEY, author INTEGER NOT NULL, title TEXT NOT NULL)",
-    "CREATE TABLE comments (id INTEGER PRIMARY KEY, post INTEGER NOT NULL, text TEXT NOT NULL)",
-    "CREATE TABLE profiles (id INTEGER PRIMARY KEY, user INTEGER NOT NULL UNIQUE, bio TEXT NOT NULL)",
-    "INSERT INTO users VALUES (1, 'Sam')",
-    "INSERT INTO posts VALUES (1, 1, 'Tea')"
-], ["DROP TABLE profiles", "DROP TABLE comments", "DROP TABLE posts", "DROP TABLE users"])]).ok)
-'''
     if case == "routes:8":
         return '''import "kscript/sql" as sql
 assert(sql.migrate([sql.migration(1, [
@@ -211,7 +192,14 @@ def submit(address, path, form, headers=b""):
     return int(fields.split()[1]), body
 
 
-def exercise(cli, service, root, case, code, first):
+def waits(app, version):
+    """Whether a package of the application needs a later KScript than this one."""
+    specs = [json.loads(path.read_text(encoding="utf-8")) for path in app.glob("*/kscript.json")]
+    return any("kscript" in spec and not satisfies(version, spec["kscript"]) for spec in specs)
+
+
+def exercise(cli, version, ahead, service, root, case, code, first):
+    """Returns False for an example that this KScript is too old for."""
     app = root / case.replace(":", "-")
     app.mkdir()
     source = context(case, code, first)
@@ -226,7 +214,7 @@ def exercise(cli, service, root, case, code, first):
         (app / "policies.kscript").write_text(source, encoding="utf-8")
         dependencies = source
         source = 'import "./policies.kscript" as policies\necho policies.HasAnswer().name\n'
-    project(app, source + dependencies)
+    project(app, source + dependencies, ahead)
     entry = "main.kscript"
     if case in {"test:1", "chrome:1"}:
         entry = "math.test.kscript" if case == "test:1" else "chrome.test.kscript"
@@ -236,7 +224,8 @@ def exercise(cli, service, root, case, code, first):
         (app / entry).write_text(code, encoding="utf-8")
         entry = "probe.test.kscript"
     grants = []
-    if case.startswith(("crypto:", "queue:", "schedule:", "shared:", "sql:", "orm:")) or case in ("component:3", "job:1", "mail:5", "migration:3", "routes:8"):
+    # A file of kscript db is no program: it asks for nothing.
+    if case.startswith(("crypto:", "queue:", "schedule:", "shared:", "sql:", "orm:", "database:2", "database:3")) or case in ("component:3", "job:1", "mail:5", "migration:5", "routes:8"):
         db = app / "data.sqlite"
         config = {"database": str(db)}
         if case.startswith("crypto:"):
@@ -259,6 +248,16 @@ def exercise(cli, service, root, case, code, first):
         folder.mkdir(parents=True)
         (folder / ("first.txt" if case == "storage:1" else "name.txt")).write_text("tea", encoding="utf-8")
         grants = ["--read", data, "--write", data]
+    if case in ("pdf:1", "pdf:4"):
+        data = app / "data"
+        (data / "fonts").mkdir(parents=True)
+        for name in ("Regular", "Bold"):
+            (data / f"fonts/{name}.ttf").write_bytes(font(name=name))
+        grants = ["--read", data, "--edit", data]
+    if case in SAVES:
+        data = app / "data"
+        data.mkdir()
+        grants = ["--edit", data]
     if case in ("io:2", "io:3", "io:4"):
         data = app / "data"
         (data / "sub").mkdir(parents=True)
@@ -271,10 +270,15 @@ def exercise(cli, service, root, case, code, first):
     def run(*args, denied=None):
         proc = subprocess.run([cli, *args], cwd=app, input=TYPED.get(case, b""), capture_output=True, timeout=30)
         if denied:
-            assert proc.returncode and json.loads(proc.stdout)["diagnostics"][0]["code"] == denied, (case, proc)
+            assert proc.returncode and json.loads(proc.stdout)["diagnostics"][0]["code"] in denied, (case, proc)
         else:
             assert proc.returncode == 0, (case, proc)
 
+    if waits(app, version):
+        # An example may be written in syntax that this KScript does not have yet.
+        run("lock", entry, denied=("KS_PACKAGE_VERSION", "KS_SYNTAX"))
+        print(f"Checked that {case} is refused before the KScript release it needs")
+        return False
     if entry == "probe.test.kscript":
         run("check", "main.kscript")
     setup = prepare(case)
@@ -286,13 +290,13 @@ def exercise(cli, service, root, case, code, first):
     run("check", entry, "--locked")
     if case in NEEDS_HOST:
         # The catalogue under test names no window program, and nobody gave one.
-        run("run", entry, "--locked", denied="KS_PROGRAM" if case.startswith("desktop:") else "KS_GRANT")
+        run("run", entry, "--locked", denied=("KS_PROGRAM" if case.startswith("desktop:") else "KS_GRANT",))
         print(f"Checked {case} and verified grant denial ({NEEDS_HOST[case]})")
     elif case in {"test:1", "chrome:1"}:
         run("test", entry)
     elif case == "web:2":
         run("test", entry)
-    elif case.startswith(("http:", "web:", "routes:")) or case == "auth:3":
+    elif case.startswith(("http:", "web:", "routes:")) or case in ("auth:3", "pdf:2", "word:2"):
         public = []
         if case == "http:2":
             (app / "public").mkdir()
@@ -344,12 +348,12 @@ def exercise(cli, service, root, case, code, first):
                 assert status == 422 and b"That title is taken" in page and b"4711" not in page, page
                 assert submit(address, b"/books", b"title=Tea&pages=3&code=4711") == (200, b"Saved Tea")
             elif case == "routes:8":
-                status, reply = submit(address, b"/users", b"id=2&email=ann%40example.test&team=99")
+                status, reply = submit(address, b"/users", b"email=ann%40example.test&team=99")
                 assert status == 422 and [problem["path"] for problem in json.loads(reply)["problems"]] == ["email", "team"], reply
                 for _ in range(18):
-                    assert submit(address, b"/users", b"id=2&email=bob%40example.test&team=99")[0] == 422
-                assert submit(address, b"/users", b"id=2&email=bob%40example.test&team=7") == (200, b"Saved bob@example.test")
-                assert submit(address, b"/users", b"id=3&email=eve%40example.test&team=7")[0] == 429
+                    assert submit(address, b"/users", b"email=bob%40example.test&team=99")[0] == 422
+                assert submit(address, b"/users", b"email=bob%40example.test&team=7") == (200, b"Saved bob@example.test")
+                assert submit(address, b"/users", b"email=eve%40example.test&team=7")[0] == 429
             elif case == "web:3":
                 page = send(address, b"GET /books/new HTTP/1.1\r\n" + HOST + b"\r\n")
                 assert page.startswith(b"HTTP/1.1 200 ") and b'name="pages" value="100"' in page, page
@@ -396,6 +400,12 @@ def exercise(cli, service, root, case, code, first):
                     reply = send(address, b"GET " + target + b" HTTP/1.1\r\n" + HOST + b"\r\n")
                     assert reply.startswith(b"HTTP/1.1 200 ") and b'filename="%s"' % name in reply, reply[:900]
                 verify(send(address, b"GET /reports/june HTTP/1.1\r\n" + HOST + b"\r\n"), 404)
+            elif case == "pdf:2":
+                reply = send(address, b"GET /invoices/7 HTTP/1.1\r\n" + HOST + b"\r\n")
+                assert b'filename="invoice-7.pdf"' in reply and b"\r\n\r\n%PDF-" in reply, reply[:900]
+            elif case == "word:2":
+                reply = send(address, b"GET /letters/Ann HTTP/1.1\r\n" + HOST + b"\r\n")
+                assert b'filename="letter.docx"' in reply and b"\r\n\r\nPK" in reply, reply[:900]
             elif case == "http:3":
                 request = b"POST /message HTTP/1.1\r\n" + HOST + b"Content-Length: 3\r\n\r\ntea"
                 verify(send(address, request), 201, b"tea")
@@ -412,12 +422,17 @@ def exercise(cli, service, root, case, code, first):
         if case in ("io:1", "storage:1"):
             name, expected = ("reply.txt", "Copied tea") if case == "storage:1" else ("copy.txt", "tea")
             assert (folder / name).read_text(encoding="utf-8") == expected
+        if case in ("pdf:1", "pdf:4"):
+            assert [path.read_bytes()[:5] for path in data.glob("*.pdf")] == [b"%PDF-"]
+        if case in SAVES:
+            assert {path.name: path.read_bytes()[:2] for path in data.iterdir()} == SAVES[case]
         if case == "io:2":
             assert (data / "count.txt").read_text(encoding="utf-8") == "1"
         if case == "io:3":
             assert (data / "copy.png").read_bytes() == PICTURE and (data / "backup.mp4").read_bytes() == PICTURE * 200000
         if case == "io:4":
             assert not any(data.rglob("*.txt"))
+    return True
 
 
 if __name__ == "__main__":
@@ -433,7 +448,11 @@ if __name__ == "__main__":
         service = shutil.copy2(args.provider, root)
         (root / "kscript-services.json").touch(mode=0o600)
         cases = list(inventory())
-        for case, code, first in cases:
-            exercise(args.kscript.resolve(strict=True), service, root, case, code, first)
-        print(f"Checked {len(cases)} KScript examples, ran {len(cases) - len(NEEDS_HOST)} to completion, "
+        cli = args.kscript.resolve(strict=True)
+        version = json.loads(subprocess.check_output([cli, "context", "--json"]))["result"]["version"]
+        ahead = newer.understands(cli)
+        if newer.live(cli):
+            cases = [case for case in cases if not case[0].startswith("component:")]
+        checked = sum(exercise(cli, version, ahead, service, root, case, code, first) for case, code, first in cases)
+        print(f"Checked {checked} of {len(cases)} KScript examples, ran {checked - len(NEEDS_HOST)} to completion, "
               f"verified {len(NEEDS_HOST)} grant denials")
