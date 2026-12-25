@@ -35,15 +35,15 @@ INVENTORY = {
     1: "backups cache caddy chrome clock collections csv docs-site fly json kubernetes lets-encrypt mailpit "
        "mariadb markdown mask meilisearch middleware mysql net nginx policy postgres query random redis-provider "
        "router run rustfs search service-plan session shared socket static-site storage style systemd test "
-       "timezone valkey website xml zip",
+       "valkey website xml zip",
     2: "convert crypto html invoice latex math openapi process providers redis release schedule settings "
-       "test-app view word",
+       "test-app timezone view word",
     3: "database desktop docker i18n job sql terminal web",
-    4: "calendar graph http orm pdf",
-    5: "ai client migration server",
+    4: "graph http pdf",
+    5: "ai calendar client migration server",
     6: "io mail",
     7: "document queue",
-    8: "component",
+    8: "component orm",
     10: "auth",
     12: "routes",
 }

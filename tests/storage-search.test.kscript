@@ -5,8 +5,10 @@ import "kscript/database" as database
 
 orm Book { id: orm.Id, title: string, body: string, note: string?, pages: int, shelf: string, code: hidden string, notes: orm.HasMany<Note> }
 orm Note { id: orm.Id, book_id: Book.Id, text: string }
+orm Page with [orm.SoftDeletes] { id: orm.Id, title: string }
+orm Memo with [orm.Owned] { id: orm.Id, text: string }
 
-let plan = [database.tables([Book, Note])]
+let plan = [database.tables([Book, Note, Page, Memo])]
 assert(database.migrate(plan) == 1)
 
 fn add(title: string, body: string, pages: int = 100, note: string? = null, shelf: string = "a"): int {
@@ -20,6 +22,7 @@ assert(add("100% _real_ [draft] *new* a?b", 'back\\slash ^start$ (end) a+b.c|d {
 assert(add("Ölmütz İstanbul Δοκιμή", "naïve résumé", pages: 50) == 6)
 
 fn ids(books: list<Book>): list => books->map(fn(book) => book.id)
+fn ids_of(rows: list): list => rows->map(fn(row) => row.id)
 fn hits(text: string): list => ids(Book->search(text, [.title, .body])->rows(20))
 
 // Part of a word, any case, with or without accents, on either side.
@@ -120,6 +123,47 @@ for what in ["hidden", "hidden empty", "number", "none", "twice", "create"] { as
 Book->update(1, title: "Kitchen")
 assert(hits("cosm") == [] and hits("kitchen") == [1])
 assert(Book->delete(1) and hits("kitchen") == [] and hits("stars") == [])
+
+// All rows of a search, one column of them and their SQL follow the best match.
+assert(ids(Book->search("herbert", [.title, .body])->all()) == [3, 2])
+assert(Book->search("herbert", [.title, .body])->pluck(.id) == [3, 2])
+let shown = Book->search("dune", [.title])->toSql()
+assert(shown.text->contains("ORDER BY") and shown.params.length == 3)
+// A relation condition keeps to the search of the other rows, or to none of them.
+assert(ids(Book->having(.notes, Note->search("spi", [.text]))->rows(20)) == [2])
+assert(ids(Book->having(.notes, Note->search("zebra", [.text]))->rows(20)) == [])
+assert(ids(Book->notHaving(.notes, Note->search("zebra", [.text]))->rows(20)).length == 5)
+// A search is no where: many rows are never changed by it alone.
+fn unnarrowed(): bool {
+    let done = Book->search("dune", [.title])->deleteAll() catch ModelError => return true
+    return false
+}
+assert(unnarrowed() and Book->count() == 5)
+// `after` follows `orderBy`, which a best match does not.
+fn continued(): bool {
+    let last: Book = Book->find(2) ?? throw NotFound "No book"
+    let done = Book->search("dune", [.title])->after(last)->rows(10) catch ModelError => return true
+    return false
+}
+assert(continued())
+
+// Deleted rows stay out, and owned rows keep to their owner.
+Page->create(title: "Dune notes")
+Page->create(title: "Dune draft")
+assert(Page->delete(2))
+assert(ids_of(Page->search("dune", [.title])->rows(10)) == [1])
+assert(Page->search("dune", [.title])->withDeleted()->count() == 2)
+assert(Page->search("draft", [.title])->onlyDeleted()->count() == 1)
+Memo->ownedBy("ann")->create(text: "Dune for Ann")
+Memo->ownedBy("bob")->create(text: "Dune for Bob")
+assert(Memo->ownedBy("ann")->search("dune", [.text])->count() == 1)
+assert(Memo->search("bob", [.text])->ownedBy("ann")->count() == 0)
+assert(Memo->search("dune", [.text])->anyOwner()->count() == 2)
+fn unowned(): bool {
+    let done = Memo->search("dune", [.text])->count() catch ModelError => return true
+    return false
+}
+assert(unowned())
 
 assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
 echo "storage passed"
