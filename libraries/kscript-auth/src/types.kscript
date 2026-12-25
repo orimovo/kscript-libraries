@@ -56,7 +56,8 @@ export interface Identity { state: State, user?: User }
 /// Structural subset of an accepted kscript/http request. The auth package
 /// itself needs no listener grant or dependency on the HTTP adapter. `site` is
 /// what kscript/http found: the `http.origin` of kscript.json, or an empty text
-/// for a request to another host.
-export interface BrowserRequest { status: int, method: string, headers: map, site?: string }
+/// for a request to another host. `body` and `parts` hold the form that `browser`
+/// reads on a POST.
+export interface BrowserRequest { status: int, method: string, headers: map, site?: string, body?: string, parts?: list<http.Part> }
 /// Outcome of reading a browser request: the identity, a CSRF token and any Set-Cookie value to send.
 export interface Browser { identity: Identity, csrf: string, setCookie: string }

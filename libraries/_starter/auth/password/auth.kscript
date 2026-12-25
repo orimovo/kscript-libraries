@@ -1,0 +1,184 @@
+import "kscript/auth" as auth
+import "kscript/http" as http
+import "kscript/routes" as routes
+import "kscript/view" as view
+import "kscript/web" as web
+import "./auth-views.kscript" as pages
+
+// Sign-up, sign-in, a new password and the account page, from `kscript make auth`.
+// This file is yours: change it as you like. auth-views.kscript has the pages.
+
+// Signed in for up to 30 days, and out after two days without a visit.
+export const ttlSeconds = 2592000
+export const idleSeconds = 172800
+// How long a page with a form works for somebody who is not signed in.
+export const guestSeconds = 3600
+// make:api
+// A token works for 90 days.
+export const tokenSeconds = 7776000
+// make:end
+
+struct SignUp {
+    address: email
+    name: string with { max: 200, trim }
+    password: hidden string with { min: 15, max: 1024 }
+    csrf: string
+}
+struct SignIn { address: email, password: hidden string with { min: 1, max: 1024 }, csrf: string }
+struct Forgot { address: email, csrf: string }
+struct Reset { code: string, password: hidden string with { min: 15, max: 1024 }, csrf: string }
+struct Verify { code: string, csrf: string }
+struct Change {
+    current: hidden string with { min: 1, max: 1024 }
+    password: hidden string with { min: 15, max: 1024 }
+    csrf: string
+}
+struct Delete { password: hidden string with { min: 1, max: 1024 }, csrf: string }
+struct SignOut { everywhere: bool, csrf: string }
+struct Button { csrf: string }
+
+fn shown(page: view.Html, cookie: string = "", status: http.StatusCode = http.ok): web.Response {
+    // Without this header a browser hides where a form comes from, and it is refused.
+    let made = routes.html(page, status)->withHeader("Referrer-Policy", auth.referrerPolicy)
+    return cookie == "" ? made : made->withSession(cookie)
+}
+
+// Gives the page to `page` with the person, or null, and the proof for its forms.
+fn visit(request: http.Request, code: string, page: fn(auth.User?, string, string): web.Response): web.Response {
+    // A link in a web mail. One button more, and the visit comes from this site.
+    if auth.fromLink(request) => return shown(pages.Continue(request.path, code))
+    let who = auth.browser(request, guestSeconds: guestSeconds)
+    if who.identity.state != auth.State.invalid => return page(who.identity.user, who.csrf, who.setCookie)
+    return shown(pages.Note("Your visit has ended", "You are signed out in this browser.", "/sign-in", "Sign in"), who.setCookie, http.forbidden)
+}
+
+fn guest(request: http.Request, page: fn(string): view.Html, code: string = ""): web.Response {
+    return visit(request, code, fn(user, csrf, cookie) => user == null ? shown(page(csrf), cookie) : routes.redirect(accountPage)->asResponse())
+}
+
+fn member(request: http.Request, page: fn(auth.User, string): view.Html, code: string = ""): web.Response {
+    return visit(request, code, fn(user, csrf, cookie) => user == null ? routes.redirect(signInPage)->asResponse() : shown(page(user, csrf)))
+}
+
+fn signUpForm(form: web.Form, request: http.Request): web.Response => guest(request, fn(csrf) => pages.SignUp(form, csrf))
+fn openSignUp(request: http.Request): web.Response => signUpForm(web.fill(), request)
+fn signUp(request: http.Request, input: SignUp): web.Response {
+    if not auth.browserRegister(request, input.csrf, input.address, input.password->reveal(), input.name) => web.refuse("", "That did not work. Try again.")
+    // The same words for an address that has an account, so nobody learns who has one.
+    return shown(pages.Note("Now sign in", "If this address was new here, its account is ready.", "/sign-in", "Sign in"))
+}
+
+fn signInForm(form: web.Form, request: http.Request): web.Response => guest(request, fn(csrf) => pages.SignIn(form, csrf))
+fn openSignIn(request: http.Request): web.Response => signInForm(web.fill(), request)
+fn signIn(request: http.Request, input: SignIn): routes.Redirect {
+    let cookie = auth.browserLogin(request, input.csrf, input.address, input.password->reveal(), ttlSeconds, idleSeconds: idleSeconds) ?? ""
+    if cookie == "" => web.refuse("", "That did not work. Check the address and the password, or try again later.")
+    return routes.redirect(accountPage)->withCookie(cookie)
+}
+
+fn forgotForm(form: web.Form, request: http.Request): web.Response => guest(request, fn(csrf) => pages.Forgot(form, csrf))
+fn openForgot(request: http.Request): web.Response => forgotForm(web.fill(), request)
+fn forgot(request: http.Request, input: Forgot): web.Response {
+    if not auth.requestRecovery(request, input.csrf, input.address) => web.refuse("", "That did not work. Try again.")
+    return shown(pages.Note("Look in your mailbox", "If this address has an account, a link for a new password is on its way. It works for 15 minutes.", "/sign-in", "Sign in"))
+}
+
+fn resetForm(form: web.Form, request: http.Request): web.Response => guest(request, fn(csrf) => pages.Reset(form, csrf), form->old("code"))
+fn openReset(request: http.Request, code: string = ""): web.Response => resetForm(web.fill({code: code}), request)
+fn reset(request: http.Request, input: Reset): web.Response {
+    let cookie = auth.resetPassword(request, input.csrf, input.code, input.password->reveal()) ?? ""
+    if cookie == "" => web.refuse("", "This link does not work any more. Ask for a new one.")
+    return shown(pages.Note("Your password is new", "Everybody who was signed in to your account is out.", "/sign-in", "Sign in"), cookie)
+}
+
+fn verifyForm(request: http.Request, code: string = ""): web.Response {
+    return visit(request, code, fn(user, csrf, cookie) => user != null ? shown(pages.Verify(code, csrf))
+        : shown(pages.Note("Sign in first", "Then open the link of the mail again.", "/sign-in", "Sign in"), cookie))
+}
+fn askVerify(request: http.Request, input: Button): web.Response {
+    if not auth.requestVerification(request, input.csrf) => web.refuse("", "That did not work. Sign in again.")
+    return shown(pages.Note("Look in your mailbox", "A link is on its way. It works for an hour.", "/account", "Your account"))
+}
+fn verify(request: http.Request, input: Verify): web.Response {
+    if auth.verifyAddress(request, input.csrf, input.code) => return routes.redirect(accountPage)->asResponse()
+    return shown(pages.Note("This link does not work any more", "Ask for a new one on your account page.", "/account", "Your account"), status: http.forbidden)
+}
+
+fn accountForm(form: web.Form, request: http.Request): web.Response => member(request, fn(user, csrf) => pages.Account(form, user, csrf))
+fn openAccount(request: http.Request): web.Response => accountForm(web.fill(), request)
+fn signOut(request: http.Request, input: SignOut): routes.Redirect {
+    let cookie = auth.browserLogout(request, input.csrf, input.everywhere) ?? ""
+    if cookie == "" => web.refuse("", "That did not work. Try again.")
+    return routes.redirect(signInPage)->withCookie(cookie)
+}
+
+fn passwordForm(form: web.Form, request: http.Request): web.Response => member(request, fn(user, csrf) => pages.Password(form, user, csrf))
+fn openPassword(request: http.Request): web.Response => passwordForm(web.fill(), request)
+fn changePassword(request: http.Request, input: Change): web.Response {
+    let cookie = auth.changePassword(request, input.csrf, input.current->reveal(), input.password->reveal()) ?? ""
+    if cookie == "" => web.refuse("current", "That is not your password, or there were too many tries.")
+    return shown(pages.Note("Your password is new", "Sign in with it.", "/sign-in", "Sign in"), cookie)
+}
+
+fn deleteForm(form: web.Form, request: http.Request): web.Response => member(request, fn(user, csrf) => pages.Delete(form, user, csrf))
+fn openDelete(request: http.Request): web.Response => deleteForm(web.fill(), request)
+fn deleteAccount(request: http.Request, input: Delete): web.Response {
+    let cookie = auth.deleteAccount(request, input.csrf, input.password->reveal()) ?? ""
+    if cookie == "" => web.refuse("password", "That is not your password, or there were too many tries.")
+    return shown(pages.Note("Your account is gone", "Goodbye.", "/sign-up", "Create an account"), cookie)
+}
+// make:api
+
+struct Credentials {
+    address: email
+    password: hidden string with { min: 1, max: 1024 }
+    name: string with { min: 1, max: 64, trim } = "API"
+}
+struct Made { token: string, expiresAt?: int }
+struct Me { address: email, name: string }
+struct Revoke { id: int, csrf: string }
+
+// For a program: it sends the token as `Authorization: Bearer ...`.
+fn makeToken(input: Credentials): Made {
+    let made = auth.token(input.address, input.password->reveal(), input.name, tokenSeconds)
+    if made == null => throw Forbidden "Wrong address or password"
+    return Made(token: made.token, expiresAt: made.expiresAt)
+}
+fn me(user: auth.User): Me => Me(address: user.address, name: user.name)
+
+fn tokensForm(form: web.Form, request: http.Request): web.Response {
+    return member(request, fn(user, csrf) => pages.Tokens(form, csrf, auth.tokens(request)))
+}
+fn openTokens(request: http.Request): web.Response => tokensForm(web.fill(), request)
+fn revokeToken(request: http.Request, input: Revoke): routes.Redirect {
+    if not auth.revokeToken(request, input.csrf, input.id) => web.refuse("", "That token has ended already.")
+    return routes.redirect(tokensPage)
+}
+// make:end
+
+routes {
+    get("/sign-up", openSignUp)
+    post("/sign-up", signUp)->refused(signUpForm)
+    get("/sign-in", openSignIn)->name(signInPage)
+    post("/sign-in", signIn)->refused(signInForm)
+    get("/forgot-password", openForgot)
+    post("/forgot-password", forgot)->refused(forgotForm)
+    // The mailed links open these two.
+    get("/reset-password", openReset)
+    post("/reset-password", reset)->refused(resetForm)
+    get("/verify-address", verifyForm)
+    post("/verify-address", verify)
+    get("/account", openAccount)->name(accountPage)
+    post("/account/verify", askVerify)->refused(accountForm)
+    post("/sign-out", signOut)->refused(accountForm)
+    get("/account/password", openPassword)
+    post("/account/password", changePassword)->refused(passwordForm)
+    get("/account/delete", openDelete)
+    post("/account/delete", deleteAccount)->refused(deleteForm)
+    // make:api
+    get("/account/tokens", openTokens)->name(tokensPage)
+    post("/account/revoke-token", revokeToken)->refused(tokensForm)
+    post("/api/tokens", makeToken)
+    get("/api/me", me)
+    // make:end
+}

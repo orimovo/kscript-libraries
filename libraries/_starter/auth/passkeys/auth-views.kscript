@@ -1,0 +1,234 @@
+import "kscript/auth" as auth
+import "kscript/view" as view
+import "kscript/web" as web
+
+// The pages of auth.kscript. Put the head and the layout of your site in `Site`.
+
+view Site(title: string, content: view.Html) {
+    ```html
+    <k:page view.Page(title: title, lang: "en")>
+      <head><script type="module" src="/static/passkey.js"></script></head>
+      <body><main><h1>{title}</h1>{content}</main></body>
+    </k:page>
+    ```
+}
+
+view Problem(text: string) {
+    ```html
+    <k:if (text != "")><p role="alert">{text}</p></k:if>
+    ```
+}
+
+// The proof that a form comes from this site. Every form needs it.
+view Proof(csrf: string) {
+    ```html
+    <input type="hidden" name="csrf" value="{csrf}">
+    ```
+}
+
+// public/passkey.js reads `options`, fills `answer` and sends the form.
+view Ask(options: string) {
+    ```html
+    <input type="hidden" data-passkey value="{options}">
+    <input type="hidden" name="answer">
+    <p role="status" data-passkey-status></p>
+    ```
+}
+
+view Address(form: web.Form) {
+    ```html
+    <p><label>Email <input type="email" name="address" value="{form->old("address")}" autocomplete="username" required></label></p>
+    {Problem(form->message("address"))}
+    ```
+}
+
+/// A page that only says something, with a link to go on.
+export view Note(title: string, text: string, path: string, link: string) {
+    ```html
+    <k:layout Site(title: title) />
+    <p>{text}</p>
+    <p><a href="{path}">{link}</a></p>
+    ```
+}
+
+/// The first page behind a link on another site.
+export view Continue(path: string, code: string) {
+    ```html
+    <k:layout Site(title: "Go on") />
+    <form action="{path}">
+      <k:if (code != "")><input type="hidden" name="code" value="{code}"></k:if>
+      <button>Continue</button>
+    </form>
+    ```
+}
+
+/// The page behind a mailed link. A mail scanner opens links too, but it presses no button.
+export view Confirm(title: string, path: string, code: string, csrf: string) {
+    ```html
+    <k:layout Site(title: title) />
+    <form method="post" action="{path}">
+      {Proof(csrf)}
+      <input type="hidden" name="code" value="{code}">
+      <button>{title}</button>
+    </form>
+    ```
+}
+
+export view SignUp(form: web.Form, csrf: string, options: string) {
+    ```html
+    <k:layout Site(title: "Create an account") />
+    <noscript><p>A passkey needs JavaScript. Turn it on.</p></noscript>
+    {Problem(form->message())}
+    <form method="post" action="/sign-up">
+      {Proof(csrf)}
+      {Address(form)}
+      <p><label>Name <input name="name" value="{form->old("name")}" autocomplete="name" maxlength="200"></label></p>
+      {Problem(form->message("name"))}
+      {Ask(options)}
+      <button>Create it with a passkey</button>
+    </form>
+    <p><a href="/sign-in">I have an account</a></p>
+    ```
+}
+
+export view SignIn(form: web.Form, csrf: string, options: string) {
+    ```html
+    <k:layout Site(title: "Sign in") />
+    <noscript><p>A passkey needs JavaScript. Turn it on.</p></noscript>
+    {Problem(form->message())}
+    <form method="post" action="/sign-in">
+      {Proof(csrf)}
+      {Ask(options)}
+      <button>Sign in with a passkey</button>
+    </form>
+    <p><a href="/recover-account">I lost my passkey</a> <a href="/sign-up">Create an account</a></p>
+    ```
+}
+
+export view Lost(form: web.Form, csrf: string) {
+    ```html
+    <k:layout Site(title: "I lost my passkey") />
+    <p>We mail you a link. It works after a day, in this browser.</p>
+    {Problem(form->message())}
+    <form method="post" action="/lost-passkey">
+      {Proof(csrf)}
+      {Address(form)}
+      <button>Mail me the link</button>
+    </form>
+    <p><a href="/sign-in">Sign in</a></p>
+    ```
+}
+
+export view Recover(form: web.Form, csrf: string, options: string) {
+    ```html
+    <k:layout Site(title: "Make a new passkey") />
+    {Problem(form->message())}
+    <form method="post" action="/recover-account">
+      {Proof(csrf)}
+      <input type="hidden" name="code" value="{form->old("code")}">
+      {Ask(options)}
+      <button>Make it</button>
+    </form>
+    ```
+}
+
+view Passkey(passkey: auth.Passkey, csrf: string) {
+    ```html
+    <li>
+      <form method="post" action="/account/rename-passkey">
+        {Proof(csrf)}
+        <input type="hidden" name="id" value="{passkey.id}">
+        <label>Name <input name="name" value="{passkey.name}" maxlength="40" required></label>
+        <button>Rename</button>
+      </form>
+      <form method="post" action="/account/remove-passkey">
+        {Proof(csrf)}
+        <input type="hidden" name="id" value="{passkey.id}">
+        <button>Remove</button>
+      </form>
+    </li>
+    ```
+}
+
+export view Account(form: web.Form, user: auth.User, csrf: string, open: bool, options: string, passkeys: list<auth.Passkey>) {
+    ```html
+    <k:layout Site(title: "Your account") />
+    {Problem(form->message())}
+    <p>{user.name}</p>
+    <p>{user.address->toString()}</p>
+    <k:if auth.verified(user)>
+    <p>Your address is confirmed.</p>
+    <k:else />
+    <p>Without a confirmed address nobody can help you when you lose your passkey.</p>
+    <form method="post" action="/account/verify">{Proof(csrf)}<button>Confirm your address</button></form>
+    </k:if>
+    <h2>Passkeys</h2>
+    <k:if open>
+    <ul><k:for passkey in passkeys>{Passkey(passkey, csrf)}</k:for></ul>
+    <form method="post" action="/account/add-passkey">
+      {Proof(csrf)}
+      <p><label>Name <input name="name" maxlength="40"></label></p>
+      {Ask(options)}
+      <button>Add a passkey</button>
+    </form>
+    <k:else />
+    <p>Show your passkey to change your account.</p>
+    <form method="post" action="/account/confirm">
+      {Proof(csrf)}
+      {Ask(options)}
+      <button>Show my passkey</button>
+    </form>
+    </k:if>
+    <!-- make:api -->
+    <p><a href="/account/tokens">Tokens for programs</a></p>
+    <!-- make:end -->
+    <h2>Leave</h2>
+    <form method="post" action="/sign-out">{Proof(csrf)}<button>Sign out</button></form>
+    <form method="post" action="/sign-out">{Proof(csrf)}<input type="hidden" name="everywhere" value="true"><button>Sign out everywhere</button></form>
+    <k:if open>
+    <details><summary>Delete your account</summary>
+      <p>This removes it for good.</p>
+      <form method="post" action="/account/delete">{Proof(csrf)}<button>Delete it</button></form>
+    </details>
+    </k:if>
+    ```
+}
+// make:api
+
+export view Tokens(form: web.Form, csrf: string, open: bool, tokens: list<auth.Token>) {
+    ```html
+    <k:layout Site(title: "Tokens for programs") />
+    {Problem(form->message())}
+    {Problem(form->message("name"))}
+    <ul>
+    <k:for token in tokens>
+      <li>{token.name}
+        <k:if token.ended>It has ended.<k:else />
+        <form method="post" action="/account/revoke-token">{Proof(csrf)}<input type="hidden" name="id" value="{token.id}"><button>End it</button></form>
+        </k:if>
+      </li>
+    </k:for>
+    </ul>
+    <k:if open>
+    <form method="post" action="/account/make-token">
+      {Proof(csrf)}
+      <p><label>Name <input name="name" maxlength="64" required></label></p>
+      <button>Make a token</button>
+    </form>
+    <k:else />
+    <p><a href="/account">Show your passkey on your account page</a> to make a new one.</p>
+    </k:if>
+    <p><a href="/account">Back to your account</a></p>
+    ```
+}
+
+/// The only page that shows a token.
+export view NewToken(name: string, token: string) {
+    ```html
+    <k:layout Site(title: "Your new token") />
+    <p>Copy it now. You cannot see it again.</p>
+    <p>{name}: <code>{token}</code></p>
+    <p><a href="/account/tokens">Your tokens</a></p>
+    ```
+}
+// make:end

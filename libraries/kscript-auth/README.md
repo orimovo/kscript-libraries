@@ -22,6 +22,14 @@ fn canRead(headers: map, storedOwner: string?): bool {
 - `login(address, password)` returns null for invalid credentials. A successful login issues a new independent session. The default lifetime is `auth.defaultSessionSeconds` (3600 seconds), with a range of 1 to 2592000 seconds. `expiresAt` is a Unix timestamp in milliseconds.
 - `user(token)` returns the current user or null, for a session token or a [named token](#tokens-for-programs). The service checks expiration on every lookup. `logout(token)` revokes that token and returns true only when it was active. The database stores a SHA-256 digest of each random 256-bit token. Failed service operations stop execution.
 
+## Pages with one command
+
+```sh
+kscript make auth
+```
+
+It writes the pages to sign up, sign in, ask for a new password, confirm an address and look after an account. They are files of your project, so change them as you like. The [sign-in chapter](https://kscript.orimovo.co.uk/docs/auth/#the-pages) shows `--api`, `--passkeys` and what the command changes in `kscript.json`. The templates are in [`_starter/auth`](../_starter/auth). `python3 -B tests/make_auth.py KSCRIPT SERVICE` uses every page of them.
+
 ## What an account holds
 
 | Field of `auth.User` | Meaning |
@@ -134,7 +142,7 @@ routes {
 The [account example](../../examples/browser-auth/README.md) includes sign-up, login, protected forms, session rotation, sign-out, password changes and recovery. Use the matching HTTP adapter and identity provider. Existing identity databases gain separate browser and recovery tables on open. Existing bearer sessions remain valid until expiry, logout or a password change.
 
 1. Dispatch an accepted `http.Request` of `kscript/http` 0.3.0-rc.8 or later. Its `site` says whether it came to the [address of the site](#the-address-of-the-site).
-2. On GET call `auth.browser(request)` once. Check `view.identity->isSignedIn()` or `view.identity->isGuest()`. Reject `State.invalid`. A missing cookie starts an anonymous form session of 15 minutes, or `guestSeconds`. [Nothing is stored](#guests) for it. An unknown, expired or revoked session is invalid and returns a clearing cookie. Malformed or duplicate session cookies and mixed Authorization headers are rejected.
+2. On GET call `auth.browser(request)` once. Check `view.identity->isSignedIn()` or `view.identity->isGuest()`. Reject `State.invalid`. On a POST it answers for the form that was sent, by the field `csrf`, so that you can [show a refused form again](https://kscript.orimovo.co.uk/docs/web/#show-a-refused-form-again). A missing cookie starts an anonymous form session of 15 minutes, or `guestSeconds`. [Nothing is stored](#guests) for it. An unknown, expired or revoked session is invalid and returns a clearing cookie. Malformed or duplicate session cookies and mixed Authorization headers are rejected.
 3. Pass `view.setCookie` directly to `http.respond(..., setCookie: view.setCookie)` even when clearing a stale cookie. Only `view.csrf` goes in the hidden form field. Never put the complete view, the cookie or the request into rendered HTML or logs.
 4. Send `auth.referrerPolicy` (`same-origin`) as the `Referrer-Policy` of every page that holds such a form, and declare it in the root manifest. See [Referrer-Policy](#referrer-policy).
 5. On POST use the decoded form body and reject duplicate or unexpected fields. Call one of the helpers below with `request, csrf` followed by the listed arguments. They check the accepted request, the site, the exact Origin, same-origin fetch metadata when present, a live cookie and a session-bound CSRF proof. Supply the submitted proof from the form. Do not substitute a fresh server-side value.
