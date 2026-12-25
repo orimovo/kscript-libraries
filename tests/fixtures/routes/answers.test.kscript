@@ -1,0 +1,143 @@
+import "kscript/http" as http
+import "kscript/middleware" as gate
+import "kscript/routes" as routes
+import "kscript/web" as web
+
+interface Note { title: string }
+
+error Taken(status: 409, exposed)
+error Broken(status: 503)
+
+// What `after` functions add, so a test sees which ones ran and in which order.
+fn trail(answer: web.Response, name: string): web.Response {
+    let headers: map = answer.headers ?? {}
+    let before: string = headers->get("X-Trail", "")
+    return answer->withHeader("X-Trail", before == "" ? name : before + "," + name)
+}
+fn app(request: http.Request, answer: web.Response): web.Response => trail(answer, "app")->withHeader("X-Served-By", "books")
+fn area(request: http.Request, answer: web.Response): web.Response => trail(answer, "area")
+fn second(request: http.Request, answer: web.Response): web.Response => trail(answer, "second")
+fn own(request: http.Request, answer: web.Response): web.Response => trail(answer, "own")
+// Shows a function all that it may read of an answer.
+fn told(request: http.Request, answer: web.Response): web.Response => answer->withHeader("X-Told", "{answer.status}:{answer.body}")
+fn louder(request: http.Request, answer: web.Response): web.Response => {status: http.accepted, body: answer.body->upper(), contentType: answer.contentType, allow: ""}
+fn throws(request: http.Request, answer: web.Response): web.Response {
+    throw Taken "secret of after"
+}
+fn swaps(request: http.Request, answer: web.Response): web.Response => {status: answer.status, body: "other", contentType: answer.contentType, allow: "", fileName: answer.fileName, data: answer.data}
+
+fn visit(request: http.Request, answer: web.Response): web.Response {
+    http.addCookie({name: "visitor", value: "ann", maxAge: 60})
+    return answer
+}
+
+fn refuse(): bool => false
+fn allow(): bool => true
+fn guest(request: http.Request): bool => request->header("x-member") == null
+fn member(request: http.Request): bool => not guest(request)
+
+fn home(): string => "home"
+fn text(): string => "text"
+fn data(): map => {ok: true}
+fn html(): web.Response => routes.html("<p>page</p>")
+fn away(): routes.Redirect => routes.redirect(homePage)
+fn moved(): routes.Redirect => routes.redirect(homePage, status: 301)
+fn pdf(): web.Response => routes.bytes("%PDF-1.4"->toBytes(), "may.pdf")
+fn taken(): string {
+    throw Taken "This seat is taken"
+}
+fn broken(): string {
+    throw Broken "secret of broken"
+}
+fn crash(): string {
+    let none: list<int> = []
+    return "{none[1]}"
+}
+fn masked(): web.Response => routes.text("secret of masked", status: 500)
+fn failure(): web.Response => routes.failure("\{\"error\":\"busy\"\}")
+fn show(id: int): string => "book {id}"
+fn save(note: Note): web.Response => routes.json(note, http.created)->withHeader("X-Trace", "a1")
+
+fn calendar(): web.Response => routes.text("BEGIN:VCALENDAR", type: "text/calendar; charset=utf-8")
+fn gone(): web.Response => routes.text("This book is gone", status: 410)
+fn early(): web.Response => routes.text("later", status: 425)
+fn unnamed(): web.Response => routes.text("own", status: 299)
+fn empty(): web.Response => routes.text("", http.noContent)
+fn reset(): web.Response => routes.text("", status: 205)
+fn trace(): web.Response => routes.json({ok: true})->withHeader("X-Trace", "a1")
+fn encoded(): web.Response => routes.json("[1,2]")
+fn problem(): web.Response => routes.json({title: "Full"}, 409, type: "application/problem+json")
+fn framed(): web.Response => routes.html("<p>x</p>")->withHeader("X-Site", "page")
+fn badType(kind: string): web.Response {
+    let types = {none: "", name: "text", line: "text/plain\r\nX-Injected: 1", letters: "text/café", space: " text/plain"}
+    return routes.text("x", type: types->get(kind, "text/plain; charset=utf-8"))
+}
+fn badStatus(): web.Response => routes.text("x", status: 101)
+
+fn signIn(): string => "sign in"
+fn enter(request: http.Request): routes.Redirect => routes.next(request, homePage)
+fn account(): string => "account"
+fn peer(request: http.Request): map => {ip: request.ip, scheme: request.scheme, visitor: request.visitor, origin: request->origin(), secret: request.headers->has("x-proxy-secret")}
+
+routes(after: app) {
+    get("/", home)->name(homePage)
+    group("/area", after: [area, second]) {
+        get("/text", text)->after(own)
+        get("/data", data)
+        get("/html", html)
+        get("/away", away)
+        get("/pdf", pdf)
+        get("/taken", taken)
+        get("/broken", broken)
+        get("/crash", crash)
+        get("/masked", masked)
+        get("/failure", failure)
+        get("/refused", text)->use(refuse)->after(own)
+        get("/books/:id", show)
+        post("/notes", save)
+        group("/inner", after: own) { get("/text", text) }
+    }
+    group("/told", after: told) {
+        get("/text", text)
+        get("/broken", broken)
+        get("/masked", masked)
+    }
+    get("/louder", text)->after(louder)
+    get("/throws", text)->after(throws)
+    get("/swaps", pdf)->after(swaps)
+    get("/static/:rest*", routes.files)->after(own)
+    get("/mine/:rest*", routes.files)->after(visit)
+
+    get("/calendar", calendar)
+    get("/gone", gone)
+    get("/early", early)
+    get("/unnamed", unnamed)
+    get("/empty", empty)
+    get("/reset", reset)
+    get("/trace", trace)
+    get("/encoded", encoded)
+    get("/problem", problem)
+    get("/moved", moved)
+    get("/framed", framed)
+    get("/type/:kind", badType)
+    get("/status", badStatus)
+
+    get("/sign-in", signIn)->use(guest, to: home)
+    post("/sign-in", enter)
+    group("/account", use: member, to: signIn) {
+        get("/", account)
+        get("/list", account)
+        get("/shut", account)->use(refuse)
+        post("/save", save)
+    }
+    group("/plain", use: member) { get("/", account) }
+    get("/peer", peer)
+
+    group("/hook", anySite: true) { post("/notes", save) }
+    group("/api") {
+        get("/books", data)
+        put("/books", save)
+        options("/own", text)
+        any("/any", text)
+    }
+}

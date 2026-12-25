@@ -1,15 +1,13 @@
 import "./store.kscript" as store
 
 /// Close an issue through any store. It knows nothing about forms, sessions or
-/// SQL. `team` and `expected` are what the caller was shown. `closes` says
-/// whether the request describes a close of the record that was read. Nothing
-/// is written unless the caller may edit it. The store checks that right again.
-export fn closeIssue(issues: store.IssueStore, subject: string, id: int, team: int, expected: int, closes: fn(store.Record): bool): store.WriteResult {
+/// SQL. `team` and `expected` are what the caller was shown. Nothing is written
+/// unless the caller may edit it. The store checks that right again.
+export fn closeIssue(issues: store.IssueStore, subject: string, id: int, team: int, expected: int): store.WriteResult {
     let found = issues->find(subject, id)
     if not found.available => return store.WriteResult.unavailable
     let record = found.record
     if record == null => return store.WriteResult.missing
     if not record.editor => return store.WriteResult.denied
-    if not closes(record) => return store.WriteResult.refused
     return issues->close(subject, id, team, expected)
 }

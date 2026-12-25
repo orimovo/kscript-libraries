@@ -14,7 +14,7 @@ const reopen = () => { db.exec("UPDATE issues SET closed = 0, revision = 12, cha
 const deliver = async request => {
     const headers = { ...await request.allHeaders(), host };
     await new Promise((resolve, reject) => http.request(
-        { host: "127.0.0.1", port: backend, path: new URL(request.url()).pathname, method: "POST", headers },
+        { host: "127.0.0.1", port: backend, path: new URL(request.url()).pathname + new URL(request.url()).search, method: "POST", headers },
         reply => reply.resume().on("end", resolve)).on("error", reject).end(request.postData()));
 };
 
@@ -40,7 +40,7 @@ const deliver = async request => {
             await page.getByRole("button", { name: "Sign out" }).waitFor();
             page.on("request", request => { if (request.method() === "POST") posts++; });
             const close = page.getByRole("button", { name: "Close issue" });
-            const card = page.locator("[data-live-key=issue7]");
+            const card = page.locator("#live-issuecard-1");
             const closed = card.getByText("Closed", { exact: true });
 
             // Close it, with a double click where the page stays.
@@ -48,12 +48,14 @@ const deliver = async request => {
             if (javaScriptEnabled) await close.dblclick();
             else await close.click();
             await closed.waitFor();
-            assert.equal(page.url(), origin + "/cards/7");
+            assert.equal(new URL(page.url()).pathname, "/cards/7");
+            if (javaScriptEnabled) assert.equal(new URL(page.url()).search, "");
             assert.deepEqual([posts, issue()], [1, { closed: 1, revision: 13, sent: 1 }]);
             // The button is gone, so the focus moves to the card, not the page.
             if (javaScriptEnabled) assert.ok(await card.evaluate(node => node === document.activeElement));
+            // Without the script a reload sends the press again, and it is refused.
             await page.reload();
-            assert.deepEqual([posts, issue().sent], [1, 1]);
+            assert.deepEqual([posts, issue().sent], [javaScriptEnabled ? 1 : 2, 1]);
 
             // Someone else closed it first. The page shows that and writes nothing.
             reopen();
@@ -62,19 +64,18 @@ const deliver = async request => {
             await close.click();
             await closed.waitFor();
             assert.deepEqual(issue(), { closed: 1, revision: 13, sent: 0 });
-            if (javaScriptEnabled) assert.equal(await card.locator("[data-live-status]").textContent(), await card.getAttribute("data-live-conflict"));
-            else await page.getByRole("alert").waitFor();
+            await page.getByRole("alert").waitFor();
 
-            // The answer is lost after the save. It is read again, never repeated.
+            // The answer is lost after the save. The page says so, repeats nothing
+            // and shows what is saved when it is asked again.
             reopen();
             await page.goto(origin + "/cards/7");
             posts = 0;
-            await page.route("**/close", async (route, request) => { await deliver(request); await route.abort(); });
+            await page.route(/_live=/, async (route, request) => { await deliver(request); await route.abort(); });
             await close.click();
-            if (!javaScriptEnabled) {
-                await page.waitForTimeout(500);
-                await page.goto(origin + "/cards/7");
-            }
+            if (javaScriptEnabled) await page.getByRole("alert").waitFor();
+            else await page.waitForTimeout(500);
+            await page.goto(origin + "/cards/7");
             await closed.waitFor();
             assert.deepEqual([posts, issue()], [1, { closed: 1, revision: 13, sent: 1 }]);
             assert.deepEqual(faults, []);

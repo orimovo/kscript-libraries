@@ -1,6 +1,6 @@
 # Issue tracker: close an issue with a plain form or a component
 
-A server-rendered page, a team-scoped store and an outbox. Every page works with scripts off. `/cards` also loads the [optional client](../../libraries/kscript-component/README.md#update-in-place-with-the-optional-client). ⚠️ It needs a `kscript` newer than 0.10.0 and the optional [service provider](../../services/README.md).
+A server-rendered page, a team-scoped store and an outbox. Every page works with scripts off. `/cards` draws a [live component](../../libraries/kscript-component/README.md). ⚠️ It needs a `kscript` newer than 0.16.0 and the optional [service provider](../../services/README.md).
 
 | File | Holds |
 | --- | --- |
@@ -14,24 +14,26 @@ A server-rendered page, a team-scoped store and an outbox. Every page works with
 | Path | Page |
 | --- | --- |
 | `/issues/:id` | A hand-written form |
-| `/cards/:id` | The `IssueCard` component. Only its `action close()` can be posted |
-| `/static/component.js` | The client, from `public/`. Copy it from [the package](../../libraries/kscript-component/client/component.js) and start the server with `--public public` |
+| `/cards/:id` | The `IssueCard` component. Its button runs `close(team, revision)` and has no route of its own |
 
-`kscript make app tracker --issues` creates this project offline, with the client and the packages in place. ⚠️ It needs a CLI newer than 0.13.0 and a catalogue that has this example.
+`kscript make app tracker --issues` creates this project offline, with the packages in place. ⚠️ It needs a CLI newer than 0.13.0 and a catalogue that has this example.
 
-Both post through one `write` function, so they pass the same checks and the same tests. Removing the `/cards` routes and `IssueCard` leaves the form working.
+Both close through `closeIssue`. The form needs a route, a CSRF token, a body check and a redirect. The component needs none of them.
 
 ## Rules the example keeps
+
+For the form at `/issues`:
 
 | Request | Answer |
 | --- | --- |
 | Not signed in, wrong CSRF token or another origin | 403 |
 | Signed in but not an editor, including a right revoked after the page loaded | 403 |
 | No membership, or an issue outside the caller's team | 404 |
-| Extra field such as `id`, a malformed revision, or an action the component does not declare | 422 |
+| Extra field such as `id`, or a malformed revision | 422 |
 | Stale revision, already closed, or the page was shown for another team | 409 with the current page |
-| Success | 303 to the page it came from, or the saved card for the client |
-| Saved, but the fresh read for the client fails | 503, so the client reads again |
+| Success | 303 to the page it came from |
+
+For the component at `/cards`, the button carries the team and the revision that it was drawn with. When either has changed, or the person may not close it any more, the page no longer has that button: 403 with the page as it is now.
 
 Only success writes. The update and its outbox row commit together.
 
@@ -66,4 +68,4 @@ python3 -B tests/issues_web.py /path/to/kscript /path/to/kscript-services
 
 Add `--browser` for Chromium with scripts on and off. It needs Node with Playwright, and openssl.
 
-⚠️ Each page with a form sends `Referrer-Policy: same-origin`. With the default `no-referrer`, browsers post `Origin: null` and `kscript/auth` refuses the sign-in.
+⚠️ Each page sends `Referrer-Policy: same-origin`. With `no-referrer`, browsers post `Origin: null` and `kscript/auth` refuses the sign-in.

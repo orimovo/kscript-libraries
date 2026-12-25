@@ -9,3 +9,5 @@ export fn save(fields: list<string>, name: string, timeout: duration): Reply => 
 /// As save, and takes the place of a file that is there. Needs --edit, and a package also needs "edit".
 export fn replace(fields: list<string>, name: string, timeout: duration): Reply => hostServiceReplace(fields, name, timeout)
 export fn byteLength(text: string): int => hostByteLength(text)
+/// Whether this runs for a web request, which has five seconds in all.
+export fn inRequest(): bool => hostInRequest()

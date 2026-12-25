@@ -23,7 +23,7 @@ For the 0.2.0 editor maintenance release, the manual `stable_editor` workflow op
 
 Try the [reading list](examples/fullstack/README.md) for a complete request from sign-in through a guarded route, a typed model and a queued background job. It serves English and French pages, exposes private JSON and shows how to replace a component package. The public preview runs on loopback HTTP with `kscript serve`. Browser accounts use a fixed HTTPS origin and secure cookies.
 
-Close an issue with a plain form or a component in the [issue tracker](examples/issues-web/README.md): a team-scoped store, typed views and an outbox, with no browser script.
+Close an issue with a plain form or a component in the [issue tracker](examples/issues-web/README.md): a team-scoped store, typed views and an outbox. Drag tasks between columns on the [task board](examples/board/README.md), with a database behind it. You write no browser script.
 
 Run the application and the executable library examples with a matching developer CLI and the optional service provider. The checks create disposable accounts and data.
 
@@ -41,10 +41,11 @@ The [notebook walkthrough](examples/notebook/README.md) builds an API with a pri
 | One import for a normal page: views, components, routes, requests and responses | [website](libraries/kscript-website/README.md) |
 | Database transactions, migrations and typed models | [sql](libraries/kscript-sql/README.md), [migration](libraries/kscript-migration/README.md), [orm](libraries/kscript-orm/README.md), [database](libraries/kscript-database/README.md) for the tables of your models |
 | Browser sessions with values, tokens for programs, mailed sign-in links, account recovery and administration, random tokens and password hashing | [auth](libraries/kscript-auth/README.md), [crypto](libraries/kscript-crypto/README.md), [account forms and separate mail sender](examples/browser-auth/README.md), [sign-in links and account settings](examples/accounts/README.md), [a guest's basket and tokens for programs](examples/basket/README.md) |
+| Values for a visitor before any sign-in | [session](libraries/kscript-session/README.md) |
 | API contracts, route listings and JSON strings | [openapi](libraries/kscript-openapi/README.md), [json](libraries/kscript-json/README.md) |
 | Invoices, reports and letters as PDF, Word, HTML, Markdown or plain text | [document](libraries/kscript-document/README.md), [pdf](libraries/kscript-pdf/README.md), [word](libraries/kscript-word/README.md), [invoice](libraries/kscript-invoice/README.md), from KScript 0.17.0. See [an invoice to download and to save](examples/invoice/README.md) |
 | Markdown and scoped styles | [markdown](libraries/kscript-markdown/README.md), [style](libraries/kscript-style/README.md) |
-| Test helpers, and tests that ask your app for a page | [test](libraries/kscript-test/README.md), [test-app](libraries/kscript-test-app/README.md) from KScript 0.17.0 |
+| Test helpers, and tests that open pages of your site | [test](libraries/kscript-test/README.md), [test-app](libraries/kscript-test-app/README.md) from KScript 0.17.0 |
 | Offline guide and library reference for `kscript docs` | [docs](libraries/kscript-docs/README.md) |
 | Ranked search, cache entries and disk storage | [search](libraries/kscript-search/README.md), [cache](libraries/kscript-cache/README.md), [storage](libraries/kscript-storage/README.md) |
 | Mail through SMTP or SendGrid, from a queue, with files, caught in tests, and failures by mail | [mail](libraries/kscript-mail/README.md) |
@@ -53,7 +54,7 @@ The [notebook walkthrough](examples/notebook/README.md) builds an API with a pri
 | Jobs and functions at calendar times in a time zone | [schedule](libraries/kscript-schedule/README.md) |
 | Typed jobs, queue blocks, workers and batches, `job Name(queues: [Q]) { fields }` | [job](libraries/kscript-job/README.md), [worker](libraries/kscript-worker/README.md) |
 | Typed HTML views, `view Name(book: Book) { … }`, and the document around a page | [view](libraries/kscript-view/README.md) |
-| Server-rendered forms and components: declared `action` methods or a run-time action list | [component](libraries/kscript-component/README.md) |
+| Live parts of a page: a component keeps its own values, runs actions, searches while you type and takes files, with no JavaScript to write | [component](libraries/kscript-component/README.md) |
 | Routing, forms, validation and server-rendered actions | [text routes](libraries/kscript-routes/README.md), [http](libraries/kscript-http/README.md), [web](libraries/kscript-web/README.md), [middleware and guards](libraries/kscript-middleware/README.md) |
 | Outbound HTTP and HTTPS | [client](libraries/kscript-client/README.md) |
 | Deployment health checks and rollback | [release](libraries/kscript-release/README.md) |

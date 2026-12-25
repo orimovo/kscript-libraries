@@ -16,7 +16,7 @@ from web import HOST, SOURCE, listening, send
 
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures/routes/errors.test.kscript"
-PACKAGES = ("routes", "http", "middleware", "policy", "router", "web", "query", "json")
+PACKAGES = ("routes", "http", "middleware", "policy", "router", "web", "query", "json", "component", "view", "html")
 BROWSER = "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"
 # Path, status, Retry-After. None of these sends a body of its own.
 SILENT = [
@@ -82,7 +82,7 @@ def exercise(command, cwd):
             assert (status, json.loads(body), headers.get("retry-after")) == (wanted, document, retry), (path, status, body)
             assert headers["content-type"].startswith("application/json"), (path, headers)
             status, line, headers, body = ask(address, path, accept=BROWSER)
-            assert (status, body) == (wanted, document["message"] or line), (path, status, body)
+            assert (status, body) == (wanted, document["message"] or line.strip()), (path, status, body)
             assert headers["content-type"].startswith("text/plain"), (path, headers)
             assert ask(address, path, "HEAD")[3] == "", path
 

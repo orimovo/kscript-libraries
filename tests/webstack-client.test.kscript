@@ -46,7 +46,7 @@ assert(forbidden.code == "denied" and forbidden.status == null and forbidden.bod
 assert(client.get(origin + "/never", maxBytes: 917505).code == "input")
 assert(client.get("http://example.org/").code == "denied")
 assert(client.get(origin + "/bad%").code == "input")
-assert(client.get(origin + "/never", timeout: 5s).code == "input")
+assert(client.get(origin + "/never", timeout: 16m).code == "input")
 assert(client.get(origin + "/never", maxBytes: 0).code == "input")
 assert(client.request(http.Method.GET, origin, headers: [["x"]]).code == "input")
 assert(client.request(http.Method.GET, origin, headers: [["Host", "spoof"]]).code == "input")

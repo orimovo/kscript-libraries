@@ -1,0 +1,22 @@
+import "kscript/database" as database
+import "kscript/orm" as orm
+
+export type Title with [string] { trim, min: 1, max: 80 }
+export type Text with [string] { max: 2000 }
+export enum Column { todo, doing, done }
+
+export orm Task { id: orm.Id, title: Title, text: Text = "", column: Column = Column.todo, place: int }
+
+export fn migrations(): list => [database.tables([Task])]
+
+export fn tasks(column: Column, query: string = ""): list<Task> {
+    let all = Task->where(.column == column)->orderBy(.place)->rows(100)
+    return all->filter(fn(task) => task.title->lower()->contains(query->lower()))
+}
+
+// Puts a task in a column, `at` counted without the task itself.
+export fn move(id: int, column: Column, at: int = 100) {
+    let others = tasks(column)->filter(fn(task) => task.id != id)->map(fn(task) => task.id)
+    let order = others->insert(at < 0 ? 0 : at > others.length ? others.length : at, id)
+    for place in 0..order.length { Task->update(order[place], column: column, place: place) }
+}
