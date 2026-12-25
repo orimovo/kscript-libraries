@@ -13,6 +13,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import threading
 
 from web import SOURCE, listening, send
 
@@ -289,6 +290,10 @@ def run(kscript, root):
             os.environ["KSCRIPT_ENV"] = "dev"
             cli("lock")
         with listening(command, cwd) as (server, address):
+            # The log is read while the server answers: a full pipe loses lines on Windows.
+            lines = []
+            reader = threading.Thread(target=lambda: lines.extend(server.stderr), daemon=True)
+            reader.start()
             after(address, developing)
             answers(address, developing)
             site(address)
@@ -298,7 +303,8 @@ def run(kscript, root):
             limits(address)
             assert server.poll() is None
             server.kill()
-            log = server.stderr.read().decode()
+            reader.join(timeout=30)
+            log = b"".join(lines).decode()
             assert ("secret" in log) == developing and "crossSite" in log, log
             assert ("bodyLimit" in log and "nosniff" not in log) == developing, log
         print(f"Verified answers, other sites and limits on {name}", flush=True)
