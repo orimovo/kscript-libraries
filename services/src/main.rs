@@ -255,6 +255,7 @@ impl Services {
             _ => args,
         };
         if named.first().is_some_and(|op| op == "http.requestBytes") {
+            self.outside(&named[0])?;
             return self.client.as_mut().ok_or("denied")?.bytes(
                 named,
                 data.unwrap_or_default(),
@@ -265,6 +266,12 @@ impl Services {
             return Err("input");
         }
         self.call(args, flight).map(|values| (values, None))
+    }
+
+    /// Refuses what no rollback takes back while a transaction is open.
+    fn outside(&mut self, op: &str) -> Result<(), &'static str> {
+        let open = self.database.as_mut().is_some_and(|db| db.refuses(op));
+        if open { Err(storage::OPEN) } else { Ok(()) }
     }
 
     /// `flight` is set for a read the host may stop.
@@ -288,12 +295,9 @@ impl Services {
             .first()
             .and_then(|s| s.split_once('.'))
             .ok_or("operation")?;
-        // No rollback takes these back. A digest and JSON change nothing.
-        if !matches!(domain, "sql" | "crypto")
-            && args[0] != "http.jsonString"
-            && self.database.as_mut().is_some_and(|db| db.refuses(&args[0]))
-        {
-            return Err(storage::OPEN);
+        // A digest and JSON change nothing.
+        if !matches!(domain, "sql" | "crypto") && args[0] != "http.jsonString" {
+            self.outside(&args[0])?;
         }
         match domain {
             "desktop" => self.desktop.as_ref().ok_or("denied")?.call(args),

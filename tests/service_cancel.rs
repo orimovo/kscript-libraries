@@ -676,3 +676,36 @@ fn a_transaction_ends_with_the_run_that_began_it() {
     assert_eq!(other.call(PUT), Ok(vec!["1".into()]));
     assert_eq!(rows(&mut other), "i2");
 }
+
+#[test]
+fn nothing_leaves_for_another_server_while_a_transaction_is_open() {
+    let scratch = Scratch::new("outside");
+    let (address, seen, _) = origin();
+    let mut host = Host::new(Config {
+        database: Some(scratch.file()),
+        origins: vec![address.clone()],
+        ..Config::default()
+    });
+    host.call(TABLE).unwrap();
+    // The origin counts these and never answers them.
+    let url = format!("{address}/slow");
+    let plain = ["http.request", "GET", &url, "4000", "100", ""];
+    let bytes = ["http.requestBytes", "GET", &url, "4000", "100", ""];
+    let marked = [&["read"], &bytes[..]].concat();
+    let within = [&["within", "3", "4000", "read"], &bytes[..]].concat();
+    let parts = ["stream", "4", "4000", "http.download", &url, "100"];
+    for ask in [&plain[..], &bytes, &marked, &within, &parts] {
+        host.call(BEGIN).unwrap();
+        host.call(PUT).unwrap();
+        assert_eq!(host.call(ask), Err("transaction_open"), "{ask:?}");
+        // It has its answer, so nothing is left to stop or to go on with.
+        assert_eq!(host.call(&["cancel", "3"]), Err("not_running"));
+        assert_eq!(host.call(&["cancel", "4"]), Err("not_running"));
+        // The program can hide the refusal, and still nothing is saved.
+        let kept = host.call(&["sql.commit", "1"]);
+        assert_eq!(kept, Err("transaction_open"), "{ask:?}");
+        host.call(&["sql.undo", "1"]).unwrap();
+        assert_eq!(rows(&mut host), "i0", "{ask:?}");
+    }
+    assert_eq!(seen.load(Ordering::SeqCst), 0);
+}

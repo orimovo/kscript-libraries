@@ -143,11 +143,13 @@ impl Job {
                 let reply = services.answer(&fields, None, Some(&flight));
                 flight.finish(reply)
             }
-            Self::Open(fields, flight) => services
-                .client
-                .as_mut()
-                .ok_or("denied")?
-                .open_parts(&fields, flight),
+            Self::Open(fields, flight) => {
+                if let Err(code) = services.outside("http.download") {
+                    return flight.finish(Err(code));
+                }
+                let client = services.client.as_mut().ok_or("denied")?;
+                client.open_parts(&fields, flight)
+            }
             Self::Next(id) => services.client.as_mut().ok_or("denied")?.next_part(id),
             Self::Stop(reply) => {
                 if let Some(client) = &mut services.client {
