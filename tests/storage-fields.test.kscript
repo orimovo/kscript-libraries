@@ -20,11 +20,16 @@ orm Vote(unique: [["poll_id", "voter"]], index: ["at", ["voter", "at"]]) { id: o
 orm Page(unique: ["slug"]) { id: orm.Id, slug: string }
 orm Author { id: orm.Id, name: string, books: orm.HasMany<Book> }
 orm Book { id: orm.Id, author_id: Author.Id, title: string, sold: bool = false, author: orm.BelongsTo<Author> }
-orm Note with [orm.Owned] { id: orm.Id, text: string, labels: orm.ManyToMany<Label>, parts: orm.HasMany<Part> }
+orm Note with [orm.Owned] { id: orm.Id, text: string, labels: orm.ManyToMany<Label>, marks: orm.ManyToMany<Mark>, parts: orm.HasMany<Part> }
+orm Mark { id: orm.Id, name: string, notes: orm.ManyToMany<Note> }
 orm Label with [orm.Owned] { id: orm.Id, name: string, notes: orm.ManyToMany<Note> }
 orm Part with [orm.Owned, orm.SoftDeletes] { id: orm.Id, note_id: Note.Id, text: string }
+orm Step with [orm.Owned] { id: orm.Id, note_id: Note.Id, text: string, note: orm.BelongsTo<Note> }
+orm Pin with [orm.Owned] { id: orm.Id, note_id: Note.Id?(cascade) = null, after_id: Pin.Id? = null, thing_id: Thing.Id? = null }
+orm Vault { id: orm.Id, keeper: orm.Owner? = null }
+orm Deed with [orm.Owned] { id: orm.Id, vault_id: Vault.Id, vault: orm.BelongsTo<Vault> }
 
-let plan = [database.tables([Thing, Vote, Page, Author, Book, Note, Label, Part])]
+let plan = [database.tables([Thing, Vote, Page, Author, Book, Note, Label, Mark, Part, Step, Pin, Vault, Deed])]
 assert(database.migrate(plan) == 1)
 
 // Lists, maps and records are kept as JSON and come back typed.
@@ -119,9 +124,10 @@ fn closed(what: string): bool {
     if what == "bind" { let note = Note->bind("1") catch ModelError => return true }
     if what == "empty" { let n = Note->ownedBy("") catch ModelError => return true }
     if what == "written" { let n = Note->ownedBy("ann")->fromSql("SELECT * FROM notes") catch ModelError => return true }
+    if what == "anywritten" { let n = Note->anyOwner()->ownedBy("ann")->fromSql("SELECT * FROM notes") catch ModelError => return true }
     return false
 }
-for what in ["count", "find", "create", "anycreate", "delete", "bind", "empty", "written"] { assert(closed(what)) }
+for what in ["count", "find", "create", "anycreate", "delete", "bind", "empty", "written", "anywritten"] { assert(closed(what)) }
 assert(Note->anyOwner()->count() == 2)
 fn gone(id: int): bool {
     let note = Note->ownedBy("ann")->update(id, text: "stolen") catch NotFound => return true
@@ -161,7 +167,8 @@ assert(other->link(theirs.id, .labels, blue.id))
 assert(not mine->unlink(theirs.id, .labels, blue.id))
 assert(other->having(.labels)->count() == 1)
 Part->ownedBy("ann")->create(note_id: first.id, text: "a")
-Part->ownedBy("bob")->create(note_id: first.id, text: "planted")
+let stray = Part->ownedBy("bob")->create(note_id: theirs.id, text: "planted")
+assert(Part->anyOwner()->update(stray.id, note_id: first.id).note_id == first.id)
 let loaded = mine->where(id: first.id)->with([.parts, .labels])->all()
 assert(loaded.length == 1)
 for note in loaded { assert(note.parts->all()->map(fn(part) => part.text) == ["a"]) }
@@ -169,6 +176,63 @@ for note in loaded { assert(note.labels->all()->map(fn(label) => label.name) == 
 assert(Note->having(.parts, Part->where(text: "planted"))->ownedBy("ann")->count() == 0)
 assert(mine->having(.parts)->count() == 1)
 assert(mine->counts(.parts, mine->where(id: first.id)->all()) == [1])
+
+// From the model without an owner, links of owned rows are not written.
+let flag = Mark->create(name: "flag")
+assert(other->link(theirs.id, .marks, flag.id))
+fn unowned(what: string): bool {
+    if what == "link" { let done = Mark->link(1, .notes, 2) catch ModelError => return true }
+    if what == "unlink" { let done = Mark->unlink(1, .notes, 2) catch ModelError => return true }
+    if what == "toggle" { let done = Mark->toggle(1, .notes, 2) catch ModelError => return true }
+    if what == "sync" { let done = Mark->sync(1, .notes, [2]) catch ModelError => return true }
+    if what == "empty" { let done = Mark->sync(1, .notes, []) catch ModelError => return true }
+    return false
+}
+assert(flag.id == 1 and theirs.id == 2)
+for what in ["link", "unlink", "toggle", "sync", "empty"] { assert(unowned(what)) }
+assert(other->having(.marks)->count() == 1)
+assert(other->toggle(theirs.id, .marks, flag.id) == false)
+assert(other->sync(theirs.id, .marks, [flag.id]) == 1)
+assert(other->unlink(theirs.id, .marks, flag.id))
+
+// A row of an owner names only rows of that owner, and rows that have none.
+// A row of someone else reads as a row that is not there.
+let step = Step->ownedBy("ann")->create(note_id: first.id, text: "s")
+let pin = Pin->ownedBy("ann")->create(note_id: first.id)
+let pinned = Pin->ownedBy("bob")->create(note_id: theirs.id)
+let deed = Vault->ownedBy("bob")->create({})
+fn naming(what: string, note: int): string {
+    let steps = Step->ownedBy("ann")
+    let pins = Pin->ownedBy("ann")
+    if what == "create" { let made = steps->create(note_id: note, text: "x") catch Validation => return "{err.errors[0].path} {err.errors[0].code}" }
+    if what == "update" { let made = steps->update(1, note_id: note) catch Validation => return "{err.errors[0].path} {err.errors[0].code}" }
+    if what == "save" { let made = steps->save((steps->find(1) ?? throw ModelError "gone")->set("note_id", note)) catch Validation => return "{err.errors[0].path} {err.errors[0].code}" }
+    if what == "updateAll" { let made = steps->where(.id == 1)->updateAll(note_id: note) catch Validation => return "{err.errors[0].path} {err.errors[0].code}" }
+    if what == "bare" { let made = pins->create(note_id: note) catch Validation => return "{err.errors[0].path} {err.errors[0].code}" }
+    return "written"
+}
+for what in ["create", "update", "save", "updateAll", "bare"] {
+    assert(naming(what, theirs.id) == "note_id reference")
+    assert(naming(what, 999) == "note_id reference")
+}
+assert(Step->anyOwner()->count() == 1 and Step->ownedBy("ann")->find(step.id)?.note_id == first.id)
+fn after(other: int): string {
+    let made = Pin->ownedBy("ann")->update(1, after_id: other) catch Validation => return "{err.errors[0].path} {err.errors[0].code}"
+    return "written"
+}
+assert(pin.id == 1 and after(pinned.id) == "after_id reference" and after(pin.id) == "written")
+fn keeper(who: string): string {
+    let made = Deed->ownedBy(who)->create(vault_id: 1) catch Validation => return "{err.errors[0].path} {err.errors[0].code}"
+    return "written"
+}
+assert(deed.id == 1 and keeper("ann") == "vault_id reference" and keeper("bob") == "written")
+// Rows without an owner column are anyone's to name.
+assert(Pin->ownedBy("ann")->create(thing_id: made.id).thing_id == made.id)
+// A reference that anyOwner() wrote stays when the rest of the row changes.
+assert(Step->anyOwner()->update(step.id, note_id: theirs.id).note_id == theirs.id)
+assert(Step->ownedBy("ann")->update(step.id, text: "y").text == "y")
+assert(Step->ownedBy("ann")->save((Step->ownedBy("ann")->find(step.id) ?? throw ModelError "gone")->set("text", "z")).text == "z")
+assert(Step->anyOwner()->delete(step.id))
 
 assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
 echo "storage passed"

@@ -98,9 +98,11 @@ It prints `[milk]` and `ann null 2`.
 | --- | --- |
 | Changing the owner | Refused. Only `anyOwner()->update(id, owner: …)` gives a row away |
 | Relations, `having`, `counts` | Owned rows on the other side keep to the same owner. From a model that has no owner, say it: `from: Note->ownedBy(me)` |
-| `link`, `sync` | Both rows must be the owner's |
-| ⚠️ An ID in a new row | The database only checks that the row is there. Before you save `note_id: id`, check `Note->ownedBy(me)->find(id)` |
-| ⚠️ Written SQL | `sql.query` knows no owner. `fromSql` needs `anyOwner()` |
+| `link`, `unlink`, `toggle`, `sync` | Both rows must be the owner's. So from a model that has no owner they are refused for owned rows: call them on the owned model |
+| An ID in a row of an owner | `create`, `update`, `save` and `updateAll` take the ID of your own row, or of a row without an owner. Another's reads as a missing one: `Validation` `reference` |
+| ⚠️ A bare `Note.Id` | It is checked against a column named `owner`. When the other model's owner field has another name, or `owner` there means something else, add its `BelongsTo` relation |
+| ⚠️ A model without an owner | Nothing checks whose row its ID names, link models included. Check `Note->ownedBy(me)->find(id)` first |
+| ⚠️ Written SQL | `sql.query` knows no owner. `fromSql` needs `anyOwner()` alone |
 | Unique values | Unique among all owners. `unique: [["owner", "slug"]]` makes them unique for each owner |
 
 ## Save
@@ -308,7 +310,7 @@ It prints `Dune`, `[Ben]`, `[2, 0]`, `new: 1`, `old: 1`, `1`, `[Dune, Emma]` and
 
 | Good to know | |
 | --- | --- |
-| ⚠️ No `where` | `updateAll`, `deleteAll` and `forceDeleteAll` refuse, so a forgotten one never changes every row. To mean every row, write `everyRow: true` |
+| ⚠️ No `where` | `updateAll`, `deleteAll` and `forceDeleteAll` refuse, so a forgotten one never changes every row. A search for no text (`startsWith("")`) or `not in []` is no `where`. To mean every row, write `everyRow: true` |
 | A rule between fields | `updateAll` must name every field that the rule reads |
 | Through another relation | `Note->having(.book, Book->where(author_id: ada.id))` reads the notes of an author. `with([.books], from: Book->where(…))` limits what is loaded |
 | A hidden field | `distinct` and grouping by it are refused, and `toSql` shows `[hidden]` |

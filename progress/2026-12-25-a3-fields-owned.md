@@ -17,7 +17,7 @@ On macOS arm64 with KScript 0.17.0: every `storage-*` test on SQLite and Postgre
 
 | Gap | Why |
 | --- | --- |
-| A new row may name another owner's row by its ID | The database only checks that the row is there. The README says to `find` it first |
+| A bare `Model.Id` knows no owner field of another name than `owner` | The compiler gives a library only the table and key. A `BelongsTo` relation gives the name |
 | A list for `IN` in written SQL is still numbered by hand | The text must be the one written in the program |
 | A `list<..>` field takes no default in a model | KS_CONST in 0.17.0 |
 | `rows[0].author->one()` stops with KS_METHOD | A compiler gap in 0.17.0: a loop works |

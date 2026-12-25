@@ -550,11 +550,44 @@ fn live(item: Model, name: string, slot: string): string {
     return "(SELECT COUNT(*) FROM (SELECT NULL AS " + mark + ") AS fallback WHERE (SELECT CASE WHEN " + mark + " IS NULL THEN 0 ELSE 1 END FROM " + quoted(to["table"]) + " WHERE " + quoted(to["key"]) + " = " + slot + " LIMIT 1) = 1) = 0"
 }
 
-// The first field that names a deleted row, to say why a write changed nothing.
+// A row of an owner names only rows of that owner, and rows that have none.
+// This SQL holds for those, and for no row that is not there, so the two read
+// alike. The owner's column is the one the relation's model says, else `owner`.
+// A table without the column answers from the outer one.
+fn same_owner(item: Model, name: string, slot: string, params: list): Clause {
+    let to: map? = (item.references ?? {})->get(name, null)
+    if to == null or item.acting == null { return {text: "", params: params} }
+    var column: string = to["table"] == item.table ? ownerField(item) ?? "owner" : "owner"
+    for _, found in item.relations ?? {} {
+        let relation: Relation = found
+        if relation.kind != "BelongsTo" or relation.by != name { continue }
+        let other = relation.model
+        if other == null { continue }
+        column = ownerField(other) ?? ""
+    }
+    if column == "" { return {text: "", params: params} }
+    let bound = params->push(item.acting)
+    let who = "CAST($" + bound.length->toString() + " AS TEXT)"
+    let mark = quoted(column)
+    let test = "(SELECT COUNT(*) FROM (SELECT " + who + " AS " + mark + ") AS fallback WHERE (SELECT CASE WHEN CAST(" + mark + " AS TEXT) = " + who + " THEN 1 ELSE 0 END FROM " + quoted(to["table"]) + " WHERE " + quoted(to["key"]) + " = " + slot + " LIMIT 1) = 1) = 1"
+    return {text: test, params: bound}
+}
+
+// What must hold of the row that a field names, after `params`. Empty for a
+// field that needs no test.
+fn nameable(item: Model, name: string, value: any, slot: string, params: list): Clause {
+    if value == null { return {text: "", params: params} }
+    let mine = same_owner(item, name, slot, params)
+    let tests = [live(item, name, slot), mine.text]->filter(fn(test) => test != "")
+    return {text: tests->join(" AND "), params: mine.params}
+}
+
+// The first field that names a row it may not, to say why a write changed
+// nothing.
 fn lost(item: Model, values: map): string? {
     for name, value in values {
-        let test = value == null ? "" : live(item, name, "$1")
-        if test != "" and answered(sql.query("SELECT 1 AS n WHERE " + test, params: [value])).length == 0 { return name }
+        let test = nameable(item, name, value, "$1", [value])
+        if test.text != "" and answered(sql.query("SELECT 1 AS n WHERE " + test.text, params: test.params)).length == 0 { return name }
     }
     return null
 }
@@ -573,16 +606,18 @@ export fn create(self: Model, values: Self.New): Self {
     var slots = []
     for i in 0..row->keys().length { slots = slots->push("$" + (i + 1)->toString()) }
     var tests = []
+    var bound: list = row->values()
     var place = 0
     for name, value in row {
         place += 1
-        let test = value == null ? "" : live(item, name, "$" + place->toString())
-        if test != "" { tests = tests->push(test) }
+        let test = nameable(item, name, value, "$" + place->toString(), bound)
+        if test.text != "" { tests = tests->push(test.text) }
+        bound = test.params
     }
-    // A row that names others is written only while none of them is deleted.
+    // A row that names others is written only when it may name each of them.
     let chosen = tests->isEmpty() ? " VALUES (" + slots->join(", ") + ")" : " SELECT " + slots->join(", ") + " WHERE " + tests->join(" AND ")
     let tail = names == "" ? " DEFAULT VALUES" : " (" + names + ")" + chosen
-    let saved = written(item, "INSERT INTO " + quoted(item.table) + tail, row->values())
+    let saved = written(item, "INSERT INTO " + quoted(item.table) + tail, bound)
     if saved == null => throw refused(item, given, null)
     if saved.rows.length == 0 => throw refusal(lost(item, given) ?? item.key, "reference")
     return saved.rows[0]
@@ -695,9 +730,9 @@ fn changed(item: Model, key: any, given: map): map {
     for name, value in row {
         place += 1
         let slot = "$" + place->toString()
-        let test = value == null ? "" : live(item, name, slot)
+        let test = nameable(item, name, value, slot, bound.params)
         // A row that already names a row stays as it is.
-        if test != "" { bound = {text: bound.text + " AND (" + quoted(name) + " = " + slot + " OR " + test + ")", params: bound.params} }
+        if test.text != "" { bound = {text: bound.text + " AND (" + quoted(name) + " = " + slot + " OR " + test.text + ")", params: test.params} }
     }
     let saved = written(item, "UPDATE " + quoted(item.table) + " SET " + updates->join(", ") + bound.text, bound.params)
     if saved == null => throw refused(item, values, key)
@@ -884,10 +919,27 @@ fn marked(item: Model, id: any, values: map): bool {
     return result.affected > 0
 }
 
+// Whether a condition can leave a row out. A search for no text, and a list
+// with no values to leave out, keep every row: often a value that was not there.
+fn narrows(node: map, flip: bool): bool {
+    if node->has("has") { return true }
+    if node->has("not") { return narrows(node["not"], not flip) }
+    if node->has("field") {
+        let value: any = node.value->isHidden() ? node.value->reveal() : node.value
+        if node.op in ["startsWith", "endsWith", "contains"] { return value != "" or flip }
+        if node.op == "in" and value == [] { return not flip }
+        return true
+    }
+    let parts = inner(node)
+    let kept = parts->count(fn(part) => narrows(part, flip))
+    // With `and` one part that narrows is enough, with `or` each must.
+    return node->has("all") != flip ? kept > 0 : kept == parts.length
+}
+
 // A verb that changes many rows needs a `where`, so a forgotten one can never
 // change every row. To mean every row, say so: `everyRow: true`.
 fn narrowed(item: Model, everyRow: bool): Model {
-    let all = (item.match ?? [])->isEmpty()
+    let all = (item.match ?? [])->count(fn(node) => narrows(node, false)) == 0
     if all and not everyRow => throw ModelError "This verb needs a where. To mean every row, write everyRow: true"
     if everyRow and not all => throw ModelError "Write where or everyRow: true, not both"
     return item
@@ -906,12 +958,12 @@ export fn updateAll(self: Model, changes: Self.Partial, everyRow: bool = false):
     var updates = []
     for name in row->keys() { updates = updates->push(quoted(name) + " = $" + (updates.length + 1)->toString()) }
     var clause = matching(item, "", row->values())
-    // No row is pointed at a deleted one.
+    // No row is pointed at one it may not name.
     var place = 0
     for name, value in row {
         place += 1
-        let test = value == null ? "" : live(item, name, "$" + place->toString())
-        if test != "" { clause = {text: clause.text + (clause.text == "" ? " WHERE " : " AND ") + test, params: clause.params} }
+        let test = nameable(item, name, value, "$" + place->toString(), clause.params)
+        if test.text != "" { clause = {text: clause.text + (clause.text == "" ? " WHERE " : " AND ") + test.text, params: test.params} }
     }
     let result = sql.execute("UPDATE " + quoted(item.table) + " SET " + updates->join(", ") + clause.text, params: clause.params)
     if not result.ok and result.code == "sql_constraint" => throw bulkRefused(item, values)
@@ -968,7 +1020,7 @@ fn erasedAll(item: Model): int {
 /// The rows of SQL that you write, as records of the model: `Book->fromSql("SELECT * FROM books WHERE pages > $1", params: [300])`. The text must name every column of the model. It is all of the query: `where` is refused, and soft deletes are not left out. `?` values go in `params` only.
 export fn fromSql(self: Model, text: written string, params: list? = null): list<Self> {
     let item = unfiltered(self)
-    if (item.stamps ?? {})->has("owner") and item.everyone != true => throw ModelError "Written SQL does not filter by owner. Say anyOwner() and filter by owner in the text"
+    if (item.stamps ?? {})->has("owner") and (item.everyone != true or item.acting != null) => throw ModelError "Written SQL does not filter by owner. Say anyOwner() alone and filter by owner in the text"
     return read_written(item, answered(sql.query(text, params: params)))
 }
 
@@ -1389,7 +1441,8 @@ fn existing(item: Model, link: Link, flip: bool, params: list, prefix: string, d
     let relation = link.relation
     // Asked here, so `ownedBy` may come before or after `having`.
     let target = inherited(item, link.target)
-    let alias = "h" + depth->toString()
+    // Reserved names, which no table of a model can have.
+    let alias = "_kscript_h" + depth->toString()
     let own = prefix == "" ? quoted(item.table) + "." : prefix
     let there = alias + "."
     var parts = []
@@ -1398,7 +1451,7 @@ fn existing(item: Model, link: Link, flip: bool, params: list, prefix: string, d
     if relation.kind == "BelongsTo" {
         parts = parts->push(there + quoted(target.key) + " = " + own + quoted(relation.by))
     } else if relation.kind == "ManyToMany" {
-        let pairs = "l" + depth->toString()
+        let pairs = "_kscript_l" + depth->toString()
         source = quoted(linkTable(item, relation)) + " AS " + pairs + " JOIN " + source + " ON " + there + quoted(target.key) + " = " + pairs + "." + quoted(relation.to ?? "")
         parts = parts->push(pairs + "." + quoted(relation.by) + " = " + own + quoted(item.key))
         let gone = relation.through == null ? "" : hiding(unfiltered(relation.through), pairs + ".")
@@ -1771,14 +1824,19 @@ export fn link(self: Model, id: any, relation: Self.Field, other: any): bool {
 export fn unlink(self: Model, id: any, relation: Self.Field, other: any): bool {
     let item = unfiltered(self)
     let found = hiddenLink(item, relation)
-    let target = partner(found)
+    let target = inherited(item, partner(found))
     var params = [keyValue(item, id), keyValue(target, other)]
     var text = "DELETE FROM " + quoted(linkTable(item, found)) + " WHERE " + quoted(found.by) + " = $1 AND " + quoted(found.to ?? "") + " = $2"
-    // Only the owner of the row may take its links away.
-    let mine = kept_to(item, "a.", params)
-    if mine.text != "" {
-        text = text + " AND EXISTS (SELECT 1 FROM " + quoted(item.table) + " AS a WHERE a." + quoted(item.key) + " = $1 AND " + mine.text + ")"
-        params = mine.params
+    // Only the owner of the rows may take their links away, as for [link].
+    let first = kept_to(item, "a.", params)
+    if first.text != "" {
+        text = text + " AND EXISTS (SELECT 1 FROM " + quoted(item.table) + " AS a WHERE a." + quoted(item.key) + " = $1 AND " + first.text + ")"
+        params = first.params
+    }
+    let second = kept_to(target, "b.", params)
+    if second.text != "" {
+        text = text + " AND EXISTS (SELECT 1 FROM " + quoted(target.table) + " AS b WHERE b." + quoted(target.key) + " = $2 AND " + second.text + ")"
+        params = second.params
     }
     let result = sql.execute(text, params: params)
     if not result.ok => throw unavailable(result.code)
@@ -1791,6 +1849,8 @@ export fn sync(self: Model, id: any, relation: Self.Field, others: list): int {
     let found = hiddenLink(item, relation)
     let target = inherited(item, partner(found))
     let owner = keyValue(item, id)
+    // Refused without an owner also when there is nothing to link.
+    let asked = kept_to(target, "", [])
     let wanted = others->map(fn(other) => keyValue(target, other))->unique()
     if wanted.length > 200 => throw ModelError "One sync takes at most 200 links"
     if not one(item, byKey(item, owner)) => throw NotFound "One of these rows does not exist"
