@@ -9,6 +9,7 @@ It asks the registry for tags and manifests. It never downloads an image.
 """
 
 import datetime
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
@@ -100,28 +101,39 @@ class Registry:
                 body = answer.read(MOST + 1)
                 if len(body) > MOST:
                     raise Refused("The registry sent too much")
-                return json.loads(body), answer.headers
+                return body, answer.headers
         except urllib.error.HTTPError as error:
             if error.code == 404:
                 return None, {}
             raise Refused(f"The registry answered {error.code}") from None
-        except (OSError, ValueError):
+        except OSError:
             raise Refused("The registry did not answer") from None
 
     def get(self, image, path, accept="application/json"):
         if image not in self.tokens:
             url = f"{self.auth}/token?service=registry.docker.io&scope=repository:{image}:pull"
-            answer, _ = self.ask(url, {})
-            if not answer or not answer.get("token"):
+            token = self.parsed(self.ask(url, {})[0]).get("token")
+            if not token or not isinstance(token, str):
                 raise Refused("The registry gave no access")
-            self.tokens[image] = answer["token"]
+            self.tokens[image] = token
         return self.ask(self.home + path, {"Authorization": "Bearer " + self.tokens[image], "Accept": accept})
+
+    @staticmethod
+    def parsed(body):
+        try:
+            answer = json.loads(body or b"{}")
+        except ValueError:
+            answer = None
+        if not isinstance(answer, dict):
+            raise Refused("The registry sent something else than an object")
+        return answer
 
     def newest(self, image, line):
         path, found = f"/v2/{image}/tags/list?n=1000", []
         for _ in range(100):
-            answer, headers = self.get(image, path)
-            found += [tag for tag in (answer or {}).get("tags") or [] if re.fullmatch(line, tag)]
+            body, headers = self.get(image, path)
+            tags = self.parsed(body).get("tags") or []
+            found += [tag for tag in tags if isinstance(tag, str) and re.fullmatch(line, tag)]
             following = re.match(r"<(/v2/[^>]+)>", headers.get("Link") or "")
             if not following:
                 break
@@ -132,13 +144,17 @@ class Registry:
 
     def digest(self, image, reference):
         """The digest of an index with both platforms. None: it is not there."""
-        index, headers = self.get(image, f"/v2/{image}/manifests/{reference}", INDEX)
-        if index is None:
+        body, headers = self.get(image, f"/v2/{image}/manifests/{reference}", INDEX)
+        if body is None:
             return None
-        there = {(m.get("platform", {}).get("os"), m.get("platform", {}).get("architecture"))
-                 for m in index.get("manifests") or []}
-        digest = headers.get("Docker-Content-Digest") or ""
-        if not PLATFORMS <= there or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        # Docker compares the sum of the content, so the header alone proves nothing.
+        digest = "sha256:" + sha256(body).hexdigest()
+        if headers.get("Docker-Content-Digest", digest) != digest or reference.startswith("sha256:") and reference != digest:
+            raise Refused(f"{image} {reference} has another content than its digest")
+        listed = self.parsed(body).get("manifests")
+        platforms = [m.get("platform") for m in listed if isinstance(m, dict)] if isinstance(listed, list) else []
+        there = {(str(p.get("os")), str(p.get("architecture"))) for p in platforms if isinstance(p, dict)}
+        if not PLATFORMS <= there:
             raise Refused(f"{image} {reference} is not an image for linux/amd64 and linux/arm64")
         return digest
 

@@ -304,6 +304,21 @@ def policies(cli, provider, work):
     project.run("lock", "main.kscript", "--env", "dev")
 
 
+def answers(cli, provider, work):
+    """A policy may answer differently for a new row and for one that is there. The written test knows, and the notes too."""
+    for number, opened in enumerate([(), ("create", "update", "delete"), ("update",), ("create",), ("create", "delete")]):
+        project = Project(cli, provider, work / f"answers-{number}")
+        project.make("model", "Book", "title:string", "--policy", "--migration")
+        policy = project.read("policies/book.kscript").splitlines()
+        assert sum(line.endswith("=> false") for line in policy) == 3
+        project.put("policies/book.kscript", "\n".join(
+            line.replace("=> false", "=> true") if any(f"fn {name}(" in line for name in opened) else line for line in policy) + "\n")
+        # Whoever may change something is worth a word, and nobody is not.
+        assert bool(project.make("controller", "Books", "--model", "Book")["notes"]) == bool(opened), opened
+        project.test(1)
+        count("policies with another answer")
+
+
 def refusals(cli, provider, work):
     """Refused, and every file as it was."""
     project = Project(cli, provider, work / "refused")
@@ -591,7 +606,7 @@ def main():
     parser.add_argument("provider", type=Path)
     parser.add_argument("postgres", nargs="?", help="also serve with new databases on this server, made with psql")
     parser.add_argument("--quick", action="store_true")
-    parser.add_argument("--only", help="one of refusals, questions, pages, guide, composed, policies, served, libraries, models and flags")
+    parser.add_argument("--only", help="one of refusals, questions, pages, guide, composed, policies, answers, served, libraries, models and flags")
     args = parser.parse_args()
     cli, provider = str(args.kscript.resolve(strict=True)), str(args.provider.resolve(strict=True))
     os.environ.pop("KSCRIPT_ENV", None)
@@ -605,7 +620,7 @@ def main():
             print("Skipped: kscript make with fields needs the next KScript release")
             return
         parts = {"refusals": refusals, "questions": questions, "pages": pages, "guide": guide, "composed": composed,
-                 "policies": policies, "served": partial(served, postgres=args.postgres), "libraries": libraries}
+                 "policies": policies, "answers": answers, "served": partial(served, postgres=args.postgres), "libraries": libraries}
         for name, part in parts.items():
             if args.only in (None, name):
                 part(cli, provider, work)

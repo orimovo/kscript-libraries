@@ -159,6 +159,13 @@ echo [server.recipe(server.Build({kept}), port: 8080, folders: ["/data"])]->toJs
         ('"catalog/576.1"', '"latest"'), ('"catalog/576.1"', '"catalog/../../x"'), ('"catalog/576.1"', '"catalog/1..2"'),
         ('"shared"]', '"postgresql://app:secret@db.example.org/shop"]'), ('"shared"]', '"database"]'),
         ('"shared"])', '"shared"], folder: "/data; id")'),
+        # A password in each place where PostgreSQL or Redis reads one.
+        *[('stores: ["database", "shared"]', f'stores: ["shared"], database: "{address}"') for address in (
+            "postgresql://app:pw@db/shop", "postgresql://app:pw/x@db/shop", "postgresql://app@db/shop?password=pw",
+            "postgresql:///shop?host=db&user=app&password=pw", "postgresql://app@db/shop?sslmode=disable&password=pw",
+            "postgresql://app@pw@db/shop", "postgresql://app?x:pw@db/shop")],
+        *[('stores: ["database", "shared"]', f'stores: ["shared"], redis: "{address}"') for address in (
+            "redis://:pw@db", "redis://app:p/w@db", "redis://db/0?password=pw")],
         ('"catalog/576.1"', '"catalog/576.1\\nRUN id"'), ('"catalog/576.1"', '"catalog/576.1 /x"'),
         ('"shared"])', '"shared"], folder: "/data\\nRUN id")'), ('"shared"])', '"shared"], folder: "/data\'")'),
         ('"web.kscript"', '"web.kscript\\"]"'), ('"database/migrate.kscript"', '"database/migrate\\n.kscript"'),
@@ -166,6 +173,9 @@ echo [server.recipe(server.Build({kept}), port: 8080, folders: ["/data"])]->toJs
         ('migrate: "migrate"', 'command: ["/app/worker"], migrate: "migrate"')]]
     for target in wrong:
         run(f"echo server.policy({target})", error="KS_THROW")
+    for address in ("postgresql://app@db:5432/shop?sslmode=disable&connect_timeout=5", "postgresql://app@db/shop"):
+        named = kept.replace('stores: ["database", "shared"]', f'stores: ["shared"], database: "{address}"')
+        run(f"echo server.policy({saved.format(named, 'volumes: {data: \"/data\"}, secretFiles: [\"DATABASE_PASSWORD\"]')})")
     run(f"echo server.recipe(server.Build({kept}), port: 8080)", error="KS_THROW")
 
     build = 'server.policy(server {{ name: "shop", folder: "/opt/shop", host: "x.example.org", build: server.Build({}) }})'

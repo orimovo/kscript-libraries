@@ -158,7 +158,8 @@ pub(crate) fn password(
         Some((user, host)) => (user, host),
         None => ("", &rest[..place]),
     };
-    if user.contains(':') {
+    let mut options = rest[place..].split(['?', '&']).skip(1);
+    if user.contains(':') || options.any(|option| option.starts_with("password=")) {
         return Err(wrong("the address has a password already. Leave one of them out"));
     }
     let text = mounted(&file).ok_or_else(|| {
@@ -258,7 +259,7 @@ mod tests {
             assert!(give("redis://db", &path).is_err(), "{:?}", bad.len());
         }
         fs::write(&path, "abc").unwrap();
-        for url in ["postgresql://app:own@db/shop", "postgresql://app:@db/shop", "/data/shop.sqlite"] {
+        for url in ["postgresql://app:own@db/shop", "postgresql://app:@db/shop", "postgresql://app@db/shop?password=own", "postgresql://app@db/shop?sslmode=disable&password=own", "/data/shop.sqlite"] {
             assert!(give(url, &path).is_err(), "{url}");
         }
         assert!(password("jobsPasswordFile", None, Some("/x".into())).is_err());

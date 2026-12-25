@@ -131,7 +131,7 @@ let target = server {
 | None of these | The configuration lies on the server: `mounts: {"/app/service/kscript-services.json": "kscript-services.json"}`. Write it there before the first deployment, for user 65532 with mode 0600 |
 | `migrate` | One of `programs`. It runs before the application at each start, and a failure keeps the new release from starting |
 
-- A password is refused in the image, as everybody who can pull it can read it.
+- A password is refused in the image, as everybody who can pull it can read it. After `?` an address of a database takes `sslmode`, `connect_timeout` and `application_name`, and one of Redis nothing.
 - ⚠️ A rollback starts the release before with the tables of the new one. No migration goes back by itself.
 - ⚠️ No backup is made of the volume.
 - `server.recipe(build, port: 8000, folders: ["/data"])` gives the Dockerfile, for [Docker on your own machine](../kscript-docker/README.md#build-on-this-machine).
@@ -154,7 +154,7 @@ let target = server {
             volumes: {data: "/var/lib/postgresql/data"}, temp: ["/run/postgresql"],
             variables: {POSTGRES_DB: "shop", POSTGRES_USER: "app"},
             secretFiles: {POSTGRES_PASSWORD_FILE: "DATABASE_PASSWORD"},
-            ready: ["pg_isready", "-U", "app"]
+            ready: ["pg_isready", "-h", "127.0.0.1", "-U", "app"]
         )
     },
     secretFiles: ["DATABASE_PASSWORD"]
@@ -167,7 +167,7 @@ let policy = server.policy(target)
 | --- | --- |
 | `variables` | Open values of this container. The plan shows them. A name that ends in `PASSWORD`, `SECRET`, `TOKEN` or `KEY` is refused |
 | `secretFiles` | `{VARIABLE: "SECRET"}`: the variable holds the path `/run/secrets/SECRET` |
-| `ready` | A command in the container. The application starts when it succeeds |
+| `ready` | A command in the container. The application starts when it succeeds. Name an address such as `127.0.0.1`: PostgreSQL answers on its socket before it is set up |
 | `command`, `temp` | Another command, and folders in memory |
 
 - The address of a container is `NAME-CONTAINER`, here `shop-database`. No port is opened on the server.

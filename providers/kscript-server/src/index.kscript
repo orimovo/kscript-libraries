@@ -258,8 +258,15 @@ fn checkAddress(address: string, name: string, schemes: list<string>) {
     if known.length == 0 or address.length > 512 => throw Deployment "{name}: takes an address such as {schemes[0]}{name}"
     // It goes into a shell line of the image, too.
     if not address->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~:/?=&@%") => throw Deployment "Invalid character in the address of {name}:"
-    let place = address->after("://")->split("/")[0]
-    if place->contains("@") and place->before("@")->contains(":") => throw Deployment "Everybody who can pull the image could read this password. Leave it out of {name}: and write it to its secret file"
+    let parts = address->after("://")->split("?")
+    // PostgreSQL reads a name and a password up to the first "@", also past a "/".
+    let who = parts[0]->split("@")
+    if who.length > 2 or (who.length == 2 and (who[0]->contains(":") or who[0]->contains("/"))) => throw Deployment "Everybody who can pull the image could read this password. Leave it out of {name}: and write it to its secret file"
+    if parts.length == 1 { return }
+    // `?password=` is a password, too.
+    let takes = name == "database" ? ["sslmode", "connect_timeout", "application_name"] : []
+    let others = parts->slice(1)->join("?")->split("&")->filter(fn(option) => not (option->split("=")[0] in takes))
+    if others.length > 0 => throw Deployment "The address of {name}: takes no such option. Write a password to its secret file"
 }
 
 fn addressed(services: Services): bool => services.database != "" or services.redis != ""
