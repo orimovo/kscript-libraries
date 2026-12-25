@@ -65,7 +65,7 @@ async function presses(browser) {
     assert.equal(await component(page, "counter-1").getAttribute("aria-busy"), null);
 
     // Away and back: the browser draws the page as it was.
-    await page.goto(origin + "/text");
+    await page.goto(origin + "/basket");
     await page.goBack();
     await until(async () => (await counts(page)).join() === "Count is 5,Count is 6", "the back button");
 
