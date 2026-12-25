@@ -14,8 +14,9 @@ export error SessionError {}
 // Safari sends no Secure cookie over plain http to this computer.
 fn cookieName(): string => http.isDeveloping() ? "visit" : "__Host-visit"
 
+// The first value names the visitor, and the rest of that request is theirs too.
 fn visitor(request: http.Request): string {
-    let id = request->cookie(cookieName()) ?? ""
+    let id = http.addedCookie(cookieName()) ?? request->cookie(cookieName()) ?? ""
     return id.length == 64 ? id : ""
 }
 

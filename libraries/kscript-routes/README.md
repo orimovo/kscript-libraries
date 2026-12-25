@@ -439,7 +439,9 @@ routes { post("/seats/:seat", book) }
 
 ## Serve static files
 
-`get("/static/:rest*", routes.files)` serves the `--public` folder, for example `kscript serve --public public`. The files get the types and cache rules of [`http.serveFile`](../kscript-http/README.md). Guards and prefixes work as on any route.
+`kscript serve --public public` is enough: `public/css/site.css` answers `/css/site.css` and `/static/css/site.css`. A route with the same path wins.
+
+Write a route to put the files behind a guard or below another path. `get("/static/:rest*", routes.files)` serves the `--public` folder. The files get the types and cache rules of [`http.serveFile`](../kscript-http/README.md). Guards and prefixes work as on any route.
 
 | Request | Reply |
 | --- | --- |

@@ -65,11 +65,14 @@ kscript serve main.kscript --public public --locked
 
 | Rule | Behaviour |
 | --- | --- |
-| Names | Lowercase letters, digits, `.`, `_` and `-`, up to 8 segments. No leading dot, percent escape or link. |
-| Types | css, js, mjs, svg, txt, webmanifest, woff, woff2, png, webp, jpg, jpeg, gif, avif, ico. Anything else is 404. |
-| Size | Up to 16 MiB per file. |
+| Names | As on the disk, such as `Logo@2x.png` or `Über uns.pdf` (`/%C3%9Cber%20uns.pdf`), up to 200 bytes in 8 parts. No part starts with a dot. No links. |
+| Types | css, js, mjs, map, json, xml, webmanifest, html, txt, pdf, svg, png, webp, jpg, jpeg, gif, avif, ico, woff2, woff, ttf, otf, mp4, webm, mp3. The browser saves md, csv and zip. Anything else is 404, and your terminal says so while you develop. |
+| Size | Any. Above 16 MiB the `ETag` comes from the size and time of the file, and `?v=` does nothing. |
+| Parts | `Range` and `If-Range` work, so a player can jump. |
 | `?v=` | 10 or more leading characters of the file's SHA-256 give `public, max-age=31536000, immutable`. Otherwise `no-cache`. |
 | Validation | `ETag` with `If-None-Match` answers 304. HEAD sends headers only. |
+
+With [kscript/routes](../kscript-routes/README.md#serve-static-files) you need no call: `public/robots.txt` is `/robots.txt`.
 
 Everything under the folder is public, and `--public` may not overlap `--write`. Replace files by renaming a new one into place.
 
@@ -221,6 +224,19 @@ The [HTTP guide](https://github.com/orimovo/kscript-lang/blob/main/docs/http.md#
 ### Cookies and redirects
 
 `cookies:` takes up to 8 `http.Cookie` records. `Secure` and `Path=/` are fixed, `sameSite` defaults to `Strict` (or `Lax`), `httpOnly` defaults to `true` and `maxAge` is at most one year. `domain` must be a `cookieDomains` entry. Names starting `__Host-kscript` are reserved for `setCookie:`. A reply with any cookie needs `no-store` or a `private…` cache value.
+
+A function that does not write the answer adds a cookie too:
+
+```kscript fragment
+http.addCookie({name: "theme", value: "dark", maxAge: 86400})
+let theme = http.cookie(request, "theme") ?? "light"
+```
+
+| Rule | |
+| --- | --- |
+| Goes with | The next answer that is sent. A 500 has none |
+| The same name again | The last one wins |
+| At most | 8 with those of `cookies:` |
 
 `location:` also takes `https://` URLs whose origin is a `redirectOrigins` entry. The [manifest form](https://github.com/orimovo/kscript-lang/blob/main/docs/security.md#loosening-http-defaults) is in the security guide. Only the root application can declare it.
 

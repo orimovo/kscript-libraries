@@ -1,0 +1,353 @@
+import "kscript/query" as query
+
+// The most redirects that `follow` goes along.
+fn most(): int => 10
+
+struct Cookie { name: string, value: string }
+struct Link { text: string, to: string }
+
+/// What the app answered. `path` is the address that was asked, and `location`
+/// the one that a redirect names. `body` is empty when the bytes are not text.
+export struct Reply {
+    status: int
+    path: string
+    location: string?
+    headers: list<list<string>>
+    body: string
+    bytes: bytes
+    method: string
+    host: string
+    cookies: list<Cookie>
+
+    /// What a person reads of a page: no tags, no scripts, one space between words.
+    fn text(): string => (header(this, "content-type") ?? "")->contains("html") ? read(this.body).text : this.body
+
+    /// Goes where a redirect leads, or a link of the page with this text. Each
+    /// further redirect too, as a browser does.
+    fn follow(link: string? = null): Reply => go(this, link)
+
+    /// Asks for a page as the same visitor, with the cookies of the answers until here.
+    fn visit(path: string, headers: map? = null, accept: string = ""): Reply => ask("GET", path, headers: headers, accept: accept, before: this)
+    /// Sends a body, or a map as `form` or `json`, as the same visitor.
+    fn post(path: string, body: string = "", json: any = null, form: map? = null, headers: map? = null, accept: string = ""): Reply => ask("POST", path, body, json, form, headers, accept, this)
+    /// Replaces something as the same visitor.
+    fn put(path: string, body: string = "", json: any = null, form: map? = null, headers: map? = null, accept: string = ""): Reply => ask("PUT", path, body, json, form, headers, accept, this)
+    /// Changes a part of something as the same visitor.
+    fn patch(path: string, body: string = "", json: any = null, form: map? = null, headers: map? = null, accept: string = ""): Reply => ask("PATCH", path, body, json, form, headers, accept, this)
+    /// Removes something as the same visitor.
+    fn delete(path: string, headers: map? = null, accept: string = ""): Reply => ask("DELETE", path, headers: headers, accept: accept, before: this)
+}
+
+fn invalid(reason: string) => throw TestFailure "The request is not valid: {reason}"
+
+// The host sends this text as it is, so a value must not start a line of its own.
+fn oneLine(text: string): bool => not text->contains("\r") and not text->contains("\n")
+
+fn token(text: string): bool {
+    return text != "" and text->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
+}
+
+fn ask(method: string, path: string, body: string = "", json: any = null, form: map? = null, headers: map? = null, accept: string = "", before: Reply? = null): Reply {
+    if not token(method) => invalid("method")
+    if not path->startsWith("/") or path->contains(" ") or not oneLine(path) => invalid("path")
+    var bodies = body == "" ? 0 : 1
+    if json != null { bodies += 1 }
+    if form != null { bodies += 1 }
+    if bodies > 1 => invalid("use one of body, json and form")
+    var content = body
+    if json != null { content = json->toJson() }
+    if form != null { content = encoded(form) }
+    let held = before == null ? [] : before.cookies
+    var given: list<list<string>> = []
+    for name, value in headers ?? {} { given->push([name, "{value}"]) }
+    var kind = json == null ? "" : "application/json"
+    if form != null { kind = "application/x-www-form-urlencoded" }
+    let usual = [
+        ["Host", before == null ? "localhost" : before.host], ["Accept", accept], ["Content-Type", kind],
+        // A page of the app itself asks, as in a browser.
+        ["Sec-Fetch-Site", "same-origin"],
+        ["Cookie", held->map(fn(c: Cookie): string => "{c.name}={c.value}")->join("; ")],
+        ["Content-Length", content == "" and method == "GET" ? "" : "{content->toBytes().length}"]
+    ]
+    for pair in usual {
+        if pair[1] != "" and first(given, pair[0]) == null => given->push(pair)
+    }
+    var lines = ["{method} {path} HTTP/1.1"]
+    for pair in given {
+        if not token(pair[0]) or not oneLine(pair[1]) => invalid("header {pair[0]}")
+        lines->push("{pair[0]}: {pair[1]}")
+    }
+    let answer = hostTestRequest(lines->join("\r\n") + "\r\n\r\n" + content)
+    let rows = answer.head->split("\r\n")
+    var fields: list<list<string>> = []
+    var cookies = held
+    for row in rows->skip(1) {
+        let colon = row->indexOf(":")
+        if colon > 0 {
+            let name = row->slice(0, colon)->lower()
+            let value = row->slice(colon + 1)->trim()
+            fields->push([name, value])
+            if name == "set-cookie" { cookies = kept(cookies, value) }
+        }
+    }
+    return Reply(status: rows[0]->split(" ")[1]->toInt(), path: path, location: first(fields, "location"), headers: fields, body: answer.body->utf8Text() ?? "", bytes: answer.body, method: method, host: first(given, "Host") ?? "localhost", cookies: cookies)
+}
+
+fn first(headers: list<list<string>>, name: string): string? {
+    for pair in headers {
+        if pair[0]->lower() == name->lower() => return pair[1]
+    }
+    return null
+}
+
+fn encoded(form: map): string {
+    var pairs: list<list<string>> = []
+    for name, value in form { pairs->push([name, "{value}"]) }
+    let result = query.encode(pairs, form: true)
+    if result.error != null => invalid("form")
+    return result.text
+}
+
+// Each cookie of kscript/http is for the whole site. The host of a test is this
+// computer, so a Secure one is sent too.
+fn kept(cookies: list<Cookie>, line: string): list<Cookie> {
+    let parts = line->split(";")
+    let name = parts[0]->before("=")->trim()
+    let value = parts[0]->after("=")->trim()
+    let others = cookies->filter(fn(c: Cookie): bool => c.name != name)
+    let ends = "max-age=0" in parts->map(fn(part: string): string => part->trim()->lower())
+    return ends ? others : others->push(Cookie(name: name, value: value))
+}
+
+fn go(from: Reply, link: string?): Reply {
+    var at = from
+    var to = ""
+    if link == null {
+        to = redirect(at) ?? ""
+        if to == "" => throw TestFailure(message: "The answer to {at.method} {at.path} is no redirect", reason: "noRedirect", expected: "a redirect", actual: at.status)
+    } else {
+        to = chosen(at, link)
+    }
+    for turn in 0..most() {
+        at = ask("GET", resolve(at, to), accept: "text/html", before: at)
+        let next = redirect(at)
+        if next == null => return at
+        to = next
+    }
+    throw TestFailure(message: "{from.path} leads to more than {most()} redirects", reason: "redirects", expected: "a page", actual: at.location)
+}
+
+fn redirect(reply: Reply): string? {
+    if reply.location == null or not (reply.status in [301, 302, 303, 307, 308]) => return null
+    if reply.status in [307, 308] and not (reply.method in ["GET", "HEAD"]) {
+        throw TestFailure(message: "A {reply.status} asks for the same {reply.method} again: send it yourself", reason: "again", expected: 303, actual: reply.status)
+    }
+    return reply.location
+}
+
+fn chosen(page: Reply, link: string): string {
+    let links = read(page.body).links
+    let wanted = link->squish()
+    let found = links->filter(fn(l: Link): bool => l.text == wanted)
+    var to: list<string> = []
+    for each in found {
+        if not (each.to in to) { to->push(each.to) }
+    }
+    if to.length == 1 => return to[0]
+    let texts = links->map(fn(l: Link): string => l.text)
+    if to.length == 0 => throw TestFailure(message: "{page.path} has no link with this text", reason: "noLink", expected: link, actual: texts)
+    throw TestFailure(message: "{page.path} has {to.length} links with this text", reason: "links", expected: link, actual: to)
+}
+
+// The path that an address of a page or a redirect means on this site.
+fn resolve(from: Reply, to: string): string {
+    var path = to->before("#")
+    let scheme = path->before("/")->before("?")
+    if path->startsWith("http://{from.host}") or path->startsWith("https://{from.host}") {
+        path = path->after("//")->slice(from.host.length)
+        if path == "" or path->startsWith("?") { path = "/" + path }
+        if not path->startsWith("/") { outside(from, to) }
+    } else if path->startsWith("//") or scheme->contains(":") {
+        outside(from, to)
+    }
+    let base = from.path->before("?")
+    if path == "" => return from.path
+    if path->startsWith("?") { path = base + path }
+    if not path->startsWith("/") {
+        let folders = base->split("/")
+        path = folders->slice(0, folders.length - 1)->join("/") + "/" + path
+    }
+    var parts: list<string> = []
+    let all = path->before("?")->split("/")->skip(1)
+    for part in all {
+        if part == ".." {
+            parts = parts->slice(0, (parts.length - 1)->max(0))
+        } else if part != "." {
+            parts->push(part)
+        }
+    }
+    if all[all.length - 1] in [".", ".."] { parts->push("") }
+    let question = path->contains("?") ? "?" + path->after("?") : ""
+    return ascii("/" + parts->join("/") + question)
+}
+
+fn outside(from: Reply, to: string) => throw TestFailure(message: "The address leaves the app", reason: "outside", expected: from.host, actual: to)
+
+// A browser sends other letters and a space as bytes in percent escapes.
+fn ascii(text: string): string {
+    let hex = "0123456789ABCDEF"
+    var out = ""
+    for char in text->chars() {
+        if char.length == 1 and char > " " and char <= "~" {
+            out += char
+        } else {
+            for byte in char->utf8Bytes() { out += "%" + hex[byte->divFloor(16)] + hex[byte % 16] }
+        }
+    }
+    return out
+}
+
+struct Page { text: string, links: list<Link> }
+
+// Tags that end no word.
+fn inline(): list<string> => ["a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "dfn", "em", "i", "kbd", "mark", "q", "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var", "wbr"]
+
+// Reads the page the way a person does. It is for pages of the app itself, not
+// for any page of the web.
+fn read(html: string): Page {
+    var text = ""
+    var links: list<Link> = []
+    var start = 0
+    var to: string? = null
+    var skipped = ""
+    var open = ""
+    let parts = html->split("<")
+    text = parts[0]
+    for part in parts->skip(1) {
+        let whole = open + part
+        if skipped != "" {
+            let end = skipped == "!--" ? "-->" : ">"
+            let ends = skipped == "!--" ? part->contains(end) : part->lower()->startsWith("/" + skipped)
+            if ends {
+                text += part->after(end)
+                skipped = ""
+            }
+        } else if whole->startsWith("!--") {
+            if whole->contains("-->") { text += whole->after("-->") } else { skipped = "!--" }
+        } else {
+            let size = tagEnd(whole)
+            if size < 0 {
+                // A quoted value holds a `<` or a `>`.
+                open = whole + "<"
+            } else {
+                open = ""
+                let tag = whole->slice(0, size)
+                let name = tag->replace("/", " ")->squish()->before(" ")->lower()
+                if not (name in inline()) { text += " " }
+                if name == "a" {
+                    if to != null => links->push(Link(text: plain(text->slice(start)), to: to))
+                    to = tag->startsWith("/") ? null : attribute(tag, "href")
+                    start = text.length
+                }
+                if name in ["script", "style", "template", "title"] and not tag->startsWith("/") {
+                    skipped = name
+                } else {
+                    text += whole->slice(size + 1)
+                }
+            }
+        }
+    }
+    if to != null => links->push(Link(text: plain(text->slice(start)), to: to))
+    return Page(text: plain(text), links: links)
+}
+
+// Where the tag ends, or -1 while a quoted value is open.
+fn tagEnd(text: string): int {
+    if not text->contains("\"") and not text->contains("'") => return text->indexOf(">")
+    var quote = ""
+    var at = 0
+    for char in text->chars() {
+        if quote != "" {
+            if char == quote { quote = "" }
+        } else if char == ">" {
+            return at
+        } else if char == "\"" or char == "'" {
+            quote = char
+        }
+        at += char.length
+    }
+    return -1
+}
+
+fn attribute(tag: string, name: string): string? {
+    var rest = tag->replace("\n", " ")->replace("\t", " ")->after(" ")->trim()
+    for turn in 0..64 {
+        if rest == "" => return null
+        let bare = rest->before(" ")
+        let key = bare->before("=")->trim()->lower()
+        var value = ""
+        if not bare->contains("=") {
+            rest = rest->contains(" ") ? rest->after(" ")->trim() : ""
+        } else {
+            rest = rest->after("=")->trim()
+            let quote = rest->slice(0, 1)
+            if quote == "\"" or quote == "'" {
+                rest = rest->slice(1)
+                value = rest->before(quote)
+                rest = rest->after(quote)->trim()
+            } else {
+                value = rest->before(" ")
+                rest = rest->contains(" ") ? rest->after(" ")->trim() : ""
+            }
+        }
+        if key == name => return entities(value)
+    }
+    return null
+}
+
+fn plain(text: string): string => entities(text)->squish()
+
+fn entities(text: string): string {
+    if not text->contains("&") => return text
+    let known = {amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'", nbsp: " "}
+    let parts = text->split("&")
+    var out = parts[0]
+    for part in parts->skip(1) {
+        let name = part->contains(";") ? part->before(";") : ""
+        let char: string? = known->get(name, null) ?? numbered(name)
+        out += char == null ? "&" + part : char + part->after(";")
+    }
+    return out
+}
+
+// The letter that `#39` or `#x27` names.
+fn numbered(name: string): string? {
+    let digits = "0123456789abcdef"
+    let hex = name->lower()->startsWith("#x")
+    let text = name->slice(hex ? 2 : 1)->lower()
+    if not name->startsWith("#") or text == "" or text.length > 6 or not text->containsOnly(hex ? digits : digits->slice(0, 10)) => return null
+    var code = 0
+    for digit in text->chars() { code = code * (hex ? 16 : 10) + digits->indexOf(digit) }
+    if code < 32 or code > 65535 or (code >= 55296 and code <= 57343) => return null
+    var escaped = ""
+    for size in [4096, 256, 16, 1] { escaped += digits[code->divFloor(size) % 16] }
+    return "\"\\u{escaped}\""->parseJson()
+}
+
+/// Asks the app of the project, with any method. A map as `json` or `form` becomes the body.
+export fn request(method: string, path: string, body: string = "", json: any = null, form: map? = null, headers: map? = null, accept: string = ""): Reply => ask(method, path, body, json, form, headers, accept)
+/// Asks for a page, as a visitor who was never here.
+export fn get(path: string, headers: map? = null, accept: string = ""): Reply => ask("GET", path, headers: headers, accept: accept)
+/// Sends a body, or a map as `form` or `json`.
+export fn post(path: string, body: string = "", json: any = null, form: map? = null, headers: map? = null, accept: string = ""): Reply => ask("POST", path, body, json, form, headers, accept)
+/// Replaces something.
+export fn put(path: string, body: string = "", json: any = null, form: map? = null, headers: map? = null, accept: string = ""): Reply => ask("PUT", path, body, json, form, headers, accept)
+/// Changes a part of something.
+export fn patch(path: string, body: string = "", json: any = null, form: map? = null, headers: map? = null, accept: string = ""): Reply => ask("PATCH", path, body, json, form, headers, accept)
+/// Removes something.
+export fn delete(path: string, headers: map? = null, accept: string = ""): Reply => ask("DELETE", path, headers: headers, accept: accept)
+
+/// The first header with this name in any letter case, or null.
+export fn header(self: Reply, name: string): string? => first(self.headers, name)
+/// The body as data. Give it a type to have it checked: `let person: Person = reply->json()`.
+export fn json(self: Reply): any => self.body->parseJson()

@@ -8,6 +8,7 @@ import argparse
 import json
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 
 from site_app import App, PAGES
@@ -31,6 +32,15 @@ fn old(request: http.Request): string {
     session.put(request, "cart", {books: "seven"})
     session.put(request, "cart", {books: ["seven"]})
     return "changed"
+}
+fn both(request: http.Request): string {
+    session.put(request, "cart", {books: [1]})
+    session.put(request, "note", "two")
+    let cart = cart(request).books
+    session.clear(request)
+    let gone = session.get(request, "note") ?? "gone"
+    session.put(request, "note", "new")
+    return "{cart} {gone} {session.get(request, "note") ?? "lost"}"
 }
 fn plain(): string => "no visitor"
 fn note(request: http.Request): string {
@@ -71,6 +81,7 @@ routes(after: after) {
     get("/plain", plain)
     post("/add/:id", add)
     post("/old", old)
+    post("/both", both)
     post("/note", note)
     post("/forget", forget)
     post("/leave", leave)
@@ -108,7 +119,7 @@ def check(site, name, provider):
     for path in ("/plain", "/"):
         ann.ask(path)
         assert ann.seen == [] and (name != "the VM" or not file.exists()), "a reader makes no visit"
-    assert ann.ask("/add/7", "POST") in ("[]", "[7]")
+    assert ann.ask("/add/7", "POST") == "[7]"
     line, = ann.seen
     cookie = re.fullmatch(r"__Host-visit=([0-9a-f]{64}); Path=/; Max-Age=2592000; Secure; SameSite=Lax; HttpOnly", line)
     assert cookie, line
@@ -116,6 +127,10 @@ def check(site, name, provider):
     for _ in range(4):
         assert ann.ask("/") == "[7, 8]" and ann.seen == []
     assert bob.ask("/") == "[]"
+    # All of the first request belongs to one visit.
+    fresh = Browser(site)
+    assert fresh.ask("/both", "POST") == "[1] gone new"
+    assert len(fresh.seen) == 1 and fresh.ask("/") == "[]" and len(fresh.jar) == 1, fresh.seen
     # An id that this site never gave out is not taken over.
     for wrong in ("0" * 64, "x", "0" * 5000, cookie[1][:-1]):
         bob.jar = {"__Host-visit": wrong}
@@ -150,6 +165,38 @@ def check(site, name, provider):
     assert ann.ask("/") == "[]", "the id is gone with its values"
 
 
+TEST = """import "kscript/test-app" as app
+
+fn testBasket() {
+    let ann = app.post("/add/7")
+    assert(ann.body == "[7]" and ann->visit("/").body == "[7]")
+    assert(ann->visit("/")->post("/add/8").body == "[7, 8]")
+    assert(app.get("/").body == "[]")
+}
+"""
+
+
+def asked(app, service):
+    """A test is a visitor too. It gets a store of its own, which ends with it."""
+    app.allow("test-app")
+    # The next release has what it needs. This KScript may be a build before it.
+    path = app.root / "kscript-test-app/kscript.json"
+    path.write_text(json.dumps({key: value for key, value in json.loads(path.read_text()).items() if key != "kscript"}))
+    app.manifest()
+    app.write("tests/basket.test.kscript", TEST)
+    environment = {key: value for key, value in app.environment.items() if key != "KSCRIPT_ENV"}
+
+    def cli(*args):
+        result = subprocess.run([app.kscript, *map(str, args)], cwd=app.root, env=environment, capture_output=True, timeout=240)
+        assert result.returncode == 0, result
+        return json.loads(result.stdout)
+
+    cli("lock", "--env", "dev")
+    cli("lock", "--tests")
+    case, = cli("test", "tests/basket.test.kscript", *service, "--temp-data", "--json")["result"]["cases"]
+    assert case["passed"], case
+
+
 def run(kscript, services, root):
     app = App(kscript, root, {"main.kscript": MAIN}, PAGES)
     app.allow("service")
@@ -175,6 +222,8 @@ def run(kscript, services, root):
         assert ann.ask("/") == "[7]"
         answer = site.ask("/add/7", "POST", {"Sec-Fetch-Site": "same-origin", "X-Forwarded-For": "203.0.113.9"})
         assert answer.get("set-cookie").startswith("__Host-visit="), answer
+    asked(app, service)
+    print("Verified a test that asks the site as a visitor", flush=True)
     # The right to answer is asked for by name.
     app.allow("session", service=True)
     app.manifest()

@@ -559,6 +559,15 @@ export fn addCookie(cookie: Cookie) {
     if not hostCookie("{cookie.name};{cookie.domain ?? ""}", line) => throw HttpResponse "No cookie can be added: the answer has been sent, or has 8 already"
 }
 
+/// The value of a cookie that this request has added until now.
+@internal
+export fn addedCookie(name: string): string? {
+    for line in hostCookies()->split("\r\n") {
+        if line->startsWith("Set-Cookie: {name}=") => return line->after("=")->before(";")
+    }
+    return null
+}
+
 /// Whether this request can still be answered.
 @internal
 export fn isOpen(): bool => hostCookie("", "")

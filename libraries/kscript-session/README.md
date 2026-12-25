@@ -49,6 +49,7 @@ kscript serve --service /opt/site/kscript-services
 | Where | One file of the provider for all workers of one computer. Several computers do not share it |
 | When full | At 256 MiB or a million visitors, those that would end first make room |
 | The cookie | `__Host-visit`: a random ID and nothing else, `HttpOnly`, `Secure`, `SameSite=Lax`. The file has only its digest. While you develop it is `visit` without `Secure`, because Safari keeps no other |
+| In a test | `kscript test --service FILE --temp-data` gives [kscript/test-app](../kscript-test-app/README.md) a store of its own, which ends with the test |
 | Pages that keep nothing | Set no cookie, so a cache may keep them |
 | After sign-in | The values stay. Take over what the account should have, then `forget` it |
 | Not for | Passwords and other `hidden` values (`KS_HIDDEN`), who is signed in ([`kscript/auth`](../kscript-auth/README.md)), or the only copy of an order |

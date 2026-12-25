@@ -114,7 +114,7 @@ def requests(site, name):
 
 
 def developing(site):
-    site.until("Serving")
+    site.until("Reloads")
     answer = site.ask("/")
     assert answer.status == 200 and re.fullmatch(r"GET / 200 \d+ ms", site.line())
     for path in ("/books/77", "/thrown/77", "/checked/77"):

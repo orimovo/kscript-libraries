@@ -30,11 +30,14 @@ class Running:
 
     def until(self, text, seconds=20):
         """The first line that holds `text`, which may be a pattern."""
-        end = time.monotonic() + seconds
+        end, before = time.monotonic() + seconds, []
         while True:
-            line = self.lines.get(timeout=max(0.01, end - time.monotonic()))
-            if re.search(text, line):
-                return line
+            try:
+                before.append(self.lines.get(timeout=max(0.01, end - time.monotonic())))
+            except queue.Empty:
+                raise AssertionError((text, before, self.server.poll())) from None
+            if re.search(text, before[-1]):
+                return before[-1]
 
     def quiet(self):
         """What the log holds now. A short wait lets a late line arrive."""

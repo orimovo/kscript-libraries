@@ -33,8 +33,8 @@ INVENTORY = {
     1: "backups cache caddy chrome collections csv fly json kubernetes "
        "lets-encrypt mailpit mariadb markdown mask meilisearch mysql nginx postgres redis-provider run "
        "rustfs service-plan socket systemd valkey "
-       "middleware net policy process query router search shared storage style test xml docs-site static-site schedule timezone zip",
-    2: "settings crypto desktop docker html invoice latex openapi providers redis release sql view convert job math word",
+       "middleware net policy process query router search session shared storage style test xml docs-site static-site schedule timezone zip",
+    2: "settings crypto desktop docker html invoice latex openapi providers redis release sql view convert job math word test-app",
     3: "web i18n migration server terminal",
     4: "io http calendar graph pdf",
     5: "orm client ai",
@@ -72,7 +72,7 @@ NEEDS_HOST = {
     "release:2": "deployed health endpoint",
     "socket:1": "upgraded WebSocket connection",
 }
-DELEGATED = set("ai auth client crypto desktop job mail migration oidc orm queue schedule shared sql worker".split())
+DELEGATED = set("ai auth client crypto desktop job mail migration oidc orm queue schedule session shared sql worker".split())
 
 
 def inventory():
@@ -119,7 +119,7 @@ def project(app, sources):
         assert spec["name"] == name
         shutil.copytree(path, app / path.name)
         deps[name] = {"path": path.name}
-        if slug in ("routes", "socket"):
+        if slug in ("routes", "session", "socket"):
             deps[name]["listen"] = True
         if slug in DELEGATED or name == "example/counters":
             deps[name]["service"] = True
@@ -230,6 +230,9 @@ def waits(app, version):
 
 def exercise(cli, version, service, root, case, code, first):
     """Returns False for an example that this KScript is too old for."""
+    if case.startswith("test-app:"):
+        # The app and its test belong together. tests/test_app.py runs them.
+        return False
     app = root / case.replace(":", "-")
     app.mkdir()
     source = context(case, code, first)
@@ -256,10 +259,10 @@ def exercise(cli, version, service, root, case, code, first):
         (app / entry).write_text(code, encoding="utf-8")
         entry = "probe.test.kscript"
     grants = []
-    if case.startswith(("ai:", "crypto:", "queue:", "schedule:", "shared:", "sql:", "orm:", "mail:")) or case in ("component:3", "job:1", "migration:3", "routes:8"):
+    if case.startswith(("ai:", "crypto:", "queue:", "schedule:", "session:", "shared:", "sql:", "orm:", "mail:")) or case in ("component:3", "job:1", "migration:3", "routes:8"):
         db = app / "data.sqlite"
         config = {"database": str(db)}
-        if case.startswith("ai:"):
+        if case.startswith(("ai:", "session:")):
             config = {}
         if case.startswith("crypto:"):
             config = {"crypto": True}
@@ -326,7 +329,7 @@ def exercise(cli, version, service, root, case, code, first):
         run("test", entry)
     elif case == "web:2":
         run("test", entry)
-    elif case.startswith(("http:", "web:", "routes:")) or case in ("auth:3", "pdf:2", "word:2"):
+    elif case.startswith(("http:", "web:", "routes:", "session:")) or case in ("auth:3", "pdf:2", "word:2"):
         public = []
         if case == "http:2":
             (app / "public").mkdir()
@@ -344,6 +347,9 @@ def exercise(cli, version, service, root, case, code, first):
                 request = b"POST /echo HTTP/1.1\r\n" + HOST
                 verify(send(address, request + b"Content-Length: 3\r\n\r\ntea"), 200, b"tea")
                 verify(send(address, request + b"\r\n"), 422)
+            elif case == "session:1":
+                verify(send(address, b"POST /cart/7 HTTP/1.1\r\n" + HOST + b"Content-Length: 0\r\n\r\n"), 303, b"", location=b"/cart")
+                verify(send(address, b"GET /cart HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"0 books")
             elif case == "routes:2":
                 verify(send(address, b"GET /ping HTTP/1.1\r\n" + HOST + b"\r\n"), 200, b"pong")
                 verify(send(address, b"POST /ping HTTP/1.1\r\n" + HOST + b"\r\n"), 405, allow=b"GET, HEAD")
