@@ -6,7 +6,7 @@ Optional source packages for [KScript](https://github.com/orimovo/kscript-lang).
 | --- | --- |
 | [kscript/run](libraries/kscript-run/README.md) | Named environments, startup steps, reloads and managed services |
 | [kscript/convert](libraries/kscript-convert/README.md) | Read and write JSON, YAML and CSV as lists and maps, with the line of an error |
-| [kscript/mcp](libraries/kscript-mcp/src/index.kscript) | JSON-RPC replies and read-only catalogue discovery |
+| [kscript/mcp](libraries/kscript-mcp/src/index.kscript) | The assistant server of `kscript mcp`: search and read the docs, look names up, check, format and run code |
 | [kscript/lsp](libraries/kscript-lsp/src/index.kscript) | Language server capabilities, signatures, navigation, refactors, tokens and editor replies |
 | [kscript/chrome](libraries/kscript-chrome/README.md) | Chrome syntax highlighting for GitHub and web examples |
 | [kscript/ide](libraries/kscript-ide/README.md) | VS Code extension with generated snippets, Add Import, Make, offline docs, tests and debugger |

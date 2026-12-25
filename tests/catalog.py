@@ -87,7 +87,9 @@ class Catalog(unittest.TestCase):
         # Every source of the example ships, and every package it names is here.
         for path in (ROOT / "examples/issues-web").glob("*.kscript"):
             self.assertEqual(files["_starter/issues/" + path.name], path.read_bytes().decode())
-        for dep in json.loads(files["_starter/issues/kscript.json"])["dependencies"].values():
+        named = json.loads(files["_starter/issues/kscript.json"])["dependencies"]
+        self.assertNotIn("path", named.pop("kscript/mcp"))
+        for dep in named.values():
             self.assertIn(dep["path"] + "/src/index.kscript", files)
         # A missing source is an error, not a smaller starter.
         (self.root / "examples/issues-web/STARTER.md").unlink()
