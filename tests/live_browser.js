@@ -1,0 +1,283 @@
+// The browser cases of live.py, which passes the running server on stdin. The
+// server and the client are the real ones. Delays and lost answers are made on
+// the wire. BROWSERS picks from chromium, firefox and webkit.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const playwright = require("playwright");
+
+const { origin, folder, refused } = JSON.parse(fs.readFileSync(0, "utf8"));
+const component = (page, id) => page.locator(`#live-${id}`);
+const focused = locator => locator.evaluate(node => document.activeElement === node);
+const LIVE = /[?&]_live=/;
+
+async function until(check, what) {
+    for (let i = 0; i < 100; i++) {
+        if (await check()) return;
+        await new Promise(done => setTimeout(done, 50));
+    }
+    assert.fail(what);
+}
+
+async function open(browser, at, options) {
+    const context = await browser.newContext(options);
+    context.setDefaultTimeout(8000);
+    const page = await context.newPage();
+    page.faults = [];
+    page.posts = [];
+    page.on("pageerror", error => page.faults.push(String(error)));
+    // Firefox asks for an icon by itself, which the policy refuses.
+    page.on("console", message => { if (/Content.Security.Policy/i.test(message.text()) && !message.text().includes("/favicon.ico")) page.faults.push(message.text()); });
+    page.on("request", request => { if (request.method() === "POST") page.posts.push(request); });
+    await page.goto(origin + at);
+    return page;
+}
+
+async function done(page) {
+    assert.deepEqual(page.faults, []);
+    await page.context().close();
+}
+
+const text = (page, selector) => page.locator(selector).textContent();
+const counts = page => page.getByRole("button", { name: /Count is/ }).allTextContents();
+
+async function presses(browser) {
+    const page = await open(browser, "/");
+    await page.evaluate(() => { window.same = document.querySelector("#live-counter-1 button[data-on]"); });
+    const first = component(page, "counter-1").getByRole("button");
+    // Three quick clicks count three, each from the answer of the last.
+    await page.route(LIVE, async route => { await new Promise(done => setTimeout(done, 150)); await route.fallback(); });
+    await first.click();
+    await first.click();
+    await first.click();
+    await until(async () => (await counts(page))[0] === "Count is 3", "three clicks");
+    await page.unroute(LIVE);
+    // The keyboard does the same, and the focus stays where it was.
+    await first.focus();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Space");
+    await until(async () => (await counts(page))[0] === "Count is 5", "the keyboard");
+    assert.ok(await focused(first));
+    assert.ok(await page.evaluate(() => window.same === document.querySelector("#live-counter-1 button[data-on]")));
+    // The other component keeps its own state through all of it.
+    await component(page, "counter-2").getByRole("button").click();
+    await until(async () => (await counts(page)).join() === "Count is 5,Count is 6", "both components");
+    assert.equal(await component(page, "counter-1").getAttribute("aria-busy"), null);
+
+    // Away and back: the browser draws the page as it was.
+    await page.goto(origin + "/basket");
+    await page.goBack();
+    await until(async () => (await counts(page)).join() === "Count is 5,Count is 6", "the back button");
+
+    // A lost answer is said, and nothing is sent again.
+    const sent = page.posts.length;
+    await page.route(LIVE, route => route.abort());
+    await first.click();
+    const failed = component(page, "counter-1").locator("[data-show=failed]");
+    await until(() => failed.isVisible(), "the failure");
+    assert.equal(await failed.getAttribute("role"), "alert");
+    assert.equal(page.posts.length, sent + 1);
+    await page.unroute(LIVE);
+    await first.click();
+    await until(async () => (await counts(page))[0] === "Count is 6", "a press after a failure");
+    assert.ok(await failed.isHidden());
+    await done(page);
+}
+
+async function lists(browser) {
+    const page = await open(browser, "/basket");
+    const remove = name => page.getByRole("button", { name: "Remove " + name });
+    // A row that moves takes the focus with it.
+    const lift = page.getByRole("button", { name: "Lift Cheese" });
+    await lift.press("Enter");
+    await until(async () => (await page.getByRole("listitem").first().textContent()).startsWith("Cheese"), "the order");
+    assert.ok(await focused(lift));
+    await remove('Apple & "pear"').click();
+    await until(async () => (await text(page, "#last")) === 'Apple & "pear" of Bo', "the values of the button");
+    assert.equal(await page.getByRole("listitem").count(), 2);
+    // Two quick presses on one row: the second no longer has a button.
+    await page.route(LIVE, async route => { await new Promise(done => setTimeout(done, 200)); await route.fallback(); });
+    const sent = page.posts.length;
+    await remove("Bread").dblclick();
+    await until(async () => (await page.getByRole("listitem").count()) === 1, "the row");
+    await page.waitForTimeout(400);
+    assert.equal(page.posts.length, sent + 1);
+    // Its button had the focus, so the component takes it.
+    assert.ok(await focused(component(page, "basket-1")));
+    await done(page);
+}
+
+async function typing(browser) {
+    const page = await open(browser, "/search");
+    const field = page.getByRole("searchbox", { name: "Search" });
+    await field.focus();
+    await page.keyboard.type("bre", { delay: 20 });
+    await until(async () => (await text(page, "#count")) === "1 found", "the search");
+    assert.equal(page.posts.length, 1);
+    assert.ok(await focused(field));
+    await until(() => page.url() === origin + "/search?query=bre", "the address");
+    // What is typed while an answer is under way stays.
+    await page.route(LIVE, async route => { await new Promise(done => setTimeout(done, 400)); await route.fallback(); });
+    await page.keyboard.type("a");
+    await page.waitForTimeout(350);
+    await page.keyboard.type("d");
+    await page.waitForTimeout(300);
+    assert.equal(await field.inputValue(), "bread");
+    await until(() => page.url() === origin + "/search?query=bread", "the last word");
+    await page.unroute(LIVE);
+    // A choice and a tick apply at once.
+    await page.getByRole("combobox", { name: "Sort" }).selectOption("name");
+    await until(async () => (await text(page, "#sort")) === "name false", "the choice");
+    await page.getByRole("checkbox", { name: "Exact" }).check();
+    await until(async () => (await text(page, "#sort")) === "name true", "the tick");
+    assert.equal(await text(page, "#count"), "0 found");
+    await page.getByRole("checkbox", { name: "Exact" }).uncheck();
+    await until(async () => (await text(page, "#sort")) === "name false", "no tick");
+    // Enter searches at once, and presses no button of the component.
+    await field.fill("che");
+    await field.press("Enter");
+    await until(() => page.url() === origin + "/search?query=che", "Enter");
+    await field.fill("");
+    await until(() => page.url() === origin + "/search", "an empty search");
+    // The address shows the same search to somebody else.
+    await page.goto(origin + "/search?query=che");
+    assert.equal(await text(page, "#count"), "1 found");
+    await done(page);
+}
+
+async function forms(browser) {
+    const page = await open(browser, "/order");
+    const title = page.getByRole("textbox", { name: "Title" });
+    const seats = page.getByRole("spinbutton", { name: "Seats" });
+    const described = async field => page.locator("#" + await field.getAttribute("aria-describedby"));
+    // Leaving a field that nobody touched says nothing. A wrong one says so.
+    await title.focus();
+    await page.keyboard.press("Tab");
+    await page.waitForTimeout(150);
+    assert.equal(page.posts.length, 0);
+    await title.fill("T");
+    await page.keyboard.press("Tab");
+    await until(async () => (await title.getAttribute("aria-invalid")) === "true", "the check of one field");
+    assert.ok(await (await described(title)).isVisible());
+    assert.equal(await (await described(title)).getAttribute("aria-live"), "polite");
+    assert.equal(await seats.getAttribute("aria-invalid"), null);
+    assert.ok(await focused(seats));
+    // A refused form keeps every text, and the first wrong field takes the focus.
+    await page.getByRole("textbox", { name: "Notes" }).fill("keep me");
+    await page.getByRole("checkbox", { name: "Gift" }).check();
+    await page.getByRole("button", { name: "Save" }).click();
+    await until(async () => (await seats.getAttribute("aria-invalid")) === "true", "the refused form");
+    await until(() => focused(title), "the focus on the first problem");
+    assert.equal(await page.getByRole("textbox", { name: "Notes" }).inputValue(), "keep me");
+    assert.ok(await page.getByRole("checkbox", { name: "Gift" }).isChecked());
+    // By keyboard alone.
+    await title.fill("Tea");
+    await seats.fill("4");
+    await page.getByRole("radio", { name: "Small" }).focus();
+    await page.keyboard.press("Space");
+    await page.getByRole("listbox", { name: "Tags" }).selectOption(["a", "c"]);
+    await page.getByRole("checkbox", { name: "Blue" }).focus();
+    await page.keyboard.press("Space");
+    // A form is sent once, however often its button is pressed.
+    await page.route(LIVE, async route => { await new Promise(done => setTimeout(done, 200)); await route.fallback(); });
+    const sent = page.posts.length;
+    await page.getByRole("button", { name: "Save" }).dblclick();
+    await until(() => page.getByText("Saving").isVisible(), "the busy sign");
+    await until(async () => (await text(page, "#saved")) !== "", "the saved form");
+    assert.equal(await text(page, "#saved"), "Tea|4|null|keep me|true|small|a+c|blue");
+    assert.equal(page.posts.length, sent + 1);
+    assert.ok(await page.getByText("Saving").isHidden());
+    assert.equal(await title.inputValue(), "");
+    assert.equal(await page.getByRole("textbox", { name: "Notes" }).inputValue(), "");
+    assert.ok(!await page.getByRole("checkbox", { name: "Gift" }).isChecked());
+    assert.equal(await page.locator("[aria-invalid]").count(), 0);
+    await done(page);
+}
+
+async function files(browser, name) {
+    const page = await open(browser, "/photos");
+    const input = page.getByLabel("Photo");
+    const png = size => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]), Buffer.alloc(size)]);
+    const send = page.getByRole("button", { name: "Send" });
+    await page.getByLabel("Caption").fill("Sea");
+    await page.evaluate(() => {
+        window.steps = [];
+        const bar = document.querySelector("progress");
+        new MutationObserver(() => window.steps.push([bar.hidden, bar.value])).observe(bar, { attributes: true });
+    });
+    await input.setInputFiles({ name: `${name}-large.png`, mimeType: "image/png", buffer: png(2_500_000) });
+    await send.click();
+    await until(async () => (await text(page, "#last")) === "Sea image/png 2500008 true", "the large file");
+    assert.equal(fs.statSync(path.join(folder, `${name}-large.png`)).size, 2_500_008);
+    const steps = await page.evaluate(() => window.steps);
+    assert.ok(steps.some(([hidden, value]) => !hidden && value === 100) && steps.at(-1)[0], "the progress");
+    assert.equal(await input.inputValue(), "");
+    // Dropped anywhere on the form.
+    await page.locator("form[data-drop]").evaluate((form, name) => {
+        const data = new DataTransfer();
+        data.items.add(new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10])], name, { type: "image/png" }));
+        for (const type of ["dragover", "drop"]) form.querySelector("label").dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: data }));
+    }, `${name}-drop.png`);
+    await page.getByLabel("Caption").fill("Drop");
+    await send.click();
+    await until(async () => (await text(page, "#last")) === "Drop image/png 8 true", "the dropped file");
+    // Too large: said beside the input, and the text stays.
+    await page.getByLabel("Caption").fill("Huge");
+    await input.setInputFiles({ name: "huge.png", mimeType: "image/png", buffer: png(3_010_000) });
+    await send.click();
+    await until(async () => (await input.getAttribute("aria-invalid")) === "true", "the refused file");
+    assert.equal(await page.getByLabel("Caption").inputValue(), "Huge");
+    assert.equal(await text(page, "#last"), "Drop image/png 8 true");
+    await done(page);
+}
+
+// The same pages with scripts off, and with a policy that refuses the script.
+async function plain(browser, options) {
+    const page = await open(browser, "/", options);
+    const first = component(page, "counter-1").getByRole("button", { name: /Count is/ });
+    await first.click();
+    await first.press("Enter");
+    assert.equal((await counts(page))[0], "Count is 2");
+    await page.goto(origin + "/basket");
+    await page.getByRole("button", { name: 'Remove Apple & "pear"' }).click();
+    assert.equal(await text(page, "#last"), 'Apple & "pear" of Bo');
+    await page.goto(origin + "/search");
+    await page.getByRole("searchbox").fill("che");
+    await page.getByRole("combobox").selectOption("name");
+    await page.getByRole("searchbox").press("Enter");
+    assert.equal(await text(page, "#count"), "1 found");
+    assert.equal(await text(page, "#sort"), "name false");
+    await page.goto(origin + "/order");
+    await page.getByRole("textbox", { name: "Title" }).fill("T");
+    await page.getByRole("button", { name: "Save" }).click();
+    assert.equal(await page.getByRole("textbox", { name: "Title" }).getAttribute("aria-invalid"), "true");
+    assert.equal(await page.getByRole("textbox", { name: "Title" }).inputValue(), "T");
+    await page.getByRole("textbox", { name: "Title" }).fill("Tea");
+    await page.getByRole("spinbutton", { name: "Seats" }).fill("2");
+    await page.getByRole("radio", { name: "Large" }).check();
+    await page.getByRole("button", { name: "Save" }).click();
+    assert.equal(await text(page, "#saved"), "Tea|2|null||false|large||");
+    await page.context().close();
+}
+
+(async () => {
+    let failed = false;
+    for (const name of (process.env.BROWSERS ?? "chromium").split(",")) {
+        const browser = await playwright[name].launch({ executablePath: process.env[name.toUpperCase() + "_EXECUTABLE_PATH"] });
+        try {
+            const cases = refused ? {} : { presses, lists, typing, forms, files };
+            cases.plain = () => plain(browser, { javaScriptEnabled: refused === true });
+            // One run says everything that fails.
+            for (const [what, run] of Object.entries(cases)) {
+                await run(browser, name).catch(error => { failed = true; console.error(`${name}, ${what}:`, error); });
+            }
+        } finally {
+            await browser.close();
+        }
+        console.log(name, "finished");
+    }
+    if (failed) process.exit(1);
+})().catch(error => {
+    console.error(error);
+    process.exit(1);
+});

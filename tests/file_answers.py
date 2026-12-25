@@ -14,7 +14,7 @@ import tempfile
 from static_files import fetch, listening
 
 LIBRARIES = Path(__file__).resolve().parents[1] / "libraries"
-PACKAGES = "http io middleware policy query router routes web".split()
+PACKAGES = "component html http io middleware policy query router routes view web".split()
 MAIN = """import "kscript/http" as http
 import "kscript/io" as io
 import "kscript/routes" as routes

@@ -1,48 +1,34 @@
-/// A form field: name, visible label, current value and error text.
-export interface Field { name: string, label: string, value: string, error: string }
-/// An action input: its validation rule, label, current value and error text.
-export interface Binding { rule: web.Rule, label: string, value: string, error: string }
-/// A named component action: submit label and its input bindings.
-export interface Action { name: string, submit: string, bindings: list }
-/// One component instance on a page: ID, server-side state and actions.
-export interface Instance { id: string, state: map, actions: list }
-/// What each form of a declared component carries: the component ID, the form
-/// token and the revision that was shown.
-export interface Key { id: string, token: string, revision: Revision }
-/// One `component Name { … }` on a page: server-side state, the actions this
-/// user may call and its rendered markup.
-export interface Declared { id: string, state: map, allowed: list<string>, content: view.Html }
-/// One input an action refused: its name, the failed check and the declared
-/// type. The name comes from the declaration, never from the request.
-export interface InputError { path: string, code: string, expected: string }
-/// A dispatched action: component ID, state, action name and the validated input.
-export interface Event { id: string, state: map, action: string, input: web.Validation }
-/// A non-negative version number for one component instance.
-export type Revision with [int] { min: 0 }
+/// The compiler describes each field of a `component Name { … }` block. The
+/// library only receives these values, never the source or a function.
+export interface FieldType { name: string, nullable: bool, refinement: string?, default: any }
+/// A declared component. The compiler generates `Name(…)`, `Name.view` and
+/// `Name.apply`.
+export interface Spec { name: string }
 
-/// A snapshot comes from the application. A revision scopes it to one instance.
-/// `declared` holds that instance when it is a declared component.
-export interface Snapshot { status: http.StatusCode, components: list, token: string, revision?: Revision, declared?: Declared }
-/// A validated submission: component, action, checked values, form token and revision.
-export interface Change { id: string, state: map, action: string, values: map, token: string, revision?: Revision }
-/// The result of an application write: ok flag and rows affected.
-export interface Write { ok: bool, affected: int }
-/// The page lifecycle state: snapshot, status, field errors, pending change and whether a reload is due.
-export interface Page {
-    snapshot: Snapshot,
-    status: http.StatusCode,
-    errors: map,
-    change: Change?,
-    reload: bool
+/// One component while a page is drawn. Generated code passes it from step to
+/// step.
+@internal
+export interface Live {
+    /// `counter-1`: the name and the place among those of one kind.
+    id: string,
+    /// What its seal belongs to.
+    scope: string,
+    /// What the page passed in and an action reads.
+    given: map,
+    /// The changed fields.
+    kept: map,
+    /// Hidden fields for the components around this one.
+    around: map,
+    /// This request presses it, and the page has not answered yet.
+    pressed: bool,
+    /// What the last press left for this drawing: its call, the texts to show
+    /// again and what is wrong with each.
+    call: string,
+    typed: map,
+    set: map,
+    problems: map
 }
 
-/// What the optional client tells the user after each outcome. `uncertain`
-/// covers no answer and a server error: the change may have been saved.
-export struct Messages {
-    saving: string = "Saving…",
-    saved: string = "Saved.",
-    conflict: string = "Not saved. This changed since you opened it. Check it and try again.",
-    invalid: string = "Not saved. Check what you entered.",
-    refused: string = "You cannot do this now. Reload the page.",
-    uncertain: string = "This may not have been saved. Check it and try again."
-}
+/// The answer to a request that drew a live page.
+@internal
+export interface Reply { status: http.StatusCode, body: string, live: bool }

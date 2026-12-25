@@ -1,6 +1,6 @@
 # Issue tracker
 
-Sign in, open an issue and close it. Every page works with scripts off. The optional browser client in `public/` updates one card in place.
+Sign in, open an issue and close it. Every page works with scripts off. The page at `/cards/ID` is a live component, which updates in place.
 
 ## Check it offline
 
@@ -14,7 +14,6 @@ kscript test
 | Grant | Why |
 | --- | --- |
 | `--service DIR/kscript-services` | Sign-in, the database and the queue. See the [provider guide](https://github.com/orimovo/kscript-libraries/blob/main/services/README.md) |
-| `--public public` | Serves `public/component.js`. Everything in that folder is public |
 | A listener | `kscript serve` uses `127.0.0.1` only |
 
 1. Set `origin` in `main.kscript` to your HTTPS address. Browsers must reach the app through that address, so put a TLS proxy in front.
@@ -23,7 +22,7 @@ kscript test
 4. Start the server, and run `worker.kscript` on a schedule.
 
 ```sh
-kscript serve --service /private/server/kscript-services --public public --locked
+kscript serve --service /private/server/kscript-services --locked
 ```
 
 Each entry has its own lock. For the migration and the worker, copy the project and run `kscript lock migrate.kscript` or `kscript lock worker.kscript` there.
@@ -38,6 +37,6 @@ Each entry has its own lock. For the migration and the worker, copy the project 
 | `views.kscript` | The pages and the `IssueCard` component |
 | `migrate.kscript`, `worker.kscript` | Schema, and the notification job |
 
-## Turn the client off
+## Turn the script off
 
-Remove `enhanced: true` from `CardPage` in `views.kscript`. Nothing else changes.
+Remove `contentSecurityPolicy` from `kscript.json`. Every button still works, as a plain form.

@@ -8,6 +8,7 @@ context and must fail without a grant. No external resource is used.
 
 import argparse
 from collections import Counter
+from html import unescape
 import json
 import os
 from pathlib import Path
@@ -16,11 +17,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from urllib.parse import urlencode
 
 from document_files import font
 import newer
 from web import HOST, listening, send, verify
-from webstack import SCHEMA
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,8 +39,8 @@ INVENTORY = {
     2: "convert crypto desktop docker html invoice job latex math openapi providers redis release schedule settings test-app view word",
     3: "client database i18n server sql terminal web",
     4: "calendar graph http io orm pdf",
-    5: "ai migration",
-    6: "component document mail",
+    5: "ai component migration",
+    6: "document mail",
     7: "queue",
     8: "auth",
     11: "routes",
@@ -107,13 +108,13 @@ def inventory():
 def project(app, sources, ahead):
     # Use only the imported packages and their shared dependencies.
     deps = {}
-    pending = re.findall(r'^import "((?:kscript|example)/[^"]+)"', sources, re.M)
+    pending = re.findall(r'^import "(kscript/[^"]+)"', sources, re.M)
     while pending:
         name = pending.pop()
         if name in deps:
             continue
         slug = name.split("/")[1]
-        path = ROOT / "examples/counter-model" if name == "example/counters" else PACKAGES["kscript-" + slug]
+        path = PACKAGES["kscript-" + slug]
         spec = json.loads((path / "kscript.json").read_text(encoding="utf-8"))
         assert spec["name"] == name
         shutil.copytree(path, app / path.name)
@@ -122,7 +123,7 @@ def project(app, sources, ahead):
         deps[name] = {"path": path.name}
         if slug in ("routes", "socket"):
             deps[name]["listen"] = True
-        if slug in DELEGATED or name == "example/counters":
+        if slug in DELEGATED:
             deps[name]["service"] = True
         if slug == "client" and "client.download(" in sources:
             deps[name]["write"] = True
@@ -140,21 +141,9 @@ def context(case, code, first):
         return first + code
     if case == "routes:3":
         return 'import "kscript/routes" as routes\n' + code
-    if case == "component:3":
-        return code + '''
-let ctx: web.Context = {
-    request: {status: 200, method: "GET", path: "/counters", query: "", headers: {cookie: "session=fixture"}, body: ""},
-    status: 200, name: "counters", params: {}, allow: ""
-}
-let result = counters(ctx, model.session(ctx.request))
-assert(result.status == 200 and result.body->contains("left.increment"))
-'''
     return code + {
         "auth:1": 'assert(not canRead({}, null))',
         "html:1": "assert(render('<Sam> & {name}')->contains('&lt;Sam&gt; &amp; {name}'))",
-        "component:4": 'assert(dashboard()->contains("/live/right"))',
-        "component:5": 'assert(page(0, 5, "a"->repeat(64))->contains("left.increment"))',
-        "component:6": 'assert(render("<title>", "b"->repeat(64))->contains("&lt;title&gt;"))',
         "release:1": 'assert(rollout("stage").attempts == 2)',
         "web:2": 'let request: http.Request = {status: http.ok, method: http.Method.POST, path: "/", query: "", '
                  'headers: {"content-type": "application/x-www-form-urlencoded"}, body: "title=&tag=x"}\n'
@@ -178,13 +167,6 @@ assert(sql.migrate([sql.migration(1, [
     "INSERT INTO teams VALUES (7, 'Red')",
     "INSERT INTO users VALUES (1, 'ann@example.test', 7)"
 ], ["DROP TABLE users", "DROP TABLE teams"])]).ok)
-'''
-    if case == "component:3":
-        return f'''import "kscript/sql" as sql
-assert(sql.migrate([sql.migration(1, {json.dumps(SCHEMA)}, ["DROP TABLE counters", "DROP TABLE sessions"])]).ok)
-let token = "a"->repeat(64)
-assert(sql.execute("INSERT INTO sessions VALUES ($1,1,$2)", ["session=fixture", token]).ok)
-assert(sql.execute("INSERT INTO counters VALUES (1,'left','Tea',0,1,0,$1)", [token]).ok)
 '''
 
 
@@ -222,14 +204,14 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         entry = "math.test.kscript" if case == "test:1" else "chrome.test.kscript"
     elif case in ("ai:5", "mail:5"):
         entry = "asserts.test.kscript"
-    elif case in {"auth:1", "html:1", "component:3", "component:4", "component:5", "component:6", "release:1", "web:2"}:
+    elif case in {"auth:1", "html:1", "release:1", "web:2"}:
         # Compile the original excerpt as application code first. Only the
         # generated probe is allowed to include test assertions.
         (app / entry).write_text(code, encoding="utf-8")
         entry = "probe.test.kscript"
     grants = []
     # A file of kscript db is no program: it asks for nothing.
-    if case.startswith(("ai:", "crypto:", "queue:", "schedule:", "shared:", "sql:", "orm:", "mail:", "database:2", "database:3")) or case in ("component:3", "job:1", "migration:5", "routes:8"):
+    if case.startswith(("ai:", "crypto:", "queue:", "schedule:", "shared:", "sql:", "orm:", "mail:", "database:2", "database:3")) or case in ("job:1", "migration:5", "routes:8"):
         db = app / "data.sqlite"
         config = {"database": str(db)}
         if case.startswith("ai:"):
@@ -300,7 +282,7 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         run("test", entry)
     elif case == "web:2":
         run("test", entry)
-    elif case.startswith(("http:", "web:", "website:", "routes:")) or case in ("auth:3", "pdf:2", "word:2"):
+    elif case.startswith(("http:", "web:", "website:", "routes:")) or case in ("auth:3", "component:1", "component:2", "component:3", "component:4", "pdf:2", "word:2"):
         public = []
         if case == "http:2":
             (app / "public").mkdir()
@@ -376,6 +358,19 @@ def exercise(cli, version, ahead, service, root, case, code, first):
                     reply = send(address, line + b" HTTP/1.1\r\n" + HOST + b"X-User: " + user + b"\r\n\r\n")
                     verify(reply, status, body)
                     assert b"Not authorized" not in reply, reply
+            elif case.startswith("component:"):
+                path, call, typed, before, after = {
+                    "component:1": (b"/", "add", b"", b"Count is 0", b"Count is 1"),
+                    "component:2": (b"/basket", 'remove {"id":1}', b"", b"Remove Tea", b"Remove Bread"),
+                    "component:3": (b"/search", "", b"&_set.query=du&_set=query", b"Emma", b"Dune"),
+                    "component:4": (b"/order", "add", b"&title=Tea+time&seats=2&notes=&size=small&tags=new", b"small", b"Tea time, 2 seats, small"),
+                }[case]
+                page = send(address, b"GET " + path + b" HTTP/1.1\r\n" + HOST + b"\r\n")
+                assert page.startswith(b"HTTP/1.1 200 ") and before in page, page
+                target, seal = (re.search(pattern, page)[1] for pattern in (rb'action="([^"]+)"', rb'name="_seal" value="([^"]+)"'))
+                form = b"_seal=" + seal + b"&" + urlencode({"_call": call}).encode() + typed
+                status, page = submit(address, unescape(target.decode()).encode(), form)
+                assert status == 200 and after in page and (case in ("component:1", "component:4") or before not in page), page
             elif case == "routes:5":
                 verify(send(address, b"GET /latest HTTP/1.1\r\n" + HOST + b"\r\n"), 303, b"",
                        location=b"/books/7?tab=notes")
@@ -471,8 +466,6 @@ if __name__ == "__main__":
         cli = args.kscript.resolve(strict=True)
         version = json.loads(subprocess.check_output([cli, "context", "--json"]))["result"]["version"]
         ahead = newer.understands(cli)
-        if newer.live(cli):
-            cases = [case for case in cases if not case[0].startswith("component:")]
         checked = sum(exercise(cli, version, ahead, service, root, case, code, first) for case, code, first in cases)
         print(f"Checked {checked} of {len(cases)} KScript examples, ran {checked - len(NEEDS_HOST)} to completion, "
               f"verified {len(NEEDS_HOST)} grant denials")

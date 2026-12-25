@@ -437,7 +437,7 @@ def exercise(command, cwd, fixture):
 def run(kscript, root):
     app = root / "app"
     deps = {}
-    for slug in ("routes", "http", "middleware", "policy", "router", "web", "query", "json", "view", "html"):
+    for slug in ("routes", "http", "middleware", "policy", "router", "web", "query", "json", "view", "html", "component"):
         package = PACKAGE.parent / ("kscript-" + slug)
         shutil.copytree(package, app / package.name)
         deps["kscript/" + slug] = {"path": package.name}

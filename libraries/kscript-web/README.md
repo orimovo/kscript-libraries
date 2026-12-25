@@ -34,7 +34,7 @@ Save as `main.kscript`, run `kscript lock main.kscript` and start with `kscript 
 * `ctx->validate(rules)` reads GET and HEAD query fields or a form body with media type `application/x-www-form-urlencoded` and optional UTF-8 charset. Each source is separate. The [query decoder](../kscript-query/README.md) caps input at 128 pairs and 8,192 encoded characters. Malformed encoding, NULs and duplicate names fail with 400, excessive input with 413 and unsupported media with 415.
 * ⚠️ Deprecated: `web.rule`, `web.check` and `ctx->validate` stay for one prerelease. Prefer [typed input](#typed-input). `web.rule` takes a name, kind, `required`, `minLength` and `maxLength`. Names begin with an ASCII letter and contain up to 64 letters, digits or underscores. Length counts Unicode scalars. Optional blank values are omitted. `web.Kind` supports text, integer, positive, email, slug and boolean. Booleans accept `true`, `false`, `1` and `0`. Email and slug values retain their native types. Unknown fields and invalid values produce 422 with an empty values map and errors by field or `_request`.
 
-See [the sample handler](../../tests/webstack-site.test.kscript) for typed fields, server-rendered [component forms](../kscript-component/README.md) and error responses.
+See [the sample handler](../../tests/webstack-site.test.kscript) for typed fields, a hand-written form and error responses. A [component](../kscript-component/README.md) needs none of that.
 
 ## Typed input
 

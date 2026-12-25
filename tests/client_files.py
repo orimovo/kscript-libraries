@@ -163,7 +163,7 @@ class Origin(BaseHTTPRequestHandler):
 def project(root, main, rights, name="app"):
     app = root / name
     app.mkdir()
-    packages = ["client", "http", "service"] + ("io middleware policy query router routes web".split() if "routes" in main else [])
+    packages = ["client", "http", "service"] + ("component html io middleware policy query router routes view web".split() if "routes" in main else [])
     deps = {}
     for slug in packages:
         shutil.copytree(LIBRARIES / f"kscript-{slug}", app / f"kscript-{slug}")

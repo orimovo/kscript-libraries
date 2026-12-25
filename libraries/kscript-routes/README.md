@@ -501,6 +501,17 @@ Take the cookie from `kscript/auth`. The form is checked, not the id: a handler 
 
 A handler that returns text replies 200 with `text/plain`. A handler that returns a `web.Response` chooses the status and content type. The compiler binds each handler by its static result, so both can sit in one block. Build one with `routes.text(body, status)`, `routes.html(markup)`, `routes.json(encoded)`, `routes.bytes` or `routes.file`. A record or interface result answers JSON 200, and `routes.Redirect` answers 303. A handler must return text or responses on every path, not both. A server error never sends the handler's body, except one built with `routes.failure` or an [exposed error](#errors). This needs a compiler with `handleText` selection hooks and kscript/routes 0.3.0-rc.1. Use 0.2.0 with older compilers.
 
+## Live components
+
+A page may hold [live components](../kscript-component/README.md). Nothing is written here: `routes` takes each press, asks the guards and the handler of that page again, and draws the answer.
+
+| Path | What `routes` does |
+|---|---|
+| `POST` to a page with `?_live=ID` | One press on that page. Any other `POST` needs a `post(…)` as before |
+| `GET /_live/component.HASH.js` | Sends the script of the component package |
+
+An application that uses `kscript/routes` also lists `kscript/component`, `kscript/view` and `kscript/html` in its `kscript.json`.
+
 ## Matching and responses
 
 * A plain `routes { … }` block receives one request and is public. Omit `request:` when you have not called `http.receive()`. To check the current request or use its fields in handlers, receive it once and pass it as shown.

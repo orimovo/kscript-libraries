@@ -112,7 +112,7 @@ def exercise(cli, provider, root):
 
     source = (EXAMPLE / "main.kscript").read_text(encoding="utf-8")
     commands = programs(cli, root / "site", "site", source,
-                        "oidc service web query router http html middleware policy json routes shared",
+                        "oidc service web query router http html middleware policy json routes shared component view",
                         "shared oidc", listening="routes")
     settings = {"identity": str(root / "accounts.sqlite"), "shared": {"path": str(root / "shared.sqlite")}, "oidc": {
         "issuer": idp.issuer, "clientId": CLIENT, "clientSecret": SECRET,
