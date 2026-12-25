@@ -65,8 +65,8 @@ CASES = [
     (POST + b"Content-Length: +3\r\n\r\nabc", 400),
     (POST + b"Content-Length: 3\r\ntransfer-Encoding: chunked\r\n\r\nabc", 400),
     (POST + b"Content-Length: 4\r\n\r\nabc", 400),
-    (POST + b"Content-Length: 1\r\n\r\n\xff", 400),
-    (POST + b"Content-Length: 524289\r\n\r\n", 413),
+    (POST + b"Content-Type: text/plain\r\nContent-Length: 1\r\n\r\n\xff", 400),
+    (POST + b"Content-Length: 917505\r\n\r\n", 413),
     (POST + b"Content-Length: 99999999999999999999\r\n\r\n", 413),
     (POST + b"Expect: 100-continue\r\n\r\n", 417),
     (POST + b"X: " + b"a" * 8192 + b"\r\n\r\n", 431),
@@ -173,8 +173,10 @@ def persistent(command, cwd):
         verify(send(address, head + body), 200, body)
         # Split a multibyte code point, with initial payload next to the headers.
         verify(send(address, (head + body[:3], body[3:])), 200, body)
-        limit = b"x" * 524288
-        verify(send(address, POST + b"Content-Length: 524288\r\n\r\n" + limit), 200, limit)
+        limit = b"x" * 917504
+        verify(send(address, POST + b"Content-Length: 917504\r\n\r\n" + limit), 200, limit)
+        # Contents that are not text reach the program as bytes, not as text.
+        verify(send(address, POST + b"Content-Length: 1\r\n\r\n\xff"), 200, b"")
         # A second request on the same connection is never dispatched.
         verify(send(address, head + body + OK), 200, body)
         for incomplete in [b"", GET]:

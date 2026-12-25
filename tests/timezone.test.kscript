@@ -1,0 +1,45 @@
+import "kscript/calendar" as calendar
+import "kscript/timezone" as timezone
+
+fn at(text: string): int => calendar.toUnix(calendar.parseDateTime(text)) ?? throw Bad "A moment"
+fn places(zone: string, day: string, hour: int, minute: int = 0): list<string> {
+    let date = calendar.parseDateTime(day + "T00:00:00Z")?.date ?? throw Bad "A date"
+    return timezone.instantsOf(zone, date, {hour: hour, minute: minute, second: 0})->map(fn(moment) => calendar.formatDateTime(calendar.fromUnix(moment)) ?? "")
+}
+
+// Both changes of a year, to the second.
+for row in [
+    ["Europe/London", "2026-03-29T00:59:59Z", "0"], ["Europe/London", "2026-03-29T01:00:00Z", "60"],
+    ["Europe/London", "2026-10-25T00:59:59Z", "60"], ["Europe/London", "2026-10-25T01:00:00Z", "0"],
+    ["America/New_York", "2026-03-08T06:59:59Z", "-300"], ["America/New_York", "2026-03-08T07:00:00Z", "-240"],
+    ["America/New_York", "2006-04-02T06:59:59Z", "-300"], ["America/New_York", "2006-04-02T07:00:00Z", "-240"],
+    ["Australia/Sydney", "2026-04-04T15:59:59Z", "660"], ["Australia/Sydney", "2026-04-04T16:00:00Z", "600"],
+    ["Australia/Sydney", "2026-10-03T16:00:00Z", "660"], ["Australia/Lord_Howe", "2026-10-03T15:30:00Z", "660"],
+    ["Australia/Lord_Howe", "2026-07-01T00:00:00Z", "630"], ["Asia/Kolkata", "2026-07-01T00:00:00Z", "330"],
+    ["Asia/Tokyo", "2000-01-01T00:00:00Z", "540"], ["Europe/London", "2040-07-01T00:00:00Z", "60"],
+    ["Europe/London", "2040-12-31T23:59:59Z", "0"], ["GB", "2026-07-01T00:00:00Z", "60"],
+    ["UTC", "1950-01-01T00:00:00Z", "0"], ["Etc/GMT+5", "2026-01-01T00:00:00Z", "-300"]
+] { assert(timezone.offsetAt(row[0], at(row[1])) == row[2]->toInt()) }
+
+let span = timezone.spanAt("Europe/London", at("2026-07-01T00:00:00Z"))
+assert(span.from == at("2026-03-29T01:00:00Z") and span.until == at("2026-10-25T01:00:00Z"))
+assert(span.before == 0 and span.after == 0 and span.offset == 60)
+assert(timezone.local("Asia/Tokyo", at("2026-07-01T20:00:00Z")).date.day == 2)
+
+// A time that clocks show once, never or twice.
+assert(places("Europe/London", "2026-07-01", 3) == ["2026-07-01T02:00:00Z"])
+assert(places("Europe/London", "2026-03-29", 1, 30) == [])
+assert(places("Europe/London", "2026-10-25", 1, 30) == ["2026-10-25T00:30:00Z", "2026-10-25T01:30:00Z"])
+assert(places("America/New_York", "2026-11-01", 1) == ["2026-11-01T05:00:00Z", "2026-11-01T06:00:00Z"])
+
+// Never a silent UTC.
+assert(timezone.exists("Europe/London") and timezone.exists("UTC"))
+for name in ["", "europe/london", "Mars/Base", "Europe/London ", "Africa/Abidjan=0;Africa/Accra", ";"] {
+    var refused: string? = null
+    try { let offset = timezone.offsetAt(name, 1000000000) } catch timezone.ZoneError { refused = err.zone }
+    assert(refused == name and not timezone.exists(name))
+}
+for moment in [946684799, 2240611200, -1] {
+    let offset = timezone.offsetAt("Europe/London", moment) catch timezone.ZoneError => 9999
+    assert(offset == 9999)
+}

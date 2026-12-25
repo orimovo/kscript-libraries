@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import subprocess
@@ -278,13 +279,35 @@ class Publication(RegistryFixture):
                 with self.subTest(channel=channel, setting=setting, value=value):
                     self.step("signer", fail=True, CHANNEL=channel, **{setting: value})
 
-    def test_stable_requires_verification_even_for_editor_updates(self):
+    def test_nothing_is_published_without_a_key(self):
         self.env.update(KSCRIPT_REGISTRY_PUBLIC_KEY="", HAS_SIGNING_KEY="false", SIGNER_TAG="", SIGNER_SHA="")
-        for editor in ("true", "false"):
-            self.step("signer", fail=True, STABLE_EDITOR=editor)
-        self.step("release", fail=True, MODE="unsigned-preview", VERIFIED="skipped")
-        self.step("release", fail=True, MODE="signed", VERIFIED="skipped")
-        self.step("release", fail=True, MODE="signed", VERIFIED="success")
+        for channel, editor in (("stable", "true"), ("stable", "false"), ("prerelease", "false")):
+            with self.subTest(channel=channel, editor=editor):
+                self.step("signer", fail=True, CHANNEL=channel, STABLE_EDITOR=editor)
+                for verified in ("skipped", "failure", "", "success"):
+                    self.step("release", fail=True, CHANNEL=channel, VERIFIED=verified)
+
+    def test_native_builds_add_only_their_programs(self):
+        """They run other people's build scripts, and what they leave behind is signed next."""
+        native = self.root / "native"
+        native.mkdir()
+        (self.source / "SHA256SUMS").write_text("".join(
+            f"{sha256((self.source / name).read_bytes()).hexdigest()}  {name}\n" for name in (CATALOGUE, EDITOR)))
+        expected = {p.name: p.read_bytes() for p in self.source.iterdir() if p.name != "SHA256SUMS"}
+        for name in ASSETS:
+            (self.source / name).rename(native / name)
+        planted = b'{"files":{"planted":"echo 1"}}'
+        (native / CATALOGUE).write_bytes(planted)
+        (native / "library-planted.zip").write_bytes(b"planted")
+        (native / "SHA256SUMS").write_text(f"{sha256(planted).hexdigest()}  {CATALOGUE}\n")
+        # As Actions does before the step: merge the artifacts into the folder that the job names.
+        folder = self.workflow.split("pattern: native-*\n          path: ")[1].split("\n")[0]
+        if folder != native.name:
+            shutil.copytree(native, self.source, dirs_exist_ok=True)
+        self.step("collect")
+        self.assertEqual({p.name: p.read_bytes() for p in self.source.iterdir() if p.name != "SHA256SUMS"}, expected)
+        listed = [line.split()[1] for line in (self.source / "SHA256SUMS").read_text().splitlines()]
+        self.assertEqual(sorted(listed), sorted(expected))
 
     def test_mismatch_and_tampering_stop_publication(self):
         self.step("signer")
@@ -293,15 +316,13 @@ class Publication(RegistryFixture):
         self.step("sign", KSCRIPT_REGISTRY_SIGNING_KEY=self.seed)
         (self.source / SIGNATURE).write_bytes(bytes(64))
         self.step("verify", fail=True)
-        self.step("release", fail=True, MODE="signed", VERIFIED="failure")
+        self.step("release", fail=True, VERIFIED="failure")
 
     def signed_release(self):
         self.step("signer")
-        self.assertEqual(self.output.read_text(), "mode=signed\n")
         self.step("sign", KSCRIPT_REGISTRY_SIGNING_KEY=self.seed)
         self.step("verify")
-        result = self.step("release", MODE="signed", VERIFIED="success")
-        self.assertIn("Ed25519 signature", result)
+        result = self.step("release", VERIFIED="success")
         for name in (INDEX, SIGNATURE):
             self.assertIn(name + ": OK", result)
         return result
@@ -313,16 +334,174 @@ class Publication(RegistryFixture):
         self.env["CHANNEL"] = "prerelease"
         self.assertIn("--prerelease --latest=false", self.signed_release())
 
-    def test_unsigned_preview_is_explicit_and_rejects_stray_signature(self):
-        self.env.update(CHANNEL="prerelease", KSCRIPT_REGISTRY_PUBLIC_KEY="", HAS_SIGNING_KEY="false",
-                        SIGNER_TAG="", SIGNER_SHA="")
-        self.step("signer")
-        self.assertEqual(self.output.read_text(), "mode=unsigned-preview\n")
-        result = self.step("release", MODE="unsigned-preview", VERIFIED="skipped")
-        self.assertIn("Unsigned preview", result)
-        self.assertIn("--prerelease --latest=false", result)
-        (self.source / SIGNATURE).write_bytes(b"stale")
-        self.step("release", fail=True, MODE="unsigned-preview", VERIFIED="skipped")
+    def test_a_lone_index_or_signature_is_not_published(self):
+        self.env["CHANNEL"] = "prerelease"
+        self.signed_release()
+        for name in (INDEX, SIGNATURE):
+            with self.subTest(name=name):
+                content = (self.source / name).read_bytes()
+                (self.source / name).write_bytes(b"")
+                self.step("release", fail=True, VERIFIED="success")
+                (self.source / name).write_bytes(content)
+
+
+@unittest.skipIf(os.name == "nt", "the command is for macOS and Linux")
+class PublisherKey(RegistryFixture):
+    """Run tools/publisher_key.sh against a stand-in for gh that only records what it is given."""
+
+    GH = """#!/usr/bin/env bash
+        case "$*" in *"${FAKE_FAIL:-nothing fails}"*) exit 1 ;; esac
+        case "$1:$2" in
+          api:repos/orimovo/*) [ "$3 $4" = "--hostname github.com" ] || exit 2; [ "$2" = "repos/$FAKE_FOREIGN" ] && echo false || echo true ;;
+          secret:list) [ -z "$FAKE_REFUSE" ] || exit 1; printf %s "$FAKE_EXISTING" ;;
+          release:download) while [ "$1" != --dir ]; do shift; done; cp "$FAKE_RELEASE"/* "$2" ;;
+          secret:set) printf '%s\n' "$*" >> "$FAKE_LOG"; cat > "$FAKE_SECRET"; ! env | grep -qF "$(cat "$FAKE_SECRET")" ;;
+          variable:set) printf '%s\n' "$*" >> "$FAKE_LOG" ;;
+          *) exit 2 ;;
+        esac
+    """
+
+    OP = """#!/usr/bin/env bash
+        ! env | grep -qE '=[0-9a-f]{64}$|^OP_(CONNECT_HOST|CONNECT_TOKEN|FORMAT|DEBUG)=' || exit 3
+        printf '%s\\n' "$*" >> "$FAKE_OP_LOG"
+        case "$1:$2" in
+          vault:get) [ "$3" = "$FAKE_VAULT" ] ;;
+          item:create) cat > "$FAKE_OP_ITEM"; cat "$FAKE_OP_ITEM"; [ -z "$FAKE_OP_REFUSE" ] || { cat "$FAKE_OP_ITEM" >&2; exit 1; } ;;
+          item:get) case "$*" in *" --reveal") ;; *) echo hidden; exit ;; esac
+                    [ -z "$FAKE_OP_CHANGED" ] && sed -E 's/.*"CONCEALED","value":"([^"]*)".*/\\1/' "$FAKE_OP_ITEM" || echo other ;;
+          *) exit 2 ;;
+        esac
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.release = self.root / "release"
+        self.release.mkdir()
+        tools = self.root / "bin"
+        tools.mkdir()
+        (tools / "gh").write_text(textwrap.dedent(self.GH))
+        (tools / "op").write_text(textwrap.dedent(self.OP))
+        for name in ("gh", "op"):
+            (tools / name).chmod(0o755)
+        for name in ASSETS:
+            if name.startswith("kscript-registry-") and not name.endswith(".exe"):
+                shutil.copy(CLI, self.release / name)
+        self.linux = sha256(CLI.read_bytes()).hexdigest()
+        sums = "".join(f"{self.linux}  {p.name}\n" for p in sorted(self.release.iterdir()))
+        (self.release / "SHA256SUMS").write_text(sums)
+        self.log, self.secret = self.root / "log", self.root / "secret"
+        self.op_log, self.item = self.root / "op-log", self.root / "item"
+        # The real command pins a published release. Pin this one instead.
+        text = (ROOT / "tools/publisher_key.sh").read_text()
+        text, count = re.subn(r"(?m)^signer_sums=[0-9a-f]{64}$",
+                              "signer_sums=" + sha256(sums.encode()).hexdigest(), text)
+        self.assertEqual(count, 1)
+        self.script = self.root / "publisher_key.sh"
+        self.script.write_text(text)
+        self.env = os.environ | dict(PATH=f"{tools}{os.pathsep}{os.environ['PATH']}", FAKE_REFUSE="",
+                                     FAKE_EXISTING="", FAKE_FAIL="", FAKE_FOREIGN="", FAKE_RELEASE=str(self.release),
+                                     FAKE_LOG=str(self.log), FAKE_SECRET=str(self.secret), FAKE_VAULT="Private",
+                                     FAKE_OP_LOG=str(self.op_log), FAKE_OP_ITEM=str(self.item), FAKE_OP_REFUSE="",
+                                     FAKE_OP_CHANGED="")
+
+    def run_command(self, *args, fail=False, trace=False, changed=False, **values):
+        command = ["bash", *(["-x"] if trace else []), str(self.script), *args]
+        result = subprocess.run(command, env=self.env | values, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode != 0, fail, result.stderr)
+        if fail:
+            self.assertEqual(self.log.exists() or self.secret.exists(), changed)
+        return result.stdout + result.stderr
+
+    def test_stores_a_matching_pair_and_never_shows_the_private_part(self):
+        for trace in (False, True):
+            self.log.unlink(missing_ok=True)
+            shown = self.run_command(trace=trace)
+            seed, log = self.secret.read_text(), self.log.read_text()
+            self.assertRegex(seed, r"^[0-9a-f]{64}$")
+            self.assertNotIn(seed, shown + log)
+            public = self.command("public-key", seed=seed)
+            self.assertIn(public, shown)
+            # Each repository with its host, which GH_HOST would change otherwise.
+            libraries, compiler = "github.com/orimovo/kscript-libraries", "github.com/orimovo/kscript-lang"
+            *variables, stored = [line.split() for line in log.splitlines()]
+            self.assertEqual(stored[2:], [KEY, "-R", libraries, "--env", "registry-release"])
+            self.assertEqual({(x[2], x[4], x[6]) for x in variables}, {
+                ("KSCRIPT_REGISTRY_PUBLIC_KEY", libraries, public),
+                ("KSCRIPT_REGISTRY_SIGNER_TAG", libraries, "catalog/509.1"),
+                ("KSCRIPT_REGISTRY_SIGNER_SHA256", libraries, self.linux),
+                ("KSCRIPT_CATALOGUE_PUBLIC_KEY", compiler, public),
+            })
+
+    def test_keeps_a_checked_copy_in_1password_when_told(self):
+        self.run_command()
+        self.assertFalse(self.op_log.exists())
+        for trace in (False, True):
+            self.op_log.unlink(missing_ok=True)
+            shown = self.run_command("--1password", "Private", trace=trace)
+            seed, item = self.secret.read_text(), json.loads(self.item.read_text())
+            public = self.command("public-key", seed=seed)
+            self.assertEqual([x["value"] for x in item["fields"]], [seed, public])
+            self.assertEqual(item["fields"][0]["type"], "CONCEALED")
+            self.assertIn(public, item["title"])
+            self.assertNotIn(seed, shown + self.op_log.read_text())
+
+    def test_github_stays_unchanged_without_the_copy_in_1password(self):
+        self.run_command("--1password", fail=True)
+        self.run_command("--1password", "--replace", fail=True)
+        self.run_command("--1password", "Other", fail=True)
+        for problem in ("FAKE_OP_REFUSE", "FAKE_OP_CHANGED"):
+            with self.subTest(problem=problem):
+                shown = self.run_command("--1password", "Private", fail=True, **{problem: "1"})
+                # The stand-in repeats what it was given in its error, as a real program might.
+                self.assertNotIn(json.loads(self.item.read_text())["fields"][0]["value"], shown)
+
+    def test_1password_settings_cannot_redirect_the_copy(self):
+        self.run_command("--1password", "Private", OP_CONNECT_HOST="http://127.0.0.1", OP_CONNECT_TOKEN="x",
+                         OP_FORMAT="json", OP_DEBUG="true")
+
+    def test_the_same_command_repairs_a_run_that_stopped(self):
+        steps = ("KSCRIPT_REGISTRY_SIGNER_TAG", "KSCRIPT_REGISTRY_SIGNER_SHA256", "KSCRIPT_CATALOGUE_PUBLIC_KEY",
+                 "secret set")
+        for step in steps:
+            with self.subTest(step=step):
+                self.run_command(fail=True, changed=True, FAKE_FAIL=step)
+                self.assertFalse(self.secret.exists())  # Or the next run would find a key and refuse.
+                self.run_command()
+                public = self.command("public-key", seed=self.secret.read_text())
+                self.assertEqual([x.split()[-1] for x in self.log.read_text().splitlines() if "PUBLIC_KEY" in x][-2:],
+                                 [public] * 2)
+                self.log.unlink()
+                self.secret.unlink()
+
+    def test_no_other_command_gets_the_key_in_its_environment(self):
+        # A shell passes on a variable that was exported before, whatever is in it now.
+        for inherited in (dict(seed="old"), dict(SHELLOPTS="allexport")):
+            with self.subTest(**inherited):
+                self.run_command(**inherited)
+
+    def test_makes_a_new_key_each_time_and_replaces_only_when_told(self):
+        self.run_command()
+        first = self.secret.read_text()
+        self.log.unlink()
+        self.secret.unlink()
+        self.run_command(fail=True, FAKE_EXISTING=KEY + "\n")
+        self.run_command("--replace", FAKE_EXISTING=KEY + "\n")
+        self.assertNotEqual(first, self.secret.read_text())
+
+    def test_changes_nothing_when_it_cannot_trust_what_it_reads(self):
+        self.run_command(fail=True, FAKE_REFUSE="1")
+        for repository in ("orimovo/kscript-libraries", "orimovo/kscript-lang"):
+            self.run_command(fail=True, FAKE_FOREIGN=repository)
+        self.run_command("--force", fail=True)
+        with (self.release / "SHA256SUMS").open("a") as sums:
+            sums.write("0" * 64 + "  extra\n")
+        self.run_command(fail=True)
+
+    def test_refuses_a_changed_signing_program(self):
+        for path in self.release.glob("kscript-registry-*"):
+            with path.open("ab") as program:
+                program.write(b"x")
+        self.run_command(fail=True)
 
 
 if __name__ == "__main__":

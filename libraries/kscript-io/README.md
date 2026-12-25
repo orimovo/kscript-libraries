@@ -1,6 +1,6 @@
 # Files and folders
 
-`kscript/io` reads, creates and changes UTF-8 text files, and lists, copies, moves and deletes files and folders. Only the application itself can use it.
+`kscript/io` reads, creates and changes files, text or not, and lists, copies, moves and deletes files and folders. Only the application itself can use it.
 
 ```kscript
 import "kscript/io" as io
@@ -40,6 +40,32 @@ kscript count.kscript --read data --edit data
 
 `replaceText` writes the new text beside the file and gives it the name in one step, so nobody finds half a file, also after a crash or on a full disk. `appendText` adds to the file itself. A full disk can keep the first part of what it adds.
 
+## Pictures, PDFs and other bytes
+
+A file that is not UTF-8 text is read and written as [`bytes`](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#bytes).
+
+```kscript
+import "kscript/io" as io
+
+let picture = io.readBytes("cat.png")
+if not io.writeBytes("copy.png", picture) => throw Copy "Could not write copy.png"
+
+// One value holds up to 1 MiB. Copy a larger file in parts.
+let size = io.info("film.mp4")?.size ?? 0
+var at = 0
+while at < size {
+    io.appendBytes("backup.mp4", io.readBytes("film.mp4", from: at, length: 1048576))
+    at += 1048576
+}
+echo io.info("backup.mp4")?.size
+```
+
+```sh
+kscript copy.kscript --read data --edit data
+```
+
+Pass bytes to another library as they are, or as text with `->toBase64()`.
+
 ## Look around
 
 ```kscript
@@ -63,6 +89,9 @@ echo io.delete("old", all)
 | `writeText(name, text)` | Creates a file. `true` |
 | `replaceText(name, text)` | Replaces or creates a file |
 | `appendText(name, text)` | Adds to a file or creates it |
+| `readBytes(name, from = 0, length?)` | The bytes, or a part of them |
+| `readBytesOrNull(name)` | The bytes, or null when nothing has the name |
+| `writeBytes`, `replaceBytes`, `appendBytes` | As for text, with bytes |
 | `exists(name)` | Whether a file or a folder has the name |
 | `info(name)` | `Info` with `name`, `folder`, `size` in bytes and `changed` in milliseconds since 1970, or null |
 | `list(folder = "", pattern = "*", deep = false)` | `Listing` with `items` as `Info`, `more` and `skipped` |
@@ -88,7 +117,8 @@ These stop the script. Test with `exists` first when a file may be missing.
 | `KS_EXISTS` | The name is taken |
 | `KS_FILE_MISSING` | Nothing has the name, or its folder is missing |
 | `KS_NOT_EMPTY` | `delete` of a full folder without `all` |
-| `KS_VALUE_LIMIT` | A text over 1 MiB, or a copy over 64 MiB |
+| `KS_UTF8` | `readText` of a file that is not UTF-8 text |
+| `KS_VALUE_LIMIT` | A text or a part over 1 MiB, or a copy over 64 MiB |
 
 Links, hard links and special files are never followed, read or changed. The [rules of the host](https://github.com/orimovo/kscript-lang/blob/main/docs/security.md#changing-files) say what it checks and what it cannot prevent.
 

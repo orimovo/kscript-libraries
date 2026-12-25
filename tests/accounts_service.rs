@@ -1,0 +1,1524 @@
+//! Accounts, mailed codes and the powers of an application, on the provider's
+//! own frames. Run with
+//! cargo test --locked --manifest-path services/Cargo.toml accounts_tests
+use super::{Access, Identity, Lifetimes, MailSettings, digest, hash_password, token};
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{Read, Write},
+    net::TcpListener,
+    path::{Path, PathBuf},
+    sync::{LazyLock, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+
+const JO: &str = "Jo@example.test";
+const ALEX: &str = "alex@example.test";
+const ALL: [&str; 4] = ["read", "signIn", "manage", "import"];
+
+/// The made-up passwords of these tests. They sit in a file, where the code
+/// scan does not take them for passwords of the provider.
+static PHRASES: LazyLock<Value> = LazyLock::new(|| {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/identity");
+    serde_json::from_slice(&fs::read(folder.join("phrases.json")).unwrap()).unwrap()
+});
+
+fn phrase() -> &'static str {
+    PHRASES["first"].as_str().unwrap()
+}
+
+fn other_phrase() -> &'static str {
+    PHRASES["other"].as_str().unwrap()
+}
+
+fn short_phrase() -> &'static str {
+    PHRASES["short"].as_str().unwrap()
+}
+
+struct Store {
+    root: PathBuf,
+    key: String,
+}
+
+fn private(path: &Path) {
+    let builder = &mut fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path).unwrap();
+}
+
+impl Store {
+    fn new() -> Self {
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(token().unwrap());
+        private(&root);
+        private(&root.join("outbox"));
+        Self {
+            root,
+            key: token().unwrap(),
+        }
+    }
+
+    fn file(&self) -> PathBuf {
+        self.root.join("identity.sqlite")
+    }
+
+    fn outbox(&self) -> PathBuf {
+        self.root.join("outbox")
+    }
+
+    fn plain(&self) -> Identity {
+        Identity::open(self.file().to_str().unwrap(), Default::default()).unwrap()
+    }
+
+    fn open(&self, allow: &[&str], mail: Value) -> Result<Identity, &'static str> {
+        let access: Access = serde_json::from_value(json!({
+            "keyDigest": digest(&self.key), "allow": allow
+        }))
+        .unwrap();
+        self.plain()
+            .with_recovery_outbox(self.outbox().to_str())?
+            .with_accounts(
+                Some(access),
+                Some(serde_json::from_value::<MailSettings>(mail).map_err(|_| "json")?),
+                None,
+            )
+    }
+
+    /// Every power, and mail that stays in the outbox.
+    fn all(&self) -> Identity {
+        self.open(&ALL, mail()).unwrap()
+    }
+
+    fn sql(&self, sql: &str) {
+        let db = Connection::open(self.file()).unwrap();
+        db.busy_timeout(Duration::from_secs(3)).unwrap();
+        db.execute_batch(sql).unwrap();
+    }
+
+    fn count(&self, table: &str) -> i64 {
+        Connection::open(self.file())
+            .unwrap()
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// Reads the messages of one kind and takes them out.
+    fn mails(&self, kind: &str) -> Vec<Value> {
+        let mut found = vec![];
+        for entry in fs::read_dir(self.outbox()).unwrap() {
+            let path = entry.unwrap().path();
+            let message: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            if message["kind"] == kind {
+                fs::remove_file(path).unwrap();
+                found.push(message);
+            }
+        }
+        found
+    }
+
+    fn code(&self, kind: &str) -> String {
+        let mails = self.mails(kind);
+        assert_eq!(mails.len(), 1, "{kind}");
+        mails[0]["code"].as_str().unwrap().to_owned()
+    }
+
+    fn files(&self) -> usize {
+        fs::read_dir(self.outbox()).unwrap().count()
+    }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn mail() -> Value {
+    json!({"site": "https://shop.example", "from": "accounts@shop.example"})
+}
+
+fn call(auth: &mut Identity, fields: &[&str]) -> Result<Vec<String>, &'static str> {
+    let fields: Vec<String> = fields.iter().map(|s| s.to_string()).collect();
+    auth.call(&fields)
+}
+
+/// A page visit without a cookie: the secret and the proof for its forms.
+fn guest(auth: &mut Identity) -> (String, String) {
+    let values = call(auth, &["auth.beginBrowser"]).unwrap();
+    (values[0].clone(), values[2].clone())
+}
+
+fn post(
+    auth: &mut Identity,
+    op: &str,
+    session: &(String, String),
+    args: &[&str],
+) -> Result<Vec<String>, &'static str> {
+    call(auth, &[&[op, &session.0, &session.1], args].concat())
+}
+
+fn signed(auth: &mut Identity, secret: &str) -> (String, String) {
+    let values = call(auth, &["auth.browser", secret, "v2"]).unwrap();
+    assert_eq!(values.len(), 9);
+    (secret.to_owned(), values[0].clone())
+}
+
+fn sign_in(auth: &mut Identity, email: &str, password: &str, idle: &str) -> (String, String) {
+    let session = guest(auth);
+    let args = [email, password, "3600", idle];
+    let values = post(auth, "auth.browserLogin", &session, &args).unwrap();
+    signed(auth, &values[0])
+}
+
+fn register(auth: &mut Identity, email: &str) -> Vec<String> {
+    call(auth, &["auth.register", email, phrase(), "", "{}"]).unwrap()
+}
+
+#[test]
+fn a_file_of_the_released_provider_keeps_its_accounts_and_credentials() {
+    let store = Store::new();
+    let known: Value = serde_json::from_str(include_str!("fixtures/identity/rc16.json")).unwrap();
+    let text = |name: &str| known[name].as_str().unwrap().to_owned();
+    let row = |name: &str| -> Vec<String> { serde_json::from_value(known[name].clone()).unwrap() };
+    fs::write(
+        store.file(),
+        include_bytes!("fixtures/identity/rc16.sqlite"),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(store.file(), fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    // The file is older than its sessions may be. Move only their ends.
+    store.sql(
+        "UPDATE sessions SET expires_at=unixepoch()+600;
+         UPDATE browsers SET expires_at=unixepoch()+600;
+         UPDATE password_resets SET expires_at=unixepoch()+600;",
+    );
+    let hashes = || -> Vec<String> {
+        Connection::open(store.file())
+            .unwrap()
+            .prepare("SELECT id||address||subject||password_hash FROM users ORDER BY id")
+            .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect())
+            .unwrap()
+    };
+    let before = hashes();
+    for _ in 0..2 {
+        // Opening it again changes nothing either.
+        let mut auth = store.all();
+        assert_eq!(hashes(), before);
+        // An older library reads what it always read.
+        assert_eq!(
+            call(&mut auth, &["auth.user", &text("bearer")]).unwrap(),
+            row("jo")
+        );
+        let view = call(&mut auth, &["auth.browser", &text("browser")]).unwrap();
+        assert_eq!(view[1..], row("jo"));
+        assert_eq!(
+            call(&mut auth, &["auth.browser", &text("guest")])
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+    let mut auth = store.all();
+    let full = call(&mut auth, &["auth.user", &text("bearer"), "v2"]).unwrap();
+    // Nobody knows when it was made, and nobody has confirmed the address.
+    assert_eq!(full[..3], row("jo"));
+    assert_eq!(full[3..], ["", "{}", "", "", ""]);
+    for email in [JO, ALEX] {
+        assert!(call(&mut auth, &["auth.login", email, phrase(), "60"]).is_ok());
+    }
+    let session = (text("guest"), super::csrf(&text("guest")));
+    post(
+        &mut auth,
+        "auth.resetPassword",
+        &session,
+        &[&text("reset"), other_phrase()],
+    )
+    .unwrap();
+    assert!(call(&mut auth, &["auth.login", ALEX, other_phrase(), "60"]).is_ok());
+    let session = (text("browser"), super::csrf(&text("browser")));
+    let next = post(&mut auth, "auth.browserRotate", &session, &[]).unwrap();
+    assert!(call(&mut auth, &["auth.browser", &next[0]]).is_ok());
+}
+
+#[test]
+fn an_account_keeps_a_name_and_facts() {
+    let store = Store::new();
+    let mut auth = store.plain();
+    let facts = r#"{"plan":"free","city":"Örebro"}"#;
+    let made = call(&mut auth, &["auth.register", JO, phrase(), "Jo", facts]).unwrap();
+    assert_eq!(made[3], "Jo");
+    assert_eq!(made[4], r#"{"city":"Örebro","plan":"free"}"#);
+    assert!(made[5].parse::<i64>().unwrap() > 1_700_000_000_000 && made[5] == made[6]);
+    assert_eq!(made[7], "");
+    let login = call(&mut auth, &["auth.login", JO, phrase(), "60"]).unwrap();
+    assert_eq!(
+        call(&mut auth, &["auth.user", &login[1], "v2"]).unwrap(),
+        made
+    );
+    let session = sign_in(&mut auth, JO, phrase(), "");
+    for op in ["auth.browser", "auth.browserPost"] {
+        let fields: &[&str] = if op == "auth.browser" {
+            &[op, &session.0, "v2"]
+        } else {
+            &[op, &session.0, &session.1, "v2"]
+        };
+        assert_eq!(call(&mut auth, fields).unwrap()[1..], made);
+    }
+    store.sql("UPDATE users SET updated_at=5");
+    post(&mut auth, "auth.update", &session, &["name", "Jo B"]).unwrap();
+    let now = call(&mut auth, &["auth.user", &login[1], "v2"]).unwrap();
+    assert_eq!(
+        (now[3].as_str(), &now[4], &now[5]),
+        ("Jo B", &made[4], &made[5])
+    );
+    assert!(now[6].parse::<i64>().unwrap() > 1_700_000_000_000);
+    post(
+        &mut auth,
+        "auth.update",
+        &session,
+        &["facts", r#"{"plan":"pro"}"#],
+    )
+    .unwrap();
+    let now = call(&mut auth, &["auth.user", &login[1], "v2"]).unwrap();
+    assert_eq!(
+        (now[3].as_str(), now[4].as_str()),
+        ("Jo B", r#"{"plan":"pro"}"#)
+    );
+
+    let many = |n: usize, len: usize| {
+        let facts: serde_json::Map<_, _> = (0..n)
+            .map(|i| (format!("k{i}"), json!("x".repeat(len))))
+            .collect();
+        Value::Object(facts).to_string()
+    };
+    for ok in [many(16, 100), many(1, 1024)] {
+        post(&mut auth, "auth.update", &session, &["facts", &ok]).unwrap();
+    }
+    let long = format!(r#"{{"{}":"x"}}"#, "k".repeat(33));
+    for bad in [
+        many(17, 1),
+        many(1, 1025),
+        many(16, 1024),
+        long,
+        r#"{"Plan":"x"}"#.into(),
+        r#"{"":"x"}"#.into(),
+        r#"{"plan":1}"#.into(),
+        r#"{"plan":null}"#.into(),
+        "[]".into(),
+        "{".into(),
+    ] {
+        assert_eq!(
+            post(&mut auth, "auth.update", &session, &["facts", &bad]),
+            Err("input")
+        );
+        assert_eq!(
+            call(&mut auth, &["auth.register", ALEX, phrase(), "", &bad]),
+            Err("input")
+        );
+    }
+    for name in ["x".repeat(201), "a\nb".into()] {
+        assert_eq!(
+            post(&mut auth, "auth.update", &session, &["name", &name]),
+            Err("input")
+        );
+    }
+    let visitor = guest(&mut auth);
+    assert_eq!(
+        post(&mut auth, "auth.update", &visitor, &["name", "Mallory"]),
+        Err("credentials")
+    );
+    // A duplicate sign-up answers as a new one and stores nothing.
+    let args = [JO, other_phrase(), "Mallory", "{}"];
+    assert_eq!(
+        post(&mut auth, "auth.browserRegister", &visitor, &args),
+        Ok(vec![])
+    );
+    assert_eq!(
+        call(&mut auth, &["auth.user", &login[1], "v2"]).unwrap()[3],
+        "Jo B"
+    );
+    assert_eq!(store.count("users"), 1);
+}
+
+#[test]
+fn a_session_ends_after_a_quiet_time_and_at_its_fixed_end() {
+    let store = Store::new();
+    let mut auth = store.plain();
+    register(&mut auth, JO);
+    let session = sign_in(&mut auth, JO, phrase(), "300");
+    let seen = || -> f64 {
+        Connection::open(store.file())
+            .unwrap()
+            .query_row(
+                "SELECT unixepoch('subsec')-seen_at FROM browsers",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    // A visit is written down at most once a minute.
+    store.sql("UPDATE browsers SET seen_at=seen_at-50");
+    signed(&mut auth, &session.0);
+    assert!(seen() > 45.0);
+    store.sql("UPDATE browsers SET seen_at=seen_at-200");
+    signed(&mut auth, &session.0);
+    assert!(seen() < 45.0);
+    // The new secret of a rotated session has the same limits.
+    let next = post(&mut auth, "auth.browserRotate", &session, &[]).unwrap();
+    let session = signed(&mut auth, &next[0]);
+    store.sql("UPDATE browsers SET seen_at=seen_at-301");
+    for op in ["auth.browserRotate", "auth.browserLogout"] {
+        assert_eq!(post(&mut auth, op, &session, &[]), Err("credentials"));
+    }
+    let args = [phrase(), other_phrase()];
+    assert_eq!(
+        post(&mut auth, "auth.changePassword", &session, &args),
+        Err("credentials")
+    );
+    assert_eq!(store.count("browsers"), 1);
+    assert_eq!(
+        call(&mut auth, &["auth.browser", &session.0]),
+        Err("credentials")
+    );
+    assert_eq!(store.count("browsers"), 0);
+
+    // Use never stretches a session past its fixed end.
+    let session = sign_in(&mut auth, JO, phrase(), "300");
+    store.sql("UPDATE browsers SET expires_at=unixepoch()-1");
+    assert_eq!(
+        call(&mut auth, &["auth.browser", &session.0]),
+        Err("credentials")
+    );
+    // Without a quiet limit a session is never written to.
+    let session = sign_in(&mut auth, JO, phrase(), "");
+    signed(&mut auth, &session.0);
+    let quiet: bool = Connection::open(store.file())
+        .unwrap()
+        .query_row("SELECT seen_at IS NULL FROM browsers", [], |r| r.get(0))
+        .unwrap();
+    assert!(quiet);
+    for idle in ["299", "3601", "0", "x"] {
+        let visitor = guest(&mut auth);
+        let args = [JO, phrase(), "3600", idle];
+        assert_eq!(
+            post(&mut auth, "auth.browserLogin", &visitor, &args),
+            Err("input")
+        );
+    }
+}
+
+#[test]
+fn signing_out_everywhere_ends_every_session_of_one_person() {
+    let store = Store::new();
+    let mut auth = store.all();
+    register(&mut auth, JO);
+    register(&mut auth, ALEX);
+    let one = sign_in(&mut auth, JO, phrase(), "");
+    let two = sign_in(&mut auth, JO, phrase(), "");
+    let alex = sign_in(&mut auth, ALEX, phrase(), "");
+    let bearer = call(&mut auth, &["auth.login", JO, phrase(), "60"]).unwrap();
+    let visitor = guest(&mut auth);
+    post(&mut auth, "auth.requestCode", &visitor, &["signIn", JO]).unwrap();
+    assert_eq!(
+        post(&mut auth, "auth.browserLogout", &visitor, &["everywhere"]),
+        Err("credentials")
+    );
+    assert_eq!(
+        call(
+            &mut auth,
+            &["auth.browserLogout", &one.0, &two.1, "everywhere"]
+        ),
+        Err("credentials")
+    );
+    post(&mut auth, "auth.browserLogout", &one, &["everywhere"]).unwrap();
+    for secret in [&one.0, &two.0] {
+        assert_eq!(
+            call(&mut auth, &["auth.browser", secret]),
+            Err("credentials")
+        );
+    }
+    assert_eq!(call(&mut auth, &["auth.user", &bearer[1]]), Err("missing"));
+    assert_eq!((store.count("codes"), store.files()), (0, 0));
+    signed(&mut auth, &alex.0);
+}
+
+#[test]
+fn powers_over_accounts_need_the_key_and_the_operator() {
+    let store = Store::new();
+    let key = store.key.clone();
+    let mut auth = store.plain();
+    let user = register(&mut auth, JO);
+    let session = sign_in(&mut auth, JO, phrase(), "");
+    let id = user[0].as_str();
+    let subject = user[2].as_str();
+    let frames: Vec<(&str, Vec<&str>)> = vec![
+        ("read", vec!["find", id]),
+        ("read", vec!["findAddress", JO]),
+        ("read", vec!["findSubject", subject]),
+        ("read", vec!["count"]),
+        ("read", vec!["list", "0", "10"]),
+        ("signIn", vec!["login", "", id, "60", ""]),
+        ("manage", vec!["create", ALEX, phrase(), "", "{}", "0"]),
+        ("manage", vec!["update", id, "name", "Mallory"]),
+        ("manage", vec!["setAddress", id, "mallory@example.test"]),
+        ("manage", vec!["setPassword", id, other_phrase()]),
+        ("manage", vec!["markVerified", id]),
+        ("manage", vec!["signOut", id]),
+        ("manage", vec!["delete", id]),
+        ("import", vec!["import", "sam@example.test", "", "", "{}", "", ""]),
+    ];
+    let state = || -> Vec<String> {
+        Connection::open(store.file())
+            .unwrap()
+            .prepare(
+                "SELECT address||password_hash||name||facts||coalesce(verified_at,'') FROM users
+                 UNION ALL SELECT digest FROM browsers",
+            )
+            .and_then(|mut q| q.query_map([], |r| r.get(0))?.collect())
+            .unwrap()
+    };
+    let before = state();
+    let frame = |key: &str, args: &[&str]| -> Vec<String> {
+        [
+            &[format!("auth.accounts.{}", args[0]), key.to_owned()][..],
+            &args[1..].iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        ]
+        .concat()
+    };
+    for (power, args) in &frames {
+        // No `accounts` in the configuration.
+        assert_eq!(auth.call(&frame(&key, args)), Err("denied"));
+        let others: Vec<&str> = ALL.into_iter().filter(|p| p != power).collect();
+        let mut others = store.open(&others, mail()).unwrap();
+        assert_eq!(others.call(&frame(&key, args)), Err("denied"));
+        let mut all = store.all();
+        // Neither a stranger, the digest from the file nor a session can do it.
+        for wrong in ["", &digest(&key), &token().unwrap(), &session.0] {
+            assert_eq!(all.call(&frame(wrong, args)), Err("denied"));
+        }
+        assert_eq!(state(), before);
+    }
+    for (_, args) in &frames {
+        store
+            .all()
+            .call(&frame(&key, args))
+            .map(|_| ())
+            .or_else(|code| {
+                // The last frames come after the account was deleted.
+                if code == "missing" {
+                    Ok(())
+                } else {
+                    Err((args, code))
+                }
+            })
+            .unwrap();
+    }
+    assert_eq!(store.all().call(&frame(&key, &["other"])), Err("operation"));
+    let wrong = json!({"keyDigest": "short", "allow": []});
+    let access: Access = serde_json::from_value(wrong).unwrap();
+    assert!(
+        store
+            .plain()
+            .with_accounts(Some(access), None, None)
+            .is_err()
+    );
+    for wrong in [
+        json!({"keyDigest": digest(&key), "allow": ["everything"]}),
+        json!({"keyDigest": digest(&key)}),
+        json!({"key": key, "allow": []}),
+    ] {
+        assert!(serde_json::from_value::<Access>(wrong).is_err());
+    }
+}
+
+/// A frame with the application's key.
+fn app(
+    store: &Store,
+    auth: &mut Identity,
+    op: &str,
+    args: &[&str],
+) -> Result<Vec<String>, &'static str> {
+    let op = format!("auth.accounts.{op}");
+    call(auth, &[&[op.as_str(), &store.key], args].concat())
+}
+
+#[test]
+fn accounts_are_found_counted_and_paged() {
+    let store = Store::new();
+    let mut auth = store.all();
+    assert_eq!(app(&store, &mut auth, "count", &[]).unwrap(), ["0"]);
+    assert!(
+        app(&store, &mut auth, "list", &["0", "10"])
+            .unwrap()
+            .is_empty()
+    );
+    let made: Vec<_> = [JO, ALEX, "sam@example.test"]
+        .iter()
+        .map(|email| register(&mut auth, email))
+        .collect();
+    assert_eq!(app(&store, &mut auth, "count", &[]).unwrap(), ["3"]);
+    let first = app(&store, &mut auth, "list", &["0", "2"]).unwrap();
+    assert_eq!(first, made[..2].concat());
+    let rest = app(&store, &mut auth, "list", &[&made[1][0], "2"]).unwrap();
+    assert_eq!(rest, made[2]);
+    for (op, value) in [
+        ("find", made[0][0].as_str()),
+        ("findAddress", "JO@example.test"),
+        ("findSubject", &made[0][2]),
+    ] {
+        assert_eq!(app(&store, &mut auth, op, &[value]).unwrap(), made[0]);
+    }
+    for (op, value) in [
+        ("find", "99"),
+        ("findAddress", "nobody@example.test"),
+        ("findSubject", ""),
+    ] {
+        assert_eq!(app(&store, &mut auth, op, &[value]), Err("missing"));
+    }
+    for args in [["0", "0"], ["0", "101"], ["-1", "10"]] {
+        assert_eq!(app(&store, &mut auth, "list", &args), Err("input"));
+    }
+    // The largest page still fits in one frame of the wire.
+    let facts: serde_json::Map<_, _> = (0..8)
+        .map(|i| (format!("k{i}"), json!("x".repeat(1010))))
+        .collect();
+    let facts = Value::Object(facts).to_string();
+    assert!(facts.len() > 8000 && facts.len() <= 8192);
+    let name = "雪".repeat(200);
+    let page = app(&store, &mut auth, "list", &["0", "1"]).unwrap();
+    app(
+        &store,
+        &mut auth,
+        "update",
+        &[&page[0], "name", &name, "facts", &facts],
+    )
+    .unwrap();
+    let page = app(&store, &mut auth, "list", &["0", "1"]).unwrap();
+    let mut frame = vec![];
+    crate::wire::write(&mut frame, Ok((vec![page; 100].concat(), None))).unwrap();
+    let (reply, _) = crate::wire::read(&mut frame.as_slice()).unwrap().unwrap();
+    assert_eq!((reply[0].as_str(), reply.len()), ("", 801));
+}
+
+#[test]
+fn an_application_signs_in_a_person_it_knows() {
+    let store = Store::new();
+    let mut auth = store.all();
+    let user = register(&mut auth, JO);
+    let visitor = guest(&mut auth);
+    let opened = app(
+        &store,
+        &mut auth,
+        "login",
+        &[&visitor.0, &user[0], "600", "300"],
+    )
+    .unwrap();
+    assert_eq!(opened[1], "600");
+    let view = call(&mut auth, &["auth.browser", &opened[0], "v2"]).unwrap();
+    assert_eq!(view[1..], user);
+    // The visitor's secret is spent, and the new one is no bearer token.
+    assert_eq!(
+        call(&mut auth, &["auth.browser", &visitor.0]),
+        Err("credentials")
+    );
+    assert_eq!(call(&mut auth, &["auth.user", &opened[0]]), Err("missing"));
+    // The session that a browser held before ends too.
+    app(
+        &store,
+        &mut auth,
+        "login",
+        &[&opened[0], &user[0], "600", ""],
+    )
+    .unwrap();
+    assert_eq!(
+        call(&mut auth, &["auth.browser", &opened[0]]),
+        Err("credentials")
+    );
+    assert!(app(&store, &mut auth, "login", &["", &user[0], "600", ""]).is_ok());
+    assert_eq!(
+        app(&store, &mut auth, "login", &["", "99", "600", ""]),
+        Err("missing")
+    );
+    for args in [
+        ["bad", &user[0], "600", ""],
+        ["", &user[0], "0", ""],
+        ["", &user[0], "2592001", ""],
+        ["", "0", "600", ""],
+    ] {
+        assert_eq!(app(&store, &mut auth, "login", &args), Err("input"));
+    }
+}
+
+#[test]
+fn a_mailed_code_signs_in_once_in_the_browser_that_asked() {
+    let store = Store::new();
+    let mut auth = store.all();
+    register(&mut auth, JO);
+    app(&store, &mut auth, "markVerified", &["1"]).unwrap();
+    let (asked, other) = (guest(&mut auth), guest(&mut auth));
+    let ask = |auth: &mut Identity, session: &(String, String), email: &str| {
+        post(auth, "auth.requestCode", session, &["signIn", email])
+    };
+    // Known, unknown and repeated requests answer alike.
+    assert_eq!(ask(&mut auth, &asked, "nobody@example.test"), Ok(vec![]));
+    assert_eq!((store.count("codes"), store.files()), (0, 0));
+    assert_eq!(ask(&mut auth, &asked, "JO@example.test"), Ok(vec![]));
+    assert_eq!(ask(&mut auth, &asked, JO), Ok(vec![]));
+    let mails = store.mails("sign-in-v1");
+    assert_eq!(mails.len(), 1);
+    let code = mails[0]["code"].as_str().unwrap().to_owned();
+    assert_eq!(mails[0]["address"], JO);
+    let link = format!("https://shop.example/sign-in?code={code}");
+    assert_eq!(mails[0]["link"], json!(link));
+    assert!(mails[0]["text"].as_str().unwrap().contains(&link));
+    // Only its digest is stored.
+    let raw = fs::read(store.file()).unwrap();
+    assert!(!raw.windows(64).any(|w| w == code.as_bytes()));
+
+    let redeem = |auth: &mut Identity, session: &(String, String), code: &str| {
+        post(
+            auth,
+            "auth.redeemCode",
+            session,
+            &["signIn", code, "600", ""],
+        )
+    };
+    assert_eq!(redeem(&mut auth, &other, &code), Err("credentials"));
+    assert_eq!(
+        redeem(&mut auth, &asked, &digest(&code)),
+        Err("credentials")
+    );
+    // It is a code for one purpose.
+    for (op, args) in [
+        ("auth.redeemCode", vec!["verify", code.as_str()]),
+        ("auth.resetPassword", vec![code.as_str(), other_phrase()]),
+    ] {
+        assert_eq!(post(&mut auth, op, &asked, &args), Err("credentials"));
+    }
+    let opened = redeem(&mut auth, &asked, &code).unwrap();
+    signed(&mut auth, &opened[0]);
+    assert_eq!(
+        call(&mut auth, &["auth.browser", &asked.0]),
+        Err("credentials")
+    );
+    assert_eq!(redeem(&mut auth, &asked, &code), Err("credentials"));
+    let again = guest(&mut auth);
+    assert_eq!(redeem(&mut auth, &again, &code), Err("credentials"));
+
+    // An expired one does not, and a signed-in person asks for none.
+    ask(&mut auth, &again, JO).unwrap();
+    let code = store.code("sign-in-v1");
+    store.sql("UPDATE codes SET expires_at=unixepoch()");
+    assert_eq!(redeem(&mut auth, &again, &code), Err("credentials"));
+    let session = signed(&mut auth, &opened[0]);
+    assert_eq!(ask(&mut auth, &session, JO), Err("credentials"));
+    // A new address ends a code that went to the old one.
+    let late = guest(&mut auth);
+    ask(&mut auth, &late, JO).unwrap();
+    let code = store.code("sign-in-v1");
+    app(&store, &mut auth, "setAddress", &["1", "new@example.test"]).unwrap();
+    assert_eq!(redeem(&mut auth, &late, &code), Err("credentials"));
+}
+
+#[test]
+fn nobody_cancels_or_floods_the_codes_of_someone_else() {
+    let store = Store::new();
+    let mut auth = store.all();
+    register(&mut auth, JO);
+    let owner = guest(&mut auth);
+    let args = ["signIn", JO];
+    post(&mut auth, "auth.requestCode", &owner, &args).unwrap();
+    let code = store.code("sign-in-v1");
+    // The mailbox gets at most five in the lifetime of a code.
+    for _ in 0..8 {
+        let stranger = guest(&mut auth);
+        post(&mut auth, "auth.requestCode", &stranger, &args).unwrap();
+        post(&mut auth, "auth.requestCode", &stranger, &args).unwrap();
+    }
+    assert_eq!(store.mails("sign-in-v1").len(), 4);
+    post(
+        &mut auth,
+        "auth.redeemCode",
+        &owner,
+        &["signIn", &code, "600", ""],
+    )
+    .unwrap();
+    assert_eq!(store.count("codes"), 0);
+    // After a minute the same browser gets a new code, and the old one is dead.
+    let owner = guest(&mut auth);
+    post(&mut auth, "auth.requestCode", &owner, &args).unwrap();
+    let first = store.code("sign-in-v1");
+    store.sql("UPDATE codes SET created_at=created_at-61");
+    post(&mut auth, "auth.requestCode", &owner, &args).unwrap();
+    let second = store.code("sign-in-v1");
+    let redeem = |auth: &mut Identity, code: &str| {
+        post(
+            auth,
+            "auth.redeemCode",
+            &owner,
+            &["signIn", code, "600", ""],
+        )
+    };
+    assert_eq!(redeem(&mut auth, &first), Err("credentials"));
+    assert!(redeem(&mut auth, &second).is_ok());
+}
+
+#[test]
+fn the_first_mailed_sign_in_ends_what_a_stranger_prepared() {
+    let store = Store::new();
+    let mut auth = store.all();
+    // A stranger signs up with the address of someone else and stays signed in.
+    let made = register(&mut auth, JO);
+    let stranger = sign_in(&mut auth, JO, phrase(), "");
+    let bearer = call(&mut auth, &["auth.login", JO, phrase(), "600"]).unwrap();
+    post(
+        &mut auth,
+        "auth.requestCode",
+        &stranger,
+        &["address", "mallory@example.test", phrase()],
+    )
+    .unwrap();
+    let prepared = store.code("change-address-v1");
+    let owner = guest(&mut auth);
+    post(&mut auth, "auth.requestCode", &owner, &["signIn", JO]).unwrap();
+    let code = store.code("sign-in-v1");
+    let opened = post(
+        &mut auth,
+        "auth.redeemCode",
+        &owner,
+        &["signIn", &code, "600", ""],
+    )
+    .unwrap();
+    let view = call(&mut auth, &["auth.browser", &opened[0], "v2"]).unwrap();
+    assert_eq!(view[1..4], made[..3]);
+    assert_ne!(view[8], "");
+    assert_eq!(
+        call(&mut auth, &["auth.browser", &stranger.0]),
+        Err("credentials")
+    );
+    assert_eq!(call(&mut auth, &["auth.user", &bearer[1]]), Err("missing"));
+    assert_eq!(
+        call(&mut auth, &["auth.login", JO, phrase(), "60"]),
+        Err("credentials")
+    );
+    let session = signed(&mut auth, &opened[0]);
+    assert_eq!(
+        post(
+            &mut auth,
+            "auth.redeemCode",
+            &session,
+            &["address", &prepared]
+        ),
+        Err("credentials")
+    );
+    // Once the address is confirmed, a password lives beside the codes.
+    app(&store, &mut auth, "setPassword", &["1", other_phrase()]).unwrap();
+    let owner = guest(&mut auth);
+    post(&mut auth, "auth.requestCode", &owner, &["signIn", JO]).unwrap();
+    let code = store.code("sign-in-v1");
+    post(
+        &mut auth,
+        "auth.redeemCode",
+        &owner,
+        &["signIn", &code, "600", ""],
+    )
+    .unwrap();
+    assert!(call(&mut auth, &["auth.login", JO, other_phrase(), "60"]).is_ok());
+}
+
+#[test]
+fn an_address_is_confirmed_by_the_provider_alone() {
+    let store = Store::new();
+    let mut auth = store.all();
+    register(&mut auth, JO);
+    let session = sign_in(&mut auth, JO, phrase(), "");
+    let verified = |auth: &mut Identity| {
+        !call(auth, &["auth.browser", &session.0, "v2"]).unwrap()[8].is_empty()
+    };
+    let visitor = guest(&mut auth);
+    assert_eq!(
+        post(&mut auth, "auth.requestCode", &visitor, &["verify"]),
+        Err("credentials")
+    );
+    post(&mut auth, "auth.requestCode", &session, &["verify"]).unwrap();
+    let code = store.code("verify-address-v1");
+    assert!(!verified(&mut auth));
+    // The code dies with the address that it was made for.
+    app(&store, &mut auth, "setAddress", &["1", "new@example.test"]).unwrap();
+    let redeem = |auth: &mut Identity, session: &(String, String), code: &str| {
+        post(auth, "auth.redeemCode", session, &["verify", code])
+    };
+    assert_eq!(redeem(&mut auth, &session, &code), Err("credentials"));
+    post(&mut auth, "auth.requestCode", &session, &["verify"]).unwrap();
+    let code = store.code("verify-address-v1");
+    // Only the account itself confirms it, with the proof of its own page.
+    assert_eq!(redeem(&mut auth, &visitor, &code), Err("credentials"));
+    assert_eq!(
+        call(
+            &mut auth,
+            &["auth.redeemCode", &session.0, &visitor.1, "verify", &code]
+        ),
+        Err("credentials")
+    );
+    assert!(!verified(&mut auth));
+    assert_eq!(redeem(&mut auth, &session, &code), Ok(vec![]));
+    assert!(verified(&mut auth));
+    assert_eq!(redeem(&mut auth, &session, &code), Err("credentials"));
+    // Nothing is sent for a confirmed address.
+    assert_eq!(
+        post(&mut auth, "auth.requestCode", &session, &["verify"]),
+        Ok(vec![])
+    );
+    assert_eq!(store.files(), 0);
+    // An address that the application sets is not confirmed.
+    app(&store, &mut auth, "setAddress", &["1", "NEW@example.test"]).unwrap();
+    assert!(verified(&mut auth));
+    app(
+        &store,
+        &mut auth,
+        "setAddress",
+        &["1", "third@example.test"],
+    )
+    .unwrap();
+    assert!(!verified(&mut auth));
+    app(&store, &mut auth, "markVerified", &["1"]).unwrap();
+    assert!(verified(&mut auth));
+    // A reset code proves the mailbox too.
+    app(&store, &mut auth, "setAddress", &["1", JO]).unwrap();
+    post(&mut auth, "auth.requestRecovery", &visitor, &[JO]).unwrap();
+    let message = &store.mails("password-reset-v1")[0];
+    let code = message["code"].as_str().unwrap();
+    assert_eq!(
+        message["link"],
+        json!(format!("https://shop.example/reset-password?code={code}"))
+    );
+    post(&mut auth, "auth.resetPassword", &visitor, &[code, other_phrase()]).unwrap();
+    assert_ne!(app(&store, &mut auth, "find", &["1"]).unwrap()[7], "");
+}
+
+#[test]
+fn a_new_address_counts_only_after_its_code() {
+    let store = Store::new();
+    let mut auth = store.all();
+    register(&mut auth, JO);
+    register(&mut auth, ALEX);
+    let session = sign_in(&mut auth, JO, phrase(), "");
+    let ask = |auth: &mut Identity, email: &str, password: &str| {
+        post(
+            auth,
+            "auth.requestCode",
+            &session,
+            &["address", email, password],
+        )
+    };
+    // The cookie alone is not enough, however new the session is.
+    for password in ["", other_phrase()] {
+        assert_eq!(
+            ask(&mut auth, "new@example.test", password),
+            Err("credentials")
+        );
+    }
+    assert_eq!(store.files(), 0);
+    // A taken address answers alike, tells the old address alike and waits alike.
+    assert_eq!(ask(&mut auth, "ALEX@example.test", phrase()), Ok(vec![]));
+    assert!(store.mails("change-address-v1").is_empty());
+    let notice = &store.mails("address-notice-v1")[0];
+    assert_eq!(notice["address"], JO);
+    assert!(notice.get("code").is_none() && !notice.to_string().to_lowercase().contains("alex"));
+    assert_eq!(ask(&mut auth, "new@example.test", phrase()), Ok(vec![]));
+    assert_eq!(store.files(), 0);
+    store.sql("UPDATE codes SET created_at=created_at-61");
+
+    ask(&mut auth, "new@example.test", phrase()).unwrap();
+    let dead = store.code("change-address-v1");
+    store.sql("UPDATE codes SET created_at=created_at-61");
+    ask(&mut auth, "new@example.test", phrase()).unwrap();
+    let message = &store.mails("change-address-v1")[0];
+    assert_eq!(message["address"], "new@example.test");
+    let code = message["code"].as_str().unwrap();
+    assert_eq!(store.mails("address-notice-v1").len(), 1);
+    assert!(call(&mut auth, &["auth.login", JO, phrase(), "60"]).is_ok());
+    assert_eq!(
+        call(
+            &mut auth,
+            &["auth.login", "new@example.test", phrase(), "60"]
+        ),
+        Err("credentials")
+    );
+
+    let redeem = |auth: &mut Identity, session: &(String, String), code: &str| {
+        post(auth, "auth.redeemCode", session, &["address", code])
+    };
+    let alex = sign_in(&mut auth, ALEX, phrase(), "");
+    let visitor = guest(&mut auth);
+    for other in [&alex, &visitor] {
+        assert_eq!(redeem(&mut auth, other, code), Err("credentials"));
+    }
+    assert_eq!(redeem(&mut auth, &session, &dead), Err("credentials"));
+    assert_eq!(redeem(&mut auth, &session, code), Ok(vec![]));
+    assert_eq!(redeem(&mut auth, &session, code), Err("credentials"));
+    assert_eq!(
+        call(&mut auth, &["auth.login", JO, phrase(), "60"]),
+        Err("credentials")
+    );
+    assert!(
+        call(
+            &mut auth,
+            &["auth.login", "new@example.test", phrase(), "60"]
+        )
+        .is_ok()
+    );
+    let user = app(&store, &mut auth, "find", &["1"]).unwrap();
+    assert!(user[1] == "new@example.test" && !user[7].is_empty());
+
+    // Somebody else may take the address while the code is on its way.
+    ask(&mut auth, "late@example.test", phrase()).unwrap();
+    let code = store.code("change-address-v1");
+    register(&mut auth, "late@example.test");
+    assert_eq!(redeem(&mut auth, &session, &code), Err("duplicate"));
+    assert_eq!(
+        app(&store, &mut auth, "setAddress", &["1", "late@example.test"]),
+        Err("duplicate")
+    );
+    assert_eq!(
+        app(&store, &mut auth, "find", &["1"]).unwrap()[1],
+        "new@example.test"
+    );
+}
+
+#[test]
+fn wrong_passwords_are_counted_for_every_step_that_asks_again() {
+    let store = Store::new();
+    let mut auth = store.all();
+    register(&mut auth, JO);
+    let session = sign_in(&mut auth, JO, phrase(), "");
+    for round in 0..5 {
+        let args: &[&str] = if round % 2 == 0 {
+            &["address", ALEX, other_phrase()]
+        } else {
+            &[other_phrase()]
+        };
+        let op = if round % 2 == 0 {
+            "auth.requestCode"
+        } else {
+            "auth.deleteAccount"
+        };
+        assert_eq!(post(&mut auth, op, &session, args), Err("credentials"));
+    }
+    // The right one is refused now, here and at the sign-in form.
+    assert_eq!(
+        post(&mut auth, "auth.deleteAccount", &session, &[phrase()]),
+        Err("credentials")
+    );
+    assert_eq!(
+        call(&mut auth, &["auth.login", JO, phrase(), "60"]),
+        Err("credentials")
+    );
+    assert_eq!(store.count("users"), 1);
+    store.sql("UPDATE auth_attempts SET expires_at=0");
+    // A right one gives the allowance back.
+    for _ in 0..6 {
+        store.sql("DELETE FROM codes");
+        post(
+            &mut auth,
+            "auth.requestCode",
+            &session,
+            &["address", "new@example.test", phrase()],
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn a_deleted_account_leaves_nothing_behind() {
+    let store = Store::new();
+    let mut auth = store.all();
+    register(&mut auth, ALEX);
+    let made = register(&mut auth, JO);
+    let session = sign_in(&mut auth, JO, phrase(), "");
+    let bearer = call(&mut auth, &["auth.login", JO, phrase(), "60"]).unwrap();
+    let visitor = guest(&mut auth);
+    post(&mut auth, "auth.requestCode", &visitor, &["signIn", JO]).unwrap();
+    post(&mut auth, "auth.requestCode", &session, &["verify"]).unwrap();
+    post(
+        &mut auth,
+        "auth.requestCode",
+        &session,
+        &["address", "new@example.test", phrase()],
+    )
+    .unwrap();
+    post(&mut auth, "auth.requestRecovery", &visitor, &[JO]).unwrap();
+    assert_eq!(store.files(), 5);
+    // A sender that is waiting to try again holds a message under another name.
+    let held = fs::read_dir(store.outbox())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.to_str().unwrap().contains("ks-verify-"))
+        .unwrap();
+    fs::rename(&held, held.with_extension("1700000000.claim")).unwrap();
+    assert_eq!(
+        post(&mut auth, "auth.deleteAccount", &session, &[""]),
+        Err("credentials")
+    );
+    post(&mut auth, "auth.deleteAccount", &session, &[phrase()]).unwrap();
+    assert_eq!(
+        call(&mut auth, &["auth.browser", &session.0]),
+        Err("credentials")
+    );
+    assert_eq!(call(&mut auth, &["auth.user", &bearer[1]]), Err("missing"));
+    assert_eq!(
+        call(&mut auth, &["auth.login", JO, phrase(), "60"]),
+        Err("credentials")
+    );
+    for (table, rows) in [
+        ("users", 1),
+        ("sessions", 0),
+        ("codes", 0),
+        ("password_resets", 0),
+    ] {
+        assert_eq!(store.count(table), rows, "{table}");
+    }
+    assert_eq!(store.files(), 0);
+    // The address is free again, for somebody with a new subject and number.
+    let next = register(&mut auth, JO);
+    assert_ne!(next[2], made[2]);
+    assert_eq!(next[0], "3");
+    // The application gets the record, to remove rows of its own.
+    assert_eq!(app(&store, &mut auth, "delete", &["3"]).unwrap(), next);
+    assert_eq!(app(&store, &mut auth, "delete", &["3"]), Err("missing"));
+    app(&store, &mut auth, "delete", &["1"]).unwrap();
+    assert_eq!(register(&mut auth, JO)[0], "4");
+}
+
+#[test]
+fn an_account_without_a_password_needs_a_recent_sign_in() {
+    let store = Store::new();
+    let mut auth = store.all();
+    let made = app(&store, &mut auth, "create", &[JO, "", "Jo", "{}", "1"]).unwrap();
+    assert!(made[3] == "Jo" && !made[7].is_empty());
+    let opened = app(&store, &mut auth, "login", &["", &made[0], "3600", ""]).unwrap();
+    let session = signed(&mut auth, &opened[0]);
+    store.sql("UPDATE browsers SET auth_at=auth_at-601");
+    for password in ["", "!", phrase()] {
+        assert_eq!(
+            post(&mut auth, "auth.deleteAccount", &session, &[password]),
+            Err("credentials")
+        );
+    }
+    let opened = app(&store, &mut auth, "login", &["", &made[0], "3600", ""]).unwrap();
+    let session = signed(&mut auth, &opened[0]);
+    post(&mut auth, "auth.deleteAccount", &session, &[""]).unwrap();
+    assert_eq!(store.count("users"), 0);
+}
+
+#[test]
+fn an_application_sets_a_password_under_the_same_rules() {
+    let store = Store::new();
+    let mut auth = store.all();
+    register(&mut auth, JO);
+    let session = sign_in(&mut auth, JO, phrase(), "");
+    assert_eq!(
+        app(&store, &mut auth, "setPassword", &["1", &"x".repeat(14)]),
+        Err("input")
+    );
+    let hash = hash_password(other_phrase()).unwrap();
+    app(&store, &mut auth, "setPassword", &["1", other_phrase()]).unwrap();
+    assert_eq!(
+        call(&mut auth, &["auth.browser", &session.0]),
+        Err("credentials")
+    );
+    assert_eq!(
+        call(&mut auth, &["auth.login", JO, phrase(), "60"]),
+        Err("credentials")
+    );
+    assert!(call(&mut auth, &["auth.login", JO, other_phrase(), "60"]).is_ok());
+    assert_eq!(
+        app(&store, &mut auth, "setPassword", &["9", other_phrase()]),
+        Err("missing")
+    );
+    // A hash is a password like any other text here.
+    app(&store, &mut auth, "setPassword", &["1", &hash]).unwrap();
+    assert_eq!(
+        call(&mut auth, &["auth.login", JO, other_phrase(), "60"]),
+        Err("credentials")
+    );
+    for args in [
+        [ALEX, "short", "", "{}", "0"],
+        ["bad", phrase(), "", "{}", "0"],
+        [ALEX, phrase(), "", "[]", "0"],
+        [ALEX, phrase(), "", "{}", "yes"],
+    ] {
+        assert_eq!(app(&store, &mut auth, "create", &args), Err("input"));
+    }
+    assert_eq!(
+        app(&store, &mut auth, "create", &[JO, phrase(), "", "{}", "0"]),
+        Err("duplicate")
+    );
+}
+
+#[test]
+fn imported_accounts_keep_only_hashes_of_our_own_kind() {
+    let store = Store::new();
+    let mut auth = store.all();
+    let own = hash_password(phrase()).unwrap();
+    let import = |auth: &mut Identity, email: &str, hash: &str| {
+        let facts = r#"{"old_id":"7"}"#;
+        app(
+            &store,
+            auth,
+            "import",
+            &[email, hash, "Jo", facts, "1600000000000", ""],
+        )
+    };
+    let made = import(&mut auth, JO, &own).unwrap();
+    assert_eq!(
+        made[3..],
+        [
+            "Jo",
+            r#"{"old_id":"7"}"#,
+            "1600000000000",
+            &made[6],
+            "",
+            "1"
+        ]
+    );
+    assert!(call(&mut auth, &["auth.login", JO, phrase(), "60"]).is_ok());
+    assert_eq!(import(&mut auth, "JO@example.test", &own), Err("duplicate"));
+    let foreign = [
+        "$2b$12$abcdefghijklmnopqrstuuK0Zz1Zz1Zz1Zz1Zz1Zz1Zz1Zz1Zz1Zz".to_owned(),
+        own.replace("m=19456", "m=1048576"),
+        own.replace("t=2", "t=9"),
+        own.replace("argon2id", "argon2i"),
+        String::new(),
+        "!".into(),
+    ];
+    for (n, hash) in foreign.iter().enumerate() {
+        let email = format!("person{n}@example.test");
+        let made = import(&mut auth, &email, hash).unwrap();
+        assert_eq!(made[8], "0");
+        for password in [phrase(), "!", hash] {
+            assert_eq!(
+                call(&mut auth, &["auth.login", &email, password, "60"]),
+                Err("credentials")
+            );
+        }
+    }
+    // None of this used the allowance of the sign-up form.
+    register(&mut auth, ALEX);
+
+    // The owner of a short password gets a mail to choose a longer one. The
+    // answer is the same as for a wrong password.
+    let short = hash_password(short_phrase()).unwrap();
+    let email = "short@example.test";
+    import(&mut auth, email, &short).unwrap();
+    let refused = call(&mut auth, &["auth.login", email, "wrong", "60"]);
+    assert_eq!(store.files(), 0);
+    assert_eq!(
+        call(&mut auth, &["auth.login", email, short_phrase(), "60"]),
+        refused
+    );
+    let code = store.code("password-reset-v1");
+    let visitor = guest(&mut auth);
+    post(&mut auth, "auth.resetPassword", &visitor, &[&code, other_phrase()]).unwrap();
+    assert!(call(&mut auth, &["auth.login", email, other_phrase(), "60"]).is_ok());
+
+    let later = "99999999999999";
+    for args in [
+        ["x@example.test", "", "", "{}", later, ""],
+        ["x@example.test", "", "", "{}", "", later],
+        ["x@example.test", "", "", "{}", "-1", ""],
+        ["bad", "", "", "{}", "", ""],
+    ] {
+        assert_eq!(app(&store, &mut auth, "import", &args), Err("input"));
+    }
+}
+
+#[test]
+fn an_account_without_a_password_takes_as_long_to_refuse() {
+    let store = Store::new();
+    let mut auth = store.all();
+    // Without an outbox there is no padding to hide behind.
+    auth.outbox = None;
+    register(&mut auth, JO);
+    app(&store, &mut auth, "create", &[ALEX, "", "", "{}", "0"]).unwrap();
+    let mut time = |email: &str| {
+        let start = Instant::now();
+        assert_eq!(
+            call(&mut auth, &["auth.login", email, other_phrase(), "60"]),
+            Err("credentials")
+        );
+        start.elapsed()
+    };
+    // In turns, so that a busy moment of the machine slows both.
+    let (known, without): (Vec<_>, Vec<_>) = (0..5).map(|_| (time(JO), time(ALEX))).unzip();
+    let (known, without) = (*known.iter().min().unwrap(), *without.iter().min().unwrap());
+    assert!(without * 2 > known, "{without:?} against {known:?}");
+}
+
+#[test]
+fn mail_settings_are_checked_before_anything_is_sent() {
+    let store = Store::new();
+    let with = |change: &dyn Fn(&mut Value)| {
+        let mut settings = mail();
+        change(&mut settings);
+        store.open(&[], settings).map(|_| ())
+    };
+    assert_eq!(with(&|_| {}), Ok(()));
+    assert_eq!(with(&|m| m["paths"] = json!({"signIn": "/in"})), Ok(()));
+    let text = |text: &str| json!({"subject": "Hi", "text": text});
+    assert_eq!(
+        with(&|m| m["texts"] = json!({"signIn": text("{link}")})),
+        Ok(())
+    );
+    assert_eq!(
+        with(&|m| m["texts"] = json!({"notice": text("Changed")})),
+        Ok(())
+    );
+    for site in [
+        "http://shop.example",
+        "http://127.0.0.1:80",
+        "https://shop.example/",
+        "https://Shop.example",
+        "https://shop.example/a",
+        "https://a@shop.example",
+        "shop.example",
+    ] {
+        assert!(with(&|m| m["site"] = json!(site)).is_err(), "{site}");
+    }
+    for path in [
+        "in",
+        "//other.example",
+        "/in?x=1",
+        "/in#x",
+        "/a b",
+        "/\\other",
+        "",
+    ] {
+        assert!(
+            with(&|m| m["paths"] = json!({"signIn": path})).is_err(),
+            "{path}"
+        );
+    }
+    assert!(with(&|m| m["texts"] = json!({"signIn": text("no link")})).is_err());
+    assert!(with(&|m| m["texts"] = json!({"notice": text("{link}")})).is_err());
+    assert!(
+        with(&|m| m["texts"] = json!({"signIn": {"subject": "a\nb", "text": "{link}"}})).is_err()
+    );
+    assert!(with(&|m| m["from"] = json!("nobody")).is_err());
+    assert!(with(&|m| m["other"] = json!(1)).is_err());
+    let api = |origin: &str, key: &str| json!({"origin": origin, "key": key});
+    for bad in [
+        api("http://mail.example", "k"),
+        api("https://mail.example/v3", "k"),
+        api("https://mail.example", ""),
+        api("https://mail.example", "a\r\nb"),
+    ] {
+        assert!(with(&|m| m["sendgrid"] = bad.clone()).is_err(), "{bad}");
+    }
+    // A link needs the outbox, and the times have limits.
+    let settings = || serde_json::from_value::<MailSettings>(mail()).unwrap();
+    assert!(
+        store
+            .plain()
+            .with_accounts(None, Some(settings()), None)
+            .is_err()
+    );
+    for (seconds, ok) in [(299, false), (300, true), (3600, true), (3601, false)] {
+        let codes: Lifetimes = serde_json::from_value(json!({"signIn": seconds})).unwrap();
+        assert_eq!(
+            store.plain().with_accounts(None, None, Some(codes)).is_ok(),
+            ok
+        );
+    }
+    // Without `mail` there is no code to ask for, whoever asks.
+    let mut auth = store
+        .plain()
+        .with_recovery_outbox(store.outbox().to_str())
+        .unwrap();
+    register(&mut auth, JO);
+    let visitor = guest(&mut auth);
+    assert_eq!(
+        post(&mut auth, "auth.requestCode", &visitor, &["signIn", JO]),
+        Err("denied")
+    );
+    // A reset message then looks as it always did.
+    post(&mut auth, "auth.requestRecovery", &visitor, &[JO]).unwrap();
+    let message = &store.mails("password-reset-v1")[0];
+    let mut fields: Vec<_> = message.as_object().unwrap().keys().cloned().collect();
+    fields.sort();
+    assert_eq!(fields, ["address", "code", "expiresAt", "kind"]);
+}
+
+/// A mail service on the loopback address that answers with the next status.
+fn receiver(answers: Vec<u16>) -> (String, mpsc::Receiver<(String, Value)>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let (sent, received) = mpsc::channel();
+    thread::spawn(move || {
+        for status in answers {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut data = vec![];
+            let mut buffer = [0; 4096];
+            let (head, body) = loop {
+                let n = stream.read(&mut buffer).unwrap();
+                data.extend_from_slice(&buffer[..n]);
+                let text = String::from_utf8_lossy(&data).into_owned();
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let length: usize = head
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length: ")?
+                                .parse()
+                                .ok()
+                        })
+                        .unwrap();
+                    if body.len() >= length {
+                        break (head.to_owned(), body.to_owned());
+                    }
+                }
+            };
+            let reply =
+                format!("HTTP/1.1 {status} X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+            stream.write_all(reply.as_bytes()).unwrap();
+            sent.send((head, serde_json::from_str(&body).unwrap()))
+                .unwrap();
+        }
+    });
+    (origin, received)
+}
+
+fn until(what: &str, ready: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !ready() {
+        assert!(start.elapsed() < Duration::from_secs(20), "{what}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn the_provider_sends_and_tries_again() {
+    let store = Store::new();
+    let (origin, received) = receiver(vec![500, 202, 202]);
+    let mut settings = mail();
+    settings["sendgrid"] = json!({"origin": origin, "key": "SG.fixture"});
+    let mut auth = store.open(&ALL, settings).unwrap();
+    register(&mut auth, JO);
+    let wait = Duration::from_secs(20);
+    let visitor = guest(&mut auth);
+    // Nothing goes out for an address without an account.
+    post(
+        &mut auth,
+        "auth.requestCode",
+        &visitor,
+        &["signIn", "nobody@example.test"],
+    )
+    .unwrap();
+    post(&mut auth, "auth.requestCode", &visitor, &["signIn", JO]).unwrap();
+    let (head, first) = received.recv_timeout(wait).unwrap();
+    assert!(head.starts_with("POST /v3/mail/send ") && head.contains("Bearer SG.fixture"));
+    assert_eq!(first["personalizations"], json!([{"to": [{"email": JO}]}]));
+    assert_eq!(first["from"], json!({"email": "accounts@shop.example"}));
+    // The refused message stays, and the operator can see the status.
+    let error = store.outbox().join("ks-mail-error.json");
+    let status = |file: &Path| -> Value {
+        fs::read(file)
+            .ok()
+            .and_then(|text| serde_json::from_slice::<Value>(&text).ok())
+            .map_or(Value::Null, |v| v["status"].clone())
+    };
+    until("the refusal is written down", || status(&error) == 500);
+    let claim = || {
+        fs::read_dir(store.outbox())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|e| e == "claim"))
+    };
+    let held = claim().unwrap();
+    let name = held.file_name().unwrap().to_str().unwrap();
+    let aged = format!("{}.1700000000.claim", name.split_once('.').unwrap().0);
+    fs::rename(&held, store.outbox().join(aged)).unwrap();
+    let (_, second) = received.recv_timeout(wait).unwrap();
+    assert_eq!(first, second);
+    until("the outbox is empty", || store.files() == 0);
+    let text = second["content"][0]["value"].as_str().unwrap();
+    let code = text.split("code=").nth(1).unwrap()[..64].to_owned();
+    post(
+        &mut auth,
+        "auth.redeemCode",
+        &visitor,
+        &["signIn", &code, "600", ""],
+    )
+    .unwrap();
+
+    // A dead code is not sent, and neither is an expired message.
+    let later = (std::time::SystemTime::now() + Duration::from_secs(600))
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    for expires in [1, later] {
+        let message =
+            json!({"kind": "sign-in-v1", "address": JO, "code": code, "expiresAt": expires});
+        let path = store
+            .outbox()
+            .join(format!("ks-sign-in-{}.json", digest(&format!("{expires}"))));
+        fs::write(&path, message.to_string()).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(60))
+            .unwrap();
+    }
+    let visitor = guest(&mut auth);
+    post(&mut auth, "auth.requestRecovery", &visitor, &[JO]).unwrap();
+    let (_, third) = received.recv_timeout(wait).unwrap();
+    assert!(
+        third["content"][0]["value"]
+            .as_str()
+            .unwrap()
+            .contains("/reset-password?code=")
+    );
+    until("only live messages were kept", || store.files() == 0);
+}
+
+#[test]
+fn an_interrupted_upgrade_is_finished() {
+    let store = Store::new();
+    let mut auth = store.plain();
+    let made = register(&mut auth, JO);
+    drop(auth);
+    store.sql("ALTER TABLE users DROP COLUMN verified_at; ALTER TABLE browsers DROP COLUMN method; DROP TABLE codes;");
+    let mut auth = store.plain();
+    let login = call(&mut auth, &["auth.login", JO, phrase(), "60"]).unwrap();
+    assert_eq!(
+        call(&mut auth, &["auth.user", &login[1], "v2"]).unwrap(),
+        made
+    );
+    let db = Connection::open(store.file()).unwrap();
+    let version: i64 = db
+        .query_row("PRAGMA user_version", params![], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 1);
+}
+
+#[path = "sessions_service.rs"]
+mod sessions;
+
+#[path = "accounts_attacks.rs"]
+mod attacks;

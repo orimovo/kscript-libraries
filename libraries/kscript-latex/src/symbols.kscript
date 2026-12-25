@@ -1,0 +1,30 @@
+// The commands of a formula. Each table is one text, as a map would be built
+// again for every formula: a name, its character, and its kind as in `Node`.
+// The first name of a character is the one that `mathSource` writes.
+@internal
+export const SYMBOLS: string = " alpha:αo beta:βo gamma:γo delta:δo epsilon:ϵo varepsilon:εo zeta:ζo eta:ηo theta:θo vartheta:ϑo iota:ιo kappa:κo lambda:λo mu:μo nu:νo xi:ξo pi:πo varpi:ϖo rho:ρo varrho:ϱo sigma:σo varsigma:ςo tau:τo upsilon:υo phi:ϕo varphi:φo chi:χo psi:ψo omega:ωo Gamma:Γo Delta:Δo Theta:Θo Lambda:Λo Xi:Ξo Pi:Πo Sigma:Σo Upsilon:Υo Phi:Φo Psi:Ψo Omega:Ωo pm:±b mp:∓b times:×b div:÷b cdot:⋅b ast:∗b star:⋆b circ:∘b bullet:∙b cup:∪b cap:∩b wedge:∧b land:∧b vee:∨b lor:∨b oplus:⊕b otimes:⊗b setminus:∖b leq:≤r le:≤r geq:≥r ge:≥r neq:≠r ne:≠r approx:≈r equiv:≡r sim:∼r simeq:≃r cong:≅r propto:∝r in:∈r notin:∉r ni:∋r subset:⊂r subseteq:⊆r supset:⊃r supseteq:⊇r to:→r rightarrow:→r leftarrow:←r gets:←r leftrightarrow:↔r Rightarrow:⇒r Leftarrow:⇐r Leftrightarrow:⇔r implies:⇒r iff:⇔r mapsto:↦r uparrow:↑r downarrow:↓r perp:⊥r parallel:∥r mid:∣r ll:≪r gg:≫r models:⊨r vdash:⊢r coloneqq:≔r lt:<r gt:>r infty:∞o partial:∂o nabla:∇o forall:∀o exists:∃o neg:¬o lnot:¬o emptyset:∅o varnothing:∅o hbar:ℏo ell:ℓo Re:ℜo Im:ℑo aleph:ℵo angle:∠o prime:′o ldots:…o dots:…o cdots:⋯o vdots:⋮o ddots:⋱o top:⊤o bot:⊥o triangle:△o therefore:∴o because:∵o checkmark:✓o lbrace:\{( rbrace:\}) langle:⟨( rangle:⟩) lfloor:⌊( rfloor:⌋) lceil:⌈( rceil:⌉) vert:|o Vert:‖o lvert:|( rvert:|) lVert:‖( rVert:‖) longrightarrow:→r longleftarrow:←r Longrightarrow:⇒r Longleftrightarrow:⇔r nsubset:⊄r dagger:†o ddagger:‡o S:§o pounds:£o colon::p lbrack:[( rbrack:]) Uparrow:⇑r Downarrow:⇓r owns:∋r dotsc:…o dotsb:⋯o surd:√o degree:°o \{:\{( \}:\}) |:‖o %:%o $:$o #:#o &:&o _:_o "
+@internal
+export const OPERATORS: string = " sum:∑ prod:∏ coprod:∐ bigcup:⋃ bigcap:⋂ bigoplus:⨁ bigotimes:⨂ int:∫ iint:∬ iiint:∭ oint:∮ "
+// With a star when what stands below goes under the word.
+@internal
+export const FUNCTIONS: string = " sin cos tan cot sec csc arcsin arccos arctan sinh cosh tanh coth log ln lg exp dim ker deg arg hom lim* limsup* liminf* max* min* sup* inf* det* gcd* Pr* argmax* argmin* "
+@internal
+export const FONTS: string = " mathrm:rm mathbf:bf boldsymbol:bf bm:bf mathit:it mathsf:sf mathtt:tt mathbb:bb mathcal:cal mathscr:cal mathfrak:frak "
+@internal
+export const TEXTS: string = " text:rm textrm:rm textnormal:rm mbox:rm textbf:bf textit:it texttt:tt textsf:sf "
+@internal
+export const ACCENTS: string = " hat widehat bar vec dot ddot tilde widetilde overline underline "
+// Sizes that come out right by themselves.
+@internal
+export const IGNORED: string = " displaystyle textstyle scriptstyle scriptscriptstyle big Big bigg Bigg bigl bigr Bigl Bigr biggl biggr Biggl Biggr nonumber notag "
+@internal
+export const FORMS: string = " matrix pmatrix bmatrix Bmatrix vmatrix Vmatrix cases aligned align align* gathered split array "
+@internal
+export const LETTERS: string = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+@internal
+export const DIGITS: string = "0123456789"
+// The letters of the fonts, in the order of PLAIN.
+@internal
+export const PLAIN: string = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789αβγδεζηθικλμνξοπρςστυφχψω"
+@internal
+export const ALPHABETS: string = " bf:𝐀𝐁𝐂𝐃𝐄𝐅𝐆𝐇𝐈𝐉𝐊𝐋𝐌𝐍𝐎𝐏𝐐𝐑𝐒𝐓𝐔𝐕𝐖𝐗𝐘𝐙𝐚𝐛𝐜𝐝𝐞𝐟𝐠𝐡𝐢𝐣𝐤𝐥𝐦𝐧𝐨𝐩𝐪𝐫𝐬𝐭𝐮𝐯𝐰𝐱𝐲𝐳𝟎𝟏𝟐𝟑𝟒𝟓𝟔𝟕𝟖𝟗𝛂𝛃𝛄𝛅𝛆𝛇𝛈𝛉𝛊𝛋𝛌𝛍𝛎𝛏𝛐𝛑𝛒𝛓𝛔𝛕𝛖𝛗𝛘𝛙𝛚 cal:𝒜ℬ𝒞𝒟ℰℱ𝒢ℋℐ𝒥𝒦ℒℳ𝒩𝒪𝒫𝒬ℛ𝒮𝒯𝒰𝒱𝒲𝒳𝒴𝒵𝒶𝒷𝒸𝒹ℯ𝒻ℊ𝒽𝒾𝒿𝓀𝓁𝓂𝓃ℴ𝓅𝓆𝓇𝓈𝓉𝓊𝓋𝓌𝓍𝓎𝓏 frak:𝔄𝔅ℭ𝔇𝔈𝔉𝔊ℌℑ𝔍𝔎𝔏𝔐𝔑𝔒𝔓𝔔ℜ𝔖𝔗𝔘𝔙𝔚𝔛𝔜ℨ𝔞𝔟𝔠𝔡𝔢𝔣𝔤𝔥𝔦𝔧𝔨𝔩𝔪𝔫𝔬𝔭𝔮𝔯𝔰𝔱𝔲𝔳𝔴𝔵𝔶𝔷 bb:𝔸𝔹ℂ𝔻𝔼𝔽𝔾ℍ𝕀𝕁𝕂𝕃𝕄ℕ𝕆ℙℚℝ𝕊𝕋𝕌𝕍𝕎𝕏𝕐ℤ𝕒𝕓𝕔𝕕𝕖𝕗𝕘𝕙𝕚𝕛𝕜𝕝𝕞𝕟𝕠𝕡𝕢𝕣𝕤𝕥𝕦𝕧𝕨𝕩𝕪𝕫𝟘𝟙𝟚𝟛𝟜𝟝𝟞𝟟𝟠𝟡 sf:𝖠𝖡𝖢𝖣𝖤𝖥𝖦𝖧𝖨𝖩𝖪𝖫𝖬𝖭𝖮𝖯𝖰𝖱𝖲𝖳𝖴𝖵𝖶𝖷𝖸𝖹𝖺𝖻𝖼𝖽𝖾𝖿𝗀𝗁𝗂𝗃𝗄𝗅𝗆𝗇𝗈𝗉𝗊𝗋𝗌𝗍𝗎𝗏𝗐𝗑𝗒𝗓𝟢𝟣𝟤𝟥𝟦𝟧𝟨𝟩𝟪𝟫 tt:𝙰𝙱𝙲𝙳𝙴𝙵𝙶𝙷𝙸𝙹𝙺𝙻𝙼𝙽𝙾𝙿𝚀𝚁𝚂𝚃𝚄𝚅𝚆𝚇𝚈𝚉𝚊𝚋𝚌𝚍𝚎𝚏𝚐𝚑𝚒𝚓𝚔𝚕𝚖𝚗𝚘𝚙𝚚𝚛𝚜𝚝𝚞𝚟𝚠𝚡𝚢𝚣𝟶𝟷𝟸𝟹𝟺𝟻𝟼𝟽𝟾𝟿 "

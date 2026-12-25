@@ -1,0 +1,63 @@
+import "kscript/markdown" as markdown
+
+// What a block says, as `text[style](address)` for each piece.
+fn said(spans: list<markdown.Span>): string {
+    return spans->map(fn(span) => span.style == "" and span.url == "" ? span.text : "{span.text}[{span.style}]({span.url})")->join("|")
+}
+
+fn shape(source: string, anyAddress: bool = false): list<string> {
+    return markdown.blocks(source, anyAddress: anyAddress)->map(fn(block) => "{block.depth} {block.kind} " + said(block.spans))
+}
+
+assert(shape("# Birds\n\nA **very _old_** [word](/a)\nhere  \nthere") == [
+    "0 heading Birds", "0 text A |very [b]()|old[bi]()| |word[](/a)| here|\n|there",
+])
+assert(shape("- a\n  1. b\n- [x] c\n\n> d\n\n---") == [
+    "0 bullets ", "1 item ", "2 text a", "2 numbers ", "3 item ", "4 text b", "1 item ", "2 text c", "0 quote ", "1 text d", "0 rule ",
+])
+assert(shape("`a*b` ~~c~~ <me@e.org> [**d**`e`](#f) ![g](/h.png)") == [
+    "0 text a*b[c]()| |c[s]()| |me@e.org[](mailto:me@e.org)| |d[b](#f)|e[c](#f)| |g[p](/h.png)",
+])
+
+// Text of one look is one piece, whatever marks stayed text in it.
+assert(shape("a \\* b & c_d [ e **f \\_ g**") == ["0 text a * b & c_d [ e |f _ g[b]()"])
+
+let made = markdown.blocks("## Old birds \{#old\}\n\n3. a\n\n4. b\n\n```js\nlet a = 1\n```")
+assert(made->map(.level) == [2, 0, 3, 0, 0, 0, 0])
+assert(made[0].id == "old" and said(made[0].spans) == "Old birds")
+assert(made[1].loose and made->last().label == "js" and made->last().text == "let a = 1\n")
+assert(markdown.blocks("- [ ] a\n- [x] b")->map(.label) == ["", "", "open", "", "done"])
+
+let table = markdown.blocks("| a | b | c | d |\n| :-- | :-: | --: | --- |\n| **1** | 2 |")[0]
+assert(table.kind == markdown.Kind.table and table.label == "lcr-")
+assert(table.rows->map(fn(row) => row.cells.length) == [4, 2])
+assert(said(table.rows[1].cells[0].spans) == "1[b]()")
+
+// An address that `html` refuses stays text, unless the caller checks each one.
+assert(shape("[a](javascript:b)") == ["0 text [a](javascript:b)"])
+assert(shape("[a](b.html)", anyAddress: true) == ["0 text a[](b.html)"])
+assert(markdown.blocks("") == [])
+
+// Formulas and footnotes, and only with `extras`.
+fn more(source: string): list<string> {
+    return markdown.blocks(source, extras: true)->map(fn(block) => "{block.label}:{block.text}" + block.spans->map(fn(span) => span->get("note", null) == null ? "{span.text}[{span.style}]({span.url})" : "note(" + said(span.note ?? []) + ")[{span.style}]")->join("|"))
+}
+
+assert(more('a $x_1 * y_1$, **$\\alpha$** and $$b \\$ c$$') == [':a []()|x_1 * y_1[$]()|, []()|\\alpha[b$]()| and []()|b \\$ c[$$]()'])
+for plain in ["$5 and $6", "a $ b $ c", "$20,000$5", "1$", "\\$x$", "$$", "$$ $$", "`$x$`[c", "x^2 ^[a", "a^]"] {
+    assert(markdown.blocks(plain, extras: true)[0].spans->filter(fn(span) => span.style->contains("$") or span->get("note", null) != null).length == 0)
+}
+assert(more("a\n\n$$\nx\n+ y\n$$\nb") == [":a[]()", "$$:x\n+ y\n", ":b[]()"])
+assert(more("$$ a = b\n$$") == [":a = b[$$]()"])
+assert(more("a^[b **c** [d](https://e.org) $x$] f") == [":a[]()|note(b |c[b]()| |d[](https://e.org)| |x[$]())[]| f[]()"])
+assert(more("**a^[b]**^[]") == [":a[b]()|note(b)[b]|note()[]"])
+assert(shape("$x$ a^[b]") == ["0 text $x$ a^[b]"])
+let many = "^["->repeat(1500) + "$"->repeat(1501) + "$x"->repeat(1500)
+assert(markdown.blocks(many, extras: true).length == 1)
+
+// More changes of the look than a list of the runtime holds are an error that a program can catch.
+var refused = false
+try { let _ = markdown.blocks(("[a](b) _c_"->repeat(50) + "\n")->repeat(100)) } catch MarkdownError { refused = true }
+assert(refused)
+
+echo "markdown-blocks"

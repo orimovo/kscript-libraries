@@ -1,0 +1,152 @@
+import "kscript/calendar" as calendar
+
+/// A zone name that is not in this release, or a moment outside 2000 to 2040.
+export error ZoneError { zone: string }
+
+/// A stretch of time in which a zone keeps one offset. Offsets are minutes east of UTC. `from` is
+/// its first second since 1970 and `until` the first one after it. They are null at the ends of
+/// what the package knows. `before` and `after` are the offsets on either side.
+export interface Span { offset: int, from: int?, until: int?, before: int?, after: int? }
+
+// The place of a zone: its first change in minutes since 1970, its list of gaps and its offsets.
+fn place(zone: string): list<int> {
+    let mark = ";" + zone + "="
+    if zone == "" or not zone->containsOnly("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/_+-") or not zoneNames->contains(mark) {
+        throw ZoneError "No time zone has the name {zone->slice(0, 100)}" { zone: zone }
+    }
+    let number = zoneNames->after(mark)->before(";")->toInt()
+    return zonePlaces->split(";")[number]->split(" ")->map(fn(part: string) => part->toInt())
+}
+
+/// Whether this release has a zone with exactly this name, such as Europe/London.
+export fn exists(zone: string): bool {
+    let found = place(zone) catch ZoneError => []
+    return zone == "UTC" or found.length > 0
+}
+
+/// The offset of a zone at a moment, and since when and until when it holds. `at` is in seconds
+/// since 1970. UTC has no changes and no first or last year.
+@throws(ZoneError)
+export fn spanAt(zone: string, at: int): Span {
+    if zone == "UTC" => return {offset: 0, from: null, until: null, before: null, after: null}
+    let found = place(zone)
+    if at < 946684800 or at >= 2240611200 {
+        throw ZoneError "Time zones are known from 2000 to 2040" { zone: zone }
+    }
+    let offsets = found->skip(2)
+    // After the last one written down the last two take turns.
+    let offset = fn(index: int): int => index < offsets.length ? offsets[index] : offsets[offsets.length - 2 + (index - offsets.length) % 2]
+    let minute = at->divFloor(60)
+    var change = found[0]
+    if change == 0 => return {offset: offsets[0], from: null, until: null, before: null, after: null}
+    if minute < change => return {offset: offsets[0], from: null, until: change * 60, before: null, after: offset(1)}
+    var index = 1
+    for gap in zoneGaps->split(";")[found[1]]->split(" ") {
+        if gap != "" {
+            let next = change + gap->toInt()
+            if minute < next {
+                return {offset: offset(index), from: change * 60, until: next * 60, before: offset(index - 1), after: offset(index + 1)}
+            }
+            change = next
+            index += 1
+        }
+    }
+    return {offset: offset(index), from: change * 60, until: null, before: offset(index - 1), after: null}
+}
+
+/// Minutes east of UTC in a zone at a moment in seconds since 1970, summer time included.
+@throws(ZoneError)
+export fn offsetAt(zone: string, at: int): int => spanAt(zone, at).offset
+
+/// The date and time in a zone at a moment in seconds since 1970, with its offset.
+@throws(ZoneError)
+export fn local(zone: string, at: int): calendar.DateTime {
+    return calendar.atOffset(calendar.fromUnix(at), offsetAt(zone, at)) ?? throw ZoneError "The moment is outside the calendar" { zone: zone }
+}
+
+/// The moments in seconds since 1970 at which clocks in a zone show this date and time: one, none
+/// when the clocks skip it, or two when they are set back over it.
+@throws(ZoneError)
+export fn instantsOf(zone: string, date: calendar.Date, time: calendar.Time): list<int> {
+    let shown = calendar.toUnix({date: date, time: time, offsetMinutes: 0})
+    if shown == null => return []
+    var found: list<int> = []
+    for offset in [offsetAt(zone, shown - 86400), offsetAt(zone, shown + 86400)] {
+        let at = shown - offset * 60
+        if offsetAt(zone, at) == offset and not (at in found) { found = found->push(at) }
+    }
+    return found->sortBy(fn(at: int) => at)
+}
+
+// ---- Cron lines ----
+//
+// A zone keeps one offset for a stretch of time, and within it the clocks are regular, so these go
+// from stretch to stretch.
+//
+// A line whose hour field names hours, such as `30 1 * * *`, runs once each day: a time that the
+// clocks skip runs at the moment they jump, and one that they show twice runs the first time only.
+// All times that one jump skips are one run. A line whose hour field starts with `*` follows the
+// time that passes: nothing is added in the gap, and both passes of a repeated hour run.
+
+fn namesHours(cron: string): bool {
+    let line = cron->squish()->lower()
+    // `calendar` refuses a line without fields.
+    if not line->contains(" ") => return line != "@hourly"
+    return not line->split(" ")[1]->startsWith("*")
+}
+
+fn shown(at: int, offset: int): calendar.DateTime? => calendar.atOffset(calendar.fromUnix(at), offset)
+
+fn before(cron: string, at: int, offset: int): int? => calendar.toUnix(calendar.lastCron(cron, shown(at, offset)))
+fn after(cron: string, at: int, offset: int): int? => calendar.toUnix(calendar.nextCron(cron, shown(at, offset)))
+
+// Whether the line names a time that the clocks skipped when they jumped at this moment.
+fn skipped(cron: string, jump: int, old: int, new: int): bool {
+    // The clocks of the old offset, had they gone on.
+    let last = before(cron, jump + (new - old) * 60 - 60, old)
+    return last != null and last >= jump
+}
+
+/// The newest moment, at or before `at` and after `since`, at which a cron line such as
+/// `0 7 * * mon-fri` runs in a zone, or null. All are seconds since 1970.
+@throws(calendar.CronError, ZoneError)
+export fn lastCron(cron: string, zone: string, at: int, since: int): int? {
+    let daily = namesHours(cron)
+    var from = at
+    while from > since {
+        let span = spanAt(zone, from)
+        let start = span.from
+        let old = span.before ?? span.offset
+        let found = before(cron, from, span.offset)
+        if start == null => return found == null or found <= since ? null : found
+        // The repeated part ran before the clocks went back.
+        let first = daily and old > span.offset ? start + (old - span.offset) * 60 : start
+        if found != null and found >= first => return found > since ? found : null
+        if daily and old < span.offset and skipped(cron, start, old, span.offset) => return start > since ? start : null
+        from = start - 1
+    }
+    return null
+}
+
+/// The first moment after `since`, and at or before `until`, at which a cron line runs in a zone,
+/// or null. All are seconds since 1970.
+@throws(calendar.CronError, ZoneError)
+export fn nextCron(cron: string, zone: string, since: int, until: int): int? {
+    let daily = namesHours(cron)
+    var from = since
+    while from < until {
+        let span = spanAt(zone, from + 1)
+        let start = span.from
+        let old = span.before ?? span.offset
+        // The jump itself, when it comes right after `since`.
+        if start != null and start > from and daily and old < span.offset and skipped(cron, start, old, span.offset) => return start
+        // The repeated part ran before the clocks went back.
+        let done = start != null and daily and old > span.offset ? start + (old - span.offset) * 60 - 60 : from
+        let found = after(cron, done->max(from), span.offset)
+        let end = span.until
+        if found != null and found > from and (end == null or found < end) => return found <= until ? found : null
+        if end == null => return null
+        from = end - 1
+    }
+    return null
+}

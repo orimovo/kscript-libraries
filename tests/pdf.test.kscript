@@ -1,0 +1,65 @@
+import "kscript/document" as document
+import "kscript/pdf" as pdf
+
+fn page(text: string): document.Document => document.new()->text(text)
+
+// What a file is refused for: the limit's unit, or nothing.
+fn over(doc: document.Document): string {
+    try { pdf.bytes(doc) } catch pdf.TooLarge as err {
+        assert(err.found > err.limit and err.limit > 0)
+        return err.unit
+    } catch document.TooLarge as err {
+        assert(err.found > err.limit and err.limit > 0)
+        return err.unit
+    }
+    return ""
+}
+
+fn missing(doc: document.Document): string {
+    try { pdf.bytes(doc) } catch pdf.MissingGlyph as err { return err.characters }
+    return ""
+}
+
+fn refused(data: bytes): string {
+    try { pdf.font(data) } catch pdf.FontError as err { return err.reason }
+    return ""
+}
+
+// The same document gives the same bytes, and the date comes from the caller.
+let doc = page("a")->heading("b")
+assert(pdf.bytes(doc) == pdf.bytes(doc))
+assert(pdf.bytes(document.new(date: "2026-05-03", titleBlock: false)) != pdf.bytes(document.new(titleBlock: false)))
+
+// Pages.
+assert(pdf.pages(document.new()) == 1 and pdf.pages(doc) == 1)
+assert(pdf.pages(doc->pageBreak()->pageBreak()->text("b")) == 2)
+assert(pdf.pages(document.new(paper: a5)->text("word "->repeat(4000))) > pdf.pages(page("word "->repeat(4000))))
+
+// Letters that the fonts do not have.
+assert(missing(page("café – “ok” α ≤ €")) == "")
+assert(missing(page("Příliš")) == "ř")
+assert(missing(document.new(title: "ж")->table(["a"], [["щ"]])->code("ю")).length == 3)
+assert(pdf.bytes(page("ř"), missing: "?") == pdf.bytes(page("?")))
+
+// Files that are no fonts.
+assert(refused(""->toBytes()) == "kind" and refused("a"->repeat(100)->toBytes()) == "kind" and refused("OTTO"->repeat(20)->toBytes()) == "outlines")
+assert(refused("a"->repeat(1000000)->toBytes()) == "size")
+
+// Too much of anything is an error that a program can catch.
+assert(over(page("a"->repeat(120000))) != "")
+assert(over(page("a "->repeat(9500))) != "")
+assert(over(document.new()->code("a\n"->repeat(9500))) != "")
+assert(over(document.new()->text("a "->repeat(5000))->add(document.part()->table(["a", "b"], (0..4000)->map(fn(i) => ["\\"->repeat(100), i])))) != "")
+assert(over(document.new()->formula('\text{' + "wide "->repeat(300) + "}")) != "" and over(document.new()->formula('\begin{gathered} ' + 'a \\\\ '->repeat(120) + 'a \end{gathered}')) != "")
+let line = document.new()->text([document.math("a+"->repeat(40) + "b")])
+assert(pdf.pages(line) == 1 and pdf.bytes(line) == pdf.bytes(line))
+assert(missing(document.new()->text([document.math('\text{ж}+x')])) == "ж")
+assert(missing(document.new()->text([document.math('\hbar\ell\mp\simeq\ll\gg\models\vdash\top\cdots\vdots\ddots\because\coloneqq\parallel\mid\setminus\star\circ\bullet\triangle\checkmark\varrho\mapsto\oint\coprod\bigcup\langle\rangle\lfloor\varnothing\S\dagger\pounds')])) == "")
+var long = document.new()
+for i in 0..1270 { long->text("The quick brown fox jumps over the lazy dog. "->repeat(15)) }
+assert(over(long) == "bytes")
+
+// A letter with its own accent, and signs that say only how to write, need no shape in the font. Neither does a tab.
+assert(missing(document.new()->text("e\u0301 a\u200bb \u202babc\u202c c\u200dd \u2028 x")) == "" and missing(document.new()->code("\tж\n\tж")) == "ж")
+
+echo "pdf"

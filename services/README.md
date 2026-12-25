@@ -42,9 +42,14 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `identity` | [Accounts and sessions](../libraries/kscript-auth/README.md) in their own SQLite file |
 | `authThrottle` | Optional [password attempt limits](#limit-password-attempts) shared by all workers using the same `identity` database |
 | `recoveryOutbox` | Optional private directory for [one-time password recovery messages](../examples/browser-auth/README.md). Requires `identity`. Grant access to the trusted sender only and keep the directory outside application file grants. |
+| `mail` | [Links by mail](#mail-links-to-people) to sign in, confirm or change an address, and reset a password. Requires `recoveryOutbox` |
+| `codes` | How long each mailed code works, in seconds |
+| `tokens` | The [longest life of a named token](#limit-how-long-tokens-last). Requires `identity` |
+| `accounts` | [Powers over every account](#give-an-application-powers-over-accounts) for one application. Requires `identity` |
 | `oidc` | [Sign-in with an OpenID Connect provider](#sign-in-with-openid-connect). Requires `identity` |
-| `jobs` | [Persistent job queue](../libraries/kscript-queue/README.md) in its own SQLite file |
-| `shared` | [Cache, locks and limits](#share-state-between-workers) shared by all workers, in its own SQLite file |
+| `jobs` | [Persistent job queue](../libraries/kscript-queue/README.md) in its own SQLite file or in [PostgreSQL](#where-jobs-are-kept) |
+| `jobsCa`, `jobsName` | Certificate authority for that PostgreSQL server, and a name to keep several queues apart in one database |
+| `shared` | [Cache, locks and limits](#share-state-between-workers) shared by all workers, in its own SQLite file or in PostgreSQL |
 | `origins` | Array of exact [HTTP client origins](../libraries/kscript-client/README.md) |
 | `crypto` | Set to true for [password hashing, random tokens, HMAC-SHA256 and Ed25519](../libraries/kscript-crypto/README.md) |
 | `desktop` | Explicit local [Linux display](../libraries/kscript-desktop/README.md) for short, public dialogs |
@@ -105,6 +110,106 @@ To override the defaults, supply both integers in the private provider configura
 
 The database holds up to 16,384 reservations, keyed by a digest of the operation and folded address. Protect these digests as sensitive data. Each new attempt removes up to 128 expired rows. At capacity, new checks and registrations fail closed until space becomes available. Public services should also limit traffic by client and in aggregate at the trusted proxy. The provider cannot identify the originating client. An attacker can spend another person's allowance, and a flood of distinct addresses can fill the shared limit.
 
+## Limit how long tokens last
+
+People make [named tokens](../libraries/kscript-auth/README.md#tokens-for-programs) that last until somebody revokes them. To give each new one an end, add `tokens` to the provider's configuration:
+
+```json
+{
+  "identity": "/srv/notebook/data/accounts.sqlite",
+  "tokens": { "maxSeconds": 7776000 }
+}
+```
+
+`maxSeconds` takes 1 to 315360000 (ten years). A longer or missing time becomes this one. Tokens from before the change keep their end.
+
+## Mail links to people
+
+From 0.1.0-rc.18 the provider writes and sends the messages of [kscript/auth](../libraries/kscript-auth/README.md#links-by-mail). An application cannot choose the link, the sender or the text.
+
+```json
+{
+  "identity": "/srv/notebook/data/accounts.sqlite",
+  "recoveryOutbox": "/srv/notebook/private/outbox",
+  "mail": {
+    "site": "https://notebook.example",
+    "from": "accounts@notebook.example",
+    "sendgrid": { "key": "replace with the API key" }
+  }
+}
+```
+
+| Property | Rule |
+| --- | --- |
+| `site` | The public HTTPS origin of the application, with no trailing slash |
+| `from` | The sender's address |
+| `paths` | The page of each link: `reset`, `signIn`, `verify`, `address`. Defaults: `/reset-password`, `/sign-in`, `/verify-address`, `/change-address` |
+| `texts` | Your own words: `reset`, `signIn`, `verify`, `address`, `notice`, each with `subject` and `text`. `{site}`, `{minutes}` and `{link}` are filled in. `{link}` must be in each text except `notice` |
+| `sendgrid` | `key`, and `origin` for another service with the same API. Without it, the finished messages stay in the outbox for a sender of your own |
+
+`"codes": {"reset": 900, "signIn": 900, "verify": 3600, "address": 3600}` shows the default times. Each takes 300 to 3600 seconds.
+
+- A thread of the provider sends, so an answer never waits for the mail service. Several workers share an outbox, and a rename decides who sends a message.
+- A refused message is tried again every 30 seconds until its code ends. `ks-mail-error.json` in the outbox then holds the last status and time, and no address. The next message that goes out removes it.
+- A crash between the answer of the mail service and the clean-up can send a message twice.
+- At start, and every ten minutes that somebody asks for a link, the provider removes what a crash left: messages that have ended and unfinished ones. It leaves other files alone.
+- If a code cannot be stored, for example on a full disk, a guest still gets the usual answer and no mail goes out. An error would show who has an account.
+
+| File in the outbox | Holds |
+| --- | --- |
+| `ks-{reset,sign-in,verify,address}-<digest of the code>.json` | `kind`, `address`, `code`, `expiresAt`, and with `mail` also `link`, `from`, `subject`, `text` |
+| `ks-notice-<digest>.json` | The notice to the old address. No code |
+| `ks-….<seconds>.claim` | A message that is being sent, or waits for its next try |
+
+## Give an application powers over accounts
+
+From 0.1.0-rc.18 one application can read all accounts, open sessions, manage and import accounts, through [`auth.accounts(key)`](../libraries/kscript-auth/README.md#reach-every-account). All of it is off by default.
+
+```sh
+umask 077
+openssl rand -hex 32 > accounts.key
+tr -d '\n' < accounts.key | openssl dgst -sha256
+```
+
+Put the digest in the provider's configuration. Leave out every power that the application does not need.
+
+```json
+{
+  "identity": "/srv/notebook/data/accounts.sqlite",
+  "accounts": {
+    "keyDigest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "allow": ["read", "signIn"]
+  }
+}
+```
+
+| Power | Allows |
+| --- | --- |
+| `read` | Find, count and list accounts. Never a hash, session or code |
+| `signIn` | Open a browser session for any account, without its password |
+| `manage` | Create, change and delete accounts, set passwords, end sessions, list and end named tokens |
+| `import` | Bring in accounts with an Argon2id hash |
+
+⚠️ Keep `accounts.key` in a private folder, mode 0600, and give the application that folder with `--read`. An imported package can send frames to the provider, but it cannot read the file. To replace the key, change the digest and restart.
+
+## Upgrade an identity file
+
+| From | What happens on open |
+| --- | --- |
+| Before 0.1.0-rc.18 | New columns and tables. Accounts, passwords, sessions, bearer tokens and reset codes stay. Old accounts have no `createdAt` and count as not confirmed. A guest's form session stays too, and new ones have no row |
+| Back to 0.1.0-rc.16 | It opens the upgraded file. Guests start again, and named tokens and session values are not used. ⚠️ A password change there does not end the named tokens, which work again after the next update. It does not know quiet limits, so such a session lives until its fixed end |
+
+Update all workers together. An older one refuses the guests of a newer one.
+
+| Case | What the provider does |
+| --- | --- |
+| A deleted account | Its name, address, facts, values and hash are removed from the file and its journal. If another worker is busy, the journal follows with a later write. Backups keep what they had |
+| A clock that is set back | Codes, quiet sessions and recent sign-ins from the time ahead do not count. Failed attempts from then lock nobody out. Fixed ends of sessions and tokens move with the clock |
+
+The file also holds the key that proves a guest's form session. Keep the file as private as before. With a copy of the key somebody can pretend to be a new guest, and no more than that.
+
+Update the provider before `kscript/auth` 0.1.0-rc.10. The new library throws with an older provider. An older library works with the new provider. Tests: `cargo test --locked --manifest-path services/Cargo.toml accounts_tests` opens [a file that 0.1.0-rc.16 made](../tests/fixtures/identity/make.py), and `python3 -B tests/accounts.py KSCRIPT SERVICE` and `python3 -B tests/sessions.py KSCRIPT SERVICE` run the [accounts](../examples/accounts/README.md) and [basket](../examples/basket/README.md) examples.
+
 ## Reads marked by the host
 
 A frame may start with the field `read` (from 0.1.0-rc.15). The mark asks the provider to refuse writes. A script can send it too, so it is not trusted and grants nothing.
@@ -112,10 +217,32 @@ A frame may start with the field `read` (from 0.1.0-rc.15). The mark asks the pr
 | Marked operation | Check |
 | --- | --- |
 | `sql.query` | One SELECT. PostgreSQL runs it in a `READ ONLY` transaction that is always rolled back. SQLite runs it only if the prepared statement is read-only, with a fixed function list |
-| `http.request` with `GET` or `HEAD` | The usual origin, header and size checks. A method override header such as `X-HTTP-Method-Override` is `read_only` |
+| `http.request` or `http.requestBytes` with `GET` or `HEAD` | The usual origin, header and size checks. A method override header such as `X-HTTP-Method-Override` is `read_only` |
 | Anything else, including a second mark | `read_only`, before any store or connection is used |
 
 An unmarked `sql.query` runs with the same protection. ⚠️ A `READ ONLY` transaction does not stop PostgreSQL administration functions or extensions with their own connections ([limits](../libraries/kscript-sql/README.md#bound-values-and-migrations)). Use a least-privilege role. Tests: [service_reads.rs](../tests/service_reads.rs) and [service_reads.py](../tests/service_reads.py).
+
+## Bytes and large answers
+
+From 0.1.0-rc.20 a frame may end with bytes, and an answer may come in parts.
+
+| Frame | Reply |
+| --- | --- |
+| `features` | Also lists `bytes` and `stream` |
+| Fields, then one last field whose length has bit 31 set | That field is bytes and not text. Only `http.requestBytes` takes one |
+| `http.requestBytes`, method, URL, milliseconds, `maxBytes`, an empty field, headers … | Status, an empty field, headers …, and the body as bytes |
+| `stream`, id, milliseconds, `http.download`, URL, `maxBytes`, headers … | Status, an empty field, headers …, and the first part of a 2xx answer |
+| `next`, id | The next part of up to 256 KiB, or no bytes: that was all |
+| `cancel`, id | Drops the download and closes its connection |
+
+| Limit | Value |
+| --- | --- |
+| Frame of text only | 1 MiB, as before |
+| Frame that ends in bytes | 1,114,112 bytes, of which 1 MiB are the bytes |
+| One download | 4 GiB and 15 minutes, one at a time per process |
+| Silence of the other server | 5 seconds, then `timeout` |
+
+An answer that ends before its `Content-Length` is `network`. The host keeps the parts in a file of its own and gives it a name only after the last one. Tests: [service_bytes.rs](../tests/service_bytes.rs) and [client_files.py](../tests/client_files.py).
 
 ## Stop a read
 
@@ -123,7 +250,7 @@ From 0.1.0-rc.16 the host can stop a marked read and keep this process. Every fr
 
 | Frame | Reply |
 | --- | --- |
-| `features` | `within`. An older provider answers with an error, so a host can tell |
+| `features` | `within`, and more in later versions. An older provider answers with an error, so a host can tell |
 | `within`, id, milliseconds, `read`, operation … | The reply of the read, or `cancelled`. Without the mark: `read_only`. The time is capped at 5 seconds |
 | `cancel`, id | Empty if it stopped the running read with that id, else `not_running`. A malformed one is `input` |
 
@@ -141,9 +268,59 @@ From 0.1.0-rc.16 the host can stop a marked read and keep this process. Every fr
 
 Tests: [service_cancel.rs](../tests/service_cancel.rs).
 
+## Where jobs are kept
+
+| `jobs` | For | Notes |
+| --- | --- | --- |
+| An absolute path | One server | A SQLite file of its own |
+| `postgresql://user:password@host/database` | Several servers, from 0.1.0-rc.17 | Any host but loopback needs TLS, as for [`database`](../libraries/kscript-sql/README.md) |
+
+```json
+{
+  "jobs": "postgresql://shop_jobs:replace-me@db.example.org/shop",
+  "jobsCa": "/srv/shop/ca.pem",
+  "jobsName": "shop"
+}
+```
+
+| PostgreSQL | Rule |
+| --- | --- |
+| Tables | In a schema of their own, `kscript_jobs`, or `kscript_jobs_shop` with a `jobsName` (letters, digits and single hyphens, up to 32). Never in `public`. Tables that somebody else made there are left alone |
+| Role | Give it a role of its own. It may create its schema at the first start, or `CREATE SCHEMA kscript_jobs_shop AUTHORIZATION shop_jobs` does it before. `database` with the same user, server and database is refused, as application SQL could then read the jobs |
+| Address and password | Stay in this file. No program, reply, error or log contains them |
+| Encoding | The database must be UTF-8 |
+| Server unreachable or slow | The call fails with `unavailable`, and the next one connects again. A write whose outcome is unknown is never sent twice |
+
+Every store keeps the same promises. [One set of tests](src/jobs/tests.rs) checks them on each.
+
+| About | Promise |
+| --- | --- |
+| Delivery | At least once. Two workers never hold one job, unless the lease of the first ran out |
+| Time | The store's clock decides about delays, leases and schedules. Servers need no common clock |
+| Order | The job that is due first, then the lower ID. IDs rise and are never used again |
+| Keys | One outstanding job for each queue and key, failed ones included |
+| Stop | Once `stop` has returned, no worker or scheduler gets another job until `resume` |
+| Schedules | One server queues a tick, however many ask |
+
+| Start says | Meaning |
+| --- | --- |
+| `configuration` | A malformed address, a missing `jobsCa`, a bad `jobsName`, or a role that is also the one of `database` |
+| `store_schema` | The role may not create or use its schema or tables |
+| `store_format` | A newer version changed the tables in a way this one cannot work with |
+| `storage` | Not UTF-8, or tables that are no job store |
+| `unavailable` | No connection |
+
+| Versions | Rule |
+| --- | --- |
+| Upgrade | The first new program adds what is missing. Older ones go on with the same store, so upgrade one server after the other |
+| An older provider with new libraries | Counting, listing and clearing waiting jobs and calendar times need 0.1.0-rc.17. They fail with an error whose `needs` says so. A worker may still take one job of a batch just after `stop`. All else works |
+| ⚠️ Text | From 0.1.0-rc.17 a payload or key with the character U+0000 is refused with `input`, in every store, as PostgreSQL cannot hold it |
+
+There is no tool to move jobs from one store to another. Let the workers finish the old store first.
+
 ## Share state between workers
 
-Each connection gets a fresh VM, so [kscript/shared](../libraries/kscript-shared/README.md) keeps cross-request state here. Only `path` is required. The example shows the defaults.
+Each connection gets a fresh VM, so [kscript/shared](../libraries/kscript-shared/README.md) keeps cross-request state here. Name one place, `path` or `url`. The example shows the defaults of the rest.
 
 ```json
 {
@@ -153,15 +330,21 @@ Each connection gets a fresh VM, so [kscript/shared](../libraries/kscript-shared
 
 `maxEntries` and `maxKeys` accept 1 through 1,048,576 and `maxBytes` 1 through 1 GiB.
 
-- Workers and server processes on one host that use the same file share state, which survives restarts. It is not shared between hosts.
-- The cache holds at most `maxEntries` values and `maxBytes` of value data. Expired values go first, then those closest to expiry. A value is at most 1,000,000 bytes. One write evicts at most 8,192 values: a large value that needs more is refused, keeps the space it freed and succeeds on a later try.
+| Place | For | Notes |
+| --- | --- | --- |
+| `"path": "/srv/app/data/shared.sqlite"` | One server | A SQLite file of its own |
+| `"url": "postgresql://user:password@host/database"` | Several servers, from 0.1.0-rc.17 | The rules of a [queue in PostgreSQL](#where-jobs-are-kept): `ca` for any host but loopback, `name` to keep several apart, a role that is not the one of `database`, and a schema of its own, `kscript_shared` or `kscript_shared_shop` |
+
+The same program runs with either. Workers and servers that name the same place share state, which survives restarts. Give all of them the same three limits.
+
+- The cache holds at most `maxEntries` values and `maxBytes` of value data. Expired values go first, then those closest to expiry. A value is at most 1,000,000 bytes. One write evicts a bounded number of values, 8,192 in a file: a large value that needs more is refused, keeps the space it freed and succeeds on a later try.
 - Stored values are cache data and can be evicted at any time. Keep records that must survive in a database. `put` and `forget` ignore locks, so only writers that use `save` are fenced.
 - Locks and limit counters each hold at most `maxKeys` keys. A full table refuses new locks and hits, and a new limit key stays refused until a window ends, up to its `per`. Live leases and counts are never evicted.
 - A lease lasts at most 60 seconds and a wait at most 2 seconds. Waiting polls without holding a database lock and is not first come, first served.
-- Keys and lease tokens are stored as SHA-256 digests. Key digests are unsalted, so addresses and other guessable keys can be recovered. Protect the file. **Values are stored as plain text.** Keep secrets out.
-- Expiry follows the host clock. Stepping it back keeps leases, values and windows alive longer. Stepping it forward ends them early.
+- Keys and lease tokens are stored as SHA-256 digests. Key digests are unsalted, so addresses and other guessable keys can be recovered. Protect the store. **Values are stored as plain text.** Keep secrets out.
+- Expiry follows the clock of the host, or of the PostgreSQL server. Stepping it back keeps leases, values and windows alive longer. Stepping it forward ends them early.
 - Every service-enabled library in the application can read and change every key. Key prefixes are not a boundary.
-- Recent writes can be lost on power failure. The request deadline still applies: a timed-out call may already have counted or taken a lease.
+- Recent writes to a file can be lost on power failure. The request deadline still applies: a timed-out call may already have counted or taken a lease.
 - Anyone who can create many distinct keys can fill a table. Prefer keys for signed-in users and limit clients at the proxy too.
 
 ## Check HTTPS behaviour
@@ -186,7 +369,7 @@ kscript tree main.kscript --why kscript/auth --locked
 kscript run main.kscript --service /srv/notebook/bin/kscript-services-linux-x64 --locked
 ```
 
-Each active worker reuses a private subprocess and its database connections. The process receives no command arguments, environment credentials or service path from the script. The runtime passes UTF-8 fields over bounded pipes. A failed exchange retires that connection without replay. Never assume that a timed-out operation rolled back. Use idempotency keys and check persisted state before retrying writes. Monitor the combined memory of the app and its workers, including password hashing, database caches and native dialogs.
+Each active worker reuses a private subprocess and its database connections. The process receives no command arguments, environment credentials or service path from the script. The runtime passes fields over bounded pipes. A failed exchange retires that connection without replay. Never assume that a timed-out operation rolled back. Use idempotency keys and check persisted state before retrying writes. Monitor the combined memory of the app and its workers, including password hashing, database caches and native dialogs.
 
 ## Ed25519 in `crypto`
 

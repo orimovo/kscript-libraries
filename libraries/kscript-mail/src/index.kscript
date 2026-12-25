@@ -3,8 +3,15 @@ import "kscript/csv" as csv
 import "kscript/http" as http
 import "kscript/json" as json
 
-/// An email: sender, recipient, subject, plain text, optional HTML and optional reply-to.
-export interface Message { from: email, to: email, subject: string, text: string, html: string, replyTo?: email }
+/// A file that goes with a mail. Only `note->attach(name, data)` makes one.
+export struct Attachment {
+    name: private set string
+    /// From the end of the name, such as `application/pdf`.
+    type: private set string
+    data: private set bytes
+}
+/// An email: sender, recipient, subject, plain text, optional HTML, optional reply-to and the files that go with it.
+export interface Message { from: email, to: email, subject: string, text: string, html: string, replyTo?: email, attachments?: list<Attachment> }
 /// The result of a send: accepted flag, HTTP status and a failure code.
 export interface Delivery { accepted: bool, status: http.StatusCode?, code: string }
 /// An in-memory mailbox for tests: sent and queued messages.
@@ -20,7 +27,7 @@ export interface Mailable { name: string, from: email, subject: string, text: st
 export fn compose(from: email, to: email, subject: string, text: string, html: string = "", replyTo: email? = null): Message {
     if subject.length > 256 or subject->trim() == "" => throw MailError "Expected a nonblank subject up to 256 characters"
     for char in subject->chars() {
-        if char < " " or (char in ["\u007f", "\u0085", "\u2028", "\u2029", "\u200e", "\u200f", "\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\u2066", "\u2067", "\u2068", "\u2069"]) => throw MailError "Subject contains a control character"
+        if char < " " or hides(char) => throw MailError "Subject contains a control character"
     }
     if text.length + html.length > 65536 or text->trim() == "" => throw MailError "Expected plain text and at most 65536 body characters"
     if text->contains("\u0000") or html->contains("\u0000") => throw MailError "Message contains NUL"
@@ -29,8 +36,56 @@ export fn compose(from: email, to: email, subject: string, text: string, html: s
 
 // Recheck structural records and discard extra fields at each boundary.
 fn checked(item: Message): Message {
-    return compose(item.from, item.to, item.subject, item.text, item.html, item.replyTo)
+    let plain = compose(item.from, item.to, item.subject, item.text, item.html, item.replyTo)
+    return carrying(plain, item.attachments ?? [])
 }
+
+// As base64 in one request, files of this size leave room for the largest text
+// of ordinary letters.
+fn carrying(plain: Message, files: list<Attachment>): Message {
+    if files.length == 0 { return plain }
+    if files.length > 8 => throw MailError "A mail takes at most 8 files"
+    var total = 0
+    for file in files { total += file.data.length }
+    if total > 716800 => throw MailError "The files are larger than 716,800 bytes together"
+    return {from: plain.from, to: plain.to, subject: plain.subject, text: plain.text, html: plain.html, replyTo: plain.replyTo, attachments: files}
+}
+
+// By the end of the name, as mail programs do. Anything else is only saved.
+fn mediaType(name: string): string {
+    let types = {
+        pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp",
+        txt: "text/plain", csv: "text/csv", md: "text/markdown", ics: "text/calendar", vcf: "text/vcard",
+        json: "application/json", xml: "application/xml", zip: "application/zip",
+        docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        odt: "application/vnd.oasis.opendocument.text", ods: "application/vnd.oasis.opendocument.spreadsheet",
+        mp3: "audio/mpeg", wav: "audio/wav", mp4: "video/mp4"
+    }
+    return types->get(name->after(".", last)->lower(), "application/octet-stream")
+}
+
+/// The mail with a file, such as an invoice from `io.readBytes`. Call it again
+/// for another one: up to 8 files with 716,800 bytes together. `name` is what
+/// the reader sees, and its end says what kind of file it is. Throws MailError
+/// for a name with a path, a quote or a control character.
+@example {
+    let note = mail.compose("shop@books.test", "ann@books.test", "Your invoice", "Hi Ann")->attach("may.pdf", "%PDF-1.7"->toBytes())
+    assert(note.attachments?.length == 1 and mail.fake()->record(note).sent == [note])
+}
+export fn attach(self: Message, name: string, data: bytes): Message {
+    if name->trim() == "" or name.length > 128 or name->startsWith(".") => throw MailError "Expected a file name of up to 128 characters"
+    for char in name->chars() {
+        if char < " " or hides(char) or char in ["/", "\\", "\"", ":", "*", "?", "<", ">", "|"] => throw MailError "This character cannot be in a file name"
+    }
+    let file = Attachment(name: name, type: mediaType(name), data: data)
+    return checked({from: self.from, to: self.to, subject: self.subject, text: self.text, html: self.html, replyTo: self.replyTo, attachments: (self.attachments ?? [])->push(file)})
+}
+
+// A character that nobody sees, or that turns text around, so that a name
+// could end in another way than it looks.
+fn hides(char: string): bool => char in ["\u007f", "\u0085", "\u2028", "\u2029", "\u200e", "\u200f", "\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\u2066", "\u2067", "\u2068", "\u2069"]
 
 /// Creates an empty in-memory mailbox for tests.
 export fn fake(): Fake => {sent: [], queued: []}
@@ -45,14 +100,20 @@ export fn record(self: Fake, message: Message, queued: bool = false): Fake {
 export fn hasSent(self: Fake, to: email): bool => self.sent->count(fn(item) => item.to == to) > 0
 
 /// Store one versioned CSV row. Transport credentials and destination
-/// settings stay with the worker, outside the queue and the fake.
+/// settings stay with the worker, outside the queue and the fake. A queue has
+/// no room for files: store their names, and attach them in the worker.
 export fn payload(self: Message): string {
-    let item = checked(self)
+    let item = storable(self)
     let reply = item.replyTo == null ? "" : "{item.replyTo}"
     let row = ["mail-v1", "{item.from}", "{item.to}", item.subject, item.text, item.html, reply]
     let data = csv.encode([row])
     if data.error != null or data.text.length > 8192 => throw MailError "Unable to encode mail payload"
     return data.text
+}
+
+fn storable(self: Message): Message {
+    if (self.attachments ?? []).length > 0 => throw MailError "A mail with files cannot be stored. Attach them in the worker"
+    return checked(self)
 }
 
 // A longer mail is `mail-v2:<JSON>`, which only the store's limit of 65,536 bytes bounds.
@@ -99,7 +160,18 @@ fn body(item: Message): string {
     if item.html != "" {
         parts = parts->push('{"type":"text/html","value":' + json.quote(item.html) + '}')
     }
-    return '{' + fields->join(",") + ',"content":[' + parts->join(",") + ']}'
+    let text = '{' + fields->join(",") + ',"content":[' + parts->join(",") + ']'
+    var files: list<string> = []
+    var size = text->toBytes().length
+    for file in item.attachments ?? [] {
+        let entry = '{"filename":' + json.quote(file.name) + ',"type":' + json.quote(file.type) + ',"disposition":"attachment","content":"'
+        let content = file.data->toBase64()
+        // Added up first: one value has no room for more.
+        size += entry->toBytes().length + content.length + 32
+        if size > 1048576 => throw MailError "The text and the files are too large together"
+        files = files->push(entry + content + '"}')
+    }
+    return text + (files.length == 0 ? "" : ',"attachments":[' + files->join(",") + ']') + '}'
 }
 
 fn allowed(origin: string): bool {
@@ -117,7 +189,7 @@ export fn send(self: Message, apiKey: string, origin: string = "https://api.send
     if not allowed(origin) => throw MailError "Unapproved mail origin"
     if apiKey == "" or apiKey.length > 256 or not apiKey->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_") => throw MailError "Invalid mail API key"
     let headers = [["Authorization", "Bearer " + apiKey], ["Content-Type", "application/json"]]
-    let reply = client.post(origin + "/v3/mail/send", body(checked(self)), headers, maxBytes: 8192)
+    let reply = client.post(origin + "/v3/mail/send", body(checked(self)), headers, timeout: 4s, maxBytes: 8192)
     let accepted = reply.status == http.accepted
     let code = accepted ? "" : (reply.status == null ? reply.code : "http")
     return {accepted: accepted, status: reply.status, code: code}
@@ -141,7 +213,7 @@ export interface Attempt { ok: bool, code: string, error: string, message: strin
     assert(ready.queue == "outbox" and ready.delaySeconds == 60 and mail.restore(ready.payload) == note)
 }
 export fn prepare(self: Message, on: Outbox, delay: duration = 0s, key: string = ""): Queued {
-    let item = checked(self)
+    let item = storable(self)
     let short = payload(item) catch MailError => longPayload(item)
     return {job: "mail", queue: on.name, payload: short, attempts: on.retries, delaySeconds: (delay / 1s)->ceil(), key: key}
 }
