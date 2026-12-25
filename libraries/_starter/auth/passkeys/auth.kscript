@@ -62,7 +62,8 @@ fn signUpForm(form: web.Form, request: http.Request): web.Response {
 fn openSignUp(request: http.Request): web.Response => signUpForm(web.fill(), request)
 fn signUp(request: http.Request, input: SignUp): routes.Redirect {
     let cookie = auth.browserPasskeyRegister(request, input.csrf, input.address, input.answer, input.name, ttlSeconds: ttlSeconds, idleSeconds: idleSeconds)?.setCookie ?? ""
-    // The same words for an address that has an account, so nobody learns who has one.
+    // The words do not say that the address has an account. Somebody with a passkey of
+    // their own can still conclude it, because a new address gets in.
     if cookie == "" => web.refuse("", "That did not work. Try again, or sign in if you have an account.")
     return routes.redirect(accountPage)->withCookie(cookie)
 }
@@ -94,7 +95,7 @@ fn recoverForm(form: web.Form, request: http.Request): web.Response {
         if user != null => return signOutFirst()
         let wait = auth.recoveryWait(request, code)
         if wait == null => return shown(pages.Note("This link does not work here", "Open it in the browser that asked for it, or ask for a new one.", "/recover-account", "Ask for a new one"), cookie, http.forbidden)
-        if wait > 0 => return shown(pages.Note("Come back later", "This link works in {wait / 3600 + 1} hours, in this browser.", "/sign-in", "Sign in"))
+        if wait > 0 => return shown(pages.Note("Come back later", "This link works in {(wait + 3599)->divFloor(3600)} hours, in this browser.", "/sign-in", "Sign in"))
         return shown(pages.Recover(form, csrf, auth.passkey(request, auth.PasskeyUse.recover, code: code)))
     })
 }
@@ -148,7 +149,7 @@ fn done(ok: bool): routes.Redirect {
 fn addPasskey(request: http.Request, input: Add): routes.Redirect => done(auth.addPasskey(request, input.csrf, input.answer, input.name))
 fn renamePasskey(request: http.Request, input: Rename): routes.Redirect => done(auth.renamePasskey(request, input.csrf, input.id, input.name))
 fn removePasskey(request: http.Request, input: Remove): routes.Redirect {
-    if not auth.removePasskey(request, input.csrf, input.id) => web.refuse("", "Your last passkey stays. Add another one first.")
+    if not auth.removePasskey(request, input.csrf, input.id) => web.refuse("", "That did not work. Your last passkey stays, and an old page has to be opened again.")
     return routes.redirect(accountPage)
 }
 fn signOut(request: http.Request, input: SignOut): routes.Redirect {

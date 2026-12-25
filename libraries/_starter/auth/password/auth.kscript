@@ -64,7 +64,8 @@ fn signUpForm(form: web.Form, request: http.Request): web.Response => guest(requ
 fn openSignUp(request: http.Request): web.Response => signUpForm(web.fill(), request)
 fn signUp(request: http.Request, input: SignUp): web.Response {
     if not auth.browserRegister(request, input.csrf, input.address, input.password->reveal(), input.name) => web.refuse("", "That did not work. Try again.")
-    // The same words for an address that has an account, so nobody learns who has one.
+    // The same words for an address that has an account. Whoever tries to sign in with
+    // the new password can still conclude it.
     return shown(pages.Note("Now sign in", "If this address was new here, its account is ready.", "/sign-in", "Sign in"))
 }
 

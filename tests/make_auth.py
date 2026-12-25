@@ -416,7 +416,8 @@ def recovery(address, provider, jo, laptop):
     assert told[0] == told[1]
     (message,) = provider.mails("recover")
     mine = asked[1].open(link(message))
-    assert not mine.page.forms
+    # The page counts whole hours.
+    assert not mine.page.forms and re.findall(r"\d[\d.]*", re.sub(r"<[^>]*>", "", mine.text)) == ["24"], mine.text
     Person(address).open(link(message), 403)
     # The person who has the account says no.
     stop = Person(address).open(link(message, "stop"))

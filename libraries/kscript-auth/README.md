@@ -278,6 +278,7 @@ fn add(request: auth.BrowserRequest, id: int): int {
 - The values belong to the session. They stay when `browserRotate` changes the cookie, and a guest's come along at sign-in. They end with the session. A password reset starts a new one.
 - A key has 1 to 64 characters from `a-zA-Z0-9_.-`, and starts with no `_`. A session keeps 32 values, 4,096 bytes of JSON each and 16 KiB together. Over a limit `put` is false.
 - A text that an older version kept is not JSON, so it reads as `fallback`.
+- ⚠️ A list written in place, such as `[1]`, names no type for its items. Declare it first, `let none: list<int> = []`, or use a struct.
 - The handle uses the cookie of `request`. On a visitor's first page, and right after a sign-in, pass the new cookie: `auth.session(request, view.setCookie)`.
 - Without a session, or for a request from another site, `put` is false and `value` gives the fallback.
 - Up to 65,536 guests at once can keep values. After that `put` is false for the next guest, and nobody loses anything.
