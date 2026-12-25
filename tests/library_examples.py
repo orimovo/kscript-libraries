@@ -6,6 +6,10 @@ here, and a test file that did not run is an error. So is a package that no
 next release of KScript would take, because the catalogue would leave it out
 for ever.
 
+A bad package does not end the run. The last lines name every bad one, and the
+line that starts with `ecosystem-cases` gives each failure to the compiler's
+check, which compares them with those of its main.
+
 Run with python3 -B tests/library_examples.py /path/to/kscript. With
 /path/to/kscript-services behind it, it runs only the examples that ask that
 program: a package under test may not ask it, an application may.
@@ -25,40 +29,98 @@ from compiler_range import next_satisfies, satisfies  # noqa: E402
 
 # How many examples of a package ask the service, and so are refused without it.
 SERVED = {"kscript-ai": 4, "kscript-mail": 1}
+# Starts the line that tools/ecosystem.py of the compiler reads.
+CASES = "ecosystem-cases "
+
+
+def problem(package, name, file="", code=None):
+    """A failure that no one test case of the package is."""
+    return {"file": f"libraries/{package}/{file}", "name": name, "passed": False, "diagnostic": {"code": code}}
+
+
+def code(case):
+    return (case.get("diagnostic") or {}).get("code")
 
 
 def served(kscript, service, package, refused, root):
-    """These examples, as test files of an application with the package."""
+    """These examples, as test files of an application with the package.
+
+    Returns how many passed, the failures, and what the run printed.
+    """
     name = package.name.removeprefix("kscript-")
-    sources = {}
+    sources, origin = {}, {}
     for case in refused:
         at = case["diagnostic"]["example"]
         text = Path(at["file"]).read_bytes()[at["start"]:].decode("utf-8")
         body = text[text.index("{") + 1:text.index("\n}")]
-        sources[case["name"].partition(":")[2] + ".test.kscript"] = f'import "kscript/{name}" as {name}\n{body}\n'
+        source = case["name"].partition(":")[2] + ".test.kscript"
+        sources[source] = f'import "kscript/{name}" as {name}\n{body}\n'
+        origin[source] = case["name"]
     app = application(root / name, [name], sources)
     proc = subprocess.run([kscript, "test", ".", "--service", service, "--json"], cwd=app,
                           capture_output=True, encoding="utf-8", timeout=120)
-    assert proc.returncode == 0, (package.name, proc.stdout[-4000:], proc.stderr[-1000:])
     result = json.loads(proc.stdout)["result"]
     ran = {Path(case["file"]).name for case in result["cases"]}
-    assert result["failed"] == 0 and ran == sources.keys(), (package.name, ran)
-    return result["passed"]
+    # The application is in a folder of this run, so a failure is named by the package.
+    problems = [problem(package.name, f'{origin.get(Path(case["file"]).name)}: {case["name"]}',
+                        code=code(case)) for case in result["cases"] if not case["passed"]]
+    problems += [problem(package.name, f"did not run with the service: {origin[source]}")
+                 for source in sorted(sources.keys() - ran)]
+    if not problems and (proc.returncode or result["failed"] or ran != sources.keys()):
+        problems.append(problem(package.name, f"exit {proc.returncode} with the service"))
+    return result["passed"], problems, proc
+
+
+def tested(kscript, service, package, copy):
+    """One package: how many tests and examples passed, its failures, and what the run printed."""
+    files = sorted(package.glob("src/**/*.test.kscript"))
+    proc = subprocess.run([kscript, "test", str(package), "--json"], cwd=copy,
+                          capture_output=True, encoding="utf-8", timeout=120)
+    document = json.loads(proc.stdout)
+    # A package that only names tests in its text says it in the result.
+    codes = {item["code"] for item in document.get("diagnostics", [])} | {document.get("result", {}).get("error")} - {None}
+    if not files and codes == {"KS_TEST_EMPTY"}:
+        return None
+    result = document.get("result", {})
+    cases = result.get("cases", [])
+    failed = [case for case in cases if not case["passed"]]
+    refused = [case for case in failed
+               if case["name"].startswith("example:") and code(case) == "KS_GRANT"]
+    problems = [case for case in failed if case not in refused]
+    expected = SERVED.get(package.name, 0)
+    if len(refused) != expected:
+        problems += refused
+        problems.append(problem(package.name, f"{len(refused)} examples ask the service, not {expected}"))
+    if "cases" not in result:
+        return 0, problems + [problem(package.name, "no test result", code=min(map(str, codes), default=None))], proc
+    if service:
+        if problems:
+            return 0, problems, proc
+        return served(kscript, service, package, refused, copy.parent)
+    ran = {Path(case["file"]).name for case in cases}
+    problems += [problem(package.name, "test file did not run", file=path.name)
+                 for path in files if path.name not in ran]
+    if not problems and (result["failed"] != len(refused) or proc.returncode != (1 if refused else 0)):
+        problems.append(problem(package.name, f"exit {proc.returncode}, {result['failed']} failed"))
+    return result["passed"], problems, proc
 
 
 def check_ranges(version):
-    """Names each package that waits, and refuses one that waits for no release to come."""
+    """Names each package that waits, and returns those that wait for no release to come."""
+    problems = []
     for path in sorted(LIBRARIES.glob("kscript-*/kscript.json")):
         spec = json.loads(path.read_text(encoding="utf-8"))
         if "kscript" in spec and not satisfies(version, spec["kscript"]):
             print(f"{spec['name']} waits for kscript {spec['kscript']}, not in a catalogue for {version}")
-            assert next_satisfies(version, spec["kscript"]), spec["name"]
+            if not next_satisfies(version, spec["kscript"]):
+                problems.append(problem(path.parent.name, f"no next release is in {spec['kscript']}"))
+    return problems
 
 
 def main():
     kscript = str(Path(sys.argv[1]).resolve())
     context = json.loads(subprocess.check_output([kscript, "context", "--json"]))
-    check_ranges(context["result"]["version"])
+    problems = check_ranges(context["result"]["version"])
     total, service = 0, None
     with tempfile.TemporaryDirectory() as temp:
         copy = Path(temp).resolve() / "libraries"
@@ -75,28 +137,35 @@ def main():
         for package in packages:
             if service and package.name not in SERVED:
                 continue
-            files = sorted(package.glob("src/**/*.test.kscript"))
-            proc = subprocess.run([kscript, "test", str(package), "--json"], cwd=copy,
-                                  capture_output=True, encoding="utf-8", timeout=120)
-            document = json.loads(proc.stdout)
-            # A package that only names tests in its text says it in the result.
-            codes = {item["code"] for item in document.get("diagnostics", [])} | {document.get("result", {}).get("error")} - {None}
-            if not files and codes == {"KS_TEST_EMPTY"}:
+            proc = None
+            try:
+                found = tested(kscript, service, package, copy)
+                if found is None:
+                    continue
+                passed, bad, proc = found
+            # Output that is not the expected JSON, or none in time.
+            except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
+                passed, bad = 0, [problem(package.name, f"no readable result: {type(error).__name__}")]
+            total += passed
+            problems += bad
+            if not bad:
+                print(f"{package.name}: {passed}", flush=True)
                 continue
-            result = document.get("result", {"cases": []})
-            refused = [case for case in result["cases"] if not case["passed"] and case["name"].startswith("example:")
-                       and case["diagnostic"]["code"] == "KS_GRANT"]
-            assert len(refused) == SERVED.get(package.name, 0), (package.name, proc.stdout[-4000:], proc.stderr[-1000:])
-            if service:
-                total += served(kscript, service, package, refused, copy.parent)
-                continue
-            assert proc.returncode == (1 if refused else 0), (package.name, proc.stdout[-4000:], proc.stderr[-1000:])
-            ran = {Path(case["file"]).name for case in result["cases"]}
-            assert result["failed"] == len(refused) and {path.name for path in files} <= ran, (package.name, ran)
-            total += result["passed"]
-            print(f"{package.name}: {result['passed']}", flush=True)
-    print(f"{total} tests and examples passed")
+            print(f"{package.name}: FAILED", flush=True)
+            for case in bad:
+                print(f"  {case['name']} [{code(case)}]")
+            if proc:
+                print(proc.stdout[-4000:], proc.stderr[-1000:], sep="\n", flush=True)
+    if not problems:
+        print(f"{total} tests and examples passed")
+        return 0
+    names = sorted({case["file"].split("libraries/", 1)[-1].split("/")[0] for case in problems})
+    print(f"Failed: {', '.join(names)}")
+    # Last, and on one line: only a run that got to every package says it.
+    print(CASES + json.dumps([{"file": case["file"], "name": case["name"], "diagnostic": {"code": code(case)}}
+                              for case in problems]))
+    return 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
