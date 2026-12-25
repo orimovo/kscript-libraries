@@ -7,7 +7,7 @@ interface NewBook { title: string, pages: Pages }
 fn show(id: int): string => "book " + id->toString()
 fn store(input: NewBook): routes.Redirect => routes.redirect(bookPage, id: input.pages)
 fn update(id: int, input: NewBook): string => "{id} {input.title} {input.pages}"
-fn sameOrigin(request: http.Request): bool => request->header("Origin") == null or request->header("Origin") == "https://example.test"
+fn sameOrigin(request: http.Request): bool => request->header("Origin") == null or request->header("Origin") == "https://localhost"
 
 routes {
     get("/books/:id", show)->name(bookPage)

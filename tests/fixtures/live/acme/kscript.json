@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "name": "acme/pages",
+  "kind": "library",
+  "version": "1.0.0",
+  "exports": { ".": "src/index.kscript" },
+  "dependencies": {
+    "kscript/component": { "shared": true },
+    "kscript/html": { "shared": true },
+    "kscript/http": { "shared": true },
+    "kscript/view": { "shared": true }
+  },
+  "capabilities": []
+}

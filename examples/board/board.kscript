@@ -1,0 +1,113 @@
+import "kscript/component" as component
+import "kscript/csv" as csv
+import "kscript/orm" as orm
+import "kscript/view" as view
+import './model.kscript' { Column, Task, Text, Title, move, tasks }
+
+fn columns(): list<Column> => [Column.todo, Column.doing, Column.done]
+
+fn named(column: Column): string => column == Column.todo ? "To do" : column == Column.doing ? "Doing" : "Done"
+
+// One task. It is known by its ID, so it stays open when the board changes.
+component Card {
+    id: int
+    title: string
+    text: string
+    column: Column
+    open: bool = false
+
+    action edit() => {open: true}
+    action close() => {open: false}
+    action save(title: Title, text: Text) { Task->update(id, title: title, text: text) }
+    // Also for a phone, which does not drag, and a page without scripts.
+    action send(column: Column) { move(id, column) }
+
+    ```html
+    <k:if (not open)>
+    <button on:click={edit}>{title}</button>
+    <k:for other in columns()><k:if (other != column)><button on:click={send(other)} aria-label="Move {title} to {named(other)}">{named(other)}</button> </k:if></k:for>
+    <k:else />
+    <div on:keydown.escape={close}>
+    <form on:submit={save} on:input.1s={save}>
+    <p><label>Title <input bind={title} autofocus></label> {error(title)}</p>
+    <p><label>Text <textarea bind={text}></textarea></label> {error(text)}</p>
+    <button>Save</button> <span hidden data-show="unsent">Not saved yet</span>
+    </form>
+    <button on:click={close}>Close</button>
+    </div>
+    </k:if>
+    ```
+}
+
+component Board {
+    query: string = ""
+    adding: bool = false
+    moved: int = 0
+
+    action start() => {adding: true}
+    action stop() => {adding: false}
+    action add(title: Title) { move(Task->create(title: title, place: 0).id, Column.todo) }
+    action place(item: int, at: int, column: Column) {
+        move(item, column, at)
+        return {moved: moved + 1}
+    }
+    action heard() => {moved: moved + 1}
+    action erase(item: int) { let gone = Task->delete(item) }
+    action fetch() {
+        let rows = columns()->map(fn(column) => tasks(column)->map(fn(task) => [named(column), task.title, task.text]))->flatten()
+        component.download("board.csv", csv.encode([["Column", "Title", "Text"]]->union(rows)).text->toBytes())
+    }
+
+    ```html
+    <div on:keydown.ctrl.k.page={start} on:every.30s={draw} on:done.Card.send={heard}>
+    <p><label>Search <input type="search" bind.live={query} bind.address></label> <button on:click={draw}>Search</button>
+    <button on:click={fetch}>Export</button> <button on:click={start}>New task</button></p>
+    <k:if adding>
+    <form on:submit={add} on:keydown.escape={stop}>
+    <p><label>New task <input bind={title} autofocus></label> {error(title)} <button>Add</button></p>
+    </form>
+    <button on:click={stop}>Close</button>
+    </k:if>
+    <div class="columns"><k:for column in columns()>
+    <section><h2>{named(column)}</h2>
+    <ul class="column" aria-label="{named(column)}" on:sort.task={place(column: column)}>
+    <k:for task in tasks(column, query)><li drag.task={task.id}>{Card(id: task.id, title: task.title, text: task.text, column: column)}</li></k:for>
+    </ul></section>
+    </k:for></div>
+    <p class="bin" on:drop.task={erase}>Drop a task here to remove it</p>
+    <p id="moved" role="status">{moved} moves since you came</p>
+    <p hidden data-show="offline">No connection. What you do now is not saved.</p>
+    </div>
+    ```
+}
+
+// Its figures are read only when somebody scrolls to them.
+component Figures {
+    ```html
+    <ul><k:for column in columns()><li>{named(column)}: {Task->where(.column == column)->count()}</li></k:for></ul>
+    ```
+}
+
+view Shell(title: string, content: view.Html) {
+    ```html
+    <!doctype html>
+    <html lang="en"><head><meta charset="utf-8"><title>{title}</title><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="/static/board.css"></head>
+    <body><nav><a href="/">Board</a> <a href="/done">Done</a></nav><main><h1>{title}</h1>{content}</main>{component.links()}</body></html>
+    ```
+}
+
+view BoardPage(query: string) {
+    ```html
+    {Board(query: query)}<h2>Figures</h2>{Figures(later: "Show the figures")}
+    ```
+}
+
+view DonePage() {
+    ```html
+    <ul><k:for task in tasks(Column.done)><li>{task.title}</li></k:for></ul>
+    ```
+}
+
+export fn board(query: string = ""): view.Html => Shell("Board", BoardPage(query))
+
+export fn done(): view.Html => Shell("Done", DonePage())

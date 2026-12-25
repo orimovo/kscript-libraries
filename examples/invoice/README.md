@@ -13,7 +13,7 @@ Run it from the root of this repository.
 ```sh
 app=$(mktemp -d)
 cp -R examples/invoice/. "$app/"
-for name in document html http i18n invoice io latex markdown middleware pdf policy query router routes view web word zip; do cp -R "libraries/kscript-$name" "$app/"; done
+for name in component document html http i18n invoice io latex markdown middleware pdf policy query router routes view web word zip; do cp -R "libraries/kscript-$name" "$app/"; done
 cd "$app"
 kscript save.kscript --edit .
 kscript serve main.kscript

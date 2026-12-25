@@ -5,9 +5,11 @@ export interface Context { request: http.Request, status: http.StatusCode, name:
 /// `headers`, `cookies` and `expose` pass to kscript/http, which checks them.
 /// With a `fileName` the reply is a file: the bytes in `data`, or else the
 /// file below the `--read` folder in `file`. `show` opens it in the browser.
+/// `asset` is the start of the path of a file of the `--public` folder. Only
+/// kscript/routes writes it: return `routes.files` for such a file.
 export interface Response {
     status: http.StatusCode, body: string, contentType: string, allow: string, location?: string, setCookie?: string, headers?: map, cookies?: list<http.Cookie>, expose?: bool,
-    fileName?: string, data?: bytes, file?: http.File, show?: bool
+    fileName?: string, data?: bytes, file?: http.File, show?: bool, asset?: string
 }
 
 /// The value type a form rule converts a field to.

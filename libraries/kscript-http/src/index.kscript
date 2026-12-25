@@ -43,6 +43,25 @@ fn rejected(status: StatusCode, method: string = ""): Request {
     return {status: status, method: method, path: "", query: "", headers: {}, body: ""}
 }
 
+// The values that the `http` object of the application's kscript.json gives a
+// key. The compiler fixes them, so a library cannot add to them.
+fn listed(key: string): list<string> {
+    let policy = hostPolicy()
+    var values: list<string> = []
+    // Without the key no line is looked at.
+    if policy == "" or not policy->contains(key) { return values }
+    for line in policy->split("\n") {
+        if line->startsWith(key + "\t") { values = values->push(line->slice(key.length + 1)) }
+    }
+    return values
+}
+
+// A size in bytes, or `usual` when kscript.json has none.
+fn limit(key: string, usual: int): int {
+    let given = listed(key)
+    return given.length == 0 ? usual : given[0]->toInt()
+}
+
 /// A file that came with a form. Name one in the type a handler takes, or a
 /// struct of your own with its limits:
 /// `struct Photo with [http.Upload] { rule size <= 5000000 }`. Only this
@@ -204,7 +223,7 @@ fn parted(found: list): list<Part>? {
 }
 
 fn ended(request: Request, status: StatusCode): Request {
-    return {status: status, method: request.method, path: request.path, query: request.query, headers: request.headers, body: ""}
+    return {status: status, method: request.method, path: request.path, query: request.query, headers: request.headers, body: "", ip: request.ip, scheme: request.scheme, visitor: request.visitor, crossSite: request.crossSite}
 }
 
 /// Reads the form that `waiting` tells of. `receive(largest)` and `routes` do
@@ -222,8 +241,12 @@ export fn accept(request: Request): Request {
     let found = hostBodyParts(mark)
     let parts = found->type() == "list" ? parted(found) : null
     if parts == null { return ended(request, badRequest) }
-    return {status: ok, method: request.method, path: request.path, query: request.query, headers: request.headers, body: "", parts: parts}
+    return {status: ok, method: request.method, path: request.path, query: request.query, headers: request.headers, body: "", parts: parts, ip: request.ip, scheme: request.scheme, visitor: request.visitor, crossSite: request.crossSite}
 }
+
+// What a text body in memory holds at most: one value is 1 MiB, and a request is
+// its head as well.
+fn usualBody(): int => 917504
 
 /// Takes one request. A form with files that is larger than 1 MiB is refused
 /// with 413 unless it holds at most `largest` bytes: see `accept`.
@@ -253,87 +276,74 @@ export fn receive(largest: int = 0): Request {
         headers = headers->set(name, raw->trim())
     }
     if not validHost(headers->get("host", "")) { return rejected(badRequest, method) }
-    if headers->has("expect") { return rejected(expectationFailed, method) }
-    var size = 0
-    let length = headers->get("content-length", null)
-    if length != null {
-        if not decimal(length) { return rejected(badRequest, method) }
-        if length.length > 10 { return rejected(contentTooLarge, method) }
-        size = length->toInt()
-        if size > 0 and (method == Method.GET or method == Method.HEAD) { return rejected(badRequest, method) }
-    }
-    if not supported { return rejected(methodNotAllowed, method) }
     var path = target
     var query = ""
     if target->contains("?") {
         path = target->before("?")
         query = target->after("?")
     }
+    // The host adds who asks: `ip`, `scheme` and `visitor`.
+    var asked = hostPeer({status: ok, method: method, path: path, query: query, headers: headers, body: ""})
+    if method != Method.GET and crossSite(method, path, headers) { asked = asked->set("crossSite", true) }
+    // From here a refusal knows who asked, so a page of another site can read it.
+    fn refusal(status: StatusCode): Request => asked->set("status", status)
+    if headers->has("expect") { return refusal(expectationFailed) }
+    var size = 0
+    let length = headers->get("content-length", null)
+    if length != null {
+        if not decimal(length) { return refusal(badRequest) }
+        if length.length > 10 { return refusal(contentTooLarge) }
+        size = length->toInt()
+        if size > 0 and (method == Method.GET or method == Method.HEAD) { return refusal(badRequest) }
+    }
+    if not supported { return refusal(methodNotAllowed) }
     let mark = size == 0 ? "" : boundary(headers)
-    if mark == null { return rejected(badRequest, method) }
+    if mark == null { return refusal(badRequest) }
+    if size > 0 {
+        let allowed = mark == "" ? limit("bodyLimit", usualBody()) : limit("uploadLimit", 1073741824)
+        if size > allowed {
+            hostTell("{method} {path} sent {size} bytes and {mark == "" ? "bodyLimit" : "uploadLimit"} allows {allowed}. It is in http of kscript.json", false)
+            return refusal(contentTooLarge)
+        }
+    }
     if size > 1048576 {
-        if mark == "" or size > 1073741824 { return rejected(contentTooLarge, method) }
-        let form: Request = {status: contentTooLarge, method: method, path: path, query: query, headers: headers, body: "", waiting: size}
+        let form: Request = refusal(contentTooLarge)->set("waiting", size)
         // It is there when the program begins again.
         return size <= largest or hostBodyParts(mark) != false ? accept(form) : form
     }
-    // One value holds 1 MiB, and a request is its head as well.
-    if mark == "" and size > 917504 { return rejected(contentTooLarge, method) }
     if mark == "" and (size == 0 or textual(headers)) {
         let body = hostReceiveBytes(size)
-        if body == null { return rejected(badRequest, method) }
-        return {status: ok, method: method, path: path, query: query, headers: headers, body: body}
+        if body == null { return refusal(badRequest) }
+        return body == "" ? asked : asked->set("body", body)
     }
     let raw = hostReceiveRaw(size)
-    if raw == null { return rejected(badRequest, method) }
+    if raw == null { return refusal(badRequest) }
     if mark != "" {
         let found = hostBodyParts(mark)
         let parts = found->type() == "list" ? parted(found) : null
-        if parts == null { return rejected(badRequest, method) }
-        return {status: ok, method: method, path: path, query: query, headers: headers, body: "", parts: parts}
+        if parts == null { return refusal(badRequest) }
+        return asked->set("parts", parts)
     }
     let text = raw->utf8Text()
-    if text == null { return {status: ok, method: method, path: path, query: query, headers: headers, body: "", bytes: raw} }
-    return {status: ok, method: method, path: path, query: query, headers: headers, body: text}
+    return text == null ? asked->set("bytes", raw) : asked->set("body", text)
 }
 
+/// Names the route of this request for the log of the server, such as
+/// `/books/:id`. `routes` does it, and the log never has the address itself.
+@internal
+export fn routed(pattern: string): bool => hostRoute(pattern)
+
+/// The scheme and host of this request, such as `https://shop.example.com`,
+/// for a link in a mail. Behind a proxy it needs `--trust-proxy`.
+export fn origin(self: Request): string => "{self.scheme ?? "http"}://{self.headers->get("host", "localhost")}"
+
+// The status line. A status that nobody registered has no words of its own.
 fn reason(status: int): string {
     if status == ok { return "200 OK" }
-    if status == created { return "201 Created" }
-    if status == accepted { return "202 Accepted" }
-    if status == noContent { return "204 No Content" }
-    if status == found { return "302 Found" }
-    if status == seeOther { return "303 See Other" }
-    if status == temporaryRedirect { return "307 Temporary Redirect" }
-    if status == permanentRedirect { return "308 Permanent Redirect" }
-    if status == badRequest { return "400 Bad Request" }
-    if status == unauthorized { return "401 Unauthorized" }
-    if status == 402 { return "402 Payment Required" }
-    if status == forbidden { return "403 Forbidden" }
-    if status == notFound { return "404 Not Found" }
-    if status == methodNotAllowed { return "405 Method Not Allowed" }
-    if status == 406 { return "406 Not Acceptable" }
-    if status == 408 { return "408 Request Timeout" }
-    if status == conflict { return "409 Conflict" }
-    if status == 410 { return "410 Gone" }
-    if status == 412 { return "412 Precondition Failed" }
-    if status == contentTooLarge { return "413 Content Too Large" }
-    if status == uriTooLong { return "414 URI Too Long" }
-    if status == unsupportedMediaType { return "415 Unsupported Media Type" }
-    if status == expectationFailed { return "417 Expectation Failed" }
-    if status == unprocessableContent { return "422 Unprocessable Content" }
-    if status == 423 { return "423 Locked" }
-    if status == 428 { return "428 Precondition Required" }
-    if status == tooManyRequests { return "429 Too Many Requests" }
-    if status == requestHeaderFieldsTooLarge { return "431 Request Header Fields Too Large" }
-    if status == 451 { return "451 Unavailable For Legal Reasons" }
-    if status == internalServerError { return "500 Internal Server Error" }
-    if status == 501 { return "501 Not Implemented" }
-    if status == 502 { return "502 Bad Gateway" }
-    if status == serviceUnavailable { return "503 Service Unavailable" }
-    if status == 504 { return "504 Gateway Timeout" }
-    if status < badRequest { return "" }
-    return status < internalServerError ? "{status} Client Error" : "{status} Server Error"
+    // One text and not a map, which every program would hold in memory.
+    let words = "\n201 Created\n202 Accepted\n203 Non-Authoritative Information\n204 No Content\n205 Reset Content\n206 Partial Content\n207 Multi-Status\n208 Already Reported\n226 IM Used\n300 Multiple Choices\n301 Moved Permanently\n302 Found\n303 See Other\n304 Not Modified\n305 Use Proxy\n307 Temporary Redirect\n308 Permanent Redirect\n400 Bad Request\n401 Unauthorized\n402 Payment Required\n403 Forbidden\n404 Not Found\n405 Method Not Allowed\n406 Not Acceptable\n407 Proxy Authentication Required\n408 Request Timeout\n409 Conflict\n410 Gone\n411 Length Required\n412 Precondition Failed\n413 Content Too Large\n414 URI Too Long\n415 Unsupported Media Type\n416 Range Not Satisfiable\n417 Expectation Failed\n421 Misdirected Request\n422 Unprocessable Content\n423 Locked\n424 Failed Dependency\n425 Too Early\n426 Upgrade Required\n428 Precondition Required\n429 Too Many Requests\n431 Request Header Fields Too Large\n451 Unavailable For Legal Reasons\n500 Internal Server Error\n501 Not Implemented\n502 Bad Gateway\n503 Service Unavailable\n504 Gateway Timeout\n505 HTTP Version Not Supported\n506 Variant Also Negotiates\n507 Insufficient Storage\n508 Loop Detected\n511 Network Authentication Required\n"
+    let after = words->after("\n{status} ")
+    return after == words ? "{status} " : "{status} {after->before("\n")}"
 }
 
 // Only a canonical host-only session cookie may cross this boundary.
@@ -350,6 +360,10 @@ fn validLocation(value: string): bool {
     return true
 }
 
+/// Whether text is a path of this site, such as `/books?page=2`, so that a
+/// redirect there stays here. A browser reads `//` and a backslash as a host.
+export fn isLocalPath(value: string): bool => validLocation(value)
+
 fn validSessionCookie(value: string): bool {
     if value.length > 180 { return false }
     let parts = value->split("; ")
@@ -362,11 +376,12 @@ fn validSessionCookie(value: string): bool {
     return id.length == 64 and id->containsOnly("0123456789abcdef")
 }
 
-// The compiler fixes these lines from the root manifest's `http` object. A
-// library cannot add to them.
-fn declared(key: string, value: string): bool {
-    let policy = hostPolicy()
-    return "{key}\t{value}" in policy->split("\n")
+fn declared(key: string, value: string): bool => value in listed(key)
+
+// Ends this answer. Only the developer's own terminal says why.
+fn refuse(why: string) {
+    hostTell(why, false)
+    throw HttpResponse why
 }
 
 // A redirect stays on this origin unless the root manifest lists the https
@@ -394,49 +409,95 @@ fn validChallenge(value: string): bool {
     return (parts[0] == "Bearer realm=" or parts[0] == "Basic realm=") and parts[1] != "" and not parts[1]->contains("\\")
 }
 
-// Returns the accepted headers under lowercase names. Host-owned names such
-// as framing, length, connection, content type and Set-Cookie are not listed,
-// so they are refused with every other unknown name. Policy headers accept
-// the strict value or one the root manifest declares.
+// The headers of kscript.json for every answer, as `{name in lowercase: [name, value]}`.
+fn siteHeaders(): map {
+    var found = {}
+    for line in listed("headers") { found = found->set(line->before(":")->lower(), [line->before(":"), line->after(": ")]) }
+    return found
+}
+
+// Why an answer cannot set this header, or an empty text.
+fn reserved(name: string, status: StatusCode): string {
+    if name->startsWith("access-control-") or name == "cross-origin-resource-policy" => return "is set by corsOrigins in kscript.json"
+    if name in ["connection", "keep-alive", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade", "content-length", "date", "server"] => return "is set by the server"
+    if name == "allow" and status == methodNotAllowed => return "is set by the server"
+    if name == "content-type" => return "is set with type:, such as routes.text(body, type: \"text/csv\")"
+    if name == "set-cookie" => return "is set with addCookie"
+    if name in ["location", "refresh"] => return "is set by returning a redirect"
+    if name == "x-content-type-options" => return "is always nosniff"
+    if name == "x-frame-options" => return "gives way to frame-ancestors in Content-Security-Policy"
+    return ""
+}
+
+// Another site learns nothing. With `no-referrer` a browser would write
+// `Origin: null` on the forms of this site too, and `crossSite` refuses that.
+fn referrers(): string => "same-origin"
+
+// The headers an answer may set, as `siteHeaders` has them. A policy header
+// takes the strict value or one that kscript.json declares.
 fn checkedHeaders(headers: map, status: StatusCode): map {
     var checked = {}
+    if headers->isEmpty() => return checked
+    let site = siteHeaders()
+    let policies = {
+        "content-security-policy": ["default-src 'none'", "contentSecurityPolicy"], "cache-control": ["no-store", "cacheControl"],
+        "referrer-policy": [referrers(), "referrerPolicy"], "cross-origin-opener-policy": ["same-origin", "openerPolicy"],
+        "permissions-policy": ["camera=(), microphone=(), geolocation=()", "permissionsPolicy"]
+    }
     for key, value in headers {
         let name = key->lower()
-        if checked->has(name) => throw HttpResponse "Duplicate response header"
-        if value->type() != "string" => throw HttpResponse "Response header values must be text"
-        let text = "{value}"
-        if text == "" or text.length > 4096 or not printable(text) => throw HttpResponse "Invalid response header value"
-        var accepted = false
-        if name == "content-security-policy" {
-            accepted = text == "default-src 'none'" or declared("contentSecurityPolicy", text)
-        } else if name == "cache-control" {
-            accepted = text == "no-store" or declared("cacheControl", text)
-        } else if name == "referrer-policy" {
-            accepted = text == "no-referrer" or declared("referrerPolicy", text)
-        } else if name == "cross-origin-opener-policy" {
-            accepted = text == "same-origin" or declared("openerPolicy", text)
-        } else if name == "permissions-policy" {
-            accepted = text == "camera=(), microphone=(), geolocation=()" or declared("permissionsPolicy", text)
+        if key.length > 64 or not token(key->replace("_", "-")) => refuse("A header name has letters, digits, - and _")
+        if checked->has(name) => refuse("The header {key} is set twice")
+        let text: string = value->type() == "string" ? value : ""
+        if text == "" or text.length > 4096 or not printable(text) or text->trim() != text => refuse("The header {key} needs a text of visible ASCII, up to 4096 characters")
+        let why = reserved(name, status)
+        if why != "" => refuse("The header {key} {why}")
+        if policies->has(name) {
+            let policy = policies[name]
+            let given: list = site->get(name, ["", ""])
+            if text != policy[0] and text != given[1] and not (name == "referrer-policy" and text == "no-referrer") and not declared(policy[1], text) => refuse("The header {key} needs this value in {policy[1]} of http in kscript.json")
         } else if name in ["retry-after", "ratelimit-limit", "ratelimit-remaining", "ratelimit-reset"] {
-            accepted = text.length <= 9 and decimal(text)
-        } else if name in ["ratelimit", "ratelimit-policy"] {
-            accepted = text.length <= 256
-        } else if name == "www-authenticate" {
-            accepted = status == unauthorized and validChallenge(text)
+            if text.length > 9 or not decimal(text) => refuse("The header {key} needs a whole number")
+        } else if name == "www-authenticate" and (status != unauthorized or not validChallenge(text)) {
+            refuse("The header {key} belongs to a 401 and reads Bearer realm=\"name\" or Basic realm=\"name\"")
         }
-        if not accepted => throw HttpResponse "Response header is not allowed"
-        checked = checked->set(name, text)
+        checked = checked->set(name, [key, text])
     }
     return checked
 }
 
-fn headerName(name: string): string {
-    if name == "retry-after" => return "Retry-After"
-    if name == "ratelimit" => return "RateLimit"
-    if name == "ratelimit-limit" => return "RateLimit-Limit"
-    if name == "ratelimit-remaining" => return "RateLimit-Remaining"
-    if name == "ratelimit-reset" => return "RateLimit-Reset"
-    return "RateLimit-Policy"
+// Whether this origin of `corsOrigins` counts for this request. One on this
+// computer is for developing only.
+fn trusted(path: string, origin: string): bool {
+    let origins = listed("corsOrigins")
+    if origins.length == 0 or origin == "" => return false
+    let paths = listed("corsPaths")
+    if paths.length > 0 and paths->count(fn(start) => start == "/" or path === start or path->startsWith(start + "/")) == 0 => return false
+    if "*" in origins => return true
+    if not (origin in origins) => return false
+    let host = origin->after("://")
+    let local = ["localhost", "127.0.0.1", "[::1]"]->count(fn(name) => host == name or host->startsWith(name + ":")) > 0
+    return not local or hostTell("", false)
+}
+
+// Whether a page of another site made the visitor's browser send this, so that
+// it must not change anything. Reading is always allowed: the browser keeps the
+// answer from the other page. An origin of `corsOrigins` is as good as this
+// site, with a cookie only where `corsCredentials` lets it send one.
+fn crossSite(method: string, path: string, headers: map): bool {
+    if method in [Method.GET, Method.HEAD, Method.OPTIONS] => return false
+    let site = headers->get("sec-fetch-site", "")
+    if site in ["same-origin", "none"] => return false
+    let origin: string = headers->get("origin", "")
+    if site == "" {
+        // Not a browser, or one that says nothing about it.
+        if origin == "" => return false
+        let usual = origin->startsWith("https://") ? ":443" : ":80"
+        let host: string = headers->get("host", "")->lower()
+        let plain = host->endsWith(usual) ? host->slice(0, host.length - usual.length) : host
+        if plain != "" and (origin == "https://" + plain or origin == "http://" + plain) => return false
+    }
+    return not trusted(path, origin) or (headers->has("cookie") and not declared("corsCredentials", "true"))
 }
 
 // The root manifest can hold both sign-in cookies to Strict. It never loosens
@@ -472,7 +533,9 @@ fn cookieLines(cookies: list<Cookie>): string {
         // The kscript/oidc session. Its login cookie must stay Lax.
         if name == "__Host-oidc-session" and strictSessions() { site = SameSite.Strict }
         let hidden: bool = cookie.httpOnly ?? true
-        var line = "Set-Cookie: {name}={value}; Path=/; Max-Age={age}; Secure; SameSite={site}"
+        let plain = cookie.secure == false
+        if plain and not isDeveloping() => throw HttpResponse "A cookie without Secure is for developing on this computer"
+        var line = "Set-Cookie: {name}={value}; Path=/; Max-Age={age}{plain ? "" : "; Secure"}; SameSite={site}"
         if hidden { line += "; HttpOnly" }
         if domain != "" { line += "; Domain={domain}" }
         lines += line + "\r\n"
@@ -480,27 +543,110 @@ fn cookieLines(cookies: list<Cookie>): string {
     return lines
 }
 
-// What every reply says after its status line. The caller adds what describes
-// its own body.
-fn opening(status: StatusCode, headers: map, frame: string, security: string, cookies: list<Cookie>, setCookie: string): string {
-    let serverError = status >= internalServerError
-    let custom = checkedHeaders(headers, status)
-    // A server error keeps the strict policy whatever the handler asked for.
-    let policy = serverError ? {} : custom
-    let cache: string = policy->get("cache-control", "no-store")
-    let referrer: string = policy->get("referrer-policy", "no-referrer")
-    let opener: string = policy->get("cross-origin-opener-policy", "same-origin")
-    let permissions: string = policy->get("permissions-policy", "camera=(), microphone=(), geolocation=()")
-    let content: string = policy->get("content-security-policy", security)
-    var fields = "Connection: close\r\nCache-Control: {cache}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: {referrer}\r\nCross-Origin-Resource-Policy: same-origin\r\nCross-Origin-Opener-Policy: {opener}\r\nPermissions-Policy: {permissions}\r\nX-Frame-Options: {frame}\r\nContent-Security-Policy: {content}\r\n"
-    for name, value in custom {
-        if name in ["retry-after", "ratelimit", "ratelimit-limit", "ratelimit-remaining", "ratelimit-reset", "ratelimit-policy"] {
-            fields += "{headerName(name)}: {value}\r\n"
+/// Adds a cookie to the answer of this request, whichever function sends it. A
+/// later one with the same name and domain takes its place, and a server error
+/// sends none. At most 8. Throws once the answer has been sent.
+export fn addCookie(cookie: Cookie) {
+    let line = cookieLines([cookie])
+    if not hostCookie("{cookie.name};{cookie.domain ?? ""}", line) => throw HttpResponse "No cookie can be added: the answer has been sent, or has 8 already"
+}
+
+/// The value of a cookie that this request has added until now.
+@internal
+export fn addedCookie(name: string): string? {
+    for line in hostCookies()->split("\r\n") {
+        if line->startsWith("Set-Cookie: {name}=") => return line->after("=")->before(";")
+    }
+    return null
+}
+
+/// Whether this request can still be answered.
+@internal
+export fn isOpen(): bool => hostCookie("", "")
+
+/// The value of a cookie of this request. Null when it is missing or came twice.
+export fn cookie(self: Request, name: string): string? {
+    var found: string? = null
+    for part in self.headers->get("cookie", "")->split(";") {
+        let pair = part->trim()
+        if pair->startsWith(name + "=") {
+            if found != null => return null
+            found = pair->slice(name.length + 1)
         }
     }
-    let extra = cookieLines(cookies)
+    return found
+}
+
+/// Whether the person who writes this site is asking, on the same computer.
+/// Never true for a built program.
+export fn isDeveloping(): bool => hostTell("", false)
+
+// The value of a policy header: the answer's own, then the one of kscript.json.
+fn chosen(own: map, site: map, name: string, strict: string): string {
+    let given: list? = own->get(name, null) ?? site->get(name, null)
+    return given == null ? strict : given[1]
+}
+
+// What every reply says after its status line. The caller adds what describes
+// its own body. The answer's own header comes before one of kscript.json.
+fn opening(request: Request, status: StatusCode, headers: map, frame: string, security: string, cookies: list<Cookie>, setCookie: string, page: bool = false, file: string? = null): string {
+    let serverError = status >= internalServerError
+    let extra = cookies.length == 0 ? hostCookies() : hostCookies() + cookieLines(cookies)
+    var cache = "no-store"
+    var referrer = referrers()
+    var opener = "same-origin"
+    var permissions = "camera=(), microphone=(), geolocation=()"
+    var content = security
+    var resource = "same-origin"
+    var challenge = "Bearer"
+    var more = ""
+    // Only a header of the answer, or `headers` or `corsOrigins` in
+    // kscript.json, changes a line above or adds one.
+    let policy = hostPolicy()
+    if not headers->isEmpty() or (policy != "" and (policy->contains("headers\t") or policy->contains("corsOrigins\t"))) {
+        let own = checkedHeaders(headers, status)
+        let site = siteHeaders()
+        // A server error keeps the strict policy whatever the handler asked for.
+        if not serverError {
+            cache = chosen(own, site, "cache-control", cache)
+            referrer = chosen(own, site, "referrer-policy", referrer)
+            opener = chosen(own, site, "cross-origin-opener-policy", opener)
+            permissions = chosen(own, site, "permissions-policy", permissions)
+            // The policy of the whole site is for its pages.
+            if page or own->has("content-security-policy") { content = chosen(own, site, "content-security-policy", security) }
+        }
+        // A cache-control of the answer itself is refused, not quietly replaced.
+        if (extra != "" or setCookie != "") and own->has("cache-control") and not cache->contains("no-store") and not cache->startsWith("private") { refuse("A cookie needs a Cache-Control of no-store or private") }
+        let written = ["content-security-policy", "cache-control", "referrer-policy", "cross-origin-opener-policy", "permissions-policy", "www-authenticate", "vary"]
+        var names: list<string> = []
+        for name, value in own {
+            if not (name in written) {
+                more += "{value[0]}: {value[1]}\r\n"
+                names = names->push(value[0])
+            }
+        }
+        for name, value in site {
+            if not (name in written) and not own->has(name) { more += "{value[0]}: {value[1]}\r\n" }
+        }
+        let from: string = request.headers->get("origin", "")
+        let readable = trusted(request.path, from)
+        let varies: list = own->get("vary", null) ?? site->get("vary", ["", ""])
+        let across = listed("corsOrigins")
+        let vary = across.length == 0 ? varies[1] : (varies[1] == "" ? "Origin" : varies[1] + ", Origin")
+        if vary != "" { more += "Vary: {vary}\r\n" }
+        if readable {
+            resource = "cross-origin"
+            more += "Access-Control-Allow-Origin: {"*" in across ? "*" : from}\r\n"
+            if declared("corsCredentials", "true") { more += "Access-Control-Allow-Credentials: true\r\n" }
+            if names.length > 0 { more += "Access-Control-Expose-Headers: {names->join(", ")}\r\n" }
+        }
+        let asks: list = own->get("www-authenticate", ["", challenge])
+        challenge = asks[1]
+    }
     // A shared cache must never store a reply that sets a cookie.
-    if (extra != "" or setCookie != "") and not cache->contains("no-store") and not cache->startsWith("private") => throw HttpResponse "A cookie needs no-store or private caching"
+    if (extra != "" or setCookie != "") and not cache->contains("no-store") and not cache->startsWith("private") { cache = "no-store" }
+    if file != null { cache = extra == "" ? file : "no-store" }
+    var fields = "Connection: close\r\nCache-Control: {cache}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: {referrer}\r\nCross-Origin-Resource-Policy: {resource}\r\nCross-Origin-Opener-Policy: {opener}\r\nPermissions-Policy: {permissions}\r\nX-Frame-Options: {frame}\r\nContent-Security-Policy: {content}\r\n{more}"
     if not serverError { fields += extra }
     if setCookie != "" {
         if not validSessionCookie(setCookie) => throw HttpResponse "Invalid session cookie"
@@ -508,32 +654,60 @@ fn opening(status: StatusCode, headers: map, frame: string, security: string, co
     }
     // The default bearer challenge names no realm and carries no detail.
     if status == unauthorized {
-        let challenge: string = custom->get("www-authenticate", "Bearer")
         fields += "WWW-Authenticate: {challenge}\r\n"
     }
     return fields
 }
 
-fn redirects(status: StatusCode): bool => status in [found, seeOther, temporaryRedirect, permanentRedirect]
+// Answers OPTIONS on a path that has other methods. A browser asks so before a
+// page of another site may send anything but a plain form.
+fn options(request: Request, allow: string): bool {
+    let fields = opening(request, noContent, {}, "DENY", "default-src 'none'", [], "")
+    var more = "Allow: {allow}{"OPTIONS" in allow->split(", ") ? "" : ", OPTIONS"}\r\n"
+    if isPreflight(request) {
+        let names = ["Authorization", "Content-Type"]->union(listed("corsHeaders"))->join(", ")
+        more = trusted(request.path, request.headers->get("origin", "")) ? "Access-Control-Allow-Methods: {allow}\r\nAccess-Control-Allow-Headers: {names}\r\nAccess-Control-Max-Age: 600\r\n" : ""
+    }
+    return hostSend("HTTP/1.1 204 No Content\r\n{fields}{more}\r\n")
+}
 
-export type ContentType with [string] { oneOf: ["text/plain", "text/html", "application/json", "application/xml"] }
+/// Whether a browser asks what a page of another site may send here. No
+/// handler and no guard sees such a request.
+export fn isPreflight(self: Request): bool => self.method == Method.OPTIONS and self.headers->has("origin") and self.headers->has("access-control-request-method")
+
+fn redirects(status: StatusCode): bool => status in [movedPermanently, found, seeOther, temporaryRedirect, permanentRedirect]
+
+// `text/calendar` or `text/csv; charset=utf-8`.
+fn validType(value: string): bool {
+    let media = value->before(";")
+    let parts = media->trim()->split("/")
+    if value.length > 256 or parts.length != 2 or not printable(value) or value->trim() != value => return false
+    let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$&^_.+-"
+    return parts[0] != "" and parts[1] != "" and parts[0]->containsOnly(letters) and parts[1]->containsOnly(letters)
+}
 
 /// `headers` and `cookies` add to the fixed protections. `expose` sends the
 /// JSON or plain text of a deliberate server error. Without it that stays generic.
-export fn respond(request: Request, status: StatusCode, body: string = "", contentType: ContentType = "text/plain", allow: string = "GET, HEAD", setCookie: string = "", components: bool = false, location: string = "", headers?: map, cookies?: list<Cookie>, expose: bool = false): bool {
+export fn respond(request: Request, status: StatusCode, body: string = "", contentType: string = "text/plain", allow: string = "GET, HEAD", setCookie: string = "", components: bool = false, location: string = "", headers?: map, cookies?: list<Cookie>, expose: bool = false): bool {
+    if status < ok => refuse("An answer has a status from 200 to 599")
+    let usual = contentType == "text/plain" or contentType == "text/html" or contentType == "application/json"
+    if not usual and not validType(contentType) => refuse("A type reads like text/calendar or text/csv; charset=utf-8")
+    if status == forbidden and request.crossSite == true { hostTell("Request refused: crossSite", true) }
+    if status == methodNotAllowed and request.status == ok and request.method == Method.OPTIONS => return options(request, allow)
     let line = reason(status)
-    if line == "" => throw HttpResponse "Unsupported response status"
     // Neither application diagnostics nor session changes belong on a failed
     // server response. A HEAD reply describes the same public representation.
     // `expose` is a deliberate public body and changes nothing else.
     let serverError = status >= internalServerError
-    if expose and (not serverError or not (contentType in ["application/json", "text/plain"]) or body == "") => throw HttpResponse "Only a server error can expose JSON or plain text"
+    let media = usual ? contentType : contentType->before(";")->trim()->lower()
+    if expose and (not serverError or not (media in ["application/json", "text/plain"]) or body == "") => throw HttpResponse "Only a server error can expose JSON or plain text"
     let failed = serverError and not expose
     let mime = failed ? "text/plain" : contentType
-    if components and contentType != "text/html" => throw HttpResponse "Components require HTML"
+    if components and media != "text/html" => throw HttpResponse "Components require HTML"
     var frame = "DENY"
     var security = "default-src 'none'"
-    if mime == "text/html" {
+    let page = not failed and media == "text/html"
+    if page {
         if components {
             frame = "SAMEORIGIN"
             security = "default-src 'none'; frame-src 'self'; frame-ancestors 'self'; form-action 'self'; base-uri 'none'"
@@ -541,7 +715,7 @@ export fn respond(request: Request, status: StatusCode, body: string = "", conte
             security = "default-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
         }
     }
-    var fields = opening(status, headers ?? {}, frame, security, cookies ?? [], setCookie)
+    var fields = opening(request, status, headers ?? {}, frame, security, cookies ?? [], setCookie, page)
     if status == methodNotAllowed {
         if allow.length > 128 => throw HttpResponse "Allow header exceeds 128 characters"
         for item in allow->split(", ") {
@@ -554,18 +728,44 @@ export fn respond(request: Request, status: StatusCode, body: string = "", conte
     let redirect = redirects(status)
     if redirect != (location != "") => throw HttpResponse "A redirect needs exactly one Location"
     if redirect {
-        if not allowedLocation(location) => throw HttpResponse "Location must be a local path or a declared origin"
+        if not allowedLocation(location) => refuse("A redirect goes to a path of this site or to an origin in redirectOrigins of http in kscript.json")
         fields += "Location: {location}\r\n"
     }
-    if status == noContent {
-        if body != "" => throw HttpResponse "A 204 response cannot carry a body"
+    if status in [noContent, 205, 304] {
+        if body != "" => refuse("A {status} answer has no body")
         return hostSend("HTTP/1.1 {line}\r\n{fields}\r\n")
     }
-    let text = failed or (status >= badRequest and body == "") ? line : body
+    let text = failed or (status >= badRequest and body == "") ? line->trim() : body
     let size = hostByteLength(text)
-    let suffix = mime->startsWith("text/") ? "; charset=utf-8" : ""
+    let suffix = (usual ? mime : mime->lower())->startsWith("text/") and not mime->contains(";") ? "; charset=utf-8" : ""
     let payload = request.method == Method.HEAD ? "" : text
     return hostSend("HTTP/1.1 {line}\r\n{fields}Content-Type: {mime}{suffix}\r\nContent-Length: {size}\r\n\r\n{payload}")
+}
+
+/// The Content-Security-Policy of a page with a live component. It adds the
+/// scripts and requests of this site to the strict policy, and no inline script,
+/// other site or frame.
+export const livePolicy: string = "default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
+
+/// Answers with a page that holds a live component, under `livePolicy`. A policy
+/// in `headers` still counts first. The compiler lets only `kscript/routes` call
+/// this, so no handler chooses the wider policy for another page.
+export fn respondLive(request: Request, status: StatusCode, body: string, headers?: map, cookies?: list<Cookie>, setCookie: string = ""): bool {
+    // These have a strict policy or no page at all.
+    if status >= internalServerError or body == "" or reason(status) == "" or redirects(status) or status in [noContent, 205, 304, methodNotAllowed] => return respond(request, status, body, "text/html", setCookie: setCookie, headers: headers, cookies: cookies)
+    let fields = opening(request, status, headers ?? {}, "DENY", livePolicy, cookies ?? [], setCookie, true)
+    let size = hostByteLength(body)
+    let payload = request.method == Method.HEAD ? "" : body
+    return hostSend("HTTP/1.1 {reason(status)}\r\n{fields}Content-Type: text/html; charset=utf-8\r\nContent-Length: {size}\r\n\r\n{payload}")
+}
+
+/// Answers with the browser client of live components. The compiler lets only
+/// `kscript/routes` call this. `respondBytes` and `respondFile` never send a
+/// file that a browser runs, because a visitor may have sent it.
+export fn respondScript(request: Request, text: string, headers?: map): bool {
+    let fields = fileOpening(request, ok, false, headers, null, "")
+    let head = "HTTP/1.1 200 OK\r\n{fields}Content-Type: {mediaType("client.js")}\r\nContent-Length: {hostByteLength(text)}\r\n\r\n"
+    return hostSend(request.method == Method.HEAD ? head : head + text)
 }
 
 /// The type that goes with the end of a name, such as `application/pdf` for
@@ -579,8 +779,8 @@ export fn mediaType(name: string): string {
         txt: "text/plain; charset=utf-8", csv: "text/csv; charset=utf-8", md: "text/markdown; charset=utf-8",
         ics: "text/calendar; charset=utf-8", vcf: "text/vcard; charset=utf-8", json: "application/json", xml: "application/xml",
         html: "text/html; charset=utf-8", css: "text/css; charset=utf-8", js: "text/javascript; charset=utf-8",
-        mjs: "text/javascript; charset=utf-8", webmanifest: "application/manifest+json; charset=utf-8",
-        woff: "font/woff", woff2: "font/woff2",
+        mjs: "text/javascript; charset=utf-8", webmanifest: "application/manifest+json; charset=utf-8", map: "application/json",
+        woff: "font/woff", woff2: "font/woff2", ttf: "font/ttf", otf: "font/otf",
         zip: "application/zip", gz: "application/gzip", tar: "application/x-tar", "7z": "application/x-7z-compressed",
         docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -594,8 +794,17 @@ export fn mediaType(name: string): string {
 
 // A closed list, so a stray file is never served under a guessed type.
 fn fileType(name: string): string {
-    let site = ["css", "js", "mjs", "svg", "txt", "webmanifest", "woff2", "woff", "png", "webp", "jpg", "jpeg", "gif", "avif", "ico"]
-    return extension(name) in site ? mediaType(name) : ""
+    let site = [
+        "css", "js", "mjs", "map", "json", "xml", "webmanifest", "html", "txt", "md", "csv", "pdf", "zip", "svg", "png", "webp", "jpg", "jpeg",
+        "gif", "avif", "ico", "woff2", "woff", "ttf", "otf", "mp4", "webm", "mp3"
+    ]
+    // The source of a component is no page and no style sheet.
+    let source = name->endsWith(".ks.css") or name->endsWith(".ks.html")
+    // Settings that lie in the folder when all of the project is public.
+    let own = name->after("/", last)->startsWith("kscript.") or name->after("/", last)->startsWith("kscript-services")
+    if extension(name) in site and not source and not own { return mediaType(name) }
+    if name->contains(".") { hostTell("Not served: {name}. This type is never served", false) }
+    return ""
 }
 
 fn extension(name: string): string => name->contains(".") ? name->after(".", last)->lower() : ""
@@ -626,15 +835,22 @@ export fn cleanName(name: string, ending?: string): string {
 
 // What describes a file. The browser saves it, and one that shows it anyway
 // gets a page that can do nothing. `show` is for types that hold no script.
+// `<script src>` runs a download too, so a script never says that it is one:
+// with `nosniff` the browser then refuses it.
 fn describing(name: string, show: bool): string {
     let clean = cleanName(name)
     let shown = ["png", "jpg", "jpeg", "gif", "webp", "avif", "pdf", "mp3", "wav", "ogg", "m4a", "mp4", "webm", "txt"]
     if show and not (extension(clean) in shown) => throw HttpResponse "Only a picture, PDF, sound, video or plain text can be shown"
-    return "Content-Type: {mediaType(clean)}\r\nContent-Disposition: {show ? "inline" : "attachment"}; filename=\"{clean}\"\r\n"
+    let given = mediaType(clean)
+    let kind = given->contains("javascript") ? "application/octet-stream" : given
+    return "Content-Type: {kind}\r\nContent-Disposition: {show ? "inline" : "attachment"}; filename=\"{clean}\"\r\n"
 }
 
-fn fileOpening(status: StatusCode, show: bool, headers: map?, cookies: list<Cookie>?, setCookie: string): string {
-    return opening(status, headers ?? {}, "DENY", show ? "default-src 'none'" : "default-src 'none'; sandbox", cookies ?? [], setCookie)
+fn fileOpening(request: Request, status: StatusCode, show: bool, headers: map?, cookies: list<Cookie>?, setCookie: string): string {
+    for name in (headers ?? {})->keys() {
+        if name->lower() in ["content-disposition", "content-range", "accept-ranges", "etag"] => refuse("The header {name} comes with the file")
+    }
+    return opening(request, status, headers ?? {}, "DENY", show ? "default-src 'none'" : "default-src 'none'; sandbox", cookies ?? [], setCookie)
 }
 
 /// Answers with bytes the program made, such as an invoice as a PDF. The end
@@ -643,8 +859,8 @@ fn fileOpening(status: StatusCode, show: bool, headers: map?, cookies: list<Cook
 export fn respondBytes(request: Request, data: bytes, name: string, show: bool = false, status: StatusCode = ok, headers?: map, cookies?: list<Cookie>, setCookie: string = ""): bool {
     // As in `respond`, a failed server response has no body of its own.
     if status >= internalServerError => return respond(request, status, headers: headers ?? {})
-    if reason(status) == "" or redirects(status) or status in [noContent, methodNotAllowed] => throw HttpResponse "This status has no file"
-    let fields = fileOpening(status, show, headers, cookies, setCookie) + describing(name, show)
+    if status < ok or redirects(status) or status in [noContent, 205, 304, methodNotAllowed] => throw HttpResponse "This status has no file"
+    let fields = fileOpening(request, status, show, headers, cookies, setCookie) + describing(name, show)
     let head = "HTTP/1.1 {reason(status)}\r\n{fields}Content-Length: {data.length}\r\n\r\n"
     return request.method == Method.HEAD ? hostSend(head) : hostSend(head, data)
 }
@@ -679,6 +895,13 @@ fn wanted(value: string, size: int): list<int>? {
     return [from, (to >= size ? size : to + 1) - from]
 }
 
+// The part of a file that a request may have, and the line that says so.
+fn ranged(request: Request, tag: string, size: int): list<int>? {
+    let whole = request.method != Method.GET or request.headers->get("if-range", tag) != tag
+    return whole ? null : wanted(request.headers->get("range", ""), size)
+}
+fn span(part: list<int>?, size: int): string => part == null ? "200 OK" : "206 Partial Content\r\nContent-Range: bytes {part[0]}-{part[0] + part[1] - 1}/{size}"
+
 /// Answers with a file of any size from `file(name)`, and 404 for null. `name`
 /// is what the browser saves it as. A client may ask for a part, as a player
 /// does to jump ahead. A file that changed since `file(name)` answers 503.
@@ -687,16 +910,13 @@ export fn respondFile(request: Request, file: File?, name?: string, show: bool =
     let tag = "\"{file.changed}-{file.size}\""
     let common = "ETag: {tag}\r\nAccept-Ranges: bytes\r\n"
     let sent = request.headers
-    if request.method in [Method.GET, Method.HEAD] and matchesTag(sent->get("if-none-match", ""), tag) => return hostSend("HTTP/1.1 304 Not Modified\r\n{fileOpening(ok, show, headers, cookies, setCookie)}{common}\r\n")
-    let whole = request.method != Method.GET or sent->get("if-range", tag) != tag
-    let part = whole ? null : wanted(sent->get("range", ""), file.size)
+    if request.method in [Method.GET, Method.HEAD] and matchesTag(sent->get("if-none-match", ""), tag) => return hostSend("HTTP/1.1 304 Not Modified\r\n{fileOpening(request, ok, show, headers, cookies, setCookie)}{common}\r\n")
+    let part = ranged(request, tag, file.size)
     let from = part == null ? 0 : part[0]
     let length = part == null ? file.size : part[1]
-    let fields = fileOpening(ok, show, headers, cookies, setCookie) + common
+    let fields = fileOpening(request, ok, show, headers, cookies, setCookie) + common
     if part != null and length == 0 => return hostSend("HTTP/1.1 416 Range Not Satisfiable\r\n{fields}Content-Range: bytes */{file.size}\r\nContent-Length: 0\r\n\r\n")
-    let range = part == null ? "" : "Content-Range: bytes {from}-{from + length - 1}/{file.size}\r\n"
-    let line = part == null ? "200 OK" : "206 Partial Content"
-    let head = "HTTP/1.1 {line}\r\n{fields}{describing(name ?? file.name, show)}{range}Content-Length: {length}\r\n\r\n"
+    let head = "HTTP/1.1 {span(part, file.size)}\r\n{fields}{describing(name ?? file.name, show)}Content-Length: {length}\r\n\r\n"
     if request.method == Method.HEAD => return hostSend(head)
     return hostSendRange(head, file.name, from, length, file.size, file.changed) or respond(request, serviceUnavailable)
 }
@@ -721,10 +941,23 @@ fn matchesTag(value: string, tag: string): bool {
     return false
 }
 
+/// The start of a path that no route answers and that names a file of the
+/// `--public` folder: `/static/` for `/static/site.css` and `/` for
+/// `/robots.txt`. Null when there is no such file.
+@internal
+export fn publicFile(request: Request): string? {
+    let path = request.path
+    let prefix = path->startsWith("/static/") ? "/static/" : "/"
+    if request.status != ok or not (request.method in [Method.GET, Method.HEAD]) or not (path->after("/", last)->contains(".")) => return null
+    let name = path->slice(prefix.length)
+    return fileType(name) != "" and hostFileInfo("?" + name) != null ? prefix : null
+}
+
 /// Serves GET and HEAD for files below the `--public` grant. Returns false,
 /// sending nothing, when the request is outside `prefix`. Missing, refused and
-/// unknown file types are all 404.
-export fn serveFile(request: Request, prefix: string = "/static/"): bool {
+/// unknown file types are all 404. A client may ask for a part of a file, as a
+/// player does to jump ahead.
+export fn serveFile(request: Request, prefix: string = "/static/", headers?: map, cookies?: list<Cookie>): bool {
     if not prefix->startsWith("/") or not prefix->endsWith("/") => throw HttpRoute "A file prefix starts and ends with a slash"
     if request.status != ok or not request.path->startsWith(prefix) => return false
     if not (request.method in [Method.GET, Method.HEAD]) {
@@ -739,18 +972,32 @@ export fn serveFile(request: Request, prefix: string = "/static/"): bool {
         return true
     }
     let size: int = info->get("size", 0)
+    let changed: int = info->get("changed", 0)
+    // A large file has no hash.
     let sha256: string = info->get("sha256", "")
     let cache = versioned(request.query, sha256) ? "public, max-age=31536000, immutable" : "no-cache"
-    let tag = "\"sha256-{sha256->slice(0, 16)}\""
-    let fields = "Connection: close\r\nCache-Control: {cache}\r\nETag: {tag}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCross-Origin-Resource-Policy: same-origin\r\nCross-Origin-Opener-Policy: same-origin\r\nPermissions-Policy: camera=(), microphone=(), geolocation=()\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'none'\r\n"
+    let tag = sha256 == "" ? "\"{changed}-{size}\"" : "\"sha256-{sha256->slice(0, 16)}\""
+    let kind = extension(name)
+    // The policy of the site is for its pages and for a picture that can hold a script.
+    let page = kind in ["html", "svg"]
+    let policy = kind == "html" ? "default-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'" : "default-src 'none'"
+    let saved = kind in ["zip", "csv", "md"] ? "Content-Disposition: attachment\r\n" : ""
+    let fields = opening(request, ok, headers ?? {}, "DENY", policy, cookies ?? [], "", page, cache) + "ETag: {tag}\r\nAccept-Ranges: bytes\r\n{saved}"
     if matchesTag(request.headers->get("if-none-match", ""), tag) {
         if not hostSend("HTTP/1.1 304 Not Modified\r\n{fields}\r\n") => throw HttpWrite "Could not send response"
         return true
     }
-    let head = "HTTP/1.1 200 OK\r\n{fields}Content-Type: {mime}\r\nContent-Length: {size}\r\n\r\n"
+    let part = ranged(request, tag, size)
+    if part != null and part[1] == 0 {
+        if not hostSend("HTTP/1.1 416 Range Not Satisfiable\r\n{fields}Content-Range: bytes */{size}\r\nContent-Length: 0\r\n\r\n") => throw HttpWrite "Could not send response"
+        return true
+    }
+    let from = part == null ? 0 : part[0]
+    let length = part == null ? size : part[1]
+    let head = "HTTP/1.1 {span(part, size)}\r\n{fields}Content-Type: {mime}\r\nContent-Length: {length}\r\n\r\n"
     if request.method == Method.HEAD {
         if not hostSend(head) => throw HttpWrite "Could not send response"
-    } else if not hostSendFile(head, name, sha256) {
+    } else if not (part == null and sha256 != "" ? hostSendFile(head, name, sha256) : hostSendPublic(head, name, from, length, size, changed)) {
         // The file changed after it was hashed.
         if not respond(request, serviceUnavailable) => throw HttpWrite "Could not send response"
     }
