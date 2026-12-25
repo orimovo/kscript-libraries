@@ -114,7 +114,7 @@ export fn press(path: string, code: string, csrf: string): string {
 export fn lost(csrf: string): string {
     return document(```html
 <h1>I lost my passkey</h1>
-<p>We mail you a link. It works after a day, in this browser.</p>
+<p>We mail you a link. It works in this browser. If you confirmed your address, it works after a day.</p>
 <form method="post" action="/ask-lost">
   {{>proof}}
   <label>Email <input type="email" name="address" autocomplete="username" required></label>

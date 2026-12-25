@@ -166,11 +166,24 @@ fn checked_name(name: &str) -> Result<&str, &'static str> {
     Ok(name)
 }
 
-/// Whether a passkey is the only way into an account. No mailed link opens one.
-pub(super) fn only(db: &Connection, user: i64) -> Result<bool, &'static str> {
+/// Whether a passkey is the only way into an account.
+fn only(db: &Connection, user: i64) -> Result<bool, &'static str> {
     db.query_row(
         "SELECT EXISTS(SELECT 1 FROM users u JOIN passkeys p ON p.user_id=u.id
                        WHERE u.id=?1 AND u.password_hash=?2)",
+        params![user, NO_PASSWORD],
+        |row| row.get(0),
+    )
+    .map_err(|_| "storage")
+}
+
+/// Whether mailed links leave an account closed: only a passkey opens it, and
+/// its address is confirmed. Before that the passkey may be of somebody who
+/// took the address, so a link gives the account to whoever reads the mail.
+pub(super) fn closed(db: &Connection, user: i64) -> Result<bool, &'static str> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM users u JOIN passkeys p ON p.user_id=u.id
+                       WHERE u.id=?1 AND u.password_hash=?2 AND u.verified_at IS NOT NULL)",
         params![user, NO_PASSWORD],
         |row| row.get(0),
     )

@@ -381,28 +381,21 @@ impl Identity {
         result
     }
 
-    /// The owner of an account that only a passkey opens. Without an address if
-    /// it is not confirmed, because a stranger's mailbox gets no mail about it.
+    /// The owner of an account that mailed links leave closed.
     pub(super) fn passkey_owner(&self, email: &str) -> Result<Option<Owner>, &'static str> {
-        let found: Option<(Owner, bool)> = self
+        let found: Option<Owner> = self
             .db
             .query_row(
-                "SELECT id,subject,address,verified_at IS NOT NULL FROM users WHERE address=?1",
+                "SELECT id,subject,address FROM users WHERE address=?1",
                 [email],
-                |row| Ok((Owner(row.get(0)?, row.get(1)?, row.get(2)?), row.get(3)?)),
+                |row| Ok(Owner(row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()
             .map_err(|_| "storage")?;
-        let Some((mut owner, confirmed)) = found else {
-            return Ok(None);
-        };
-        if !passkeys::only(&self.db, owner.0)? {
-            return Ok(None);
-        }
-        if !confirmed {
-            owner.2.clear();
-        }
-        Ok(Some(owner))
+        Ok(match found {
+            Some(owner) if passkeys::closed(&self.db, owner.0)? => Some(owner),
+            _ => None,
+        })
     }
 
     /// In place of a link that signs in: where to go with a lost passkey.
@@ -414,7 +407,7 @@ impl Identity {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| "storage")?;
         self.guests.require(&tx, secret)?;
-        if to.is_empty() || self.mail.is_none() || self.passkeys.is_none() {
+        if self.mail.is_none() || self.passkeys.is_none() {
             return Ok(vec![]);
         }
         let request = Issue {
@@ -429,7 +422,7 @@ impl Identity {
         issue(tx, dir, self.mail.as_ref(), &self.codes, &request)
     }
 
-    fn mail_sign_in(&mut self, secret: &str, email: &str) -> Reply {
+    pub(super) fn mail_sign_in(&mut self, secret: &str, email: &str) -> Reply {
         if let Some(owner) = self.passkey_owner(email)? {
             return self.mail_hint(secret, &owner);
         }
@@ -538,7 +531,7 @@ impl Identity {
                 self.guests.spend(&tx, secret)?;
                 let (user, address) = take(&tx, Purpose::SignIn, code, &digest(secret))?;
                 unchanged(&tx, user, &address)?;
-                if passkeys::only(&tx, user)? {
+                if passkeys::closed(&tx, user)? {
                     return Err("credentials");
                 }
                 let messages = first_proof(&tx, user)?;

@@ -1009,7 +1009,7 @@ impl Identity {
         tx.execute("DELETE FROM browsers WHERE digest=?1", [digest(secret)])
             .map_err(|_| "storage")?;
         let user = reset_user(&tx, &key, self.codes.reset)?;
-        if passkeys::only(&tx, user)? {
+        if passkeys::closed(&tx, user)? {
             return Err("credentials");
         }
         passkeys::drop_unproven(&tx, user)?;

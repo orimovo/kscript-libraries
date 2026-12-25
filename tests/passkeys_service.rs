@@ -1299,24 +1299,32 @@ fn a_stranger_who_asks_first_does_not_keep_the_owner_out() {
 }
 
 #[test]
-fn no_mailed_link_opens_an_account_with_only_a_passkey() {
+fn no_mailed_link_opens_a_confirmed_account_with_only_a_passkey() {
     let store = Store::new();
     let auth = &mut store.shop();
     let mut phone = Device::new();
     sign_up(auth, &mut phone, JO);
-    let ask = |auth: &mut Identity| {
-        for (op, args) in [
-            ("auth.requestCode", vec!["signIn", JO]),
-            ("auth.requestRecovery", vec![JO]),
-        ] {
-            let page = Page::guest(auth);
-            assert_eq!(page.post(auth, op, &args), Ok(vec![]));
-        }
-    };
-    ask(auth);
-    assert!(store.mails("passkey-hint-v1").is_empty());
+    // Both codes are asked for in time, and the address is confirmed after that.
+    let (page, code) = by_mail(&store, auth, "sign-in-v1");
+    let (other, reset) = by_mail(&store, auth, "password-reset-v1");
     store.sql("UPDATE users SET verified_at=1");
-    ask(auth);
+    assert_eq!(
+        page.post(auth, "auth.redeemCode", &["signIn", &code, "60"]),
+        REFUSED
+    );
+    assert_eq!(
+        other.post(auth, "auth.resetPassword", &[&reset, &phrase()]),
+        REFUSED
+    );
+    sign_in(auth, &phone).unwrap();
+
+    for (op, args) in [
+        ("auth.requestCode", vec!["signIn", JO]),
+        ("auth.requestRecovery", vec![JO]),
+    ] {
+        let page = Page::guest(auth);
+        assert_eq!(page.post(auth, op, &args), Ok(vec![]));
+    }
     let hints = store.mails("passkey-hint-v1");
     assert_eq!(hints.len(), 2);
     for hint in hints {
@@ -1325,33 +1333,246 @@ fn no_mailed_link_opens_an_account_with_only_a_passkey() {
         );
     }
     assert!(store.mails("sign-in-v1").is_empty() && store.mails("password-reset-v1").is_empty());
-    assert_eq!(
-        store.count("password_resets") + store.count("passkey_recoveries"),
-        0
-    );
-
-    // A code from before the account had a passkey opens nothing either.
-    let page = Page::guest(auth);
-    let key = digest(&page.secret);
-    let code = token().unwrap();
-    store.sql(&format!(
-        "INSERT INTO codes VALUES('{0}',1,'sign-in','{JO}','{key}',unixepoch(),unixepoch()+60);
-         INSERT INTO password_resets VALUES(1,'{0}',unixepoch()+60)",
-        digest(&code)
-    ));
-    assert_eq!(
-        page.post(auth, "auth.redeemCode", &["signIn", &code, "60"]),
-        REFUSED
-    );
-    assert_eq!(
-        page.post(auth, "auth.resetPassword", &[&code, &phrase()]),
-        REFUSED
-    );
+    assert_eq!(store.count("passkey_recoveries"), 0);
 
     // An account with a password that asks on the wrong page gets the usual link.
     call(auth, &["auth.register", "al@example.test", &phrase()]).unwrap();
     assert!(asked(&store, auth, "al@example.test").1.is_none());
     assert_eq!(store.mails("password-reset-v1").len(), 1);
+    // Without a password and a passkey only a link opens it, on every page.
+    store.sql("UPDATE users SET password_hash='!',verified_at=1 WHERE address='al@example.test'");
+    assert!(asked(&store, auth, "al@example.test").1.is_none());
+    assert_eq!(store.mails("sign-in-v1").len(), 1);
+}
+
+/// A browser that asked for a mail to `JO`, and the code in it.
+fn by_mail(store: &Store, auth: &mut Identity, kind: &str) -> (Page, String) {
+    let page = Page::guest(auth);
+    let page = match kind {
+        "password-reset-v1" => page
+            .post(auth, "auth.requestRecovery", &[JO])
+            .map(|_| page)
+            .unwrap(),
+        "sign-in-v1" => page
+            .post(auth, "auth.requestCode", &["signIn", JO])
+            .map(|_| page)
+            .unwrap(),
+        // The page for a lost passkey mails the same link as `sign-in-v1`.
+        _ => {
+            let next = page.passkey(auth, "ask", &[JO]).unwrap();
+            Page::with(auth, &next[0])
+        }
+    };
+    let kind = kind.strip_prefix("lost ").unwrap_or(kind);
+    let mails = store.mails(kind);
+    assert_eq!(mails.len(), 1, "{kind}");
+    assert_eq!(mails[0]["address"], JO);
+    (page, mails[0]["code"].as_str().unwrap().to_owned())
+}
+
+#[test]
+fn a_mailed_link_gives_a_taken_address_to_its_owner() {
+    for kind in ["sign-in-v1", "password-reset-v1", "lost sign-in-v1"] {
+        let store = Store::new();
+        let auth = &mut store.shop();
+        // Somebody else, whose account must stay as it is.
+        let mut watch = Device::new();
+        sign_up(auth, &mut watch, "al@example.test");
+
+        // Everything that a stranger can leave under the address.
+        let (mut phone, mut tablet) = (Device::new(), Device::new());
+        let stranger = sign_up(auth, &mut phone, JO);
+        let added = stranger.make(auth, &mut tablet, &["add"]);
+        stranger.passkey(auth, "add", &[&added, "", ""]).unwrap();
+        let second = sign_in(auth, &tablet).unwrap();
+        let named = second
+            .post(auth, "auth.token.create", &["Laptop", "", ""])
+            .unwrap()
+            .remove(1);
+        let bearer = token().unwrap();
+        store.sql(&format!(
+            "INSERT INTO sessions SELECT '{}',id,unixepoch()+60 FROM users WHERE address='{JO}'",
+            digest(&bearer)
+        ));
+        for held in [&named, &bearer] {
+            assert_eq!(call(auth, &["auth.user", held]).unwrap()[1], JO);
+        }
+        stranger
+            .post(auth, "auth.requestCode", &["verify"])
+            .unwrap();
+        stranger
+            .post(
+                auth,
+                "auth.requestCode",
+                &["address", "evil@example.test", ""],
+            )
+            .unwrap();
+        let moved = fs::read_dir(store.root.join("outbox"))
+            .unwrap()
+            .map(|entry| fs::read(entry.unwrap().path()).unwrap())
+            .map(|bytes| serde_json::from_slice::<Value>(&bytes).unwrap())
+            .find(|mail| mail["kind"] == "change-address-v1")
+            .unwrap()["code"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let begun = stranger.make(auth, &mut Device::new(), &["add"]);
+        // The stranger asks for the same link first, and waits.
+        let (waiting, theirs) = by_mail(&store, auth, "sign-in-v1");
+
+        let (owner, code) = by_mail(&store, auth, kind);
+        // Asking alone changes nothing, and the link works in one browser only.
+        assert_eq!(store.count("passkeys"), 3);
+        assert_eq!(
+            Page::guest(auth).post(auth, "auth.redeemCode", &["signIn", &code, "60"]),
+            REFUSED
+        );
+        sign_in(auth, &phone).unwrap();
+        let page = if kind == "password-reset-v1" {
+            owner
+                .post(auth, "auth.resetPassword", &[&code, &phrase()])
+                .unwrap();
+            let guest = Page::guest(auth);
+            let done = guest
+                .post(auth, "auth.browserLogin", &[JO, &phrase(), "3600"])
+                .unwrap();
+            Page::with(auth, &done[0])
+        } else {
+            let done = owner
+                .post(auth, "auth.redeemCode", &["signIn", &code, "3600"])
+                .unwrap();
+            Page::with(auth, &done[0])
+        };
+
+        // Nothing of the stranger opens the account.
+        assert_eq!(
+            store.count(
+                "passkeys p JOIN users u ON u.id=p.user_id WHERE u.address='jo@example.test'"
+            ),
+            0
+        );
+        for device in [&phone, &tablet] {
+            assert_eq!(sign_in(auth, device).err(), Some("credentials"));
+        }
+        for gone in [&stranger, &second] {
+            assert_eq!(call(auth, &["auth.browser", &gone.secret]), REFUSED);
+        }
+        for gone in [&named, &bearer] {
+            assert_eq!(call(auth, &["auth.user", gone]), Err("missing"));
+        }
+        assert!(stranger.passkey(auth, "add", &[&begun, "", ""]).is_err());
+        assert!(
+            stranger
+                .post(auth, "auth.redeemCode", &["address", &moved])
+                .is_err()
+        );
+        assert_eq!(
+            waiting.post(auth, "auth.redeemCode", &["signIn", &theirs, "60"]),
+            REFUSED
+        );
+        assert_eq!(
+            store.count("tokens") + store.count("sessions") + store.count("password_resets"),
+            0
+        );
+        assert_eq!(store.count("codes"), 0);
+        assert_eq!(store.count("browsers WHERE user_id=2"), 1);
+        assert!(store.mails("verify-address-v1").is_empty());
+        assert!(store.mails("change-address-v1").is_empty());
+        assert_eq!(
+            store.count("users WHERE address='jo@example.test' AND verified_at IS NOT NULL"),
+            1
+        );
+        // A code that was used is gone too.
+        let again = Page::guest(auth);
+        assert_eq!(
+            again.post(auth, "auth.resetPassword", &[&code, &phrase()]),
+            REFUSED
+        );
+
+        // The address is confirmed now. The owner's own passkey is safe from a
+        // mailed link, and nobody else lost one.
+        let mut mine = Device::new();
+        let answer = page.make(auth, &mut mine, &["add"]);
+        let proof = if kind == "password-reset-v1" {
+            phrase()
+        } else {
+            String::new()
+        };
+        page.passkey(auth, "add", &[&answer, "", &proof]).unwrap();
+        sign_in(auth, &mine).unwrap();
+        if kind != "password-reset-v1" {
+            let guest = Page::guest(auth);
+            guest
+                .post(auth, "auth.requestCode", &["signIn", JO])
+                .unwrap();
+            assert!(store.mails("sign-in-v1").is_empty());
+            assert_eq!(store.mails("passkey-hint-v1").len(), 1);
+        }
+        sign_in(auth, &watch).unwrap();
+    }
+}
+
+#[test]
+fn a_mailed_link_takes_nothing_from_a_confirmed_address() {
+    let store = Store::new();
+    let auth = &mut store.shop();
+    let mut phone = Device::new();
+    let first = sign_up(auth, &mut phone, JO);
+    let made = first
+        .post(auth, "auth.token.create", &["Laptop", "", ""])
+        .unwrap()
+        .remove(1);
+    // With a password too, a mailed link is one of the ways in.
+    let hash = crate::identity::crypto(&["crypto.hashPassword".into(), phrase()]).unwrap();
+    store.sql(&format!(
+        "UPDATE users SET verified_at=1,password_hash='{}'",
+        hash[0]
+    ));
+    let (owner, code) = by_mail(&store, auth, "sign-in-v1");
+    owner
+        .post(auth, "auth.redeemCode", &["signIn", &code, "60"])
+        .unwrap();
+    sign_in(auth, &phone).unwrap();
+    call(auth, &["auth.browser", &first.secret]).unwrap();
+    call(auth, &["auth.user", &made]).unwrap();
+    call(auth, &["auth.login", JO, &phrase(), "60"]).unwrap();
+
+    // A new password ends the sessions and tokens, as it always did.
+    let (owner, code) = by_mail(&store, auth, "password-reset-v1");
+    owner
+        .post(auth, "auth.resetPassword", &[&code, &phrase()])
+        .unwrap();
+    sign_in(auth, &phone).unwrap();
+    assert_eq!(store.count("tokens"), 0);
+}
+
+#[test]
+fn no_answer_says_whether_an_address_has_an_account() {
+    let store = Store::new();
+    let auth = &mut store.shop();
+    sign_up(auth, &mut Device::new(), JO);
+    sign_up(auth, &mut Device::new(), "al@example.test");
+    store.sql("UPDATE users SET verified_at=1 WHERE id=2");
+    let code = token().unwrap();
+    for address in [JO, "al@example.test", "nobody@example.test"] {
+        for (op, args) in [
+            ("auth.requestCode", vec!["signIn", address]),
+            ("auth.requestRecovery", vec![address]),
+        ] {
+            assert_eq!(Page::guest(auth).post(auth, op, &args), Ok(vec![]));
+        }
+        let asked = Page::guest(auth).passkey(auth, "ask", &[address]).unwrap();
+        assert_eq!((asked.len(), asked[1].as_str()), (2, "176400"));
+        for (op, args) in [
+            ("auth.redeemCode", vec!["signIn", &code, "60"]),
+            (
+                "auth.resetPassword",
+                vec![&code, "a new fixture passphrase"],
+            ),
+        ] {
+            assert_eq!(Page::guest(auth).post(auth, op, &args), REFUSED);
+        }
+    }
 }
 
 #[test]

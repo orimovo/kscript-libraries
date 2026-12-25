@@ -89,9 +89,10 @@ class Page(Client):
 
     def post(self, action, expected=200, path="/", **fields):
         proof = re.search(r'name="csrf" value="([a-f0-9]{64})"', self.open(path))[1]
-        self.send(action, expected, "POST", urlencode({"csrf": proof, **fields}))
+        said = self.send(action, expected, "POST", urlencode({"csrf": proof, **fields}))
         self.keep()
         self.jar = {name: value for name, value in self.jar.items() if value}
+        return said
 
     def sign_up(self, device, address, expected=200, **fields):
         answer = device.create(self.options("/sign-up"))
@@ -217,6 +218,8 @@ def lost(address, provider, jo, laptop):
     for name in ("nobody@example.test", "mallory@example.test"):
         thief.post("/ask-lost", path="/recover-account", address=name)
     assert provider.mails("recover") == []
+    # Mallory never confirmed the address, so the mail has the link that needs no wait.
+    assert [mail["address"] for mail in provider.mails("sign-in")] == ["mallory@example.test"]
     thief.post("/ask-lost", path="/recover-account", address="jo@example.test")
     (message,) = provider.mails("recover")
     links = [message[name].removeprefix(SITE) for name in ("link", "stop")]
@@ -250,6 +253,35 @@ def lost(address, provider, jo, laptop):
     owner = Page(address).sign_in(laptop)
     owner.post("/delete")
     Page(address).sign_in(new, 403)
+
+
+def taken(address, provider):
+    """A stranger used the address of Bo. The mailbox decides, and the stranger is out."""
+    device, spare = Device(SITE), Device(SITE)
+    stranger = Page(address).sign_up(device, "bo@example.test")
+    stranger.post("/passkeys", answer=spare.create(stranger.options("/passkeys")), name="Spare")
+    provider.mails("passkey-added")
+    bo = Page(address)
+    said = bo.post("/ask-lost", path="/recover-account", address="bo@example.test")
+    assert Page(address).post("/ask-lost", path="/recover-account", address="nobody@example.test") == said != ""
+    (message,) = provider.mails("sign-in")
+    link, code = message["link"].removeprefix(SITE), message["code"]
+    # Another browser gets nowhere, and opening the link does nothing yet.
+    Page(address).post("/sign-in/mail", 403, path=link, code=code)
+    bo.open(link)
+    assert stranger.names() == ["Passkey", "Spare"]
+    bo.post("/sign-in/mail", path=link, code=code)
+    assert "bo@example.test" in bo.open() and bo.names() == []
+    bo.post("/sign-in/mail", 403, path=link, code=code)
+    stranger.open("/", 403)
+    for gone in (device, spare):
+        Page(address).sign_in(gone, 403)
+    mine = Device(SITE)
+    bo.post("/passkeys", answer=mine.create(bo.options("/passkeys")))
+    # From here on the address is confirmed, and no mail takes the passkey away.
+    Page(address).post("/ask-lost", path="/recover-account", address="bo@example.test")
+    assert provider.mails("sign-in") == [] and len(provider.mails("recover")) == 1
+    Page(address).sign_in(mine).post("/delete")
 
 
 def with_a_password(address):
@@ -346,6 +378,7 @@ def main(cli, provider, root, chromium):
         with running(command, root / "site", place, root / "errors") as (address, lines):
             jo, laptop = without_a_password(address, place)
             lost(address, place, jo, laptop)
+            taken(address, place)
             with_a_password(address)
             if chromium:
                 folder = root / f"tls-{index}"

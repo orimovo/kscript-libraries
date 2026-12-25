@@ -6,6 +6,7 @@ A small site where a person signs up and signs in with a passkey and no password
 | --- | --- |
 | `/` | Sign in and sign up for a guest. The passkeys of a signed-in person, to add, rename and remove |
 | `/recover-account` | Asks for the address of an account whose passkey is lost. With the code of the mail: waits, then adds a new passkey |
+| `/sign-in` | The link that `/recover-account` mails while the address is not confirmed. It signs in and removes every passkey |
 | `/stop-recovery`, `/verify-address` | The pages of the other mailed links |
 
 ## Try it

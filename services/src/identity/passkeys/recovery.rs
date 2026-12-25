@@ -105,27 +105,33 @@ impl Identity {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| "storage")?;
-        let found: Option<(i64, String, bool, bool)> = tx
+        let found: Option<(i64, String, bool, bool, bool)> = tx
             .query_row(
                 concat!(
                     "SELECT u.id,u.address,u.password_hash=?2,
-                        u.verified_at IS NOT NULL AND EXISTS(SELECT 1 FROM passkeys WHERE user_id=u.id)
-                        AND NOT EXISTS(SELECT 1 FROM passkey_recoveries WHERE user_id=u.id AND ",
+                        u.verified_at IS NOT NULL AND EXISTS(SELECT 1 FROM passkeys WHERE user_id=u.id),
+                        NOT EXISTS(SELECT 1 FROM passkey_recoveries WHERE user_id=u.id AND ",
                     waiting!(),
                     " AND NOT (digest LIKE 'stopped %' AND bound=?3)) FROM users u WHERE u.address=?1"
                 ),
                 params![email, NO_PASSWORD, digest(before)],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
             )
             .optional()
             .map_err(|_| "storage")?;
         let (user, to) = match found {
             // This one has a password, so the way back is the usual one.
-            Some((_, _, false, _)) => {
+            Some((_, _, false, ..)) => {
                 drop(tx);
                 return self.mail_reset(Some(secret), email);
             }
-            Some((user, to, true, true)) => (user, to),
+            // A mailed link opens this one at once: nobody confirmed its
+            // address, or it has no passkey either.
+            Some((_, _, true, false, _)) => {
+                drop(tx);
+                return self.mail_sign_in(secret, email);
+            }
+            Some((user, to, true, true, true)) => (user, to),
             _ => return Ok(vec![]),
         };
         let (code, stop) = (token()?, token()?);

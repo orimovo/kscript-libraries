@@ -191,7 +191,8 @@ From 0.1.0-rc.26, for the [passkeys of kscript/auth](../libraries/kscript-auth/R
 | Keys | ES256 and RS256. It stores the public key, a counter and a name. No picture of a finger or face, and no private key, ever leaves the device |
 | A counter that goes back | It refuses the answer, because somebody may have copied the key |
 | The make of a device | It asks for no certificate and does not look at one |
-| Accounts without a password | Stay closed to every mailed code. Only the [slow way back](../libraries/kscript-auth/README.md#a-lost-passkey) opens them |
+| Accounts without a password | With a confirmed address, closed to every mailed code. Only the [slow way back](../libraries/kscript-auth/README.md#a-lost-passkey) opens them |
+| The same with an unconfirmed address | The first mailed link or reset opens it, removes every passkey, session, token and waiting code, and confirms the address |
 
 ⚠️ Do not go back to an older provider once accounts have passkeys. It does not know them, so a mailed link would open an account that has only passkeys. Update all workers together. Tests: `cargo test --locked --manifest-path services/Cargo.toml passkeys` and `python3 -B tests/passkeys.py KSCRIPT SERVICE`.
 

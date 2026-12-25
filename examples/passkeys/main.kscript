@@ -107,20 +107,28 @@ fn verify(request: http.Request): web.Response {
 
 // A mailed link opens a page with a button. Mail scanners open links too, and
 // they do not press buttons.
-fn landing(request: http.Request, path: string, code: string): web.Response {
-    if auth.fromLink(request) => return page(pages.again(path, code))
+fn landing(request: http.Request, path: string, code: string, action: string = ""): web.Response {
     let view = auth.browser(request)
+    if view.identity.state == auth.State.invalid and auth.fromLink(request) => return page(pages.again(path, code))
     if view.identity.state == auth.State.invalid => return reply(http.forbidden)->withSession(view.setCookie)
-    return page(pages.press(path, code, view.csrf), view.setCookie)
+    return page(pages.press(action == "" ? path : action, code, view.csrf), view.setCookie)
 }
 
 fn openVerify(request: http.Request, code: string = ""): web.Response => landing(request, "/verify-address", code)
 fn openStop(request: http.Request, code: string = ""): web.Response => landing(request, "/stop-recovery", code)
 
+// While the address is not confirmed, the mail for a lost passkey signs in at once
+// and ends every passkey. Somebody else may have signed up with the address.
+fn openMailed(request: http.Request, code: string = ""): web.Response => landing(request, "/sign-in", code, "/sign-in/mail")
+
+fn signInByMail(request: http.Request): web.Response {
+    return form(request, [codeRule()], fn(csrf, input) => signed(auth.loginWithCode(request, csrf, input.code)))
+}
+
 // Without a code this page asks for the address. With one it waits, or adds a passkey.
 fn openLost(request: http.Request, code: string = ""): web.Response {
-    if auth.fromLink(request) => return page(pages.again("/recover-account", code))
     let view = auth.browser(request)
+    if view.identity.state == auth.State.invalid and auth.fromLink(request) => return page(pages.again("/recover-account", code))
     if view.identity.state == auth.State.invalid => return reply(http.forbidden)->withSession(view.setCookie)
     if code == "" => return page(pages.lost(view.csrf), view.setCookie)
     let wait = auth.recoveryWait(request, code)
@@ -155,6 +163,8 @@ fn main() {
         get("/", home)
         post("/sign-up", signUp)
         post("/sign-in", signIn)
+        get("/sign-in", openMailed)
+        post("/sign-in/mail", signInByMail)
         post("/register", register)
         post("/login", login)
         post("/confirm", confirm)
