@@ -70,6 +70,22 @@ TYPES = {
     "webp": "image/webp",
     "webmanifest": "application/manifest+json; charset=utf-8",
 }
+SHORT = b"a name with a tilde"
+
+
+def failed_requests(log):
+    """How many lines are about a failed request, as text or as JSON. A program may answer 503 on purpose."""
+    found = 0
+    for line in log:
+        if line.startswith(b"Request failed"):
+            found += b" status=503 " not in line
+        elif line.startswith(b"{"):
+            try:
+                entry = json.loads(line)
+            except ValueError:  # Cut off when the server was stopped.
+                continue
+            found += (entry.get("logger"), entry.get("level")) == ("http", "error") and entry.get("status") != 503
+    return found
 
 
 @contextmanager
@@ -86,12 +102,12 @@ def listening(command, cwd, failures=0):
             yield ("127.0.0.1", int(match[1]))
             # A line follows the reply that it is about.
             until = time.monotonic() + 5
-            while b"".join(log).count(b"Request failed") < failures and time.monotonic() < until:
+            while failed_requests(log) < failures and time.monotonic() < until:
                 time.sleep(0.02)
         finally:
             server.kill()
         reader.join()
-        assert b"".join(log).count(b"Request failed") == failures, log
+        assert failed_requests(log) == failures, log
 
 
 def fetch(address, target, method="GET", headers=None):
@@ -152,13 +168,16 @@ def check(address, public, extra, routed=False):
         "", "brand", "missing.css", "SITE.css", "Site.css", ".env", ".git/config.txt",
         "../secret.txt", "%2e%2e/secret.txt", "..%2fsecret.txt", "brand/../site.css",
         "brand//big.png", "site.css/", "x:site.css", "con.css",
-        "nul.css", "progra~1.css", "notes.md", "link.css", "linked/big.png", "hard.txt",
+        "nul.css", "notes.md", "link.css", "linked/big.png", "hard.txt",
     ]
     for name in refused:
         status, fields, body = fetch(address, "/static/" + name)
         # Routes refuse a path with an empty, dot or needlessly escaped part first.
         expected = (400, 404) if routed else (404,)
         assert status in expected and b"secret" not in body, (name, status)
+    # A file may really have the name that Windows gives as a short one. Only its own content is right.
+    status, fields, body = fetch(address, "/static/progra~1.css")
+    assert status in (400, 404) or (status, body) == (200, SHORT), (status, body)
     # The parser refuses this target before any file rule.
     assert fetch(address, "/static/brand\\big.png")[0] == 400
     # A request outside the prefix reaches the application.
@@ -239,8 +258,9 @@ def main():
         (public / "brand" / "big.png").write_bytes(os.urandom(3 * 1024 * 1024 + 7))
         for name in ("empty.txt",):
             (public / name).write_bytes(b"")
-        for name in (".env", ".git/config.txt", "notes.md", "con.css", "nul.css", "progra~1.css", "SITE2.css"):
+        for name in (".env", ".git/config.txt", "notes.md", "con.css", "nul.css", "SITE2.css"):
             (public / name).write_text("secret")
+        (public / "progra~1.css").write_bytes(SHORT)
         if os.name == "posix":
             (public / "link.css").symlink_to(root / "secret.txt")
             (public / "linked").symlink_to(public / "brand")
