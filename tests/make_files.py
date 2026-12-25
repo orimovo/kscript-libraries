@@ -262,6 +262,48 @@ def composed(cli, provider, work):
     project.test(1)
 
 
+def policies(cli, provider, work):
+    """A route never opens what the policy of its model closes."""
+    project = Project(cli, provider, work / "policies", packages=PLAIN | {"kscript/auth"})
+    # A policy with a longer name is not the one of the book.
+    project.make("model", "BookStore", "title:string", "--policy")
+    project.make("model", "Book", "title:string", "--policy")
+    file, routes = "policies/book.kscript", "routes/web.kscript"
+    policy = project.read(file)
+    assert "(strict: true)" in policy
+    # Only a strict policy makes the compiler look for its guards.
+    policy = policy.replace("(strict: true)", "")
+
+    def guards(*args):
+        project.make(*args)
+        return [line.rpartition("->can(")[2].rstrip(")").rpartition(".")[2] if "->can(" in line else None
+                for line in project.read(routes).splitlines() if "ooks" in line and "import" not in line]
+
+    for ability in ("view", "create", "update", "delete"):
+        project.put(file, "\n".join(line for line in policy.split("\n") if f"fn {ability}(" not in line))
+        before = project.files()
+        found = project.run("make", "controller", "Books", "--model", "Book", status=1)
+        assert found["code"] == "KS_MAKE" and found["word"] == ability, found
+        assert project.files() == before
+        count("refusals")
+    project.put(file, policy)
+    assert guards("controller", "Books", "--model", "Book") == [None, "view", "create", "update", "delete"]
+    before = project.files()
+    found = project.run("make", "route", "/other-books", "--resource", "books", status=1)
+    assert found["word"] == "books" and project.files() == before, found
+    for method, path, handler, ability in [
+        ("post", "/more-books", "store", "create"), ("DELETE", "/old-books/:book", "destroy", "delete"),
+        ("PATCH", "/books/:book", "update", "update"), ("Get", "/books/:book/cover", "cover", "view"),
+    ]:
+        assert guards("route", path, "--method", method, "--to", f"books.{handler}")[-1] == ability, path
+        count("routes that ask a policy")
+    # Nothing to ask: the command says so where the request may change something.
+    assert project.make("route", "/import-books", "--method", "post", "--to", "books.load")["notes"]
+    assert not project.make("route", "/all-books", "--to", "books.all")["notes"]
+    # All of it compiles.
+    project.run("lock", "main.kscript", "--env", "dev")
+
+
 def refusals(cli, provider, work):
     """Refused, and every file as it was."""
     project = Project(cli, provider, work / "refused")
@@ -521,7 +563,7 @@ def main():
     parser.add_argument("provider", type=Path)
     parser.add_argument("postgres", nargs="?", help="also serve with new databases on this server, made with psql")
     parser.add_argument("--quick", action="store_true")
-    parser.add_argument("--only", help="one of refusals, questions, pages, guide, composed, served, libraries, models and flags")
+    parser.add_argument("--only", help="one of refusals, questions, pages, guide, composed, policies, served, libraries, models and flags")
     args = parser.parse_args()
     cli, provider = str(args.kscript.resolve(strict=True)), str(args.provider.resolve(strict=True))
     os.environ.pop("KSCRIPT_ENV", None)
@@ -535,7 +577,7 @@ def main():
             print("Skipped: kscript make with fields needs the next KScript release")
             return
         parts = {"refusals": refusals, "questions": questions, "pages": pages, "guide": guide, "composed": composed,
-                 "served": partial(served, postgres=args.postgres), "libraries": libraries}
+                 "policies": policies, "served": partial(served, postgres=args.postgres), "libraries": libraries}
         for name, part in parts.items():
             if args.only in (None, name):
                 part(cli, provider, work)
