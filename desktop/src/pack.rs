@@ -1,13 +1,19 @@
 //! `kscript build --app`: puts a script's program and this one into something a
 //! person opens with a double click. The host hands over the settings as they
 //! stand in `kscript.json`, and all that is wrong with them is said here.
+mod held;
 mod icon;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod links;
 mod pe;
 pub mod sign;
 
 use crate::app::{self, App, Digests, Folder, Rights, Tool};
+use held::{Place, Stop};
 use serde::Deserialize;
 use std::{
+    collections::BTreeSet,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -15,6 +21,14 @@ use std::{
 /// Everything in the `files` of an app together.
 const FILES: u64 = 512 * 1024 * 1024;
 const ICON: u64 = 8 * 1024 * 1024;
+
+#[cfg(test)]
+thread_local! {
+    /// What a test does when a folder of "files" has been listed.
+    static LISTED: std::cell::Cell<fn(&Path)> = const { std::cell::Cell::new(|_| {}) };
+    /// What a test does while a file of "files" is open, before it is read.
+    static OPEN: std::cell::Cell<fn(&Path)> = const { std::cell::Cell::new(|_| {}) };
+}
 const DEFAULT_ICON: &[u8] = include_bytes!("../assets/icon.png");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -320,66 +334,251 @@ fn secret(value: &serde_json::Value) -> bool {
     }
 }
 
-/// What a project keeps for itself: `.env`, `.env.NAME`, `NAME.env`, `.envrc`
-/// and the copies that editors and people make of them, such as `.env~`.
-fn private(path: &Path) -> bool {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
+// One rule with `build.files` of kscript-lang (src/built_files.rs there): no
+// settings file, no hidden file and no file with a second name goes to other
+// people. tests/app_files.py compares the two.
+
+/// `.env`, `.env.NAME`, `NAME.env`, `.envrc` and the copies that editors and
+/// people make of them. `.env.example` only shows the names, and as a hidden
+/// file stays out. The text is that of the compiler.
+fn private(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    let name = name.trim_matches('#');
-    let more = name.strip_prefix(".env").unwrap_or("none");
-    let other = !more.starts_with(|c: char| c.is_alphanumeric());
-    name != ".env.example" && (other || more == "rc" || name.ends_with(".env"))
+    let name = name
+        .trim_start_matches('#')
+        .trim_end_matches(['#', '~', '.', ' ']);
+    let env = |part: &str| {
+        let more = part.strip_prefix("env");
+        let more = more.map(|more| more.strip_prefix("rc").unwrap_or(more));
+        more.is_some_and(|more| !more.starts_with(char::is_alphabetic))
+    };
+    name != ".env.example" && name.split('.').skip(1).any(env)
 }
 
-/// The same for a path that "files" names, with the folders on its way. A
-/// system can open a file under another name too, so the real one counts.
-fn kept(root: &Path, from: &Path) -> bool {
-    let (root, from) = (app::real(root), app::real(from));
-    let own = from.strip_prefix(&root).unwrap_or(&from);
-    own.ancestors().any(private)
+/// How the Finder shows a folder: it stays out, and is not worth a word.
+const FINDER: &str = ".DS_Store";
+
+/// No name that could mean another file, as `build.files` takes it. The text is
+/// that of the compiler.
+fn local_path(path: &str) -> bool {
+    path.len() <= 1024
+        && path.split('/').all(|part| {
+            !part.is_empty()
+                && !part.ends_with(['.', ' '])
+                && !part.contains([':', '\\'])
+                && !part.chars().any(char::is_control)
+        })
 }
 
-fn withheld(path: &Path) -> String {
+fn withheld(name: &str) -> String {
     format!(
-        "{} holds settings that are not for other people. Everybody who gets the app can read its files, so leave it out of \"files\"",
-        path.display()
+        "{name} holds settings that are not for other people. Everybody who gets the app can read its files, so leave it out of \"files\""
     )
 }
 
-fn copy_all(from: &Path, to: &Path, left: &mut u64) -> Result<()> {
-    let fault = |path: &Path| {
-        format!(
-            "{} could not be copied. Files of an app are plain files and folders",
-            path.display()
-        )
-    };
-    if private(from) {
-        return Err(withheld(from));
+fn unnamed(name: &str) -> String {
+    format!(
+        "{name} is not a name inside the project, such as data/rates.csv, so it cannot go into an app"
+    )
+}
+
+/// A name of "files", with what `build.files` refuses before the disk is asked.
+fn chosen(given: &str) -> Result<&str> {
+    let name = given.strip_suffix('/').unwrap_or(given);
+    if !local_path(name) {
+        return Err(unnamed(given));
     }
-    let meta = fs::symlink_metadata(from).map_err(|_| fault(from))?;
-    if meta.is_dir() {
-        fs::create_dir_all(to).map_err(|_| fault(to))?;
-        let entries = fs::read_dir(from).map_err(|_| fault(from))?;
+    if name.split('/').any(private) {
+        return Err(withheld(given));
+    }
+    if name.split('/').any(|part| part.starts_with('.')) {
+        return Err(format!(
+            "{given} is hidden, and hidden files do not go into an app. Leave it out of \"files\""
+        ));
+    }
+    Ok(name)
+}
+
+fn stopped(name: &str, stop: Stop) -> String {
+    match stop {
+        Stop::Link => format!(
+            "{name} is a link, has a second name or cannot be looked at. A second name can be outside the project, so put a copy of the file there"
+        ),
+        Stop::Changed => format!("{name} changed during the build. Build again"),
+        Stop::Read => fault(name),
+    }
+}
+
+/// Says which files stayed out, by name.
+fn left(names: &[String]) -> Option<String> {
+    const NAMED: usize = 10;
+    let clean = |name: &String| name.replace(|c: char| c.is_control() || turns(c), "?");
+    let first: Vec<_> = names.iter().take(NAMED).map(clean).collect();
+    let more = match names.len().saturating_sub(NAMED) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    (!names.is_empty()).then(|| {
+        format!(
+            "Left out of the app, as hidden files and folders ({}): {}{more}",
+            names.len(),
+            first.join(", ")
+        )
+    })
+}
+
+/// The files of an app, as they are copied.
+struct Copied {
+    /// The real folder of the project, and the same one held open.
+    root: PathBuf,
+    project: Place,
+    /// Bytes that still fit.
+    room: u64,
+    /// Hidden files and folders of listed folders.
+    left_out: Vec<String>,
+    /// Each file that was copied, and how it was then.
+    names: BTreeSet<String>,
+    #[cfg(unix)]
+    read: Vec<(String, held::State)>,
+}
+
+impl Copied {
+    fn new(root: &Path) -> Result<Self> {
+        let root = fs::canonicalize(root).map_err(|_| fault("."))?;
+        let mut project = Place::new(root.clone());
+        project.enter().map_err(|stop| stopped(".", stop))?;
+        Ok(Self {
+            root,
+            project,
+            room: FILES,
+            left_out: vec![],
+            names: BTreeSet::new(),
+            #[cfg(unix)]
+            read: vec![],
+        })
+    }
+
+    /// A name of "files": each part of it is on the disk exactly like that.
+    fn listed(&mut self, given: &str, name: &str, to: &Path) -> Result<()> {
+        let missing = || {
+            format!(
+                "There is no {given}, spelt exactly like this, which \"files\" in \"app\" names"
+            )
+        };
+        let mut at = self.project.clone();
+        let mut parts = name.split('/').peekable();
+        while let Some(part) = parts.next() {
+            // A disk can open a file under other names too: with other case,
+            // or with a short one.
+            let spelt = fs::read_dir(&*at).is_ok_and(|mut all| {
+                all.any(|entry| entry.is_ok_and(|entry| entry.file_name() == part))
+            });
+            if !spelt {
+                return Err(missing());
+            }
+            at = at.below(part);
+            if parts.peek().is_some() {
+                let found = held::look(&at).map_err(|stop| stopped(given, stop))?;
+                if !found.is_dir() {
+                    return Err(missing());
+                }
+                at.enter().map_err(|stop| stopped(given, stop))?;
+            }
+        }
+        self.all(at, to, name)
+    }
+
+    /// `at` is reached from the held project folder, and so is all below it.
+    fn all(&mut self, mut at: Place, to: &Path, name: &str) -> Result<()> {
+        let meta = held::look(&at).map_err(|stop| stopped(name, stop))?;
+        if !meta.is_dir() {
+            if !meta.is_file() {
+                return Err(fault(name));
+            }
+            return self.one(&at, to, name, &meta);
+        }
+        fs::create_dir_all(to).map_err(|_| fault(name))?;
+        at.enter().map_err(|stop| stopped(name, stop))?;
+        let entries = fs::read_dir(&*at).map_err(|_| fault(name))?;
+        let entries: std::io::Result<Vec<_>> =
+            entries.map(|entry| Ok(entry?.file_name())).collect();
+        let mut entries = entries.map_err(|_| fault(name))?;
+        // The same project says the same.
+        entries.sort();
+        #[cfg(test)]
+        LISTED.get()(&self.named(name));
         for entry in entries {
-            let entry = entry.map_err(|_| fault(from))?;
-            // How the Finder shows a folder.
-            if entry.file_name() == ".DS_Store" {
+            let own = entry.to_str().ok_or_else(|| unnamed(name))?;
+            if own == FINDER {
                 continue;
             }
-            copy_all(&entry.path(), &to.join(entry.file_name()), left)?;
+            let below = format!("{name}/{own}");
+            if private(own) {
+                return Err(withheld(&below));
+            }
+            if own.starts_with('.') {
+                self.left_out.push(below);
+                continue;
+            }
+            if !local_path(own) || !local_path(&below) {
+                return Err(unnamed(&below));
+            }
+            self.all(at.below(own), &to.join(own), &below)?;
         }
-        return Ok(());
+        Ok(())
     }
-    if !meta.is_file() {
-        return Err(fault(from));
+
+    /// Where a name is, below the real folder of the project.
+    fn named(&self, name: &str) -> PathBuf {
+        name.split('/')
+            .fold(self.root.clone(), |path, part| path.join(part))
     }
-    *left = left
-        .checked_sub(meta.len())
-        .ok_or("The \"files\" of an app have up to 512 MB together")?;
-    if let Some(folder) = to.parent() {
-        fs::create_dir_all(folder).map_err(|_| fault(to))?;
+
+    /// Copies what is open, and nothing that took the name since it was seen.
+    fn one(&mut self, at: &Place, to: &Path, name: &str, seen: &fs::Metadata) -> Result<()> {
+        let file = held::open(at, &self.named(name), seen).map_err(|stop| stopped(name, stop))?;
+        // Listed twice.
+        if !self.names.insert(name.to_owned()) {
+            return Ok(());
+        }
+        let full = || "The \"files\" of an app have up to 512 MB together".to_owned();
+        if seen.len() > self.room {
+            return Err(full());
+        }
+        if let Some(folder) = to.parent() {
+            fs::create_dir_all(folder).map_err(|_| fault(name))?;
+        }
+        let mut copy = fs::File::create_new(to).map_err(|_| fault(name))?;
+        // It can have grown since its length was asked.
+        let most = self.room.saturating_add(1);
+        let length = io::copy(&mut io::Read::take(&file, most), &mut copy);
+        let length = length.map_err(|_| fault(name))?;
+        self.room = self.room.checked_sub(length).ok_or_else(full)?;
+        // Nor did it change until its last byte was read.
+        if !held::unchanged(&file, seen) {
+            return Err(stopped(name, Stop::Changed));
+        }
+        #[cfg(unix)]
+        self.read.push((name.to_owned(), held::state(seen)));
+        let kept = file.metadata().map_err(|_| fault(name))?.permissions();
+        copy.set_permissions(kept).map_err(|_| fault(name))
     }
-    fs::copy(from, to).map(drop).map_err(|_| fault(from))
+
+    /// Looks at every file by its name once more, a moment after the last one
+    /// was read.
+    #[cfg(unix)]
+    fn look_again(&self) -> Result<()> {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        for (name, then) in &self.read {
+            if !held::still(&self.project, name, then) {
+                return Err(stopped(name, Stop::Changed));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn fault(name: &str) -> String {
+    format!("{name} could not be copied. Files of an app are plain files and folders")
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -510,7 +709,7 @@ pub fn pack(asked: Asked) -> Result<Packed> {
         files: written.files,
         sha256: Digests::default(),
     };
-    let parts = Parts {
+    let mut parts = Parts {
         target,
         image: &image,
         program: load(&asked.program)?,
@@ -518,6 +717,7 @@ pub fn pack(asked: Asked) -> Result<Packed> {
         services: settings,
         root: &asked.root,
         out: &asked.out,
+        left_out: vec![],
     };
     let done = parts.lay(&made, app).and_then(|app| {
         let old = work.join("old");
@@ -547,6 +747,7 @@ pub fn pack(asked: Asked) -> Result<Packed> {
         lines.push("May: show windows, and nothing else on the computer".into());
     }
     lines.extend(may.into_iter().map(|line| format!("May: {line}")));
+    lines.extend(left(&parts.left_out));
     lines.extend(said);
     lines.push(match target.system {
         "macos" => "Not signed by a developer. On another Mac, the first opening is blocked until the person allows it in System Settings, Privacy & Security.",
@@ -568,10 +769,11 @@ struct Parts<'a> {
     services: Option<(Vec<u8>, Vec<u8>)>,
     root: &'a Path,
     out: &'a Path,
+    left_out: Vec<String>,
 }
 
 impl Parts<'_> {
-    fn lay(mut self, to: &Path, mut app: App) -> Result<App> {
+    fn lay(&mut self, to: &Path, mut app: App) -> Result<App> {
         let system = self.target.system;
         let mac = system == "macos";
         let (inside, programs) = if mac {
@@ -579,24 +781,29 @@ impl Parts<'_> {
         } else {
             (to.join("app"), to.join("app"))
         };
-        let mut left = FILES;
-        for given in &app.files {
-            let from = self::inside(self.root, given, "files")?;
-            // It would be copied into itself.
-            if app::real(self.out).starts_with(app::real(&from)) {
-                return Err(format!(
-                    "\"files\" names {given}, and the app is built in there. Name what it needs, or choose another folder with --out"
-                ));
+        if !app.files.is_empty() {
+            let mut copied = Copied::new(self.root)?;
+            for given in &app.files {
+                let name = chosen(given)?;
+                // It would be copied into itself.
+                if app::real(self.out).starts_with(app::real(&copied.named(name))) {
+                    return Err(format!(
+                        "\"files\" names {given}, and the app is built in there. Name what it needs, or choose another folder with --out"
+                    ));
+                }
+                copied.listed(given, name, &inside.join("files").join(name))?;
             }
-            if kept(self.root, &from) {
-                return Err(withheld(&from));
-            }
-            copy_all(&from, &inside.join("files").join(given), &mut left)?;
+            #[cfg(unix)]
+            copied.look_again()?;
+            self.left_out = copied.left_out;
         }
+        self.left_out.sort();
+        self.left_out.dedup();
         write(&inside.join("icon.png"), &self.image.png(256)?)?;
         let own = |name: &str| programs.join(app::file(name, system));
         if mac {
-            self.program = sign::code(self.program, &format!("{}.program", app.id), None)?;
+            let program = std::mem::take(&mut self.program);
+            self.program = sign::code(program, &format!("{}.program", app.id), None)?;
         }
         app.sha256.program = app::digest(&self.program);
         program(&own("program"), &self.program)?;
@@ -622,7 +829,7 @@ impl Parts<'_> {
             "macos" => {
                 write(&inside.join("AppIcon.icns"), &self.image.icns()?)?;
                 write(&to.join("Contents/Info.plist"), plist(&app).as_bytes())?;
-                sign::bundle(to, &app, self.window)?;
+                sign::bundle(to, &app, std::mem::take(&mut self.window))?;
             }
             "windows" => {
                 let window =
@@ -703,6 +910,17 @@ mod tests {
             fs::write(root.join("program"), "program").unwrap();
             fs::write(root.join("more/note.txt"), "note").unwrap();
             Self(root)
+        }
+
+        fn put(&self, name: &str) {
+            let path = self.0.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "made-up").unwrap();
+        }
+
+        /// Where a build for Linux puts a file of the project.
+        fn packed(&self, name: &str) -> PathBuf {
+            self.0.join("dist/Notes/app/files").join(name)
         }
 
         fn pack(&self, app: Value) -> Result<Packed> {
@@ -811,6 +1029,13 @@ mod tests {
             ".#.env",
             "#.env#",
             ".env.d/live",
+            "live.env~",
+            "live.env.bak",
+            "live.env2",
+            "live.env copy",
+            "live.envrc-old",
+            ".envrc~",
+            ".envrc.bak",
         ] {
             let path = project.0.join("more").join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -836,5 +1061,182 @@ mod tests {
         // A description too large to be read again.
         let many = vec!["more/note.txt"; 20_000];
         assert!(project.pack(json!({"files": many})).is_err());
+    }
+
+    #[test]
+    fn hidden_files_stay_out_of_an_app_and_are_named() {
+        let project = Project::new("hidden");
+        let hidden = [
+            "more/.DS_Store",
+            "more/.env.example",
+            "more/.git/config",
+            "more/.kscript/services/db.json",
+            "more/.npmrc",
+            "more/in/.netrc",
+        ];
+        for name in hidden.iter().chain(&["more/in/kept.txt", ".own/note"]) {
+            project.put(name);
+        }
+        let said = project.pack(json!({"files": ["more"]})).unwrap().said;
+        let said = said.join("\n");
+        assert!(project.packed("more/in/kept.txt").is_file());
+        for name in hidden {
+            assert!(!project.packed(name).exists(), "{name}");
+        }
+        for name in [
+            "more/.env.example",
+            "more/.git",
+            "more/.kscript",
+            "more/.npmrc",
+            "more/in/.netrc",
+        ] {
+            assert!(said.contains(name), "{name}");
+        }
+        // Names only, and not how the Finder shows a folder.
+        assert!(!said.contains("made-up") && !said.contains(".DS_Store"));
+        // A listed hidden name stops the build, as it does for `build.files`.
+        for name in [
+            ".own",
+            ".own/note",
+            "more/.DS_Store",
+            "more/.env.example",
+            "more/.git/config",
+            "more/.npmrc",
+        ] {
+            assert!(project.pack(json!({"files": [name]})).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn at_most_ten_of_the_files_left_out_are_named() {
+        let project = Project::new("many");
+        // Listed twice, and each still counts once.
+        for n in 30..42 {
+            project.put(&format!("more/.h{n}"));
+        }
+        let said = project
+            .pack(json!({"files": ["more", "more"]}))
+            .unwrap()
+            .said;
+        let line = said.iter().find(|line| line.contains("more/.h30")).unwrap();
+        for n in 30..42 {
+            assert_eq!(line.contains(&format!("more/.h{n}")), n < 40, "{n}");
+        }
+        assert!(line.contains("12"));
+    }
+
+    #[test]
+    fn a_file_with_a_second_name_does_not_go_into_an_app() {
+        let project = Project::new("twice");
+        project.put("away/key");
+        fs::hard_link(project.0.join("away/key"), project.0.join("more/key.txt")).unwrap();
+        for given in ["more", "more/key.txt"] {
+            assert!(project.pack(json!({"files": [given]})).is_err(), "{given}");
+        }
+        // Nothing half done is left.
+        assert_eq!(fs::read_dir(project.0.join("dist")).unwrap().count(), 0);
+        // With one name it goes in as any file.
+        fs::remove_file(project.0.join("away/key")).unwrap();
+        assert!(project.pack(json!({"files": ["more"]})).is_ok());
+        assert_eq!(
+            fs::read(project.packed("more/key.txt")).unwrap(),
+            b"made-up"
+        );
+    }
+
+    thread_local! {
+        /// The project of the test, for what a hook does.
+        static AT: std::cell::RefCell<PathBuf> = const { std::cell::RefCell::new(PathBuf::new()) };
+    }
+
+    fn at(name: &str) -> PathBuf {
+        AT.with_borrow(|base| base.join(name))
+    }
+
+    /// A link to a folder. On Windows a junction, which needs no right.
+    fn link_folder(to: &Path, from: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(to, from).unwrap();
+        #[cfg(windows)]
+        {
+            let usual = |path: &Path| path.to_str().unwrap().replace('/', "\\");
+            let done = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J", &usual(from), &usual(to)])
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{done:?}");
+        }
+    }
+
+    /// Packs "more" while the hook does its work.
+    fn packed_while(
+        project: &Project,
+        hook: &'static std::thread::LocalKey<std::cell::Cell<fn(&Path)>>,
+        work: fn(&Path),
+    ) -> Result<Packed> {
+        AT.set(project.0.clone());
+        hook.set(work);
+        let done = project.pack(json!({"files": ["more"]}));
+        hook.set(|_| {});
+        done
+    }
+
+    #[test]
+    fn a_folder_that_becomes_a_link_gives_nothing_from_outside() {
+        let project = Project::new("swapped");
+        project.put("more/d/b");
+        project.put("away/b");
+        let done = packed_while(&project, &LISTED, |folder| {
+            if folder.ends_with("more/d") {
+                fs::rename(at("more/d"), at("own")).unwrap();
+                link_folder(&at("away"), &at("more/d"));
+            }
+        });
+        assert!(done.is_err());
+        assert_eq!(fs::read_dir(project.0.join("dist")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_second_name_made_while_a_file_is_read_stops_the_build() {
+        let project = Project::new("renamed");
+        project.put("away/other");
+        let done = packed_while(&project, &OPEN, |file| {
+            if file.ends_with("more/note.txt") {
+                fs::hard_link(at("more/note.txt"), at("away/second")).unwrap();
+            }
+        });
+        assert!(done.is_err());
+    }
+
+    /// Windows has no second look: it lets no open file be renamed.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_changes_after_it_was_read_stops_the_build() {
+        let project = Project::new("changed");
+        project.put("more/last");
+        let done = packed_while(&project, &OPEN, |file| {
+            // "last" comes before "note.txt".
+            if file.ends_with("more/note.txt") {
+                // So that the time of the change is another one.
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                fs::write(at("more/last"), "other").unwrap();
+            }
+        });
+        assert!(done.is_err());
+    }
+
+    #[test]
+    fn a_name_that_could_mean_another_file_stops_the_build() {
+        let project = Project::new("spelt");
+        for name in ["More", "more/Note.txt", "more//note.txt"] {
+            assert!(project.pack(json!({"files": [name]})).is_err(), "{name}");
+        }
+        assert!(project.pack(json!({"files": ["more/"]})).is_ok());
+        // Windows cannot hold such a name in the usual way.
+        #[cfg(unix)]
+        {
+            project.put("more/end.");
+            assert!(project.pack(json!({"files": ["more"]})).is_err());
+        }
     }
 }
