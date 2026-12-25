@@ -65,7 +65,7 @@ BOUND = set("""
     migration.modifyDefault.value migration.modifyFill.value orm.askExists.except
     orm.askExists.values orm.askFree.except orm.askFree.values orm.delete.id orm.find.id
     orm.link.id orm.link.other orm.model.fields orm.paginate.page orm.unlink.id
-    orm.unlink.other orm.update.id sql.execute.params sql.executeReturning.params
+    orm.unlink.other orm.update.id orm.restore.id orm.forceDelete.id orm.touch.id sql.execute.params sql.executeReturning.params
     sql.query.params sql.statement.params
 """.split())
 

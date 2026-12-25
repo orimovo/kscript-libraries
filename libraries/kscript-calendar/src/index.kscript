@@ -14,6 +14,15 @@ export error PatternError { pattern: string }
 /// A cron schedule that cannot be read. The message says what to change.
 export error CronError { schedule: string }
 
+/// A cron schedule, such as `0 9 * * mon-fri` or `@daily`. A wrong shape or a number out of range
+/// is refused where the text is written. A range that runs backwards, such as 5-1, is found by
+/// `nextCron`.
+export type Cron with [string] { max: 200, pattern: /\s*(?:@(?:yearly|annually|monthly|weekly|daily|midnight|hourly)|(?:\*|[0-5]?\d(?:-[0-5]?\d)?)(?:\/[1-9]\d*)?(?:,(?:\*|[0-5]?\d(?:-[0-5]?\d)?)(?:\/[1-9]\d*)?)*\s+(?:\*|(?:[01]?\d|2[0-3])(?:-(?:[01]?\d|2[0-3]))?)(?:\/[1-9]\d*)?(?:,(?:\*|(?:[01]?\d|2[0-3])(?:-(?:[01]?\d|2[0-3]))?)(?:\/[1-9]\d*)?)*\s+(?:\*|(?:0?[1-9]|[12]\d|3[01])(?:-(?:0?[1-9]|[12]\d|3[01]))?)(?:\/[1-9]\d*)?(?:,(?:\*|(?:0?[1-9]|[12]\d|3[01])(?:-(?:0?[1-9]|[12]\d|3[01]))?)(?:\/[1-9]\d*)?)*\s+(?:\*|(?:0?[1-9]|1[0-2]|jan|feb|ma[ry]|apr|ju[nl]|aug|sep|oct|nov|dec)(?:-(?:0?[1-9]|1[0-2]|jan|feb|ma[ry]|apr|ju[nl]|aug|sep|oct|nov|dec))?)(?:\/[1-9]\d*)?(?:,(?:\*|(?:0?[1-9]|1[0-2]|jan|feb|ma[ry]|apr|ju[nl]|aug|sep|oct|nov|dec)(?:-(?:0?[1-9]|1[0-2]|jan|feb|ma[ry]|apr|ju[nl]|aug|sep|oct|nov|dec))?)(?:\/[1-9]\d*)?)*\s+(?:\*|(?:0?[0-7]|sun|mon|tue|wed|thu|fri|sat)(?:-(?:0?[0-7]|sun|mon|tue|wed|thu|fri|sat))?)(?:\/[1-9]\d*)?(?:,(?:\*|(?:0?[0-7]|sun|mon|tue|wed|thu|fri|sat)(?:-(?:0?[0-7]|sun|mon|tue|wed|thu|fri|sat))?)(?:\/[1-9]\d*)?)*)\s*/i }
+
+/// A date pattern, such as `dd/MM/yyyy`. A letter that is no part of a date or time, such as D or Y,
+/// is refused where the text is written.
+export type DatePattern with [string] { min: 1, max: 100, pattern: /(?:d|M|yy|H|h|m|s|f|t|K|T|Z|zzz|[^a-zA-Z'"\\]|'[^']*'|"[^"]*"|\\[\s\S])+/ }
+
 /// The pattern for 22/11/2026.
 export const shortDate = "dd/MM/yyyy"
 /// The pattern for 22 Nov 2026.
@@ -571,7 +580,7 @@ export fn parseDateTimeAs(text: string, pattern: string): DateTime? {
 }
 
 // The days and times a cron schedule allows. Sunday is 0.
-interface Cron {
+interface CronPlan {
     minutes: list<int>, hours: list<int>, days: list<int>, months: list<int>, weekdays: list<int>
     everyDay: bool, everyWeekday: bool
 }
@@ -601,7 +610,7 @@ fn cronField(schedule: string, field: string, low: int, high: int, names: list<s
     return field->contains(",") ? allowed->unique()->sortBy(fn(value: int) => value) : allowed
 }
 
-fn cron(schedule: string): Cron {
+fn cron(schedule: string): CronPlan {
     if schedule.length > 200 => throw CronError "A schedule has at most 200 characters" { schedule: schedule }
     let text = schedule->squish()->lower()
     let known = {"@yearly": "0 0 1 1 *", "@annually": "0 0 1 1 *", "@monthly": "0 0 1 * *", "@weekly": "0 0 * * 0",
@@ -622,7 +631,7 @@ fn cron(schedule: string): Cron {
     }
 }
 
-fn cronRunsOn(plan: Cron, date: Date): bool {
+fn cronRunsOn(plan: CronPlan, date: Date): bool {
     let weekday = (dayIndex(date) + 1) % 7
     let onDay = date.day in plan.days
     let onWeekday = weekday in plan.weekdays or (weekday == 0 and 7 in plan.weekdays)

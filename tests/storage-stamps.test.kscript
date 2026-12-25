@@ -1,0 +1,104 @@
+import "kscript/sql" as sql
+import "kscript/orm" as orm
+import "kscript/migration" as migration
+import "kscript/database" as database
+import "kscript/calendar" as calendar
+import "kscript/clock" as clock
+
+orm Author with [orm.Timestamps, orm.SoftDeletes] {
+    id: orm.Id
+    name: string(unique)
+    books: orm.HasMany<Book>
+    tags: orm.ManyToMany<Tag>(through: AuthorTag)
+}
+orm Book with [orm.Timestamps, orm.SoftDeletes] { id: orm.Id, author: Author.Id, title: string }
+orm Tag { id: orm.Id, name: string }
+orm AuthorTag with [orm.SoftDeletes] { id: orm.Id, author: Author.Id, tag: Tag.Id }
+// A time of its own name, declared without the interface.
+orm Note { id: orm.Id, text: string, written: orm.CreatedAt?, gone: orm.DeletedAt? }
+
+let plan = [database.tables([Author, Book, Tag, AuthorTag, Note])]
+assert(database.migrate(plan) == 1)
+fn stamp(): string => calendar.formatDateTime(clock.now()) ?? ""
+fn books(): int => sql.query("SELECT COUNT(*) AS n FROM books").rows[0].n
+fn notes(): int => sql.query("SELECT COUNT(*) AS n FROM notes").rows[0].n
+fn raw(value: any): any => value
+
+// create writes both times, in UTC and always the same width. A new row is not deleted.
+let before = stamp()
+let ann = Author->create(name: "Ann")
+let after = stamp()
+let made: string = ann.created_at ?? ""
+assert(made >= before and made <= after and made.length == 20 and ann.updated_at == made and ann.deleted_at == null)
+// A record from outside cannot choose the times.
+let old = "2000-01-01T00:00:00Z"
+let bo = Author->create(raw({name: "Bo", created_at: old, updated_at: old, deleted_at: old}))
+assert(bo.created_at != old and bo.updated_at != old and bo.deleted_at == null)
+
+// update and save move updated_at and leave created_at.
+let set = sql.execute("UPDATE authors SET created_at = $1, updated_at = $1", params: [old])
+assert(set.ok)
+let renamed = Author->update(ann.id, name: "Anne")
+assert(renamed.created_at == old and renamed.updated_at != old)
+assert(sql.execute("UPDATE authors SET updated_at = $1", params: [old]).ok)
+let saved = Author->save({id: ann.id, name: "Ann"})
+assert(saved.created_at == old and saved.updated_at != old)
+assert(sql.execute("UPDATE authors SET updated_at = $1", params: [old]).ok)
+let whole = Author->update(ann.id, renamed)
+assert(whole.created_at == old and whole.updated_at != old)
+// A time named in update is written, so old data can be brought in.
+assert(Author->update(ann.id, created_at: "2001-01-01T00:00:00Z").created_at == "2001-01-01T00:00:00Z")
+assert(sql.execute("UPDATE authors SET updated_at = $1", params: [old]).ok)
+let touched = Author->touch(ann.id)
+assert(touched.name == "Anne" and touched.updated_at != old and touched.created_at == "2001-01-01T00:00:00Z")
+
+// delete marks the row. Every read, count and question leaves it out.
+let first = Book->create(author: ann.id, title: "First")
+let second = Book->create(author: ann.id, title: "Second")
+let fiction = Tag->create(name: "fiction")
+let poems = Tag->create(name: "poems")
+let _ = AuthorTag->create(author: ann.id, tag: fiction.id)
+let link = AuthorTag->create(author: ann.id, tag: poems.id)
+assert(Book->delete(first.id) and not Book->delete(first.id) and books() == 2)
+assert(Book->find(first.id) == null and Book->findBy(title: "First") == null and Book->bind("{first.id}") == null)
+assert(Book->count() == 1 and Book->rows(10).length == 1 and Book->paginate().total == 1)
+assert(Book->where(title: "First")->count() == 0 and Book->sum(.id) == second.id)
+assert(AuthorTag->delete(link.id))
+let loaded = Author->with([.books, .tags])->find(ann.id) ?? throw NotFound "No author"
+assert(loaded.books->all()->map(.title) == ["Second"] and loaded.tags->all()->map(.name) == ["fiction"])
+let gone = Author->withDeleted()->with([.books], from: Book->withDeleted())->find(ann.id) ?? throw NotFound "No author"
+assert(gone.books->all().length == 2)
+
+assert(Book->withDeleted()->count() == 2 and Book->onlyDeleted()->count() == 1)
+let marked = Book->onlyDeleted()->find(first.id) ?? throw NotFound "No book"
+assert((marked.deleted_at ?? "").length == 20)
+// A deleted row cannot be changed until it is restored.
+let missed = Book->update(first.id, title: "Changed") catch NotFound => second
+let unsaved = Book->touch(first.id) catch NotFound => second
+assert(missed.id == second.id and unsaved.id == second.id)
+
+assert(Book->restore(first.id) and not Book->restore(first.id))
+assert(Book->find(first.id)?.title == "First" and Book->count() == 2)
+assert(Book->delete(first.id) and Book->forceDelete(first.id) and not Book->forceDelete(first.id))
+assert(books() == 1 and Book->withDeleted()->count() == 1)
+
+// A unique value stays taken by a deleted row, and its ID keeps its place.
+assert(Author->delete(bo.id))
+fn taken(): string {
+    let _ = Author->create(name: "Bo") catch Validation => return err.path
+    return ""
+}
+assert(taken() == "name")
+assert(not Author->askFree(.name, ["Bo"], null) and not Author->askExists(null, [bo.id], null))
+
+// The times work by their types, also under other names and without the interface.
+let note = Note->create(text: "Hi")
+assert((note.written ?? "").length == 20 and note.gone == null)
+assert(Note->delete(note.id) and Note->find(note.id) == null and notes() == 1)
+assert(Note->restore(note.id) and Note->find(note.id) != null)
+
+// A row from before the columns held a time still reads.
+assert(sql.execute("UPDATE books SET created_at = NULL, updated_at = NULL").ok)
+assert(Book->find(second.id)?.created_at == null)
+assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
+echo "storage passed"

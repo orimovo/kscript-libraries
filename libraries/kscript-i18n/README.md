@@ -70,6 +70,8 @@ echo i18n.longDuration(1h30m, "en")           // "1 hour, 30 minutes"
 echo i18n.fileSize(1400000, "fr")             // "1,4 Mo"
 echo i18n.fileSize(1400000, "en", binary)     // "1.3 MiB"
 echo i18n.longDate("2026-12-03", "de")        // "3. Dezember 2026"
+echo i18n.fullDate("2026-12-03", "fr")        // "jeudi 3 décembre 2026"
+echo i18n.shortDate("2026-12-03", "en-US")    // "12/3/26"
 ```
 
 | Call | Rule |
@@ -82,7 +84,8 @@ echo i18n.longDate("2026-12-03", "de")        // "3. Dezember 2026"
 | `timeAgo(age, locale)` | `age` is the time now less the time it happened, so a time ahead is negative. Rounds to one unit: `now` below 45 seconds, hours from 45 minutes, days from 22 hours, weeks from 7 days, months from 28 days, years from 320 days |
 | `longDuration(span, locale)` | Days, hours, minutes and seconds, to the nearest second |
 | `fileSize(bytes, locale, binary)` | Steps of 1,000, or 1,024 with `binary`. One decimal below 10. A negative size fails with `LocaleError` |
-| `longDate(date, locale)` | A `YYYY-MM-DD` date, or `null` when it does not exist |
+| `shortDate(date, locale)`, `mediumDate`, `longDate`, `fullDate` | A `YYYY-MM-DD` date as `03/12/2026`, `3 Dec 2026`, `3 December 2026` or `Thursday, 3 December 2026`. `null` when it does not exist. ⚠️ `en-US` puts the month first |
+| `shortTime(time, locale)` | `HH:MM` or `HH:MM:SS` as `16:05`, or `4:05 PM` in `en-US`. `null` when it is no time |
 
 - A half rounds away from zero, on the digits the number prints. Money is never turned into a float, so no amount loses a penny.
 - A value that shows as zero has no minus.

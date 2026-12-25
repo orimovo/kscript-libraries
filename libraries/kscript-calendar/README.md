@@ -132,6 +132,25 @@ echo calendar.nextCron("0 25 * * *", now) catch calendar.CronError => err.messag
 
 When a schedule gives both a day and a weekday, either one is enough. Only a plain `*` leaves a field out: `0 0 */2 * mon` runs on every odd day and every Monday, where some cron programs need both. A malformed schedule, or one over 200 characters, throws `CronError`. One that never runs, such as `0 0 31 2 *`, gives `null`.
 
+## Checked schedules and patterns
+
+A setting, a constant or a field can hold a schedule or a date pattern as its own type. A wrong one is found where it is written, not when it runs.
+
+```kscript
+import "kscript/calendar" as calendar
+
+const weekdays: calendar.Cron = "0 9 * * mon-fri"
+const invoice: calendar.DatePattern = "dd/MM/yyyy"
+
+let next = calendar.nextCron(weekdays, calendar.parseDateTime("2026-07-04T10:00:00Z"))
+echo calendar.formatDateTimeAs(next, invoice)   // 06/07/2026
+```
+
+| Type | Refuses, such as | Still found when it runs |
+| --- | --- | --- |
+| `calendar.Cron` | `60 * * * *`, four fields, `@often` | A range that runs backwards, `5-1` |
+| `calendar.DatePattern` | `DD/MM/yyyy`, `dd/MM/YYYY`, an open quote | A run that is too long, `ddddd` |
+
 ## Run the locked example
 
 From the repository root, copy the [example](../../examples/calendar/main.kscript) and package into one application directory. The checked-in lock pins the package manifest and source.
