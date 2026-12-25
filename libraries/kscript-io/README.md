@@ -38,7 +38,24 @@ echo io.readText("log.txt")
 kscript count.kscript --read data --edit data
 ```
 
-`replaceText` writes the new text beside the file and gives it the name in one step, so nobody finds half a file, also after a crash or on a full disk. `appendText` adds to the file itself. A full disk can keep the first part of what it adds.
+`replaceText` writes the new text beside the file and gives it the name in one step, so nobody finds half a file, also after a crash or on a full disk. `writeText` and `copy` do the same for a new file. `appendText` adds to the file itself. A full disk can keep the first part of what it adds.
+
+### Several programs, one file
+
+| At the same time | What you can rely on |
+| --- | --- |
+| One replaces, others read | Each reads all of the old text or all of the new |
+| Several append | Every text is kept, in one piece. Which comes first is open |
+| Several create, copy or move a file to one name | One gets the name, the others `KS_EXISTS` |
+| Several move or delete one file | One moves it, the others get `KS_FILE_MISSING`. `delete` gives `false` when it is gone |
+| One appends, another replaces, moves or deletes | The added text can go with the old file |
+| Two read a number, add one and replace it | ⚠️ One of the two is lost, as reading and replacing are two steps. Append a line for each, or use a [database](../kscript-database/README.md) |
+
+| Where | |
+| --- | --- |
+| Linux and macOS | All of this, on a disk of the computer itself. On a network disk, texts that two computers append can mix |
+| Windows | The same between KScript programs. ⚠️ Another program, such as an editor or a virus scanner, can hold a file so that nobody replaces, moves or deletes it. The call tries for a second and then stops with `KS_IO` |
+| A disk such as exFAT | A new file can be there empty for a moment |
 
 ## A long file, line by line
 
@@ -175,13 +192,13 @@ On Windows `config` is in `%APPDATA%\NAME` and the others are in `%LOCALAPPDATA%
 
 - NAME is the `name` in `kscript.json`, such as `acme/notes`. Without a name there it is `kscript/` and the file name of the script, so two scripts called `notes.kscript` share a folder. `main.kscript` and `index.kscript` need the name in `kscript.json`: `KS_APP_NAME`.
 - A folder with files is yours only with the empty file `.kscript-app` in it. Without it you get `KS_APP_FOLDER`, and nothing in the folder changes. Did you put your files back from a backup that left it out? Make that file again.
-- Two starts of a program share the folders. `replace` is one step, so nobody reads half a file, and the last one wins. Two that `append` to one file both keep their lines.
+- Two starts of a program share the folders. See [several programs, one file](#several-programs-one-file).
 - `KSCRIPT_APP_DATA=/absolute/folder` puts all five below that folder instead. Choose a folder that nobody else can write to.
 - `kscript test --app-data` gives each test file empty ones and deletes them afterwards.
 
 ## When a call is refused
 
-These stop the script. Test with `exists` first when a file may be missing.
+These stop the script. Use `readTextOrNull` when a file may be missing: another program can delete it after a test with `exists`.
 
 | Code | Reason |
 | --- | --- |
@@ -190,7 +207,8 @@ These stop the script. Test with `exists` first when a file may be missing.
 | `KS_EXISTS` | The name is taken |
 | `KS_FILE_MISSING` | Nothing has the name, or its folder is missing |
 | `KS_NOT_EMPTY` | `delete` of a full folder without `all` |
-| `KS_FILE_CHANGED` | `lines` of a file that was replaced or became shorter during the loop |
+| `KS_FILE_CHANGED` | `lines` of a file that was replaced or became shorter during the loop, or a name that other programs change without a pause for a second |
+| `KS_IO` | The disk refused, or on Windows another program holds the file |
 | `KS_UTF8` | `readText` or `lines` of a file that is not UTF-8 text |
 | `KS_VALUE_LIMIT` | A text or a part over 1 MiB, a line of nearly 1 MiB, or a copy over 64 MiB |
 

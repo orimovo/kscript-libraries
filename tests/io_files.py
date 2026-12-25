@@ -120,6 +120,51 @@ def files(data):
     return sorted(path.relative_to(data).as_posix() for path in data.rglob("*") if path.is_file() and not path.is_symlink())
 
 
+# Scripts that start at the same time, and how many of them get what they want.
+# The others end with a code that says why. READER looks all the time.
+READER = """
+for turn in 0..200 {
+    let found = io.readTextOrNull("to") ?? io.readText("whole")
+    if found.length != 100000 { echo found.length }
+}
+"""
+RACES = [
+    ([f"io.writeText('to', '{letter}'->repeat(100000))" for letter in "abcd"], "KS_EXISTS"),
+    ([f"io.copy('{letter}', 'to')" for letter in "abcd"], "KS_EXISTS"),
+    ([f"io.move('{letter}', 'to')" for letter in "abcd"], "KS_EXISTS"),
+    ([f"io.move('a', 'to{number}')" for number in range(4)], "KS_FILE_MISSING"),
+]
+
+
+def together(kscript, app):
+    """One of them has the name, all of it, and no other file is lost."""
+    names = ["reader"] + [f"race-{index}-{number}" for index in range(len(RACES)) for number in range(4)]
+    sources = [READER] + [source for sources, _ in RACES for source in sources]
+    for name, source in zip(names, sources):
+        (app / f"{name}.kscript").write_text(IMPORT + source + "\n", encoding="utf-8")
+        subprocess.run([kscript, "lock", f"{name}.kscript"], cwd=app, check=True, capture_output=True, timeout=30)
+    data = app / "data"
+    for index, (sources, refused) in enumerate(RACES):
+        for _ in range(3):
+            shutil.rmtree(data, ignore_errors=True)
+            data.mkdir()
+            for letter in "abcd":
+                (data / letter).write_text(letter * 100000, encoding="utf-8")
+            (data / "whole").write_text("w" * 100000, encoding="utf-8")
+            running = [
+                subprocess.Popen([kscript, f"{name}.kscript", *EDIT], cwd=app, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                for name in ["reader", *(f"race-{index}-{number}" for number in range(4))]
+            ]
+            found = [(process.communicate(timeout=60)[0], process.returncode) for process in running]
+            assert found[0] == ("", 0), found[0]
+            assert [code for _, code in found[1:]].count(0) == 1, (sources, found)
+            assert all(code == 0 or code == 3 and refused in text for text, code in found[1:]), (sources, found)
+            # As many files as before, or one more, and each is one whole file.
+            left = [path.read_text(encoding="utf-8") for path in data.iterdir()]
+            assert len(left) == (5 if "move" in sources[0] else 6), (sources, sorted(data.iterdir()))
+            assert all(text == text[0] * 100000 for text in left), sources
+
+
 def main():
     kscript = str(Path(sys.argv[1]).resolve())
     listed = "\n".join(
@@ -153,6 +198,7 @@ def main():
                 assert files(data) == (before if left is None else sorted(left)), (source, files(data))
                 if left is None:
                     assert all((data / name).read_text(encoding="utf-8") == name for name in NAMES), source
+        together(kscript, app)
     print("io ok")
 
 

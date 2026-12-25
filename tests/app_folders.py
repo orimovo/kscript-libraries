@@ -159,18 +159,48 @@ def kinds(test):
     expect(go('io.app("DATA"->lower())\nio.app("DATA"->lower() + "/..")'), "KS_ENUM")
 
 
+# One start does this many times, so that they meet often. Each line that it
+# prints is something that went wrong.
+TURNS = """
+let long = "z"->repeat(100000)
+for turn in 0..40 {
+    settings->append("log", "x\\n")
+    settings->append("log-{turn}", "x\\n")
+    settings->replace("one", long)
+    let read = settings->read("one").length
+    if read != 100000 { echo "read {read}" }
+    let found = settings->readOrNull("new-{turn}") ?? long
+    if found.length != 100000 { echo "found {found.length}" }
+    settings->replace("new-{turn}", long)
+    let size = settings->info("new-{turn}")?.size
+    if size != 100000 and size != null { echo "size {size ?? 0}" }
+    if turn % 4 == 0 { settings->delete("new-{turn}") }
+    let list = settings->list()
+    if list.skipped > 0 { echo "skipped {list.skipped}" }
+    if list.items->filter(fn(item) => item.name == "one").length != 1 { echo "not listed" }
+}
+echo "done"
+"""
+
+
 def together(test):
-    """Many starts at once: none stops another, and no line is lost."""
-    source = SETTINGS + 'settings->append("log", "x\\n")\nsettings->replace("one", "new")\necho settings->read("one")'
-    app = test.app(source, project("acme/notes"))
+    """Many starts at once: none stops another, reads a part or loses a line."""
+    app = test.app(SETTINGS + TURNS, project("acme/notes"))
+    expect(test.run(app, test.kscript, "main.kscript", FLAG, "--steps", "50000000", "--deadline", "60"), "done")
     program = test.built(app)
     env = {**test.env, "KSCRIPT_APP_DATA": str(test.data)}
-    for _ in range(5):
+    for _ in range(2):
         shutil.rmtree(test.data, ignore_errors=True)
-        running = [subprocess.Popen([str(program), FLAG], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for _ in range(12)]
-        found = [(process.communicate(timeout=60)[0], process.returncode) for process in running]
-        assert found == [("new\n", 0)] * 12, found
-        assert (test.data / "acme/notes/config/log").read_text() == "x\n" * 12
+        running = [
+            subprocess.Popen([str(program), FLAG, "--steps", "50000000", "--deadline", "60"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            for _ in range(12)
+        ]
+        found = [(process.communicate(timeout=90)[0], process.returncode) for process in running]
+        assert found == [("done\n", 0)] * 12, found
+        folder = test.data / "acme/notes/config"
+        assert (folder / "log").read_text() == "x\n" * 12 * 40
+        assert [(folder / f"log-{turn}").read_text() for turn in range(40)] == ["x\n" * 12] * 40
+        assert not [path for path in folder.iterdir() if path.name.startswith(".kscript-") and path.name != ".kscript-app"]
 
 
 def names(test):

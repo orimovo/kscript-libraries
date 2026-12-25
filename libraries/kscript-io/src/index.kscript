@@ -81,7 +81,10 @@ export error NotCopied { name: string }
 export fn readText(name: string): string => hostRead(name)
 
 /// The text of a file, or null when nothing has that name.
-export fn readTextOrNull(name: string): string? => exists(name) ? hostRead(name) : null
+export fn readTextOrNull(name: string): string? {
+    let found: string? = hostReadOrNull(name, false)
+    return found
+}
 
 /// The lines of a file that can be longer than one text, for a `for` loop. The
 /// loop ends where the file ended when it began.
@@ -101,7 +104,10 @@ export fn appendText(name: string, text: string) { hostAppend(name, text) }
 export fn readBytes(name: string, from: int = 0, length?: int): bytes => hostReadBytes(name, from, length)
 
 /// The bytes of a file, or null when nothing has that name.
-export fn readBytesOrNull(name: string): bytes? => exists(name) ? hostReadBytes(name, 0, null) : null
+export fn readBytesOrNull(name: string): bytes? {
+    let found: bytes? = hostReadOrNull(name, true)
+    return found
+}
 
 /// Creates a file of these bytes. One that is there stays as it is.
 export fn writeBytes(name: string, data: bytes): bool => hostWrite(name, data)
@@ -220,7 +226,7 @@ export struct AppFolder {
     fn read(name: string): string => hostApp(this.kind, "hostRead", [name])
 
     /// The text of a file, or null when nothing has that name.
-    fn readOrNull(name: string): string? => this->exists(name) ? this->read(name) : null
+    fn readOrNull(name: string): string? => hostApp(this.kind, "hostReadOrNull", [name, false])
 
     /// The bytes of a file, or `length` of them beginning at `from`.
     fn bytes(name: string, from: int = 0, length?: int): bytes => hostApp(this.kind, "hostReadBytes", [name, from, length])
