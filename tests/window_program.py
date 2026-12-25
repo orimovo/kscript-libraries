@@ -84,6 +84,42 @@ def clipboard(command, folder):
         script.kill()
 
 
+def why(program):
+    """What the window program itself says. `kscript` does not show that, so a
+    program that ends on its own leaves only KS_SERVICE."""
+    def frame(*fields):
+        body = b"".join(len(text.encode()).to_bytes(4, "little") + text.encode() for text in fields)
+        return len(body).to_bytes(4, "little") + body
+    # As in src/own.rs of kscript-lang.
+    few = ("systemroot", "windir", "userprofile", "appdata", "localappdata", "programdata", "temp", "tmp",
+           "display", "xauthority", "home")
+    given = {name: value for name, value in os.environ.items() if name.lower() in few}
+    for title, environment, more in (("as kscript starts it", given, {}),
+                                     ("with a border", given, {"titlebar": "border"}),
+                                     ("with the whole environment", dict(os.environ), {})):
+        window = {"title": "Why", "width": 240, "height": 120, "root": {"kind": "text", "text": "Why"}} | more
+        with tempfile.TemporaryFile() as said, tempfile.TemporaryFile() as answers:
+            started = subprocess.Popen([program], cwd=Path(program).parent, stdin=subprocess.PIPE,
+                                       stdout=answers, stderr=said,
+                                       env=environment | {"KSCRIPT_STDIN": "frames", "RUST_BACKTRACE": "1"})
+            try:
+                started.stdin.write(frame("window.open", json.dumps(window)) + frame("window.next"))
+                started.stdin.flush()
+                ended = started.wait(timeout=5)
+                ended = f"ended with {ended} ({ended & 0xffffffff:#x})"
+            except subprocess.TimeoutExpired:
+                ended = "still open after 5 seconds"
+            except OSError as error:
+                ended = f"took no question: {error}"
+            finally:
+                started.kill()
+                started.wait()
+            said.seek(0)
+            answers.seek(0)
+            print(f"window program, {title}: {ended}\n  answers {answers.read(400)!r}\n"
+                  + said.read(8000).decode(errors="replace"), file=sys.stderr)
+
+
 def main():
     kscript, program = (str(Path(arg).resolve()) for arg in sys.argv[1:3])
     with tempfile.TemporaryDirectory() as folder:
@@ -99,7 +135,9 @@ def main():
         for start in ([kscript, "main.kscript"], [app]):
             done = subprocess.run([*start, "--service", "desktop=" + program], cwd=folder,
                                   capture_output=True, text=True, timeout=60)
-            assert done.returncode == 0 and done.stdout.split() == ["7,30", "30"], done
+            if done.returncode or done.stdout.split() != ["7,30", "30"]:
+                why(program)
+                raise AssertionError(done)
             print("ok:", Path(start[0]).name)
         if sys.platform != "linux":
             return
