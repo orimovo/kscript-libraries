@@ -193,7 +193,7 @@ def real(kscript, provider, work):
         lines = run(kscript, provider, origin, work)
     finally:
         subprocess.run([docker, "stop", name], capture_output=True, timeout=120)
-    expected = ["null", "[3]", "[1, 3]", "[1]", "[3]", "[]", "[2] 3 2/2 false", "1", "[]", "[1]", "3", "2", "[2]", "0", *REFUSED]
+    expected = ["null", "[3]", "[1, 3]", "[1]", "[3]", "[]", "[2] 3 2/2 false", "1", "[2]", "[1]", "3", "2", "[2]", "0", *REFUSED]
     assert lines[1:] == expected, lines
     print("kscript/search-server works with the pinned Meilisearch image")
 

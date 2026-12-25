@@ -51,7 +51,6 @@ for hit in found.hits => echo hit.title
 | Filter | The text stands in the program. A visitor's text goes in `values`, one for each `?`, without quotes around it |
 | Filter limits | A text value holds at most 1000 characters, the whole filter 65536 |
 | ⚠️ Same value | `=` and `IN` ignore letter case, outer spaces and character width: `Ab1` also finds the hits of `ab1` |
-| ⚠️ Backslash | A value with a backslash does not match. It never changes the filter |
 | Hidden fields | Not sent |
 | Who may see a hit | The server has no idea. Filter by an owner's number id, not by a name or a text key, or check each hit again |
 | `forget(id)` | A number or a text key of up to 511 characters. `null` is refused |
