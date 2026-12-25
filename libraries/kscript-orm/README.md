@@ -184,6 +184,67 @@ A condition is made of these. The compiler refuses any other.
 | Limits | 64 tests, 8 levels of brackets, 200 values in a list, 256 values together |
 | ⚠️ Text order | `orderBy` sorts text as the database does. SQLite puts capitals first. `<` and `>` in a condition compare by character code on both |
 
+## Many rows, groups and counts
+
+```kscript
+import "kscript/orm" as orm
+import "kscript/database" as database
+
+orm Author { id: orm.Id, name: string, books: orm.HasMany<Book> }
+orm Book { id: orm.Id, author_id: Author.Id, title: string, pages: int = 100, shelf: string = "new", tags: orm.ManyToMany<Tag> }
+orm Tag { id: orm.Id, name: string, books: orm.ManyToMany<Book> }
+database.migrate([database.tables([Author, Book, Tag])])
+
+let ada = Author->create(name: "Ada")
+let ben = Author->create(name: "Ben")
+let dune = Book->create(author_id: ada.id, title: "Dune", pages: 412)
+Book->create(author_id: ada.id, title: "Emma", pages: 474, shelf: "old")
+let maths = Tag->create(name: "maths")
+Book->sync(dune.id, .tags, [maths.id])
+
+for book in Book->having(.tags, Tag->where(name: "maths"))->all() => echo book.title
+echo Author->notHaving(.books)->all()->map(fn(author) => author.name)
+
+let authors = Author->orderBy(.name)->rows(20)
+echo Author->counts(.books, authors)
+for shelf in Book->countBy(.shelf) => echo "{shelf.key}: {shelf.value}"
+
+echo Book->where(.pages > 450)->updateAll(shelf: "long")
+echo Book->orderBy(.title)->pluck(.title)
+echo Book->distinct(.shelf)
+```
+
+It prints `Dune`, `[Ben]`, `[2, 0]`, `new: 1`, `old: 1`, `1`, `[Dune, Emma]` and `[long, new]`.
+
+| Call | Result |
+| --- | --- |
+| `Book->all()` | Every row that matches, in the order of `orderBy`. Fails past 10,000 |
+| `Book->where(…)->updateAll(shelf: "old")` | Changes every matching row in one statement and gives the number |
+| `->where(…)->deleteAll()` | Deletes them, or marks them with `orm.SoftDeletes` |
+| `->where(…)->forceDeleteAll()` | Removes them for good, deleted or not |
+| `Book->countBy(.shelf)` | `key` and `value` for each shelf, `null` last |
+| `->sumBy(.shelf, .pages)`, `averageBy`, `minBy`, `maxBy` | The same with a figure of another field |
+| `Author->counts(.books, authors)` | How many books each of these authors has, in their order. `from:` counts only some |
+| `Book->having(.tags, Tag->where(…))` | Only rows with such a related row. `Book->having(.tags)` takes any |
+| `Author->notHaving(.books)` | Only rows without one |
+| `Book->pluck(.title, limit: 20)` | One column, so long texts are not read |
+| `Book->distinct(.shelf)` | Each value once, sorted |
+| `Book->random()`, `Book->sample(3)` | One row, or some, picked at random without sorting the table |
+| `Book->where(…)->toSql()` | The SQL and its values that `rows` would send. Nothing runs |
+| `Book->dirty(book)` | The fields of a changed record that differ from the stored row |
+| `Book->fresh(book)` | The stored row again |
+| `Book->create(book->set("title", "Dune II"))` | A copy of a row, with a new ID |
+| `Book->sync(id, .tags, [1, 2])` | The links are exactly these |
+| `Book->toggle(id, .tags, 1)` | Links them, or unlinks them. True when linked now |
+
+| Good to know | |
+| --- | --- |
+| ⚠️ No `where` | `updateAll`, `deleteAll` and `forceDeleteAll` refuse, so a forgotten one never changes every row. To mean every row: `where(.id > 0)` |
+| A rule between fields | `updateAll` must name every field that the rule reads |
+| Through another relation | `Note->having(.book, Book->where(author_id: ada.id))` reads the notes of an author. `with([.books], from: Book->where(…))` limits what is loaded |
+| A hidden field | `distinct` and grouping by it are refused, and `toSql` shows `[hidden]` |
+| Limits | 1,000 groups or distinct values, 200 links in one `sync`, 4 relation conditions inside each other |
+
 ## Relations
 
 ```kscript
@@ -215,7 +276,7 @@ It prints `Dune: 1 note, 1 tag` and `Dune by Ada`.
 | `books: orm.HasMany<Book>` | The books with this author's ID | `->all()` |
 | `profile: orm.HasOne<Profile>` | The one row with this ID | `->one()`, null when there is none |
 | `author: orm.BelongsTo<Author>` | The row that `author_id` points to | `->one()` |
-| `tags: orm.ManyToMany<Tag>` | Rows linked by a table that KScript makes. `link` and `unlink` change the links | `->all()` |
+| `tags: orm.ManyToMany<Tag>` | Rows linked by a table that KScript makes. `link`, `unlink`, `sync` and `toggle` change the links | `->all()` |
 
 | Rule | |
 | --- | --- |
@@ -278,4 +339,4 @@ It is stored in the columns `target_type` and `target_id`. ⚠️ One column can
 
 MySQL and MariaDB are not supported: `kscript-services` has no driver for them.
 
-Tested on SQLite and PostgreSQL 17 with `python3 -B tests/storage.py KSCRIPT SERVICES --entry storage-NAME.test.kscript` for `everyday`, `where`, `relations`, `many`, `targets`, `tables`, `model` and `plans`. `python3 -B tests/orm_queries.py KSCRIPT SERVICES` counts the queries.
+Tested on SQLite and PostgreSQL 17 with `python3 -B tests/storage.py KSCRIPT SERVICES --entry storage-NAME.test.kscript` for `everyday`, `where`, `relations`, `many`, `targets`, `tables`, `model`, `plans` and `queries`. `python3 -B tests/orm_queries.py KSCRIPT SERVICES` counts the queries.

@@ -21,6 +21,10 @@ export interface FieldType { name: string, nullable: bool, refinement: string?, 
 export interface Model { table: string, key: string, fields: map, nullable: list<string>, numbered?: bool, unique?: list<string>, rules?: map, checks?: list<string>, hidden?: list<string>, relations?: map, references?: map, targets?: map, defaults?: map, match?: list, order?: list, load?: map, stamps?: map, trash?: string }
 /// One page of rows with its place in all of them: the rows, the page number, the rows per page, how many rows match, the last page (at least 1), the numbers of the first and last row shown (0 when there are none) and whether another page follows.
 export struct Paged<T> { items: list<T>, page: int, perPage: int, total: int, lastPage: int, from: int, to: int, hasMore: bool }
+/// One group of `countBy`, `sumBy` and the others: the value of the field and the figure for it.
+export struct Group { key: any, value: any }
+/// The SQL of a query and its values, from `toSql`.
+export struct Query { text: string, params: list }
 /// Rows per page, from 1 to 100.
 export type PageSize with [int] { min: 1, max: 100 }
 /// Number of rows to skip, zero or more.
