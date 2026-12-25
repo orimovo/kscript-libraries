@@ -52,6 +52,8 @@ fn cells(item: Model, values: map): map {
     for name, value in values {
         if isTarget(item, name) {
             found = found->set(name + "_type", value["type"])->set(name + "_id", value["id"])
+        } else if item.fields[name] == Field.json and value != null {
+            found = found->set(name, value->toJson())
         } else {
             found = found->set(name, value)
         }
@@ -72,9 +74,20 @@ export const modelSql: string = 'FROM {table}'
 /// compiler, the record type `Book`. Without `table:` the compiler names the
 /// table (`books`) and refuses two models that would share one. A route handler
 /// may return a `Book` only when the header says `exposed`.
-export fn block(name: string, table: string? = null, key: string = "id", exposed: bool = false): Model {
+export fn block(name: string, table: string? = null, key: string = "id", exposed: bool = false, unique: list? = null, index: list? = null): Model {
     if table == null => throw ModelError "This compiler does not name tables. Write table:"
-    return {table: table, key: key, fields: {}, nullable: [], unique: []}
+    var item: Model = {table: table, key: key, fields: {}, nullable: [], unique: []}
+    if unique != null { item = item->set("sets", unique->map(fn(entry) => fieldSet(entry))) }
+    if index != null { item = item->set("indexes", index->map(fn(entry) => fieldSet(entry))) }
+    return item
+}
+
+// One entry of `unique:` or `index:`: a field name or a list of them.
+fn fieldSet(entry: any): list {
+    let names: list = entry->type() == "list" ? entry : [entry]
+    if names.length == 0 or names.length > 8 or names->count(fn(name) => name->type() != "string") > 0 => throw ModelError "unique: and index: take field names, such as [[\"author_id\", \"slug\"]]"
+    if names->unique().length != names.length => throw ModelError "A field stands twice in unique: or index:"
+    return names
 }
 
 fn kind(type: FieldType): Field {
@@ -85,6 +98,8 @@ fn kind(type: FieldType): Field {
     if type.name == "email" { return Field.email }
     if type.name == "uuid" { return Field.uuid }
     if type.name == "slug" { return Field.slug }
+    // A list, a map or a record is kept as JSON text.
+    if type.name == "map" or type.name->endsWith("[]") { return Field.json }
     throw ModelError "Unsupported field type"
 }
 
@@ -106,6 +121,10 @@ export fn field(self: Model, name: string, type: FieldType): Model {
         return self->set("fields", self.fields->set(name, kind(type)))->set("targets", (self.targets ?? {})->set(name, type.targets))
     }
     var item: Model = self->set("fields", self.fields->set(name, kind(type)))
+    if kind(type) == Field.json {
+        if type.unique == true or name == self.key => throw ModelError "A list or map field cannot be a key or unique"
+        item = item->set("shapes", (item.shapes ?? {})->set(name, type.name))
+    }
     // `create` leaves the field out: the database numbers the key, and the verbs write a time.
     if type.filled == true {
         if name == self.key {
@@ -117,7 +136,7 @@ export fn field(self: Model, name: string, type: FieldType): Model {
     if type.nullable { item = item->set("nullable", item.nullable->push(name)) }
     if type.unique == true { item = item->set("unique", (item.unique ?? [])->push(name)) }
     // The compiler's value rules as data: [min, max, oneOf, fold, pattern, ...values].
-    if type.rule != null { item = item->set("rules", (item.rules ?? {})->set(name, type.rule)) }
+    if type.rule != null and kind(type) != Field.json { item = item->set("rules", (item.rules ?? {})->set(name, type.rule)) }
     if type.hidden == true { item = item->set("hidden", (item.hidden ?? [])->push(name)) }
     if type.default != null { item = item->set("defaults", (item.defaults ?? {})->set(name, type.hidden == true ? type.default->hide() : type.default)) }
     return referring(item, name, type)
@@ -127,10 +146,10 @@ export fn field(self: Model, name: string, type: FieldType): Model {
 // on under whatever name orm was imported, or else by its name. A field that
 // `with [..]` brings in names no type.
 fn stamped(item: Model, name: string, type: FieldType): Model {
-    let typed = {CreatedAt: "created", UpdatedAt: "updated", DeletedAt: "deleted"}->get((type.refinement ?? "")->split(".")->last(), "")
-    let what = typed != "" ? typed : {created_at: "created", updated_at: "updated", deleted_at: "deleted"}->get(name, "")
+    let typed = {CreatedAt: "created", UpdatedAt: "updated", DeletedAt: "deleted", Owner: "owner"}->get((type.refinement ?? "")->split(".")->last(), "")
+    let what = typed != "" ? typed : {created_at: "created", updated_at: "updated", deleted_at: "deleted", owner: "owner"}->get(name, "")
     if what == "" => throw ModelError "Only the primary key can be an orm.Id. Use the other model's own ID here, such as Author.Id"
-    if (item.stamps ?? {})->has(what) => throw ModelError "A model has one field of each time"
+    if (item.stamps ?? {})->has(what) => throw ModelError "A model has one field of each time, and one owner"
     if what == "deleted" and not type.nullable => throw ModelError "An orm.DeletedAt field must be nullable"
     return item->set("stamps", (item.stamps ?? {})->set(what, name))
 }
@@ -151,6 +170,60 @@ fn moment(): string {
     let month = march < 10 ? march + 3 : march - 9
     let pad = fn(value: int): string => ("0" + value->toString())->slice(-2)
     return "{turn + era * 400 + (month <= 2 ? 1 : 0)}-{pad(month)}-{pad(day)}T{pad(left->divFloor(3600))}:{pad(left->divFloor(60) % 60)}:{pad(left % 60)}Z"
+}
+
+// The field that holds the owner, or null for a model that has none.
+fn ownerField(item: Model): string? => (item.stamps ?? {})->get("owner", null)
+
+/// Only the rows of this owner, for a model `with [orm.Owned]`: `let mine = Note->ownedBy(user.subject)`. Every verb after it reads, counts, changes and deletes only these rows, `create` writes the owner, and no change can give a row away. Relations of owned rows keep to the same owner.
+export fn ownedBy(self: Model, owner: string): Model {
+    let item = checked(self)
+    if ownerField(item) == null => throw ModelError "This model has no owner. Add with [orm.Owned]"
+    if owner == "" => throw ModelError "Name the owner"
+    if item.acting != null and item.acting != owner => throw ModelError "These rows have another owner"
+    return item->set("acting", owner)
+}
+
+/// The rows of every owner, for a task or an administrator: `Note->anyOwner()->count()`. Without this or [ownedBy] an owned model refuses every read and write.
+export fn anyOwner(self: Model): Model {
+    let item = checked(self)
+    if ownerField(item) == null => throw ModelError "This model has no owner. Add with [orm.Owned]"
+    return item->remove("acting")->set("everyone", true)
+}
+
+// The test that keeps to the owner's rows, after `params`. A model that is
+// owned and was told neither an owner nor anyOwner() is refused.
+fn kept_to(item: Model, prefix: string, params: list): Clause {
+    let name: string? = ownerField(item)
+    if name == null or item.everyone == true and item.acting == null { return {text: "", params: params} }
+    if item.acting == null => throw ModelError "This model is owned. Use ownedBy(who), or anyOwner() for every row"
+    let bound = params->push(item.acting)
+    return {text: prefix + quoted(name) + " = $" + bound.length->toString(), params: bound}
+}
+
+// A relation of rows that keep to an owner keeps to the same one.
+fn inherited(item: Model, target: Model): Model {
+    if ownerField(target) == null or target.acting != null or target.everyone == true or item.acting == null { return target }
+    return target->set("acting", item.acting)
+}
+
+// The values with the owner filled in for a new row. Another owner in them is
+// refused.
+fn owned(item: Model, given: map): map {
+    let name: string? = ownerField(item)
+    if name == null { return given }
+    let owner: string = item.acting ?? throw ModelError "Say whose row it is: ownedBy(who)->create(..)"
+    if given->get(name, null) != null and given[name] != owner => throw ModelError "A new row cannot belong to another owner"
+    return given->set(name, owner)
+}
+
+// A change never gives a row to another owner. Only anyOwner() may.
+fn disowned(item: Model, given: map): map {
+    let name: string? = ownerField(item)
+    if name == null or not given->has(name) { return given }
+    if given[name] == null or given[name] == item.acting { return given->remove(name) }
+    if item.acting != null or item.everyone != true => throw ModelError "A change cannot give a row to another owner"
+    return given
 }
 
 // The values with the time in the named fields of the model.
@@ -196,11 +269,52 @@ fn scalar(item: Model, name: string, value: any): bool {
     let kind = value->type()
     if kind == "null" { return name in item.nullable }
     let field = item.fields[name]
+    if field == Field.json { return fits((item.shapes ?? {})->get(name, "map"), value) }
     if field == Field.integer { return kind == "int" }
     if field == Field.real { return kind == "float" }
     if field == Field.boolean { return kind == "bool" }
     if field == Field.text { return kind == "string" }
     return kind == field
+}
+
+// Whether a value out of JSON has the shape the field says: `string[]`,
+// `int[][]`, `map`. A list of records or enums names no type here, so any
+// value passes it.
+fn fits(shape: string, value: any): bool {
+    let kind = value->type()
+    if shape->endsWith("[]") {
+        if kind != "list" { return false }
+        let inner = shape->slice(0, shape.length - 2)
+        let parts: list = value
+        return parts->count(fn(part) => not fits(inner, part)) == 0
+    }
+    if shape->startsWith("#") { return true }
+    return kind == shape
+}
+
+// JSON as the values of its shape: emails, UUIDs and slugs become their own
+// types, and a whole number in a list of floats is one.
+fn shaped(shape: string, value: any): any {
+    if shape->endsWith("[]") and value->type() == "list" {
+        let inner = shape->slice(0, shape.length - 2)
+        let parts: list = value
+        return parts->map(fn(part) => shaped(inner, part))
+    }
+    if shape == "float" and value->type() == "int" {
+        let number: float = value
+        return number
+    }
+    let field = {email: Field.email, uuid: Field.uuid, slug: Field.slug}->get(shape, null)
+    return field == null ? value : native(field, value)
+}
+
+// A stored column as the value of its field.
+fn loaded(item: Model, name: string, value: any): any {
+    let field: Field = item.fields[name]
+    if field != Field.json { return hydrate(field, value) }
+    if value->type() != "string" { return value }
+    let found = value->parseJson() catch Type => return value
+    return shaped((item.shapes ?? {})->get(name, "map"), found)
 }
 
 // Text for an email, UUID or slug column as that type. `valid` refuses what
@@ -285,7 +399,7 @@ fn columnType(kind: Field, dialect: string): string {
 /// NULL`, `UNIQUE` for flagged fields and a `CHECK` for each rule SQL can
 /// express. A `NULL` passes every `CHECK`, so nullable fields stay nullable.
 export fn schema(self: Model, dialect: string): string {
-    let item = unfiltered(self)
+    let item = declared(unfiltered(self))
     if dialect != "sqlite" and dialect != "postgres" => throw ModelError "Unknown dialect"
     let rules = item.rules ?? {}
     var parts = []
@@ -308,8 +422,20 @@ export fn schema(self: Model, dialect: string): string {
         }
         parts = parts->push(text)
     }
+    for entry in item.sets ?? [] { parts = parts->push("UNIQUE (" + setColumns(item, entry)->map(quoted)->join(", ") + ")") }
     return "CREATE TABLE " + quoted(item.table) + " (" + parts->join(", ") + ")"
 }
+
+// The fields that `unique:` and `index:` name, checked once all fields are
+// known.
+fn declared(item: Model): Model {
+    for entry in [item.sets ?? [], item.indexes ?? []]->flatten() {
+        for name in entry { if not item.fields->has(name) => throw ModelError "unique: or index: names a field that the model does not have" }
+    }
+    return item
+}
+
+fn setColumns(item: Model, names: list): list<string> => names->map(fn(name) => columnsOf(item, name))->flatten()
 
 // A length in characters: PostgreSQL and SQLite both say `length` for text.
 fn ruleText(item: Model, name: string): string {
@@ -337,7 +463,11 @@ fn plainColumn(name: string, kind: string): Column {
 
 /// The tables a model needs, as data: its own first, then the link table of each `ManyToMany` without a link model. `kscript/database` makes them.
 export fn layout(self: Model): list<Table> {
-    let item = unfiltered(self)
+    let item = declared(unfiltered(self))
+    // A set of one field is that field's own flag.
+    let sets = item.sets ?? []
+    let indexes = item.indexes ?? []
+    let alone = fn(entries: list, name: string): bool => entries->count(fn(entry) => setColumns(item, entry) == [name]) > 0
     var columns = []
     for name, value in item.fields {
         let kind: Field = value
@@ -349,17 +479,20 @@ export fn layout(self: Model): list<Table> {
         }
         let secret = name in (item.hidden ?? [])
         // SQL text cannot say every default. The compiler fills it in anyway.
-        let given = secret ? null : sayable((item.defaults ?? {})->get(name, null))
+        var fallback: any = (item.defaults ?? {})->get(name, null)
+        if kind == Field.json and fallback != null and not secret { fallback = fallback->toJson() }
+        let given = secret ? null : sayable(fallback)
         let to = (item.references ?? {})->get(name, null)
-        let unique = name in (item.unique ?? [])
+        let unique = name in (item.unique ?? []) or alone(sets, name)
         let numbered = name == item.key and item.numbered == true
         columns = columns->push({
             name: name, kind: numbered ? "numbered" : columnKind(kind), nullable: name in item.nullable, unique: unique,
-            index: to != null and not unique and name != item.key, check: numbered ? "" : ruleText(item, name),
+            index: (to != null or alone(indexes, name) or name == ownerField(item)) and not unique and name != item.key, check: numbered ? "" : ruleText(item, name),
             fallback: given != null, value: given, references: to == null ? "" : to.table, key: to == null ? "" : to.key, onDelete: to == null ? "" : to.onDelete
         })
     }
-    var tables: list<Table> = [{name: item.table, keys: [item.key], unique: [], columns: columns}]
+    let several = fn(entries: list): list => entries->map(fn(entry) => setColumns(item, entry))->filter(fn(names) => names.length > 1)
+    var tables: list<Table> = [{name: item.table, keys: [item.key], unique: several(sets), indexes: several(indexes), columns: columns}]
     for name, value in item.relations ?? {} {
         let relation: Relation = value
         if relation.kind != "ManyToMany" or relation.through != null { continue }
@@ -368,7 +501,7 @@ export fn layout(self: Model): list<Table> {
         let own = plainColumn(relation.by, columnKind(item.fields[item.key]))->merge({references: item.table, key: item.key, onDelete: "cascade"})
         let other = plainColumn(to, columnKind(target.fields[target.key]))->merge({references: target.table, key: target.key, onDelete: "cascade"})
         // Each order has an index, so both sides load without a scan.
-        tables = tables->push({name: linkTable(item, relation), keys: [relation.by, to], unique: [[to, relation.by]], columns: [own, other]})
+        tables = tables->push({name: linkTable(item, relation), keys: [relation.by, to], unique: [[to, relation.by]], indexes: [], columns: [own, other]})
     }
     return tables
 }
@@ -391,10 +524,10 @@ fn stored(item: Model, given: map): map {
 }
 
 // The values without the times. This package writes them, and a request or a
-// record that was read may hold its own.
+// record that was read may hold its own. The owner stays: see `disowned`.
 fn untimed(item: Model, values: map): map {
     var given = values
-    for name in (item.stamps ?? {})->values() { given = given->remove(name) }
+    for what, name in item.stamps ?? {} { if what != "owner" { given = given->remove(name) } }
     return given
 }
 
@@ -434,7 +567,7 @@ fn refusal(path: string, code: string): map {
 /// Saves one new row and gives it back with its ID: `let book = Book->create(title: "Dune")`, or a whole record as `Book->create(book)`. A field left out takes its default. The values are checked by the rules of the model before anything is saved. A value another row has, or an ID that leads to no row or to a deleted one, throws Validation with `errors`. A primary key you chose yourself that is taken throws Conflict.
 export fn create(self: Model, values: Self.New): Self {
     let item = unfiltered(self)
-    let given = timed(item, stored(item, values), ["created", "updated"], moment())
+    let given = timed(item, owned(item, stored(item, values)), ["created", "updated"], moment())
     let row = cells(item, given)
     let names = row->keys()->map(quoted)->join(", ")
     var slots = []
@@ -484,10 +617,39 @@ fn refused(item: Model, values: map, id: any): map {
         let to: map = value
         if values->get(name, null) != null and not exists(to.table, to.key, values[name]) { return refusal(name, "reference") }
     }
+    for entry in item.sets ?? [] { if taken_together(item, entry, values, id) { return refusal(entry[0], "unique") } }
     if id == null and item.numbered == true and not numbers(item) {
         return {type: "Unavailable", message: "The table does not number its rows. Add the step numberKey to a migration", code: "not_numbered"}
     }
     return {type: "Conflict", message: "A rule of the table refused this row", path: ""}
+}
+
+// Whether another row holds these values of one `unique:` set. A change that
+// names only some of the set reads the others from its row.
+fn taken_together(item: Model, names: list, values: map, id: any): bool {
+    var held = values
+    if id != null and names->count(fn(name) => not values->has(name)) > 0 {
+        let rows = answered(sql.query("SELECT " + setColumns(item, names)->map(quoted)->join(", ") + " FROM " + quoted(item.table) + " WHERE " + quoted(item.key) + " = $1", params: [id]))
+        if rows->isEmpty() { return false }
+        for name in names {
+            if not values->has(name) and not isTarget(item, name) { held = held->set(name, rows[0][name]) }
+        }
+    }
+    var wanted = {}
+    for name in names { wanted = wanted->set(name, held->get(name, null)) }
+    let row = cells(item, wanted)
+    var parts = []
+    var params = []
+    for column, value in row {
+        if value == null { return false }
+        params = params->push(value)
+        parts = parts->push(quoted(column) + " = $" + params.length->toString())
+    }
+    if id != null {
+        params = params->push(id)
+        parts = parts->push(quoted(item.key) + " <> $" + params.length->toString())
+    }
+    return answered(sql.query("SELECT 1 AS n FROM " + quoted(item.table) + " WHERE " + parts->join(" AND ") + " LIMIT 1", params: params)).length > 0
 }
 
 // Whether the database fills in the key. SQLite always does for an integer
@@ -503,13 +665,17 @@ export fn update(self: Model, id: any, changes: Self.Partial): Self {
     let item = checked(self)
     let key = keyValue(item, id)
     for name in changes->keys() { if not item.fields->has(name) => throw ModelError "Not a stored field" }
-    return changed(item, key, stored(item, untimed(item, changes)))
+    return changed(item, key, disowned(item, stored(item, untimed(item, changes))))
 }
 
 /// Saves every field of a record under its key and gives the row back: `Book->save(book->set("title", "Emma"))`. The whole record is checked, also the rules between its fields. No row with that key throws NotFound. The other failures are those of `update`.
 export fn save(self: Model, values: Self): Self {
     let item = checked(self)
-    return changed(item, keyValue(item, values[item.key]), stored(item, untimed(item, values)))
+    // A record holds the owner it was read with, and saving never changes it.
+    var given: map = untimed(item, values)
+    let owner = ownerField(item)
+    if owner != null { given = given->remove(owner) }
+    return changed(item, keyValue(item, values[item.key]), stored(item, given))
 }
 
 fn changed(item: Model, key: any, given: map): map {
@@ -731,7 +897,7 @@ fn narrowed(item: Model, everyRow: bool): Model {
 export fn updateAll(self: Model, changes: Self.Partial, everyRow: bool = false): int {
     let item = narrowed(checked(self), everyRow)
     for name in changes->keys() { if not item.fields->has(name) => throw ModelError "Not a stored field" }
-    var values = stored(item, untimed(item, changes))
+    var values = disowned(item, stored(item, untimed(item, changes)))
     if values->has(item.key) => throw ModelError "The key of a row cannot change"
     if values->isEmpty() => throw ModelError "Name at least one field"
     if not unchecked(item, values)->isEmpty() => throw ModelError "Name every field that a rule of the model reads"
@@ -799,6 +965,20 @@ fn erasedAll(item: Model): int {
     return result.affected
 }
 
+/// The rows of SQL that you write, as records of the model: `Book->fromSql("SELECT * FROM books WHERE pages > $1", params: [300])`. The text must name every column of the model. It is all of the query: `where` is refused, and soft deletes are not left out. `?` values go in `params` only.
+export fn fromSql(self: Model, text: written string, params: list? = null): list<Self> {
+    let item = unfiltered(self)
+    if (item.stamps ?? {})->has("owner") and item.everyone != true => throw ModelError "Written SQL does not filter by owner. Say anyOwner() and filter by owner in the text"
+    return read_written(item, answered(sql.query(text, params: params)))
+}
+
+fn read_written(item: Model, rows: list): list {
+    for row in rows {
+        for column in columns(item) { if not row->has(column) => throw ModelError "The query must select every column of the model" }
+    }
+    return related(item, taken(item, rows))
+}
+
 /// Every row that matches: `for book in Book->orderBy(.title)->all()`. It reads in parts. The program's memory budget is the limit, and until the language lifts its own, one list holds at most 10,000 items. To go through more, read piece by piece with [after]. Relations named by `with` are loaded.
 export fn all(self: Model): list<Self> {
     let item = checked(self)
@@ -863,7 +1043,7 @@ export fn pluck(self: Model, column: Self.Field, limit: PageSize = 100): list {
     let result = answered(sql.query("SELECT " + quoted(column) + " AS n FROM " + quoted(item.table) + clause.text + ordering(terms(item)) + " LIMIT " + limit->toString(), params: clause.params))
     let secret = column in (item.hidden ?? [])
     return result->map(fn(row) {
-        let value = hydrate(kind, row.n)
+        let value = loaded(item, column, row.n)
         return secret and value != null ? value->hide() : value
     })
 }
@@ -872,6 +1052,7 @@ export fn pluck(self: Model, column: Self.Field, limit: PageSize = 100): list {
 export fn distinct(self: Model, column: Self.Field): list {
     let item = checked(self)
     let kind = readable(item, column)
+    if kind == Field.json => throw ModelError "A list or map field has no distinct values"
     // A list of hidden values would tell how they differ.
     if column in (item.hidden ?? []) => throw ModelError "A hidden field has no distinct values"
     let clause = matching(item, "", [])
@@ -889,6 +1070,7 @@ fn grouped(self: Model, by: string, what: string, of: string?): list<Group> {
     let item = checked(self)
     let kind = readable(item, by)
     if by in (item.hidden ?? []) => throw ModelError "Rows cannot be grouped by a hidden field"
+    if kind == Field.json => throw ModelError "Rows cannot be grouped by a list or map field"
     var expression = "COUNT(*)"
     var result = Field.integer
     var secret = false
@@ -897,6 +1079,7 @@ fn grouped(self: Model, by: string, what: string, of: string?): list<Group> {
         let number = measured in [Field.integer, Field.real]
         if what in ["SUM", "AVG"] and not number => throw ModelError "Only a number field has a total or an average"
         if measured == Field.boolean => throw ModelError "A bool field has no smallest or largest value"
+        if measured == Field.json => throw ModelError "A list or map field has no smallest or largest value"
         expression = what + "(" + quoted(of) + ")"
         if what == "SUM" { expression = "COALESCE(" + expression + ", 0)" }
         result = what == "AVG" ? Field.real : measured
@@ -1073,6 +1256,9 @@ fn matching(item: Model, text: string, params: list, prefix: string = ""): Claus
         parts = parts->push(later.text)
         bound = later.params
     }
+    let mine = kept_to(item, prefix, bound)
+    if mine.text != "" { parts = parts->push(mine.text) }
+    bound = mine.params
     for node in tests {
         let found = tested(item, node, false, bound, prefix, dialect)
         parts = parts->push(found.text)
@@ -1137,6 +1323,7 @@ fn sized(item: Model, node: map, depth: int): map {
     let name: string = node.field
     if not item.fields->has(name) => throw ModelError "Not a stored field"
     let value: any = node.value
+    if item.fields[name] == Field.json and (value != null or node.op == "in") => throw ModelError "A list or map field is compared with null only"
     if node.op == "in" and value.length > 200 => throw ModelError "A list in a condition takes at most 200 values"
     return name in (item.hidden ?? []) and value != null and not value->isHidden() ? node->set("value", value->hide()) : node
 }
@@ -1171,13 +1358,13 @@ export const whereSql: string = 'WHERE {match}'
 // reads its rows, with its own conditions.
 interface Link { relation: Relation, target: Model }
 
-fn related_by(item: Model, relation: string, from: Model?): Link {
-    let found: Relation = (item.relations ?? {})->get(relation, null) catch Type => throw ModelError "Not a relation"
+fn related_by(self: Model, relation: string, from: Model?): Link {
+    let found: Relation = (self.relations ?? {})->get(relation, null) catch Type => throw ModelError "Not a relation"
     let plain = partner(found)
     // A second model of the same table could show what this one hides.
     if from != null and shape(from) != shape(plain) => throw ModelError "These rows are not the relation's model"
     if from?.after != null => throw ModelError "A relation condition takes no after"
-    return {relation: found, target: checked(from ?? plain)}
+    return {relation: found, target: inherited(self, checked(from ?? plain))}
 }
 
 // Adds a condition that reads through a relation. It counts as a `where`.
@@ -1200,7 +1387,8 @@ export fn notHaving(self: Model, relation: Self.Field, from: Model? = null): Mod
 fn existing(item: Model, link: Link, flip: bool, params: list, prefix: string, dialect: string, depth: int): Clause {
     if depth > 4 => throw ModelError "A relation condition can nest 4 levels"
     let relation = link.relation
-    let target = link.target
+    // Asked here, so `ownedBy` may come before or after `having`.
+    let target = inherited(item, link.target)
     let alias = "h" + depth->toString()
     let own = prefix == "" ? quoted(item.table) + "." : prefix
     let there = alias + "."
@@ -1226,6 +1414,9 @@ fn existing(item: Model, link: Link, flip: bool, params: list, prefix: string, d
     }
     let gone = hiding(target, there)
     if gone != "" { parts = parts->push(gone) }
+    let mine = kept_to(target, there, bound)
+    if mine.text != "" { parts = parts->push(mine.text) }
+    bound = mine.params
     for node in target.match ?? [] {
         let found = tested(target, node, false, bound, there, dialect, depth: depth + 1)
         parts = parts->push(found.text)
@@ -1314,6 +1505,7 @@ export fn orderBy(self: Model, column: Self.Field, desc: bool = false): Model {
     if not item.fields->has(column) => throw ModelError "Not a stored field"
     // The order of the rows would tell what the hidden values are.
     if column in (item.hidden ?? []) => throw ModelError "Rows cannot be sorted by a hidden field"
+    if item.fields[column] == Field.json => throw ModelError "Rows cannot be sorted by a list or map field"
     for pair in item.order ?? [] { if pair[0] == column => throw ModelError "Already sorted by this field" }
     return item->set("order", (item.order ?? [])->push([column, desc]))
 }
@@ -1416,7 +1608,7 @@ fn taken(item: Model, found: list, linked: bool = false): list {
     return found->map(fn(row) {
         var record = empty
         for name, field in item.fields {
-            let value: any = isTarget(item, name) ? {type: row[name + "_type"], id: hydrate(field, row[name + "_id"])} : hydrate(field, row[name])
+            let value: any = isTarget(item, name) ? {type: row[name + "_type"], id: hydrate(field, row[name + "_id"])} : loaded(item, name, row[name])
             if not valid(item, name, value) => throw unavailable("schema_mismatch")
             record = record->set(name, name in (item.hidden ?? []) ? value->hide() : value)
         }
@@ -1506,7 +1698,7 @@ fn together(first: map, second: map): map {
     return load
 }
 
-fn shape(item: Model): list => [item.table, item.key, item.fields, item.nullable, item.hidden ?? [], item.targets ?? {}, item.stamps ?? {}]
+fn shape(item: Model): list => [item.table, item.key, item.fields, item.nullable, item.hidden ?? [], item.targets ?? {}, item.stamps ?? {}, item.shapes ?? {}]
 
 // Where a many to many relation keeps its pairs. Without a link model it is
 // a hidden table named after both columns in alphabetical order, so the two
@@ -1525,6 +1717,7 @@ fn linkTable(owner: Model, relation: Relation): string {
         return name
     }
     let item = unfiltered(link)
+    if ownerField(item) != null => throw ModelError "A link model cannot be owned"
     if not item.fields->has(relation.by) or not item.fields->has(to) or isTarget(item, relation.by) or isTarget(item, to) => throw ModelError "The link model lacks a linking field"
     return item.table
 }
@@ -1560,12 +1753,13 @@ export fn linkSchema(self: Model, dialect: string): list<string> {
 export fn link(self: Model, id: any, relation: Self.Field, other: any): bool {
     let item = unfiltered(self)
     let found = hiddenLink(item, relation)
-    let target = partner(found)
-    let params = [keyValue(item, id), keyValue(target, other)]
-    let text = "INSERT INTO " + quoted(linkTable(item, found)) + " (" + quoted(found.by) + ", " + quoted(found.to ?? "") + ") SELECT a." + quoted(item.key) + ", b." + quoted(target.key) + " FROM " + quoted(item.table) + " AS a CROSS JOIN " + quoted(target.table) + " AS b WHERE a." + quoted(item.key) + " = $1 AND b." + quoted(target.key) + " = $2"
-    var live = ""
-    for test in [hiding(item, "a."), hiding(target, "b.")] { if test != "" { live += " AND " + test } }
-    let result = sql.execute(text + live, params: params)
+    let target = inherited(item, partner(found))
+    let first = kept_to(item, "a.", [keyValue(item, id), keyValue(target, other)])
+    let second = kept_to(target, "b.", first.params)
+    // A deleted row takes no new link, and only the owner's rows are linked.
+    let kept = [hiding(item, "a."), hiding(target, "b."), first.text, second.text]->filter(fn(part) => part != "")->map(fn(part) => " AND " + part)->join("")
+    let text = "INSERT INTO " + quoted(linkTable(item, found)) + " (" + quoted(found.by) + ", " + quoted(found.to ?? "") + ") SELECT a." + quoted(item.key) + ", b." + quoted(target.key) + " FROM " + quoted(item.table) + " AS a CROSS JOIN " + quoted(target.table) + " AS b WHERE a." + quoted(item.key) + " = $1 AND b." + quoted(target.key) + " = $2" + kept
+    let result = sql.execute(text, params: second.params)
     // The pair is the table's key, so only a second one is refused.
     if not result.ok and result.code == "sql_constraint" { return false }
     if not result.ok => throw unavailable(result.code)
@@ -1578,8 +1772,15 @@ export fn unlink(self: Model, id: any, relation: Self.Field, other: any): bool {
     let item = unfiltered(self)
     let found = hiddenLink(item, relation)
     let target = partner(found)
-    let text = "DELETE FROM " + quoted(linkTable(item, found)) + " WHERE " + quoted(found.by) + " = $1 AND " + quoted(found.to ?? "") + " = $2"
-    let result = sql.execute(text, params: [keyValue(item, id), keyValue(target, other)])
+    var params = [keyValue(item, id), keyValue(target, other)]
+    var text = "DELETE FROM " + quoted(linkTable(item, found)) + " WHERE " + quoted(found.by) + " = $1 AND " + quoted(found.to ?? "") + " = $2"
+    // Only the owner of the row may take its links away.
+    let mine = kept_to(item, "a.", params)
+    if mine.text != "" {
+        text = text + " AND EXISTS (SELECT 1 FROM " + quoted(item.table) + " AS a WHERE a." + quoted(item.key) + " = $1 AND " + mine.text + ")"
+        params = mine.params
+    }
+    let result = sql.execute(text, params: params)
     if not result.ok => throw unavailable(result.code)
     return result.affected > 0
 }
@@ -1588,11 +1789,11 @@ export fn unlink(self: Model, id: any, relation: Self.Field, other: any): bool {
 export fn sync(self: Model, id: any, relation: Self.Field, others: list): int {
     let item = unfiltered(self)
     let found = hiddenLink(item, relation)
-    let target = partner(found)
+    let target = inherited(item, partner(found))
     let owner = keyValue(item, id)
     let wanted = others->map(fn(other) => keyValue(target, other))->unique()
     if wanted.length > 200 => throw ModelError "One sync takes at most 200 links"
-    if not one(item, {text: " WHERE " + quoted(item.key) + " = $1", params: [owner]}) => throw NotFound "One of these rows does not exist"
+    if not one(item, byKey(item, owner)) => throw NotFound "One of these rows does not exist"
     if not wanted->isEmpty() and keyed(target, wanted).length != wanted.length => throw NotFound "One of these rows does not exist"
     let table = quoted(linkTable(item, found))
     let by = quoted(found.by)
@@ -1726,7 +1927,7 @@ fn related(item: Model, rows: list): list {
     for name, value in item.load ?? {} {
         let step: Load = value
         let relation = step.relation
-        let target = reader(step)
+        let target = inherited(item, reader(step))
         if relation.kind == "BelongsTo" {
             let found = owners(relation, target, result)
             result = result->map(fn(row) => row->set(name, {item: found->get("{opened(row[relation.by])}", null), loaded: true}->jsonAs("item")))
@@ -1837,6 +2038,7 @@ fn measured(self: Model, column: string, name: string): any {
     let number = kind in [Field.integer, Field.real]
     if name in ["SUM", "AVG"] and not number => throw ModelError "Only a number field has a total or an average"
     if kind == Field.boolean => throw ModelError "A bool field has no smallest or largest value"
+    if kind == Field.json => throw ModelError "A list or map field has no smallest or largest value"
     var what = name + "(" + quoted(column) + ")"
     if name == "SUM" { what = "COALESCE(" + what + ", 0)" }
     if number { what = "CAST(" + what + " AS " + (name == "AVG" or kind == Field.real ? "DOUBLE PRECISION" : "BIGINT") + ")" }
@@ -1899,7 +2101,8 @@ export fn askFree(self: Model, column: Self.Field?, values: list, except: any): 
     if found.length == 0 { return true }
     var text = quoted(name) + " = $1"
     if except != null { text = text + " AND " + quoted(item.key) + " <> $2" }
-    let every = (item.stamps ?? {})->has("deleted") ? item->set("trash", "with") : item
+    var every: Model = (item.stamps ?? {})->has("deleted") ? item->set("trash", "with") : item
+    if ownerField(every) != null { every = every->set("everyone", true)->remove("acting") }
     return not one(item, matching(every, text, except == null ? [found[0]] : [found[0], except]))
 }
 

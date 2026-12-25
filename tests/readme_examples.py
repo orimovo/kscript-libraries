@@ -41,9 +41,9 @@ INVENTORY = {
     3: "database desktop docker i18n job sql terminal web",
     4: "graph http pdf",
     5: "ai calendar client migration server",
-    6: "io mail orm",
+    6: "io mail",
     7: "document queue",
-    8: "component",
+    8: "component orm",
     10: "auth",
     12: "routes",
 }

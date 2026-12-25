@@ -1,0 +1,174 @@
+import "kscript/sql" as sql
+import "kscript/orm" as orm
+import "kscript/database" as database
+import "kscript/migration" as migration
+
+enum Color { red, blue }
+struct Point { x: int, y: int }
+orm Thing {
+    id: orm.Id,
+    tags: list<string>,
+    grid: list<list<int>>? = null,
+    mails: list<email>? = null,
+    scores: list<float>? = null,
+    colors: list<Color>? = null,
+    extra: map? = null,
+    at: Point? = null,
+    secret: hidden list<string>? = null
+}
+orm Vote(unique: [["poll_id", "voter"]], index: ["at", ["voter", "at"]]) { id: orm.Id, poll_id: int, voter: string, at: int = 0 }
+orm Page(unique: ["slug"]) { id: orm.Id, slug: string }
+orm Author { id: orm.Id, name: string, books: orm.HasMany<Book> }
+orm Book { id: orm.Id, author_id: Author.Id, title: string, sold: bool = false, author: orm.BelongsTo<Author> }
+orm Note with [orm.Owned] { id: orm.Id, text: string, labels: orm.ManyToMany<Label>, parts: orm.HasMany<Part> }
+orm Label with [orm.Owned] { id: orm.Id, name: string, notes: orm.ManyToMany<Note> }
+orm Part with [orm.Owned, orm.SoftDeletes] { id: orm.Id, note_id: Note.Id, text: string }
+
+let plan = [database.tables([Thing, Vote, Page, Author, Book, Note, Label, Part])]
+assert(database.migrate(plan) == 1)
+
+// Lists, maps and records are kept as JSON and come back typed.
+let made = Thing->create(tags: ["a", "b"], grid: [[1, 2], [3]], mails: ["Ada@x.dev"], scores: [1.0, 2.5], colors: [Color.blue], extra: {n: 1, list: [true]}, at: {x: 1, y: 2}, secret: ["k"])
+let read = Thing->find(made.id) ?? throw ModelError "gone"
+assert(read.tags == ["a", "b"] and read.grid == [[1, 2], [3]] and read.colors == [Color.blue])
+assert(read.mails != null and read->toJson()->contains("Ada@x.dev"))
+assert(read.scores == [1.0, 2.5])
+assert(read.extra == {n: 1, list: [true]})
+assert(read.at?.y == 2)
+assert(read.secret->isHidden() and not read->toJson()->contains('"k"'))
+let empty = Thing->create(tags: [])
+assert(empty.tags == [] and empty.grid == null and empty.extra == null and empty.at == null)
+assert(Thing->where(grid: null)->count() == 1)
+assert(Thing->update(empty.id, tags: ["z"]).tags == ["z"])
+assert(Thing->save(empty->set("tags", ["y"])).tags == ["y"])
+assert(Thing->dirty(empty->set("tags", ["y"])) == [])
+assert(Thing->dirty(empty) == ["tags"])
+assert(Thing->pluck(.tags) == [["a", "b"], ["y"]])
+fn refusedJson(what: string): bool {
+    if what == "where" { let found = Thing->where(tags: ["a"])->count() catch ModelError => return true }
+    if what == "order" { let found = Thing->orderBy(.tags)->rows(1) catch ModelError => return true }
+    if what == "distinct" { let found = Thing->distinct(.tags) catch ModelError => return true }
+    if what == "group" { let found = Thing->countBy(.tags) catch ModelError => return true }
+    return false
+}
+for what in ["where", "order", "distinct", "group"] { assert(refusedJson(what)) }
+// A stored value that does not fit is refused, not handed out.
+assert(sql.execute("UPDATE things SET tags = $1 WHERE id = $2", params: ["[1]", empty.id]).ok)
+fn broken(id: int): string {
+    let found = Thing->find(id) catch Unavailable => return err.code
+    return ""
+}
+assert(broken(empty.id) == "schema_mismatch")
+
+// Fields that are unique together, and indexes.
+Vote->create(poll_id: 1, voter: "ada")
+Vote->create(poll_id: 2, voter: "ada")
+fn again(): string {
+    let vote = Vote->create(poll_id: 1, voter: "ada") catch Validation => return "{err.errors[0].path} {err.errors[0].code}"
+    return ""
+}
+assert(again() == "poll_id unique")
+fn moved(): string {
+    let vote = Vote->update(2, poll_id: 1) catch Validation => return "{err.errors[0].path} {err.errors[0].code}"
+    return ""
+}
+assert(moved() == "poll_id unique")
+assert(Vote->count() == 2)
+Page->create(slug: "home")
+fn twice(): string {
+    let page = Page->create(slug: "home") catch Validation => return err.errors[0].code
+    return ""
+}
+assert(twice() == "unique")
+assert(Vote->layout()[0].unique == [["poll_id", "voter"]])
+assert(Vote->layout()[0].indexes == [["voter", "at"]])
+
+// SQL that you write gives typed records, with their relations.
+let ada = Author->create(name: "Ada")
+Book->create(author_id: ada.id, title: "Dune", sold: true)
+Book->create(author_id: ada.id, title: "Emma")
+let sold: list<Book> = Book->with([.author])->fromSql("SELECT * FROM books WHERE sold = $1", params: [true])
+assert(sold.length == 1 and sold[0].sold == true)
+for book in sold { assert(book.author->one()?.name == "Ada") }
+assert(Book->fromSql("SELECT * FROM books ORDER BY title DESC")->map(fn(book) => book.title) == ["Emma", "Dune"])
+fn partial(): bool {
+    let found = Book->fromSql("SELECT title FROM books") catch ModelError => return true
+    return false
+}
+assert(partial())
+fn filtered(): bool {
+    let found = Book->where(sold: true)->fromSql("SELECT * FROM books") catch ModelError => return true
+    return false
+}
+assert(filtered())
+
+// Owned rows.
+let mine = Note->ownedBy("ann")
+let other = Note->ownedBy("bob")
+let first = mine->create(text: "mine")
+let theirs = other->create(text: "theirs")
+assert(first.owner == "ann" and theirs.owner == "bob")
+assert(mine->count() == 1 and mine->find(theirs.id) == null and mine->all()->map(fn(note) => note.text) == ["mine"])
+assert(Note->anyOwner()->count() == 2)
+fn closed(what: string): bool {
+    if what == "count" { let n = Note->count() catch ModelError => return true }
+    if what == "find" { let note = Note->find(1) catch ModelError => return true }
+    if what == "create" { let note = Note->create(text: "x") catch ModelError => return true }
+    if what == "anycreate" { let note = Note->anyOwner()->create(text: "x") catch ModelError => return true }
+    if what == "delete" { let done = Note->delete(1) catch ModelError => return true }
+    if what == "bind" { let note = Note->bind("1") catch ModelError => return true }
+    if what == "empty" { let n = Note->ownedBy("") catch ModelError => return true }
+    if what == "written" { let n = Note->ownedBy("ann")->fromSql("SELECT * FROM notes") catch ModelError => return true }
+    return false
+}
+for what in ["count", "find", "create", "anycreate", "delete", "bind", "empty", "written"] { assert(closed(what)) }
+assert(Note->anyOwner()->count() == 2)
+fn gone(id: int): bool {
+    let note = Note->ownedBy("ann")->update(id, text: "stolen") catch NotFound => return true
+    return false
+}
+assert(gone(theirs.id))
+assert(not mine->delete(theirs.id))
+assert(mine->where(.id > 0)->updateAll(text: "all mine") == 1)
+assert(other->find(theirs.id)?.text == "theirs")
+// A record saved or copied keeps to its owner.
+assert(mine->save(first->set("text", "saved")).owner == "ann")
+// The owner of a copied record is left out, as its ID is: the copy is mine.
+assert(Note->ownedBy("ann")->create(theirs).owner == "ann")
+fn saved(record: Note): bool {
+    let copy = Note->ownedBy("ann")->save(record) catch NotFound => return true
+    return false
+}
+assert(saved(theirs))
+
+// Links and relations keep to the owner too.
+let red = Label->ownedBy("ann")->create(name: "red")
+let blue = Label->ownedBy("bob")->create(name: "blue")
+assert(mine->link(first.id, .labels, red.id))
+fn links(note: int, label: int): bool {
+    let done = Note->ownedBy("ann")->link(note, .labels, label) catch NotFound => return true
+    return false
+}
+assert(links(first.id, blue.id))
+assert(links(theirs.id, red.id))
+fn synced(note: int, labels: list): bool {
+    let done = Note->ownedBy("ann")->sync(note, .labels, labels) catch NotFound => return true
+    return false
+}
+assert(synced(theirs.id, [red.id]))
+assert(synced(first.id, [blue.id]))
+assert(other->link(theirs.id, .labels, blue.id))
+assert(not mine->unlink(theirs.id, .labels, blue.id))
+assert(other->having(.labels)->count() == 1)
+Part->ownedBy("ann")->create(note_id: first.id, text: "a")
+Part->ownedBy("bob")->create(note_id: first.id, text: "planted")
+let loaded = mine->where(id: first.id)->with([.parts, .labels])->all()
+assert(loaded.length == 1)
+for note in loaded { assert(note.parts->all()->map(fn(part) => part.text) == ["a"]) }
+for note in loaded { assert(note.labels->all()->map(fn(label) => label.name) == ["red"]) }
+assert(Note->having(.parts, Part->where(text: "planted"))->ownedBy("ann")->count() == 0)
+assert(mine->having(.parts)->count() == 1)
+assert(mine->counts(.parts, mine->where(id: first.id)->all()) == [1])
+
+assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
+echo "storage passed"

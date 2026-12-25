@@ -39,6 +39,70 @@ Follow the [SQL setup](../kscript-sql/README.md) first, and give the program ser
 
 The table name is the model name in snake case and plural: `BlogPost` is `blog_posts`, `Category` is `categories`. Write `orm Shelf(table: "shelves")` for another one. A key of your own is `key: "code"` in the header, and then `create` takes it.
 
+## Lists, unique sets and indexes
+
+```kscript
+import "kscript/orm" as orm
+import "kscript/database" as database
+
+orm Vote(unique: [["poll_id", "voter"]], index: ["voter"]) { id: orm.Id, poll_id: int, voter: string, tags: list<string>, meta: map? = null }
+database.migrate([database.tables([Vote])])
+
+let vote = Vote->create(poll_id: 1, voter: "ada", tags: ["early"], meta: {from: "web"})
+echo Vote->find(vote.id)?.tags
+
+fn again(): string {
+    let copy = Vote->create(poll_id: 1, voter: "ada", tags: []) catch Validation => return err.errors[0].code
+    return "saved"
+}
+echo again()
+```
+
+It prints `[early]` and `unique`.
+
+| In the model | Meaning |
+| --- | --- |
+| `tags: list<string>`, `meta: map?`, a struct | Kept as JSON text and read back typed. A condition compares it with `null` only, and no order, group or index takes it |
+| `unique: [["poll_id", "voter"]]` | No two rows with the same pair. One name alone is `name: string(unique)` |
+| `index: ["voter", ["poll_id", "voter"]]` | An index to read by, on one field or several |
+
+`database.tables` and `kscript db make` write both. ⚠️ Taking one out of the model leaves it in the database.
+
+## Owned rows
+
+```kscript
+import "kscript/orm" as orm
+import "kscript/database" as database
+
+orm Note with [orm.Owned] { id: orm.Id, text: string }
+database.migrate([database.tables([Note])])
+
+let mine = Note->ownedBy("ann")
+let note = mine->create(text: "milk")
+Note->ownedBy("bob")->create(text: "bread")
+echo mine->all()->map(fn(found) => found.text)
+echo "{note.owner} {Note->ownedBy("bob")->find(note.id)} {Note->anyOwner()->count()}"
+```
+
+It prints `[milk]` and `ann null 2`.
+
+`with [orm.Owned]` adds `owner`, the user's subject or any other text. Forgetting whose rows you read is an error, not a leak.
+
+| Call | Result |
+| --- | --- |
+| `Note->ownedBy(user.subject)` | Only that owner's rows, for every read, count, change and delete. `create` writes the owner |
+| `Note->anyOwner()` | Every row, for a task or an administrator. It cannot `create` |
+| `Note` without either | Refused with `ModelError`, also in route-model binding: find the row in the handler |
+
+| Rule | |
+| --- | --- |
+| Changing the owner | Refused. Only `anyOwner()->update(id, owner: …)` gives a row away |
+| Relations, `having`, `counts` | Owned rows on the other side keep to the same owner. From a model that has no owner, say it: `from: Note->ownedBy(me)` |
+| `link`, `sync` | Both rows must be the owner's |
+| ⚠️ An ID in a new row | The database only checks that the row is there. Before you save `note_id: id`, check `Note->ownedBy(me)->find(id)` |
+| ⚠️ Written SQL | `sql.query` knows no owner. `fromSql` needs `anyOwner()` |
+| Unique values | Unique among all owners. `unique: [["owner", "slug"]]` makes them unique for each owner |
+
 ## Save
 
 | Call | Result |
@@ -239,6 +303,7 @@ It prints `Dune`, `[Ben]`, `[2, 0]`, `new: 1`, `old: 1`, `1`, `[Dune, Emma]` and
 | `Book->fresh(book)` | The stored row again |
 | `Book->create(book->set("title", "Dune II"))` | A copy of a row, with a new ID |
 | `Book->sync(id, .tags, [1, 2])` | The links are exactly these |
+| `Book->fromSql("SELECT * FROM books WHERE pages > $1", params: [300])` | Your SQL, read as records with their relations. All columns, no `where` |
 | `Book->toggle(id, .tags, 1)` | Links them, or unlinks them. True when linked now |
 
 | Good to know | |
@@ -343,4 +408,4 @@ It is stored in the columns `target_type` and `target_id`. ⚠️ One column can
 
 MySQL and MariaDB are not supported: `kscript-services` has no driver for them.
 
-Tested on SQLite and PostgreSQL 17 with `python3 -B tests/storage.py KSCRIPT SERVICES --entry storage-NAME.test.kscript` for `everyday`, `where`, `relations`, `many`, `targets`, `tables`, `model`, `plans` and `queries`. `python3 -B tests/orm_queries.py KSCRIPT SERVICES` counts the queries.
+Tested on SQLite and PostgreSQL 17 with `python3 -B tests/storage.py KSCRIPT SERVICES --entry storage-NAME.test.kscript` for `everyday`, `where`, `relations`, `many`, `targets`, `tables`, `model`, `plans`, `queries` and `fields`. `python3 -B tests/orm_queries.py KSCRIPT SERVICES` counts the queries.
