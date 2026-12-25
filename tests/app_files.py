@@ -25,6 +25,8 @@ NAMES = (
     # Hidden.
     ".env.example", ".env.example~", ".gitignore", ".npmrc", ".DS_Store", ".git/config",
     ".kscript/services/db.json", "in/.netrc", ".env.d/live",
+    # Copies by their ending, and words that only begin like it.
+    ".envbak", "live.envOld2", ".envrcbak", "a.envoy", "envoy.yaml",
     # For everybody.
     "#.env.example#", "env", "env.d.ts", "environment.md", "a.environment", "rates.csv",
 )
@@ -65,6 +67,9 @@ def calls(path):
 
 
 def same_text(compiler):
+    ours, theirs = "desktop/tests/settings_names.json", "tests/settings_names.json"
+    table = lambda path: json.loads(path.read_text(encoding="utf-8"))
+    assert table(ROOT / ours) == table(compiler / theirs), f"{ours} differs from {theirs} of the compiler"
     for name, ours, theirs in SAME:
         assert rule(ROOT / ours, name) == rule(compiler / theirs, name), f"`{name}` in {ours} differs from the one of the compiler"
     ours, theirs = "desktop/src/pack/links.rs", "meter/src/links.rs"
@@ -164,11 +169,38 @@ def main():
             assert both.agree(both.project(["d/kept"]), given) is None, given
         print(f"ok: {len(NAMES + ENDS)} names, listed and in a folder")
         second(both)
+        services(both)
         if not WINDOWS:
             work = both.project(["away", "d/kept"])
             (work / "d/link").symlink_to(work / "away")
             assert both.agree(work, "d") is None and both.agree(work, "d/link") is None
             print("ok: a link stops both")
+
+
+def services(both):
+    """The file of `rights.service` is checked as a listed one, and the build names it."""
+    for name, goes in (("service.json", True), (".service.json", False), ("prod.envbak", False), ("twice.json", False)):
+        work = both.project([])
+        (work / name).write_text("{}")
+        if name == "twice.json":
+            os.link(work / name, work / "second")
+        both.settings(work, {
+            "main": "window.kscript",
+            "dependencies": {"kscript/desktop": {"path": "kscript-desktop"}},
+            "app": {"name": "Both", "id": "app.kscript.both", "rights": {"service": name}},
+        })
+        code, said = run([both.kscript, "lock", "window.kscript"], work, both.env)
+        assert code == 0, said
+        # The window program stands in for kscript-services, which is not started.
+        build = [both.kscript, "build", "--app", "--service", f"desktop={both.window}",
+                 "--service", both.window, "--out", work / "dist"]
+        code, said = run(build, work, both.env)
+        if goes:
+            assert code == 0, said
+            assert sum(name in line for line in said["result"]["apps"][0]["notes"]) == 1, said
+        else:
+            assert code != 0 and said["diagnostics"][0]["code"] == "KS_APP", (name, said)
+    print("ok: the file of the services is checked and named")
 
 
 def second(both):
