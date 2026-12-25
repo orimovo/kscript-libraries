@@ -136,8 +136,8 @@ for turn in 0..2 { let outcome = worker(queue: Media, jobs: [Resize, Publish], m
 
 | Call, inside `handle` | Result |
 | --- | --- |
-| `job.current()` | `id`, `attempt`, `attempts` and `queue`, or null outside a worker. Needs `kscript-services` 0.1.0-rc.33 |
-| `return job.giveUp("card declined")` | The job fails for good at once, with [this text](../kscript-queue/README.md#give-up-at-once) |
+| `job.current()` | `id`, `attempt`, `attempts` and `queue`, or null outside a worker. Needs `kscript-services` 0.1.0-rc.33. A test that calls `->handle` of such a job runs with `--service local`, else `KS_GRANT` |
+| `return job.giveUp("card declined")` | The job fails for good at once, with [this text](../kscript-queue/README.md#give-up-at-once). Needs `kscript-services` 0.1.0-rc.33 to keep its ID and key |
 
 ## See what the code queued
 

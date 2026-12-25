@@ -205,6 +205,12 @@ impl Store for Postgres {
         Ok(self.change(sql, &[&id, &lease, &delay])? > 0)
     }
 
+    fn give_up(&mut self, id: i64, lease: &str) -> Result<bool> {
+        let sql = "UPDATE jobs SET attempts=max_attempts, lease_hash=NULL, available_at=clock_timestamp()
+             WHERE id=$1 AND lease_hash=$2 AND available_at>clock_timestamp()";
+        Ok(self.change(sql, &[&id, &lease])? > 0)
+    }
+
     fn failed(&mut self, name: &str) -> Result<i64> {
         self.0.single(|step| {
             let sql = concat!("SELECT count(*) FROM jobs WHERE ", failed!());

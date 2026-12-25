@@ -150,6 +150,33 @@ fn a_lease_belongs_to_one_worker_until_its_deadline() {
 }
 
 #[test]
+fn a_job_that_is_given_up_stays_where_it_is() {
+    each(|lab| {
+        let mut jobs = lab.open();
+        let id = add(&mut jobs, "given", "text", "0", "5", "once");
+        let held = ask(&mut jobs, "queue.reserve given 60").unwrap();
+        let wrong = run(&mut jobs, &["queue.giveUp", &id, &"0".repeat(64)]);
+        assert_eq!(wrong.unwrap(), ["0"]);
+        let gone = run(&mut jobs, &["queue.giveUp", &id, &held[3]]);
+        assert_eq!(gone.unwrap(), ["1"]);
+        assert_eq!(ask(&mut jobs, "queue.reserve given 60"), Err("empty"));
+        assert_eq!(
+            ask(&mut jobs, "queue.failedIds given 0 100").unwrap(),
+            [id.as_str()]
+        );
+        // The key holds as for any failed job, and a rerun has all attempts again.
+        assert_eq!(add(&mut jobs, "given", "text", "0", "5", "once"), id);
+        let rerun = run(&mut jobs, &["queue.retryFailed", "given", &id]);
+        assert_eq!(rerun.unwrap(), ["1"]);
+        for attempt in ["1", "2"] {
+            let held = ask(&mut jobs, "queue.reserve given 60").unwrap();
+            assert_eq!(held[2], attempt);
+            run(&mut jobs, &["queue.retry", &id, &held[3], "0"]).unwrap();
+        }
+    });
+}
+
+#[test]
 fn jobs_come_in_the_order_they_are_due() {
     each(|lab| {
         let mut jobs = lab.open();

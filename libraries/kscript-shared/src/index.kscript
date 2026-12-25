@@ -3,6 +3,9 @@ import "kscript/service" as service
 // Waits and lifetimes are checked again by the provider, which owns the clock.
 fn request(fields: list<string>): list<string> {
     let reply = service.call(fields)
+    if not reply.ok and reply.code == "operation" => throw SharedError "This needs kscript-services 0.1.0-rc.33"
+    // An older service takes no lease over a minute.
+    if not reply.ok and reply.code == "input" and fields[0] == "shared.extend" and fields[3]->toInt(0) > 60000 => throw SharedError "A lease over 60 seconds needs kscript-services 0.1.0-rc.33"
     if not reply.ok => throw SharedError "Shared state request failed"
     return reply.values
 }
@@ -65,6 +68,7 @@ export fn lock(key: Key, ttl: duration = 5s, wait: duration = 0s): Lease? {
         reply = service.call(["shared.lock", "{key}", leaseTime(ttl), "{left->min(2000)}"])
     }
     if not reply.ok and reply.code == "busy" { return null }
+    if not reply.ok and reply.code == "input" and ttl > 60s => throw SharedError "A lease over 60 seconds needs kscript-services 0.1.0-rc.33"
     if not reply.ok or reply.values.length != 2 => throw SharedError "Shared state request failed"
     let expiresAt = reply.values[1]->toInt(0)
     if reply.values[0].length != 64 or expiresAt <= 0 => throw SharedError "Invalid lease"

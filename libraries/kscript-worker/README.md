@@ -73,7 +73,7 @@ Write the block at the top level of the entry (a loop is fine), because a functi
 | Attempt | What happens |
 | --- | --- |
 | Failure before the last | Retried after the queue's `backoff`, or the next of its [`waits`](../kscript-queue/README.md#queue-blocks) |
-| `job.giveUp`, or the next try is later than `retryFor` | As the last attempt |
+| `job.giveUp`, or the next try is later than `retryFor` | As the last attempt, and the outcome is `deadLettered` also without a target |
 | Last attempt (`retries`) with `deadLetter:` | The payload moves to the dead-letter queue as `kdead1:<JSON>` and the original is acknowledged |
 | Last attempt without a target | The queue keeps the job in its failed list, with the reason beside it |
 

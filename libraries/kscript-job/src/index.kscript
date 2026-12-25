@@ -196,7 +196,8 @@ export fn chain(steps: list<store.Prepared>): store.Prepared {
 
 /// The job that a worker runs now: its `id`, the `attempt` (1 on the first try), the `attempts`
 /// its queue allows and the `queue`. Null outside a worker, also with `--jobs now` and when a
-/// test calls `->handle`.
+/// test calls `->handle`. It asks the provider, so a test that calls `->handle` of a job that
+/// uses it runs with `--service local`, else it stops with `KS_GRANT`.
 ///
 /// ```kscript fragment
 /// let last = job.current()?.attempt == job.current()?.attempts

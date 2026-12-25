@@ -20,7 +20,7 @@ The server uses append-only persistence on a named volume at `/data`. The image 
 echo environment.settings(target, local: false)->toJson(pretty: true)
 ```
 
-Put the lines in the private [kscript-services.json](../../services/README.md#install-a-provider) of the application, and write the password where `PASSWORD` stands. The plan never holds it. From a container of the same network:
+Put the lines in the private [kscript-services.json](../../services/README.md#install-a-provider) of the application, and write the password where `PASSWORD` stands. The plan never holds it. ⚠️ The plan has no TLS, so from a container Valkey needs `privateNetwork: true`. It also lets PostgreSQL, and every other Redis or Valkey address of the application, go without TLS to private addresses. `settings` prints that beside the lines. From a container of the same network:
 
 ```json
 {

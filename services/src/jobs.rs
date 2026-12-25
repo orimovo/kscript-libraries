@@ -73,6 +73,8 @@ trait Store: Send {
     ) -> Result<Taken>;
     fn ack(&mut self, id: i64, lease: &str) -> Result<bool>;
     fn retry(&mut self, id: i64, lease: &str, delay: i64) -> Result<bool>;
+    /// Ends a held job where it is: it counts as failed, with its ID and key.
+    fn give_up(&mut self, id: i64, lease: &str) -> Result<bool>;
 
     fn failed(&mut self, name: &str) -> Result<i64>;
     fn failed_ids(&mut self, name: &str, after: i64, limit: i64) -> Result<Vec<i64>>;
@@ -295,6 +297,7 @@ impl Jobs {
                 self.reserve(name, ttl, Some((queue(owner)?, bound(rest, 0, i64::MAX)?)))
             }
             ("ack", [job, lease]) => flag(store.ack(id(job)?, &digest(lease))?),
+            ("giveUp", [job, lease]) => flag(store.give_up(id(job)?, &digest(lease))?),
             // A failed final attempt is terminal even if the caller asks for a delay.
             ("retry", [job, lease, delay]) => {
                 flag(store.retry(id(job)?, &digest(lease), bound(delay, 0, MONTH)?)?)

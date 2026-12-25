@@ -10,12 +10,14 @@
 | 10-007 | `shared.timeLeft(key)` | the same two |
 | 10-028 | The Redis and Valkey plans return the lines of `kscript-services.json` | `providers/*/tests/settings.test.kscript` |
 
-`kscript-services` 0.1.0-rc.33: `shared.free`, `shared.timeLeft`, `queue.holding`, `queue.held`, leases up to a day.
+`kscript-services` 0.1.0-rc.33: `shared.free`, `shared.timeLeft`, `queue.holding`, `queue.held`, `queue.giveUp`, leases up to a day.
 
 Behaviour changes:
 
 - A chain is a new payload, `kchain1:`. Every worker of its queue needs the new `kscript/worker`.
 - The Redis and Valkey targets lose the `sessions` switch.
+- With `local: false` their `settings` also prints what `privateNetwork: true` allows: PostgreSQL without TLS on private addresses too.
+- A job that gives up, or is past `retryFor`, stays failed where it is, with its ID and key. The outcome is `deadLettered`.
 
 Limits:
 
@@ -23,5 +25,7 @@ Limits:
 - `shared.free` takes no lease: any library with the `shared` grant can end any lock, as it can already change every value.
 
 Checked on macOS with SQLite. PostgreSQL, Redis and Linux, Windows: Branch tests.
+
+Found by the reader (Wenche) on `16a826d` and repaired, with a test for each in `tests/job-chain.test.kscript`: a given-up job moved to another ID and freed its key; a payload too big for a letter was tried again; a batch job without a dead-letter queue answered `retried`; a key of the program's own could swallow the next job of a chain (now an error, no test); a time stayed stored for a failed batch job.
 
 Later parts (compiler or services): 10-047, 10-032, 10-082, 10-064, 10-101, 10-102, 10-067, 10-081, 15-085, 10-044, 14-135.

@@ -25,7 +25,8 @@ export fn block(
 /// The lines of `kscript-services.json` that use this server: `redis` for `kscript/redis`,
 /// `jobs` for queues and `shared` for `kscript/shared`. The plan never holds the password:
 /// write it where `PASSWORD` stands. With `local: false` the program runs beside the server in
-/// its container network.
+/// its container network. The plan has no TLS, so Redis then needs `privateNetwork`, which
+/// allows more: this prints what.
 export fn settings(target: Environment, local: bool = true): map {
     let store = checked(target)
     let login = store.passwordEnv == "" ? "" : ":PASSWORD@"
@@ -34,7 +35,11 @@ export fn settings(target: Environment, local: bool = true): map {
     var result: map = {redis: address}
     if store.queue { result = result->set("jobs", address + "/1") }
     if store.cache { result = result->set("shared", {url: address + "/2"}) }
-    if not local { result = result->set("privateNetwork", true) }
+    if not local {
+        // Without TLS and by name, so the service refuses the address without this.
+        result = result->set("privateNetwork", true)
+        echo "privateNetwork also lets PostgreSQL go without TLS to private addresses, for every connection of this application."
+    }
     return result
 }
 

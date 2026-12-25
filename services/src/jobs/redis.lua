@@ -171,6 +171,18 @@ function run.retry(id, lease, delay)
   return {'', 1}
 end
 
+function run.giveUp(id, lease)
+  local job = holding(id, lease)
+  if not job then return {'', 0} end
+  anyway()
+  job.lease, job.attempts = '-', job.most
+  keep(id, job)
+  for _, set in ipairs({open, openIds, openHeld, spentHeld}) do call('ZREM', set, id) end
+  call('ZADD', spent, whole(now), id)
+  call('ZADD', spentIds, id, id)
+  return {'', 1}
+end
+
 function run.failed()
   return {'', call('ZCARD', spent) - call('ZCOUNT', spentHeld, '(' .. whole(now), '+inf')}
 end

@@ -132,10 +132,27 @@ let plain = queue.enqueue("first", "text")
 assert(queue.work(First, refuse, maxIdlePolls: 1).status == queue.Ended.deadLettered and First->size() == 0)
 assert(First->forgetAll() == 1)
 
+// Without a dead-letter queue the job stays where it is, so its ID and its key hold.
+let once = Charge->dispatch(card: "4", key: "once")
+let turnOnce = worker(queue: First, jobs: [Charge], maxIdlePolls: 1) { }
+assert(turnOnce.status == worker.Status.deadLettered and turnOnce.id == once)
+assert(First->failures()->map(fn(item) => item.id) == [once] and First->failures()[0].attempts == 1)
+assert(Charge->dispatch(card: "4", key: "once") == once and First->size() == 0)
+assert(First->forgetAll() == 1)
+
+// A payload that has no room in a letter is given up all the same.
+let large = queue.enqueue("parcels", "x"->repeat(65500), maxAttempts: 5)
+assert(queue.work(Parcels, refuse, maxIdlePolls: 1).status == queue.Ended.deadLettered)
+assert(Parcels->size() == 0 and queue.failed("parcels") == 1)
+// With it, the letter of the job above.
+assert(Parcels->failures()->map(fn(item) => item.id)->contains(large))
+assert(Parcels->forgetAll() == 2)
+
 // A job of a batch gives up at once too, and the batch ends.
 let both = job.batch("cards", [Charge->prepare(card: "3")])
 let turn9 = worker(queue: First, jobs: [Charge], maxIdlePolls: 1) { }
 assert(turn9.code == queue.gaveUp)
+assert(turn9.status == worker.Status.deadLettered)
 assert(job.progress("cards")?.failed == 1 and job.progress("cards")?.finished == true)
 
 // ---- Waits, the last moment and the running job ----
@@ -168,3 +185,7 @@ assert(queue.failed("ks-since-{timely}") == 1)
 let turn15 = worker(queue: Timely, jobs: [Later], maxIdlePolls: 1) { }
 assert(turn15.status == worker.Status.done)
 assert(queue.failed("ks-since-{timely}") == 0 and Timely->failures() == [])
+
+let pair = job.batch("late", [Later->prepare(n: 9, on: Hurried)])
+let turnLate = worker(queue: Hurried, jobs: [Later], maxIdlePolls: 1) { }
+assert(turnLate.status == worker.Status.deadLettered and queue.failed("ks-since-{turnLate.id}") == 0)

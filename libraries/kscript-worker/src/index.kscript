@@ -28,7 +28,8 @@ fn tries(queue: store.Queue): int => queue.retries->min(90)
 // Keep the failed job first, then count it, then acknowledge it. A crash in between repeats
 // steps that change nothing the second time.
 fn failedPart(queue: store.Queue, held: store.Job, item: kjob.Part, counts: bool, reason: store.Reason): Outcome {
-    if held.attempts < tries(queue) and not store.over(queue, held, reason) {
+    let forGood = store.over(queue, held, reason)
+    if held.attempts < tries(queue) and not forGood {
         let released = store.retry(held, store.pause(queue, held.attempts))
         return {status: Status.retried, id: held.id, code: reason.code}
     }
@@ -36,8 +37,9 @@ fn failedPart(queue: store.Queue, held: store.Job, item: kjob.Part, counts: bool
     // Two calls can send one job, as two rows. Both have this letter.
     if not store.bury(queue, inner, reason, "{item.row}:{item.number}") => throw WorkerError "No room for a failed job"
     if counts { kjob.mark(item, false) }
+    store.done(queue, held, failed: true)
     let done = store.ack(held)
-    return {status: queue.deadLetter == null ? Status.retried : Status.deadLettered, id: held.id, code: reason.code}
+    return {status: queue.deadLetter == null and not forGood ? Status.retried : Status.deadLettered, id: held.id, code: reason.code}
 }
 
 fn listed(queue: store.Queue, spec: kjob.Spec): bool {
@@ -134,7 +136,9 @@ fn opened(queue: store.Queue, jobs: list<kjob.Spec>, held: store.Job): Taken {
 fn follow(self: Taken) {
     if self.then.length == 0 => return
     let next = kjob.chain(self.then)
-    let queued = store.offer(next.queue, next.payload, next.attempts, "chain-{self.held.id}", next.delaySeconds)
+    let queued = store.offer(next.queue, next.payload, next.attempts, "ks-chain-{self.held.id}", next.delaySeconds)
+    // The job stays, so the rest of the chain is not lost without a word.
+    if queued == null => throw WorkerError "Another job has the key of the next job of this chain"
 }
 
 fn closed(self: Taken, ran: Ran): Outcome {
