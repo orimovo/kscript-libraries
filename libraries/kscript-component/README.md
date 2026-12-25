@@ -169,7 +169,7 @@ routes { get("/order", order) }
 | Tick boxes with a `value`, or `select multiple` | `list<string>`, `list<int>` or a list of an enum |
 | Radio buttons or a `select` | An enum, `string` or `int`. Only a value that the page offers is taken |
 | `type="file"`, with `multiple` for a list | `http.Upload` or `list<http.Upload>` |
-| `type="password"` | `string`. It is never sent back to the page |
+| `type="password"` | `string`, only in a form. It is never sent back to the page, and neither is what was typed into an input of a `hidden` type |
 
 The build refuses a control that does not fit its type, and names the one that does.
 
@@ -208,7 +208,10 @@ A press posts to the page itself. The [page function](../kscript-routes/README.m
 | --- | --- |
 | The page function runs twice for each press, and three times for files over 1 MiB | Once to see what the page offers, once to draw the result. Keep changes in actions, never in the page function |
 | Only fields that changed travel, signed, in the page | What the page passed in is read again each time |
-| The text is bound to the component, the page and the person | A person is a session cookie (a name that ends in `session`, or that of `kscript/auth`) or the `Authorization` header |
+| What the page passed in and an action reads must still be the same | Else 409. `Row(id: 1)` never removes the row that took its place. Name the field that says which record it is `id`, or let its name end in `Id` |
+| The text is bound to the component, the page and the person | A person is a cookie whose name ends in `session`, `sessionid`, `sessid`, `sid`, `auth`, `token` or `guest`, that of `kscript/auth`, or the `Authorization` header |
+| ⚠️ With a session cookie of another name, a page is not bound to a person | Somebody who has a copy of it can press it, with their own rights |
+| ⚠️ A cookie of those names that changes with every page | Every press is then refused. Keep its value for the session |
 | At most 16 KiB for each component, for 12 hours | Keep an id in a field, and read the rest when the page is drawn |
 | ⚠️ The text is signed, not secret | A person can read a changed field in the source of the page |
 | A `hidden` field, a `private` one and a model that is not `exposed` never travel | The build says so, and names the field |
@@ -221,7 +224,8 @@ The key is made at each start. With more than one process, or to keep pages open
 | 200 | It ran. The page is drawn with fresh data |
 | 422 | An input is wrong. Nothing changed |
 | 403 | The page does not offer that press to this person, or the action threw `Forbidden` |
-| 409 | The page is too old, of another person or no longer has the component |
+| 409 | The page is too old, of another person, no longer has the component or now shows another record there |
+| 400 | One text of a plain form is over 8,192 bytes as sent, or there are over 512 inputs. A letter outside ASCII counts 6 bytes or more |
 | 413 | The files are larger than the form takes |
 
 ## Without JavaScript

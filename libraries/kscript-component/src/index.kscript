@@ -20,20 +20,30 @@ export const policy: string = "default-src 'none'; script-src 'self'; connect-sr
 // A page carries at most this much of one component, for at most 12 hours.
 fn largest(): int => 16384
 fn lasts(): int => 43200
+fn mostInputs(): int => 512
 
 // ---- The request ------------------------------------------------------------
 
 fn note(name: string): any => hostNote(name, null)
 fn keep(name: string, value: any) { hostNote(name, value) }
 
+fn personal(cookie: string): bool {
+    let name = cookie->before("=")->lower()
+    if name->contains("csrf") or name->contains("xsrf") => return false
+    for end in ["session", "sessionid", "sessid", "sid", "auth", "token", "guest"] { if name->endsWith(end) => return true }
+    return name == "__host-kscript"
+}
+
 // The cookies and the header that say who is asking. A seal belongs to them,
 // so nobody can use the one of somebody else.
 fn visitor(headers: map): string {
     let sent: string = headers->get("cookie", "")
-    let named = sent->split(";")->map(fn(part) => part->trim())->filter(fn(part) => part->before("=")->lower()->endsWith("session") or part->startsWith("__Host-kscript="))
+    let named = sent->split(";")->map(fn(part) => part->trim())->filter(fn(part) => personal(part))
     let bearer: string = headers->get("authorization", "")
     return named->join(";") + ";" + bearer
 }
+
+fn nobody(): string => visitor({})
 
 // A press comes from a page of this site. A browser says so, and the seal has to
 // fit the visitor as well.
@@ -42,6 +52,13 @@ fn local(headers: map): bool {
     if site != "" => return site in ["same-origin", "none"]
     let origin = headers->get("origin", null)
     return origin == null or "{origin}"->after("://") == headers->get("host", "")
+}
+
+// Whether the browser says that a page of this site sent it. No header at all is
+// enough for `local`, but not for a seal that belongs to nobody.
+fn proven(headers: map): bool {
+    let site: string = headers->get("sec-fetch-site", "")
+    return local(headers) and (site == "same-origin" or site == "" and headers->has("origin"))
 }
 
 fn address(path: string, query: string): string {
@@ -63,6 +80,7 @@ fn posted(request: http.Request): map? {
             pairs = pairs->push([part.name, file ?? part.text])
         }
     } else {
+        if request.body->countOf("&") >= mostInputs() => return null
         for pair in request.body->split("&") {
             if pair == "" => continue
             // A seal is longer than other text, and holds nothing to decode.
@@ -75,7 +93,7 @@ fn posted(request: http.Request): map? {
             pairs = pairs->push(read.pairs[0])
         }
     }
-    if pairs.length > 512 => return null
+    if pairs.length > mostInputs() => return null
     var sent = {}
     for pair in pairs {
         let name: string = pair[0]
@@ -102,10 +120,12 @@ export fn arrive(request: http.Request): http.Request {
     let pairs = request.query->split("&")
     let marks = pairs->filter(fn(pair) => pair->startsWith("_live="))
     let query = marks.length == 0 ? request.query : pairs->filter(fn(pair) => not pair->startsWith("_live="))->join("&")
-    let parts = request.headers->has("x-kscript-component")
+    // Only the answer to a press leaves the rest of the page out.
+    let parts = marks.length > 0 and request.method == http.Method.POST and request.headers->has("x-kscript-component")
     // The host may run this once more when all of a large form has arrived.
     for name, value in {counts: {}, above: [], parts: "", again: false, script: false} { keep(name, value) }
-    keep("page", {path: request.path, address: address(request.path, query), visitor: visitor(request.headers), parts: parts})
+    let host: string = request.headers->get("host", "")
+    keep("page", {path: request.path, address: address(request.path, query), site: host->lower(), visitor: visitor(request.headers), proven: proven(request.headers), parts: parts})
     if marks.length == 0 or request.method != http.Method.POST => return request
     let headers = request.headers->remove("content-type")->remove("content-length")
     let shown = fn(status: http.StatusCode): http.Request => {status: status, method: http.Method.GET, path: request.path, query: query, headers: headers, body: ""}
@@ -127,12 +147,21 @@ export fn arrive(request: http.Request): http.Request {
 
 // ---- The seal ---------------------------------------------------------------
 
-fn signed(scope: string, payload: string): string {
+// Neither the address, a header nor JSON holds a line end, so no two of these
+// texts are the same.
+fn signed(scope: string, visitor: string, payload: string): string {
     let page: map = note("page")
-    return scope + "\n" + page.path + "\n" + page.visitor + "\n" + payload
+    return [scope, page.site, page.path, visitor, payload]->join("\n")
 }
 
-fn seal(scope: string, kept: map): string {
+// What the page passed in, less what the component changed since.
+fn about(given: map, kept: map): map {
+    var found = {}
+    for name, value in given { if not kept->has(name->before(".")) { found = found->set(name, value) } }
+    return found
+}
+
+fn seal(scope: string, given: map, kept: map): string {
     let payload = kept->toJson()
     let size = payload->toBytes().length
     if size > largest() {
@@ -144,19 +173,29 @@ fn seal(scope: string, kept: map): string {
         }
         throw ComponentError "A page keeps at most 16 KiB of a component, and its field {most} is too large. Keep the id, and read the rest when the page is drawn"
     }
-    let made = hostSeal(signed(scope, payload), null, lasts()) ?? ""
+    let page: map = note("page")
+    let made = hostSeal(signed(scope + " " + about(given, kept)->toJson(), page.visitor, payload), null, lasts()) ?? ""
     return "1." + made->before(".") + "." + payload->toBase64Url() + "." + made->after(".")
 }
 
 // The changed fields that a seal holds. Null for one that was changed, is too
-// old, or was made for another visitor, page, component or version of it.
-fn opened(scope: string, sent: string): map? {
+// old, or was made for another visitor, page, component or version of it, or
+// for other values that the page passed in.
+fn opened(scope: string, given: map, sent: string): map? {
     let parts = sent->split(".")
     if parts.length != 4 or parts[0] != "1" or sent.length > largest() * 2 => return null
     let payload = parts[2]->fromBase64Url()
     if payload == null => return null
-    if hostSeal(signed(scope, payload), parts[1] + "." + parts[3], lasts()) == null => return null
-    return payload->parseJson()
+    // Its text is only used to make the signature that it has to have.
+    let kept = payload->parseJson() catch => null
+    if kept == null or kept->type() != "map" => return null
+    let whole = scope + " " + about(given, kept)->toJson()
+    let page: map = note("page")
+    // The first page of a visitor may bring the cookie that then names them.
+    for who in page.proven == true ? [page.visitor, nobody()] : [page.visitor] {
+        if hostSeal(signed(whole, who, payload), parts[1] + "." + parts[3], lasts()) != null => return kept
+    }
+    return null
 }
 
 // ---- Drawing ----------------------------------------------------------------
@@ -168,28 +207,41 @@ fn numbered(name: string): string {
     return name->lower() + "-" + count->toString()
 }
 
+// Whether the values that name a record are still the same. An action may have
+// removed one, and the next has its place on the page now.
+fn same(before: map, now: map): bool {
+    for name, value in before {
+        let last = name->split(".")->last()
+        if (last == "id" or last->endsWith("Id")) and now->has(name) and now[name] != value => return false
+        let other = now->get(name)
+        if value->type() == "map" and other->type() == "map" and not same(value, other) => return false
+    }
+    return true
+}
+
 /// Starts to draw one component: which one it is on this page, what it kept and
-/// whether this request presses it.
+/// whether this request presses it. `given` holds what the page passed in and
+/// an action reads.
 @internal
-export fn begin(name: string, version: string): Live {
+export fn begin(name: string, version: string, given: map): Live {
     let id = numbered(name)
     let page = note("page")
     let scope = name + " " + version + " " + id
     let above: list = note("above") ?? []
     var around = {}
-    for item in above { around = around->set("_seal." + item.id, item.seal) }
+    for item in above { around = around->set("_seal." + item, sealed(item)) }
     var state = {kept: {}, call: "", typed: {}, set: {}, problems: {}}
     var pressed = false
     if page != null and page.address != "" {
         let next = note("next")
         if next != null and next.id == id {
-            state = next
+            if same(next.given, given) { state = next }
         } else {
             let press = note("press") ?? false
             let mine = press != false and press.id == id
             let fields: map = note("sent") ?? {}
             let sent = text(fields, mine ? "_seal" : "_seal." + id)
-            let kept = sent == "" ? null : opened(scope, sent)
+            let kept = sent == "" ? null : opened(scope, given, sent)
             pressed = mine
             if mine and press.waits == 0 and kept == null {
                 outdated()
@@ -198,9 +250,18 @@ export fn begin(name: string, version: string): Live {
             state = state->set("kept", kept ?? {})
         }
     }
-    let live: Live = {id: id, scope: scope, kept: state.kept, seal: page == null ? "" : seal(scope, state.kept), around: around, pressed: pressed, call: state.call, typed: state.typed, set: state.set, problems: state.problems}
-    keep("above", above->push({id: id, seal: live.seal}))
-    return live
+    keep("seal " + id, page == null ? "" : seal(scope, given, state.kept))
+    keep("above", above->push(id))
+    return {id: id, scope: scope, given: given, kept: state.kept, around: around, pressed: pressed, call: state.call, typed: state.typed, set: state.set, problems: state.problems}
+}
+
+fn sealed(id: string): string => note("seal " + id) ?? ""
+
+// The press that this component has yet to answer.
+fn pressing(live: Live?): map? {
+    if live == null or not live.pressed => return null
+    let press = note("press") ?? false
+    return press == false ? null : press
 }
 
 // The press is over: this page is not the one it was made on.
@@ -213,10 +274,11 @@ fn outdated() {
 @internal
 export fn kept(live: Live): map => live.kept
 
-/// What the page kept no longer fits the component.
+/// What the page kept no longer fits the component, so it starts again.
 @internal
 export fn stale(live: Live): map {
     if live.pressed { outdated() }
+    if note("page") != null { keep("seal " + live.id, seal(live.scope, live.given, {})) }
     return {}
 }
 
@@ -237,8 +299,8 @@ export fn called(action: string, given: map): string {
 }
 
 fn offered(live: Live?, call: string, disabled: bool) {
-    if live == null or not live.pressed or disabled => return
-    let press: map = note("press")
+    let press = pressing(live)
+    if press == null or disabled => return
     if text(press.fields, "_call") == call { keep("offered", true) }
 }
 
@@ -261,7 +323,7 @@ fn target(live: Live): string {
 export fn open(live: Live?, call: string, files: int): map {
     let shape = {method: "post", "data-live-form": call, enctype: files > 0 ? "multipart/form-data" : null}
     if live == null => return shape
-    if live.pressed and files > (note("room") ?? 0) {
+    if pressing(live) != null and files > (note("room") ?? 0) {
         keep("room", files)
         keep("room for", {id: live.id, call: call})
     }
@@ -278,7 +340,7 @@ view Hidden(fields: map) {
 @internal
 export fn hidden(live: Live?, call: string): view.Html {
     if live == null => return Hidden({_call: call})
-    return Hidden(live.around->set("_seal", live.seal)->set("_call", call))
+    return Hidden(live.around->set("_seal", sealed(live.id))->set("_call", call))
 }
 
 fn label(call: string): string {
@@ -320,9 +382,9 @@ fn offers(call: string, name: string, kind: string, choice: any) {
 @internal
 export fn input(live: Live?, call: string, name: string, kind: string, value: any, choice: any, disabled: bool, words: string): map {
     let current = shown(live, call, name, value)
-    if live != null and live.pressed and kind in ["file", "files"] and note("waiting") != null and note("too large") == null { keep("too large", name) }
-    if live != null and live.pressed and not disabled {
-        let press: map = note("press")
+    let press = pressing(live)
+    if press != null and kind in ["file", "files"] and note("waiting") != null and note("too large") == null { keep("too large", name) }
+    if press != null and not disabled {
         if call == "" or text(press.fields, "_call") == call {
             if kind == "option" { keep("choice " + (call == "" ? "_set." : "") + name + "=" + "{choice}", true) } else { offers(call, name, kind, choice) }
         }
@@ -394,6 +456,9 @@ fn read(prefix: string, call: string): map {
                 // The empty choice of a select stands for none.
                 if note("choice " + key + "=" + "{item}") != true { refuse(name) }
             }
+        } else if not (kind in ["file", "files"]) and value->type() != "string" {
+            // The page has one input of this name, which sends one text.
+            refuse(name)
         }
         found = found->set(name, value)
     }
@@ -417,6 +482,16 @@ export fn fields(live: Live): map {
         }
     }
     keep("set", found)
+    // The page has to hold it, so this is said before the action runs.
+    var whole = live.kept
+    var longest = ""
+    for name, value in found {
+        whole = whole->set(name, value)
+        if longest == "" or value->toJson().length > found[longest]->toJson().length { longest = name }
+    }
+    if longest != "" and whole->toJson()->toBytes().length > largest() {
+        throw {type: "Validation", message: "The page cannot hold this much", errors: [{code: "", path: longest, expected: "", message: "This text is too long."}]}
+    }
     return found
 }
 
@@ -473,14 +548,14 @@ fn repeated(values: map, prefix: string): map {
 export fn done(live: Live, set: map, patch: map) {
     if checks().length > 0 {
         let typed: map = note("typed") ?? {}
-        over(http.ok, {id: live.id, kept: live.kept, call: call(), typed: repeated(typed, ""), set: {}, problems: {}})
+        over(http.ok, {id: live.id, given: about(live.given, live.kept), kept: live.kept, call: call(), typed: repeated(typed, ""), set: {}, problems: {}})
         return
     }
     var kept = live.kept
     let sent: map = note("set") ?? {}
     for name, json in set { if sent->has(name) and json != "" { kept = kept->set(name, json->parseJson()) } }
     for name, json in patch { if json != "" { kept = kept->set(name, json->parseJson()) } }
-    over(http.ok, {id: live.id, kept: kept, call: "", typed: {}, set: {}, problems: {}})
+    over(http.ok, {id: live.id, given: about(live.given, kept), kept: kept, call: "", typed: {}, set: {}, problems: {}})
 }
 
 /// The action refused, or an input could not be read. Nothing changed.
@@ -488,7 +563,7 @@ export fn done(live: Live, set: map, patch: map) {
 export fn refused(live: Live, err: map) {
     let typed: map = note("typed") ?? {}
     let set: map = note("set") ?? {}
-    var next = {id: live.id, kept: live.kept, call: call(), typed: repeated(typed, ""), set: repeated(set, "_set."), problems: {}}
+    var next = {id: live.id, given: about(live.given, live.kept), kept: live.kept, call: call(), typed: repeated(typed, ""), set: repeated(set, "_set."), problems: {}}
     if err.type == "Forbidden" { over(http.forbidden, next); return }
     let asked = checks()
     let outside = note("stage") == "set"
@@ -512,7 +587,7 @@ export fn refused(live: Live, err: map) {
 
 view Frame(live: Live, action: string, names: string, content: view.Html, failed: bool, changed: bool, now: bool, script: string) {
     ```html
-<section id="live-{live.id}" data-live="{live.id}"><form id="live-{live.id}-f" method="post" action="{action}" hidden><button name="_call" value=""></button><input type="hidden" name="_seal" value="{live.seal}"><k:for name in live.around->keys()><input type="hidden" name="{name}" value="{live.around[name]}"></k:for><input type="hidden" name="_set" value="{names}"></form>{content}<k:if failed><p hidden data-show="failed" role="alert">This did not reach the site. Check the connection and try again.</p></k:if><k:if changed><p hidden={not now} data-show="changed" role="alert">This did not happen: something here has changed, or you may not do it. Look again and repeat it if you still want to.</p></k:if></section><k:if (script != "")><script type="module" src="/_live/{script}"></script></k:if>
+<section id="live-{live.id}" data-live="{live.id}"><form id="live-{live.id}-f" method="post" action="{action}" hidden><button name="_call" value=""></button><input type="hidden" name="_seal" value="{sealed(live.id)}"><k:for name in live.around->keys()><input type="hidden" name="{name}" value="{live.around[name]}"></k:for><input type="hidden" name="_set" value="{names}"></form>{content}<k:if failed><p hidden data-show="failed" role="alert">This did not reach the site. Check the connection and try again.</p></k:if><k:if changed><p hidden={not now} data-show="changed" role="alert">This did not happen: something here has changed, or you may not do it. Look again and repeat it if you still want to.</p></k:if></section><k:if (script != "")><script type="module" src="/_live/{script}"></script></k:if>
     ```
 }
 
@@ -560,7 +635,7 @@ export fn awaited(): http.Request? {
 fn unreceived(status: http.StatusCode) {
     let form = note("room for")
     let name: string = note("too large") ?? ""
-    over(status, {id: form.id, kept: {}, call: form.call, typed: {}, set: {}, problems: {}->set(name, tooLarge())})
+    over(status, {id: form.id, given: {}, kept: {}, call: form.call, typed: {}, set: {}, problems: {}->set(name, tooLarge())})
 }
 
 /// The page is drawn again with that request, as for any other press.

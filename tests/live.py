@@ -140,8 +140,19 @@ def seals(site):
         assert counts(site.press(fresh, "counter-1", "add")[2])[0] == "1"
     answer(good, 409, name="counter-2")
     # Another visitor, and another page.
-    answer(good, 409, Cookie="__Host-session=somebody")
-    answer(good, 409, Authorization="Bearer somebody")
+    for cookie in ("__Host-session", "__Host-kscript", "__Host-guest", "sid", "auth_token"):
+        theirs = {"Cookie": f"a=b; {cookie}=somebody"}
+        named = seal(site.press(page, "counter-1", "add", **theirs)[2], "counter-1")
+        assert site.ask("/?_live=counter-1", {"_seal": named, "_call": "add"}, **theirs)[0] == 200
+        for other in ({}, {"Cookie": f"{cookie}=mallory"}, {"Authorization": "Bearer somebody"}):
+            answer(named, 409, **other)
+    # A page of nobody goes on when it brought the session cookie itself, but
+    # only from a page of this site.
+    anonymous = {"_seal": good, "_call": "add"}
+    assert site.ask("/?_live=counter-1", anonymous, Cookie="session=new")[0] == 200
+    answer(good, 409, Cookie="session=new", Sec_Fetch_Site=None)
+    # The same key and the same component on another site.
+    answer(good, 409, Host="elsewhere.test")
     answer(good, 409, path="/members", X_Person="Ada")
     # Another site cannot press, whatever it knows.
     answer(good, 403, Sec_Fetch_Site="cross-site")
@@ -160,6 +171,80 @@ def seals(site):
     assert status == 403 and counts(again) == ["3", "5"]
 
 
+def records(site):
+    """A press reaches the record that the person saw, or nothing."""
+    page = site.ask("/records?ids=1-2-3")[2]
+
+    def press(call, status, page=page, name="record-1", ids="1-2-3", likes=0):
+        got, _, answer = site.press(page, name, call, path=f"/records?ids={ids}&likes={likes}")
+        assert got == status, (call, ids, got)
+        return answer
+
+    assert "erased 1" in press("erase", 200)
+    # What no action reads may change in between.
+    assert "erased 1" in press("erase", 200, likes=5)
+    for ids in ("7-1-2-3", "2-3"):
+        assert "erased" not in press("erase", 409, ids=ids)
+    inside = press("unlock", 200)
+    assert re.findall(r"Inside \d", inside) == ["Inside 1"]
+    for name in ("record-1", "record-2"):
+        assert "Inside" not in press("erase", 409 if name == "record-1" else 200, page=inside, name=name, ids="4-2-3")
+    assert json.loads(site.ask("/moved")[2]) == json.loads(site.ask("/moved?whole")[2]) == {}
+    assert json.loads(site.ask("/moved?same")[2]) == {"open": True}
+
+
+def posted(site):
+    """A form that no page of this site sends is refused, never a fault."""
+    mark = "mark" * 4
+    kind = f"multipart/form-data; boundary={mark}"
+
+    def send(at, name, call, parts):
+        page = site.ask(at)[2]
+        body = b""
+        for key, value, file in [("_seal", seal(page, name), None), ("_call", call, None), *parts]:
+            body += f'--{mark}\r\nContent-Disposition: form-data; name="{key}"'.encode()
+            body += b"" if file is None else f'; filename="{file}"\r\nContent-Type: image/png'.encode()
+            body += b"\r\n\r\n" + (value if isinstance(value, bytes) else value.encode()) + b"\r\n"
+        return site.ask(f"{at}?_live={name}", body + f"--{mark}--\r\n".encode(), Content_Type=kind)
+
+    for parts in ([("caption", PNG, "a.png")], [("caption", "one", None), ("caption", "two", None)]):
+        assert send("/photos", "photos-1", "add", parts)[0] == 403
+    # The page cannot hold it, which it says beside the input.
+    status, _, page = send("/search", "search-1", "", [("_set.query", "x" * 20_000, None)])
+    assert status == 422 and state(page, "search-1") == {} and 'aria-invalid="true"' in page
+    for body in ("a=1&" * 2_000, "a=1&" * 200_000, "&" * 900_000):
+        assert site.ask("/?_live=counter-1", body, Content_Type=FORM)[0] == 400
+    # Only the answer to a press leaves the page out.
+    assert "<h1>" in site.ask("/", X_KScript_Component="1")[2]
+
+
+def renewed(cli, root):
+    """The same key and a new version of the site, with other types."""
+    app = project(root, "renewed")
+    source = (app / "main.kscript").read_text(encoding="utf-8")
+    pages = []
+    os.environ["KSCRIPT_SECRET"] = SECRET
+    try:
+        for sort in ("newest, name", "oldest, name"):
+            text = source.replace("enum Sort { newest, name }", f"enum Sort {{ {sort} }}").replace("Sort.newest", "Sort." + sort.split(",")[0])
+            (app / "main.kscript").write_text(text.replace('"newest"', f'"{sort.split(",")[0]}"'), encoding="utf-8")
+            run([cli, "lock", "main.kscript"], app)
+            with listening([cli, "serve", "main.kscript", "--port", "0", "--locked"], app) as (_, address):
+                site = Site(address)
+                if not pages:
+                    page = site.ask("/search", Host="site.test")[2]
+                    status, _, page = site.press(page, "search-1", "draw", {"_set.sort": "newest"}, path="/search", Host="site.test")
+                    assert status == 200 and state(page, "search-1") == {"sort": "newest"}
+                    pages.append(page)
+                    continue
+                # The page starts again, and the next press works.
+                status, _, page = site.press(pages[0], "search-1", "draw", path="/search", Host="site.test")
+                assert status == 409 and state(page, "search-1") == {} and shown(page, "sort") == "oldest false"
+                assert site.press(page, "search-1", "draw", path="/search", Host="site.test")[0] == 200
+    finally:
+        del os.environ["KSCRIPT_SECRET"]
+
+
 def values(site):
     ada = {"X_Person": "Ada"}
     page = site.ask("/basket", **ada)[2]
@@ -171,9 +256,11 @@ def values(site):
     assert set(state(page, "basket-1")) == {"gone", "last"}
     # A value that no button holds, a button that is off and one of somebody else.
     for call, who in ((first, ada), (calls(page)[0].replace("2", "9"), ada), ('remove {"id":99,"name":"everything"}', {})):
-        assert site.press(page, "basket-1", call, path="/basket", **who)[0] == 403
+        assert site.press(page if who else site.ask("/basket")[2], "basket-1", call, path="/basket", **who)[0] == 403
     assert site.press(site.ask("/basket")[2], "basket-1", "restore", path="/basket")[0] == 403
-    status, _, page = site.press(page, "basket-1", "restore", path="/basket")
+    # An action reads the owner, so a page of Ada is no page of Bo.
+    assert site.press(page, "basket-1", "restore", path="/basket")[0] == 409
+    status, _, page = site.press(page, "basket-1", "restore", path="/basket", **ada)
     assert status == 200 and state(page, "basket-1")["gone"] == []
 
 
@@ -288,6 +375,8 @@ def main():
             with listening([*command, "--write", kept, *last], cwd) as (_, address):
                 site = Site(address)
                 seals(site)
+                records(site)
+                posted(site)
                 values(site)
                 typing(site)
                 fields(site)
@@ -295,6 +384,7 @@ def main():
                 if options.browser:
                     browser(address, kept)
             print(kind, "passed")
+        renewed(cli, root)
         plain = project(root, "plain", policy=False)
         run([cli, "lock", "main.kscript"], plain)
         with listening([cli, "serve", "main.kscript", "--port", "0", "--locked"], plain) as (_, address):

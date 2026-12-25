@@ -125,6 +125,35 @@ fn photos() => ```html
     <h1>Photos</h1>{Photos()}
 ```
 
+// One component for each record. The page says which.
+component Record {
+    id: int
+    likes: int
+    open: bool = false
+    done: string = ""
+    action erase() => {done: "erased {id}"}
+    action unlock() => {open: true}
+    ```html
+    <p>{open ? "Inside {id}" : "Closed"} {likes} {done} <button on:click={erase}>Erase</button> <button on:click={unlock}>Open</button></p>
+    ```
+}
+
+fn records(ids: string = "1-2-3", likes: int = 0) => ```html
+    <k:for one in ids->split("-")>{Record(id: one->toInt(), likes: likes)}</k:for>
+```
+
+// The next record is in the place of the one that an action removed.
+fn moved(request: http.Request): string {
+    let press = component.arrive({status: http.ok, method: http.Method.POST, path: request.path, query: "_live=other-1", headers: request.headers, body: "_call=erase"})
+    let whole = request.query == "whole"
+    let one = component.begin("Record", "1", whole ? {row: {id: 1}} : {id: 1, likes: 0})
+    component.done(one, {}, {open: "true"})
+    let again = component.again()
+    let next = request.query == "same" ? 1 : 2
+    let two = component.begin("Record", "1", whole ? {row: {id: next}} : {id: next, likes: 9})
+    return two.kept->toJson()
+}
+
 fn member(request: http.Request): bool => request->header("X-Person") != null
 
 routes {
@@ -135,6 +164,8 @@ routes {
     get("/photos", photos)
     get("/members", counters)->use(member)
     get("/text", counted)
+    get("/records", records)
+    get("/moved", moved)
 }
 
 fn counted(): string => "plain"

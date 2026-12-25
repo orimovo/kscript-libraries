@@ -13,9 +13,10 @@ export interface Live {
     id: string,
     /// What its seal belongs to.
     scope: string,
+    /// What the page passed in and an action reads.
+    given: map,
     /// The changed fields.
     kept: map,
-    seal: string,
     /// Hidden fields for the components around this one.
     around: map,
     /// This request presses it, and the page has not answered yet.
