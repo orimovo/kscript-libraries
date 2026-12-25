@@ -7,9 +7,12 @@ Loopback only, with made-up people and an SQLite file of its own.
 
 import argparse
 from contextlib import contextmanager
+from hashlib import sha256
 import http.client
 import json
+import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import socket
@@ -285,6 +288,8 @@ def main(cli, provider, root):
     for env in ("local", "dev"):
         serve(plain.vm(env), plain, lambda address, _: on_localhost(address))
     by_mail(cli, provider, root, plain)
+    if os.name != "nt":
+        by_itself(cli, provider, root, plain)
     # Never in a build, and in no other environment.
     for command in (plain.vm(), plain.vm("ci"), plain.vm("prod"), plain.built(), plain.built("local"), plain.built("dev")):
         serve(command, plain, without_a_site)
@@ -326,6 +331,88 @@ def by_mail(cli, provider, root, project):
         jo.send("/redeem", method="POST", body="code=" + message["link"].split("=")[1], X_CSRF_Token=view["csrf"])
         jo.keep()
         assert jo.send("/me") == "Hello Jo"
+
+
+def released(cli, provider, folder):
+    """A kscript with a library release beside it that lists this provider."""
+    folder.mkdir(mode=0o700)
+    suffix = provider.suffix
+    shutil.copy2(provider, folder / f"kscript-services{suffix}")
+    catalogue = b'{"schemaVersion":1,"files":{}}'
+    (folder / "kscript-libraries-v1.json").write_bytes(catalogue)
+    system = {"Darwin": "macos", "Linux": "linux", "Windows": "windows"}[platform.system()]
+    cpu = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "x64", "amd64": "x64"}[platform.machine().lower()]
+    digests = {"kscript-libraries-v1.json": sha256(catalogue).hexdigest(), f"kscript-services-{system}-{cpu}{suffix}": sha256(provider.read_bytes()).hexdigest()}
+    (folder / "kscript-registry-v1.json").write_text(json.dumps({
+        "schemaVersion": 1, "registry": "orimovo/kscript-libraries", "channel": "prerelease", "tag": "catalog/1.1", "sha256": digests}), encoding="utf-8")
+    return Path(shutil.copy2(cli, folder / cli.name))
+
+
+def by_itself(cli, provider, root, project):
+    """`kscript serve --env local --service local`: accounts without a file to write, a key or a mail service."""
+    import pty
+    cli = released(cli, provider, root / "bin")
+    command = [cli, "serve", "main.kscript", "--env", "local", "--port", "0", "--service", "local"]
+    made = project.work / ".kscript/services"
+
+    def ask(address, name):
+        site = f"http://localhost:{address[1]}"
+        jo = Client(address, site)
+        view = json.loads(jo.send("/"))
+        if view["state"] == "guest":
+            jo.keep()
+        form = urlencode({"address": name})
+        assert jo.send("/ask", method="POST", body=form, X_CSRF_Token=view["csrf"]) == "true"
+        return jo, view
+
+    # On a terminal, every mail is shown once and then gone.
+    outer, inner = pty.openpty()
+    with (root / "shown").open("wb") as out, subprocess.Popen(command, cwd=project.work, stdout=out, stderr=inner) as server:
+        os.close(inner)
+        os.set_blocking(outer, False)
+        text = b""
+
+        def seen(pattern):
+            nonlocal text
+            end = time.monotonic() + 20
+            while not (found := re.search(pattern, text.decode())):
+                assert time.monotonic() < end and server.poll() is None, text
+                try:
+                    text += os.read(outer, 65536)
+                except BlockingIOError:
+                    time.sleep(0.02)
+            return found
+
+        try:
+            address = ("127.0.0.1", int(seen(r"LISTENING 127\.0\.0\.1:(\d+)\r\n")[1]))
+            # A person opens the address that is shown, and the link leads to the same one.
+            assert int(seen(r"http://localhost:(\d+)/\r\n")[1]) == address[1]
+            Client(address, f"http://localhost:{address[1]}").sign_in("jo@example.test")
+            jo, view = ask(address, "jo@example.test")
+            link = seen(r"jo@example\.test[^\r]*\r\n +http://localhost:(\d+)/sign-in\?code=(\S+)\r\n")
+            assert int(link[1]) == address[1]
+            jo.send("/me", 401)
+            jo.send("/redeem", method="POST", body="code=" + link[2], X_CSRF_Token=view["csrf"])
+            jo.keep()
+            assert jo.send("/me") == "Hello Jo"
+            assert not list((made / "outbox").iterdir()) and text.decode().count(link[2]) == 1
+            assert (made / "outbox").stat().st_mode & 0o777 == 0o700 and (made / "identity.sqlite").stat().st_mode & 0o777 == 0o600
+        finally:
+            server.kill()
+            os.close(outer)
+    # In a file, a link would stay for whoever reads the log.
+    with (root / "logged").open("w+b") as errors, served(command, project.work, errors) as (address, _):
+        ask(address, "jo@example.test")
+        time.sleep(1)
+        (message,) = [json.loads(file.read_text(encoding="utf-8")) for file in (made / "outbox").glob("ks-sign-in-*.json")]
+        errors.seek(0)
+        written = errors.read().decode()
+        assert message["code"] not in written and "jo@" not in written
+    # The accounts are for this computer, for development, and never part of a program.
+    for words, env in ((["serve", "main.kscript", "--listen-public", "0.0.0.0:0"], {}), (["serve", "main.kscript"], {"KSCRIPT_ENV": "prod"}),
+                       (["build", "main.kscript", "--out", "x"], {})):
+        result = subprocess.run([cli, *words, "--service", "local"], cwd=project.work, env=os.environ | env, capture_output=True, timeout=60)
+        assert json.loads(result.stdout)["diagnostics"][0]["code"] == "KS_LOCAL_SERVICE", result
 
 
 def tokens(cli, root):
