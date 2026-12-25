@@ -317,9 +317,10 @@ export fn visitor(request: http.Request): bool => isGuest(caller(request))
 
 /// Read or begin a browser session for a same-origin GET on the `http.origin` of kscript.json. Returns an invalid identity for cross-site, malformed or ambiguous cookies, and sets a Secure HttpOnly cookie only when a new guest session starts. The cookie is SameSite=Lax unless `sameSite` or the app's `http.sessionSameSite` says Strict.
 /// A guest is not stored. `guestSeconds` is how long a new one lasts, for example to keep a basket.
-/// On a POST it says who sent the form, with the same proof, so that a refused form can be shown again. The form needs the field `csrf` that `browserPost` takes. Without it the identity is invalid.
+/// On a POST it says who sent the form, with the same proof, so that a refused form can be shown again. The form needs the field `csrf` that `browserPost` takes. Without it the identity is invalid, and the cookie stays.
 export fn browser(request: BrowserRequest, sameSite: http.SameSite = http.SameSite.Lax, guestSeconds: GuestSeconds = defaultGuestSeconds): Browser {
     known(request)
+    // Nothing is cleared: a form from another site must not sign anybody out.
     if request.method == BrowserMethod.POST { return readBrowser(post(request, proof(request), "auth.browserPost", ["v2"]), false) }
     if request.method != BrowserMethod.GET or not sameOrigin(request) { return invalidBrowser() }
     let secret = browserSecret(request.headers)

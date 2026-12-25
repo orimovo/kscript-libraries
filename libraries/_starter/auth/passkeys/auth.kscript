@@ -48,7 +48,7 @@ fn visit(request: http.Request, code: string, page: fn(auth.User?, string, strin
     if auth.fromLink(request) => return shown(pages.Continue(request.path, code))
     let who = auth.browser(request, guestSeconds: guestSeconds)
     if who.identity.state != auth.State.invalid => return page(who.identity.user, who.csrf, who.setCookie)
-    return shown(pages.Note("Your visit has ended", "You are signed out in this browser.", "/sign-in", "Sign in"), who.setCookie, http.forbidden)
+    return shown(pages.Note("This page is too old", "Your sign-in ended or changed since you opened it.", "/account", "Go on"), who.setCookie, http.forbidden)
 }
 
 fn guest(request: http.Request, use: auth.PasskeyUse, page: fn(string, string): view.Html): web.Response {
@@ -78,7 +78,10 @@ fn signIn(request: http.Request, input: Answer): routes.Redirect {
 }
 
 // A lost passkey. The mailed link works after a day, in the same browser.
-fn lostForm(form: web.Form, request: http.Request): web.Response => visit(request, "", fn(user, csrf, cookie) => shown(pages.Lost(form, csrf), cookie))
+fn signOutFirst(): web.Response => shown(pages.Note("Sign out first", "This page is for somebody who cannot sign in. Sign out, then open it again.", "/account", "Your account"))
+fn lostForm(form: web.Form, request: http.Request): web.Response {
+    return visit(request, "", fn(user, csrf, cookie) => user == null ? shown(pages.Lost(form, csrf), cookie) : signOutFirst())
+}
 fn lost(request: http.Request, input: Lost): web.Response {
     let cookie = auth.requestPasskeyRecovery(request, input.csrf, input.address) ?? ""
     if cookie == "" => web.refuse("", "That did not work. Try again.")
@@ -88,6 +91,7 @@ fn recoverForm(form: web.Form, request: http.Request): web.Response {
     let code = form->old("code")
     if code == "" => return lostForm(form, request)
     return visit(request, code, fn(user, csrf, cookie) {
+        if user != null => return signOutFirst()
         let wait = auth.recoveryWait(request, code)
         if wait == null => return shown(pages.Note("This link does not work here", "Open it in the browser that asked for it, or ask for a new one.", "/recover-account", "Ask for a new one"), cookie, http.forbidden)
         if wait > 0 => return shown(pages.Note("Come back later", "This link works in {wait / 3600 + 1} hours, in this browser.", "/sign-in", "Sign in"))

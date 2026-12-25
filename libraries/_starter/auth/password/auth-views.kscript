@@ -163,7 +163,7 @@ export view Password(form: web.Form, user: auth.User, csrf: string) {
       {NewPassword(form)}
       <button>Change it</button>
     </form>
-    <p>You sign in again after that, on every device. <a href="/account">Back to your account</a></p>
+    <p>You sign in again after that, on every device. <a href="/forgot-password">Forgot it?</a> <a href="/account">Back to your account</a></p>
     ```
 }
 

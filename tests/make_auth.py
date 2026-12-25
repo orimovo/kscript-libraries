@@ -216,18 +216,17 @@ def with_passwords(address, provider, api):
     jo = sign_in(address, "jo@example.test")
     assert "<b>" not in jo.text and jo.has("/account/verify", "/sign-out")
     # A signed-in person has no use for these.
-    assert all(jo.open(path).path == "/account" for path in ("/sign-in", "/sign-up", "/forgot-password"))
+    assert all(jo.open(path).path == "/account" for path in ("/sign-in", "/sign-up"))
+    assert not jo.open("/forgot-password").page.forms
 
     # A form without the proof, with a wrong one, and from another site.
     jo.open("/account")
     for field, more in ({"csrf": ""}, {}), ({"csrf": "0" * 64}, {}), ({}, {"Origin": "https://evil.example"}):
         body = urlencode(jo.form("/sign-out")["fields"] | field)
-        other = Person(address)
-        other.jar = dict(jo.jar)
-        other.fetch("/sign-out", "POST", body, **more)
-        assert other.status in (403, 422) or other.path == "/sign-in", other.status
-        jo.open("/account")
-        assert jo.path == "/account"
+        jo.fetch("/sign-out", "POST", body, **more)
+        # Such a form signs nobody out, not even by a cookie in its answer.
+        assert jo.status == 403 and jo.cookies == [] and not jo.page.forms
+        assert jo.open("/account").path == "/account"
 
     # The address.
     jo.send_form("/account/verify")
@@ -258,6 +257,8 @@ def with_passwords(address, provider, api):
         told.append(Person(address).open("/forgot-password").send_form("/forgot-password", address=name).text)
     assert told[0] == told[1]
     (message,) = mails(provider)
+    # The link stays good when somebody is signed in, and the page says to sign out.
+    assert not sign_in(address, "jo@example.test", OTHER).open(link(message)).page.forms
     reader = Person(address).open(link(message))
     code = reader.form("/reset-password")["fields"]["code"]
     assert code and refused_page(reader, "/reset-password", "brief-1", password="brief-1")["code"] == code
@@ -429,6 +430,7 @@ def recovery(address, provider, jo, laptop):
     (message,) = provider.mails("recover")
     provider.sql(ago)
     new = Device(SITE)
+    assert not jo.open(link(message)).page.forms and not jo.open("/recover-account").page.forms
     mine.open(link(message))
     code = mine.form("/recover-account")["fields"]["code"]
     assert refused_page(mine, "/recover-account", "\0", answer="")["code"] == code

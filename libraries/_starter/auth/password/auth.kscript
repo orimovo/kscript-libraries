@@ -49,15 +49,15 @@ fn visit(request: http.Request, code: string, page: fn(auth.User?, string, strin
     if auth.fromLink(request) => return shown(pages.Continue(request.path, code))
     let who = auth.browser(request, guestSeconds: guestSeconds)
     if who.identity.state != auth.State.invalid => return page(who.identity.user, who.csrf, who.setCookie)
-    return shown(pages.Note("Your visit has ended", "You are signed out in this browser.", "/sign-in", "Sign in"), who.setCookie, http.forbidden)
+    return shown(pages.Note("This page is too old", "Your sign-in ended or changed since you opened it.", "/account", "Go on"), who.setCookie, http.forbidden)
 }
 
-fn guest(request: http.Request, page: fn(string): view.Html, code: string = ""): web.Response {
-    return visit(request, code, fn(user, csrf, cookie) => user == null ? shown(page(csrf), cookie) : routes.redirect(accountPage)->asResponse())
+fn guest(request: http.Request, page: fn(string): view.Html): web.Response {
+    return visit(request, "", fn(user, csrf, cookie) => user == null ? shown(page(csrf), cookie) : routes.redirect(accountPage)->asResponse())
 }
 
-fn member(request: http.Request, page: fn(auth.User, string): view.Html, code: string = ""): web.Response {
-    return visit(request, code, fn(user, csrf, cookie) => user == null ? routes.redirect(signInPage)->asResponse() : shown(page(user, csrf)))
+fn member(request: http.Request, page: fn(auth.User, string): view.Html): web.Response {
+    return visit(request, "", fn(user, csrf, cookie) => user == null ? routes.redirect(signInPage)->asResponse() : shown(page(user, csrf)))
 }
 
 fn signUpForm(form: web.Form, request: http.Request): web.Response => guest(request, fn(csrf) => pages.SignUp(form, csrf))
@@ -76,14 +76,20 @@ fn signIn(request: http.Request, input: SignIn): routes.Redirect {
     return routes.redirect(accountPage)->withCookie(cookie)
 }
 
-fn forgotForm(form: web.Form, request: http.Request): web.Response => guest(request, fn(csrf) => pages.Forgot(form, csrf))
+// A new password by mail is for somebody who is signed out.
+fn lost(request: http.Request, page: fn(string): view.Html, code: string = ""): web.Response {
+    return visit(request, code, fn(user, csrf, cookie) => user == null ? shown(page(csrf), cookie)
+        : shown(pages.Note("Sign out first", "This page is for somebody who cannot sign in. Sign out, then open it again.", "/account", "Your account")))
+}
+
+fn forgotForm(form: web.Form, request: http.Request): web.Response => lost(request, fn(csrf) => pages.Forgot(form, csrf))
 fn openForgot(request: http.Request): web.Response => forgotForm(web.fill(), request)
 fn forgot(request: http.Request, input: Forgot): web.Response {
     if not auth.requestRecovery(request, input.csrf, input.address) => web.refuse("", "That did not work. Try again.")
     return shown(pages.Note("Look in your mailbox", "If this address has an account, a link for a new password is on its way. It works for 15 minutes.", "/sign-in", "Sign in"))
 }
 
-fn resetForm(form: web.Form, request: http.Request): web.Response => guest(request, fn(csrf) => pages.Reset(form, csrf), form->old("code"))
+fn resetForm(form: web.Form, request: http.Request): web.Response => lost(request, fn(csrf) => pages.Reset(form, csrf), form->old("code"))
 fn openReset(request: http.Request, code: string = ""): web.Response => resetForm(web.fill({code: code}), request)
 fn reset(request: http.Request, input: Reset): web.Response {
     let cookie = auth.resetPassword(request, input.csrf, input.code, input.password->reveal()) ?? ""
