@@ -11,7 +11,9 @@ case "$RUNNER_OS" in
     sudo apt-get update -qq
     sudo apt-get install -qq -y --no-install-recommends desktop-file-utils libegl1 libgl1 libgl1-mesa-dri libglib2.0-bin \
       libxcursor1 libxi6 libxkbcommon-x11-0 xauth xclip xdotool xvfb
-    runner=(xvfb-run -a python3)
+    # Without -noreset the screen starts again when its last window closes, and
+    # refuses a program that starts in that moment.
+    runner=(xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" python3)
     ;;
   Windows) runner=(python); ext=.exe ;;
 esac
