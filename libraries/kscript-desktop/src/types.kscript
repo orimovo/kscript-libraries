@@ -1,18 +1,18 @@
-/// Seconds to wait, 1 to 4.
-export type Seconds with [int] { min: 1, max: 4 }
-/// Outcome of a desktop prompt, including denied, invalid, unavailable and protocol failures.
-export enum Answer { accepted, cancelled, timeout, denied, invalid, unavailable, protocol }
-
 export type Pixels with [int] { min: 1, max: 8192 }
-/// A colour: #rgb, #rrggbb, #rrggbbaa, a name such as teal, or accent for the
-/// accent colour of the system. accent/50 is half as strong.
-export type Colour with [string] { pattern: '#[0-9a-fA-F]{3}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8}|accent(/[0-9]{1,2})?|transparent|black|white|gray|grey|red|orange|yellow|green|teal|blue|indigo|purple|pink|brown' }
+/// A colour: #rgb, #rrggbb, #rrggbbaa, a web colour name such as teal, or accent for that
+/// of the system. accent/50 is half as strong.
+export type Colour with [string] { pattern: '#[0-9a-fA-F]{3}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8}|accent(/[0-9]{1,2})?|[a-z]{3,20}' }
 /// The colours of a window: those of the system, or always light or dark.
 export enum Scheme { system, light, dark }
 /// The system a window looks like. The one it runs on, unless named.
 export enum System { macos, windows, gnome }
-export enum Titlebar { system, none }
-export enum Weight { regular, medium, bold }
+/// border leaves out the title bar and keeps the edge and shadow of a window.
+export enum Titlebar { system, border, none }
+export enum Weight { light, regular, medium, bold }
+/// Where the children of a column stand from side to side, and those of a row
+/// from top to bottom. stretch makes them as wide, or as tall, as there is room.
+export enum Align { start, center, end, stretch }
+export enum TextAlign { start, center, end }
 
 /// How something looks. What is left out stays as it was.
 export struct Paint {
@@ -54,11 +54,18 @@ export struct Style {
     margin?: float
     size?: float
     weight?: Weight
+    align?: TextAlign
     hover?: Paint
     pressed?: Paint
     focus?: Paint
     disabled?: Paint
     selected?: Paint
+}
+
+/// One line of a select, for a value that is not its own label.
+export struct Choice {
+    label: string
+    value: any
 }
 
 /// One piece of a window. Build it with text, button, column and the others.
@@ -70,6 +77,10 @@ export struct Element {
     onClick?: function
     onChange?: function
     onEnter?: function
+    onLeave?: function
+    /// The rows of a list. Only those near the screen are made.
+    row?: function
+    choices?: list<Choice>
 }
 
 /// What a window looks like and what a person may do with it.
@@ -84,6 +95,10 @@ export struct Frame {
     minimizable?: bool
     maximizable?: bool
     titlebar?: Titlebar
+    /// false leaves the window out of the taskbar of Windows and Linux.
+    taskbar?: bool
     scheme?: Scheme
     system?: System
+    /// A PNG picture for the window and the dock or taskbar, up to 256 KB.
+    icon?: bytes
 }

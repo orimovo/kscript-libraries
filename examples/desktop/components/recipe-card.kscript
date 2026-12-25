@@ -1,0 +1,29 @@
+// One card for a page and for a window. Both open the same steps.
+import "kscript/component" as component
+import "kscript/desktop" as ui
+import "kscript/view" as view
+
+export component RecipeCard {
+    title: string
+    steps: list<string>
+    servings: int = 2
+    open: bool = false
+
+    action method() => {open: not open}
+
+    ```html
+<article>
+    <h3>{title}</h3>
+    <p>Serves {servings}</p>
+    <button on={method}>Method</button>
+    <k:if open>
+        <ol><k:for step in steps><li>{step}</li></k:for></ol>
+    </k:if>
+</article>
+    ```
+
+    look ui => ui.column(gap: 6, children: [
+        [ui.text(title, bold), ui.text("Serves {servings}"), ui.button("Method", method)],
+        open ? steps->map(fn(step) => ui.text(step)) : [],
+    ]->flatten())
+}
