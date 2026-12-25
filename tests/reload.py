@@ -146,6 +146,8 @@ def saves(kscript, root, workers):
         assert not said(site), "it says a mistake once"
         app.write("books.kscript", BOOKS.replace("first", "fourth"))
         becomes(site, "/books", b"fourth")
+        # The mistake is gone with the line, a moment after the first answer.
+        site.until(r"Reloaded books\.kscript in \d+ ms")
         assert version(site)["problem"] is None
 
         # An emptied file does not take its packages out of the lock.
