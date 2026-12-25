@@ -21,10 +21,23 @@ fn decode(field: string): any {
     return field->slice(1)
 }
 
+// Only this file sets the SQL of a Statement and of a Loss, so data cannot
+// bring any: a map or parsed JSON in their place is KS_PRIVATE.
+
+/// SQL text with its bind parameters. statement() makes one.
+export interface Statement { text: private set string, params: list }
+/// A versioned migration with up and down statements. migration() makes one.
+export interface Migration { version: Version, up: list<string>, down: list<string> }
+/// A query that finds a row when a change would lose something. loss() makes one.
+export interface Loss { version: int, sql: private set string }
+
 /// Build a statement from SQL text and bind parameters. Values are sent apart from the text.
-export fn statement(text: string, params: list? = null): Statement {
+export fn statement(text: written string, params: list? = null): Statement {
     return {text: text, params: params ?? []}
 }
+
+/// A query for the losses of change().
+export fn loss(version: int, sql: written string): Loss => {version: version, sql: sql}
 
 fn append(fields: list, item: Statement): list {
     if item.params.length > 256 or fields.length + item.params.length + 2 > 8192 { return [] }
@@ -38,7 +51,7 @@ fn append(fields: list, item: Statement): list {
 }
 
 /// Run a read statement through the SQL service. Returns rows keyed by column, or a failure code without throwing for provider errors. A parallel entry may call it.
-export fn query(text: string, params: list? = null): Rows {
+export fn query(text: written string, params: list? = null): Rows {
     let fields = append(["sql.query"], statement(text, params: params))
     if fields.length == 0 { return {ok: false, code: "sql_bind", rows: []} }
     // Never share a function that also calls service.call: a parallel entry
@@ -47,7 +60,7 @@ export fn query(text: string, params: list? = null): Rows {
 }
 
 /// Run one write that returns rows: INSERT, UPDATE or DELETE with RETURNING, or a writing WITH. Constraint, limit and type errors roll the write back.
-export fn executeReturning(text: string, params: list? = null): Rows {
+export fn executeReturning(text: written string, params: list? = null): Rows {
     let fields = append(["sql.executeReturning"], statement(text, params: params))
     if fields.length == 0 { return {ok: false, code: "sql_bind", rows: []} }
     return decodeRows(service.call(fields))
@@ -84,7 +97,7 @@ fn write(operation: string, statements: list): Mutation {
 }
 
 /// Run one write statement. Returns the affected row count or a failure code.
-export fn execute(text: string, params: list? = null): Mutation {
+export fn execute(text: written string, params: list? = null): Mutation {
     return write("sql.execute", [statement(text, params: params)])
 }
 
@@ -93,7 +106,7 @@ export fn execute(text: string, params: list? = null): Mutation {
 export fn transaction(statements: list): Mutation => write("sql.transaction", statements)
 
 /// Define a migration with a version and its up and down statements.
-export fn migration(version: Version, up: list<string>, down: list<string>): Migration {
+export fn migration(version: Version, up: written list<string>, down: written list<string>): Migration {
     return {version: version, up: up, down: down}
 }
 
@@ -154,7 +167,10 @@ export fn status(migrations: list): Status {
 /// - dry: Do all of it and save nothing.
 export fn change(action: Action, migrations: list, from: int = 0, take: int = 0, losses: list? = null, dry: bool = false): Change {
     var start = ["sql.change", "{action}", dry ? "1" : "0", "{from}", "{take}", "{(losses ?? []).length}"]
-    for loss in losses ?? [] { start = start->push("{loss.version}", loss.sql) }
+    for item in losses ?? [] {
+        let found: Loss = item
+        start = start->push("{found.version}", found.sql)
+    }
     let fields = planned(start, migrations)
     if fields->isEmpty() { return {ok: false, code: "sql_limit", version: 0, refused: [], tables: []} }
     let reply = service.call(fields)

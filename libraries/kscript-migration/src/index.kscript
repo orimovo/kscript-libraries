@@ -161,7 +161,7 @@ export fn dropReference(self: Migration, column: string): Migration {
     return record(altering(self), {kind: "dropReference", table: self.target, column: column})
 }
 /// One SQL statement of your own. Needs a down(). SQL differs between databases, and the other steps cannot see what it does.
-export fn statement(self: Migration, text: string): Migration {
+export fn statement(self: Migration, text: written string): Migration {
     top(self, false)
     return record(self, {kind: "statement", text: text, name: self.name})
 }
@@ -304,7 +304,7 @@ export fn modifyFill(self: Migration, value: any): Migration {
     return amend(self, "fill", value)
 }
 /// A condition every row must meet, in SQL: `integer("pages")->check("pages > 0")`. Write a rule of your own source here, never a value from outside.
-export fn modifyCheck(self: Migration, condition: string): Migration {
+export fn modifyCheck(self: Migration, condition: written string): Migration {
     if condition == "" or condition->contains(";") => throw MigrationError "Expected one SQL condition"
     return amend(self, "check", condition)
 }

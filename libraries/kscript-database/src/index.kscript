@@ -154,7 +154,8 @@ fn changed(action: sql.Action, list: list, now: sql.Status, to: int, lose: list<
     if from == to { return [] }
     let plan = migration.plan(list, now.dialect)
     let losses = migration.losses(list, from, to)->filter(fn(loss: migration.Loss): bool => not (loss.name in lose))
-    let done = sql.change(action, plan, from: from, take: action == "down" ? from - to : 0, losses: losses, dry: dry)
+    let checks = losses->map(fn(item: migration.Loss): sql.Loss => sql.loss(item.version, item.sql))
+    let done = sql.change(action, plan, from: from, take: action == "down" ? from - to : 0, losses: checks, dry: dry)
     if done.ok { return [] }
     if done.code != "refused" {
         let failed = problem(done.code)
