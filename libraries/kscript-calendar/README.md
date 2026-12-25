@@ -149,7 +149,7 @@ echo calendar.formatDateTimeAs(next, invoice)   // 06/07/2026
 | Type | Refuses, such as | Still found when it runs |
 | --- | --- | --- |
 | `calendar.Cron` | `60 * * * *`, four fields, `@often` | A range that runs backwards, `5-1` |
-| `calendar.DatePattern` | `DD/MM/yyyy`, `dd/MM/YYYY`, an open quote | A run that is too long, `ddddd` |
+| `calendar.DatePattern` | `DD/MM/yyyy`, an open quote, `d` alone, no date or time at all | A run that is too long, `ddddd` |
 
 ## Run the locked example
 

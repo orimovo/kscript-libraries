@@ -16,8 +16,13 @@ orm Tag { id: orm.Id, name: string }
 orm AuthorTag with [orm.SoftDeletes] { id: orm.Id, author: Author.Id, tag: Tag.Id }
 // A time of its own name, declared without the interface.
 orm Note { id: orm.Id, text: string, written: orm.CreatedAt?, gone: orm.DeletedAt? }
+// Rows that point to one that can be deleted, and two that link to each other.
+orm Pin { id: orm.Id, note_id: Note.Id, note: orm.BelongsTo<Note> }
+orm Token { id: orm.Id, author: Author.Id(cascade), value: string }
+orm Shelf with [orm.SoftDeletes] { id: orm.Id, name: string, marks: orm.ManyToMany<Mark> }
+orm Mark with [orm.SoftDeletes] { id: orm.Id, name: string }
 
-let plan = [database.tables([Author, Book, Tag, AuthorTag, Note])]
+let plan = [database.tables([Author, Book, Tag, AuthorTag, Note, Pin, Token, Shelf, Mark])]
 assert(database.migrate(plan) == 1)
 fn stamp(): string => calendar.formatDateTime(clock.now()) ?? ""
 fn books(): int => sql.query("SELECT COUNT(*) AS n FROM books").rows[0].n
@@ -46,11 +51,18 @@ assert(saved.created_at == old and saved.updated_at != old)
 assert(sql.execute("UPDATE authors SET updated_at = $1", params: [old]).ok)
 let whole = Author->update(ann.id, renamed)
 assert(whole.created_at == old and whole.updated_at != old)
-// A time named in update is written, so old data can be brought in.
-assert(Author->update(ann.id, created_at: "2001-01-01T00:00:00Z").created_at == "2001-01-01T00:00:00Z")
+// A change from a request cannot choose the times or delete the row. They are left out.
+let chosen = "1990-01-01T00:00:00Z"
+let faked = Author->update(ann.id, created_at: chosen, updated_at: chosen, deleted_at: chosen)
+assert(faked.created_at == old and faked.updated_at != chosen and faked.deleted_at == null)
+assert(Author->update(ann.id, name: "Anne", deleted_at: chosen).deleted_at == null)
+// A whole record with old times moves updated_at.
+assert(sql.execute("UPDATE authors SET updated_at = $1", params: [old]).ok)
+let reread = Author->find(ann.id) ?? throw NotFound "No author"
+assert(reread.updated_at == old and Author->update(ann.id, reread).updated_at != old)
 assert(sql.execute("UPDATE authors SET updated_at = $1", params: [old]).ok)
 let touched = Author->touch(ann.id)
-assert(touched.name == "Anne" and touched.updated_at != old and touched.created_at == "2001-01-01T00:00:00Z")
+assert(touched.name == "Anne" and touched.updated_at != old and touched.created_at == old)
 
 // delete marks the row. Every read, count and question leaves it out.
 let first = Book->create(author: ann.id, title: "First")
@@ -82,6 +94,54 @@ assert(Book->find(first.id)?.title == "First" and Book->count() == 2)
 assert(Book->delete(first.id) and Book->forceDelete(first.id) and not Book->forceDelete(first.id))
 assert(books() == 1 and Book->withDeleted()->count() == 1)
 
+// After onlyDeleted() neither delete reaches a live row.
+assert(not Book->onlyDeleted()->delete(second.id) and Book->find(second.id) != null)
+assert(not Book->onlyDeleted()->forceDelete(second.id) and books() == 1)
+let third = Book->create(author: ann.id, title: "Third")
+assert(Book->delete(third.id) and Book->onlyDeleted()->forceDelete(third.id) and books() == 1)
+
+// No row comes to point to a deleted one, as none could to a removed one.
+let token = Token->create(author: ann.id, value: "a")
+let cy = Author->create(name: "Cy")
+assert(Author->delete(cy.id))
+fn tokenFor(author: Author.Id): string {
+    let _ = Token->create(author: author, value: "b") catch Validation => return err.path
+    return ""
+}
+fn moved(token: Token.Id, author: Author.Id): string {
+    let _ = Token->update(token, author: author) catch Validation => return err.path
+    return ""
+}
+assert(tokenFor(cy.id) == "author" and moved(token.id, cy.id) == "author")
+// A relation names the column, also one that is not deleted_at.
+let dropped = Note->create(text: "Gone")
+assert(Note->delete(dropped.id))
+fn pinned(note: Note.Id): string {
+    let _ = Pin->create(note_id: note) catch Validation => return err.path
+    return ""
+}
+assert(pinned(dropped.id) == "note_id")
+// A row that was there before its owner was deleted stays, and can still be changed.
+assert(Author->delete(ann.id))
+assert(Token->find(token.id)?.author == ann.id)
+let kept = Token->save({id: token.id, author: ann.id, value: "c"})
+assert(kept.value == "c" and Token->update(token.id, author: ann.id, value: "d").value == "d")
+assert(tokenFor(ann.id) == "author")
+assert(Author->restore(ann.id) and tokenFor(ann.id) == "")
+
+// link takes two live rows.
+let shelf = Shelf->create(name: "s")
+let mark = Mark->create(name: "m")
+let lost = Mark->create(name: "n")
+assert(Shelf->link(shelf.id, .marks, mark.id))
+assert(Mark->delete(lost.id))
+fn linked(shelf: Shelf.Id, mark: Mark.Id): bool {
+    let _ = Shelf->link(shelf, .marks, mark) catch NotFound => return false
+    return true
+}
+assert(not linked(shelf.id, lost.id))
+assert(Shelf->delete(shelf.id) and not linked(shelf.id, mark.id))
+
 // A unique value stays taken by a deleted row, and its ID keeps its place.
 assert(Author->delete(bo.id))
 fn taken(): string {
@@ -94,7 +154,7 @@ assert(not Author->askFree(.name, ["Bo"], null) and not Author->askExists(null, 
 // The times work by their types, also under other names and without the interface.
 let note = Note->create(text: "Hi")
 assert((note.written ?? "").length == 20 and note.gone == null)
-assert(Note->delete(note.id) and Note->find(note.id) == null and notes() == 1)
+assert(Note->delete(note.id) and Note->find(note.id) == null and notes() == 2)
 assert(Note->restore(note.id) and Note->find(note.id) != null)
 
 // A row from before the columns held a time still reads.

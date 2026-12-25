@@ -19,9 +19,10 @@ export error CronError { schedule: string }
 /// `nextCron`.
 export type Cron with [string] { max: 200, pattern: /\s*(?:@(?:yearly|annually|monthly|weekly|daily|midnight|hourly)|(?:\*|[0-5]?\d(?:-[0-5]?\d)?)(?:\/[1-9]\d*)?(?:,(?:\*|[0-5]?\d(?:-[0-5]?\d)?)(?:\/[1-9]\d*)?)*\s+(?:\*|(?:[01]?\d|2[0-3])(?:-(?:[01]?\d|2[0-3]))?)(?:\/[1-9]\d*)?(?:,(?:\*|(?:[01]?\d|2[0-3])(?:-(?:[01]?\d|2[0-3]))?)(?:\/[1-9]\d*)?)*\s+(?:\*|(?:0?[1-9]|[12]\d|3[01])(?:-(?:0?[1-9]|[12]\d|3[01]))?)(?:\/[1-9]\d*)?(?:,(?:\*|(?:0?[1-9]|[12]\d|3[01])(?:-(?:0?[1-9]|[12]\d|3[01]))?)(?:\/[1-9]\d*)?)*\s+(?:\*|(?:0?[1-9]|1[0-2]|jan|feb|ma[ry]|apr|ju[nl]|aug|sep|oct|nov|dec)(?:-(?:0?[1-9]|1[0-2]|jan|feb|ma[ry]|apr|ju[nl]|aug|sep|oct|nov|dec))?)(?:\/[1-9]\d*)?(?:,(?:\*|(?:0?[1-9]|1[0-2]|jan|feb|ma[ry]|apr|ju[nl]|aug|sep|oct|nov|dec)(?:-(?:0?[1-9]|1[0-2]|jan|feb|ma[ry]|apr|ju[nl]|aug|sep|oct|nov|dec))?)(?:\/[1-9]\d*)?)*\s+(?:\*|(?:0?[0-7]|sun|mon|tue|wed|thu|fri|sat)(?:-(?:0?[0-7]|sun|mon|tue|wed|thu|fri|sat))?)(?:\/[1-9]\d*)?(?:,(?:\*|(?:0?[0-7]|sun|mon|tue|wed|thu|fri|sat)(?:-(?:0?[0-7]|sun|mon|tue|wed|thu|fri|sat))?)(?:\/[1-9]\d*)?)*)\s*/i }
 
-/// A date pattern, such as `dd/MM/yyyy`. A letter that is no part of a date or time, such as D or Y,
-/// is refused where the text is written.
-export type DatePattern with [string] { min: 1, max: 100, pattern: /(?:d|M|yy|H|h|m|s|f|t|K|T|Z|zzz|[^a-zA-Z'"\\]|'[^']*'|"[^"]*"|\\[\s\S])+/ }
+/// A date pattern, such as `dd/MM/yyyy`. Refused where the text is written: a letter that is no part
+/// of a date or time, such as D or Y, one letter alone, and a pattern with no date or time in it.
+/// A run of one letter that is too long, such as `ddddd`, is found when it is used.
+export type DatePattern with [string] { min: 2, max: 100, pattern: /(?:T|Z|[^a-zA-Z'"\\]|'[^']*'|"[^"]*"|\\[\s\S])*(?:d|M|yy|H|h|m|s|f|t|K|zzz)(?:(?:d|M|yy|H|h|m|s|f|t|K|zzz)|(?:T|Z|[^a-zA-Z'"\\]|'[^']*'|"[^"]*"|\\[\s\S]))*/ }
 
 /// The pattern for 22/11/2026.
 export const shortDate = "dd/MM/yyyy"
