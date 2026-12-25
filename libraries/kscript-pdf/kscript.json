@@ -2,8 +2,7 @@
   "schemaVersion": 1,
   "name": "kscript/pdf",
   "kind": "library",
-  "version": "0.1.1",
-  "kscript": ">=0.17.0",
+  "version": "0.1.3",
   "exports": { ".": "src/index.kscript" },
   "parts": ["src/types.kscript", "src/fonts.kscript"],
   "dependencies": {

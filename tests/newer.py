@@ -1,8 +1,9 @@
 """Tests of packages that need the next KScript release.
 
-kscript/orm and kscript/database say so with a "kscript" range. Their tests are
-skipped on an older compiler. A branch of kscript-lang understands them before
-its version number changes, so ask the compiler and not its number.
+Their tests are skipped on an older compiler. A branch of kscript-lang
+understands them before its version number changes, so ask the compiler and not
+its number. For the same reason no package here has a "kscript" range: the
+catalogue would leave it out until after the release that should bring it.
 """
 
 import json
@@ -36,6 +37,18 @@ def understands(cli):
         found = subprocess.run([cli, "check", "main.kscript"], cwd=tmp, capture_output=True).returncode == 0
     if not found:
         print("Skipped: the models of this tree need the next KScript release")
+    return found
+
+
+def live(cli):
+    """Whether components keep their own state in this compiler.
+
+    It refuses the components of this tree, so their tests run on every other one.
+    They go away together with this function when the new kscript/component lands.
+    """
+    found = subprocess.run([cli, "explain", "KS_SECRET"], capture_output=True).returncode == 0
+    if found:
+        print("Skipped: this compiler needs the next kscript/component")
     return found
 
 
