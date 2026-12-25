@@ -31,16 +31,16 @@ PACKAGES = {p.name: p for tree in ("libraries", "providers") for p in (ROOT / tr
 # Make a disappeared fence or a new example that needs a fixture visible in CI.
 INVENTORY = {
     0: "debug docs ide lsp mcp oidc service worker",
-    1: "cache chrome collections csv json markdown mask middleware net policy query router run search "
-       "service-plan shared socket storage style test timezone website xml zip backups caddy docs-site fly "
-       "kubernetes lets-encrypt mailpit mariadb meilisearch mysql nginx postgres redis-provider rustfs "
-       "static-site systemd valkey",
-    2: "convert crypto desktop html invoice latex math openapi process providers redis release schedule "
-       "settings test-app view word",
-    3: "client database i18n job sql terminal web docker",
+    1: "backups cache caddy chrome collections csv docs-site fly json kubernetes lets-encrypt mailpit "
+       "mariadb markdown mask meilisearch middleware mysql net nginx policy postgres query redis-provider "
+       "router run rustfs search service-plan shared socket static-site storage style systemd test timezone "
+       "valkey website xml zip",
+    2: "convert crypto html invoice latex math openapi process providers redis release schedule settings "
+       "test-app view word",
+    3: "client database desktop docker i18n job sql terminal web",
     4: "calendar graph http orm pdf",
-    5: "ai io migration server",
-    6: "component document mail",
+    5: "ai migration server",
+    6: "component document io mail",
     7: "queue",
     8: "auth",
     11: "routes",
@@ -64,6 +64,7 @@ NEEDS_HOST = {
     "client:3": "external HTTPS origin",
     "desktop:1": "interactive display",
     "desktop:2": "interactive display",
+    "desktop:3": "interactive display",
     "net:1": "TCP echo service",
     "openapi:2": "client origin",
     "process:1": "trusted executable",
@@ -72,7 +73,7 @@ NEEDS_HOST = {
     "release:2": "deployed health endpoint",
     "socket:1": "upgraded WebSocket connection",
 }
-DELEGATED = set("ai auth client crypto database desktop job mail migration oidc orm queue redis schedule shared sql worker".split())
+DELEGATED = set("ai auth client crypto database job mail migration oidc orm queue redis schedule shared sql worker".split())
 
 
 def inventory():
@@ -203,6 +204,9 @@ def waits(app, version):
 
 def exercise(cli, version, ahead, service, root, case, code, first):
     """Returns False for an example that this KScript is too old for."""
+    if case.startswith("test-app:"):
+        # The app and its test belong together. tests/test_app.py runs them.
+        return False
     app = root / case.replace(":", "-")
     app.mkdir()
     source = context(case, code, first)
@@ -254,6 +258,10 @@ def exercise(cli, version, ahead, service, root, case, code, first):
         folder.mkdir(parents=True)
         (folder / ("first.txt" if case == "storage:1" else "name.txt")).write_text("tea", encoding="utf-8")
         grants = ["--read", data, "--write", data]
+    if case == "io:6":
+        manifest = json.loads((app / "kscript.json").read_text(encoding="utf-8"))
+        (app / "kscript.json").write_text(json.dumps({**manifest, "name": "acme/notes"}), encoding="utf-8")
+        grants = ["--app-data"]
     if case in ("pdf:1", "pdf:4"):
         data = app / "data"
         (data / "fonts").mkdir(parents=True)
@@ -284,7 +292,8 @@ def exercise(cli, version, ahead, service, root, case, code, first):
     (app / entry).write_text(source, encoding="utf-8")
 
     def run(*args, denied=None):
-        proc = subprocess.run([cli, *args], cwd=app, input=TYPED.get(case, b""), capture_output=True, timeout=30)
+        proc = subprocess.run([cli, *args], cwd=app, input=TYPED.get(case, b""), capture_output=True, timeout=30,
+                              env={**os.environ, "KSCRIPT_APP_DATA": str(app / "kept")})
         if denied:
             assert proc.returncode and json.loads(proc.stdout)["diagnostics"][0]["code"] in denied, (case, proc)
         else:
@@ -306,7 +315,8 @@ def exercise(cli, version, ahead, service, root, case, code, first):
     run("lock", entry)
     run("check", entry, "--locked")
     if case in NEEDS_HOST:
-        run("run", entry, "--locked", denied=("KS_GRANT",))
+        # The catalogue under test names no window program, and nobody gave one.
+        run("run", entry, "--locked", denied=("KS_WINDOW" if case.startswith("desktop:") else "KS_GRANT",))
         print(f"Checked {case} and verified grant denial ({NEEDS_HOST[case]})")
     elif case in {"test:1", "chrome:1"}:
         run("test", entry)
@@ -461,6 +471,10 @@ def exercise(cli, version, ahead, service, root, case, code, first):
             assert (data / "count.txt").read_text(encoding="utf-8") == "1"
         if case == "io:4":
             assert (data / "copy.png").read_bytes() == PICTURE and (data / "backup.mp4").read_bytes() == PICTURE * 200000
+        if case == "io:6":
+            kept = app / "kept/acme/notes"
+            assert (kept / "config/theme.txt").read_text(encoding="utf-8") == "light"
+            assert (kept / "logs/notes.log").read_text(encoding="utf-8") == "started with light\n"
         if case == "io:5":
             assert not any(data.rglob("*.txt"))
     return True

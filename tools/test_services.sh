@@ -4,6 +4,7 @@
 # STABLE_EDITOR=true. libraries.yml and branch.yml run it.
 #   bash tools/test_services.sh toolchain/target/release/kscript SERVICE
 set -euo pipefail
+source tools/test_list.sh
 cli=$1
 service=$2
 chmod 700 "$service"
@@ -37,10 +38,27 @@ done
 python3 -B tests/adapter_integrity.py "$cli" "$KSCRIPT_CATALOG"
 pgbin="$(pg_config --bindir)"
 export PATH="$pgbin:$PATH"
-pgdir="$(mktemp -d)"
+# A store call may take 5 s, and the disk of a shared runner can stop for longer
+# than that while a commit waits for it. The databases are thrown away, so they
+# live in memory, with the durability settings that every user has.
+memory="$(mktemp -d /dev/shm/kscript-test.XXXXXX)"
+export KSCRIPT_TEST_STORES="$memory"
+pgdir="$(mktemp -d -p "$memory")"
 initdb --auth-local=trust --auth-host=reject -D "$pgdir/data"
-pg_ctl -D "$pgdir/data" -o "-k $pgdir -h ''" -l "$pgdir/log" -w start
-trap 'pg_ctl -D "$pgdir/data" -m fast -w stop' EXIT
+pg_ctl -D "$pgdir/data" -o "-k $pgdir -h '' -c log_min_duration_statement=1000 -c log_lock_waits=on" -l "$pgdir/log" -w start
+finish() {
+  code=$?
+  pg_ctl -D "$pgdir/data" -m fast -w stop || true
+  if [[ $code != 0 ]]; then
+    echo "--- PostgreSQL: statements of 1 s and more, waits for locks and checkpoints"
+    grep -E -A1 'duration:|still waiting|checkpoint|FATAL|PANIC' "$pgdir/log" | tail -n 100 | cut -c1-300 || true
+  fi
+  echo "Test databases in memory: $(du -sh "$memory" | cut -f1) on $(stat -f -c %T "$memory")"
+  rm -rf "$memory"
+  list_slowest || code=1
+  exit "$code"
+}
+trap finish EXIT
 createdb -h "$pgdir" kscript_test
 socket=$(python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1],safe=""))' "$pgdir")
 export KSCRIPT_TEST_POSTGRES="postgresql://$(id -un)@$socket/kscript_test?sslmode=disable"
@@ -99,4 +117,5 @@ python3 -B tests/fullstack.py "$cli" "$service"
 python3 -B tests/issues_web.py "$cli" "$service"
 python3 -B tests/readme_examples.py "$cli" "$service"
 python3 -B tests/delivery.py "$cli" "$service"
+python3 -B tests/window.py "$cli" "$service"
 exit "$images"

@@ -33,7 +33,8 @@ fn failedPart(queue: store.Queue, held: store.Job, item: kjob.Part, counts: bool
         return {status: Status.retried, id: held.id, code: reason.code}
     }
     let inner = {id: held.id, payload: item.payload, attempts: held.attempts->min(tries(queue)), lease: held.lease, expiresAt: held.expiresAt}
-    if not store.bury(queue, inner, reason) => throw WorkerError "No room for a failed job"
+    // Two calls can send one job, as two rows. Both have this letter.
+    if not store.bury(queue, inner, reason, "{item.row}:{item.number}") => throw WorkerError "No room for a failed job"
     if counts { kjob.mark(item, false) }
     let done = store.ack(held)
     return {status: queue.deadLetter == null ? Status.retried : Status.deadLettered, id: held.id, code: reason.code}
@@ -111,7 +112,7 @@ fn opened(queue: store.Queue, jobs: list<kjob.Spec>, held: store.Job): Taken {
     } else if held.attempts > tries(queue) {
         // The worker died after it counted the job. A failed one has its letter, which somebody may
         // have run again by now.
-        let known = counts and kjob.counted(item) != null
+        let known = counts and countedBefore(item)
         ended = known ? settled(held) : failedPart(queue, held, item, counts, {job: owner(jobs, item.payload), code: "lost"})
     }
     return {queue: queue, held: held, item: item, counts: counts, payload: item.payload, ended: ended}
@@ -120,12 +121,16 @@ fn opened(queue: store.Queue, jobs: list<kjob.Spec>, held: store.Job): Taken {
 fn closed(self: Taken, ran: Ran): Outcome {
     let item = self.item
     if item == null => return ran.ok ? settled(self.held) : failed(self.queue, self.held, ran.reason)
-    // It ran before, and what came of it then counts. So there is no second letter for it.
-    if not ran.ok and self.counts and item.resent and kjob.counted(item) != null => return settled(self.held)
+    // It ran before, or another worker had it after this one's lease. What was counted then counts, so there
+    // is no second letter for it.
+    if not ran.ok and self.counts and (item.resent or store.late(self.held)) and countedBefore(item) => return settled(self.held)
     if not ran.ok => return failedPart(self.queue, self.held, item, self.counts, ran.reason)
     if self.counts { kjob.mark(item, true) }
     return settled(self.held)
 }
+
+// The marks go when the batch ends. A batch that ended since the last look has counted this job too.
+fn countedBefore(item: kjob.Part): bool => kjob.counted(item) != null or kjob.standing(item) == kjob.Standing.ended
 
 fn owner(jobs: list<kjob.Spec>, payload: string): string {
     for spec in jobs { if spec->owns(payload) => return spec.name }

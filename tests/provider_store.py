@@ -5,6 +5,7 @@ import csv
 import io
 import json
 import os
+from pathlib import Path
 import shutil
 import sqlite3
 import subprocess
@@ -24,7 +25,8 @@ class Store:
         self.kind = kind
         self.name = "t" + uuid.uuid4().hex[:12]
         self.url = place if isinstance(place, str) else None
-        self.path = None if self.url else place / f"{self.name}.db"
+        # CI keeps the files in memory, see tools/test_services.sh.
+        self.path = None if self.url else Path(os.environ.get("KSCRIPT_TEST_STORES") or place) / f"{self.name}.db"
         self.schema = f"kscript_{kind}_{self.name}"
 
     def write(self, config, **more):
@@ -77,6 +79,12 @@ class Store:
         """Let the lease of every job run out now, as if its worker had died long ago."""
         ago = "interval '1 day'" if self.url else "86400"
         self.rows(f"UPDATE jobs SET available_at = available_at - {ago} WHERE lease_hash IS NOT NULL")
+
+    def backdate(self, number, payload):
+        """Give a failed job another text, and act as if it failed a day ago."""
+        ago = "interval '1 day'" if self.url else "86400"
+        text = payload.replace("'", "''")
+        self.rows(f"UPDATE jobs SET payload = '{text}', available_at = available_at - {ago} WHERE id = {number}")
 
     def rewind(self, minutes, *tasks):
         """Act as if the last calendar time of these tasks, or of all, was used up this long ago."""
@@ -148,7 +156,9 @@ class RedisStore(Store):
         return [tuple("" if value is None else str(value) for value in row) for row in found]
 
     def add(self, name, payload, count, attempts=0):
-        place, first = "spent" if attempts else "open", 1_000_000
+        place = "spent" if attempts else "open"
+        # Below the numbers of the store, and never one that is there.
+        first = max([1_000_000, *(int(each) + 1 for each in self.ask(["HKEYS", self.key("jobs")])[0] if int(each) < 10**12)])
         ids = range(first, first + count)
         for some in (ids[at:at + 1000] for at in range(0, count, 1000)):
             self.ask(["HSET", self.key("jobs"), *(part for each in some for part in (each, f"{name} {attempts} 1 - "))],
@@ -179,6 +189,10 @@ class RedisStore(Store):
 
     def release(self):
         self.lease(-86_400_000_000)
+
+    def backdate(self, number, payload):
+        name = self.ask(["HGET", self.key("jobs"), number])[0].decode().split(" ")[0]
+        self.ask(["HSET", self.key("payloads"), number, payload], ["ZINCRBY", self.key(f"spent:{name}"), -86_400_000_000, number])
 
     def rewind(self, minutes, *tasks):
         self.tables().close()

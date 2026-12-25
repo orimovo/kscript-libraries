@@ -1,0 +1,12 @@
+import "kscript/desktop" as ui
+
+fn view(count: int): ui.Element => ui.column([
+    ui.menu("Counter", [
+        ui.item("Add one", fn() => count + 1, keys: "mod+n"),
+        ui.item("Start again", fn() => 0, disabled: count == 0),
+    ]),
+    ui.text("Clicked {count} times", size: 20, align: "center"),
+    ui.button("Click me", fn() => count + 1, primary),
+])
+
+echo ui.window("Counter", 0, view, width: 320, height: 160)

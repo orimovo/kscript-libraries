@@ -89,7 +89,7 @@ class Workflow(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
         self.assertIn('"$RELEASE_SHA" != "$GITHUB_SHA"', workflow)
         tag = workflow.split("\n  tag:\n")[1].split("\n  publish:\n")[0]
-        self.assertIn("needs: [libraries, versions]", tag)
+        self.assertIn("needs: [libraries, services, versions]", tag)
         self.assertIn("inputs.release_sha == github.sha", tag)
         self.assertIn("github.ref == 'refs/heads/main'", tag)
 
@@ -101,9 +101,9 @@ class Workflow(unittest.TestCase):
         # out other systems, costs and the release itself. Add a new
         # job to branch.yml or, when it does not belong there, to this list.
         self.assertEqual(jobs["required"] - jobs["branch"], {
-            "discover", "build", "catalog", "versions", "companions", "relay", "cost",
+            "discover", "build", "catalog", "programs", "versions", "companions", "relay", "cost",
             "ci-ok", "tag", "publish"})
-        for job in ("libraries", "desktop"):
+        for job in ("libraries", "services", "desktop"):
             section = re.search(rf"(?ms)^  {job}:$(.*?)(?=^  [\w-]+:$|\Z)", re.sub(r"(?m)^ *#.*$", "", required))
             section = " ".join(section[1].split())
             commands = set(re.findall(r"(?:cargo (?:test|build|clippy)|bash tools/\w+\.sh) .*?(?= - | \(| \w+: |$)", section))
@@ -112,6 +112,15 @@ class Workflow(unittest.TestCase):
                 command = command.replace("target/native/kscript-services-linux-x64", "target/native/release/kscript-services")
                 self.assertTrue(command in " ".join(branch.split()), f"{command}: not in branch.yml")
         self.assertIn("bash tools/companions.sh", branch)
+
+    def test_each_part_of_the_service_tests_has_a_job(self):
+        lists = (ROOT / "tools/test_list.sh").read_text()
+        parts = {*re.findall(r'(?m)^list_(\w+)="tests/', lists), "rest"}
+        self.assertEqual(len(parts), 3)
+        for name in ("libraries", "branch"):
+            workflow = (ROOT / f".github/workflows/{name}.yml").read_text()
+            matrix = re.search(r"(?m)^        part: \[(.*)\]$", workflow)[1]
+            self.assertEqual(set(matrix.split(", ")), parts, name)
 
     def test_only_the_required_run_reports_the_required_check(self):
         # The queue and GitHub find a check by its name, so a smaller run with a
