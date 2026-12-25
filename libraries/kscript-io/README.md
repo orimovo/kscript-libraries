@@ -146,7 +146,8 @@ echo io.delete("old", all)
 - A listing holds about 6,000 files and folders, fewer when their names are long. `more` is true when it ends early. The limit counts what was looked at, not what fits the pattern.
 - A name can hold control characters. Print names that others chose with `terminal.text(file.name)` of [kscript/terminal](../kscript-terminal/README.md).
 - `copy` and `move` refuse a name that is taken. Delete it first.
-- `copy` of a folder throws `NotCopied` before it creates anything when the folder holds a link, or more than one listing. When it stops later, such as on a full disk, what it copied stays.
+- `skipped` counts links, special files, names that no call accepts and, on Linux and macOS, folders inside that the system does not let you list.
+- `copy` of a folder throws `NotCopied` before it creates anything when a listing of it would skip something, such as a link, or would not hold all of it. When it stops later, such as on a full disk, what it copied stays.
 
 ## Folders of your program
 
@@ -202,7 +203,7 @@ These stop the script. Use `readTextOrNull` when a file may be missing: another 
 
 | Code | Reason |
 | --- | --- |
-| `KS_GRANT` | No flag for this, a name outside the folder, or a link |
+| `KS_GRANT` | No flag for this, a name outside the folder, a link, or on Linux and macOS a folder that the system does not let you list |
 | `KS_EDIT` | The call changes something and there is only `--write` |
 | `KS_EXISTS` | The name is taken |
 | `KS_FILE_MISSING` | Nothing has the name, or its folder is missing |

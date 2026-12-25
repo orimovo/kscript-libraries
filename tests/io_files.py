@@ -81,6 +81,13 @@ if os.name != "nt":
         ("// LINK\necho io.exists('old/link')", EDIT, "KS_GRANT", None),
         ("// LINK\nio.delete('old', all)", EDIT, "KS_GRANT", None),
     ]
+if os.name != "nt" and os.geteuid() != 0:
+    # SHUT also makes old/shut, a folder that the system does not let anyone list.
+    CASES += [
+        ("// SHUT\nio.list('old/shut')", EDIT, "KS_GRANT", None),
+        ('// SHUT\nlet found = io.list("old", deep)\necho "{found.items.length} {found.more} {found.skipped}"', EDIT, "5 false 1", None),
+        ("// SHUT\necho io.copy('old', 'new') catch NotCopied => err.name", EDIT, "old", None),
+    ]
 PATTERNS = {
     "": "",
     "*": "a.txt b.TXT notes.md old old/a.txt old/deep old/deep/ab.txt old/deep/c.log",
@@ -106,6 +113,8 @@ def fill(app, source):
         (data / name).write_text(name, encoding="utf-8")
     if "// LINK" in source:
         (data / "old/link").symlink_to(app / "kscript.json")
+    if "// SHUT" in source:
+        (data / "old/shut").mkdir(mode=0)
     if "// BYTES" in source:
         (data / "old/raw").write_bytes(b"\x89PNG\x00\xff")
     if "// LONG" in source:
@@ -195,6 +204,8 @@ def main():
                     assert done.returncode == 3 and expected in done.stdout + done.stderr, (source, done)
                 else:
                     assert (done.returncode, done.stdout) == (0, expected and expected + "\n"), (source, done)
+                if "// SHUT" in source:
+                    (data / "old/shut").chmod(0o700)
                 assert files(data) == (before if left is None else sorted(left)), (source, files(data))
                 if left is None:
                     assert all((data / name).read_text(encoding="utf-8") == name for name in NAMES), source
