@@ -196,7 +196,7 @@ In a test file it is `assert Shorten->handle({title: "Dune", length: 2})`.
 | --- | --- |
 | That a job is sent, with its fields | [`job.fake()`](#see-what-the-code-queued) |
 | What the handler does | `Shorten->handle({..})` |
-| Both together | `kscript test --jobs now`, which runs each job in the line that dispatches it. `->schedule`, `sendAll` and `batch` stop with an error |
+| Both together | `kscript test --jobs now`, which runs each job in the line that dispatches it. `->schedule`, a chain, `sendAll` and `batch` stop with an error |
 | The real queue | `kscript test --service local`, with a fresh one for each test file |
 
 ## Grants
