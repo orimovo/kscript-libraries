@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "kscript/website",
   "kind": "library",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "exports": { ".": "src/index.kscript" },
   "dependencies": {
     "kscript/component": { "shared": true },
