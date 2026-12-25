@@ -4,6 +4,7 @@
 # STABLE_EDITOR=true. libraries.yml and branch.yml run it.
 #   bash tools/test_services.sh toolchain/target/release/kscript SERVICE
 set -euo pipefail
+source tools/test_list.sh
 cli=$1
 service=$2
 chmod 700 "$service"
@@ -48,6 +49,7 @@ finish() {
   fi
   echo "Test databases in memory: $(du -sh "$memory" | cut -f1) on $(stat -f -c %T "$memory")"
   rm -rf "$memory"
+  list_slowest
   exit "$code"
 }
 trap finish EXIT

@@ -3,6 +3,7 @@
 # Needs KSCRIPT_CATALOG and RUNNER_OS. libraries.yml and branch.yml run it.
 #   bash tools/test_packages.sh toolchain/target/release/kscript
 set -euo pipefail
+source tools/test_list.sh
 runner=python3
 cli=$1
 if [[ "$RUNNER_OS" == Windows ]]; then
