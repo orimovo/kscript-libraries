@@ -18,6 +18,7 @@
 | `update(id, record)` wrote the old `updated_at` back | The three times are left out of `update` |
 | `link` and `create` took the ID of a deleted row | `link` throws `NotFound`; `create` and `update` throw `Validation`. The test is part of the write, so it costs no query |
 | `calendar.DatePattern` took `d`, `...` and `T` | Refused. A run that is too long is still found when it is used |
+| A model with its own `deleted_at` and no soft delete refused every new pointer to it | ⚠️ The name is reserved: such a model is refused where it is declared |
 
 ## Checked here
 
