@@ -261,16 +261,20 @@ export fn lane(name: slug): slug {
 /// Support for `kscript/worker`. Moves a job's payload to the dead-letter queue with the reason,
 /// or keeps it among the failed jobs of its own queue when there is none. The caller then
 /// acknowledges the job, so a crash in between leaves the job and repeats this step. False when
-/// the store has no room for the record.
-export fn bury(self: Queue, held: Job, reason: Reason): bool {
+/// the store has no room for the record. A job that can be queued twice needs a `key` of its own,
+/// so that both have one letter.
+export fn bury(self: Queue, held: Job, reason: Reason, key: string = ""): bool => written(self, held, reason, key) != null
+
+// The ID of the letter, 0 when there was one already, or null when there is no room for it.
+fn written(self: Queue, held: Job, reason: Reason, key: string = ""): int? {
     let text = letter(self, held, reason, held.payload)
-    if service.byteLength(text) > 65536 => return false
+    if service.byteLength(text) > 65536 => return null
     // The key makes a repeat a no-op. A repeat with another reason meets the first letter,
     // which has the same payload.
-    let key = "dead-{self.name}-{held.id}"
+    let once = "dead-{self.name}-" + (key == "" ? "{held.id}" : key)
     let target = self.deadLetter
-    let id = target == null ? keep("ks-dead-{self.name}", text, key) : offer(target, text, 1, key)
-    return true
+    let id = target == null ? keep("ks-dead-{self.name}", text, once) : offer(target, text, 1, once)
+    return id ?? 0
 }
 
 /// Records a failed attempt of a job you reserved. The job is retried after the queue's
@@ -422,8 +426,9 @@ export fn pruneFailed(name: slug, olderThan: duration): int {
 // ---- Failed jobs of a queue block, wherever they are ----
 
 // The store can only list failed jobs. A letter that waits in the dead-letter queue has one
-// attempt, which this uses up, so it is listed from then on and no worker takes it.
-fn file(self: Queue) {
+// attempt, which this uses up, so it is listed from then on and no worker takes it. A listing also
+// ends the moves that it finds. `rerun` and `forget` do not: other jobs keep their numbers.
+fn file(self: Queue, moves: bool = true) {
     let from = self.deadLetter
     if from == null => return
     // Each turn uses up an attempt, so this ends.
@@ -432,22 +437,48 @@ fn file(self: Queue) {
         if held == null => return
         let released = retry(held, 0)
         if not held.payload->startsWith(deadVersion + ":") => throw QueueError "The dead-letter queue also holds other jobs"
-        finishMove(held.payload)
+        if moves { finishMove(held.payload) }
     }
 }
 
 // A failed job without a reason: its worker died in the last attempt, perhaps after it wrote the
 // letter. The store cannot find a letter by its job, but the letter's key tells: writing it again
-// changes nothing. So this ends what the worker began, whether there was a letter or not.
-fn settleLost(self: Queue, id: JobId): bool {
+// changes nothing. So this ends what the worker began, whether there was a letter or not. The
+// answer is as in `written`, or null when the job was not moved.
+fn settleLost(self: Queue, id: JobId): int? {
     // A slow process could write it again after somebody ran the letter, which frees its key.
     let desk = ticket(id)
-    if desk == null => return false
+    if desk == null => return null
     let row = peek(self.name, id)
     let held = {id: id, payload: row?.payload ?? "", attempts: row?.attempts ?? 1, lease: "", expiresAt: 0}
-    let moved = row != null and bury(self, held, {job: "", code: ""}) and changed(["queue.forgetFailed", "{self.name}", "{id}"])
+    let letter = row == null ? null : written(self, held, {job: "", code: ""})
+    let moved = letter != null and changed(["queue.forgetFailed", "{self.name}", "{id}"])
     let done = ack(desk)
-    return moved
+    return moved ? letter : null
+}
+
+// Whoever runs or removes a failed job without a reason must not leave a letter of it behind. So its
+// move is ended first, and the answer is the letter, which has another ID. Null for any other job.
+fn becameLetter(self: Queue, id: JobId): int? {
+    let from = self.deadLetter
+    let row = from == null ? null : peek(self.name, id)
+    if from == null or row == null or reasonOf(id) != null => return null
+    let letter = settleLost(self, id)
+    if letter == null => return null
+    file(self, moves: false)
+    if letter > 0 => return letter
+    // Only after somebody died in the middle of a move. A letter is younger than its job.
+    var after = id
+    while true {
+        let ids = idsIn(from, after, 100)
+        for each in ids {
+            let found = ours(self, each)
+            if found?.id == id and found?.payload == row.payload => return each
+            after = each
+        }
+        if ids.length < 100 => return null
+    }
+    return null
 }
 
 fn slugged(text: string): slug? {
@@ -513,19 +544,26 @@ fn listed(self: Queue, after: Cursor, limit: PageSize, settled: bool = false): l
             cursor = id
         }
     }
-    if self.deadLetter != null and not settled and lost->count(fn(id) => settleLost(self, id)) > 0 {
+    if self.deadLetter != null and not settled and lost->count(fn(id) => settleLost(self, id) != null) > 0 {
         file(self)
         return listed(self, after, limit, settled: true)
     }
     cursor = after
     var letters = 0
     more = self.deadLetter != null
+    // Whether a job of an earlier page can be in a move that is not over.
+    let behind = more and after > 0 and counted(["queue.failed", "{self.name}"]) > 0
     while more and letters < limit {
         let ids = idsIn(self.deadLetter ?? self.name, cursor, 100)
         more = ids.length == 100
         for id in ids {
             let own = letters < limit ? ours(self, id) : null
-            if own != null {
+            // A job whose move is not over is in both places, and listed once: where it was.
+            let job = own?.id ?? 0
+            let known = lost->contains(job)
+            let row = known or (behind and job > 0 and job <= after) ? peek(self.name, job) : null
+            if known and row == null => return listed(self, after, limit, settled: true)
+            if own != null and row?.payload != own.payload {
                 found = found->push(shown(id, own, true))
                 letters += 1
             }
@@ -544,20 +582,22 @@ export fn failures(self: Queue, after: Cursor = 0, limit: PageSize = 20): list<F
 }
 
 /// Runs one failed job again, with fresh attempts. False when it is no longer there, or when
-/// another process is running it again right now.
+/// another process is moving it or running it again right now.
 export fn rerun(self: Queue, id: JobId): bool {
-    if retryFailed(self.name, id) => return true
-    let found = settledLetter(self, id)
+    let now = becameLetter(self, id) ?? id
+    if retryFailed(self.name, now) => return true
+    let found = settledLetter(self, now)
     if found == null => return false
-    return resend(self.name, self.deadLetter ?? self.name, id, found, self.retries)
+    return resend(self.name, self.deadLetter ?? self.name, now, found, self.retries)
 }
 
 /// Removes one failed job for good. False when it is no longer there, or when another process is
 /// moving it right now.
 export fn forget(self: Queue, id: JobId): bool {
-    if forgetFailed(self.name, id) => return true
-    if settledLetter(self, id) == null => return false
-    return changed(["queue.forgetFailed", "{self.deadLetter ?? self.name}", "{id}"])
+    let now = becameLetter(self, id) ?? id
+    if forgetFailed(self.name, now) => return true
+    if settledLetter(self, now) == null => return false
+    return changed(["queue.forgetFailed", "{self.deadLetter ?? self.name}", "{now}"])
 }
 
 // Each failed job once, by rising ID. One that fails again meanwhile is not visited twice.

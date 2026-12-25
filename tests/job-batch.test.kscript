@@ -186,6 +186,40 @@ if ending != null {
 assert(job.progress("outrun")?.done == 1 and job.progress("outrun")?.failed == 0 and job.forgetBatch("outrun"))
 if quick != null { assert(queue.ack(quick)) }
 
+// Two `batch` calls at once can send a job again that already failed. It stays one failed job.
+assert(job.batch("twice", [Import->prepare(file: 34, outcome: "no", on: Bare), Import->prepare(file: 35, outcome: "ok")]).total == 2)
+let copied = queue.reserve("ks-lane-bare")
+if copied != null { assert(queue.ack(copied)) }
+for turn in 0..2 {
+    assert(queue.enqueue("ks-lane-bare", copied?.payload ?? "", maxAttempts: 100) > 0)
+    assert(worker(queue: Bare, jobs: [Import], maxIdlePolls: 1) { }.status == worker.Status.retried)
+}
+assert(Bare->failures().length == 1 and Bare->forgetAll() == 1 and job.progress("twice")?.failed == 1)
+assert(worker(queue: Imports, jobs: [Import], maxIdlePolls: 1) { }.status == worker.Status.done)
+assert(drained("ran") == ["34", "34", "35"] and job.forgetBatch("twice"))
+
+// Another batch with the same ID gets a letter of its own, also while the first one is still there.
+for turn in 0..2 {
+    assert(job.batch("letters", [Import->prepare(file: 37, outcome: "no", on: Bare)]).total == 1)
+    assert(worker(queue: Bare, jobs: [Import], maxIdlePolls: 1) { }.code == "failed" and job.forgetBatch("letters"))
+}
+assert(Bare->forgetAll() == 2 and drained("ran") == ["37", "37"])
+
+// Somebody noted that this batch is forgotten and died before its plan went. A job of the batch that
+// had the ID before comes back: the batch is still finished, and can be forgotten.
+let parts = (0..2)->map(fn(turn) {
+    assert(job.batch("reused", [Import->prepare(file: 36, outcome: "ok")]).total == 1)
+    let held = queue.reserve("ks-lane-imports")
+    if held != null { assert(queue.retry(held)) }
+    assert(worker(queue: Imports, jobs: [Import], maxIdlePolls: 1) { }.status == worker.Status.done)
+    if turn == 0 { assert(job.forgetBatch("reused")) }
+    return job.part(held?.payload ?? "") ?? throw Broken "no part"
+})
+assert(queue.keep("ks-past", "{parts[1].row}:0", "{parts[1].row}") != null)
+assert(job.standing(parts[0]) == job.Standing.ended)
+assert(job.progress("reused")?.finished == true and job.forgetBatch("reused") and job.progress("reused") == null)
+assert(drained("ran") == ["36", "36"])
+
 // A worker died after it counted a job as failed, and somebody removed the letter meanwhile. The next
 // worker writes no second one.
 assert(job.batch("handled", [Import->prepare(file: 32, outcome: "no", on: Bare), Import->prepare(file: 33, outcome: "ok")]).total == 2)
@@ -255,8 +289,9 @@ for outcome in [true, false] {
 // It died between writing the dead letter and the store counting it. The failed job is still listed.
 assert(job.batch("letter", [Import->prepare(file: 23, outcome: "no", on: Bare)]).total == 1)
 let writer = queue.reserve("ks-lane-bare", 1)
+let unsaid = job.part(writer?.payload ?? "")
 let written = 'kdead1:{"queue":"bare","job":"Import","code":"failed","attempts":1,"error":"","payload":"kjob1:Import:{}"}'
-assert(queue.enqueue("ks-dead-bare", written, maxAttempts: 1, key: "dead-bare-{writer?.id}") > 0)
+assert(queue.enqueue("ks-dead-bare", written, maxAttempts: 1, key: "dead-bare-{unsaid?.row}:0") > 0)
 pause()
 pause()
 assert(worker(queue: Bare, jobs: [Import], maxIdlePolls: 1) { }.code == "lost" and job.progress("letter")?.failed == 1)

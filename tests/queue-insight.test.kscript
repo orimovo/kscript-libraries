@@ -179,6 +179,21 @@ assert(queue.reserve("mailing", 1) != null and queue.next(nothing) == null)
 assert(queue.enqueue("letters", liar->replace("{half}", "{safe}"), maxAttempts: 1) > 0)
 assert(Mailing->failures()->map(fn(item) => item.deadLettered) == [true, true] and queue.failed("mailing") == 0 and Mailing->forgetAll() == 2)
 
+// The number of such a job works without a listing before it, whether it had its letter or not.
+var strays = []
+for turn in 0..4 {
+    let id = queue.enqueue("mailing", "stray {turn}", maxAttempts: 1)
+    let held = queue.reserve("mailing", 1)
+    if held != null and turn % 2 == 0 { assert(queue.bury(Mailing, held, {job: "", code: "http"})) }
+    strays = strays->push(id)
+}
+assert(queue.next(nothing) == null and queue.failed("mailing") == 4)
+for id in strays->take(2) { assert(Mailing->forget(id) and not Mailing->forget(id)) }
+for id in strays->skip(2) { assert(Mailing->rerun(id) and not Mailing->rerun(id)) }
+assert(Mailing->failures() == [])
+for turn in 2..4 { assert(queue.work(Mailing, fn(text) => {ok: text == "stray {turn}", code: "wrong"}, maxIdlePolls: 1).status == queue.Ended.done) }
+assert(queue.work(Mailing, accept, maxIdlePolls: 1).status == queue.Ended.idle)
+
 // A payload that leaves no room for the letter stays failed in its own queue, with its reason.
 let wideId = queue.enqueue("huge", "p"->repeat(65536), maxAttempts: 1)
 assert(queue.work(Huge, refuse, maxIdlePolls: 1).status == queue.Ended.retried)

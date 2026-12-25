@@ -1,7 +1,8 @@
 """Kill workers and senders before each call that they make to the store, one after the other, then let
-others go on. No waiting for time to pass: the test itself ends the leases of the dead.
+others go on. The test itself ends the leases of the dead, so it hardly waits.
 
-Run with python3 -B tests/worker_deaths.py /path/to/kscript /path/to/kscript-services [postgresql://...].
+Run with python3 -B tests/worker_deaths.py /path/to/kscript /path/to/kscript-services [postgresql://...] [--only PART].
+Without `--only` every part runs. An unknown PART lists the names.
 """
 
 from collections import Counter
@@ -64,6 +65,34 @@ LOST = HEAD + '''for number in 0..2 {
 }'''
 SAME = HEAD + '''let state = job.batch("same", [Part->prepare(batch: "same", good: true)], whenFinished: Last->prepare(batch: "same", forgets: false))'''
 FORGET = HEAD + 'echo job.forgetBatch("same")'
+SAID = HEAD + 'let state = job.progress("same")\necho "{state?.done} {state?.finished}"'
+# What somebody leaves who dies between the note of a forgotten batch and the end of its plan.
+NOTE = HEAD + '''let row = queue.failedIds("ks-batch-same")[0]
+assert(queue.keep("ks-past", "{row}:0", "{row}") != null)'''
+ALL = HEAD + 'for item in Brittle->failures(limit: 100) { echo item.id }'
+PAGES = HEAD + '''var after = 0
+while true {
+    let page = Brittle->failures(after: after, limit: 1)
+    if page.length == 0 => break
+    after = page[0].id
+    echo after
+}'''
+OLDEST = HEAD + 'for id in queue.failedIds("brittle", limit: 1) { echo Brittle->rerun(id) }'
+
+
+def pair(queue):
+    return HEAD + f'''let jobs = (0..2)->map(fn(number) => Part->prepare(batch: "pair", good: true, on: {queue}))
+let state = job.batch("pair", jobs, whenFinished: Last->prepare(batch: "pair", forgets: false))'''
+
+
+def click(verb):
+    """Run again or remove each failed job whose number waits in `todo`."""
+    return HEAD + f'''while true {{
+    let todo = queue.reserve("todo")
+    if todo == null => break
+    let taken = queue.ack(todo)
+    echo Brittle->{verb}(todo.payload->toInt(0))
+}}'''
 
 
 def begin(kind):
@@ -132,7 +161,7 @@ while request := frame(sys.stdin.buffer):
 '''
 
 
-def exercise(cli, provider, root, place):
+def exercise(cli, provider, root, place, only=None):
     private = root / "provider"
     private.mkdir(mode=0o700)
     service = Path(shutil.copy2(provider, private))
@@ -163,6 +192,8 @@ def exercise(cli, provider, root, place):
         return done.stdout.decode("utf-8")
 
     def program(name, text):
+        if (folder / name).exists():
+            return folder / name
         source = folder / f"{name}.test.kscript"
         source.write_text(text, encoding="utf-8")
         run(cli, "lock", source)
@@ -209,6 +240,7 @@ def exercise(cli, provider, root, place):
     one = {queue: program(f"one-{queue.lower()}", serve(queue, "Part", 1)) for queue in ("Tough", "Brittle")}
     rest = {queue: program(f"rest-{queue.lower()}", serve(queue, "Part", 1000)) for queue in ("Tough", "Brittle")}
     last, lasts = program("last", serve("Final", "Last", 1)), program("lasts", serve("Final", "Last", 1000))
+    look, again = program("look", LIST), program("again", AGAIN)
 
     def serve_all(queue):
         for command in (lasts, rest[queue], lasts):
@@ -217,7 +249,7 @@ def exercise(cli, provider, root, place):
     def ended(kind, ends=(), batches=BATCHES, parts=1):
         """Every batch ended as it should, and nothing is left of it."""
         queue, good = KINDS[kind]
-        states = run(asks[kind], "--service", service).splitlines()
+        states = run(program(f"ask-{kind}", ask(kind)), "--service", service).splitlines()
         assert set(states) == {"null null null" if kind in FORGETS else "1 0 true" if good == "true" else "0 1 true"}, states
         left = dict(db.rows("SELECT name, count(*) FROM jobs WHERE name <> 'ran' GROUP BY name"))
         # One letter for each failed job, one note for each forgotten batch, three records for the others.
@@ -231,9 +263,9 @@ def exercise(cli, provider, root, place):
         db.rows("DELETE FROM jobs")
         return ran
 
-    asks = {kind: program(f"ask-{kind}", ask(kind)) for kind in KINDS}
-    places_seen = 0
-    for kind, (queue, good) in KINDS.items():
+    def ends_as(kind):
+        places_seen = 0
+        queue, good = KINDS[kind]
         begins = program(f"begin-{kind}", begin(kind))
         run(begins, "--service", service)
         calls = stops(one[queue])
@@ -336,64 +368,202 @@ def exercise(cli, provider, root, place):
             sent = stops(sends, second, number)
             places_seen += len(sent)
             assert all(order == ["part", "part", "last"] for order in orders())
+        return places_seen
 
-    # Two people forget a batch, and its ID is used again before the slower one ends. It removes
-    # nothing of the new batch, so that its last job runs too.
-    same, forget = program("same", SAME), program("forget", FORGET)
+    def forgotten_twice():
+        places_seen = 0
+        # Two people forget a batch, and its ID is used again before the slower one ends. It removes
+        # nothing of the new batch, so that its last job runs too.
+        same, forget = program("same", SAME), program("forget", FORGET)
 
-    def again_same():
-        run(forget, "--service", service)
-        run(same, "--service", service)
+        def again_same():
+            run(forget, "--service", service)
+            run(same, "--service", service)
 
-    for turn in range(1, 100):
-        db.rows("DELETE FROM jobs")
-        run(same, "--service", service)
-        serve_all("Tough")
-        call = stop(forget, turn, again_same)
-        if call is None:
-            break
-        serve_all("Tough")
-        ran = [text for (text,) in db.rows("SELECT payload FROM jobs WHERE name = 'ran' ORDER BY id")]
-        assert ran == ["part same", "last same"] * 2, (call, ran)
-        places_seen += 1
-    assert call is None
-    db.rows("DELETE FROM jobs")
-    # A single job whose worker died between its letter and the end of the job is one failed job,
-    # also when somebody looked while the dead worker still held it.
-    look, again = program("look", LIST), program("again", AGAIN)
-    run(program("singles", SINGLES), "--service", service)
-    places_seen += len(stops(program("one-single", serve("Brittle", "Single", 1))))
-    run(look, "--service", service)
-    db.release()
-    run(program("rest-single", serve("Brittle", "Single", 1000)), "--service", service)
-    assert run(look, "--service", service).split() == [str(BATCHES)]
-    assert run(again, "--service", service).split() == [str(BATCHES)]
-    left = db.rows("SELECT name, payload FROM jobs WHERE name NOT LIKE 'ks-%'")
-    assert len(left) == len(set(left)) == BATCHES and {name for name, _ in left} == {"brittle"}, left
+        for turn in range(1, 100):
+            db.rows("DELETE FROM jobs")
+            run(same, "--service", service)
+            serve_all("Tough")
+            call = stop(forget, turn, again_same)
+            if call is None:
+                break
+            serve_all("Tough")
+            ran = [text for (text,) in db.rows("SELECT payload FROM jobs WHERE name = 'ran' ORDER BY id")]
+            assert ran == ["part same", "last same"] * 2, (call, ran)
+            places_seen += 1
+        assert call is None
+        return places_seen
 
-    # Two people run the failed jobs again at once, right after the leases of the dead are over.
-    # Each job is queued once, or still listed, and never both.
-    lose = program("lose", LOST)
-    for turn in range(1, 100):
-        db.rows("DELETE FROM jobs")
-        run(lose, "--service", service)
+    def forgotten_by_the_dead():
+        # The new batch with this ID ended, and whoever forgot it died before its plan went. The slow one
+        # leaves its end: it is finished, somebody else can forget it, and then nothing of it stays.
+        same, forget, said, note = (program(*each) for each in (("same", SAME), ("forget", FORGET), ("said", SAID), ("note", NOTE)))
+
+        def forgotten_again():
+            for command in (forget, same):
+                run(command, "--service", service)
+            serve_all("Tough")
+            run(note, "--service", service)
+
+        for turn in range(1, 100):
+            db.rows("DELETE FROM jobs")
+            run(same, "--service", service)
+            serve_all("Tough")
+            call = stop(forget, turn, forgotten_again)
+            if call is None:
+                return turn - 1
+            state = run(said, "--service", service).split()
+            assert state in (["1", "true"], ["null", "null"]), (call, state)
+            assert run(forget, "--service", service).split() == ["false" if state[0] == "null" else "true"], call
+            left = dict(db.rows("SELECT name, count(*) FROM jobs WHERE name <> 'ran' GROUP BY name"))
+            assert left == {"ks-past": "2"}, (call, left)
+        raise AssertionError("forgetBatch makes 100 calls")
+
+    def counted_before(queue):
+        # A job that was counted as done comes back, and its next worker is slow while others end the
+        # batch. The marks are gone then. That must not look like an open batch, or like a lost job.
+        sends = program(f"pair-{queue.lower()}", pair(queue))
+
+        def counted(turn):
+            db.rows("DELETE FROM jobs")
+            run(sends, "--service", service)
+            return stop(one[queue], turn)
+
+        def others():
+            run(rest[queue], "--service", service)
+            run(lasts, "--service", service)
+
+        dies = next(turn for turn in range(1, BATCHES) if counted(turn).startswith("queue.ack"))
+        for turn in range(1, BATCHES):
+            counted(dies)
+            db.release()
+            call = stop(one[queue], turn, others)
+            if call is None:
+                return turn - 1
+            run(lasts, "--service", service)
+            ran = [text for (text,) in db.rows("SELECT payload FROM jobs WHERE name = 'ran' ORDER BY id")]
+            # Between its last look at the plan and the job nothing stops a worker.
+            looked = queue == "Tough" and (call.startswith("queue.inspectFailed") or call == "queue.enqueue ran")
+            assert looked or ran[-1] == "last pair", (call, ran)
+            assert db.rows("SELECT count(*) FROM jobs WHERE name = 'letters'") == [("0",)], call
+        raise AssertionError("more calls than batches")
+
+    def single_job():
+        places_seen = 0
+        # A single job whose worker died between its letter and the end of the job is one failed job,
+        # also when somebody looked while the dead worker still held it.
+        run(program("singles", SINGLES), "--service", service)
+        places_seen += len(stops(program("one-single", serve("Brittle", "Single", 1))))
         run(look, "--service", service)
         db.release()
-        call = stop(again, turn, lambda: run(again, "--service", service))
-        if call is None:
-            break
-        listed = int(run(look, "--service", service))
-        queued = [payload for (payload,) in db.rows("SELECT payload FROM jobs WHERE name = 'brittle'")]
+        run(program("rest-single", serve("Brittle", "Single", 1000)), "--service", service)
+        assert run(look, "--service", service).split() == [str(BATCHES)]
+        assert run(again, "--service", service).split() == [str(BATCHES)]
+        left = db.rows("SELECT name, payload FROM jobs WHERE name NOT LIKE 'ks-%'")
+        assert len(left) == len(set(left)) == BATCHES and {name for name, _ in left} == {"brittle"}, left
+        return places_seen
+
+    def run_again_twice():
+        places_seen = 0
+        # Two people run the failed jobs again at once, right after the leases of the dead are over.
+        # Each job is queued once, or still listed, and never both.
+        lose = program("lose", LOST)
+        for turn in range(1, 100):
+            db.rows("DELETE FROM jobs")
+            run(lose, "--service", service)
+            run(look, "--service", service)
+            db.release()
+            call = stop(again, turn, lambda: run(again, "--service", service))
+            if call is None:
+                break
+            two_jobs(call)
+            places_seen += 1
+        assert call is None
+        return places_seen
+
+    def failed_jobs():
+        return [payload for (payload,) in db.rows("SELECT payload FROM jobs WHERE name = 'brittle'")]
+
+    def two_jobs(call):
+        """Each of the two jobs is queued once or listed once."""
+        listed, queued = int(run(look, "--service", service)), failed_jobs()
         assert len(set(queued)) == len(queued) and len(queued) + listed == 2, (call, queued, listed)
-        places_seen += 1
-    assert call is None
-    # A job without a reason does not make the listing read every letter.
-    first = program("first", FIRST)
-    letter = json.dumps({"queue": "brittle", "job": "Single", "code": "failed", "attempts": 1, "error": "", "payload": "x"})
-    db.rows("DELETE FROM jobs")
-    db.add("brittle", "a job", 1, attempts=1)
-    db.add("letters", "kdead1:" + letter, 300, attempts=1)
-    assert stop(first, 100) is None, "a listing of one job makes 100 calls"
+
+    def listed_by_the_dead(verb):
+        # Somebody lists the failed jobs and dies. The next one sees each job once right away, and acts on
+        # each number when the ticket of the dead is over.
+        lose, clicks = program("lose", LOST), program(verb, click(verb))
+        lists = program("all", ALL), program("pages", PAGES)
+        for turn in range(1, 100):
+            db.rows("DELETE FROM jobs")
+            run(lose, "--service", service)
+            db.release()
+            call = stop(look, turn)
+            if call is None:
+                return turn - 1
+            if call.startswith("queue.retry"):
+                # Its letter is leased for one second, and not listed until then.
+                time.sleep(1.1)
+            for each in lists:
+                ids = run(each, "--service", service).split()
+                assert len(ids) == 2, (call, ids)
+            for each in ids:
+                db.add("todo", each, 1)
+            db.release()
+            assert run(clicks, "--service", service).split() == ["true"] * 2, call
+            queued, listed = failed_jobs(), int(run(look, "--service", service))
+            assert len(set(queued)) == len(queued) == (2 if verb == "rerun" else 0) and listed == 0, (call, queued, listed)
+        raise AssertionError("a listing makes 100 calls")
+
+    def oldest_again():
+        # Somebody runs one job again that has its letter already, and stops, dead or slow, beside
+        # another who runs all of them again.
+        lose, oldest = program("lose", LOST), program("oldest", OLDEST)
+        seen = 0
+        for meanwhile in (None, lambda: run(again, "--service", service)):
+            for turn in range(1, 100):
+                db.rows("DELETE FROM jobs")
+                run(lose, "--service", service)
+                db.release()
+                call = stop(oldest, turn, meanwhile)
+                if call is None:
+                    break
+                if meanwhile:
+                    two_jobs(call)
+                # Whoever died between the two steps of a move left both, which the next one repairs.
+                db.release()
+                run(again, "--service", service)
+                assert len(set(failed_jobs())) == len(failed_jobs()) == 2, (call, failed_jobs())
+                seen += 1
+            assert call is None
+        return seen
+
+    def long_list():
+        # A job without a reason does not make the listing read every letter.
+        first = program("first", FIRST)
+        letter = json.dumps({"queue": "brittle", "job": "Single", "code": "failed", "attempts": 1, "error": "", "payload": "x"})
+        db.rows("DELETE FROM jobs")
+        db.add("brittle", "a job", 1, attempts=1)
+        db.add("letters", "kdead1:" + letter, 300, attempts=1)
+        assert stop(first, 100) is None, "a listing of one job makes 100 calls"
+        return 0
+
+    parts = {
+        **{kind: lambda kind=kind: ends_as(kind) for kind in KINDS},
+        "forgotten-twice": forgotten_twice, "forgotten-by-the-dead": forgotten_by_the_dead,
+        "counted-tough": lambda: counted_before("Tough"), "counted-brittle": lambda: counted_before("Brittle"),
+        "single-job": single_job, "run-again-twice": run_again_twice, "oldest-again": oldest_again,
+        "listed-rerun": lambda: listed_by_the_dead("rerun"), "listed-forget": lambda: listed_by_the_dead("forget"),
+        "long-list": long_list,
+    }
+    if only and only not in parts:
+        raise SystemExit("The parts are " + ", ".join(parts))
+    # The provider makes its tables when it is first asked.
+    run(lasts, "--service", service)
+    places_seen = 0
+    for name in [only] if only else parts:
+        db.rows("DELETE FROM jobs")
+        places_seen += parts[name]()
     db.drop()
     print(f"Batches and failed jobs passed in {'PostgreSQL' if place else 'SQLite'} with programs that stopped at {places_seen} places")
 
@@ -401,6 +571,9 @@ def exercise(cli, provider, root, place):
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Run Python with assertions enabled")
-    for place in places(None, sys.argv[3:]):
+    words = sys.argv[1:]
+    only = words.pop(words.index("--only") + 1) if "--only" in words else None
+    cli, provider, *addresses = [word for word in words if word != "--only"]
+    for place in places(None, addresses):
         with tempfile.TemporaryDirectory() as directory:
-            exercise(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(directory).resolve(), place)
+            exercise(Path(cli).resolve(), Path(provider).resolve(), Path(directory).resolve(), place, only)

@@ -279,21 +279,26 @@ fn clearMarks(row: int): int => store.pruneFailed(doneName(row), 0s) + store.pru
 // The end and `sent` of forgotten batches: what a slow worker or sender wrote afterwards, or somebody
 // who died while forgetting left, and what no batch writes. A new batch can have the ID by now.
 fn sweep(id: slug) {
-    for each in store.kept(planName(id)) {
+    let rows = store.kept(planName(id))
+    // Somebody can be forgetting the batch with this plan. Until the plan goes, it needs its end.
+    let live = rows->filter(fn(each) => each.payload->startsWith("plan:"))->first()?.id
+    for each in rows {
         let row = numberOf(each.payload->after(":")->before(":"))
-        if not each.payload->startsWith("plan:") and (row == null or past(row) != null) { let gone = store.forgetFailed(planName(id), each.id) }
+        if not each.payload->startsWith("plan:") and (row == null or (row != live and past(row) != null)) { let gone = store.forgetFailed(planName(id), each.id) }
     }
 }
 
 // When every job has its mark: queue the last job, keep the end, drop the marks. A crash in
 // between repeats all of it. The store queues the last job once, whoever comes first.
 fn finish(id: slug, row: int): Standing {
+    // Count first: the marks go after the end is kept, so a plan without an end proves this count.
+    let marks = store.failed(doneName(row))
     let found = readable(id)
     if found == null or found.row != row {
         if past(row) == null => return Standing.gone
         sweep(id)
     } else if not found.ended {
-        if store.failed(doneName(row)) < found.total => return Standing.open
+        if marks < found.total => return Standing.open
         let last = found.last
         if last != null { let queued = store.schedule(last.queue, "ks-batch-{row}", last.payload, 2592000, last.attempts) }
         let end = store.keep(planName(id), endOf(row) + "{losses(row)}", "end-{row}")

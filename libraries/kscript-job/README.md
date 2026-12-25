@@ -83,7 +83,9 @@ echo job.forgetBatch("books-june")
 | --- | --- |
 | The last job | Is queued once, when the others have succeeded or failed for good. Read `job.progress` in it. To clean up, call `job.forgetBatch(item.batch)` in it and return `true` |
 | A worker dies | Its job runs again after the lease, unless the batch has finished: then the next worker only removes it. Until that, `Imports->counts().batch` can be higher than `waiting` |
-| Interrupted `batch` call | Call it again with the same ID and jobs: it goes on where it stopped. A job that ends while two calls send can run once more while the batch is open, and counts once. A worker looks before each job whether the batch is still open. Other jobs under that ID are a `JobError` |
+| Interrupted `batch` call | Call it again with the same ID and jobs: it goes on where it stopped. A job that ends while two calls send can run again while the batch is open, and counts once. A worker looks before each job whether the batch is still open. Other jobs under that ID are a `JobError` |
+| Counted, then run again | ⚠️ A worker that dies between counting its job and removing it leaves the job to the next worker, and a job can be sent twice as above. If that run fails, a job that counts as done can become a dead letter. In the short moment between a worker's last look at the batch and the start of the job, others can end the batch: then this job runs after the last one. Make jobs safe to repeat |
+| Many failing jobs, sent again | When about 1,000 jobs of a repeated `batch` call fail in one program, it stops with `KS_STEP_LIMIT`. No job is lost: start the worker again and it goes on |
 | Sender died, batch forgotten | ⚠️ The ID is free, so the same call starts a new batch and every job runs again. If your sender can repeat its call, do not forget the batch in its last job. Forget it later |
 | Finished batch | `batch` with its ID is a `JobError` until `forgetBatch`, so nothing is skipped in silence. Put a date in the ID, or check `job.progress(id)` first |
 | Size | At most 5,000 jobs, and about 1 MB for all of them together, which is the language's limit for one value |
