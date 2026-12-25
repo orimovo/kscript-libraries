@@ -77,6 +77,11 @@ while true {
     after = page[0].id
     echo after
 }'''
+# Somebody is moving each failed job right now.
+MOVING = HEAD + '''for id in queue.failedIds("brittle") {
+    assert(queue.enqueue("ks-move-{id}", "", maxAttempts: 100, key: "move") > 0 and queue.reserve("ks-move-{id}", 30) != null)
+}'''
+SEEN = HEAD + 'let seen = queue.enqueue("seen", "{Brittle->failures(limit: 100).length}")'
 OLDEST = HEAD + 'for id in queue.failedIds("brittle", limit: 1) { echo Brittle->rerun(id) }'
 
 
@@ -142,12 +147,14 @@ turn = int((here / "turn").read_text())
 program = os.getppid()
 while request := frame(sys.stdin.buffer):
     turn -= 1
+    fields, at = [], 4
+    while at < len(request):
+        size = struct.unpack("<I", request[at:at + 4])[0]
+        fields.append(request[at + 4:at + 4 + size].decode())
+        at += 4 + size
+    with (here / "calls").open("a") as calls:
+        calls.write(" ".join(fields[:2]) + "\\n")
     if not turn:
-        fields, at = [], 4
-        while at < len(request):
-            size = struct.unpack("<I", request[at:at + 4])[0]
-            fields.append(request[at + 4:at + 4 + size].decode())
-            at += 4 + size
         (here / "reached.new").write_text(" ".join(fields[:2]))
         (here / "reached.new").rename(here / "reached")
         while os.getppid() == program and not (here / "go").exists():
@@ -264,7 +271,6 @@ def exercise(cli, provider, root, place, only=None):
         return ran
 
     def ends_as(kind):
-        places_seen = 0
         queue, good = KINDS[kind]
         begins = program(f"begin-{kind}", begin(kind))
         run(begins, "--service", service)
@@ -285,90 +291,107 @@ def exercise(cli, provider, root, place, only=None):
             assert "part" in order or (queue == "Brittle" and number <= calls.index("queue.enqueue ran")), (kind, number, order)
             where = calls[number] if number < len(calls) else None
             assert "part" not in order[order.index("last"):], f"a job of the batch ran after the last job: {where}"
-        places_seen += len(calls) + len(ends)
+        return len(calls) + len(ends)
 
+    def slow_worker(kind):
         # A worker that is only slow. Its lease runs out, another one takes its job and ends the
         # batch, and then it goes on. It may run the job once more, but nothing else changes.
-        if kind in FORGETS:
-            run(begins, "--service", service)
+        queue = KINDS[kind][0]
+        run(program(f"begin-{kind}", begin(kind)), "--service", service)
 
-            def meanwhile():
-                db.release()
-                run(one[queue], "--service", service)
-                run(last, "--service", service)
+        def meanwhile():
+            db.release()
+            run(one[queue], "--service", service)
+            run(last, "--service", service)
 
-            places_seen += len(stops(one[queue], meanwhile))
+        calls = stops(one[queue], meanwhile)
+        db.release()
+        serve_all(queue)
+        ended(kind)
+        return len(calls)
+
+    def number(each):
+        """The number of the next batch that a sender sends."""
+        db.rows("DELETE FROM jobs WHERE name = 'todo'")
+        db.add("todo", str(each), 1)
+
+    def orders(kind, batches):
+        db.release()
+        serve_all(KINDS[kind][0])
+        found = {}
+        for what, batch in ended(kind, (), batches, 2):
+            found.setdefault(batch, []).append(what)
+        return list(found.values())
+
+    def keeps(kind):
+        """The number of the calls with which a sender keeps its plan, and that all jobs were sent."""
+        noted = relay.with_name("calls")
+        noted.unlink(missing_ok=True)
+        number(BATCHES)
+        assert stop(program(f"send-{kind}", send(kind)), BATCHES) is None
+        plan, last_kept = (at + 1 for at, call in enumerate(noted.read_text().splitlines()) if call.startswith(f"queue.enqueue ks-batch-{kind}-"))
+        db.rows("DELETE FROM jobs")
+        return plan, last_kept
+
+    def slow_sender(kind):
+        # A sender that is only slow. The workers finish its batch, and the last job forgets it,
+        # before `batch` returns. That is no error, and nothing of the batch stays.
+        sent = stops(program(f"send-{kind}", send(kind)), lambda: serve_all(KINDS[kind][0]), number)
+        assert all(order == ["part", "part", "last"] for order in orders(kind, len(sent) + 1))
+        return len(sent)
+
+    def second_call(kind):
+        # A sender that died when all jobs were queued, before it kept that. The second call is
+        # slow, and workers finish the good batch before it sends the jobs again. Of the bad one
+        # they finish one job, and that runs again, because a dead worker holds the other one.
+        queue, good = KINDS[kind]
+        plan, last_kept = keeps(kind)
+        sends = program(f"send-{kind}", send(kind))
+
+        def before(each):
+            run(rest[queue], "--service", service)
             db.release()
             serve_all(queue)
-            ended(kind)
+            number(each)
+            assert stop(sends, last_kept).startswith(f"queue.enqueue ks-batch-{kind}-")
+            db.release()
+            number(each)
 
-            # A sender that is only slow. The workers finish its batch, and the last job forgets it,
-            # before `batch` returns. That is no error, and nothing of the batch stays.
-            sends = program(f"send-{kind}", send(kind))
-
-            def number(each):
-                db.rows("DELETE FROM jobs WHERE name = 'todo'")
-                db.add("todo", str(each), 1)
-
-            def orders():
-                db.release()
+        def after():
+            # The second call reads the plan once more before it keeps it. A batch that was
+            # forgotten before that would be a new one.
+            if int(turns.read_text()) <= plan + 1:
+                return
+            if good == "true":
                 serve_all(queue)
-                found = {}
-                for what, batch in ended(kind, (), len(sent) + 1, 2):
-                    found.setdefault(batch, []).append(what)
-                return list(found.values())
+            else:
+                run(one[queue], "--service", service)
+                db.hold(f"ks-lane-{queue.lower()}")
 
-            sent = stops(sends, lambda: serve_all(queue), number)
-            assert all(order == ["part", "part", "last"] for order in orders())
-            places_seen += len(sent)
+        sent = stops(sends, after, before)
+        run(rest[queue], "--service", service)
+        found = orders(kind, len(sent) + 1)
+        # A job that ended while it was sent again can run once more, but not after the last.
+        assert all(order[-1] == "last" and order.count("last") == 1 for order in found), found
+        assert good == "false" or all(len(order) == 3 for order in found), found
+        return len(sent)
 
-            # A sender that died when all jobs were queued, before it kept that. The second call is
-            # slow, and workers finish the good batch before it sends the jobs again. Of the bad one
-            # they finish one job, and that runs again, because a dead worker holds the other one.
-            kept = f"queue.enqueue ks-batch-{kind}-"
-            plan, last_kept = (at + 1 for at, call in enumerate(sent) if call.startswith(kept))
+    def two_senders(kind):
+        # A first sender that is only slow, beside a second call that sends all. What the first
+        # one still sends has ended, so nobody runs it.
+        plan = keeps(kind)[0]
+        sends = program(f"send-{kind}", send(kind))
 
-            def before(each):
-                run(rest[queue], "--service", service)
-                db.release()
-                serve_all(queue)
-                number(each)
-                assert stop(sends, last_kept).startswith(kept)
-                db.release()
-                number(each)
+        def second():
+            # Before the first one kept the plan, its batch is a new one.
+            if int(turns.read_text()) > plan:
+                number(int(turns.read_text()) - 1)
+                run(sends, "--service", service)
+                serve_all(KINDS[kind][0])
 
-            def after():
-                # The second call reads the plan once more before it keeps it. A batch that was
-                # forgotten before that would be a new one.
-                if int(turns.read_text()) <= plan + 1:
-                    return
-                if good == "true":
-                    serve_all(queue)
-                else:
-                    run(one[queue], "--service", service)
-                    db.hold(f"ks-lane-{queue.lower()}")
-
-            sent = stops(sends, after, before)
-            places_seen += len(sent)
-            run(rest[queue], "--service", service)
-            found = orders()
-            # A job that ended while it was sent again can run once more, but not after the last.
-            assert all(order[-1] == "last" and order.count("last") == 1 for order in found), found
-            assert good == "false" or all(len(order) == 3 for order in found), found
-
-            # A first sender that is only slow, beside a second call that sends all. What the first
-            # one still sends has ended, so nobody runs it.
-            def second():
-                # Before the first one kept the plan, its batch is a new one.
-                if int(turns.read_text()) > plan:
-                    number(int(turns.read_text()) - 1)
-                    run(sends, "--service", service)
-                    serve_all(queue)
-
-            sent = stops(sends, second, number)
-            places_seen += len(sent)
-            assert all(order == ["part", "part", "last"] for order in orders())
-        return places_seen
+        sent = stops(sends, second, number)
+        assert all(order == ["part", "part", "last"] for order in orders(kind, len(sent) + 1))
+        return len(sent)
 
     def forgotten_twice():
         places_seen = 0
@@ -515,6 +538,25 @@ def exercise(cli, provider, root, place, only=None):
             assert len(set(queued)) == len(queued) == (2 if verb == "rerun" else 0) and listed == 0, (call, queued, listed)
         raise AssertionError("a listing makes 100 calls")
 
+    def listed_while_moved():
+        # The moves of others end while somebody lists. Each job is still listed once.
+        lose, moving, seen = program("lose", LOST), program("moving", MOVING), program("seen", SEEN)
+
+        def moved():
+            db.release()
+            run(look, "--service", service)
+
+        for turn in range(1, 100):
+            db.rows("DELETE FROM jobs")
+            run(lose, "--service", service)
+            db.release()
+            run(moving, "--service", service)
+            call = stop(seen, turn, moved)
+            assert db.rows("SELECT payload FROM jobs WHERE name = 'seen'") == [("2",)], call
+            if call is None:
+                return turn - 1
+        raise AssertionError("a listing makes 100 calls")
+
     def oldest_again():
         # Somebody runs one job again that has its letter already, and stops, dead or slow, beside
         # another who runs all of them again.
@@ -550,11 +592,13 @@ def exercise(cli, provider, root, place, only=None):
 
     parts = {
         **{kind: lambda kind=kind: ends_as(kind) for kind in KINDS},
+        **{f"{kind}-{name}": lambda act=act, kind=kind: act(kind) for kind in FORGETS for name, act in {
+            "slow-worker": slow_worker, "slow-sender": slow_sender, "second-call": second_call, "two-senders": two_senders}.items()},
         "forgotten-twice": forgotten_twice, "forgotten-by-the-dead": forgotten_by_the_dead,
         "counted-tough": lambda: counted_before("Tough"), "counted-brittle": lambda: counted_before("Brittle"),
         "single-job": single_job, "run-again-twice": run_again_twice, "oldest-again": oldest_again,
         "listed-rerun": lambda: listed_by_the_dead("rerun"), "listed-forget": lambda: listed_by_the_dead("forget"),
-        "long-list": long_list,
+        "listed-while-moved": listed_while_moved, "long-list": long_list,
     }
     if only and only not in parts:
         raise SystemExit("The parts are " + ", ".join(parts))
