@@ -598,7 +598,7 @@ fn a_held_tick_is_offered_again_when_its_holder_dies() {
         assert_eq!(replies.remove(0).unwrap()[0].len(), 64);
         let state = ask(&mut jobs, "queue.cronState work long").unwrap();
         assert_eq!(state[1], cursor);
-        assert!((1..=60_000).contains(&state[2].parse::<i64>().unwrap()));
+        assert!((30_000..=60_000).contains(&state[2].parse::<i64>().unwrap()));
         let fire = format!("queue.cronFire work long data 1 {cursor} {tick} 0");
         assert_eq!(ask(&mut jobs, &fire), Err("skipped"));
         // A short one ends by itself.
