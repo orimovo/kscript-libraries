@@ -92,6 +92,14 @@ def check(cli, provider, work):
         command("run", *grant, error=code)
     print("Migration permission and invalid input checks passed")
 
+    # A database remembers the checksum of each migration it ran, so what the
+    # library makes of an old one may never change by one letter.
+    shutil.copyfile(ROOT / "tests" / "migration-plans.test.kscript", entry)
+    command("lock")
+    made = json.loads(command("run")["output"])
+    assert made == json.loads((ROOT / "tests" / "fixtures" / "migration-plans.json").read_text(encoding="utf-8")), made
+    print("Migrations of earlier versions still have the same statements")
+
 
 if __name__ == "__main__":
     if not __debug__:

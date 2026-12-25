@@ -1,41 +1,61 @@
 import "kscript/sql" as sql
 import "kscript/orm" as orm
+import "kscript/migration" as migration
+import "kscript/database" as database
 
-orm User(table: "users") { id: orm.Id, email: string(unique), team: int, note: string?, code: hidden string, posts: orm.HasMany<Post> }
-orm Post(table: "posts") { id: orm.Id, author: User.Id, title: string, draft: bool }
+enum Role { admin, writer, reader }
+orm User { id: orm.Id, email: string(unique), team: int, note: string?, score: float?, role: Role = Role.reader, active: bool = true, code: hidden string, mail: email, posts: orm.HasMany<Post> }
+orm Post { id: orm.Id, author: User.Id, title: string, draft: bool }
 
-let dialect = sql.dialect()
-let plan = [sql.migration(1, [User->schema(dialect), Post->schema(dialect)], ["DROP TABLE posts", "DROP TABLE users"])]
-assert(sql.migrate(plan).ok)
-for id in 1..5 { assert(User->create({id: id, email: "u{id}@x.dev", team: id < 3 ? 1 : 2, note: id == 1 ? null : "n", code: "c{id}"}).affected == 1) }
-for id in 1..6 { assert(Post->create({id: id, author: id < 4 ? 1 : 2, title: "p{id}", draft: id == 2}).affected == 1) }
+let plan = [database.tables([User, Post])]
+assert(database.migrate(plan) == 1)
+for id in 1..5 {
+    User->create(email: "u{id}@x.dev", team: id < 3 ? 1 : 2, note: id == 1 ? null : (id == 2 ? "" : "Note {id}%"), score: id == 3 ? null : id * 1.5,
+        role: id == 1 ? Role.admin : (id == 2 ? Role.writer : Role.reader), active: id != 4, code: "c{id}", mail: "a{id}@b.test")
+}
+for id in 1..6 { Post->create(author: id < 4 ? 1 : 2, title: "p{id}", draft: id == 2) }
 
 // One typed row, or null.
 let user = User->findBy(email: "u2@x.dev")
 assert(user != null and user?.id == 2 and user?.team == 1)
 assert(User->findBy(email: "' OR 1=1 --") == null)
 assert(User->findBy(id: 3)?.email == "u3@x.dev")
+assert(User->findBy(.email->endsWith("4@x.dev"))?.id == 4)
 // A hidden column is compared and stays hidden, in the model too.
 let secret = User->findBy(code: "c4")
 assert(secret?.id == 4 and secret != null)
 if secret != null { assert(secret.code->isHidden()) }
 assert(not User->where(code: "c4")->toJson()->contains("c4"))
+let nested = User->where(not (.code == "c4" or .code != "c5"))->toJson()
+assert(not nested->contains("c4") and not nested->contains("c5"))
 fn several(): bool {
     let user = User->findBy(team: 1) catch ModelError => return true
     return false
 }
 assert(several())
 
-// Typed rows. Conditions add up, and null means null.
+// Named fields add up, and null means null.
 fn ids(users: list<User>): list => users->map(fn(user) => user.id)
 assert(ids(User->where(team: 1)->rows(10)) == [1, 2])
 assert(ids(User->where(note: null)->rows(10)) == [1])
-assert(ids(User->where(team: 1)->where(note: "n")->rows(10)) == [2])
-assert(ids(User->where(team: 1, note: "n")->rows(10)) == [2])
+assert(ids(User->where(team: 2)->where(note: "Note 3%")->rows(10)) == [3])
 assert(ids(User->where(team: 1)->where(team: 2)->rows(10)) == [])
 assert(ids(User->where(team: 2)->rows(1, offset: 1)) == [4])
 assert(ids(User->rows(2)) == [1, 2])
-assert(User->where(team: 2)->page(10).rows.length == 2)
+// An empty literal names nothing, and that is not every row.
+fn nameless(verb: string): bool {
+    if verb == "where" { let users = User->where({}) catch ModelError => return true }
+    if verb == "findBy" { let user = User->findBy({}) catch ModelError => return true }
+    return false
+}
+for verb in ["where", "findBy"] { assert(nameless(verb)) }
+// The databases do not agree about this character, so neither takes it.
+fn odd(verb: string, text: string): string {
+    if verb == "create" { let user = User->create(email: text, team: 9, note: "", score: null, code: "c", mail: "a@b.test") catch Unavailable => return err.code }
+    if verb == "where" { let users = User->where(.note->contains(text))->count() catch Unavailable => return err.code }
+    return ""
+}
+for verb in ["create", "where"] { assert(odd(verb, '{"text": "a\\u0000b"}'->parseJson().text) == "sql_bind") }
 let drafts = Post->where(author: 1, draft: true)->rows(10)
 for post in drafts { assert(post.id == 2 and post.title == "p2") }
 assert(drafts.length == 1)
@@ -43,24 +63,95 @@ let loaded = User->with([.posts])->where(team: 1)->rows(10)
 for user in loaded { assert(user.posts->all().length == (user.id == 1 ? 3 : 2)) }
 assert(User->where(team: 1)->with([.posts])->findBy(id: 1)?.posts?.loaded == true)
 
+// A condition over the fields. A row without a value passes no test, so it
+// passes the opposite of every test.
+let two = 2
+for case in [
+    [User->where(.team == 2)->rows(10), [3, 4]],
+    [User->where(.team != 2)->rows(10), [1, 2]],
+    [User->where(.id > 1 and .id <= two)->rows(10), [2]],
+    [User->where(.id < 2 or .id >= 4)->rows(10), [1, 4]],
+    [User->where(not (.id < 2 or .id >= 4))->rows(10), [2, 3]],
+    [User->where(.score > 2.0)->rows(10), [2, 4]],
+    [User->where(not (.score > 2.0))->rows(10), [1, 3]],
+    [User->where(.score == null)->rows(10), [3]],
+    [User->where(.score != null and .score != 3.0)->rows(10), [1, 4]],
+    [User->where(.score != 3.0)->rows(10), [1, 3, 4]],
+    [User->where(.active)->rows(10), [1, 2, 3]],
+    [User->where(not .active)->rows(10), [4]],
+    [User->where(.role == admin)->rows(10), [1]],
+    [User->where(.role in [admin, writer])->rows(10), [1, 2]],
+    [User->where(.role not in [admin, writer])->rows(10), [3, 4]],
+    [User->where(.id in [])->rows(10), []],
+    [User->where(.id not in [])->rows(10), [1, 2, 3, 4]],
+    [User->where(.note == null or .note in [""])->rows(10), [1, 2]],
+    [User->where(.note not in [""])->rows(10), [1, 3, 4]],
+    [User->where(.note->startsWith("Note 3"))->rows(10), [3]],
+    [User->where(.note->startsWith("note 3"))->rows(10), []],
+    [User->where(.note->startsWith("note 3", ignoreCase))->rows(10), [3]],
+    [User->where(.note->endsWith("4%"))->rows(10), [4]],
+    [User->where(.note->endsWith("E 4%", ignoreCase))->rows(10), [4]],
+    [User->where(.note->endsWith("a longer text than any note"))->rows(10), []],
+    [User->where(.note->contains("%"))->rows(10), [3, 4]],
+    [User->where(.note->contains("_"))->rows(10), []],
+    [User->where(.note->contains("OTE", ignoreCase))->rows(10), [3, 4]],
+    [User->where(.note->contains(""))->rows(10), [2, 3, 4]],
+    [User->where(not .note->contains("3"))->rows(10), [1, 2, 4]],
+    [User->where(.email > "u2@x.dev")->rows(10), [3, 4]],
+    [User->where(.mail == "a2@b.test")->rows(10), [2]],
+    [User->where(.code == "c2" or .code != "c2" and .id == 1)->rows(10), [1, 2]],
+    [User->where(team: 2)->where(.id > 3)->latest()->rows(10), [4]]
+] { assert(ids(case[0]) == case[1]) }
+
+// Text compares the same on every database: capitals before small letters,
+// other letters last, and ignoreCase folds A to Z only.
+let words = ["Zoe", "ab", "aB", "Éa", "éa", "z"]
+for word in words { Post->create(author: 3, title: word, draft: true) }
+fn titles(posts: list<Post>): list => posts->map(fn(post) => post.title)
+let written = Post->where(author: 3)
+assert(titles(written->where(.title < "a")->rows(10)) == ["Zoe"])
+assert(titles(written->where(.title >= "ab")->rows(10)) == ["ab", "Éa", "éa", "z"])
+assert(titles(written->where(.title > "z")->rows(10)) == ["Éa", "éa"])
+assert(titles(written->where(.title->startsWith("AB", ignoreCase))->rows(10)) == ["ab", "aB"])
+assert(titles(written->where(.title->contains("éA", ignoreCase))->rows(10)) == ["éa"])
+
+// Every figure and every page reads the same rows.
+let part = Post->where(.author == 3 and .title->contains("a", ignoreCase))
+assert(part->count() == 4 and part->paginate(3).total == 4 and part->paginate(3, page: 2).items.length == 1)
+assert(part->max(.id) == 10 and part->latest()->rows(1)[0].title == "éa")
+let near = User->with([.posts], from: Post->where(.title in ["p2", "z"]))->rows(10)
+assert(near->map(fn(user) => user.posts->all().length) == [1, 0, 1, 0])
+
 // Every verb with a row keeps the conditions.
 let mine = Post->where(author: 1)
-assert(mine->find(1).row != null and mine->find(4).ok and mine->find(4).row == null)
+assert(mine->find(1) != null and mine->find(4) == null)
 assert(mine->bind("1") != null and mine->bind("4") == null)
-assert(mine->update(4, {title: "stolen"}).affected == 0 and mine->update(1, {title: "new"}).affected == 1)
-assert(mine->delete(4).affected == 0 and mine->delete(3).affected == 1)
-assert(Post->find(4).row?.title == "p4" and Post->find(3).row == null)
+assert(mine->update(1, title: "new").title == "new")
+assert(not mine->delete(4) and mine->delete(3))
+assert(Post->find(4)?.title == "p4" and Post->find(3) == null)
+assert(Post->where(.draft)->update(2, draft: true).id == 2)
 
-// A verb without one refuses them instead of dropping them.
-fn refused(verb: string, dialect: string): bool {
+fn raw(value: any): any => value
+// What a program builds while it runs has the same bounds.
+fn refused(what: string, dialect: string): bool {
     let mine = Post->where(author: 1)
-    if verb == "create" { let done = mine->create({id: 9, author: 2, title: "x", draft: false}) catch ModelError => return true }
-    if verb == "schema" { let done = mine->schema(dialect) catch ModelError => return true }
-    if verb == "links" { let done = mine->linkSchema(dialect) catch ModelError => return true }
-    if verb == "relation" { let done = User->where(posts: null) catch ModelError => return true }
-    if verb == "forged" { let done = orm.page({table: "posts", key: "id", fields: {id: orm.Field.integer}, nullable: [], match: [["id\" = 1 OR 1=1 --", 1]]}, 5) catch ModelError => return true }
+    if what == "update" { let done = mine->update(4, title: "stolen") catch NotFound => return true }
+    if what == "create" { let done = mine->create(author: 2, title: "x", draft: false) catch ModelError => return true }
+    if what == "schema" { let done = mine->schema(dialect) catch ModelError => return true }
+    if what == "links" { let done = mine->linkSchema(dialect) catch ModelError => return true }
+    if what == "list" { let done = Post->where(.id in 1..202) catch ModelError => return true }
+    if what == "null" { let done = User->where(.score < raw(null))->count() catch Type => return true }
+    if what == "values" { let done = Post->where(.id in 1..201)->where(.id in 1..101)->rows(1) catch ModelError => return true }
+    if what == "tests" { let done = many(66) catch ModelError => return true }
     return false
 }
-for verb in ["create", "schema", "links", "relation", "forged"] { assert(refused(verb, dialect)) }
-assert(sql.rollback(plan).ok)
+fn many(times: int): int {
+    var posts = Post->where(.id > 0)
+    for i in 1..times { posts = posts->where(.id > i) }
+    return posts->count()
+}
+assert(many(64) == 0)
+for what in ["update", "create", "schema", "links", "list", "null", "values", "tests"] { assert(refused(what, sql.dialect())) }
+assert(Post->where(.id in 1..201)->count() == Post->count())
+assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
 echo "storage passed"

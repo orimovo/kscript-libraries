@@ -6,8 +6,8 @@ const { spawn } = require('node:child_process');
 
 const MAX_BYTES = 1024 * 1024;
 
-function client(executable, publish, onFailure, folder) {
-  const args = folder ? ['--workspace', folder.uri.fsPath] : [];
+function client(executable, { publish, watch, onFailure, folders }) {
+  const args = folders.flatMap(folder => ['--workspace', folder.uri.fsPath]);
   // VS Code may escape or lowercase a Windows drive. Keep the server's
   // exact URI on the wire so open overlays and disk snapshots coincide.
   const toServer = new Map();
@@ -41,6 +41,14 @@ function client(executable, publish, onFailure, folder) {
       publish(message.params);
       return;
     }
+    if (message.method) {
+      // The one request the client answers. It names patterns, never folders.
+      const known = message.method === 'client/registerCapability' &&
+        message.params.registrations.every(item => item.method === 'workspace/didChangeWatchedFiles');
+      if (known) watch(message.params.registrations.flatMap(item => item.registerOptions.watchers.map(w => w.globPattern)));
+      if (message.id !== undefined) write({ id: message.id, ...(known ? { result: null } : { error: { code: -32601, message: 'Method not found' } }) });
+      return;
+    }
     const request = pending.get(message.id);
     if (!request) return;
     pending.delete(message.id);
@@ -72,6 +80,14 @@ function client(executable, publish, onFailure, folder) {
     }
   });
 
+  function write(message) {
+    const body = JSON.stringify({ jsonrpc: '2.0', ...message });
+    const bytes = Buffer.byteLength(body);
+    if (closed || bytes > MAX_BYTES) return false;
+    child.stdin.write('Content-Length: ' + bytes + '\r\n\r\n' + body);
+    return true;
+  }
+
   function send(method, params, id) {
     if (closed) return false;
     if (params?.textDocument && toServer.has(params.textDocument.uri)) {
@@ -82,12 +98,10 @@ function client(executable, publish, onFailure, folder) {
         // The provider accepts only same-directory moves of simple filenames.
         return { oldUri: old, newUri: old.slice(0, old.lastIndexOf('/')) + newUri.slice(newUri.lastIndexOf('/')) };
       }) };
+    } else if (method === 'workspace/didChangeWatchedFiles' && toServer.size) {
+      params = { changes: params.changes.map(change => ({ ...change, uri: toServer.get(change.uri) || change.uri })) };
     }
-    const body = JSON.stringify({ jsonrpc: '2.0', method, params, id });
-    const bytes = Buffer.byteLength(body);
-    if (bytes > MAX_BYTES) return false;
-    child.stdin.write('Content-Length: ' + bytes + '\r\n\r\n' + body);
-    return true;
+    return write({ method, params, id });
   }
 
   function request(method, params) {
@@ -109,7 +123,10 @@ function client(executable, publish, onFailure, folder) {
         processId: process.pid, rootUri: null,
         initializationOptions: { codeLens: true },
         capabilities: {
-          workspace: { fileOperations: { willRename: true } },
+          workspace: {
+            fileOperations: { willRename: true },
+            didChangeWatchedFiles: { dynamicRegistration: folders.length > 0 },
+          },
           textDocument: {
             documentSymbol: { hierarchicalDocumentSymbolSupport: true },
             rename: { prepareSupport: true },

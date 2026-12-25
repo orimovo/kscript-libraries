@@ -15,6 +15,7 @@
     "kscript/http": { "path": "kscript-http" },
     "kscript/job": { "path": "kscript-job", "service": true },
     "kscript/json": { "path": "kscript-json" },
+    "kscript/mcp": { "version": "0.1.0", "labels": ["dev", "local"] },
     "kscript/middleware": { "path": "kscript-middleware" },
     "kscript/policy": { "path": "kscript-policy" },
     "kscript/query": { "path": "kscript-query" },

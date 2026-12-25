@@ -46,6 +46,8 @@ def prepare(cli, app):
     original = manifest.read_text(encoding="utf-8")
     spec = json.loads(original)
     for dep in spec["dependencies"].values():
+        if "path" not in dep:
+            continue  # A developer tool comes with the CLI.
         shutil.copytree(ROOT / "libraries" / dep["path"], app / dep["path"])
     # Each service delegation is needed, and the listener right is too.
     for name, dep in spec["dependencies"].items():

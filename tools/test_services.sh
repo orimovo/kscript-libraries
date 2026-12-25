@@ -40,13 +40,14 @@ export KSCRIPT_TEST_POSTGRES="postgresql://$(id -un)@$socket/kscript_test?sslmod
 python3 -B tests/storage.py "$cli" "$service"
 python3 -B tests/service_reads.py "$cli" "$service"
 python3 -B tests/redis_reads.py "$cli"
-python3 -B tests/storage.py "$cli" "$service" --entry storage-relations.test.kscript
-python3 -B tests/storage.py "$cli" "$service" --entry storage-many.test.kscript
-python3 -B tests/storage.py "$cli" "$service" --entry storage-where.test.kscript
-python3 -B tests/storage.py "$cli" "$service" --entry storage-targets.test.kscript
-python3 -B tests/storage.py "$cli" "$service" --entry storage-everyday.test.kscript
+for entry in relations many where targets everyday model tables plans atomic changes; do
+  python3 -B tests/storage.py "$cli" "$service" --entry "storage-$entry.test.kscript"
+done
+python3 -B tests/atomic.py "$cli" "$service"
 python3 -B tests/orm_queries.py "$cli" "$service"
+python3 -B tests/form_asks.py "$cli" "$service"
 python3 -B tests/migration.py "$cli" "$service"
+python3 -B tests/database_command.py "$cli" "$service"
 postgres=$KSCRIPT_TEST_POSTGRES
 unset KSCRIPT_TEST_POSTGRES
 python3 -B tests/identity.py "$cli" "$service"
