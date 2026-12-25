@@ -1,0 +1,51 @@
+import "kscript/document" as document
+
+fn read(source: string, pictures: map? = null): document.Document => document.new(numbered: true)->latex(source, pictures: pictures)
+
+// The number of the part that an error names, or -1 without an error.
+fn wrong(source: string): int {
+    try { document.settled(read(source)) } catch document.DocumentError as err { return err.part }
+    return -1
+}
+
+fn large(source: string): string {
+    try { read(source) } catch document.TooLarge as err { return err.unit }
+    return ""
+}
+
+fn has(text: string, piece: string) {
+    assert(text->contains(piece))
+}
+
+let owl = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="->fromBase64() ?? ""->toBytes()
+// Long lists, as long as the text allows.
+assert(read("\\begin\{itemize}" + "\\item a "->repeat(2500) + "\\end\{itemize}")->words() == 2500)
+// A dollar in a comment or an address does not hide the formulas after it.
+let long: string = "$" + "x"->repeat(1990) + "$ "
+for before in ["% $\n", "% \\begin\{verbatim}\n", "\\url\{https://e.org/$}", "\\href\{https://e.org/$}\{a} "] {
+    assert(large(before + long->repeat(32)) == "letters in formulas")
+}
+assert(large("\\begin \{equation}" + "x"->repeat(40001) + "\\end\{equation}") == "letters in formulas")
+assert(read("% $\n$x$ and \\url\{https://e.org/$} and \\[y\\] and $$z$$")->words() == 4)
+// An option ends inside its group, and only one right after a line break is one.
+assert(wrong("\{\\\\[}"->repeat(1500) + "]") >= 0)
+has(read("one\\\\ [two]")->toText(), "[two]")
+assert(not read("one\\\\[2pt] two")->toText()->contains("2pt"))
+// Each piece of a link holds the address, so the two together are limited.
+assert(large("\\href\{https://a.org/" + "x"->repeat(2000) + "}\{" + "a\\\\"->repeat(600) + "}") == "bytes of link addresses")
+assert(read('\href{https://example.org/a/longer/path}{a link} '->repeat(500))->words() == 1000)
+// Text left open or nested without end is refused in time, however often.
+for unit in ["\\(", "\\[", "$", "\\begin\{", "\\url\{", "\\href\{a}\{", "%$\n\\(\{"] {
+    assert(wrong(unit->repeat(1400)) >= 0)
+}
+assert(wrong("\\begin\{"->repeat(2000) + "\}"->repeat(2000)) >= 0)
+assert(wrong("\\href\{https://a.org}\{"->repeat(1400) + "\}"->repeat(1400)) >= 0)
+// A figure holds an image, a caption and a label. Anything else would be lost.
+fn refused(inside: string, picture: bytes): bool {
+    try { read("\\begin\{figure}" + inside + "\\end\{figure}", {"owl.png": picture}) } catch document.DocumentError as err { return true }
+    return false
+}
+let image = "\\includegraphics\{owl.png}"
+assert(not refused("[h!]\n\\begin\{center}\n\\centering " + image + " % fine\n\\end\{center}\n\\caption[short]\{An owl}\\label\{a}", owl))
+for lost in ["lost words", "\\input\{x}", image, "\\caption\{a}\\caption\{b}"] { assert(refused(image + lost, owl)) }
+echo "documents-latex-limits"

@@ -39,8 +39,8 @@ INVENTORY = {
     3: "client database desktop i18n job server sql terminal web",
     4: "calendar graph http orm pdf",
     5: "ai migration",
-    6: "component document io mail",
-    7: "queue",
+    6: "component io mail",
+    7: "document queue",
     8: "auth",
     11: "routes",
 }

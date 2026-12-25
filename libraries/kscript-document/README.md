@@ -177,10 +177,11 @@ For a `.tex` file write `->latex(io.readText("paper.tex"))`, with `import "kscri
 | --- | --- |
 | Anything else | A `DocumentError` with its line, such as for `\input`, `\def`, `\maketitle`, a table or `\cite`. Nothing is dropped without a word |
 | Title | `\documentclass` and `\usepackage` are passed over. Set the title and author on the document |
-| Figures | A text cannot read files. Pass `pictures: {"owl.png": bytes}` for `\includegraphics{owl.png}` |
+| Figures | A text cannot read files. Pass `pictures: {"owl.png": bytes}` for `\includegraphics{owl.png}`. A figure holds one image, its caption and its label |
+| Line breaks | `\\[2pt]` is passed over. With a space before it, `[` is text |
 | Numbers | Sections count with `numbered: true`, which `article` and `report` set. `equation` and `align` always count |
 | Headings | `down: 1` lowers them |
-| Size | 65,536 characters, 9,000 commands, braces and lines, and 12 groups or environments inside each other |
+| Size | 65,536 characters, 9,000 commands, braces and lines, and 12 groups or environments inside each other. 40,000 letters in formulas, and 400,000 bytes of link addresses, where each piece of a link holds its own |
 
 A ` ```latex ` block of [kscript/latex](../kscript-latex/README.md) holds up to 8,192 characters. Use ` ```text ` for a longer paper.
 

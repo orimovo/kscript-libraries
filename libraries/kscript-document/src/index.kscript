@@ -991,6 +991,9 @@ export const MOST_LATEX: int = 65536
 export const MOST_TOKENS: int = 9000
 @internal
 export const MOST_NEST: int = 12
+// Each piece of a link holds its address: the bytes of all of them together.
+@internal
+export const MOST_LINKED: int = 400000
 
 // The text in pieces that lose nothing: a command as `\section*`, a mark such
 // as `\{` or `$`, a line end, and the words between. An empty one stands at the
@@ -1054,9 +1057,9 @@ fn latexTokens(source: string): list<string> {
     return tokens
 }
 
-// What is read: the tokens, the pictures that figures name, and the number of
-// the first part for errors.
-struct Reading { tokens: list<string>, pictures: map, part: int }
+// What is read: the tokens, the places where formulas start, the pictures that
+// figures name, and the number of the first part for errors.
+struct Reading { tokens: list<string>, formulas: list<bool>, pictures: map, part: int }
 struct Parts { doc: Document, at: int }
 struct Run { spans: list<Span>, at: int }
 
@@ -1144,10 +1147,22 @@ fn opened(reading: Reading, at: int): int {
 
 fn raw(reading: Reading, from: int, to: int): string => reading.tokens->slice(from, to)->join("")
 
-// Past an `[option]`, or the same place.
+// Past an `[option]`, or the same place. It ends in the group that it starts in,
+// so no group is looked through again for it.
 fn optioned(reading: Reading, from: int): int {
-    let at = spaced(reading, from)
-    return reading.tokens[at] == "[" ? closing(reading, at + 1, "]", "an option") + 1 : from
+    var at = spaced(reading, from)
+    if reading.tokens[at] != "[" => return from
+    var deep = 0
+    while true {
+        at += 1
+        let token = reading.tokens[at]
+        if token == "]" and deep == 0 => return at + 1
+        if token == "" or token == "\}" and deep == 0 { latexWrong(reading, from, "an option is never closed with ]") }
+        if token == "\{" { deep += 1 }
+        if token == "\}" { deep -= 1 }
+        if token == "%" { at = commented(reading, at) - 1 }
+    }
+    return at
 }
 
 // The `\end\{name\}` of an environment whose text is used as written.
@@ -1229,7 +1244,14 @@ fn latexRun(reading: Reading, from: int, to: int, style: string, link: string, s
     return out
 }
 
+// Only a formula that was counted is read. Another one stands where the count
+// saw none, such as after a `$` in the name of a label.
+fn expected(reading: Reading, from: int) {
+    if not reading.formulas[from] { latexWrong(reading, from, "a formula starts where none can be. Write a dollar sign as \\$") }
+}
+
 fn formulaSpan(reading: Reading, from: int, to: int, link: string, spans: list<Span>): Run {
+    expected(reading, from)
     var out = spans
     out->push(spanFrom(formulaOf(mathBetween(reading, from, to), reading.part), "$", link))
     return Run(spans: out, at: to + 1)
@@ -1242,8 +1264,11 @@ fn argument(reading: Reading, at: int, style: string, link: string, spans: list<
     return Run(spans: latexRun(reading, open + 1, close, style, link, spans, depth + 1), at: close + 1)
 }
 
+// An address as it is written, without the backslashes that LaTeX asks for.
+fn writtenAt(reading: Reading, open: int, close: int): string => raw(reading, open + 1, close)->trim()->replace("\\%", "%")->replace("\\#", "#")->replace("\\_", "_")->replace("\\&", "&")
+
 fn addressAt(reading: Reading, open: int, close: int): string {
-    let written = raw(reading, open + 1, close)->trim()->replace("\\%", "%")->replace("\\#", "#")->replace("\\_", "_")->replace("\\&", "&")
+    let written = writtenAt(reading, open, close)
     let target = address(written)
     if target == "" { latexWrong(reading, open, "the link '{written->slice(0, 80)}' has to start with https://, http:// or mailto:") }
     return target
@@ -1266,7 +1291,8 @@ fn latexPiece(reading: Reading, at: int, style: string, link: string, spans: lis
     if token == "\\\\" {
         var out = spans
         out->push(spanFrom("\n", style, link))
-        return Run(spans: out, at: optioned(reading, at + 1))
+        // With a space before it, `[` is text.
+        return Run(spans: out, at: reading.tokens[at + 1] == "[" ? optioned(reading, at + 1) : at + 1)
     }
     if token in ["\\ ", "\\,", "\\;", "\\\n"] => return Run(spans: worded(spans, " ", style, link), at: at + 1)
     if token in ["\\%", "\\&", "\\#", "\\_", "\\$", "\\\{", "\\\}"] => return Run(spans: worded(spans, token->slice(1), style, link), at: at + 1)
@@ -1361,7 +1387,36 @@ fn commandAt(reading: Reading, from: int, to: int, command: string): int {
     return -1
 }
 
+// A figure holds an image, a caption and a label, so nothing in it is lost.
+fn onlyFigure(reading: Reading, from: int, to: int) {
+    var images = 0
+    var captions = 0
+    var at = optioned(reading, from)
+    while at < to {
+        let token = reading.tokens[at]
+        if token == "%" {
+            at = commented(reading, at)
+        } else if token == "\n" or isSpace(token) or token == "\\centering" or token == "\\noindent" {
+            at += 1
+        } else if token == "\\includegraphics" or token == "\\caption" {
+            if token == "\\caption" { captions += 1 } else { images += 1 }
+            if images > 1 or captions > 1 { latexWrong(reading, at, "a figure holds one image and one caption. Write a figure for each") }
+            at = braced(reading, opened(reading, optioned(reading, at + 1) - 1)) + 1
+        } else if token == "\\label" {
+            at = braced(reading, opened(reading, at)) + 1
+        } else if token == "\\begin" or token == "\\end" {
+            let open = opened(reading, at)
+            let close = braced(reading, open)
+            if raw(reading, open + 1, close)->trim() != "center" { unread(reading, at, "{token} in a figure") }
+            at = close + 1
+        } else {
+            unread(reading, at, "{token->trim()} in a figure")
+        }
+    }
+}
+
 fn figure(reading: Reading, from: int, to: int, doc: Document): Document {
+    onlyFigure(reading, from, to)
     let image = commandAt(reading, from, to, "\\includegraphics")
     if image < 0 { latexWrong(reading, from, "a figure needs its image: \\includegraphics\{file.png\}") }
     let after = optioned(reading, image + 1)
@@ -1417,15 +1472,24 @@ fn texEnvironment(reading: Reading, at: int, doc: Document, depth: int, centred:
         return Parts(doc: quote(doc, read.doc), at: closed(reading, read.at, name))
     }
     if name == "itemize" or name == "enumerate" {
-        var items: list = []
+        // Each item is a document while it is read, with its settings. Only its parts are kept.
+        var items: list<Item> = []
+        var bytes = 60
+        var levels = 1
+        var count = 0
         var place = blanked(reading, from)
         while reading.tokens[place] == "\\item" {
             let read = latexParts(reading, place + 1, name, true, within(doc), depth + 1, false)
-            items->push(read.doc)
+            let made = held(read.doc, next(doc), doc.bytes + bytes)
+            items->push(made.item)
+            bytes += made.bytes
+            if made.levels > levels { levels = made.levels }
+            count += made.count
             place = read.at
         }
         if items.length == 0 { latexWrong(reading, place, "only \\item can start the text of \\begin\{{name}\}") }
-        return Parts(doc: list(doc, items, style: name == "enumerate" ? ListStyle.numbers : ListStyle.bullets), at: closed(reading, place, name))
+        let style = name == "enumerate" ? ListStyle.numbers : ListStyle.bullets
+        return Parts(doc: put(doc, Part.items(items: items, style: style, start: 1), bytes, levels, count), at: closed(reading, place, name))
     }
     let known = name in ["verbatim", "figure", "equation", "equation*", "displaymath", "align", "align*"]
     if not known { unread(reading, at, "\\begin\{{name}\}") }
@@ -1437,6 +1501,7 @@ fn texEnvironment(reading: Reading, at: int, doc: Document, depth: int, centred:
         return Parts(doc: code(doc, body), at: end + 4)
     }
     if name == "figure" => return Parts(doc: figure(reading, from, end, doc), at: end + 4)
+    expected(reading, from)
     return Parts(doc: equation(reading, from, end, name, doc), at: end + 4)
 }
 
@@ -1492,6 +1557,7 @@ fn latexParts(reading: Reading, from: int, inside: string, inList: bool, into: D
             let start = token == "\\[" ? at + 1 : at + 2
             let mark = token == "\\[" ? "\\]" : "$"
             let end = closing(reading, start, mark, "the formula opened on its own line")
+            expected(reading, start)
             if mark == "$" and reading.tokens[end + 1] != "$" { latexWrong(reading, at, "the formula opened with $$ is never closed with $$") }
             doc = displayed(doc, mathBetween(reading, start, end), "", false, reading.part)
             at = mark == "$" ? end + 2 : end + 1
@@ -1530,30 +1596,111 @@ fn latexParts(reading: Reading, from: int, inside: string, inList: bool, into: D
     return Parts(doc: flushed(doc, spans, centred), at: at)
 }
 
-// The letters of all formulas. Reading them is the slow part.
-fn latexFormulas(tokens: list<string>): int {
+// What makes a text slow or large to read, counted before any of it is read:
+// the letters of the formulas, and the addresses that the pieces of links hold.
+struct Cost { formulas: list<bool>, letters: int, linked: int }
+
+fn lettersIn(reading: Reading, from: int, to: int): int {
     var letters = 0
-    var inside = false
-    var verbatim = false
-    for i in 0..tokens.length {
-        let token = tokens[i]
-        if token == "verbatim" and i > 1 and tokens[i - 1] == "\{" { verbatim = tokens[i - 2] == "\\begin" }
-        if verbatim { continue }
-        if token == "$" or token == "\\[" or token == "\\]" or token == "\\(" or token == "\\)" {
-            inside = not inside
-        } else if token in ["equation", "equation*", "displaymath", "align", "align*"] and i > 1 and tokens[i - 1] == "\{" {
-            inside = tokens[i - 2] == "\\begin"
-        } else if inside {
-            letters += token.length
+    var at = from
+    while at < to {
+        if reading.tokens[at] == "%" {
+            at = commented(reading, at)
+        } else {
+            letters += reading.tokens[at].length
+            at += 1
         }
     }
     return letters
 }
 
+// It steps over comments, code and addresses as the reader does, so a `$` in
+// them does not turn the count round. It looks at each token a few times at
+// most, however the text is nested or left open.
+fn latexCost(reading: Reading): Cost {
+    let tokens = reading.tokens
+    var formulas: list<bool> = tokens->map(fn(token) => false)
+    var letters = 0
+    var linked = 0
+    // For each open group the bytes of the address that its pieces hold, and
+    // those of the group that a `\href` is about to open.
+    var groups: list<int> = []
+    var held = -1
+    // The marks that no later place closes.
+    var gone: list<string> = []
+    var at = 0
+    while tokens[at] != "" {
+        let token = tokens[at]
+        if token == "%" {
+            at = commented(reading, at)
+            continue
+        }
+        let around = groups.length == 0 ? 0 : groups->last()
+        linked += around
+        if token == "\{" {
+            groups->push(held < 0 ? around : held)
+            held = -1
+        }
+        if token == "\}" and groups.length > 0 { groups->pop() }
+        if token == "\\url" or token == "\\href" {
+            let open = spaced(reading, at + 1)
+            if tokens[open] == "\{" {
+                let close = braced(reading, open, comments: false)
+                let size = address(writtenAt(reading, open, close)).length
+                if token == "\\url" { linked += size } else { held = size }
+                at = close + 1
+                continue
+            }
+        }
+        var from = at + 1
+        var mark = ""
+        var name = ""
+        if token == "$" {
+            mark = "$"
+            if tokens[from] == "$" { from += 1 }
+        } else if token == "\\(" {
+            mark = "\\)"
+        } else if token == "\\[" {
+            mark = "\\]"
+        } else if token == "\\begin" {
+            let open = spaced(reading, at + 1)
+            if tokens[open] == "\{" and tokens[open + 1] != "" and tokens[open + 2] == "\}" {
+                name = tokens[open + 1]->trim()
+                from = open + 3
+            }
+        }
+        if name == "verbatim" {
+            at = ending(reading, from, name)
+        } else if name in ["equation", "equation*", "displaymath", "align", "align*"] {
+            let end = ending(reading, from, name)
+            formulas[from] = true
+            letters += lettersIn(reading, from, end)
+            at = end
+        } else if mark != "" and not (mark in gone) {
+            var end = from
+            while tokens[end] != "" and tokens[end] != mark { end = tokens[end] == "%" ? commented(reading, end) : end + 1 }
+            if tokens[end] == "" {
+                // The reader says that it is never closed.
+                gone->push(mark)
+                at += 1
+                continue
+            }
+            formulas[from] = true
+            letters += lettersIn(reading, from, end)
+            // `$$` closes what `$$` opens.
+            at = mark == "$" and from == at + 2 and tokens[end + 1] == "$" ? end + 2 : end + 1
+        } else {
+            at += 1
+        }
+    }
+    return Cost(formulas: formulas, letters: letters, linked: linked)
+}
+
 /// Parts from LaTeX: sections, paragraphs, lists, quotes, code, formulas, figures, footnotes, references and the usual text commands.
 /// Text of a whole `.tex` file works too: `\documentclass` and `\usepackage` are passed over. Nothing in it runs or reads a file.
-/// A figure takes its picture from `pictures`, by the name in `\includegraphics`. `down` lowers the headings by that many levels.
-/// Throws DocumentError for a command or environment that is not read, with its line, and TooLarge over 65,536 characters or 9,000 commands, braces and lines.
+/// A figure takes its picture from `pictures`, by the name in `\includegraphics`, and holds nothing but it, its caption and label. `down` lowers the headings by that many levels.
+/// Throws DocumentError for a command or environment that is not read, with its line, and TooLarge over 65,536 characters, 9,000 commands, braces and lines,
+/// 40,000 letters in formulas or 400,000 bytes of link addresses.
 @example {
     let doc = document.new(numbered: true)->latex('\section{Bees} We counted \textbf{40}.')
     assert(doc->toText() == "1 Bees\n======\n\nWe counted 40.\n")
@@ -1562,9 +1709,11 @@ export fn latex(self: Document, source: string, pictures: map? = null, down: int
     let at = next(self)
     if source.length > MOST_LATEX { tooLarge("letters in one LaTeX text", source.length, MOST_LATEX, "Read it in parts.") }
     let ready = plain(source->replace("\r\n", "\n")->replace("\r", "\n")->replace("\t", "    "))
-    let reading = Reading(tokens: latexTokens(ready), pictures: pictures ?? {}, part: at)
-    let letters = latexFormulas(reading.tokens)
-    if letters > MOST_FORMULAS { tooLarge("letters in formulas", letters, MOST_FORMULAS, "Write the rest as a second document.") }
+    let tokens = latexTokens(ready)
+    let cost = latexCost(Reading(tokens: tokens, formulas: [], pictures: {}, part: at))
+    if cost.letters > MOST_FORMULAS { tooLarge("letters in formulas", cost.letters, MOST_FORMULAS, "Write the rest as a second document.") }
+    if cost.linked > MOST_LINKED { tooLarge("bytes of link addresses", cost.linked, MOST_LINKED, "Use shorter addresses, or write the rest as a second document.") }
+    let reading = Reading(tokens: tokens, formulas: cost.formulas, pictures: pictures ?? {}, part: at)
     let read = latexParts(reading, 0, "", false, down == 0 ? self : within(self), 0, false)
     if reading.tokens[read.at] != "" { latexWrong(reading, read.at, "an \\end has no \\begin before it") }
     return down == 0 ? read.doc : add(self, read.doc, down: down)
