@@ -51,8 +51,9 @@ The source of queues, jobs and workers is the same for every store, and never co
 | --- | --- |
 | `"/srv/app/data/jobs.sqlite"` | Any number of processes on one server |
 | `"postgresql://jobs:…@db.example.org/app"` | Several servers. Needs `kscript-services` 0.1.0-rc.17. [Setup and promises](../../services/README.md#where-jobs-are-kept) |
+| `"rediss://jobs:…@redis.example.org:6380"` | Several servers with Redis 6.2 or newer, or Valkey. Needs `kscript-services` 0.1.0-rc.21. [What it can lose](../../services/README.md#redis-or-valkey) |
 
-Design workers for at-least-once delivery. Commit the work before acknowledgement and handle duplicate deliveries idempotently, including timeouts with an unknown outcome. Keep lease values private. The service stores their digests. Payloads and keys are stored as plain text. A service error stops execution.
+Design workers for at-least-once delivery. Commit the work before acknowledgement and handle duplicate deliveries idempotently, including timeouts with an unknown outcome. Keep lease values private. The service stores their digests. Payloads and keys are stored as plain text. When the store does not answer, or refuses, a call throws a `QueueError` whose `code` says why, such as `unavailable`. So a loop can `catch` it and go on.
 
 ## Run a worker
 
@@ -99,6 +100,26 @@ These controls coordinate managed runs. Producers, direct `reserve` and `schedul
 
 Run `python3 -B tests/workers.py /path/to/kscript /path/to/kscript-services` from the repository root for the [locked VM and standalone tests](../../tests/workers.py).
 
+## Look at your queues
+
+`kscript queue` knows the queue blocks that the main program imports.
+
+```sh
+kscript queue --service local
+```
+
+| Command | What it does |
+| --- | --- |
+| `kscript queue` | Ready, delayed, running and failed jobs of each queue |
+| `kscript queue list [QUEUE]` | The jobs that wait |
+| `kscript queue failed [QUEUE]` | The failed jobs, and why |
+| `kscript queue show ID` | One job with its fields |
+| `kscript queue retry ID` or `--all` | Runs a failed job again |
+| `kscript queue delete ID` or `--all` | Deletes a failed job |
+| `kscript queue clear QUEUE` | Deletes the jobs that wait, also the delayed ones |
+
+`clear` and `delete --all` say how many jobs they would delete, and do it with `--yes`. Only `show` prints fields. A list has up to 100 jobs of each queue. `--after ID` shows the next ones. `--json` gives the same as data. The exit code is 0, 1 when nothing was found and 2 for wrong words. It is refused with `KSCRIPT_ENV=prod`.
+
 ## Failed jobs, and why
 
 `work` runs one job of a queue block with your function. It tries again after `backoff` and keeps the reason when the attempts are used up. For typed jobs use [kscript/worker](../kscript-worker/README.md), which keeps the same reasons.
@@ -141,9 +162,9 @@ They cover the jobs kept in the queue and those in its dead-letter queue. Letter
 | Hidden values | A `hidden` value cannot be put in a message. If your code reveals one that is also a field of the error, it is replaced by `[hidden]`. Text made from it, such as a part or its capitals, is not found |
 | No reason | `code` is empty when the worker died in its last attempt, or an older version wrote the job |
 | Dead-letter queue | ⚠️ Listing takes the letters out of reach of a worker on that queue. Use these calls or your own worker there, not both. Keep other jobs out of it, or the calls throw `QueueError` |
-| Safe to repeat | A process that dies halfway never loses a job. At worst it runs twice, so make the work idempotent. A `rerun` that died can be repeated after 30 seconds |
+| Safe to repeat | A process that dies halfway never loses a job. At worst it runs twice, so make the work idempotent. A `rerun` that died can be repeated after 30 seconds. When a worker died right after it wrote a letter, the job also counts as failed in its own queue, from the end of its lease until somebody lists the failed jobs. If somebody ran or removed the letter before that lease ended, the job is listed again, without a reason |
 
-Tests: [queue-insight.test.kscript](../../tests/queue-insight.test.kscript), and [queue_insight.py](../../tests/queue_insight.py), which kills workers at random.
+Tests: [queue-insight.test.kscript](../../tests/queue-insight.test.kscript), and [queue_insight.py](../../tests/queue_insight.py), which kills workers at random, and [worker_deaths.py](../../tests/worker_deaths.py), which kills them at each call.
 
 ## Jobs that wait
 
@@ -161,7 +182,7 @@ echo "Deleted {Exports->clear()}"
 
 | Call on a queue block | What it does |
 | --- | --- |
-| `Exports->counts()` | `ready`, `delayed`, `running`, `batch` and `failed`. `batch` counts the unfinished jobs of a [batch](../kscript-job/README.md#many-jobs-at-once), which wait in a lane of their own |
+| `Exports->counts()` | `ready`, `delayed`, `running`, `batch` and `failed`. `batch` counts the jobs of a [batch](../kscript-job/README.md#many-jobs-at-once), which wait in a lane of their own, also one that a dead worker finished and the next worker removes |
 | `Exports->size()` | All of them but the failed ones |
 | `Exports->waiting(after: 0, limit: 20)` | Ready and delayed jobs by ID, up to 100 a page: `id`, `job`, `attempts`, `dueIn`. No payload, and no jobs of a batch |
 | `queue.inspectWaiting("exports", id)` | One of them with its `payload` and `maxAttempts`, or null |
@@ -205,11 +226,5 @@ if scheduled != null { echo "Queued {scheduled}" }
 Run this script periodically with an external timer. On the first call, the provider enqueues one job immediately. Later calls return null until the interval has elapsed **and** the previous job has been acknowledged or its failure explicitly discarded or pruned. Queued, leased, delayed and failed jobs all block another submission. Use a stable task slug of up to 128 bytes. Each queue and task pair has an independent, persistent record. An interval is 1 to 2592000 seconds. The next deadline uses the provider's clock and the interval at successful enqueue. A late call submits just one occurrence. Changing the interval takes effect at the next successful submission.
 
 Concurrent calls share one database transaction for the job and deadline. An expired lease can still cause redelivery of the **same** job. Make its work idempotent. For calendar times in a time zone, and for many tasks in one loop, use [kscript/schedule](../kscript-schedule/README.md).
-
-## Not yet
-
-| Wanted | Waits for |
-| --- | --- |
-| A queue in Redis or Valkey | A store for them in `kscript-services` |
 
 See the [public types](src/types.kscript) and the [tests that every store passes](../../services/src/jobs/tests.rs). From the repository root with a matching catalogue, run `python3 -B tests/queue_ops.py /path/to/kscript /path/to/kscript-services` to [kill and recover workers](../../tests/queue_ops.py) on the locked VM and standalone executable.

@@ -146,6 +146,18 @@ assert(worker(queue: Imports, jobs: [Import], maxIdlePolls: 1) { }.status == wor
 assert(worker(queue: Reports, jobs: [Report], maxIdlePolls: 1) { }.status == worker.Status.idle)
 assert(drained("reported") == ["once"] and drained("ran") == ["15"] and job.progress("once")?.finished == true)
 
+// A worker died after it counted the last job, before it closed the batch. Forgetting the batch
+// closes it, and the job that the dead worker still held is not run again.
+assert(job.batch("closed", [Import->prepare(file: 30, outcome: "ok")], whenFinished: Report->prepare(batch: "closed")).total == 1)
+let closing = job.part(queue.reserve("ks-lane-imports", 1)?.payload ?? "")
+assert(queue.keep("ks-done-{closing?.row}", "0:ok", "0") != null)
+assert(job.forgetBatch("closed") and job.progress("closed") == null)
+assert(worker(queue: Reports, jobs: [Report], maxIdlePolls: 1) { }.status == worker.Status.done and drained("reported") == ["closed"])
+pause()
+pause()
+assert(worker(queue: Imports, jobs: [Import], maxIdlePolls: 1) { }.status == worker.Status.done)
+assert(worker(queue: Reports, jobs: [Report], maxIdlePolls: 1) { }.status == worker.Status.idle and drained("ran") == [])
+
 // Two workers had the same job, because one outlived its lease. The first outcome counts.
 assert(job.batch("both", [Import->prepare(file: 16, outcome: "ok"), Import->prepare(file: 17, outcome: "ok")]).total == 2)
 let slow = queue.reserve("ks-lane-imports", 30)
@@ -224,7 +236,7 @@ assert(Bare->failures()->map(fn(item) => item.code) == ["failed"] and Bare->forg
 // The sender of a batch without jobs died before it ended the batch. The same call ends it.
 assert(job.batch("void", [], whenFinished: Report->prepare(batch: "void")).finished)
 let notes = queue.failedIds("ks-batch-void")
-assert(notes.length == 3 and queue.forgetFailed("ks-batch-void", notes[2]) and not job.forgetBatch("void"))
+assert(notes.length == 3 and queue.forgetFailed("ks-batch-void", notes[2]))
 assert(job.batch("void", [], whenFinished: Report->prepare(batch: "void")).finished and job.forgetBatch("void"))
 assert(worker(queue: Reports, jobs: [Report], maxIdlePolls: 1) { }.status == worker.Status.done)
 assert(worker(queue: Reports, jobs: [Report], maxIdlePolls: 1) { }.status == worker.Status.idle and drained("reported") == ["void"])

@@ -2,7 +2,7 @@
 that are killed at any moment.
 
 Run with python3 -B tests/queue_insight.py /path/to/kscript /path/to/kscript-services [postgresql://...].
-The queue is a private SQLite file, then the disposable PostgreSQL database.
+The queue is a private SQLite file, then the disposable PostgreSQL database, then the Redis of redis_server.py.
 """
 
 from collections import Counter
@@ -56,11 +56,16 @@ while true {
     let imported = worker(queue: Imports, jobs: [Import], pollMilliseconds: 50, maxIdlePolls: 1) { }
     let state = job.progress("crashes")
     if state != null and state.finished {
-        // Longer than the lease, so the jobs that killed workers still held are taken over.
-        let rest = worker(queue: Imports, jobs: [Import], pollMilliseconds: 250, maxIdlePolls: 12) { }
+        // Longer than the lease, so the report of a killed worker is taken over.
         let reported = worker(queue: Reports, jobs: [Report], pollMilliseconds: 250, maxIdlePolls: 12) { }
         if reported.status == worker.Status.idle => break
     }
+}
+'''
+TAKE = HEAD + '''
+while true {
+    let left = worker(queue: Imports, jobs: [Import], maxIdlePolls: 1) { }
+    if left.status == worker.Status.idle => break
 }
 '''
 CHECK = HEAD + f'''
@@ -251,6 +256,7 @@ def exercise(cli, provider, root, place):
     db = store()
     folder, _, send = program("send", SEND)
     _, _, work = program("work", WORK)
+    _, _, take = program("take", TAKE)
     _, _, check = program("check", CHECK)
     chance = random.Random(7)
     kills = Counter()
@@ -279,6 +285,13 @@ def exercise(cli, provider, root, place):
             each.kill()
             each.wait()
     failed, letters = map(int, run([check, "--service", service], folder).split())
+    # A worker that was killed after it counted its job still holds it for the rest of the lease,
+    # and the others may have ended before that. The next worker removes it and runs nothing.
+    # worker_deaths.py does this on purpose, for every place where a worker can die.
+    done = db.rows("SELECT count(*) FROM jobs WHERE name = 'ran'")
+    db.release()
+    run([take, "--service", service], folder)
+    assert db.rows("SELECT count(*) FROM jobs WHERE name = 'ran'") == done, "a finished job ran again"
     assert failed == letters
     ran = Counter(text for (text,) in db.rows("SELECT payload FROM jobs WHERE name='ran'"))
     reasons = Counter()
@@ -298,7 +311,7 @@ def exercise(cli, provider, root, place):
     assert reported == [("1",)]
     for each in used:
         each.drop()
-    print(f"Batches, waiting and failed jobs and reasons passed in {'PostgreSQL' if place else 'SQLite'} on the VM and standalone, with {kills['sender']} senders and {kills['worker']} workers killed")
+    print(f"Batches, waiting and failed jobs and reasons passed in {place.split(':')[0] if place else 'a file'} on the VM and standalone, with {kills['sender']} senders and {kills['worker']} workers killed")
 
 
 if __name__ == "__main__":

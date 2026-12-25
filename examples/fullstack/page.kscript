@@ -65,7 +65,7 @@ export fn account(lang: string, csrf: string, minimum: int): string {
     }, {proof: proof(csrf)}))
 }
 
-export fn shelf(lang: string, csrf: string, items: list): string {
+export fn shelf(lang: string, csrf: string, items: list<books.Book>): string {
     let controls = ```html
 <form method="post" action="/books">
   {{>proof}}
@@ -87,8 +87,7 @@ export fn shelf(lang: string, csrf: string, items: list): string {
         book: message("book", lang), pages: message("pages", lang),
         add: message("add", lang), logout: message("logout", lang)
     }, token)
-    for item in items {
-        let book: books.Book = item
+    for book in items {
         content += entry(book.title, book.pages, book.days, lang)
         content += html.compose(actions, {
             url: "/api/books/{book.id}", id: book.id->toString(), plan: message("plan", lang, {pace: books.pagesPerDay})

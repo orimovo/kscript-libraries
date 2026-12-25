@@ -11,9 +11,16 @@ impl Lab {
     fn place(&self) -> Place {
         let (url, name, ca) = match &self.kind {
             Kind::File(path) => (path.to_str().unwrap().to_owned(), None, None),
-            Kind::Server(url) => (url.clone(), Some(self.name.clone()), Self::authority()),
+            Kind::Server(url) | Kind::Redis(url) => {
+                (url.clone(), Some(self.name.clone()), self.authority())
+            }
         };
-        Place { url, ca, name }
+        Place {
+            url,
+            ca,
+            name,
+            private: false,
+        }
     }
 
     /// The same server, for another role with the password `fixture`.
@@ -283,7 +290,7 @@ fn a_long_queue_is_cleared_in_bounded_steps() {
         let mut jobs = lab.open();
         add(&mut jobs, "work", "x", "0", "3", "");
         let (rows, now) = match lab.kind {
-            Kind::File(_) => (
+            Kind::File(_) | Kind::Redis(_) => (
                 "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1500)",
                 "0",
             ),
@@ -433,6 +440,27 @@ fn behind(jobs: &mut Jobs, task: &str) -> (String, i64) {
     assert!((299_000..370_000).contains(&(now - state[1].parse::<i64>().unwrap())));
     assert_eq!(state[2], "0");
     (state[1].clone(), now - now % 60_000)
+}
+
+#[test]
+fn an_interval_says_when_it_is_over() {
+    each(|lab| {
+        let mut jobs = lab.open();
+        let asked = "queue.intervalEnd work task";
+        assert_eq!(ask(&mut jobs, asked), Err("missing"));
+        let now = |jobs: &mut Jobs| ask(jobs, "queue.now").unwrap()[0].parse::<i64>().unwrap();
+        let from = now(&mut jobs);
+        ask(&mut jobs, "queue.schedule work task data 60 3").unwrap();
+        let end: i64 = ask(&mut jobs, asked).unwrap()[0].parse().unwrap();
+        assert!((from + 59_000..=now(&mut jobs) + 60_001).contains(&end));
+        // It only looks, and only at this task.
+        assert_eq!(ask(&mut jobs, asked).unwrap(), [end.to_string()]);
+        assert_eq!(ask(&mut jobs, "queue.waiting work").unwrap()[0], "1");
+        for other in ["queue.intervalEnd work other", "queue.intervalEnd other task"] {
+            assert_eq!(ask(&mut jobs, other), Err("missing"));
+        }
+        assert_eq!(ask(&mut jobs, "queue.intervalEnd bad_ task"), Err("input"));
+    });
 }
 
 #[test]
@@ -604,6 +632,22 @@ fn a_store_is_brought_up_to_date_once_and_works_beside_a_newer_program() {
         let (newer, other) = match lab.kind {
             Kind::File(_) => ("PRAGMA user_version=99", "PRAGMA application_id=7"),
             Kind::Server(_) => ("UPDATE meta SET step=99", "UPDATE meta SET format=99"),
+            Kind::Redis(_) => {
+                let mut jobs = lab.open();
+                let format = |text: &str| {
+                    let row = ["format", text].map(String::from);
+                    lab.mirror().ask("HSET", "meta", &row);
+                };
+                // The first connection of each looks.
+                format("99");
+                assert_eq!(ask(&mut jobs, "queue.waiting work"), Err("store_format"));
+                format("1");
+                assert_eq!(
+                    ask(&mut jobs, "queue.waiting work").unwrap(),
+                    ["8", "0", "0"]
+                );
+                return;
+            }
         };
         lab.sql(newer);
         let mut jobs = lab.open();
@@ -614,7 +658,7 @@ fn a_store_is_brought_up_to_date_once_and_works_beside_a_newer_program() {
         lab.sql(other);
         let refused = match lab.kind {
             Kind::File(_) => "storage",
-            Kind::Server(_) => "store_format",
+            _ => "store_format",
         };
         assert_eq!(Jobs::open_with(lab.place()).err(), Some(refused));
     });
@@ -644,6 +688,7 @@ fn a_server_must_be_safe_to_reach() {
             url: url.to_owned(),
             ca: None,
             name: name.map(str::to_owned),
+            private: false,
         })
         .err()
     };

@@ -341,6 +341,15 @@ impl Store for Postgres {
         })
     }
 
+    fn interval_end(&mut self, name: &str, task: &str) -> Result<Option<i64>> {
+        self.0.single(|step| {
+            // The row of a first tick that is under way has no time yet.
+            let sql = "SELECT (extract(epoch FROM next_at)*1000)::bigint FROM schedules
+                 WHERE name=$1 AND task=$2 AND isfinite(next_at)";
+            Ok(step.row(sql, &[&name, &task])?.map(|row| row.get(0)))
+        })
+    }
+
     fn generation(&mut self, name: &str) -> Result<i64> {
         self.0.single(|step| {
             let sql = "SELECT generation FROM queue_controls WHERE name=$1";

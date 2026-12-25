@@ -24,7 +24,7 @@ PlanReading->dispatch(title: "Emma", pages: 300, note: null, on: Mail)
 PlanReading->schedule(title: "Weekly", pages: 1, note: null, every: 1h)
 ```
 
-Tested by [job-blocks.test.kscript](../../tests/job-blocks.test.kscript), [job-batch.test.kscript](../../tests/job-batch.test.kscript), [job_blocks.py](../../tests/job_blocks.py) and [queue_insight.py](../../tests/queue_insight.py).
+Tested by [job-blocks.test.kscript](../../tests/job-blocks.test.kscript), [job-batch.test.kscript](../../tests/job-batch.test.kscript), [job_blocks.py](../../tests/job_blocks.py), [queue_insight.py](../../tests/queue_insight.py) and [worker_deaths.py](../../tests/worker_deaths.py), which stops a worker or a sender before each call that it makes to the store.
 
 | Piece | Behaviour |
 | --- | --- |
@@ -33,7 +33,8 @@ Tested by [job-blocks.test.kscript](../../tests/job-blocks.test.kscript), [job-b
 | `Name->dispatch(fields…, on:, delay:, key:)` | Queues the job. `on: Mail` must be a listed queue, otherwise `KS_ENUM`. Unknown label `KS_LABEL`, wrong type `KS_TYPE`, failed refinement `KS_REFINEMENT`. `key` dedupes while outstanding |
 | `Name->schedule(fields…, every:, on:)` | Queues it on an interval through the queue's own clock. For calendar times give `Name->prepare(…)` to [kscript/schedule](../kscript-schedule/README.md) |
 | `Name->prepare(fields…, on:, delay:, key:)` | The same job as data, not queued yet. Send it with `->send()` from [kscript/queue](../kscript-queue/README.md), `job.sendAll(list)` or a [batch](#many-jobs-at-once) |
-| `perform`, `decode`, `owns`, `part`, `standing`, `succeeded`, `mark` | Used by the worker |
+| `perform`, `fieldsOf`, `ran`, `decode`, `owns`, `part`, `standing`, `succeeded`, `mark` | Used by the worker |
+| `Name->handle(item)` | Runs the handler here and now, with the data checked first and the rights of your program. Only your own files can. For [tests](#test-a-handler) |
 | `fake()` | Records jobs without a queue, for [tests](#see-what-the-code-queued) |
 
 Attempts come from the chosen queue's `retries`. After the last one the payload goes to that queue's dead-letter target, see [worker](../kscript-worker/README.md).
@@ -77,12 +78,14 @@ echo job.forgetBatch("books-june")
 | --- | --- |
 | `job.batch(id, jobs, whenFinished:)` | Queues up to 5,000 prepared jobs under an ID you choose, and returns the progress |
 | `job.progress(id)` | `total`, `waiting`, `done`, `failed`, `percent`, `finished`, or null. `waiting` includes running jobs. Once it has `finished`, the last job is queued |
-| `job.forgetBatch(id)` | Removes the record of a finished batch, so its ID is free again |
+| `job.forgetBatch(id)` | Removes the record of a finished batch, so its ID is free again. A note with its number stays for at least 30 days, so that a job which a dead worker still held is not run again |
 
 | About | Rule |
 | --- | --- |
-| The last job | Is queued once, when the others have succeeded or failed for good. Read `job.progress` in it. To clean up in it, `return job.forgetBatch(item.batch)`: it can run just before the batch is closed, and is then tried again |
-| Interrupted `batch` call | Call it again with the same ID and jobs from one place at a time: it goes on where it stopped. Other jobs under that ID are a `JobError` |
+| The last job | Is queued once, when the others have succeeded or failed for good. Read `job.progress` in it. To clean up, call `job.forgetBatch(item.batch)` in it and return `true` |
+| A worker dies | Its job runs again after the lease, unless the batch has finished: then the next worker only removes it. Until that, `Imports->counts().batch` can be higher than `waiting` |
+| Interrupted `batch` call | Call it again with the same ID and jobs from one place at a time: it goes on where it stopped. A job that ends during that second call can run once more while the batch is open, and counts once. Other jobs under that ID are a `JobError` |
+| Sender died, batch forgotten | ⚠️ The ID is free, so the same call starts a new batch and every job runs again. If your sender can repeat its call, do not forget the batch in its last job. Forget it later |
 | Finished batch | `batch` with its ID is a `JobError` until `forgetBatch`, so nothing is skipped in silence. Put a date in the ID, or check `job.progress(id)` first |
 | Size | At most 5,000 jobs, and about 1 MB for all of them together, which is the language's limit for one value |
 | Order | Batch jobs run when the queue has no other ready job |
@@ -120,6 +123,36 @@ echo seen.dispatched[1].delaySeconds
 
 A fake does not catch a real `->dispatch`. With `collect` the test needs a store: `kscript run x.test.kscript --service /path/to/kscript-services`.
 
+## Test a handler
+
+Call it with the fields of the job.
+
+```kscript
+import "kscript/job" as job
+import "kscript/queue" as queue
+
+queue Covers {}
+job Shorten(queues: [Covers]) {
+    title: string,
+    length: int
+    fn handle(item: Shorten): bool {
+        echo item.title->take(item.length)
+        return item.length > 0
+    }
+}
+
+echo Shorten->handle({title: "Dune", length: 2})
+```
+
+In a test file it is `assert Shorten->handle({title: "Dune", length: 2})`.
+
+| You want to test | Use |
+| --- | --- |
+| That a job is sent, with its fields | [`job.fake()`](#see-what-the-code-queued) |
+| What the handler does | `Shorten->handle({..})` |
+| Both together | `kscript test --jobs now`, which runs each job in the line that dispatches it. `->schedule`, `sendAll` and `batch` stop with an error |
+| The real queue | `kscript test --service local`, with a fresh one for each test file |
+
 ## Grants
 
 Declare `kscript/job` with `"service": true` beside `kscript/queue`. A job reaches the queue only through that package, so a missing grant is `KS_GRANT` at lock time and again at run time without `--service`.
@@ -142,4 +175,3 @@ Declare `kscript/job` with `"service": true` beside `kscript/queue`. A job reach
 | A fake that catches `->dispatch` in `kscript test` | A service stand-in in the test runner, which has no `--service` today |
 | A required field missing from `dispatch` as a compile error | Today it is `KS_THROW` before anything is queued |
 | `dispatch(item, on:)` with the payload as one value | Named fields are the typed form for now |
-| Jobs in Redis or Valkey | A store for them in `kscript-services` |

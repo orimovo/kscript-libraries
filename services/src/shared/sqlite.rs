@@ -2,7 +2,7 @@
 use super::{Allowance, Entry, Limits, MAX_EVICTIONS, Result, Store};
 use crate::identity::database;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // Busy timeouts stay well inside the host's request deadline.
 const BUSY: Duration = Duration::from_secs(1);
@@ -185,6 +185,7 @@ impl Store for Sqlite {
         lease: &str,
         ttl: i64,
         left: Duration,
+        _: Instant,
     ) -> Result<Option<i64>> {
         self.db
             .busy_timeout(left.clamp(LAST_ATTEMPT, BUSY))
@@ -363,7 +364,6 @@ fn store(
 mod tests {
     use super::*;
     use crate::lab::{Kind, Lab};
-    use std::time::Instant;
 
     #[test]
     fn a_blocked_lock_stays_close_to_its_wait() {
@@ -384,9 +384,10 @@ mod tests {
             .unwrap();
         let started = Instant::now();
         let wait = Duration::from_millis(100);
-        assert_eq!(s.acquire("k", "lease", 1000, wait), Ok(None));
+        assert_eq!(s.acquire("k", "lease", 1000, wait, started), Ok(None));
         assert!(started.elapsed() < BUSY);
         drop(held);
-        assert!(s.acquire("k", "lease", 1000, wait).unwrap().is_some());
+        let taken = s.acquire("k", "lease", 1000, wait, Instant::now());
+        assert!(taken.unwrap().is_some());
     }
 }

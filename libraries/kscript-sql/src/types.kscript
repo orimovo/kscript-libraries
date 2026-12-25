@@ -13,3 +13,9 @@ export interface Rows { ok: bool, code: string, rows: list }
 export interface Mutation { ok: bool, code: string, affected: int }
 /// Migration result: success flag, failure code and schema version.
 export interface Schema { ok: bool, code: string, version: int }
+/// What change() does: up, down, fresh or baseline.
+export type Action with [string] { oneOf: ["up", "down", "fresh", "baseline"] }
+/// Which migrations ran. `state` is `new` when none ever did, `same`, or `changed` when something else altered the tables since. `ran` holds the place in the list of each one that ran, from 1, or 0 when it is not in the list.
+export interface Status { ok: bool, code: string, dialect: Dialect, remote: bool, state: string, tables: int, ran: list<int> }
+/// Result of change(): the version of the database, and what was refused.
+export interface Change { ok: bool, code: string, version: int, refused: list<int>, tables: list<string> }

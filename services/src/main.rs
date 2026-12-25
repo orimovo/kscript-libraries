@@ -9,6 +9,7 @@ mod jobs;
 #[cfg(test)]
 mod lab;
 mod oidc;
+mod redis;
 mod shared;
 mod storage;
 mod tables;
@@ -21,6 +22,7 @@ use std::{
     path::Path,
     sync::{Arc, mpsc},
     thread,
+    time::Instant,
 };
 
 type Reply = Result<Vec<String>, &'static str>;
@@ -31,6 +33,11 @@ type Answer = Result<wire::Frame, &'static str>;
 /// a `parallel` entry can write. Any script can send it too: it is a request
 /// to refuse writes, never evidence that there are none.
 const READ: &str = "read";
+
+/// A host sends this field before `sql.begin`, to say that it sends `done`
+/// when the run is over. Without it a run that is stopped would leave its
+/// transaction to the next one.
+const HELD: &str = "held";
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields, default)]
@@ -58,6 +65,10 @@ struct Config {
     jobs_name: Option<String>,
     #[serde(deserialize_with = "shared::config")]
     shared: Option<shared::Config>,
+    #[serde(deserialize_with = "redis::settings")]
+    redis: Option<redis::Settings>,
+    #[serde(rename = "privateNetwork")]
+    private_network: bool,
     crypto: bool,
     desktop: Option<desktop::Desktop>,
     oidc: Option<oidc::Settings>,
@@ -97,6 +108,7 @@ struct Services {
     identity: Option<identity::Identity>,
     jobs: Option<jobs::Jobs>,
     shared: Option<shared::Shared>,
+    redis: Option<redis::Keys>,
     crypto: bool,
     desktop: Option<desktop::Desktop>,
     client: Option<client::Client>,
@@ -204,10 +216,18 @@ impl Services {
                         url,
                         ca: c.jobs_ca,
                         name: c.jobs_name,
+                        private: c.private_network,
                     })
                 })
                 .transpose()?,
-            shared: c.shared.map(shared::Shared::open).transpose()?,
+            shared: c
+                .shared
+                .map(|config| shared::Shared::open_with(config, c.private_network))
+                .transpose()?,
+            redis: c
+                .redis
+                .map(|settings| redis::Keys::open(&settings, c.private_network))
+                .transpose()?,
             database: c
                 .database
                 .as_deref()
@@ -251,12 +271,30 @@ impl Services {
     fn call(&mut self, args: &[String], flight: Option<&Arc<flight::Flight>>) -> Reply {
         let args = match args {
             [mark, rest @ ..] if mark == READ => read(rest)?,
+            [mark, rest @ ..] if mark == HELD => match rest.first() {
+                Some(op) if op == "sql.begin" => rest,
+                _ => return Err("operation"),
+            },
+            [op, ..] if op == "sql.begin" => return Err("host_version"),
+            [op] if op == "done" => {
+                if let Some(db) = &mut self.database {
+                    db.done();
+                }
+                return Ok(vec![]);
+            }
             _ => args,
         };
         let (domain, _) = args
             .first()
             .and_then(|s| s.split_once('.'))
             .ok_or("operation")?;
+        // No rollback takes these back. A digest and JSON change nothing.
+        if !matches!(domain, "sql" | "crypto")
+            && args[0] != "http.jsonString"
+            && self.database.as_mut().is_some_and(|db| db.refuses(&args[0]))
+        {
+            return Err(storage::OPEN);
+        }
         match domain {
             "desktop" => self.desktop.as_ref().ok_or("denied")?.call(args),
             "auth" => self.identity.as_mut().ok_or("denied")?.call(args),
@@ -267,6 +305,7 @@ impl Services {
             "crypto" if self.crypto => identity::crypto(args),
             "queue" => self.jobs.as_mut().ok_or("denied")?.call(args),
             "shared" => self.shared.as_mut().ok_or("denied")?.call(args),
+            "redis" => self.redis.as_mut().ok_or("denied")?.call(args),
             "sql" => self.database.as_mut().ok_or("denied")?.run(args, flight),
             "http" => self.client.as_mut().ok_or("denied")?.run(args, flight),
             _ => Err("denied"),
@@ -328,7 +367,25 @@ fn serve(
             let _ = jobs.send(Err(broken));
         })
         .map_err(|_| "io")?;
-    for job in next {
+    loop {
+        // An open transaction holds locks that others wait for.
+        let database = services.database.as_mut();
+        let job = match database.as_ref().and_then(|db| db.deadline()) {
+            None => match next.recv() {
+                Ok(job) => job,
+                Err(_) => break,
+            },
+            Some(until) => {
+                match next.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                    Ok(job) => job,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        database.into_iter().for_each(storage::Storage::expire);
+                        continue;
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        };
         wire::write(&mut output, job?.run(services))?;
         if services.database.as_ref().is_some_and(|db| db.lost())
             || services.jobs.as_ref().is_some_and(|jobs| jobs.lost())
@@ -340,14 +397,47 @@ fn serve(
     Ok(())
 }
 
-fn run() -> Result<(), &'static str> {
-    if std::env::args_os().len() != 1 {
-        return Err("arguments");
+/// The host shows neither what the provider prints nor more than a code, and
+/// the first call connects. So this says what is wrong with each store.
+fn check(services: &mut Services, mut output: impl Write) -> Result<(), &'static str> {
+    let mut found = Ok(());
+    let parts = [
+        ("jobs", services.jobs.is_some(), &["queue.now"][..]),
+        (
+            "shared",
+            services.shared.is_some(),
+            &["shared.get", "check"],
+        ),
+        ("redis", services.redis.is_some(), &["redis.ping"]),
+    ];
+    for (part, _, fields) in parts.into_iter().filter(|(_, there, _)| *there) {
+        let fields: Vec<String> = fields.iter().map(|field| field.to_string()).collect();
+        let line = match services.call(&fields, None) {
+            Ok(_) => format!("{part}: ok"),
+            Err(code) => {
+                found = Err(code);
+                format!("{part}: {code}. {}", redis::advice(code))
+            }
+        };
+        writeln!(output, "{line}").map_err(|_| "io")?;
     }
+    found
+}
+
+fn run() -> Result<(), &'static str> {
+    let mut args = std::env::args_os().skip(1);
+    let checks = match (args.next(), args.next()) {
+        (None, _) => false,
+        (Some(word), None) if word == "check" => true,
+        _ => return Err("arguments"),
+    };
     let path = std::env::current_exe()
         .map_err(|_| "configuration")?
         .with_file_name("kscript-services.json");
     let mut services = Services::open(config(&path)?)?;
+    if checks {
+        return check(&mut services, io::stdout().lock());
+    }
     serve(io::stdin(), io::stdout().lock(), &mut services)
 }
 

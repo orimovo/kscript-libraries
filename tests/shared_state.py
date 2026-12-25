@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 
-from provider_store import Store
+from provider_store import Store, places
 
 
 LIBRARIES = Path(__file__).resolve().parents[1] / "libraries"
@@ -161,7 +161,7 @@ def serve_checks(command, cwd, env):
         assert get(port, "/take") == "no"
 
 
-def exercise(cli, provider, root, places):
+def exercise(cli, provider, root, stores):
     env = dict(os.environ, KSCRIPT_HOME=str(root / "home"), KSCRIPT_ENV="prod")
     app = root / "app"
     app.mkdir()
@@ -193,7 +193,7 @@ def exercise(cli, provider, root, places):
     probe_binary = root / ("probe" + SUFFIX)
     run([cli, "build", probe, "--out", probe_binary, "--locked"], probes, env)
 
-    for index, (place, native) in enumerate(product(places, (False, True))):
+    for index, (place, native) in enumerate(product(stores, (False, True))):
         private = root / f"private-{index}"
         private.mkdir(mode=0o700)
         service = Path(shutil.copy2(provider, private / ("kscript-services" + SUFFIX)))
@@ -245,6 +245,6 @@ if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("Run Python with assertions enabled")
     with tempfile.TemporaryDirectory() as directory:
-        # A file for each run, then the PostgreSQL database named as a third argument.
-        exercise(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(directory).resolve(), [None, *sys.argv[3:]])
+        # A file for each run, then the PostgreSQL database named as a third argument, then Redis.
+        exercise(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(directory).resolve(), places(None, sys.argv[3:]))
     print("Shared state passed locks, limits, faults, restart and grant checks on VM and standalone")
