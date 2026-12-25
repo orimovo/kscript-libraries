@@ -34,7 +34,8 @@ fn table(): map => {
 fn rounded(value: float): float {
     if value == 0.0 => return 0.0
     let places = 11 - math.log10(value->abs())->floor()
-    return math.round(value, places)
+    // A number of 12 digits or more has no places left to round away.
+    return places < 0 ? value : math.round(value, places)
 }
 
 /// A value in another unit: `convert(12, "in", "cm")` is 30.48. The result has

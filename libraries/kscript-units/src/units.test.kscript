@@ -14,6 +14,8 @@ fn testConvert() {
     assert(units.convert(-2.5, "m", "cm") == -250.0)
     assert(units.convert(1, "mm", "km") == 0.000001)
     assert(units.convert(1, "mi2", "ac") == 640.0)
+    assert(units.convert(1e300, "km", "m") == 1e300 * 1000)
+    assert(units.convert(1e-300, "km", "m") == 1e-297)
 }
 
 fn testTemperatures() {
