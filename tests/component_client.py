@@ -19,6 +19,7 @@ import subprocess
 import tempfile
 from urllib.parse import urlencode
 
+import newer
 from reactive import configure
 from web import listening
 from webstack import FORM, ROOT, SUFFIX, counter_model, run
@@ -176,5 +177,7 @@ if __name__ == "__main__":
     parser.add_argument("provider", type=Path)
     parser.add_argument("--browser", action="store_true")
     args = parser.parse_args()
+    if newer.live(args.kscript.resolve(strict=True)):
+        raise SystemExit(0)
     with tempfile.TemporaryDirectory() as tmp:
         main(args.kscript.resolve(strict=True), args.provider.resolve(strict=True), Path(tmp).resolve(), args.browser)
