@@ -176,7 +176,8 @@ class Server:
 
 if __name__ == "__main__":
     tls = sys.argv[1] == "--tls"
-    with tempfile.TemporaryDirectory() as directory, Server(directory) as server:
+    # CI keeps the data in memory with the other test databases, see tools/test_services.sh.
+    with tempfile.TemporaryDirectory(dir=os.environ.get("KSCRIPT_TEST_STORES")) as directory, Server(directory) as server:
         scheme = "rediss" if tls else "redis"
         env = dict(os.environ, KSCRIPT_TEST_REDIS=server.url("stores", scheme=scheme),
                    KSCRIPT_TEST_REDIS_ADMIN=server.url(scheme=scheme))

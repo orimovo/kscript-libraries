@@ -2,10 +2,12 @@
 others go on. The test itself ends the leases of the dead, so it hardly waits.
 
 Run with python3 -B tests/worker_deaths.py /path/to/kscript /path/to/kscript-services [postgresql://...] [--only PART].
-Without `--only` every part runs. An unknown PART lists the names.
+Without `--only` every part runs. An unknown PART lists the names. The parts run beside each other,
+each in a store of its own, see BESIDE.
 """
 
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor, as_completed
 import json
 import os
 from pathlib import Path
@@ -21,6 +23,10 @@ from queue_insight import GRANTED, LIBS, NAMES
 
 # More than the calls of one worker with one job, so that every place gets its own death.
 BATCHES = 50
+# The places where programs stop in one store, over all parts. With fewer, a death was left out.
+PLACES = 1012
+# How many parts run at once. Each has a process and a folder of its own, and a new store.
+BESIDE = 4
 # How the job of a batch ends, and whether the last job forgets the batch.
 KINDS = {"kept": ("Tough", "true"), "gone": ("Tough", "true"), "bad": ("Brittle", "false"), "lost": ("Brittle", "false")}
 FORGETS = ("gone", "lost")
@@ -188,30 +194,38 @@ while request := frame(sys.stdin.buffer):
 '''
 
 
-def exercise(cli, provider, root, place, only=None):
-    private = root / "provider"
-    private.mkdir(mode=0o700)
-    service = Path(shutil.copy2(provider, private))
-    relay = root / "relay" / "kscript-services"
+def prepare(cli, provider, root):
+    """The provider, the relay and the packages of a folder. The programs built there stay for later parts."""
+    private, folder = root / "provider", root / "app"
+    service, relay = private / provider.name, root / "relay" / "kscript-services"
+    if folder.exists():
+        return private, service, relay, folder
+    private.mkdir(parents=True, mode=0o700)
+    shutil.copy2(provider, service)
     relay.parent.mkdir()
     relay.write_text(RELAY.replace("PYTHON", sys.executable).replace("SERVICE", repr(str(service))), encoding="utf-8")
     relay.chmod(0o700)
-    turns, reached = relay.with_name("turn"), relay.with_name("reached")
-    turns.write_text("0")
+    relay.with_name("turn").write_text("0")
     # macOS checks a fresh copy at its first start, which can take longer than a host call may.
     for each in (service, relay):
         subprocess.run([each], stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
-    config = private / "kscript-services.json"
-    config.touch(mode=0o600)
-    db = Store(place or private).write(config)
-    env = dict(os.environ, PATH="", KSCRIPT_HOME=str(root / "home"), KSCRIPT_ENV="prod")
-    folder = root / "app"
+    (private / "kscript-services.json").touch(mode=0o600)
     folder.mkdir()
     deps = {}
     for lib in NAMES:
         shutil.copytree(LIBS / f"kscript-{lib}", folder / f"kscript-{lib}")
         deps["kscript/" + lib] = {"path": "kscript-" + lib, **({"service": True} if lib in GRANTED else {})}
     (folder / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "dependencies": deps}), encoding="utf-8")
+    return private, service, relay, folder
+
+
+def exercise(cli, provider, root, place, name=None):
+    """Run one part in a new store, and return at how many places programs stopped. Without a name,
+    return the names of the parts."""
+    private, service, relay, folder = prepare(cli, provider, root)
+    turns, reached = relay.with_name("turn"), relay.with_name("reached")
+    config = private / "kscript-services.json"
+    env = dict(os.environ, PATH="", KSCRIPT_HOME=str(root / "home"), KSCRIPT_ENV="prod")
 
     def run(*args):
         done = subprocess.run(args, cwd=folder, env=env, capture_output=True, timeout=300)
@@ -242,7 +256,8 @@ def exercise(cli, provider, root, place, only=None):
                 assert time.monotonic() < limit
                 time.sleep(0.002)
             if not reached.exists():
-                assert process.returncode == 0
+                # An error of a built program does not name the call. The last one here is it.
+                assert process.returncode == 0, (turn, relay.with_name("calls").read_text().splitlines()[-3:])
                 return None
             call = reached.read_text()
             if meanwhile:
@@ -264,11 +279,6 @@ def exercise(cli, provider, root, place, only=None):
                 return calls
             calls.append(call)
         raise AssertionError("more calls than batches")
-
-    one = {queue: program(f"one-{queue.lower()}", serve(queue, "Part", 1)) for queue in ("Tough", "Brittle")}
-    rest = {queue: program(f"rest-{queue.lower()}", serve(queue, "Part", 1000)) for queue in ("Tough", "Brittle")}
-    last, lasts = program("last", serve("Final", "Last", 1)), program("lasts", serve("Final", "Last", 1000))
-    look, again = program("look", LIST), program("again", AGAIN)
 
     def serve_all(queue):
         for command in (lasts, rest[queue], lasts):
@@ -801,16 +811,47 @@ let done = queue.work(Short, fn(text) => {ok: false, code: "late"}, maxIdlePolls
         "other-jobs-rerun": lambda: other_jobs("rerunAll"),
         "other-jobs-forget": lambda: other_jobs("forgetAll"),
     }
-    if only and only not in parts:
-        raise SystemExit("The parts are " + ", ".join(parts))
+    if name is None:
+        return list(parts)
+
+    db = Store(place or private).write(config)
+    one = {queue: program(f"one-{queue.lower()}", serve(queue, "Part", 1)) for queue in ("Tough", "Brittle")}
+    rest = {queue: program(f"rest-{queue.lower()}", serve(queue, "Part", 1000)) for queue in ("Tough", "Brittle")}
+    last, lasts = program("last", serve("Final", "Last", 1)), program("lasts", serve("Final", "Last", 1000))
+    look, again = program("look", LIST), program("again", AGAIN)
     # The provider makes its tables when it is first asked.
     run(lasts, "--service", service)
-    places_seen = 0
-    for name in [only] if only else parts:
-        db.rows("DELETE FROM jobs")
-        places_seen += parts[name]()
+    db.rows("DELETE FROM jobs")
+    places_seen = parts[name]()
     db.drop()
-    print(f"Batches and failed jobs passed in {place.split(':')[0] if place else 'a file'} with programs that stopped at {places_seen} places")
+    return places_seen
+
+
+def part(cli, provider, base, place, name):
+    """`exercise` in the folder of this process."""
+    return exercise(cli, provider, base / str(os.getpid()), place, name)
+
+
+def main(cli, provider, stores, only, base):
+    names = exercise(cli, provider, base / "names", None)
+    if only and only not in names:
+        raise SystemExit("The parts are " + ", ".join(names))
+    seen = Counter()
+    with ProcessPoolExecutor(BESIDE) as pool:
+        running = {pool.submit(part, cli, provider, base, place, name): (place, name)
+                   for name in ([only] if only else names) for place in stores}
+        for done in as_completed(running):
+            place, name = running[done]
+            try:
+                seen[place] += done.result()
+            except BaseException:
+                print(f"Part {name} failed in {place.split(':')[0] if place else 'a file'}", file=sys.stderr, flush=True)
+                pool.shutdown(cancel_futures=True)
+                raise
+    for place in stores:
+        kind = place.split(":")[0] if place else "a file"
+        assert only or seen[place] >= PLACES, f"{kind}: programs stopped at {seen[place]} places, not {PLACES}"
+        print(f"Batches and failed jobs passed in {kind} with programs that stopped at {seen[place]} places")
 
 
 if __name__ == "__main__":
@@ -819,6 +860,5 @@ if __name__ == "__main__":
     words = sys.argv[1:]
     only = words.pop(words.index("--only") + 1) if "--only" in words else None
     cli, provider, *addresses = [word for word in words if word != "--only"]
-    for place in places(None, addresses):
-        with tempfile.TemporaryDirectory() as directory:
-            exercise(Path(cli).resolve(), Path(provider).resolve(), Path(directory).resolve(), place, only)
+    with tempfile.TemporaryDirectory() as directory:
+        main(Path(cli).resolve(), Path(provider).resolve(), places(None, addresses), only, Path(directory).resolve())
