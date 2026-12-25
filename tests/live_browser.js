@@ -263,7 +263,10 @@ async function plain(browser, scripts) {
     if (scripts) {
         // The policy of this page refuses the script, and each press still works.
         const alone = component(page, "lamp-1").getByRole("button");
-        assert.ok(page.faults.length);
+        // The browser's own event says so. Not each browser writes it to the console.
+        await page.addInitScript(() => document.addEventListener("securitypolicyviolation", event => (window.refused ??= []).push(event.blockedURI)));
+        await page.reload();
+        await until(() => page.evaluate(() => (window.refused ?? []).some(uri => uri.includes("/_live/"))), "the refused script");
         assert.equal(await page.evaluate(() => history.state), null);
         await alone.click();
         assert.equal(await alone.textContent(), "Lamp is true");
