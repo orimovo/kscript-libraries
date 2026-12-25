@@ -15,6 +15,8 @@ from local_packages import application
 
 TESTS = Path(__file__).resolve().parent
 NAMES = ["cache", "calendar", "clock", "random"]
+# Windows can give this interpreter a time one step of 16 ms behind the program's.
+STEP = 50
 # Each needs one import.
 PLAIN = '''import "kscript/clock" as clock
 
@@ -66,7 +68,7 @@ def main():
             check(proc.stdout.splitlines(), began)
 
         def timed(lines, began):
-            assert began <= int(lines[0]) <= time.time() * 1000, (began, lines)
+            assert began <= int(lines[0]) <= time.time() * 1000 + STEP, (began, lines)
             assert str(time.gmtime(int(lines[0]) // 1000).tm_year) in lines[1], lines
 
         def drawn(lines, _):
@@ -77,7 +79,7 @@ def main():
             stamp, key, fraction = lines[0].split()
             assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", stamp), lines
             made = int(key.replace("-", "")[:12], 16)
-            assert re.fullmatch(UUID % "7", key) and began <= made <= time.time() * 1000, (began, lines)
+            assert re.fullmatch(UUID % "7", key) and began <= made <= time.time() * 1000 + STEP, (began, lines)
             assert 0 <= float(fraction) < 1, lines
 
         both("plain.kscript", timed)
