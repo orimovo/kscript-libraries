@@ -7,14 +7,29 @@ fn wordEnd(chars: list, start: int): int {
     return pos
 }
 
-/// Checks LaTeX source of up to 8192 characters for balanced braces, math delimiters and environments, at most 64 levels deep, and returns it unchanged. Throws LatexError on a control character or any structural problem; nothing is executed.
+// One list holds at most 10,000 characters, so the check reads the source
+// through a window that moves along it.
+fn windowAt(source: string, from: int): list<string> => source->slice(from, from + 9000)->chars()->push("")
+
+/// Checks LaTeX source of up to 262144 characters for balanced braces, math delimiters and environments, at most 64 levels deep, and returns it unchanged. Throws LatexError on a control character or any structural problem; nothing is executed.
 export fn docblock(source: string): string {
-    if source.length > 8192 => throw LatexError "Source exceeds 8192 characters"
-    let chars = source->chars()->push("")
+    let size = source.length
+    if size > 262144 => throw LatexError "Source exceeds 262144 characters"
+    // The window starts at `from`, and `more` says that the source goes on past it.
+    var from = 0
+    var chars = windowAt(source, 0)
+    var more = size > 9000
     var stack = []
     var comment = false
     var pos = 0
     while chars[pos] != "" {
+        // Whatever starts here has 1,000 characters of the source in view.
+        if more and pos > 8000 {
+            from += pos
+            chars = windowAt(source, from)
+            more = size - from > 9000
+            pos = 0
+        }
         let char = chars[pos]
         pos += 1
         if not (char >= " " or char in ["\n", "\r", "\t"]) => throw LatexError "Unexpected control character"
@@ -64,6 +79,8 @@ export fn docblock(source: string): string {
                 }
             }
         }
+        // A command, a name or the space before it ran out of the window.
+        if more and chars[pos] == "" => throw LatexError "A command, a name or the space before it is longer than 1000 characters"
         if stack.length > 64 => throw LatexError "Nesting exceeds 64 levels"
     }
     if stack.length != 0 => throw LatexError "Unclosed delimiter or environment"

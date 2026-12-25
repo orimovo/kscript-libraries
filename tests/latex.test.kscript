@@ -11,6 +11,22 @@ fn testRejectsInvalidInput() {
     }
 }
 
+// A long source is one check: a group or environment may be far from its end.
+fn testChecksALongSource() {
+    let text = '\begin{a}{' + ('x \alpha % }' + "\n")->repeat(4000) + '}\end{a}'
+    assert(text.length > 40000 and latex.docblock(text) == text)
+    // A command that lies across the end of a window is still one command.
+    for lead in 7990..8010 {
+        let across = '{' + "y"->repeat(lead) + '\begin{a}\{\end{a}}' + "y"->repeat(2000)
+        assert(latex.docblock(across) == across)
+    }
+    for wrong in ['{' + "y"->repeat(40000), "y"->repeat(40000) + '}', '\\' + "a"->repeat(20000), '\begin' + " "->repeat(20000) + '{a}\end{a}'] {
+        var refused = false
+        try { let _ = latex.docblock(wrong) } catch LatexError { refused = true }
+        assert(refused)
+    }
+}
+
 // Each formula comes back as the same pieces when it is written out and read again.
 fn testWritesWhatItRead() {
     let known = {'x^{2}+\alpha': 'x^2 + \alpha', '\frac12': '\frac{1}{2}', '-1+-2': '-1 + -2', 'f\'\'(x)': 'f\'\'(x)', '1{,}000': '1{,}000', 'α ≤ β': '\alpha \leq \beta',

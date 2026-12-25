@@ -24,7 +24,7 @@ INVALID = [
     r"\begin", r"\begin{}", r"\begin{a}", r"\end{b}", r"\begin{a}\end{A}",
     r"\begin{a}\begin{b}\end{a}\end{b}", r"{\begin{a}}\end{a}",
     r"\begin{a2}\end{a2}", r"\begin{a**}\end{a**}",
-    "{" * 65 + "}" * 65, "x" * 8193,
+    "{" * 65 + "}" * 65, "x" * 262145,
 ]
 
 
@@ -74,7 +74,7 @@ def check(kscript, root):
     probe("")
     cli("lock")
     probe(r"""
-let full = "π"->repeat(8192)
+let full = "π"->repeat(262144)
 assert(latex.docblock(full) == full)
 let nested = '{'->repeat(64) + '}'->repeat(64)
 assert(latex.docblock(nested) == nested)
