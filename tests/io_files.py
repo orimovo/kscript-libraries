@@ -17,10 +17,32 @@ NAMES = "a.txt b.TXT notes.md old/a.txt old/deep/c.log old/deep/ab.txt".split()
 # when it changes any.
 CASES = [
     ("echo io.readTextOrNull('none')\necho io.readTextOrNull('no/file')\necho io.readTextOrNull('a.txt')", EDIT, "null\nnull\na.txt", None),
+    # A first start without the file, and a log that grows.
+    ("let theme = io.readTextOrNull('theme.txt') ?? 'light'\necho theme\nif not io.exists('theme.txt') { io.writeText('theme.txt', 'dark') }\n"
+     "echo io.readTextOrNull('theme.txt') ?? 'light'\nio.appendText('app.log', \"one\\n\")\nio.appendText('app.log', \"two\\n\")\n"
+     "echo io.readText('app.log')->trim()->lines()->join(' ')", EDIT, "light\ndark\none two", [*NAMES, "theme.txt", "app.log"]),
     ("echo io.exists('a.txt')\necho io.exists('old')\necho io.exists('none')", EDIT, "true\ntrue\nfalse", None),
     ('let found = io.info("old/a.txt")\necho "{found?.name} {found?.folder} {found?.size} {(found?.changed ?? 0) > 1}"\necho io.info("none")',
      EDIT, "old/a.txt false 9 true\nnull", None),
     ("echo io.readText('none')", EDIT, "KS_FILE_MISSING", None),
+    # LINES also makes old/log, of 2.8 MB, and old/empty. LONG makes one with a long line.
+    ("// LINES\nvar lines = 0\nvar found = 0\nfor line in io.lines('old/log') {\n    lines += 1\n    if line->endsWith('99') { found += 1 }\n}\n"
+     "echo \"{lines} {found}\"\nfor line in io.lines('old/empty') { echo 'never' }",
+     [*EDIT, "--steps", "50000000", "--deadline", "60"], "60000 600", [*NAMES, "old/log", "old/empty"]),
+    ("// LINES\nfor line in io.lines('old/log') {\n    if line->endsWith(' 3') => break\n    if line->endsWith(' 1') => continue\n    echo line->trim()->split(' ')->last()\n}",
+     EDIT, "0\n2", [*NAMES, "old/log", "old/empty"]),
+    # What the loop writes behind the end is not its own to read.
+    ("var turns = 0\nfor line in io.lines('a.txt') {\n    turns += 1\n    io.appendText('a.txt', \"\\n{line}\")\n}\necho turns\nfor line in io.lines('a.txt') { echo line }",
+     EDIT, "1\na.txt\na.txt", NAMES),
+    ("// LINES\nfor line in io.lines('old/log') { io.replaceText('old/log', 'x') }", EDIT, "KS_FILE_CHANGED", [*NAMES, "old/log", "old/empty"]),
+    ("// LINES\nfor line in io.lines('old/log') { io.delete('old/log') }", EDIT, "KS_FILE_CHANGED", [*NAMES, "old/empty"]),
+    # The longest line has room for the name of its file beside it.
+    ("// LONG 1048000\nfor line in io.lines('old/long') { echo line.length }", EDIT, "3\n1048000", [*NAMES, "old/long"]),
+    ("// LONG 1048577\nfor line in io.lines('old/long') { echo line.length }", EDIT, "KS_VALUE_LIMIT", [*NAMES, "old/long"]),
+    ("// BYTES\nfor line in io.lines('old/raw') { echo line }", EDIT, "KS_UTF8", [*NAMES, "old/raw"]),
+    ("for line in io.lines('none') { echo line }", EDIT, "KS_FILE_MISSING", None),
+    ("for line in io.lines('../data/a.txt') { echo line }", EDIT, "KS_GRANT", None),
+    ("for line in io.lines('a.txt') { echo line }", ["--edit", "data"], "KS_GRANT", None),
     ("io.writeText('a.txt', 'x')", EDIT, "KS_EXISTS", None),
     ("io.replaceText('a.txt', 'x')\nio.appendText('a.txt', 'y')\necho io.readText('a.txt')", EDIT, "xy", NAMES),
     ("io.replaceText('a.txt', 'x')", ["--read", "data", "--write", "data"], "KS_EDIT", None),
@@ -52,9 +74,11 @@ CASES = [
 if os.name != "nt":
     # LINK also makes old/link, which leads out of the granted folder.
     CASES += [
+        ("// LINK\nfor line in io.lines('old/link') { echo line }", EDIT, "KS_GRANT", None),
         ("// LINK\necho io.copy('old', 'new') catch NotCopied => err.name", EDIT, "old", None),
         ('// LINK\nlet found = io.list("old")\necho "{found.items.length} {found.more} {found.skipped}"', EDIT, "2 false 1", None),
         ("// LINK\necho io.readTextOrNull('old/link')", EDIT, "KS_GRANT", None),
+        ("// LINK\necho io.exists('old/link')", EDIT, "KS_GRANT", None),
         ("// LINK\nio.delete('old', all)", EDIT, "KS_GRANT", None),
     ]
 PATTERNS = {
@@ -84,6 +108,11 @@ def fill(app, source):
         (data / "old/link").symlink_to(app / "kscript.json")
     if "// BYTES" in source:
         (data / "old/raw").write_bytes(b"\x89PNG\x00\xff")
+    if "// LONG" in source:
+        (data / "old/long").write_text("abc\n" + "x" * int(source.split()[2]), encoding="utf-8")
+    if "// LINES" in source:
+        (data / "old/log").write_text("".join(f"{'request ' * 5}{n}\n" for n in range(60_000)), encoding="utf-8")
+        (data / "old/empty").touch()
     return data
 
 
@@ -109,7 +138,7 @@ def main():
             subprocess.run([kscript, "lock", "main.kscript"], cwd=app, check=True, capture_output=True, timeout=30)
             commands = [[kscript, "main.kscript"]]
             # A build takes longer than a run. Each kind of call has one here.
-            if index % 4 == 1 or index == len(cases) - 1:
+            if index % 4 == 1 or index == len(cases) - 1 or "--steps" in flags:
                 program.unlink(missing_ok=True)
                 subprocess.run([kscript, "build", "main.kscript", "--out", program], cwd=app, check=True, capture_output=True, timeout=300)
                 commands.append([str(program)])
