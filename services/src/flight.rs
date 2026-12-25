@@ -144,7 +144,7 @@ impl Job {
                 flight.finish(reply)
             }
             Self::Open(fields, flight) => {
-                if let Err(code) = services.outside("http.download") {
+                if let Some(Err(code)) = fields.first().map(|op| services.outside(op)) {
                     return flight.finish(Err(code));
                 }
                 let client = services.client.as_mut().ok_or("denied")?;

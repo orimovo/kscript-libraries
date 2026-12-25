@@ -162,10 +162,12 @@ function registerDebugger(context, { executable, activeFile }) {
         return null;
       }
       // It would hand the script a variable that nobody let it read.
-      const taken = /\$\{env:([^}]*)\}/.exec(JSON.stringify(config));
-      if (taken) {
-        window.showErrorMessage(`A launch configuration cannot use \${env:${taken[1]}}. `
-          + `Add "grants": ["--read-env", "${taken[1]}"], and read it in the script.`);
+      const text = JSON.stringify(config);
+      const at = text.indexOf('${env:');
+      if (at !== -1) {
+        const name = text.slice(at + '${env:'.length).split('}', 1)[0];
+        window.showErrorMessage(`A launch configuration cannot use \${env:${name}}. `
+          + `Add "grants": ["--read-env", "${name}"], and read it in the script.`);
         return null;
       }
       return config;

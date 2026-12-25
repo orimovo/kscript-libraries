@@ -272,6 +272,15 @@ impl Services {
         })
     }
 
+    /// No rollback takes back what `op` does outside the database, so an open
+    /// transaction refuses it and keeps nothing.
+    pub(crate) fn outside(&mut self, op: &str) -> Result<(), &'static str> {
+        match self.database.as_mut().is_some_and(|db| db.refuses(op)) {
+            true => Err(storage::OPEN),
+            false => Ok(()),
+        }
+    }
+
     /// Any frame. Only `http.requestBytes` takes and returns bytes.
     fn answer(
         &mut self,
@@ -295,12 +304,6 @@ impl Services {
             return Err("input");
         }
         self.call(args, flight).map(|values| (values, None))
-    }
-
-    /// Refuses what no rollback takes back while a transaction is open.
-    fn outside(&mut self, op: &str) -> Result<(), &'static str> {
-        let open = self.database.as_mut().is_some_and(|db| db.refuses(op));
-        if open { Err(storage::OPEN) } else { Ok(()) }
     }
 
     /// `flight` is set for a read the host may stop.
