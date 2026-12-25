@@ -83,6 +83,8 @@ struct Written {
 pub struct Packed {
     pub path: PathBuf,
     pub said: Vec<String>,
+    /// The file of `rights.service` that the app carries, by its name.
+    pub carried: Option<String>,
 }
 
 type Result<T> = std::result::Result<T, String>;
@@ -339,8 +341,8 @@ fn secret(value: &serde_json::Value) -> bool {
 // people. tests/app_files.py compares the two.
 
 /// `.env`, `.env.NAME`, `NAME.env`, `.envrc` and the copies that editors and
-/// people make of them. `.env.example` only shows the names, and as a hidden
-/// file stays out. The text is that of the compiler.
+/// people make of them, such as `.envbak`. `.env.example` only shows the names,
+/// and as a hidden file stays out. The text is that of the compiler.
 fn private(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     let name = name
@@ -349,7 +351,14 @@ fn private(name: &str) -> bool {
     let env = |part: &str| {
         let more = part.strip_prefix("env");
         let more = more.map(|more| more.strip_prefix("rc").unwrap_or(more));
-        more.is_some_and(|more| !more.starts_with(char::is_alphabetic))
+        // No word, or one for a copy: `environment` and `envoy` are others.
+        more.is_some_and(|more| {
+            let word = more.split(|c: char| !c.is_alphabetic()).next();
+            matches!(
+                word.unwrap_or_default(),
+                "" | "bak" | "backup" | "old" | "orig" | "copy" | "save" | "swp" | "tmp"
+            )
+        })
     };
     name != ".env.example" && name.split('.').skip(1).any(env)
 }
@@ -371,7 +380,7 @@ fn local_path(path: &str) -> bool {
 
 fn withheld(name: &str) -> String {
     format!(
-        "{name} holds settings that are not for other people. Everybody who gets the app can read its files, so leave it out of \"files\""
+        "{name} holds settings that are not for other people. Everybody who gets the app can read its files, so it does not go into one"
     )
 }
 
@@ -392,7 +401,7 @@ fn chosen(given: &str) -> Result<&str> {
     }
     if name.split('/').any(|part| part.starts_with('.')) {
         return Err(format!(
-            "{given} is hidden, and hidden files do not go into an app. Leave it out of \"files\""
+            "{given} is hidden, and hidden files do not go into an app"
         ));
     }
     Ok(name)
@@ -408,11 +417,15 @@ fn stopped(name: &str, stop: Stop) -> String {
     }
 }
 
+/// A name as it is said.
+fn clean(name: &str) -> String {
+    name.replace(|c: char| c.is_control() || turns(c), "?")
+}
+
 /// Says which files stayed out, by name.
 fn left(names: &[String]) -> Option<String> {
     const NAMED: usize = 10;
-    let clean = |name: &String| name.replace(|c: char| c.is_control() || turns(c), "?");
-    let first: Vec<_> = names.iter().take(NAMED).map(clean).collect();
+    let first: Vec<_> = names.iter().take(NAMED).map(|name| clean(name)).collect();
     let more = match names.len().saturating_sub(NAMED) {
         0 => String::new(),
         more => format!(" and {more} more"),
@@ -457,11 +470,18 @@ impl Copied {
         })
     }
 
-    /// A name of "files": each part of it is on the disk exactly like that.
+    /// A name of "files", with all that is in it when it is a folder.
     fn listed(&mut self, given: &str, name: &str, to: &Path) -> Result<()> {
+        let at = self.reach("files", given, name)?;
+        self.all(at, to, name)
+    }
+
+    /// Goes to what a setting names. Each part of it is on the disk exactly
+    /// like that.
+    fn reach(&self, setting: &str, given: &str, name: &str) -> Result<Place> {
         let missing = || {
             format!(
-                "There is no {given}, spelt exactly like this, which \"files\" in \"app\" names"
+                "There is no {given}, spelt exactly like this, which \"{setting}\" in \"app\" names"
             )
         };
         let mut at = self.project.clone();
@@ -484,7 +504,7 @@ impl Copied {
                 at.enter().map_err(|stop| stopped(given, stop))?;
             }
         }
-        self.all(at, to, name)
+        Ok(at)
     }
 
     /// `at` is reached from the held project folder, and so is all below it.
@@ -533,34 +553,50 @@ impl Copied {
             .fold(self.root.clone(), |path, part| path.join(part))
     }
 
+    fn open(&self, at: &Place, name: &str, seen: &fs::Metadata) -> Result<fs::File> {
+        held::open(at, &self.named(name), seen).map_err(|stop| stopped(name, stop))
+    }
+
     /// Copies what is open, and nothing that took the name since it was seen.
     fn one(&mut self, at: &Place, to: &Path, name: &str, seen: &fs::Metadata) -> Result<()> {
-        let file = held::open(at, &self.named(name), seen).map_err(|stop| stopped(name, stop))?;
+        let file = self.open(at, name, seen)?;
         // Listed twice.
         if !self.names.insert(name.to_owned()) {
             return Ok(());
-        }
-        let full = || "The \"files\" of an app have up to 512 MB together".to_owned();
-        if seen.len() > self.room {
-            return Err(full());
         }
         if let Some(folder) = to.parent() {
             fs::create_dir_all(folder).map_err(|_| fault(name))?;
         }
         let mut copy = fs::File::create_new(to).map_err(|_| fault(name))?;
+        self.send(&file, &mut copy, name, seen)?;
+        let kept = file.metadata().map_err(|_| fault(name))?.permissions();
+        copy.set_permissions(kept).map_err(|_| fault(name))
+    }
+
+    /// Sends the bytes of an open file on, as far as there is room.
+    fn send(
+        &mut self,
+        file: &fs::File,
+        to: &mut dyn io::Write,
+        name: &str,
+        seen: &fs::Metadata,
+    ) -> Result<()> {
+        let full = || "The \"files\" of an app have up to 512 MB together".to_owned();
+        if seen.len() > self.room {
+            return Err(full());
+        }
         // It can have grown since its length was asked.
         let most = self.room.saturating_add(1);
-        let length = io::copy(&mut io::Read::take(&file, most), &mut copy);
+        let length = io::copy(&mut io::Read::take(file, most), to);
         let length = length.map_err(|_| fault(name))?;
         self.room = self.room.checked_sub(length).ok_or_else(full)?;
         // Nor did it change until its last byte was read.
-        if !held::unchanged(&file, seen) {
+        if !held::unchanged(file, seen) {
             return Err(stopped(name, Stop::Changed));
         }
         #[cfg(unix)]
         self.read.push((name.to_owned(), held::state(seen)));
-        let kept = file.metadata().map_err(|_| fault(name))?.permissions();
-        copy.set_permissions(kept).map_err(|_| fault(name))
+        Ok(())
     }
 
     /// Looks at every file by its name once more, a moment after the last one
@@ -575,6 +611,25 @@ impl Copied {
         }
         Ok(())
     }
+}
+
+/// The one file that another setting names, checked as a listed one.
+fn only(root: &Path, setting: &str, given: &str) -> Result<Vec<u8>> {
+    let mut copied = Copied::new(root)?;
+    let name = chosen(given)?;
+    let at = copied.reach(setting, given, name)?;
+    let meta = held::look(&at).map_err(|stop| stopped(name, stop))?;
+    if name != given || !meta.is_file() {
+        return Err(format!(
+            "{given} is not a file, and \"{setting}\" in \"app\" names one"
+        ));
+    }
+    let file = copied.open(&at, name, &meta)?;
+    let mut bytes = vec![];
+    copied.send(&file, &mut bytes, name, &meta)?;
+    #[cfg(unix)]
+    copied.look_again()?;
+    Ok(bytes)
 }
 
 fn fault(name: &str) -> String {
@@ -665,15 +720,24 @@ pub fn pack(asked: Asked) -> Result<Packed> {
         None => icon::read(DEFAULT_ICON).ok_or("The KScript icon is missing")?,
     };
     let mut said = vec![];
+    let mut carried = None;
     let settings = match &rights.service {
         Some(given) => {
-            let bytes = load(&inside(&asked.root, given, "service")?)?;
+            let bytes = only(&asked.root, "service", given)?;
             let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| {
                 format!("{given} holds the settings of kscript-services, and is not JSON")
             })?;
-            if secret(&value) {
-                said.push(format!("Careful: {given} holds a password or the address of a database with one. Everybody who gets the app can read it."));
-            }
+            // One line, as these settings often hold a password.
+            let holds = if secret(&value) {
+                ", with a password or the address of a database with one in it"
+            } else {
+                ""
+            };
+            said.push(format!(
+                "Careful: {} goes into the app{holds}. Everybody who gets the app can read it.",
+                clean(given)
+            ));
+            carried = Some(given.clone());
             let service = asked.service.as_deref().ok_or(
                 "The right \"service\" needs kscript-services. Give it with --service PATH",
             )?;
@@ -757,7 +821,11 @@ pub fn pack(asked: Asked) -> Result<Packed> {
     if target.system != app::SYSTEM {
         lines.push("Not tried on this computer, as it is for another system.".into());
     }
-    Ok(Packed { path, said: lines })
+    Ok(Packed {
+        path,
+        said: lines,
+        carried,
+    })
 }
 
 struct Parts<'a> {
@@ -936,6 +1004,84 @@ mod tests {
                 program,
             })
         }
+    }
+
+    /// The same table as in kscript-lang: tests/app_files.py compares the two.
+    #[test]
+    fn a_name_of_settings_is_known_in_every_form() {
+        let table: Value =
+            serde_json::from_str(include_str!("../tests/settings_names.json")).unwrap();
+        for (key, settings) in [("settings", true), ("other", false)] {
+            for name in table[key].as_array().unwrap() {
+                let name = name.as_str().unwrap();
+                assert_eq!(private(name), settings, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_services_file_is_checked_as_a_listed_file_and_said() {
+        let project = Project::new("services");
+        for name in [
+            "service.json",
+            "in/service.json",
+            ".service.json",
+            "prod.env",
+            "prod.envbak",
+            "twice.json",
+            "away/key",
+        ] {
+            project.put(name);
+            fs::write(project.0.join(name), "{}").unwrap();
+        }
+        fs::hard_link(project.0.join("twice.json"), project.0.join("second")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("service.json", project.0.join("linked.json")).unwrap();
+        let given = |name: &str| project.pack(json!({"rights": {"service": name}}));
+        // With a password in it or without, one line names the file.
+        for text in ["{}", "{\"password\": \"made-up\"}"] {
+            fs::write(project.0.join("service.json"), text).unwrap();
+            let done = given("service.json").unwrap();
+            assert_eq!(done.carried.as_deref(), Some("service.json"), "{text}");
+            let lines = done
+                .said
+                .iter()
+                .filter(|line| line.contains("service.json"));
+            assert_eq!(lines.count(), 1, "{text}");
+            let kept = fs::read(project.0.join("dist/Notes/app/service.json")).unwrap();
+            assert_eq!(kept, text.as_bytes());
+        }
+        assert!(given("in/service.json").is_ok());
+        assert_eq!(project.pack(json!({})).unwrap().carried, None);
+        for name in [
+            ".service.json",
+            "prod.env",
+            "prod.envbak",
+            "twice.json",
+            "Service.json",
+            "none.json",
+            "in",
+            "linked.json",
+            "../service.json",
+        ] {
+            assert!(given(name).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_second_name_made_while_the_services_file_is_read_stops_the_build() {
+        let project = Project::new("serving");
+        project.put("away/other");
+        fs::write(project.0.join("service.json"), "{}").unwrap();
+        AT.set(project.0.clone());
+        OPEN.set(|file| {
+            if file.ends_with("service.json") {
+                fs::hard_link(at("service.json"), at("away/second")).unwrap();
+            }
+        });
+        let done = project.pack(json!({"rights": {"service": "service.json"}}));
+        OPEN.set(|_| {});
+        assert!(done.is_err());
     }
 
     #[test]
