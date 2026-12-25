@@ -11,8 +11,7 @@ let site = base->run(as: site, entry: "web.kscript")
 let local = site->provide([environment.mySql, environment.mailpit])->check("/up")
 let staging = environment.block("staging", local)->without([environment.mailpit])->run(in: environment.docker, port: 9090)
 let image = "registry.example.org/team/shop@sha256:" + "a"->repeat(64)
-let pin = "registry.example.org/team/mailpit@sha256:" + "b"->repeat(64)
-let dev = site->provide([environment.mailpit], images: {mailpit: pin})
+let dev = site->provide(environment.postgres, database: "shop")
 let launch = dev->steps(before: [["prepare", "two words"]], after: ["cleanup"])
 let destination = docker.deploy("staging", docker.target(staging, image))
 let ready = staging->deploy(to: destination)
@@ -20,36 +19,66 @@ let ready = staging->deploy(to: destination)
 
 A new setup selects the host and the application's entry script. Sites default to port 8080. Changing the process kind resets its port, restart policy and health check. Check intervals and timeouts use seconds. Use `env(set: ..., require: ..., file: ...)` for string values, required names and a project-local file name. Pass nonempty variable names to `missing` as the available set. Keep secret values out of declarations. Explicit `config` maps merge recursively over provider defaults.
 
-`provide` supplies connection settings and required variable names for MySql, MariaDb, Postgres, Redis, Valkey, Mailpit, Meilisearch and RustFS. Settings use loopback for `host` and service names for `docker`. Provider constants are lower camelCase, such as `environment.mySql` and `environment.rustFs`. The last provider for a connection wins. Without an image, the application connects to an existing service.
+`provide` supplies connection settings and required variable names for MySql, MariaDb, Postgres, Redis, Valkey, Mailpit, Meilisearch and RustFS. Settings use loopback for `host` and service names for `docker`. Provider constants are lower camelCase, such as `environment.mySql` and `environment.rustFs`. The last provider for a connection wins. Each service starts with a checked image, and `external: true` says that it runs elsewhere.
 
 ## Environment files
 
-In `environments.kscript`, each named environment applies its steps to a setup. With a compiler that lowers named builder steps, list the calls inside the block, such as `environment local(default) { run(as: site, port: 8080) provide(mailpit, image: pin) }`. Otherwise chain them in `fn build(setup: Setup) => setup->run(...)->provide(...)`. A child named with `extends:` starts from its parent's setup.
+In `environments.kscript`, each named environment applies its steps to a setup. With a compiler that lowers named builder steps, list the calls inside the block, such as `environment local(default) { run(as: site, port: 8080) provide(mailpit) }`. Otherwise chain them in `fn build(setup: Setup) => setup->run(...)->provide(...)`. A child named with `extends:` starts from its parent's setup.
 
-`provide` and `without` take one provider or a list. `provide(mailpit, image: pin)` is the same as `provide([mailpit], images: {mailpit: pin})`. `check` takes whole-second durations such as `every: 30s` or `every: 1m30s`, or a number of seconds. `1500ms` is rejected.
+`provide` and `without` take one provider or a list. `provide(mailpit, image: pin)` is the same as `provide([mailpit], images: {mailpit: pin})`, for an image of your own. `check` takes whole-second durations such as `every: 30s` or `every: 1m30s`, or a number of seconds. `1500ms` is rejected.
 
 ## Local services and steps
 
-Pass digest-pinned images keyed by provider name to `provide` for managed sidecars. A child inherits those pins and recomputes its database name. Repeating `provide` for a provider without its pin returns it to external management. Use `without` to remove the provider, its generated service and its requirements. Published ports bind to loopback. A host port can only be assigned once.
+```text
+environment local {
+    run(as: site, entry: "web.kscript", port: 8080)
+    provide([postgres, mailpit], database: "shop")
+}
+```
 
-Choose reviewed images with a default command that configures the service from its environment and includes the indicated readiness executable. The example digests are placeholders.
+```sh
+export DATABASE_PASSWORD="$(openssl rand -hex 32)"
+kscript run --env local --docker "$(realpath "$(command -v docker)")" --pass-env DATABASE_PASSWORD
+```
 
-| Provider | Loopback ports | Required environment names | Readiness |
-| --- | --- | --- | --- |
-| MySql | 3306 | MYSQL_PASSWORD, MYSQL_ROOT_PASSWORD | mysqladmin ping |
-| MariaDb | 3306 | MARIADB_PASSWORD, MARIADB_ROOT_PASSWORD | healthcheck.sh |
-| Postgres | 5432 | POSTGRES_PASSWORD | pg_isready |
-| Redis | 6379 | REDIS_PASSWORD | redis-ready |
-| Valkey | 6379 | VALKEY_PASSWORD | valkey-ready |
-| Mailpit | 1025, 8025 | none | /mailpit readyz |
-| Meilisearch | 7700 | MEILI_MASTER_KEY | curl /health |
-| RustFS | 9000, 9001 | RUSTFS_ACCESS_KEY, RUSTFS_SECRET_KEY | curl /health |
+This fetches each image that is missing, starts it, waits until it answers and then starts the application. The images are [pinned by digest](src/images.kscript), with the version and the date they were read. `kscript run --env local --plan` shows each `docker pull` first.
 
-Redis and Valkey require images that enforce authentication using the named password and provide a readiness executable that checks an authenticated ping. Stock images may ignore those variables. Verify both requirements before granting Docker access. Database root passwords belong only to the sidecar. The application's `missing` check covers its own required names.
+| Write | For |
+| --- | --- |
+| `provide(postgres)` | The checked image |
+| `provide(postgres, image: pin)` | An image of your own, with a digest |
+| `provide(postgres, external: true)` | A service that runs elsewhere already |
+| `provide(postgres, database: "shop")` | The name of the database. Without it the name of the environment |
+| `without(postgres)` | Leaving out one that the parent has |
 
-For a custom sidecar, use `service(name: "db", image: pin, ports: ["15432:5432"], command: ["server"], ready: ["probe"], data: "/data", memory: "128m", readOnly: true, variables: {MODE: "dev"}, required: ["DB_PASSWORD"])`. The data path is a persistent named volume's absolute mount point inside the container. Supply nonsecret literal values via `variables` and credential names via `required`. Keep credentials out of commands and readiness probes.
+| Provider | Loopback ports | Secrets that you give |
+| --- | --- | --- |
+| Postgres | 5432 | `DATABASE_PASSWORD`, for the user `app` |
+| MySql, MariaDb | 3306 | `DATABASE_PASSWORD`, `DATABASE_ROOT_PASSWORD` |
+| Redis | 6379 | `REDIS_PASSWORD` |
+| Valkey | 6379 | `VALKEY_PASSWORD` |
+| Mailpit | 1025, 8025 | none |
+| Meilisearch | 7700 | `MEILI_MASTER_KEY` |
+| RustFS | 9000, 9001 | `RUSTFS_ACCESS_KEY`, `RUSTFS_SECRET_KEY` |
 
-Use `steps` to append ordered commands before launch and after shutdown. Use argument lists to preserve spaces. No shell expands commands. Review `kscript run --plan` before granting each trusted executable with `--step-exec ABSOLUTE_PATH`, Docker with `--docker ABSOLUTE_PATH` and each required host variable with `--pass-env KEY`. The local launch plan does not change deployment. The Docker deployment provider accepts image-only custom sidecars.
+- A secret is a file in the container, `/run/secrets/NAME`. It is in no command, no variable and no `docker inspect`. The root password goes only to the database.
+- Each container runs without root and with a read-only disk. Its data stays in a volume, and a password does not change with a new value of the variable. ⚠️ Another version line of a database needs its data moved first.
+
+A service of your own:
+
+```text
+service(
+    name: "search", image: pin, user: "1000:1000", ports: ["9200:9200"], data: "/data", temp: ["/var/run"],
+    variables: {MODE: "single"}, secretFiles: {SEARCH_KEY_FILE: "SEARCH_KEY"},
+    command: ["server"], ready: ["probe"], memory: "512m"
+)
+```
+
+`secretFiles` puts the path of the file in a variable. A name in `variables` that ends in `PASSWORD`, `SECRET`, `TOKEN` or `KEY` is refused, because the plan shows its value. `data` is kept between starts, `temp` is memory.
+
+To renew the images run `python3 -B tools/images.py --renew`. It asks the registry for a digest, never downloads an image and never leaves the line of versions.
+
+Use `steps` to append ordered commands before launch and after shutdown. Use argument lists to preserve spaces. No shell expands commands. Review `kscript run --plan` before granting each trusted executable with `--step-exec ABSOLUTE_PATH`, Docker with `--docker ABSOLUTE_PATH` and each required host variable with `--pass-env KEY`. A deployment to [Docker](../../providers/kscript-docker/README.md) or to [a server of your own](../../providers/kscript-server/README.md#a-database-beside-the-application) starts the same services. Other targets stop with an error, and need `external: true`.
 
 Use `run(as: site, reload: true)` for a single-worker development site. Valid application edits take effect on the next request without restarting services. Invalid changes leave the previous program running. Explicit script runs skip the lifecycle. A managed launch starts services, checks readiness and runs startup steps. On application exit or graceful site shutdown, the host runs shutdown steps and stops containers in reverse order. Persistent data volumes remain. See the [managed site example](https://github.com/orimovo/kscript-lang/tree/main/examples/run/managed).
 
