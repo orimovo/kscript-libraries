@@ -41,8 +41,7 @@ INVENTORY = {
     5: "mail migration",
     6: "component document",
     7: "queue",
-    9: "auth",
-    10: "routes",
+    10: "auth routes",
 }
 # The files that an example saves, and how they start.
 SAVES = {"word:1": {"birds.docx": b"PK"}, "zip:1": {"may.zip": b"PK"}, "invoice:1": {"invoice.pdf": b"%P", "invoice.docx": b"PK"}}

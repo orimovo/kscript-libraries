@@ -182,7 +182,7 @@ From 0.1.0-rc.26, for the [passkeys of kscript/auth](../libraries/kscript-auth/R
 | --- | --- |
 | `site` | The public HTTPS origin of the application, the same as `http.origin` in its `kscript.json`. Default: the site of `mail`. Two different ones are refused. `http://localhost` is for one computer, with any port, and never with a mail service |
 | `name` | What the device shows. Default: the host of the site |
-| `domain` | A parent of the host, such as `notebook.example` for `https://app.notebook.example`. ⚠️ Every site under it can ask for these passkeys, and a change of it makes all of them useless. Never a name such as `com` |
+| `domain` | A parent of the host, such as `notebook.example` for `https://app.notebook.example`. ⚠️ Every site under it can ask for these passkeys, and a change of it makes all of them useless. Never a name such as `com`, which is refused, or `co.uk`, which the provider takes and every browser refuses |
 | `recoveryHours` | How long the link for a lost passkey waits, 1 to 168. Default 24. The address gets a mail at the start, and its owner has this long to say no |
 
 | Case | What the provider does |

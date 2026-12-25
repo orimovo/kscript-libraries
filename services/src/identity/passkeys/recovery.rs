@@ -14,7 +14,9 @@ const OPEN_SECONDS: i64 = 86_400;
 const SPARE_SECONDS: i64 = 3600;
 
 /// A question that somebody stopped keeps its row, so that the next one has to
-/// wait. Nothing matches this mark.
+/// wait. Only the browser that stopped it can ask at once: it had the mail, and
+/// a stranger who always asks first could keep the owner out for ever otherwise.
+/// Nothing matches this mark.
 const STOPPED: &str = "stopped ";
 
 macro_rules! waiting {
@@ -92,11 +94,12 @@ impl Identity {
                 params![digest(&next), digest(secret), life],
             )
             .map_err(|_| "storage")?;
-        self.padded(|auth| codes::unseen(auth.start_recovery(&next, &email, wait)))?;
+        self.padded(|auth| codes::unseen(auth.start_recovery(secret, &next, &email, wait)))?;
         Ok(vec![next, life.to_string()])
     }
 
-    fn start_recovery(&mut self, secret: &str, email: &str, wait: i64) -> Reply {
+    /// `before` is the session that the browser asked with, `secret` its new one.
+    fn start_recovery(&mut self, before: &str, secret: &str, email: &str, wait: i64) -> Reply {
         let dir = self.outbox.clone().ok_or("denied")?;
         let tx = self
             .db
@@ -109,9 +112,9 @@ impl Identity {
                         u.verified_at IS NOT NULL AND EXISTS(SELECT 1 FROM passkeys WHERE user_id=u.id)
                         AND NOT EXISTS(SELECT 1 FROM passkey_recoveries WHERE user_id=u.id AND ",
                     waiting!(),
-                    ") FROM users u WHERE u.address=?1"
+                    " AND NOT (digest LIKE 'stopped %' AND bound=?3)) FROM users u WHERE u.address=?1"
                 ),
-                params![email, NO_PASSWORD],
+                params![email, NO_PASSWORD, digest(before)],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()
@@ -155,7 +158,7 @@ impl Identity {
         Ok(vec![])
     }
 
-    /// "This was not me", from any browser. Nobody can ask again until the
+    /// "This was not me", from any browser. No other one can ask again until the
     /// stopped one would have ended.
     pub(super) fn stop_recovery(&mut self, secret: &str, code: &str) -> Reply {
         self.visit(secret)?;
@@ -176,8 +179,9 @@ impl Identity {
                 .map_err(|_| "storage")?;
             let key = stopped.ok_or("credentials")?;
             tx.execute(
-                "UPDATE passkey_recoveries SET digest=?2||digest,stop=?2||stop WHERE digest=?1",
-                [key.as_str(), STOPPED],
+                "UPDATE passkey_recoveries SET digest=?2||digest,stop=?2||stop,bound=?3
+                 WHERE digest=?1",
+                [key.as_str(), STOPPED, &digest(secret)],
             )
             .map_err(|_| "storage")?;
             Ok((vec![], vec![(Purpose::Recover, key)]))

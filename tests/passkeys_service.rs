@@ -1097,6 +1097,15 @@ fn whoever_proves_the_address_ends_the_passkeys_of_a_squatter() {
 /// The two codes of the mail for a lost passkey.
 fn asked(store: &Store, auth: &mut Identity, address: &str) -> (Page, Option<(String, String)>) {
     let guest = Page::guest(auth);
+    asked_by(&guest, store, auth, address)
+}
+
+fn asked_by(
+    guest: &Page,
+    store: &Store,
+    auth: &mut Identity,
+    address: &str,
+) -> (Page, Option<(String, String)>) {
     let next = guest.passkey(auth, "ask", &[address]).unwrap();
     // The new session outlives the wait and the day after it.
     assert!(next[1].parse::<i64>().unwrap() > 48 * 3600);
@@ -1255,6 +1264,38 @@ fn the_owner_stops_a_recovery() {
     store.sql(LATER);
     store.sql(LATER);
     assert!(asked(&store, auth, JO).1.is_some());
+}
+
+#[test]
+fn a_stranger_who_asks_first_does_not_keep_the_owner_out() {
+    let store = Store::new();
+    let auth = &mut store.shop();
+    let mut lost = Device::new();
+    sign_up(auth, &mut lost, JO);
+    store.sql("UPDATE users SET verified_at=1");
+    let (stranger, codes) = asked(&store, auth, JO);
+    let (theirs, stop) = codes.unwrap();
+    let owner = Page::guest(auth);
+    owner.passkey(auth, "stop", &[&stop]).unwrap();
+    // The stranger has to wait, also in the browser that asked first.
+    assert!(asked_by(&stranger, &store, auth, JO).1.is_none());
+    assert!(asked(&store, auth, JO).1.is_none());
+    // The owner proved the mailbox. It is a new question with its own day.
+    let (page, codes) = asked_by(&owner, &store, auth, JO);
+    let (code, stop) = codes.unwrap();
+    let left = call(auth, &["auth.passkey.wait", &page.secret, &code]).unwrap();
+    assert!(left[0].parse::<i64>().unwrap() > 86_300);
+    assert!(page.options(auth, &["recover", &code]).is_err());
+    assert!(asked(&store, auth, JO).1.is_none());
+    // Whoever stops this one gets the turn, and nobody before.
+    let next = Page::guest(auth);
+    next.passkey(auth, "stop", &[&stop]).unwrap();
+    assert!(asked_by(&page, &store, auth, JO).1.is_none());
+    let (page, codes) = asked_by(&next, &store, auth, JO);
+    let code = codes.unwrap().0;
+    store.sql(LATER);
+    assert!(page.options(auth, &["recover", &theirs]).is_err());
+    assert!(page.options(auth, &["recover", &code]).is_ok());
 }
 
 #[test]

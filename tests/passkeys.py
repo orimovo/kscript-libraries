@@ -170,7 +170,7 @@ def without_a_password(address, provider):
     fake = Device(SITE)
     fake.id, fake.handle = phone.id, phone.handle
     Page(address).sign_in(fake, 403)
-    # An address has one account, and nobody hears that it is taken.
+    # An address has one account. The answer is the one of any refusal.
     Page(address).sign_up(Device(SITE), "JO@example.test", 403)
 
     # A second one, of the RSA kind.
@@ -229,16 +229,16 @@ def lost(address, provider, jo, laptop):
     reader.post("/stop-recovery", path=links[1], code=stop)
     thief.open(links[0], 403)
     day = "UPDATE passkey_recoveries SET created_at=created_at-86400,opens_at=opens_at-86400,expires_at=expires_at-86400"
-    provider.sql(day)
-    thief.open(links[0], 403)
-    provider.sql(day)
-
-    # Jo asks, waits a day and comes back to the same browser.
-    mine = Page(address)
+    # Nobody else can ask at once. Jo read the mail, so Jo can, and waits a day.
+    for other in (thief, Page(address)):
+        other.post("/ask-lost", path="/recover-account", address="jo@example.test")
+    assert provider.mails("recover") == []
+    mine = reader
     mine.post("/ask-lost", path="/recover-account", address="Jo@Example.test")
     (message,) = provider.mails("recover")
     link, code = message["link"].removeprefix(SITE), message["code"]
     provider.sql(day)
+    thief.open(links[0], 403)
     new = Device(SITE)
     answer = new.create(mine.options("/recover-account", link))
     mine.post("/recover-account", path=link, code=code, answer=answer)
