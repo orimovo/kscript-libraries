@@ -21,7 +21,7 @@ export struct Row { cells: list<Cell> }
 export struct Block { kind: Kind, depth: int, level: int, id: string, label: string, loose: bool, text: string, spans: list<Span>, rows: list<Row> }
 
 // `refs` has the link definitions of the text, `[name]: /address "title"`, by their names.
-struct Options { headingIds: bool = false, ownHosts: list<string>? = null, tableClass: string? = null, anyAddress: bool = false, extras: bool = false, math: bool = false, refs: map = {} }
+struct Options { headingIds: bool = false, ownHosts: list<string>? = null, tableClass: string? = null, anyAddress: bool = false, extras: bool = false, math: bool = false, refs: map = {}, anyLinks: bool = false, keepHtml: bool = false }
 
 // A piece of a line: text, `code`, a `picture`, a line end, or a mark or link
 // that holds the pieces after it, up to `close`.
@@ -47,7 +47,7 @@ view Blocks(page: Page, parent: int, tight: bool) {
 
 view Part(page: Page, at: int, block: Raw, tight: bool) {
     ```html
-    <k:match block.kind><k:case "text" /><k:if tight>{Task(block.label)}{Words(block.text, page.options)}<k:else /><p>{Task(block.label)}{Words(block.text, page.options)}</p></k:if><k:case "item" /><k:if (block.label == "")><li>{Blocks(page, at, tight)}</li><k:else /><li value="{block.label}">{Blocks(page, at, tight)}</li></k:if><k:case "bullets" /><ul>{Blocks(page, at, not page.loose->has("{at}"))}</ul><k:case "numbers" /><ol>{Blocks(page, at, not page.loose->has("{at}"))}</ol><k:case "quote" /><blockquote>{Blocks(page, at, false)}</blockquote><k:case "heading" />{Heading(block.label, page.ids->get("{at}"), Words(titled(block, page), page.options))}<k:case "code" /><k:if (block.label == "$$" and page.options.math)>{Formula(block.text->trim())}<k:else />{Code(block.text, block.label)}</k:if><k:case "rule" /><hr><k:case "table" />{Wide(page.options.tableClass, Table(block.text->split("\n"), block.label, page.options))}</k:match>
+    <k:match block.kind><k:case "html" />{block.text}<k:case "text" /><k:if tight>{Task(block.label)}{Words(block.text, page.options)}<k:else /><p>{Task(block.label)}{Words(block.text, page.options)}</p></k:if><k:case "item" /><k:if (block.label == "")><li>{Blocks(page, at, tight)}</li><k:else /><li value="{block.label}">{Blocks(page, at, tight)}</li></k:if><k:case "bullets" /><ul>{Blocks(page, at, not page.loose->has("{at}"))}</ul><k:case "numbers" /><ol>{Blocks(page, at, not page.loose->has("{at}"))}</ol><k:case "quote" /><blockquote>{Blocks(page, at, false)}</blockquote><k:case "heading" />{Heading(block.label, page.ids->get("{at}"), Words(titled(block, page), page.options))}<k:case "code" /><k:if (block.label == "$$" and page.options.math)>{Formula(block.text->trim())}<k:else />{Code(block.text, block.label)}</k:if><k:case "rule" /><hr><k:case "table" />{Wide(page.options.tableClass, Table(block.text->split("\n"), block.label, page.options))}</k:match>
     ```
 }
 
@@ -134,7 +134,7 @@ view Drawn(line: Line) {
 
 view Pieces(line: Line, from: int, to: int) {
     ```html
-    <k:for at in outer(line.ends, from, to)><k:let span = line.spans[at] /><k:match span.kind><k:case "text" />{span.text}<k:case "strong" /><strong>{Pieces(line, at + 1, line.ends[at])}</strong><k:case "em" /><em>{Pieces(line, at + 1, line.ends[at])}</em><k:case "del" /><del>{Pieces(line, at + 1, line.ends[at])}</del><k:case "code" /><code>{span.text}</code><k:case "formula" />{Shown(span.kind, span.text)}<k:case "display" />{Shown(span.kind, span.text)}<k:case "break" /><br><k:case "mail" /><a href="{span.url}">{span.text}</a><k:case "keyword" /><span class="keyword">{span.text}</span><k:case "picture" /><k:if (span.title == "")><img src="{span.url}" alt="{span.text}"><k:else /><img src="{span.url}" alt="{span.text}" title="{span.title}"></k:if><k:else />{Link(span, Pieces(line, at + 1, line.ends[at]))}</k:match></k:for>
+    <k:for at in outer(line.ends, from, to)><k:let span = line.spans[at] /><k:match span.kind><k:case "text" />{span.text}<k:case "strong" /><strong>{Pieces(line, at + 1, line.ends[at])}</strong><k:case "em" /><em>{Pieces(line, at + 1, line.ends[at])}</em><k:case "del" /><del>{Pieces(line, at + 1, line.ends[at])}</del><k:case "code" /><code>{span.text}</code><k:case "formula" />{Shown(span.kind, span.text)}<k:case "display" />{Shown(span.kind, span.text)}<k:case "break" /><br><k:case "raw" />{span.text}<k:case "mail" /><a href="{span.url}">{span.text}</a><k:case "keyword" /><span class="keyword">{span.text}</span><k:case "picture" /><k:if (span.title == "")><img src="{span.url}" alt="{span.text}"><k:else /><img src="{span.url}" alt="{span.text}" title="{span.title}"></k:if><k:else />{Link(span, Pieces(line, at + 1, line.ends[at]))}</k:match></k:for>
     ```
 }
 
@@ -145,6 +145,53 @@ view Link(link: Piece, body: view.Html) {
 }
 
 fn letters(): string => "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+// The characters of an address. No space, quote, `<`, `\`, `;` or `@`.
+fn webCharacters(): string => "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_~:/?#=&+%()[]"
+
+// Whether each `(` and `[` has its pair, in order.
+fn paired(url: string): bool {
+    var open: list<string> = []
+    for char in url->chars() {
+        if char == "(" or char == "[" { open->push(char) }
+        if char == ")" or char == "]" {
+            if open.length == 0 or open->pop() != (char == ")" ? "(" : "[") => return false
+        }
+    }
+    return open.length == 0
+}
+
+fn hexDigit(char: string): int => "0123456789abcdef"->chars()->indexOf(char->lower())
+
+// The address as a server may read it: each `%` code undone, and again while
+// codes are left. Only the characters that matter are kept as themselves. Null
+// for a broken code, or one of a control character or `\`.
+fn decoded(url: string): string? {
+    var text = url
+    for turn in 0..400 {
+        let parts = text->split("%")
+        if parts.length == 1 => return text
+        var out = parts[0]
+        var undone = false
+        for part in parts->skip(1) {
+            let high = part.length < 2 ? -1 : hexDigit(part->slice(0, 1))
+            let low = part.length < 2 ? -1 : hexDigit(part->slice(1, 2))
+            if high < 0 or low < 0 {
+                // A `%` that was itself written with a code may stand alone.
+                if turn == 0 => return null
+                out += "%" + part
+                continue
+            }
+            let code = high * 16 + low
+            if code < 32 or code == 127 or code == 92 => return null
+            out += (code == 37 ? "%" : code == 47 ? "/" : code == 58 ? ":" : "x") + part->slice(2)
+            undone = true
+        }
+        if not undone => return out
+        text = out
+    }
+    return null
+}
 
 // Only a literal site path, a fragment, a plain mail address or an HTTPS URL
 // with a simple host can become an href. Never feed substituted text back through the parser.
@@ -167,11 +214,34 @@ fn destination(url: string): bool {
             and not host->startsWith(".") and not host->endsWith(".") and not host->contains("..")
             and address->before("@")->containsOnly(names + "_+") and host->containsOnly(names)
     }
-    if not url->containsOnly(names + "_~:/?#=&+") { return false }
-    if url->startsWith("/") { return not url->startsWith("//") }
-    if not url->startsWith("https://") { return false }
-    let host = url->slice(8)->before("/")->before("?")->before("#")
-    return host != "" and host->containsOnly(names) and not host->startsWith(".") and not host->contains("..")
+    if not url->containsOnly(webCharacters()) or not paired(url) { return false }
+    let read = decoded(url)
+    if read == null { return false }
+    if url->startsWith("/") { return not read->startsWith("//") }
+    return url->startsWith("https://") and hosted(url->slice(8))
+}
+
+// Whether what follows `//` starts with a simple host: no name, password or port.
+fn hosted(rest: string): bool {
+    let host = rest->before("/")->before("?")->before("#")
+    return host != "" and host->containsOnly(letters() + "0123456789.-") and not host->startsWith(".") and not host->contains("..")
+}
+
+// The addresses that `anyLinks` adds: `http://`, `tel:` and files beside the
+// page. Another scheme, `//host`, a name and password, `\`, spaces and control
+// characters stay refused, also written with `%`.
+fn beside(url: string): bool {
+    if url == "" or url.length > 1024 or url->startsWith("#") => return false
+    if not url->containsOnly(webCharacters()) or not paired(url) or url->contains("&#") => return false
+    let read = decoded(url)
+    if read == null => return false
+    if url->startsWith("http://") => return hosted(url->slice(7))
+    if url->startsWith("tel:") {
+        let number = url->slice(4)
+        return number->containsOnly("0123456789+-.()") and number->chars()->filter(fn(char) => "0123456789"->contains(char)).length > 0
+    }
+    // Anything else is a path, and a `:` in its first part would name a scheme.
+    return not read->startsWith("//") and not read->before("/")->before("?")->before("#")->contains(":")
 }
 
 // Chinese, Japanese and Korean, written without spaces around an address.
@@ -263,8 +333,8 @@ fn anchor(url: string, title: string, close: int, options: Options): Piece {
     if url->startsWith("#") and not url->slice(1)->containsOnly(letters() + "0123456789-._~:/?&=+") {
         return Piece(kind: "fragment", url: url->slice(1), title: title, close: close)
     }
-    let host = url->slice(8)->before("/")->before("?")->before("#")->lower()
-    let away = url->startsWith("https://") and options.ownHosts != null and host not in (options.ownHosts ?? [])
+    let host = url->after("//")->before("/")->before("?")->before("#")->lower()
+    let away = (url->startsWith("https://") or url->startsWith("http://")) and options.ownHosts != null and host not in (options.ownHosts ?? [])
     return Piece(kind: away ? "away" : "link", url: url, title: title, close: close)
 }
 
@@ -360,10 +430,20 @@ fn target(chars: list<string>, from: int): Target? {
     let angled = at < chars.length and chars[at] == "<"
     if angled { at += 1 }
     var url = ""
-    while at < chars.length and (angled ? chars[at] != ">" : chars[at] != ")" and not chars[at]->isBlank()) {
+    // Brackets in pairs belong to the address, a few inside each other.
+    var depth = 0
+    while at < chars.length and (angled ? chars[at] != ">" : (chars[at] != ")" or depth > 0) and not chars[at]->isBlank()) {
         // No address with one of these, or a longer one, is accepted.
-        if url.length > 1024 or "<(\n"->contains(chars[at]) => return null
-        if escaped(chars, at) { at += 1 }
+        if url.length > 1024 or "<\n"->contains(chars[at]) => return null
+        if escaped(chars, at) {
+            at += 1
+        } else if chars[at] == "(" and not angled {
+            // No address holds `](`, so half-written links are each read once.
+            if depth == 4 or url->endsWith("]") => return null
+            depth += 1
+        } else if chars[at] == ")" {
+            depth -= 1
+        }
         url += chars[at]
         at += 1
     }
@@ -494,13 +574,83 @@ fn formulaAt(chars: list<string>, at: int): Found {
 }
 
 // An address in angle brackets.
-fn angledAt(chars: list<string>, at: int): Found {
+fn angledAt(chars: list<string>, at: int, options: Options): Found {
     var end = at + 1
     while end < chars.length and end - at <= 1032 and not chars[end]->isBlank() and not "<>"->contains(chars[end]) { end += 1 }
     let inside = chars->slice(at + 1, end)->join("")
     let mail = inside->contains("@") and destination("mailto:" + inside)
-    if end == chars.length or chars[end] != ">" or not mail and not (inside->startsWith("https://") and destination(inside)) => return Found(end: end)
+    let web = inside->startsWith("https://") and destination(inside) or options.anyLinks and inside->startsWith("http://") and beside(inside)
+    if end == chars.length or chars[end] != ">" or not mail and not web {
+        let close = options.keepHtml ? tagEnd(chars, at) : -1
+        if close > 0 => return Found(kind: "raw", text: stowed(chars->slice(at, close)->join("")), end: close)
+        return Found(end: end)
+    }
     return Found(kind: "address", text: inside, url: mail ? "mailto:" + inside : inside, end: end + 1)
+}
+
+// Where the HTML tag or comment that starts at `at` ends, or -1. No `<` stands
+// inside a tag, so each is read once.
+fn tagEnd(chars: list<string>, at: int): int {
+    var end = at + 1
+    if end + 2 < chars.length and chars[end] == "!" and chars[end + 1] == "-" and chars[end + 2] == "-" {
+        end += 3
+        while end + 2 < chars.length and not (chars[end] == "-" and chars[end + 1] == "-" and chars[end + 2] == ">") {
+            if chars[end] == "<" and chars[end + 1] == "!" => return -1
+            end += 1
+        }
+        return end + 2 < chars.length ? end + 3 : -1
+    }
+    if end < chars.length and chars[end] == "/" { end += 1 }
+    if end >= chars.length or not letters()->contains(chars[end]) => return -1
+    while end < chars.length and (letters() + "0123456789-")->contains(chars[end]) { end += 1 }
+    if end >= chars.length or not (chars[end]->isBlank() or chars[end] in [">", "/"]) => return -1
+    // A value in quotes may hold `>`.
+    var quote = ""
+    while end < chars.length and chars[end] != "<" {
+        let char = chars[end]
+        if quote != "" {
+            if char == quote { quote = "" }
+        } else if char == '"' or char == "'" {
+            quote = char
+        } else if char == ">" {
+            return end + 1
+        }
+        end += 1
+    }
+    return -1
+}
+
+// What ends the HTML block that `line` opens: a text, or "" for a blank line.
+// Null when the line opens none. `inText` says a paragraph is open.
+fn htmlStart(line: string, inText: bool): string? {
+    if line->startsWith("<!--") => return "-->"
+    let chars = line->chars()
+    let closing = chars.length > 1 and chars[1] == "/"
+    var at = closing ? 2 : 1
+    if at >= chars.length or not letters()->contains(chars[at]) => return null
+    var name = ""
+    while at < chars.length and name.length < 16 and (letters() + "0123456789-")->contains(chars[at]) {
+        name += chars[at]->lower()
+        at += 1
+    }
+    if name == "" or at < chars.length and not (chars[at]->isBlank() or chars[at] in [">", "/"]) => return null
+    if not closing and name in ["pre", "script", "style", "textarea"] => return "</" + name + ">"
+    if name in ["address", "article", "aside", "audio", "blockquote", "caption", "center", "col", "colgroup", "dd", "details", "dialog", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "iframe", "li", "main", "menu", "nav", "ol", "p", "section", "summary", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul", "video"] => return ""
+    if inText => return null
+    // Any other tag opens a block when it stands alone on its line.
+    let whole = line->trim()->chars()
+    return tagEnd(whole, 0) == whole.length ? "" : null
+}
+
+// HTML that is to be kept goes through the views as base64, which nothing
+// escapes, and is put back into the finished page.
+fn stowed(raw: string): string => "\u0001" + raw->toBytes()->toBase64() + "\u0001"
+
+fn restored(page: string): string {
+    let parts = page->split("\u0001")
+    var out: list<string> = []
+    for at in 0..parts.length { out->push(at % 2 == 1 ? (parts[at]->fromBase64() ?? ""->toBytes())->utf8Text() ?? "" : parts[at]) }
+    return out->join("")
 }
 
 // An address without brackets starts where a word does.
@@ -513,7 +663,11 @@ fn bareAt(chars: list<string>, at: int): Found {
 }
 
 // Whether an address may be used.
-fn allowed(url: string, picture: bool, options: Options): bool => options.anyAddress ? url != "" : picture ? pictured(url) : destination(url)
+fn allowed(url: string, picture: bool, options: Options): bool {
+    if options.anyAddress => return url != ""
+    let more = options.anyLinks and beside(url)
+    return picture ? pictured(url) or more and not url->startsWith("tel:") : destination(url) or more
+}
 
 // The name of a link definition: case and the kind of space make no difference.
 fn refName(text: string): string => text->replace("\n", " ")->replace("\t", " ")->split(" ")->filter(fn(word) => word != "")->join(" ")->lower()
@@ -632,7 +786,7 @@ fn scan(text: string, options: Options): list<Piece> {
             if picture or link or note { kind = found.kind }
             if kind == "label" or used > brackets.length { used = brackets.length }
         } else if char != "h" or at >= refused {
-            found = char == "\\" ? escapeAt(chars, at) : char == "`" ? codeAt(chars, at, lastTicks) : char == "<" ? angledAt(chars, at) : char == "$" ? formulaAt(chars, at) : bareAt(chars, at)
+            found = char == "\\" ? escapeAt(chars, at) : char == "`" ? codeAt(chars, at, lastTicks) : char == "<" ? angledAt(chars, at, options) : char == "$" ? formulaAt(chars, at) : bareAt(chars, at)
             kind = found.kind
             end = found.end
         }
@@ -700,7 +854,7 @@ fn read(text: string, options: Options): Line => settled(scan(text, options))
 // What the pieces from `from` on say, without their markup.
 fn spoken(spans: list<Piece>, from: int): string {
     var words: list<string> = []
-    for i in from..spans.length { words->push(spans[i].kind in ["soft", "break"] ? " " : spans[i].text) }
+    for i in from..spans.length { words->push(spans[i].kind in ["soft", "break"] ? " " : spans[i].kind == "raw" ? "" : spans[i].text) }
     return words->join("")
 }
 
@@ -946,10 +1100,14 @@ struct Start { kind: string, text: string = "", label: string = "", mark: string
 // `leaf` is the block that is open, `inside` the same if nothing around it ends
 // at this line, and `above` its last line. `room` says whether a quote or an
 // item can open.
-fn startOf(line: string, space: int, leaf: string, inside: string, above: string, room: bool): Start {
+fn startOf(line: string, space: int, leaf: string, inside: string, above: string, room: bool, keepHtml: bool): Start {
     // Indented code cannot follow a line of text at once.
     if space > 3 => return Start(kind: leaf == "text" or inside == "table" ? "text" : "indented", text: line)
     if room and line->startsWith(">") => return Start(kind: "quote", mark: ">")
+    if keepHtml and line->startsWith("<") {
+        let mark = htmlStart(line, inside == "text")
+        if mark != null => return Start(kind: "html", text: line, mark: mark)
+    }
     // Most lines start with none of these.
     if not "#`~-+*_=0123456789"->contains(line->slice(0, 1)) and not (inside == "text" and line->contains("|")) => return Start(kind: "text", text: line)
     let level = headingLevel(line)
@@ -1127,6 +1285,7 @@ fn ended(leaf: string, lines: list<string>, label: string, first: bool): Raw {
     let text = body->join("\n")
     if leaf in ["fence", "code", "indented"] => return Raw(kind: "code", text: body.length == 0 ? "" : text + "\n", label: label)
     if leaf == "table" => return Raw(kind: leaf, text: text, label: label)
+    if leaf in ["html", "raw"] => return Raw(kind: "html", text: stowed(text + "\n"))
     let state = leaf == "text" and first ? taskOf(text) : ""
     // Its lines come without the spaces and tabs they start with. What else a
     // text starts with is kept, such as the wide space of a Japanese paragraph.
@@ -1244,6 +1403,13 @@ fn blocksOf(lines: list<string>, options: Options): Page {
             }
             continue
         }
+        // An HTML block goes on to what ends it, its lines as they are.
+        if whole and leaf == "html" and (fence != "" or not rest->isBlank()) {
+            body->push(rest)
+            until = n
+            if fence != "" and rest->lower()->contains(fence) { leaf = "raw" }
+            continue
+        }
         if whole and leaf == "indented" and (margin > 3 or rest->isBlank()) {
             body->push(dedent(rest, column, margin < 4 ? margin : 4))
             if not rest->isBlank() { until = n }
@@ -1257,7 +1423,7 @@ fn blocksOf(lines: list<string>, options: Options): Page {
             // Two dollar signs on a line of their own open a formula, unless
             // they close one that the text above opened.
             let formula = (options.extras or options.math) and space < 4 and inner->trim() == "$$" and not (inside == "text" and body->join("\n")->countOf("$$") % 2 == 1)
-            let found = rest->isBlank() ? Start(kind: "blank") : formula ? Start(kind: "fence", label: "$$", mark: "$$") : startOf(inner, space, leaf, inside, inside == "text" ? body->last() : "", matched < 13)
+            let found = rest->isBlank() ? Start(kind: "blank") : formula ? Start(kind: "fence", label: "$$", mark: "$$") : startOf(inner, space, leaf, inside, inside == "text" ? body->last() : "", matched < 13, options.keepHtml)
             // A text goes on even where the quote or item around it does not.
             if found.kind == "text" and (leaf == "text" or inside == "table") {
                 body->push(inner)
@@ -1347,10 +1513,11 @@ fn blocksOf(lines: list<string>, options: Options): Page {
                 inset = space
                 start = leaf == "table" ? n - 1 : n
                 until = n
+                if leaf == "html" and fence != "" and found.text->lower()->contains(fence) { leaf = "raw" }
             }
         }
     }
-    let read = Options(headingIds: options.headingIds, ownHosts: options.ownHosts, tableClass: options.tableClass, anyAddress: options.anyAddress, extras: options.extras, math: options.math, refs: refs)
+    let read = Options(headingIds: options.headingIds, ownHosts: options.ownHosts, tableClass: options.tableClass, anyAddress: options.anyAddress, extras: options.extras, math: options.math, refs: refs, anyLinks: options.anyLinks, keepHtml: options.keepHtml)
     return Page(kinds: kinds, depths: depths, texts: texts, labels: labels, loose: loose, ids: {}, options: read)
 }
 
@@ -1481,13 +1648,17 @@ fn emphasis(text: string): int {
 }
 
 /// Renders Markdown as markup a view takes, by the rules of CommonMark and GitHub: headings, paragraphs, nested and numbered lists, task lists, tables, quotes, code, pictures, links and addresses.
-/// Text is HTML-escaped, HTML included. `headingIds` adds an anchor to each top-level heading, or takes one written as `## Title \{#id\}`.
+/// Text is HTML-escaped, HTML included.
+/// `anyLinks` also links `http://`, `tel:` and files beside the page such as `page.html`, for text you trust. `headingIds` adds an anchor to each top-level heading, or takes one written as `## Title \{#id\}`.
 /// `ownHosts` adds `rel="noopener"` to links to any other host. `tableClass` puts each table in a `div` of that class.
 /// `math` marks `$x$` and `$$x$$` up for a maths script such as KaTeX or MathJax: `<span class="math inline">\(x\)</span>`.
 /// `most` takes a longer text of your own, up to 262144 characters. Leave it for text from strangers.
 /// Throws MarkdownError beyond `most` characters, 10,000 lines, blocks or marks of emphasis, 9,999 characters in a line, or on NUL.
-export fn html(source: string, headingIds: bool = false, ownHosts: list<string>? = null, tableClass: string? = null, math: bool = false, most: int = 65536): view.Html {
-    let page = parse(source, Options(headingIds: headingIds, ownHosts: ownHosts, tableClass: tableClass, math: math), most: most)
+export fn html(source: string, headingIds: bool = false, ownHosts: list<string>? = null, tableClass: string? = null, math: bool = false, most: int = 65536, anyLinks: bool = false): view.Html => drawn(source, Options(headingIds: headingIds, ownHosts: ownHosts, tableClass: tableClass, math: math, anyLinks: anyLinks), most)
+
+fn drawn(source: string, options: Options, most: int): view.Html {
+    let page = parse(source, options, most: most)
+    let headingIds = options.headingIds
     let ids = headingIds ? contents(page).ids : {}
     return Blocks(Page(kinds: page.kinds, depths: page.depths, texts: page.texts, labels: page.labels, loose: page.loose, ids: ids, options: page.options), -1, false)
 }
@@ -1551,6 +1722,9 @@ fn wordsIn(line: Line, from: int, to: int): list<Span> {
         } else if piece.kind in ["code", "picture", "formula", "display"] {
             let mark = piece.kind == "code" ? "c" : piece.kind == "picture" ? "p" : piece.kind == "formula" ? "$" : "$$"
             spans->push(spanOf(piece.text, style + mark, piece.kind == "picture" ? piece.url : url))
+        } else if piece.kind == "raw" {
+            // Kept HTML says nothing.
+            after = at + 1
         } else if piece.kind == "mail" {
             spans->push(spanOf(piece.text, style, piece.url))
         } else if piece.kind == "note" {
@@ -1604,7 +1778,15 @@ export fn blocks(source: string, anyAddress: bool = false, extras: bool = false)
 export fn sections(source: string, math: bool = false, most: int = 65536): list<Section> => contents(parse(source, Options(headingIds: true, math: math), most: most)).sections
 
 /// The markup of `html` as text, for a page that is not a view.
-export fn render(source: string, headingIds: bool = false, most: int = 65536): string => html(source, headingIds: headingIds, most: most)
+/// As `html`, as a string. `keepHtml` leaves the HTML in the text as it is, scripts too, so only for text you wrote
+/// yourself: put it on a page with `view.unsafeRaw`. Code stays text.
+export fn render(source: string, headingIds: bool = false, most: int = 65536, anyLinks: bool = false, keepHtml: bool = false): string {
+    if not keepHtml => return html(source, headingIds: headingIds, most: most, anyLinks: anyLinks)->toString()
+    // Each piece of kept HTML starts with `<`, and a list holds 10,000 pieces.
+    if source->countOf("<") > 4000 => throw MarkdownError "Expected at most 4000 `<` in a text whose HTML is kept"
+    let options = Options(headingIds: headingIds, anyLinks: anyLinks, keepHtml: true)
+    return restored(drawn(source->replace("\u0001", ""), options, most)->toString())
+}
 
 /// Renders doc comment text with render.
 export fn docblock(source: string): string => render(source)

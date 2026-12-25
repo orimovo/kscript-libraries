@@ -15,9 +15,9 @@ Save as `main.kscript`, run `kscript lock main.kscript`, review the graph and ru
 
 | Function | Gives |
 | --- | --- |
-| `md.html(text, headingIds, ownHosts, tableClass, math, most)` | `view.Html`, for a slot of a view. No `unsafeRaw` needed |
+| `md.html(text, headingIds, ownHosts, tableClass, math, most, anyLinks)` | `view.Html`, for a slot of a view. No `unsafeRaw` needed |
 | `md.sections(text, math, most)` | The top-level headings as `{level, id, text}`, with the anchors `headingIds: true` writes. `text` is plain |
-| `md.render(text, headingIds, most)` | The same markup as a `string` |
+| `md.render(text, headingIds, most, anyLinks, keepHtml)` | The same markup as a `string` |
 | `md.blocks(text, anyAddress, extras)` | The text as values, for a program that draws it itself: `list<Block>` |
 
 | Option | Effect |
@@ -27,6 +27,8 @@ Save as `main.kscript`, run `kscript lock main.kscript`, review the graph and ru
 | `tableClass: "wide"` | Each table sits in `<div class="wide">` |
 | `math: true` | Formulas are [marked up for a maths script](#maths) |
 | `most: 200000` | Takes a longer text of your own, up to 262,144 characters |
+| `anyLinks: true` | Also links `http://`, `tel:` and [files beside the page](#addresses) |
+| `keepHtml: true` | `render` only: the [HTML in your own text](#html-in-your-own-text) stays HTML |
 
 A `Block` has a `kind` (`heading`, `text`, `bullets`, `numbers`, `item`, `quote`, `code`, `rule` or `table`) and a `depth`: what a list, item or quote holds comes right after it, one deeper. Its words are `spans`, each with a `text`, a `style` (`b`, `i`, `s`, `c`, or `p` for a picture) and a `url`. A table has `rows` of `cells`, and the side of each column in `label`. [kscript/document](../kscript-document/README.md) is made with it. `anyAddress: true` keeps every address, so check each `url` yourself then. `extras: true` reads formulas and footnotes too: `$x$` is a span with the style `$`, `$$x$$` one with `$$` or, on its own lines, a `code` block with that label, and `^[a note]` a span whose words are in `note`.
 
@@ -74,7 +76,7 @@ Items, quotes and lists hold blocks of any kind, each indented as far as the tex
 
 | Text | Result |
 | --- | --- |
-| HTML and entities such as `&copy;` | Shown as typed. Everything is escaped once |
+| HTML and entities such as `&copy;` | Shown as typed. Everything is escaped once. `keepHtml` keeps HTML |
 | Footnotes | Shown as typed |
 | Link with an address outside the rules below | Shown as typed |
 | Emphasis beside Chinese, Japanese or Korean text | Needs no space around it |
@@ -92,11 +94,26 @@ Items, quotes and lists hold blocks of any kind, each indented as far as the tex
 | `https://` with a plain host | Yes | Yes |
 | `#name`, in any script | Yes | No |
 | `mailto:` with one plain address | Yes | No |
-| `http://`, `//host`, `javascript:`, `data:`, relative paths and all others | No | No |
+| `http://` with a plain host | With `anyLinks` | With `anyLinks` |
+| A file beside the page, such as `page.html`, `../a.png` or `?page=2` | With `anyLinks` | With `anyLinks` |
+| `tel:` with a number | With `anyLinks` | No |
+| `//host`, `javascript:`, `data:`, `file:` and every other scheme | Never | Never |
 
-* An address has up to 1,024 characters. White space, quotes, backslashes, brackets, `%` and user names are refused. A fragment outside plain ASCII is percent-encoded, which browsers decode.
+* An address has up to 1,024 characters. Brackets in pairs and `%` codes are part of it. White space, control characters, quotes, backslashes and user names are refused, also written with `%`. A `:` in the first part of a path would name a scheme, so write `./a:b.html`. A fragment outside plain ASCII is percent-encoded, which browsers decode.
 * A bare address is linked in full or not at all, so it stays text beside anything that could be a part of it: `o'brien@example.org`, `https://example.org/a_(b)`, `https://example.org/1,234`.
 * A picture loads as soon as the page opens, so its host sees each reader. For text from strangers, limit hosts with the `img-src` rule of the page's content security policy. Check allowed domains separately when needed.
+
+## HTML in your own text
+
+```kscript
+import "kscript/markdown" as md
+import "kscript/view" as view
+
+let about = md.render("<div class='note'>\nOpen **every** day.\n</div>\n\nWe are <em>here</em>.", keepHtml: true)
+let block: view.Html = view.unsafeRaw(about)
+```
+
+`keepHtml` leaves tags and comments as typed, scripts and `javascript:` addresses too. Use it for text you wrote, never for text from someone else. `view.unsafeRaw` puts the result on a page; a mail or a file takes the string as it is, with nothing between. A block of HTML goes on to the next blank line, as in CommonMark, and code stays text. A text takes at most 4,000 `<`.
 
 ## Anchors
 

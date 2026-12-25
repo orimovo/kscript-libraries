@@ -118,24 +118,30 @@ def exercise(kscript, root):
         ('markdown.pictured("https://example.org/a.png")', "KS_PRIVATE"),
     ])
     # The first two fill the step budget of a run.
-    for name in ("markdown-lines", "markdown-limits", "markdown-blocks", "markdown-a25"):
+    for name in ("markdown-lines", "markdown-limits", "markdown-blocks", "markdown-a25", "markdown-links"):
         load(name, ("markdown",))
         assert cli("run")["output"] == build(name)() == name
     # Each mark at full length ends in a page or a MarkdownError, never in a
     # limit of the run, which nothing can catch.
-    for mark in [*'!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~a', "[a] ", "[a](/b) ", "<a@b.co> ", "a@b.co ", "https://e.org/x ", "$x$ ", "**a** ", "> " * 12, "- ", "|a", "if "]:
+    for mark in [*'!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~a', "[a] ", "[a](/b) ", "<a@b.co> ", "a@b.co ", "https://e.org/x ", "$x$ ", "**a** ", "> " * 12, "- ", "|a", "if ",
+                 "[a](", "](", "[a](p.html) ", "<a ", "<a x='", "<!-- ", "<p>", "<div>\n", "<i>x</i> "]:
         literal = json.dumps(mark).replace("{", "\\{")
         for size in (65536, 262144):
             fence = "```kscript\\n" if mark == "if " else "[a]: /b\\n\\n"
-            entry.write_text(f'''import "kscript/markdown" as markdown
+            calls = [f"markdown.html(text, headingIds: true, math: true, most: {size}, anyLinks: true)->toString()"]
+            # Kept HTML takes another way through, and has its own run.
+            if "<" in mark:
+                calls.append(f"markdown.render(text, most: {size}, anyLinks: true, keepHtml: true)")
+            for call in calls:
+                entry.write_text(f'''import "kscript/markdown" as markdown
 
 let mark = {literal}
 let line = mark->repeat(9999->divFloor(mark.length)) + "\\n"
 let text = "{fence}" + line->repeat({size - 20}->divFloor(line.length))
-try {{ let _ = markdown.html(text, headingIds: true, math: true, most: {size})->toString() }} catch MarkdownError {{ }}
+try {{ let _ = {call} }} catch MarkdownError {{ }}
 echo "ok"
 ''', encoding="utf-8")
-            assert cli("run")["output"] == "ok", (mark, size)
+                assert cli("run")["output"] == "ok", (mark, size, call)
     validate("appdata", ("cache", "storage"), [
         'cache.memory()->put("key", "x", 0, 0s)',
         'cache.memory()->put("key", "x", 0, 1s, [""])',

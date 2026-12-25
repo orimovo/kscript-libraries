@@ -1,0 +1,70 @@
+import "kscript/markdown" as markdown
+
+// What `html` and `render` link: by itself, with `anyLinks`, and never.
+
+fn linked(url: string, anyLinks: bool = false, picture: bool = false): bool {
+    let page = markdown.render("{picture ? "!" : ""}[a](<{url}>)", anyLinks: anyLinks)
+    return page->contains(picture ? "<img " : "<a ")
+}
+
+// Brackets in pairs and `%` codes are part of an address as they are.
+for url in ["/wiki/A_(b)", "/a%20b", "/list[1]", "https://example.org/A_(b)?q=%C3%A9#c", "https://example.org/50%25"] {
+    assert(linked(url) and linked(url, anyLinks: true))
+}
+assert(markdown.render("[a](/b_(c))")->contains('href="/b_(c)"') and markdown.render("[a](/b_(c \"t\")) x")->contains("<a ") == false)
+assert(markdown.render("[a]\n\n[a]: https://example.org/A_(b)")->contains('href="https://example.org/A_(b)"'))
+
+// Only with `anyLinks`.
+for url in ["http://example.org/a", "tel:+44(0)20-7946", "page.html", "img/a.png", "../up.html", "./a:b.html", "page.html?at=10:30#top", "my%20file.pdf", "?page=2"] {
+    assert(not linked(url) and linked(url, anyLinks: true))
+}
+assert(markdown.render("<http://example.org>", anyLinks: true)->contains('href="http://example.org"') and not markdown.render("<http://example.org>")->contains("<a "))
+assert(markdown.html("[a](http://other.test)", ownHosts: ["example.org"], anyLinks: true)->toString()->contains('rel="noopener"'))
+assert(linked("img/a.png", anyLinks: true, picture: true) and linked("http://example.org/a.png", anyLinks: true, picture: true))
+assert(not linked("tel:1", anyLinks: true, picture: true) and not linked("#a", anyLinks: true, picture: true))
+
+// Refused always, also written with `%` codes or entities.
+let never = [
+    "javascript:alert(1)", "JaVaScRiPt:alert(1)", "data:text/html,x", "file:///etc/passwd", "vbscript:x", "ftp://example.org", "a:b.html",
+    "%6A%61vascript:alert(1)", "javascript%3Aalert(1)", "%256A:x", "javascript%253Aalert(1)", "%20javascript:alert(1)", " javascript:alert(1)", "\tjavascript:alert(1)",
+    "&#106;avascript:alert(1)", "&#x6A;avascript:alert(1)", "javascript&colon;alert(1)", "&#47;&#47;host",
+    "//host", "%2F%2Fhost", "/%2F%2Fhost", "/%2Fhost", "\\\\host", "/\\host", "%5C%5Chost", "/%5Chost",
+    "https://user:pw@example.org", "http://user@example.org", "https://a.example%2f@b.example", "https://a.example%40b.example", "http://%61.example",
+    "/a%0d%0ab", "/a%00", "a%09b", "a%7F", "/a%", "/a%2", "/a%zz", "a b.html", "/(a", "/a)", "/a[", "/([)]"
+]
+for url in never {
+    for anyLinks in [false, true] {
+        let page = markdown.render("[a](<{url}>) ![p](<{url}>) <{url}> [r]\n\n[r]: <{url}>", anyLinks: anyLinks)
+        assert(not page->contains("<a ") and not page->contains("<img "))
+    }
+}
+// The same without angle brackets.
+for text in ["[a](javascript:alert(1))", "[a](&#106;avascript:x)", "[a](javascript\\:x)", "[a](\\/\\/host)", "[a](a(((((b)))))) x"] {
+    assert(not markdown.render(text, anyLinks: true)->contains("<a "))
+}
+
+// `keepHtml` leaves the HTML of your own text in; `html` never does.
+let own = "<div class=\"a\">\n**kept as typed**\n</div>\n\nA <span style='a>b'>**bold**</span> <!-- note --> and `<b>`.\n\n```\n<p>code</p>\n```\n\n\\<i>\n\n<pre>\n\n*x*\n</pre>\n\n<custom-tag>\n\n| <b>a</b> |\n|-|\n| <i>b</i> |"
+let kept = markdown.render(own, keepHtml: true)
+for part in ["<div class=\"a\">\n**kept as typed**\n</div>", "<span style='a>b'><strong>bold</strong></span>", "<!-- note -->", "<code>&lt;b&gt;</code>", "&lt;p&gt;code&lt;/p&gt;", "&lt;i&gt;", "<pre>\n\n*x*\n</pre>", "<custom-tag>\n", "<th><b>a</b></th>", "<td><i>b</i></td>"] {
+    assert(kept->contains(part))
+}
+assert(not kept->contains("<p><div") and not kept->contains("<p><custom-tag"))
+for page in [markdown.render(own), markdown.html(own)->toString()] {
+    assert(not page->contains("<div") and not page->contains("<span style") and not page->contains("<!--"))
+}
+// Unclosed and half-written HTML ends in a page.
+for text in ["<div>", "<!-- open", "</textarea>", "<a href=\"x", "<", "a < b", "<1>", "\u0001PGI+\u0001"] {
+    assert(markdown.render(text, keepHtml: true).length > 0)
+}
+assert(not markdown.render("\u0001PGI+\u0001", keepHtml: true)->contains("<b>"))
+// A link written in HTML is kept as it is: that is what trusted means.
+assert(markdown.render('<a href="javascript:x">go</a>', keepHtml: true)->contains('href="javascript:x"'))
+assert(markdown.render("## Title <em>one</em>", headingIds: true, keepHtml: true)->contains('id="title-one"'))
+
+// Its limit is an error of the package.
+var refused = false
+try { let _ = markdown.render("<b>"->repeat(3000) + "<i>"->repeat(1001), keepHtml: true) } catch MarkdownError { refused = true }
+assert(refused)
+assert(markdown.render("<b>x</b>\n"->repeat(2000), keepHtml: true)->countOf("<b>") == 2000)
+echo "markdown-links"
