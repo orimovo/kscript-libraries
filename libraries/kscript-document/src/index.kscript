@@ -1725,14 +1725,14 @@ export fn latex(self: Document, source: string, pictures: map? = null, down: int
 fn prose(spans: list<Span>): string => spans->filter(fn(span) => not (span.style->contains("m") or span.style->contains("$")))->map(.text)->join("")
 
 // A word is what spaces part and has a letter or digit. The text is taken in
-// pieces, so the list of them stays short.
+// pieces, so that a run of spaces makes no longer a list than one holds.
 fn wordCount(text: string): int {
     let whole = text->replace("\n", " ")->replace("\u00a0", " ")
     var count = 0
     var from = 0
     while from < whole.length {
-        var pieces = whole->slice(from, from + 16000)->split(" ")
-        var step = 16000
+        var pieces = whole->slice(from, from + 8000)->split(" ")
+        var step = 8000
         if from + step < whole.length and pieces.length > 1 {
             step -= pieces->last().length
             pieces->pop()

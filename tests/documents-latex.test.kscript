@@ -119,6 +119,9 @@ assert(read('\section{Two words} We counted \emph{bees} where $n = 40$ in \textt
 assert(read("\\begin\{verbatim}\na b c\n\\end\{verbatim}")->words() == 0)
 assert(document.new()->markdown("- one **two**\n\n| a | b |\n|---|---|\n| c | d e |\n\nfoo*bar*.")->words() == 8)
 assert(document.new()->text("owl "->repeat(30000))->words() == 30000)
+// A run of spaces, hard ones too, is no more than one list holds.
+assert(document.new()->text("a" + " "->repeat(20000) + "b")->words() == 2)
+assert(read("a" + "\u00a0"->repeat(20000) + "b")->words() == 2)
 
 // Whatever is not read is an error, and nothing is dropped without a word.
 for source in [
