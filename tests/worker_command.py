@@ -26,7 +26,8 @@ WINDOWS = os.name == "nt"
 SUFFIX = ".exe" if WINDOWS else ""
 NAMES = ("calendar", "convert", "csv", "io", "job", "json", "queue", "schedule", "service", "timezone", "worker")
 GRANTED = ("job", "queue", "schedule", "worker")
-SECRET = "s3cret-value"
+# A made-up field value. It must reach the store and `kscript queue show`, and nothing else.
+MARK = "only-the-store-has-this"
 JOBS = '''import "kscript/job" as job
 import "kscript/queue" as queue
 import "kscript/io" as io
@@ -68,14 +69,14 @@ fn main(what: string, number?: int) {
     let n = number ?? 1
     if what == "add" { echo Resize->dispatch(n: n) }
     if what == "later" { echo Resize->dispatch(n: n, on: Later, delay: 1h) }
-    if what == "mail" { echo jobs.Send->dispatch(to: "ann", token: "SECRET")
-        echo jobs.Send->dispatch(to: "no", token: "SECRET") }
+    if what == "mail" { echo jobs.Send->dispatch(to: "ann", token: "__MARK__")
+        echo jobs.Send->dispatch(to: "no", token: "__MARK__") }
     if what == "handle" { echo Resize->handle({n: n, file: "size.txt"}) }
     if what == "other" { echo jobs.Send->handle({to: "no", token: "x"}) }
     if what == "all" { echo job.sendAll([Resize->prepare(n: n)]).length }
     if what == "batch" { echo job.batch("many", [Resize->prepare(n: 1), Resize->prepare(n: 0)], whenFinished: Resize->prepare(n: 5)).total }
 }
-'''.replace("SECRET", SECRET)
+'''.replace("__MARK__", MARK)
 TEST = '''import "kscript/job" as job
 import "./jobs.kscript" as jobs
 import "./both.kscript" as both
@@ -129,7 +130,7 @@ class App:
         # A field reaches nothing but the store and `kscript queue show`. With `--jobs now` the
         # program itself throws, and its message is shown as always.
         if "show" not in args and "now" not in args:
-            assert SECRET not in out + err, args
+            assert MARK not in out + err, args
         return out, err
 
     def kscript(self, *words, **more):
@@ -301,9 +302,9 @@ def queues(app):
     assert {(each["queue"], each["job"], each["error"]) for each in failed} == {("mail", "Send", "Refused"), ("mail", "Send", "")}
     first, second = (each["id"] for each in failed)
     for shown in (app.queue("list"), app.queue("failed"), app.queue()):
-        assert SECRET not in json.dumps(shown)
+        assert MARK not in json.dumps(shown)
     shown = app.queue("show", first)["job"]
-    assert json.loads(shown["fields"]) == {"to": "ann", "token": SECRET} and shown["attempts"] == 2
+    assert json.loads(shown["fields"]) == {"to": "ann", "token": MARK} and shown["attempts"] == 2
     assert app.queue("show", later)["job"]["queue"] == "later"
     # Not found, no number, a queue that is not there, a word too many.
     app.queue("show", 999999, code=1)
