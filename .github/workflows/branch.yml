@@ -1,7 +1,8 @@
 name: Branch tests
-# The quick answer while working: every check that runs on Linux, for each push
-# to a branch that has no pull request yet. It gates nothing. libraries.yml does
-# that, and also tests Windows, macOS, ARM64 and released compilers:
+# The quick answer while working: every check that runs on Linux, and windows on
+# three systems, for each push to a branch that has no pull request yet. It gates
+# nothing. libraries.yml does that, and also tests the rest on Windows, macOS,
+# ARM64 and released compilers:
 #   gh workflow run libraries.yml --ref BRANCH
 on:
   push:
@@ -96,7 +97,7 @@ jobs:
       - name: Check the packages, their versions and the workflows
         run: |
           test -z "$(git ls-files '*.vsix')"
-          for check in builds catalog compiler_range orm_sql releases cut_release; do
+          for check in builds catalog programs compiler_range orm_sql releases cut_release; do
             python3 -B "tests/$check.py"
           done
           python3 -B tools/releases.py
@@ -177,13 +178,22 @@ jobs:
         run: bash tools/companions.sh
 
   # The window program. Its toolkit needs a newer compiler than the services.
+  # The one job with other systems: a window and a packaged app exist only there.
   desktop:
     needs: start
     if: needs.start.outputs.run == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, platform: linux-x64 }
+          - { os: macos-15, platform: macos-arm64 }
+          - { os: windows-2022, platform: windows-x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     env:
       RUSTUP_TOOLCHAIN: 1.95.0
+      PLATFORM: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -191,7 +201,18 @@ jobs:
       - run: rustup toolchain install 1.95.0 --profile minimal --component clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          key: ${{ matrix.platform }}
           workspaces: desktop
           save-if: false
-      - run: cargo clippy --locked --all-targets --manifest-path desktop/Cargo.toml -- -D warnings
-      - run: cargo test --locked --manifest-path desktop/Cargo.toml
+      - name: Test and build the window program
+        shell: bash
+        run: bash tools/window_program.sh "$PLATFORM"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: orimovo/kscript-lang
+          ref: ${{ needs.start.outputs.compiler }}
+          path: toolchain
+          persist-credentials: false
+      - name: Open windows, and pack and open an app
+        shell: bash
+        run: bash tools/test_windows.sh "$PLATFORM"

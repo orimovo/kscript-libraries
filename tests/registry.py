@@ -291,9 +291,17 @@ class Publication(RegistryFixture):
         """They run other people's build scripts, and what they leave behind is signed next."""
         native = self.root / "native"
         native.mkdir()
+        windows = [name.replace("services", "desktop") for name in ASSETS if "services" in name]
+        for name in windows:
+            (native / name).write_text(name)
+        catalogue = json.loads((self.source / CATALOGUE).read_bytes())
+        catalogue["programs"] = {"desktop": {name: {
+            "name": name, "sha256": sha256(name.encode()).hexdigest()} for name in windows}}
+        (self.source / CATALOGUE).write_text(json.dumps(catalogue))
         (self.source / "SHA256SUMS").write_text("".join(
             f"{sha256((self.source / name).read_bytes()).hexdigest()}  {name}\n" for name in (CATALOGUE, EDITOR)))
         expected = {p.name: p.read_bytes() for p in self.source.iterdir() if p.name != "SHA256SUMS"}
+        expected |= {name: name.encode() for name in windows}
         for name in ASSETS:
             (self.source / name).rename(native / name)
         planted = b'{"files":{"planted":"echo 1"}}'
@@ -308,6 +316,13 @@ class Publication(RegistryFixture):
         self.assertEqual({p.name: p.read_bytes() for p in self.source.iterdir() if p.name != "SHA256SUMS"}, expected)
         listed = [line.split()[1] for line in (self.source / "SHA256SUMS").read_text().splitlines()]
         self.assertEqual(sorted(listed), sorted(expected))
+        # A program that the catalogue does not name is not published under its name.
+        for name in [*ASSETS, *windows]:
+            (self.source / name).rename(native / name)
+        (native / windows[0]).write_text("another one")
+        (self.source / "SHA256SUMS").write_text(
+            f"{sha256((self.source / CATALOGUE).read_bytes()).hexdigest()}  {CATALOGUE}\n")
+        self.step("collect", fail=True)
 
     def test_mismatch_and_tampering_stop_publication(self):
         self.step("signer")
