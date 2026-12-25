@@ -15,9 +15,11 @@ orm Comment { id: orm.Id, target: Video.Id | Clip.Id, text: string }
 orm Club { id: orm.Id, members: orm.ManyToMany<Person>(through: Seat) }
 orm Person { id: orm.Id, name: string }
 orm Seat with [orm.SoftDeletes] { id: orm.Id, club: Club.Id, person: Person.Id }
+orm Topic with [orm.SoftDeletes] { id: orm.Id, name: string, entries: orm.ManyToMany<Entry> }
+orm Entry { id: orm.Id, topic: Topic.Id, topics: orm.ManyToMany<Topic> }
 orm Reply { id: orm.Id, parent_id: Reply.Id?(setNull) = null, text: string, replies: orm.HasMany<Reply>(by: .parent_id) }
 
-let plan = [database.tables([Author, Book, Tag, Note, Post, Span, Video, Clip, Comment, Club, Person, Seat, Reply])]
+let plan = [database.tables([Author, Book, Tag, Note, Post, Span, Video, Clip, Comment, Club, Person, Seat, Topic, Entry, Reply])]
 assert(database.migrate(plan) == 1)
 
 let ada = Author->create(name: "Ada")
@@ -79,6 +81,20 @@ assert(Club->counts(.members, [club]) == [1])
 assert(Seat->delete(seat.id))
 assert(Club->having(.members)->count() == 0)
 assert(Club->counts(.members, [club]) == [0])
+// Nothing new points at a deleted row.
+let entry = Entry->create(topic: Topic->create(name: "live").id)
+let closed = Topic->create(name: "closed")
+assert(Topic->delete(closed.id))
+fn pointed(topic: int): string {
+    let done = Entry->where(.id > 0)->updateAll(topic: topic) catch Validation => return err.errors[0].code
+    return "{done}"
+}
+assert(pointed(closed.id) == "reference" and Entry->find(entry.id)?.topic == entry.topic)
+fn linked(entry: int, topic: int): bool {
+    let done = Entry->sync(entry, .topics, [topic]) catch NotFound => return false
+    return true
+}
+assert(not linked(entry.id, closed.id))
 
 // Every matching row in one statement, and never without a `where`.
 assert(Book->where(author_id: ada.id)->updateAll(shelf: "kept") == 2)
@@ -115,11 +131,7 @@ assert(Post->where(author_id: ada.id)->deleteAll() == 2)
 assert(Post->count() == 1 and Post->withDeleted()->count() == 3)
 assert(Post->where(author_id: ada.id)->deleteAll() == 0)
 assert(names(Author->having(.books)->where(.id > 0)->all()) == ["Ada", "Ben"])
-fn gone(): bool {
-    let done = Post->onlyDeleted()->where(.id > 0)->deleteAll() catch ModelError => return true
-    return false
-}
-assert(gone())
+assert(Post->onlyDeleted()->where(.id > 0)->deleteAll() == 0 and Post->count() == 1)
 assert(Post->onlyDeleted()->where(title: "one")->forceDeleteAll() == 1)
 assert(Post->withDeleted()->count() == 2)
 assert(Post->where(.id > 0)->updateAll(title: "seen") == 1)
