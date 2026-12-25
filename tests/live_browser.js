@@ -24,17 +24,26 @@ async function until(check, what) {
 // What the pages of a case asked and got, told when the case fails: a load that
 // times out says nothing about where it stopped.
 const trail = [];
+let last;
 function record(page, id) {
+    last = page;
     const note = what => trail.push(`${new Date().toISOString()} page ${id}: ${what}`);
     const asked = request => `${request.method()} ${request.url()}`;
     page.on("request", request => note(`asks ${asked(request)}`));
     page.on("response", response => note(`answered ${response.status()} ${asked(response.request())}`));
     page.on("requestfinished", request => note(`finished ${asked(request)}`));
     page.on("requestfailed", request => note(`failed ${asked(request)}: ${request.failure()?.errorText}`));
+    page.on("framenavigated", frame => note(`navigated to ${frame.url()}`));
     page.on("domcontentloaded", () => note("domcontentloaded"));
     page.on("load", () => note("load"));
     page.on("console", message => note(`console: ${message.text()}`));
 }
+
+// What the document says of itself, whatever Playwright has heard of it.
+const itself = page => Promise.race([
+    page.evaluate(() => [location.href, document.readyState]).catch(error => [error.message]),
+    new Promise(done => setTimeout(done, 3000, ["no answer in 3 s"]).unref()),
+]);
 
 // Whether the server answers right now, and on Linux what its connections hold:
 // bytes that wait in Recv-Q of its side have arrived and were not read.
@@ -46,6 +55,7 @@ async function told() {
         asked.on("error", error => done(error.message));
     });
     console.error("the server, asked now:", answer);
+    if (last && !last.isClosed()) console.error("the page, asked now:", last.url(), await itself(last));
     if (process.platform === "linux") {
         const port = new URL(origin).port;
         const lines = String(spawnSync("ss", ["-tanpo"]).stdout ?? "").split("\n");
@@ -59,7 +69,7 @@ let pages = 0;
 // does not wait for it, so nothing is asked of the page before the new one is there.
 const loads = (page, act) => Promise.all([page.waitForEvent("load"), act()]);
 
-async function open(browser, at, options) {
+async function open(browser, at, options, again = true) {
     const context = await browser.newContext(options);
     context.setDefaultTimeout(8000);
     const page = await context.newPage();
@@ -70,7 +80,19 @@ async function open(browser, at, options) {
     // Firefox asks for an icon by itself, which the policy refuses.
     page.on("console", message => { if (/Content.Security.Policy/i.test(message.text()) && !message.text().includes("/favicon.ico")) page.faults.push(message.text()); });
     page.on("request", request => { if (request.method() === "POST") page.posts.push(request); });
-    await page.goto(origin + at);
+    try {
+        await page.goto(origin + at);
+    } catch (error) {
+        // Playwright's Firefox now and then hears nothing of the first load of a
+        // new page: the document is there and complete, and page.url() still says
+        // about:blank. That page stays so, and another one does the case. Anything
+        // else, such as a page that the server did not answer, fails.
+        const [href, state] = await itself(page);
+        if (!again || page.url() !== "about:blank" || href !== origin + at || state !== "complete") throw error;
+        console.log("Playwright missed a load, so the page is opened again", { at });
+        await context.close();
+        return open(browser, at, options, false);
+    }
     return page;
 }
 
