@@ -243,7 +243,7 @@ It prints `Dune`, `[Ben]`, `[2, 0]`, `new: 1`, `old: 1`, `1`, `[Dune, Emma]` and
 
 | Good to know | |
 | --- | --- |
-| ⚠️ No `where` | `updateAll`, `deleteAll` and `forceDeleteAll` refuse, so a forgotten one never changes every row. To mean every row, write `everyRow: true` |
+| ⚠️ No `where` | `updateAll`, `deleteAll` and `forceDeleteAll` refuse, so a forgotten one never changes every row. A search for no text (`startsWith("")`) or `not in []` is no `where`. To mean every row, write `everyRow: true` |
 | A rule between fields | `updateAll` must name every field that the rule reads |
 | Through another relation | `Note->having(.book, Book->where(author_id: ada.id))` reads the notes of an author. `with([.books], from: Book->where(…))` limits what is loaded |
 | A hidden field | `distinct` and grouping by it are refused, and `toSql` shows `[hidden]` |

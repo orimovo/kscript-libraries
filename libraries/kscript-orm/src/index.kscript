@@ -718,10 +718,27 @@ fn marked(item: Model, id: any, values: map): bool {
     return result.affected > 0
 }
 
+// Whether a condition can leave a row out. A search for no text, and a list
+// with no values to leave out, keep every row: often a value that was not there.
+fn narrows(node: map, flip: bool): bool {
+    if node->has("has") { return true }
+    if node->has("not") { return narrows(node["not"], not flip) }
+    if node->has("field") {
+        let value: any = node.value->isHidden() ? node.value->reveal() : node.value
+        if node.op in ["startsWith", "endsWith", "contains"] { return value != "" or flip }
+        if node.op == "in" and value == [] { return not flip }
+        return true
+    }
+    let parts = inner(node)
+    let kept = parts->count(fn(part) => narrows(part, flip))
+    // With `and` one part that narrows is enough, with `or` each must.
+    return node->has("all") != flip ? kept > 0 : kept == parts.length
+}
+
 // A verb that changes many rows needs a `where`, so a forgotten one can never
 // change every row. To mean every row, say so: `everyRow: true`.
 fn narrowed(item: Model, everyRow: bool): Model {
-    let all = (item.match ?? [])->isEmpty()
+    let all = (item.match ?? [])->count(fn(node) => narrows(node, false)) == 0
     if all and not everyRow => throw ModelError "This verb needs a where. To mean every row, write everyRow: true"
     if everyRow and not all => throw ModelError "Write where or everyRow: true, not both"
     return item
@@ -1201,7 +1218,8 @@ fn existing(item: Model, link: Link, flip: bool, params: list, prefix: string, d
     if depth > 4 => throw ModelError "A relation condition can nest 4 levels"
     let relation = link.relation
     let target = link.target
-    let alias = "h" + depth->toString()
+    // Reserved names, which no table of a model can have.
+    let alias = "_kscript_h" + depth->toString()
     let own = prefix == "" ? quoted(item.table) + "." : prefix
     let there = alias + "."
     var parts = []
@@ -1210,7 +1228,7 @@ fn existing(item: Model, link: Link, flip: bool, params: list, prefix: string, d
     if relation.kind == "BelongsTo" {
         parts = parts->push(there + quoted(target.key) + " = " + own + quoted(relation.by))
     } else if relation.kind == "ManyToMany" {
-        let pairs = "l" + depth->toString()
+        let pairs = "_kscript_l" + depth->toString()
         source = quoted(linkTable(item, relation)) + " AS " + pairs + " JOIN " + source + " ON " + there + quoted(target.key) + " = " + pairs + "." + quoted(relation.to ?? "")
         parts = parts->push(pairs + "." + quoted(relation.by) + " = " + own + quoted(item.key))
         let gone = relation.through == null ? "" : hiding(unfiltered(relation.through), pairs + ".")

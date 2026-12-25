@@ -19,7 +19,12 @@ orm Topic with [orm.SoftDeletes] { id: orm.Id, name: string, entries: orm.ManyTo
 orm Entry { id: orm.Id, topic: Topic.Id, topics: orm.ManyToMany<Topic> }
 orm Reply { id: orm.Id, parent_id: Reply.Id?(setNull) = null, text: string, replies: orm.HasMany<Reply>(by: .parent_id) }
 
-let plan = [database.tables([Author, Book, Tag, Note, Post, Span, Video, Clip, Comment, Club, Person, Seat, Topic, Entry, Reply])]
+// Table names that look like the names a query gives its own parts.
+orm Box(table: "h1") { id: orm.Id, name: string, items: orm.HasMany<Item>(by: .box_id) }
+orm Item { id: orm.Id, box_id: Box.Id }
+orm Crate(table: "l1") { id: orm.Id, name: string, tags: orm.ManyToMany<Tag> }
+
+let plan = [database.tables([Author, Book, Tag, Note, Post, Span, Video, Clip, Comment, Club, Person, Seat, Topic, Entry, Reply, Box, Item, Crate])]
 assert(database.migrate(plan) == 1)
 
 let ada = Author->create(name: "Ada")
@@ -229,6 +234,37 @@ fn both(): bool {
     return false
 }
 assert(both())
+
+// A relation condition reads a table of any name.
+let bare_box = Box->create(name: "bare")
+let full_box = Box->create(name: "full")
+Item->create(box_id: full_box.id)
+assert(Box->having(.items)->all()->map(fn(box) => box.name) == ["full"])
+assert(Box->notHaving(.items)->all()->map(fn(box) => box.name) == ["bare"])
+let tagged = Crate->create(name: "tagged")
+Crate->create(name: "plain")
+assert(Crate->link(tagged.id, .tags, maths.id))
+assert(Crate->having(.tags)->all()->map(fn(crate) => crate.name) == ["tagged"])
+assert(Crate->notHaving(.tags)->all()->map(fn(crate) => crate.name) == ["plain"])
+
+// A search for no text, or a list without values to leave out, keeps every
+// row, so it is no `where` for a verb that changes many.
+fn open(what: string): bool {
+    let none = ""
+    let skipped = Box->where(.id > 99)->all()->map(fn(box) => box.id)
+    if what == "starts" { let done = Box->where(.name->startsWith(none))->deleteAll() catch ModelError => return true }
+    if what == "ends" { let done = Box->where(.name->endsWith(none))->updateAll(name: "x") catch ModelError => return true }
+    if what == "contains" { let done = Box->where(.name->contains(none))->forceDeleteAll() catch ModelError => return true }
+    if what == "either" { let done = Box->where(.name->contains(none) or .id > 1)->deleteAll() catch ModelError => return true }
+    if what == "notin" { let done = Box->where(.id not in skipped)->deleteAll() catch ModelError => return true }
+    return false
+}
+for what in ["starts", "ends", "contains", "either", "notin"] { assert(open(what)) }
+assert(Box->count() == 2)
+assert(Box->where(.name->startsWith("") and .id == bare_box.id)->updateAll(name: "kept") == 1)
+assert(Box->where(not .name->startsWith(""))->updateAll(name: "x") == 0)
+assert(Box->where(.id in [])->updateAll(name: "x") == 0)
+assert(Box->where(.name->startsWith(""))->updateAll(name: "every", everyRow: true) == 2)
 
 assert(sql.rollback(migration.plan(plan, sql.dialect())).ok)
 echo "storage passed"
