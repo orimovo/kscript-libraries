@@ -224,7 +224,7 @@ export struct Answer {
     /// The standard words of the status, such as "Not Found".
     fn reason(): string => words(this.status)
     /// The cookies that this answer sets.
-    fn cookies(): list<Cookie> => parsed(this.headers)
+    fn cookies(): list<Cookie> => parsed(this.headers, "")
 }
 
 // The words of RFC 9110 and its neighbours, as kscript/http sends them.
@@ -239,7 +239,7 @@ fn words(status: int?): string {
 export fn reason(self: Response): string => words(self.status)
 
 /// The cookies that this answer sets.
-export fn cookies(self: Response): list<Cookie> => parsed(self.headers)
+export fn cookies(self: Response): list<Cookie> => parsed(self.headers, "")
 
 /// As Response, with the body as it came.
 export struct BytesResponse with [Answer] { body: bytes }
@@ -363,6 +363,46 @@ export fn upload(method: http.Method, url: string, pieces: fn(int): bytes, heade
     return sendHeld(method, url, fn() => holdAll(pieces), headers, timeout, maxBytes)
 }
 
+// A count from another server, or null when it is not one. `toInt` stops the
+// program on a number beyond 64 bits, so a long one is cut short.
+fn count(text: string): int? {
+    if text == "" or not text->containsOnly("0123456789") { return null }
+    let digits = text->replace(/^0+/, "")
+    return digits.length > 9 ? 999999999 : digits->toInt(0)
+}
+
+// The date of `Expires` in Unix milliseconds, read as RFC 6265 5.1.1 says, or
+// null when it is not a date.
+fn moment(text: string): int? {
+    var clock: list<int> = []
+    var day: int? = null
+    var month: int? = null
+    var year: int? = null
+    for word in text->split(/[^0-9A-Za-z:]+/) {
+        let time = word->find(/^(\d{1,2}):(\d{1,2}):(\d{1,2})(\D|$)/)
+        let number = word->find(/^(\d{1,4})(\D|$)/)
+        let digits = number == null ? "" : number.captures[1] ?? ""
+        let name = "|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|"->before("|{word->slice(0, 3)->lower()}|")
+        if clock.length == 0 and time != null {
+            clock = [1, 2, 3]->map(fn(at: int) => (time.captures[at] ?? "")->toInt(0))
+        } else if day == null and digits != "" and digits.length <= 2 {
+            day = digits->toInt(0)
+        } else if month == null and word.length >= 3 and name.length < 48 {
+            month = name.length->divFloor(4) + 1
+        } else if year == null and digits.length >= 2 {
+            year = digits->toInt(0)
+        }
+    }
+    if clock.length == 0 or day == null or month == null or year == null { return null }
+    let full = year + (year < 70 ? 2000 : year < 100 ? 1900 : 0)
+    if day < 1 or day > 31 or full < 1601 or clock[0] > 23 or clock[1] > 59 or clock[2] > 59 { return null }
+    // Days since 1970, counted from March so that a leap day is the last of its year.
+    let from = month <= 2 ? full - 1 : full
+    let years = from * 365 + from->divFloor(4) - from->divFloor(100) + from->divFloor(400)
+    let days = years + (153 * ((month + 9) % 12) + 2)->divFloor(5) + day - 1 - 719468
+    return (days * 86400 + clock[0] * 3600 + clock[1] * 60 + clock[2]) * 1000
+}
+
 fn again(reply: Response): bool {
     if reply.status == null { return reply.code in ["network", "timeout"] }
     return reply.status in [429, 502, 503, 504]
@@ -378,7 +418,7 @@ export fn retry(send: fn(): Response, tries: int = 3, wait: duration = 500ms): R
     var pause = wait.ms
     var tried = 1
     while tried < tries and again(reply) {
-        let asked = (named(reply.headers, "Retry-After") ?? "0")->toInt(0) * 1000
+        let asked = (count(named(reply.headers, "Retry-After") ?? "") ?? 0) * 1000
         var left = asked > pause ? asked : pause
         if left > 60000 { left = 60000 }
         while left > 0 {
@@ -394,18 +434,22 @@ export fn retry(send: fn(): Response, tries: int = 3, wait: duration = 500ms): R
     return reply
 }
 
-/// A cookie that an answer set. `host` is filled in by a jar.
-export struct Cookie { name: string, value: string, path: string, host: string, maxAge: int?, expires: string, secure: bool, httpOnly: bool }
+/// A cookie that an answer set. `host` is filled in by a jar. `until` is when it
+/// runs out, in Unix milliseconds, or null when the answer gives no time.
+export struct Cookie { name: string, value: string, path: string, host: string, maxAge: int?, expires: string, until: int?, secure: bool, httpOnly: bool }
 
-fn parsed(headers: list<list<string>>): list<Cookie> {
+// `folder` is the path of a cookie that names none.
+fn parsed(headers: list<list<string>>, folder: string): list<Cookie> {
+    let now = hostClock()
     var found: list<Cookie> = []
     for header in headers {
         if header[0] != "set-cookie" { continue }
         let parts = header[1]->split(";")
         let pair = parts[0]->split("=")
         if pair.length < 2 or pair[0]->trim() == "" { continue }
-        var path = "/"
+        var path = folder
         var expires = ""
+        var date: int? = null
         var maxAge: int? = null
         var secure = false
         var httpOnly = false
@@ -413,13 +457,22 @@ fn parsed(headers: list<list<string>>): list<Cookie> {
             let words = part->split("=")
             let name = words[0]->trim()->lower()
             let value = words->skip(1)->join("=")->trim()
-            if name == "path" and value->startsWith("/") { path = value }
-            if name == "expires" { expires = value }
-            if name == "max-age" { maxAge = value->toInt(0) }
+            if name == "path" { path = value->startsWith("/") ? value : folder }
+            if name == "expires" {
+                expires = value
+                date = moment(value) ?? date
+            }
+            if name == "max-age" {
+                let back = value->startsWith("-")
+                let seconds = count(back ? value->slice(1) : value)
+                if seconds != null { maxAge = back ? -seconds : seconds }
+            }
             if name == "secure" { secure = true }
             if name == "httponly" { httpOnly = true }
         }
-        found->push(Cookie(name: pair[0]->trim(), value: pair->skip(1)->join("=")->trim(), path: path, host: "", maxAge: maxAge, expires: expires, secure: secure, httpOnly: httpOnly))
+        // `Max-Age` counts before `Expires`.
+        let until = maxAge == null ? date : now + maxAge * 1000
+        found->push(Cookie(name: pair[0]->trim(), value: pair->skip(1)->join("=")->trim(), path: path, host: "", maxAge: maxAge, expires: expires, until: until, secure: secure, httpOnly: httpOnly))
     }
     return found
 }
@@ -433,12 +486,35 @@ fn originOf(url: string): string {
 // The host with its port: another port may be another program.
 fn hostOf(url: string): string => originOf(url)->after("//")
 
-fn pathOf(url: string): string {
-    let parts = url->split("?")[0]->split("/")
-    return parts.length < 4 ? "/" : "/{parts->skip(3)->join("/")}"
+// `/a/../b` as `/b`, as the request is sent: `%2e` is a dot there too.
+fn flat(path: string): string {
+    var kept: list<string> = []
+    var dotted = false
+    for part in path->split("/")->skip(1) {
+        let dots = part->lower()->replace("%2e", ".")
+        dotted = dots in [".", ".."]
+        if dots == ".." {
+            if kept.length > 0 { kept = kept->slice(0, kept.length - 1) }
+        } else if dots != "." {
+            kept->push(part)
+        }
+    }
+    let end = dotted and kept.length > 0 ? "/" : ""
+    return "/{kept->join("/")}{end}"
 }
 
-fn gone(cookie: Cookie): bool => (cookie.maxAge != null and cookie.maxAge <= 0) or cookie.expires->contains("1970")
+fn pathOf(url: string): string {
+    let parts = url->split("#")[0]->split("?")[0]->split("/")
+    return parts.length < 4 ? "/" : flat("/{parts->skip(3)->join("/")}")
+}
+
+// RFC 6265: a cookie without a `Path` is for the folder of the request.
+fn folderOf(url: string): string {
+    let parts = pathOf(url)->split("/")
+    return parts.length < 3 ? "/" : parts->slice(0, parts.length - 1)->join("/")
+}
+
+fn gone(cookie: Cookie, now: int): bool => cookie.until != null and cookie.until <= now
 
 fn under(path: string, prefix: string): bool {
     return path == prefix or path->startsWith(prefix->endsWith("/") ? prefix : "{prefix}/")
@@ -453,13 +529,14 @@ export struct Jar {
     fn keep(url: string, reply: Response): Jar {
         var next = this.kept
         let host = hostOf(url)
-        for cookie in parsed(reply.headers) {
+        let now = hostClock()
+        for cookie in parsed(reply.headers, folderOf(url)) {
             var others: list<Cookie> = []
             for old in next {
                 if old.name != cookie.name or old.host != host or old.path != cookie.path { others->push(old) }
             }
-            if not gone(cookie) {
-                others->push(Cookie(name: cookie.name, value: cookie.value, path: cookie.path, host: host, maxAge: cookie.maxAge, expires: cookie.expires, secure: cookie.secure, httpOnly: cookie.httpOnly))
+            if not gone(cookie, now) {
+                others->push(Cookie(name: cookie.name, value: cookie.value, path: cookie.path, host: host, maxAge: cookie.maxAge, expires: cookie.expires, until: cookie.until, secure: cookie.secure, httpOnly: cookie.httpOnly))
             }
             next = others
         }
@@ -471,9 +548,10 @@ export struct Jar {
         let host = hostOf(url)
         let path = pathOf(url)
         let safe = url->lower()->startsWith("https:")
+        let now = hostClock()
         var pairs: list<string> = []
         for cookie in this.kept {
-            if cookie.host == host and under(path, cookie.path) and (safe or not cookie.secure) {
+            if cookie.host == host and under(path, cookie.path) and (safe or not cookie.secure) and not gone(cookie, now) {
                 pairs->push("{cookie.name}={cookie.value}")
             }
         }
@@ -486,21 +564,6 @@ export fn jar(): Jar => Jar(kept: [])
 
 /// The answer at the end of the redirects, the address that gave it and the jar.
 export struct Followed { reply: Response, url: string, redirects: int, jar: Jar }
-
-// `/a/../b` as `/b`, as the request is sent.
-fn flat(path: string): string {
-    var kept: list<string> = []
-    let parts = path->split("/")
-    for part in parts->skip(1) {
-        if part == ".." {
-            if kept.length > 0 { kept = kept->slice(0, kept.length - 1) }
-        } else if part != "." {
-            kept->push(part)
-        }
-    }
-    let end = parts[parts.length - 1] in [".", ".."] and kept.length > 0 ? "/" : ""
-    return "/{kept->join("/")}{end}"
-}
 
 fn resolve(base: string, location: string): string {
     let target = location->split("#")[0]

@@ -20,6 +20,29 @@ import time
 
 LIBRARIES = Path(__file__).resolve().parents[1] / "libraries"
 FILM = os.urandom(1 << 20) * 3 + b"end"
+# What one answer sets, for the rules of RFC 6265 about how long and where.
+PAST = "Thu, 01 Jan 1980 00:00:00 GMT"
+SET = [
+    "far=1; Path=/; Expires=Fri, 31 Dec 9999 23:59:59 GMT",
+    f"old=2; Path=/; Expires={PAST}",
+    "rfc850=3; Path=/; Expires=Sunday, 06-Nov-94 08:49:37 GMT",
+    "asctime=4; Path=/; Expires=Sun Nov  6 08:49:37 1994",
+    "word=5; Path=/; Max-Age=soon",
+    "plus=6; Path=/; Max-Age=+0",
+    "unread=7; Path=/; Expires=someday",
+    f"age=8; Path=/; Max-Age=60; Expires={PAST}",
+    "short=9; Path=/; Max-Age=2",
+    "huge=10; Path=/; Max-Age=99999999999999999999",
+    "big=11; Path=/; Max-Age=9223372036854775807",
+    "minus=12; Path=/; Max-Age=-99999999999999999999",
+    "zero=13; Path=/; Max-Age=0000000000",
+    "here=14",
+    "relative=15; Path=nope",
+]
+# A huge Retry-After is a wait of a minute, not the end of the program.
+WAIT = r"""import "kscript/client" as client
+echo client.retry(fn() => client.get("URL"), tries: 2, wait: 10ms).status
+"""
 MAIN = r"""import "kscript/client" as client
 import "kscript/http" as http
 import "kscript/io" as io
@@ -64,6 +87,27 @@ told(client.follow(one + "/signin"))
 told(client.follow(one + "/loop", max: 2))
 let out = client.follow(one + "/out")
 echo "{out.reply.status}/{out.reply.code}/{out.redirects}"
+
+fn sent(held: client.Jar, url: string): string {
+    let headers = held->headersFor(url)
+    return headers.length == 0 ? "-" : headers[0][1]
+}
+var again = client.jar()->keep(one + "/login", signIn)
+for path in ["/admin/../public", "/admin/%2e%2e/public", "/admin/.%2E/public", "/public#/../admin",
+        "/public/../admin", "/public/%2E./admin/x", "/admin/x/%2e"] {
+    echo sent(again, one + path)
+}
+
+let page = client.get(one + "/account/cookies")
+for cookie in page->cookies()->filter(fn(cookie: client.Cookie) => cookie.path != "/") {
+    echo "{cookie.name};{cookie.path}"
+}
+let held = client.jar()->keep(one + "/account/cookies", page)
+echo sent(held, one + "/")
+echo sent(held, one + "/account/x")
+echo sent(client.follow(one + "/account/cookies").jar, one + "/")
+client.get(one + "/wait")
+echo sent(held, one + "/")
 """
 
 
@@ -87,7 +131,16 @@ class Origin(BaseHTTPRequestHandler):
             "/a/start": "next", "/a/next": "../b?x=1#part", "/away": self.server.other + "/landed",
             "/signin": "/landed", "/loop": "/loop", "/out": "http://127.0.0.1:1/",
         }
-        if path == "/busy":
+        if path in ("/later", "/overflow"):
+            self.server.asked.append(path)
+            value = "9223372036854775807" if path == "/later" else "99999999999999999999999"
+            self.answer(503, headers=[("Retry-After", value)])
+        elif path == "/account/cookies":
+            self.answer(200, headers=[("Set-Cookie", value) for value in SET])
+        elif path == "/wait":
+            time.sleep(2.5)
+            self.answer(200)
+        elif path == "/busy":
             self.server.busy.append(time.monotonic())
             if len(self.server.busy) < 3:
                 self.answer(503 if len(self.server.busy) == 1 else 429, headers=[("Retry-After", str(len(self.server.busy) - 1))])
@@ -154,6 +207,23 @@ def project(root):
     return app
 
 
+def waits(kscript, app, service, server, one):
+    server.asked = []
+    running = []
+    for name in ("later", "overflow"):
+        (app / f"{name}.kscript").write_text(WAIT.replace("URL", f"{one}/{name}"), encoding="utf-8")
+        running.append(subprocess.Popen([kscript, "run", f"{name}.kscript", "--service", str(service)], cwd=app, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True))
+    time.sleep(6)
+    ended = [process.poll() for process in running]
+    for process in running:
+        process.kill()
+    shown = [process.communicate()[0] for process in running]
+    # The provider ends once its present step of at most 4 s is over.
+    time.sleep(5)
+    assert ended == [None, None], (ended, shown)
+    assert sorted(server.asked) == ["/later", "/overflow"], server.asked
+
+
 def main():
     kscript, built = (str(Path(argument).resolve()) for argument in sys.argv[1:3])
     servers = [ThreadingHTTPServer(("127.0.0.1", 0), Origin) for _ in range(2)]
@@ -166,12 +236,19 @@ def main():
         f'200/title:None:None:Lunch & "more";note:a %22b%22.txt:text/plain:Tea;film:film.bin:application/octet-stream:{hashlib.sha256(FILM).hexdigest()};t',
         raw, "input", "denied", f"2/{hashlib.sha256(b'ab').hexdigest()}",
         "200/3", "502/Bad Gateway", "404/Not Found/418",
-        "session=abc=1;/;true", "admin=yes;/admin;false", "safe=s;/;false",
+        "session=abc=1;/;true", "admin=yes;/admin;false", "safe=s;;false",
         "session=abc=1", "session=abc=1; admin=yes", "0", "0",
         "200/2/one/b?x=1/Bearer k|-|text/plain|-",
         "200/1/two/landed/-|-|text/plain|-",
         "200/1/one/landed/-|-|*/*|step=2",
         "302/2/one/loop/", "null/denied/1",
+        "session=abc=1", "session=abc=1", "session=abc=1", "session=abc=1",
+        "session=abc=1; admin=yes", "session=abc=1; admin=yes", "session=abc=1; admin=yes",
+        "here;", "relative;",
+        "far=1; word=5; plus=6; unread=7; age=8; short=9; huge=10; big=11",
+        "far=1; word=5; plus=6; unread=7; age=8; short=9; huge=10; big=11; here=14; relative=15",
+        "far=1; word=5; plus=6; unread=7; age=8; short=9; huge=10; big=11",
+        "far=1; word=5; plus=6; unread=7; age=8; huge=10; big=11",
     ]
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp).resolve()
@@ -203,6 +280,7 @@ def main():
             # The first wait is the given one, the second what Retry-After says.
             assert len(busy) == 3 and busy[1] - busy[0] >= 0.05 and busy[2] - busy[1] >= 1.0, busy
             assert servers[0].down == 2 and servers[0].missing == 1
+        waits(kscript, app, service, servers[0], one)
     for server in servers:
         server.shutdown()
     print("client web: VM and standalone passed")

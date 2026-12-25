@@ -275,7 +275,7 @@ From 0.1.0-rc.33 the provider signs requests to an S3-compatible server for [ksc
 | `secret`, `secretFile` or `secretEnv` | One of them. ⚠️ `secretEnv` does not work with `kscript --service`, which gives the provider no variables |
 
 - A program reaches only the named buckets, with the signature of AWS version 4. Redirects are not followed.
-- Every program that may use this provider may use every bucket in it, and may make links to their files. Give an application its own key with no more rights than it needs.
+- Every package with `"service": true` can use every bucket in it, and can make links to their files that last up to 7 days. Give an application its own key with no more rights than it needs.
 - Tests: [bucket.py](../tests/bucket.py), and the published AWS example signatures in [sign.rs](src/bucket/sign.rs).
 
 ## Mail links to people

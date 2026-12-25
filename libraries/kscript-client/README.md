@@ -151,12 +151,14 @@ echo "{page.reply.status} {page.url} {page.redirects}"
 
 | Call | Result |
 | --- | --- |
-| `reply->cookies()` | What the answer sets: `name`, `value`, `path`, `maxAge`, `secure`, `httpOnly` |
+| `reply->cookies()` | What the answer sets: `name`, `value`, `path`, `maxAge`, `expires`, `until` (Unix milliseconds), `secure`, `httpOnly` |
 | `jar->keep(url, reply)`, `jar->headersFor(url)` | A jar between calls, and the `Cookie` header for a call |
 | `follow(url, headers, max = 5, jar, timeout, maxBytes)` | GET through redirects: `reply`, `url`, `redirects`, `jar` |
 | `reply->reason()` | The standard words of the status, such as `Not Found` |
 
 - A cookie goes back only to the host and port that set it. `Domain` is not followed.
+- A jar stops sending a cookie once its `Max-Age` or `Expires` has passed.
+- A cookie without `Path` is for the folder of the address that set it. `cookies()` shows its `path` as `""`.
 - Every address of a redirect has to be a granted origin. Another origin gets none of your headers but `Accept`, `Accept-Language` and `User-Agent`.
 
 Forms, tries, redirects and cookies need `kscript-services` 0.1.0-rc.33. Check: `python3 -B tests/client_web.py KSCRIPT SERVICE`.

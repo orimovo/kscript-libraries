@@ -50,6 +50,10 @@ Run it with `--service /absolute/path/to/kscript-services`.
 
 ⚠️ Whoever has a link has the file until it expires. A link names the key id, never the secret.
 
+⚠️ An upload link fixes neither the size nor the type of the file, so its holder chooses both.
+
+⚠️ Every package with `"service": true` can use every configured bucket and make links that last up to 7 days.
+
 ## Large files
 
 `upload` asks for the file piece by piece. `download` writes it straight into the folder of `--write`.
