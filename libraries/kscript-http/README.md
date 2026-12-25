@@ -114,9 +114,9 @@ Save this handler as `main.kscript`, refresh the lock and run `kscript serve --l
 
 `http.respond(request, status, body, contentType, allow)` defaults to an empty body, `text/plain` and `GET, HEAD`. Use named arguments to skip defaults. Supported response types are `text/plain`, `text/html`, `application/json` and `application/xml`. Supply valid encoded data for that type. Escape untrusted values in HTML. Encoding a response as JSON or XML remains the application's responsibility.
 
-The [status list](src/index.kscript) includes 200, 201, 202, 204, common client errors and 500 and 503. An empty error body uses the status line text. A 405 response includes the validated `allow` list. A HEAD response includes the GET byte length and omits the body. Use an empty body for 204. Existing callers of `http.send(status, html)` can use that HTML shortcut for GET pages. Switch to `respond` for HEAD or other methods.
+The [status list](src/status.kscript) names 200, 201, 202, 204, the common client errors, 500 and 503. Any other status from 400 to 599 works as a number, such as `410`. An empty error body uses the status line text. A 405 response includes the validated `allow` list. A HEAD response includes the GET byte length and omits the body. Use an empty body for 204. Existing callers of `http.send(status, html)` can use that HTML shortcut for GET pages. Switch to `respond` for HEAD or other methods.
 
-The adapter sends 500 and 503 as fixed plain-text status messages and discards supplied bodies and cookies on these responses. The one exception is `expose: true` with a non-empty `application/json` body, for an outage you want the client to read. Never set it on a caught error. A handler can still supply a public 4xx response, such as a form with escaped validation messages. Keep stack traces, private paths, request headers and account details out of those messages.
+The adapter sends a server error, 500 to 599, as its status line and discards the body and cookies you give it. The one exception is `expose: true` with JSON or plain text that is not empty, for an outage you want the client to read. Never set it for an error that you caught, because its message can hold anything. To let a visitor read an error, [declare it](../kscript-routes/README.md#errors) with `exposed`. A handler can still supply a public 4xx response, such as a form with escaped validation messages. Keep stack traces, private paths, request headers and account details out of those messages.
 
 ## Answer with bytes or a file
 
@@ -194,7 +194,7 @@ http.respond(request, http.ok, "ok", cookies: [{name: "theme", value: "dark", ma
 | `RateLimit`, `RateLimit-Policy` | up to 256 printable characters |
 | `WWW-Authenticate` | `Bearer realm="…"` or `Basic realm="…"`, on 401 only |
 
-Any other name, a repeated name, a control or non-ASCII character or a longer value throws `HttpResponse`. A 500 or 503 keeps only `Retry-After` and `RateLimit*`.
+Any other name, a repeated name, a control or non-ASCII character or a longer value throws `HttpResponse`. A server error keeps only `Retry-After` and `RateLimit*`.
 
 `cookies:` takes up to 8 `http.Cookie` records. `Secure` and `Path=/` are fixed, `sameSite` defaults to `Strict` (or `Lax`), `httpOnly` defaults to `true` and `maxAge` is at most one year. `domain` must be a `cookieDomains` entry. Names starting `__Host-kscript` are reserved for `setCookie:`. A reply with any cookie needs `no-store` or a `private…` cache value.
 

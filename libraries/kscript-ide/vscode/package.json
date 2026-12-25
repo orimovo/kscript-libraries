@@ -2,7 +2,7 @@
   "name": "kscript-ide",
   "displayName": "KScript",
   "description": "KScript language tools, navigation, refactoring, tests and debugging.",
-  "version": "0.5.13",
+  "version": "0.5.16",
   "publisher": "orimovo",
   "icon": "icon.png",
   "galleryBanner": {
@@ -90,8 +90,70 @@
             "properties": {
               "program": {
                 "type": "string",
-                "description": "Absolute path of the active .kscript file.",
+                "description": "Absolute path of a .kscript file of the project, or of the open one.",
                 "default": "${file}"
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Words for the main function of the script."
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "description": "Pause at the first statement.",
+                "default": false
+              },
+              "cwd": {
+                "type": "string",
+                "description": "Folder of the project that the program starts in. Without it, the folder of the nearest kscript.json."
+              },
+              "env": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "maxProperties": 64,
+                "description": "Values for environment variables that the script may read. It reads a name only with the right \"--read-env\". Do not write a secret here."
+              },
+              "environment": {
+                "enum": [
+                  "dev",
+                  "local"
+                ],
+                "description": "KScript environment whose lock is used.",
+                "default": "dev"
+              },
+              "locked": {
+                "type": "boolean",
+                "description": "Stop when the lock differs, as --locked does.",
+                "default": false
+              },
+              "grants": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 64,
+                "description": "Rights the program needs, as words of the command line. You are asked before it starts.",
+                "examples": [
+                  [
+                    "--read",
+                    "data"
+                  ],
+                  [
+                    "--connect",
+                    "127.0.0.1:5432"
+                  ],
+                  [
+                    "--listen",
+                    "127.0.0.1:8000"
+                  ]
+                ]
               }
             }
           }
@@ -155,6 +217,12 @@
           "default": "",
           "markdownDescription": "Absolute path to the KScript developer executable. Leave empty to use `~/.kscript/bin/kscript` (`kscript.exe` on Windows). The language server restarts after changing this setting."
         },
+        "kscript.project.auto": {
+          "type": "boolean",
+          "scope": "application",
+          "default": true,
+          "markdownDescription": "Let the language server read the folders of a trusted window, so it can check imports and closed files. It never runs or writes them. Turn it off to read open files only, or run **KScript: Select Project for Navigation** to choose one folder."
+        },
         "kscript.codeLens.enabled": {
           "type": "boolean",
           "default": true,
@@ -186,6 +254,12 @@
         "title": "Make…",
         "icon": "$(new-file)",
         "enablement": "isWorkspaceTrusted && workspaceFolderCount != 0"
+      },
+      {
+        "command": "kscript.forgetDebugRights",
+        "category": "KScript",
+        "title": "Forget Rights Given While Debugging",
+        "enablement": "isWorkspaceTrusted"
       },
       {
         "command": "kscript.newScript",

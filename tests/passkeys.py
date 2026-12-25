@@ -114,7 +114,7 @@ class Provider:
         self.outbox = root / "outbox"
         self.outbox.mkdir(mode=0o700)
         self.settings = {"identity": str(root / "identity.sqlite"), "recoveryOutbox": str(self.outbox),
-                         "mail": {"site": SITE, "from": "site@example.test"}, "passkeys": {"name": "Shop"}, **settings}
+                         "accountMail": {"site": SITE, "from": "site@example.test"}, "passkeys": {"name": "Shop"}, **settings}
         self.exe = configure(provider, root / "service", {name: value for name, value in self.settings.items() if value is not None})
 
     def sql(self, query):
@@ -307,8 +307,8 @@ def wrong_settings(cli, provider, root, work):
     for index, (settings, shop, number) in enumerate((
             ({}, ("options",), both),
             ({"passkeys": None}, ("kscript-services.json",), ("kscript-services.json",)),
-            ({"passkeys": {"site": "https://other.example"}, "mail": None}, both, both),
-            ({"passkeys": {"site": "http://localhost"}, "mail": None}, both, ("http://localhost",)))):
+            ({"passkeys": {"site": "https://other.example"}, "accountMail": None}, both, both),
+            ({"passkeys": {"site": "http://localhost"}, "accountMail": None}, both, ("http://localhost",)))):
         place = Provider(provider, root / f"wrong-{index}", **settings)
         for command in ([cli, "run", "told.kscript", "--service", place.exe, "--locked"], [exe, "--service", place.exe]):
             result = subprocess.run(command, cwd=work, check=True, capture_output=True, timeout=60)

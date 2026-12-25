@@ -26,7 +26,8 @@ WINDOWS = os.name == "nt"
 SUFFIX = ".exe" if WINDOWS else ""
 NAMES = ("calendar", "convert", "csv", "io", "job", "json", "queue", "schedule", "service", "timezone", "worker")
 GRANTED = ("job", "queue", "schedule", "worker")
-SECRET = "s3cret-value"
+# A made-up field value. It must reach the store and `kscript queue show`, and nothing else.
+MARK = "only-the-store-has-this"
 JOBS = '''import "kscript/job" as job
 import "kscript/queue" as queue
 import "kscript/io" as io
@@ -68,14 +69,14 @@ fn main(what: string, number?: int) {
     let n = number ?? 1
     if what == "add" { echo Resize->dispatch(n: n) }
     if what == "later" { echo Resize->dispatch(n: n, on: Later, delay: 1h) }
-    if what == "mail" { echo jobs.Send->dispatch(to: "ann", token: "SECRET")
-        echo jobs.Send->dispatch(to: "no", token: "SECRET") }
+    if what == "mail" { echo jobs.Send->dispatch(to: "ann", token: "__MARK__")
+        echo jobs.Send->dispatch(to: "no", token: "__MARK__") }
     if what == "handle" { echo Resize->handle({n: n, file: "size.txt"}) }
     if what == "other" { echo jobs.Send->handle({to: "no", token: "x"}) }
     if what == "all" { echo job.sendAll([Resize->prepare(n: n)]).length }
     if what == "batch" { echo job.batch("many", [Resize->prepare(n: 1), Resize->prepare(n: 0)], whenFinished: Resize->prepare(n: 5)).total }
 }
-'''.replace("SECRET", SECRET)
+'''.replace("__MARK__", MARK)
 TEST = '''import "kscript/job" as job
 import "./jobs.kscript" as jobs
 import "./both.kscript" as both
@@ -129,7 +130,7 @@ class App:
         # A field reaches nothing but the store and `kscript queue show`. With `--jobs now` the
         # program itself throws, and its message is shown as always.
         if "show" not in args and "now" not in args:
-            assert SECRET not in out + err, args
+            assert MARK not in out + err, args
         return out, err
 
     def kscript(self, *words, **more):
@@ -198,6 +199,8 @@ def jobs(app, workers):
         app.call(*worker, "sometimes", code=2)
         out, _ = app.call(*worker, "list")
         assert all(name in out for name in ("Resize", "Send", "reading", "later", "mail"))
+        out, _ = app.call(*worker, "list", *(["--json"] if worker[0] == app.cli else ["--log", "json"]))
+        assert {each["queue"]: each["jobs"] for each in json.loads(out)["queues"]} == {"reading": ["Resize"], "later": ["Resize"], "mail": ["Send"]}
         # A handler without its right stops the worker, and the job stays.
         lost = int(app.run("add")[0])
         assert "KS_GRANT" in "".join(app.call(*worker, "once", code=3, read=False))
@@ -207,8 +210,15 @@ def jobs(app, workers):
         assert app.work_once(worker) == [] and app.queue("failed", "Reading")["jobs"][-1]["id"] == lost
         app.queue("retry", lost)
         assert app.work_once(worker) == [("Resize", lost, 1, "done", "")]
-        # A stored job that this program does not have any more.
+        # Long numbers: the largest that has room, one more, and the digits of a text.
+        largest = 'kjob1:Resize:{"file":"size.txt","n":9223372036854775807}'
+        text = 'kjob1:Send:{"to":"no \\\\\\" 01234567890123456789012","token":"x"}'
+        for queue, payload, reason in (("reading", largest, ""), ("reading", largest.replace("7}", "8}"), "rejected"), ("mail", text, "Refused")):
+            app.fresh()
+            app.store.add(queue, payload, 1)
+            assert [line[4] for line in app.work_once(worker, 1 if reason else 0)] == [reason], payload
         app.fresh()
+        # A stored job that this program does not have any more.
         app.store.add("reading", "kjob1:Gone:{}", 1)
         assert [line[3:] for line in app.work_once(worker, 1)] == [("failed", "unclaimed")]
         # A batch: its last job runs after both, though one of them failed.
@@ -292,9 +302,9 @@ def queues(app):
     assert {(each["queue"], each["job"], each["error"]) for each in failed} == {("mail", "Send", "Refused"), ("mail", "Send", "")}
     first, second = (each["id"] for each in failed)
     for shown in (app.queue("list"), app.queue("failed"), app.queue()):
-        assert SECRET not in json.dumps(shown)
+        assert MARK not in json.dumps(shown)
     shown = app.queue("show", first)["job"]
-    assert json.loads(shown["fields"]) == {"to": "ann", "token": SECRET} and shown["attempts"] == 2
+    assert json.loads(shown["fields"]) == {"to": "ann", "token": MARK} and shown["attempts"] == 2
     assert app.queue("show", later)["job"]["queue"] == "later"
     # Not found, no number, a queue that is not there, a word too many.
     app.queue("show", 999999, code=1)
@@ -318,6 +328,17 @@ def queues(app):
     assert app.queue("clear", "Later")["count"] == 4 and app.counts()["later"][1] == 4
     assert app.queue("clear", "Later", "--yes")["count"] == 4
     assert app.counts() == {"reading": (1, 0, 0, 0), "later": empty, "lost": empty, "mail": empty}
+    # A dead-letter queue may have jobs of its own. None of the three uses up an attempt of them.
+    app.run("mail")
+    app.work_once([app.cli, "worker", "--queue", "Mail"], 1)
+    app.store.add("lost", 'kjob1:Resize:{"n":1}', 3)
+    own = lambda: [(each["id"], each["attempts"]) for each in app.queue("list", "Lost")["jobs"] if each["job"] == "Resize"]
+    before = own()
+    assert [attempts for _, attempts in before] == [0, 0, 0]
+    assert len(app.queue("failed")["jobs"]) == 2 and own() == before
+    assert app.queue("retry", "--all")["count"] == 2 and own() == before
+    app.work_once([app.cli, "worker", "--queue", "Mail"], 1)
+    assert app.queue("delete", "--all", "--yes")["count"] == 2 and own() == before
     # A second page.
     app.store.add("later", "kjob1:Resize:{}", 101)
     page = app.queue("list", "later")

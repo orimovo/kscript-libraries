@@ -17,10 +17,32 @@ NAMES = "a.txt b.TXT notes.md old/a.txt old/deep/c.log old/deep/ab.txt".split()
 # when it changes any.
 CASES = [
     ("echo io.readTextOrNull('none')\necho io.readTextOrNull('no/file')\necho io.readTextOrNull('a.txt')", EDIT, "null\nnull\na.txt", None),
+    # A first start without the file, and a log that grows.
+    ("let theme = io.readTextOrNull('theme.txt') ?? 'light'\necho theme\nif not io.exists('theme.txt') { io.writeText('theme.txt', 'dark') }\n"
+     "echo io.readTextOrNull('theme.txt') ?? 'light'\nio.appendText('app.log', \"one\\n\")\nio.appendText('app.log', \"two\\n\")\n"
+     "echo io.readText('app.log')->trim()->lines()->join(' ')", EDIT, "light\ndark\none two", [*NAMES, "theme.txt", "app.log"]),
     ("echo io.exists('a.txt')\necho io.exists('old')\necho io.exists('none')", EDIT, "true\ntrue\nfalse", None),
     ('let found = io.info("old/a.txt")\necho "{found?.name} {found?.folder} {found?.size} {(found?.changed ?? 0) > 1}"\necho io.info("none")',
      EDIT, "old/a.txt false 9 true\nnull", None),
     ("echo io.readText('none')", EDIT, "KS_FILE_MISSING", None),
+    # LINES also makes old/log, of 2.8 MB, and old/empty. LONG makes one with a long line.
+    ("// LINES\nvar lines = 0\nvar found = 0\nfor line in io.lines('old/log') {\n    lines += 1\n    if line->endsWith('99') { found += 1 }\n}\n"
+     "echo \"{lines} {found}\"\nfor line in io.lines('old/empty') { echo 'never' }",
+     [*EDIT, "--steps", "50000000", "--deadline", "60"], "60000 600", [*NAMES, "old/log", "old/empty"]),
+    ("// LINES\nfor line in io.lines('old/log') {\n    if line->endsWith(' 3') => break\n    if line->endsWith(' 1') => continue\n    echo line->trim()->split(' ')->last()\n}",
+     EDIT, "0\n2", [*NAMES, "old/log", "old/empty"]),
+    # What the loop writes behind the end is not its own to read.
+    ("var turns = 0\nfor line in io.lines('a.txt') {\n    turns += 1\n    io.appendText('a.txt', \"\\n{line}\")\n}\necho turns\nfor line in io.lines('a.txt') { echo line }",
+     EDIT, "1\na.txt\na.txt", NAMES),
+    ("// LINES\nfor line in io.lines('old/log') { io.replaceText('old/log', 'x') }", EDIT, "KS_FILE_CHANGED", [*NAMES, "old/log", "old/empty"]),
+    ("// LINES\nfor line in io.lines('old/log') { io.delete('old/log') }", EDIT, "KS_FILE_CHANGED", [*NAMES, "old/empty"]),
+    # The longest line has room for the name of its file beside it.
+    ("// LONG 1048000\nfor line in io.lines('old/long') { echo line.length }", EDIT, "3\n1048000", [*NAMES, "old/long"]),
+    ("// LONG 1048577\nfor line in io.lines('old/long') { echo line.length }", EDIT, "KS_VALUE_LIMIT", [*NAMES, "old/long"]),
+    ("// BYTES\nfor line in io.lines('old/raw') { echo line }", EDIT, "KS_UTF8", [*NAMES, "old/raw"]),
+    ("for line in io.lines('none') { echo line }", EDIT, "KS_FILE_MISSING", None),
+    ("for line in io.lines('../data/a.txt') { echo line }", EDIT, "KS_GRANT", None),
+    ("for line in io.lines('a.txt') { echo line }", ["--edit", "data"], "KS_GRANT", None),
     ("io.writeText('a.txt', 'x')", EDIT, "KS_EXISTS", None),
     ("io.replaceText('a.txt', 'x')\nio.appendText('a.txt', 'y')\necho io.readText('a.txt')", EDIT, "xy", NAMES),
     ("io.replaceText('a.txt', 'x')", ["--read", "data", "--write", "data"], "KS_EDIT", None),
@@ -52,10 +74,19 @@ CASES = [
 if os.name != "nt":
     # LINK also makes old/link, which leads out of the granted folder.
     CASES += [
+        ("// LINK\nfor line in io.lines('old/link') { echo line }", EDIT, "KS_GRANT", None),
         ("// LINK\necho io.copy('old', 'new') catch NotCopied => err.name", EDIT, "old", None),
         ('// LINK\nlet found = io.list("old")\necho "{found.items.length} {found.more} {found.skipped}"', EDIT, "2 false 1", None),
         ("// LINK\necho io.readTextOrNull('old/link')", EDIT, "KS_GRANT", None),
+        ("// LINK\necho io.exists('old/link')", EDIT, "KS_GRANT", None),
         ("// LINK\nio.delete('old', all)", EDIT, "KS_GRANT", None),
+    ]
+if os.name != "nt" and os.geteuid() != 0:
+    # SHUT also makes old/shut, a folder that the system does not let anyone list.
+    CASES += [
+        ("// SHUT\nio.list('old/shut')", EDIT, "KS_GRANT", None),
+        ('// SHUT\nlet found = io.list("old", deep)\necho "{found.items.length} {found.more} {found.skipped}"', EDIT, "5 false 1", None),
+        ("// SHUT\necho io.copy('old', 'new') catch NotCopied => err.name", EDIT, "old", None),
     ]
 PATTERNS = {
     "": "",
@@ -82,13 +113,65 @@ def fill(app, source):
         (data / name).write_text(name, encoding="utf-8")
     if "// LINK" in source:
         (data / "old/link").symlink_to(app / "kscript.json")
+    if "// SHUT" in source:
+        (data / "old/shut").mkdir(mode=0)
     if "// BYTES" in source:
         (data / "old/raw").write_bytes(b"\x89PNG\x00\xff")
+    if "// LONG" in source:
+        (data / "old/long").write_text("abc\n" + "x" * int(source.split()[2]), encoding="utf-8")
+    if "// LINES" in source:
+        (data / "old/log").write_text("".join(f"{'request ' * 5}{n}\n" for n in range(60_000)), encoding="utf-8")
+        (data / "old/empty").touch()
     return data
 
 
 def files(data):
     return sorted(path.relative_to(data).as_posix() for path in data.rglob("*") if path.is_file() and not path.is_symlink())
+
+
+# Scripts that start at the same time, and how many of them get what they want.
+# The others end with a code that says why. READER looks all the time.
+READER = """
+for turn in 0..200 {
+    let found = io.readTextOrNull("to") ?? io.readText("whole")
+    if found.length != 100000 { echo found.length }
+}
+"""
+RACES = [
+    ([f"io.writeText('to', '{letter}'->repeat(100000))" for letter in "abcd"], "KS_EXISTS"),
+    ([f"io.copy('{letter}', 'to')" for letter in "abcd"], "KS_EXISTS"),
+    ([f"io.move('{letter}', 'to')" for letter in "abcd"], "KS_EXISTS"),
+    ([f"io.move('a', 'to{number}')" for number in range(4)], "KS_FILE_MISSING"),
+]
+
+
+def together(kscript, app):
+    """One of them has the name, all of it, and no other file is lost."""
+    names = ["reader"] + [f"race-{index}-{number}" for index in range(len(RACES)) for number in range(4)]
+    sources = [READER] + [source for sources, _ in RACES for source in sources]
+    for name, source in zip(names, sources):
+        (app / f"{name}.kscript").write_text(IMPORT + source + "\n", encoding="utf-8")
+        subprocess.run([kscript, "lock", f"{name}.kscript"], cwd=app, check=True, capture_output=True, timeout=30)
+    data = app / "data"
+    for index, (sources, refused) in enumerate(RACES):
+        for _ in range(3):
+            shutil.rmtree(data, ignore_errors=True)
+            data.mkdir()
+            for letter in "abcd":
+                (data / letter).write_text(letter * 100000, encoding="utf-8")
+            (data / "whole").write_text("w" * 100000, encoding="utf-8")
+            running = [
+                subprocess.Popen([kscript, f"{name}.kscript", *EDIT], cwd=app, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                for name in ["reader", *(f"race-{index}-{number}" for number in range(4))]
+            ]
+            found = [(process.communicate(timeout=60)[0], process.returncode) for process in running]
+            assert found[0] == ("", 0), found[0]
+            assert [code for _, code in found[1:]].count(0) == 1, (sources, found)
+            assert all(code == 0 or code == 3 and refused in text for text, code in found[1:]), (sources, found)
+            # As many files as before, or one more, and each is one whole file.
+            left = [path.read_text(encoding="utf-8") for path in data.iterdir()]
+            assert len(left) == (5 if "move" in sources[0] else 6), (sources, sorted(data.iterdir()))
+            assert all(text == text[0] * 100000 for text in left), sources
 
 
 def main():
@@ -109,7 +192,7 @@ def main():
             subprocess.run([kscript, "lock", "main.kscript"], cwd=app, check=True, capture_output=True, timeout=30)
             commands = [[kscript, "main.kscript"]]
             # A build takes longer than a run. Each kind of call has one here.
-            if index % 4 == 1 or index == len(cases) - 1:
+            if index % 4 == 1 or index == len(cases) - 1 or "--steps" in flags:
                 program.unlink(missing_ok=True)
                 subprocess.run([kscript, "build", "main.kscript", "--out", program], cwd=app, check=True, capture_output=True, timeout=300)
                 commands.append([str(program)])
@@ -121,9 +204,12 @@ def main():
                     assert done.returncode == 3 and expected in done.stdout + done.stderr, (source, done)
                 else:
                     assert (done.returncode, done.stdout) == (0, expected and expected + "\n"), (source, done)
+                if "// SHUT" in source:
+                    (data / "old/shut").chmod(0o700)
                 assert files(data) == (before if left is None else sorted(left)), (source, files(data))
                 if left is None:
                     assert all((data / name).read_text(encoding="utf-8") == name for name in NAMES), source
+        together(kscript, app)
     print("io ok")
 
 

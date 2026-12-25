@@ -14,6 +14,8 @@ assert.equal(manifest.capabilities.untrustedWorkspaces.supported, false);
 assert.equal(manifest.contributes.configuration.properties['kscript.server.path'].scope, 'machine');
 assert.deepEqual(manifest.contributes.languages.map(l => l.extensions), [['.kscript']]);
 assert.equal(manifest.contributes.keybindings[0].key, 'ctrl+f5');
+// A project must not turn on what a person turned off.
+assert.equal(manifest.contributes.configuration.properties['kscript.project.auto'].scope, 'application');
 const file = path.join(root, 'file with spaces.kscript');
 const doc = {
   version: 1, languageId: 'kscript', text: 'let who: email = "Joan@Example.COM"\r\necho "🧭"; echo who.doman',
@@ -35,7 +37,12 @@ class Range { constructor(start, end) { Object.assign(this, { start, end }); } }
 class Program { constructor(command, args, options) { Object.assign(this, { command, args, options }); } }
 
 let configured = cli;
+let auto;
 const errors = [];
+// What a person is asked before the debugger gives rights, and the answer.
+const questions = [];
+let answer;
+const stored = new Map();
 const registered = {};
 const disposable = { dispose() {} };
 const noop = () => disposable;
@@ -67,25 +74,37 @@ const controller = {
 const status = { show: noop, hide: noop };
 const fileUri = file => ({ scheme: 'file', fsPath: file, toString: () => pathToFileURL(file).href });
 const suite = fileUri(path.join(root, 'sample.test.kscript'));
+const watching = new Map();
+const published = new Map();
 const workspace = {
   isTrusted: false, textDocuments: [doc],
-  getConfiguration: () => ({ get: () => configured }),
+  getConfiguration: () => ({ get: key => key === 'project.auto' ? auto : configured }),
   getWorkspaceFolder: () => ({ uri: fileUri(root) }),
   asRelativePath: uri => path.basename(uri.fsPath),
   findFiles: async () => [suite],
-  createFileSystemWatcher: () => ({ onDidCreate: noop, onDidDelete: noop }),
+  // Only the watchers that the language server asked for name a folder.
+  createFileSystemWatcher(pattern) {
+    const on = kind => cb => { if (pattern.base) watching.set(pattern.base.uri.fsPath + kind + pattern.pattern, cb); return disposable; };
+    return { onDidCreate: on('+'), onDidChange: on('~'), onDidDelete: on('-'), dispose: noop };
+  },
   onWillRenameFiles(cb) { registered.files = cb; return disposable; },
   onDidChangeWorkspaceFolders(cb) { registered.folders = cb; return disposable; }, workspaceFolders: [{ uri: fileUri(root) }],
   onDidChangeConfiguration: noop, onDidOpenTextDocument: noop, onDidCloseTextDocument: noop,
   onDidChangeTextDocument(cb) { registered.change = cb; return disposable; },
 };
 const api = {
-  workspace, Position, Range, DebugAdapterExecutable: Program, ProcessExecution: Program,
+  workspace, Position, Range, RelativePattern: class { constructor(base, pattern) { Object.assign(this, { base, pattern }); } }, DebugAdapterExecutable: Program, ProcessExecution: Program,
   window: {
     activeTextEditor: { document: doc }, showErrorMessage: message => errors.push(message),
+    showInformationMessage: noop,
+    showWarningMessage: async (message, { modal, detail }, ...choices) => {
+      assert(modal);
+      questions.push({ message, lines: detail.split('\n').slice(2), choices });
+      return choices.includes(answer) ? answer : undefined;
+    },
     registerWebviewViewProvider: (id, provider) => capture(id === 'kscript.makePane' ? 'makePane' : 'view')(id, provider), onDidChangeTextEditorSelection: cb => { registered.selection = cb; return disposable; },
     createStatusBarItem: () => status, onDidChangeActiveTextEditor: noop,
-    createOutputChannel: () => ({ show: noop, info: noop, error: noop }),
+    createOutputChannel: () => ({ show: noop, info: noop, warn: noop, error: noop }),
   },
   lm: { registerMcpServerDefinitionProvider: capture('mcp') },
   McpStdioServerDefinition: class { constructor(label, command, args) { Object.assign(this, { label, command, args }); } },
@@ -133,9 +152,15 @@ const api = {
     registerDocumentLinkProvider: capture('links'), registerDocumentSemanticTokensProvider: capture('tokens'),
     registerCodeActionsProvider: capture('actions'),
     registerDocumentFormattingEditProvider: capture('format'),
-    createDiagnosticCollection: () => ({ set: (_uri, items) => { registered.issues = items; }, clear() {} }),
+    createDiagnosticCollection: () => ({
+      set(uri, items) {
+        published.set(uri.fsPath, items);
+        if (uri.fsPath === file) registered.issues = items;
+      },
+      delete(uri) { published.delete(uri.fsPath); }, clear() { published.clear(); },
+    }),
   },
-  Diagnostic: class { constructor(range) { this.range = range; } }, DiagnosticSeverity: { Error: 0 },
+  Diagnostic: class { constructor(range, message, severity) { Object.assign(this, { range, message, severity }); } }, DiagnosticSeverity: { Error: 0 },
   CompletionItem: class { constructor(label, kind) { Object.assign(this, { label, kind }); } },
   CompletionList: class { constructor(items) { this.items = items; } },
   TextEdit: { replace: (range, newText) => ({ range, newText }) },
@@ -160,6 +185,80 @@ const originalExecFile = child.execFile;
 child.execFile = (...args) => originalExecFile(...args);
 const extension = require(path.join(dir, 'extension.js'));
 child.execFile = originalExecFile;
+
+async function waitFor(find, what) {
+  for (let n = 0; n < 200; ++n) {
+    if (find()) return;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  assert.fail('Timed out waiting for ' + what + ': ' + JSON.stringify([...published]));
+}
+
+// A trusted folder is read without a question. Every file has its own
+// problems, and the server follows what changes on disk.
+async function trustedFolder(change) {
+  const initial = doc.text;
+  const lib = path.join(root, 'reached.kscript');
+  const later = path.join(root, 'later.kscript');
+  const codes = name => (published.get(name) || []).map(i => i.code);
+  const event = (kind, name) => watching.get(root + kind + '**/*.kscript')(fileUri(name));
+  fs.writeFileSync(lib, 'export fn one(): int => missing\n');
+  auto = undefined;
+  await registered['kscript.restartServer']();
+  assert.deepEqual(errors, []);
+  if (!watching.size) {
+    // A CLI from before it followed changes. The rest of this file covers it.
+    assert.match(status.text, /check/);
+    fs.unlinkSync(lib);
+    auto = false;
+    await registered['kscript.restartServer']();
+    console.log('KScript trusted folder checks need a newer CLI');
+    return;
+  }
+  assert(watching.has(root + '+**/kscript.json'));
+  change('import "./reached.kscript" as lib\nlet a: int = "x"\necho lib.one() + totl');
+  await waitFor(() => codes(lib).length, 'the problems of a closed file');
+  assert.deepEqual(codes(lib), ['KS_NAME']);
+  assert.deepEqual(codes(file), ['KS_TYPE', 'KS_NAME']);
+  assert.deepEqual(registered.issues.map(i => i.severity), [0, 0]);
+  fs.writeFileSync(lib, 'export fn one(): int => 1\n');
+  event('~', lib);
+  await waitFor(() => !codes(lib).length, 'the corrected file');
+  change('import "./later.kscript" as lib\necho lib.two()');
+  await waitFor(() => codes(file).length === 1, 'the missing file');
+  fs.writeFileSync(later, 'export fn two(): int => 2\n');
+  event('+', later);
+  await waitFor(() => !codes(file).length, 'the new file');
+  const [target] = await registered.definition.provideDefinition(doc, new Position(1, 11), token);
+  assert.equal(target.uri.fsPath, later);
+  // The setting of the person turns it off. The import is then no mistake.
+  auto = false;
+  watching.clear();
+  await registered['kscript.restartServer']();
+  await waitFor(() => codes(file).length === 1, 'the closed file');
+  assert.deepEqual(registered.issues.map(i => [i.code, i.severity]), [['KS_IMPORT', 2]]);
+  assert.equal(watching.size, 0);
+  // A folder that the CLI does not take leaves the open files checked.
+  if (process.platform !== 'win32') {
+    const older = path.join(root, 'older');
+    fs.writeFileSync(older, '#!/bin/sh\ncase "$*" in *--workspace*) exit 2;; esac\nexec "' + cli + '" "$@"\n', { mode: 0o755 });
+    configured = older;
+    auto = true;
+    published.clear();
+    await registered['kscript.restartServer']();
+    assert.deepEqual(errors, []);
+    assert.match(status.text, /check/);
+    await waitFor(() => codes(file).length === 1, 'the open file');
+    configured = cli;
+    auto = false;
+    await registered['kscript.restartServer']();
+    fs.unlinkSync(older);
+  }
+  fs.unlinkSync(lib);
+  fs.unlinkSync(later);
+  change(initial);
+  console.log('KScript trusted folder checks passed');
+}
 
 async function languageFeatures(change) {
   change('type Count with [int] { min: 0 }\n/// Doubles a count.\nfn double(value: Count): int {\n    return value * 2\n}\nlet count: Count = 3\nlet result = double(count)\necho result');
@@ -335,8 +434,78 @@ async function projectNavigation(change) {
   console.log('KScript trusted project provider checks passed');
 }
 
+/// Cursor has a call of its own, and gets one server for each folder.
+function cursorServers() {
+  const { registerServers } = require(path.join(dir, 'docs'));
+  const servers = new Map();
+  const subscriptions = [];
+  let folders, settings, command = cli;
+  const cursor = {
+    registerServer({ name, server }) { assert(!servers.has(name)); servers.set(name, server); },
+    unregisterServer(name) { assert(servers.delete(name)); },
+  };
+  const fake = {
+    cursor: { mcp: cursor },
+    lm: { registerMcpServerDefinitionProvider() { assert.fail('Cursor gets each server once'); } },
+    McpStdioServerDefinition: class {},
+    EventEmitter: class {
+      event = cb => { this.cb = cb; return disposable; };
+      fire() { this.cb?.(); }
+      dispose() {}
+    },
+    workspace: {
+      isTrusted: false, workspaceFolders: [{ uri: fileUri(root) }],
+      onDidChangeWorkspaceFolders(cb) { folders = cb; return disposable; },
+      onDidChangeConfiguration(cb) { settings = () => cb({ affectsConfiguration: () => true }); return disposable; },
+    },
+  };
+  const start = () => registerServers(fake, { subscriptions }, () => {
+    if (!command) throw new Error('No CLI');
+    return command;
+  });
+  start();
+  assert.equal(servers.size, 0);
+  fake.workspace.isTrusted = true;
+  folders();
+  const real = fs.realpathSync.native(root);
+  assert.deepEqual([...servers], [['kscript', { command: cli, args: ['mcp', '--dir', real, '--env', 'local'], env: {} }]]);
+  const other = path.join(root, 'other');
+  fake.workspace.workspaceFolders = [{ uri: fileUri(root) }, { uri: fileUri(other) }, { uri: { scheme: 'vscode-remote', fsPath: '/x' } }];
+  folders();
+  assert.deepEqual([...servers.values()].map(s => s.args[2]), [real, other]);
+  // A folder opened through a link: the CLI would refuse the link itself.
+  if (process.platform !== 'win32') {
+    const link = path.join(root, 'opened-link');
+    fs.symlinkSync(root, link);
+    fake.workspace.workspaceFolders = [{ uri: fileUri(link) }];
+    folders();
+    assert.deepEqual([...servers.values()].map(s => s.args[2]), [real]);
+    fs.unlinkSync(link);
+  }
+  command = '';
+  settings();
+  assert.equal(servers.size, 0);
+  command = cli;
+  settings();
+  fake.workspace.workspaceFolders = undefined;
+  folders();
+  assert.equal(servers.size, 0);
+  fake.workspace.workspaceFolders = [{ uri: fileUri(root) }];
+  folders();
+  subscriptions.forEach(s => s.dispose());
+  assert.equal(servers.size, 0);
+  // Neither editor call: nothing happens.
+  delete fake.lm;
+  fake.cursor = {};
+  subscriptions.length = 0;
+  start();
+  assert.equal(subscriptions.length, 0);
+}
+
 async function exercise() {
-  const context = { extensionUri: fileUri(dir), extension: { packageJSON: manifest }, subscriptions: [] };
+  cursorServers();
+  const context = { extensionUri: fileUri(dir), extension: { packageJSON: manifest }, subscriptions: [],
+    globalState: { get: (key, other) => stored.get(key) ?? other, update: async (key, value) => { stored.set(key, value); } } };
   await extension.activate(context);
   assert.deepEqual(registered, {});
   workspace.isTrusted = true;
@@ -377,6 +546,7 @@ async function exercise() {
   assert.equal(mcp.command, cli);
   assert.equal(mcp.cwd.fsPath, root);
   assert.deepEqual(mcp.args, ['mcp', '--env', 'local']);
+  if (rich) await trustedFolder(change);
   if (registered.hover) await languageFeatures(change);
   if (rich) await projectNavigation(change);
   change('fn main() {\n    f\n}');
@@ -512,11 +682,18 @@ async function exercise() {
   const resolve = program => launch.resolveDebugConfigurationWithSubstitutedVariables(null, { ...initial, program });
   const configuration = await resolve(file);
   assert.equal(configuration.program, file);
-  const spawn = () => adapter.createDebugAdapterDescriptor({ configuration });
-  assert.deepEqual(await spawn(), new Program(cli, ['debug', '--env', 'dev'], { cwd: root }));
+  const start = async change => {
+    const ready = await launch.resolveDebugConfigurationWithSubstitutedVariables(folder, { ...initial, program: file, ...change });
+    return ready && { ready, adapter: await adapter.createDebugAdapterDescriptor({ configuration: ready }) };
+  };
+  const spawn = async () => (await start()).adapter;
+  const folder = { uri: fileUri(root) };
+  const home = fs.realpathSync(root);
+  assert.deepEqual(await spawn(), new Program(cli, ['debug', '--env', 'dev'], { cwd: home }));
   assert.equal(await resolve('relative.kscript'), null);
   assert.equal(await resolve(file + '.kscript'), null);
   assert.equal(launch.resolveDebugConfiguration(null, { ...initial, debugServer: 9999 }), null);
+  await debugRights({ start, folder, home, launch, adapter, initial });
   configured = 'kscript';
   await assert.rejects(spawn(), /absolute path/);
   configured = path.join(root, 'missing');
@@ -533,8 +710,90 @@ async function exercise() {
   results.length = 0;
   await registered['kscript.runTests']();
   assert.deepEqual(results, []);
-  await assert.rejects(spawn(), /trusted workspace/);
+  assert.equal(await start(), null);
+  await assert.rejects(adapter.createDebugAdapterDescriptor({ configuration }), /trusted workspace/);
   assert.equal(launch.resolveDebugConfiguration(null, {}), null);
+}
+
+async function debugRights({ start, folder, home, launch, adapter, initial }) {
+  api.window.showInformationMessage = noop;
+  assert.deepEqual(questions, []);
+  for (const name of ['data', 'app', 'app/part']) fs.mkdirSync(path.join(home, name), { recursive: true });
+  const outside = fs.realpathSync(path.dirname(home));
+  const program = path.join(home, 'app/part/tool.kscript');
+  fs.writeFileSync(program, 'echo 1\n');
+  // Nothing starts before a person agrees.
+  const reads = { grants: ['--read', 'data'] };
+  answer = undefined;
+  assert.equal(await start(reads), null);
+  assert.deepEqual(questions.pop().lines, ['Read files below ' + path.join(home, 'data')]);
+  answer = 'Allow Once';
+  const args = ['debug', '--env', 'dev', '--read', path.join(home, 'data')];
+  const once = await start(reads);
+  assert.deepEqual(once.adapter, new Program(cli, args, { cwd: home }));
+  assert.equal(once.ready.grants, undefined);
+  // Agreed for one start, and by a person alone.
+  await assert.rejects(adapter.createDebugAdapterDescriptor({ configuration: once.ready }));
+  await assert.rejects(adapter.createDebugAdapterDescriptor({ configuration: { ...once.ready, kscriptSession: 'made up' } }));
+  const claimed = await start({ kscriptSession: once.ready.kscriptSession });
+  assert.deepEqual(claimed.adapter.args, ['debug', '--env', 'dev']);
+  assert.equal(questions.length, 1);
+  // What is remembered is exactly this: any other right asks again.
+  answer = 'Always for This Folder';
+  await start(reads);
+  questions.length = 0;
+  answer = undefined;
+  assert.deepEqual((await start(reads)).adapter.args, args);
+  assert.deepEqual((await start({ grants: ['--read', path.join(home, 'data')] })).adapter.args, args);
+  assert.deepEqual(questions, []);
+  assert.equal(await start({ grants: ['--read', 'app'] }), null);
+  assert.equal(await start({ grants: [...reads.grants, '--connect', '127.0.0.1:5432'] }), null);
+  assert.equal(await start({ grants: ['--read', path.join(home, 'data')], program }), null);
+  assert.equal(questions.length, 3);
+  assert.equal(questions[1].lines[1], 'Connect to 127.0.0.1:5432');
+  await registered['kscript.forgetDebugRights']();
+  assert.equal(await start(reads), null);
+  // What can run programs or change files is asked each time.
+  for (const grants of [['--exec', cli], ['--service', cli], ['--edit', 'data']]) {
+    questions.length = 0;
+    answer = 'Always for This Folder';
+    assert.equal(await start({ grants }), null);
+    answer = 'Allow Once';
+    assert(await start({ grants }));
+    assert(await start({ grants }));
+    assert.equal(questions.length, 3);
+    assert(questions.every(q => q.choices.length === 1));
+  }
+  questions.length = 0;
+  assert(await start({ grants: ['--read', outside, '--read-env', 'TOKEN'], env: { TOKEN: 'x' } }));
+  assert.equal(questions[0].lines.length, 3);
+  assert.match(questions[0].lines[1], /outside/);
+  // Refused without a question.
+  questions.length = 0;
+  const bad = [
+    { grants: '--read data' }, { grants: ['--read'] }, { grants: ['--read', '--write'] }, { grants: ['--read', 'missing'] },
+    { grants: ['--listen-public', '0.0.0.0:80'] }, { grants: ['--workers', '2'] }, { grants: ['toString', 'x'] },
+    { grants: ['--connect', 'a:1\nRead nothing'] }, { grants: ['--connect', 'a:1\u202e'] },
+    { environment: 'prod' }, { environment: 'ci' }, { cwd: '..' }, { cwd: 'missing' }, { cwd: 3 },
+    { program: path.join(outside, 'other.kscript') },
+  ];
+  for (const change of bad) {
+    const before = errors.length;
+    assert.equal(await start(change), null, JSON.stringify(change));
+    assert.equal(errors.length, before + 1);
+  }
+  assert.deepEqual(questions, []);
+  assert.equal(launch.resolveDebugConfiguration(folder, { ...initial, args: ['${env:SECRET}'] }), null);
+  // The folder of the nearest kscript.json, or the one that is named.
+  assert.equal((await start({ program })).adapter.options.cwd, path.join(home, 'app/part'));
+  fs.writeFileSync(path.join(home, 'app/kscript.json'), '{}');
+  const near = await start({ program, environment: 'local', args: ['a'] });
+  assert.equal(near.adapter.options.cwd, path.join(home, 'app'));
+  assert.equal(near.ready.cwd, path.join(home, 'app'));
+  assert.deepEqual(near.adapter.args, ['debug', '--env', 'local']);
+  assert.deepEqual(near.ready.args, ['a']);
+  assert.equal((await start({ program, cwd: 'data' })).adapter.options.cwd, path.join(home, 'data'));
+  fs.rmSync(path.join(home, 'app'), { recursive: true });
 }
 
 exercise().finally(extension.deactivate).catch(error => {

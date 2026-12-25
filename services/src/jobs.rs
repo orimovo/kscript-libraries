@@ -15,7 +15,7 @@ type Reply = Result<Vec<String>>;
 
 const MAX_PAYLOAD: usize = 65_536;
 const MAX_KEY: usize = 256;
-const MONTH: i64 = 2_592_000;
+pub(crate) const MONTH: i64 = 2_592_000;
 const MINUTE: i64 = 60_000;
 /// Rows one `queue.clear` removes, so that no write takes long.
 const CLEAR: i64 = 1_000;
@@ -85,6 +85,7 @@ trait Store: Send {
     fn waiting(&mut self, name: &str) -> Result<[i64; 3]>;
     fn waiting_ids(&mut self, name: &str, after: i64, limit: i64) -> Result<Vec<i64>>;
     fn inspect_waiting(&mut self, name: &str, id: i64) -> Result<Option<Waiting>>;
+    fn fail_waiting(&mut self, name: &str, id: i64) -> Result<bool>;
     fn clear(&mut self, name: &str, limit: i64) -> Result<i64>;
 
     /// `skipped` before the interval is over or while the last job is there.
@@ -307,6 +308,8 @@ impl Jobs {
                     .chain(rest.map(|v| v.to_string()))
                     .collect())
             }
+            // `reserve` takes whatever job is first. This one changes no other job.
+            ("failWaiting", [name, job]) => flag(store.fail_waiting(queue(name)?, id(job)?)?),
             ("clear", [name]) => one(store.clear(queue(name)?, CLEAR)?),
 
             ("schedule", [name, task, data, interval, max]) => one(store.schedule(

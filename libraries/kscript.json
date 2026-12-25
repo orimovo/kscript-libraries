@@ -1,6 +1,7 @@
 {
   "schemaVersion": 1,
   "dependencies": {
+    "kscript/ai": { "path": "kscript-ai", "service": true },
     "kscript/client": { "path": "kscript-client", "service": true },
     "kscript/component": { "path": "kscript-component" },
     "kscript/convert": { "path": "kscript-convert" },

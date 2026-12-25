@@ -1,6 +1,7 @@
 //! Optional, application-specific provider process. One private stdio channel
 //! per worker. No listener, environment credentials or script-selected paths.
 #![forbid(unsafe_code)]
+mod ai;
 mod client;
 mod desktop;
 mod flight;
@@ -8,11 +9,15 @@ mod identity;
 mod jobs;
 #[cfg(test)]
 mod lab;
+mod mail;
 mod oidc;
+mod private;
 mod redis;
 mod shared;
+mod state;
 mod storage;
 mod tables;
+mod tasks;
 mod wire;
 
 use serde::Deserialize;
@@ -52,8 +57,14 @@ struct Config {
     recovery_outbox: Option<String>,
     #[serde(deserialize_with = "object")]
     accounts: Option<identity::Access>,
+    #[serde(rename = "accountMail", deserialize_with = "object")]
+    account_mail: Option<identity::MailSettings>,
     #[serde(deserialize_with = "object")]
-    mail: Option<identity::MailSettings>,
+    mail: Option<mail::Settings>,
+    #[serde(deserialize_with = "object")]
+    ai: Option<ai::Settings>,
+    /// Without it `kscript-services-state.sqlite` beside the program.
+    state: Option<String>,
     #[serde(deserialize_with = "object")]
     codes: Option<identity::Lifetimes>,
     #[serde(deserialize_with = "object")]
@@ -115,6 +126,9 @@ struct Services {
     desktop: Option<desktop::Desktop>,
     client: Option<client::Client>,
     oidc: Option<oidc::Oidc>,
+    mail: mail::Mail,
+    ai: ai::Ai,
+    tasks: tasks::Tasks,
 }
 
 fn config(path: &Path) -> Result<Config, &'static str> {
@@ -151,7 +165,7 @@ impl Services {
         let accounts = c.recovery_outbox.is_some()
             || c.auth_throttle.is_some()
             || c.accounts.is_some()
-            || c.mail.is_some()
+            || c.account_mail.is_some()
             || c.codes.is_some()
             || c.tokens.is_some()
             || c.passkeys.is_some();
@@ -178,6 +192,7 @@ impl Services {
         // Never share a session or worker database with application SQL.
         let mut paths = std::collections::HashSet::new();
         for file in [
+            c.state.as_ref(),
             c.identity.as_ref(),
             c.jobs.as_ref(),
             c.database.as_ref(),
@@ -193,13 +208,24 @@ impl Services {
         if c.oidc.is_some() && c.identity.is_none() {
             return Err("configuration");
         }
+        let state = state::State::new(c.state.unwrap_or_default().into());
+        let ai = ai::Ai::open(c.ai, state.clone())?;
+        let mail = mail::Mail::open(c.mail, state)?;
+        let account_mail = match c.account_mail {
+            None => None,
+            Some(settings) => {
+                let name = settings.mailer.as_deref();
+                let mailer = name.map(|name| mail.sender(name)).transpose()?.flatten();
+                Some((settings, mailer))
+            }
+        };
         let identity = c
             .identity
             .as_deref()
             .map(|path| {
                 identity::Identity::open(path, c.auth_throttle.unwrap_or_default())?
                     .with_recovery_outbox(c.recovery_outbox.as_deref())?
-                    .with_accounts(c.accounts, c.mail, c.codes)?
+                    .with_accounts(c.accounts, account_mail, c.codes)?
                     .with_passkeys(c.passkeys)?
                     .with_tokens(c.tokens)
             })
@@ -213,6 +239,9 @@ impl Services {
         Ok(Self {
             identity,
             oidc,
+            mail,
+            ai,
+            tasks: tasks::Tasks::default(),
             jobs: c
                 .jobs
                 .map(|url| {
@@ -247,6 +276,15 @@ impl Services {
         })
     }
 
+    /// No rollback takes back what `op` does outside the database, so an open
+    /// transaction refuses it and keeps nothing.
+    pub(crate) fn outside(&mut self, op: &str) -> Result<(), &'static str> {
+        match self.database.as_mut().is_some_and(|db| db.refuses(op)) {
+            true => Err(storage::OPEN),
+            false => Ok(()),
+        }
+    }
+
     /// Any frame. Only `http.requestBytes` takes and returns bytes.
     fn answer(
         &mut self,
@@ -259,6 +297,7 @@ impl Services {
             _ => args,
         };
         if named.first().is_some_and(|op| op == "http.requestBytes") {
+            self.outside(&named[0])?;
             return self.client.as_mut().ok_or("denied")?.bytes(
                 named,
                 data.unwrap_or_default(),
@@ -292,12 +331,9 @@ impl Services {
             .first()
             .and_then(|s| s.split_once('.'))
             .ok_or("operation")?;
-        // No rollback takes these back. A digest and JSON change nothing.
-        if !matches!(domain, "sql" | "crypto")
-            && args[0] != "http.jsonString"
-            && self.database.as_mut().is_some_and(|db| db.refuses(&args[0]))
-        {
-            return Err(storage::OPEN);
+        // A digest and JSON change nothing.
+        if !matches!(domain, "sql" | "crypto") && args[0] != "http.jsonString" {
+            self.outside(&args[0])?;
         }
         match domain {
             "desktop" => self.desktop.as_ref().ok_or("denied")?.call(args),
@@ -312,6 +348,9 @@ impl Services {
             "redis" => self.redis.as_mut().ok_or("denied")?.call(args),
             "sql" => self.database.as_mut().ok_or("denied")?.run(args, flight),
             "http" => self.client.as_mut().ok_or("denied")?.run(args, flight),
+            "mail" => self.mail.call(args, &mut self.tasks, self.jobs.as_mut()),
+            "ai" => self.ai.call(args),
+            "task" => self.tasks.call(args),
             _ => Err("denied"),
         }
     }
@@ -438,7 +477,10 @@ fn run() -> Result<(), &'static str> {
     let path = std::env::current_exe()
         .map_err(|_| "configuration")?
         .with_file_name("kscript-services.json");
-    let mut services = Services::open(config(&path)?)?;
+    let mut settings = config(&path)?;
+    let beside = || path.with_file_name("kscript-services-state.sqlite").display().to_string();
+    settings.state.get_or_insert_with(beside);
+    let mut services = Services::open(settings)?;
     if checks {
         return check(&mut services, io::stdout().lock());
     }

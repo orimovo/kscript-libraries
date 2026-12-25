@@ -2,7 +2,11 @@
 //! text come from the operator's configuration, never from a call: an imported
 //! package must not be able to mail a code that leads to a server of its own.
 use super::{Purpose, address, digest, is_token, private_directory};
-use crate::client;
+use crate::{
+    client,
+    mail::{Mailer, Note, Outcome, Person},
+    tasks::Stop,
+};
 use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -10,9 +14,9 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{Arc, mpsc},
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const POLL: Duration = Duration::from_secs(5);
@@ -25,7 +29,7 @@ const MAX_MESSAGE: u64 = 64 * 1024;
 const UNFINISHED: Duration = Duration::from_secs(60);
 const ERROR_FILE: &str = "ks-mail-error.json";
 
-/// `mail` in the configuration.
+/// `accountMail` in the configuration.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
@@ -35,7 +39,9 @@ pub struct Settings {
     paths: Paths,
     #[serde(default)]
     texts: Texts,
-    sendgrid: Option<Sendgrid>,
+    /// One of the mailers of `mail`. Without it the messages wait in the outbox
+    /// for a program of the operator.
+    pub mailer: Option<String>,
 }
 
 /// The page of the site that each link opens.
@@ -85,18 +91,6 @@ struct Texts {
     passkey_recovered: Option<Text>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Sendgrid {
-    #[serde(default = "sendgrid")]
-    origin: String,
-    key: String,
-}
-
-fn sendgrid() -> String {
-    "https://api.sendgrid.com".into()
-}
-
 impl Settings {
     fn check(&self) -> Result<(), &'static str> {
         let origin = |text: &str| {
@@ -121,7 +115,7 @@ impl Settings {
         let (paths, texts) = (&self.paths, &self.texts);
         // A person who develops has no certificate and mails nobody.
         let site = self.site.starts_with("https://") && origin(&self.site)
-            || self.sendgrid.is_none() && on_this_computer(&self.site);
+            || self.mailer.is_none() && on_this_computer(&self.site);
         let sound = site
             && address(&self.from).is_ok()
             && [
@@ -156,12 +150,7 @@ impl Settings {
                 &texts.passkey_recovered,
             ]
             .into_iter()
-            .all(|t| text(t, false))
-            && self.sendgrid.as_ref().is_none_or(|sendgrid| {
-                origin(&sendgrid.origin)
-                    && (1..=256).contains(&sendgrid.key.len())
-                    && sendgrid.key.bytes().all(|b| b.is_ascii_graphic())
-            });
+            .all(|t| text(t, false));
         if sound { Ok(()) } else { Err("configuration") }
     }
 }
@@ -191,16 +180,21 @@ pub(super) struct Mail {
 }
 
 impl Mail {
-    pub fn open(mut settings: Settings, dir: &Path, database: &Path) -> Result<Self, &'static str> {
+    /// Without a mailer nothing is sent, also where `settings` name one: the
+    /// letters of this environment stay on this machine.
+    pub fn open(
+        settings: Settings,
+        mailer: Option<Arc<Mailer>>,
+        dir: &Path,
+        database: &Path,
+    ) -> Result<Self, &'static str> {
         settings.check()?;
-        let sender = settings
-            .sendgrid
-            .take()
-            .map(|sendgrid| {
+        let sender = mailer
+            .map(|mailer| {
                 let sender = Sender {
                     dir: dir.to_owned(),
                     database: database.to_owned(),
-                    sendgrid,
+                    mailer,
                 };
                 let (wake, woken) = mpsc::channel();
                 thread::Builder::new()
@@ -509,7 +503,7 @@ fn read(path: &Path) -> Option<Value> {
 struct Sender {
     dir: PathBuf,
     database: PathBuf,
-    sendgrid: Sendgrid,
+    mailer: Arc<Mailer>,
 }
 
 impl Sender {
@@ -562,43 +556,34 @@ impl Sender {
             if fs::rename(&path, &mine).is_err() {
                 continue;
             }
-            let status = self.submit(&message);
+            let result = self.submit(&message);
             let error = self.dir.join(ERROR_FILE);
             let _ = fs::remove_file(&error);
-            if status == Some(202) {
-                let _ = fs::remove_file(mine);
-            } else if let Ok(mut file) = create(&error) {
+            let (code, status) = match result {
+                Ok(Outcome::Accepted) => {
+                    let _ = fs::remove_file(mine);
+                    continue;
+                }
+                Ok(Outcome::Refused(status)) => ("refused", Some(status)),
+                Err(code) => (code, None),
+            };
+            if let Ok(mut file) = create(&error) {
                 // The host reads no output of this process, so the operator
                 // finds the last refusal here. It names nobody.
-                let _ = write!(file, "{}", json!({"status": status, "at": now * 1000}));
+                let text = json!({"code": code, "status": status, "at": now * 1000});
+                let _ = write!(file, "{text}");
             }
         }
     }
 
-    fn submit(&self, message: &Value) -> Option<u16> {
-        let body = json!({
-            "personalizations": [{"to": [{"email": message["address"]}]}],
-            "from": {"email": message["from"]},
-            "subject": message["subject"],
-            "content": [{"type": "text/plain", "value": message["text"]}]
-        });
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .max_blocking_threads(2)
-            .build()
-            .ok()?;
-        let client = client::http_client().timeout(SEND_TIMEOUT).build().ok()?;
-        let request = client
-            .post(format!("{}/v3/mail/send", self.sendgrid.origin))
-            .bearer_auth(&self.sendgrid.key)
-            .header("content-type", "application/json")
-            .body(body.to_string());
-        let status = runtime
-            .block_on(async { request.send().await })
-            .ok()
-            .map(|reply| reply.status().as_u16());
-        runtime.shutdown_background();
-        status
+    fn submit(&self, message: &Value) -> Result<Outcome, &'static str> {
+        let text = |name: &str| message[name].as_str().map(str::to_owned).ok_or("input");
+        let person = |name: &str| {
+            text(name).map(|email| Person { email, name: String::new() })
+        };
+        let note = Note::plain(person("from")?, person("address")?, text("subject")?, text("text")?);
+        let until = Instant::now() + SEND_TIMEOUT;
+        self.mailer.send(&note, until, &Stop::default())
     }
 }
 

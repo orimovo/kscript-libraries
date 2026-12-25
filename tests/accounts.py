@@ -185,8 +185,10 @@ def exercise(cli, provider, root, chromium):
         outbox.mkdir(mode=0o700)
         service = configure(provider, root / f"provider-{index}", {
             "identity": str(database), "recoveryOutbox": str(outbox),
-            "mail": {"site": ORIGIN, "from": "accounts@example.test",
-                     "sendgrid": {"origin": f"http://127.0.0.1:{receiver.server_port}", "key": receiver.key}}})
+            "accountMail": {"site": ORIGIN, "from": "accounts@example.test", "mailer": "accounts"},
+            "mail": {"default": "accounts", "from": {"email": "accounts@example.test"},
+                     "mailers": {"accounts": {"transport": "sendgrid", "key": receiver.key,
+                                              "origin": f"http://127.0.0.1:{receiver.server_port}"}}}})
         flags = ["--locked"] if not index else []
 
         def db(query, *args):

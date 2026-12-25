@@ -365,20 +365,32 @@ fn reason(status: int): string {
     if status == permanentRedirect { return "308 Permanent Redirect" }
     if status == badRequest { return "400 Bad Request" }
     if status == unauthorized { return "401 Unauthorized" }
+    if status == 402 { return "402 Payment Required" }
     if status == forbidden { return "403 Forbidden" }
     if status == notFound { return "404 Not Found" }
     if status == methodNotAllowed { return "405 Method Not Allowed" }
+    if status == 406 { return "406 Not Acceptable" }
+    if status == 408 { return "408 Request Timeout" }
     if status == conflict { return "409 Conflict" }
+    if status == 410 { return "410 Gone" }
+    if status == 412 { return "412 Precondition Failed" }
     if status == contentTooLarge { return "413 Content Too Large" }
     if status == uriTooLong { return "414 URI Too Long" }
     if status == unsupportedMediaType { return "415 Unsupported Media Type" }
     if status == expectationFailed { return "417 Expectation Failed" }
     if status == unprocessableContent { return "422 Unprocessable Content" }
+    if status == 423 { return "423 Locked" }
+    if status == 428 { return "428 Precondition Required" }
     if status == tooManyRequests { return "429 Too Many Requests" }
     if status == requestHeaderFieldsTooLarge { return "431 Request Header Fields Too Large" }
+    if status == 451 { return "451 Unavailable For Legal Reasons" }
     if status == internalServerError { return "500 Internal Server Error" }
+    if status == 501 { return "501 Not Implemented" }
+    if status == 502 { return "502 Bad Gateway" }
     if status == serviceUnavailable { return "503 Service Unavailable" }
-    return ""
+    if status == 504 { return "504 Gateway Timeout" }
+    if status < badRequest { return "" }
+    return status < internalServerError ? "{status} Client Error" : "{status} Server Error"
 }
 
 // Only a canonical host-only session cookie may cross this boundary.
@@ -566,7 +578,7 @@ fn redirects(status: StatusCode): bool => status in [found, seeOther, temporaryR
 export type ContentType with [string] { oneOf: ["text/plain", "text/html", "application/json", "application/xml"] }
 
 /// `headers` and `cookies` add to the fixed protections. `expose` sends the
-/// JSON body of a deliberate 500 or 503. Without it a server error stays generic.
+/// JSON or plain text of a deliberate server error. Without it that stays generic.
 export fn respond(request: Request, status: StatusCode, body: string = "", contentType: ContentType = "text/plain", allow: string = "GET, HEAD", setCookie: string = "", components: bool = false, location: string = "", headers?: map, cookies?: list<Cookie>, expose: bool = false): bool {
     let line = reason(status)
     if line == "" => throw HttpResponse "Unsupported response status"
@@ -574,7 +586,7 @@ export fn respond(request: Request, status: StatusCode, body: string = "", conte
     // server response. A HEAD reply describes the same public representation.
     // `expose` is a deliberate public body and changes nothing else.
     let serverError = status >= internalServerError
-    if expose and (not serverError or contentType != "application/json" or body == "") => throw HttpResponse "Only a 500 or 503 can expose a JSON body"
+    if expose and (not serverError or not (contentType in ["application/json", "text/plain"]) or body == "") => throw HttpResponse "Only a server error can expose JSON or plain text"
     let failed = serverError and not expose
     let mime = failed ? "text/plain" : contentType
     if components and contentType != "text/html" => throw HttpResponse "Components require HTML"

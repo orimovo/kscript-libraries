@@ -676,3 +676,49 @@ fn a_transaction_ends_with_the_run_that_began_it() {
     assert_eq!(other.call(PUT), Ok(vec!["1".into()]));
     assert_eq!(rows(&mut other), "i2");
 }
+
+#[test]
+fn an_open_transaction_refuses_every_request_to_an_origin() {
+    let scratch = Scratch::new("outside");
+    let (origin, sent, _closes) = origin();
+    let mut host = Host::new(Config {
+        database: Some(scratch.file()),
+        origins: vec![origin.clone()],
+        ..Config::default()
+    });
+    host.call(TABLE).unwrap();
+    let (counted, fast) = (format!("{origin}/slow"), format!("{origin}/fast"));
+    let text = |url| ["http.request", "GET", url, "300", "10", ""];
+    let bytes = |url| ["http.requestBytes", "GET", url, "300", "10", ""];
+    let file = |id, url| ["stream", id, "300", "http.download", url, "10"];
+
+    let marked = [&["within", "1", "300", "read"], &bytes(&counted)[..]].concat();
+    let asks = [
+        text(&counted).to_vec(),
+        bytes(&counted).to_vec(),
+        marked,
+        file("2", &counted).to_vec(),
+    ];
+    for ask in asks {
+        host.call(BEGIN).unwrap();
+        host.call(PUT).unwrap();
+        assert_eq!(host.call(&ask), Err("transaction_open"), "{ask:?}");
+        // The program did not get what it asked for, so nothing is kept.
+        assert_eq!(host.call(&["sql.commit", "1"]), Err("transaction_open"));
+        host.call(&["done"]).unwrap();
+        assert_eq!(rows(&mut host), "i0");
+    }
+    assert_eq!(sent.load(Ordering::SeqCst), 0);
+    // Nothing runs that a cancel could stop.
+    assert_eq!(host.call(&["cancel", "2"]), Err("not_running"));
+
+    // A file that was asked for before goes on.
+    assert_eq!(host.call(&file("3", &fast)).unwrap()[0], "200");
+    host.call(BEGIN).unwrap();
+    host.call(PUT).unwrap();
+    assert_eq!(host.call(&["next", "3"]), Ok(vec![]));
+    host.call(&["sql.commit", "1"]).unwrap();
+    host.call(&["done"]).unwrap();
+    assert_eq!(rows(&mut host), "i1");
+    assert_eq!(host.call(&bytes(&fast)).unwrap()[0], "200");
+}

@@ -363,7 +363,7 @@ fn left(token: string): string {
 
 ## Links by mail
 
-The provider makes the code, stores only its digest and writes the message. No answer to your application holds a code. It sees one only when the person opens the link. Set [`mail`](../../services/README.md#mail-links-to-people) in the provider's configuration first.
+The provider makes the code, stores only its digest and writes the message. No answer to your application holds a code. It sees one only when the person opens the link. Set [`accountMail`](../../services/README.md#mail-links-to-people) in the provider's configuration first.
 
 | To | Ask with | The link opens | Use the code with |
 | --- | --- | --- | --- |
@@ -415,7 +415,7 @@ A person who is signed in needs nothing: [the page opens](#a-link-on-another-sit
 
 ### Send the mail yourself
 
-Without `mail`, only the reset works, and the provider leaves the code in `recoveryOutbox` for [a sender of your own](../../examples/browser-auth/README.md#separate-delivery-worker). The other links then throw. A request within 60 seconds keeps the existing reset code. A failed outbox write keeps it too. True does not say that the mail arrived. Slow storage can still affect how long an answer takes, so limit public endpoints and watch the outbox.
+Without `accountMail`, only the reset works, and the provider leaves the code in `recoveryOutbox` for [a sender of your own](../../examples/browser-auth/README.md#separate-delivery-worker). The other links then throw. A request within 60 seconds keeps the existing reset code. A failed outbox write keeps it too. True does not say that the mail arrived. Slow storage can still affect how long an answer takes, so limit public endpoints and watch the outbox.
 
 ## Passkeys
 

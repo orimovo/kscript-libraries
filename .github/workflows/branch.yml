@@ -1,7 +1,8 @@
 name: Branch tests
-# The quick answer while working: every check that runs on Linux, for each push
-# to a branch that has no pull request yet. It gates nothing. libraries.yml does
-# that, and also tests Windows, macOS, ARM64 and released compilers:
+# The quick answer while working: every check that runs on Linux, and windows on
+# three systems, for each push to a branch that has no pull request yet. It gates
+# nothing. libraries.yml does that, and also tests the rest on Windows, macOS,
+# ARM64 and released compilers:
 #   gh workflow run libraries.yml --ref BRANCH
 on:
   push:
@@ -96,13 +97,13 @@ jobs:
       - name: Check the packages, their versions and the workflows
         run: |
           test -z "$(git ls-files '*.vsix')"
-          for check in builds catalog compiler_range orm_sql releases cut_release; do
+          for check in builds catalog programs compiler_range orm_sql releases cut_release; do
             python3 -B "tests/$check.py"
           done
           python3 -B tools/releases.py
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: libraries
+          shared-key: libraries
           workspaces: toolchain -> target
           save-if: false
       # After rust-cache: a partial cache restore empties target/.
@@ -120,6 +121,51 @@ jobs:
         run: >-
           cargo test --locked --features host,mcp,lsp,debug --test it --
           debug:: mcp:: lsp:: process:: connect:: io::
+      - name: Build the host
+        working-directory: toolchain
+        run: cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
+      - name: Test packages on VM and standalone executables
+        env:
+          PYTHONUTF8: "1"
+        run: bash tools/test_packages.sh toolchain/target/release/kscript
+
+  # The tests of the native service, in the parts of tools/test_list.sh.
+  services:
+    needs: start
+    if: needs.start.outputs.run == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [deaths, queues, rest]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: orimovo/kscript-lang
+          ref: ${{ needs.start.outputs.compiler }}
+          path: toolchain
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: libraries
+          workspaces: toolchain -> target
+          save-if: false
+      # After rust-cache: a partial cache restore empties target/.
+      - name: Build the catalogue
+        run: |
+          set -euo pipefail
+          for library in $(python3 -B tools/builds.py --list | jq -r '.[]'); do
+            python3 -B tools/builds.py "$library" --output "target/builds/library-$library"
+          done
+          python3 -B tools/catalog.py --editor target/builds/library-ide/kscript-ide.vsix --builds target/builds \
+            --tag "catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" --output target/catalog \
+            --compiler "$(python3 -c 'import tomllib; print(tomllib.load(open("toolchain/Cargo.toml","rb"))["package"]["version"])')"
       # Side by side: each spends much of its time in one last link.
       - name: Build the host and the native service
         env:
@@ -134,11 +180,9 @@ jobs:
           rustup toolchain install 1.91.1 --profile minimal
           cargo +1.91.1 build --locked --release --manifest-path services/Cargo.toml
           wait "$host"
-      - name: Test packages on VM and standalone executables
-        env:
-          PYTHONUTF8: "1"
-        run: bash tools/test_packages.sh toolchain/target/release/kscript
       - name: Test the packaged service and an application with a private PostgreSQL socket
+        env:
+          KSCRIPT_TEST_PART: ${{ matrix.part }}
         run: bash tools/test_services.sh toolchain/target/release/kscript target/native/release/kscript-services
 
   # The native tools' own tests. This job and `desktop` have the names of the
@@ -168,13 +212,22 @@ jobs:
         run: bash tools/companions.sh
 
   # The window program. Its toolkit needs a newer compiler than the services.
+  # The one job with other systems: a window and a packaged app exist only there.
   desktop:
     needs: start
     if: needs.start.outputs.run == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, platform: linux-x64 }
+          - { os: macos-15, platform: macos-arm64 }
+          - { os: windows-2022, platform: windows-x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     env:
       RUSTUP_TOOLCHAIN: 1.95.0
+      PLATFORM: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -182,7 +235,18 @@ jobs:
       - run: rustup toolchain install 1.95.0 --profile minimal --component clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          key: ${{ matrix.platform }}
           workspaces: desktop
           save-if: false
-      - run: cargo clippy --locked --all-targets --manifest-path desktop/Cargo.toml -- -D warnings
-      - run: cargo test --locked --manifest-path desktop/Cargo.toml
+      - name: Test and build the window program
+        shell: bash
+        run: bash tools/window_program.sh "$PLATFORM"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: orimovo/kscript-lang
+          ref: ${{ needs.start.outputs.compiler }}
+          path: toolchain
+          persist-credentials: false
+      - name: Open windows, and pack and open an app
+        shell: bash
+        run: bash tools/test_windows.sh "$PLATFORM"

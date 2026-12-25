@@ -41,12 +41,12 @@ The provider [limits password attempts by address](../../services/README.md#limi
 
 ## Separate delivery worker
 
-Give the sender a separate project and provider. Use the [mail manifest](../../libraries/kscript-mail/README.md#try-the-fake) with `kscript/io` added. Set an approved sender address in [deliver.kscript](deliver.kscript) and configure only the matching mail origin on this provider. Keep the sender directory, key and provider inaccessible to the web app. The provider never runs an executable or contacts a mail service for a recovery request.
+Give the sender a separate project and provider. Use the [mail manifest](../../libraries/kscript-mail/README.md#set-it-up) with `kscript/io` added. Set the [mail server and the sender](../../services/README.md#send-mail) in this provider's settings, and nothing else. Keep the sender's directory and provider inaccessible to the web app. The provider never runs an executable or contacts a mail service for a recovery request.
 
 The operator's dispatcher should perform these steps for each message.
 
 1. Claim one complete `ks-reset-<64 lowercase hex digits>.json` file by atomic rename into an empty private worker slot as `message.json`. Ignore pending files. Use a separate slot for each concurrent sender. Never accept a path from a request.
-2. Check `kind` equals `password-reset-v1`, `expiresAt` is a future Unix timestamp in milliseconds and the SHA-256 digest of `code` matches the filename. The remaining `address` field holds the stored recipient. Discard malformed or stale messages. Provision `mail.key` privately in the slot without a trailing newline.
+2. Check `kind` equals `password-reset-v1`, `expiresAt` is a future Unix timestamp in milliseconds and the SHA-256 digest of `code` matches the filename. The remaining `address` field holds the stored recipient. Discard malformed or stale messages.
 3. Run the locked sender using the mail-only provider and `--read` limited to the slot. The sender submits one plain-text message with the code. Remove the claimed message on acceptance. Bound retries by expiry and handle uncertain outcomes before retrying. API acceptance alone gives no guarantee of inbox delivery.
 4. Clean up abandoned claims, pending files and expired messages after interruptions. The identity provider also removes unclaimed messages on replacement, password changes and redemption, and sweeps up to 128 expired rows on startup and each recovery request. A delayed delivery after revocation cannot restore the code.
 

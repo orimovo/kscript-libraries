@@ -1,0 +1,39 @@
+// Each pattern is drawn with O and a dot.
+export struct Pattern { title: string, about: string, rows: list<string> }
+
+export fn patterns(): map => {
+    acorn: Pattern("Acorn", "Seven cells that grow into a large, long-lived mess.", [".O.....", "...O...", "OO..OOO"]),
+    beacon: Pattern("Beacon", "Two blocks that blink at each other, period 2.", ["OO..", "OO..", "..OO", "..OO"]),
+    blinker: Pattern("Blinker", "The smallest oscillator, period 2.", ["OOO"]),
+    diehard: Pattern("Diehard", "Vanishes completely after 130 generations.", ["......O.", "OO......", ".O...OOO"]),
+    glider: Pattern("Glider", "The smallest spaceship: it walks one cell diagonally every 4 generations.", [".O.", "..O", "OOO"]),
+    gliderGun: Pattern("Glider gun", "Fires a new glider every 30 generations. Needs a board at least 40 wide.", [
+        "........................O...........",
+        "......................O.O...........",
+        "............OO......OO............OO",
+        "...........O...O....OO............OO",
+        "OO........O.....O...OO..............",
+        "OO........O...O.OO....O.O...........",
+        "..........O.....O.......O...........",
+        "...........O...O....................",
+        "............OO......................",
+    ]),
+    pulsar: Pattern("Pulsar", "A large period 3 oscillator.", [
+        "..OOO...OOO..",
+        ".............",
+        "O....O.O....O",
+        "O....O.O....O",
+        "O....O.O....O",
+        "..OOO...OOO..",
+        ".............",
+        "..OOO...OOO..",
+        "O....O.O....O",
+        "O....O.O....O",
+        "O....O.O....O",
+        ".............",
+        "..OOO...OOO..",
+    ]),
+    rPentomino: Pattern("R pentomino", "Five cells that keep changing for over a thousand generations.", [".OO", "OO.", ".O."]),
+    spaceship: Pattern("Spaceship", "A lightweight spaceship: it flies sideways, 2 cells every 4 generations.", [".O..O", "O....", "O...O", "OOOO."]),
+    toad: Pattern("Toad", "A period 2 oscillator.", [".OOO", "OOO."]),
+}

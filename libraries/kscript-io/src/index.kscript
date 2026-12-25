@@ -21,6 +21,59 @@ export struct Listing {
     skipped: int
 }
 
+/// Some lines of a file, and the rest of it.
+export struct Part {
+    items: list<string>
+    rest: Lines
+}
+
+/// The lines of a file. A `for` over it reads the next part when it needs one.
+export struct Lines {
+    name: private set string
+    from: private set int = 0
+    // The size of the file at the first part, and which file it was.
+    until?: private set int
+    seen?: private set string
+
+    /// The next lines, or null after the last one. A loop asks for it by itself.
+    fn part(): Part? {
+        let found = hostReadLines(this.name, this.from, this.until, this.seen)
+        if found == null => return null
+        let next: Next = found
+        let rest = Lines(name: this.name, from: next.next, until: next.until, seen: next.seen)
+        return Part(items: next.items, rest: rest)
+    }
+}
+
+/// What a folder of the application is for: settings, what the person made, what
+/// can be made again, what was open last, and logs.
+export enum AppKind { config, data, cache, state, logs }
+
+/// Some lines of a file in a folder of the application, and the rest of it.
+export struct AppPart {
+    items: list<string>
+    rest: AppLines
+}
+
+/// The same as `Lines`, for a file in a folder of the application.
+export struct AppLines {
+    kind: private set AppKind
+    name: private set string
+    from: private set int = 0
+    until?: private set int
+    seen?: private set string
+
+    /// The next lines, or null after the last one. A loop asks for it by itself.
+    fn part(): AppPart? {
+        let found: Next? = hostApp(this.kind, "hostReadLines", [this.name, this.from, this.until, this.seen])
+        if found == null => return null
+        let rest = AppLines(kind: this.kind, name: this.name, from: found.next, until: found.until, seen: found.seen)
+        return AppPart(items: found.items, rest: rest)
+    }
+}
+
+struct Next { items: list<string>, next: int, until: int, seen: string }
+
 /// A folder was not copied, and nothing was created.
 export error NotCopied { name: string }
 
@@ -28,7 +81,14 @@ export error NotCopied { name: string }
 export fn readText(name: string): string => hostRead(name)
 
 /// The text of a file, or null when nothing has that name.
-export fn readTextOrNull(name: string): string? => exists(name) ? hostRead(name) : null
+export fn readTextOrNull(name: string): string? {
+    let found: string? = hostReadOrNull(name, false)
+    return found
+}
+
+/// The lines of a file that can be longer than one text, for a `for` loop. The
+/// loop ends where the file ended when it began.
+export fn lines(name: string): Lines => Lines(name: name)
 
 /// Creates a file. One that is there stays as it is.
 export fn writeText(name: string, text: string): bool => hostWrite(name, text)
@@ -44,7 +104,10 @@ export fn appendText(name: string, text: string) { hostAppend(name, text) }
 export fn readBytes(name: string, from: int = 0, length?: int): bytes => hostReadBytes(name, from, length)
 
 /// The bytes of a file, or null when nothing has that name.
-export fn readBytesOrNull(name: string): bytes? => exists(name) ? hostReadBytes(name, 0, null) : null
+export fn readBytesOrNull(name: string): bytes? {
+    let found: bytes? = hostReadOrNull(name, true)
+    return found
+}
 
 /// Creates a file of these bytes. One that is there stays as it is.
 export fn writeBytes(name: string, data: bytes): bool => hostWrite(name, data)
@@ -97,6 +160,10 @@ fn matches(name: string, pattern: string): bool {
 /// part of each name: `*` stands for any text and `?` for one character.
 export fn list(folder: string = "", pattern: string = "*", deep: bool = false): Listing {
     let found: Listing = hostList(folder, deep)
+    return fitting(found, pattern)
+}
+
+fn fitting(found: Listing, pattern: string): Listing {
     if pattern == "*" => return found
     var items: list<Info> = []
     for item in found.items {
@@ -107,13 +174,20 @@ export fn list(folder: string = "", pattern: string = "*", deep: bool = false): 
 
 /// Makes a folder, and those it is in. False when it was there already.
 export fn createFolder(name: string): bool {
-    var path = ""
     var created = false
+    for path in steps(name) { created = hostCreateFolder(path) }
+    return created
+}
+
+// A folder and those it is in, the outermost first.
+fn steps(name: string): list<string> {
+    var path = ""
+    var found: list<string> = []
     for part in name->split("/") {
         path = path == "" ? part : path + "/" + part
-        created = hostCreateFolder(path)
+        found->push(path)
     }
-    return created
+    return found
 }
 
 /// Deletes a file or an empty folder, or with `all` a folder and everything in
@@ -141,3 +215,71 @@ export fn copy(from: string, to: string) {
         if item.folder { hostCreateFolder(target) } else { hostCopy(item.name, target) }
     }
 }
+
+/// A folder that the system keeps for this application. `path` is where it is.
+/// The names of its calls start there, and it needs no flag but `--app-data`.
+export struct AppFolder {
+    kind: private set AppKind
+    path: private set string
+
+    /// The text of a file.
+    fn read(name: string): string => hostApp(this.kind, "hostRead", [name])
+
+    /// The text of a file, or null when nothing has that name.
+    fn readOrNull(name: string): string? => hostApp(this.kind, "hostReadOrNull", [name, false])
+
+    /// The bytes of a file, or `length` of them beginning at `from`.
+    fn bytes(name: string, from: int = 0, length?: int): bytes => hostApp(this.kind, "hostReadBytes", [name, from, length])
+
+    /// The lines of a file, for a `for` loop.
+    fn lines(name: string): AppLines => AppLines(kind: this.kind, name: name)
+
+    /// Creates a file. One that is there stays as it is.
+    fn write(name: string, text: string): bool => hostApp(this.kind, "hostWrite", [name, text])
+
+    /// Creates a file of these bytes. One that is there stays as it is.
+    fn writeBytes(name: string, data: bytes): bool => hostApp(this.kind, "hostWrite", [name, data])
+
+    /// Replaces the text of a file in one step, or creates it.
+    fn replace(name: string, text: string) { hostApp(this.kind, "hostReplace", [name, text]) }
+
+    /// Replaces a file in one step, or creates it.
+    fn replaceBytes(name: string, data: bytes) { hostApp(this.kind, "hostReplace", [name, data]) }
+
+    /// Adds text at the end of a file, or creates it.
+    fn append(name: string, text: string) { hostApp(this.kind, "hostAppend", [name, text]) }
+
+    /// Whether a file or a folder has this name.
+    fn exists(name: string): bool => this->info(name) != null
+
+    /// The kind, size and age of what has this name, or null for a free name.
+    fn info(name: string): Info? => hostApp(this.kind, "hostStat", [name])
+
+    /// What is in a folder, as `io.list` tells it.
+    fn list(folder: string = "", pattern: string = "*", deep: bool = false): Listing {
+        let found: Listing = hostApp(this.kind, "hostList", [folder, deep])
+        return fitting(found, pattern)
+    }
+
+    /// Makes a folder, and those it is in. False when it was there already.
+    fn createFolder(name: string): bool {
+        var created = false
+        for path in steps(name) { created = hostApp(this.kind, "hostCreateFolder", [path]) }
+        return created
+    }
+
+    /// Copies a file. A name that is taken is refused.
+    fn copy(from: string, to: string) { hostApp(this.kind, "hostCopy", [from, to]) }
+
+    /// Moves or renames a file or a folder. A name that is taken is refused.
+    fn move(from: string, to: string) { hostApp(this.kind, "hostMove", [from, to]) }
+
+    /// Deletes a file or an empty folder, or with `all` a folder and everything
+    /// in it. False when nothing has that name.
+    fn delete(name: string, all: bool = false): bool => hostApp(this.kind, "hostDelete", [name, all])
+}
+
+/// The folder of this application for one kind of file: `config`, `data`,
+/// `cache`, `state` or `logs`. It is made when it is not there. Needs
+/// `--app-data`.
+export fn app(kind: AppKind): AppFolder => AppFolder(kind: kind, path: hostApp(kind, "path", []))

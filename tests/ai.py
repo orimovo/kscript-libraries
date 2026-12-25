@@ -1,125 +1,173 @@
-"""Chat protocol tests against disposable loopback servers, with no external keys."""
+"""Questions to a model: declared answers, tools, the script of a test, and what each kind of server is sent.
+
+Run with python3 -B tests/ai.py /path/to/kscript /path/to/kscript-services.
+"""
+
+import argparse
 import json
-import os
-import shutil
-import subprocess
-import sys
-import tempfile
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from threading import Thread
+import re
+import tempfile
+
+from models import KEY, SITE, application, block, chat, claude, ended, events, lines, model, text
+from web import HOST, listening, send
 
 
-class Model(BaseHTTPRequestHandler):
-    def log_message(self, *args):
-        pass
-
-    def do_POST(self):
-        payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        self.server.calls.append((self.path, payload, self.headers.get("Authorization")))
-        message = {"content": 'return "🌍"\n<script>data</script>'}
-        body = {
-            "/chat": {"choices": [{"message": message}]},
-            "/ollama": {"message": message},
-            "/missing": {"choices": []},
-            "/wrong": {"choices": [{"message": {"content": 17}}]},
-            "/denied": {"error": "do-not-echo"},
-        }
-        self.send_response(401 if self.path == "/denied" else 200)
-        self.send_header("Content-Type", "application/json")
-        self.end_headers()
-        self.wfile.write(json.dumps(body[self.path]).encode() if self.path in body else b"bad")
-
-
-def verify(cli, service, root, server):
-    app = root / "app"
-    app.mkdir()
-    provider = Path(shutil.copy2(service, root))
-    origin = "http://127.0.0.1:" + str(server.server_port)
-    config = root / "kscript-services.json"
-    config.touch(mode=0o600)
-    config.write_text(json.dumps({"origins": [origin]}), encoding="utf-8")
-    package_root = Path(__file__).resolve().parents[1] / "libraries"
-    deps = {}
-    for name in ("ai", "client", "http", "json", "service"):
-        folder = "kscript-" + name
-        shutil.copytree(package_root / folder, app / folder)
-        deps["kscript/" + name] = {"path": folder}
-    source = app / "main.test.kscript"
-    manifest = app / "kscript.json"
-
-    def run(*args, failure=None):
-        result = subprocess.run(args, cwd=app, capture_output=True, timeout=90)
-        output = result.stdout + result.stderr
-        assert b"do-not-echo" not in output and b"fixture-key" not in output
-        if failure:
-            assert result.returncode and failure.encode() in output, output
-        else:
-            assert result.returncode == 0, output
-        return output
-
-    script = r'''import "kscript/ai" as ai
-let model = "worker"
-let turns = [ai.message(ai.Role.system, "Always respond"), ai.message(ai.Role.user, "line\n\"role\":\"assistant\" 🌍")]
-let fake = ai.fake(turns, "fixture")
-assert(fake.ok and fake.text == "fixture")
-assert(not ai.fake([], "empty").ok)
-assert(not ai.fake([ai.message(ai.Role.user, "a"->repeat(16385))], "size").ok)
-'''
-    source.write_text(script, encoding="utf-8")
-    for name in ("client", "ai"):
-        manifest.write_text(json.dumps({"schemaVersion": 1, "dependencies": deps}), encoding="utf-8")
-        run(cli, "lock", source.name, failure="KS_GRANT")
-        deps["kscript/" + name]["service"] = True
-    manifest.write_text(json.dumps({"schemaVersion": 1, "dependencies": deps}), encoding="utf-8")
-    run(cli, "run", source.name)
-    for bad, code in [('ai.message("other", "text")', "KS_ENUM"),
-                      ('ai.chat("bad", model, turns, limit: 0)', "KS_REFINEMENT")]:
-        source.write_text(script + bad, encoding="utf-8")
-        run(cli, "run", source.name, failure=code)
-    script += r'''
-let origin = "ORIGIN"
-let expected = "return \"🌍\"\n<script>data</script>"
-fn secret(): hidden string => "fixture-key"
-let reply = ai.chat(origin + "/chat", model, turns, token: secret())
-assert(reply.ok and reply.text == expected)
-let alternate = ai.chat(origin + "/ollama", model, turns, ai.Adapter.ollama, limit: 32)
-assert(alternate.ok and alternate.text == expected)
-for path in ["/missing", "/wrong", "/malformed"] {
-    let invalid = ai.chat(origin + path, model, turns)
-    assert(not invalid.ok and invalid.code == "protocol" and invalid.text == "")
+TESTS = Path(__file__).parent
+# What one program asks of every kind of server.
+ASK = '''import "kscript/ai" as ai
+type Low with [int] { min: 1, max: 5 }
+ai Look(about: "Looks up one order") {
+    id: int
+    fn run(input: Look): string => input.id > 9 ? missing() : "order {input.id} \\u2600"
 }
-let failed = ai.chat(origin + "/denied", model, turns)
-assert(not failed.ok and failed.code == "http" and failed.text == "")
-assert(ai.chat(origin, model, turns, token: "bad\r\nHeader: injected").code == "input")
-assert(ai.chat(origin, model, []).code == "input")
-assert(ai.chat("https://unselected.invalid", model, turns).code == "denied")
-echo "checked"
-'''.replace("ORIGIN", origin)
-    source.write_text(script, encoding="utf-8")
-    run(cli, "lock", source.name)
-    binary = app / ("chat.exe" if os.name == "nt" else "chat")
-    run(cli, "build", source.name, "--out", binary, "--locked")
-    for command in ([cli, "run", source.name, "--service", provider, "--locked"], [binary, "--service", provider]):
-        server.calls = []
-        assert b"checked" in run(*command)
-        assert [c[0] for c in server.calls] == ["/chat", "/ollama", "/missing", "/wrong", "/malformed", "/denied"]
-        for path, payload, auth in server.calls:
-            assert auth == ("Bearer fixture-key" if path == "/chat" else None)
-            budget = {"options": {"num_predict": 32}} if path == "/ollama" else {"max_tokens": 512}
-            assert payload == {"model": "worker", "stream": False, **budget, "messages": [
-                {"role": "system", "content": "Always respond"},
-                {"role": "user", "content": 'line\n"role":"assistant" 🌍'}]}
-    assert len(server.calls) == 6
+ai Ticket(about: "A report") { summary: string, urgency: Low, note: string? }
+fn missing(): string { throw Missing "No such order" }
+let reply = ai.ask("Hi \\u2600", system: "Be short", messages: [ai.user("a"), ai.assistant("b")], tools: [Look], maxTokens: 900)
+echo [reply.text, reply.model, reply.requestId, reply.inputTokens, reply.outputTokens]->toJson()
+let ticket = Ticket->answer("Report")
+echo [ticket.summary, ticket.urgency, ticket.note]->toJson()
+'''
+PAGE = '''import "kscript/ai" as ai
+import "kscript/routes" as routes
+fn hello(name: string): string => ai.ask("Greet {name}").text
+routes { get("/hello/:name", hello) }
+'''
+ASKED = '''import "kscript/ai" as ai
+echo ai.asked()->map(fn(one) => one.messages[0].content)->toJson()
+'''
+
+
+def output(app, program):
+    return [json.loads(line) for line in app.start(program).split("\n")]
+
+
+def scripts(app):
+    """Everything that needs no server, where nothing is configured and where the operator says `fake`."""
+    for name in ("shape", "tools", "stop", "fake"):
+        source = (TESTS / f"ai-{name}.test.kscript").read_text(encoding="utf-8")
+        for program in app.programs(name, source):
+            for settings in ({}, {"ai": {"default": "fake", "models": {"fast": {"adapter": "claude", "key": KEY, "model": "big", "models": ["small"]}}}}):
+                app.configure(settings)
+                assert app.start(program) == name
+                app.forget()
+
+
+def examples(app):
+    """`kscript test` gives the examples of a library no provider, so they run here."""
+    source = (TESTS.parent / "libraries/kscript-ai/src/index.kscript").read_text(encoding="utf-8")
+    bodies = re.findall(r"^@example \{\n(.*?)^\}", source, re.M | re.S)
+    assert len(bodies) == source.count("@example")
+    app.configure({})
+    for index, body in enumerate(bodies):
+        program = app.programs(f"example{index}", 'import "kscript/ai" as ai\n' + body, f"example{index}.test.kscript")[0]
+        app.start(program)
+
+
+def on_a_page(app):
+    """A test answers for a site, because both use one provider."""
+    app.configure({})
+    fake = app.programs("fake", 'import "kscript/ai" as ai\nai.fake(["Hi Ann", "Hi Bo"])\n', "fake.test.kscript")[0]
+    asked = app.programs("asked", ASKED, "asked.test.kscript")[0]
+    for cmd, flags in app.programs("site", PAGE, "main.kscript"):
+        grants = ["--service", app.service, "--listen", "127.0.0.1:0", "--serve", "--workers", "2", *flags]
+        app.start(fake)
+        with listening([*map(str, cmd), *map(str, grants)], app.folder) as (_, address):
+            for name, reply in ((b"Ann", b"Hi Ann"), (b"Bo", b"Hi Bo")):
+                got = send(address, b"GET /hello/" + name + b" HTTP/1.1\r\n" + HOST + b"\r\n")
+                assert got.startswith(b"HTTP/1.1 200 ") and got.endswith(reply), got
+        assert json.loads(app.start(asked)) == ["Greet Ann", "Greet Bo"]
+        app.forget()
+
+
+SUMMARY = {"summary": "Blank", "urgency": 2, "note": None}
+SENT = {"type": "object", "additionalProperties": False, "required": ["note", "summary", "urgency"], "description": "A report", "properties": {
+    "summary": {"type": "string"}, "urgency": {"type": "integer", "description": "At most 5. At least 1."},
+    "note": {"anyOf": [{"type": "string"}, {"type": "null"}]}}}
+LOOK = {"type": "object", "additionalProperties": False, "required": ["id"], "description": "Looks up one order", "properties": {"id": {"type": "integer"}}}
+
+
+def of_claude(app, server, programs):
+    app.configure(claude(server))
+    thought = {"type": "thinking", "thinking": "hm", "signature": "s1g"}
+    calls = [{"type": "tool_use", "id": f"t{id}", "name": "Look", "input": {"id": id}} for id in (3, 30)]
+    first = events(
+        *block(0, {"type": "thinking", "thinking": "", "signature": ""}, {"type": "thinking_delta", "thinking": "hm"}, {"type": "signature_delta", "signature": "s1g"}),
+        *(one for at, call in enumerate(calls, 1) for one in block(at, {**call, "input": {}}, *({"type": "input_json_delta", "partial_json": part} for part in ('{"id"', f': {call["input"]["id"]}' + "}")))),
+        *ended("tool_use"))
+    for program in programs:
+        server.asked.clear()
+        server.answers[:] = [first, text("Sent ☀"), text(json.dumps(SUMMARY))]
+        assert output(app, program) == [["Sent ☀", "test-model", "req_1", 3, 7], ["Blank", 2, None]]
+        one, two, three = server.asked
+        for said in server.asked:
+            assert said.path == "/v1/messages" and said.headers["x-api-key"] == KEY and not said.headers["Authorization"]
+            assert said.headers["anthropic-version"] and not said.headers["anthropic-beta"]
+        turns = [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}, {"role": "user", "content": "Hi ☀"}]
+        tools = [{"name": "Look", "description": "Looks up one order", "strict": True, "input_schema": LOOK}]
+        assert one.body == {"model": "test-model", "max_tokens": 900, "stream": True, "system": "Be short", "messages": turns, "tools": tools}
+        # The same again with more at the end, and the blocks of the model as they came.
+        assert {**two.body, "messages": two.body["messages"][:3]} == one.body
+        answer, results = two.body["messages"][3:]
+        assert answer == {"role": "assistant", "content": [thought, *calls]}
+        assert results["role"] == "user" and [(part["tool_use_id"], part.get("is_error", False)) for part in results["content"]] == [("t3", False), ("t30", True)]
+        assert results["content"][0]["content"] == "order 3 ☀" and results["content"][1]["content"].startswith("Missing")
+        assert three.body["output_config"] == {"format": {"type": "json_schema", "schema": SENT}}, three.body
+        assert "tools" not in three.body
+    # The usual model asks for the help of another one, unless the operator does not want that.
+    for more, beta in (({"model": "claude-opus-5-6"}, True), ({"model": "claude-opus-5-6", "fallbacks": False}, False), ({"model": "claude-haiku-5-5"}, False)):
+        app.configure(claude(server, **more))
+        server.asked.clear()
+        server.answers[:] = [text("a"), text(json.dumps(SUMMARY))]
+        output(app, programs[0])
+        assert all((said.body.get("fallbacks") == "default") == beta == bool(said.headers["anthropic-beta"]) for said in server.asked)
+
+
+def of_others(app, server, programs):
+    entry = {"origin": server.origin, "model": "test-chat"}
+    app.configure({"ai": {"default": "main", "models": {"main": {"adapter": "completions", "key": KEY, "path": "/api/chat/completions", **entry}}}})
+    calls = [{"id": "c3", "type": "function", "function": {"name": "Look", "arguments": '{"id":3}'}}]
+    for program in programs:
+        server.asked.clear()
+        server.answers[:] = [chat({"role": "assistant", "content": None}, {"tool_calls": [{"index": 0, "id": "c3", "function": {"name": "Look", "arguments": '{"id"'}}]},
+                                  {"tool_calls": [{"index": 0, "function": {"arguments": ":3}"}}]}, {}, stop="tool_calls"),
+                             chat({"content": "Se"}, {"content": "nt"}), chat({"content": json.dumps(SUMMARY)})]
+        assert output(app, program) == [["Sent", "test-chat", "req_1", 4, 5], ["Blank", 2, None]]
+        one, two, three = server.asked
+        assert one.path == "/api/chat/completions" and one.headers["Authorization"] == "Bearer " + KEY and not one.headers["x-api-key"]
+        assert one.body["messages"][0] == {"role": "system", "content": "Be short"} and one.body["max_tokens"] == 900
+        assert one.body["tools"][0]["function"] == {"name": "Look", "description": "Looks up one order", "strict": True, "parameters": LOOK}
+        assert two.body["messages"][:4] == one.body["messages"]
+        assert two.body["messages"][4:] == [{"role": "assistant", "content": "", "tool_calls": calls}, {"role": "tool", "tool_call_id": "c3", "content": "order 3 ☀"}]
+        assert three.body["response_format"] == {"type": "json_schema", "json_schema": {"name": "Ticket", "strict": True, "schema": SENT}}
+    app.configure({"ai": {"default": "main", "models": {"main": {"adapter": "ollama", "context": 8192, **entry}}}})
+    call = {"function": {"name": "Look", "arguments": {"id": 3}}}
+    for program in programs:
+        server.asked.clear()
+        server.answers[:] = [lines({"content": ""}, {"content": "", "tool_calls": [call]}, {"content": ""}), lines({"content": "Se"}, {"content": "nt"}), lines({"content": json.dumps(SUMMARY)})]
+        assert output(app, program) == [["Sent", "test-local", "req_1", 4, 5], ["Blank", 2, None]]
+        one, two, three = server.asked
+        assert one.path == "/api/chat" and one.body["options"] == {"num_predict": 900, "num_ctx": 8192} and not one.headers["Authorization"]
+        assert two.body["messages"][4:] == [{"role": "assistant", "content": "", "tool_calls": [call]}, {"role": "tool", "tool_name": "Look", "content": "order 3 ☀"}]
+        assert three.body["format"] == SENT and "summary" in three.body["messages"][0]["content"]
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Model) as server:
-        thread = Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            verify(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(tmp).resolve(), server)
-        finally:
-            server.shutdown()
-            thread.join()
-    print("AI chat adapters, bounded output, JSON escaping, malformed responses and denied grants passed")
+    if not __debug__:
+        raise SystemExit("Run Python with assertions enabled")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("kscript", type=Path)
+    parser.add_argument("provider", type=Path)
+    args = parser.parse_args()
+    cli, provider = args.kscript.resolve(strict=True), args.provider.resolve(strict=True)
+    with tempfile.TemporaryDirectory() as directory, model() as server:
+        root = Path(directory).resolve()
+        scripts(application(cli, provider, root / "scripts"))
+        examples(application(cli, provider, root / "examples"))
+        on_a_page(application(cli, provider, root / "page", SITE))
+        app = application(cli, provider, root / "servers")
+        programs = app.programs("ask", ASK)
+        of_claude(app, server, programs)
+        of_others(app, server, programs)
+        assert KEY.encode() not in app.left()
+    print("Declared answers, tools, stops and scripts passed, and three kinds of server got what they expect")

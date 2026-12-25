@@ -536,7 +536,7 @@ export fn revokeToken(request: BrowserRequest, csrf: string, id: int): bool {
 
 fn passkeysOn(reply: service.Reply) {
     if reply.ok or not (reply.code in ["denied", "operation"]) { return }
-    throw AuthService 'Passkeys need kscript-services 0.1.0-rc.26 or later with "passkeys": {"site": "https://shop.example"} in kscript-services.json. The page for a lost passkey also needs "mail".'
+    throw AuthService 'Passkeys need kscript-services 0.1.0-rc.26 or later with "passkeys": {"site": "https://shop.example"} in kscript-services.json. The page for a lost passkey also needs "accountMail".'
 }
 
 // A passkey belongs to the address that made it, so the program and the

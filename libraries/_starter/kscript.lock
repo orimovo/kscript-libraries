@@ -7,7 +7,7 @@
       },
       "manifest": {
         "name": null,
-        "sha256": "8e4da2a08133118d6bcb96172f7e4d44878917cb0bbd20df69f332b5219097b6",
+        "sha256": "fb4684589ce32b01c4f4e1db25e0901416dbd8d52e251d9046e34b10955c76b7",
         "version": null
       }
     },
@@ -26,21 +26,21 @@
         "name": "kscript/http",
         "parts": {
           "status.kscript": "bbb7c91035bce9f97499f597d43d7f065f2e081ff375121b80e80bdf2112aa50",
-          "types.kscript": "2bc71b60013edd41ec67704f43ef14c907261b018d23ea674cf4ef85e62ebf4b"
+          "types.kscript": "bfc54f9f5c317794e0efaf346bc85d363edf0e7e1e8d0ab94099e606ff1d2ef7"
         },
-        "sha256": "0c6b8332da26e4fcc6f96bf6c68df7c2be5040f2e546a907450b9bebed910e4e",
-        "version": "0.3.0-rc.8"
+        "sha256": "97b2a4ec61155b9688cdb643cb0aa807a56d913cff2372b0fe827c6c3f8f1711",
+        "version": "0.3.0-rc.6"
       },
-      "sha256": "703c20e6b20c3cb52efdbeea360ad4cb36cfb5f1fdaeb90f00c013dd79ef19e3"
+      "sha256": "546b629209e851e3e58df87509c838232d7c2c82ebd1379a1a204db56102b936"
     },
     "kscript-io/src/index.kscript": {
       "imports": {},
       "manifest": {
         "name": "kscript/io",
-        "sha256": "5ec0af87f87f25db80a409d1549344edbc1b8be6d4e3929db085d70f526f1308",
-        "version": "0.3.0"
+        "sha256": "53a4dff8a27157eb6dbac9f3296532c6b11d8d2409c10306088e5820504deec8",
+        "version": "0.5.0"
       },
-      "sha256": "24296f8b7e39a85e4f5558ad08f97c13f1d3955997551afcaa8aa3798bf43cba"
+      "sha256": "feddeff64e79d04d78991f43e1fb2823c6ed84223446f2a6eaaf8e15a7e868e4"
     },
     "web.kscript": {
       "imports": {
@@ -49,7 +49,7 @@
       },
       "manifest": {
         "name": null,
-        "sha256": "8e4da2a08133118d6bcb96172f7e4d44878917cb0bbd20df69f332b5219097b6",
+        "sha256": "fb4684589ce32b01c4f4e1db25e0901416dbd8d52e251d9046e34b10955c76b7",
         "version": null
       }
     }
