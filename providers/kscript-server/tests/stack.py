@@ -195,7 +195,7 @@ echo [server.recipe(server.Build({kept}), port: 8080, folders: ["/data"])]->toJs
     beside = 'server {{ name: "shop", folder: "/opt/shop", host: "x.example.org", image: base, sitePort: 8080, {} }}'
     database = ('services: {database: server.Container(image: front, user: "70:70", volumes: {data: "/var/lib/postgresql/data"}, '
                 'variables: {POSTGRES_DB: "shop", GREETING: "a $HOME b"}, secretFiles: {POSTGRES_PASSWORD_FILE: "DATABASE_PASSWORD"}, '
-                'command: ["postgres", "-c", "x=$1"], ready: ["pg_isready", "-U", "$POSTGRES_USER"], temp: ["/run/postgresql"])}, '
+                'command: ["postgres", "-c", "x=$1"], ready: ["pg_isready", "-U", "$POSTGRES_USER"], temp: ["/tmp", "/run/postgresql"])}, '
                 'secretFiles: ["DATABASE_PASSWORD"]')
     printed = run(f"""
 let shop = {beside.format(database)}
@@ -338,7 +338,7 @@ def beside(root, request, policy):
         # Compose turns "$$" into the one dollar sign that the container gets.
         assert database["environment"] == {"POSTGRES_DB": "shop", "GREETING": "a $$HOME b",
                                            "POSTGRES_PASSWORD_FILE": "/run/secrets/DATABASE_PASSWORD"}
-        assert database["command"] == ["postgres", "-c", "x=$$1"] and database["tmpfs"] == ["/tmp", "/run/postgresql"]
+        assert database["command"] == ["postgres", "-c", "x=$$1"] and database["tmpfs"] == ["/run/postgresql", "/tmp"]
         assert database["healthcheck"]["test"] == ["CMD", "pg_isready", "-U", "$$POSTGRES_USER"] and "ports" not in database
         assert worker["environment"] == {"KSCRIPT_ENV": "prod", "DATABASE_PASSWORD_FILE": "/run/secrets/DATABASE_PASSWORD"}
         assert worker["depends_on"] == {"shop-database": {"condition": "service_healthy"}}

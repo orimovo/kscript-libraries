@@ -373,7 +373,7 @@ def document(folder, policy, images, values):
     for name, spec in policy["containers"].items():
         service = {
             "image": images[name], "pull_policy": "never", "restart": spec["restart"], "user": spec["user"],
-            "read_only": True, "tmpfs": ["/tmp", *spec.get("temp", [])], "cap_drop": ["ALL"],
+            "read_only": True, "tmpfs": sorted({"/tmp", *spec.get("temp", [])}), "cap_drop": ["ALL"],
             "security_opt": ["no-new-privileges:true"], "labels": {OWNER: policy["name"]},
             "networks": ["default", *spec["networks"]],
         }

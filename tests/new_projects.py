@@ -290,7 +290,8 @@ def one_command(install):
     # Only this service: another one is never changed by a start.
     program = own_service(project, install.provider, lambda folder: {"database": str(folder / "app.db")})
     with serving([cli, "serve", "--port", "0", "--service", str(program)], project.root, install.env) as (address, said):
-        assert not any("0001_" in each for each in said) and ask(address, "/api/notes")[0] == 500
+        # A read of a table that is not there answers as one of a database that is away.
+        assert not any("0001_" in each for each in said) and ask(address, "/api/notes")[0] == 503
     # As a built program, with the migrations run by the command.
     project.run("db", "migrate", "--service", str(program))
     built = project.root.with_name(f"shop-built{SUFFIX}")
@@ -365,11 +366,51 @@ def recipe(database, cache, text):
     assert ("/app/service/kscript-services" in text) == bool(stores), text
     assert ("/app/bin/migrate" in text) == (database != "none")
     config = re.findall(r"RUN echo '(.+?)' >", text)
-    if database == "postgres" or not stores:
+    if not stores:
         assert not config
     else:
-        assert sorted(json.loads(config[0])) == stores
-    assert "postgresql" not in text and "USER 65532:65532" in text
+        beside = ["databasePasswordFile", "privateNetwork"] if database == "postgres" else []
+        assert sorted(json.loads(config[0])) == sorted(stores + beside)
+    # An address, and never a password with it.
+    assert ("postgresql://app@" in text) == (database == "postgres") and "postgresql://app:" not in text
+    assert "USER 65532:65532" in text
+
+
+def password_file(project, made, database):
+    """The password of the database in Docker: made once, and only where Git leaves it alone."""
+    file = project.root / ".secrets/DATABASE_PASSWORD"
+    if WINDOWS or database != "postgres":
+        assert not file.exists()
+        return
+    text = file.read_text()
+    assert len(text) == 48 and int(text, 16) and text not in json.dumps(made) and ".secrets/DATABASE_PASSWORD" in made["files"]
+    assert file.stat().st_mode & 0o777 == 0o444 and file.parent.stat().st_mode & 0o777 == 0o700
+    environment, ignored = project.root / "environments/docker.kscript", project.root / ".gitignore"
+    before = ignored.read_text()
+
+    def again(status="files"):
+        environment.unlink()
+        result = project.run("make", "docker", "--add")
+        assert (".secrets/DATABASE_PASSWORD" in result["files"]) == (status == "files"), result
+        assert any("openssl" in note for note in result["notes"]) == (status == "notes"), result
+
+    again("kept")
+    assert file.read_text() == text
+    file.unlink()
+    ignored.write_text(before.replace(".secrets/\n", ""))
+    again("notes")
+    assert not file.exists()
+    ignored.write_text(before)
+    # A folder that is a link leads somewhere else.
+    file.parent.rmdir()
+    outside = project.root.with_name(project.root.name + "-outside")
+    outside.mkdir()
+    file.parent.symlink_to(outside)
+    again("notes")
+    assert not list(outside.iterdir())
+    file.parent.unlink()
+    again()
+    assert file.read_text() != text
 
 
 def fake_docker(project, plan, name):
@@ -402,12 +443,6 @@ def deployments(install, quick):
             shutil.copytree(base.root, root)
             project = object.__new__(Project)
             project.install, project.root = install, root
-            if target == "docker" and database == "postgres":
-                found = project.run("make", "docker", "--add", status=1)
-                assert found["code"] == "KS_MAKE" and not (root / "environments").exists()
-                assert install.run("make", "app", "both", "--api", "--database", "postgres", "--docker", status=1)["code"] == "KS_MAKE"
-                tried["refusals"] += 2
-                continue
             made, plan = plan_of(project, target, database)
             if target == "docker":
                 name = made["next"][-1].split()[-2]
@@ -415,17 +450,22 @@ def deployments(install, quick):
                 document = fake_docker(project, plan, name) or json.loads(plan["input"])
                 worker = document["services"]["worker"]
                 assert document["name"] == name == f"docker{database}" and worker["ports"] == ["127.0.0.1:8000:8000"]
-                assert worker["pull_policy"] == "build" and ("volumes" in worker) == (database != "none")
+                assert worker["pull_policy"] == "build" and ("volumes" in worker) == (database == "sqlite")
+                assert ("postgres" in document["services"]) == (database == "postgres")
+                password_file(project, made, database)
                 assert "/api/health" in worker["healthcheck"]["test"][-1]
                 recipe(database, cache, worker["build"]["dockerfile_inline"])
                 ignored = (root / ".dockerignore").read_text().splitlines()
-                assert ".env*" in ignored and ".kscript" in ignored
+                assert {".env*", ".secrets", ".kscript"} <= set(ignored)
             elif target == "server":
                 assert [step["program"] for step in plan["steps"]] == ["docker"] * 4 + ["ssh"]
                 recipe(database, cache, plan["steps"][1]["input"])
-                worker = json.loads(plan["steps"][-1]["input"])["containers"]["worker"]
+                request = json.loads(plan["steps"][-1]["input"])
+                worker = request["containers"]["worker"]
+                assert ("postgres" in request["containers"]) == (database == "postgres")
+                assert request.get("secretFiles") == (["DATABASE_PASSWORD"] if database == "postgres" else None)
                 assert worker["publish"] and worker["health"] == "/api/health"
-                assert (worker["volumes"] != {}) == (database == "sqlite") and (worker["mounts"] != {}) == (database == "postgres")
+                assert (worker["volumes"] != {}) == (database == "sqlite") and worker["mounts"] == {}
                 notes_ = " ".join(made["notes"])
                 assert all(name in notes_ for name in plan["passEnv"]), (notes_, plan["passEnv"])
             else:
@@ -442,6 +482,10 @@ def deployments(install, quick):
             other = other.replace(name, "NAME")
         assert ours == other, (ours, other)
     assert new.check(True) > 0
+    # Two places to deploy to, and still one that `kscript serve` means.
+    with serving([str(install.cli), "serve", "--port", "0", "--service", "local"], new.root, install.env) as (address, _):
+        notes(address, "Milk", False)
+        tried["servers"] += 1
     new.run("deploy", "--env", "production", "--plan")
 
 
@@ -523,6 +567,14 @@ def postgres(install, given):
     assert len(password) == 48 and ".env" in project.made["files"]
     assert not [file for file in project.root.rglob("*") if file.is_file() and file != values and password.encode() in file.read_bytes()]
     text = values.read_text(encoding="utf-8")
+    # `kscript serve` would start PostgreSQL in Docker, and says what that needs.
+    found = project.run(*line[1:], status=1)
+    assert found["code"] == "KS_GRANT" and password not in json.dumps(found), found
+    local = project.root / "environments/local.kscript"
+    ours = local.read_text(encoding="utf-8")
+    local.write_text(ours.replace('database: "orders"', "external: true"), encoding="utf-8")
+    assert local.read_text(encoding="utf-8") != ours
+    project.run("deploy", "--lock")
     # A file that others can read, or a database somewhere else, is not used.
     values.chmod(0o644)
     assert project.run(*line[1:], status=1)["code"] == "KS_LOCAL_SERVICE"

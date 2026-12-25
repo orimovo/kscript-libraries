@@ -1,9 +1,9 @@
 """Starts the real images of kscript/run, and an application with its database the way the receiver does.
 
-    python3 -B tests/real_images.py KSCRIPT [SERVICE] [--only postgres,redis]
+    python3 -B tests/real_images.py KSCRIPT [SERVICE] [--only postgres,redis,make]
 
 Needs Docker and fetches each image that is missing. Containers, volumes and files are its own, and gone at
-the end. SERVICE is a kscript-services for Linux. Without it psql asks the database."""
+the end. SERVICE is a kscript-services of this machine. Outside Linux psql asks the database."""
 
 import argparse
 import copy
@@ -128,6 +128,29 @@ def beside(cli, root, env, service):
                        capture_output=True, timeout=120)
 
 
+def new_project(cli, service, root):
+    """`kscript make app` with PostgreSQL, and the command that its guide names, twice."""
+    from new_projects import Install, ask, serving
+
+    root.mkdir()
+    install = Install(Path(cli), service, root)
+    made = install.run("make", "app", "shop", "--api", "--database", "postgres", "--docker", "--port", "18750")
+    [line] = [line for line in made["next"] if line.startswith("kscript serve")]
+    volumes = set(docker("volume", "ls", "--quiet").split())
+    try:
+        for number in (1, 2):
+            command = ["bash", "-c", "exec " + line.replace("kscript", str(install.cli), 1)]
+            with serving(command, root / "shop", install.env) as (address, _):
+                assert ask(address, "/api/notes", {"text": f"Milk {number}"})[0] == 201
+                found = json.loads(ask(address, "/api/notes")[1])
+                assert found["total"] == number, found
+    finally:
+        for volume in set(docker("volume", "ls", "--quiet").split()) - volumes:
+            if re.fullmatch("kscript-[0-9a-f]{64}", volume):
+                docker("volume", "rm", volume, check=False)
+    print("A new project started PostgreSQL, kept a note and found it again.", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=lambda text: str(Path(text).resolve(strict=True)))
@@ -142,7 +165,9 @@ def main():
             if not only or name.lower() in only:
                 started(args.cli, root / name, name, env)
         if not only or "postgres" in only:
-            beside(args.cli, root / "beside", env, args.service)
+            beside(args.cli, root / "beside", env, args.service if sys.platform == "linux" else None)
+        if args.service and (not only or "make" in only):
+            new_project(args.cli, args.service, root / "make")
 
 
 if __name__ == "__main__":
