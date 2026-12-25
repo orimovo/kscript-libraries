@@ -57,7 +57,7 @@ def ask(address, path, method="GET", headers=None, body=b"", host="localhost"):
     return Answer(send(address, f"{method} {path} HTTP/1.1\r\n{lines}\r\n".encode() + body))
 
 
-def after(address):
+def after(address, developing=False):
     """Which functions saw an answer: the ones of its route, then of the groups, then of the application."""
     whole = "own,area,second,app"
     group = "area,second,app"
@@ -70,6 +70,10 @@ def after(address):
         ("/area/missing", 404, "app"),
     ):
         answer = ask(address, path)
+        if developing and path == "/area/broken":
+            # The developer gets what failed in place of the answer.
+            assert answer.status == status and answer.get("x-trail") is None and b"called from" in answer.body, answer
+            continue
         assert (answer.status, answer.get("x-trail"), answer.get("x-served-by")) == (status, trail, "books"), (path, answer)
         assert b"secret" not in answer.body, answer
         assert ask(address, path, "HEAD").get("x-trail") == trail, path
@@ -81,16 +85,17 @@ def after(address):
     # A function never learns what the visitor does not get either.
     assert ask(address, "/told/text").get("x-told") == "200:text"
     for path, status in (("/told/broken", 503), ("/told/masked", 500)):
-        assert ask(address, path).get("x-told") == f"{status}:", path
+        told = None if developing and path == "/told/broken" else f"{status}:"
+        assert ask(address, path).get("x-told") == told, path
     louder = ask(address, "/louder")
     assert (louder.status, louder.body) == (202, b"TEXT"), louder
     # One that throws or swaps the contents of a file, and a program that crashes, send nothing.
     for path in ("/throws", "/swaps", "/area/crash"):
         answer = ask(address, path)
-        assert (answer.status, answer.body, answer.get("x-trail")) == (500, b"", None), answer
+        assert (answer.status, answer.body == b"", answer.get("x-trail")) == (500, not developing, None), answer
 
 
-def answers(address):
+def answers(address, developing=False):
     for path, status, kind, body in (
         ("/calendar", 200, "text/calendar; charset=utf-8", b"BEGIN:VCALENDAR"),
         ("/gone", 410, "text/plain; charset=utf-8", b"This book is gone"),
@@ -112,7 +117,7 @@ def answers(address):
     assert ask(address, "/type/fine").status == 200
     for path in ("/type/none", "/type/name", "/type/line", "/type/letters", "/type/space", "/status"):
         answer = ask(address, path)
-        assert (answer.status, answer.get("x-injected"), answer.body) == (500, None, b""), answer
+        assert (answer.status, answer.get("x-injected"), answer.body == b"") == (500, None, not developing), answer
 
 
 def site(address):
@@ -276,8 +281,8 @@ def run(kscript, root):
             os.environ["KSCRIPT_ENV"] = "dev"
             cli("lock")
         with listening(command, cwd) as (server, address):
-            after(address)
-            answers(address)
+            after(address, developing)
+            answers(address, developing)
             site(address)
             cors(address, developing)
             posts(address)
@@ -286,7 +291,7 @@ def run(kscript, root):
             assert server.poll() is None
             server.kill()
             log = server.stderr.read().decode()
-            assert "secret" not in log and "crossSite" in log, log
+            assert ("secret" in log) == developing and "crossSite" in log, log
             assert ("bodyLimit" in log and "nosniff" not in log) == developing, log
         print(f"Verified answers, other sites and limits on {name}", flush=True)
 

@@ -152,7 +152,7 @@ def main():
         program = built(kscript, site)
         for command, last in (([kscript, "serve", "main.kscript", "--port", "0"], ["--locked"]), ([program, "--listen", "127.0.0.1:0", "--serve"], [])):
             server.seen.clear()
-            with listening([*command, *grants, "--workers", "2", *last], site) as address:
+            with listening([*command, *grants, "--workers", "2", *last], site, failures=1) as address:
                 def page(path):
                     status, _, body = fetch(address, path)
                     return status, body.decode()

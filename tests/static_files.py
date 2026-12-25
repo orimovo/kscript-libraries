@@ -105,7 +105,8 @@ LARGE = 17 * 1024 * 1024 + 3
 
 @contextmanager
 def listening(command, cwd, failures=0):
-    """Serve, then check that the server logged as many failed requests as expected."""
+    """Serve, then check that the server logged as many failed requests as expected, not counting 503."""
+    failed = lambda: sum(b"Request failed" in line and b"status=503" not in line for line in log)
     with subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as server:
         try:
             line = server.stderr.readline().strip()
@@ -117,12 +118,12 @@ def listening(command, cwd, failures=0):
             yield ("127.0.0.1", int(match[1]))
             # A line follows the reply that it is about.
             until = time.monotonic() + 5
-            while b"".join(log).count(b"Request failed") < failures and time.monotonic() < until:
+            while failed() < failures and time.monotonic() < until:
                 time.sleep(0.02)
         finally:
             server.kill()
         reader.join()
-        assert b"".join(log).count(b"Request failed") == failures, log
+        assert failed() == failures, log
 
 
 def fetch(address, target, method="GET", headers=None):
