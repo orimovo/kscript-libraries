@@ -3,6 +3,8 @@
   "main": "main.kscript",
   "http": { "origin": "https://books.example.test", "referrerPolicy": ["same-origin"] },
   "dependencies": {
+    "kscript/component": { "path": "kscript-component" },
+    "kscript/view": { "path": "kscript-view" },
     "example/book-card": { "path": "card" },
     "kscript/auth": { "path": "kscript-auth", "service": true },
     "kscript/html": { "path": "kscript-html" },

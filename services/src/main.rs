@@ -18,6 +18,7 @@ mod state;
 mod storage;
 mod tables;
 mod tasks;
+mod visits;
 mod wire;
 
 use serde::Deserialize;
@@ -65,6 +66,8 @@ struct Config {
     ai: Option<ai::Settings>,
     /// Without it `kscript-services-state.sqlite` beside the program.
     state: Option<String>,
+    /// Without it `kscript-services-visits.sqlite` beside the program.
+    visits: Option<String>,
     #[serde(deserialize_with = "object")]
     codes: Option<identity::Lifetimes>,
     #[serde(deserialize_with = "object")]
@@ -125,10 +128,12 @@ struct Services {
     crypto: bool,
     desktop: Option<desktop::Desktop>,
     client: Option<client::Client>,
+    later: client::Later,
     oidc: Option<oidc::Oidc>,
     mail: mail::Mail,
     ai: ai::Ai,
     tasks: tasks::Tasks,
+    visits: visits::Visits,
 }
 
 fn config(path: &Path) -> Result<Config, &'static str> {
@@ -193,6 +198,7 @@ impl Services {
         let mut paths = std::collections::HashSet::new();
         for file in [
             c.state.as_ref(),
+            c.visits.as_ref(),
             c.identity.as_ref(),
             c.jobs.as_ref(),
             c.database.as_ref(),
@@ -210,6 +216,7 @@ impl Services {
         }
         let state = state::State::new(c.state.unwrap_or_default().into());
         let ai = ai::Ai::open(c.ai, state.clone())?;
+        let later = client::Later::new(state.clone());
         let mail = mail::Mail::open(c.mail, state)?;
         let account_mail = match c.account_mail {
             None => None,
@@ -241,6 +248,8 @@ impl Services {
             oidc,
             mail,
             ai,
+            later,
+            visits: visits::Visits::new(c.visits.unwrap_or_default().into()),
             tasks: tasks::Tasks::default(),
             jobs: c
                 .jobs
@@ -285,7 +294,7 @@ impl Services {
         }
     }
 
-    /// Any frame. Only `http.requestBytes` takes and returns bytes.
+    /// Any frame. Only requests to other servers take and return bytes.
     fn answer(
         &mut self,
         args: &[String],
@@ -296,13 +305,26 @@ impl Services {
             [mark, rest @ ..] if mark == READ => read(rest)?,
             _ => args,
         };
-        if named.first().is_some_and(|op| op == "http.requestBytes") {
-            self.outside(&named[0])?;
-            return self.client.as_mut().ok_or("denied")?.bytes(
-                named,
-                data.unwrap_or_default(),
-                flight,
-            );
+        match named.first().map(String::as_str) {
+            Some("http.requestBytes") => {
+                self.outside("http.requestBytes")?;
+                return self.client.as_mut().ok_or("denied")?.bytes(
+                    named,
+                    data.unwrap_or_default(),
+                    flight,
+                );
+            }
+            Some("http.start") => {
+                self.outside("http.start")?;
+                let client = self.client.as_ref().ok_or("denied")?;
+                return self.later.start(client, named, data.unwrap_or_default());
+            }
+            Some("http.wait") if data.is_none() => {
+                self.outside("http.wait")?;
+                self.client.as_ref().ok_or("denied")?;
+                return self.later.wait(named, flight);
+            }
+            _ => {}
         }
         if data.is_some() {
             return Err("input");
@@ -351,6 +373,7 @@ impl Services {
             "mail" => self.mail.call(args, &mut self.tasks, self.jobs.as_mut()),
             "ai" => self.ai.call(args),
             "task" => self.tasks.call(args),
+            "visit" => self.visits.call(args),
             _ => Err("denied"),
         }
     }
@@ -361,8 +384,10 @@ impl Services {
 /// an unmarked frame still follow.
 fn read(fields: &[String]) -> Result<&[String], &'static str> {
     let listed = match fields {
-        [op, ..] if op == "sql.query" => true,
-        [op, method, rest @ ..] if op == "http.request" || op == "http.requestBytes" => {
+        [op, ..] if op == "sql.query" || op == "http.wait" => true,
+        [op, method, rest @ ..]
+            if ["http.request", "http.requestBytes", "http.start"].contains(&op.as_str()) =>
+        {
             // After the address, two limits and the body. Some servers run
             // the method named in one of these headers instead.
             let mut names = rest.iter().skip(4).step_by(2);
@@ -478,8 +503,11 @@ fn run() -> Result<(), &'static str> {
         .map_err(|_| "configuration")?
         .with_file_name("kscript-services.json");
     let mut settings = config(&path)?;
-    let beside = || path.with_file_name("kscript-services-state.sqlite").display().to_string();
-    settings.state.get_or_insert_with(beside);
+    let beside = |name| path.with_file_name(name).display().to_string();
+    let state = &mut settings.state;
+    state.get_or_insert_with(|| beside("kscript-services-state.sqlite"));
+    let visits = &mut settings.visits;
+    visits.get_or_insert_with(|| beside("kscript-services-visits.sqlite"));
     let mut services = Services::open(settings)?;
     if checks {
         return check(&mut services, io::stdout().lock());

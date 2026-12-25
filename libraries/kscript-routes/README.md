@@ -45,7 +45,9 @@ routes {
 
 [policies.kscript](../../examples/route-groups/policies.kscript) declares the [policy](../kscript-policy/README.md) in a separate file. The routes library calls its `allowed(request)` method only after previous guards have passed. A denied request keeps the first failure status and skips the handler.
 
-A guard covers the routes written under it in its own file. With an `app { routes("routes/api.kscript", prefix: "/api", use: auth) }` bootstrap ([F17](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f17--app-bootstrap-across-route-files)), `use:` and `prefix:` apply to the routes in that file only, like a Laravel middleware group. Another file can still answer under `/api`, so guard those routes in their own file.
+A guard covers the routes written under it in its own file. With an `app { routes("routes/api.kscript", prefix: "/api", use: auth) }` bootstrap ([F17](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f17--app-bootstrap-across-route-files)), `use:` and `prefix:` apply to the routes in that file only, like a Laravel middleware group. Another file can still answer under `/api`, so guard those routes in their own file. `bootstrap(use: auth) { … }` guards all listed files.
+
+A page of another site cannot change anything: a POST, PUT, PATCH or DELETE that a browser sends from there answers 403 before the guards. The sites of [`corsOrigins`](../kscript-http/README.md#for-every-answer) may. For an address that other sites must post to, write `group("/hook", anySite: true) { … }` and check the message yourself.
 
 `group(prefix, guard)` with a precomputed `gate.Guard` still works for one prerelease and is deprecated. The eager `->use(gate.Guard)` modifier is removed in 0.3.0.
 
@@ -160,7 +162,7 @@ The key is the handlers' parameter: with `show(book: Book)` the routes use `:boo
 
 ## Redirect to a named route
 
-`routes.redirect(bookPage, id: 7)` answers 303 See Other with `Location: /books/7`. Pass `status: http.found`, `http.temporaryRedirect` or `http.permanentRedirect` for 302, 307 or 308. Any other status throws. The target is a route name, never text. Labels fill its `:params` and the rest become the query, as with `routes.url`. Every value is percent-encoded, so request text cannot add a host or a segment. A missing path parameter is a compile error, `KS_ROUTE_PARAM`. A target over 2,048 characters answers 500. A path parameter named `status` cannot be a label; pass `values: {status: …}`. A `/`, `.` or `..` path value has no URL, so `url` throws and the reply is 500. Check request text before you redirect with it.
+`routes.redirect(bookPage, id: 7)` answers 303 See Other with `Location: /books/7`. Pass `status: http.movedPermanently`, `http.found`, `http.temporaryRedirect` or `http.permanentRedirect` for 301, 302, 307 or 308. Any other status throws. The target is a route name, never text. Labels fill its `:params` and the rest become the query, as with `routes.url`. Every value is percent-encoded, so request text cannot add a host or a segment. A missing path parameter is a compile error, `KS_ROUTE_PARAM`. A target over 2,048 characters answers 500. A path parameter named `status` cannot be a label; pass `values: {status: …}`. A `/`, `.` or `..` path value has no URL, so `url` throws and the reply is 500. Check request text before you redirect with it.
 
 A handler that returns `routes.Redirect` answers 303 with no body. Invalid input never reaches the handler: a body or parameter that fails its type answers 422 and names each [problem](../kscript-web/README.md#typed-input).
 
@@ -222,7 +224,7 @@ routes {
 | `pinned: bool` | `pinned=on`, nothing | `true`, `false` |
 | Any field that is not a list | The name twice | Refused |
 
-The [full rules](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#read-a-form) are in the language reference. `->bodyLimit(4096)` answers 413 for a body over that many bytes, form, JSON or other. It can only lower what the server reads.
+The [full rules](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#read-a-form) are in the language reference. `->bodyLimit(4096)` answers 413 for a body over that many bytes, form, JSON or other. It can only lower what the server reads. For the whole site write `bodyLimit` and `uploadLimit` in [kscript.json](../kscript-http/README.md#for-every-answer).
 
 ### Show a refused form again
 
@@ -300,11 +302,10 @@ struct Signup {
     ask team exists in Team
 }
 
-// Who may ask, and how often. The proxy in front of the app sets this header.
+// Who may ask, and how often.
 fn budget(request: http.Request): bool {
-    let who = request->header("X-Real-IP") ?? "unknown"
-    // One address first, then everyone together.
-    return shared.take("asks:{who}", limit: 20, per: 1m).allowed and shared.take("asks", limit: 600, per: 1m).allowed
+    // One visitor first, then everyone together.
+    return shared.take("asks:{request.visitor}", limit: 20, per: 1m).allowed and shared.take("asks", limit: 600, per: 1m).allowed
 }
 
 fn signup(input: Signup): string {
@@ -331,9 +332,9 @@ routes {
 | When it is called | Once for a request, just before the first question. A form in which no field passed spends no try |
 | Who else may ask | Nobody. Guards and the policy of the handler come first |
 | Editing | With `fn update(user: User, input: Profile)` on `/users/:user`, `free` leaves out that user. Put a guard on the route: a caller could otherwise learn whether a value belongs to the record in the path |
-| Give each budget its own key | Two routes that share `"asks:{who}"` share the tries |
-| ⚠️ Count everyone too | A guest can have many addresses, and an IPv6 customer has a whole /64. The second `take` stops them together. Set it well above a busy minute: while it is spent, nobody can send the form. Count the address first, so that one without tries takes none from the others |
-| ⚠️ Count what the client cannot choose | Without a proxy that sets `X-Real-IP`, the client writes it. If the proxy does not send it, all guests are `unknown` and share 20 tries |
+| Give each budget its own key | Two routes that share `"asks:{request.visitor}"` share the tries |
+| ⚠️ Count everyone too | A guest can have many addresses. The second `take` stops them together. Set it well above a busy minute: while it is spent, nobody can send the form. Count the address first, so that one without tries takes none from the others |
+| ⚠️ Count what the client cannot choose | `request.visitor` is the address of the visitor, or its /64 for IPv6. Behind a proxy start the site with `--trust-proxy`, otherwise all guests have the address of the proxy and share 20 tries |
 
 The lines are in the [language reference](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#ask-a-model-about-a-field). `routes` gets no access to the database: the application asks. Needs a compiler with `ask` lines (after 0.16.0). Check: `python3 -B tests/form_asks.py KSCRIPT SERVICES`.
 
@@ -437,7 +438,21 @@ routes { post("/seats/:seat", book) }
 
 ## Serve static files
 
-`get("/static/:rest*", routes.files)` serves the `--public` folder, for example `kscript serve --public public`. The files get the types and cache rules of [`http.serveFile`](../kscript-http/README.md). Guards and prefixes work as on any route.
+`kscript serve --public public` is enough: `public/css/site.css` answers `/css/site.css` and `/static/css/site.css`. A route with the same path wins.
+
+Write a route to put the files behind a guard or below another path. `get("/static/:rest*", routes.files)` serves the `--public` folder.
+
+⚠️ A program with a files route of its own sends no file without a route: `/plan.png` and `/static/plan.png` are 404 unless a route answers them. A guarded file has one address only. It counts when any file of the program, a package you use included:
+
+| Names | Such as |
+| --- | --- |
+| `routes.files`, used or not | `get("/private/:rest*", routes.files)`, or in a listed `routes` file |
+| The type `routes.Files` | `fn shelf(): routes.Files => {prefix: "/private/"}` |
+| `http.serveFile` | A check of your own around it |
+
+A file below the `--read` folder has no address of its own either, because only your handler knows who may have it. `kscript serve --read . --public public` therefore serves nothing without a route: give `--read` a folder of its own. A handler never writes the field `asset` of a `web.Response`: return `routes.files`.
+
+For public files beside private ones, add a second route such as `get("/static/:rest*", routes.files)`. Both serve the whole `--public` folder, so keep private files out of it: put them below `--read` and answer with [`routes.file`](#return-a-response) behind the guard. The files get the types and cache rules of [`http.serveFile`](../kscript-http/README.md). Guards and prefixes work as on any route.
 
 | Request | Reply |
 | --- | --- |
@@ -446,6 +461,52 @@ routes { post("/seats/:seat", book) }
 | Started without `--public` | 500 |
 
 ⚠️ Do not call `http.serveFile` inside a handler that also returns a response: the reply is sent twice, and the server logs `KS_STREAM` for every file. A handler can return `routes.Files` with its own `prefix` instead.
+
+## Send people to the sign-in page
+
+`to:` names the page for a browser that a guard refuses. `after:` changes every answer.
+
+```kscript
+import "kscript/http" as http
+import "kscript/routes" as routes
+import "kscript/web" as web
+
+// Fixture identity only. Use auth.member and auth.guest in a real application.
+fn member(request: http.Request): bool => request->header("X-User") != null
+fn guest(request: http.Request): bool => not member(request)
+fn stamped(request: http.Request, answer: web.Response): web.Response => answer->withHeader("X-Served-By", "books")
+
+fn home(): string => "Home"
+fn signIn(): string => "Sign in"
+fn enter(request: http.Request): routes.Redirect => routes.next(request, start)
+fn orders(): string => "Orders"
+
+routes(after: stamped) {
+    get("/", home)->name(start)
+    get("/sign-in", signIn)->use(guest, to: home)
+    post("/sign-in", enter)
+    group("/orders", use: member, to: signIn) {
+        get("/", orders)
+    }
+}
+```
+
+| Request | Answer |
+| --- | --- |
+| A browser opens `/orders?page=2` | 303 to `/sign-in?next=%2Forders%3Fpage%3D2` |
+| Anything else asks for it: a program, a form, a script of a page | 401, or `failure:` |
+| `POST /sign-in?next=%2Forders` | 303 to `/orders`. `routes.next` takes only a path of this site, otherwise the named route |
+| A signed-in browser opens `/sign-in` | 303 to `next`, or to the page of `to:` |
+| A browser follows a link from another site to `/orders` | A small page opens the same address again, because cookies do not count on the first visit |
+
+`to:` takes the function of a `get` route without values in its path. When two pages send to each other, such as an account and a sign-in page, the one with a `post` route at the same path is the sign-in page. Otherwise write `back: true` beside `to:` on the page to come back to.
+
+| `after:` on | Sees |
+| --- | --- |
+| `->after(f)`, `group(.., after: f)`, `routes("file", after: f)` in `bootstrap` | Its own routes, also when a guard refused |
+| `routes(after: f) { }`, `bootstrap(after: f) { }` | Everything, also 404 and 405 |
+
+`after: [first, second]` takes several, and inner ones run first. The function gets the request and the answer, and returns an answer. When it throws, the visitor gets a bare 500. It cannot swap the contents of a file. Check: `python3 -B tests/http_answers.py /path/to/kscript`.
 
 ## Return a response
 
@@ -480,7 +541,9 @@ routes {
 
 | Do | How |
 |---|---|
-| Add a header | `routes.text("ok")->withHeader("Retry-After", "30")` |
+| Add a header | `routes.text("ok")->withHeader("X-Trace", "a1")` |
+| Send another type | `routes.text(rows, type: "text/csv; charset=utf-8")` |
+| Send JSON | `routes.json(value)`, or text that is JSON already |
 | Add a typed cookie | `routes.text("ok")->addCookie({name: "theme", value: "dark", maxAge: 86400})` |
 | Do either on a redirect | `routes.redirect(home)->asResponse()->addCookie(cookie)` |
 | Redirect to a declared origin | `return routes.external("https://git.example.org/")` |
@@ -499,7 +562,18 @@ routes {
 
 Take the cookie from `kscript/auth`. The form is checked, not the id: a handler that builds the id from request text can fix a session. A cookie that `kscript/http` refuses ends the connection with no reply.
 
-A handler that returns text replies 200 with `text/plain`. A handler that returns a `web.Response` chooses the status and content type. The compiler binds each handler by its static result, so both can sit in one block. Build one with `routes.text(body, status)`, `routes.html(markup)`, `routes.json(encoded)`, `routes.bytes` or `routes.file`. A record or interface result answers JSON 200, and `routes.Redirect` answers 303. A handler must return text or responses on every path, not both. A server error never sends the handler's body, except one built with `routes.failure` or an [exposed error](#errors). This needs a compiler with `handleText` selection hooks and kscript/routes 0.3.0-rc.1. Use 0.2.0 with older compilers.
+A handler that returns text replies 200 with `text/plain`. A handler that returns a `web.Response` chooses the status and content type. The compiler binds each handler by its static result, so both can sit in one block. Build one with `routes.text(body, status)`, `routes.html(markup)`, `routes.json(value)`, `routes.bytes` or `routes.file`. A record or interface result answers JSON 200, and `routes.Redirect` answers 303. A handler must return text or responses on every path, not both. A server error never sends the handler's body, except one built with `routes.failure` or an [exposed error](#errors). This needs a compiler with `handleText` selection hooks and kscript/routes 0.3.0-rc.1. Use 0.2.0 with older compilers.
+
+## Live components
+
+A page may hold [live components](../kscript-component/README.md). Nothing is written here: `routes` takes each press, asks the guards and the handler of that page again, and draws the answer.
+
+| Path | What `routes` does |
+|---|---|
+| `POST` to a page with `?_live=ID` | One press on that page. Any other `POST` needs a `post(…)` as before |
+| `GET /_live/component.HASH.js` | Sends the script of the component package |
+
+An application that uses `kscript/routes` also lists `kscript/component`, `kscript/view` and `kscript/html` in its `kscript.json`.
 
 ## Matching and responses
 

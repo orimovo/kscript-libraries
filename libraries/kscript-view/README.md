@@ -25,7 +25,8 @@ A `view` declaration returns `view.Html`, markup that is safe to nest. It needs 
 | `view.inline(text)` | `Html`. Only `<b>`, `<i>`, `<em>`, `<strong>`, `<code>` and `<br>` without attributes stay markup |
 | `view.format(template, values)` | `inline(template)` with `{name}` filled by escaped values |
 | `view.unsafeRaw(text)` | `Html`, unescaped. Application code only (`KS_GRANT` in a library) |
-| `view.control(name)` | What the compiler calls for `on={close}` on a component's button. It returns the `name` and `value` attributes |
+| `view.control(name)` | The `name` and `value` attributes that `view.declare` writes for `on={close}` |
+| `view.attributes(map)` | The attributes of a map, escaped, for the [component library](../kscript-component/README.md). `true` writes the name alone, and `false` or `null` nothing |
 | `view.escapeValue`, `escapeUrl`, `escapePath`, `escapeCss`, `escapeAsset` | What the compiler calls for slots. They return `string` |
 
 | Escaper | Accepts, and throws for anything else |
@@ -83,6 +84,5 @@ fn page(): view.Html => BookPage({id: 7, title: "Tea & Toast"})
 | Concern | Rule |
 | --- | --- |
 | A hand-built `View` | `View` is a plain record. One built by hand renders as written, script included. Build views only with `declare` or a `view` declaration. |
-| Handler names | `on={m}` renders `name="_action" value="m"`. A `name` or `value` slot can also produce that pair, so bind the posted name to the component's `Action` enum, which holds only declared actions, and never dispatch any other posted name. |
 | Client template engines | `{` is escaped for this library's own slots only. Do not mount a client-side template engine over a view. |
 Only a result typed exactly as a view library's `declare` result takes this path; a `string`, `any` or `map` never does. A `View` handler needs `handleHtml` (otherwise `KS_TYPE`), so a view is never sent as JSON. `web.Response` with `view.render` stays as the explicit form.

@@ -28,7 +28,6 @@ ISSUES = {
         "views.kscript", "migrate.kscript", "worker.kscript")},
     "README.md": "examples/issues-web/STARTER.md",
     "close.test.kscript": "tests/issue-contract.test.kscript",
-    "public/component.js": "libraries/kscript-component/client/component.js",
 }
 # `kscript make auth` copies one of these into a project, with the browser's half
 # of the package beside it. An older tree has no templates.

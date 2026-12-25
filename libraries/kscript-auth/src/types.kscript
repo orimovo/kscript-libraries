@@ -17,9 +17,9 @@ export const defaultGuestSeconds: GuestSeconds = 900
 /// The most bytes of JSON that one value of `auth.session` holds.
 export const largestSessionValue: int = 4096
 /// The `Referrer-Policy` for every page that holds a form for a `browser*` POST.
-/// Under the default `no-referrer` a browser posts `Origin: null`, which those
-/// calls refuse. This value tells only this site where a request came from.
-/// List it under `http.referrerPolicy` in the application's `kscript.json`.
+/// Under `no-referrer` a browser posts `Origin: null`, which those calls refuse.
+/// This value tells only this site where a request came from. `kscript/http`
+/// 0.3.0-rc.7 or later sends it by itself.
 export const referrerPolicy: string = "same-origin"
 /// An account: numeric id, email address and an opaque 64 digit hex subject. `name` and `facts` are
 /// text that your application keeps with it. Times are Unix milliseconds. `createdAt` is null for an

@@ -35,7 +35,7 @@ ORIGIN = "https://" + HOST
 NAME = "__Host-kscript"
 PASSWORD = "fixture passphrase only"
 SUFFIX = ".exe" if os.name == "nt" else ""
-WEB = "auth service web query router http html middleware policy json routes"
+WEB = "auth service web query router http html middleware policy json routes component view"
 
 
 class Receiver(BaseHTTPRequestHandler):

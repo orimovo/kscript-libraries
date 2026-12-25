@@ -1,5 +1,4 @@
 import "kscript/auth" as auth
-import "kscript/component" as component
 import "kscript/http" as http
 import "kscript/routes" as routes
 import "kscript/web" as web
@@ -58,14 +57,7 @@ fn signIn(request: http.Request): web.Response {
     return cookied(reply(http.forbidden), view.setCookie)
 }
 
-// The same record as a hand-written form or as a component. The optional
-// client asks for the component alone, after the same checks.
-fn page(request: http.Request, record: store.Record, csrf: string, asCard: bool, message: string = "", status: http.StatusCode = http.ok): web.Response {
-    if asCard {
-        let card = views.card(record, csrf)
-        if component.asked(request, views.cardId(record)) => return component.partial(card, status)
-        return formPage(routes.html(views.CardPage(record, card, message: message), status: status))->withHeader("Content-Security-Policy", component.policy)
-    }
+fn page(record: store.Record, csrf: string, message: string = "", status: http.StatusCode = http.ok): web.Response {
     return formPage(routes.html(views.IssuePage(record, csrf, message: message), status: status))
 }
 
@@ -74,83 +66,49 @@ fn read(request: http.Request, id: string, asCard: bool): web.Response {
     if not view.identity->isSignedIn() => return cookied(reply(http.forbidden), view.setCookie)
     let key = number(id)
     if key == null => return reply(http.notFound)
-    let found = store.Database()->find(view.identity.user?.subject ?? "", key)
+    let subject = view.identity.user?.subject ?? ""
+    let found = store.Database()->find(subject, key)
     if not found.available => return reply(http.serviceUnavailable)
     let record = found.record
     if record == null => return reply(http.notFound)
-    return page(request, record, view.csrf, asCard)
+    return asCard ? formPage(routes.html(views.CardPage(record, subject))) : page(record, view.csrf)
 }
 
 fn show(request: http.Request, id: string): web.Response => read(request, id, false)
 
+// The same record as a component. A press comes back to this function, so the
+// checks above are the checks of the press.
 fn showCard(request: http.Request, id: string): web.Response => read(request, id, true)
 
 fn close(request: http.Request, id: string): web.Response {
     let input = web.read(request)
     if not input.ok => return reply(input.status)
     if not only(input.values, ["csrf", "team", "revision"]) => return reply(http.unprocessableContent)
-    return write(request, id, input.values, null)
-}
-
-fn closeCard(request: http.Request, id: string): web.Response {
-    let input = web.read(request)
-    if not input.ok => return reply(input.status)
-    let sent = component.submission(input.values, ["csrf", "team", "revision"])
-    if not sent.ok => return reply(http.unprocessableContent)
-    return write(request, id, sent.controls, sent)
-}
-
-// The plain form posts to a route that only closes. A component names its
-// action, and this route is for one action. The component says what it changes.
-fn describesClose(record: store.Record, sent: component.Submission?): bool {
-    if sent == null => return true
-    if sent.action != "close" => return false
-    let next = views.changed(record, sent.action, sent.input)
-    return next != null and next.closed
-}
-
-// A page redirects, so a reload never posts again. The optional client gets the
-// card from a fresh read. The change is saved by then, so a failed read answers
-// 503 and the client reads again. It must not look like a refusal.
-fn closed(request: http.Request, issues: store.Database, subject: string, key: int, csrf: string, asCard: bool): web.Response {
-    if not asCard => return seeOther("/issues/{key}")
-    if request.headers->get("x-kscript-component", "") == "" => return seeOther("/cards/{key}")
-    let fresh = issues->find(subject, key).record
-    if fresh == null => return reply(http.serviceUnavailable)
-    if not component.asked(request, views.cardId(fresh)) => return seeOther("/cards/{key}")
-    return page(request, fresh, csrf, true)
-}
-
-// Both forms pass the same checks and reach the same write.
-fn write(request: http.Request, id: string, controls: map, sent: component.Submission?): web.Response {
-    let csrf: string = controls.csrf
+    let csrf: string = input.values.csrf
     let identity = auth.browserPost(request, csrf)
     if not identity->isSignedIn() => return reply(http.forbidden)
-    let expected = number(controls.revision)
+    let expected = number(input.values.revision)
     // Compared with the membership's team below, never used to choose it.
-    let shown = number(controls.team)
+    let shown = number(input.values.team)
     if expected == null or shown == null => return reply(http.unprocessableContent)
     let key = number(id)
     if key == null => return reply(http.notFound)
     let subject = identity.user?.subject ?? ""
     let issues = store.Database()
-    let result = closing.closeIssue(issues, subject, key, shown, expected, fn(record) => describesClose(record, sent))
-    if result == store.WriteResult.saved => return closed(request, issues, subject, key, csrf, sent != null)
+    let result = closing.closeIssue(issues, subject, key, shown, expected)
+    // A page redirects, so a reload never posts again.
+    if result == store.WriteResult.saved => return seeOther("/issues/{key}")
     if result == store.WriteResult.denied => return reply(http.forbidden)
     if result == store.WriteResult.missing => return reply(http.notFound)
-    if result == store.WriteResult.refused => return reply(http.unprocessableContent)
     if result == store.WriteResult.unavailable => return reply(http.serviceUnavailable)
     // Show what is there now. The mutation is never retried.
-    let current = issues->find(subject, key)
-    let fresh = current.record
+    let fresh = issues->find(subject, key).record
     if fresh == null => return reply(http.conflict)
-    return page(request, fresh, csrf, sent != null, "This issue changed. Check it and try again.", http.conflict)
+    return page(fresh, csrf, "This issue changed. Check it and try again.", http.conflict)
 }
 
 fn main() {
     let request = http.receive()
-    // The files in `public/`, which hold the optional client.
-    if http.serveFile(request) => return
     routes(request: request) {
         get("/login", signIn)
         post("/login", login)
@@ -158,6 +116,5 @@ fn main() {
         get("/issues/:id", show)
         post("/issues/:id/close", close)
         get("/cards/:id", showCard)
-        post("/cards/:id/close", closeCard)
     }
 }

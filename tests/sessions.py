@@ -31,7 +31,7 @@ HOST = "shop.example.test"
 ORIGIN = "https://" + HOST
 SESSION, GUEST = "__Host-kscript", "__Host-guest"
 PASSWORD = "fixture passphrase only"
-WEB = "auth service sql web query router http html middleware policy json routes"
+WEB = "auth service sql web query router http html middleware policy json routes component view"
 
 
 def library(cli, provider, root, name="sessions"):
