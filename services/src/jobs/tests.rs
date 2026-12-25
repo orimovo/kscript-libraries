@@ -75,6 +75,24 @@ fn race<T: Send>(lab: &Lab, work: impl Fn(&mut Jobs, usize) -> T + Sync) -> Vec<
     lab::race(|| lab.open(), work)
 }
 
+#[test]
+fn the_provider_knows_the_job_that_its_program_runs() {
+    each(|lab| {
+        let mut jobs = lab.open();
+        assert!(ask(&mut jobs, "queue.held").unwrap().is_empty());
+        assert!(ask(&mut jobs, "queue.holding 7 2 5 mail").unwrap().is_empty());
+        assert_eq!(
+            ask(&mut jobs, "queue.held").unwrap(),
+            ["7", "2", "5", "mail"]
+        );
+        for line in ["queue.holding 0 1 1 mail", "queue.holding 7 2 101 mail"] {
+            assert!(ask(&mut jobs, line).is_err(), "{line}");
+        }
+        assert!(ask(&mut jobs, "queue.holding").unwrap().is_empty());
+        assert!(ask(&mut jobs, "queue.held").unwrap().is_empty());
+    });
+}
+
 /// One call of a store can take more than a second on a busy machine. What is
 /// asked about a held job is asked of a long lease, and a short one is only
 /// used where the test waits until it has ended.

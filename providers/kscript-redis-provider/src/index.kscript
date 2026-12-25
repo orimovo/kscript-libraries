@@ -2,11 +2,11 @@ import "kscript/service-plan" as plan
 
 export interface Environment {
     name: string, image: string, port: int, passwordEnv: string,
-    cache: bool, queue: bool, sessions: bool
+    cache: bool, queue: bool
 }
 
 fn checked(target: Environment): Environment {
-    if target->keys() != ["cache", "image", "name", "passwordEnv", "port", "queue", "sessions"] => throw Validation "Unexpected service provider fields"
+    if target->keys() != ["cache", "image", "name", "passwordEnv", "port", "queue"] => throw Validation "Unexpected service provider fields"
     plan.check(target)
     if target.passwordEnv != "" { plan.variable(target.passwordEnv) }
     return target
@@ -14,22 +14,27 @@ fn checked(target: Environment): Environment {
 
 export fn block(
     name: string, image: string, port: port = 6379, passwordEnv: string = "REDIS_PASSWORD",
-    cache: bool = true, queue: bool = true, sessions: bool = true
+    cache: bool = true, queue: bool = true
 ): Environment {
     return checked({
         name: name, image: image, port: port, passwordEnv: passwordEnv,
-        cache: cache, queue: queue, sessions: sessions
+        cache: cache, queue: queue
     })
 }
 
+/// The lines of `kscript-services.json` that use this server: `redis` for `kscript/redis`,
+/// `jobs` for queues and `shared` for `kscript/shared`. The plan never holds the password:
+/// write it where `PASSWORD` stands. With `local: false` the program runs beside the server in
+/// its container network.
 export fn settings(target: Environment, local: bool = true): map {
     let store = checked(target)
-    var connection = {host: local ? "127.0.0.1" : "redis", port: local ? store.port : 6379}
-    if store.passwordEnv != "" { connection = connection->set("password", {env: store.passwordEnv}) }
-    var result = {redis: {connections: {main: connection}}}
-    if store.cache { result = result->set("cache", {store: "redis"}) }
-    if store.queue { result = result->set("queue", {default: "redis"}) }
-    if store.sessions { result = result->set("auth", {sessions: "redis"}) }
+    let login = store.passwordEnv == "" ? "" : ":PASSWORD@"
+    let host = local ? "127.0.0.1" : "redis"
+    let address = "redis://{login}{host}:{local ? store.port : 6379}"
+    var result: map = {redis: address}
+    if store.queue { result = result->set("jobs", address + "/1") }
+    if store.cache { result = result->set("shared", {url: address + "/2"}) }
+    if not local { result = result->set("privateNetwork", true) }
     return result
 }
 

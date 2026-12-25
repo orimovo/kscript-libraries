@@ -5,15 +5,18 @@ let target: environment.Environment = environment {
     name: "shop-stage", image: image, port: 15432, passwordEnv: "CACHE_PASSWORD"
 }
 let settings = environment.settings(target)
-assert(settings.redis.connections.main == {host: "127.0.0.1", port: 15432, password: {env: "CACHE_PASSWORD"}})
-assert(settings.auth.sessions == "redis" and settings.cache.store == "redis" and settings.queue.default == "redis")
+assert(settings == {
+    redis: "valkey://:PASSWORD@127.0.0.1:15432",
+    jobs: "valkey://:PASSWORD@127.0.0.1:15432/1",
+    shared: {url: "valkey://:PASSWORD@127.0.0.1:15432/2"}
+})
 let plan = environment.deploy("shop-stage", target)
 assert(plan.required == ["CACHE_PASSWORD"])
 echo plan.input
 let isolated = environment {
-    name: "local", image: image, passwordEnv: "", cache: false, queue: false, sessions: false
+    name: "local", image: image, passwordEnv: "", cache: false, queue: false
 }
-assert(environment.settings(isolated, local: false) == {redis: {connections: {main: {host: "valkey", port: 6379}}}})
+assert(environment.settings(isolated, local: false) == {redis: "valkey://valkey:6379", privateNetwork: true})
 let noAuth = environment.deploy("local", isolated)
 assert(noAuth.required == [] and not noAuth.input->contains("requirepass"))
 assert(not noAuth.input->contains("CLI_AUTH"))

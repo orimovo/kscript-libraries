@@ -2,12 +2,26 @@
 
 | Row | Change | Test |
 | --- | --- | --- |
-| 10-050, 03-084 | `job.chain([...])->send()`: each step is queued when the one before succeeded | planned |
-| 10-045 | `throw job.GiveUp(..)` fails a job for good at once | planned |
-| 10-043 | `queue Q(waits: [10s, 1m], retryFor: 1h)` | planned |
-| 10-040 | `job.current()`: id, attempt, attempts and queue of the running job | planned |
-| 10-012 | A lease lasts up to a day and a wait up to an hour | planned |
-| 10-007 | `shared.timeLeft(key)` | planned |
-| 10-028 | The Redis plan returns the lines of `kscript-services.json` | planned |
+| 10-050, 03-084 | `job.chain([...])->send()`: each job is queued when the one before succeeded | `tests/job-chain.test.kscript`, `tests/worker_command.py` |
+| 10-045 | `return job.giveUp(..)`, `queue.giveUp(..)`: fails for good at once | the same two |
+| 10-043 | `queue Q(waits: [10s, 1m], retryFor: 1h)` | `tests/job-chain.test.kscript` |
+| 10-040 | `job.current()`: id, attempt, attempts and queue of the running job | the same two, `services/src/jobs/tests.rs` |
+| 10-012 | A lease lasts up to a day, a wait up to an hour, `shared.free` ends a dead holder's lease | `tests/shared_state.py`, `services/src/shared/tests.rs` |
+| 10-007 | `shared.timeLeft(key)` | the same two |
+| 10-028 | The Redis and Valkey plans return the lines of `kscript-services.json` | `providers/*/tests/settings.test.kscript` |
+
+`kscript-services` 0.1.0-rc.33: `shared.free`, `shared.timeLeft`, `queue.holding`, `queue.held`, leases up to a day.
+
+Behaviour changes:
+
+- A chain is a new payload, `kchain1:`. Every worker of its queue needs the new `kscript/worker`.
+- The Redis and Valkey targets lose the `sessions` switch.
+
+Limits:
+
+- A worker that dies between queueing the next job of a chain and removing its own runs its job again. The next job is queued once while it still waits (key `chain-<id>`), else a second time.
+- `shared.free` takes no lease: any library with the `shared` grant can end any lock, as it can already change every value.
+
+Checked on macOS with SQLite. PostgreSQL, Redis and Linux, Windows: Branch tests.
 
 Later parts (compiler or services): 10-047, 10-032, 10-082, 10-064, 10-101, 10-102, 10-067, 10-081, 15-085, 10-044, 14-135.

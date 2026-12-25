@@ -18,9 +18,9 @@ fn millis(value: duration, max: int): string {
     return "{value.ms}"
 }
 
-// Values last at most 7 days, leases at most 60 seconds.
+// Values last at most 7 days, leases at most one day.
 fn lifetime(ttl: duration): string => millis(ttl, 604800000)
-fn leaseTime(ttl: duration): string => millis(ttl, 60000)
+fn leaseTime(ttl: duration): string => millis(ttl, 86400000)
 
 fn stored(values: list<string>): string {
     if values.length != 1 => throw SharedError "Expected a stored value"
@@ -47,17 +47,38 @@ export fn add(key: Key, value: string, ttl: duration): string {
 /// Removes a value. Returns true if a live one was removed.
 export fn forget(key: Key): bool => changed(["shared.forget", "{key}"])
 
-/// Takes the named lock, waiting at most 2 seconds. Returns null while another holder has
-/// it. The lease expires after ttl even if the holder fails, so keep the work shorter and
-/// write results with save.
+/// Takes the named lock, waiting at most `wait` for another holder. Returns null while
+/// somebody else has it. The lease lasts `ttl`, up to a day, also when the holder dies, so
+/// give work of unknown length a short `ttl` and `extend` it as you go.
+///
+/// ```kscript fragment
+/// let held = shared.lock("report", ttl: 10m, wait: 30s)
+/// if held != null { try { build() } finally { held->unlock() } }
+/// ```
 export fn lock(key: Key, ttl: duration = 5s, wait: duration = 0s): Lease? {
-    if wait.ms < 0 or wait.ms > 2000 => throw SharedError "Wait must be from 0 to 2 seconds"
-    let reply = service.call(["shared.lock", "{key}", leaseTime(ttl), "{wait.ms}"])
+    if wait.ms < 0 or wait.ms > 3600000 => throw SharedError "Wait must be from 0 seconds to 1 hour"
+    // The service waits 2 seconds at most in one call, so a longer wait is many calls.
+    var left = wait.ms
+    var reply = service.call(["shared.lock", "{key}", leaseTime(ttl), "{left->min(2000)}"])
+    while not reply.ok and reply.code == "busy" and left > 2000 {
+        left -= 2000
+        reply = service.call(["shared.lock", "{key}", leaseTime(ttl), "{left->min(2000)}"])
+    }
     if not reply.ok and reply.code == "busy" { return null }
     if not reply.ok or reply.values.length != 2 => throw SharedError "Shared state request failed"
     let expiresAt = reply.values[1]->toInt(0)
     if reply.values[0].length != 64 or expiresAt <= 0 => throw SharedError "Invalid lease"
     return {key: key, token: reply.values[0], expiresAt: expiresAt}
+}
+
+/// Ends whatever lease the lock has, without the lease. For a holder that died and left a long
+/// one. ⚠️ A holder that still runs keeps running: its `save`, `extend` and `unlock` answer false.
+export fn free(key: Key): bool => changed(["shared.free", "{key}"])
+
+/// How long a stored value still lasts, or null when there is none.
+export fn timeLeft(key: Key): duration? {
+    let values = request(["shared.timeLeft", "{key}"])
+    return values.length == 0 ? null : 1ms * stored(values)->toInt(0)
 }
 
 /// Releases the lock. False means this lease had already ended.

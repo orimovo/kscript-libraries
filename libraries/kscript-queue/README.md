@@ -15,6 +15,8 @@ queue Reading(driver: service, retries: 3, backoff: 30s, lease: 60s, deadLetter:
 | `driver` | Always `service`. [Where the jobs are](#where-the-jobs-are) is a setting of whoever runs the program |
 | `retries` | Attempts (1 to 100, default 3) before a job is dead-lettered, or kept as failed without a target |
 | `backoff`, `lease` | Delay before a retry, and how long a reserved job stays leased |
+| `waits` | `[10s, 1m, 10m]`: a longer wait from try to try, the last one repeats. In place of `backoff` |
+| `retryFor` | `1h`: no try starts later than this after the first failure, also when `retries` are left |
 | `deadLetter` | Another queue block. It receives the payload with [why it failed](#failed-jobs-and-why) |
 | `labels` | An object of up to eight entries, copied into the dead-letter record |
 
@@ -166,6 +168,24 @@ They cover the jobs kept in the queue and those in its dead-letter queue. Letter
 | Safe to repeat | A process that dies halfway never loses a job. At worst it runs twice, so make the work idempotent. A `rerun` that died can be repeated after 30 seconds. List the failed jobs first, as the job can have a new `id`. If somebody removes the job instead, it can still run once. When a worker died right after it wrote a letter, the job also counts as failed in its own queue, from the end of its lease until somebody lists the failed jobs. If somebody ran or removed the letter before that lease ended, the job is listed again, without a reason. The same happens when `forgetAll(olderThan:)` removes a job while somebody else is moving it. ⚠️ The same happens when a listing, `rerun` or `forget` is suspended for more than 30 seconds while it moves a job, and somebody else runs that job meanwhile. A job of a batch is listed twice when its workers died 100 times, once of them right after the letter |
 
 Tests: [queue-insight.test.kscript](../../tests/queue-insight.test.kscript), and [queue_insight.py](../../tests/queue_insight.py), which kills workers at random, and [worker_deaths.py](../../tests/worker_deaths.py), which kills them at each call.
+
+## Give up at once
+
+A handler that knows that another try cannot help returns `queue.giveUp("why")`, or `job.giveUp` in a [typed job](../kscript-job/README.md). The job is not tried again. It is in the failed list with code `gaveUp` and your text, or in the dead-letter queue, and `rerun` works as for any failed job.
+
+```kscript
+import "kscript/queue" as queue
+
+queue Cards(retries: 5, waits: [10s, 1m, 10m], retryFor: 1h) {}
+
+fn charge(number: string): queue.Answer {
+    if number == "" => return queue.giveUp("no card number")
+    return {ok: true, code: ""}
+}
+
+let id = queue.enqueue(Cards.name, "", maxAttempts: Cards.retries)
+echo queue.work(Cards, charge, maxIdlePolls: 1).status
+```
 
 ## Jobs that wait
 

@@ -5,18 +5,22 @@ Install [kscript/service-plan](../../libraries/kscript-service-plan/README.md) a
 ```kscript
 import "kscript/redis-provider" as environment
 
-let target = environment { name: "staging", image: "registry.example.org/team/redis@sha256:" + "a"->repeat(64), sessions: false }
+let target = environment { name: "staging", image: "registry.example.org/team/redis@sha256:" + "a"->repeat(64) }
 let deployment = environment.deploy("staging", target)
 let settings = environment.settings(target)
 ```
 
 The server uses append-only persistence on a named volume at `/data`. The image must supply `redis-server` and `redis-cli` with `-e` support. Change the published `port` from 6379 as needed.
 
-`settings` supplies the Redis-compatible connection. The `cache`, `queue` and `sessions` switches each default to true. Turning a switch off leaves that application setting untouched. ⚠️ No KScript package reads these settings: they are for tools of your own, and the file below is what an application uses.
+`settings` gives the lines of `kscript-services.json` that use this server. The `queue` switch adds `jobs`, and `cache` adds `shared`. Both are on unless you turn them off. Sign-in sessions do not go to this server.
 
 ## Let the application use it
 
-The plan never holds the password, so write the address yourself. It goes in the private [kscript-services.json](../../services/README.md#install-a-provider) of the application. From a container of the same network:
+```kscript fragment
+echo environment.settings(target, local: false)->toJson(pretty: true)
+```
+
+Put the lines in the private [kscript-services.json](../../services/README.md#install-a-provider) of the application, and write the password where `PASSWORD` stands. The plan never holds it. From a container of the same network:
 
 ```json
 {
@@ -27,7 +31,7 @@ The plan never holds the password, so write the address yourself. It goes in the
 }
 ```
 
-From a program on the same machine use `redis://:PASSWORD@127.0.0.1:6379` with the published port, and leave out `privateNetwork`. `PASSWORD` is the value of `REDIS_PASSWORD`. `kscript-services check` says whether it works. Take only the lines that the application needs: [values](../../libraries/kscript-redis/README.md), [jobs](../../libraries/kscript-queue/README.md) or [shared state](../../libraries/kscript-shared/README.md).
+With `local: true`, the default, the address is `redis://:PASSWORD@127.0.0.1:6379` with the published port, for a program on the same machine. `PASSWORD` is the value of `REDIS_PASSWORD`. `kscript-services check` says whether it works. Take only the lines that the application needs: [values](../../libraries/kscript-redis/README.md), [jobs](../../libraries/kscript-queue/README.md) or [shared state](../../libraries/kscript-shared/README.md).
 
 `passwordEnv` defaults to `REDIS_PASSWORD`. Compose substitutes the password into the container command and the health client's environment. Restrict access to container metadata and processes. Set `passwordEnv: ""` only for fully isolated development where every local process and network peer is trusted.
 

@@ -95,6 +95,50 @@ echo job.forgetBatch("books-june")
 | Retries | The queue's `retries`, at most 90. `lost` is the code when a worker died in the last attempt, also just before your code ran |
 | Upgrade | ⚠️ Only workers with `kscript/worker` 0.2.0-rc.2 or newer run batch jobs. Older ones leave them alone |
 
+## One job after another
+
+```kscript
+import "kscript/job" as job
+import "kscript/queue" as queue
+import "kscript/worker" as worker
+
+queue Media(retries: 3) {}
+
+job Resize(queues: [Media]) {
+    id: int
+    fn handle(item: Resize): bool => item.id > 0
+}
+
+job Publish(queues: [Media]) {
+    id: int
+    fn handle(item: Publish): bool {
+        let now = job.current()
+        echo "try {now?.attempt} of {now?.attempts}"
+        return true
+    }
+}
+
+job.chain([Resize->prepare(id: 7), Publish->prepare(id: 7)])->send()
+for turn in 0..2 { let outcome = worker(queue: Media, jobs: [Resize, Publish], maxIdlePolls: 1) { } }
+```
+
+| About | Rule |
+| --- | --- |
+| Order | Each job is queued when the one before succeeded, on its own queue, with its own delay and attempts |
+| Failure | A job that fails for good stops the rest. The failed list shows it by name, `rerun` goes on from there, `forget` removes the rest too |
+| Look | `kscript queue show ID` names what comes after |
+| Size | One to 50 typed jobs, together at most 8,000 characters. Only the first may have a `key` |
+| A worker dies | ⚠️ A job can run twice, and so can the job that follows it. Make them safe to repeat |
+| A batch | A chain can be the `whenFinished` job or be sent alone, not one of the jobs of a batch |
+| Upgrade | ⚠️ Every worker of the queue needs `kscript/worker` 0.2.0-rc.8. Older ones refuse a chain |
+
+## The running job and giving up
+
+| Call, inside `handle` | Result |
+| --- | --- |
+| `job.current()` | `id`, `attempt`, `attempts` and `queue`, or null outside a worker. Needs `kscript-services` 0.1.0-rc.33 |
+| `return job.giveUp("card declined")` | The job fails for good at once, with [this text](../kscript-queue/README.md#give-up-at-once) |
+
 ## See what the code queued
 
 Let the code return prepared jobs and send them in one place. A test then reads them and nothing runs.

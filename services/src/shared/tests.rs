@@ -194,6 +194,29 @@ fn leases_exclude_expire_and_fence_writes() {
 }
 
 #[test]
+fn a_lease_can_be_ended_by_name_and_a_value_tells_its_time() {
+    each(|lab| {
+        let mut s = lab.shared(none());
+        assert_eq!(ask(&mut s, "shared.free job").unwrap(), ["0"]);
+        let held = ask(&mut s, "shared.lock job 86400000 0").unwrap();
+        assert_eq!(ask(&mut s, "shared.lock job 86400001 0"), Err("input"));
+        assert_eq!(ask(&mut s, "shared.free job").unwrap(), ["1"]);
+        assert_eq!(
+            run(&mut s, &["shared.unlock", "job", &held[0]]).unwrap(),
+            ["0"]
+        );
+        assert!(ask(&mut s, "shared.lock job 1000 0").is_ok());
+        assert!(ask(&mut s, "shared.timeLeft k").unwrap().is_empty());
+        ask(&mut s, "shared.put k v 60000").unwrap();
+        let left: i64 = ask(&mut s, "shared.timeLeft k").unwrap()[0]
+            .parse()
+            .unwrap();
+        assert!(left > 50_000 && left <= 60_000);
+        assert_eq!(lab.counted()[2], 1);
+    });
+}
+
+#[test]
 fn one_of_many_gets_a_lock_or_adds_a_value() {
     each(|lab| {
         let holders = AtomicUsize::new(0);

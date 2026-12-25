@@ -28,8 +28,8 @@ fn tries(queue: store.Queue): int => queue.retries->min(90)
 // Keep the failed job first, then count it, then acknowledge it. A crash in between repeats
 // steps that change nothing the second time.
 fn failedPart(queue: store.Queue, held: store.Job, item: kjob.Part, counts: bool, reason: store.Reason): Outcome {
-    if held.attempts < tries(queue) {
-        let released = store.retry(held, seconds(queue.backoff))
+    if held.attempts < tries(queue) and not store.over(queue, held, reason) {
+        let released = store.retry(held, store.pause(queue, held.attempts))
         return {status: Status.retried, id: held.id, code: reason.code}
     }
     let inner = {id: held.id, payload: item.payload, attempts: held.attempts->min(tries(queue)), lease: held.lease, expiresAt: held.expiresAt}
@@ -72,11 +72,17 @@ export fn block(queue: store.Queue, jobs: list<kjob.Spec>, pollMilliseconds: sto
 
 fn serve(queue: store.Queue, jobs: list<kjob.Spec>, held: store.Job): Outcome {
     let turn = opened(queue, jobs, held)
-    return turn.ended ?? closed(turn, attempt(jobs, turn.payload))
+    let ended = turn.ended
+    if ended != null => return ended ?? throw WorkerError "No outcome"
+    store.holding(queue, held)
+    let ran = attempt(jobs, turn.payload)
+    store.released()
+    return closed(turn, ran)
 }
 
 // The work is done. When the lease is gone, another worker may already have the job again.
-fn settled(held: store.Job): Outcome {
+fn settled(queue: store.Queue, held: store.Job): Outcome {
+    store.done(queue, held)
     if store.ack(held) => return {status: Status.done, id: held.id, code: null}
     return {status: Status.retried, id: held.id, code: ""}
 }
@@ -95,12 +101,17 @@ fn attempt(jobs: list<kjob.Spec>, payload: string): Ran {
     return {ok: false, reason: {job: "", code: "unclaimed"}}
 }
 
-/// A job that a worker holds. `ended` is set when nothing is left to run.
-interface Taken { queue: store.Queue, held: store.Job, item: kjob.Part?, counts: bool, payload: string, ended: Outcome? }
+/// A job that a worker holds. `ended` is set when nothing is left to run. `then` has the jobs of
+/// a chain that come after this one.
+interface Taken { queue: store.Queue, held: store.Job, item: kjob.Part?, counts: bool, payload: string, ended: Outcome?, then: list<store.Prepared> }
 
 fn opened(queue: store.Queue, jobs: list<kjob.Spec>, held: store.Job): Taken {
     let item = kjob.part(held.payload)
-    if item == null => return {queue: queue, held: held, item: null, counts: false, payload: held.payload, ended: null}
+    if item == null {
+        let steps = store.links(held.payload)
+        let payload = steps == null ? held.payload : steps[0].payload
+        return {queue: queue, held: held, item: null, counts: false, payload: payload, ended: null, then: (steps ?? [])->skip(1)}
+    }
     // A batch ends only when this job is counted, so a worker died before acknowledging it, or a
     // sender sent it again after it ended.
     let standing = kjob.standing(item)
@@ -108,25 +119,37 @@ fn opened(queue: store.Queue, jobs: list<kjob.Spec>, held: store.Job): Taken {
     let counts = standing == kjob.Standing.open
     var ended: Outcome? = null
     if standing == kjob.Standing.ended {
-        ended = settled(held)
+        ended = settled(queue, held)
     } else if held.attempts > tries(queue) {
         // The worker died after it counted the job. A failed one has its letter, which somebody may
         // have run again by now.
         let known = counts and countedBefore(item)
-        ended = known ? settled(held) : failedPart(queue, held, item, counts, {job: owner(jobs, item.payload), code: "lost"})
+        ended = known ? settled(queue, held) : failedPart(queue, held, item, counts, {job: owner(jobs, item.payload), code: "lost"})
     }
-    return {queue: queue, held: held, item: item, counts: counts, payload: item.payload, ended: ended}
+    return {queue: queue, held: held, item: item, counts: counts, payload: item.payload, ended: ended, then: []}
+}
+
+// Queue the rest of a chain before this job goes. The key is this job's ID, so a worker that
+// died in between does not queue it twice.
+fn follow(self: Taken) {
+    if self.then.length == 0 => return
+    let next = kjob.chain(self.then)
+    let queued = store.offer(next.queue, next.payload, next.attempts, "chain-{self.held.id}", next.delaySeconds)
 }
 
 fn closed(self: Taken, ran: Ran): Outcome {
     let item = self.item
-    if item == null => return ran.ok ? settled(self.held) : failed(self.queue, self.held, ran.reason)
+    if item == null {
+        if not ran.ok => return failed(self.queue, self.held, ran.reason)
+        follow(self)
+        return settled(self.queue, self.held)
+    }
     // It ran before, or another worker had it after this one's lease. What was counted then counts, so there
     // is no second letter for it.
-    if not ran.ok and self.counts and (item.resent or store.late(self.held)) and countedBefore(item) => return settled(self.held)
+    if not ran.ok and self.counts and (item.resent or store.late(self.held)) and countedBefore(item) => return settled(self.queue, self.held)
     if not ran.ok => return failedPart(self.queue, self.held, item, self.counts, ran.reason)
     if self.counts { kjob.mark(item, true) }
-    return settled(self.held)
+    return settled(self.queue, self.held)
 }
 
 // The marks go when the batch ends. A batch that ended since the last look has counted this job too.
@@ -178,7 +201,10 @@ fn jobsOf(queue: store.Queue, jobs: list<kjob.Spec>): list<string> => jobs->filt
 
 fn listedLine(queue: store.Queue, jobs: list<kjob.Spec>): string {
     let names = jobsOf(queue, jobs)->join(", ")
-    return "{queue.name}  {queue.retries} attempts, {queue.backoff} apart, lease {queue.lease}  {names}"
+    let waits = queue.waits
+    let apart = waits == null ? "{queue.backoff} apart" : "waits {waits->map(fn(span) => "{span}")->join(" ")}"
+    let last = queue.retryFor == null ? "" : ", for {queue.retryFor}"
+    return "{queue.name}  {queue.retries} attempts, {apart}{last}, lease {queue.lease}  {names}"
 }
 
 /// Support for `kscript worker`. Takes the next job, waiting up to a second for one.
@@ -224,6 +250,7 @@ fn begun(queue: store.Queue, jobs: list<kjob.Spec>, held: store.Job, log: string
     var data: map? = null
     for spec in jobs { if spec.name == name { data = spec->decode(taken.payload) } }
     if data == null => return nothing(end(taken, {ok: false, reason: {job: name, code: "rejected"}}, log))
+    store.holding(queue, held)
     return {code: again, job: name, data: data, taken: taken}
 }
 
@@ -233,13 +260,16 @@ fn end(self: Taken, ran: Ran, log: string): int => told(self, ran.reason.job, cl
 /// one line and returns what the program answers.
 export fn settle(self: Turn, answer: store.Answer, log: string): int {
     let taken = self.taken ?? throw WorkerError "This turn has no job"
+    store.released()
     return end(taken, {ok: answer.ok, reason: {job: self.job, code: answer.code, error: answer.error, message: answer.message}}, log)
 }
 
 /// Support for `kscript worker`: what the handler answered, that it threw, or that its record
 /// refused the payload.
 export fn answered(ok: bool): store.Answer => {ok: ok, code: ok ? "" : "failed"}
-export fn threw(err: any): store.Answer => store.thrown(err)
+export fn threw(err: any): store.Answer {
+    try { throw err } catch store.JobGivenUp as why { return store.givenUp(why) } catch other { return store.thrown(other) }
+}
 export fn refused(): store.Answer => {ok: false, code: "rejected"}
 
 fn two(value: int): string => value < 10 ? "0{value}" : "{value}"
