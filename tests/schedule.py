@@ -2,10 +2,11 @@
 
 Run with python3 -B tests/schedule.py /path/to/kscript /path/to/kscript-services [postgresql://...].
 The stores are a private SQLite file, the disposable PostgreSQL database and the Redis of redis_server.py.
-They are tested side by side, because each waits for real minutes.
+Each store, on the VM and standalone, has a process and a folder of its own, and all run side by
+side, because each waits for real minutes.
 """
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 import json
@@ -95,7 +96,7 @@ while request := frame(sys.stdin.buffer):
 '''
 
 
-def exercise(cli, provider, root, address):
+def exercise(cli, provider, root, address, native):
     root.mkdir()
     private = root / "provider"
     private.mkdir(mode=0o700)
@@ -157,8 +158,7 @@ def exercise(cli, provider, root, address):
                        ("switch", HEAD + SWITCH), ("clear", HEAD + CLEAR), ("old", HEAD + OLD)):
         program(name, text)
     config.write_text("{}", encoding="utf-8")
-    for native in (False, True):
-        assert ask("refusals", native) == [""]
+    assert ask("refusals", native) == [""]
 
     def quiet(seconds=20):
         """No new minute begins during the next steps."""
@@ -167,105 +167,106 @@ def exercise(cli, provider, root, address):
             time.sleep(left + 0.1)
 
     place = address or private
-    for native in (False, True):
-        # A loop runs through real minutes meanwhile, with a provider of its own.
-        aside = Path(tempfile.mkdtemp(dir=root))
-        other = Path(shutil.copy2(service, aside))
-        looped = Store(place if isinstance(place, str) else aside).write(aside / "kscript-services.json")
-        (aside / "kscript-services.json").chmod(0o600)
-        with ExitStack() as stack:
-            loop = stack.enter_context(subprocess.Popen(command("loop", native, other), cwd=root, env=env, stdout=subprocess.PIPE))
-            stack.callback(loop.kill)
-            begun = time.time()
+    # A loop runs through real minutes meanwhile, with a provider of its own.
+    aside = Path(tempfile.mkdtemp(dir=root))
+    other = Path(shutil.copy2(service, aside))
+    looped = Store(place if isinstance(place, str) else aside).write(aside / "kscript-services.json")
+    (aside / "kscript-services.json").chmod(0o600)
+    with ExitStack() as stack:
+        loop = stack.enter_context(subprocess.Popen(command("loop", native, other), cwd=root, env=env, stdout=subprocess.PIPE))
+        stack.callback(loop.kill)
+        begun = time.time()
 
-            store = Store(place).write(config)
+        store = Store(place).write(config)
 
-            def due(expected):
-                lines = dict(line.split(" ", 1) for line in ask("due", native))
-                for name, wanted in expected.items():
-                    assert lines[name].strip() in (wanted if isinstance(wanted, tuple) else (wanted,)), (name, lines)
+        def due(expected):
+            lines = dict(line.split(" ", 1) for line in ask("due", native))
+            for name, wanted in expected.items():
+                assert lines[name].strip() in (wanted if isinstance(wanted, tuple) else (wanted,)), (name, lines)
 
-            def used(queue):
-                return sorted(text for (text,) in store.rows(f"SELECT payload FROM jobs WHERE name='{queue}'"))
+        def used(queue):
+            return sorted(text for (text,) in store.rows(f"SELECT payload FROM jobs WHERE name='{queue}'"))
 
-            # Nothing from before the first look is due, except an interval.
-            quiet()
-            due({"digest": "idle false", "often": "idle false", "hourly": "none true", "missed": "idle false",
-                 "late": "idle false", "clean": "idle false", "breaks": "idle false"})
-            # Five hours without a scheduler: the newest tick runs once, if it is not too late for it.
-            store.rewind(300)
-            due({"digest": "none true", "often": "none true", "hourly": "idle false", "missed": "idle false",
-                 "late": "none true", "clean": "none false", "breaks": "threw false Broken"})
-            assert used("digests") == [f'kjob1:Digest:{{"n":{n}}}' for n in (1, 2, 3, 5)]
-            quiet()
-            due({"digest": ("idle false", "overlap false"), "clean": ("idle false", "none false"), "late": "idle false",
-                 "breaks": ("taken false", "threw false Broken")})
-            # The last job still waits, so its tick is left out.
-            store.rewind(3, "digest", "often", "clean")
-            due({"digest": "overlap false", "often": "none true", "clean": "none false"})
-            time.sleep(1.1)
-            due({"digest": ("idle false", "overlap false"), "breaks": "threw false Broken"})
+        # Nothing from before the first look is due, except an interval.
+        quiet()
+        due({"digest": "idle false", "often": "idle false", "hourly": "none true", "missed": "idle false",
+             "late": "idle false", "clean": "idle false", "breaks": "idle false"})
+        # Five hours without a scheduler: the newest tick runs once, if it is not too late for it.
+        store.rewind(300)
+        due({"digest": "none true", "often": "none true", "hourly": "idle false", "missed": "idle false",
+             "late": "none true", "clean": "none false", "breaks": "threw false Broken"})
+        assert used("digests") == [f'kjob1:Digest:{{"n":{n}}}' for n in (1, 2, 3, 5)]
+        quiet()
+        due({"digest": ("idle false", "overlap false"), "clean": ("idle false", "none false"), "late": "idle false",
+             "breaks": ("taken false", "threw false Broken")})
+        # The last job still waits, so its tick is left out.
+        store.rewind(3, "digest", "often", "clean")
+        due({"digest": "overlap false", "often": "none true", "clean": "none false"})
+        time.sleep(1.1)
+        due({"digest": ("idle false", "overlap false"), "breaks": "threw false Broken"})
 
-            # A stopped queue keeps its ticks for later. Functions go on.
-            assert ask("switch", native) == ["stopped"]
-            store.rewind(3, "digest", "often", "clean")
-            due({"digest": "stopped false", "often": "stopped false", "hourly": "stopped false", "clean": "none false"})
-            assert int(ask("clear", native)[0]) >= 5
-            assert ask("switch", native) == ["true"]
-            due({"digest": "none true", "often": "none true", "hourly": ("none true", "idle false")})
+        # A stopped queue keeps its ticks for later. Functions go on.
+        assert ask("switch", native) == ["stopped"]
+        store.rewind(3, "digest", "often", "clean")
+        due({"digest": "stopped false", "often": "stopped false", "hourly": "stopped false", "clean": "none false"})
+        assert int(ask("clear", native)[0]) >= 5
+        assert ask("switch", native) == ["true"]
+        due({"digest": "none true", "often": "none true", "hourly": ("none true", "idle false")})
 
-            # Many servers at once.
-            assert int(ask("clear", native)[0]) >= 2
-            store.rows("DELETE FROM jobs WHERE name='cleaned'")
-            quiet(30)
-            store.rewind(3, "digest", "often", "clean")
-            racing = [subprocess.Popen(command("due", native), cwd=root, env=env, stdout=subprocess.DEVNULL) for _ in range(8)]
-            assert [each.wait(timeout=60) for each in racing] == [0] * 8
-            assert used("cleaned") == ["x"]
-            assert [text for text in used("digests") if '"n":3' not in text] == [f'kjob1:Digest:{{"n":{n}}}' for n in (1, 2)]
-            store.drop()
+        # Many servers at once.
+        assert int(ask("clear", native)[0]) >= 2
+        store.rows("DELETE FROM jobs WHERE name='cleaned'")
+        quiet(30)
+        store.rewind(3, "digest", "often", "clean")
+        racing = [subprocess.Popen(command("due", native), cwd=root, env=env, stdout=subprocess.DEVNULL) for _ in range(8)]
+        assert [each.wait(timeout=60) for each in racing] == [0] * 8
+        assert used("cleaned") == ["x"]
+        assert [text for text in used("digests") if '"n":3' not in text] == [f'kjob1:Digest:{{"n":{n}}}' for n in (1, 2)]
+        store.drop()
 
-            # What `kscript schedule` and a program from `kscript build` do with their words.
-            store = Store(place).write(config)
-            everything = ["digest", "hourly", "clean", "breaks"]
-            assert words(native, "list") == (0, everything) and hourly(native) is None
-            assert store.rows("SELECT (SELECT count(*) FROM jobs), (SELECT count(*) FROM crons)") == [("0", "0")]
-            assert words(native, "run", "digest") == (0, ["digest"]) and used("digests") == ['kjob1:Digest:{"n":1}']
-            assert words(native, "run", "clean") == (0, ["clean"]) and used("cleaned") == ["x"]
-            assert words(native, "run", "breaks") == (1, ["breaks"])
-            assert store.rows("SELECT count(*) FROM crons") == [("0",)], "a task by hand leaves its times alone"
-            for wrong in (["run"], ["run", "nobody"], ["often"], ["once", "digest"], ["--", ""]):
-                assert words(native, *wrong)[0] == 2, wrong
-            assert len(used("digests")) == 1
-            quiet()
-            assert words(native, "once") == (0, ["hourly"])
-            assert 3500 < (hourly(native) - datetime.now(timezone.utc)).total_seconds() <= 3601
-            store.rewind(3)
-            assert words(native, "once") == (1, ["digest", "clean", "breaks"])
-            time.sleep(1.1)
-            # The end of a round is no end: whoever started it starts the next.
-            code, seen = words(native)
-            assert code == 75 and "breaks" in seen, (code, seen)
-            assert ask("stop", native) == ["true false"]
-            assert words(native)[0] == 0
-            assert ask("resume", native) == ["true false"]
-            store.drop()
+        # What `kscript schedule` and a program from `kscript build` do with their words.
+        store = Store(place).write(config)
+        everything = ["digest", "hourly", "clean", "breaks"]
+        assert words(native, "list") == (0, everything) and hourly(native) is None
+        assert store.rows("SELECT (SELECT count(*) FROM jobs), (SELECT count(*) FROM crons)") == [("0", "0")]
+        assert words(native, "run", "digest") == (0, ["digest"]) and used("digests") == ['kjob1:Digest:{"n":1}']
+        assert words(native, "run", "clean") == (0, ["clean"]) and used("cleaned") == ["x"]
+        assert words(native, "run", "breaks") == (1, ["breaks"])
+        assert store.rows("SELECT count(*) FROM crons") == [("0",)], "a task by hand leaves its times alone"
+        for wrong in (["run"], ["run", "nobody"], ["often"], ["once", "digest"], ["--", ""]):
+            assert words(native, *wrong)[0] == 2, wrong
+        assert len(used("digests")) == 1
+        quiet()
+        assert words(native, "once") == (0, ["hourly"])
+        assert 3500 < (hourly(native) - datetime.now(timezone.utc)).total_seconds() <= 3601
+        store.rewind(3)
+        assert words(native, "once") == (1, ["digest", "clean", "breaks"])
+        time.sleep(1.1)
+        # The end of a round is no end: whoever started it starts the next.
+        code, seen = words(native)
+        assert code == 75 and "breaks" in seen, (code, seen)
+        assert ask("stop", native) == ["true false"]
+        assert words(native)[0] == 0
+        assert ask("resume", native) == ["true false"]
+        store.drop()
 
-            # The loop has seen a minute begin, does each thing once and ends when it is told to.
-            while time.time() < begun - begun % 60 + 63:
-                time.sleep(0.1)
-            assert loop.poll() is None
-            assert set(looped.rows("SELECT payload FROM jobs WHERE name='said'")) >= {("clean none",), ("digest none",)}
-            assert ask("stop", native, other) == ["true false"]
-            fired = loop.communicate(timeout=20)[0].decode("utf-8")
-            fired = int(fired if native else json.loads(fired)["result"]["output"])
-            minutes = int(looped.rows("SELECT count(*) FROM jobs WHERE name='cleaned'")[0][0])
-            assert fired == minutes + 1 and minutes <= (time.time() - begun) // 60 + 1
-            assert ask("loop", native, other) == ["0"]
-            assert ask("resume", native, other) == ["true false"]
-            looped.drop()
+        # The loop has seen a minute begin, does each thing once and ends when it is told to.
+        while time.time() < begun - begun % 60 + 63:
+            time.sleep(0.1)
+        # A loop that ended early says why: on stdout with `kscript run`, else on stderr.
+        assert loop.poll() is None, (native, loop.returncode, loop.stdout.read().decode("utf-8")[-600:])
+        assert set(looped.rows("SELECT payload FROM jobs WHERE name='said'")) >= {("clean none",), ("digest none",)}
+        assert ask("stop", native, other) == ["true false"]
+        fired = loop.communicate(timeout=20)[0].decode("utf-8")
+        fired = int(fired if native else json.loads(fired)["result"]["output"])
+        minutes = int(looped.rows("SELECT count(*) FROM jobs WHERE name='cleaned'")[0][0])
+        assert fired == minutes + 1 and minutes <= (time.time() - begun) // 60 + 1
+        assert ask("loop", native, other) == ["0"]
+        assert ask("resume", native, other) == ["true false"]
+        looped.drop()
 
-    if os.name != "nt" and not address:
+    # An older provider needs no second round.
+    if native and os.name != "nt" and not address:
         relay = private / "older"
         relay.write_text(RELAY.replace("PYTHON", sys.executable).replace("SERVICE", repr(str(service))), encoding="utf-8")
         relay.chmod(0o700)
@@ -279,9 +280,9 @@ if __name__ == "__main__":
         raise SystemExit("Run Python with assertions enabled")
     with tempfile.TemporaryDirectory() as directory:
         stores, root = places(None, sys.argv[3:]), Path(directory).resolve()
-        with ThreadPoolExecutor(len(stores)) as pool:
-            rounds = [pool.submit(exercise, Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), root / str(at), store)
-                      for at, store in enumerate(stores)]
+        with ProcessPoolExecutor(2 * len(stores)) as pool:
+            rounds = [pool.submit(exercise, Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), root / f"{at}-{native:d}", store, native)
+                      for at, store in enumerate(stores) for native in (False, True)]
             for each in rounds:
                 each.result()
     print(f"Calendar times, intervals, functions, stops and the loop passed in {len(stores)} stores on the VM and standalone")
