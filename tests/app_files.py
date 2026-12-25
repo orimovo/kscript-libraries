@@ -28,8 +28,14 @@ NAMES = (
     # For everybody.
     "#.env.example#", "env", "env.d.ts", "environment.md", "a.environment", "rates.csv",
 )
-# Windows cannot hold such a name.
-ENDS = () if WINDOWS else (".env ", "live.env.", ".env.example.")
+# Windows cannot hold such a name. The last two could mean another file.
+ENDS = () if WINDOWS else (".env ", "live.env.", ".env.example.", "note.", "note ")
+
+# The rules that stand in both as the same text: where ours is, and theirs.
+SAME = (
+    ("private", "desktop/src/pack.rs", "src/built_files.rs"),
+    ("local_path", "desktop/src/pack.rs", "src/modules.rs"),
+)
 
 # `kscript build --app` takes a script with a window.
 WINDOW_SCRIPT = '''import "kscript/desktop" as ui
@@ -40,12 +46,29 @@ fn main() {
 '''
 
 
-def rule(path):
-    """The text of the function that says which names hold settings."""
+def code(text):
+    return [line.strip() for line in text.splitlines() if not line.strip().startswith("//")]
+
+
+def rule(path, name):
+    """The text of one function."""
     text = path.read_text(encoding="utf-8")
-    found = re.search(r"^( *)fn private\(name: &str\) -> bool \{\n(.*?)^\1\}", text, re.M | re.S)
-    assert found, f"{path} has no `fn private(name: &str)`"
-    return [line.strip() for line in found[2].splitlines() if not line.strip().startswith("//")]
+    found = re.search(rf"^( *)(?:pub\(crate\) )?fn {name}\(.*?\{{\n(.*?)^\1\}}", text, re.M | re.S)
+    assert found, f"{path} has no `fn {name}`"
+    return code(found[2])
+
+
+def calls(path):
+    """What asks Windows about an open file, without the words above it."""
+    text = path.read_text(encoding="utf-8")
+    return code(text[text.index("use std::"):])
+
+
+def same_text(compiler):
+    for name, ours, theirs in SAME:
+        assert rule(ROOT / ours, name) == rule(compiler / theirs, name), f"`{name}` in {ours} differs from the one of the compiler"
+    ours, theirs = "desktop/src/pack/links.rs", "meter/src/links.rs"
+    assert calls(ROOT / ours) == calls(compiler / theirs), f"{ours} differs from {theirs} of the compiler"
 
 
 def run(command, folder, env):
@@ -116,9 +139,8 @@ class Both:
 
 def main():
     kscript, window, compiler = (Path(arg).resolve() for arg in sys.argv[1:4])
-    ours, theirs = rule(ROOT / "desktop/src/pack.rs"), rule(compiler / "src/built_files.rs")
-    assert ours == theirs, "The names that hold settings differ from those of the compiler. Change `private` in desktop/src/pack.rs"
-    print("ok: one list of names that hold settings")
+    same_text(compiler)
+    print("ok: one text for the names and the questions to Windows")
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         folder = Path(folder).resolve()
         env = os.environ | {"KSCRIPT_HOME": str(folder / "kscript")}
@@ -137,6 +159,9 @@ def main():
         assert seen >= {"stopped", "left out", "in"}, seen
         for given in (".own", ".own/note"):
             assert both.agree(both.project([".own/note"]), given) is None
+        # Spelt as on the disk, and no name that could mean another.
+        for given in ("D", "d/Kept", "d//kept"):
+            assert both.agree(both.project(["d/kept"]), given) is None, given
         print(f"ok: {len(NAMES + ENDS)} names, listed and in a folder")
         second(both)
         if not WINDOWS:

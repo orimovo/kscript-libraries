@@ -33,15 +33,14 @@ winit = { version = "0.30.13", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6.2"
-# How many names a file has, which the standard library does not yet say.
-winapi-util = "0.1.11"
 
 [dev-dependencies]
 egui_system_font_provider = "0.38.1"
 egui_kittest = { version = "0.38.1", features = ["snapshot", "wgpu"] }
 
 [lints.rust]
-# Only `menu.rs` has some: the menu bar of a window on Windows.
+# Only `menu.rs` and `pack/links.rs` have some: the menu bar of a window on
+# Windows, and two questions about an open file there.
 unsafe_code = "deny"
 
 [profile.release]

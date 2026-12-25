@@ -1,13 +1,19 @@
 //! `kscript build --app`: puts a script's program and this one into something a
 //! person opens with a double click. The host hands over the settings as they
 //! stand in `kscript.json`, and all that is wrong with them is said here.
+mod held;
 mod icon;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod links;
 mod pe;
 pub mod sign;
 
 use crate::app::{self, App, Digests, Folder, Rights, Tool};
+use held::{Place, Stop};
 use serde::Deserialize;
 use std::{
+    collections::BTreeSet,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -15,6 +21,14 @@ use std::{
 /// Everything in the `files` of an app together.
 const FILES: u64 = 512 * 1024 * 1024;
 const ICON: u64 = 8 * 1024 * 1024;
+
+#[cfg(test)]
+thread_local! {
+    /// What a test does when a folder of "files" has been listed.
+    static LISTED: std::cell::Cell<fn(&Path)> = const { std::cell::Cell::new(|_| {}) };
+    /// What a test does while a file of "files" is open, before it is read.
+    static OPEN: std::cell::Cell<fn(&Path)> = const { std::cell::Cell::new(|_| {}) };
+}
 const DEFAULT_ICON: &[u8] = include_bytes!("../assets/icon.png");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -343,33 +357,55 @@ fn private(name: &str) -> bool {
 /// How the Finder shows a folder: it stays out, and is not worth a word.
 const FINDER: &str = ".DS_Store";
 
-fn withheld(path: &Path) -> String {
+/// No name that could mean another file, as `build.files` takes it. The text is
+/// that of the compiler.
+fn local_path(path: &str) -> bool {
+    path.len() <= 1024
+        && path.split('/').all(|part| {
+            !part.is_empty()
+                && !part.ends_with(['.', ' '])
+                && !part.contains([':', '\\'])
+                && !part.chars().any(char::is_control)
+        })
+}
+
+fn withheld(name: &str) -> String {
     format!(
-        "{} holds settings that are not for other people. Everybody who gets the app can read its files, so leave it out of \"files\"",
-        path.display()
+        "{name} holds settings that are not for other people. Everybody who gets the app can read its files, so leave it out of \"files\""
     )
 }
 
-/// A name of "files" leads through no settings and nothing hidden. A system can
-/// open a file under another name too, so the real one counts as well.
-fn listed(root: &Path, given: &str, from: &Path) -> Result<()> {
-    let (root, real) = (app::real(root), app::real(from));
-    let real = real.strip_prefix(&root).unwrap_or(&real);
-    let ways = [Path::new(given), real];
-    let named = |test: fn(&str) -> bool| {
-        let mut parts = ways.iter().flat_map(|way| way.components());
-        parts.any(|part| test(&part.as_os_str().to_string_lossy()))
-    };
-    if named(private) {
-        return Err(withheld(from));
+fn unnamed(name: &str) -> String {
+    format!(
+        "{name} is not a name inside the project, such as data/rates.csv, so it cannot go into an app"
+    )
+}
+
+/// A name of "files", with what `build.files` refuses before the disk is asked.
+fn chosen(given: &str) -> Result<&str> {
+    let name = given.strip_suffix('/').unwrap_or(given);
+    if !local_path(name) {
+        return Err(unnamed(given));
     }
-    if named(|part| part.starts_with('.')) {
+    if name.split('/').any(private) {
+        return Err(withheld(given));
+    }
+    if name.split('/').any(|part| part.starts_with('.')) {
         return Err(format!(
-            "{} is hidden, and hidden files do not go into an app. Leave it out of \"files\"",
-            from.display()
+            "{given} is hidden, and hidden files do not go into an app. Leave it out of \"files\""
         ));
     }
-    Ok(())
+    Ok(name)
+}
+
+fn stopped(name: &str, stop: Stop) -> String {
+    match stop {
+        Stop::Link => format!(
+            "{name} is a link, has a second name or cannot be looked at. A second name can be outside the project, so put a copy of the file there"
+        ),
+        Stop::Changed => format!("{name} changed during the build. Build again"),
+        Stop::Read => fault(name),
+    }
 }
 
 /// Says which files stayed out, by name.
@@ -392,107 +428,157 @@ fn left(names: &[String]) -> Option<String> {
 
 /// The files of an app, as they are copied.
 struct Copied {
+    /// The real folder of the project, and the same one held open.
+    root: PathBuf,
+    project: Place,
     /// Bytes that still fit.
     room: u64,
     /// Hidden files and folders of listed folders.
     left_out: Vec<String>,
+    /// Each file that was copied, and how it was then.
+    names: BTreeSet<String>,
+    #[cfg(unix)]
+    read: Vec<(String, held::State)>,
 }
 
 impl Copied {
-    fn all(&mut self, from: &Path, to: &Path, name: &str) -> Result<()> {
-        let meta = fs::symlink_metadata(from).map_err(|_| fault(from))?;
-        if meta.is_dir() {
-            fs::create_dir_all(to).map_err(|_| fault(to))?;
-            let entries = fs::read_dir(from).map_err(|_| fault(from))?;
-            let entries: std::io::Result<Vec<_>> =
-                entries.map(|entry| Ok(entry?.file_name())).collect();
-            let mut entries = entries.map_err(|_| fault(from))?;
-            // The same project says the same.
-            entries.sort();
-            for entry in entries {
-                if entry == FINDER {
-                    continue;
-                }
-                let own = entry.to_string_lossy();
-                let below = format!("{name}/{own}");
-                if private(&own) {
-                    return Err(withheld(&from.join(&entry)));
-                }
-                if own.starts_with('.') {
-                    self.left_out.push(below);
-                    continue;
-                }
-                self.all(&from.join(&entry), &to.join(&entry), &below)?;
+    fn new(root: &Path) -> Result<Self> {
+        let root = fs::canonicalize(root).map_err(|_| fault("."))?;
+        let mut project = Place::new(root.clone());
+        project.enter().map_err(|stop| stopped(".", stop))?;
+        Ok(Self {
+            root,
+            project,
+            room: FILES,
+            left_out: vec![],
+            names: BTreeSet::new(),
+            #[cfg(unix)]
+            read: vec![],
+        })
+    }
+
+    /// A name of "files": each part of it is on the disk exactly like that.
+    fn listed(&mut self, given: &str, name: &str, to: &Path) -> Result<()> {
+        let missing = || {
+            format!(
+                "There is no {given}, spelt exactly like this, which \"files\" in \"app\" names"
+            )
+        };
+        let mut at = self.project.clone();
+        let mut parts = name.split('/').peekable();
+        while let Some(part) = parts.next() {
+            // A disk can open a file under other names too: with other case,
+            // or with a short one.
+            let spelt = fs::read_dir(&*at).is_ok_and(|mut all| {
+                all.any(|entry| entry.is_ok_and(|entry| entry.file_name() == part))
+            });
+            if !spelt {
+                return Err(missing());
             }
-            return Ok(());
+            at = at.below(part);
+            if parts.peek().is_some() {
+                let found = held::look(&at).map_err(|stop| stopped(given, stop))?;
+                if !found.is_dir() {
+                    return Err(missing());
+                }
+                at.enter().map_err(|stop| stopped(given, stop))?;
+            }
         }
-        if !meta.is_file() {
-            return Err(fault(from));
+        self.all(at, to, name)
+    }
+
+    /// `at` is reached from the held project folder, and so is all below it.
+    fn all(&mut self, mut at: Place, to: &Path, name: &str) -> Result<()> {
+        let meta = held::look(&at).map_err(|stop| stopped(name, stop))?;
+        if !meta.is_dir() {
+            if !meta.is_file() {
+                return Err(fault(name));
+            }
+            return self.one(&at, to, name, &meta);
         }
-        self.one(from, to, &meta)
+        fs::create_dir_all(to).map_err(|_| fault(name))?;
+        at.enter().map_err(|stop| stopped(name, stop))?;
+        let entries = fs::read_dir(&*at).map_err(|_| fault(name))?;
+        let entries: std::io::Result<Vec<_>> =
+            entries.map(|entry| Ok(entry?.file_name())).collect();
+        let mut entries = entries.map_err(|_| fault(name))?;
+        // The same project says the same.
+        entries.sort();
+        #[cfg(test)]
+        LISTED.get()(&self.named(name));
+        for entry in entries {
+            let own = entry.to_str().ok_or_else(|| unnamed(name))?;
+            if own == FINDER {
+                continue;
+            }
+            let below = format!("{name}/{own}");
+            if private(own) {
+                return Err(withheld(&below));
+            }
+            if own.starts_with('.') {
+                self.left_out.push(below);
+                continue;
+            }
+            if !local_path(own) || !local_path(&below) {
+                return Err(unnamed(&below));
+            }
+            self.all(at.below(own), &to.join(own), &below)?;
+        }
+        Ok(())
+    }
+
+    /// Where a name is, below the real folder of the project.
+    fn named(&self, name: &str) -> PathBuf {
+        name.split('/')
+            .fold(self.root.clone(), |path, part| path.join(part))
     }
 
     /// Copies what is open, and nothing that took the name since it was seen.
-    fn one(&mut self, from: &Path, to: &Path, seen: &fs::Metadata) -> Result<()> {
-        let mut options = fs::OpenOptions::new();
-        options.read(true);
-        // A link is opened itself, and found out below.
-        #[cfg(windows)]
-        std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x20_0000);
-        let file = options.open(from).map_err(|_| fault(from))?;
-        let meta = file.metadata().map_err(|_| fault(from))?;
-        if !alone(&file, seen, &meta) {
-            return Err(format!(
-                "{} is a link, has a second name or cannot be looked at. A second name can be outside the project, so put a copy of the file there",
-                from.display()
-            ));
+    fn one(&mut self, at: &Place, to: &Path, name: &str, seen: &fs::Metadata) -> Result<()> {
+        let file = held::open(at, &self.named(name), seen).map_err(|stop| stopped(name, stop))?;
+        // Listed twice.
+        if !self.names.insert(name.to_owned()) {
+            return Ok(());
         }
         let full = || "The \"files\" of an app have up to 512 MB together".to_owned();
-        if meta.len() > self.room {
+        if seen.len() > self.room {
             return Err(full());
         }
         if let Some(folder) = to.parent() {
-            fs::create_dir_all(folder).map_err(|_| fault(to))?;
+            fs::create_dir_all(folder).map_err(|_| fault(name))?;
         }
-        let mut copy = match fs::File::create_new(to) {
-            Ok(copy) => copy,
-            // Listed twice.
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
-            Err(_) => return Err(fault(to)),
-        };
+        let mut copy = fs::File::create_new(to).map_err(|_| fault(name))?;
         // It can have grown since its length was asked.
         let most = self.room.saturating_add(1);
         let length = io::copy(&mut io::Read::take(&file, most), &mut copy);
-        let length = length.map_err(|_| fault(from))?;
+        let length = length.map_err(|_| fault(name))?;
         self.room = self.room.checked_sub(length).ok_or_else(full)?;
-        copy.set_permissions(meta.permissions())
-            .map_err(|_| fault(to))
+        // Nor did it change until its last byte was read.
+        if !held::unchanged(&file, seen) {
+            return Err(stopped(name, Stop::Changed));
+        }
+        #[cfg(unix)]
+        self.read.push((name.to_owned(), held::state(seen)));
+        let kept = file.metadata().map_err(|_| fault(name))?.permissions();
+        copy.set_permissions(kept).map_err(|_| fault(name))
+    }
+
+    /// Looks at every file by its name once more, a moment after the last one
+    /// was read.
+    #[cfg(unix)]
+    fn look_again(&self) -> Result<()> {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        for (name, then) in &self.read {
+            if !held::still(&self.project, name, then) {
+                return Err(stopped(name, Stop::Changed));
+            }
+        }
+        Ok(())
     }
 }
 
-/// Whether the open file is the one that was seen, and has one name only.
-#[cfg(unix)]
-fn alone(_: &fs::File, seen: &fs::Metadata, open: &fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    (open.dev(), open.ino()) == (seen.dev(), seen.ino()) && open.nlink() == 1
-}
-
-/// Whether the open file is no link and has one name only. Rust has no stable
-/// call for the names. No answer is a no.
-#[cfg(windows)]
-fn alone(file: &fs::File, _: &fs::Metadata, open: &fs::Metadata) -> bool {
-    const REPARSE_POINT: u32 = 0x400;
-    let attributes = std::os::windows::fs::MetadataExt::file_attributes(open);
-    open.is_file()
-        && attributes & REPARSE_POINT == 0
-        && winapi_util::file::information(file).is_ok_and(|all| all.number_of_links() == 1)
-}
-
-fn fault(path: &Path) -> String {
-    format!(
-        "{} could not be copied. Files of an app are plain files and folders",
-        path.display()
-    )
+fn fault(name: &str) -> String {
+    format!("{name} could not be copied. Files of an app are plain files and folders")
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -695,23 +781,22 @@ impl Parts<'_> {
         } else {
             (to.join("app"), to.join("app"))
         };
-        let mut copied = Copied {
-            room: FILES,
-            left_out: vec![],
-        };
-        for given in &app.files {
-            let from = self::inside(self.root, given, "files")?;
-            // It would be copied into itself.
-            if app::real(self.out).starts_with(app::real(&from)) {
-                return Err(format!(
-                    "\"files\" names {given}, and the app is built in there. Name what it needs, or choose another folder with --out"
-                ));
+        if !app.files.is_empty() {
+            let mut copied = Copied::new(self.root)?;
+            for given in &app.files {
+                let name = chosen(given)?;
+                // It would be copied into itself.
+                if app::real(self.out).starts_with(app::real(&copied.named(name))) {
+                    return Err(format!(
+                        "\"files\" names {given}, and the app is built in there. Name what it needs, or choose another folder with --out"
+                    ));
+                }
+                copied.listed(given, name, &inside.join("files").join(name))?;
             }
-            listed(self.root, given, &from)?;
-            let name = given.trim_end_matches('/');
-            copied.all(&from, &inside.join("files").join(given), name)?;
+            #[cfg(unix)]
+            copied.look_again()?;
+            self.left_out = copied.left_out;
         }
-        self.left_out = copied.left_out;
         self.left_out.sort();
         self.left_out.dedup();
         write(&inside.join("icon.png"), &self.image.png(256)?)?;
@@ -1057,5 +1142,101 @@ mod tests {
             fs::read(project.packed("more/key.txt")).unwrap(),
             b"made-up"
         );
+    }
+
+    thread_local! {
+        /// The project of the test, for what a hook does.
+        static AT: std::cell::RefCell<PathBuf> = const { std::cell::RefCell::new(PathBuf::new()) };
+    }
+
+    fn at(name: &str) -> PathBuf {
+        AT.with_borrow(|base| base.join(name))
+    }
+
+    /// A link to a folder. On Windows a junction, which needs no right.
+    fn link_folder(to: &Path, from: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(to, from).unwrap();
+        #[cfg(windows)]
+        {
+            let usual = |path: &Path| path.to_str().unwrap().replace('/', "\\");
+            let done = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J", &usual(from), &usual(to)])
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{done:?}");
+        }
+    }
+
+    /// Packs "more" while the hook does its work.
+    fn packed_while(
+        project: &Project,
+        hook: &'static std::thread::LocalKey<std::cell::Cell<fn(&Path)>>,
+        work: fn(&Path),
+    ) -> Result<Packed> {
+        AT.set(project.0.clone());
+        hook.set(work);
+        let done = project.pack(json!({"files": ["more"]}));
+        hook.set(|_| {});
+        done
+    }
+
+    #[test]
+    fn a_folder_that_becomes_a_link_gives_nothing_from_outside() {
+        let project = Project::new("swapped");
+        project.put("more/d/b");
+        project.put("away/b");
+        let done = packed_while(&project, &LISTED, |folder| {
+            if folder.ends_with("more/d") {
+                fs::rename(at("more/d"), at("own")).unwrap();
+                link_folder(&at("away"), &at("more/d"));
+            }
+        });
+        assert!(done.is_err());
+        assert_eq!(fs::read_dir(project.0.join("dist")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_second_name_made_while_a_file_is_read_stops_the_build() {
+        let project = Project::new("renamed");
+        project.put("away/other");
+        let done = packed_while(&project, &OPEN, |file| {
+            if file.ends_with("more/note.txt") {
+                fs::hard_link(at("more/note.txt"), at("away/second")).unwrap();
+            }
+        });
+        assert!(done.is_err());
+    }
+
+    /// Windows has no second look: it lets no open file be renamed.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_changes_after_it_was_read_stops_the_build() {
+        let project = Project::new("changed");
+        project.put("more/last");
+        let done = packed_while(&project, &OPEN, |file| {
+            // "last" comes before "note.txt".
+            if file.ends_with("more/note.txt") {
+                // So that the time of the change is another one.
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                fs::write(at("more/last"), "other").unwrap();
+            }
+        });
+        assert!(done.is_err());
+    }
+
+    #[test]
+    fn a_name_that_could_mean_another_file_stops_the_build() {
+        let project = Project::new("spelt");
+        for name in ["More", "more/Note.txt", "more//note.txt"] {
+            assert!(project.pack(json!({"files": [name]})).is_err(), "{name}");
+        }
+        assert!(project.pack(json!({"files": ["more/"]})).is_ok());
+        // Windows cannot hold such a name in the usual way.
+        #[cfg(unix)]
+        {
+            project.put("more/end.");
+            assert!(project.pack(json!({"files": ["more"]})).is_err());
+        }
     }
 }
