@@ -11,16 +11,17 @@ const component = (page, id) => page.locator(`#live-${id}`);
 const focused = locator => locator.evaluate(node => document.activeElement === node);
 const LIVE = /[?&]_live=/;
 
-// With `loads` the page is replaced meanwhile, as a key does not wait for the page
-// that it loads. A question to the page that goes away is then asked again.
-async function until(check, what, loads = false) {
-    const gone = error => { if (!loads || !error.message.includes("Execution context was destroyed")) throw error; };
+async function until(check, what) {
     for (let i = 0; i < 100; i++) {
-        if (await (async () => check())().catch(gone)) return;
+        if (await check()) return;
         await new Promise(done => setTimeout(done, 50));
     }
     assert.fail(what);
 }
+
+// Without the client, a click or a key that sends a form loads another page. A key
+// does not wait for it, so nothing is asked of the page before the new one is there.
+const loads = (page, act) => Promise.all([page.waitForEvent("load"), act()]);
 
 async function open(browser, at, options) {
     const context = await browser.newContext(options);
@@ -44,7 +45,7 @@ async function done(page) {
 const text = (page, selector) => page.locator(selector).textContent();
 const counts = page => page.getByRole("button", { name: /Count is/ }).allTextContents();
 
-const parts = require("./live_parts_browser.js")({ origin, open, done, until, text, component, focused, LIVE });
+const parts = require("./live_parts_browser.js")({ origin, open, done, until, loads, text, component, focused, LIVE });
 
 async function presses(browser) {
     const page = await open(browser, "/");
@@ -284,34 +285,34 @@ async function plain(browser, scripts) {
         await page.reload();
         await until(() => page.evaluate(() => (window.refused ?? []).some(uri => uri.includes("/_live/"))), "the refused script");
         assert.equal(await page.evaluate(() => history.state), null);
-        await alone.click();
+        await loads(page, () => alone.click());
         assert.equal(await alone.textContent(), "Lamp is true");
         // The script of the other pages does not arrive.
         await page.route("**/_live/*.js", route => route.abort());
     }
     await page.goto(origin + "/");
     const first = component(page, "counter-1").getByRole("button", { name: /Count is/ });
-    await first.click();
-    await first.press("Enter");
-    await until(async () => (await counts(page))[0] === "Count is 2", "the key", true);
+    await loads(page, () => first.click());
+    await loads(page, () => first.press("Enter"));
+    assert.equal((await counts(page))[0], "Count is 2");
     await page.goto(origin + "/basket");
-    await page.getByRole("button", { name: 'Remove Apple & "pear"' }).click();
+    await loads(page, () => page.getByRole("button", { name: 'Remove Apple & "pear"' }).click());
     assert.equal(await text(page, "#last"), 'Apple & "pear" of Bo');
     await page.goto(origin + "/search");
     await page.getByRole("searchbox").fill("che");
     await page.getByRole("combobox").selectOption("name");
-    await page.getByRole("searchbox").press("Enter");
-    await until(async () => (await text(page, "#count")) === "1 found", "the search", true);
+    await loads(page, () => page.getByRole("searchbox").press("Enter"));
+    assert.equal(await text(page, "#count"), "1 found");
     assert.equal(await text(page, "#sort"), "name false");
     await page.goto(origin + "/order");
     await page.getByRole("textbox", { name: "Title" }).fill("T");
-    await page.getByRole("button", { name: "Save" }).click();
+    await loads(page, () => page.getByRole("button", { name: "Save" }).click());
     assert.equal(await page.getByRole("textbox", { name: "Title" }).getAttribute("aria-invalid"), "true");
     assert.equal(await page.getByRole("textbox", { name: "Title" }).inputValue(), "T");
     await page.getByRole("textbox", { name: "Title" }).fill("Tea");
     await page.getByRole("spinbutton", { name: "Seats" }).fill("2");
     await page.getByRole("radio", { name: "Large" }).check();
-    await page.getByRole("button", { name: "Save" }).click();
+    await loads(page, () => page.getByRole("button", { name: "Save" }).click());
     assert.equal(await text(page, "#saved"), "Tea|2|null||false|large||");
     await page.context().close();
 }

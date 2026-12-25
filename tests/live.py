@@ -180,12 +180,13 @@ def records(site):
     """A press reaches the record that the person saw, or nothing."""
     page = site.ask("/records?ids=1-2-3")[2]
 
-    assert "4711" not in page
+    # A seal holds neither "~" nor "%", so it cannot hold the code by chance.
+    assert "47~11" not in page
 
     names = ids(page)
     assert len(set(names)) == 3 and all(re.fullmatch("record-[0-9a-f]{12}", name) for name in names)
 
-    def press(call, status, page=page, name=names[0], ids="1-2-3", likes=0, code="4711"):
+    def press(call, status, page=page, name=names[0], ids="1-2-3", likes=0, code="47~11"):
         got, _, answer = site.press(page, name, call, path=f"/records?ids={ids}&likes={likes}&code={code}")
         assert got == status, (call, ids, got)
         return answer
@@ -202,9 +203,9 @@ def records(site):
     twice = ids(site.ask("/records?ids=1-1")[2])
     assert twice == [names[0], names[0] + "-2"]
     # A hidden value is signed too, and nobody can read it in the page.
-    assert "Inside" not in press("unlock", 409, code="4712")
+    assert "Inside" not in press("unlock", 409, code="47~12")
     inside = press("unlock", 200)
-    assert state(inside, names[0]) == {"open": True} and inside.count("4711") == inside.count("&amp;code=4711")
+    assert state(inside, names[0]) == {"open": True} and inside.count("47~11") == inside.count("&amp;code=47~11")
     assert re.findall(r"Inside \d", inside) == ["Inside 1"]
     for name in names[:2]:
         assert "Inside" not in press("erase", 409 if name == names[0] else 200, page=inside, name=name, ids="4-2-3")
@@ -387,9 +388,16 @@ def policies(site, linked=STRICT):
     page = site.ask("/")[2]
     assert site.press(page, "counter-1", "nope")[1]["Content-Security-Policy"] == POLICY
     # Nothing of that request counts for the next one of the same worker.
-    for path, policy in (("/pages/maybe", STRICT), ("/", POLICY), ("/pages/unused", STRICT)):
-        status, headers, _ = site.ask(path)
-        assert (status, headers["Content-Security-Policy"], headers["Connection"]) == (200, policy, "close"), path
+    for path, status, policy in (("/pages/maybe", 200, STRICT), ("/", 200, POLICY), ("/pages/unused", 200, STRICT),
+            # An error page is like any other: only what it holds counts.
+            ("/pages/lostLit", 404, POLICY), ("/pages/lost", 404, STRICT), ("/pages/lostLit", 404, POLICY), ("/pages/down", 503, text)):
+        got, headers, _ = site.ask(path)
+        assert (got, headers["Content-Security-Policy"], headers["Connection"]) == (status, policy, "close"), path
+    # What a page that is not there shows of the address is text, never markup.
+    for asked in ("%3Cscript%3Ealert(1)%3C/script%3E", "x%22%3E%3Cscript%3Ealert(1)%3C/script%3E"):
+        status, headers, page = site.ask("/pages/missing/" + asked)
+        assert (status, headers["Content-Security-Policy"], ids(page)) == (404, POLICY, ["missing-1"]), (asked, status)
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page and page.count("<script") == 1, asked
     # The strict page works too.
     status, headers, page = site.press(site.ask("/pages/strict")[2], "lamp-1", "press", path="/pages/strict")
     assert status == 200 and "Lamp is true" in page and headers["Content-Security-Policy"] == text

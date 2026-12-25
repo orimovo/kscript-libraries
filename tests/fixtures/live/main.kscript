@@ -141,7 +141,7 @@ component Record {
     ```
 }
 
-fn records(ids: string = "1-2-3", likes: int = 0, code: string = "4711") => ```html
+fn records(ids: string = "1-2-3", likes: int = 0, code: string = "47~11") => ```html
     <k:for one in ids->split("-")>{Record(id: one->toInt(), likes: likes, code: code)}</k:for>
 ```
 
@@ -195,6 +195,7 @@ routes {
     get("/pages/wide", pages.wide)
     get("/pages/lost", pages.lost)
     get("/pages/lostLit", pages.lostLit)
+    get("/pages/missing/:rest*", pages.missing)
     get("/pages/down", pages.down)
     get("/pages/thrown", pages.thrown)
     get("/pages/caught", pages.caught)

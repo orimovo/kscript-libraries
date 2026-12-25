@@ -43,6 +43,16 @@ view Theirs(live: bool) {
     ```
 }
 
+// The page of something that is not there, which shows what was asked for.
+component Missing {
+    asked: string
+    again: bool = false
+    action look() => {again: true}
+    ```html
+    <p>Nothing at {asked} <button on:click={look} disabled={again}>Look again</button></p>
+    ```
+}
+
 fn mine(status: http.StatusCode = http.ok): web.Response => routes.html("<p>Mine</p>", status)
 
 export fn maybe(show: bool = false) => ```html
@@ -52,6 +62,7 @@ export fn strict(): web.Response => routes.html(Lit())->withHeader("Content-Secu
 export fn wide(): web.Response => mine()->withHeader("Content-Security-Policy", http.livePolicy)
 export fn lost(): web.Response => mine(http.notFound)
 export fn lostLit(): web.Response => routes.html(Lit(), http.notFound)
+export fn missing(rest: string): web.Response => routes.html(Missing(asked: rest), http.notFound)
 export fn down(): web.Response => routes.html(Lit(), http.serviceUnavailable)
 export fn thrown(): view.Html => Dark()
 export fn caught(): web.Response => routes.html(Dark()) catch => mine()

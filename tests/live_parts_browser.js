@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 
-module.exports = ({ origin, open, done, until, text, component, focused, LIVE }) => {
+module.exports = ({ origin, open, done, until, loads, text, component, focused, LIVE }) => {
     const button = (page, name) => page.getByRole("button", { name, exact: true });
     const is = (page, selector, value) => until(async () => (await text(page, selector)) === value, `${selector} is ${value}`);
     const all = (page, selector) => page.locator(selector).allTextContents();
@@ -267,19 +267,19 @@ module.exports = ({ origin, open, done, until, text, component, focused, LIVE })
     // Without scripts each button is a form of its own.
     async function still(browser) {
         const page = await open(browser, "/nested", { javaScriptEnabled: false });
-        await button(page, "Five for 1").click();
+        await loads(page, () => button(page, "Five for 1").click());
         assert.equal(await text(page, "#tally"), "5");
-        await button(page, "Row 1 is 5").press("Enter");
-        await until(async () => (await text(page, "#total-a")) === "6", "the key", true);
+        await loads(page, () => button(page, "Row 1 is 5").press("Enter"));
+        assert.equal(await text(page, "#total-a"), "6");
         await page.goto(origin + "/lazy");
-        await button(page, "Loading sales").click();
+        await loads(page, () => button(page, "Loading sales").click());
         assert.equal(await text(page, "#sales"), "Sales of 2026");
         await page.goto(origin + "/note");
         await page.getByRole("textbox", { name: "Text" }).fill("tea");
-        await button(page, "Save").click();
+        await loads(page, () => button(page, "Save").click());
         assert.equal(await text(page, "#saved"), "1 tea");
         await page.goto(origin + "/going");
-        await button(page, "Leave").click();
+        await loads(page, () => button(page, "Leave").click());
         assert.equal(page.url(), origin + "/order");
         await page.context().close();
     }

@@ -81,11 +81,13 @@ async function until(check, what) {
         // The same buttons without scripts.
         const plain = await (await browser.newContext({ javaScriptEnabled: false })).newPage();
         await plain.goto(origin + "/");
-        await plain.getByRole("button", { name: "Move Tea to Done", exact: true }).click();
+        // A click or a key loads another page, and a key does not wait for it.
+        const loads = act => Promise.all([plain.waitForEvent("load"), act()]);
+        await loads(() => plain.getByRole("button", { name: "Move Tea to Done", exact: true }).click());
         assert.deepEqual(await plain.getByRole("list", { name: "Done" }).locator("button[value=edit]").allTextContents(), ["Milk", "Tea"]);
-        await plain.getByRole("button", { name: "New task" }).click();
+        await loads(() => plain.getByRole("button", { name: "New task" }).click());
         await plain.getByLabel("New task").fill("Eggs");
-        await plain.getByLabel("New task").press("Enter");
+        await loads(() => plain.getByLabel("New task").press("Enter"));
         assert.deepEqual(await plain.getByRole("list", { name: "To do" }).locator("button[value=edit]").allTextContents(), ["Eggs"]);
     } finally {
         await browser.close();
