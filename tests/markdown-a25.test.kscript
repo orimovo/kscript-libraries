@@ -91,3 +91,10 @@ for source in [big + "> [a\n> b]\n"->repeat(300), big + "> [\n> a b]\n"->repeat(
     try { let _ = markdown.render(source) } catch MarkdownError { refused = true }
     assert(refused)
 }
+
+// What the definitions add counts towards a long page too.
+let loaded = "[a]: /x '" + '"'->repeat(3900) + "'\n\n" + "[a] "->repeat(12) + "\n" + ('"'->repeat(9990) + "\n")->repeat(12) + '"'->repeat(9000)
+var stopped = false
+try { let _ = markdown.render(loaded, most: 262144) } catch MarkdownError { stopped = true }
+assert(stopped)
+echo "markdown-a25"

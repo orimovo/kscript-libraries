@@ -11,10 +11,14 @@ fn wordEnd(chars: list, start: int): int {
 // through a window that moves along it.
 fn windowAt(source: string, from: int): list<string> => source->slice(from, from + 9000)->chars()->push("")
 
-/// Checks LaTeX source of up to 262144 characters for balanced braces, math delimiters and environments, at most 64 levels deep, and returns it unchanged. Throws LatexError on a control character or any structural problem; nothing is executed.
-export fn docblock(source: string): string {
+/// Checks LaTeX source of up to 8192 characters for balanced braces, math delimiters and environments, at most 64 levels deep, and returns it unchanged. Throws LatexError on a control character or any structural problem; nothing is executed.
+export fn docblock(source: string): string => check(source)
+
+/// The check of `docblock`, for a text you hold. A longer source is asked for with `most`, up to 262144 characters.
+export fn check(source: string, most: int = 8192): string {
     let size = source.length
-    if size > 262144 => throw LatexError "Source exceeds 262144 characters"
+    if most > 262144 => throw LatexError "`most` is at most 262144 characters"
+    if size > most => throw LatexError "Source exceeds {most} characters"
     // The window starts at `from`, and `more` says that the source goes on past it.
     var from = 0
     var chars = windowAt(source, 0)

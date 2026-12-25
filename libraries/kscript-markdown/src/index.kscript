@@ -1102,19 +1102,20 @@ fn escapedSize(text: string): int {
     return size
 }
 
-// What a long text needs beyond the limits of a short one. A page is one value
-// of at most 1 MiB and one run has so many steps, and neither can be caught.
-fn tooMuch(text: string): bool {
+// The bytes a long text may need on the page, at least 800001 when it has too
+// many marks. A page is one value of at most 1 MiB and one run has so many
+// steps, and neither can be caught.
+fn weigh(text: string): int {
     var marks = 0
     for mark in ["[", "]", "`", "@", "<", "|", "$", "\\", "https://"] { marks += text->countOf(mark) }
-    if marks > 20000 => return true
+    if marks > 20000 => return 800001
     var size = escapedSize(text) + 40 * marks + 20 * text->countOf("\n")
     for mark in ["*", "_", "~"] { size += 10 * text->countOf(mark) }
     // Each keyword of KScript code sits in a `span`.
     if text->contains("kscript") {
         for word in ["export", "import", "fn", "let", "var", "if", "else", "for", "in", "while", "return", "echo"] { size += 30 * text->countOf(word) }
     }
-    return size > 800000
+    return size
 }
 
 // The block of the lines in `body`. `first` says whether it starts an item.
@@ -1449,9 +1450,16 @@ fn parse(source: string, options: Options, most: int = 65536): Page {
         if line.length > 9999 => throw MarkdownError "Expected at most 9999 characters in a line"
     }
     // Ordinary text is far below this.
-    if source.length > 65536 and tooMuch(text) => throw MarkdownError "Expected a shorter text: this long one has too many marks, quotes or keywords for one page"
+    let long = source.length > 65536
+    let weight = long ? weigh(text) : 0
+    if weight > 800000 => throw MarkdownError "Expected a shorter text: this long one has too many marks, quotes or keywords for one page"
     let page = blocksOf(lines, options)
-    if page.options.refs.length > 0 and repeated(page, page.options.refs) > 300000 => throw MarkdownError "Expected at most 300000 characters of addresses from link definitions"
+    if page.options.refs.length > 0 {
+        let added = repeated(page, page.options.refs)
+        if added > 300000 => throw MarkdownError "Expected at most 300000 characters of addresses from link definitions"
+        // What the definitions add stands on the same page.
+        if long and weight + added > 800000 => throw MarkdownError "Expected a shorter text: with its link definitions this one is too much for one page"
+    }
     // Emphasis takes the most steps to read. Headings full of it, read once for
     // the anchor and once for the page, would go beyond the steps of a run, and
     // that cannot be caught.

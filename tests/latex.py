@@ -24,7 +24,7 @@ INVALID = [
     r"\begin", r"\begin{}", r"\begin{a}", r"\end{b}", r"\begin{a}\end{A}",
     r"\begin{a}\begin{b}\end{a}\end{b}", r"{\begin{a}}\end{a}",
     r"\begin{a2}\end{a2}", r"\begin{a**}\end{a**}",
-    "{" * 65 + "}" * 65, "x" * 262145,
+    "{" * 65 + "}" * 65, "x" * 8193,
 ]
 
 
@@ -75,7 +75,8 @@ def check(kscript, root):
     cli("lock")
     probe(r"""
 let full = "π"->repeat(262144)
-assert(latex.docblock(full) == full)
+assert(latex.check(full, most: 262144) == full)
+assert(latex.docblock("π"->repeat(8192)).length == 8192)
 let nested = '{'->repeat(64) + '}'->repeat(64)
 assert(latex.docblock(nested) == nested)
 let comment = "% ignored \\\r\n" + '\}'
@@ -92,6 +93,12 @@ echo ```latex
         cli("run", error="KS_THROW")
         if index == 0:
             native("unbalanced")
+
+    # A larger `most` than the check has is refused, as is a source over it.
+    for script in ("echo latex.check('x'->repeat(262145), most: 262144)", "echo latex.check('x', most: 262145)"):
+        probe(script)
+        cli("check")
+        cli("run", error="KS_THROW")
 
     for script, code in (
         ("echo latex.docblock(42)", "KS_TYPE"),
