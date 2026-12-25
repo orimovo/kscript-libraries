@@ -77,8 +77,7 @@ jobs:
     needs: start
     if: needs.start.outputs.run == 'true'
     runs-on: ubuntu-24.04
-    # Three stores, each with workers that are killed at hundreds of places.
-    timeout-minutes: 30
+    timeout-minutes: 20
     env:
       KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
     steps:
@@ -103,7 +102,7 @@ jobs:
           python3 -B tools/releases.py
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: libraries
+          shared-key: libraries
           workspaces: toolchain -> target
           save-if: false
       # After rust-cache: a partial cache restore empties target/.
@@ -121,6 +120,51 @@ jobs:
         run: >-
           cargo test --locked --features host,mcp,lsp,debug --test it --
           debug:: mcp:: lsp:: process:: connect:: io::
+      - name: Build the host
+        working-directory: toolchain
+        run: cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
+      - name: Test packages on VM and standalone executables
+        env:
+          PYTHONUTF8: "1"
+        run: bash tools/test_packages.sh toolchain/target/release/kscript
+
+  # The tests of the native service, in the parts of tools/test_list.sh.
+  services:
+    needs: start
+    if: needs.start.outputs.run == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [deaths, queues, rest]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: orimovo/kscript-lang
+          ref: ${{ needs.start.outputs.compiler }}
+          path: toolchain
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: libraries
+          workspaces: toolchain -> target
+          save-if: false
+      # After rust-cache: a partial cache restore empties target/.
+      - name: Build the catalogue
+        run: |
+          set -euo pipefail
+          for library in $(python3 -B tools/builds.py --list | jq -r '.[]'); do
+            python3 -B tools/builds.py "$library" --output "target/builds/library-$library"
+          done
+          python3 -B tools/catalog.py --editor target/builds/library-ide/kscript-ide.vsix --builds target/builds \
+            --tag "catalog/$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" --output target/catalog \
+            --compiler "$(python3 -c 'import tomllib; print(tomllib.load(open("toolchain/Cargo.toml","rb"))["package"]["version"])')"
       # Side by side: each spends much of its time in one last link.
       - name: Build the host and the native service
         env:
@@ -135,11 +179,9 @@ jobs:
           rustup toolchain install 1.91.1 --profile minimal
           cargo +1.91.1 build --locked --release --manifest-path services/Cargo.toml
           wait "$host"
-      - name: Test packages on VM and standalone executables
-        env:
-          PYTHONUTF8: "1"
-        run: bash tools/test_packages.sh toolchain/target/release/kscript
       - name: Test the packaged service and an application with a private PostgreSQL socket
+        env:
+          KSCRIPT_TEST_PART: ${{ matrix.part }}
         run: bash tools/test_services.sh toolchain/target/release/kscript target/native/release/kscript-services
 
   # The native tools' own tests. This job and `desktop` have the names of the
