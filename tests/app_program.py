@@ -84,7 +84,8 @@ def look(path):
     elif WINDOWS:
         exe = path / "Test Notes.exe"
         said = json.loads(ok(["powershell", "-NoProfile", "-Command",
-                              "Add-Type -AssemblyName System.Drawing; $i = (Get-Item $env:APP).VersionInfo;"
+                              # Without this an error leaves 0 for each colour.
+                              "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.Drawing; $i = (Get-Item $env:APP).VersionInfo;"
                               "$c = [System.Drawing.Icon]::ExtractAssociatedIcon($env:APP).ToBitmap().GetPixel(16, 3);"
                               "@{n=$i.ProductName; v=$i.FileVersion; d=$i.FileDescription; b=[int]$c.B; r=[int]$c.R} | ConvertTo-Json -Compress"],
                              env=os.environ | {"APP": str(exe)}))
