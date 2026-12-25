@@ -38,6 +38,11 @@ if [[ "$RUNNER_OS" == Windows ]]; then
   gl="$PWD/target/gl"
   mkdir -p "$gl"
   cp "$msys/$place/bin/"*.dll "$window" "$gl/"
+  # Mesa tries Direct3D 12 first, and that driver ends the program without a
+  # card. kscript passes on no driver name, so a library without that interface
+  # stands in its place, and Mesa draws by itself. A packaged app reads the name.
+  cp /c/Windows/System32/version.dll "$gl/d3d12.dll"
+  export GALLIUM_DRIVER=llvmpipe
   window="$gl/${window##*/}"
   KSCRIPT_TEST_GL="$(cygpath -w "$gl")"
   export KSCRIPT_TEST_GL
