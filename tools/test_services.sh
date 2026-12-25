@@ -19,8 +19,10 @@ for package in server systemd; do
 done
 python3 -B providers/kscript-server/tests/stack.py "$cli"
 # Fetches the images. Only this shows that each starts without root and with a read-only disk.
+# A fault there still lets the other tests run, and ends the script red.
+images=0
 if command -v docker > /dev/null; then
-  python3 -B tests/real_images.py "$cli" "$service"
+  python3 -B tests/real_images.py "$cli" "$service" || images=$?
 fi
 python3 -B tests/deploy_steps.py "$cli"
 python3 -B tests/destinations.py "$cli"
@@ -97,3 +99,4 @@ python3 -B tests/fullstack.py "$cli" "$service"
 python3 -B tests/issues_web.py "$cli" "$service"
 python3 -B tests/readme_examples.py "$cli" "$service"
 python3 -B tests/delivery.py "$cli" "$service"
+exit "$images"

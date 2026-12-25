@@ -48,9 +48,8 @@ def result(cli, root, env, *args):
 
 def started(cli, root, name, env):
     """`kscript run` starts the image with every limit, waits until it answers and runs the script after it."""
-    word = {"mySql": "mysql", "mariaDb": "mariadb", "rustFs": "rustfs"}.get(name, name)
     project(cli, root, 'import "kscript/run" as environment\nenvironment local {\n    run(as: script, entry: "main.kscript")\n'
-                       f"    provide({word})\n}}\n", env)
+                       f"    provide({name})\n}}\n", env)
     result(cli, root, env, "deploy", "--lock")
     plan, _ = result(cli, root, env, "run", "--env", "local", "--plan")
     secrets = plan["required"]
@@ -64,7 +63,7 @@ def started(cli, root, name, env):
             if re.fullmatch("kscript-[0-9a-f]{64}", volume):
                 docker("volume", "rm", volume, check=False)
     assert "ready" in json.dumps(found) and not any(value in printed for value in given.values()), printed
-    print(f"{word}: ready and gone again after {time.monotonic() - before:.1f} s", flush=True)
+    print(f"{name}: ready and gone again after {time.monotonic() - before:.1f} s", flush=True)
 
 
 def beside(cli, root, env, service):
@@ -162,13 +161,20 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         env = dict(os.environ, KSCRIPT_HOME=str(root / "home"), KSCRIPT_ENV="ci")
+        failed = {}
         for name, _ in PROVIDERS:
             if not only or name.lower() in only:
-                started(args.cli, root / name, name, env)
+                # One run tells of every image.
+                try:
+                    started(args.cli, root / name, name, env)
+                except AssertionError as error:
+                    failed[name] = str(error)
+                    print(f"{name}: failed", flush=True)
         if not only or "postgres" in only:
             beside(args.cli, root / "beside", env, args.service if sys.platform == "linux" else None)
         if args.service and (not only or "make" in only):
             new_project(args.cli, args.service, root / "make")
+        assert not failed, "\n\n".join(f"{name}: {why}" for name, why in failed.items())
 
 
 if __name__ == "__main__":
