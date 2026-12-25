@@ -31,11 +31,17 @@ from compiler_range import next_satisfies, satisfies  # noqa: E402
 SERVED = {"kscript-ai": 4, "kscript-mail": 1}
 # Starts the line that tools/ecosystem.py of the compiler reads.
 CASES = "ecosystem-cases "
+# Output that is not the expected JSON, or none in time.
+UNREADABLE = (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired)
 
 
 def problem(package, name, file="", code=None):
     """A failure that no one test case of the package is."""
     return {"file": f"libraries/{package}/{file}", "name": name, "passed": False, "diagnostic": {"code": code}}
+
+
+def unreadable(package, error):
+    return problem(package, f"no readable result: {type(error).__name__}")
 
 
 def code(case):
@@ -94,9 +100,14 @@ def tested(kscript, service, package, copy):
     if "cases" not in result:
         return 0, problems + [problem(package.name, "no test result", code=min(map(str, codes), default=None))], proc
     if service:
-        if problems:
+        if not refused:
             return 0, problems, proc
-        return served(kscript, service, package, refused, copy.parent)
+        # A red test of the package must not hide what fails only with the service.
+        try:
+            passed, more, with_service = served(kscript, service, package, refused, copy.parent)
+        except UNREADABLE as error:
+            passed, more, with_service = 0, [unreadable(package.name, error)], proc
+        return passed, problems + more, with_service if more else proc
     ran = {Path(case["file"]).name for case in cases}
     problems += [problem(package.name, "test file did not run", file=path.name)
                  for path in files if path.name not in ran]
@@ -143,9 +154,8 @@ def main():
                 if found is None:
                     continue
                 passed, bad, proc = found
-            # Output that is not the expected JSON, or none in time.
-            except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
-                passed, bad = 0, [problem(package.name, f"no readable result: {type(error).__name__}")]
+            except UNREADABLE as error:
+                passed, bad = 0, [unreadable(package.name, error)]
             total += passed
             problems += bad
             if not bad:
