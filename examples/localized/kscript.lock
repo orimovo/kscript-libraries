@@ -28,8 +28,8 @@
           "status.kscript": "bbb7c91035bce9f97499f597d43d7f065f2e081ff375121b80e80bdf2112aa50",
           "types.kscript": "bfc54f9f5c317794e0efaf346bc85d363edf0e7e1e8d0ab94099e606ff1d2ef7"
         },
-        "sha256": "e2d01a846294bcd824edb847b43b66b1c75a7b5ad879def92765d2a74d894b1f",
-        "version": "0.3.0-rc.11"
+        "sha256": "7f7e932d111453e92b44ee0dd794b315d32d063082934f083d64bf2cfec23e80",
+        "version": "0.3.0-rc.12"
       },
       "sha256": "f8fd2824dd6a2a7845e58818281151739a7732718273e8ac7d449b76ed1ca9af"
     },
