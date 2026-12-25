@@ -1,41 +1,53 @@
-# Run one trusted executable
+# Run other programs
 
-Use a CLI with host support. Declare a local `kscript/process` dependency in your application's `kscript.json`. Only the application entry module can call this adapter.
-
-```json
-{"schemaVersion":1,"dependencies":{"kscript/process":{"path":"kscript-process"}}}
-```
-
-Place the reviewed package in `kscript-process/` beside this manifest and save the following as `main.kscript`.
+`kscript/process` starts programs that you grant by name, gives them input, a folder and variables, and hands back what they print. Only the application itself can use it.
 
 ```kscript
 import "kscript/process" as process
 
-let result: process.Result = process.run(args: ["--version"])
+let result = process.run(args: ["--version"])
 if result.code != 0 => throw Process "Version command failed"
 echo result.output
 ```
 
-Choose a trusted tool that accepts `--version`. Pass the absolute path at runtime for either the VM or a compiled application.
-
 ```sh
-kscript lock main.kscript
-kscript run main.kscript --exec /opt/tools/report --locked
-kscript build main.kscript --out app --locked
-./app --exec /opt/tools/report
+kscript main.kscript --exec /opt/tools/report
 ```
 
-## Arguments and results
+Nothing runs without a flag. A built program takes the same flags.
 
-`run(args: list<string>, timeout: duration = 5s): Result` passes each string as one argument without shell expansion. Pass `[]` for no arguments. The child starts in the executable's directory with a cleared environment and null stdin.
+## Several programs
 
-- `code` is the integer exit code. A nonzero exit returns a result. Signal termination without an exit code gives `-1`.
-- `output` and `errors` contain stdout and stderr respectively. Both must be UTF-8. The host preserves line endings.
-- The host accepts up to 64 arguments and 16 KiB of UTF-8 across all arguments. Embedded NUL is invalid. Each output stream is limited to 1 MiB. Excess data fails with `KS_VALUE_LIMIT` and invalid UTF-8 fails with `KS_UTF8`.
+```kscript
+import "kscript/process" as process
+
+let found = process.run(["log", "--format=%s"], program: "git", folder: "site")
+let sorted = process.run([], program: "sort", input: found.output)
+echo sorted.output->trim()
+
+process.run(["status"], program: "git", folder: "site", env: {LANG: "C"}, show)
+```
+
+```sh
+kscript changes.kscript --read . --exec git=/usr/bin/git --exec sort=/usr/bin/sort
+```
+
+| Parameter of `run` | Meaning |
+| --- | --- |
+| `args: list<string>` | One argument each. No shell reads them |
+| `timeout: duration = 5s` | How long the program may run, from `1ms` to `15m` |
+| `program` | Its name, when you granted several. A flag without `NAME=` takes the file name, without `.exe` |
+| `folder` | Where it starts, below `--read`, or below `--write` or `--edit` when there is no `--read`. `""` is that folder itself. Left out: beside the program |
+| `env` | Its variables. It gets no others |
+| `keep` | Names of variables that it gets from yours. Each needs `--read-env NAME`, and the script never sees the value. One that is not set is left out |
+| `input` | Text for its standard input, up to 1 MiB. Left out: nothing to read |
+| `show = false` | It writes to your terminal while it runs, and `output` and `errors` are empty |
+
+The result has `code`, `output` and `errors`. A code other than 0 is a result and no failure. A program that a signal ended has `-1`.
+
+⚠️ Put a password in `env`, `keep` or `input`, never in `args`: other programs of the computer can read arguments.
 
 ## Time limit
-
-A program gets five seconds. Set `timeout:` to give it longer or less.
 
 ```kscript fragment
 let report = process.run(args: ["build"], timeout: 2m)
@@ -47,14 +59,30 @@ let report = process.run(args: ["build"], timeout: 2m)
 | The request deadline or `--deadline` passes first | `KS_TIMEOUT`. A longer `timeout:` does not help |
 | `timeout:` under `1ms` or over `15m` | `KS_VALUE_LIMIT` |
 
-On the first run of a newly built program, Windows can take longer than usual to start it, probably because of an antivirus scan (not measured). Set a longer `timeout:` if that matters.
+On the first run of a newly built program, Windows can take longer than usual to start it, probably because of an antivirus scan (not measured).
 
-Needs a compiler newer than 0.13.0. An older one rejects this package.
+## When a call is refused
 
-## Grant boundary
+These stop the script.
 
-`--exec` grants one absolute executable path. Missing, repeated, relative and symbolic-link grants fail with `KS_GRANT`. Use an `.exe` on Windows. Keep the executable and all its directories trusted and stationary. The host checks paths and cannot prevent concurrent replacement.
+| Code | Reason |
+| --- | --- |
+| `KS_GRANT` | No `--exec`, a folder outside the granted one or behind a link, or a name in `keep` without `--read-env`. At the start: a path that is not absolute, a link, a name given twice, more than 8 programs, or a program inside `--edit` |
+| `KS_PROGRAM` | Several programs and no `program:`, or a name that was not granted |
+| `KS_FILE_MISSING` | `folder` is not there |
+| `KS_ARGUMENT` | A variable of the system's loader (`LD_`, `DYLD_`, `__XPC_`, `GCONV_PATH`) or of KScript (`KSCRIPT_`), a name twice, or a zero character |
+| `KS_VALUE_LIMIT` | More than 64 arguments or 16 KiB of them, more than 64 variables or 16 KiB of them, more than 1 MiB from one stream, or a ninth program at once |
+| `KS_UTF8` | The program printed something that is not UTF-8 text |
 
-The script controls every argument. Grant only a program safe for every argument the application may pass. A shell, interpreter or tool that accepts commands, loads plugins or writes arbitrary files can confer the operating system privileges of the caller. The child runs outside KScript's file and network permission checks. Use OS isolation for untrusted workloads.
+## What a grant means
 
-Process creation uses a synchronous OS call. On timeout the host attempts to kill the direct child. Descendants can outlive the child. A descendant retaining a pipe can keep a reader occupied until it closes the pipe. Across requests, at most eight operations can be outstanding, including readers and cleanup. Additional calls fail with `KS_VALUE_LIMIT`.
+⚠️ A granted program can do whatever its arguments, variables and folder make it do, with your own rights: KScript does not hold it to `--read` or `--edit`. Grant only a program that is safe for every call that the script can make. A shell, an interpreter or a tool with plugins can do anything.
+
+- Keep the program and its folders where only you can change them. The host checks the path and cannot prevent that somebody swaps the file at that moment.
+- With `show` the program writes to the terminal itself, control characters included. Where the terminal is not the script's own, as in the debugger, in a service or with a result as JSON, the text comes when the program has ended.
+- At the time limit the host ends the program, not those that it started. Such a one can keep a place of the eight until it closes its output.
+- On Windows a program gets no `SYSTEMROOT`. Some need it: `keep: ["SYSTEMROOT"]` with `--read-env SYSTEMROOT`.
+
+Needs a compiler newer than 0.16.0. An older one rejects this package.
+
+Check: `python3 -B tests/process_run.py /path/to/kscript`.
