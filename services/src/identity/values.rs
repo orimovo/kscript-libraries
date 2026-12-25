@@ -24,7 +24,7 @@ impl Identity {
         if let ("put" | "flash", [key, value]) = (op, args) {
             return self.put(secret, checked_key(key)?, value, op == "flash");
         }
-        let (session, _) = self.visit(secret)?;
+        let (session, shown) = self.visit(secret)?;
         // Reading must not write, so a session without values has no number.
         let session = session.unwrap_or(-1);
         let changed = |sql: &str, key: Option<&str>| {
@@ -35,6 +35,10 @@ impl Identity {
         };
         match (op, args) {
             ("get", [key]) => self.get(session, checked_key(key)?),
+            // For a page that another site opened: a signed-in person's values,
+            // as they are. The proof comes alone for a guest.
+            ("look", keys) if shown.len() > 1 => self.look(session, keys),
+            ("look", _) => Err("credentials"),
             ("pull", [key]) => take(&self.db, session, checked_key(key)?),
             ("has", [key]) => self
                 .db
@@ -114,6 +118,30 @@ impl Identity {
             return take(&self.db, session, key);
         }
         Ok(vec![value])
+    }
+
+    /// Removes nothing, so a flashed value is not given: its one read comes later.
+    fn look(&self, session: i64, keys: &[String]) -> Reply {
+        let run = |key: Option<&str>| -> rusqlite::Result<Vec<String>> {
+            let mut statement = self.db.prepare(
+                "SELECT key,value FROM session_values
+                 WHERE sid=?1 AND NOT flash AND (?2 IS NULL OR key=?2) ORDER BY key",
+            )?;
+            let mut rows = statement.query(params![session, key])?;
+            let mut values = vec![];
+            while let Some(row) = rows.next()? {
+                values.extend([row.get(0)?, row.get(1)?]);
+            }
+            Ok(values)
+        };
+        match keys {
+            [] => run(None).map_err(|_| "storage"),
+            [key] => match run(Some(checked_key(key)?)).map_err(|_| "storage")?.pop() {
+                Some(value) => Ok(vec![value]),
+                None => Err("missing"),
+            },
+            _ => Err("operation"),
+        }
     }
 
     fn all(&mut self, session: i64) -> Reply {

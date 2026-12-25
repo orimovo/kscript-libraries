@@ -108,7 +108,7 @@ export view SignIn(form: web.Form, csrf: string, options: string) {
 export view Lost(form: web.Form, csrf: string) {
     ```html
     <k:layout Site(title: "I lost my passkey") />
-    <p>We mail you a link. It works after a day, in this browser.</p>
+    <p>We mail you a link. It works in this browser. If you confirmed your address, it works after a day.</p>
     {Problem(form->message())}
     <form method="post" action="/lost-passkey">
       {Proof(csrf)}
@@ -159,10 +159,11 @@ export view Account(form: web.Form, user: auth.User, csrf: string, open: bool, o
     <k:if auth.verified(user)>
     <p>Your address is confirmed.</p>
     <k:else />
-    <p>Without a confirmed address nobody can help you when you lose your passkey.</p>
+    <p>Confirm your address. Until then a link by mail opens your account and removes its passkeys.</p>
     <form method="post" action="/account/verify">{Proof(csrf)}<button>Confirm your address</button></form>
     </k:if>
     <h2>Passkeys</h2>
+    <k:if (passkeys.length == 0)><p>You have no passkey, so only a link by mail opens your account. Add one within ten minutes of signing in.</p></k:if>
     <k:if open>
     <ul><k:for passkey in passkeys>{Passkey(passkey, csrf)}</k:for></ul>
     <form method="post" action="/account/add-passkey">
@@ -172,12 +173,16 @@ export view Account(form: web.Form, user: auth.User, csrf: string, open: bool, o
       <button>Add a passkey</button>
     </form>
     <k:else />
+    <k:if (passkeys.length > 0)>
     <p>Show your passkey to change your account.</p>
     <form method="post" action="/account/confirm">
       {Proof(csrf)}
       {Ask(options)}
       <button>Show my passkey</button>
     </form>
+    <k:else />
+    <p>Sign out, and <a href="/recover-account">ask for a new link</a> to change your account.</p>
+    </k:if>
     </k:if>
     <!-- make:api -->
     <p><a href="/account/tokens">Tokens for programs</a></p>

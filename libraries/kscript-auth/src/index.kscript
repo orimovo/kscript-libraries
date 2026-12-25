@@ -124,7 +124,8 @@ export fn authenticate(authorization: string?): Identity {
 /// `http.origin` of kscript.json only, and on anything but GET and HEAD also
 /// needs the proof of the form: one field `csrf`, or the header `X-CSRF-Token`.
 /// `null` for anything else, so a handler that needs a user answers 401 before
-/// it runs. A form with files over 1 MiB is not read yet here: send the header.
+/// it runs. A link on another site opens a page as the signed-in person, so a
+/// handler of a GET must change nothing. A form with files over 1 MiB is not read yet here: send the header.
 // Reads the header map directly: calling kscript/http would require its host
 // delegations here, and this library needs none.
 export fn provide(request: http.Request): User? {
@@ -161,7 +162,8 @@ fn proofs(request: BrowserRequest): list<string> {
 /// Who sent a request: a bearer token, or else the session cookie. One handler
 /// serves both. A cookie counts on the `http.origin` of kscript.json only, and on
 /// anything but GET and HEAD also needs the `csrf` proof of the form. Both
-/// credentials at once are invalid.
+/// credentials at once are invalid. Behind a link on another site only a
+/// signed-in person counts, and only when a GET opens a whole page.
 export fn identify(request: BrowserRequest, csrf: string = ""): Identity {
     let headers = request.headers
     let cookies: string = headers->get("cookie", "")
@@ -170,8 +172,12 @@ export fn identify(request: BrowserRequest, csrf: string = ""): Identity {
     }
     let secret = browserSecret(headers)
     if secret == "" { return {state: State.guest, user: null} }
-    if secret == null or not sameOrigin(request) { return invalidBrowser().identity }
-    if reads(request) { return readBrowser(service.call(["auth.browser", secret, "v2"]), false).identity }
+    let here = sameOrigin(request)
+    if secret == null or not (here or opened(request)) { return invalidBrowser().identity }
+    if reads(request) {
+        let found = readBrowser(service.call(["auth.browser", secret, "v2"]), false).identity
+        return here or isSignedIn(found) ? found : invalidBrowser().identity
+    }
     if not isHex256(csrf) { return invalidBrowser().identity }
     return readBrowser(service.call(["auth.browserPost", secret, csrf, "v2"]), false).identity
 }
@@ -258,6 +264,28 @@ fn sameOrigin(request: BrowserRequest): bool {
     return from in ["none", "same-origin"] and headers->get("origin", own) === own
 }
 
+// A link on another site opened a whole page here. The browser says so itself: no
+// script can set these headers, and no request of a script, an image or a frame
+// carries them.
+fn linked(request: BrowserRequest): bool {
+    let headers = request.headers
+    let own = headers->set("sec-fetch-site", "same-origin")
+    return sameOrigin({status: request.status, method: request.method, headers: own, site: request.site}) and
+        headers->get("sec-fetch-site", "") in ["cross-site", "same-site"] and
+        headers->get("sec-fetch-mode", "") === "navigate" and headers->get("sec-fetch-dest", "") === "document"
+}
+
+// Such a visit may show the pages of a signed-in person. It changes nothing, so
+// whatever writes asks `sameOrigin` alone. A browser that only fetches ahead is
+// not a person who opens a page.
+fn opened(request: BrowserRequest): bool {
+    if request.method != BrowserMethod.GET or not linked(request) { return false }
+    for ahead in ["sec-purpose", "purpose", "x-purpose", "x-moz"] {
+        if request.headers->has(ahead) { return false }
+    }
+    return true
+}
+
 // Sessions in a browser belong to one site, which a visitor must not choose.
 fn known(request: BrowserRequest) {
     if request.site != null { return }
@@ -295,18 +323,20 @@ fn caller(request: http.Request): Identity {
     // such a request is neither signed in nor a visitor. Only a cookie makes a
     // write need its origin: a program without one sends none.
     let origin: string? = headers->get("origin", reads(request) or secret == "" ? own : "")
-    if origin !== own or not (from === "same-origin" or (reads(request) and from === "none")) { return nobody }
+    let here = origin === own and (from === "same-origin" or (reads(request) and from === "none"))
+    if not here and (secret == "" or not opened(request)) { return nobody }
     if secret == "" { return {state: State.guest, user: null} }
     let reply = service.call(["auth.browser", secret, "v2"])
     // A session that ended is worth as much as none.
-    if not reply.ok and reply.code == "credentials" { return {state: State.guest, user: null} }
-    return readBrowser(reply, false).identity
+    let ended = not reply.ok and reply.code == "credentials"
+    let found: Identity = ended ? {state: State.guest, user: null} : readBrowser(reply, false).identity
+    return here or isSignedIn(found) ? found : nobody
 }
 
 /// A guard for people who are signed in, by the session cookie of `browser` or
 /// by a bearer token: `group("/account", use: auth.member)`. A request with
-/// both, or a cookie sent from another site, is refused. A guard does not
-/// replace the form proof: a handler that changes something for a cookie still
+/// both, or a cookie sent from another site, is refused. A link on another site
+/// that opens a page is not. A guard does not replace the form proof: a handler that changes something for a cookie still
 /// calls `browserPost`.
 export fn member(request: http.Request): bool => isSignedIn(caller(request))
 
@@ -315,16 +345,24 @@ export fn member(request: http.Request): bool => isSignedIn(caller(request))
 /// visitor. A bad token, a malformed cookie or another site is not.
 export fn visitor(request: http.Request): bool => isGuest(caller(request))
 
-/// Read or begin a browser session for a same-origin GET on the `http.origin` of kscript.json. Returns an invalid identity for cross-site, malformed or ambiguous cookies, and sets a Secure HttpOnly cookie only when a new guest session starts. The cookie is SameSite=Lax unless `sameSite` or the app's `http.sessionSameSite` says Strict.
+/// Read or begin a browser session for a same-origin GET on the `http.origin` of kscript.json. A signed-in person who follows a link from another site is signed in here too. Returns an invalid identity for any other cross-site request, malformed or ambiguous cookies, and sets a Secure HttpOnly cookie only when a new guest session starts. The cookie is SameSite=Lax unless `sameSite` or the app's `http.sessionSameSite` says Strict.
 /// A guest is not stored. `guestSeconds` is how long a new one lasts, for example to keep a basket.
 /// On a POST it says who sent the form, with the same proof, so that a refused form can be shown again. The form needs the field `csrf` that `browserPost` takes. Without it the identity is invalid, and the cookie stays.
 export fn browser(request: BrowserRequest, sameSite: http.SameSite = http.SameSite.Lax, guestSeconds: GuestSeconds = defaultGuestSeconds): Browser {
     known(request)
     // Nothing is cleared: a form from another site must not sign anybody out.
     if request.method == BrowserMethod.POST { return readBrowser(post(request, proof(request), "auth.browserPost", ["v2"]), false) }
-    if request.method != BrowserMethod.GET or not sameOrigin(request) { return invalidBrowser() }
+    if request.method != BrowserMethod.GET { return invalidBrowser() }
+    let here = sameOrigin(request)
     let secret = browserSecret(request.headers)
-    if secret == null { return invalidBrowser() }
+    if secret == null or not (here or opened(request)) { return invalidBrowser() }
+    if not here {
+        // No cookie leaves with this answer. A Strict one stayed at home, and a new
+        // session would take its place.
+        if secret == "" { return invalidBrowser() }
+        let found = readBrowser(service.call(["auth.browser", secret, "v2"]), false)
+        return isSignedIn(found.identity) ? found : invalidBrowser()
+    }
     if secret != "" { return readBrowser(service.call(["auth.browser", secret, "v2"]), true, sameSite) }
     let reply = service.call(["auth.beginBrowser", "{guestSeconds}"])
     if not reply.ok or reply.values.length != 3 or not isHex256(reply.values[2]) => throw AuthService "Invalid browser session handshake"
@@ -333,15 +371,12 @@ export fn browser(request: BrowserRequest, sameSite: http.SameSite = http.SameSi
 }
 
 /// True when a link on another site, such as webmail, opened this page. `browser`
-/// refuses that request, and a browser keeps a Strict cookie back from it. Answer
-/// with a page that opens the same address again. That visit comes from your site.
+/// knows a signed-in person then, and gives an invalid identity for anybody else.
+/// A browser also keeps a Strict cookie back. So when the identity is invalid,
+/// answer with a page that opens the same address again. That visit comes from your site.
 export fn fromLink(request: BrowserRequest): bool {
     known(request)
-    let headers = request.headers
-    let own = headers->set("sec-fetch-site", "same-origin")
-    return sameOrigin({status: request.status, method: request.method, headers: own, site: request.site}) and
-        headers->get("sec-fetch-site", "") in ["cross-site", "same-site"] and
-        headers->get("sec-fetch-mode", "") == "navigate" and headers->get("sec-fetch-dest", "") == "document"
+    return linked(request)
 }
 
 fn post(request: BrowserRequest, csrf: string, operation: string, args: list<string>): service.Reply {
@@ -487,7 +522,7 @@ export fn createToken(request: BrowserRequest, csrf: string, name: string, passw
 
 /// The named tokens of the signed-in person, on a GET. A token that ended by itself stays for a week.
 export fn tokens(request: BrowserRequest): list<Token> {
-    let secret = own(request)
+    let secret = shown(request)
     if secret == "" { return [] }
     let reply = service.call(["auth.token.list", secret])
     if not reply.ok and reply.code != "credentials" => throw AuthService "Expected a list of tokens"
@@ -516,7 +551,7 @@ fn samePlace(own: string, site: string) {
 /// Empty when there is nothing to ask for: a request from another site, nobody signed in for `add` and `confirm`, or an account that must first `confirm`.
 /// Pass the cookie of `browser` on a visitor's first page. `recover` needs the `code` of the mailed link.
 export fn passkey(request: BrowserRequest, use: PasskeyUse, setCookie: string = "", code: string = ""): string {
-    let sent = own(request)
+    let sent = use in [PasskeyUse.add, PasskeyUse.confirm] ? shown(request) : own(request)
     let fresh = setCookie->after("=")->before(";")
     let secret = isHex256(fresh) and sameOrigin(request) ? fresh : sent
     if secret == "" { return "" }
@@ -542,7 +577,7 @@ export fn browserPasskeyLogin(request: BrowserRequest, csrf: string, answer: str
 
 /// What the signed-in person has to show before a change of the account, on a GET. Pick the field of the form with it.
 export fn proofNeeded(request: BrowserRequest): Proof {
-    let secret = own(request)
+    let secret = shown(request)
     if secret == "" { return Proof.signIn }
     let reply = service.call(["auth.passkey.proof", secret])
     if not reply.ok and reply.code == "credentials" { return Proof.signIn }
@@ -558,7 +593,7 @@ export fn confirmPasskey(request: BrowserRequest, csrf: string, answer: string, 
 
 /// The passkeys of the signed-in person, on a GET, oldest first.
 export fn passkeys(request: BrowserRequest): list<Passkey> {
-    let secret = own(request)
+    let secret = shown(request)
     var found: list<Passkey> = []
     if secret == "" { return found }
     let reply = service.call(["auth.passkey.list", secret])
@@ -617,17 +652,26 @@ fn own(request: BrowserRequest): string {
     return sameOrigin(request) ? browserSecret(request.headers) ?? "" : ""
 }
 
-/// The values kept with this browser's session: a theme, a basket, a form in steps. A guest's values come along when the person signs in. They end with the session.
-/// `setCookie` is for a cookie that you only just got, on a visitor's first page or right after a sign-in: pass the one that you send.
-export fn session(request: BrowserRequest, setCookie: string = ""): SessionValues {
-    let fresh = setCookie->after("=")->before(";")
-    let sent = own(request)
-    return SessionValues(secret: isHex256(fresh) and sameOrigin(request) ? fresh : sent)
+// The same, and also behind a link: for a call that only reads for a signed-in person.
+fn shown(request: BrowserRequest): string {
+    known(request)
+    return sameOrigin(request) or opened(request) ? browserSecret(request.headers) ?? "" : ""
 }
 
-fn kept(secret: string, operation: string, args: list<string>): service.Reply {
-    if secret == "" { return {ok: false, code: "credentials", values: []} }
-    var fields = ["auth.values." + operation, secret]
+/// The values kept with this browser's session: a theme, a basket, a form in steps. A guest's values come along when the person signs in. They end with the session.
+/// `setCookie` is for a cookie that you only just got, on a visitor's first page or right after a sign-in: pass the one that you send.
+/// Behind a link on another site a signed-in person's values can be read and not changed. A flashed one waits for the next page.
+export fn session(request: BrowserRequest, setCookie: string = ""): SessionValues {
+    known(request)
+    if not sameOrigin(request) { return SessionValues(secret: shown(request), still: true) }
+    let fresh = setCookie->after("=")->before(";")
+    return SessionValues(secret: isHex256(fresh) ? fresh : browserSecret(request.headers) ?? "", still: false)
+}
+
+// With `still` nothing changes: the provider only looks, and only for somebody signed in.
+fn kept(secret: string, still: bool, operation: string, args: list<string>): service.Reply {
+    if secret == "" or (still and not (operation in ["get", "has", "all"])) { return {ok: false, code: "credentials", values: []} }
+    var fields = ["auth.values." + (still ? "look" : operation), secret]
     for arg in args { fields = fields->push(arg) }
     let reply = service.call(fields)
     if not reply.ok and not (reply.code in ["credentials", "input", "missing", "full"]) => throw AuthService "Session operation failed"
@@ -673,18 +717,19 @@ fn written(value: any, key: string): string? {
 
 export struct SessionValues {
     secret: private string
+    still: private bool
 
     // Not `get` and `has`: on a type from a package those call the methods of a map.
     /// The value, as the type of `fallback`. `fallback` when there is none, or when what is kept does not fit that type.
     fn value<T>(key: string, fallback: T): T catch fallback {
-        let reply = kept(this.secret->reveal(), "get", [key])
+        let reply = kept(this.secret->reveal(), this.still->reveal(), "get", [key])
         if not reply.ok { return fallback }
         return reply.values[0]->parseJson() catch Type => fallback
     }
 
     /// The same as `value`, and the value is then removed, also when it does not fit.
     fn pull<T>(key: string, fallback: T): T catch fallback {
-        let reply = kept(this.secret->reveal(), "pull", [key])
+        let reply = kept(this.secret->reveal(), this.still->reveal(), "pull", [key])
         if not reply.ok { return fallback }
         return reply.values[0]->parseJson() catch Type => fallback
     }
@@ -692,29 +737,32 @@ export struct SessionValues {
     /// Keep text, a number, a bool, null, an enum, a list, a map or a struct under a name of 1 to 64 characters from `a-z`, `A-Z`, `0-9`, `_`, `-` and `.` that starts with no `_`. False without a session, or over a limit: 32 values, 4,096 bytes of JSON each, 16 KiB together. A hidden value anywhere in it throws `AuthValue`.
     fn put(key: string, value: any): bool {
         let text = written(value, key)
-        return text != null and kept(this.secret->reveal(), "put", [key, text]).ok
+        return text != null and kept(this.secret->reveal(), this.still->reveal(), "put", [key, text]).ok
     }
 
     /// Keep a value until it is read once, such as a message to show after a redirect. The same rules as `put`.
     fn flash(key: string, value: any): bool {
         let text = written(value, key)
-        return text != null and kept(this.secret->reveal(), "flash", [key, text]).ok
+        return text != null and kept(this.secret->reveal(), this.still->reveal(), "flash", [key, text]).ok
     }
 
-    fn exists(key: string): bool => count(kept(this.secret->reveal(), "has", [key])) == 1
+    fn exists(key: string): bool {
+        let reply = kept(this.secret->reveal(), this.still->reveal(), "has", [key])
+        return this.still->reveal() ? reply.ok : count(reply) == 1
+    }
 
     /// Remove a value. True when it was there.
-    fn forget(key: string): bool => count(kept(this.secret->reveal(), "forget", [key])) == 1
+    fn forget(key: string): bool => count(kept(this.secret->reveal(), this.still->reveal(), "forget", [key])) == 1
 
     /// Every value by its name, as plain data.
     fn all(): map {
         var found: map = {}
-        for pair in kept(this.secret->reveal(), "all", []).values->chunk(2) { found = found->set(pair[0], pair[1]->parseJson() catch Type => null) }
+        for pair in kept(this.secret->reveal(), this.still->reveal(), "all", []).values->chunk(2) { found = found->set(pair[0], pair[1]->parseJson() catch Type => null) }
         return found
     }
 
     /// Remove every value and stay signed in. Returns how many there were.
-    fn flush(): int => count(kept(this.secret->reveal(), "flush", []))
+    fn flush(): int => count(kept(this.secret->reveal(), this.still->reveal(), "flush", []))
 }
 
 fn guestCookie(value: string, seconds: http.CookieAge): http.Cookie {

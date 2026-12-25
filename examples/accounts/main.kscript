@@ -54,8 +54,8 @@ fn home(request: http.Request): web.Response {
 // A mailed link opens a page with a button. Mail scanners open links too, and
 // they do not press buttons.
 fn landing(request: http.Request, path: string, code: string): web.Response {
-    if auth.fromLink(request) => return page(pages.again(path, code))
     let view = auth.browser(request, guestSeconds: guestSeconds)
+    if view.identity.state == auth.State.invalid and auth.fromLink(request) => return page(pages.again(path, code))
     if view.identity.state == auth.State.invalid => return cookied(reply(http.forbidden), view.setCookie)
     return cookied(page(pages.confirm(path, code, view.csrf)), view.setCookie)
 }

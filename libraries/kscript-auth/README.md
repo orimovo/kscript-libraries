@@ -81,7 +81,7 @@ The parser accepts the case-insensitive scheme `Bearer`, one space and exactly 6
 | A handler or guard that asks for `user: auth.User`, as in `group(use: auth.signedIn)` | Any method | [Any method](#the-signed-in-user). A write also needs the proof of a page |
 | `auth.identify(request, csrf)` | Any method | The same, with the proof that you pass |
 
-- Both credentials in one request are invalid. So is a cookie on a request that another site started.
+- Both credentials in one request are invalid. So is a cookie on a request that another site started, except a [link that a person opened](#a-link-on-another-site).
 - `->use(auth.guest)` refuses a person with a live session cookie. A cookie that ended does not keep anybody from the sign-in page.
 
 `identity->owns(storedOwner)` requires a signed-in user and an exact match with the resource's stored subject. Use the authenticated subject to scope queries and writes. Never take the identity or stored owner from a request body. KScript interfaces are structural, so applications must use the value returned by `authenticate` as the source of identity.
@@ -137,7 +137,8 @@ routes {
 | Request with a cookie | What it needs |
 | --- | --- |
 | GET, HEAD | This site. `Sec-Fetch-Site` is absent, `none` or `same-origin` |
-| Any other method | Also `Origin` of this site, and the proof `view.csrf` of a page: one form field `csrf`, or the header `X-CSRF-Token` |
+| GET of a whole page, by a [link on another site](#a-link-on-another-site) | The person is signed in |
+| Any other method | This site, its `Origin`, and the proof `view.csrf` of a page: one form field `csrf`, or the header `X-CSRF-Token` |
 
 - Anything else is 401 and the handler does not run. Two `csrf` fields, or a field and a header that differ, are no proof.
 - A bearer token and a cookie together are 401.
@@ -208,7 +209,7 @@ routes {
 | No cookie and no token | No | Yes |
 | Form session of a guest, or a session that ended | No | Yes |
 | Cookie and token together, a bad token, a malformed or repeated cookie | No | No |
-| No token, and sent from another site by `Sec-Fetch-Site` or `Origin` | No | No |
+| No token, and sent from another site by `Sec-Fetch-Site` or `Origin` | Only a signed-in person who opened a [link](#a-link-on-another-site) | No |
 | A write with a cookie and no `Origin` | No | No |
 
 A refused request answers 403. Pass `failure: http.unauthorized` to `use` for 401.
@@ -241,7 +242,23 @@ The cookie is `Lax` by default. For `Strict`, pass `sameSite: http.SameSite.Stri
 
 Both need `kscript/http` 0.3.0-rc.3 or later, and the manifest key needs a `kscript` release that accepts it.
 
-Under `Lax` a top-level link from another site carries the cookie. Never change state in a `GET` handler. `browser` still refuses a cross-site `GET`, and every `browser*` POST still checks the origin, `Sec-Fetch-Site` and CSRF token.
+Under `Lax` a link on another site carries the cookie.
+
+### A link on another site
+
+Somebody clicks a link to your site in web mail or a chat, while signed in. The page opens as usual, from 0.1.0-rc.21.
+
+| The request | The session cookie |
+| --- | --- |
+| `GET` with `Sec-Fetch-Site: cross-site` or `same-site`, `Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: document`, of a signed-in person | Counts, to read |
+| A script, an image, a frame, a prefetch, `HEAD`, or one of these headers missing | Does not count |
+| `POST` and every other method that writes | Does not count, also with the proof of a page |
+| A guest, or a session that ended | Does not count. No cookie is sent or cleared |
+
+- ⚠️ A `GET` handler must change nothing. Another site can now send a signed-in person to it. Sign-out, delete and confirm belong in a `POST`.
+- `auth.session` gives the kept values there and writes nothing. A flashed value waits for the next page of your own site.
+- A script cannot set these headers. The provider still notes the visit, so the idle time starts again.
+- `"sessionSameSite": ["Strict"]` turns it off: the cookie then stays at home.
 
 ## Keep values in a session
 
@@ -280,7 +297,7 @@ fn add(request: auth.BrowserRequest, id: int): int {
 - A text that an older version kept is not JSON, so it reads as `fallback`.
 - ⚠️ A list written in place, such as `[1]`, names no type for its items. Declare it first, `let none: list<int> = []`, or use a struct.
 - The handle uses the cookie of `request`. On a visitor's first page, and right after a sign-in, pass the new cookie: `auth.session(request, view.setCookie)`.
-- Without a session, or for a request from another site, `put` is false and `value` gives the fallback.
+- Without a session, or for a request from another site, `put` is false and `value` gives the fallback. Behind a [link](#a-link-on-another-site) a signed-in person's values can be read.
 - Up to 65,536 guests at once can keep values. After that `put` is false for the next guest, and nobody loses anything.
 
 ## Guests
@@ -380,7 +397,7 @@ The [accounts example](../../examples/accounts/README.md) has all of these pages
 | One link a minute for each browser, and five of a kind for each account until they end | A mailbox gets at most five sign-in links in 15 minutes. ⚠️ Somebody who keeps asking can hold up the mailed sign-in of an account. The password and a reset still work |
 | One reset link a minute for each account, and a new one replaces the last | ⚠️ Somebody who keeps asking can spoil a reset link before its use. Limit these requests by client at the proxy |
 | Confirming an address needs the person signed in, on any device | Someone may have signed up with a stranger's address. The stranger's click must not vouch for that account |
-| ⚠️ The first sign-in by link on an unconfirmed address removes the password and ends all other sessions and tokens | Someone else may have signed up with that address before its owner did |
+| ⚠️ The first sign-in by link on an unconfirmed address removes the password and every passkey, and ends all other sessions, tokens and waiting codes. A reset does the same, and sets a password | Someone else may have signed up with that address before its owner did |
 | `requestAddress` needs the password. The old address gets a notice, and the new one counts only after its code | A stolen cookie is not enough to take an account |
 | `requestAddress` is also true for an address of another account, and sends it nothing | As the first rule |
 
@@ -388,7 +405,7 @@ An account can have no password, for example after an import. `requestAddress` a
 
 ### A link from webmail
 
-`browser` refuses a page that another site opened, and a `Strict` cookie stays home on such a visit. So check `fromLink` first on the page of a link. Answer with a page that holds one button to the same address. That second visit comes from your own site.
+A person who is signed in needs nothing: [the page opens](#a-link-on-another-site). For anybody else `browser` answers `State.invalid` on such a visit, and a `Strict` cookie stays at home. So ask `browser` first. When it is invalid and `fromLink` is true, answer with a page that holds one button to the same address. That second visit comes from your own site.
 
 | Visit | `auth.fromLink(request)` |
 | --- | --- |
@@ -467,9 +484,14 @@ The account gets a mail when a passkey is added or removed. The last passkey of 
 
 ### A lost passkey
 
-⚠️ No mailed link opens an account that has only passkeys. `requestLogin` and `requestRecovery` then mail a hint without a code, and your page gets the same answer as always.
+| The account has only passkeys, and its address is | What a mailed link does |
+| --- | --- |
+| Confirmed | Nothing. `requestLogin` and `requestRecovery` mail a hint without a code, and `requestPasskeyRecovery` starts the slow way below |
+| ⚠️ Not confirmed yet | A sign-in link or a reset opens it at once, for whoever reads the mail. It removes every passkey, session, token and waiting code, and confirms the address. `requestPasskeyRecovery` mails the sign-in link too, so have a [page for that link](#links-by-mail) too |
 
-1. `requestPasskeyRecovery(…, address)` gives a cookie to send, the same for every address. The person needs a [confirmed address](#links-by-mail).
+Your page gets the same answer in every case, and nobody learns which one it was. Ask people to confirm their address: until then they lose their passkeys with the first link that they use. The name and the facts of the account stay, so do not trust what a stranger may have written there.
+
+1. `requestPasskeyRecovery(…, address)` gives a cookie to send, the same for every address. This way is for a [confirmed address](#links-by-mail).
 2. The mail has two links. The one to go on works after 24 hours, for 24 hours, once, and only in the browser that asked. The other one stops it, from any browser. Signing in with the passkey stops it too. ⚠️ If the owner does neither, whoever can read the mailbox gets in after the wait.
 3. `recoveryWait(request, code)` gives the seconds until the link works, 0 when it does, and null for a wrong one. Then show the form of `PasskeyUse.recover`.
 4. `recoverWithPasskey` adds the new passkey, and ends every session and token of the account. The person signs in with it.
@@ -484,7 +506,7 @@ The account gets a mail when a passkey is added or removed. The last passkey of 
 | Sign-up with an address that has an account | Null too. ⚠️ Somebody with a sound passkey can still conclude from it that the address is taken |
 | The options | Work for five minutes and once. The script fetches the page again for new ones |
 | Browsers without passkeys, or without JavaScript | Offer another way in, such as a password |
-| ⚠️ Somebody signs up with a stranger's address and a passkey | The owner cannot open that account by mail. The operator deletes it with [`accounts`](#reach-every-account) |
+| Somebody signs up with a stranger's address and a passkey | The owner asks for a sign-in link or a reset and has the account. Every passkey, session and token of the stranger ends |
 | A bearer session of `login` | It has no proof. Use `addPasskey` and the others from a browser session |
 | Left out | A passkey as a second step after a password, backup codes, one passkey for several sites |
 

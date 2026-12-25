@@ -46,6 +46,30 @@ fn seen(request: http.Request): web.Response {
         ->addCookie({name: "theme", value: "dark", maxAge: 60})->addCookie({name: "__Host-mine", value: "1", maxAge: 60})
 }
 
+// A page that reads everything about the person, and one that tries every change.
+fn account(request: http.Request): web.Response {
+    let view = auth.browser(request)
+    let values = auth.session(request)
+    let page = {state: "{view.identity.state}", who: "{auth.identify(request).state}", name: view.identity.user?.name ?? "", proof: view.csrf != "", cookie: view.setCookie != "",
+                link: auth.fromLink(request), tokens: auth.tokens(request)->map(fn(token) => token.name), passkeys: auth.passkeys(request).length,
+                needed: "{auth.proofNeeded(request)}", theme: values->value("theme", "none"), said: values->value("said", "none"),
+                there: [values->exists("theme"), values->exists("said"), values->exists("more")], all: values->all()->keys()}
+    return routes.json(page->toJson())
+}
+fn touch(request: http.Request): web.Response {
+    let values = auth.session(request)
+    let done = [values->put("more", 1), values->flash("more", 1), values->pull("theme", "none") != "none", values->forget("theme"), values->flush() > 0,
+                auth.browserLogout(request, request.query) != null, auth.browserRotate(request, request.query) != null,
+                auth.browserPost(request, request.query).user != null, auth.createToken(request, request.query, "Mine", "fixture passphrase only") != null,
+                auth.update(request, request.query, name: "Eve"), auth.verifyAddress(request, request.query, request.query),
+                auth.changeAddress(request, request.query, request.query), auth.requestVerification(request, request.query)]
+    return routes.json(done->toJson())
+}
+fn keep(request: http.Request): string {
+    let values = auth.session(request)
+    return "{values->put("theme", "dark") and values->flash("said", "hello") and auth.createToken(request, request->header("X-CSRF-Token") ?? "", "Laptop", "fixture passphrase only") != null}"
+}
+
 fn member(): string => "member"
 fn visitor(): string => "visitor"
 
@@ -58,6 +82,9 @@ routes {
     post("/me", rename)
     delete("/me", rename)
     get("/seen", seen)
+    get("/account", account)
+    get("/touch", touch)
+    post("/keep", keep)
     get("/member", member)->use(auth.member)
     get("/visitor", visitor)->use(auth.visitor)
 }

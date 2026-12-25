@@ -308,6 +308,48 @@ fn values_stay_with_their_session() {
     }
 }
 
+/// A page behind a link on another site looks, and leaves everything as it is.
+#[test]
+fn looking_changes_nothing_and_needs_a_person() {
+    let store = Store::new();
+    let mut auth = store.all();
+    register(&mut auth, JO);
+    let visitor = guest(&mut auth);
+    let look =
+        |auth: &mut Identity, args: &[&str]| call(auth, &[&["auth.values.look"], args].concat());
+    put(&mut auth, &visitor.0, "theme", "dark").unwrap();
+    for args in [&[visitor.0.as_str()][..], &[visitor.0.as_str(), "theme"]] {
+        assert_eq!(look(&mut auth, args), Err("credentials"));
+    }
+    let session = sign_in(&mut auth, JO, phrase(), "300");
+    let secret = session.0.as_str();
+    assert_eq!(look(&mut auth, &[secret]).unwrap(), Vec::<String>::new());
+    assert_eq!(look(&mut auth, &[secret, "theme"]), Err("missing"));
+    put(&mut auth, secret, "theme", "dark").unwrap();
+    put(&mut auth, secret, "basket", "[1]").unwrap();
+    call(&mut auth, &["auth.values.flash", secret, "status", "saved"]).unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            look(&mut auth, &[secret]).unwrap(),
+            ["basket", "[1]", "theme", "dark"]
+        );
+        assert_eq!(look(&mut auth, &[secret, "theme"]).unwrap(), ["dark"]);
+        assert_eq!(look(&mut auth, &[secret, "status"]), Err("missing"));
+    }
+    let long = "k".repeat(65);
+    for key in ["", "_status", "a b", "é", "%", &long] {
+        assert_eq!(look(&mut auth, &[secret, key]), Err("input"));
+    }
+    assert!(look(&mut auth, &[secret, "theme", "basket"]).is_err());
+    // Three of the person and one of the visitor.
+    assert_eq!(store.count("session_values"), 4);
+    assert_eq!(get(&mut auth, secret, "status").unwrap(), "saved");
+    store.sql("UPDATE browsers SET seen_at=seen_at-301");
+    for bad in [secret, "", "bad", JO] {
+        assert_eq!(look(&mut auth, &[bad]), Err("credentials"));
+    }
+}
+
 #[test]
 fn values_have_limits() {
     let store = Store::new();

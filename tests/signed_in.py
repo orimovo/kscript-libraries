@@ -16,6 +16,7 @@ import platform
 import re
 import shutil
 import socket
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -132,7 +133,77 @@ def multipart(*fields):
     return {"body": lines + "--xx--\r\n", "Content_Type": "multipart/form-data; boundary=xx"}
 
 
-def on_the_site(address, site, token):
+LINK = {"Sec_Fetch_Site": "cross-site", "Sec_Fetch_Mode": "navigate", "Sec_Fetch_Dest": "document"}
+# What a browser says of everything else that another site can start, and of nothing at all.
+NO_LINK = [
+    *({"Sec_Fetch_Dest": dest} for dest in ("iframe", "frame", "fencedframe", "embed", "object", "empty", "script", "image", "style", "worker",
+                                            "serviceworker", "video", "", "document, document", "documents", None)),
+    *({"Sec_Fetch_Mode": mode} for mode in ("no-cors", "cors", "same-origin", "nested-navigate", "websocket", "", "navigate, navigate", None)),
+    *({"Sec_Fetch_Site": where} for where in ("cross-origin", "", "cross-site, same-origin", "same-origin, cross-site")),
+    {"Sec_Purpose": "prefetch"}, {"Sec_Purpose": "prefetch;prerender"}, {"Purpose": "prefetch"}, {"X_Purpose": "preview"}, {"X_Moz": "prefetch"},
+    {"Origin": "https://evil.example"}, {"Origin": "null"}, {"Host": "evil.example"}, {"Host": "localhost"},
+]
+
+
+def rows(database):
+    """All that the provider keeps, without the time of the last visit."""
+    with sqlite3.connect(database, timeout=10) as store:
+        return [store.execute(sql).fetchall() for sql in (
+            "SELECT digest,user_id,expires_at,sid FROM browsers ORDER BY digest", "SELECT * FROM session_values ORDER BY key",
+            "SELECT id,name,address,updated_at,verified_at FROM users ORDER BY id", "SELECT id,digest FROM tokens ORDER BY id", "SELECT * FROM codes")]
+
+
+def behind_a_link(address, site, jo, database):
+    """A link on another site opens a page for a signed-in person, and nothing changes by it."""
+    assert jo.send("/keep", method="POST", X_CSRF_Token=jo.csrf) == "true"
+    before = rows(database)
+    for where in ("cross-site", "same-site"):
+        link = LINK | {"Sec_Fetch_Site": where}
+        assert jo.send("/me", **link) == "Hello Jo" and jo.send("/member", **link) == "member"
+        page = json.loads(jo.send("/account", **link))
+        assert page == {"state": "authenticated", "who": "authenticated", "name": "Jo", "proof": True, "cookie": False, "link": True, "tokens": ["Laptop"] * len(before[3]), "passkeys": 0,
+                        "needed": "password", "theme": "dark", "said": "none", "there": [True, False, False], "all": ["theme"]}, page
+        # The visit is good for no change, not even with the proof of the page.
+        assert not any(json.loads(jo.send("/touch?" + jo.csrf, **link))) and not jo.cookies
+        for method in ("POST", "DELETE", "PUT", "PATCH"):
+            expected = 401 if method in ("POST", "DELETE") else 405
+            for origin in (None, "https://evil.example", "null", site):
+                jo.send("/me", expected, method=method, body=urlencode({"name": "Eve", "csrf": jo.csrf}), **link | {"Origin": origin})
+        jo.send("/me", 401, method="HEAD", **link)
+        jo.send("/visitor", 403, **link)
+    nobody = {"state": "invalid", "who": "invalid", "name": "", "proof": False, "cookie": False, "tokens": [], "passkeys": 0, "needed": "signIn",
+              "theme": "none", "said": "none", "there": [False] * 3, "all": [], "link": None}
+    for wrong in NO_LINK:
+        sent = LINK | wrong
+        jo.send("/me", 401, **sent)
+        jo.send("/member", 403, **sent)
+        page = json.loads(jo.send("/account", **sent))
+        assert page | {"link": None} == nobody and not jo.cookies, (wrong, page)
+    # Somebody who is not signed in is a stranger as before. No answer carries a cookie:
+    # a Strict one stays at home, and a new session would take its place.
+    visitor = Client(address, site)
+    proof = json.loads(visitor.send("/"))["csrf"]
+    visitor.keep()
+    visitor.send("/keep", method="POST", X_CSRF_Token=proof)
+    assert json.loads(visitor.send("/account"))["theme"] == "dark"
+    before = rows(database)
+    seen = [{}, dict(visitor.jar), {SESSION: "0" * 64}, {SESSION: "x"}]
+    for jar in seen:
+        visitor.jar = jar
+        page = json.loads(visitor.send("/account", **LINK))
+        # An address without a session is a guest to `identify`, on every request.
+        assert page | {"link": None, "who": None} == nobody | {"who": None} and page["who"] == ("invalid" if jar else "guest"), page
+        assert json.loads(visitor.send("/", **LINK))["state"] == "invalid" and not visitor.cookies
+        visitor.send("/me", 401, **LINK)
+        visitor.send("/member", 403, **LINK)
+        visitor.send("/visitor", 403, **LINK)
+    assert rows(database) == before
+    # The message is still there for the page after this one.
+    page = json.loads(jo.send("/account"))
+    assert page["said"] == "hello" and page["theme"] == "dark" and not page["link"]
+
+
+def on_the_site(address, site, token, database):
     """A person on the configured address, and everybody who pretends."""
     jo = Client(address, site).sign_in("jo@example.test")
     assert set(jo.jar) == {SESSION} and all("; Secure" in line for line in jo.cookies)
@@ -191,6 +262,10 @@ def on_the_site(address, site, token):
     program.send("/me", 401)
     program.send("/me", 401, method="POST", body="name=Al")
     program.send("/me", 401, Authorization="Bearer " + other)
+    behind_a_link(address, site, jo, database)
+    # A token beside the cookie is refused behind a link too, and a token alone works as ever.
+    jo.send("/me", 401, Authorization="Bearer " + token, **LINK)
+    program.send("/me", Authorization="Bearer " + token, **LINK)
     return jo
 
 
@@ -209,6 +284,10 @@ def on_localhost(address):
         jo.send("/me", method="POST", body=urlencode({"name": "Al", "csrf": jo.csrf}))
         jo.send("/me", 401, method="POST", body="name=Al")
         jo.send("/me", 401, method="POST", body=urlencode({"name": "Al", "csrf": jo.csrf}), Origin=f"http://{name}:1")
+        # Another port of this computer is another site, and its link opens a page too.
+        assert jo.send("/me", **LINK | {"Sec_Fetch_Site": "same-site"}) == "Hello Jo"
+        for wrong in ({"Sec_Fetch_Dest": "iframe"}, {"Host": f"evil.example:{port}"}, {"Via": "1.1 x"}):
+            jo.send("/me", 401, **LINK | wrong)
 
         # The program sees one name. Another port, or the public name, is dropped.
         value = jo.jar[mark + "kscript"]
@@ -274,7 +353,7 @@ def main(cli, provider, root):
     assert SITE in lock and STAGING in lock
     for command, site in ((shop.vm(), SITE), (shop.built(), SITE), (shop.vm("staging"), STAGING), (shop.built("staging"), STAGING),
                           (shop.built("local"), SITE)):
-        serve(command, shop, lambda address, _: on_the_site(address, site, token))
+        serve(command, shop, lambda address, _: on_the_site(address, site, token, database))
     # The public address and localhost together, for a look before a release.
     serve(shop.vm("local"), shop, lambda address, _: on_localhost(address))
 

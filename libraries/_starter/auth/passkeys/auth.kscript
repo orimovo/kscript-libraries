@@ -44,10 +44,11 @@ fn shown(page: view.Html, cookie: string = "", status: http.StatusCode = http.ok
 
 // Gives the page to `page` with the person, or null, and the proof for its forms.
 fn visit(request: http.Request, code: string, page: fn(auth.User?, string, string): web.Response): web.Response {
-    // A link in a web mail. One button more, and the visit comes from this site.
-    if auth.fromLink(request) => return shown(pages.Continue(request.path, code))
     let who = auth.browser(request, guestSeconds: guestSeconds)
     if who.identity.state != auth.State.invalid => return page(who.identity.user, who.csrf, who.setCookie)
+    // A link in a web mail, for somebody who is not signed in. One button more, and
+    // the visit comes from this site.
+    if auth.fromLink(request) => return shown(pages.Continue(request.path, code))
     return shown(pages.Note("This page is too old", "Your sign-in ended or changed since you opened it.", "/account", "Go on"), who.setCookie, http.forbidden)
 }
 
@@ -71,14 +72,27 @@ fn signUp(request: http.Request, input: SignUp): routes.Redirect {
 fn signInForm(form: web.Form, request: http.Request): web.Response {
     return guest(request, auth.PasskeyUse.signIn, fn(csrf, options) => pages.SignIn(form, csrf, options))
 }
-fn openSignIn(request: http.Request): web.Response => signInForm(web.fill(), request)
+fn openSignIn(request: http.Request, code: string = ""): web.Response {
+    if code == "" => return signInForm(web.fill(), request)
+    return visit(request, code, fn(user, csrf, cookie) => user == null ? shown(pages.Confirm("Sign in", "/sign-in/mail", code, csrf), cookie)
+        : signOutFirst())
+}
 fn signIn(request: http.Request, input: Answer): routes.Redirect {
     let cookie = auth.browserPasskeyLogin(request, input.csrf, input.answer, ttlSeconds, idleSeconds: idleSeconds)?.setCookie ?? ""
     if cookie == "" => web.refuse("", "That did not work. Try again.")
     return routes.redirect(accountPage)->withCookie(cookie)
 }
 
-// A lost passkey. The mailed link works after a day, in the same browser.
+// A link by mail, for an address that nobody confirmed. It ends every passkey and
+// session that is there, because somebody else may have taken the address.
+fn signInByMail(request: http.Request, input: Code): web.Response {
+    let cookie = auth.loginWithCode(request, input.csrf, input.code, ttlSeconds, idleSeconds: idleSeconds) ?? ""
+    if cookie != "" => return routes.redirect(accountPage)->withCookie(cookie)->asResponse()
+    return shown(pages.Note("This link does not work here", "Open it in the browser that asked for it, or ask for a new one.", "/recover-account", "Ask for a new one"), status: http.forbidden)
+}
+
+// A lost passkey. The mailed link works after a day, in the same browser. While the
+// address is not confirmed, the mail has a link that signs in at once.
 fn signOutFirst(): web.Response => shown(pages.Note("Sign out first", "This page is for somebody who cannot sign in. Sign out, then open it again.", "/account", "Your account"))
 fn lostForm(form: web.Form, request: http.Request): web.Response {
     return visit(request, "", fn(user, csrf, cookie) => user == null ? shown(pages.Lost(form, csrf), cookie) : signOutFirst())
@@ -86,7 +100,7 @@ fn lostForm(form: web.Form, request: http.Request): web.Response {
 fn lost(request: http.Request, input: Lost): web.Response {
     let cookie = auth.requestPasskeyRecovery(request, input.csrf, input.address) ?? ""
     if cookie == "" => web.refuse("", "That did not work. Try again.")
-    return shown(pages.Note("Look in your mailbox", "If this address has an account, a link is on its way. It works after a day, in this browser only.", "/sign-in", "Sign in"), cookie)
+    return shown(pages.Note("Look in your mailbox", "If this address has an account, a link is on its way. It works in this browser only, and the mail says when.", "/sign-in", "Sign in"), cookie)
 }
 fn recoverForm(form: web.Form, request: http.Request): web.Response {
     let code = form->old("code")
@@ -195,7 +209,8 @@ routes {
     post("/sign-up", signUp)->refused(signUpForm)
     get("/sign-in", openSignIn)->name(signInPage)
     post("/sign-in", signIn)->refused(signInForm)
-    // The mailed links open these three.
+    post("/sign-in/mail", signInByMail)
+    // The mailed links open these three, and /sign-in.
     get("/recover-account", openRecover)
     post("/recover-account", recover)->refused(recoverForm)
     get("/stop-recovery", openStop)

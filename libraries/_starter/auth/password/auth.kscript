@@ -45,10 +45,11 @@ fn shown(page: view.Html, cookie: string = "", status: http.StatusCode = http.ok
 
 // Gives the page to `page` with the person, or null, and the proof for its forms.
 fn visit(request: http.Request, code: string, page: fn(auth.User?, string, string): web.Response): web.Response {
-    // A link in a web mail. One button more, and the visit comes from this site.
-    if auth.fromLink(request) => return shown(pages.Continue(request.path, code))
     let who = auth.browser(request, guestSeconds: guestSeconds)
     if who.identity.state != auth.State.invalid => return page(who.identity.user, who.csrf, who.setCookie)
+    // A link in a web mail, for somebody who is not signed in. One button more, and
+    // the visit comes from this site.
+    if auth.fromLink(request) => return shown(pages.Continue(request.path, code))
     return shown(pages.Note("This page is too old", "Your sign-in ended or changed since you opened it.", "/account", "Go on"), who.setCookie, http.forbidden)
 }
 

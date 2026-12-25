@@ -22,7 +22,7 @@ from urllib.parse import urlencode, urljoin, urlsplit
 from authenticator import Device
 import newer
 from passkeys import POLICY, PASSWORD, SITE, Provider, running
-from signed_in import Client, released, served
+from signed_in import LINK, Client, released, served
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -233,10 +233,16 @@ def with_passwords(address, provider, api):
     (message,) = provider.mails("verify")
     mailed = Person(address)
     mailed.jar = dict(jo.jar)
-    # Behind a link of a web mail the person looks signed out, so a button comes first.
-    mailed.open(link(message), Sec_Fetch_Site="cross-site", Sec_Fetch_Mode="navigate", Sec_Fetch_Dest="document")
-    assert mailed.has("/verify-address") and mailed.form("/verify-address")["method"] == "get"
-    mailed.fetch("/verify-address?" + urlencode(mailed.form("/verify-address")["fields"]))
+    # A link of a web mail finds the person signed in. Opening it confirms nothing.
+    mailed.open(link(message), **LINK)
+    assert mailed.form("/verify-address")["method"] == "post"
+    assert jo.open("/account", **LINK).has("/account/verify", "/sign-out") and not jo.cookies
+    # Somebody whose cookie stayed at home gets a button first, and no other cookie.
+    away = Person(address).open(link(message), **LINK)
+    assert away.form("/verify-address")["method"] == "get" and not away.cookies
+    away.jar = dict(jo.jar)
+    away.open("/verify-address?" + urlencode(away.form("/verify-address")["fields"]))
+    assert away.form("/verify-address")["method"] == "post"
     mailed.send_form("/verify-address")
     assert mailed.path == "/account" and not mailed.has("/account/verify")
     jo.open(link(message)).send_form("/verify-address", 403)
@@ -401,6 +407,7 @@ def with_passkeys(address, provider, api):
         assert call(address, "/api/me", token=token)[0] == 401
 
     recovery(address, provider, jo, laptop)
+    taken_address(address, provider)
 
 
 def signed_at(provider):
@@ -439,6 +446,42 @@ def recovery(address, provider, jo, laptop):
     assert jo.is_out()
     jo.send_form("/sign-in", answer=answer(jo, "/sign-in", new))
     jo.send_form("/account/delete")
+    assert provider.sql("SELECT 1 FROM users") == []
+
+
+def taken_address(address, provider):
+    """A stranger signs up with an address. Whoever reads its mail gets it back."""
+    device = Device(SITE)
+    stranger = Person(address).open("/sign-up")
+    stranger.send_form("/sign-up", address="al@example.test", name="Eve", answer=answer(stranger, "/sign-up", device))
+    assert stranger.path == "/account"
+    al = Person(address).open("/sign-up")
+    refused_page(al, "/sign-up", "\0", address="al@example.test", answer=answer(al, "/sign-up", Device(SITE)))
+    told = Person(address).open("/recover-account").send_form("/lost-passkey", address="nobody@example.test").text
+    al.open("/recover-account").send_form("/lost-passkey", address="al@example.test")
+    assert told == al.text
+    (message,) = provider.mails("sign-in")
+    # The link in another browser, and a scanner that only opens it.
+    Person(address).open(link(message)).send_form("/sign-in/mail", 403)
+    assert stranger.open("/account").path == "/account"
+    # From a web mail: a button first, then the same page.
+    al.open(link(message), **LINK)
+    al.open("/sign-in?" + urlencode(al.form("/sign-in")["fields"]))
+    al.send_form("/sign-in/mail")
+    assert al.path == "/account" and not al.has("/account/verify") and not al.has("/account/remove-passkey")
+    assert stranger.is_out()
+    refused_page(stranger, "/sign-in", "\0", answer=answer(stranger, "/sign-in", device))
+    mine = Device(SITE)
+    al.send_form("/account/add-passkey", name="Phone", answer=answer(al, "/account/add-passkey", mine))
+    provider.mails("passkey-added")
+    # The address is confirmed now, so the same page mails the slow link, and the passkey stays.
+    Person(address).open("/recover-account").send_form("/lost-passkey", address="al@example.test")
+    assert len(provider.mails("recover")) == 1 and not provider.mails("sign-in")
+    al.open("/sign-in").open("/account")
+    again = Person(address).open("/sign-in")
+    again.send_form("/sign-in", answer=answer(again, "/sign-in", mine))
+    assert again.path == "/account"
+    again.send_form("/account/delete")
     assert provider.sql("SELECT 1 FROM users") == []
 
 
