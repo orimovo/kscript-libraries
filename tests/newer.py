@@ -1,8 +1,9 @@
 """Tests of packages that need the next KScript release.
 
-kscript/orm and kscript/database say so with a "kscript" range. Their tests are
-skipped on an older compiler. A branch of kscript-lang understands them before
-its version number changes, so ask the compiler and not its number.
+Their tests are skipped on an older compiler. A branch of kscript-lang
+understands them before its version number changes, so ask the compiler and not
+its number. For the same reason no package here has a "kscript" range: the
+catalogue would leave it out until after the release that should bring it.
 """
 
 import json
