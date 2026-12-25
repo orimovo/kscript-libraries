@@ -38,7 +38,7 @@ assert(note.text == "it's \\ new")
 let tag = Tag->create(name: "t")
 assert(Book->link(dune.id, .tags, tag.id) and Book->link(emma.id, .tags, tag.id))
 
-fn count(table: string): int => sql.query("SELECT COUNT(*) AS n FROM " + table).rows[0].n
+fn count(answer: sql.Rows): int => answer.rows[0].n
 fn stays(id: int): bool {
     let done = Book->delete(id) catch Conflict => return true
     return false
@@ -47,8 +47,8 @@ fn stays(id: int): bool {
 // links with either side. setNull: the field becomes empty.
 assert(stays(emma.id) and Book->find(emma.id) != null)
 assert(Note->delete(note.id) and Book->delete(emma.id))
-assert(Author->find(ada.id)?.best_id == null and count("book_tag") == 1)
-assert(Author->delete(ada.id) and Book->find(dune.id) == null and count("book_tag") == 0)
+assert(Author->find(ada.id)?.best_id == null and count(sql.query("SELECT COUNT(*) AS n FROM book_tag")) == 1)
+assert(Author->delete(ada.id) and Book->find(dune.id) == null and count(sql.query("SELECT COUNT(*) AS n FROM book_tag")) == 0)
 assert(Author->find(eve.id)?.chief_id == null and Tag->find(tag.id) != null)
 
 // Rows that point to each other do not stop a rollback.

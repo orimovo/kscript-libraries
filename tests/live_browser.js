@@ -2,7 +2,9 @@
 // server and the client are the real ones. Delays and lost answers are made on
 // the wire. BROWSERS picks from chromium, firefox and webkit.
 const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
+const http = require("node:http");
 const path = require("node:path");
 const playwright = require("playwright");
 
@@ -19,21 +21,79 @@ async function until(check, what) {
     assert.fail(what);
 }
 
+// What the pages of a case asked and got, told when the case fails: a load that
+// times out says nothing about where it stopped.
+const trail = [];
+let last;
+function record(page, id) {
+    last = page;
+    const note = what => trail.push(`${new Date().toISOString()} page ${id}: ${what}`);
+    const asked = request => `${request.method()} ${request.url()}`;
+    page.on("request", request => note(`asks ${asked(request)}`));
+    page.on("response", response => note(`answered ${response.status()} ${asked(response.request())}`));
+    page.on("requestfinished", request => note(`finished ${asked(request)}`));
+    page.on("requestfailed", request => note(`failed ${asked(request)}: ${request.failure()?.errorText}`));
+    page.on("framenavigated", frame => note(`navigated to ${frame.url()}`));
+    page.on("domcontentloaded", () => note("domcontentloaded"));
+    page.on("load", () => note("load"));
+    page.on("console", message => note(`console: ${message.text()}`));
+}
+
+// What the document says of itself, whatever Playwright has heard of it.
+const itself = page => Promise.race([
+    page.evaluate(() => [location.href, document.readyState]).catch(error => [error.message]),
+    new Promise(done => setTimeout(done, 3000, ["no answer in 3 s"]).unref()),
+]);
+
+// Whether the server answers right now, and on Linux what its connections hold:
+// bytes that wait in Recv-Q of its side have arrived and were not read.
+async function told() {
+    console.error(trail.slice(-60).join("\n"));
+    const answer = await new Promise(done => {
+        const asked = http.get(origin + "/text", reply => { reply.resume(); done(reply.statusCode); });
+        asked.setTimeout(5000, () => asked.destroy(new Error("no answer in 5 s")));
+        asked.on("error", error => done(error.message));
+    });
+    console.error("the server, asked now:", answer);
+    if (last && !last.isClosed()) console.error("the page, asked now:", last.url(), await itself(last));
+    if (process.platform === "linux") {
+        const port = new URL(origin).port;
+        const lines = String(spawnSync("ss", ["-tanpo"]).stdout ?? "").split("\n");
+        console.error(lines.filter(line => line.includes(`:${port}`)).join("\n"));
+    }
+}
+
+let pages = 0;
+
 // Without the client, a click or a key that sends a form loads another page. A key
 // does not wait for it, so nothing is asked of the page before the new one is there.
 const loads = (page, act) => Promise.all([page.waitForEvent("load"), act()]);
 
-async function open(browser, at, options) {
+async function open(browser, at, options, again = true) {
     const context = await browser.newContext(options);
     context.setDefaultTimeout(8000);
     const page = await context.newPage();
+    record(page, ++pages);
     page.faults = [];
     page.posts = [];
     page.on("pageerror", error => page.faults.push(String(error)));
     // Firefox asks for an icon by itself, which the policy refuses.
     page.on("console", message => { if (/Content.Security.Policy/i.test(message.text()) && !message.text().includes("/favicon.ico")) page.faults.push(message.text()); });
     page.on("request", request => { if (request.method() === "POST") page.posts.push(request); });
-    await page.goto(origin + at);
+    try {
+        await page.goto(origin + at);
+    } catch (error) {
+        // Playwright's Firefox now and then misses the first load of a new page:
+        // the document is there and complete, and Playwright has not heard of
+        // the navigation, or of its load only. That page stays so, and another
+        // one does the case. A document is complete only after it has loaded, so
+        // a page that the server did not answer, or did not finish, still fails.
+        const [href, state] = await itself(page);
+        if (!again || href !== origin + at || state !== "complete") throw error;
+        console.log("Playwright missed a load, so the page is opened again", { at });
+        await context.close();
+        return open(browser, at, options, false);
+    }
     return page;
 }
 
@@ -326,7 +386,8 @@ async function plain(browser, scripts) {
             // One run says everything that fails.
             for (const [what, run] of Object.entries(cases)) {
                 if (process.env.CASES && !process.env.CASES.split(",").includes(what)) continue;
-                await run(browser, name).catch(error => { failed = true; console.error(`${name}, ${what}:`, error); });
+                trail.length = 0;
+                await run(browser, name).catch(async error => { failed = true; console.error(`${name}, ${what}:`, error); await told(); });
             }
         } finally {
             await browser.close();

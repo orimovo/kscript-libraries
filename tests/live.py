@@ -503,7 +503,7 @@ def main():
                                          ("built", [exe, "--serve", "--listen", "127.0.0.1:0"], root, [])):
             kept = root / ("files-" + kind)
             kept.mkdir()
-            with listening([*command, "--write", kept, "--read", kept, *last], cwd) as (_, address):
+            with listening([*command, "--write", kept, "--read", kept, *last], cwd) as (server, address):
                 site = Site(address)
                 seals(site)
                 policies(site)
@@ -516,7 +516,13 @@ def main():
                 sent(site, kept)
                 parts(site)
                 if options.browser:
-                    browser(address, kept)
+                    try:
+                        browser(address, kept)
+                    except subprocess.SubprocessError:
+                        print("server exit code:", server.poll(), flush=True)
+                        server.kill()
+                        print("server said:", server.stderr.read()[-20_000:].decode(errors="replace"), flush=True)
+                        raise
             print(kind, "passed")
         renewed(cli, root)
         # With the line of the readme the client also runs on a page that has only links.

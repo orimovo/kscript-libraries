@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "kscript/sql",
   "kind": "library",
-  "version": "0.1.0-rc.11",
+  "version": "0.1.0-rc.12",
   "exports": { ".": "src/index.kscript" },
   "parts": ["src/types.kscript"],
   "dependencies": { "kscript/service": { "shared": true } },

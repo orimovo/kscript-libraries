@@ -116,9 +116,11 @@ assert(statements("postgres", migrations) == postgres)
 let dialect = sql.dialect()
 let old = dialect == "sqlite" ? sqlite : postgres
 let plan = migration.plan(migrations, dialect)
-fn authors(text: string): sql.Migration => sql.migration(1, [text], ["DROP TABLE authors"])
-assert(sql.migrate([authors(old[0]), sql.migration(2, old->slice(6, 9), [old[9]])]).version == 2)
-let after = [authors(Author->schema(dialect)), sql.migration(2, plan[0].up, plan[0].down), sql.migration(3, plan[2].up, plan[2].down)]
+// SQL that the model or the plan built goes in a migration value made by hand: sql.migration()
+// takes only written SQL.
+fn authors(text: string): map => {version: 1, up: [text], down: ["DROP TABLE authors"]}
+assert(sql.migrate([authors(old[0]), {version: 2, up: old->slice(6, 9), down: [old[9]]}]).version == 2)
+let after = [authors(Author->schema(dialect)), {version: 2, up: plan[0].up, down: plan[0].down}, {version: 3, up: plan[2].up, down: plan[2].down}]
 assert(sql.migrate(after).version == 3 and sql.verify(after).ok)
 sql.execute("INSERT INTO authors (id, name, address) VALUES (1, 'Ada', 'ada@example.com')")
 assert(sql.query("SELECT address, age FROM authors").rows == [{address: "ada@example.com", age: null}])

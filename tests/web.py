@@ -164,6 +164,15 @@ def exchange(command, cwd, cases, error=None):
             assert server.returncode == 0 and not err, (out, err)
 
 
+def upgrades(command, cwd):
+    """A program without a socket takes no `Upgrade`."""
+    for protocol in (b"websocket", b"h2c"):
+        head = GET + HOST + b"Upgrade: " + protocol + b"\r\nConnection: Upgrade\r\n\r\n"
+        with listening(command, cwd) as (server, address):
+            assert send(address, head).startswith(b"HTTP/1.1 400 "), protocol
+            server.communicate(timeout=8)
+
+
 def persistent(command, cwd):
     with listening(command, cwd) as (server, address):
         verify(send(address, OK.replace(b"GET ", b"HEAD ")), 200, PAGE,
@@ -295,6 +304,7 @@ def check(kscript, root):
         granted = [*server, "--read", data, *flags]
         for case in CASES:
             exchange(granted, cwd, [case])
+        upgrades(granted, cwd)
         exchange(granted, cwd, [(GET, None)], error="KS_STREAM")
         exchange(granted, cwd, [(GET + b"Host: \xff\r\n\r\n", None)], error="KS_UTF8")
         persistent([*server, "--read", data, "--serve", *flags], cwd)

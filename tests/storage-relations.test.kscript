@@ -112,12 +112,11 @@ assert(Post->with([.desk])->find(2) != null)
 
 // However many rows there are, none is left out and the order holds, over
 // more owners than one statement can bind and more rows than one answer holds.
-fn fill(columns: string, ids: list, row: fn(int): string, size: int = 400): bool {
-    for part in ids->chunk(size) { assert(sql.execute("INSERT INTO " + columns + " VALUES " + part->map(fn(id: int) => row(id))->join(", ")).ok) }
-    return true
-}
-assert(fill("posts (id, author_id, title, rank)", 1001..1701, fn(id: int): string => "({id}, 3, 't', " + (id->modFloor(3) == 0 ? "NULL" : "{id->modFloor(7)}") + ")"))
-assert(fill("notes (id, post_id, text)", 1001..5701, fn(id: int): string => "({id}, {id < 5001 ? 1001 : id - 4000}, 'n')"))
+// The rows come from the database itself: every number below ten thousand.
+const NUMBERS: string = "WITH d(i) AS (VALUES (0), (1), (2), (3), (4), (5), (6), (7), (8), (9)), n(id) AS (SELECT a.i * 1000 + b.i * 100 + c.i * 10 + e.i FROM d a, d b, d c, d e) "
+fn filled(done: sql.Mutation): bool => done.ok
+assert(filled(sql.execute("INSERT INTO posts (id, author_id, title, rank) " + NUMBERS + "SELECT id, 3, 't', CASE WHEN id % 3 = 0 THEN NULL ELSE id % 7 END FROM n WHERE id >= 1001 AND id <= 1700")))
+assert(filled(sql.execute("INSERT INTO notes (id, post_id, text) " + NUMBERS + "SELECT id, CASE WHEN id < 5001 THEN 1001 ELSE id - 4000 END, 'n' FROM n WHERE id >= 1001 AND id <= 5700")))
 let many = User->with([.posts], from: Post->orderBy(.rank, desc)->orderBy(.title))->with([.posts.notes])->find(3) ?? throw NotFound "No user"
 let rows = many.posts->all()
 assert(rows.length == 700 and ids(rows)->unique().length == 700)
@@ -127,11 +126,11 @@ assert(rows->map(fn(row) => row.notes->all().length)->sum() == 4700)
 for row in rows { if row.id == 1001 { assert(ids(row.notes->all()) == [1001..5001, [5001]]->flatten()) } }
 // Up to 1 MiB. Past it the read fails instead of leaving rows out.
 let wide = "x"->repeat(4000)
-assert(fill("notes (id, post_id, text)", 7001..7201, fn(id: int): string => "({id}, 5, '{wide}')", size: 15))
+assert(filled(sql.execute("INSERT INTO notes (id, post_id, text) " + NUMBERS + "SELECT id, 5, CAST($1 AS TEXT) FROM n WHERE id >= 7001 AND id <= 7200", params: [wide])))
 let heavy = Post->with([.notes])->find(5) ?? throw NotFound "No post"
 assert(heavy.notes->all().length == 200)
 assert(Note->with([.post])->where(post_id: 5)->rows(100)->filter(fn(note) => note.post->one()?.id != 5) == [])
-assert(fill("notes (id, post_id, text)", 7201..7301, fn(id: int): string => "({id}, 5, '{wide}')", size: 15))
+assert(filled(sql.execute("INSERT INTO notes (id, post_id, text) " + NUMBERS + "SELECT id, 5, CAST($1 AS TEXT) FROM n WHERE id >= 7201 AND id <= 7300", params: [wide])))
 fn tooMuch(): bool {
     let post = Post->with([.notes])->find(5) catch Unavailable => return err.code == "sql_limit"
     return false
