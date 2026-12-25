@@ -175,8 +175,10 @@ def records(site):
     """A press reaches the record that the person saw, or nothing."""
     page = site.ask("/records?ids=1-2-3")[2]
 
-    def press(call, status, page=page, name="record-1", ids="1-2-3", likes=0):
-        got, _, answer = site.press(page, name, call, path=f"/records?ids={ids}&likes={likes}")
+    assert "4711" not in page
+
+    def press(call, status, page=page, name="record-1", ids="1-2-3", likes=0, code="4711"):
+        got, _, answer = site.press(page, name, call, path=f"/records?ids={ids}&likes={likes}&code={code}")
         assert got == status, (call, ids, got)
         return answer
 
@@ -185,7 +187,10 @@ def records(site):
     assert "erased 1" in press("erase", 200, likes=5)
     for ids in ("7-1-2-3", "2-3"):
         assert "erased" not in press("erase", 409, ids=ids)
+    # A hidden value is signed too, and nobody can read it in the page.
+    assert "Inside" not in press("unlock", 409, code="4712")
     inside = press("unlock", 200)
+    assert state(inside, "record-1") == {"open": True} and inside.count("4711") == inside.count("&amp;code=4711")
     assert re.findall(r"Inside \d", inside) == ["Inside 1"]
     for name in ("record-1", "record-2"):
         assert "Inside" not in press("erase", 409 if name == "record-1" else 200, page=inside, name=name, ids="4-2-3")

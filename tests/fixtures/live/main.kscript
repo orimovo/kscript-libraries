@@ -129,17 +129,18 @@ fn photos() => ```html
 component Record {
     id: int
     likes: int
+    code: hidden string
     open: bool = false
     done: string = ""
     action erase() => {done: "erased {id}"}
-    action unlock() => {open: true}
+    action unlock() => {open: code->reveal() != ""}
     ```html
     <p>{open ? "Inside {id}" : "Closed"} {likes} {done} <button on:click={erase}>Erase</button> <button on:click={unlock}>Open</button></p>
     ```
 }
 
-fn records(ids: string = "1-2-3", likes: int = 0) => ```html
-    <k:for one in ids->split("-")>{Record(id: one->toInt(), likes: likes)}</k:for>
+fn records(ids: string = "1-2-3", likes: int = 0, code: string = "4711") => ```html
+    <k:for one in ids->split("-")>{Record(id: one->toInt(), likes: likes, code: code)}</k:for>
 ```
 
 // The next record is in the place of the one that an action removed.
