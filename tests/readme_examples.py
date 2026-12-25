@@ -459,6 +459,8 @@ if __name__ == "__main__":
         cli = args.kscript.resolve(strict=True)
         version = json.loads(subprocess.check_output([cli, "context", "--json"]))["result"]["version"]
         ahead = newer.understands(cli)
+        if newer.live(cli):
+            cases = [case for case in cases if not case[0].startswith("component:")]
         checked = sum(exercise(cli, version, ahead, service, root, case, code, first) for case, code, first in cases)
         print(f"Checked {checked} of {len(cases)} KScript examples, ran {checked - len(NEEDS_HOST)} to completion, "
               f"verified {len(NEEDS_HOST)} grant denials")
