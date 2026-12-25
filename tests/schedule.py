@@ -288,7 +288,8 @@ def exercise(cli, provider, root, address, native):
             code = code or 1
         assert code == 1 and {"digest", "clean", "breaks"} <= set(seen), (code, seen)
         time.sleep(1.1)
-        # The end of a round is no end: whoever started it starts the next.
+        # The end of a round is no end: whoever started it starts the next. A built program does
+        # that itself while there are tasks to run, so only `kscript run` shows the code.
         if not native:
             assert words(native)[0] == 75
         assert ask("stop", native) == ["true false"]
