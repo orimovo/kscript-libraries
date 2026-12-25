@@ -20,7 +20,7 @@ echo random.uuidFor("joan@example.com", namespace: shop)   // the same every tim
 | `between(from, to)` | An `int`, each as likely. Bounds up to 9007199254740992 either way, else `RandomRange` |
 | `uuid()` | A `uuid`, version 4 |
 | `uuid7()` | A `uuid`, version 7: it starts with the time, so later ones sort later. Good as a database key |
-| `uuidFor(name, namespace:)` | A `uuid`, version 8: the same for the same name in the same space, from SHA-256 |
+| `uuidFor(name, namespace:)` | A `uuid`, version 8: the same for the same name in the same space, from SHA-256. A name above 4,096 bytes throws `NameTooLong` |
 
 | Rule | Detail |
 | --- | --- |

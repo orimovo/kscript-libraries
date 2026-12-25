@@ -161,10 +161,15 @@ fn sha256(input: list<int>): list<int> {
     return digest
 }
 
+/// A name for `uuidFor` above 4,096 bytes.
+export error NameTooLong { bytes: int }
+
 /// The same id every time for the same name in the same space: a UUID of
 /// version 8 from SHA-256, as the example of RFC 9562 makes it. Nothing in it
 /// is random, and it does not hide the name from somebody who can guess it.
 export fn uuidFor(name: string, namespace: uuid): uuid {
+    let size = name->toBytes().length
+    if size > 4096 => throw NameTooLong(message: "A name is at most 4,096 bytes", bytes: size)
     var input: list<int> = []
     let letters = "{namespace}"->replace("-", "")
     var at = 0

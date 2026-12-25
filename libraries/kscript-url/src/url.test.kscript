@@ -119,3 +119,85 @@ fn testPaths() {
     assert(not url.within("/files/../etc", "/files"))
     assert(not url.within("files/a", "/files"))
 }
+
+// An `xn--` label stands for letters outside ASCII, so one that spells ASCII is
+// no name. It would read as another domain.
+fn testEncodedLabels() {
+    assert(url.domain("xn--paypal-.com") == null)
+    assert(url.domain("a.xn--apple-.com") == null)
+    assert(url.read("https://xn--paypal-.com/login") == null)
+    assert(url.domain("xn--wca.example") == null)
+    assert(url.domain("xn--bucher-xyd.example") == null)
+    assert(url.domain("xn--qlg.example")?.unicode == "ệ.example")
+}
+
+fn testMarks() {
+    for row in [["हिन्दी.भारत", "xn--j2bd4cyah0f.xn--h2brj9c"], ["ไทย.example", "xn--o3cw4h.example"],
+                // The Thai vowel is written as its two parts, as a browser writes it.
+                ["น้ำ.example", "xn--q3c4c8cq.example"], ["கூகுள்.example", "xn--clca4g7bd3e.example"],
+                // Letters and marks written apart are put together first.
+                ["bu\u0308cher.example", "xn--bcher-kva.example"], ["BU\u0308CHER.example", "xn--bcher-kva.example"],
+                ["e\u0323\u0302.example", "xn--qlg.example"],
+                ["\u1112\u1161\u11AB\u1100\u1173\u11AF.example", "xn--bj0bj06e.example"]] {
+        assert(url.domain(row[0])?.name == row[1])
+    }
+    assert(url.domain("bu\u0308cher.example")?.unicode == "bücher.example")
+    assert(url.read("http://bu\u0308cher.example/")?.host == "xn--bcher-kva.example")
+    // A mark cannot start a label, and a variation selector or a ring round a letter is no part of a name.
+    for text in ["\u0308a.example", "a.\u0E49.example", "a\uFE0F.example", "a\u20DD.example", "a\u200D.example",
+                 "a\u034F.example"] {
+        assert(url.domain(text) == null)
+    }
+}
+
+// A `%` that is no escape could join with a decoded one into a new escape.
+fn testStrayPercent() {
+    for text in ["http://h.test/a/%%32%45%%32%45/b", "http://h.test/?x=%%32%46", "http://h.test/#%%34%31",
+                 "http://h.test/%2%32", "http://h.test/%", "http://h.test/%%", "http://h.test/?a=%4"] {
+        assert(url.read(text) == null)
+    }
+    let link = page("http://h.test/100%25?x=%25%32%46#%2e%25")
+    assert(link.href == "http://h.test/100%25?x=%252F#.%25")
+    assert(url.read(link.href)?.href == link.href)
+}
+
+// The name of the error that a call throws.
+fn tooLong(call: function): bool {
+    try {
+        call()
+    } catch url.UrlTooLong {
+        return true
+    }
+    return false
+}
+
+fn testLength() {
+    let long = "é"->repeat(5001)
+    assert(url.read("http://h.test/?x=" + long) == null)
+    assert(url.read("http://h.test/" + long) == null)
+    let fits = page("http://h.test/?x=" + "é"->repeat(1300))
+    assert(fits->param("x") == "é"->repeat(1300))
+    assert(page("http://h.test/?" + "&"->repeat(8000))->param("x") == null)
+    let link = page("http://h.test/")
+    assert(tooLong(fn() => link->with(query: {q: long})))
+    assert(tooLong(fn() => link->with(query: {q: "a"->repeat(1000000)})))
+    assert(tooLong(fn() => link->with(query: {q: "é"->repeat(400000)})))
+    assert(tooLong(fn() => link->with(query: {tag: "a"->repeat(9000)->chars()})))
+    assert(tooLong(fn() => link->with(fragment: "a"->repeat(1000000))))
+    assert(tooLong(fn() => link->with(query: {q: "a"->repeat(8200)})))
+    assert(link->with(query: {q: "a"->repeat(8000)}).href.length == 8017)
+    assert(link->join("a"->repeat(1048570)) == null)
+    assert(link->join("?" + "é"->repeat(5000)) == null)
+}
+
+// A character that a browser writes another way is refused, so a name is never
+// read here as one domain and there as another.
+fn testMappedCharacters() {
+    for text in ["¹²⁷.⁰.⁰.¹", "①.example", "ﬁle.example", "ǉ.example", "ſ.example", "µ.example",
+                 "ῃ.example", "α\u0345.example", "ᾳ.example", "ｅxample.com"] {
+        assert(url.domain(text) == null)
+    }
+    assert(url.read("http://①.example/") == null)
+    assert(url.domain("ß.example")?.name == "xn--zca.example")
+    assert(url.domain("λόγος.example")?.name == "xn--oxapnm1c.example")
+}

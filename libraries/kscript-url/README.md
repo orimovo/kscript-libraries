@@ -24,12 +24,12 @@ if link != null {
 | --- | --- |
 | `http`, `https`, `ws`, `wss`, `ftp`, `ftps` | Other schemes, `javascript:` among them, and addresses without `//` |
 | Domain names, `bücher.example`, IPv4, `[IPv6]` | A name and password, short or hexadecimal forms of IPv4 |
-| Letters outside ASCII in the path, which it escapes | Spaces, backslashes, control characters, a `%` that is no escape |
+| Letters outside ASCII in the path, which it escapes | Spaces, backslashes, control characters, a `%` that is no escape, an address above 8,192 characters |
 
 | Call | Gives |
 | --- | --- |
 | `link->param(name)` | The first value as text, `+` read as a space, or `null` |
-| `link->with(query:, fragment:)` | Parameters replaced or added. A list is written once for each item, `null` takes one out |
+| `link->with(query:, fragment:)` | Parameters replaced or added. A list is written once for each item, `null` takes one out. A result above 8,192 characters throws `UrlTooLong` |
 | `link->without(query:, fragment:)` | Without these parameters, and without the fragment when `fragment` is true |
 | `link->join(text)` | Where a link on that page leads, or `null` |
 
@@ -55,7 +55,12 @@ if books != null {
 | `unicode` | The form that people read |
 | `isSubdomain(of)` | Below, not equal: `badexample.com` is not below `example.com` |
 
-Names are compared after small letters and punycode only. There is no compatibility mapping, and full-width letters are refused.
+Names are made small, their letters and marks are put together (NFC), and they are compared as punycode.
+
+- `null`: a character that a browser writes another way (`¹`, `ﬁ`, `ｅ`), an `xn--` label that spells ASCII or is not in that form, and a mark that starts a label.
+- The Thai and Lao vowel am (`ำ`) is written as its two parts, as a browser does.
+- ⚠️ No check of right-to-left mixing: a browser refuses some names that are read here.
+- `src/unicode.kscript` is made by `tools/generate.py` from Python's Unicode data.
 
 ## Paths
 

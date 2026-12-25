@@ -58,3 +58,15 @@ fn testIdsFromNames() {
     }
     assert(random.uuidFor("a", namespace: dns) != random.uuidFor("a", namespace: random.uuid()))
 }
+
+fn testLongNames() {
+    let space: uuid = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+    let most: uuid = "463f4794-2197-8861-897c-6e6592aad932"
+    assert(random.uuidFor("x"->repeat(4096), namespace: space) == most)
+    var refused = 0
+    for name in ["x"->repeat(4097), "é"->repeat(2049), "é"->repeat(5001)] {
+        try { echo random.uuidFor(name, namespace: space) } catch random.NameTooLong { refused += 1 }
+    }
+    try { echo random.uuidFor("x"->repeat(1000000), namespace: space) } catch random.NameTooLong { refused += 1 }
+    assert(refused == 4)
+}
