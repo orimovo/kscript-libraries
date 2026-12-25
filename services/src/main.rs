@@ -17,6 +17,7 @@ mod state;
 mod storage;
 mod tables;
 mod tasks;
+mod visits;
 mod wire;
 
 use serde::Deserialize;
@@ -58,6 +59,8 @@ struct Config {
     ai: Option<ai::Settings>,
     /// Without it `kscript-services-state.sqlite` beside the program.
     state: Option<String>,
+    /// Without it `kscript-services-visits.sqlite` beside the program.
+    visits: Option<String>,
     #[serde(deserialize_with = "object")]
     codes: Option<identity::Lifetimes>,
     #[serde(deserialize_with = "object")]
@@ -116,6 +119,7 @@ struct Services {
     mail: mail::Mail,
     ai: ai::Ai,
     tasks: tasks::Tasks,
+    visits: visits::Visits,
 }
 
 fn config(path: &Path) -> Result<Config, &'static str> {
@@ -179,6 +183,7 @@ impl Services {
         let mut paths = std::collections::HashSet::new();
         for file in [
             c.state.as_ref(),
+            c.visits.as_ref(),
             c.identity.as_ref(),
             c.jobs.as_ref(),
             c.database.as_ref(),
@@ -228,6 +233,7 @@ impl Services {
             mail,
             ai,
             later,
+            visits: visits::Visits::new(c.visits.unwrap_or_default().into()),
             tasks: tasks::Tasks::default(),
             jobs: c
                 .jobs
@@ -315,6 +321,7 @@ impl Services {
             "mail" => self.mail.call(args, &mut self.tasks, self.jobs.as_mut()),
             "ai" => self.ai.call(args),
             "task" => self.tasks.call(args),
+            "visit" => self.visits.call(args),
             _ => Err("denied"),
         }
     }
@@ -396,8 +403,11 @@ fn run() -> Result<(), &'static str> {
         .map_err(|_| "configuration")?
         .with_file_name("kscript-services.json");
     let mut settings = config(&path)?;
-    let beside = || path.with_file_name("kscript-services-state.sqlite").display().to_string();
-    settings.state.get_or_insert_with(beside);
+    let beside = |name| path.with_file_name(name).display().to_string();
+    let state = &mut settings.state;
+    state.get_or_insert_with(|| beside("kscript-services-state.sqlite"));
+    let visits = &mut settings.visits;
+    visits.get_or_insert_with(|| beside("kscript-services-visits.sqlite"));
     let mut services = Services::open(settings)?;
     serve(io::stdin(), io::stdout().lock(), &mut services)
 }

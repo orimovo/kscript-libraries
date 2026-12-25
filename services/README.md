@@ -46,6 +46,7 @@ Create `kscript-services.json` alongside that executable. Use a private director
 | `ai` | [Models, keys and limits](#ask-a-model). Without it only a test has answers |
 | `accountMail` | [Links by mail](#mail-links-to-people) to sign in, confirm or change an address, and reset a password. Requires `recoveryOutbox` |
 | `state` | File for what the provider keeps itself, such as mail for a worker and questions to a model. Default: `kscript-services-state.sqlite` beside the executable, made on first use |
+| `visits` | File for what [`kscript/session`](../libraries/kscript-session/README.md) keeps for visitors. Default: `kscript-services-visits.sqlite` beside the executable, made on the first value |
 | `codes` | How long each mailed code works, in seconds |
 | `tokens` | The [longest life of a named token](#limit-how-long-tokens-last). Requires `identity` |
 | `accounts` | [Powers over every account](#give-an-application-powers-over-accounts) for one application. Requires `identity` |

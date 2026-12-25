@@ -541,13 +541,44 @@ fn cookieLines(cookies: list<Cookie>): string {
         // The kscript/oidc session. Its login cookie must stay Lax.
         if name == "__Host-oidc-session" and strictSessions() { site = SameSite.Strict }
         let hidden: bool = cookie.httpOnly ?? true
-        var line = "Set-Cookie: {name}={value}; Path=/; Max-Age={age}; Secure; SameSite={site}"
+        let plain = cookie.secure == false
+        if plain and not isDeveloping() => throw HttpResponse "A cookie without Secure is for developing on this computer"
+        var line = "Set-Cookie: {name}={value}; Path=/; Max-Age={age}{plain ? "" : "; Secure"}; SameSite={site}"
         if hidden { line += "; HttpOnly" }
         if domain != "" { line += "; Domain={domain}" }
         lines += line + "\r\n"
     }
     return lines
 }
+
+/// Adds a cookie to the answer of this request, whichever function sends it. A
+/// later one with the same name and domain takes its place, and a server error
+/// sends none. At most 8. Throws once the answer has been sent.
+export fn addCookie(cookie: Cookie) {
+    let line = cookieLines([cookie])
+    if not hostCookie("{cookie.name};{cookie.domain ?? ""}", line) => throw HttpResponse "No cookie can be added: the answer has been sent, or has 8 already"
+}
+
+/// Whether this request can still be answered.
+@internal
+export fn isOpen(): bool => hostCookie("", "")
+
+/// The value of a cookie of this request. Null when it is missing or came twice.
+export fn cookie(self: Request, name: string): string? {
+    var found: string? = null
+    for part in self.headers->get("cookie", "")->split(";") {
+        let pair = part->trim()
+        if pair->startsWith(name + "=") {
+            if found != null => return null
+            found = pair->slice(name.length + 1)
+        }
+    }
+    return found
+}
+
+/// Whether the person who writes this site is asking, on the same computer.
+/// Never true for a built program.
+export fn isDeveloping(): bool => hostNote("", false)
 
 // What every reply says after its status line. The caller adds what describes
 // its own body. The answer's own header comes before one of kscript.json.
@@ -561,7 +592,7 @@ fn opening(request: Request, status: StatusCode, headers: map, frame: string, se
         let given: list = own->get(name, null) ?? site->get(name, ["", strict])
         return given[1]
     }
-    let extra = cookieLines(cookies)
+    let extra = hostCookies() + cookieLines(cookies)
     var cache = chosen("cache-control", "no-store")
     // A shared cache must never store a reply that sets a cookie.
     if (extra != "" or setCookie != "") and not cache->contains("no-store") and not cache->startsWith("private") {

@@ -61,6 +61,23 @@ class App:
             self.write(name, text)
         self.manifest()
 
+    def allow(self, slug, **rights):
+        """Adds a package with rights of its own."""
+        shutil.copytree(SOURCE / ("kscript-" + slug), self.root / ("kscript-" + slug), dirs_exist_ok=True)
+        self.dependencies["kscript/" + slug] = {"path": "kscript-" + slug, **rights}
+
+    def provider(self, services, **settings):
+        """A provider of its own, and the flags that give it to the site."""
+        folder = self.root.parent / "provider"
+        folder.mkdir(mode=0o700)
+        program = folder / Path(services).name
+        shutil.copy2(services, program)
+        program.chmod(0o700)
+        config = folder / "kscript-services.json"
+        config.write_text(json.dumps(settings))
+        config.chmod(0o600)
+        return ["--service", program]
+
     def write(self, name, text):
         path = self.root / name
         path.parent.mkdir(parents=True, exist_ok=True)

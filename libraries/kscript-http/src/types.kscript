@@ -2,9 +2,10 @@ export type StatusCode with [int] { min: 100, max: 599 }
 export enum Method { GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS }
 export enum SameSite { Strict, Lax }
 export type CookieAge with [int] { min: 0, max: 31536000 }
-// Secure and Path=/ are always set. sameSite defaults to Strict and httpOnly
+// Path=/ is always set, and so is Secure: `secure: false` is only for a browser
+// on this computer while developing. sameSite defaults to Strict and httpOnly
 // to true. A domain must be listed in the root manifest's http.cookieDomains.
-export interface Cookie { name: string, value: string, maxAge: CookieAge, sameSite?: SameSite, httpOnly?: bool, domain?: string }
+export interface Cookie { name: string, value: string, maxAge: CookieAge, sameSite?: SameSite, httpOnly?: bool, domain?: string, secure?: bool }
 /// A file below the `--read` folder, from `file(name)`. It is sent only while
 /// it still has this size and age.
 export struct File {
