@@ -31,8 +31,6 @@ CALLS = [
     ('settings->delete(".kscript-app")', "KS_GRANT"),
     ('settings->write(".KScript-App", "x")', "KS_GRANT"),
     ('settings->delete("")', "KS_GRANT"),
-    ('io.app("home")', "KS_ARGUMENT"),
-    ('io.app("../data")', "KS_ARGUMENT"),
     # Each kind has a folder, and the granted one is not among them.
     ('settings->write("a", "settings")\nio.app("data")->write("a", "data")\nio.writeText("a", "granted")\n'
      'echo settings->read("a")\necho io.app("data")->read("a")\necho io.readText("a")\necho io.app("cache")->exists("a")', "settings\ndata\ngranted\nfalse"),
@@ -148,6 +146,33 @@ def rights(test):
     expect(test.run(app, test.kscript, "main.kscript", FLAG), "KS_CALL")
 
 
+def kinds(test):
+    """One of the five. Another one is found before the program runs."""
+    def go(source):
+        return test.run(test.app(source, project("acme/notes")), test.kscript, "main.kscript", FLAG)
+
+    expect(go('echo io.app(config).path == io.app("config").path'), "true")
+    for kind in ('"home"', '"../data"', '""', "home"):
+        done = go(f"io.app({kind})")
+        assert "KS_NAME" in done.stderr + done.stdout if kind == "home" else "KS_ENUM" in done.stderr + done.stdout, done
+        assert not test.data.exists()
+    expect(go('io.app("DATA"->lower())\nio.app("DATA"->lower() + "/..")'), "KS_ENUM")
+
+
+def together(test):
+    """Many starts at once: none stops another, and no line is lost."""
+    source = SETTINGS + 'settings->append("log", "x\\n")\nsettings->replace("one", "new")\necho settings->read("one")'
+    app = test.app(source, project("acme/notes"))
+    program = test.built(app)
+    env = {**test.env, "KSCRIPT_APP_DATA": str(test.data)}
+    for _ in range(5):
+        shutil.rmtree(test.data, ignore_errors=True)
+        running = [subprocess.Popen([str(program), FLAG], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for _ in range(12)]
+        found = [(process.communicate(timeout=60)[0], process.returncode) for process in running]
+        assert found == [("new\n", 0)] * 12, found
+        assert (test.data / "acme/notes/config/log").read_text() == "x\n" * 12
+
+
 def names(test):
     source = 'io.app("data")->replace("a", "x")\necho "ok"'
     for file, manifest, found in (
@@ -212,7 +237,7 @@ def main():
     kscript = str(Path(sys.argv[1]).resolve())
     with tempfile.TemporaryDirectory() as folder:
         test = Test(kscript, Path(folder).resolve())
-        for part in (calls, rights, names, places, tests):
+        for part in (calls, rights, kinds, together, names, places, tests):
             part(test)
     print("app folders ok")
 

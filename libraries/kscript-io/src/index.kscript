@@ -45,6 +45,10 @@ export struct Lines {
     }
 }
 
+/// What a folder of the application is for: settings, what the person made, what
+/// can be made again, what was open last, and logs.
+export enum AppKind { config, data, cache, state, logs }
+
 /// Some lines of a file in a folder of the application, and the rest of it.
 export struct AppPart {
     items: list<string>
@@ -53,7 +57,7 @@ export struct AppPart {
 
 /// The same as `Lines`, for a file in a folder of the application.
 export struct AppLines {
-    kind: private set string
+    kind: private set AppKind
     name: private set string
     from: private set int = 0
     until?: private set int
@@ -209,7 +213,7 @@ export fn copy(from: string, to: string) {
 /// A folder that the system keeps for this application. `path` is where it is.
 /// The names of its calls start there, and it needs no flag but `--app-data`.
 export struct AppFolder {
-    kind: private set string
+    kind: private set AppKind
     path: private set string
 
     /// The text of a file.
@@ -272,4 +276,4 @@ export struct AppFolder {
 /// The folder of this application for one kind of file: `config`, `data`,
 /// `cache`, `state` or `logs`. It is made when it is not there. Needs
 /// `--app-data`.
-export fn app(kind: string): AppFolder => AppFolder(kind: kind, path: hostApp(kind, "path", []))
+export fn app(kind: AppKind): AppFolder => AppFolder(kind: kind, path: hostApp(kind, "path", []))

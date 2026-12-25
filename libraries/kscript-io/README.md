@@ -173,8 +173,9 @@ On Windows `config` is in `%APPDATA%\NAME` and the others are in `%LOCALAPPDATA%
 | `->exists`, `->info`, `->list`, `->createFolder`, `->move`, `->delete` | As the calls above |
 | `->copy(from, to)` | Copies one file |
 
-- NAME is the `name` in `kscript.json`, such as `acme/notes`. A script without a project has `kscript/` and its file name, so two scripts called `notes.kscript` share a folder. `main.kscript` and `index.kscript` need the name in `kscript.json`: `KS_APP_NAME`.
-- `KS_APP_FOLDER`: another program keeps files in a folder of this name. KScript never takes it over.
+- NAME is the `name` in `kscript.json`, such as `acme/notes`. Without a name there it is `kscript/` and the file name of the script, so two scripts called `notes.kscript` share a folder. `main.kscript` and `index.kscript` need the name in `kscript.json`: `KS_APP_NAME`.
+- A folder with files is yours only with the empty file `.kscript-app` in it. Without it you get `KS_APP_FOLDER`, and nothing in the folder changes. Did you put your files back from a backup that left it out? Make that file again.
+- Two starts of a program share the folders. `replace` is one step, so nobody reads half a file, and the last one wins. Two that `append` to one file both keep their lines.
 - `KSCRIPT_APP_DATA=/absolute/folder` puts all five below that folder instead.
 - `kscript test --app-data` gives each test file empty ones and deletes them afterwards.
 
