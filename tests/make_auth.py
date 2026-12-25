@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -506,11 +507,19 @@ def with_a_project(cli, root):
     assert known.manifest()["dependencies"]["kscript/auth"] == before | {"service": True}
 
 
-def on_this_computer(cli, provider, root, project):
-    """The two commands that `make auth` shows, with nothing to set up."""
+def on_this_computer(cli, provider, root):
+    """The commands of the README, with nothing to set up."""
+    # The release for `serve` has a provider and no libraries, so the steps before it use their own.
+    (root / "path").mkdir()
+    shutil.copy2(cli, root / "path/kscript")
+    readme = (ROOT / "libraries/kscript-auth/README.md").read_text(encoding="utf-8")
+    (block,) = re.findall(r"```sh\n(kscript make app.*?)```", readme, re.S)
+    *steps, serve = block.splitlines()
+    env = {**os.environ, "PATH": f"{root / 'path'}{os.pathsep}{os.environ['PATH']}"}
+    done = subprocess.run(["sh", "-ec", "\n".join(steps)], cwd=root, env=env, capture_output=True, timeout=180)
+    assert done.returncode == 0, done.stdout + done.stderr
     cli = released(cli, provider, root / "bin")
-    command = [cli, "serve", "main.kscript", "--port", "0", "--service", "local"]
-    with (root / "errors").open("w+b") as errors, served(command, project.work, errors) as (address, lines):
+    with (root / "errors").open("w+b") as errors, served([cli, *serve.split()[1:], "--port", "0"], root / "shop", errors) as (address, lines):
         site = f"http://localhost:{address[1]}"
         jo = Person(address, site).open("/sign-up").send_form("/sign-up", address="jo@example.test", password=PASSWORD)
         jo.open("/sign-in").send_form("/sign-in", address="jo@example.test", password=PASSWORD)
@@ -533,7 +542,7 @@ def main(cli, provider, root):
                 told = "\n".join(lines())
             assert PASSWORD not in told and OTHER not in told
     if os.name != "nt":
-        on_this_computer(cli, provider, root, ready(cli, root / "local")[0])
+        on_this_computer(cli, provider, root)
 
 
 def assembled(output):

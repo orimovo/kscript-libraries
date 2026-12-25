@@ -25,10 +25,15 @@ fn canRead(headers: map, storedOwner: string?): bool {
 ## Pages with one command
 
 ```sh
+kscript make app shop
+cd shop
 kscript make auth
+echo 'bootstrap { routes("auth.kscript") }' >> main.kscript
+kscript lock main.kscript
+kscript serve main.kscript --service local
 ```
 
-It writes the pages to sign up, sign in, ask for a new password, confirm an address and look after an account. They are files of your project, so change them as you like. The [sign-in chapter](https://kscript.orimovo.co.uk/docs/auth/#the-pages) shows `--api`, `--passkeys` and what the command changes in `kscript.json`. The templates are in [`_starter/auth`](../_starter/auth). `python3 -B tests/make_auth.py KSCRIPT SERVICE` uses every page of them.
+Open `/sign-up` at the address that is shown. The command writes the pages to sign up, sign in, ask for a new password, confirm an address and look after an account. They are files of your project, so change them as you like. The [sign-in chapter](https://kscript.orimovo.co.uk/docs/auth/#the-pages-of-kscript-make-auth) shows `--api`, `--passkeys` and what the command changes in `kscript.json`. The templates are in [`_starter/auth`](../_starter/auth). `python3 -B tests/make_auth.py KSCRIPT SERVICE` uses every page of them, and runs the commands above.
 
 ## What an account holds
 
