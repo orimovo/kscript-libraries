@@ -17,12 +17,6 @@ export const events: string = "live change blur address"
 /// takes one after it, and `kind` is a name of your own for what is dragged.
 export const triggers: string = "click():limit,once submit(): dblclick():limit,once,self press(x,y):limit,once,self release(x,y):limit,once,self focus():wait,once blur():wait,once input(value):wait,limit change(value):wait,limit close():once cancel():once load(): visible():limit,once every():every1000 sort(item,at):kind drop(item,x,y):kind keydown(key):page,limit,once,self,ctrl,alt,shift,escape,enter,space,tab,backspace,delete,up,down,left,right,home,end,pageup,pagedown,f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,a,b,c,d,e,f,g,h,i,j,k,l,m,n,o,p,q,r,s,t,u,v,w,x,y,z,0,1,2,3,4,5,6,7,8,9"
 
-/// The Content-Security-Policy for a page with a live component. List this
-/// exact text under `http.contentSecurityPolicy` in the `kscript.json` of the
-/// application. It allows no inline script, no other site and no frame. Without
-/// it the page works with plain form posts.
-export const policy: string = "default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
-
 // A page carries at most this much of one component, for at most 12 hours.
 fn largest(): int => 16384
 fn lasts(): int => 43200
@@ -962,10 +956,12 @@ export fn reply(markup: string): Reply {
     let gone: string = status == http.ok ? note("gone") ?? "" : ""
     let file = status == http.ok ? note("given") ?? false : false
     let alone = page != null and page.parts == true
+    // A component may be drawn and then left out of the page.
+    let live = drawn and markup->contains('<section id="live-')
     if alone and gone != "" { let more: string = Gone(gone); parts += more }
     if alone and file != false { let more: string = Given(file.name, file.data->toBase64()); parts += more }
-    if alone => return {status: status, body: parts, live: drawn, location: "", file: null}
-    return {status: status, body: markup, live: drawn, location: gone, file: file == false ? null : file}
+    if alone => return {status: status, body: parts, live: live, client: drawn, location: "", file: null}
+    return {status: status, body: markup, live: live, client: drawn, location: gone, file: file == false ? null : file}
 }
 
 /// Where an action led, or the file that it made, when the page could not be drawn

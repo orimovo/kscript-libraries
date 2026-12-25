@@ -2,7 +2,7 @@
 
 Run with python3 -B tests/live.py /path/to/kscript. The same requests go to the
 locked VM and to a standalone program. Add --browser for tests/live_browser.js
-with scripts on, off and refused by the page's policy. It needs Node with
+with scripts on, off, refused by a strict policy and missing. It needs Node with
 Playwright on its module path; BROWSERS picks from chromium, firefox and webkit.
 """
 
@@ -27,13 +27,14 @@ from web import listening
 from webstack import FORM, ROOT, SUFFIX, run
 
 PACKAGE = ROOT / "libraries/kscript-component"
-POLICY = re.search(r'const policy: string = "([^"]+)"', (PACKAGE / "src/index.kscript").read_text(encoding="utf-8"))[1]
+POLICY = re.search(r'const livePolicy: string = "([^"]+)"', (ROOT / "libraries/kscript-http/src/index.kscript").read_text(encoding="utf-8"))[1]
+STRICT = "default-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
 CACHE = "public, max-age=31536000, immutable"
 PNG = b"\x89PNG\r\n\x1a\n"
 SECRET = "a key for this test and nothing else"
 
 
-def project(root, name, policy=True):
+def project(root, name, **policy):
     app = root / name
     shutil.copytree(ROOT / "tests/fixtures/live", app)
     deps = {}
@@ -41,9 +42,9 @@ def project(root, name, policy=True):
         shutil.copytree(ROOT / f"libraries/kscript-{package}", app / f"kscript-{package}")
         deps["kscript/" + package] = {"path": "kscript-" + package}
     deps["kscript/routes"]["listen"] = True
-    spec = dict(schemaVersion=1, main="main.kscript", dependencies=deps)
-    if policy:
-        spec["http"] = dict(contentSecurityPolicy=[POLICY], cacheControl=[CACHE])
+    deps["acme/pages"] = {"path": "acme"}
+    # Nothing here names the policy of a live page.
+    spec = dict(schemaVersion=1, main="main.kscript", dependencies=deps, http=dict(cacheControl=[CACHE], **policy))
     (app / "kscript.json").write_text(json.dumps(spec), encoding="utf-8")
     return app
 
@@ -358,15 +359,86 @@ def files(site, folder):
     assert sorted(path.name for path in folder.iterdir()) == ["p100.png", "p2500000.png"]
 
 
-def without_policy(site):
-    """No line in kscript.json: the default policy, and every press still works."""
-    _, headers, page = site.ask("/")
-    assert "script-src" not in headers["Content-Security-Policy"]
-    assert counts(site.press(page, "counter-1", "add")[2]) == ["1", "5"]
+def policies(site, linked=STRICT):
+    """Only a page that holds a live component lets the client run."""
+    text = "default-src 'none'"
+    for path, status, policy, holds in (
+            ("/", 200, POLICY, True), ("/basket", 200, POLICY, True), ("/lazy", 200, POLICY, True),
+            ("/pages/maybe", 200, STRICT, False), ("/pages/maybe?show=true", 200, POLICY, True),
+            # The page names its own policy, and nobody names the wider one.
+            ("/pages/strict", 200, text, True), ("/pages/wide", *((200, POLICY) if linked == POLICY else (500, None)), False),
+            # Not found, with and without a component. A server error says nothing.
+            ("/pages/lost", 404, STRICT, False), ("/pages/lostLit", 404, POLICY, True), ("/none", 404, text, False),
+            ("/pages/down", 503, text, False), ("/pages/thrown", 500, text, False), ("/members", 403, text, False),
+            # A component was drawn, and it is not on the page.
+            ("/pages/caught", 200, STRICT, False), ("/pages/unused", 200, STRICT, False), ("/pages/quoted", 200, text, True),
+            ("/pages/data", 200, text, False), ("/pages/onward", 303, text, False), ("/file", 200, text + "; sandbox", False),
+            # The client alone follows links. It adds nothing by itself.
+            ("/pages/linked", 200, linked, False),
+            # Of another package: a page, words in a page, and a component.
+            ("/pages/whole", 200, STRICT, False), ("/pages/theirs", 200, STRICT, False), ("/pages/theirs?live=true", 200, POLICY, True)):
+        got, headers, page = site.ask(path)
+        assert (got, headers["Content-Security-Policy"], bool(ids(page))) == (status, policy, holds), (path, got, headers["Content-Security-Policy"])
+        assert site.ask(path, method="HEAD")[1]["Content-Security-Policy"] == policy, path
+        assert policy is None or headers["X-Frame-Options"] == "DENY" and headers["X-Content-Type-Options"] == "nosniff", path
+    # A refused press is still a page with a component.
+    page = site.ask("/")[2]
+    assert site.press(page, "counter-1", "nope")[1]["Content-Security-Policy"] == POLICY
+    # The strict page works too.
+    status, headers, page = site.press(site.ask("/pages/strict")[2], "lamp-1", "press", path="/pages/strict")
+    assert status == 200 and "Lamp is true" in page and headers["Content-Security-Policy"] == text
 
 
-def browser(address, folder, refused=False):
-    given = json.dumps(dict(origin="http://%s:%d" % address, folder=str(folder), refused=refused))
+def sent(site, folder):
+    """No file that a visitor sent or named is a script for a browser, though it is saved whole."""
+    source = b"window.ran = true"
+    (folder / "sent.txt").write_bytes(source)
+    try:
+        for name in ("a.js", "a.mjs", "a.JS", "a.txt.js"):
+            (folder / name).write_bytes(source)
+            for path in (f"/kept/{name}", f"/renamed/{name}", f"/made/{name}"):
+                status, headers, body = site.ask(path)
+                assert (status, headers["Content-Type"], body) == (200, "application/octet-stream", source.decode()), path
+                assert headers["X-Content-Type-Options"] == "nosniff" and headers["Content-Disposition"].startswith("attachment"), path
+        for name in ("a.cjs", "a.jsx", "a.json", "a.html", "a.svg", "a.csv", "a.xml", "a", "a.js.txt", "a.webmanifest"):
+            assert "javascript" not in site.ask(f"/made/{name}")[1]["Content-Type"], name
+    finally:
+        for name in ("sent.txt", "a.js", "a.mjs", "a.JS", "a.txt.js"):
+            (folder / name).unlink(missing_ok=True)
+
+
+def chosen(cli, root):
+    """No handler and no other package sends a page under the wider policy, or a script."""
+    app = project(root, "chosen")
+    # The package may answer a request, so only the rule itself refuses it.
+    spec = json.loads((app / "kscript.json").read_text(encoding="utf-8"))
+    spec["dependencies"]["acme/pages"]["listen"] = True
+    (app / "kscript.json").write_text(json.dumps(spec), encoding="utf-8")
+    main = app / "main.kscript"
+    index = app / "acme/src/index.kscript"
+    source, package = (path.read_text(encoding="utf-8") for path in (main, index))
+    request = "{status: http.ok, method: http.Method.GET, path: \"/\", query: \"\", headers: {}, body: \"\"}"
+
+    def code(own="", theirs=""):
+        main.write_text('import "acme/pages" as acme\n' + source + own, encoding="utf-8")
+        index.write_text(package + theirs, encoding="utf-8")
+        result = subprocess.run([cli, "lock", "main.kscript"], cwd=app, capture_output=True, text=True, encoding="utf-8")
+        found = json.loads(result.stdout).get("diagnostics")
+        return found[0]["code"] if found else None
+
+    assert code("fn mine(): string => http.livePolicy\n", "export fn mine(): string => http.livePolicy\n") is None
+    allowed = f"(): bool => http.respond({request}, http.ok, \"x\")\n"
+    assert code("fn mine" + allowed, "export fn mine" + allowed) is None
+    for name, given in (("respondLive", f"({request}, http.ok, \"x\")"), ("respondScript", f"({request}, \"x\")")):
+        call = f"http.{name}"
+        for body in (f"(): bool => {call}{given}\n", f"() {{ let send = {call}\n send{given} }}\n", f"() => [1]->map({call})\n",
+                     f"(): any => {call}\n", f"(): any => {{send: {call}}}\n", f"(): string => \"{{{call}{given}}}\"\n"):
+            assert code(own="fn mine" + body) == "KS_GRANT", (name, body)
+            assert code(theirs="export fn mine" + body) == "KS_GRANT", (name, body)
+
+
+def browser(address, folder):
+    given = json.dumps(dict(origin="http://%s:%d" % address, folder=str(folder)))
     script = Path(__file__).with_name("live_browser.js")
     subprocess.run(["node", script], input=given.encode(), check=True, timeout=600)
 
@@ -392,23 +464,25 @@ def main():
             with listening([*command, "--write", kept, "--read", kept, *last], cwd) as (_, address):
                 site = Site(address)
                 seals(site)
+                policies(site)
                 records(site)
                 posted(site)
                 values(site)
                 typing(site)
                 fields(site)
                 files(site, kept)
+                sent(site, kept)
                 parts(site)
                 if options.browser:
                     browser(address, kept)
             print(kind, "passed")
         renewed(cli, root)
-        plain = project(root, "plain", policy=False)
-        run([cli, "lock", "main.kscript"], plain)
-        with listening([cli, "serve", "main.kscript", "--port", "0", "--locked"], plain) as (_, address):
-            without_policy(Site(address))
-            if options.browser:
-                browser(address, plain, refused=True)
+        # With the line of the readme the client also runs on a page that has only links.
+        line = project(root, "line", contentSecurityPolicy=[POLICY])
+        run([cli, "lock", "main.kscript"], line)
+        with listening([cli, "serve", "main.kscript", "--port", "0", "--locked"], line) as (_, address):
+            policies(Site(address), linked=POLICY)
+        chosen(cli, root)
     print("live components passed")
 
 

@@ -28,18 +28,17 @@ Put as many on a page as you like: `{Counter()}{Counter(count: 5)}`. Each keeps 
 
 The [task board](../../examples/board/README.md) uses most of this page: dragging, saving by itself, search, keys and an export.
 
-Add the packages with `kscript lib add`: `kscript/routes`, `kscript/component`, `kscript/view`, `kscript/html` and [the web dependencies](../kscript-web/README.md). Then add this once to `kscript.json`, so that the browser may load the script that `kscript/routes` serves:
+Add the packages with `kscript lib add`: `kscript/routes`, `kscript/component`, `kscript/view`, `kscript/html` and [the web dependencies](../kscript-web/README.md). There is nothing to set up.
+
+One line in `kscript.json` is worth adding. It lets a browser keep the script, which it otherwise asks for on each page:
 
 ```json
-{
-  "http": {
-    "contentSecurityPolicy": ["default-src 'none'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"],
-    "cacheControl": ["public, max-age=31536000, immutable"]
-  }
-}
+{ "http": { "cacheControl": ["public, max-age=31536000, immutable"] } }
 ```
 
-The first line is the text of `component.policy`. It allows no inline script and no other site. Without it every button still works, as a form that loads the page again. The second line lets a browser keep the script. Without it the browser asks for it on each page.
+`kscript/routes` sends a page with a live component under a policy that also allows the scripts and requests of the same site. Inline scripts and other sites stay refused. A page without one keeps the [strict policy](../kscript-http/README.md).
+
+On such a page the browser runs the scripts of your site, which are the `.js` files of `--public`. A file that you send with `routes.file` or `routes.bytes` is never one of them, whatever a visitor called it. ⚠️ So do not copy files of visitors into `--public`.
 
 ## What you write
 
@@ -330,7 +329,7 @@ routes { get("/cards", cards) }
 | `component.go(routes.url(show, id: note.id))` | The browser goes to that page of this site. An address that answers with a file becomes a download. It also works when the action removed what the page shows |
 | `component.download("sales.csv", text->toBytes())` | Gives a file of up to 512 KiB. Other letters than `a-z`, `0-9`, `.` and `_` in the name become `-` |
 
-`{component.links()}` once in your layout follows the links of the site without a full load. What has `data-keep` and an `id`, such as a player, goes on. `data-full` on a link loads that page as usual. Write it, or `download`, on a link to a file. A page with other styles or scripts is loaded in full.
+`{component.links()}` once in your layout follows the links of the site without a full load. What has `data-keep` and an `id`, such as a player, goes on. `data-full` on a link loads that page as usual. Write it, or `download`, on a link to a file. A page with other styles or scripts is loaded in full. ⚠️ A page that has the links and no live component keeps the strict policy, so its links load as usual. To change that, list the text of `http.livePolicy` as `contentSecurityPolicy` in `kscript.json`.
 
 ## Files
 

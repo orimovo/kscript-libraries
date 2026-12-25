@@ -388,8 +388,8 @@ export fn handleText(self: Scope, value: string): bool {
 @internal
 export fn handleHtml(self: Scope, value: string): bool {
     if not matches(self) { return finish(self) }
-    let page = component.reply(value)
-    return live(self.request, page.status, page, {}, [], "") ?? http.respond(self.request, page.status, page.body, contentType: "text/html")
+    let drawn = component.reply(value)
+    return page(self.request, drawn.status, drawn, {}, [], "")
 }
 
 /// Whether a component in the page changed while it was drawn. The compiler
@@ -403,30 +403,33 @@ export fn redraws(self: Scope): bool {
     return component.again()
 }
 
-// A page with live components, under the policy that lets their client run.
-// Null when the application's `kscript.json` does not list that policy: the
-// page then goes out as any other, and works with plain form posts.
-fn live(request: http.Request, status: http.StatusCode, page: component.Reply, headers: map, cookies: list<http.Cookie>, setCookie: string): bool? {
+// A page goes out under the policy that lets the browser client run only when it
+// holds a live component. Any other page keeps the strict policy.
+fn page(request: http.Request, status: http.StatusCode, drawn: component.Reply, headers: map, cookies: list<http.Cookie>, setCookie: string): bool {
     // Where an action leads, for a browser that runs no script.
-    if page.location != "" => return http.respond(request, http.seeOther, location: page.location, cookies: cookies, setCookie: setCookie)
-    let file = page.file
+    if drawn.location != "" => return http.respond(request, http.seeOther, location: drawn.location, cookies: cookies, setCookie: setCookie)
+    let file = drawn.file
     if file != null => return http.respondBytes(request, file.data, file.name, cookies: cookies, setCookie: setCookie)
-    if not page.live or headers->has("Content-Security-Policy") => return null
-    return http.respond(request, status, page.body, contentType: "text/html", headers: headers->set("Content-Security-Policy", component.policy), cookies: cookies, setCookie: setCookie) catch HttpResponse => null
+    if drawn.live => return http.respondLive(request, status, drawn.body, headers: headers, cookies: cookies, setCookie: setCookie)
+    // The client alone, for `component.links()`, needs the line in `kscript.json`.
+    if drawn.client and drawn.body->contains("src=\"/_live/") and not headers->has("Content-Security-Policy") {
+        let sent = http.respond(request, status, drawn.body, contentType: "text/html", headers: headers->set("Content-Security-Policy", http.livePolicy), cookies: cookies, setCookie: setCookie) catch HttpResponse => null
+        if sent != null => return sent
+    }
+    return http.respond(request, status, drawn.body, contentType: "text/html", headers: headers, cookies: cookies, setCookie: setCookie)
 }
 
 // An action is over and leads on, though its page cannot be drawn any more.
 fn onward(request: http.Request): bool? {
-    let page = component.left()
-    if page == null => return null
-    return live(request, page.status, page, {}, [], "") ?? http.respond(request, page.status, page.body, contentType: "text/html")
+    let drawn = component.left()
+    return drawn == null ? null : page(request, drawn.status, drawn, {}, [], "")
 }
 
 fn script(request: http.Request): bool {
     let text = component.script(request.path)
     if text == null or not (request.method in [http.Method.GET, http.Method.HEAD]) => return http.respond(request, http.notFound)
-    let kept = http.respondBytes(request, text->toBytes(), "component.js", headers: {"cache-control": "public, max-age=31536000, immutable"}) catch HttpResponse => null
-    return kept ?? http.respondBytes(request, text->toBytes(), "component.js")
+    let kept = http.respondScript(request, text, headers: {"cache-control": "public, max-age=31536000, immutable"}) catch HttpResponse => null
+    return kept ?? http.respondScript(request, text)
 }
 
 /// A handler returning data (a record, interface, list or map) gets a 200
@@ -471,11 +474,9 @@ export fn handle(self: Scope, value: web.Response): bool {
         return http.respondFile(self.request, value.file, name, show, headers: value.headers ?? {}, cookies: value.cookies ?? [], setCookie: value.setCookie ?? "")
     }
     if value.contentType == "text/html" and value.status < http.internalServerError {
-        let page = component.reply(value.body)
-        let status = value.status == http.ok ? page.status : value.status
-        let sent = live(self.request, status, page, value.headers ?? {}, value.cookies ?? [], value.setCookie ?? "")
-        if sent != null => return sent
-        if page.live or page.status != http.ok => return http.respond(self.request, status, page.body, contentType: "text/html", headers: value.headers ?? {}, cookies: value.cookies ?? [], setCookie: value.setCookie ?? "")
+        let drawn = component.reply(value.body)
+        let status = value.status == http.ok ? drawn.status : value.status
+        if drawn.client or drawn.status != http.ok => return page(self.request, status, drawn, value.headers ?? {}, value.cookies ?? [], value.setCookie ?? "")
     }
     let next = onward(self.request)
     if next != null => return next

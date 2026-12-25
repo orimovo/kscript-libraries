@@ -135,7 +135,7 @@ kscript serve main.kscript --read files --locked
 
 | Call | Sends |
 | --- | --- |
-| `respondBytes(request, data, name, show, status, headers, cookies, setCookie)` | Bytes the program made, up to 1 MiB |
+| `respondBytes(request, data, name, show, status, headers, cookies, setCookie)` | Bytes the program made, up to 1 MiB. ⚠️ A name that ends in `.js` or `.mjs` is sent as `application/octet-stream`, so no page can run it. Scripts of your site belong in `--public` |
 | `respondFile(request, file(name), name, show, headers, cookies, setCookie)` | A file of any size below `--read`, and 404 for null. With `Range`, `ETag` and 304, so a film can jump ahead |
 
 | Rule | Behaviour |
@@ -184,7 +184,7 @@ http.respond(request, http.ok, "ok", cookies: [{name: "theme", value: "dark", ma
 
 | `headers:` name | Accepted value |
 | --- | --- |
-| `Content-Security-Policy` | `default-src 'none'` or a manifest `contentSecurityPolicy` entry |
+| `Content-Security-Policy` | `default-src 'none'` or a manifest `contentSecurityPolicy` entry. `kscript/routes` sends a page with a [live component](../kscript-component/README.md) under `livePolicy`, which needs no entry and which nobody else can choose |
 | `Cache-Control` | `no-store` or a `cacheControl` entry |
 | `Referrer-Policy` | `no-referrer` or a `referrerPolicy` entry |
 | `Cross-Origin-Opener-Policy` | `same-origin` or an `openerPolicy` entry |

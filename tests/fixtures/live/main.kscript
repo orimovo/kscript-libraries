@@ -3,6 +3,7 @@ import "kscript/http" as http
 import "kscript/routes" as routes
 import "kscript/view" as view
 import "kscript/web" as web
+import "./pages.kscript" as pages
 import "./parts.kscript" as parts
 
 // Own state, twice on one page.
@@ -189,6 +190,24 @@ routes {
     get("/moving", parts.moving)
     get("/turning", parts.turning)
     get("/scripted", parts.scripted)
+    get("/pages/maybe", pages.maybe)
+    get("/pages/strict", pages.strict)
+    get("/pages/wide", pages.wide)
+    get("/pages/lost", pages.lost)
+    get("/pages/lostLit", pages.lostLit)
+    get("/pages/down", pages.down)
+    get("/pages/thrown", pages.thrown)
+    get("/pages/caught", pages.caught)
+    get("/pages/unused", pages.unused)
+    get("/pages/quoted", pages.quoted)
+    get("/pages/data", pages.data)
+    get("/pages/onward", pages.onward)
+    get("/pages/linked", pages.linked)
+    get("/pages/theirs", pages.theirs)
+    get("/pages/whole", pages.whole)
+    get("/kept/:name", pages.kept)
+    get("/renamed/:name", pages.renamed)
+    get("/made/:name", pages.made)
 }
 
 fn counted(): string => "plain"

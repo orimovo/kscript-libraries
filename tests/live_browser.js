@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const playwright = require("playwright");
 
-const { origin, folder, refused } = JSON.parse(fs.readFileSync(0, "utf8"));
+const { origin, folder } = JSON.parse(fs.readFileSync(0, "utf8"));
 const component = (page, id) => page.locator(`#live-${id}`);
 const focused = locator => locator.evaluate(node => document.activeElement === node);
 const LIVE = /[?&]_live=/;
@@ -233,9 +233,44 @@ async function files(browser, name) {
     await done(page);
 }
 
-// The same pages with scripts off, and with a policy that refuses the script.
-async function plain(browser, options) {
-    const page = await open(browser, "/", options);
+// A page with a component runs the scripts of its site. None of them may be a
+// file that a visitor sent or named.
+async function sent(browser) {
+    const page = await open(browser, "/");
+    const names = ["a.js", "a.mjs", "a.JS", "a.cjs", "a.txt", "a.json", "a.html", "a.svg", "a.xml", "a", "a.js.txt"];
+    for (const name of names) fs.writeFileSync(path.join(folder, name), "window.ran = true");
+    fs.writeFileSync(path.join(folder, "sent.txt"), "window.ran = true");
+    const run = (source, type) => page.evaluate(async ([source, type]) => {
+        const script = Object.assign(document.createElement("script"), { type, src: source });
+        const end = await new Promise(done => { script.onload = script.onerror = event => done(event.type); document.head.append(script); });
+        return [end, window.ran === true];
+    }, [source, type]);
+    // The client itself shows that this way of asking works.
+    const client = await page.locator("script[src]").getAttribute("src");
+    assert.deepEqual(await run(client + "?again", "module"), ["load", false]);
+    for (const where of ["kept", "renamed", "made"]) {
+        for (const name of names) {
+            for (const type of ["", "module"]) assert.deepEqual(await run(`/${where}/${name}`, type), ["error", false], `${where} ${name} ${type}`);
+        }
+    }
+    for (const name of [...names, "sent.txt"]) fs.rmSync(path.join(folder, name), { force: true });
+    await page.context().close();
+}
+
+// The same pages with scripts off, and without the script.
+async function plain(browser, scripts) {
+    const page = await open(browser, "/pages/strict", { javaScriptEnabled: scripts });
+    if (scripts) {
+        // The policy of this page refuses the script, and each press still works.
+        const alone = component(page, "lamp-1").getByRole("button");
+        assert.ok(page.faults.length);
+        assert.equal(await page.evaluate(() => history.state), null);
+        await alone.click();
+        assert.equal(await alone.textContent(), "Lamp is true");
+        // The script of the other pages does not arrive.
+        await page.route("**/_live/*.js", route => route.abort());
+    }
+    await page.goto(origin + "/");
     const first = component(page, "counter-1").getByRole("button", { name: /Count is/ });
     await first.click();
     await first.press("Enter");
@@ -268,8 +303,7 @@ async function plain(browser, options) {
     for (const name of (process.env.BROWSERS ?? "chromium").split(",")) {
         const browser = await playwright[name].launch({ executablePath: process.env[name.toUpperCase() + "_EXECUTABLE_PATH"] });
         try {
-            const cases = refused ? {} : { presses, lists, typing, forms, files, ...parts };
-            cases.plain = () => plain(browser, { javaScriptEnabled: refused === true });
+            const cases = { presses, lists, typing, forms, files, ...parts, sent, off: () => plain(browser, false), missing: () => plain(browser, true) };
             // One run says everything that fails.
             for (const [what, run] of Object.entries(cases)) {
                 if (process.env.CASES && !process.env.CASES.split(",").includes(what)) continue;

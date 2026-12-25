@@ -29,6 +29,7 @@ export interface Live {
     problems: map
 }
 
-/// The answer to a request that drew a live page.
+/// The answer to a request that drew a live page. `live` says that the page holds
+/// a component, and `client` that something was drawn that needs the browser client.
 @internal
-export interface Reply { status: http.StatusCode, body: string, live: bool, location: string, file: map? }
+export interface Reply { status: http.StatusCode, body: string, live: bool, client: bool, location: string, file: map? }

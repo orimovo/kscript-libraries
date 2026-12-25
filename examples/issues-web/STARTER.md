@@ -37,6 +37,6 @@ Each entry has its own lock. For the migration and the worker, copy the project 
 | `views.kscript` | The pages and the `IssueCard` component |
 | `migrate.kscript`, `worker.kscript` | Schema, and the notification job |
 
-## Turn the script off
+## Without the script
 
-Remove `contentSecurityPolicy` from `kscript.json`. Every button still works, as a plain form.
+Switch JavaScript off in the browser. Every button still works, as a plain form.

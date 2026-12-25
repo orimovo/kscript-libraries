@@ -1,4 +1,4 @@
-import "kscript/component" as component
+import "kscript/http" as http
 import "kscript/routes" as routes
 import "kscript/view" as view
 import "kscript/web" as web
@@ -6,7 +6,7 @@ import './board.kscript' { board, done }
 
 // The pages have a style sheet of their own, which the usual policy has not.
 fn page(content: view.Html): web.Response {
-    return routes.html(content)->withHeader("Content-Security-Policy", component.policy + "; style-src 'self'")
+    return routes.html(content)->withHeader("Content-Security-Policy", http.livePolicy + "; style-src 'self'")
 }
 
 fn home(query: string = ""): web.Response => page(board(query))
