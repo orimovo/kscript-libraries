@@ -90,6 +90,7 @@ It prints `stay 1` and `taken: guest`.
 | `User->findBy(email: address)` | The one row that matches, or null. Two matching rows throw `ModelError`, so name a unique field |
 | `Book->where(author_id: 1, pages: 412)` | Every named field must be equal. `null` means the field is null |
 | `Book->where(.pages > 300 and .title->contains("sea", ignoreCase))` | A condition over the fields |
+| `Book->search(text, [.title, .body])` | The rows that hold every word, best match first. See [Search by words](#search-by-words) |
 | `->rows(20, offset: 40)` | At most 100 rows |
 | `->paginate(20, page: text)` | `items`, `page`, `lastPage`, `total`, `from`, `to`, `hasMore`. Text that is no page number is page 1 |
 | `->orderBy(.price, desc)`, `->latest()`, `->oldest(.day)` | The order. A second `orderBy` sorts the rows the first left equal |
@@ -136,6 +137,41 @@ A condition is made of these. The compiler refuses any other.
 | The character `\u0000` | A text may not hold it, on either database |
 | Limits | 64 tests, 8 levels of brackets, 200 values in a list, 256 values together |
 | ⚠️ Text order | `orderBy` sorts text as the database does. SQLite puts capitals first. `<` and `>` in a condition compare by character code on both |
+
+## Search by words
+
+`Book->search(text, [.title, .body])` is for a search box. It works on the table itself, so there is no index to build, fill or clear.
+
+```kscript
+import "kscript/orm" as orm
+import "kscript/database" as database
+
+orm Book { id: orm.Id, title: string, body: string, pages: int }
+database.migrate([database.tables([Book])])
+Book->create(title: "Café Cosmos", body: "A diner among the stars", pages: 120)
+Book->create(title: "Dune", body: "Frank Herbert", pages: 412)
+Book->create(title: "Frank Herbert", body: "Wrote Dune and more", pages: 90)
+
+echo Book->search("cafe cosm", [.title, .body])->rows(10)->map(fn(book) => book.title)
+echo Book->search("dune", [.title, .body])->rows(10)->map(fn(book) => book.title)
+echo Book->search("herbert", [.title, .body])->where(.pages > 100)->count()
+
+let page = Book->search("", [.title])->orderBy(.pages, desc)->paginate(2, page: "1")
+echo page.items->map(fn(book) => book.pages)
+```
+
+It prints `[Café Cosmos]`, `[Dune, Frank Herbert]`, `1` and `[412, 120]`.
+
+| Rule | |
+| --- | --- |
+| Words | A row must hold every word, each in any of the fields |
+| Match | Part of a word is enough. Letter case and accents do not count |
+| Order | The best match first: a word in an earlier field counts for more. After `orderBy` your order comes first |
+| No text | `null`, `""` or only spaces keeps every row |
+| With `where` | Both hold, in either order. Every read and write keeps to them |
+| Fields | 1 to 8 text fields. A `hidden` field is refused |
+| Long input | The first 8 words of the first 512 characters. A word is cut at 64 |
+| Speed | The database reads every row that `where` leaves. For many thousands of rows narrow with `where`, or use a search server |
 
 ## Relations
 

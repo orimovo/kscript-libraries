@@ -560,7 +560,7 @@ export fn delete(self: Model, id: any): bool {
 
 // The conditions `where` added, after `text` and its `params`. Every verb that
 // reads, changes or deletes rows goes through here, so none forgets one.
-interface Clause { text: string, params: list }
+interface Clause { text: string, params: list, rank?: string }
 fn matching(item: Model, text: string, params: list, prefix: string = ""): Clause {
     let tests = item.match ?? []
     // Only some tests differ between the databases, so only they ask which it is.
@@ -572,8 +572,15 @@ fn matching(item: Model, text: string, params: list, prefix: string = ""): Claus
         parts = parts->push(found.text)
         bound = found.params
     }
+    var rank = ""
+    if item.search != null {
+        let found = sought(item, item.search, bound, prefix)
+        parts = parts->push(found.text)
+        bound = found.params
+        rank = found.rank ?? ""
+    }
     if bound.length > mostValues() => throw ModelError "One read takes at most 256 values"
-    return {text: parts.length == 0 ? "" : " WHERE " + parts->join(" AND "), params: bound}
+    return {text: parts.length == 0 ? "" : " WHERE " + parts->join(" AND "), params: bound, rank: rank}
 }
 
 // The provider refuses a statement with more.
@@ -586,7 +593,7 @@ fn byKey(item: Model, id: any, params: list? = null): Clause {
 
 // A verb that makes a row, a link or a table has no row to compare.
 fn unfiltered(item: Model): Model {
-    if not (item.match ?? [])->isEmpty() => throw ModelError "This verb takes no where"
+    if not (item.match ?? [])->isEmpty() or item.search != null => throw ModelError "This verb takes no where or search"
     return checked(item)
 }
 
@@ -714,6 +721,109 @@ fn folded(text: string, fold: bool, dialect: string): string {
     return dialect == "postgres" ? "translate(" + text + ", 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')" : "lower(" + text + ")"
 }
 
+/// Finds rows by words, for a search box: `Book->search(text, [.title, .body])->paginate(20, page: page)`. A row must hold every word in one of the fields. Part of a word is enough, and letter case and accents do not count: `cosm caf` finds `Café Cosmos`. The best match comes first: a word found in an earlier field counts for more. After `orderBy` your order comes first. No text, such as the `string?` of a web address that was not given, keeps every row. It reads the first 8 words of the first 512 characters. It narrows like `where`, so `where` can filter the hits.
+export fn search(self: Model, text: string?, fields: list<Self.Field>): Model {
+    let item = checked(self)
+    if item.search != null => throw ModelError "Search once, with every word in one text"
+    if fields->isEmpty() or fields.length > 8 => throw ModelError "Search 1 to 8 fields"
+    for name in fields {
+        if not item.fields->has(name) or isTarget(item, name) or not textual(item, name) => throw ModelError "Only a text field can be searched"
+        // Which rows are found would tell what the hidden values are.
+        if name in (item.hidden ?? []) => throw ModelError "Rows cannot be searched by a hidden field"
+    }
+    let words = wordsOf(text ?? "")
+    return words->isEmpty() ? item : item->set("search", {words: words, fields: fields})
+}
+
+// The words of a search, in lower case. Punctuation around them does not
+// count, but a text of nothing else is searched as it is written.
+fn wordsOf(text: string): list<string> {
+    // In lower case `İ` is an i and a mark of its own, which stored text lacks.
+    let given = text->slice(0, text.length->min(512))->lower()->replace("i\u0307", "i")->replace("\u0000", " ")
+    var plain = given
+    for mark in ["\t", "\r", "\n", "\u00a0", ",", ";", ":", "!", "?", "(", ")", "\""] { plain = plain->replace(mark, " ") }
+    var words: list<string> = []
+    for piece in plain->split(" ") {
+        var word: string = piece
+        while word->endsWith(".") { word = word->slice(0, word.length - 1) }
+        if word != "" { words = words->push(word) }
+    }
+    if words->isEmpty() and given->trim() != "" { words = [given->trim()] }
+    words = words->map(fn(word) => word->slice(0, word.length->min(64)))->unique()
+    return words->slice(0, words.length->min(8))
+}
+
+// One test for each word, and how good a row is: a word counts for more in an
+// earlier field. Each word is one pattern, which both of those read.
+fn sought(item: Model, wanted: map, params: list, prefix: string): Clause {
+    let postgres = sql.dialect() == "postgres"
+    let sign = postgres ? " ~ " : " GLOB "
+    let fields: list<string> = wanted.fields
+    let letters = accents()
+    var bound = params
+    var tests = []
+    var scores = []
+    for word in wanted.words {
+        bound = bound->push(pattern(word, letters, postgres))
+        let slot = "$" + bound.length->toString()
+        var held = []
+        var score = "CASE"
+        for i in 0..fields.length {
+            let test = prefix + quoted(fields[i]) + sign + slot
+            held = held->push(test)
+            score = score + " WHEN " + test + " THEN " + (fields.length - i)->toString()
+        }
+        tests = tests->push("(" + held->join(" OR ") + ")")
+        scores = scores->push(score + " ELSE 0 END")
+    }
+    return {text: tests->join(" AND "), params: bound, rank: "(" + scores->join(" + ") + ")"}
+}
+
+// Letters that a search takes for the plain one before them: all forms of a
+// plain letter, and the plain letter of each form.
+interface Accents { forms: map, plain: map }
+fn accents(): Accents {
+    let forms = {
+        a: "àáâãäåāăą", c: "çćĉċč", d: "ďđ", e: "èéêëēĕėęě", g: "ĝğġģ", h: "ĥħ", i: "ìíîïĩīĭįı",
+        j: "ĵ", k: "ķ", l: "ĺļľŀł", n: "ñńņň", o: "òóôõöøōŏő", r: "ŕŗř", s: "śŝşšș", t: "ţťŧț",
+        u: "ùúûüũūŭůűų", w: "ŵ", y: "ýÿŷ", z: "źżž"
+    }
+    var plain = {}
+    for base, others in forms {
+        let group: string = others
+        for other in group { plain = plain->set(other, base) }
+    }
+    return {forms: forms, plain: plain}
+}
+
+// A word as a pattern that finds it anywhere in a text, in either case and
+// with or without accents. SQLite reads it with GLOB and PostgreSQL with `~`.
+// Neither has to fold the column, and both take the pattern as a bound value.
+fn pattern(word: string, letters: Accents, postgres: bool): string {
+    var parts = []
+    for letter in word {
+        let base: string = letters.plain->get(letter, letter)
+        let others: string = letters.forms->get(base, "")
+        var forms: string = base + others
+        for form in base + others {
+            // `ß` in upper case is two letters, which stand for something else.
+            let upper = form->upper()
+            if upper.length == 1 and not forms->contains(upper) { forms = forms + upper }
+        }
+        // The dotted capital I has no lower case of one letter.
+        if base == "i" { forms = forms + "İ" }
+        parts = parts->push(forms.length > 1 ? "[" + forms + "]" : literal(forms, postgres))
+    }
+    let found = parts->join("")
+    return postgres ? found : "*" + found + "*"
+}
+
+// One character that stands for itself.
+fn literal(letter: string, postgres: bool): string {
+    if not postgres { return letter in ["*", "?", "["] ? "[" + letter + "]" : letter }
+    return '\\^$.|?*+()[]{}'->contains(letter) ? '\\' + letter : letter
+}
+
 /// Sorts the rows of `rows` and `paginate`: `Book->orderBy(.title)`, or `Book->orderBy(.pages, desc)` for the largest first. A second `orderBy` sorts the rows the first left equal. Rows that are still equal follow the key in the same direction, so pages never repeat or skip one. Empty (`null`) values come last either way. The column is a field of the model and never text from a request.
 export fn orderBy(self: Model, column: Self.Field, desc: bool = false): Model {
     let item = checked(self)
@@ -752,7 +862,18 @@ fn terms(item: Model, prefix: string = ""): list<Term> {
 }
 
 // SQLite and PostgreSQL disagree on where null goes, so say it.
-fn ordering(terms: list<Term>): string => " ORDER BY " + terms->map(fn(term) => term.column + (term.down ? " DESC" : "") + (term.optional ? " NULLS LAST" : ""))->join(", ")
+fn ordering(terms: list<Term>): string => " ORDER BY " + sorts(terms)->join(", ")
+fn sorts(terms: list<Term>): list<string> => terms->map(fn(term) => term.column + (term.down ? " DESC" : "") + (term.optional ? " NULLS LAST" : ""))
+
+// The order of rows that were searched: what `orderBy` says, then the best
+// match, then the key. Without a search it is the order of `terms`.
+fn ranked(item: Model, rank: string): string {
+    let sorted = sorts(terms(item))
+    if rank == "" { return " ORDER BY " + sorted->join(", ") }
+    let named = (item.order ?? [])->count(fn(pair) => pair[0] == item.key) > 0
+    let before = named ? sorted.length : sorted.length - 1
+    return " ORDER BY " + [sorted->slice(0, before), [rank + " DESC"], sorted->slice(before, sorted.length)]->flatten()->join(", ")
+}
 
 // The rows after `last` in that order. Null comes last, so after a null only
 // rows with a null follow.
@@ -1176,7 +1297,7 @@ export fn rows(self: Model, limit: PageSize, offset: PageOffset = 0): list<Self>
     let clause = matching(item, "", [])
     let next = clause.params.length + 1
     if next >= mostValues() => throw ModelError "One read takes at most 256 values"
-    let tail = clause.text + ordering(terms(item)) + " LIMIT $" + next->toString() + " OFFSET $" + (next + 1)->toString()
+    let tail = clause.text + ranked(item, clause.rank ?? "") + " LIMIT $" + next->toString() + " OFFSET $" + (next + 1)->toString()
     return read(item, tail, clause.params->push(limit, offset))
 }
 /// Editor hint for the SQL shape of rows. Not used at runtime.
