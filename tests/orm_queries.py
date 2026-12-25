@@ -13,6 +13,8 @@ import subprocess
 import sys
 import tempfile
 
+import newer
+
 ROOT = Path(__file__).resolve().parents[1]
 PROXY = """#!{python}
 import os, subprocess, sys
@@ -26,36 +28,36 @@ with open({log!r}, "ab", buffering=0) as log:
 real.stdin.close()
 sys.exit(real.wait())
 """
-MODELS = """import "kscript/sql" as sql
-import "kscript/orm" as orm
+MODELS = """import "kscript/orm" as orm
+import "kscript/database" as database
 
-orm User(table: "users") { id: orm.Id, posts: orm.HasMany<Post>, profile: orm.HasOne<Profile>, teams: orm.ManyToMany<Team> }
-orm Post(table: "posts") { id: orm.Id, author: User.Id, notes: orm.HasMany<Note> }
-orm Note(table: "notes") { id: orm.Id, post: Post.Id }
-orm Profile(table: "profiles") { id: orm.Id, user: User.Id }
-orm Team(table: "teams") { id: orm.Id, users: orm.ManyToMany<User> }
+orm User { id: orm.Id, posts: orm.HasMany<Post>, profile: orm.HasOne<Profile>, teams: orm.ManyToMany<Team> }
+orm Post { id: orm.Id, author_id: User.Id, author: orm.BelongsTo<User>, notes: orm.HasMany<Note> }
+orm Note { id: orm.Id, post_id: Post.Id, post: orm.BelongsTo<Post> }
+orm Profile { id: orm.Id, user_id: User.Id }
+orm Team { id: orm.Id, users: orm.ManyToMany<User> }
 """
 SETUP = """
-let dialect = sql.dialect()
-let tables = [User->schema(dialect), Post->schema(dialect), Note->schema(dialect), Profile->schema(dialect), Team->schema(dialect)]
-assert(sql.migrate([sql.migration(1, [tables, User->linkSchema(dialect)]->flatten(), ["DROP TABLE users"])]).ok)
-Team->create({id: 1})
+let version = database.migrate([database.tables([User, Post, Note, Profile, Team])])
+let team = Team->create({})
 for id in 1..61 {
-    User->create({id: id})
-    Post->create({id: id, author: id})
-    Note->create({id: id, post: id})
-    Profile->create({id: id, user: id})
-    User->link(id, .teams, 1)
+    let user = User->create({})
+    let post = Post->create(author_id: user.id)
+    Note->create(post_id: post.id)
+    Profile->create(user_id: user.id)
+    let linked = User->link(user.id, .teams, team.id)
 }
 """
 
 
 def check(cli, provider, work):
     deps = {}
-    for slug in ("service", "sql", "orm"):
+    for slug in ("service", "sql", "orm", "migration", "database"):
         shutil.copytree(ROOT / "libraries" / f"kscript-{slug}", work / f"kscript-{slug}")
+        newer.loosen(work / f"kscript-{slug}")
         deps[f"kscript/{slug}"] = {"path": f"kscript-{slug}"}
-    deps["kscript/sql"]["service"] = deps["kscript/orm"]["service"] = True
+    for slug in ("sql", "orm", "database"):
+        deps[f"kscript/{slug}"]["service"] = True
     (work / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "dependencies": deps}), encoding="utf-8")
     service = Path(shutil.copy2(provider, work))
     config = work / "kscript-services.json"
@@ -84,23 +86,29 @@ def check(cli, provider, work):
     every = "User->with([.posts, .profile, .teams])"
     for size in (1, 60):
         # The rows, then one query for each named relation.
-        shown = f"let page: list<User> = {every}->page({size}).rows\nfor user in page {{ assert(user.posts->all().length == 1 and user.profile->one() != null and user.teams->all().length == 1) }}\necho page.length"
+        shown = f"let users = {every}->rows({size})\nfor user in users {{ assert(user.posts->all().length == 1 and user.profile->one() != null and user.teams->all().length == 1) }}\necho users.length"
         assert queries(shown) == (4, str(size)), size
         # A relation that was not named costs nothing, and reading its field does not load it.
-        bare = f"let page: list<User> = User->with([.posts])->page({size}).rows\nfor user in page {{ assert(not user.teams.loaded) }}\necho page.length"
+        bare = f"let users = User->with([.posts])->rows({size})\nfor user in users {{ assert(not user.teams.loaded) }}\necho users.length"
         assert queries(bare) == (2, str(size)), size
         # A second level costs one more, not one for each row of the first.
-        deep = f"let page: list<User> = User->with([.posts], from: Post->latest()->with([.notes]))->page({size}).rows\nfor user in page {{ for post in user.posts->all() {{ assert(post.notes->all().length == 1) }} }}\necho page.length"
+        deep = f"let users = User->with([.posts, .posts.notes])->rows({size})\nfor user in users {{ for post in user.posts->all() {{ assert(post.notes->all().length == 1) }} }}\necho users.length"
         assert queries(deep) == (3, str(size)), size
-    assert queries(f"echo {every}->find(1).ok") == (4, "true")
+        # The record a field points to is one query for the whole list, also on the way up.
+        up = f"let notes = Note->with([.post.author])->rows({size})\nfor note in notes {{ let post = note.post->one() ?? throw NotFound \"post\"\nassert(post.author->one() != null) }}\necho notes.length"
+        assert queries(up) == (3, str(size)), size
+    assert queries(f"echo {every}->find(1) != null") == (4, "true")
     # No rows, so nothing to look up.
-    assert queries(f"echo {every}->find(99).ok") == (1, "true")
+    assert queries(f"echo {every}->find(99) != null") == (1, "false")
     # The total and the rows. A page after the last reads no rows.
     assert queries("echo User->paginate(20, page: 3).items.length") == (2, "20")
     assert queries("echo User->paginate(20, page: 9).items.length") == (1, "0")
+    # A write gives the row back without a second question.
+    assert queries("echo Post->create(author_id: 1).author_id") == (0, "1")
     # A record that breaks a rule never reaches the database.
     log.unlink()
-    assert run("echo User->create({id: 0}).code", proxy) == "check" and not log.exists()
+    broken = "fn raw(value: any): any => value\nlet post = Post->create(raw({author_id: 0})) catch Type => null\necho post"
+    assert run(broken, proxy) == "null" and not log.exists()
     print("Each relation costs one query for all rows")
 
 
@@ -111,5 +119,7 @@ if __name__ == "__main__":
     parser.add_argument("kscript", type=Path)
     parser.add_argument("provider", type=Path)
     args = parser.parse_args()
+    if not newer.understands(args.kscript.resolve(strict=True)):
+        raise SystemExit
     with tempfile.TemporaryDirectory() as tmp:
         check(args.kscript.resolve(strict=True), args.provider.resolve(strict=True), Path(tmp).resolve())

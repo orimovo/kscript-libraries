@@ -52,6 +52,17 @@ if [[ "$PLATFORM" == linux-x64 ]]; then
     KSCRIPT_TEST_POSTGRES_CA="$pg/ca.pem" \
     cargo test --locked --release --manifest-path services/Cargo.toml -- --ignored --test-threads 1 cancel::postgres_cancel | tee target/pg-cancel-test.log
   grep -F "test result: ok. 2 passed" target/pg-cancel-test.log
+  # One database for each, as they begin with an empty one.
+  number=0
+  for test in postgres_migrations_binds_and_rollback \
+    atomic::postgres_one_transaction_over_many_requests atomic::postgres_two_that_decide_on_the_same_row \
+    change::a_person_changes_the_tables_on_postgres; do
+    number=$((number + 1))
+    "$pgbin/createdb" -h "$pg" -p 54329 -U kscript "storage$number"
+    KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@127.0.0.1:54329/storage$number" \
+      cargo test --locked --release --manifest-path services/Cargo.toml -- --ignored --exact "storage::tests::$test" | tee target/pg-storage-test.log
+    grep -F "test result: ok. 1 passed" target/pg-storage-test.log
+  done
   "$pgbin/createdb" -h "$pg" -p 54329 -U kscript jobs
   KSCRIPT_TEST_POSTGRES="postgresql://kscript:disposable@127.0.0.1:54329/jobs" \
     cargo test --locked --release --manifest-path services/Cargo.toml -- jobs:: shared::

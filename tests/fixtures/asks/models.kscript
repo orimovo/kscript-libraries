@@ -1,0 +1,5 @@
+import "kscript/orm" as orm
+
+export type Colour with [string] { trim, lower, max: 8 }
+export orm Team(table: "teams") { id: orm.Id, slug: Colour(unique) }
+export orm User(table: "users") { id: orm.Id, email: email(unique), team: Team.Id, password: hidden string }
