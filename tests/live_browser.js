@@ -11,9 +11,12 @@ const component = (page, id) => page.locator(`#live-${id}`);
 const focused = locator => locator.evaluate(node => document.activeElement === node);
 const LIVE = /[?&]_live=/;
 
-async function until(check, what) {
+// With `loads` the page is replaced meanwhile, as a key does not wait for the page
+// that it loads. A question to the page that goes away is then asked again.
+async function until(check, what, loads = false) {
+    const gone = error => { if (!loads || !error.message.includes("Execution context was destroyed")) throw error; };
     for (let i = 0; i < 100; i++) {
-        if (await check()) return;
+        if (await (async () => check())().catch(gone)) return;
         await new Promise(done => setTimeout(done, 50));
     }
     assert.fail(what);
@@ -290,7 +293,7 @@ async function plain(browser, scripts) {
     const first = component(page, "counter-1").getByRole("button", { name: /Count is/ });
     await first.click();
     await first.press("Enter");
-    await until(async () => (await counts(page))[0] === "Count is 2", "the key");
+    await until(async () => (await counts(page))[0] === "Count is 2", "the key", true);
     await page.goto(origin + "/basket");
     await page.getByRole("button", { name: 'Remove Apple & "pear"' }).click();
     assert.equal(await text(page, "#last"), 'Apple & "pear" of Bo');
@@ -298,8 +301,7 @@ async function plain(browser, scripts) {
     await page.getByRole("searchbox").fill("che");
     await page.getByRole("combobox").selectOption("name");
     await page.getByRole("searchbox").press("Enter");
-    // A key does not wait for the page that it loads.
-    await until(async () => (await text(page, "#count")) === "1 found", "the search");
+    await until(async () => (await text(page, "#count")) === "1 found", "the search", true);
     assert.equal(await text(page, "#sort"), "name false");
     await page.goto(origin + "/order");
     await page.getByRole("textbox", { name: "Title" }).fill("T");

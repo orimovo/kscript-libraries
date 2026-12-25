@@ -270,7 +270,7 @@ module.exports = ({ origin, open, done, until, text, component, focused, LIVE })
         await button(page, "Five for 1").click();
         assert.equal(await text(page, "#tally"), "5");
         await button(page, "Row 1 is 5").press("Enter");
-        await is(page, "#total-a", "6");
+        await until(async () => (await text(page, "#total-a")) === "6", "the key", true);
         await page.goto(origin + "/lazy");
         await button(page, "Loading sales").click();
         assert.equal(await text(page, "#sales"), "Sales of 2026");
