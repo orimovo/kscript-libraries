@@ -68,7 +68,7 @@ def catalogue(output):
         if name in data["files"]:
             continue
         spec = json.loads((folder / "kscript.json").read_text(encoding="utf-8"))
-        spec.pop("kscript")
+        spec.pop("kscript", None)
         data["files"][name] = json.dumps(spec)
         for part in ["src/index.kscript", *spec.get("parts", [])]:
             data["files"][f"{folder.name}/{part}"] = (folder / part).read_bytes().decode("utf-8")
