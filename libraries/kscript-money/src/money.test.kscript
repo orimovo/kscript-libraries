@@ -34,10 +34,20 @@ fn testRead() {
     assert(money.read("7", code: "gbp") == GBP7)
     assert(money.read("¥120") == pounds("JPY120"))
     assert(money.read("-GBP5") == pounds("GBP-5"))
+    assert(money.read("CA$5") == pounds("CAD5"))
+    assert(money.read("-a$1,000") == pounds("AUD-1000"))
+    assert(money.read("5 HK$") == pounds("HKD5"))
+    assert(money.read("NZ$5", code: "NZD") == pounds("NZD5"))
+    assert(money.read("MX$5") == pounds("MXN5"))
+    assert(money.read("EC$5") == pounds("XCD5"))
+    assert(money.read("US$5") == USD5)
+    assert(money.read("R$5") == pounds("BRL5"))
+    assert(money.read("CN¥5") == pounds("CNY5"))
 }
 
 fn testReadRefuses() {
     for text in ["", "£", "5", "-", "--£5", "-£-5", "£1,23", "1,2345 GBP", "£1.234", "£1.", "£.5", "¥1.5",
+                 "CA$5 USD", "CA$£5", "CA$5$", "GBPA$5", "ZZ$5",
                  "GBP5 EUR", "£5 EUR", "$5 GBP", "XYZ5", "£5p", "five", "£1 000", "£5€"] {
         assert(money.read(text) == null)
     }
@@ -53,9 +63,11 @@ fn testAllocate() {
     assert(GBP0.01->allocate([0, 1, 1]) == [GBP0, GBP0.01, GBP0])
     assert(GBP10->allocate([3]) == [GBP10])
     assert(pounds("JPY100")->allocate([1, 1, 1]) == [pounds("JPY34"), pounds("JPY33"), pounds("JPY33")])
+    // Below zero the odd penny goes to the same end as with `split`.
     let owed = pounds("GBP-1")->allocate([1, 1, 1])
-    assert(owed == [pounds("GBP-0.33"), pounds("GBP-0.33"), pounds("GBP-0.34")])
-    assert(owed->total() == pounds("GBP-1"))
+    assert(owed == [pounds("GBP-0.34"), pounds("GBP-0.33"), pounds("GBP-0.33")])
+    assert(owed == pounds("GBP-1")->split(3))
+    assert(pounds("GBP-0.05")->allocate([1, 1, 1]) == pounds("GBP-0.05")->split(3))
     let large = pounds("GBP90000000000000000.00")->allocate([1000000, 999999, 7])
     assert(large->total() == pounds("GBP90000000000000000.00"))
     for bad in [[], [0, 0], [-1, 2], [1000001]] {
@@ -81,6 +93,43 @@ fn testRates() {
     assert(refused(fn() => money.rates("GBP", {EUR: 0})) == "bad rate EUR")
     assert(refused(fn() => money.rates("GBP", {EUR: "1"})) == "bad rate EUR")
     assert(refused(fn() => GBP1->exchange("EUR", -1.0)) == "bad rate EUR")
+}
+
+// A conversion rounds once, from the exact decimals, as `money * float` does.
+fn testRoundingOfRates() {
+    for row in [["GBP2879.10", 1.15], ["GBP0.35", 0.1], ["GBP18.13", 2.5], ["GBP-2879.10", 1.15], ["GBP0.05", 0.5],
+                ["GBP90071992547409.93", 0.5]] {
+        let amount: money = row[0]
+        let rate: float = row[1]
+        let product: money = amount * rate
+        let expected: money = "{product}"->replace("GBP", "USD")
+        assert(amount->exchange("USD", rate) == expected)
+        assert(amount->convert("USD", money.rates("USD", {GBP: rate})) == expected)
+        assert(money.total([amount], money.rates("USD", {GBP: rate})) == expected)
+    }
+    // From the base: the amount divided by the rate, as `money / float` rounds.
+    let fx = money.rates("GBP", {USD: 0.8, JPY: 0.005, KWD: 2.5})
+    let third = GBP2.01 / 0.8
+    assert("{GBP2.01->convert("USD", fx)}" == "{third}"->replace("GBP", "USD"))
+    // Currencies with other decimal places round once too.
+    assert(GBP2879.10->exchange("JPY", 1.15) == pounds("JPY3311"))
+    assert(GBP10.50->exchange("JPY", 1.0) == pounds("JPY11"))
+    assert(GBP0.99->exchange("JPY", 0.5) == pounds("JPY0"))
+    assert(GBP1.01->exchange("JPY", 0.5) == pounds("JPY1"))
+    assert(pounds("JPY3")->exchange("GBP", 0.005) == GBP0.02)
+    assert(pounds("JPY3")->exchange("KWD", 0.0005) == pounds("KWD0.002"))
+    assert(pounds("KWD1.005")->exchange("GBP", 1.0) == GBP1.01)
+    assert(GBP2->convert("JPY", fx) == pounds("JPY400"))
+    assert(GBP1->convert("KWD", fx) == pounds("KWD0.400"))
+}
+
+fn testLongText() {
+    let short = "1"->repeat(65)
+    assert(money.read(short) == null and money.account(short) == null and money.card(short) == null)
+    let long = "£" + "1"->repeat(500000)
+    assert(money.read(long) == null and money.account(long) == null and money.card(long) == null)
+    assert(money.read("5", code: "X"->repeat(100000)) == null)
+    assert(money.currency("G"->repeat(100000)) == null)
 }
 
 fn testCurrencies() {

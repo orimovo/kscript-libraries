@@ -18,7 +18,7 @@ echo GBP10->exchange("USD", rate: 1.25)      // USD12.50
 
 | Call | Gives |
 | --- | --- |
-| `read(text, code:)` | `money?`. `£1,234.50`, `-£5`, `GBP 12`, `12.50 EUR`. A comma separates thousands, a point the decimals. `code` is the currency of a bare number and says which dollar `$` is. `null` for anything else |
+| `read(text, code:)` | `money?`. `£1,234.50`, `-£5`, `GBP 12`, `12.50 EUR`. A comma separates thousands, a point the decimals. `CA$`, `A$`, `US$`, `HK$`, `NZ$`, `MX$`, `EC$`, `R$` and `CN¥` are read too. `code` is the currency of a bare number and says which dollar `$` is. `null` for anything else and above 64 characters |
 | `amount->allocate(ratios)` | Parts that add up to the amount exactly. Left over pennies go to the first parts. Equal parts are also `amount->split(3)` |
 | `currency(code)`, `currencies()` | `Currency` with `code`, `name`, `symbol`, `decimals`. Only currencies that `money` holds, for a list to choose from |
 
@@ -48,7 +48,7 @@ let fx = money.rates("GBP", Shop.rates)
 { "schemaVersion": 1, "settings": { "rates": { "EUR": 0.85, "USD": 0.79 } } }
 ```
 
-A rate that is missing throws `NoRate`, one that is not above zero `BadRate`. Rounding is that of `money * float`.
+A rate that is missing throws `NoRate`, one that is not above zero `BadRate`. Each conversion is rounded once, half away from zero, as `money * float` is. From the base it is `money / rate`. Between two other currencies the cross rate is a `float`.
 
 ## Account and card numbers
 
