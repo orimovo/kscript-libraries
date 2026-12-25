@@ -301,7 +301,7 @@ export fn deploy(name: string, target: Environment): map {
 }
 
 // In an environment block, `deploy(to: kubernetes(...))` lowers to this hook with the setup built so far.
-export interface Source { name: string, kind: string, port: int, required?: list, variables?: map }
+export interface Source { name: string, kind: string, port: int, required?: list, variables?: map, services?: map }
 
 export fn destination(
     setup: Source, image: string, context: string, namespace: string = "default",
@@ -312,6 +312,9 @@ export fn destination(
     cpu: string = "", keep: HistoryLimit = 3, wait: WaitSeconds = 120, services: map? = null,
     action: Action = Action.deploy, command: list<string>? = null
 ): map {
+    for name, _ in setup.services ?? {} {
+        throw Deployment "{name} does not run beside the application here. Run it elsewhere and write provide({name}, external: true)"
+    }
     let variables = setup.variables ?? {}
     // A rollback starts what ran before, with what it had.
     for key in action == "deploy" ? setup.required ?? [] : [] {

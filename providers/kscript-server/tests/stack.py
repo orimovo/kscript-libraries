@@ -120,6 +120,64 @@ echo server.deploy("shop", tied)->toJson()
     # rrsync puts its own folder before the path.
     assert tied["steps"][0]["args"][-1] == "ubuntu@${host:SITE_HOST}:./${part:SHOP_VERSION}/"
 
+    # What the application saves: kscript-services with its files in a volume, and the migrations first.
+    parts = ('repository: "ghcr.io/acme/shop", base: base, entry: "web.kscript", programs: {migrate: "database/migrate.kscript"}, '
+             'migrate: "migrate", compiler: {version: "0.14.0", sha256: "c"->repeat(64)}, services: SERVICES')
+    services = 'server.Services(release: "catalog/576.1", sha256: "d"->repeat(64), stores: ["database", "shared"])'
+    kept = parts.replace("SERVICES", services)
+    mounted = parts.replace("SERVICES", 'server.Services(release: "catalog/576.1", sha256: "d"->repeat(64))')
+    saved = ('server {{ name: "shop", folder: "/opt/shop", host: "x.example.org", sitePort: 8080, registry: server.Registry(), '
+             'build: server.Build({}), {} }}')
+    one, two, three = map(json.loads, run(f'''
+echo server.deploy("shop", {saved.format(kept, 'volumes: {data: "/data"}')})->toJson()
+echo server.deploy("shop", {saved.format(mounted, "mounts: {" + '"/app/service/kscript-services.json": "kscript-services.json"' + "}")})->toJson()
+echo [server.recipe(server.Build({kept}), port: 8080, folders: ["/data"])]->toJson()
+''').splitlines())
+    first, second = (next(s["input"] for s in plan["steps"] if "--tag" in s["args"]) for plan in (one, two))
+    assert three == [first.replace("FROM ", "FROM --platform=linux/amd64 ")]
+    lines = first.splitlines()
+    file = "https://github.com/orimovo/kscript-libraries/releases/download/catalog%2F576.1/kscript-services-linux-x64"
+    assert f"ADD --checksum=sha256:{HEX['d']} {file} /app/service/kscript-services" in lines
+    [config] = [line.split("'")[1] for line in lines if line.startswith("RUN echo ")]
+    assert json.loads(config) == {"database": "/data/database.sqlite", "shared": {"path": "/data/shared.sqlite"}}
+    assert any("chmod 600 /app/service/kscript-services.json" in line for line in lines)
+    # What a copied folder brings along: its settings, its history and its local data.
+    [cleaned] = [line for line in lines if line.startswith("RUN find /stage")]
+    assert all(f'-name {name} ' in cleaned for name in ('".env*"', ".git", ".kscript"))
+    command = json.loads(lines[-1].removeprefix("CMD "))
+    assert command[:2] == ["/bin/sh", "-c"] and lines[-2] == "USER 65532:65532"
+    before, app = command[2].split(" && exec ")
+    assert before == "/app/bin/migrate --service /app/service/kscript-services"
+    assert app == "/app/worker --serve --listen-public 0.0.0.0:8080 --service /app/service/kscript-services"
+    # A configuration of the server is no part of the image.
+    assert "RUN echo" not in second and json.loads(two["steps"][-1]["input"])["containers"]["worker"]["mounts"] == {
+        "/app/service/kscript-services.json": "kscript-services.json"}
+    wrong = [saved.format(kept, 'memory: "1g"'), saved.format(mounted, 'memory: "1g"'),
+             saved.format(kept.replace('"d"->repeat(64)', '""'), 'volumes: {data: "/data"}'),
+             saved.format(kept.replace('"d"->repeat(64)', '"D"->repeat(64)'), 'volumes: {data: "/data"}')]
+    wrong += [saved.format(kept.replace(old, new), 'volumes: {data: "/data"}') for old, new in [
+        ('"catalog/576.1"', '"latest"'), ('"catalog/576.1"', '"catalog/../../x"'), ('"catalog/576.1"', '"catalog/1..2"'),
+        ('"shared"]', '"postgresql://app:secret@db.example.org/shop"]'), ('"shared"]', '"database"]'),
+        ('"shared"])', '"shared"], folder: "/data; id")'),
+        # A password in each place where PostgreSQL or Redis reads one.
+        *[('stores: ["database", "shared"]', f'stores: ["shared"], database: "{address}"') for address in (
+            "postgresql://app:pw@db/shop", "postgresql://app:pw/x@db/shop", "postgresql://app@db/shop?password=pw",
+            "postgresql:///shop?host=db&user=app&password=pw", "postgresql://app@db/shop?sslmode=disable&password=pw",
+            "postgresql://app@pw@db/shop", "postgresql://app?x:pw@db/shop")],
+        *[('stores: ["database", "shared"]', f'stores: ["shared"], redis: "{address}"') for address in (
+            "redis://:pw@db", "redis://app:p/w@db", "redis://db/0?password=pw")],
+        ('"catalog/576.1"', '"catalog/576.1\\nRUN id"'), ('"catalog/576.1"', '"catalog/576.1 /x"'),
+        ('"shared"])', '"shared"], folder: "/data\\nRUN id")'), ('"shared"])', '"shared"], folder: "/data\'")'),
+        ('"web.kscript"', '"web.kscript\\"]"'), ('"database/migrate.kscript"', '"database/migrate\\n.kscript"'),
+        ('"d"->repeat(64)', '"d"->repeat(63) + "\\n"'), ('migrate: "migrate"', 'migrate: "other"'),
+        ('migrate: "migrate"', 'command: ["/app/worker"], migrate: "migrate"')]]
+    for target in wrong:
+        run(f"echo server.policy({target})", error="KS_THROW")
+    for address in ("postgresql://app@db:5432/shop?sslmode=disable&connect_timeout=5", "postgresql://app@db/shop"):
+        named = kept.replace('stores: ["database", "shared"]', f'stores: ["shared"], database: "{address}"')
+        run(f"echo server.policy({saved.format(named, 'volumes: {data: \"/data\"}, secretFiles: [\"DATABASE_PASSWORD\"]')})")
+    run(f"echo server.recipe(server.Build({kept}), port: 8080)", error="KS_THROW")
+
     build = 'server.policy(server {{ name: "shop", folder: "/opt/shop", host: "x.example.org", build: server.Build({}) }})'
     good = 'repository: "ghcr.io/acme/shop", base: base, copy: {"/app": "public"}'
     plain = 'server.policy(server {{ name: "shop", folder: "/opt/shop", host: "x.example.org", image: base, {} }})'
@@ -151,10 +209,42 @@ echo server.deploy("shop", tied)->toJson()
             'server.deploy("shop", server { name: "shop", folder: "/opt/shop", access: access, action: "task" })',
             'server.deploy("shop", server { name: "shop", folder: "/opt/shop", host: "x.example.org", image: base, action: "task" })',
             'server.deploy("other", target)']
+    beside = 'server {{ name: "shop", folder: "/opt/shop", host: "x.example.org", image: base, sitePort: 8080, {} }}'
+    database = ('services: {database: server.Container(image: front, user: "70:70", volumes: {data: "/var/lib/postgresql/data"}, '
+                'variables: {POSTGRES_DB: "shop", GREETING: "a $HOME b"}, secretFiles: {POSTGRES_PASSWORD_FILE: "DATABASE_PASSWORD"}, '
+                'command: ["postgres", "-c", "x=$1"], ready: ["pg_isready", "-U", "$POSTGRES_USER"], temp: ["/tmp", "/run/postgresql"])}, '
+                'secretFiles: ["DATABASE_PASSWORD"]')
+    printed = run(f"""
+let shop = {beside.format(database)}
+echo server.deploy("shop", shop)->toJson()
+echo server.policy(shop)
+""")
+    # The same lines from the program that a build makes.
+    program = root / ("probe.exe" if os.name == "nt" else "probe")
+    built = subprocess.run([cli, "build", entry.name, "--out", program, "--env", "ci", "--locked"], cwd=root, env=env, capture_output=True, timeout=120)
+    assert built.returncode == 0, built
+    alone = subprocess.run([program], cwd=root, env=env, capture_output=True, timeout=60)
+    assert alone.returncode == 0 and alone.stdout.decode().splitlines() == printed.splitlines(), alone
+    companions = [json.loads(line) for line in printed.splitlines()]
+    companions[0] = json.loads(companions[0]["steps"][-1]["input"])
+    assert companions[0]["secretFiles"] == companions[1]["secretFiles"] == ["DATABASE_PASSWORD"], companions
+    assert companions[0]["containers"]["worker"]["secretFiles"] == {"DATABASE_PASSWORD_FILE": "DATABASE_PASSWORD"}
+    # Without the new settings an older receiver still takes the deployment.
+    assert "secretFiles" not in request and not {"variables", "secretFiles", "command", "ready", "temp"} & set(request["containers"]["front"])
+    bad += ['server.policy(' + beside.format('services: {x: server.Container(image: front, ' + setting + ')}') + ')' for setting in [
+        'variables: {DB_PASSWORD: "x"}', 'variables: {APP_KEY: "x"}', 'variables: {API_TOKEN: "x"}', 'variables: {A_SECRET: "x"}',
+        'variables: {PATH: "/x"}', 'variables: {lower: "x"}', 'variables: {A: ""}', 'variables: {A: 1}', 'variables: {A: null}',
+        'variables: {A: "x\\ny"}', 'variables: {A: "x"}, secretFiles: {A: "B"}', 'secretFiles: {A: "../B"}', 'secretFiles: {A: "b"}',
+        'secretFiles: {A: ""}', 'secretFiles: {A: null}', 'secretFiles: {HOME: "B"}', 'command: [""]', 'command: ["a\\nb"]',
+        "command: ['${env:GHCR_TOKEN}']", 'command: ["a"->repeat(1025)]', 'ready: ["a"], port: 80, health: "/"', 'temp: ["run"]',
+        'temp: ["/run/../etc"]', 'temp: ["/"]']]
+    bad += ['server.policy(' + beside.format(setting) + ')' for setting in [
+        'secretFiles: ["A", "A"]', 'secretFiles: ["PATH"]', 'secretFiles: ["A"], secrets: ["A"]', 'secretFiles: ["A"], variables: ["A"]',
+        'secretFiles: ["A"], secrets: ["A_FILE"]', 'secretFiles: ["A/B"]']]
     for call in bad:
         run("echo " + call, error="KS_THROW")
-    print(f"A container deployment planned {len(steps)} steps on the locked VM and refused {len(bad)} invalid settings.")
-    return request, policy
+    print(f"A container deployment planned {len(steps)} steps on the locked VM and refused {len(bad) + len(wrong) + 1} invalid settings.")
+    return request, policy, companions
 
 
 class Docker:
@@ -164,7 +254,7 @@ class Docker:
         self.receiver, self.containers = receiver, containers
         self.calls, self.documents, self.bad, self.logins, self.stray = [], [], set(), [], []
         # A call that starts with one of these fails, or takes effect and then runs out of time.
-        self.broken, self.late = [], []
+        self.broken, self.late, self.pulled = [], [], []
 
     def __call__(self, argv, **options):
         assert argv[0] == "/usr/bin/docker" and options["env"]["PATH"] == "/usr/bin:/bin"
@@ -172,6 +262,8 @@ class Docker:
         self.calls.append(args)
         if any(args[:len(start)] == start for start in self.broken):
             raise subprocess.CalledProcessError(1, argv)
+        if args[0] == "pull":
+            self.pulled.append(args[2])
         if args[0] == "login":
             assert "credsStore" not in (Path(options["env"]["DOCKER_CONFIG"]) / "config.json").read_text()
             self.logins.append((args, options["input"], options["env"]["DOCKER_CONFIG"]))
@@ -207,6 +299,119 @@ class Docker:
 def foreign(running=True, restart="always", remove=False):
     return {"Config": {"Labels": {"com.docker.compose.project": "older"}}, "State": {"Running": running},
             "HostConfig": {"AutoRemove": remove, "RestartPolicy": {"Name": restart, "MaximumRetryCount": 0}}}
+
+
+def beside(root, request, policy):
+    """A database with the application: its password is a file that the server makes once."""
+    import receiver
+
+    folder = root / "beside"
+    folder.mkdir(mode=0o750)
+    real = receiver.Path
+    fake = Docker(receiver, {})
+    private = folder / receiver.FILES
+    password = private / "DATABASE_PASSWORD"
+
+    def refused(changes=None, rules=None):
+        try:
+            receiver.receive_stack(dict(copy.deepcopy(policy), **(rules or {})), dict(copy.deepcopy(request), **(changes or {})))
+        except (ValueError, OSError, KeyError, subprocess.SubprocessError):
+            return
+        raise AssertionError((changes, rules))
+
+    def container(name, **changes):
+        containers = copy.deepcopy(policy["containers"])
+        containers[name].update(changes)
+        return {"containers": containers}
+
+    with patch.object(receiver, "Path", side_effect=lambda p: folder if p == "/opt/shop" else real(p)), \
+            patch.object(receiver.subprocess, "run", side_effect=fake):
+        # Neither a request nor a policy gets past the rules. Nothing starts and no secret is made.
+        for both in [
+            container("database", secretFiles={"POSTGRES_PASSWORD_FILE": "OTHER_KEY"}),
+            container("database", secretFiles={"POSTGRES_PASSWORD_FILE": "../DATABASE_PASSWORD"}),
+            container("database", secretFiles=["DATABASE_PASSWORD"]), container("database", variables={"POSTGRES_PASSWORD": "x"}),
+            container("database", variables={"POSTGRES_PASSWORD_FILE": "x"}), container("database", variables={"PATH": "/x"}),
+            container("database", variables={"A": "x\ny"}), container("database", variables={"A": None}),
+            container("database", ready=["x"] * 65), container("database", command=["x" * 1025]), container("database", command="id"),
+            container("database", temp=["/run/../etc"]), container("database", privileged=True),
+            container("worker", secretFiles={"DATABASE_PASSWORD": "DATABASE_PASSWORD"}),
+            {"secretFiles": ["../x"]}, {"secretFiles": ["DATABASE_PASSWORD"] * 2}, {"secretFiles": []}, {"secretFiles": ["PATH"]},
+        ]:
+            refused(both, both)
+        refused(container("database", variables={"POSTGRES_DB": "other"}))
+        refused({"secretFiles": ["DATABASE_PASSWORD", "MORE"]})
+        assert not fake.calls and not private.exists()
+
+        receiver.receive_stack(policy, request)
+        made = password.read_text()
+        assert len(made) == 64 and int(made, 16) and password.stat().st_mode & 0o777 == 0o444
+        assert private.stat().st_mode & 0o777 == 0o700 and [path.name for path in private.iterdir()] == ["DATABASE_PASSWORD"]
+        document = fake.documents[-1][1]
+        database, worker = document["services"]["shop-database"], document["services"]["shop-worker"]
+        mount = {"type": "bind", "source": str(password), "target": "/run/secrets/DATABASE_PASSWORD", "read_only": True,
+                 "bind": {"create_host_path": False}}
+        assert mount in database["volumes"] and mount in worker["volumes"]
+        # Compose turns "$$" into the one dollar sign that the container gets.
+        assert database["environment"] == {"POSTGRES_DB": "shop", "GREETING": "a $$HOME b",
+                                           "POSTGRES_PASSWORD_FILE": "/run/secrets/DATABASE_PASSWORD"}
+        assert database["command"] == ["postgres", "-c", "x=$$1"] and database["tmpfs"] == ["/run/postgresql", "/tmp"]
+        assert database["healthcheck"]["test"] == ["CMD", "pg_isready", "-U", "$$POSTGRES_USER"] and "ports" not in database
+        assert worker["environment"] == {"KSCRIPT_ENV": "prod", "DATABASE_PASSWORD_FILE": "/run/secrets/DATABASE_PASSWORD"}
+        assert worker["depends_on"] == {"shop-database": {"condition": "service_healthy"}}
+        # The password is in its own file and nowhere else.
+        kept = [path for path in folder.rglob("*") if path.is_file() and path != password]
+        assert kept and not any(made in path.read_text() for path in kept)
+        assert made not in json.dumps([fake.calls, fake.documents])
+
+        # The same password serves each release, a failed one and a rollback.
+        newer = {"images": dict(request["images"], worker=request["images"]["worker"][:-64] + HEX["e"])}
+        approved = {"approved": policy["approved"] + [newer["images"]["worker"]]}
+        fake.bad = {newer["images"]["worker"]}
+        refused(newer, approved)
+        fake.bad = set()
+        receiver.receive_stack(dict(policy, **approved), dict(request, **newer))
+        receiver.receive_stack(dict(policy, **approved), {"version": 2, "name": "shop", "folder": "/opt/shop", "action": "rollback", "task": ""})
+        assert password.read_text() == made
+        # One that a person put there stays, whatever it holds.
+        password.unlink()
+        password.write_text("own\n")
+        receiver.receive_stack(policy, request)
+        assert password.read_text() == "own\n"
+
+        fake.documents.clear()
+        # The file, and then its folder, is something else than the server made.
+        for mode in (0o600, 0o666):
+            password.chmod(mode)
+            refused()
+        password.write_text("")
+        password.chmod(0o444)
+        refused()
+        password.unlink()
+        password.symlink_to(root / "main.test.kscript")
+        refused()
+        password.unlink()
+        password.mkdir()
+        refused()
+        password.rmdir()
+        private.chmod(0o755)
+        refused()
+        private.rmdir()
+        private.symlink_to(root)
+        refused()
+        private.unlink()
+        assert not fake.documents and not (root / "DATABASE_PASSWORD").exists()
+
+        # An image beside the application comes from a registry without this login.
+        login = {"registry": {"host": "docker.io", "user": "acme", "token": "token-value"}}
+        other = dict(policy["containers"]["database"])
+        elsewhere = "ghcr.io/acme/database@sha256:" + HEX["b"]
+        rules = {"registryLogin": True, "approved": policy["approved"] + [elsewhere], "containers": dict(policy["containers"], database=other)}
+        images = {"images": dict(request["images"], database=elsewhere)}
+        receiver.receive_stack(dict(policy, **rules), dict(request, **login, **images))
+        assert elsewhere in fake.pulled and len(fake.logins) == 1
+        refused(dict(images, registry=dict(login["registry"], host="ghcr.io")), rules)
+    print("The receiver made one password for a database and its application, and kept it to them.")
 
 
 def recovery(root, request, policy):
@@ -430,6 +635,7 @@ if __name__ == "__main__":
         raise SystemExit("Run Python with assertions enabled")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
-        request, policy = planner(Path(sys.argv[1]).resolve(strict=True), root)
+        request, policy, companions = planner(Path(sys.argv[1]).resolve(strict=True), root)
         if os.name == "posix":
             recovery(root, request, policy)
+            beside(root, *companions)

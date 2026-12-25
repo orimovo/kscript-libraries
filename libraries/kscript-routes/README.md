@@ -196,6 +196,7 @@ POST /store  Content-Type: application/json  {"title":"Dune","pages":412}
 | Fits the interface | The handler runs |
 | Wrong or missing fields | 422 with [every problem](../kscript-web/README.md#typed-input): path, expected type and a message |
 | Another shape, read with `post("/repos", save)->reads(RepoApi)` | The [JSON mapping](https://github.com/orimovo/kscript-lang/blob/main/docs/language.md#json-mappings) reads it. A problem has the path that the client sent, such as `owner.login` |
+| A JSON list, read with `post("/repos", saveAll)->reads([RepoApi])` | The handler takes `repos: list<Repo>`. A problem names the item too, such as `[1].owner.login`. Anything else than a list is 422 with a message |
 | JSON that does not parse, repeats a key, has a number out of range, or holds over 48 levels, 10,000 items in one list or 100,000 values | 400 with a message |
 | A form over 8,192 characters or 128 fields | 413 with a message |
 | JSON that is not an object, a malformed form, or another media type or charset | 422 with a message |
@@ -388,7 +389,7 @@ kscript serve main.kscript --write photos --read photos --locked
 
 ### Notes
 
-Only `application/json` with no charset or `charset=utf-8` is read as JSON. A guard runs before the body is read. `routes` checks no origin for either body kind, so a signed-in route still calls `auth.browserPost(request, origin, input.csrf)`. For a list or other JSON root, ask for `request: http.Request` and call `request.body->parseJson()`.
+Only `application/json` with no charset or `charset=utf-8` is read as JSON. A guard runs before the body is read. `routes` checks no origin for either body kind, so a signed-in route asks for [`user: auth.User`](../kscript-auth/README.md#the-signed-in-user), which checks them, or calls `auth.browserPost(request, input.csrf)`. For a list or other JSON root, ask for `request: http.Request` and call `request.body->parseJson()`.
 
 JSON bodies need a compiler with `text->parseJson()`, newer than 0.5.0.
 

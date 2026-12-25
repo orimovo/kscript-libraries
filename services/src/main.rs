@@ -49,6 +49,9 @@ const HELD: &str = "held";
 #[serde(deny_unknown_fields, default)]
 struct Config {
     database: Option<String>,
+    /// The file with the password that `database` leaves out.
+    #[serde(rename = "databasePasswordFile")]
+    database_password_file: Option<String>,
     #[serde(rename = "databaseCa")]
     database_ca: Option<String>,
     identity: Option<String>,
@@ -72,7 +75,11 @@ struct Config {
     codes: Option<identity::Lifetimes>,
     #[serde(deserialize_with = "object")]
     tokens: Option<identity::TokenLimits>,
+    #[serde(deserialize_with = "object")]
+    passkeys: Option<identity::PasskeySettings>,
     jobs: Option<String>,
+    #[serde(rename = "jobsPasswordFile")]
+    jobs_password_file: Option<String>,
     #[serde(rename = "jobsCa")]
     jobs_ca: Option<String>,
     #[serde(rename = "jobsName")]
@@ -81,6 +88,8 @@ struct Config {
     shared: Option<shared::Config>,
     #[serde(deserialize_with = "redis::settings")]
     redis: Option<redis::Settings>,
+    #[serde(rename = "redisPasswordFile")]
+    redis_password_file: Option<String>,
     #[serde(rename = "privateNetwork")]
     private_network: bool,
     crypto: bool,
@@ -164,13 +173,38 @@ fn config(path: &Path) -> Result<Config, &'static str> {
 }
 
 impl Services {
-    fn open(c: Config) -> Result<Self, &'static str> {
+    fn open(mut c: Config) -> Result<Self, &'static str> {
+        // From here on an address has its password, wherever it was written.
+        for (setting, url, file) in [
+            (
+                "databasePasswordFile",
+                c.database.as_mut(),
+                c.database_password_file.take(),
+            ),
+            (
+                "jobsPasswordFile",
+                c.jobs.as_mut(),
+                c.jobs_password_file.take(),
+            ),
+            (
+                "redisPasswordFile",
+                c.redis.as_mut().map(|redis| &mut redis.url),
+                c.redis_password_file.take(),
+            ),
+        ] {
+            private::password(setting, url, file)?;
+        }
+        if let Some(shared) = &mut c.shared {
+            let file = shared.password_file.take();
+            private::password("shared.passwordFile", shared.url.as_mut(), file)?;
+        }
         let accounts = c.recovery_outbox.is_some()
             || c.auth_throttle.is_some()
             || c.accounts.is_some()
             || c.account_mail.is_some()
             || c.codes.is_some()
-            || c.tokens.is_some();
+            || c.tokens.is_some()
+            || c.passkeys.is_some();
         if accounts && c.identity.is_none() {
             return Err("configuration");
         }
@@ -230,6 +264,7 @@ impl Services {
                 identity::Identity::open(path, c.auth_throttle.unwrap_or_default())?
                     .with_recovery_outbox(c.recovery_outbox.as_deref())?
                     .with_accounts(c.accounts, account_mail, c.codes)?
+                    .with_passkeys(c.passkeys)?
                     .with_tokens(c.tokens)
             })
             .transpose()?;
@@ -269,7 +304,7 @@ impl Services {
             database: c
                 .database
                 .as_deref()
-                .map(|url| storage::Storage::open_with(url, c.database_ca.as_deref()))
+                .map(|url| storage::Storage::open_with(url, c.database_ca.as_deref(), c.private_network))
                 .transpose()?,
             crypto: c.crypto,
             desktop: c.desktop,

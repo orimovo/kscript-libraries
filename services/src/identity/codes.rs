@@ -2,7 +2,7 @@
 //! and to change it. Only a digest is stored, and no reply carries a code.
 use super::{
     Identity, Life, NO_PASSWORD, QUEUED, RECOVERY_COOLDOWN, Reply, accounts, address, digest,
-    is_token, mailer, pad, private_directory, revoke, token,
+    is_token, mailer, pad, passkeys, private_directory, revoke, token,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Deserialize;
@@ -28,9 +28,36 @@ pub(super) enum Purpose {
     Address,
     /// Tells the old address of a change. It carries no code.
     Notice,
+    /// The two links for a lost passkey. They have a table of their own.
+    Recover,
+    /// Says that only a passkey opens the account. Its code opens nothing.
+    PasskeyHint,
+    PasskeyAdded,
+    PasskeyRemoved,
+    PasskeyRecovered,
 }
 
 impl Purpose {
+    const ALL: [Self; 10] = [
+        Self::Reset,
+        Self::SignIn,
+        Self::Verify,
+        Self::Address,
+        Self::Notice,
+        Self::Recover,
+        Self::PasskeyHint,
+        Self::PasskeyAdded,
+        Self::PasskeyRemoved,
+        Self::PasskeyRecovered,
+    ];
+    /// Messages about an account that carry no link.
+    pub const NOTICES: [Self; 4] = [
+        Self::Notice,
+        Self::PasskeyAdded,
+        Self::PasskeyRemoved,
+        Self::PasskeyRecovered,
+    ];
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Reset => "reset",
@@ -38,19 +65,16 @@ impl Purpose {
             Self::Verify => "verify",
             Self::Address => "address",
             Self::Notice => "notice",
+            Self::Recover => "recover",
+            Self::PasskeyHint => "passkey-hint",
+            Self::PasskeyAdded => "passkey-added",
+            Self::PasskeyRemoved => "passkey-removed",
+            Self::PasskeyRecovered => "passkey-recovered",
         }
     }
 
     pub fn parse(name: &str) -> Option<Self> {
-        [
-            Self::Reset,
-            Self::SignIn,
-            Self::Verify,
-            Self::Address,
-            Self::Notice,
-        ]
-        .into_iter()
-        .find(|purpose| purpose.name() == name)
+        Self::ALL.into_iter().find(|purpose| purpose.name() == name)
     }
 }
 
@@ -93,7 +117,8 @@ impl Lifetimes {
             Purpose::SignIn => self.sign_in,
             Purpose::Verify => self.verify,
             Purpose::Address => self.address,
-            Purpose::Notice => NOTICE_SECONDS,
+            Purpose::PasskeyHint => self.verify,
+            _ => NOTICE_SECONDS,
         }
     }
 }
@@ -105,13 +130,14 @@ pub(super) fn drop_all(db: &Connection, user: i64) -> Result<Vec<(Purpose, Strin
         &[
             "DELETE FROM password_resets WHERE user_id=?1 RETURNING 'reset',digest",
             "DELETE FROM codes WHERE user_id=?1 RETURNING purpose,digest",
+            "DELETE FROM passkey_recoveries WHERE user_id=?1 RETURNING 'recover',digest",
         ],
         user,
     )
 }
 
 /// Runs each deletion with one value. Gives the messages of the codes that went.
-fn removed(
+pub(super) fn removed(
     db: &Connection,
     deletions: &[&str],
     value: i64,
@@ -131,6 +157,9 @@ fn removed(
     };
     run().map_err(|_| "storage")
 }
+
+/// Number, subject and address of an account.
+pub(super) struct Owner(i64, String, String);
 
 struct Issue<'a> {
     user: i64,
@@ -304,6 +333,9 @@ impl Identity {
                 "DELETE FROM codes WHERE digest IN
                  (SELECT digest FROM codes WHERE expires_at<=unixepoch() LIMIT ?1)
                  RETURNING purpose,digest",
+                "DELETE FROM passkey_recoveries WHERE user_id IN
+                 (SELECT user_id FROM passkey_recoveries WHERE expires_at<=unixepoch() LIMIT ?1)
+                 RETURNING 'recover',digest",
             ],
             128,
         )?;
@@ -342,14 +374,58 @@ impl Identity {
     }
 
     /// Unknown, throttled and taken addresses take as long as the others.
-    fn padded(&mut self, work: impl FnOnce(&mut Self) -> Reply) -> Reply {
+    pub(super) fn padded(&mut self, work: impl FnOnce(&mut Self) -> Reply) -> Reply {
         let start = Instant::now();
         let result = work(self);
         pad(start, QUEUED);
         result
     }
 
-    fn mail_sign_in(&mut self, secret: &str, email: &str) -> Reply {
+    /// The owner of an account that mailed links leave closed.
+    pub(super) fn passkey_owner(&self, email: &str) -> Result<Option<Owner>, &'static str> {
+        let found: Option<Owner> = self
+            .db
+            .query_row(
+                "SELECT id,subject,address FROM users WHERE address=?1",
+                [email],
+                |row| Ok(Owner(row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(|_| "storage")?;
+        Ok(match found {
+            Some(owner) if passkeys::closed(&self.db, owner.0)? => Some(owner),
+            _ => None,
+        })
+    }
+
+    /// In place of a link that signs in: where to go with a lost passkey.
+    pub(super) fn mail_hint(&mut self, secret: &str, owner: &Owner) -> Reply {
+        let Owner(user, subject, to) = owner;
+        let dir = self.outbox.as_deref().ok_or("denied")?;
+        let tx = self
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| "storage")?;
+        self.guests.require(&tx, secret)?;
+        if self.mail.is_none() || self.passkeys.is_none() {
+            return Ok(vec![]);
+        }
+        let request = Issue {
+            user: *user,
+            subject,
+            purpose: Purpose::PasskeyHint,
+            to,
+            bound: &digest(secret),
+            taken: false,
+            tell: None,
+        };
+        issue(tx, dir, self.mail.as_ref(), &self.codes, &request)
+    }
+
+    pub(super) fn mail_sign_in(&mut self, secret: &str, email: &str) -> Reply {
+        if let Some(owner) = self.passkey_owner(email)? {
+            return self.mail_hint(secret, &owner);
+        }
         let dir = self.outbox.as_deref().ok_or("denied")?;
         let tx = self
             .db
@@ -455,6 +531,9 @@ impl Identity {
                 self.guests.spend(&tx, secret)?;
                 let (user, address) = take(&tx, Purpose::SignIn, code, &digest(secret))?;
                 unchanged(&tx, user, &address)?;
+                if passkeys::closed(&tx, user)? {
+                    return Err("credentials");
+                }
                 let messages = first_proof(&tx, user)?;
                 accounts::mark_verified(&tx, user)?;
                 (
@@ -492,9 +571,10 @@ impl Identity {
 
 /// Anyone can make an account with somebody else's address and wait for the
 /// owner to sign in by mail. So the first mailed code of an address that was
-/// never confirmed ends every other way in: sessions, tokens, codes and the
-/// password.
+/// never confirmed ends every other way in: sessions, tokens, codes, passkeys
+/// and the password.
 fn first_proof(db: &Connection, user: i64) -> Result<Vec<(Purpose, String)>, &'static str> {
+    passkeys::drop_unproven(db, user)?;
     let changed = db
         .execute(
             "UPDATE users SET password_hash=?2 WHERE id=?1 AND verified_at IS NULL",

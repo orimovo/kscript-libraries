@@ -19,6 +19,12 @@ for package in server systemd; do
   python3 -B "providers/kscript-$package/tests/check.py" "$cli" --native
 done
 python3 -B providers/kscript-server/tests/stack.py "$cli"
+# Fetches the images. Only this shows that each starts without root and with a read-only disk.
+# A fault there still lets the other tests run, and ends the script red.
+images=0
+if command -v docker > /dev/null; then
+  python3 -B tests/real_images.py "$cli" "$service" || images=$?
+fi
 python3 -B tests/deploy_steps.py "$cli"
 python3 -B tests/destinations.py "$cli"
 python3 -B providers/kscript-docs-site/tests/check.py "$cli"
@@ -73,11 +79,16 @@ python3 -B tests/migration.py "$cli" "$service"
 python3 -B tests/database_command.py "$cli" "$service"
 postgres=$KSCRIPT_TEST_POSTGRES
 unset KSCRIPT_TEST_POSTGRES
+python3 -B tests/make_files.py "$cli" "$service" "$postgres"
+python3 -B tests/new_projects.py "$cli" "$service"
 python3 -B tests/identity.py "$cli" "$service"
 python3 -B tests/browser_auth.py "$cli" "$service"
 python3 -B tests/accounts.py "$cli" "$service"
 python3 -B tests/test_app.py "$cli" "$service"
 python3 -B tests/sessions.py "$cli" "$service"
+python3 -B tests/signed_in.py "$cli" "$service"
+python3 -B tests/passkeys.py "$cli" "$service"
+python3 -B tests/make_auth.py "$cli" "$service"
 python3 -B tests/visits.py "$cli" "$service"
 python3 -B tests/oidc.py "$cli" "$service"
 python3 -B tests/portable.py "$cli"
@@ -110,3 +121,4 @@ python3 -B tests/board.py "$cli" "$service"
 python3 -B tests/readme_examples.py "$cli" "$service"
 python3 -B tests/delivery.py "$cli" "$service"
 python3 -B tests/window.py "$cli" "$service"
+exit "$images"

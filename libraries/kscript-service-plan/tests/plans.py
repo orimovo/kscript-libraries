@@ -15,8 +15,8 @@ SERVICES = {
     "mysql": (3306, "mysqladmin", "/var/lib/mysql"),
     "mariadb": (3306, "healthcheck.sh", "/var/lib/mysql"),
     "postgres": (5432, "pg_isready", "/var/lib/postgresql/data"),
-    "redis-provider": (6379, "redis-cli", "/data"),
-    "valkey": (6379, "valkey-cli", "/data"),
+    "redis-provider": (6379, "sh", "/data"),
+    "valkey": (6379, "sh", "/data"),
     "meilisearch": (7700, "curl", "/meili_data"),
     "rustfs": (9000, "curl", "/data"),
     "mailpit": (1025, "/mailpit", None),
@@ -45,7 +45,10 @@ def check_document(slug, text, custom):
         assert "volumes" not in spec and "volumes" not in doc and spec["mem_limit"] == "64m"
 
     def secret(env):
-        return "${" + env + ":?required}"
+        """The path of a file that Compose fills. No variable and no command has the value."""
+        assert env in spec["secrets"] and doc["secrets"][env] == {"environment": env}
+        assert "${" not in text
+        return "/run/secrets/" + env
 
     prefix = service.upper()
     if service in ("mysql", "mariadb", "postgres"):
@@ -53,29 +56,29 @@ def check_document(slug, text, custom):
         user = "reader" if custom else "app"
         password = prefix + "_PASSWORD"
         expected = {prefix + ("_DB" if service == "postgres" else "_DATABASE"): db,
-                    prefix + "_USER": user, password: secret("DB_PASSWORD" if custom else password)}
+                    prefix + "_USER": user, password + "_FILE": secret("DB_PASSWORD" if custom else password)}
         if service == "postgres":
             assert spec["healthcheck"]["test"][-4:] == ["-U", user, "-d", db]
         else:
             root = prefix + "_ROOT_PASSWORD"
-            expected[root] = secret(root)
+            expected[root + "_FILE"] = secret(root)
     elif service in ("redis", "valkey"):
         ref = secret("CACHE_PASSWORD" if custom else prefix + "_PASSWORD")
-        expected = {prefix + "CLI_AUTH": ref}
-        assert spec["command"] == [service + "-server", "--appendonly", "yes", "--requirepass", ref]
-        assert spec["healthcheck"]["test"][-2:] == ["-e", "ping"]
+        expected = None
+        assert spec["command"][:2] == ["sh", "-c"] and ref in spec["command"][2] and "--appendonly yes" in spec["command"][2]
+        assert ref in spec["healthcheck"]["test"][3] and service + "-cli ping" in spec["healthcheck"]["test"][3]
     elif service == "rustfs":
         expected = {"RUSTFS_ADDRESS": ":9000", "RUSTFS_CONSOLE_ADDRESS": ":9001",
                     "RUSTFS_CONSOLE_ENABLE": "true", "RUSTFS_VOLUMES": "/data",
-                    "RUSTFS_ACCESS_KEY": secret("STORAGE_KEY" if custom else "RUSTFS_ACCESS_KEY"),
-                    "RUSTFS_SECRET_KEY": secret("PRIVATE_KEY" if custom else "RUSTFS_SECRET_KEY")}
+                    "RUSTFS_ACCESS_KEY_FILE": secret("STORAGE_KEY" if custom else "RUSTFS_ACCESS_KEY"),
+                    "RUSTFS_SECRET_KEY_FILE": secret("PRIVATE_KEY" if custom else "RUSTFS_SECRET_KEY")}
     elif service == "meilisearch":
-        expected = {"MEILI_HTTP_ADDR": "0.0.0.0:7700", "MEILI_NO_ANALYTICS": "true", "MEILI_ENV": "production",
-                    "MEILI_MASTER_KEY": secret("SEARCH_KEY" if custom else "MEILI_MASTER_KEY")}
+        expected = {"MEILI_HTTP_ADDR": "0.0.0.0:7700", "MEILI_NO_ANALYTICS": "true", "MEILI_ENV": "production"}
+        assert secret("SEARCH_KEY" if custom else "MEILI_MASTER_KEY") in spec["command"][2]
     else:
         expected = {"MP_SMTP_BIND_ADDR": "0.0.0.0:1025", "MP_UI_BIND_ADDR": "0.0.0.0:8025",
                     "MP_MAX_MESSAGES": "500" if custom else "200"}
-    assert spec["environment"] == expected, spec
+    assert spec.get("environment") == expected, spec
 
 
 def invalid(slug):

@@ -2,6 +2,7 @@
   "schemaVersion": 1,
   "main": "main.kscript",
   "http": {
+    "origin": "https://issues.example.test",
     "referrerPolicy": ["same-origin"]
   },
   "dependencies": {

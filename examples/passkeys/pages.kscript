@@ -1,0 +1,135 @@
+import "kscript/auth" as auth
+import "kscript/html" as html
+
+fn document(body: string, values: map, csrf: string = "", more: map? = null): string {
+    let page = ```html
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Your account</title><script type="module" src="/static/passkey.js"></script></head>
+<body><main>{{>body}}</main></body>
+</html>
+```
+    let proof = html.compose('<input type="hidden" name="csrf" value="{{@csrf}}">', {csrf: csrf}, {})
+    var parts = more ?? {}
+    if body->contains('{{>proof}}') { parts = parts->set("proof", proof) }
+    return html.compose(page, {}, {body: html.compose(body, values, parts)})
+}
+
+export fn note(text: string): string => document('<p>{{text}}</p><a href="/">Continue</a>', {text: text})
+
+export fn guest(csrf: string, signIn: string, signUp: string): string {
+    return document(```html
+<h1>Sign in</h1>
+<noscript>A passkey needs JavaScript. Turn it on, or sign in with your password.</noscript>
+<form method="post" action="/sign-in">
+  <input type="hidden" data-passkey value="{{@signIn}}">{{>proof}}<input type="hidden" name="answer">
+  <button type="submit">Sign in with a passkey</button>
+  <p role="status" data-passkey-status></p>
+</form>
+<form method="post" action="/login">
+  {{>proof}}
+  <label>Email <input type="email" name="address" autocomplete="username" required></label>
+  <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
+  <button type="submit">Sign in</button>
+</form>
+<p><a href="/recover-account">I lost my passkey</a></p>
+<h2>Create an account</h2>
+<form method="post" action="/sign-up">
+  <input type="hidden" data-passkey value="{{@signUp}}">{{>proof}}<input type="hidden" name="answer">
+  <label>Email <input type="email" name="address" autocomplete="username" required></label>
+  <label>Name <input name="name" autocomplete="name" maxlength="200"></label>
+  <button type="submit">Create it with a passkey</button>
+  <p role="status" data-passkey-status></p>
+</form>
+<form method="post" action="/register">
+  {{>proof}}
+  <label>Email <input type="email" name="address" autocomplete="username" required></label>
+  <label>New password <input type="password" name="password" autocomplete="new-password" minlength="15" maxlength="1024" required></label>
+  <button type="submit">Create it with a password</button>
+</form>
+```, {signIn: signIn, signUp: signUp}, csrf)
+}
+
+fn passwordField(): string => '<label>Password <input type="password" name="password" autocomplete="current-password" required></label>'
+
+fn row(passkey: auth.Passkey, proof: string, secret: string): string {
+    return html.compose(```html
+<li id="{{@row}}">
+  <strong>{{name}}</strong> {{synced}}
+  <form method="post" action="/passkeys/rename">
+    {{>proof}}<input type="hidden" name="id" value="{{@id}}">
+    <label>Name <input name="name" value="{{@name}}" maxlength="40" required></label>{{>secret}}
+    <button type="submit">Rename</button>
+  </form>
+  <form method="post" action="/passkeys/remove">
+    {{>proof}}<input type="hidden" name="id" value="{{@id}}">{{>secret}}
+    <button type="submit">Remove</button>
+  </form>
+</li>
+```, {id: "{passkey.id}", row: "passkey-{passkey.id}", name: passkey.name, synced: passkey.synced ? "on several devices" : "on one device"}, {proof: proof, secret: secret})
+}
+
+export fn account(user: auth.User, csrf: string, needed: auth.Proof, options: string, passkeys: list<auth.Passkey>): string {
+    let proof = html.compose('<input type="hidden" name="csrf" value="{{@csrf}}">', {csrf: csrf}, {})
+    let values = {address: "{user.address}", options: options}
+    let top = '<h1 id="address">{{address}}</h1><form method="post" action="/logout">{{>proof}}<button type="submit">Sign out</button></form>'
+    // Only a passkey opens this account, and it was used a while ago.
+    if needed == auth.Proof.passkey => return document(top + ```html
+<p>Show your passkey again to change your account.</p>
+<form method="post" action="/confirm">
+  <input type="hidden" data-passkey value="{{@options}}">{{>proof}}<input type="hidden" name="answer">
+  <button type="submit">Show my passkey</button>
+  <p role="status" data-passkey-status></p>
+</form>
+```, values, csrf)
+    if needed == auth.Proof.signIn => return document(top + '<p>Sign in again to change your account.</p>', values, csrf)
+    let secret = needed == auth.Proof.password ? passwordField() : ""
+    var rows = ""
+    for passkey in passkeys { rows += row(passkey, proof, secret) }
+    return document(top + ```html
+<form method="post" action="/ask-verify">{{>proof}}<button type="submit">Confirm my address</button></form>
+<h2>Passkeys</h2>
+<ul>{{>rows}}</ul>
+<form method="post" action="/passkeys">
+  <input type="hidden" data-passkey value="{{@options}}">{{>proof}}<input type="hidden" name="answer">
+  <label>Name <input name="name" maxlength="40"></label>{{>secret}}
+  <button type="submit">Add a passkey</button>
+  <p role="status" data-passkey-status></p>
+</form>
+<form method="post" action="/delete">{{>proof}}{{>secret}}<button type="submit">Delete my account</button></form>
+```, values, csrf, {rows: rows, secret: secret})
+}
+
+// `path` is a literal of main.kscript, so it may go in a template.
+
+// The answer to a link in webmail. This form opens the same page from this site.
+export fn again(path: string, code: string): string {
+    return document('<form action="' + path + '"><input type="hidden" name="code" value="{{@code}}"><button type="submit">Continue</button></form>', {code: code})
+}
+
+export fn press(path: string, code: string, csrf: string): string {
+    return document('<form method="post" action="' + path + '">{{>proof}}<input type="hidden" name="code" value="{{@code}}"><button type="submit">Confirm</button></form>', {code: code}, csrf)
+}
+
+export fn lost(csrf: string): string {
+    return document(```html
+<h1>I lost my passkey</h1>
+<p>We mail you a link. It works in this browser. If you confirmed your address, it works after a day.</p>
+<form method="post" action="/ask-lost">
+  {{>proof}}
+  <label>Email <input type="email" name="address" autocomplete="username" required></label>
+  <button type="submit">Mail me the link</button>
+</form>
+```, {}, csrf)
+}
+
+export fn recover(csrf: string, code: string, options: string): string {
+    return document(```html
+<h1>A new passkey</h1>
+<form method="post" action="/recover-account">
+  <input type="hidden" data-passkey value="{{@options}}">{{>proof}}<input type="hidden" name="answer"><input type="hidden" name="code" value="{{@code}}">
+  <button type="submit">Make a new passkey</button>
+  <p role="status" data-passkey-status></p>
+</form>
+```, {code: code, options: options}, csrf)
+}

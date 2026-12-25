@@ -1,0 +1,236 @@
+import "kscript/auth" as auth
+import "kscript/http" as http
+import "kscript/routes" as routes
+import "kscript/view" as view
+import "kscript/web" as web
+import "./auth-views.kscript" as pages
+
+// Accounts that open with a passkey and have no password, from
+// `kscript make auth --passkeys`. This file is yours: change it as you like.
+// auth-views.kscript has the pages, public/passkey.js asks the browser.
+
+// Signed in for up to 30 days, and out after two days without a visit.
+export const ttlSeconds = 2592000
+export const idleSeconds = 172800
+// How long a page with a form works for somebody who is not signed in.
+export const guestSeconds = 3600
+// make:api
+// A token works for 90 days.
+export const tokenSeconds = 7776000
+// make:end
+
+struct SignUp {
+    address: email
+    name: string with { max: 200, trim }
+    answer: string with { max: 8192 }
+    csrf: string
+}
+struct Answer { answer: string with { max: 8192 }, csrf: string }
+struct Lost { address: email, csrf: string }
+struct Recover { code: string, answer: string with { max: 8192 }, csrf: string }
+struct Code { code: string, csrf: string }
+struct Add { name: string with { max: 40, trim }, answer: string with { max: 8192 }, csrf: string }
+struct Rename { id: int, name: string with { min: 1, max: 40, trim }, csrf: string }
+struct Remove { id: int, csrf: string }
+struct SignOut { everywhere: bool, csrf: string }
+struct Button { csrf: string }
+
+fn shown(page: view.Html, cookie: string = "", status: http.StatusCode = http.ok): web.Response {
+    // Without the first header a browser hides where a form comes from, and it is
+    // refused. The second lets public/passkey.js run, and nothing else.
+    let made = routes.html(page, status)->withHeader("Referrer-Policy", auth.referrerPolicy)->withHeader("Content-Security-Policy", auth.passkeyPolicy)
+    return cookie == "" ? made : made->withSession(cookie)
+}
+
+// Gives the page to `page` with the person, or null, and the proof for its forms.
+fn visit(request: http.Request, code: string, page: fn(auth.User?, string, string): web.Response): web.Response {
+    let who = auth.browser(request, guestSeconds: guestSeconds)
+    if who.identity.state != auth.State.invalid => return page(who.identity.user, who.csrf, who.setCookie)
+    // A link in a web mail, for somebody who is not signed in. One button more, and
+    // the visit comes from this site.
+    if auth.fromLink(request) => return shown(pages.Continue(request.path, code))
+    return shown(pages.Note("This page is too old", "Your sign-in ended or changed since you opened it.", "/account", "Go on"), who.setCookie, http.forbidden)
+}
+
+fn guest(request: http.Request, use: auth.PasskeyUse, page: fn(string, string): view.Html): web.Response {
+    return visit(request, "", fn(user, csrf, cookie) => user == null ? shown(page(csrf, auth.passkey(request, use, cookie)), cookie)
+        : routes.redirect(accountPage)->asResponse())
+}
+
+fn signUpForm(form: web.Form, request: http.Request): web.Response {
+    return guest(request, auth.PasskeyUse.signUp, fn(csrf, options) => pages.SignUp(form, csrf, options))
+}
+fn openSignUp(request: http.Request): web.Response => signUpForm(web.fill(), request)
+fn signUp(request: http.Request, input: SignUp): routes.Redirect {
+    let cookie = auth.browserPasskeyRegister(request, input.csrf, input.address, input.answer, input.name, ttlSeconds: ttlSeconds, idleSeconds: idleSeconds)?.setCookie ?? ""
+    // The words do not say that the address has an account. Somebody with a passkey of
+    // their own can still conclude it, because a new address gets in.
+    if cookie == "" => web.refuse("", "That did not work. Try again, or sign in if you have an account.")
+    return routes.redirect(accountPage)->withCookie(cookie)
+}
+
+fn signInForm(form: web.Form, request: http.Request): web.Response {
+    return guest(request, auth.PasskeyUse.signIn, fn(csrf, options) => pages.SignIn(form, csrf, options))
+}
+fn openSignIn(request: http.Request, code: string = ""): web.Response {
+    if code == "" => return signInForm(web.fill(), request)
+    return visit(request, code, fn(user, csrf, cookie) => user == null ? shown(pages.Confirm("Sign in", "/sign-in/mail", code, csrf), cookie)
+        : signOutFirst())
+}
+fn signIn(request: http.Request, input: Answer): routes.Redirect {
+    let cookie = auth.browserPasskeyLogin(request, input.csrf, input.answer, ttlSeconds, idleSeconds: idleSeconds)?.setCookie ?? ""
+    if cookie == "" => web.refuse("", "That did not work. Try again.")
+    return routes.redirect(accountPage)->withCookie(cookie)
+}
+
+// A link by mail, for an address that nobody confirmed. It ends every passkey and
+// session that is there, because somebody else may have taken the address.
+fn signInByMail(request: http.Request, input: Code): web.Response {
+    let cookie = auth.loginWithCode(request, input.csrf, input.code, ttlSeconds, idleSeconds: idleSeconds) ?? ""
+    if cookie != "" => return routes.redirect(accountPage)->withCookie(cookie)->asResponse()
+    return shown(pages.Note("This link does not work here", "Open it in the browser that asked for it, or ask for a new one.", "/recover-account", "Ask for a new one"), status: http.forbidden)
+}
+
+// A lost passkey. The mailed link works after a day, in the same browser. While the
+// address is not confirmed, the mail has a link that signs in at once.
+fn signOutFirst(): web.Response => shown(pages.Note("Sign out first", "This page is for somebody who cannot sign in. Sign out, then open it again.", "/account", "Your account"))
+fn lostForm(form: web.Form, request: http.Request): web.Response {
+    return visit(request, "", fn(user, csrf, cookie) => user == null ? shown(pages.Lost(form, csrf), cookie) : signOutFirst())
+}
+fn lost(request: http.Request, input: Lost): web.Response {
+    let cookie = auth.requestPasskeyRecovery(request, input.csrf, input.address) ?? ""
+    if cookie == "" => web.refuse("", "That did not work. Try again.")
+    return shown(pages.Note("Look in your mailbox", "If this address has an account, a link is on its way. It works in this browser only, and the mail says when.", "/sign-in", "Sign in"), cookie)
+}
+fn recoverForm(form: web.Form, request: http.Request): web.Response {
+    let code = form->old("code")
+    if code == "" => return lostForm(form, request)
+    return visit(request, code, fn(user, csrf, cookie) {
+        if user != null => return signOutFirst()
+        let wait = auth.recoveryWait(request, code)
+        if wait == null => return shown(pages.Note("This link does not work here", "Open it in the browser that asked for it, or ask for a new one.", "/recover-account", "Ask for a new one"), cookie, http.forbidden)
+        if wait > 0 => return shown(pages.Note("Come back later", "This link works in {(wait + 3599)->divFloor(3600)} hours, in this browser.", "/sign-in", "Sign in"))
+        return shown(pages.Recover(form, csrf, auth.passkey(request, auth.PasskeyUse.recover, code: code)))
+    })
+}
+fn openRecover(request: http.Request, code: string = ""): web.Response => recoverForm(web.fill({code: code}), request)
+fn recover(request: http.Request, input: Recover): web.Response {
+    let cookie = auth.recoverWithPasskey(request, input.csrf, input.code, input.answer) ?? ""
+    if cookie == "" => web.refuse("", "That did not work. Try again.")
+    return shown(pages.Note("Your passkey is new", "Everybody who was signed in to your account is out.", "/sign-in", "Sign in"), cookie)
+}
+
+fn openStop(request: http.Request, code: string = ""): web.Response {
+    return visit(request, code, fn(user, csrf, cookie) => shown(pages.Confirm("Stop the new passkey", "/stop-recovery", code, csrf), cookie))
+}
+fn stop(request: http.Request, input: Code): web.Response {
+    if auth.stopRecovery(request, input.csrf, input.code) => return shown(pages.Note("It is stopped", "Your account is as it was.", "/sign-in", "Sign in"))
+    return shown(pages.Note("This link does not work any more", "There is nothing to stop.", "/sign-in", "Sign in"), status: http.forbidden)
+}
+
+fn openVerify(request: http.Request, code: string = ""): web.Response {
+    return visit(request, code, fn(user, csrf, cookie) => user != null ? shown(pages.Confirm("Confirm your address", "/verify-address", code, csrf))
+        : shown(pages.Note("Sign in first", "Then open the link of the mail again.", "/sign-in", "Sign in"), cookie))
+}
+fn askVerify(request: http.Request, input: Button): web.Response {
+    if not auth.requestVerification(request, input.csrf) => web.refuse("", "That did not work. Sign in again.")
+    return shown(pages.Note("Look in your mailbox", "A link is on its way. It works for an hour.", "/account", "Your account"))
+}
+fn verify(request: http.Request, input: Code): web.Response {
+    if auth.verifyAddress(request, input.csrf, input.code) => return routes.redirect(accountPage)->asResponse()
+    return shown(pages.Note("This link does not work any more", "Ask for a new one on your account page.", "/account", "Your account"), status: http.forbidden)
+}
+
+fn accountForm(form: web.Form, request: http.Request): web.Response {
+    return visit(request, "", fn(user, csrf, cookie) {
+        if user == null => return routes.redirect(signInPage)->asResponse()
+        // A stolen cookie must not change the account, so the passkey is asked again.
+        let open = auth.proofNeeded(request) == auth.Proof.none
+        let options = auth.passkey(request, open ? auth.PasskeyUse.add : auth.PasskeyUse.confirm)
+        return shown(pages.Account(form, user, csrf, open, options, auth.passkeys(request)))
+    })
+}
+fn openAccount(request: http.Request): web.Response => accountForm(web.fill(), request)
+fn confirm(request: http.Request, input: Answer): routes.Redirect {
+    let cookie = auth.confirmPasskey(request, input.csrf, input.answer) ?? ""
+    if cookie == "" => web.refuse("", "That did not work. Try again.")
+    return routes.redirect(accountPage)->withCookie(cookie)
+}
+fn done(ok: bool): routes.Redirect {
+    if not ok => web.refuse("", "That did not work. Show your passkey and try again.")
+    return routes.redirect(accountPage)
+}
+fn addPasskey(request: http.Request, input: Add): routes.Redirect => done(auth.addPasskey(request, input.csrf, input.answer, input.name))
+fn renamePasskey(request: http.Request, input: Rename): routes.Redirect => done(auth.renamePasskey(request, input.csrf, input.id, input.name))
+fn removePasskey(request: http.Request, input: Remove): routes.Redirect {
+    if not auth.removePasskey(request, input.csrf, input.id) => web.refuse("", "That did not work. Your last passkey stays, and an old page has to be opened again.")
+    return routes.redirect(accountPage)
+}
+fn signOut(request: http.Request, input: SignOut): routes.Redirect {
+    let cookie = auth.browserLogout(request, input.csrf, input.everywhere) ?? ""
+    if cookie == "" => web.refuse("", "That did not work. Try again.")
+    return routes.redirect(signInPage)->withCookie(cookie)
+}
+fn deleteAccount(request: http.Request, input: Button): web.Response {
+    let cookie = auth.deleteAccount(request, input.csrf) ?? ""
+    if cookie == "" => web.refuse("", "That did not work. Show your passkey and try again.")
+    return shown(pages.Note("Your account is gone", "Goodbye.", "/sign-up", "Create an account"), cookie)
+}
+// make:api
+
+struct NewToken { name: string with { min: 1, max: 64, trim }, csrf: string }
+struct Me { address: email, name: string }
+
+fn tokensForm(form: web.Form, request: http.Request): web.Response {
+    return visit(request, "", fn(user, csrf, cookie) {
+        if user == null => return routes.redirect(signInPage)->asResponse()
+        return shown(pages.Tokens(form, csrf, auth.proofNeeded(request) == auth.Proof.none, auth.tokens(request)))
+    })
+}
+fn openTokens(request: http.Request): web.Response => tokensForm(web.fill(), request)
+// The page with the new token is the only one that shows it.
+fn makeToken(request: http.Request, input: NewToken): web.Response {
+    let token = auth.createToken(request, input.csrf, input.name, ttlSeconds: tokenSeconds)?.token ?? ""
+    if token == "" => web.refuse("", "That did not work. Show your passkey and try again.")
+    return shown(pages.NewToken(input.name, token))
+}
+fn revokeToken(request: http.Request, input: Remove): routes.Redirect {
+    if not auth.revokeToken(request, input.csrf, input.id) => web.refuse("", "That token has ended already.")
+    return routes.redirect(tokensPage)
+}
+// For a program: it sends the token as `Authorization: Bearer ...`.
+fn me(user: auth.User): Me => Me(address: user.address, name: user.name)
+// make:end
+
+fn script(request: http.Request): routes.Files => routes.files(request, "passkey.js")
+
+routes {
+    get("/sign-up", openSignUp)
+    post("/sign-up", signUp)->refused(signUpForm)
+    get("/sign-in", openSignIn)->name(signInPage)
+    post("/sign-in", signIn)->refused(signInForm)
+    post("/sign-in/mail", signInByMail)
+    // The mailed links open these three, and /sign-in.
+    get("/recover-account", openRecover)
+    post("/recover-account", recover)->refused(recoverForm)
+    get("/stop-recovery", openStop)
+    post("/stop-recovery", stop)
+    get("/verify-address", openVerify)
+    post("/verify-address", verify)
+    post("/lost-passkey", lost)->refused(lostForm)
+    get("/account", openAccount)->name(accountPage)
+    post("/account/confirm", confirm)->refused(accountForm)
+    post("/account/verify", askVerify)->refused(accountForm)
+    post("/account/add-passkey", addPasskey)->refused(accountForm)
+    post("/account/rename-passkey", renamePasskey)->refused(accountForm)
+    post("/account/remove-passkey", removePasskey)->refused(accountForm)
+    post("/account/delete", deleteAccount)->refused(accountForm)
+    post("/sign-out", signOut)->refused(accountForm)
+    // make:api
+    get("/account/tokens", openTokens)->name(tokensPage)
+    post("/account/make-token", makeToken)->refused(tokensForm)
+    post("/account/revoke-token", revokeToken)->refused(tokensForm)
+    get("/api/me", me)
+    // make:end
+    get("/static/passkey.js", script)
+}

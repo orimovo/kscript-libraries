@@ -25,6 +25,11 @@ DOCKER = "/usr/bin/docker"
 SETTINGS = {"version", "name", "folder", "keep", "wait", "secrets", "variables", "containers", "tasks"}
 RULES = {"repositories", "approved", "setAside", "registryLogin", "prune"}
 CONTAINER = {"container", "user", "networks", "volumes", "mounts", "memory", "port", "health", "publish", "restart"}
+# Only written when a container has them, so that an older deployment stays readable.
+MORE = {"variables", "secretFiles", "command", "ready", "temp"}
+# One file for each secret file, that containers of any user can read. The folder keeps the machine out.
+FILES = ".secrets"
+INSIDE = "/run/secrets"
 RELEASES = ".releases.json"
 VALUES = ".values.json"
 MOVED = ".aside.json"
@@ -108,11 +113,12 @@ def validate(policy):
         require(re.fullmatch(r"[a-z0-9][a-z0-9.-]*\.[a-z0-9-]+(/[a-z0-9][a-z0-9-]*)+@sha256:[a-f0-9]{64}", image))
 
 
-def write(path, content):
+def write(path, content, mode=0o600):
     # NamedTemporaryFile creates a private file and replace never follows a link.
     with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as f:
         temp = Path(f.name)
         f.write(content)
+    temp.chmod(mode)
     try:
         temp.replace(path)
     finally:
@@ -132,6 +138,31 @@ def ensure_secrets(path, names):
         if name not in values:
             values[name] = secrets.token_hex(32)
     write(path, "".join(f"{name}={values[name]}\n" for name in names))
+
+
+def ensure_files(folder, names):
+    """Makes each secret file that is missing, once. One that is there is never
+    changed, so that a password still fits the database that was made with it."""
+    if not names:
+        return
+    private = folder / FILES
+    require(not private.is_symlink())
+    private.mkdir(mode=0o700, exist_ok=True)
+    info = private.stat()
+    require(private.is_dir() and info.st_uid == os.getuid() and info.st_mode & 0o077 == 0)
+    for name in names:
+        path = private / name
+        if not path.is_symlink() and not path.exists():
+            write(path, secrets.token_hex(32), 0o444)
+        secret_file(folder, name)
+
+
+def secret_file(folder, name):
+    path = folder / FILES / name
+    require(not (folder / FILES).is_symlink() and not path.is_symlink() and path.is_file())
+    info = path.stat()
+    require(info.st_mode & 0o022 == 0 and info.st_mode & 0o004 and 0 < info.st_size <= 4096)
+    return str(path)
 
 
 def compose(folder, policy, image, *args, timeout):
@@ -232,11 +263,31 @@ def mapped(value, limit, key, item):
     return value
 
 
+def words(value):
+    require(isinstance(value, list) and len(value) <= 64)
+    for word in value:
+        text(word, r"[^\n\r\0]+", 1024)
+
+
+def validate_more(spec):
+    """What a container that is no KScript program needs: open values, the
+    paths of its secret files, a command, a check and folders in memory."""
+    files, plain = spec.get("secretFiles", {}), spec.get("variables", {})
+    mapped(files, 32, VARIABLE, VARIABLE)
+    mapped(plain, 32, VARIABLE, r"[^\n\r\0]+")
+    require(not set(files) & set(plain) and not {"HOME", "PATH", "KSCRIPT_ENV"} & (set(files) | set(plain)))
+    require(not any(name.endswith(("PASSWORD", "SECRET", "TOKEN", "KEY")) for name in plain))
+    words(spec.get("command", []))
+    words(spec.get("ready", []))
+    require(not (spec.get("ready") and spec["health"]))
+    listed(spec.get("temp", []), 16, f"/{RELATIVE}")
+
+
 def validate_containers(containers):
     require(isinstance(containers, dict) and "worker" in containers and len(containers) <= 8)
     for name, spec in containers.items():
         text(name, LABEL)
-        require(isinstance(spec, dict) and set(spec) == CONTAINER)
+        require(isinstance(spec, dict) and CONTAINER <= set(spec) <= CONTAINER | MORE)
         text(spec["container"], rf"({LABEL})?")
         text(spec["user"], r"[1-9][0-9]{0,5}:[1-9][0-9]{0,5}")
         for network in listed(spec["networks"], 8, r"[a-z0-9][a-z0-9_-]{0,62}"):
@@ -248,10 +299,11 @@ def validate_containers(containers):
         text(spec["health"], r"(/|(/[a-z0-9_-]+)+)?")
         require(type(spec["publish"]) is bool and spec["restart"] in RESTARTS)
         require(spec["port"] or not (spec["publish"] or spec["health"]))
+        validate_more(spec)
 
 
 def validate_stack(policy):
-    require(isinstance(policy, dict) and set(policy) == SETTINGS | RULES)
+    require(isinstance(policy, dict) and set(policy) - {"secretFiles"} == SETTINGS | RULES)
     require(type(policy["version"]) is int and policy["version"] == 2)
     text(policy["name"], LABEL)
     text(policy["folder"], r"(/[a-z0-9_-]+)+")
@@ -259,7 +311,8 @@ def validate_stack(policy):
     number(policy["wait"], 1, 90)
     listed(policy["secrets"], 64, VARIABLE)
     listed(policy["variables"], 32, VARIABLE)
-    names = policy["secrets"] + policy["variables"]
+    files = listed(policy.get("secretFiles", []), 32, VARIABLE)
+    names = policy["secrets"] + policy["variables"] + files
     require(len(set(names)) == len(names) and not {"HOME", "PATH", "KSCRIPT_ENV"} & set(names))
     listed(policy["repositories"], 8, REPOSITORY)
     listed(policy["approved"], 64, f"{REPOSITORY}@{DIGEST}")
@@ -267,6 +320,11 @@ def validate_stack(policy):
     require(type(policy["registryLogin"]) is bool and type(policy["prune"]) is bool)
     containers = policy["containers"]
     validate_containers(containers)
+    for name, spec in containers.items():
+        # A container gets no secret that the policy does not name, and no value twice.
+        require(set(spec.get("secretFiles", {}).values()) <= set(files))
+        given = set(spec.get("secretFiles", {})) | set(spec.get("variables", {}))
+        require(name != "worker" or not given & set(names))
     require(isinstance(policy["tasks"], dict) and len(policy["tasks"]) <= 16)
     for name, task in policy["tasks"].items():
         text(name, LABEL)
@@ -301,6 +359,13 @@ def shared(folder, source):
     return str(path)
 
 
+def escaped(values):
+    """Compose reads "$$" as one dollar sign and would expand a single one."""
+    if isinstance(values, dict):
+        return {key: value.replace("$", "$$") for key, value in values.items()}
+    return [value.replace("$", "$$") for value in values]
+
+
 def document(folder, policy, images, values):
     """Compose JSON. The names of its services are this application's own, as
     Docker also gives them out on every network that other applications join."""
@@ -308,7 +373,7 @@ def document(folder, policy, images, values):
     for name, spec in policy["containers"].items():
         service = {
             "image": images[name], "pull_policy": "never", "restart": spec["restart"], "user": spec["user"],
-            "read_only": True, "tmpfs": ["/tmp"], "cap_drop": ["ALL"],
+            "read_only": True, "tmpfs": sorted({"/tmp", *spec.get("temp", [])}), "cap_drop": ["ALL"],
             "security_opt": ["no-new-privileges:true"], "labels": {OWNER: policy["name"]},
             "networks": ["default", *spec["networks"]],
         }
@@ -321,6 +386,9 @@ def document(folder, policy, images, values):
         mounts = [{"type": "volume", "source": volume, "target": at} for volume, at in spec["volumes"].items()]
         mounts += [{"type": "bind", "source": shared(folder, source), "target": at, "read_only": True,
                     "bind": {"create_host_path": False}} for at, source in spec["mounts"].items()]
+        mounts += [{"type": "bind", "source": secret_file(folder, secret), "target": f"{INSIDE}/{secret}", "read_only": True,
+                    "bind": {"create_host_path": False}}
+                   for secret in sorted(set(spec.get("secretFiles", {}).values()))]
         volumes.update({volume: {} for volume in spec["volumes"]})
         if mounts:
             service["volumes"] = mounts
@@ -333,10 +401,21 @@ def document(folder, policy, images, values):
                          f"http://127.0.0.1:{port}{spec['health']}"],
                 "interval": "5s", "timeout": "3s", "retries": max(1, policy["wait"] // 5),
             }
+        if spec.get("command"):
+            service["command"] = escaped(spec["command"])
+        if spec.get("ready"):
+            service["healthcheck"] = {"test": ["CMD", *escaped(spec["ready"])], "interval": "2s", "timeout": "3s",
+                                      "retries": max(1, policy["wait"] // 2)}
+        environment = escaped(spec.get("variables", {}))
+        environment.update({key: f"{INSIDE}/{secret}" for key, secret in spec.get("secretFiles", {}).items()})
+        if environment:
+            service["environment"] = environment
         if name == "worker":
-            # Compose reads "$$" as one dollar sign and would expand a single one.
-            service["environment"] = {"KSCRIPT_ENV": "prod",
-                                      **{key: value.replace("$", "$$") for key, value in values.items()}}
+            service["environment"] = {"KSCRIPT_ENV": "prod", **environment, **escaped(values)}
+            needed = {f"{policy['name']}-{other}": {"condition": "service_healthy"}
+                      for other, beside in policy["containers"].items() if other != "worker" and beside.get("ready")}
+            if needed:
+                service["depends_on"] = needed
             if policy["secrets"]:
                 service["env_file"] = [str(folder / ".secret")]
         services[f"{policy['name']}-{name}"] = service
@@ -517,15 +596,17 @@ def receive_stack(policy, request):
     require(isinstance(request, dict))
     action = request.get("action")
     if action == "deploy":
-        require(set(request) == SETTINGS | {"action", "images", "values", "registry"})
-        for field in SETTINGS:
+        settings = SETTINGS | ({"secretFiles"} & set(policy))
+        require(set(request) == settings | {"action", "images", "values", "registry"})
+        for field in settings:
             require(json.dumps(request[field], sort_keys=True) == json.dumps(policy[field], sort_keys=True))
         images, values, registry = request["images"], values_of(policy, request["values"]), request["registry"]
         require(isinstance(images, dict) and set(images) == set(policy["containers"]))
         require(all(allowed(policy, image) for image in images.values()))
         if registry != {}:
             require(policy["registryLogin"] and isinstance(registry, dict) and set(registry) == {"host", "user", "token"})
-            require(all(image.split("/")[0] == registry["host"] for image in images.values()))
+            # An image beside the application can come from a registry that needs no login.
+            require(images["worker"].split("/")[0] == registry["host"])
             text(registry["user"], r"[A-Za-z0-9][A-Za-z0-9_.\[\]-]{0,127}")
             text(registry["token"], r"[!-~]+", 16384)
     else:
@@ -551,6 +632,7 @@ def receive_stack(policy, request):
         # Without generated secrets the file of an earlier deployment stays as it is.
         if policy["secrets"]:
             ensure_secrets(folder / ".secret", policy["secrets"])
+        ensure_files(folder, policy.get("secretFiles", []))
         if action == "deploy":
             pull(policy, images, registry)
             # A variable that is new now has no earlier value to go back to.

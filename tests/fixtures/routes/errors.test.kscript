@@ -66,6 +66,7 @@ fn crash(): bool => throw Database "secret"
 fn never(): bool => false
 
 fn save(input: Repo): Repo => input
+fn saveAll(repos: list<Repo>): string => "{repos.length}"
 fn own(input: Owner): Owner => input
 
 routes {
@@ -90,5 +91,6 @@ routes {
     get("/crash", seat)->can(crash)
     get("/first", seat)->use(never, failure: http.notFound)->use(full)
     post("/repos", save)->reads(RepoApi)
+    post("/repos/all", saveAll)->reads([RepoApi])
     post("/owners", own)->reads(ExactApi)
 }

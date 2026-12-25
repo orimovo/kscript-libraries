@@ -192,33 +192,33 @@ def exercise(cli, provider, root, receiver, browser=False):
                                                        for method in ("get", "post", "delete"))
                                              + '    get("/enter", enter)->use(auth.guest, to: home)\n    group("/mine", use: auth.member, to: enter) { get("/page", mine) }\n').replace("routes {\n", """interface Proof { csrf: string }
 fn strictHome(request: http.Request): web.Response {
-    let view = auth.browser(request, origin, sameSite: http.SameSite.Strict)
+    let view = auth.browser(request, sameSite: http.SameSite.Strict)
     return cookied(routes.text("ok"), view.setCookie)
 }
 fn strictLogin(request: http.Request): web.Response {
     let input = submit(request, [proofRule(), addressRule(), passwordRule()], true)
     if not input.ok => return reply(input.status)
     let csrf: string = input.values.csrf
-    return issued(auth.browserLogin(request, origin, csrf, input.values.address, input.values.password, sameSite: http.SameSite.Strict))
+    return issued(auth.browserLogin(request, csrf, input.values.address, input.values.password, sameSite: http.SameSite.Strict))
 }
 fn strictRotate(request: http.Request): web.Response {
     let input = submit(request, [proofRule()], false)
     if not input.ok => return reply(input.status)
     let csrf: string = input.values.csrf
-    return issued(auth.browserRotate(request, origin, csrf, sameSite: http.SameSite.Strict))
+    return issued(auth.browserRotate(request, csrf, sameSite: http.SameSite.Strict))
 }
 fn passed(): string => "passed"
 fn enter(): string => "enter"
 fn mine(user: auth.User): string => "mine {user.id}"
 fn jsonPage(request: http.Request, input: Proof): web.Response {
-    let identity = auth.browserPost(request, origin, input.csrf)
+    let identity = auth.browserPost(request, input.csrf)
     return identity->isSignedIn() ? routes.text("Private page") : reply(http.forbidden)
 }
 
 routes {
 """)
     commands = programs(cli, work, "accounts", source, "auth service web query router http html middleware policy json routes component view",
-                        "auth", modules=["forms.kscript"], listening="routes", http={"referrerPolicy": ["same-origin"]})
+                        "auth", modules=["forms.kscript"], listening="routes", http={"origin": ORIGIN, "referrerPolicy": ["same-origin"]})
     private = root / "provider"
     outbox = root / "outbox"
     outbox.mkdir(mode=0o700)

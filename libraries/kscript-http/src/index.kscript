@@ -12,7 +12,7 @@ fn validHost(value: string): bool {
     if value.length > 259 { return false }
     // A single ASCII label needs neither a port nor a label list.
     if value.length <= 63 and value != "" and value->containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") { return true }
-    let parts = value->split(":")
+    let parts = (hostLocal() and (value === "[::1]" or value->startsWith("[::1]:")) ? "ip6" + value->slice(5) : value)->split(":")
     if parts.length > 2 or parts[0].length > 253 { return false }
     for label in parts[0]->split(".") {
         if label.length > 63 or label->startsWith("-") or label->endsWith("-") { return false }
@@ -37,6 +37,56 @@ fn validTarget(target: string): bool {
         }
     }
     return digits == 0
+}
+
+// Whether a person tries the program on the computer it runs on. `hostLocal()`
+// is false in a build and in every environment but `dev` and `local`, whatever
+// a setting or a header says. `hostNear()` asks where the visitor is.
+fn nearby(headers: map): bool {
+    let host: string = headers.host
+    let address = host->startsWith("[") ? host->slice(0, 5) : host->before(":")
+    if not (address === "localhost" or address === "127.0.0.1" or address === "[::1]") { return false }
+    // Something stands in between, so the visitor can be anywhere.
+    for name in ["forwarded", "via", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip"] {
+        if headers->has(name) { return false }
+    }
+    return hostNear()
+}
+
+// The Host header is compared and never copied into a public address.
+fn siteOf(own: string, headers: map): string? {
+    if own != "" and "https://" + headers.host === own { return own }
+    if hostLocal() and nearby(headers) { return "http://" + headers.host }
+    return own == "" ? null : ""
+}
+
+// Browsers keep cookies by host and not by port, so the port is in the name.
+fn localName(site: string): string {
+    let port = site->slice(7)->replace("[::1]", "")->after(":")
+    return "local-" + (decimal(port) ? port : "80") + "-"
+}
+
+// Safari drops `Secure` and `__Host-` cookies on http://localhost. There the
+// browser holds `local-8000-NAME` for `__Host-NAME`. A program sees one name.
+fn localCookies(headers: map, site: string): map {
+    let raw: string = headers->get("cookie", "")
+    if raw == "" { return headers }
+    let mark = localName(site)
+    var kept: list<string> = []
+    for part in raw->split(";") {
+        let entry = part->trim()
+        if entry->startsWith(mark) {
+            kept = kept->push("__Host-" + entry->slice(mark.length))
+        } else if not (entry->lower()->startsWith("__host-") or entry->startsWith("local-")) {
+            kept = kept->push(entry)
+        }
+    }
+    return kept.length == 0 ? headers->remove("cookie") : headers->set("cookie", kept->join("; "))
+}
+
+// The same for the lines of a reply, which all start with `Set-Cookie: `.
+fn localLines(lines: string, site: string): string {
+    return lines->replace("Set-Cookie: __Host-", "Set-Cookie: " + localName(site))->replace("; Secure", "")
 }
 
 fn rejected(status: StatusCode, method: string = ""): Request {
@@ -223,7 +273,7 @@ fn parted(found: list): list<Part>? {
 }
 
 fn ended(request: Request, status: StatusCode): Request {
-    return {status: status, method: request.method, path: request.path, query: request.query, headers: request.headers, body: "", ip: request.ip, scheme: request.scheme, visitor: request.visitor, crossSite: request.crossSite}
+    return {status: status, method: request.method, path: request.path, query: request.query, headers: request.headers, body: "", ip: request.ip, scheme: request.scheme, visitor: request.visitor, crossSite: request.crossSite, site: request.site}
 }
 
 /// Reads the form that `waiting` tells of. `receive(largest)` and `routes` do
@@ -241,7 +291,7 @@ export fn accept(request: Request): Request {
     let found = hostBodyParts(mark)
     let parts = found->type() == "list" ? parted(found) : null
     if parts == null { return ended(request, badRequest) }
-    return {status: ok, method: request.method, path: request.path, query: request.query, headers: request.headers, body: "", parts: parts, ip: request.ip, scheme: request.scheme, visitor: request.visitor, crossSite: request.crossSite}
+    return {status: ok, method: request.method, path: request.path, query: request.query, headers: request.headers, body: "", parts: parts, ip: request.ip, scheme: request.scheme, visitor: request.visitor, crossSite: request.crossSite, site: request.site}
 }
 
 // What a text body in memory holds at most: one value is 1 MiB, and a request is
@@ -282,8 +332,17 @@ export fn receive(largest: int = 0): Request {
         path = target->before("?")
         query = target->after("?")
     }
+    // null unless kscript.json has an origin or a person develops here.
+    let own = hostOrigin()
+    var site: string? = null
+    var kept = headers
+    if own != null {
+        site = siteOf(own, headers)
+        if (site ?? "")->startsWith("http://") { kept = localCookies(headers, site ?? "") }
+    }
     // The host adds who asks: `ip`, `scheme` and `visitor`.
-    var asked = hostPeer({status: ok, method: method, path: path, query: query, headers: headers, body: ""})
+    var asked = hostPeer({status: ok, method: method, path: path, query: query, headers: kept, body: ""})
+    if site != null { asked = asked->set("site", site) }
     if method != Method.GET and crossSite(method, path, headers) { asked = asked->set("crossSite", true) }
     // From here a refusal knows who asked, so a page of another site can read it.
     fn refusal(status: StatusCode): Request => asked->set("status", status)
@@ -647,11 +706,14 @@ fn opening(request: Request, status: StatusCode, headers: map, frame: string, se
     if (extra != "" or setCookie != "") and not cache->contains("no-store") and not cache->startsWith("private") { cache = "no-store" }
     if file != null { cache = extra == "" ? file : "no-store" }
     var fields = "Connection: close\r\nCache-Control: {cache}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: {referrer}\r\nCross-Origin-Resource-Policy: {resource}\r\nCross-Origin-Opener-Policy: {opener}\r\nPermissions-Policy: {permissions}\r\nX-Frame-Options: {frame}\r\nContent-Security-Policy: {content}\r\n{more}"
-    if not serverError { fields += extra }
+    var sent = extra
     if setCookie != "" {
         if not validSessionCookie(setCookie) => throw HttpResponse "Invalid session cookie"
-        if not serverError { fields += "Set-Cookie: {sessionLine(setCookie)}\r\n" }
+        sent += "Set-Cookie: {sessionLine(setCookie)}\r\n"
     }
+    // `hostLocal()` is false in a build, whatever request a program makes up.
+    if sent != "" and hostLocal() and (request.site ?? "")->startsWith("http://") { sent = localLines(sent, request.site ?? "") }
+    if not serverError { fields += sent }
     // The default bearer challenge names no realm and carries no detail.
     if status == unauthorized {
         fields += "WWW-Authenticate: {challenge}\r\n"

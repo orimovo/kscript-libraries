@@ -55,7 +55,7 @@ fn set_mode(path: impl AsRef<std::path::Path>, mode: u32) {
 }
 
 fn refusal(url: &str, ca: Option<&str>) -> Option<&'static str> {
-    Storage::open_with(url, ca).err()
+    Storage::open_with(url, ca, false).err()
 }
 
 fn rejected(url: &str, ca: Option<&str>) {
@@ -156,6 +156,7 @@ fn short_reads_share_one_attempt_to_connect_again() {
             &format!("postgresql://u:p@127.0.0.1:{port}/db"),
             None,
             "",
+            false,
         )
         .unwrap(),
         cache: super::Cache::new(),
@@ -235,7 +236,7 @@ fn postgres_certificate_validation() {
 fn real_postgres_over_tls() {
     let url = std::env::var("KSCRIPT_TEST_POSTGRES_TLS").unwrap();
     let ca = std::env::var("KSCRIPT_TEST_POSTGRES_CA").unwrap();
-    let mut db = Storage::open_with(&url, Some(&ca)).unwrap();
+    let mut db = Storage::open_with(&url, Some(&ca), false).unwrap();
     let query = "SELECT ssl::text FROM pg_stat_ssl WHERE pid = pg_backend_pid()";
     let reply = db
         .call(&["sql.query", query, "0"].map(String::from))

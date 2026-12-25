@@ -1,0 +1,19 @@
+// The image that `provide` starts for each provider, pinned by its digest.
+// `tools/images.py --renew` writes this file.
+
+/// 8.4.13, read on 2026-12-25.
+export const mySqlImage: string = "docker.io/library/mysql@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea"
+/// 11.8.10, read on 2026-12-25.
+export const mariaDbImage: string = "docker.io/library/mariadb@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8"
+/// 17.12-alpine, read on 2026-12-25.
+export const postgresImage: string = "docker.io/library/postgres@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325"
+/// 8.12.2-alpine, read on 2026-12-25.
+export const redisImage: string = "docker.io/library/redis@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2"
+/// 9.2.2-alpine, read on 2026-12-25.
+export const valkeyImage: string = "docker.io/valkey/valkey@sha256:63acba13b60aa26caba528dd1db935fc635607daf043cd49f76162187059784c"
+/// v1.35.1, read on 2026-12-25.
+export const mailpitImage: string = "docker.io/axllent/mailpit@sha256:1f1a10999bb1ff72519f4d2693b1e08d878dd90f3beeb6abb5ecf1889f960721"
+/// 1.1.0, read on 2026-12-25.
+export const rustFsImage: string = "docker.io/rustfs/rustfs@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620"
+/// v1.60.2, read on 2026-12-25.
+export const meilisearchImage: string = "docker.io/getmeili/meilisearch@sha256:b157ba34b1b66bd0a9bfe88a67b50bcd75048a33eea23d5b3a421b42de9fcc64"

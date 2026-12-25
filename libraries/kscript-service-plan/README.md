@@ -18,6 +18,6 @@ The provider chooses the health probe, container variables and storage path. `co
 
 `check` validates a lowercase project name, image and port. The image needs a dotted registry, repository and lowercase SHA-256 digest. Each name segment allows 1–63 lowercase ASCII letters, digits and interior hyphens. Use ports 1–65535. Settings use the host port by default. Pass `local: false` to the provider's `settings` function for an application sharing the Compose network. Each settings map is data for your own application adapter. Resolve its `{env: "NAME"}` references separately.
 
-`variable` accepts an uppercase ASCII letter followed by uppercase letters, digits or underscores, ending in `_PASSWORD` or `_KEY`, up to 128 characters. Docker and Compose control prefixes are reserved. Only the names enter the plan. Resolved secrets may appear in container metadata. Restrict access to the Docker daemon, logs and process listings.
+`variable` accepts an uppercase ASCII letter followed by uppercase letters, digits or underscores, ending in `_PASSWORD` or `_KEY`, up to 128 characters. Docker and Compose control prefixes are reserved. Only the names enter the plan. Compose gives each value to the container as a file, so it is in no command and no container metadata.
 
 From the repository root run `python3 -B libraries/kscript-service-plan/tests/plans.py /path/to/kscript`. This checks each example, settings, rendered JSON and invalid inputs without starting any services.
