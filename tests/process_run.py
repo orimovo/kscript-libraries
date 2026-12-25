@@ -42,6 +42,7 @@ fn main(what: string) {{
     if what == "missing" => echo {call(LOOK, more=', folder: "none"')}.code
     if what == "loader" => echo {call(LOOK, more=', env: {LD_PRELOAD: "x"}')}.code
     if what == "ungranted" => echo {call(LOOK, more=', keep: ["USER"]')}.code
+    if what == "input" => echo {call("import sys; print(len(sys.stdin.read()))", more=', input: "x"->repeat(1048000)')}.output
     if what == "failed" => echo {call("import sys; sys.exit(3)")}.code
 }}
 
@@ -84,6 +85,7 @@ def main():
                 ("all", two, f"site yes {len(SECRET)} False ['b', 'a']"),
                 ("all", one, f"site yes {len(SECRET)} False ['b', 'a']"),
                 ("failed", one, "3"),
+                ("input", one, "1048000"),
                 ("plain", two, "KS_PROGRAM"),
                 ("unnamed", two, "KS_PROGRAM"),
                 ("unnamed", grants, "KS_GRANT"),

@@ -65,7 +65,8 @@ How old are you? 21
 | --- | --- |
 | The answer does not have the type, or the function throws `Validation` | Asked again |
 | The line before the next question | The message of the type's rule, when it has one. Else `again:`. Else the message of your `Validation`. Never what was typed |
-| Any other failure in the function | Goes on to your script |
+| Any other failure in the function | Goes on to your script. `typed->toInt()` of a number that is too large, from about 19 digits, is one: the script ends with `KS_OVERFLOW`. `askInt` asks again |
+| The function returns `Guest(name: typed, …)` | ⚠️ A wrong field ends the script. Write the record as `{name: typed, …}`. One with a hidden or private field, a function or the bare word of an enum ends it too |
 | The function is a named one: `askAs("Age?", readAge)` | ⚠️ A result that breaks its type ends the script. Write `fn(typed): Age => readAge(typed)` and let `readAge` return an `int` |
 
 ### Where a question is refused
@@ -128,7 +129,7 @@ terminal.print(RecipeCard.terminal(card))
 
 Printing needs no permission, for a package as well.
 
-`askAs` and `again:` need 0.1.0-rc.3.
+`askAs` and `again:` need 0.1.0-rc.4.
 
 Needs a compiler newer than 0.16.0. An older one rejects this package.
 The minimal CLI (`--production`) has no host operations and rejects it too, as it does `kscript/io`.

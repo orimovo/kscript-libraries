@@ -58,6 +58,7 @@ echo failed
 kscript count.kscript --read logs
 ```
 
+- One line holds a little less than 1 MiB: its file's name and place count too.
 - Lines end with `\n` or `\r\n`. A line end at the end of the file makes no empty line. An empty file has none.
 - The loop ends where the file ended when it began, also when something is added meanwhile. A second loop starts at the first line again.
 - `KS_FILE_CHANGED`: the name belongs to another file now, or the file became shorter.
@@ -143,7 +144,7 @@ These stop the script. Test with `exists` first when a file may be missing.
 | `KS_NOT_EMPTY` | `delete` of a full folder without `all` |
 | `KS_FILE_CHANGED` | `lines` of a file that was replaced or became shorter during the loop |
 | `KS_UTF8` | `readText` or `lines` of a file that is not UTF-8 text |
-| `KS_VALUE_LIMIT` | A text, a line or a part over 1 MiB, or a copy over 64 MiB |
+| `KS_VALUE_LIMIT` | A text or a part over 1 MiB, a line of nearly 1 MiB, or a copy over 64 MiB |
 
 Links, hard links and special files are never followed, read or changed. The [rules of the host](https://github.com/orimovo/kscript-lang/blob/main/docs/security.md#changing-files) say what it checks and what it cannot prevent.
 
