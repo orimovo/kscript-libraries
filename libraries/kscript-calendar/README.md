@@ -1,6 +1,6 @@
 # kscript/calendar
 
-Read and write dates, move them, measure between them and convert fixed UTC offsets with [pure KScript](src/index.kscript). The package has no dependencies or host permissions. It has no clock: the caller supplies the date and offset, or asks [kscript/clock](../kscript-clock/README.md). It is tested with KScript 0.16.0.
+Read and write dates, move them, measure between them and convert fixed UTC offsets with [pure KScript](src/index.kscript). The package has no dependencies or host permissions. It has no clock: the caller supplies the date and offset. It is tested with KScript 0.16.0.
 
 ```kscript
 import "kscript/calendar" as calendar
