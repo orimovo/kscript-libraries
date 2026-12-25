@@ -509,6 +509,15 @@ routes(after: stamped) {
 
 `after: [first, second]` takes several, and inner ones run first. The function gets the request and the answer, and returns an answer. When it throws, the visitor gets a bare 500. It cannot swap the contents of a file. Check: `python3 -B tests/http_answers.py /path/to/kscript`.
 
+## Go back, and know the route
+
+| Write | Is |
+| --- | --- |
+| `routes.back(request, home)` | A redirect to the page that the person came from. From another site, or without `Referer`, to the route `home` |
+| `routes.current(request)` | The name of the route that answers, or null |
+
+A `Referrer-Policy` of `no-referrer` sends no `Referer`, so `back` then goes to the named route. Check: `python3 -B tests/http_requests.py /path/to/kscript`.
+
 ## Return a response
 
 ### Bytes and files

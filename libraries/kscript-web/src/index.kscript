@@ -406,8 +406,8 @@ fn unread(status: http.StatusCode, message: string): Body => {status: status, va
 fn media(request: http.Request): string => request.headers->get("content-type", "")->lower()->before(";")->trim()
 
 /// Decodes one request body, a form or a JSON object in UTF-8. JSON may be as
-/// large as the server reads. A form holds at most 8192 characters and 128
-/// fields, and files beside them when it is sent as `multipart/form-data`. Each
+/// large as the server reads. A form holds at most 8192 characters, or
+/// `formLimit` of kscript.json, and 128 fields, and files beside them when it is sent as `multipart/form-data`. Each
 /// file is an `http.Upload`.
 ///
 /// A form sends only text and says nothing about types: a name it sent once is
@@ -437,16 +437,17 @@ export fn body(request: http.Request): Body {
         if value->type() != "map" => return unread(http.unprocessableContent, "Send one JSON object.")
         return {status: http.ok, values: value, message: ""}
     }
-    let large = "This form is too large: at most 8192 characters and 128 fields. Send JSON for more."
+    let most: int = request.formLimit ?? 8192
+    let large = "This form is too large: at most {most} characters and 128 fields. Send JSON for more."
     var pairs: list = []
     if mixed {
         let parts = request.parts
         if parts == null => return unread(http.badRequest, "This form is not multipart/form-data.")
-        let read = fields(parts)
+        let read = fields(parts, most)
         if read == null => return unread(http.contentTooLarge, large)
         pairs = read
     } else {
-        let decoded = codec.decode(request.body, form: true)
+        let decoded = codec.decode(request.body, form: true, most: most)
         if decoded.error == codec.Error.limit => return unread(http.contentTooLarge, large)
         if decoded.error != null or decoded.pairs->count(fn(pair) => pair[1]->contains("\u0000")) > 0 => return unread(http.badRequest, "This form is not URL-encoded UTF-8.")
         pairs = decoded.pairs
@@ -465,7 +466,7 @@ export fn body(request: http.Request): Body {
 }
 
 // The name and the text or file of each part, or null for too much text.
-fn fields(parts: list<http.Part>): list? {
+fn fields(parts: list<http.Part>, most: int): list? {
     var pairs: list = []
     var characters = 0
     var texts = 0
@@ -477,7 +478,7 @@ fn fields(parts: list<http.Part>): list? {
             if text == null => return null
             characters += part.name.length + text.length
             texts += 1
-            if characters > 8192 or texts > 128 => return null
+            if characters > most or texts > 128 => return null
             pairs = pairs->push([part.name, text])
         }
     }

@@ -128,6 +128,8 @@ def exercise(command, cwd):
             rejected(address, "/header/" + kind)
         for kind in BAD_COOKIES:
             rejected(address, "/cookie/" + kind)
+        status, fields, _ = get(address, "/cookie-text")
+        assert status == 200 and one(fields, "set-cookie").startswith("a=1%3B%20Domain=evil.test%2C%20%C3%A9; Path=/;")
         rejected(address, "/age")
         rejected(address, "/cached-cookie")
         rejected(address, "/cached-session")

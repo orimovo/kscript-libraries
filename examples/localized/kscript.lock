@@ -26,12 +26,12 @@
         "name": "kscript/http",
         "parts": {
           "status.kscript": "09e4717632283a2e2f97f2fbc7f0084c3bdb376261d394c4592e02844121a837",
-          "types.kscript": "2bab27276311c39863de24ccef568a9c55a00fc93b4cf535b11d14fa478793b9"
+          "types.kscript": "50182843736acba2125d88f3a693c647e1e4f09f161e1cc0bf885cbf1955c068"
         },
-        "sha256": "daea37c5eb19dfb799c6f582d0a89c88830319e6e1d49721dc7be3ace5f9136e",
-        "version": "0.3.0-rc.14"
+        "sha256": "dc7625087350fccf759ed019d9359483df7491941071b25d8d4203a809e3f737",
+        "version": "0.3.0-rc.15"
       },
-      "sha256": "0af0613f68c24d35e7ea93788f07c392bab9c94faea705b458f533f3a6fa5c89"
+      "sha256": "737ea5e2a1e4ae071d6c405ca2c8cb00c873c5f0d0b033b3595b12f72c3f9847"
     },
     "kscript-i18n/src/index.kscript": {
       "imports": {},

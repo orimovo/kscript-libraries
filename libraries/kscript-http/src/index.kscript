@@ -263,7 +263,7 @@ fn parted(found: list): list<Part>? {
             parts = parts->push({name: name, file: Upload(name: cleanName(given, kind), type: type, size: item.size, part: index)})
         } else if not item.text {
             return null
-        } else if item.size > 32768 {
+        } else if item.size > limit("formLimit", 32768) {
             parts = parts->push({name: name})
         } else {
             parts = parts->push({name: name, text: hostBodyBytes(index, 0, item.size)->utf8Text()})
@@ -273,7 +273,7 @@ fn parted(found: list): list<Part>? {
 }
 
 fn ended(request: Request, status: StatusCode): Request {
-    return {status: status, method: request.method, path: request.path, query: request.query, headers: request.headers, body: "", ip: request.ip, scheme: request.scheme, visitor: request.visitor, crossSite: request.crossSite, site: request.site}
+    return {status: status, method: request.method, path: request.path, query: request.query, headers: request.headers, body: "", ip: request.ip, scheme: request.scheme, visitor: request.visitor, crossSite: request.crossSite, site: request.site, formLimit: request.formLimit}
 }
 
 /// Reads the form that `waiting` tells of. `receive(largest)` and `routes` do
@@ -291,7 +291,7 @@ export fn accept(request: Request): Request {
     let found = hostBodyParts(mark)
     let parts = found->type() == "list" ? parted(found) : null
     if parts == null { return ended(request, badRequest) }
-    return {status: ok, method: request.method, path: request.path, query: request.query, headers: request.headers, body: "", parts: parts, ip: request.ip, scheme: request.scheme, visitor: request.visitor, crossSite: request.crossSite, site: request.site}
+    return {status: ok, method: request.method, path: request.path, query: request.query, headers: request.headers, body: "", parts: parts, ip: request.ip, scheme: request.scheme, visitor: request.visitor, crossSite: request.crossSite, site: request.site, formLimit: request.formLimit}
 }
 
 // What a text body in memory holds at most: one value is 1 MiB, and a request is
@@ -322,7 +322,10 @@ export fn receive(largest: int = 0): Request {
         let raw = line->after(":")
         if not raw->containsOnly("\t !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz\u007b|}~") { return rejected(badRequest, method) }
         let name = key->lower()
-        if headers->has(name) or name == "transfer-encoding" or name == "upgrade" { return rejected(badRequest, method) }
+        if headers->has(name) or name == "transfer-encoding" or name == "upgrade" {
+            if name == "transfer-encoding" { hostTell("A request with Transfer-Encoding answers 400: the client has to send Content-Length", false) }
+            return rejected(badRequest, method)
+        }
         headers = headers->set(name, raw->trim())
     }
     if not validHost(headers->get("host", "")) { return rejected(badRequest, method) }
@@ -343,10 +346,13 @@ export fn receive(largest: int = 0): Request {
     // The host adds who asks: `ip`, `scheme` and `visitor`.
     var asked = hostPeer({status: ok, method: method, path: path, query: query, headers: kept, body: ""})
     if site != null { asked = asked->set("site", site) }
+    // Only a `formLimit` of kscript.json changes what a form may hold.
+    if listed("formLimit").length > 0 { asked = asked->set("formLimit", limit("formLimit", 8192)) }
     if method != Method.GET and crossSite(method, path, headers) { asked = asked->set("crossSite", true) }
     // From here a refusal knows who asked, so a page of another site can read it.
     fn refusal(status: StatusCode): Request => asked->set("status", status)
-    if headers->has("expect") { return refusal(expectationFailed) }
+    // The server has asked such a client for its body already.
+    if headers->has("expect") and headers->get("expect", "")->lower() != "100-continue" { return refusal(expectationFailed) }
     var size = 0
     let length = headers->get("content-length", null)
     if length != null {
@@ -395,6 +401,13 @@ export fn routed(pattern: string): bool => hostRoute(pattern)
 /// The scheme and host of this request, such as `https://shop.example.com`,
 /// for a link in a mail. Behind a proxy it needs `--trust-proxy`.
 export fn origin(self: Request): string => "{self.scheme ?? "http"}://{self.headers->get("host", "localhost")}"
+
+/// The path and query as they were sent, such as `/books?page=2`.
+export fn target(self: Request): string => self.query == "" ? self.path : self.path + "?" + self.query
+
+/// The whole address, such as `https://shop.example.com/books?page=2`. The host
+/// is what the client sent, so trust it no more than the request.
+export fn url(self: Request): string => "{self.scheme ?? "http"}://{self.headers->get("host", "localhost")}{self.path}{self.query == "" ? "" : "?"}{self.query}"
 
 // The status line. A status that nobody registered has no words of its own.
 fn reason(status: int): string {
@@ -567,6 +580,53 @@ fn sessionLine(value: string): string {
     return strictSessions() ? value->replace("SameSite=Lax", "SameSite=Strict") : value
 }
 
+// A cookie value goes as it is when it can, else with `%XX` for each byte that
+// a cookie cannot hold and for `%` itself.
+fn encoded(value: string): string {
+    let safe = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~+/="
+    if value->containsOnly(safe) => return value
+    if value.length > 3800 => return value
+    let hex = "0123456789ABCDEF"
+    var out = ""
+    for char in value->chars() {
+        if safe->contains(char) {
+            out += char
+        } else {
+            for byte in char->utf8Bytes() {
+                // A line break or another control character is a mistake, not text.
+                if byte < 32 or byte == 127 => throw HttpResponse "A cookie value holds no line breaks or other control characters"
+                out += "%" + hex[byte->divFloor(16)] + hex[byte % 16]
+            }
+        }
+    }
+    return out
+}
+
+// The text that `encoded` came from. Text that is not such a form stays.
+fn decoded(value: string): string {
+    if not value->contains("%") => return value
+    let hex = "0123456789ABCDEF"
+    let parts = value->split("%")
+    var out = parts[0]
+    var pending: list<int> = []
+    for i in 1..parts.length {
+        let part = parts[i]
+        if part.length < 2 => return value
+        let high = hex->indexOf(part[0]->upper())
+        let low = hex->indexOf(part[1]->upper())
+        if high < 0 or low < 0 => return value
+        pending = pending->push(high * 16 + low)
+        let char = pending->utf8Text()
+        if char == null {
+            if pending.length == 4 or part.length > 2 => return value
+        } else {
+            out += (char ?? "") + part->slice(2)
+            pending = []
+        }
+    }
+    return pending.length == 0 ? out : value
+}
+
 // Builds every Set-Cookie line from typed parts. `__Host-kscript` stays with
 // the session cookie form above.
 fn cookieLines(cookies: list<Cookie>): string {
@@ -576,10 +636,10 @@ fn cookieLines(cookies: list<Cookie>): string {
     for cookie in cookies {
         let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
         let name = cookie.name
-        let value = cookie.value
+        let value = encoded(cookie.value)
         let lower = name->lower()
         if name == "" or name.length > 64 or not name->containsOnly(letters + "-_.") or lower->startsWith("__host-kscript") => throw HttpResponse "Invalid cookie name"
-        if value.length > 3800 or not value->containsOnly(letters + "-._~+/=") => throw HttpResponse "Invalid cookie value"
+        if value.length > 3800 => throw HttpResponse "A cookie value holds at most 3800 characters as it is sent"
         let domain: string = cookie.domain ?? ""
         if domain != "" {
             if lower->startsWith("__host-") or not declared("cookieDomains", domain) => throw HttpResponse "Cookie domain is not allowed"
@@ -587,14 +647,14 @@ fn cookieLines(cookies: list<Cookie>): string {
         let id = "{name};{domain}"
         if id in seen => throw HttpResponse "Duplicate cookie"
         seen = seen->push(id)
-        let age: int = cookie.maxAge
+        let age = cookie.maxAge == null ? "" : "; Max-Age={cookie.maxAge ?? 0}"
         var site: SameSite = cookie.sameSite ?? SameSite.Strict
         // The kscript/oidc session. Its login cookie must stay Lax.
         if name == "__Host-oidc-session" and strictSessions() { site = SameSite.Strict }
         let hidden: bool = cookie.httpOnly ?? true
         let plain = cookie.secure == false
         if plain and not isDeveloping() => throw HttpResponse "A cookie without Secure is for developing on this computer"
-        var line = "Set-Cookie: {name}={value}; Path=/; Max-Age={age}{plain ? "" : "; Secure"}; SameSite={site}"
+        var line = "Set-Cookie: {name}={value}; Path=/{age}{plain ? "" : "; Secure"}; SameSite={site}"
         if hidden { line += "; HttpOnly" }
         if domain != "" { line += "; Domain={domain}" }
         lines += line + "\r\n"
@@ -614,7 +674,7 @@ export fn addCookie(cookie: Cookie) {
 @internal
 export fn addedCookie(name: string): string? {
     for line in hostCookies()->split("\r\n") {
-        if line->startsWith("Set-Cookie: {name}=") => return line->after("=")->before(";")
+        if line->startsWith("Set-Cookie: {name}=") => return decoded(line->after("=")->before(";"))
     }
     return null
 }
@@ -623,7 +683,8 @@ export fn addedCookie(name: string): string? {
 @internal
 export fn isOpen(): bool => hostCookie("", "")
 
-/// The value of a cookie of this request. Null when it is missing or came twice.
+/// The value of a cookie of this request, as `addCookie` was given it. Null when
+/// it is missing or came twice.
 export fn cookie(self: Request, name: string): string? {
     var found: string? = null
     for part in self.headers->get("cookie", "")->split(";") {
@@ -633,7 +694,7 @@ export fn cookie(self: Request, name: string): string? {
             found = pair->slice(name.length + 1)
         }
     }
-    return found
+    return found == null ? null : decoded(found ?? "")
 }
 
 /// Whether the person who writes this site is asking, on the same computer.
@@ -801,6 +862,13 @@ export fn respond(request: Request, status: StatusCode, body: string = "", conte
     let size = hostByteLength(text)
     let suffix = (usual ? mime : mime->lower())->startsWith("text/") and not mime->contains(";") ? "; charset=utf-8" : ""
     let payload = request.method == Method.HEAD ? "" : text
+    // Where `cacheControl` lets a browser keep the answer, it can ask whether it
+    // has changed, and then only the answer's head is sent again.
+    if status == ok and request.method in [Method.GET, Method.HEAD] and not fields->after("\r\nCache-Control: ")->before("\r\n")->contains("no-store") {
+        let tag = "\"{hostDigest(text)->slice(0, 32)}\""
+        if matchesTag(request.headers->get("if-none-match", ""), tag) => return hostSend("HTTP/1.1 304 Not Modified\r\n{fields}ETag: {tag}\r\n\r\n")
+        fields += "ETag: {tag}\r\n"
+    }
     return hostSend("HTTP/1.1 {line}\r\n{fields}Content-Type: {mime}{suffix}\r\nContent-Length: {size}\r\n\r\n{payload}")
 }
 

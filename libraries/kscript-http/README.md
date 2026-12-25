@@ -215,6 +215,7 @@ The `http` object in the `kscript.json` of the application holds for every answe
     "corsOrigins": ["https://app.example.com"],
     "corsPaths": ["/api"],
     "bodyLimit": "64KB",
+    "formLimit": "32KB",
     "uploadLimit": "20MB"
   }
 }
@@ -228,7 +229,7 @@ Check: `python3 -B tests/http_answers.py /path/to/kscript`.
 
 ### Cookies and redirects
 
-`cookies:` takes up to 8 `http.Cookie` records. `Secure` and `Path=/` are fixed, `sameSite` defaults to `Strict` (or `Lax`), `httpOnly` defaults to `true` and `maxAge` is at most one year. `domain` must be a `cookieDomains` entry. Names starting `__Host-kscript` are reserved for `setCookie:`. A reply with any cookie needs `no-store` or a `private…` cache value.
+`cookies:` takes up to 8 `http.Cookie` records. `Secure` and `Path=/` are fixed, `sameSite` defaults to `Strict` (or `Lax`), `httpOnly` defaults to `true` and `maxAge` is at most one year. Without `maxAge` the browser forgets the cookie when it closes, and 0 deletes it. A value may hold any text without control characters such as a line break: what a cookie cannot hold is sent as `%XX`, and `http.cookie` gives the text back. `domain` must be a `cookieDomains` entry. Names starting `__Host-kscript` are reserved for `setCookie:`. A reply with any cookie needs `no-store` or a `private…` cache value.
 
 A function that does not write the answer adds a cookie too:
 
@@ -268,9 +269,21 @@ let theme = http.cookie(request, "theme") ?? "light"
 * The service uses one worker by default. Add `--workers 4` after `--serve` to share one listener across up to four workers. Valid counts are 1 to 32. Keep `--locked` last. A worker startup failure can reduce the pool size and is logged to stderr. Use a process supervisor to collect stderr and restart failed processes. A readiness probe can call `/health`. It checks the handler independently of filesystem access.
 * With `--serve`, the host reuses the compiled program and listener across idle periods. Each accepted connection gets fresh locals, output and instruction limits. Each invocation runs the entry script from the beginning, so call `receive()` before any file, process or network effects. Multiple workers reject those effects before a connection is accepted. Budget for simultaneous requests accessing the same granted files. Per-request `echo` output is discarded. Runtime failures close only that socket and log the error code to stderr. Configuration and bind failures still stop startup.
 * A five-second deadline starts on acceptance in service mode. The host checks network transfers, polls execution every 1,024 steps and checks between synchronous file operations. A blocking file operation or one expensive instruction can overrun the deadline. A stalled or disconnected client cannot renew the deadline with partial writes.
-* Request headers are limited to 64 KiB, 100 fields and 8,192 characters per line. Bodies are limited to 917,504 bytes or `bodyLimit`, and [forms with files](#take-a-form-with-files) have their own limit. A text response including headers must fit in 1 MiB. Reject duplicate fields, transfer encodings, Expect, protocol upgrades and nonempty GET or HEAD bodies. A transport failure such as an incomplete or oversized header frame may close the connection without a response. The package does not support keep-alive, streaming, TLS or HTTP/2.
+* Request headers are limited to 64 KiB, 100 fields and 8,192 characters per line. Bodies are limited to 917,504 bytes or `bodyLimit`, and [forms with files](#take-a-form-with-files) have their own limit. A text response including headers must fit in 1 MiB. Reject duplicate fields, transfer encodings, any `Expect` but `100-continue` (which the server answers), protocol upgrades and nonempty GET or HEAD bodies. A transport failure such as an incomplete or oversized header frame may close the connection without a response. The package does not support keep-alive, streaming, TLS or HTTP/2.
 
 To upgrade to the 0.2 adapter, update the CLI and the reviewed package together, then regenerate the application's lock with `kscript lock web.kscript` and review the diff. A changed adapter cannot use the raw host calls. From the repository root, run `python3 -B tests/web.py /path/to/kscript` to exercise VM and standalone handlers on loopback.
+
+## The address of a request
+
+| Write | For `GET /books?page=2` |
+| --- | --- |
+| `request->target()` | `/books?page=2` |
+| `request->url()` | `https://shop.example/books?page=2`, with the host that the client wrote |
+| `request.route` | The pattern that `routes` chose, such as `/books` |
+
+## Tags of answers that a browser keeps
+
+A `GET` or `HEAD` that answers 200 with a `Cache-Control` other than `no-store` has an `ETag`. A browser that sends it back in `If-None-Match` gets `304` without the body. Allow the value in `cacheControl` of `kscript.json`, such as `private, no-cache`.
 
 ## Reading a status
 

@@ -17,6 +17,7 @@ echo url.text
 Check for a null error before using the data. A failure returns an empty list or empty string.
 
 * Each pair has exactly two strings. Order, duplicate keys, empty names and empty values survive a round trip. The empty query contains zero pairs. `=` contains one pair of empty strings.
+* Without `form: true`, `draft` is a name with an empty value and `a=1&` holds one pair, as browsers read a URL.
 * Split on raw `&` and the first raw `=` in each pair. Both hex cases are accepted. Decode percent escapes once as strict UTF-8, including escaped control characters. Apply application-specific validation before using decoded data.
 * The default writer leaves ASCII letters, digits and `-._~` literal. All other bytes use uppercase percent escapes. A space becomes `%20`. A literal `+` in the input query means a plus sign.
 * With `form: true`, a space becomes `+` and a raw plus sign decodes to a space. The writer leaves `*` literal and escapes `~`. Both modes encode a plus sign as `%2B`.
@@ -24,7 +25,7 @@ Check for a null error before using the data. A failure returns an empty list or
 
 | Error | Reason |
 | --- | --- |
-| `query.Error.pair` | Missing equals sign, empty segment, or list with other than two strings |
+| `query.Error.pair` | With `form: true`, a missing equals sign or an empty segment. From `encode`, a list with other than two strings |
 | `query.Error.character` | A raw character outside the URL query alphabet, including whitespace, `#` or non-ASCII text |
 | `query.Error.escape` | Incomplete or non-hex escape, or malformed UTF-8 |
 | `query.Error.limit` | Too many pairs or too much encoded text |

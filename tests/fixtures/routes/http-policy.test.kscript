@@ -34,7 +34,7 @@ fn badCookie(kind: string): web.Response {
     if kind == "name" => return oneCookie("a;b", "1", "")
     if kind == "reserved" => return oneCookie("__Host-kscript", "1", "")
     if kind == "reserved-case" => return oneCookie("__host-KSCRIPT2", "1", "")
-    if kind == "value" => return oneCookie("a", "1; Domain=evil.test", "")
+    if kind == "value" => return oneCookie("a", "v"->repeat(3801), "")
     if kind == "crlf" => return oneCookie("a", "1\r\nX-Injected: 1", "")
     if kind == "domain" => return oneCookie("a", "1", "evil.test")
     if kind == "subdomain" => return oneCookie("a", "1", "sub.outcoded.test")
@@ -44,6 +44,8 @@ fn badCookie(kind: string): web.Response {
     for i in 1..10 { many = many->addCookie(cookie("c{i}", "1", 60, "")) }
     return many
 }
+// A value that would add an attribute is sent as %XX.
+fn cookieText(): web.Response => oneCookie("a", "1; Domain=evil.test, é", "")
 fn cachedCookie(): web.Response => routes.text("ok")->withHeader("Cache-Control", "public, max-age=60")->addCookie(cookie("a", "1", 60, ""))
 fn cachedSession(): web.Response => routes.text("ok")->withHeader("Cache-Control", "public, max-age=60")->withSession(session())
 fn badAge(): web.Response => routes.text("ok")->addCookie(cookie("a", "1", "31536001"->toInt(), ""))
@@ -116,6 +118,7 @@ routes {
     get("/session/:kind", badSession)
     get("/cookie/:kind", badCookie)
     get("/age", badAge)
+    get("/cookie-text", cookieText)
     get("/cached-cookie", cachedCookie)
     get("/cached-session", cachedSession)
     get("/header/:kind", badHeader)
