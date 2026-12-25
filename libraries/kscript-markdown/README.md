@@ -15,9 +15,9 @@ Save as `main.kscript`, run `kscript lock main.kscript`, review the graph and ru
 
 | Function | Gives |
 | --- | --- |
-| `md.html(text, headingIds, ownHosts, tableClass, math)` | `view.Html`, for a slot of a view. No `unsafeRaw` needed |
-| `md.sections(text, math)` | The top-level headings as `{level, id, text}`, with the anchors `headingIds: true` writes. `text` is plain |
-| `md.render(text, headingIds)` | The same markup as a `string` |
+| `md.html(text, headingIds, ownHosts, tableClass, math, most)` | `view.Html`, for a slot of a view. No `unsafeRaw` needed |
+| `md.sections(text, math, most)` | The top-level headings as `{level, id, text}`, with the anchors `headingIds: true` writes. `text` is plain |
+| `md.render(text, headingIds, most)` | The same markup as a `string` |
 | `md.blocks(text, anyAddress, extras)` | The text as values, for a program that draws it itself: `list<Block>` |
 
 | Option | Effect |
@@ -26,6 +26,7 @@ Save as `main.kscript`, run `kscript lock main.kscript`, review the graph and ru
 | `ownHosts: ["example.org"]` | Links to any other host get `rel="noopener"` |
 | `tableClass: "wide"` | Each table sits in `<div class="wide">` |
 | `math: true` | Formulas are [marked up for a maths script](#maths) |
+| `most: 200000` | Takes a longer text of your own, up to 262,144 characters |
 
 A `Block` has a `kind` (`heading`, `text`, `bullets`, `numbers`, `item`, `quote`, `code`, `rule` or `table`) and a `depth`: what a list, item or quote holds comes right after it, one deeper. Its words are `spans`, each with a `text`, a `style` (`b`, `i`, `s`, `c`, or `p` for a picture) and a `url`. A table has `rows` of `cells`, and the side of each column in `label`. [kscript/document](../kscript-document/README.md) is made with it. `anyAddress: true` keeps every address, so check each `url` yourself then. `extras: true` reads formulas and footnotes too: `$x$` is a span with the style `$`, `$$x$$` one with `$$` or, on its own lines, a `code` block with that label, and `^[a note]` a span whose words are in `note`.
 
@@ -40,6 +41,8 @@ echo md.html('The area is $\pi r^2$, and a bill of $5 stays.', math: true)
 ```
 
 It gives `<span class="math inline">\(\pi r^2\)</span>`, and `<div class="math display">\[…\]</div>` for `$$` on lines of its own. [KaTeX](https://katex.org/docs/autorender) and [MathJax](https://docs.mathjax.org) draw those: add their script to the page. Nothing in a formula is read as Markdown.
+
+⚠️ A formula can hold commands such as `\href`. For text from strangers, keep KaTeX's `trust` off, which is its default, or load MathJax's `ui/safe` component.
 
 For formulas without a script, `document.new()->markdown(text)->toHtml(fragment: true)` of [kscript/document](../kscript-document/README.md) writes MathML.
 
@@ -105,8 +108,8 @@ Items, quotes and lists hold blocks of any kind, each indented as far as the tex
 
 | Part | Limit |
 | --- | --- |
-| Whole text | 262,144 characters and 10,000 lines. `blocks` reads 65,536 |
-| A text over 65,536 characters | Also 20,000 marks of links, code, cells and formulas together, and about 800,000 bytes of page. Ordinary guides are far below both |
+| Whole text | 65,536 characters and 10,000 lines. `most` raises the characters to at most 262,144 |
+| A text over 65,536 characters | Also 20,000 marks of links, code, cells, formulas and backslashes together, and about 800,000 bytes of page. Ordinary guides are far below both |
 | Link definitions | 1,000, with 200,000 characters of addresses and titles. Their uses add at most 300,000 characters to a page |
 | One line | 9,999 characters |
 | Blocks | 10,000. Each list, item, quote and paragraph is one, so the longest list has 4,999 items |

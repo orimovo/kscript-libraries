@@ -121,6 +121,21 @@ def exercise(kscript, root):
     for name in ("markdown-lines", "markdown-limits", "markdown-blocks", "markdown-a25"):
         load(name, ("markdown",))
         assert cli("run")["output"] == build(name)() == name
+    # Each mark at full length ends in a page or a MarkdownError, never in a
+    # limit of the run, which nothing can catch.
+    for mark in [*'!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~a', "[a] ", "[a](/b) ", "<a@b.co> ", "a@b.co ", "https://e.org/x ", "$x$ ", "**a** ", "> " * 12, "- ", "|a", "if "]:
+        literal = json.dumps(mark).replace("{", "\\{")
+        for size in (65536, 262144):
+            fence = "```kscript\\n" if mark == "if " else "[a]: /b\\n\\n"
+            entry.write_text(f'''import "kscript/markdown" as markdown
+
+let mark = {literal}
+let line = mark->repeat(9999->divFloor(mark.length)) + "\\n"
+let text = "{fence}" + line->repeat({size - 20}->divFloor(line.length))
+try {{ let _ = markdown.html(text, headingIds: true, math: true, most: {size})->toString() }} catch MarkdownError {{ }}
+echo "ok"
+''', encoding="utf-8")
+            assert cli("run")["output"] == "ok", (mark, size)
     validate("appdata", ("cache", "storage"), [
         'cache.memory()->put("key", "x", 0, 0s)',
         'cache.memory()->put("key", "x", 0, 1s, [""])',
