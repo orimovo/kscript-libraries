@@ -29,6 +29,7 @@ export fn request(method: string, path: string, body: string = "", json: any = n
     if json != null and not named->contains("content-type") => lines->push("Content-Type: application/json")
     if content != "" or method != "GET" => lines->push("Content-Length: {content->toBytes().length}")
     let answer = hostTestRequest(lines->join("\r\n") + "\r\n\r\n" + content)
+    if not answer.head->startsWith("HTTP/") => throw TestFailure "The app ended without an answer"
     let rows = answer.head->split("\r\n")
     var fields = []
     for row in rows->skip(1) {

@@ -8,15 +8,20 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 from zipfile import ZipFile
 
+from local_packages import drop_range
 from web import HOST, listening, send, verify
 
 ROOT = Path(__file__).resolve().parents[1]
 LIBRARIES = ROOT / "libraries"
+sys.path.insert(0, str(ROOT / "tools"))
+from catalog import CATALOG, build  # noqa: E402
+
 BUNDLE = "kscript/website"
 # kscript/web is called app, because most people name the whole import web.
 MEMBERS = {name: f"kscript/{name}" for name in ("component", "html", "http", "routes", "view")} | {"app": "kscript/web"}
@@ -78,14 +83,19 @@ def check_contents():
     assert closure == INSTALLED, closure
 
 
-def catalogue(root, version):
+def catalogue(root):
+    """Every package, whichever release it waits for. The compiler of the tests has what they need."""
+    libraries = root / "tree/libraries"
+    for name in ("libraries", "providers"):
+        shutil.copytree(ROOT / name, root / "tree" / name)
+    for path in libraries.glob("kscript-*/kscript.json"):
+        drop_range(path)
     editor = root / "kscript-ide.vsix"
     identity = dict(publisher="orimovo", name="kscript-ide", version=manifest("kscript/ide")["version"])
     with ZipFile(editor, "w") as archive:
         archive.writestr("extension/package.json", json.dumps(identity))
-    subprocess.run([sys.executable, "-B", ROOT / "tools/catalog.py", "--editor", editor, "--compiler", version,
-                    "--output", root / "catalogue"], check=True, capture_output=True)
-    return root / "catalogue/kscript-libraries-v1.json"
+    build(editor, root / "catalogue", libraries=libraries)
+    return root / "catalogue" / CATALOG
 
 
 def check_project(kscript, root):
@@ -100,11 +110,7 @@ def check_project(kscript, root):
 
     env = dict(os.environ, KSCRIPT_HOME=str(root / "home"))
     env.pop("KSCRIPT_ENV", None)
-    installed = catalogue(root, cli("context", "--json")["version"])
-    env["KSCRIPT_CATALOG"] = str(installed)
-    if "kscript-website/kscript.json" not in json.loads(installed.read_bytes())["files"]:
-        print(f"skipped: {BUNDLE} needs kscript {manifest(BUNDLE)['kscript']}")
-        return
+    env["KSCRIPT_CATALOG"] = str(catalogue(root))
     app = root / "app"
     app.mkdir()
     added = cli("lib", "add", BUNDLE, "--json", cwd=app)
@@ -120,6 +126,12 @@ def check_project(kscript, root):
     entry.write_text(SOURCE, encoding="utf-8")
     denied = cli("lock", entry.name, error="KS_GRANT", cwd=app)
     assert denied["package"] == "kscript/routes" and denied["needs"] == ["listen"], denied
+    # The right belongs to the library that listens. The bundle cannot take it.
+    project["dependencies"][BUNDLE]["listen"] = True
+    path.write_text(json.dumps(project), encoding="utf-8")
+    cli("lib", "get", cwd=app)
+    assert cli("lock", entry.name, error="KS_GRANT", cwd=app)["package"] == "kscript/routes"
+    del project["dependencies"][BUNDLE]["listen"]
     project["dependencies"]["kscript/routes"]["listen"] = True
     path.write_text(json.dumps(project), encoding="utf-8")
     cli("lib", "get", cwd=app)

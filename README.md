@@ -47,7 +47,8 @@ The [notebook walkthrough](examples/notebook/README.md) builds an API with a pri
 | Test helpers, and tests that ask your app for a page | [test](libraries/kscript-test/README.md), [test-app](libraries/kscript-test-app/README.md) from KScript 0.17.0 |
 | Offline guide and library reference for `kscript docs` | [docs](libraries/kscript-docs/README.md) |
 | Ranked search, cache entries and disk storage | [search](libraries/kscript-search/README.md), [cache](libraries/kscript-cache/README.md), [storage](libraries/kscript-storage/README.md) |
-| Queued mail and chat model adapters | [mail](libraries/kscript-mail/README.md), [ai](libraries/kscript-ai/README.md) |
+| Mail through SMTP or SendGrid, from a queue, with files, caught in tests, and failures by mail | [mail](libraries/kscript-mail/README.md) |
+| Language models: answers, checked values and tools | [ai](libraries/kscript-ai/README.md) |
 | Managed workers, interval schedules, retries, and failed jobs with their reasons | [queue](libraries/kscript-queue/README.md) |
 | Jobs and functions at calendar times in a time zone | [schedule](libraries/kscript-schedule/README.md) |
 | Typed jobs, queue blocks, workers and batches, `job Name(queues: [Q]) { fields }` | [job](libraries/kscript-job/README.md), [worker](libraries/kscript-worker/README.md) |
@@ -104,6 +105,10 @@ let book = xml.read('<book id="7">Tea &amp; coffee</book>')
 echo book.attributes.id
 echo xml.write(book)
 ```
+
+## Settings
+
+[kscript/settings](libraries/kscript-settings/README.md) gives an application its settings as one typed value, from the environment, a `.env` file, `kscript.json` or a default. It needs a KScript release after 0.16.0.
 
 ## Terminal and files
 

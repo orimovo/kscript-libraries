@@ -10,17 +10,9 @@ use postgres::{
     fallible_iterator::FallibleIterator,
     types::{ToSql, Type},
 };
-use rustls::{
-    ClientConfig, RootCertStore,
-    crypto::ring,
-    pki_types::{CertificateDer, pem::PemObject},
-};
 use std::{
     collections::HashMap,
-    fs,
-    io::Read,
     net::IpAddr,
-    path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering::SeqCst},
@@ -59,75 +51,17 @@ struct Session<'a, C> {
     cache: &'a mut Cache,
 }
 
-const MAX_CA: u64 = 65536;
 const STARTUP: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(25);
 const STATEMENT: Duration = Duration::from_secs(5);
 
 /// Trusts only the certificates in the configured file, never the public roots.
 /// The file follows the same ownership rules as the service configuration.
-pub(crate) fn authority(path: &str) -> Result<ClientConfig> {
-    const BAD: &str = "invalid_database";
-    let path = Path::new(path);
-    let meta = path.symlink_metadata().map_err(|_| BAD)?;
-    if !path.is_absolute() || !meta.is_file() || meta.len() > MAX_CA {
-        return Err(BAD);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if meta.mode() & 0o077 != 0 || meta.nlink() != 1 {
-            return Err(BAD);
-        }
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes() & 0x400 != 0 {
-            return Err(BAD);
-        }
-    }
-    let mut pem = vec![];
-    fs::File::open(path)
-        .and_then(|f| f.take(MAX_CA + 1).read_to_end(&mut pem))
-        .map_err(|_| BAD)?;
-    if pem.len() as u64 > MAX_CA {
-        return Err(BAD);
-    }
-    let mut roots = RootCertStore::empty();
-    for certificate in CertificateDer::pem_slice_iter(&pem) {
-        roots.add(certificate.map_err(|_| BAD)?).map_err(|_| BAD)?;
-    }
-    if roots.is_empty() {
-        return Err(BAD);
-    }
-    trusting(roots)
-}
-
-pub(crate) fn trusting(roots: RootCertStore) -> Result<ClientConfig> {
-    // Deprecated for lacking post-quantum key exchange. It is the provider the
-    // HTTP client already links, and builds on every release platform.
-    #[allow(deprecated)]
-    let provider = ring::default_provider();
-    Ok(ClientConfig::builder_with_provider(Arc::new(provider))
-        .with_safe_default_protocol_versions()
-        .map_err(|_| "invalid_database")?
-        .with_root_certificates(roots)
-        .with_no_client_auth())
-}
-
-/// More time for a migration, if the server notices within a second that this
-/// process is gone. One that cannot (some systems) keeps the usual limit.
-fn patient(tx: &mut postgres::Transaction<'_>) -> Result<()> {
-    let mut look = tx.transaction().map_err(error)?;
-    let set = format!(
-        "SET LOCAL client_connection_check_interval = '1s'; SET LOCAL statement_timeout = {}",
-        LONG.as_millis()
-    );
-    if look.batch_execute(&set).is_ok() {
-        look.commit().map_err(error)?;
-    }
-    Ok(())
+fn connector(path: &str) -> Result<MakeRustlsConnect> {
+    crate::private::authority(path)
+        .and_then(crate::private::tls)
+        .map(MakeRustlsConnect::new)
+        .ok_or("invalid_database")
 }
 
 fn start(config: &Config, tls: Option<MakeRustlsConnect>, setup: &str) -> Result<Client> {
@@ -246,7 +180,7 @@ impl Target {
                     return Err("invalid_database");
                 }
                 config.channel_binding(ChannelBinding::Require);
-                Some(MakeRustlsConnect::new(authority(path)?))
+                Some(connector(path)?)
             }
         };
         config.connect_timeout(Duration::from_secs(5));

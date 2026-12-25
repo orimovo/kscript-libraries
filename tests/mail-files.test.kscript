@@ -1,42 +1,27 @@
-import "kscript/io" as io
 import "kscript/mail" as mail
 
-let key = io.readText("mail.key")
-let origin = "http://127.0.0.1:TEST_PORT"
-let from: email = "billing@example.test"
-let to: email = "reader@example.test"
+mail.fake()
+let note = mail.compose(to: "ann@books.test", subject: "Your invoice", text: "Hi Ann")
+let data: bytes = "JVBERi0xLjcKAP/+"->fromBase64() ?? "x"->toBytes()
+let sent = note->attach("may.pdf", data)->attach("Rechnung März.csv", "a;b\n"->toBytes())->attach("notes", ""->toBytes())->send()
+assert(sent.accepted)
+let files = mail.sent()[0].files
+assert(files->map(fn(file) => file.name) == ["may.pdf", "Rechnung März.csv", "notes"])
+assert(files->map(fn(file) => file.type) == ["application/pdf", "text/csv", "application/octet-stream"])
+assert(files[0].data == data and files[2].data.length == 0)
 
-mail Invoice(from: "billing@example.test", subject: 'Invoice {number}', text: 'Hi {name}') { to: email, number: int, name: string }
+// Eight files with 716,800 bytes together, and not one more.
+var full = note
+for index in 0..8 { full = full->attach("{index}.txt", "a"->repeat(89600)->toBytes()) }
+assert(full->send().accepted and mail.sent()[1].files.length == 8)
+let ninth = full->attach("9.txt", ""->toBytes()) catch MailError => null
+assert(ninth == null)
+let large = note->attach("large.bin", "a"->repeat(716801)->toBytes()) catch MailError => null
+assert(large == null)
 
-let picture = "iVBORw0KGgoA/w=="->fromBase64() ?? throw Fixture "Bad fixture"
-let note = Invoice->message(to: to, number: 7, name: "Ann")->attach("Rechnung März 1.PDF", io.readBytes("invoice.pdf"))->attach("a.unknown", picture)
-assert((note.attachments ?? [])->map(.type) == ["application/pdf", "application/octet-stream"])
-assert(mail.fake()->record(note)->hasSent(to))
-assert(mail.fake()->record(note).sent == [note])
-assert(note->send(key, origin) == {accepted: true, status: 202, code: ""})
-
-// As much as fits, with a text that needs three bytes for a character.
-let large = mail.compose(from, to, "Large", "雪"->repeat(20000))->attach("large.bin", io.readBytes("large.bin", length: 716800))
-assert(large->send(key, origin).accepted)
-
-fn many(count: int): mail.Message {
-    var item = mail.compose("billing@example.test", "reader@example.test", "Many", "Files")
-    for at in 0..count { item = item->attach("{at}.txt", "a"->toBytes()) }
-    return item
+// A name is no path, and cannot hide how it ends.
+for name in ["", " ", ".profile", "a/b.pdf", "a\\b.pdf", "a\r\nX: y.pdf", "invoice\u202efdp.exe", "a\"b.pdf", "a"->repeat(129)] {
+    let named = note->attach(name, data) catch MailError => null
+    assert(named == null)
 }
-assert(many(8).attachments?.length == 8)
-
-// A mail with a file is refused where the file would be lost.
-let failures = [
-    fn() => note->payload(),
-    fn() => note->prepare({name: "outbox", retries: 1}),
-    fn() => large->attach("one.bin", picture),
-    fn() => many(9),
-    fn() => mail.compose(from, to, "Full", "雪"->repeat(65536))->attach("large.bin", io.readBytes("large.bin", length: 716800))->send(key, origin)
-]
-for failure in failures {
-    var refused = false
-    try { failure() } catch MailError { refused = true }
-    assert(refused)
-}
-echo "checked"
+assert(mail.sent().length == 2)

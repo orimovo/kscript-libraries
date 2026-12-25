@@ -81,14 +81,20 @@ let policy = server.policy(target)
 | `access` | Names of the variables with the host, private key and known hosts: `DEPLOY_HOST`, `DEPLOY_SSH_KEY`, `DEPLOY_KNOWN_HOSTS`. Leave out `host` |
 | `build` | Builds an image from the folder in `DEPLOY_ROOT`, pushes it tagged with `DEPLOY_RELEASE`, and deploys the digest that the registry gave it |
 | `build.entry`, `programs` | A site compiled to `/app/worker`, and programs compiled to `/app/bin/NAME`. `compiler` pins the release archive by SHA-256. Commit the production lock of each entry |
+| `build.environment` | The environment that the programs are built for. In a `kscript/run` block it is the name of the block |
 | `build.copy`, `folders`, `packages` | Files to copy (`{container path: project path}`), writable folders, Debian packages. `.env*` and `.git` never reach the image |
 | `registry` | Names of the login variables, `GHCR_USER` and `GHCR_TOKEN`. The server pulls with its own read-only login in `/etc/kscript/docker`. `pull: true` sends this one instead, for the deployment only. ⚠️ Use that only with a token that cannot push |
 | `services` | Companions: `{front: server.Container(...)}` with an image or a build of its own |
 | `container`, `networks` | A fixed container name, and networks that already exist on the server |
 | `volumes`, `mounts` | `{volume: path}` to write, `{path: folder}` for a read-only folder below `folder` |
 | `publish` | Off. `true` also publishes the port on 127.0.0.1 of the server |
-| `variables` | Values sent with the deployment, only to the application. Kept on the server for a rollback, readable by the account |
+| `variables` | Names of values that are sent with the deployment, only to the application. Kept on the server for a rollback, readable by the account |
+| `values` | Values that are no secret: `{REGION_NAME: "Europe"}`. The plan shows them |
 | `setAside` | Containers of an earlier tool that this one replaces. They are stopped and kept as `NAME-before-kscript`, and come back if the deployment fails, also after an interrupted one. One started with `--rm` is refused |
+
+The application may read each name in `variables`, `values` and `secrets`, because the command of the image has `--read-env` for it. That is at most 16 names. Give `build.command` for another command. A server that ran an earlier plan needs the names of `values` in its policy too, so install the new `server.policy(target)`.
+
+⚠️ Put `.env*` in `.dockerignore`. The programs hold nothing of such a file and the image has none, but the files still go to the Docker machine that builds.
 
 Containers run read-only with a writable `/tmp`, as a user that is not root, with no capabilities. An image needs `curl` for `health`. A compiled image has it.
 
@@ -173,4 +179,10 @@ Check with `python3 -B providers/kscript-server/tests/stack.py /path/to/kscript`
 
 ## Deploy from a run environment
 
-Inside a [`kscript/run`](../../libraries/kscript-run/README.md) environment, `deploy(to: server(host: "stage.example.org", folder: "/srv/shop", image: pin))` lowers to `server.destination(setup: ...)` on a compiler with [F13](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f13--deploy-inside-the-environment-block). It takes the same settings as the registration without `name`. The setup supplies the name, or `project:` does when the server knows it by another one, and `sitePort` defaults to the site port. ⚠️ A setup with services, set variables or required variables that the target does not list is refused. They were left out silently before 0.3.0. The plan matches a registration with the same settings. A child environment must repeat `deploy`.
+Inside a [`kscript/run`](../../libraries/kscript-run/README.md) environment, `deploy(to: server(host: "stage.example.org", folder: "/srv/shop", image: pin))` lowers to `server.destination(setup: ...)` on a compiler with [F13](https://github.com/orimovo/kscript-lang/blob/main/docs/elegant-blocks.md#f13--deploy-inside-the-environment-block). It takes the same settings as the registration without `name`. The setup supplies the name, or `project:` does when the server knows it by another one, and `sitePort` defaults to the site port. ⚠️ A setup with services is refused. The plan matches a registration with the same settings. A child environment must repeat `deploy`.
+
+| In the environment block | What reaches the app |
+| --- | --- |
+| `env(set: {REGION_NAME: "Europe"})` | The value, in a container deployment. A target with only `image:` stops the plan and names it |
+| `env(require: ["DATABASE_URL"])` | Name it in `variables: ["DATABASE_URL"]`, or in `secrets:` if a random key will do. A name that is in neither place stops the plan |
+| `config({..})` | Built into the programs of `build`, with a compiler from 0.17.0 |

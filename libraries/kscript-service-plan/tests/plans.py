@@ -106,9 +106,10 @@ def invalid(slug):
             code = "KS_THROW"
             if field in ("port", "inboxPort", "console") and not 1 <= value <= 65535:
                 code = "KS_PORT"
-            if (field == "keep" or (field == "from" and len(value) > 254)
-                    or (field == "prefix" and len(value) > 128) or (field == "bucket" and len(value) < 3)):
+            if field == "keep" or (field == "prefix" and len(value) > 128) or (field == "bucket" and len(value) < 3):
                 code = "KS_REFINEMENT"
+            if field == "from":
+                code = "KS_EMAIL"
             yield f'environment.deploy("staging", target->set("{field}", {json.dumps(value)}))', code
 
 
