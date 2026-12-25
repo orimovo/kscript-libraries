@@ -1,0 +1,121 @@
+import "./index.kscript" as url
+
+fn href(text: string): string? => url.read(text)?.href
+
+fn page(text: string): url.Url {
+    let found = url.read(text)
+    if found == null => throw Type "not an address"
+    return found
+}
+
+fn testRead() {
+    let link = page(" HTTPS://Shop.Example.COM:443/a/b?q=1&r=%c3%a9#top ")
+    assert(link.href == "https://shop.example.com/a/b?q=1&r=%C3%A9#top")
+    assert(link.scheme == "https" and link.host == "shop.example.com" and link.port == null)
+    assert(link.path == "/a/b" and link.query == "q=1&r=%C3%A9" and link.fragment == "top")
+    assert(page("http://example.com:8080").port == 8080)
+    assert(href("http://example.com") == "http://example.com/")
+    assert(href("http://example.com:80/x") == "http://example.com/x")
+    assert(href("http://example.com./x") == "http://example.com/x")
+    assert(href("http://example.com/a/./b/../c/") == "http://example.com/a/c/")
+    assert(href("http://example.com/a/%2e%2E/c") == "http://example.com/c")
+    assert(href("http://example.com/../..") == "http://example.com/")
+    assert(href("http://example.com/café/%41") == "http://example.com/caf%C3%A9/A")
+    assert(href("http://bücher.example/") == "http://xn--bcher-kva.example/")
+    assert(href("http://127.0.0.1:8080/") == "http://127.0.0.1:8080/")
+    assert(href("http://[2001:DB8::1]:81/") == "http://[2001:db8::1]:81/")
+    assert(href("wss://example.com:443/live") == "wss://example.com/live")
+}
+
+fn testReadRefuses() {
+    for text in ["", "example.com", "/path", "javascript:alert(1)", "javascript://x/%0Aalert(1)", "mailto:a@b.example",
+                 "http:/example.com", "http://", "http://:80/", "http://user@example.com", "http://user:pass@example.com",
+                 "http://exa mple.com", "http://example.com/a b", "http://example.com\\x", "http://example..com",
+                 "http://-example.com", "http://example.com:0", "http://example.com:65536", "http://example.com:8x",
+                 "http://example.com/%zz", "http://example.com/100%", "http://999.1.1.1/", "http://127.1/",
+                 "http://0x7f000001/", "http://2130706433/", "http://[::1", "http://[example]/", "http://[1.2.3.4]/",
+                 "http://ex%61mple.com/", "file:///etc/passwd", "http://example.com/a\tb"] {
+        assert(url.read(text) == null)
+    }
+}
+
+fn testJoin() {
+    let base = page("https://example.com/shop/books/1?sort=a#top")
+    assert(base->join("2")?.href == "https://example.com/shop/books/2")
+    assert(base->join("../about")?.href == "https://example.com/shop/about")
+    assert(base->join("/help")?.href == "https://example.com/help")
+    assert(base->join("?page=2")?.href == "https://example.com/shop/books/1?page=2")
+    assert(base->join("#end")?.href == "https://example.com/shop/books/1?sort=a#end")
+    assert(base->join("")?.href == "https://example.com/shop/books/1?sort=a")
+    assert(base->join("//cdn.example.org/x")?.href == "https://cdn.example.org/x")
+    assert(base->join("http://other.example")?.href == "http://other.example/")
+    assert(base->join("javascript:alert(1)") == null)
+    assert(base->join("a b") == null)
+    assert(page("http://example.com:81/a")->join("b")?.href == "http://example.com:81/b")
+}
+
+fn testQuery() {
+    let link = page("https://example.com/s?q=two+words&utm=x&tag=a&tag=b&flag")
+    assert(link->param("q") == "two words")
+    assert(link->param("tag") == "a")
+    assert(link->param("flag") == "")
+    assert(link->param("none") == null)
+    assert(link->with(query: {tag: "c d&e", page: 2})->param("tag") == "c d&e")
+    assert(link->with(query: {tag: "c"}).href == "https://example.com/s?q=two+words&utm=x&tag=c&flag")
+    assert(link->with(query: {q: null, utm: null, flag: null}).href == "https://example.com/s?tag=a&tag=b")
+    assert(page("https://example.com/")->with(query: {tag: ["a", "b"]}).href == "https://example.com/?tag=a&tag=b")
+    assert(page("https://example.com/")->with(query: {q: "é #"}, fragment: "a b").href == "https://example.com/?q=%C3%A9%20%23#a%20b")
+    assert(link->without(query: ["utm", "tag"]).href == "https://example.com/s?q=two+words&flag")
+    assert(page("https://example.com/a?x=1#f")->without(query: ["x"], fragment: true).href == "https://example.com/a")
+}
+
+fn named(text: string): url.Domain {
+    let found = url.domain(text)
+    if found == null => throw Type "not a domain"
+    return found
+}
+
+fn testDomains() {
+    let shop = url.domain("Shop.Example.co.uk.")
+    assert(shop?.name == "shop.example.co.uk" and shop?.top == "uk" and shop?.labels == ["shop", "example", "co", "uk"])
+    let books = url.domain("www.Bücher.example")
+    assert(books?.name == "www.xn--bcher-kva.example")
+    assert(books?.unicode == "www.bücher.example")
+    assert(url.domain("www.xn--bcher-kva.example")?.unicode == "www.bücher.example")
+    assert(url.domain("münchen.de")?.name == "xn--mnchen-3ya.de")
+    assert(url.domain("例え.テスト")?.name == "xn--r8jz45g.xn--zckzah")
+    assert(url.domain("xn--r8jz45g.xn--zckzah")?.unicode == "例え.テスト")
+    for text in ["", ".", "a..b", "-a.example", "a-.example", "a b.example", "a/b", "xn--.example", "xn--a.example",
+                 "ｅxample.com", "example。com"] {
+        assert(url.domain(text) == null)
+    }
+    let found = named("shop.example.com")
+    assert(found->isSubdomain("example.com"))
+    assert(found->isSubdomain("Example.COM."))
+    assert(not found->isSubdomain("shop.example.com"))
+    assert(not found->isSubdomain("ple.com"))
+    assert(not found->isSubdomain(""))
+}
+
+fn testPaths() {
+    assert(url.tidy("//a///b/./c/../d/") == "/a/b/d")
+    assert(url.tidy("a/b") == "a/b")
+    assert(url.tidy("/") == "/")
+    assert(url.tidy("..") == null)
+    assert(url.tidy("a/../..") == null)
+    assert(url.tidy("a\\b") == null)
+    assert(url.segments("/a//b") == ["a", "b"])
+    assert(url.depth("/") == 0 and url.depth("/a/b/") == 2)
+    assert(url.parent("/a/b") == "/a" and url.parent("/a") == "/" and url.parent("a") == "" and url.parent("/") == null)
+    assert(url.under("/files", "a/b.txt") == "/files/a/b.txt")
+    assert(url.under("/files/", "/a") == "/files/a")
+    assert(url.under("/", "a") == "/a")
+    assert(url.under("files", "") == "files")
+    assert(url.under("/files", "../secret") == null)
+    assert(url.under("/files", "a/../../secret") == null)
+    assert(url.within("/files/a", "/files"))
+    assert(url.within("/files", "/files/"))
+    assert(not url.within("/files-old/a", "/files"))
+    assert(not url.within("/files/../etc", "/files"))
+    assert(not url.within("files/a", "/files"))
+}

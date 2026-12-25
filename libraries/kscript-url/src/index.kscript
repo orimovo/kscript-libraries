@@ -1,0 +1,486 @@
+/// A checked and tidied web address. `href` is the whole of it. `port` is null
+/// when it is the usual one of the scheme. `query` and `fragment` are the text
+/// after `?` and `#`, still escaped.
+export struct Url {
+    href: string
+    scheme: string
+    host: string
+    port: int?
+    path: string
+    query: string?
+    fragment: string?
+}
+
+/// A domain name. `name` is the ASCII form that the network uses (`xn--` for
+/// letters outside ASCII), `unicode` the form that people read.
+export struct Domain {
+    name: string
+    unicode: string
+    labels: list<string>
+    top: string
+}
+
+fn usualPort(scheme: string): int {
+    if scheme == "http" or scheme == "ws" => return 80
+    if scheme == "https" or scheme == "wss" => return 443
+    return scheme == "ftp" ? 21 : 990
+}
+
+/// Reads an `http`, `https`, `ws`, `wss`, `ftp` or `ftps` address and tidies it:
+/// scheme and host in small letters, the usual port and `.` and `..` segments
+/// taken out, other letters escaped. Anything else gives null: a name and
+/// password, a space, a backslash, a control character, a host that no network
+/// has, or a text above 8,192 characters.
+export fn read(text: string): Url? {
+    let whole = text->trim()
+    if whole.length > 8192 or whole->matches(/[\u0000-\u0020\u007F\\]/) => return null
+    let parts = whole->find(/^([A-Za-z]+):\/\/([^\/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/)
+    if parts == null => return null
+    let scheme = parts.captures[1]->lower()
+    if not (scheme in ["http", "https", "ws", "wss", "ftp", "ftps"]) => return null
+    let authority = parts.captures[2]
+    if authority->contains("@") => return null
+    var host = authority
+    var port: int? = null
+    let numbered = authority->find(/^(.*):(\d*)$/)
+    if numbered != null and not numbered.captures[2]->contains("]") {
+        host = numbered.captures[1]
+        let digits = numbered.captures[2]
+        if digits.length > 5 => return null
+        if digits != "" {
+            let number = digits->toInt()
+            if number < 1 or number > 65535 => return null
+            if number != usualPort(scheme) { port = number }
+        }
+    }
+    let name = hostName(host)
+    if name == null => return null
+    let rawPath: string = parts.captures[3]
+    let path = dotless(escaped(rawPath == "" ? "/" : rawPath))
+    let rawQuery: string? = parts.captures[4]
+    let rawFragment: string? = parts.captures[5]
+    let query: string? = rawQuery == null ? null : escaped(rawQuery->slice(1))
+    let fragment: string? = rawFragment == null ? null : escaped(rawFragment->slice(1))
+    if broken(path) or query != null and broken(query) or fragment != null and broken(fragment) => return null
+    return built(scheme, name, port, path, query, fragment)
+}
+
+fn built(scheme: string, host: string, port: int?, path: string, query: string?, fragment: string?): Url {
+    var href = "{scheme}://{host}"
+    if port != null { href += ":{port}" }
+    href += path
+    if query != null { href += "?{query}" }
+    if fragment != null { href += "#{fragment}" }
+    return Url(href: href, scheme: scheme, host: host, port: port, path: path, query: query, fragment: fragment)
+}
+
+// A host in the one form that a check can compare.
+fn hostName(host: string): string? {
+    if host->startsWith("[") {
+        if not host->endsWith("]") => return null
+        let inside = host->slice(1, host.length - 1)
+        if not inside->contains(":") => return null
+        let address: ip? = inside catch Type => null
+        return address == null ? null : "[{address}]"
+    }
+    let found = domain(host)
+    if found != null {
+        // `0x7f.1` is 127.0.0.1 to a browser, so a number at the end must be a
+        // whole IPv4 address.
+        if not found.top->matches(/^(\d+|0x[0-9a-f]*)$/) => return found.name
+        let written = found.name
+        if not written->matches(/^((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/) => return null
+        return written
+    }
+    return null
+}
+
+/// The domain of a name such as `Shop.Example.com` or `bücher.example`, or null.
+/// A dot at the end is dropped.
+export fn domain(text: string): Domain? {
+    if text.length > 253 => return null
+    var whole = text->lower()
+    if whole->endsWith(".") { whole = whole->slice(0, whole.length - 1) }
+    if whole == "" => return null
+    var ascii: list<string> = []
+    var readable: list<string> = []
+    for label in whole->split(".") {
+        if label->startsWith("xn--") {
+            let decoded = decodeLabel(label->slice(4))
+            if decoded == null or not goodLabel(decoded) or encodeLabel(decoded) != label->slice(4) => return null
+            ascii->push(label)
+            readable->push(decoded)
+        } else {
+            if not goodLabel(label) => return null
+            ascii->push(label->matches(/^[a-z0-9_-]+$/) ? label : "xn--{encodeLabel(label)}")
+            readable->push(label)
+        }
+    }
+    let name = ascii->join(".")
+    if name.length > 253 or ascii->count(fn(label) => label.length > 63) > 0 => return null
+    return Domain(name: name, unicode: readable->join("."), labels: ascii, top: ascii->last())
+}
+
+fn goodLabel(label: string): bool {
+    if label == "" or label.length > 63 or label->startsWith("-") or label->endsWith("-") => return false
+    // Full-width letters look like others, and a browser reads them as those.
+    return label->matches(/^[\p{L}\p{N}_-]+$/) and not label->matches(/[\u{FF00}-\u{FFEF}]/)
+}
+
+/// Whether the domain is below `of`: `shop.example.com` below `example.com`.
+/// A domain is not below itself, and `badexample.com` is not below `example.com`.
+export fn isSubdomain(self: Domain, of: string): bool {
+    let parent = domain(of)
+    return parent != null and self.name->endsWith(".{parent.name}")
+}
+
+// Punycode (RFC 3492), which writes the letters of a label in ASCII.
+fn digit(value: int): string => "abcdefghijklmnopqrstuvwxyz0123456789"->slice(value, value + 1)
+
+fn adapt(delta: int, points: int, first: bool): int {
+    var rest = delta->divFloor(first ? 700 : 2)
+    rest += rest->divFloor(points)
+    var k = 0
+    while rest > 455 {
+        rest = rest->divFloor(35)
+        k += 36
+    }
+    return k + (36 * rest)->divFloor(rest + 38)
+}
+
+fn threshold(k: int, bias: int): int {
+    if k <= bias => return 1
+    return k >= bias + 26 ? 26 : k - bias
+}
+
+fn codePoint(character: string): int {
+    let bytes = character->utf8Bytes()
+    if bytes.length == 1 => return bytes[0]
+    var value = bytes[0] % (bytes.length == 2 ? 32 : bytes.length == 3 ? 16 : 8)
+    for at in 1..bytes.length { value = value * 64 + bytes[at] % 64 }
+    return value
+}
+
+fn character(point: int): string? {
+    if point < 128 => return [point]->utf8Text()
+    if point < 2048 => return [192 + point->divFloor(64), 128 + point % 64]->utf8Text()
+    if point < 65536 => return [224 + point->divFloor(4096), 128 + point->divFloor(64) % 64, 128 + point % 64]->utf8Text()
+    if point > 1114111 => return null
+    return [240 + point->divFloor(262144), 128 + point->divFloor(4096) % 64, 128 + point->divFloor(64) % 64, 128 + point % 64]->utf8Text()
+}
+
+fn encodeLabel(label: string): string {
+    let points = label->chars()->map(fn(c) => codePoint(c))
+    var out = ""
+    for point in points {
+        if point < 128 { out += character(point) ?? "" }
+    }
+    let basic = out.length
+    var done = basic
+    if basic > 0 { out += "-" }
+    var next = 128
+    var delta = 0
+    var bias = 72
+    while done < points.length {
+        var smallest = 1114112
+        for point in points {
+            if point >= next and point < smallest { smallest = point }
+        }
+        delta += (smallest - next) * (done + 1)
+        next = smallest
+        for point in points {
+            if point < next { delta += 1 }
+            if point != next { continue }
+            var rest = delta
+            var k = 36
+            while true {
+                let t = threshold(k, bias)
+                if rest < t => break
+                out += digit(t + (rest - t) % (36 - t))
+                rest = (rest - t)->divFloor(36 - t)
+                k += 36
+            }
+            out += digit(rest)
+            bias = adapt(delta, done + 1, done == basic)
+            delta = 0
+            done += 1
+        }
+        delta += 1
+        next += 1
+    }
+    return out
+}
+
+fn decodeLabel(text: string): string? {
+    if text == "" or text.length > 59 or not text->matches(/^[a-z0-9-]+$/) => return null
+    var split = -1
+    for at in 0..text.length {
+        if text->slice(at, at + 1) == "-" { split = at }
+    }
+    var out: list<int> = []
+    if split > 0 { out = text->slice(0, split)->chars()->map(fn(c) => codePoint(c)) }
+    var at = split > 0 ? split + 1 : 0
+    var next = 128
+    var index = 0
+    var bias = 72
+    while at < text.length {
+        let old = index
+        var weight = 1
+        var k = 36
+        while true {
+            if at >= text.length => return null
+            let value = "abcdefghijklmnopqrstuvwxyz0123456789"->indexOf(text->slice(at, at + 1))
+            at += 1
+            if value < 0 => return null
+            index += value * weight
+            if index > 100000000 => return null
+            let t = threshold(k, bias)
+            if value < t => break
+            weight *= 36 - t
+            k += 36
+        }
+        let points = out.length + 1
+        bias = adapt(index - old, points, old == 0)
+        next += index->divFloor(points)
+        index = index % points
+        if next > 1114111 => return null
+        out->insert(index, next)
+        index += 1
+    }
+    var label = ""
+    for point in out {
+        let letter = character(point)
+        if letter == null => return null
+        label += letter
+    }
+    return label
+}
+
+fn unreserved(): string => "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+
+fn byteText(byte: int): string => "%" + "0123456789ABCDEF"->slice(byte->divFloor(16), byte->divFloor(16) + 1) + "0123456789ABCDEF"->slice(byte % 16, byte % 16 + 1)
+
+// Escapes what an address may not hold as it is, and leaves escapes that are
+// there. `%2e` becomes `.`, so that `..` is seen however it is written.
+fn escaped(text: string): string {
+    let kept = unreserved() + "!$&'()*+,;=:@/?"
+    if text->containsOnly(kept) => return text
+    let letters = text->chars()
+    var out = ""
+    var at = 0
+    while at < letters.length {
+        let letter = letters[at]
+        if letter == "%" and at + 2 < letters.length {
+            let high = "0123456789ABCDEF"->indexOf(letters[at + 1]->upper())
+            let low = "0123456789ABCDEF"->indexOf(letters[at + 2]->upper())
+            if high >= 0 and low >= 0 {
+                let byte = high * 16 + low
+                let plain: string? = byte < 128 ? [byte]->utf8Text() : null
+                out += plain != null and unreserved()->contains(plain) ? plain : byteText(byte)
+                at += 3
+                continue
+            }
+        }
+        if kept->contains(letter) or letter == "%" {
+            out += letter
+        } else {
+            for byte in letter->utf8Bytes() { out += byteText(byte) }
+        }
+        at += 1
+    }
+    return out
+}
+
+// A `%` that is no escape.
+fn broken(text: string): bool => text->contains("%") and text->replace(/%[0-9A-F]{2}/, "")->contains("%")
+
+// RFC 3986 section 5.2.4 for a path that starts with `/`.
+fn dotless(path: string): string {
+    if not path->contains("/.") => return path
+    let parts = path->slice(1)->split("/")
+    var kept: list<string> = []
+    for at in 0..parts.length {
+        let part = parts[at]
+        let last = at == parts.length - 1
+        if part == ".." {
+            if kept.length > 0 { kept = kept->slice(0, kept.length - 1) }
+            if last { kept->push("") }
+        } else if part == "." {
+            if last { kept->push("") }
+        } else {
+            kept->push(part)
+        }
+    }
+    return "/" + kept->join("/")
+}
+
+/// The address that a link on the page of this one leads to, such as `../about`,
+/// `/help`, `?page=2` or a whole address. Null when the link is no web address.
+export fn join(self: Url, link: string): Url? {
+    let target = link->trim()
+    if target->matches(/^[A-Za-z][A-Za-z0-9+.-]*:/) => return read(target)
+    if target->startsWith("//") => return read("{self.scheme}:{target}")
+    var origin = "{self.scheme}://{self.host}"
+    if self.port != null { origin += ":{self.port}" }
+    if target->startsWith("/") => return read(origin + target)
+    var base = origin + self.path
+    if target == "" or target->startsWith("#") {
+        if self.query != null { base += "?{self.query}" }
+        return read(base + target)
+    }
+    if target->startsWith("?") => return read(base + target)
+    let slash = base->indexOf("/", last)
+    return read(base->slice(0, slash + 1) + target)
+}
+
+// Text as a part of a query.
+fn component(text: string): string {
+    if text->containsOnly(unreserved()) => return text
+    var out = ""
+    for letter in text->chars() {
+        if unreserved()->contains(letter) {
+            out += letter
+        } else {
+            for byte in letter->utf8Bytes() { out += byteText(byte) }
+        }
+    }
+    return out
+}
+
+// A part of a query as text. A `+` is a space, as forms write it.
+fn plain(raw: string): string? {
+    let input = raw->replace("+", " ")
+    if not input->contains("%") => return input
+    let parts = input->split("%")
+    var bytes: list<int> = []
+    for byte in parts[0]->utf8Bytes() { bytes->push(byte) }
+    for at in 1..parts.length {
+        let part = parts[at]
+        if part.length < 2 => return null
+        let high = "0123456789ABCDEF"->indexOf(part->slice(0, 1)->upper())
+        let low = "0123456789ABCDEF"->indexOf(part->slice(1, 2)->upper())
+        if high < 0 or low < 0 => return null
+        bytes->push(high * 16 + low)
+        for byte in part->slice(2)->utf8Bytes() { bytes->push(byte) }
+    }
+    return bytes->utf8Text()
+}
+
+fn pieces(query: string?): list<string> {
+    if query == null or query == "" => return []
+    return query->split("&")->filter(fn(piece) => piece != "")
+}
+
+fn nameOf(piece: string): string {
+    let at = piece->indexOf("=")
+    let raw = at < 0 ? piece : piece->slice(0, at)
+    return plain(raw) ?? raw
+}
+
+/// The first value of a query parameter, or null when it is not there.
+export fn param(self: Url, name: string): string? {
+    for piece in pieces(self.query) {
+        if nameOf(piece) != name => continue
+        let at = piece->indexOf("=")
+        return at < 0 ? "" : plain(piece->slice(at + 1))
+    }
+    return null
+}
+
+/// The address with these query parameters and this fragment. A parameter takes
+/// the place of one with its name, a list is written once for each item, and
+/// null takes it out. What is not named stays as it is.
+export fn with(self: Url, query: map = {}, fragment: string? = null): Url {
+    var written: list<string> = []
+    var done: list<string> = []
+    for piece in pieces(self.query) {
+        let name = nameOf(piece)
+        if not query->has(name) {
+            written->push(piece)
+        } else if not (name in done) {
+            done->push(name)
+            for one in values(name, query[name]) { written->push(one) }
+        }
+    }
+    for name in query->keys() {
+        if name in done => continue
+        for one in values(name, query[name]) { written->push(one) }
+    }
+    let text: string? = written.length == 0 ? null : written->join("&")
+    let anchor: string? = fragment == null ? self.fragment : escaped(fragment->replace("%", "%25"))
+    return built(self.scheme, self.host, self.port, self.path, text, anchor)
+}
+
+fn values(name: string, value: any): list<string> {
+    if value == null => return []
+    if value->type() == "list" => return value->map(fn(one) => "{component(name)}={component("{one}")}")
+    return ["{component(name)}={component("{value}")}"]
+}
+
+/// The address without these query parameters, and without the fragment when
+/// `fragment` is true.
+export fn without(self: Url, query: list<string> = [], fragment: bool = false): Url {
+    let kept = pieces(self.query)->filter(fn(piece) => not (nameOf(piece) in query))
+    let text: string? = kept.length == 0 ? null : kept->join("&")
+    let anchor: string? = fragment ? null : self.fragment
+    return built(self.scheme, self.host, self.port, self.path, text, anchor)
+}
+
+/// A path without doubled slashes, `.` and `..`. Null for one that goes above
+/// its start, or holds a backslash or a control character. A `/` at the start
+/// stays, one at the end goes. Give it decoded text: `%2E` is three letters here.
+export fn tidy(path: string): string? {
+    if path.length > 4096 or path->matches(/[\u0000-\u001F\u007F\\]/) => return null
+    var kept: list<string> = []
+    for part in path->split("/") {
+        if part == "" or part == "." => continue
+        if part == ".." {
+            if kept.length == 0 => return null
+            kept = kept->slice(0, kept.length - 1)
+        } else {
+            kept->push(part)
+        }
+    }
+    let root = path->startsWith("/") ? "/" : ""
+    return root + kept->join("/")
+}
+
+/// The parts of a tidied path, or an empty list for one that `tidy` refuses.
+export fn segments(path: string): list<string> {
+    let clean = tidy(path) ?? ""
+    return clean->split("/")->filter(fn(part) => part != "")
+}
+
+/// How many parts a path has: 0 for `/` and for one that `tidy` refuses.
+export fn depth(path: string): int => segments(path).length
+
+/// The folder of a path, or null for the top and for a path `tidy` refuses.
+export fn parent(path: string): string? {
+    let clean = tidy(path)
+    if clean == null or clean == "" or clean == "/" => return null
+    let slash = clean->indexOf("/", last)
+    if slash < 0 => return ""
+    return slash == 0 ? "/" : clean->slice(0, slash)
+}
+
+/// A path inside a folder, or null when it would leave it: `under("/files",
+/// "a/b.txt")` is `/files/a/b.txt`, and `under("/files", "../secret")` is null.
+export fn under(folder: string, path: string): string? {
+    let base = tidy(folder)
+    let rest = tidy(path)
+    if base == null or rest == null => return null
+    let inner = rest->startsWith("/") ? rest->slice(1) : rest
+    if inner == "" => return base
+    if base == "" => return inner
+    return base == "/" ? "/{inner}" : "{base}/{inner}"
+}
+
+/// Whether a path is a folder or inside it, after both are tidied. `/files-old`
+/// is not inside `/files`.
+export fn within(path: string, folder: string): bool {
+    let clean = tidy(path)
+    let base = tidy(folder)
+    if clean == null or base == null => return false
+    if clean->startsWith("/") != base->startsWith("/") => return false
+    return base == "" or base == "/" or clean == base or clean->startsWith("{base}/")
+}

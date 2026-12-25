@@ -1,0 +1,62 @@
+import "./index.kscript" as color
+
+fn of(text: string): color.Color {
+    let found = color.read(text)
+    if found == null => throw Type "not a colour"
+    return found
+}
+
+fn testRead() {
+    let tomato = of(" Tomato ")
+    assert(tomato.r == 255 and tomato.g == 99 and tomato.b == 71 and tomato.alpha == 1.0 and tomato.hex == "#ff6347")
+    assert(of("rebeccapurple").hex == "#663399")
+    assert(of("#FFF").hex == "#ffffff")
+    assert(of("#f00a").hex == "#ff0000aa")
+    assert(of("#11223344").hex == "#11223344")
+    assert(of("rgb(255, 99, 71)").hex == "#ff6347")
+    assert(of("RGB(100% 0% 0%)").hex == "#ff0000")
+    assert(of("rgba(0, 0, 0, 0.5)").alpha == 0.5)
+    assert(of("rgb(0 0 0 / 25%)").alpha == 0.25)
+    assert(of("transparent").hex == "#00000000")
+    for text in ["", "#", "#12", "#12345", "#gggggg", "ff0000", "tomatoes", "rgb(256, 0, 0)", "rgb(0, 0)",
+                 "rgb(0, 0, 0, 2)", "rgb(0 0 0 0 0)", "rgb(-1, 0, 0)", "rgb(a, b, c)", "hsl(0, 0%, 0%)",
+                 "red; }", "rgb(0, 0, 0) x"] {
+        assert(color.read(text) == null)
+    }
+}
+
+fn testWrite() {
+    assert(color.rgb(255, 99, 71).hex == "#ff6347")
+    assert(color.rgb(255, 99, 71)->css() == "#ff6347")
+    assert(color.rgb(0, 128, 255, alpha: 0.5)->css() == "rgb(0 128 255 / 0.5)")
+    assert(of("red")->fade(0.0)->css() == "rgb(255 0 0 / 0.0)")
+    assert(color.rgb(1, 2, 3).hex == "#010203")
+    var refused = 0
+    for bad in [[256, 0, 0], [0, -1, 0]] {
+        try { color.rgb(bad[0], bad[1], bad[2]) } catch color.ColorRange { refused += 1 }
+    }
+    try { color.rgb(0, 0, 0, alpha: 1.5) } catch color.ColorRange { refused += 1 }
+    try { echo of("red")->mix(of("blue"), share: -0.1) } catch color.ColorRange { refused += 1 }
+    try { echo of("red")->lighten(2.0) } catch color.ColorRange { refused += 1 }
+    assert(refused == 5)
+}
+
+fn testShades() {
+    assert(of("black")->mix(of("white")).hex == "#808080")
+    assert(of("red")->mix(of("blue"), share: 0.0).hex == "#ff0000")
+    assert(of("red")->mix(of("blue"), share: 1.0).hex == "#0000ff")
+    assert(of("#336699")->lighten(0.5).hex == "#99b3cc")
+    assert(of("#336699")->darken(0.5).hex == "#1a334d")
+    assert(of("#33669980")->darken(0.5).alpha == of("#33669980").alpha)
+}
+
+fn testContrast() {
+    assert(of("black")->contrast(of("white")) == 21.0)
+    assert(of("white")->contrast(of("white")) == 1.0)
+    // The ratios that the WCAG tools give.
+    assert((of("#777777")->contrast(of("white")) * 100)->round() == 448)
+    assert((of("#767676")->contrast(of("white")) * 100)->round() == 454)
+    assert((of("blue")->contrast(of("white")) * 100)->round() == 859)
+    assert(of("yellow")->ink().hex == "#000000")
+    assert(of("navy")->ink().hex == "#ffffff")
+}
