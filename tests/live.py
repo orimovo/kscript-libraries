@@ -110,6 +110,10 @@ def own_state(site):
     for count in ("1", "2", "3"):
         status, _, page = site.press(page, "counter-1", "add")
         assert status == 200 and counts(page) == [count, "5"]
+    # A press tells who asks, and the status that its component chose.
+    assert site.ask("/")[1]["X-Told"] == "200 127.0.0.1"
+    assert site.press(page, "counter-1", "add")[1]["X-Told"] == "200 127.0.0.1"
+    assert site.press(page, "counter-1", "remove")[1]["X-Told"] == "403 127.0.0.1"
     # A script gets the components alone, each as it was.
     status, _, parts = site.press(page, "counter-2", "add", X_KScript_Component="1")
     assert status == 200 and counts(parts) == ["3", "6"] and "<h1" not in parts and "<script" not in parts
@@ -140,7 +144,7 @@ def seals(site):
         assert counts(site.press(fresh, "counter-1", "add")[2])[0] == "1"
     answer(good, 409, name="counter-2")
     # Another visitor, and another page.
-    for cookie in ("__Host-session", "__Host-kscript", "__Host-guest", "sid", "auth_token"):
+    for cookie in ("__Host-session", "__Host-kscript", "__Host-guest", "sid", "auth_token", "visit", "__Host-visit"):
         theirs = {"Cookie": f"a=b; {cookie}=somebody"}
         named = seal(site.press(page, "counter-1", "add", **theirs)[2], "counter-1")
         assert site.ask("/?_live=counter-1", {"_seal": named, "_call": "add"}, **theirs)[0] == 200

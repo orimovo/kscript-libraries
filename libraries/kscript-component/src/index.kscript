@@ -31,7 +31,7 @@ fn personal(cookie: string): bool {
     let name = cookie->before("=")->lower()
     if name->contains("csrf") or name->contains("xsrf") => return false
     for end in ["session", "sessionid", "sessid", "sid", "auth", "token", "guest"] { if name->endsWith(end) => return true }
-    return name == "__host-kscript"
+    return name in ["__host-kscript", "visit", "__host-visit"]
 }
 
 // The cookies and the header that say who is asking. A seal belongs to them,

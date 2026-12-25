@@ -157,7 +157,12 @@ fn moved(request: http.Request): string {
 
 fn member(request: http.Request): bool => request->header("X-Person") != null
 
-routes {
+// What sees each answer before it goes out: its status, and who asked.
+fn told(request: http.Request, answer: web.Response): web.Response {
+    return answer->withHeader("X-Told", "{answer.status} {request.visitor ?? "nobody"}")
+}
+
+routes(after: told) {
     get("/", counters)
     get("/basket", basket)
     get("/search", search)
