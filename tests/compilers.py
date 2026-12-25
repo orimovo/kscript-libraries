@@ -1,0 +1,123 @@
+"""The KScript that decides a release and the one that is only reported on. Offline: no GitHub."""
+import json
+from pathlib import Path
+import re
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import compilers
+
+SHA = {"tags/v0.17.0": "1" * 40, "heads/main": "2" * 40, "tags/v0.18.0": "3" * 40}
+
+
+class Choice(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        (self.root / "libraries").mkdir()
+        self.releases = ["v0.9.0", "v0.17.0", "v0.16.0"]
+
+    def ask(self, *args):
+        if args[:2] == ("release", "list"):
+            self.assertIn("--exclude-drafts", args)
+            return "\n".join(self.releases)
+        return SHA[args[1].partition("/commits/")[2]]
+
+    def resolve(self, side, asked="", tags=()):
+        return compilers.resolve(side, asked, self.root, list(tags), self.ask)
+
+    def waits_for_more_than(self, version):
+        (self.root / compilers.MARKER).write_text(version + "\n")
+
+    def package(self, slug, **extra):
+        folder = self.root / f"libraries/kscript-{slug}"
+        folder.mkdir()
+        (folder / "kscript.json").write_text(json.dumps(
+            dict(name=f"kscript/{slug}", kind="library", version="1.0.0", **extra)))
+
+    def test_the_newest_release_decides_and_main_is_reported(self):
+        self.assertEqual(self.resolve("gate"), dict(sha="1" * 40, version="0.17.0", ref="tags/v0.17.0"))
+        self.assertEqual(self.resolve("other"), dict(sha="2" * 40, version="0.17.0", ref="heads/main"))
+
+    def test_newest_is_by_version_and_only_a_plain_version_is_a_release(self):
+        self.assertEqual(compilers.newest(["v0.9.0", "v0.10.0", "v0.11.0-rc.1", "catalog/99.1"]), "0.10.0")
+
+    def test_no_release_is_an_error_and_never_main(self):
+        self.releases = []
+        for side in ("gate", "other"):
+            with self.assertRaises(ValueError):
+                self.resolve(side)
+
+    def test_an_answer_that_is_no_commit_is_refused(self):
+        with self.assertRaises(ValueError):
+            compilers.resolve("gate", "", self.root, [], lambda *args: "v1.0.0")
+
+    def test_a_library_that_needs_newer_than_the_release_lets_main_decide(self):
+        self.waits_for_more_than("0.17.0")
+        self.assertEqual(self.resolve("gate")["ref"], "heads/main")
+        self.assertEqual(self.resolve("other")["ref"], "tags/v0.17.0")
+
+    def test_the_line_counts_no_more_after_the_next_release(self):
+        self.waits_for_more_than("0.17.0")
+        self.releases.append("v0.18.0")
+        self.assertEqual(self.resolve("gate")["ref"], "tags/v0.18.0")
+
+    def test_a_line_that_names_no_release_is_an_error(self):
+        for text in ("0.18.0", "0.17", "soon", ""):
+            self.waits_for_more_than(text)
+            with self.subTest(text), self.assertRaises(ValueError):
+                self.resolve("gate")
+
+    def test_a_branch_asked_for_replaces_the_commit_that_is_tested(self):
+        SHA["feat/x"] = "4" * 40
+        self.addCleanup(SHA.pop, "feat/x")
+        self.assertEqual(self.resolve("gate", "feat/x")["sha"], "4" * 40)
+
+    def test_a_published_library_never_drops_out_by_its_range(self):
+        self.package("orm", kscript=">=0.18.0")
+        with self.assertRaises(ValueError):
+            self.resolve("gate", tags=["orm/v0.9.0", "catalog/1.1"])
+        # One that no release of the libraries held yet may wait.
+        self.resolve("gate", tags=["orm-extra/v0.9.0"])
+        self.resolve("other", tags=["orm/v0.9.0"])
+
+
+def job(workflow, name):
+    text = (ROOT / f".github/workflows/{workflow}.yml").read_text()
+    return re.search(rf"(?ms)^  {name}:$(.*?)(?=^  [\w-]+:$|\Z)", text)[1]
+
+
+class Workflows(unittest.TestCase):
+    def test_a_tag_waits_for_every_job_that_the_required_check_waits_for(self):
+        def needs(name):
+            return set(re.search(r"needs: \[(.*?)\]", job("libraries", name))[1].split(", "))
+
+        waits = needs("tag")
+        # Through `programs`, publishing waits for the rest.
+        self.assertEqual(needs("ci-ok") - waits - needs("programs") - {"programs", "discover", "build"}, set())
+        self.assertLessEqual({"relay", "cost", "desktop"}, waits)
+
+    def test_the_required_run_tolerates_no_failure(self):
+        workflow = (ROOT / ".github/workflows/libraries.yml").read_text()
+        for tolerance in ("continue-on-error", "!cancelled()"):
+            self.assertNotIn(tolerance, workflow)
+
+    def test_the_other_compiler_is_tested_apart_and_stops_nothing(self):
+        other = (ROOT / ".github/workflows/other-kscript.yml").read_text()
+        self.assertIn("uses: ./.github/workflows/branch.yml", other)
+        self.assertIn("tools/compilers.py other", other)
+        self.assertIn("pull_request:", other)
+        for refused in (": write", "secrets", "environment:", "continue-on-error", "always()",
+                        "pull_request_target", "workflow_run"):
+            self.assertNotIn(refused, other)
+        self.assertIn("workflow_call:", (ROOT / ".github/workflows/branch.yml").read_text())
+        self.assertIn("tools/compilers.py gate", job("libraries", "discover"))
+        self.assertNotIn("ref: main", job("libraries", "discover"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -5,6 +5,12 @@ name: Branch tests
 # ARM64 and released compilers:
 #   gh workflow run libraries.yml --ref BRANCH
 on:
+  # other-kscript.yml runs these jobs for a pull request and for main.
+  workflow_call:
+    inputs:
+      compiler:
+        type: string
+        required: true
   push:
     # main has libraries.yml. Mergify and releases make the others.
     branches-ignore: [main, 'mergify/**', 'release/**']
@@ -97,7 +103,7 @@ jobs:
       - name: Check the packages, their versions and the workflows
         run: |
           test -z "$(git ls-files '*.vsix')"
-          for check in builds catalog programs compiler_range orm_sql releases cut_release images; do
+          for check in builds catalog programs compiler_range orm_sql compilers releases cut_release images; do
             python3 -B "tests/$check.py"
           done
           python3 -B tools/releases.py
