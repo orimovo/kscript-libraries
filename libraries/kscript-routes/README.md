@@ -440,7 +440,17 @@ routes { post("/seats/:seat", book) }
 
 `kscript serve --public public` is enough: `public/css/site.css` answers `/css/site.css` and `/static/css/site.css`. A route with the same path wins.
 
-Write a route to put the files behind a guard or below another path. `get("/static/:rest*", routes.files)` serves the `--public` folder. The files get the types and cache rules of [`http.serveFile`](../kscript-http/README.md). Guards and prefixes work as on any route.
+Write a route to put the files behind a guard or below another path. `get("/static/:rest*", routes.files)` serves the `--public` folder.
+
+⚠️ A program with a files route of its own sends no file without a route: `/plan.png` and `/static/plan.png` are 404 unless a route answers them. A guarded file has one address only. It counts when any file of the program, a package you use included:
+
+| Names | Such as |
+| --- | --- |
+| `routes.files`, used or not | `get("/private/:rest*", routes.files)`, or in a listed `routes` file |
+| The type `routes.Files` | `fn shelf(): routes.Files => {prefix: "/private/"}` |
+| `http.serveFile` | A check of your own around it |
+
+For public files beside private ones, add a second route such as `get("/static/:rest*", routes.files)`. Both serve the whole `--public` folder, so keep private files out of it: put them below `--read` and answer with [`routes.file`](#return-a-response) behind the guard. The files get the types and cache rules of [`http.serveFile`](../kscript-http/README.md). Guards and prefixes work as on any route.
 
 | Request | Reply |
 | --- | --- |

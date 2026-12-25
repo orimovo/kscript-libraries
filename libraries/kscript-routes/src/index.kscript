@@ -504,7 +504,8 @@ export fn handleRedirect(self: Scope, value: Redirect): web.Response => matches(
 
 /// Serves the files of the `--public` folder, such as
 /// `get("/static/:rest*", routes.files)`. The part `:rest*` matched is the file
-/// name. A missing file answers 404.
+/// name. A missing file answers 404. A program that names this function sends
+/// no file of the folder without a route.
 export fn files(request: http.Request, rest: string): Files {
     // The path has the name as it was sent, such as `May%20report.pdf`.
     let sent = request.path->split("/")
@@ -751,9 +752,16 @@ export fn finish(self: Scope): web.Response {
     }
     if self.allow.length > 0 => return adding(status(http.methodNotAllowed), "allow", self.allow->join(", "))
     // A route wins over a file of the --public folder.
-    let asset = http.publicFile(request)
+    let asset = autoFiles() ? http.publicFile(request) : null
     return asset == null ? status(http.notFound) : adding(status(http.ok), "asset", asset)
 }
+
+/// Whether a path without a route may answer with a file of the `--public`
+/// folder. The compiler makes this true for a program that names neither
+/// `files` nor `Files` of this library, nor `http.serveFile`. A file that such
+/// a program guards would otherwise have a second address without the guard.
+@internal
+export fn autoFiles(): bool => false
 
 // Errors of the language and the libraries by their names. Their messages can
 // hold anything, so a visitor gets the status alone.

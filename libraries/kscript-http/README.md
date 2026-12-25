@@ -72,7 +72,7 @@ kscript serve main.kscript --public public --locked
 | `?v=` | 10 or more leading characters of the file's SHA-256 give `public, max-age=31536000, immutable`. Otherwise `no-cache`. An answer that sets a cookie is `no-store`. |
 | Validation | `ETag` with `If-None-Match` answers 304. HEAD sends headers only. |
 
-With [kscript/routes](../kscript-routes/README.md#serve-static-files) you need no call: `public/robots.txt` is `/robots.txt`.
+With [kscript/routes](../kscript-routes/README.md#serve-static-files) you need no call: `public/robots.txt` is `/robots.txt`. A program that calls `serveFile` or has a files route gets no such address: its files are only where it sends them.
 
 Everything under the folder is public, and `--public` may not overlap `--write`. Replace files by renaming a new one into place.
 

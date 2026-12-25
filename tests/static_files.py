@@ -75,6 +75,84 @@ routes(after: named) {
     get("/site.css", app)
 }
 """
+# A program with a files route of its own. `known` guards it, so a file of the
+# folder must not be had at its own address too.
+HEAD = """import "kscript/http" as http
+import "kscript/routes" as routes
+
+fn home(): string => "home"
+fn known(request: http.Request): bool => request->header("X-User") == "ann"
+"""
+BEHIND = 'routes {\n    get("/", home)\n    group("/private", use: known) { get("/:rest*", routes.files) }\n}\n'
+OWN = {
+    "group": {"main.kscript": HEAD + BEHIND},
+    # The only files route is in a file that `bootstrap` mounts.
+    "mounted": {
+        "main.kscript": """import "kscript/http" as http
+
+fn known(request: http.Request): bool => request->header("X-User") == "ann"
+
+bootstrap {
+    routes("routes/web.kscript")
+    routes("routes/files.kscript", prefix: "/private", use: known)
+}
+""",
+        "routes/web.kscript": """import "kscript/routes" as routes
+
+fn home(): string => "home"
+
+routes { get("/", home) }
+""",
+        "routes/files.kscript": """import "kscript/routes" as assets
+
+assets { get("/:rest*", assets.files) }
+""",
+    },
+    # Another file of the project adds the route, under another name for routes.
+    "library": {
+        "shelf.kscript": """import "kscript/http" as http
+import "kscript/routes" as assets
+
+export fn shelf(request: http.Request, rest: string): assets.Files => assets.files(request, rest)
+""",
+        "main.kscript": HEAD + 'import "./shelf.kscript" { shelf }\n\n' + BEHIND.replace("routes.files", "shelf"),
+    },
+    "listed": {
+        "main.kscript": HEAD.replace("as routes", "as routes { files }") + BEHIND.replace("routes.files", "files"),
+    },
+    # A handler names the folder itself and never calls routes.files.
+    "written": {
+        "main.kscript": HEAD + 'fn shelf(): routes.Files => {prefix: "/private/"}\n\n' + BEHIND.replace("routes.files", "shelf"),
+    },
+    # Two routers: the one that answers /plan.png has no files route.
+    "routers": {
+        "main.kscript": HEAD + """
+let request = http.receive()
+if request.path->startsWith("/private") {
+    routes(request: request) { group("/private", use: known) { get("/:rest*", routes.files) } }
+} else {
+    routes(request: request) { get("/", home) }
+}
+""",
+    },
+    # The program sends the files itself, behind its own check.
+    "by hand": {
+        "main.kscript": HEAD + """
+let request = http.receive()
+if not (known(request) and http.serveFile(request, "/private/")) {
+    routes(request: request) { get("/", home) }
+}
+""",
+    },
+}
+# Every address that automatic serving would answer, and some odd ones.
+UNGUARDED = [
+    "/plan.png", "/static/plan.png", "/static/brand/plan.png", "/brand/plan.png", "/plan.png?v=1", "/static/plan.png?a=b",
+    "/%70lan.png", "/plan%2Epng", "/static/%70lan.png", "/static/plan%2Epng", "/static%2Fplan.png", "/%73tatic/plan.png",
+    "/static/brand%2Fplan.png", "//plan.png", "/static//plan.png", "/static/./plan.png", "/static/../plan.png",
+    "/static/brand/../plan.png", "/plan.png/", "/static/plan.png/", "/Plan.png", "/STATIC/plan.png", "/static/plan.png%20",
+    "/static/plan.png%00", "/private/../plan.png",
+]
 TYPES = {
     "css": "text/css; charset=utf-8",
     "js": "text/javascript; charset=utf-8",
@@ -263,14 +341,14 @@ def check(address, public, extra, routed=False, post=405):
         print(f"{served} files from {extra} served byte for byte")
 
 
-def project(root, name):
+def project(root, name, files=PROJECT):
     """A project laid out like `kscript make app`, with its routes in other files."""
     app = root / name
     deps = {}
     for slug in "component html http json middleware policy query router routes view web".split():
         shutil.copytree(SOURCE.parent / f"kscript-{slug}", app / f"kscript-{slug}")
-        deps[f"kscript/{slug}"] = {"path": f"kscript-{slug}", **({"listen": True} if slug == "routes" else {})}
-    for path, source in PROJECT.items():
+        deps[f"kscript/{slug}"] = {"path": f"kscript-{slug}", **({"listen": True} if slug in ("http", "routes") else {})}
+    for path, source in files.items():
         (app / path).parent.mkdir(exist_ok=True)
         (app / path).write_text(source, encoding="utf-8")
     (app / "kscript.json").write_text(json.dumps({"schemaVersion": 1, "main": "main.kscript", "dependencies": deps}))
@@ -306,6 +384,42 @@ def check_routes(address, public, extra):
     assert fetch(address, "/team/files/site.css")[0] == 403
     status, fields, body = fetch(address, "/team/files/brand/big.png", headers={"X-Staff": "1"})
     assert (status, fields["content-type"], body) == (200, TYPES["png"], (public / "brand/big.png").read_bytes())
+
+
+def check_guarded(address, name):
+    """Only the guarded address has the file."""
+    for path in UNGUARDED:
+        for method, headers in (("GET", {}), ("HEAD", {}), ("GET", {"Range": "bytes=0-3"}), ("GET", {"X-User": "ann"})):
+            status, fields, body = fetch(address, path, method, headers)
+            assert status in (400, 404) and b"secret" not in body and "content-range" not in fields, (name, path, method, headers, status)
+    for method, headers in (("GET", {}), ("HEAD", {}), ("GET", {"Range": "bytes=0-3"})):
+        status, _, body = fetch(address, "/private/plan.png", method, headers)
+        # The program that sends by hand has no route for a refused visitor.
+        assert status == (404 if name == "by hand" else 403) and b"secret" not in body, (name, method, headers, status)
+    assert fetch(address, "/private/plan.png", headers={"X-User": "ann"})[0::2] == (200, b"secret plan"), name
+    assert fetch(address, "/private/plan.png", headers={"X-User": "ann", "Range": "bytes=0-3"})[0::2] == (206, b"secr"), name
+    assert fetch(address, "/")[0::2] == (200, b"home"), name
+
+
+def check_own(kscript, root, run):
+    """A files route of the program's own turns the automatic serving off."""
+    public = root / "shelf"
+    (public / "brand").mkdir(parents=True)
+    for path in ("plan.png", "brand/plan.png"):
+        (public / path).write_bytes(b"secret plan")
+    for name, files in OWN.items():
+        slug = name.replace(" ", "-")
+        app = project(root, f"own-{slug}", files)
+        run(kscript, "lock", "main.kscript", cwd=app)
+        with listening([kscript, "serve", "main.kscript", "--port", "0", "--public", str(public), "--locked"], app) as address:
+            check_guarded(address, name)
+        # A build takes a while, and the others compile the same way.
+        if name not in ("group", "mounted"):
+            continue
+        native = root / (f"own-{slug}.exe" if os.name == "nt" else f"own-{slug}-site")
+        run(kscript, "build", "main.kscript", "--out", str(native), "--locked", cwd=app)
+        with listening([str(native), "--serve", "--listen", "127.0.0.1:0", "--public", str(public)], app) as address:
+            check_guarded(address, name)
 
 
 def main():
@@ -376,6 +490,8 @@ def main():
         run(kscript, "build", "main.kscript", "--out", str(native), "--locked", cwd=made)
         with listening([str(native), "--serve", "--listen", "127.0.0.1:0", "--public", str(public)], made) as address:
             check_routes(address, public, args.public)
+
+        check_own(kscript, root, run)
 
         plain = project(root, "plain")
         (plain / "main.kscript").write_text(PLAIN, encoding="utf-8")

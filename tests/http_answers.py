@@ -59,7 +59,7 @@ def ask(address, path, method="GET", headers=None, body=b"", host="localhost"):
     return Answer(send(address, f"{method} {path} HTTP/1.1\r\n{lines}\r\n".encode() + body))
 
 
-def after(address, developing=False):
+def after(address, pages=False):
     """Which functions saw an answer: the ones of its route, then of the groups, then of the application."""
     whole = "own,area,second,app"
     group = "area,second,app"
@@ -72,7 +72,7 @@ def after(address, developing=False):
         ("/area/missing", 404, "app"),
     ):
         answer = ask(address, path)
-        if developing and path == "/area/broken":
+        if pages and path == "/area/broken":
             # The developer gets what failed in place of the answer.
             assert answer.status == status and answer.get("x-trail") is None and b"called from" in answer.body, answer
             continue
@@ -87,17 +87,17 @@ def after(address, developing=False):
     # A function never learns what the visitor does not get either.
     assert ask(address, "/told/text").get("x-told") == "200:text"
     for path, status in (("/told/broken", 503), ("/told/masked", 500)):
-        told = None if developing and path == "/told/broken" else f"{status}:"
+        told = None if pages and path == "/told/broken" else f"{status}:"
         assert ask(address, path).get("x-told") == told, path
     louder = ask(address, "/louder")
     assert (louder.status, louder.body) == (202, b"TEXT"), louder
     # One that throws or swaps the contents of a file, and a program that crashes, send nothing.
     for path in ("/throws", "/swaps", "/area/crash"):
         answer = ask(address, path)
-        assert (answer.status, answer.body == b"", answer.get("x-trail")) == (500, not developing, None), answer
+        assert (answer.status, answer.body == b"", answer.get("x-trail")) == (500, not pages, None), answer
 
 
-def answers(address, developing=False):
+def answers(address, pages=False):
     for path, status, kind, body in (
         ("/calendar", 200, "text/calendar; charset=utf-8", b"BEGIN:VCALENDAR"),
         ("/gone", 410, "text/plain; charset=utf-8", b"This book is gone"),
@@ -121,7 +121,7 @@ def answers(address, developing=False):
     assert ask(address, "/type/fine").status == 200
     for path in ("/type/none", "/type/name", "/type/line", "/type/letters", "/type/space", "/status"):
         answer = ask(address, path)
-        assert (answer.status, answer.get("x-injected"), answer.body == b"") == (500, None, not developing), answer
+        assert (answer.status, answer.get("x-injected"), answer.body == b"") == (500, None, not pages), answer
 
 
 def site(address):
@@ -283,19 +283,24 @@ def run(kscript, root):
     cli("build", "--out", exe)
     serve = [kscript, "serve", entry.name, "--port", "0", "--public", str(public)]
     alone = [exe, "--serve", "--listen", "127.0.0.1:0", "--public", str(public)]
-    # `--dev` counts for nothing in production.
-    for name, command, cwd, developing in (("the VM", [*serve, "--dev", "--locked"], app, False), ("a standalone program", alone, root, False),
-                                           ("the VM while developing", [*serve, "--dev", "--locked"], app, True)):
-        if developing:
-            os.environ["KSCRIPT_ENV"] = "dev"
-            cli("lock")
+    # A page with lines of the source needs all of: developing, no --locked and
+    # no built program. `--dev` counts for nothing in production.
+    for name, command, cwd, environment, developing, pages in (
+        ("the VM in production", [*serve, "--dev"], app, "prod", False, False),
+        ("a standalone program", alone, root, "prod", False, False),
+        ("the VM with --locked", [*serve, "--dev", "--locked"], app, "dev", True, False),
+        ("a standalone program on the developer's computer", alone, root, "dev", False, False),
+        ("the VM while developing", [*serve, "--dev"], app, "dev", True, True),
+    ):
+        os.environ["KSCRIPT_ENV"] = environment
+        cli("lock")
         with listening(command, cwd) as (server, address):
             # The log is read while the server answers: a full pipe loses lines on Windows.
             lines = []
             reader = threading.Thread(target=lambda: lines.extend(server.stderr), daemon=True)
             reader.start()
-            after(address, developing)
-            answers(address, developing)
+            after(address, pages)
+            answers(address, pages)
             site(address)
             cors(address, developing)
             posts(address)
