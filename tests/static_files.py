@@ -101,12 +101,27 @@ TYPES = {
 SAVED = ("zip", "csv", "md")
 # More than the host reads into a hash.
 LARGE = 17 * 1024 * 1024 + 3
+SHORT = b"a name with a tilde"
+
+
+def failed_requests(log):
+    """How many lines are about a failed request, as text or as JSON. A program may answer 503 on purpose."""
+    found = 0
+    for line in log:
+        if line.startswith(b"Request failed"):
+            found += b" status=503 " not in line
+        elif line.startswith(b"{"):
+            try:
+                entry = json.loads(line)
+            except ValueError:  # Cut off when the server was stopped.
+                continue
+            found += (entry.get("logger"), entry.get("level")) == ("http", "error") and entry.get("status") != 503
+    return found
 
 
 @contextmanager
 def listening(command, cwd, failures=0):
     """Serve, then check that the server logged as many failed requests as expected, not counting 503."""
-    failed = lambda: sum(b"Request failed" in line and b"status=503" not in line for line in log)
     with subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as server:
         try:
             line = server.stderr.readline().strip()
@@ -118,12 +133,12 @@ def listening(command, cwd, failures=0):
             yield ("127.0.0.1", int(match[1]))
             # A line follows the reply that it is about.
             until = time.monotonic() + 5
-            while failed() < failures and time.monotonic() < until:
+            while failed_requests(log) < failures and time.monotonic() < until:
                 time.sleep(0.02)
         finally:
             server.kill()
         reader.join()
-        assert failed() == failures, log
+        assert failed_requests(log) == failures, log
 
 
 def fetch(address, target, method="GET", headers=None):
@@ -216,6 +231,8 @@ def check(address, public, extra, routed=False, post=405):
     assert (status, len(body), fields["cache-control"]) == (200, LARGE, "no-cache"), fields
     assert hashlib.sha256(body).digest() == hashlib.sha256((public / "Long film.mp4").read_bytes()).digest()
 
+    # A file may really have the name that Windows gives as a short one. Only its own content is right.
+    assert fetch(address, "/static/progra~1.css")[2] == SHORT
     # The parser refuses this target before any file rule.
     assert fetch(address, "/static/brand\\big.png")[0] == 400
     # A request outside the prefix reaches the application.
@@ -316,14 +333,15 @@ def main():
         for name in ("empty.txt",):
             (public / name).write_bytes(b"")
         for name in (".env", ".git/config.txt", "con.css", "nul.css", "may.kscript", "may.ks.css", "may.ks.html", "may.exe", "no-ending",
-                     "kscript.json", "brand/kscript.json", "kscript-services.json"):
+                     "kscript.json", "brand/kscript.json", "kscript-services.json", "SITE2.css"):
             (public / name).write_text("secret")
         (public / "types").mkdir()
         for end in TYPES:
             (public / "types" / f"kind.{end}").write_text(f"a {end}")
-        for name in ("May report (2).pdf", "\u00e9t\u00e9.txt", "progra~1.css", "robots.txt", "page.html"):
+        for name in ("May report (2).pdf", "\u00e9t\u00e9.txt", "robots.txt", "page.html"):
             (public / name).write_text("a name")
         (public / "Long film.mp4").write_bytes(os.urandom(LARGE))
+        (public / "progra~1.css").write_bytes(SHORT)
         if os.name == "posix":
             (public / "link.css").symlink_to(root / "secret.txt")
             (public / "linked").symlink_to(public / "brand")

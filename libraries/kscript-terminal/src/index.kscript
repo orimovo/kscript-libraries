@@ -151,45 +151,74 @@ fn whole(typed: string): int? {
     return typed->toInt()
 }
 
-/// Asks until the answer is a whole number from `min` to `max`.
-export fn askInt(question: string, default?: int, min?: int, max?: int): int {
-    var again = ""
+// The words for an answer that `read` refused: those of its type, the script's
+// own, or a line for every type. Never what was typed.
+fn refused(failure: map, again: string): string {
+    for problem in failure->get("errors") ?? [] {
+        let said = problem->get("message")
+        if said != null => return clean(said)
+    }
+    if again != "" => return clean(again)
+    return failure.type == "Validation" ? clean(failure.message) : "This answer does not fit. Try again."
+}
+
+/// Asks until `read` accepts the answer, such as for a type of your own:
+/// `askAs("Your age?", fn(typed): Age => typed->toInt())`. Write the type at
+/// the `fn`. `again` is said before the question is asked once more.
+export fn askAs<T>(question: string, read: fn(string): T, default?: T, again: string = ""): T {
+    var line = ""
     for attempt in 0..tries() {
-        let typed = answer(question, default == null ? "" : "{default}", again)
+        let typed = answer(question, default == null ? "" : "{default}", line)
+        if (typed == null or typed == "") and default != null => return default
+        if typed == null => throw NoAnswer "Nobody answered" {question: question}
+        try {
+            return read(typed)
+        } catch Type | Validation as failure {
+            line = refused(failure, again)
+        }
+    }
+    throw NoAnswer "No answer fits" {question: question}
+}
+
+/// Asks until the answer is a whole number from `min` to `max`.
+export fn askInt(question: string, default?: int, min?: int, max?: int, again?: string): int {
+    var line = ""
+    for attempt in 0..tries() {
+        let typed = answer(question, default == null ? "" : "{default}", line)
         if (typed == null or typed == "") and default != null => return default
         if typed == null => throw NoAnswer "Nobody answered" {question: question}
         let value = whole(typed)
         if value != null and value >= (min ?? value) and value <= (max ?? value) => return value
-        again = "Enter a whole number{range(min, max)}."
+        line = clean(again ?? "Enter a whole number{range(min, max)}.")
     }
     throw NoAnswer "No answer fits" {question: question}
 }
 
 /// Asks until the answer is a number from `min` to `max`, such as `2.5`.
-export fn askNumber(question: string, default?: float, min?: float, max?: float): float {
-    var again = ""
+export fn askNumber(question: string, default?: float, min?: float, max?: float, again?: string): float {
+    var line = ""
     for attempt in 0..tries() {
-        let typed = answer(question, default == null ? "" : "{default}", again)
+        let typed = answer(question, default == null ? "" : "{default}", line)
         if (typed == null or typed == "") and default != null => return default
         if typed == null => throw NoAnswer "Nobody answered" {question: question}
         let plain = typed.length <= 18 and typed->containsOnly("-.0123456789")
         let value: float? = plain ? typed->toNumber(null) : null
         if value != null and value >= (min ?? value) and value <= (max ?? value) => return value
-        again = "Enter a number{range(min, max)}."
+        line = clean(again ?? "Enter a number{range(min, max)}.")
     }
     throw NoAnswer "No answer fits" {question: question}
 }
 
 /// Asks until the answer is an email address.
-export fn askEmail(question: string, default?: email): email {
-    var again = ""
+export fn askEmail(question: string, default?: email, again?: string): email {
+    var line = ""
     for attempt in 0..tries() {
-        let typed = answer(question, default == null ? "" : "{default}", again)
+        let typed = answer(question, default == null ? "" : "{default}", line)
         if (typed == null or typed == "") and default != null => return default
         if typed == null => throw NoAnswer "Nobody answered" {question: question}
         let value: email? = typed catch => null
         if value != null => return value
-        again = "Enter an email address."
+        line = clean(again ?? "Enter an email address.")
     }
     throw NoAnswer "No answer fits" {question: question}
 }
@@ -208,17 +237,17 @@ export fn password(question: string): hidden string {
 }
 
 /// Asks for yes or no.
-export fn confirm(question: string, default?: bool): bool {
+export fn confirm(question: string, default?: bool, again?: string): bool {
     let hint = default == null ? "y/n" : default ? "Y/n" : "y/N"
-    var again = ""
+    var line = ""
     for attempt in 0..tries() {
-        let typed = answer(question, hint, again)
+        let typed = answer(question, hint, line)
         if (typed == null or typed == "") and default != null => return default
         if typed == null => throw NoAnswer "Nobody answered" {question: question}
         let word = typed->lower()
         if word == "y" or word == "yes" => return true
         if word == "n" or word == "no" => return false
-        again = "Enter y or n."
+        line = clean(again ?? "Enter y or n.")
     }
     throw NoAnswer "No answer fits" {question: question}
 }
