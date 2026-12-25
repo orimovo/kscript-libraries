@@ -45,7 +45,7 @@ kscript count.kscript --read data --edit data
 | At the same time | What you can rely on |
 | --- | --- |
 | One replaces, others read | Each reads all of the old text or all of the new |
-| Several append | Every text is kept, in one piece. Which comes first is open |
+| Several append | Every text is kept, in one piece. Which comes first is open. A reader can see the start of a long one |
 | Several create, copy or move a file to one name | One gets the name, the others `KS_EXISTS` |
 | Several move or delete one file | One moves it, the others get `KS_FILE_MISSING`. `delete` gives `false` when it is gone |
 | One appends, another replaces, moves or deletes | The added text can go with the old file |
