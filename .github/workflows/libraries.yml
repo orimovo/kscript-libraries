@@ -285,7 +285,7 @@ jobs:
           if-no-files-found: error
 
   libraries:
-    needs: [discover, catalog, companion-linux]
+    needs: [discover, catalog]
     env:
       KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
     strategy:
@@ -293,8 +293,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15, windows-2022]
     runs-on: ${{ matrix.os }}
-    # The deaths of workers take ten minutes on Linux, beside the HTTP tests.
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -307,7 +306,7 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: libraries
+          shared-key: libraries
           workspaces: toolchain -> target
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -343,15 +342,50 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/browser" --ignore-scripts --no-audit --no-fund playwright@1.62.1
           "$RUNNER_TEMP/browser/node_modules/.bin/playwright" install --with-deps chromium firefox webkit
           NODE_PATH="$RUNNER_TEMP/browser/node_modules" python3 -B tests/live.py toolchain/target/release/kscript --browser
+
+  # The tests of the native service, with a private PostgreSQL socket and a
+  # Redis. Linux only. They take long, so tools/test_list.sh has parts of them.
+  services:
+    needs: [discover, catalog, companion-linux]
+    env:
+      KSCRIPT_CATALOG: ${{ github.workspace }}/target/catalog/kscript-libraries-v1.json
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [deaths, queues, rest]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: orimovo/kscript-lang
+          ref: ${{ needs.discover.outputs.compiler }}
+          path: toolchain
+          persist-credentials: false
+      # The cache that the libraries job on Linux saves from main.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: libraries
+          workspaces: toolchain -> target
+          save-if: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: runner.os == 'Linux'
+        with:
+          name: library-catalog
+          path: target/catalog
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: native-linux-x64
           path: target/native
+      - name: Build the host from kscript-lang main
+        working-directory: toolchain
+        run: cargo build --locked --release --features host,debug,ide,mcp,fast-build --bins
       - name: Test the packaged service and an application with a private PostgreSQL socket
-        if: runner.os == 'Linux'
         shell: bash
         env:
+          KSCRIPT_TEST_PART: ${{ matrix.part }}
           STABLE_EDITOR: ${{ inputs.stable_editor }}
           COMPILER_VERSION: ${{ needs.discover.outputs.version }}
         run: bash tools/test_services.sh toolchain/target/release/kscript target/native/kscript-services-linux-x64
@@ -435,7 +469,7 @@ jobs:
   # The one check the shared Mergify queue requires (orimovo/mergify-config).
   ci-ok:
     if: always()
-    needs: [discover, build, catalog, companion-linux, companions, desktop, programs, libraries, relay, cost, versions]
+    needs: [discover, build, catalog, companion-linux, companions, desktop, programs, libraries, services, relay, cost, versions]
     permissions:
       actions: read
     runs-on: ubuntu-24.04
@@ -446,7 +480,7 @@ jobs:
           needs: ${{ toJSON(needs) }}
 
   tag:
-    needs: [libraries, versions]
+    needs: [libraries, services, versions]
     if: (github.event_name == 'push' || inputs.stable_editor || inputs.release_sha == github.sha) && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
