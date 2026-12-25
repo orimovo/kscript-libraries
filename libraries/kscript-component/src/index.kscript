@@ -124,7 +124,7 @@ export fn arrive(request: http.Request): http.Request {
     // Only the answer to a press leaves the rest of the page out.
     let parts = marks.length > 0 and request.method == http.Method.POST and request.headers->has("x-kscript-component")
     // The host may run this once more when all of a large form has arrived.
-    for name, value in {counts: {}, above: [], parts: "", again: false, script: false, form: "", go: "", heard: false} { keep(name, value) }
+    for name, value in {counts: {}, above: [], parts: "", drawn: [], again: false, script: false, form: "", go: "", heard: false} { keep(name, value) }
     anew()
     let host: string = request.headers->get("host", "")
     keep("page", {path: request.path, address: address(request.path, query), site: host->lower(), visitor: visitor(request.headers), proven: proven(request.headers), parts: parts})
@@ -751,6 +751,8 @@ export fn finish(live: Live, content: view.Html): view.Html {
         let before: string = note("parts") ?? ""
         let more: string = written
         keep("parts", before + more)
+        let drawn: list = note("drawn") ?? []
+        keep("drawn", drawn->push(sealed(live.id)))
     }
     return written
 }
@@ -920,6 +922,7 @@ export fn again(): bool {
     keep("counts", {})
     keep("above", [])
     keep("parts", "")
+    keep("drawn", [])
     keep("script", false)
     keep("form", "")
     keep("laters", [])
@@ -941,6 +944,15 @@ fn placed(markup: string) {
     }
 }
 
+// Whether one of the components that were drawn stands in the page. It may have
+// been left out. Its seal says so, as an `id` such as `live-tips` may come from
+// anywhere, also from a visitor.
+fn holding(markup: string): bool {
+    let drawn: list = note("drawn") ?? []
+    for one in drawn { if markup->contains("{one}") => return true }
+    return false
+}
+
 /// The body and status for a page. A script that asked gets only the
 /// components, as nothing else on the page has changed.
 @internal
@@ -956,8 +968,7 @@ export fn reply(markup: string): Reply {
     let gone: string = status == http.ok ? note("gone") ?? "" : ""
     let file = status == http.ok ? note("given") ?? false : false
     let alone = page != null and page.parts == true
-    // A component may be drawn and then left out of the page.
-    let live = drawn and markup->contains('<section id="live-')
+    let live = holding(markup)
     if alone and gone != "" { let more: string = Gone(gone); parts += more }
     if alone and file != false { let more: string = Given(file.name, file.data->toBase64()); parts += more }
     if alone => return {status: status, body: parts, live: live, client: drawn, location: "", file: null}

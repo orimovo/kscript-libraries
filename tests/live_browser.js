@@ -253,6 +253,19 @@ async function sent(browser) {
             for (const type of ["", "module"]) assert.deepEqual(await run(`/${where}/${name}`, type), ["error", false], `${where} ${name} ${type}`);
         }
     }
+    // Neither is text, data or a page with words of a visitor, nor a worker that would stay.
+    for (const at of ["/text", "/pages/data", "/pages/quoted", "/search?query=window.ran=true"]) {
+        for (const type of ["", "module"]) assert.deepEqual(await run(at, type), ["error", false], `${at} ${type}`);
+    }
+    assert.equal(await page.evaluate(async () => {
+        const kept = navigator.serviceWorker && await navigator.serviceWorker.register("/made/a.js").then(() => true, () => false);
+        const ran = await new Promise(done => {
+            const worker = new Worker("/made/a.js");
+            worker.onerror = () => done(false);
+            worker.onmessage = () => done(true);
+        });
+        return Boolean(kept || ran);
+    }), false);
     for (const name of [...names, "sent.txt"]) fs.rmSync(path.join(folder, name), { force: true });
     await page.context().close();
 }

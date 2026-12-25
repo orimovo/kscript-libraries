@@ -203,6 +203,8 @@ routes {
     get("/pages/data", pages.data)
     get("/pages/onward", pages.onward)
     get("/pages/linked", pages.linked)
+    get("/pages/named/:id", pages.named)
+    get("/pages/swapped/:id", pages.swapped)
     get("/pages/theirs", pages.theirs)
     get("/pages/whole", pages.whole)
     get("/kept/:name", pages.kept)

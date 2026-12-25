@@ -375,6 +375,8 @@ def policies(site, linked=STRICT):
             ("/pages/data", 200, text, False), ("/pages/onward", 303, text, False), ("/file", 200, text + "; sandbox", False),
             # The client alone follows links. It adds nothing by itself.
             ("/pages/linked", 200, linked, False),
+            # Only what was drawn and is there counts, not an ID that looks like it.
+            ("/pages/named/live-lamp-1", 200, linked, False), ("/pages/swapped/live-lamp-1", 200, STRICT, False),
             # Of another package: a page, words in a page, and a component.
             ("/pages/whole", 200, STRICT, False), ("/pages/theirs", 200, STRICT, False), ("/pages/theirs?live=true", 200, POLICY, True)):
         got, headers, page = site.ask(path)
@@ -384,6 +386,10 @@ def policies(site, linked=STRICT):
     # A refused press is still a page with a component.
     page = site.ask("/")[2]
     assert site.press(page, "counter-1", "nope")[1]["Content-Security-Policy"] == POLICY
+    # Nothing of that request counts for the next one of the same worker.
+    for path, policy in (("/pages/maybe", STRICT), ("/", POLICY), ("/pages/unused", STRICT)):
+        status, headers, _ = site.ask(path)
+        assert (status, headers["Content-Security-Policy"], headers["Connection"]) == (200, policy, "close"), path
     # The strict page works too.
     status, headers, page = site.press(site.ask("/pages/strict")[2], "lamp-1", "press", path="/pages/strict")
     assert status == 200 and "Lamp is true" in page and headers["Content-Security-Policy"] == text
@@ -480,7 +486,8 @@ def main():
         # With the line of the readme the client also runs on a page that has only links.
         line = project(root, "line", contentSecurityPolicy=[POLICY])
         run([cli, "lock", "main.kscript"], line)
-        with listening([cli, "serve", "main.kscript", "--port", "0", "--locked"], line) as (_, address):
+        # One worker answers all of them, one after the other.
+        with listening([cli, "serve", "main.kscript", "--port", "0", "--workers", "1", "--locked"], line) as (_, address):
             policies(Site(address), linked=POLICY)
         chosen(cli, root)
     print("live components passed")
