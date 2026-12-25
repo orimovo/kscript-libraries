@@ -10,6 +10,9 @@ for tool in services registry; do
   cargo test --locked --release --manifest-path "$manifest"
   cp "target/native/release/kscript-$tool$ext" "target-artifacts/kscript-$tool-$PLATFORM$ext"
 done
+if [[ "$RUNNER_OS" == Linux ]]; then
+  bash tools/debian12_check.sh "target-artifacts/kscript-services-$PLATFORM" "target-artifacts/kscript-registry-$PLATFORM"
+fi
 if [[ "$PLATFORM" == linux-x64 ]]; then
   cargo test --locked --release --manifest-path services/Cargo.toml -- --ignored --exact client::tls::https_certificate_validation | tee target/tls-test.log
   grep -F "test result: ok. 1 passed" target/tls-test.log
