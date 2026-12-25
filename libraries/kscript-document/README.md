@@ -36,6 +36,8 @@ let letter = document.letter(
 echo letter->toText()
 ```
 
+To date a letter today, pass `date: clock.today()` with `import "kscript/clock" as clock`. It is written as `3 May 2026`, or `2026-05-03` when `language` is not English. A date of [kscript/calendar](../kscript-calendar/README.md) works the same way.
+
 | Look | What it gives |
 | --- | --- |
 | `document.new(…)` | A title over plain text |
