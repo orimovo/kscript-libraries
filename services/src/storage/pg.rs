@@ -149,6 +149,13 @@ fn cancel(token: CancelToken, tls: Option<MakeRustlsConnect>, over: Arc<AtomicBo
 }
 
 fn error(e: postgres::Error) -> &'static str {
+    match e.as_db_error() {
+        Some(db) => match db.detail() {
+            Some(detail) => super::said::keep(&format!("{}: {detail}", db.message())),
+            None => super::said::keep(db.message()),
+        },
+        None => super::said::keep(&e.to_string()),
+    }
     match e.code().map(|c| c.code()) {
         Some(code) if code.starts_with("23") => "sql_constraint",
         Some("55P03" | "40P01" | "40001") => "sql_busy",

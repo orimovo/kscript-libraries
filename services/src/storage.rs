@@ -150,6 +150,7 @@ impl Storage {
             };
         }
         let status = fields[0] == "sql.status";
+        let migration = matches!(request, Request::Migrations(_));
         let (reply, about) = match &mut self.backend {
             Backend::Closed(_) => return Err(adopt::FOREIGN),
             Backend::Sqlite(db) => {
@@ -164,11 +165,53 @@ impl Storage {
                 ["postgres", if db.target.local { "local" } else { "remote" }],
             ),
         };
+        let failed = |reply: &Vec<String>| reply.first().is_some_and(|first| first == "failed");
+        if migration && reply.as_ref().is_ok_and(failed) {
+            let developing = std::env::var_os("KSCRIPT_DEVELOPING").is_some_and(|v| v == "1");
+            if let Some(text) = said::shown(developing, about[1] == "local") {
+                eprintln!("The database says: {text}");
+            }
+        }
         if !status {
             return reply;
         }
         let about = about.map(str::to_owned).into_iter();
         reply.map(|reply| about.chain(reply).collect())
+    }
+}
+
+/// What the database said about the statement of a migration that failed. It
+/// can quote a row, so it is only written for a person who develops against a
+/// database on this machine.
+mod said {
+    use std::sync::Mutex;
+
+    static LAST: Mutex<String> = Mutex::new(String::new());
+
+    pub(super) fn keep(text: &str) {
+        let text = text.chars().take(500);
+        let text = text.map(|c| if c.is_control() { ' ' } else { c }).collect();
+        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = text;
+    }
+
+    pub(super) fn forget() {
+        keep("");
+    }
+
+    pub(super) fn shown(developing: bool, local: bool) -> Option<String> {
+        let text = std::mem::take(&mut *LAST.lock().unwrap_or_else(|e| e.into_inner()));
+        (developing && local && !text.is_empty()).then_some(text)
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn only_a_person_who_develops_on_this_machine_is_told() {
+        for (developing, local) in [(false, true), (true, false), (false, false), (true, true)] {
+            keep("no such\ntable\u{1b}");
+            let expected = (developing && local).then(|| "no such table ".to_owned());
+            assert_eq!(shown(developing, local), expected);
+            assert_eq!(shown(true, true), None);
+        }
     }
 }
 

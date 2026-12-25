@@ -81,7 +81,7 @@ class Project:
         config.touch(mode=0o600)
         config.write_text(json.dumps({"database": database}))
         self.env = dict(os.environ, KSCRIPT_HOME=str(work / "home"))
-        for name in ("KSCRIPT_TEST_POSTGRES", "KSCRIPT_ENV"):
+        for name in ("KSCRIPT_TEST_POSTGRES", "KSCRIPT_ENV", "CI"):
             self.env.pop(name, None)
         self.files = work / "database" / "migrations"
 
@@ -259,19 +259,24 @@ def migrations(project, postgres):
     # and going back, and nothing of the database's own text. CI is as strict.
     wrong = project.files / "0006_wrong.kscript"
 
-    def stopped(up, down, *words):
+    def stopped(up, down, *words, told=True):
         wrong.write_text('import "kscript/migration" as migration\nexport migration wrong {\n'
                          f'    up() {{ create("extra") {{ numberedId() }}; statement("{up}") }}\n'
                          f'    down() {{ drop("extra"); statement("{down}") }}\n}}\n', encoding="utf-8")
-        said = project.db(*words, code=1)["text"]
-        assert "0006_wrong" in said and "sql_no_table" in said and re.search(r"\b2\b", said), said
-        assert "elsewhere" not in said and "no such" not in said and "does not exist" not in said, said
+        found, output, problems = project.finish(*words)
+        said = json.loads(output)["result"]["text"]
+        assert found == 1 and "0006_wrong" in said and "sql_no_table" in said and re.search(r"\b2\b", said), said
+        assert "elsewhere" not in said, said
+        # The database's own text is for a person who develops, beside the
+        # result. It can quote a row, so CI does not get it.
+        assert ("elsewhere" in problems) == told, problems
 
     fine, bad, nothing = "UPDATE extra SET id = id", "UPDATE elsewhere SET id = id", "UPDATE books SET id = id WHERE id < 0"
-    for environment in ({}, {"KSCRIPT_ENV": "ci"}):
-        project.env.update(environment)
-        stopped(bad, nothing, "migrate")
-    del project.env["KSCRIPT_ENV"]
+    stopped(bad, nothing, "migrate")
+    for name, value in (("KSCRIPT_ENV", "ci"), ("CI", "true")):
+        project.env[name] = value
+        stopped(bad, nothing, "migrate", told=False)
+        del project.env[name]
 
     def write(up, down):
         text = wrong.read_text(encoding="utf-8")
