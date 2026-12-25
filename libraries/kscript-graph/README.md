@@ -218,7 +218,7 @@ The library sets no limit of its own. KScript limits one list to 10,000 items, o
 | `fromDrawing` | 20,000 characters, 200 lines, 200 names, 2,000 lines between them |
 | `layout` without a drawing | 500 nodes |
 | `svg` | 200 nodes and 1,000 edges |
-| `matches` | 5,000 nodes, a pattern of 20, and 100,000 tries |
+| `matches` | 5,000 nodes, a pattern of 20, 100,000 tries and an answer of 500,000 bytes |
 
 | With 10,000 nodes and 40,000 weighted edges | Steps |
 | --- | --- |
