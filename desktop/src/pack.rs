@@ -320,6 +320,13 @@ fn secret(value: &serde_json::Value) -> bool {
     }
 }
 
+/// What a project keeps for itself: `.env`, `.env.local` and `.env.NAME`.
+fn private(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let name = name.to_ascii_lowercase();
+    name == ".env" || name.starts_with(".env.") && name != ".env.example"
+}
+
 fn copy_all(from: &Path, to: &Path, left: &mut u64) -> Result<()> {
     let fault = |path: &Path| {
         format!(
@@ -327,6 +334,12 @@ fn copy_all(from: &Path, to: &Path, left: &mut u64) -> Result<()> {
             path.display()
         )
     };
+    if private(from) {
+        return Err(format!(
+            "{} holds settings that are not for other people. Everybody who gets the app can read its files, so leave it out of \"files\"",
+            from.display()
+        ));
+    }
     let meta = fs::symlink_metadata(from).map_err(|_| fault(from))?;
     if meta.is_dir() {
         fs::create_dir_all(to).map_err(|_| fault(to))?;
@@ -759,6 +772,16 @@ mod tests {
         ] {
             assert!(project.pack(json!({"files": [path]})).is_err(), "{path}");
         }
+        // Settings of the project are not for whoever gets the app.
+        for name in [".env", ".ENV", ".env.local", "more/.env.live"] {
+            fs::write(project.0.join(name), "TOKEN=made-up").unwrap();
+            assert!(project.pack(json!({"files": [name]})).is_err(), "{name}");
+            let folder = project.pack(json!({"files": ["more"]}));
+            assert_eq!(folder.is_err(), name.starts_with("more/"), "{name}");
+            fs::remove_file(project.0.join(name)).unwrap();
+        }
+        fs::write(project.0.join("more/.env.example"), "TOKEN=").unwrap();
+        assert!(project.pack(json!({"files": ["more"]})).is_ok());
         // Nothing half done is left.
         assert_eq!(fs::read_dir(project.0.join("dist")).unwrap().count(), 1);
         #[cfg(unix)]
